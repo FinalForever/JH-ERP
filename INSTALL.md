@@ -9,8 +9,8 @@
 1. **确认环境**：Linux (x86_64 / ARM64)，已安装 Docker 20.10+（推荐同时安装 Docker Compose v2）。
 2. **解压源码并创建挂载目录**：
    ```bash
-   unzip JH-ERP-v2.1.14.zip -d JH-ERP-v2.1.14
-   cd JH-ERP-v2.1.14
+   unzip JH-ERP-v2.1.13.zip -d JH-ERP-v2.1.13
+   cd JH-ERP-v2.1.13
 
    # 创建持久化数据目录
    mkdir -p data/pg18 uploads backups restore-uploads tenant-backups geoip
@@ -525,9 +525,9 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
 * 打印模板未勾选“固定每页行数”时，应用测量实际表格高度并将普通页脚与明细表保持原有间距；页码/页数脚注不移动，固定行数模板不改变。二等分纸设为 `241×140mm`；Electron 仍用微米单位 `pageSize` 与 `landscape:false`，未加入 `@page size` 以避免驱动自动旋转。
 * GeoIP `.xdb` 不随源码发布包或镜像分发，`geoip/` 仍只读挂载。新版移除 `geoip-init` 服务和 app 启动依赖；若启用离线定位，请按本指南第一节通过 NAS SSH 将目录及 `.xdb` 归属 UID/GID `1001:1001`，目录权限 `750`、文件权限 `640`，禁止 `chmod 777`。本版不包含移动端兼容改动。
 
-## 十八、2.1.14 iOS / iPadOS 客户端
+## 十八、v2.1.13 iOS / iPadOS 客户端（App build 1）
 * App 使用 Capacitor 9 与 WKWebView；UI 和静态资源构建后内置在 App，服务器只提供 API。首次打开填写自建服务器地址，可测试连通并随时切换；服务器必须部署在根路径。公网使用有效 HTTPS；局域网 HTTP 仍受 iOS ATS 与服务器 `HTTP_ALLOWED_CIDRS` 约束。
 * 登录、敏感操作令牌存放在 iOS Keychain；精确 `Origin`、`X-JH-Client`、User-Agent 标记、CORS 预检和 Bearer 校验用于跨域接入及客户端类别识别。上述标记不是不可伪造的硬件证明，能自定义 HTTP 请求头的非浏览器客户端可以伪装设备类别；所有业务 API 仍要求有效会话令牌并执行服务端权限校验。iPhone 和 iPad App 都按「手机/平板」计数；浏览器、PWA、Windows 客户端行为不变。摄像头扫码、系统分享和 AirPrint 均通过 iOS 原生桥接。
-* GitHub Actions 工作流 `.github/workflows/ios.yml` 在 macOS runner 上先运行 `npm run build:mobile-ui`，再执行 `npx cap sync ios` 并构建未签名 IPA。推送与根目录和 `mobile/package.json` 版本一致的 `v<版本>` 标签后，IPA 会发布到GitHub Releases；手动运行工作流只保留 Actions 构建产物。未签名 IPA 不能直接安装或提交 TestFlight/App Store。
-* 服务器部署不需要新增环境变量、数据库 schema 或 Compose 参数；从旧版服务器升级至 v2.1.14 才能使用本版 App 的移动认证和跨域 API。当前构建机是 Linux，无法运行 Xcode/iOS 真机验收；扫码、系统分享、AirPrint 仍需 GitHub macOS 构建后在 iPhone/iPad 上实测。
+* GitHub Actions 工作流 `.github/workflows/ios.yml` 在 macOS runner 上先运行 `npm run build:mobile-ui`，再执行 `npx cap sync ios` 并构建未签名 IPA。只有推送格式为 `ios-v<版本>-<构建号>` 的标签才会触发；根包、移动端包和 Xcode marketing version 必须一致，标签末尾构建号写入 Xcode build number。当前 `ios-v2.1.13-1` 生成 App v2.1.13、build 1 并发布至GitHub Releases。未签名 IPA 不能直接安装或提交 TestFlight/App Store。
+* 服务器部署不需要新增环境变量、数据库 schema 或 Compose 参数；v2.1.13 起提供本版 App 所需的移动认证和跨域 API。未来 App marketing version 沿用服务端/电脑版版本，iOS build number 加在标签末尾（例如服务端 v2.1.14 的首个 iOS build 使用 `ios-v2.1.14-1`）。当前构建机是 Linux，无法运行 Xcode/iOS 真机验收；扫码、系统分享、AirPrint 仍需 GitHub macOS 构建后在 iPhone/iPad 上实测。
 * 详细功能和使用限制见 [`mobile/README-移动端.md`](mobile/README-移动端.md)。

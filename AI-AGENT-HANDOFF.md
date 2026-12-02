@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.14）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.13）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1152,12 +1152,12 @@
 * **验收边界**：本轮不连接用户生产数据库/VPS，不运行 PostgreSQL 登录 API 集成或真实浏览器关闭页实测。pagehide 只能 best-effort；session-only Cookie 与既有服务端校验构成浏览器关闭后的主要保护，若浏览器启用了“恢复上次会话”，行为还取决于其对会话 Cookie 的恢复策略。
 * **发布交付**：测试报告 `JH-ERP-v2.1.10-next-work/测试报告-v2.1.13.md`；源码 ZIP `JH-ERP-v2.1.13.zip`；条目、版本一致性、旧测试报告与本地数据排除规则、文件大小及 SHA-256 核验记录 `JH-ERP-v2.1.13-release-verification.txt`。
 
-## v2.1.14 Capacitor 9 iOS/iPadOS 客户端（2026-12-03）
+## v2.1.13 Capacitor 9 iOS/iPadOS 客户端 Build 1（2026-12-03）
 
-* **基线与版本**：以当前 v2.1.13 工作树 `JH-ERP-v2.1.10-next-work` 为基线，按 patch 正常递增至 v2.1.14；根包、npm lockfile、pnpm lockfile、移动端包、Capacitor User-Agent 与 Xcode Debug/Release 默认 `MARKETING_VERSION` 均同步为 `2.1.14`。Bundle ID 为 `com.jherp.mobile`，最低 iOS 16。无数据库 schema 变化。
-* **App 架构与服务器设置**：新增 `mobile/` Capacitor 9 工程；设置、错误页与原生桥接脚本内置，`mobile/scripts/build-mobile-ui.mjs` 从服务器页面生成独立 `/erp/` 静态 UI，仅将 `/api/...` 请求代理到用户填写的服务器地址。首开可输入地址并测试 `/api/health`，可在 App 内随时切换，外链交系统浏览器。为静态导出增加仅作用于临时导出目录的 `mobile/scripts/csp-nonce-static.tsx`；服务器动态 CSP nonce 与逐请求校验保持不变。
-* **原生能力**：销售开单、进货、盘点、商品列表搜索、商品编辑条码格提供相机扫码按钮，识别 EAN-13、EAN-8、UPC、Code 128、Code 39 和 QR，并复用业务输入/选品流程；原生扫码 `hint: 17` 是插件 ALL 类型集合，最终具体码制需真机复验。PDF/图片交系统分享面板，服务器矢量 PDF 交 iOS 打印面板（AirPrint），只有打印成功回调才标记已打印；登录令牌存于 iOS Keychain。
-* **移动认证与安全边界**：`src/lib/mobile-client.ts`、`src/proxy.ts` 与 App 桥接对固定 Capacitor Origin、`X-JH-Client`、UA、预检方法/请求头与 Bearer 会话令牌执行校验；iPad 同样按手机/平板设备类别统计，并服从移动并发上限。Origin、UA、`X-JH-Client` 是跨域与类别识别信号，不是不可伪造的 App 安装/硬件证明；任意可自定义 HTTP 请求头的非浏览器客户端都能伪装类别，因此移动设备配额不是唯一设备身份认证。所有业务 API 仍要求有效账号会话令牌与服务端权限校验。当前移动会话有效期 12 小时且无 refresh 流程，过期后需重新登录；若未来要求抗伪造的设备身份，应另行设计设备密钥/App Attest 等机制，不能把现有标记当作证明。
-* **macOS 工作流**：`.github/workflows/ios.yml` 在 GitHub `macos-latest` 上使用 Node 24 与 Xcode 构建未签名 IPA；校验根包、移动端包和版本标签一致；只有推送 `v<版本>` 标签才创建 GitHub Release，手动运行仅保留 Actions 构建产物。未签名 IPA 不能直接安装或提交 TestFlight/App Store。
-* **验证**：`npm run build:mobile-ui` 成功，`/` 与 `/login` 静态页面生成到忽略目录 `mobile/www/erp/`；完整单测 TypeScript **358/358**、Node.js **27/27**，总计 **385/385**；`npm run typecheck` 和 `npm run lint` 均退出码 0。新增移动 CORS、扫码业务入口、PDF 分享/打印取消语义、令牌类别与 iPad 归类回归，以及静态/服务器 CSP 隔离守卫。版本脚本曾在临时副本验证可写入 v2.1.14；本轮最终 Xcode 工程默认版本同步后另做元数据一致性检查。未生成或纳入测试报告。
-* **验收边界与交付排除**：当前 Sandbox 为 Linux，不能运行 Xcode 或验证 macOS GitHub Actions，也未做 iPhone/iPad 真机扫码、分享目标、Keychain 与 AirPrint 验收；这些须由标签触发的 GitHub macOS 工作流和后续签名真机测试确认。提交时必须排除 `mobile/www/erp/`、`node_modules`、`.next`、测试报告/测试数据/实机证据、`.env` 与签名密钥；不把未签名或已签名 IPA、构建产物纳入源码提交。
+* **基线与版本**：以正式服务端/电脑版 v2.1.13 为基线，服务器版本保持不变。根 `package.json` / `package-lock.json`、移动端 package/lockfile、Capacitor User-Agent、桥接 `APP_VERSION` 与 Xcode Debug/Release `MARKETING_VERSION` 均统一为 `2.1.13`；Xcode `CURRENT_PROJECT_VERSION` 默认值为 `1`。Bundle ID `com.jherp.mobile`，最低 iOS 16，无数据库 schema 变化。当前 iOS 发布标签为 `ios-v2.1.13-1`；以后 App marketing version 跟随服务端/电脑版，iOS build number 放在 `ios-v<版本>-<构建号>` 标签末尾（例如基础版本 v2.1.14 的首个 iOS build 为 `ios-v2.1.14-1`）。
+* **App 架构与服务器设置**：`mobile/` 使用 Capacitor 9；设置页、错误页与原生桥接脚本内置，`mobile/scripts/build-mobile-ui.mjs` 从服务器页面生成独立 `/erp/` 静态 UI，只将 `/api/...` 请求代理到用户填写的服务器地址。首开可输入地址并测试 `/api/health`，可在 App 内随时切换服务器，外链交系统浏览器。静态导出仅在临时目录禁用 Next.js request CSP nonce；服务器动态 CSP nonce 与逐请求校验保持不变。
+* **原生能力**：销售开单、进货、盘点、商品列表搜索、商品编辑条码格提供相机扫码按钮，识别 EAN-13、EAN-8、UPC、Code 128、Code 39 和 QR，并复用业务输入/选品流程；原生扫码 `hint: 17` 是插件 ALL 类型集合，具体码制仍需真机复验。PDF/图片交系统分享面板；服务器生成的矢量 PDF 交 iOS 打印面板（AirPrint），只有打印成功回调才标记为已打印；登录令牌存于 iOS Keychain。
+* **移动认证与安全边界**：`src/lib/mobile-client.ts`、`src/proxy.ts` 与 App 桥接对固定 Capacitor Origin、`X-JH-Client`、UA、预检方法/请求头与 Bearer 会话令牌执行校验；iPad 同样按手机/平板类别统计并服从移动并发上限。Origin、UA、`X-JH-Client` 是跨域与类别识别信号，不是不可伪造的 App 安装/硬件证明；任意可自定义 HTTP 请求头的非浏览器客户端都能伪装类别，所有业务 API 仍要求有效账号会话令牌与服务端权限校验。当前移动会话有效期 12 小时且无 refresh 流程，过期后需重新登录；若未来要求抗伪造的设备身份，应另行设计设备密钥/App Attest 等机制，不能把现有标记当作证明。
+* **macOS 工作流与首次编译修复**：`.github/workflows/ios.yml` 仅监听推送的 `ios-v*` 标签，无手动触发入口；要求 tag 形如 `ios-v<版本>-<正整数构建号>`，并校验根包、移动端包、Xcode marketing version 一致，标签后缀写入 `CURRENT_PROJECT_VERSION`，归档后再校验 Bundle ID、marketing version 与 build number。先前误推的 `v2.1.14` run `46997197286` 已结束失败且没有创建 Release；Xcode 首次编译发现 `CAPPluginCall.options` 是可选字典，已将 `JHNativePlugin.swift` 改为 `call.options ?? [:]`。删除误标签并完成 `ios-v2.1.13-1` 的 Archive/Release 状态需在本次远端推送后核实。未签名 IPA 不能直接安装或提交 TestFlight/App Store。
+* **本地验证**：`npm run test:unit` 通过，TypeScript **358/358**、Node.js **27/27**，合计 **385/385**；`npm run typecheck`、`npm run lint`、`npm run build:mobile-ui` 通过，静态生成 `/`、`/login`；版本脚本在临时 Xcode 工程副本验证成功，可写入 App v2.1.13 / build 1。未生成或提交测试报告。
+* **验收边界与交付排除**：当前 Sandbox 为 Linux，不能运行 Xcode，也未做 iPhone/iPad 真机扫码、分享目标、Keychain 与 AirPrint 验收；必须核验标签触发的 GitHub macOS 构建，并安排后续签名真机测试。提交时排除 `mobile/www/erp/`、`node_modules`、`.next`、测试报告/测试数据/实机证据、`.env` 与签名密钥；不把未签名或已签名 IPA、构建产物纳入源码提交。

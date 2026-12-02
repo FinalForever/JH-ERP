@@ -1,11 +1,11 @@
-# 嘉恒进销存 iOS / iPadOS 客户端（v2.1.14）
+# 嘉恒进销存 iOS / iPadOS 客户端（App v2.1.13，Build 1；服务端 v2.1.13）
 
 本客户端采用 **Capacitor 9 + WKWebView**。业务界面与静态资源构建后随 App 一起安装；自建服务器只提供登录、业务数据和文件等 API，不负责下发 App 页面。这样 Android 后续也可以复用同一套 UI。
 
 - Bundle ID：`com.jherp.mobile`；显示名称：嘉恒进销存。
 - 首次打开填写服务器地址，可测试连接并随时切换；服务器须部署在根路径，不支持反向代理子路径。
 - 当前交付目标为 iOS / iPadOS；仓库暂未加入 Android 原生工程。
-- App 版本与服务器版本可以不同；修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
+- iOS App marketing version 跟随服务端/电脑版版本；本次为 v2.1.13、Build 1，后续通过 iOS 专用标签末尾的数字递增（如 `ios-v2.1.14-1`）。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
 
 ## App 能力
 
@@ -13,7 +13,7 @@
 | --- | --- |
 | 服务器设置 | App 内置设置页校验 `http://` / `https://` 地址，连接 `<服务器>/api/health` 测试后保存；页面可随时切换服务器。 |
 | 界面与 API | `/erp/` 下的静态 UI 已打入 App；只有 `/api/...` 请求转发到用户保存的服务器。其他网站链接由系统浏览器打开。 |
-| 登录与安全 | App 请求带 `X-JH-Client: jh-mobile-ios/2.1.14` 和 `JHERPMobile/2.1.14 (iOS)` UA。登录及短期敏感操作令牌存放在 iOS Keychain，仅内置 `/erp/` 页面可通过原生桥读写；普通浏览器、PWA 和 Windows 客户端行为不变。 |
+| 登录与安全 | App 请求带 `X-JH-Client: jh-mobile-ios/2.1.13` 和 `JHERPMobile/2.1.13 (iOS)` UA。登录及短期敏感操作令牌存放在 iOS Keychain，仅内置 `/erp/` 页面可通过原生桥读写；普通浏览器、PWA 和 Windows 客户端行为不变。 |
 | 在线设备 | iPhone 和 iPad App 登录都按「手机/平板」设备计数，服从账套的移动端并发上限和管理员强制退出策略。 |
 | 摄像头扫码 | 销售开单、进货、盘点、商品列表搜索和商品编辑条码格显示 App 专用扫码按钮；识别结果走对应输入框/扫码枪相同的业务查询或选品路径。格式包括 EAN-13、EAN-8、UPC、Code 128、Code 39 和 QR。 |
 | 分享与导出 | App 内 PDF、图片导出或图片分享调用 iOS 系统分享面板，可按 iOS 提供的目标存到文件/照片或分享到其他 App。 |
@@ -34,8 +34,7 @@
 
 `.github/workflows/ios.yml` 在 GitHub macOS runner 上构建，无需本地 Mac：安装 Node.js 24 及依赖 → 运行 `npm run build:mobile-ui` 生成内置静态 UI → `npx cap sync ios` → 用 Xcode 构建 iOS App → 打包未签名 IPA。
 
-- 推送与根目录 `package.json` 版本完全相同的标签（例如 `v2.1.14`），工作流会检查标签/根包/移动端包版本一致，并将 `.ipa` 发布到GitHub Releases。
-- 在 GitHub Actions 手动运行也可构建当前版本，但只提供 Actions 构建产物，不创建版本 Release。
+- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与根 `package.json`、`mobile/package.json` 和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。当前标签为 `ios-v2.1.13-1`，生成 App v2.1.13、Build 1 的 IPA 并发布到GitHub Releases；服务端/电脑版版本与 App marketing version 使用相同的 `2.1.13` 基础版本。
 - 未签名 IPA **不能直接安装到 iPhone/iPad，也不能提交 TestFlight 或 App Store**；它用于核验编译和供后续使用有效 Apple 开发者证书签名。签名或上架不属于当前工作流。
 - Capacitor 9 构建要求使用受支持的 Node.js、Xcode 与 iOS SDK。当前任务环境没有 macOS/Xcode，因此不能在本地完成 iOS 编译、真机扫码、分享或 AirPrint 验收；最终以 GitHub Actions 构建结果及后续真机测试为准。
 

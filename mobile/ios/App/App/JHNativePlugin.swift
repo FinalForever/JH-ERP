@@ -133,7 +133,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func saveAuthContext(_ call: CAPPluginCall) {
         requireBundledPage(call) {
-            let options = call.options
+            let options = call.options ?? [:]
             if options["sessionToken"] != nil { MobileTokenStore.write(call.getString("sessionToken"), account: "session") }
             if options["elevatedToken"] != nil { MobileTokenStore.write(call.getString("elevatedToken"), account: "elevated") }
             if options["systemInitToken"] != nil { MobileTokenStore.write(call.getString("systemInitToken"), account: "system-init") }

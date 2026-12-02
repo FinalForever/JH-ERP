@@ -1,10 +1,10 @@
-# 嘉恒进销存 v2.1.14 · 批发与赊销挂账 Web/PWA + iOS 自托管系统
+# 嘉恒进销存 v2.1.13 · 批发与赊销挂账 Web/PWA + iOS 自托管系统
 专为批发货品与赊销挂账业务优化的自托管中文进销存系统，界面风格与操作逻辑深度对标主流桌面端进销存，纯净无商城、无云店、无门店收银、无应用中心、无 AI 功能，无重型 ERP 审批流与 BOM。
 
-## v2.1.14 iOS / iPadOS 客户端
+## v2.1.13 iOS / iPadOS 客户端（App build 1）
 - 新增 Capacitor 9 客户端（Bundle ID `com.jherp.mobile`）：界面与静态资源内置于 App，服务器只提供 API；首次打开设置自建服务器地址，可测试连通并随时切换。
 - App 的开单、进货、盘点、商品列表和商品编辑支持摄像头扫码；PDF/图片使用系统分享，打印使用服务器生成的矢量 PDF 与 AirPrint。iPhone/iPad App 会计入账套「手机/平板」设备数，浏览器、PWA 和 Windows 行为不变。
-- GitHub Actions 在 macOS runner 构建未签名 IPA；推送与版本号一致的 `v<版本>` 标签后发布到 Releases。未签名 IPA 不能直接安装；服务器部署和数据库 schema 不变。详见 [iOS 移动端说明](mobile/README-移动端.md)。
+- GitHub Actions 仅由 `ios-v<版本>-<构建号>` 标签触发；当前标签为 `ios-v2.1.13-1`，生成 App v2.1.13、build 1 的未签名 IPA 并发布到 Releases。未签名 IPA 不能直接安装；服务器部署和数据库 schema 不变。详见 [iOS 移动端说明](mobile/README-移动端.md)。
 
 ## v2.1.13 更新
 - 账套登录页可选记住主账号、员工账号和密码；只在明确勾选且成功登录后保存在当前浏览器，取消勾选会删除保存项。密码由浏览器本地存储，公用设备不要勾选。
