@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor: https://localhost; script-src 'self' capacitor: https://localhost; style-src 'self' capacitor: https://localhost; connect-src 'none'" />
+  <title>无法连接服务器</title>
+  <link rel="stylesheet" href="setup.css" />
+</head>
+<body>
+  <main class="card">
+    <header class="head">
+      <h1>无法连接服务器</h1>
+      <p>嘉恒进销存 · 移动客户端</p>
+    </header>
+    <section class="body">
+      <p class="tip">服务器暂时无法访问。请确认手机网络正常、服务器已开机；局域网地址需连接同一 Wi-Fi。</p>
+      <p class="current" id="current" hidden></p>
+      <button id="retry" type="button">重试</button>
+      <button id="settings" class="secondary" type="button">切换服务器</button>
+    </section>
+  </main>
+  <script src="error.js"></script>
+</body>
+</html>

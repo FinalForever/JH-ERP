@@ -1,0 +1,610 @@
+import { NextRequest, NextResponse } from 'next/server';
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import ExcelJS from 'exceljs';
+import { OrderStatus, OrderType, PaymentStatus, Prisma, UserRole } from '@/generated/prisma/client';
+import { enterTenantSchema, getCurrentTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { getUploadDir } from '@/lib/upload';
+import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
+import { canAccessHistoricalExport, type HistoricalExportMetadata } from '@/lib/export-access';
+import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/product-search';
+
+export interface SalesExportColDef {
+  key: string;
+  header: string;
+  width: number;
+  level: 'order' | 'item';
+  adminOnly?: boolean;
+}
+
+const SALES_EXPORT_COLUMNS: SalesExportColDef[] = [
+  { key: 'seq', header: '序号', width: 8, level: 'order' },
+  { key: 'orderDate', header: '单据日期', width: 13, level: 'order' },
+  { key: 'invoiceStatus', header: '开票状态', width: 10, level: 'order' },
+  { key: 'orderNo', header: '单据编号', width: 20, level: 'order' },
+  { key: 'orderType', header: '单据类型', width: 10, level: 'order' },
+  { key: 'customerName', header: '客户名称', width: 22, level: 'order' },
+  { key: 'productName', header: '商品名称', width: 24, level: 'item' },
+  { key: 'barcode', header: '条形码', width: 17, level: 'item' },
+  { key: 'spec', header: '规格', width: 15, level: 'item' },
+  { key: 'brand', header: '品牌', width: 12, level: 'item' },
+  { key: 'category', header: '商品类别', width: 14, level: 'item' },
+  { key: 'taxCode', header: '税收分类编码', width: 16, level: 'item' },
+  { key: 'unit', header: '单位', width: 8, level: 'item' },
+  { key: 'qty', header: '数量', width: 10, level: 'item' },
+  { key: 'unitPrice', header: '原价/单价', width: 12, level: 'item' },
+  { key: 'lineDiscount', header: '单行折扣(%)', width: 12, level: 'item' },
+  { key: 'discountedPrice', header: '折后价', width: 12, level: 'item' },
+  { key: 'amount', header: '金额', width: 13, level: 'item' },
+  { key: 'itemRemark', header: '行备注', width: 16, level: 'item' },
+  { key: 'orderDiscount', header: '整单折扣(%)', width: 12, level: 'order' },
+  { key: 'discountedAmount', header: '折后金额', width: 13, level: 'order' },
+  { key: 'freightAmount', header: '运费', width: 10, level: 'order' },
+  { key: 'receivableAmount', header: '本单应收', width: 13, level: 'order' },
+  { key: 'receivedAmount', header: '本单实收', width: 13, level: 'order' },
+  { key: 'unpaidAmount', header: '待收金额', width: 13, level: 'order' },
+  { key: 'grossProfit', header: '估算毛利', width: 13, level: 'order', adminOnly: true },
+  { key: 'paymentStatus', header: '收款状态', width: 10, level: 'order' },
+  { key: 'accountName', header: '结算账户', width: 12, level: 'order' },
+  { key: 'orderRemark', header: '单据备注', width: 22, level: 'order' },
+  { key: 'salespersonName', header: '业务员', width: 11, level: 'order' },
+  { key: 'receiverName', header: '收货人', width: 11, level: 'order' },
+  { key: 'receiverPhone', header: '联系电话', width: 15, level: 'order' },
+  { key: 'deliveryAddress', header: '配送地址', width: 26, level: 'order' },
+];
+
+const DEFAULT_SALES_EXPORT_KEYS = [
+  'seq',
+  'orderDate',
+  'orderNo',
+  'customerName',
+  'productName',
+  'spec',
+  'unit',
+  'qty',
+  'unitPrice',
+  'amount',
+  'itemRemark',
+  'receivableAmount',
+  'receivedAmount',
+  'unpaidAmount',
+  'paymentStatus',
+  'invoiceStatus',
+  'orderRemark',
+];
+
+function getExportDirs(): string[] {
+  const schema = getCurrentTenantSchema();
+  const primary = path.join(getUploadDir(), 'exports', schema);
+  const fallback = path.join(os.tmpdir(), 'jh-erp-exports', schema);
+  return primary === fallback ? [primary] : [primary, fallback];
+}
+
+async function persistExportFile(filename: string, buffer: Buffer, metadata: HistoricalExportMetadata): Promise<void> {
+  for (const dir of getExportDirs()) {
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, filename), buffer);
+      try {
+        await fs.writeFile(path.join(dir, `${filename}.meta.json`), JSON.stringify(metadata), { mode: 0o600 });
+      } catch (error) {
+        await fs.unlink(path.join(dir, filename)).catch(() => {});
+        throw error;
+      }
+      await cleanupOldExports(dir);
+      return;
+    } catch {
+      // 若宿主机挂载目录无写权限（如 NAS Docker 非 root 挂载），自动降级写入临时持久化目录
+    }
+  }
+}
+
+async function readExportMetadata(dir: string, filename: string): Promise<HistoricalExportMetadata | null> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(path.join(dir, `${filename}.meta.json`), 'utf8')) as Partial<HistoricalExportMetadata>;
+    if (typeof parsed.ownerId !== 'string' || !Array.isArray(parsed.sensitivePermissions) || !parsed.sensitivePermissions.every((value) => typeof value === 'string')) return null;
+    return { ownerId: parsed.ownerId, sensitivePermissions: parsed.sensitivePermissions };
+  } catch {
+    return null;
+  }
+}
+
+function makeTimestamp(): string {
+  const now = new Date();
+  const shanghai = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+  const pad = (n: number, l = 2) => String(n).padStart(l, '0');
+  return `${shanghai.getUTCFullYear()}${pad(shanghai.getUTCMonth() + 1)}${pad(shanghai.getUTCDate())}${pad(shanghai.getUTCHours())}${pad(shanghai.getUTCMinutes())}${pad(shanghai.getUTCSeconds())}`;
+}
+
+async function cleanupOldExports(dir: string) {
+  try {
+    const entries = await fs.readdir(dir);
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    for (const name of entries) {
+      if (!name.endsWith('.xlsx')) continue;
+      const st = await fs.stat(path.join(dir, name)).catch(() => null);
+      if (st && st.mtimeMs < cutoff) {
+        await fs.unlink(path.join(dir, name)).catch(() => {});
+        await fs.unlink(path.join(dir, `${name}.meta.json`)).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * 统一 Excel (.xlsx) 导出接口：
+ * - ?history=1 -> 返回近 30 天导出记录列表
+ * - ?download=<filename> -> 重新下载历史导出文件
+ * - ?type=sales&ids=...&cols=... -> 导出带明细的销售单 .xlsx（支持勾选单据与自定义导出列）
+ * - ?type=products / customers -> 导出商品/客户欠款表
+ */
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const sp = req.nextUrl.searchParams;
+
+  // 1. 查询导出记录（保留 30 天，同时兼容挂载目录与容器内降级目录）
+  if (sp.get('history') === '1') {
+    const historyPermissionError = requireAnyPermission(auth.user, ['sales.export', 'products.export', 'customers.export']);
+    if (historyPermissionError) return historyPermissionError;
+    const seen = new Map<string, { filename: string; exportedAt: string; size: number }>();
+    for (const dir of getExportDirs()) {
+      try {
+        await fs.mkdir(dir, { recursive: true });
+        await cleanupOldExports(dir);
+        const entries = await fs.readdir(dir);
+        for (const name of entries) {
+          if (!name.endsWith('.xlsx')) continue;
+          const filePermission = name.startsWith('销售单-') ? 'sales.export'
+            : name.startsWith('商品列表-') ? 'products.export'
+              : name.startsWith('客户欠款表-') ? 'customers.export' : null;
+          if (!filePermission || !hasPermission(auth.user, filePermission)) continue;
+          const metadata = await readExportMetadata(dir, name);
+          if (!canAccessHistoricalExport({ role: auth.user.role, userId: auth.user.userId, permissions: auth.user.permissions, metadata })) continue;
+          const st = await fs.stat(path.join(dir, name)).catch(() => null);
+          if (!st) continue;
+          const existing = seen.get(name);
+          const iso = st.mtime.toISOString();
+          if (!existing || existing.exportedAt < iso) {
+            seen.set(name, { filename: name, exportedAt: iso, size: st.size });
+          }
+        }
+      } catch {
+        // 忽略单个目录无权限的情况，继续读取备用目录
+      }
+    }
+    const records = Array.from(seen.values()).sort((a, b) => (a.exportedAt < b.exportedAt ? 1 : -1));
+    return NextResponse.json(
+      { items: records.slice(0, 100) },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+
+  // 2. 重新下载历史导出文件
+  const downloadFile = sp.get('download');
+  if (downloadFile) {
+    if (!/^[\u4e00-\u9fa5a-zA-Z0-9._-]+\.xlsx$/.test(downloadFile) || downloadFile.includes('..')) {
+      return NextResponse.json({ error: '非法文件名' }, { status: 400 });
+    }
+    const filePermission = downloadFile.startsWith('销售单-') ? 'sales.export'
+      : downloadFile.startsWith('商品列表-') ? 'products.export'
+        : downloadFile.startsWith('客户欠款表-') ? 'customers.export' : null;
+    if (!filePermission) return NextResponse.json({ error: '无权下载该导出文件' }, { status: 403 });
+    const downloadPermissionError = requirePermission(auth.user, filePermission);
+    if (downloadPermissionError) return downloadPermissionError;
+    let deniedByFileOwner = false;
+    for (const dir of getExportDirs()) {
+      try {
+        const metadata = await readExportMetadata(dir, downloadFile);
+        if (!canAccessHistoricalExport({ role: auth.user.role, userId: auth.user.userId, permissions: auth.user.permissions, metadata })) {
+          await fs.access(path.join(dir, downloadFile));
+          deniedByFileOwner = true;
+          continue;
+        }
+        const buf = await fs.readFile(path.join(dir, downloadFile));
+        return new NextResponse(buf, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadFile)}`,
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      } catch {
+        // 继续尝试下一个目录
+      }
+    }
+    if (deniedByFileOwner) return NextResponse.json({ error: '该历史导出文件包含其他操作人的数据或当前账号无权查看其中的敏感字段' }, { status: 403 });
+    return NextResponse.json({ error: '该导出文件不存在或已超过 30 天被自动清理' }, { status: 404 });
+  }
+
+  const type = sp.get('type') || 'sales';
+  const modulePermission: Record<string, string> = { sales: 'sales.export', products: 'products.export', customers: 'customers.export' };
+  const requiredPermission = modulePermission[type];
+  if (!requiredPermission) return NextResponse.json({ error: '不支持的导出类型' }, { status: 400 });
+  const permissionError = requirePermission(auth.user, requiredPermission);
+  if (permissionError) return permissionError;
+  const q = (sp.get('q') || '').trim();
+  const isAdmin = auth.user.role === UserRole.ADMIN;
+  const ip = getClientIp(req);
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = auth.user.name;
+  workbook.created = new Date();
+
+  let filename = `导出_${makeTimestamp()}.xlsx`;
+  let rowCount = 0;
+  let sensitivePermissions: string[] = [];
+
+  if (type === 'sales') {
+    const startDate = sp.get('startDate');
+    const endDate = sp.get('endDate');
+    const hideVoided = sp.get('hideVoided') !== '0';
+    const idsParam = (sp.get('ids') || '').trim();
+    const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    const colsParam = (sp.get('cols') || '').trim();
+    const requestedKeys = colsParam
+      ? colsParam.split(',').map((s) => s.trim()).filter(Boolean)
+      : DEFAULT_SALES_EXPORT_KEYS;
+
+    const colMap = new Map(SALES_EXPORT_COLUMNS.map((c) => [c.key, c]));
+    const canExportColumn = (c: SalesExportColDef) =>
+      (!c.adminOnly || isAdmin)
+      && (c.key !== 'grossProfit' || hasPermission(auth.user, 'sensitive.grossProfit'))
+      && (c.key !== 'unpaidAmount' || hasPermission(auth.user, 'sensitive.unpaidAmount'))
+      && (c.key !== 'unitPrice' || hasPermission(auth.user, 'sensitive.purchasePrice'))
+      && (c.key !== 'receiverPhone' || hasPermission(auth.user, 'sensitive.customerPhone'))
+      && (c.key !== 'deliveryAddress' || hasPermission(auth.user, 'sensitive.customerAddress'));
+    const activeCols = requestedKeys.map((k) => colMap.get(k)).filter((c): c is SalesExportColDef => Boolean(c && canExportColumn(c)));
+    const finalCols = activeCols.length > 0 ? activeCols : SALES_EXPORT_COLUMNS.filter((c) => DEFAULT_SALES_EXPORT_KEYS.includes(c.key) && canExportColumn(c));
+    sensitivePermissions = [
+      ...(finalCols.some((c) => c.key === 'grossProfit') && hasPermission(auth.user, 'sensitive.grossProfit') ? ['sensitive.grossProfit'] : []),
+      ...(finalCols.some((c) => c.key === 'unpaidAmount') && hasPermission(auth.user, 'sensitive.unpaidAmount') ? ['sensitive.unpaidAmount'] : []),
+      ...(finalCols.some((c) => c.key === 'unitPrice') && hasPermission(auth.user, 'sensitive.purchasePrice') ? ['sensitive.purchasePrice'] : []),
+      ...(finalCols.some((c) => c.key === 'receiverPhone') && hasPermission(auth.user, 'sensitive.customerPhone') ? ['sensitive.customerPhone'] : []),
+      ...(finalCols.some((c) => c.key === 'deliveryAddress') && hasPermission(auth.user, 'sensitive.customerAddress') ? ['sensitive.customerAddress'] : []),
+    ];
+
+    const advOrderType = sp.get('orderType') as OrderType | null;
+    const advCustomerId = (sp.get('customerId') || '').trim();
+    const advCustomerName = (sp.get('customerName') || '').trim();
+    const advSalespersonName = (sp.get('salespersonName') || '').trim();
+    const advCreatorName = (sp.get('creatorName') || '').trim();
+    const advPaymentStatus = sp.get('paymentStatus') as PaymentStatus | null;
+    const advInvoiceStatus = sp.get('invoiceStatus') as 'UNINVOICED' | 'INVOICED' | null;
+    const advTrackingNo = (sp.get('trackingNo') || '').trim();
+    const advRemark = (sp.get('remark') || '').trim();
+    const advProductName = (sp.get('productName') || '').trim();
+    const advSpec = (sp.get('spec') || '').trim();
+    const advSkuCode = (sp.get('skuCode') || '').trim();
+    const advBarcode = (sp.get('barcode') || '').trim();
+    const advItemRemark = (sp.get('itemRemark') || '').trim();
+
+    const filterWhere: Prisma.SalesOrderWhereInput = {
+      ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
+      ...(advOrderType && ['SALE', 'RETURN', 'QUOTE'].includes(advOrderType) ? { orderType: advOrderType } : {}),
+      ...(advCustomerId
+        ? { customerId: advCustomerId }
+        : advCustomerName
+          ? { customerName: { contains: advCustomerName, mode: 'insensitive' } }
+          : {}),
+      ...(advSalespersonName ? { salespersonName: { contains: advSalespersonName, mode: 'insensitive' } } : {}),
+      ...(advCreatorName ? { creatorName: { contains: advCreatorName, mode: 'insensitive' } } : {}),
+      ...(advPaymentStatus && ['UNPAID', 'PARTIAL', 'PAID'].includes(advPaymentStatus) ? { paymentStatus: advPaymentStatus } : {}),
+      ...(advInvoiceStatus && ['UNINVOICED', 'INVOICED'].includes(advInvoiceStatus) ? { invoiceStatus: advInvoiceStatus } : {}),
+      ...(advTrackingNo ? { trackingNo: { contains: advTrackingNo, mode: 'insensitive' } } : {}),
+      ...(advRemark ? { remark: { contains: advRemark, mode: 'insensitive' } } : {}),
+      ...(startDate || endDate
+        ? {
+            orderDate: {
+              ...(startDate ? { gte: new Date(`${startDate}T00:00:00+08:00`) } : {}),
+              ...(endDate ? { lte: new Date(`${endDate}T23:59:59+08:00`) } : {}),
+            },
+          }
+        : {}),
+      ...(q
+        ? {
+            OR: [
+              { orderNo: { contains: q, mode: 'insensitive' } },
+              { customerName: { contains: q, mode: 'insensitive' } },
+              { remark: { contains: q, mode: 'insensitive' } },
+              {
+                items: {
+                  some: {
+                    OR: [
+                      { productName: { contains: q, mode: 'insensitive' } },
+                      { skuCode: { contains: q, mode: 'insensitive' } },
+                      { barcode: { contains: q, mode: 'insensitive' } },
+                    ],
+                  },
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const advItemWhere: Prisma.SalesOrderItemWhereInput = {};
+    if (advProductName) {
+      advItemWhere.OR = [
+        { productName: { contains: advProductName, mode: 'insensitive' } },
+        { skuCode: { contains: advProductName, mode: 'insensitive' } },
+        { product: { pinyin: { contains: advProductName.toLowerCase() } } },
+      ];
+    }
+    if (advSpec) advItemWhere.spec = { contains: advSpec, mode: 'insensitive' };
+    if (advSkuCode) advItemWhere.skuCode = { contains: advSkuCode, mode: 'insensitive' };
+    if (advBarcode) advItemWhere.barcode = { contains: advBarcode, mode: 'insensitive' };
+    if (advItemRemark) advItemWhere.remark = { contains: advItemRemark, mode: 'insensitive' };
+    if (Object.keys(advItemWhere).length > 0) {
+      filterWhere.items = { some: advItemWhere };
+    }
+
+    const orders = await prisma.salesOrder.findMany({
+      where: selectedIds.length > 0 ? { AND: [filterWhere, { id: { in: selectedIds } }] } : filterWhere,
+      include: {
+        items: {
+          orderBy: { lineNo: 'asc' },
+          include: {
+            product: {
+              select: { brand: true, category: true, taxCode: true },
+            },
+          },
+        },
+        account: { select: { name: true } },
+      },
+      orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }],
+    });
+
+    const sheet = workbook.addWorksheet('销售单', { views: [{ state: 'frozen', ySplit: 1 }] });
+    sheet.columns = finalCols.map((c) => ({ header: c.header, key: c.key, width: c.width }));
+
+    const payMap = { UNPAID: '未结清', PARTIAL: '部分结清', PAID: '已结清' };
+    const typeMap = { SALE: '销售单', RETURN: '退货单', QUOTE: '报价单' };
+
+    const thinBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFD9E2EC' } },
+      left: { style: 'thin', color: { argb: 'FFD9E2EC' } },
+      bottom: { style: 'thin', color: { argb: 'FFD9E2EC' } },
+      right: { style: 'thin', color: { argb: 'FFD9E2EC' } },
+    };
+
+    let orderSeq = 0;
+    for (const o of orders) {
+      orderSeq++;
+      const orderItems = o.items.length > 0 ? o.items : [null];
+      const startRow = sheet.rowCount + 1;
+
+      orderItems.forEach((it, idx) => {
+        const isFirstLine = idx === 0;
+        const rowObj: Record<string, string | number> = {};
+
+        for (const col of finalCols) {
+          if (col.level === 'order') {
+            if (!isFirstLine) {
+              rowObj[col.key] = '';
+              continue;
+            }
+            switch (col.key) {
+              case 'seq': rowObj[col.key] = orderSeq; break;
+              case 'orderDate': rowObj[col.key] = o.orderDate.toISOString().slice(0, 10); break;
+              case 'invoiceStatus': rowObj[col.key] = o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'; break;
+              case 'orderNo': rowObj[col.key] = o.orderNo; break;
+              case 'orderType': rowObj[col.key] = typeMap[o.orderType]; break;
+              case 'customerName': rowObj[col.key] = o.customerName; break;
+              case 'orderDiscount': rowObj[col.key] = Number(o.discountPercent); break;
+              case 'discountedAmount': rowObj[col.key] = Number(o.discountedAmount); break;
+              case 'freightAmount': rowObj[col.key] = Number(o.freightAmount); break;
+              case 'receivableAmount': rowObj[col.key] = Number(o.receivableAmount); break;
+              case 'receivedAmount': rowObj[col.key] = Number(o.receivedAmount); break;
+              case 'unpaidAmount': rowObj[col.key] = hasPermission(auth.user, 'sensitive.unpaidAmount') ? Number(o.unpaidAmount) : ''; break;
+              case 'grossProfit': rowObj[col.key] = isAdmin ? Number(o.grossProfit) : ''; break;
+              case 'paymentStatus': rowObj[col.key] = payMap[o.paymentStatus]; break;
+              case 'accountName': rowObj[col.key] = o.account?.name || ''; break;
+              case 'orderRemark': rowObj[col.key] = o.remark || ''; break;
+              case 'salespersonName': rowObj[col.key] = o.salespersonName || ''; break;
+              case 'receiverName': rowObj[col.key] = o.receiverName || ''; break;
+              case 'receiverPhone': rowObj[col.key] = hasPermission(auth.user, 'sensitive.customerPhone') ? (o.receiverPhone || '') : ''; break;
+              case 'deliveryAddress': rowObj[col.key] = hasPermission(auth.user, 'sensitive.customerAddress') ? (o.deliveryAddress || '') : ''; break;
+            }
+          } else if (it) {
+            const unitPrice = Number(it.unitPrice);
+            const disc = Number(it.discountPercent ?? 100);
+            const discountedPrice = Math.round(unitPrice * (disc / 100) * 100) / 100;
+            switch (col.key) {
+              case 'productName': rowObj[col.key] = it.productName; break;
+              case 'barcode': rowObj[col.key] = it.barcode || ''; break;
+              case 'spec': rowObj[col.key] = it.spec || ''; break;
+              case 'skuCode': rowObj[col.key] = it.skuCode || ''; break;
+              case 'brand': rowObj[col.key] = it.product?.brand || ''; break;
+              case 'category': rowObj[col.key] = it.product?.category || ''; break;
+              case 'taxCode': rowObj[col.key] = it.product?.taxCode || ''; break;
+              case 'unit': rowObj[col.key] = it.unit; break;
+              case 'qty': rowObj[col.key] = Number(it.qty); break;
+              case 'unitPrice': rowObj[col.key] = unitPrice; break;
+              case 'lineDiscount': rowObj[col.key] = disc; break;
+              case 'discountedPrice': rowObj[col.key] = discountedPrice; break;
+              case 'amount': rowObj[col.key] = Number(it.amount); break;
+              case 'itemRemark': rowObj[col.key] = it.remark || ''; break;
+            }
+          }
+        }
+        const addedRow = sheet.addRow(rowObj);
+        addedRow.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+        addedRow.eachCell({ includeEmpty: true }, (cell) => {
+          cell.border = thinBorder;
+        });
+      });
+
+      const endRow = sheet.rowCount;
+      if (endRow > startRow) {
+        finalCols.forEach((col, cIdx) => {
+          if (col.level === 'order') {
+            sheet.mergeCells(startRow, cIdx + 1, endRow, cIdx + 1);
+          }
+        });
+      }
+    }
+
+    const headerRow = sheet.getRow(1);
+    headerRow.font = { bold: true };
+    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6FAFC' } };
+    headerRow.alignment = { horizontal: 'center', vertical: 'middle' };
+    headerRow.height = 24;
+    headerRow.eachCell({ includeEmpty: true }, (cell) => {
+      cell.border = thinBorder;
+    });
+    rowCount = orders.length;
+    filename = `销售单-${makeTimestamp()}.xlsx`;
+  } else if (type === 'products') {
+    const canSearchPurchasePrice = hasPermission(auth.user, 'sensitive.purchasePrice');
+    const filters = parseProductSearchFilters(sp, canSearchPurchasePrice);
+    if (!filters.brand) filters.brand = (sp.get('brand') || '').trim();
+    const where = buildProductSearchWhere(filters, canSearchPurchasePrice) as Prisma.ProductWhereInput;
+    if (filters.lowStockOnly) {
+      const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM products
+        WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+      `;
+      const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
+      where.AND = [...existingAnd, { id: { in: lowIds.map((row) => row.id) } }];
+    }
+    const products = await prisma.product.findMany({
+      where,
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    const sheet = workbook.addWorksheet('商品档案列表', { views: [{ state: 'frozen', ySplit: 1 }] });
+    sheet.columns = [
+      { header: '商品名称', key: 'name', width: 28 },
+      { header: '规格', key: 'spec', width: 18 },
+      { header: '税收分类编码', key: 'taxCode', width: 16 },
+      { header: '条形码', key: 'barcode', width: 18 },
+      { header: '商品类别', key: 'category', width: 14 },
+      { header: '品牌', key: 'brand', width: 12 },
+      { header: '主单位', key: 'primaryUnit', width: 10 },
+      { header: '当前库存', key: 'stockQty', width: 12 },
+      { header: '预警下限', key: 'minStock', width: 12 },
+      ...(hasPermission(auth.user, 'sensitive.purchasePrice') ? [{ header: '进货价', key: 'purchasePrice', width: 12 }] : []),
+      ...(hasPermission(auth.user, 'sensitive.costPrice') ? [{ header: '成本价', key: 'costPrice', width: 12 }] : []),
+      { header: '批发价', key: 'wholesalePrice', width: 12 },
+      { header: '零售价', key: 'retailPrice', width: 12 },
+      { header: '备注', key: 'remark', width: 24 },
+    ];
+
+    sensitivePermissions = [
+      ...(hasPermission(auth.user, 'sensitive.purchasePrice') ? ['sensitive.purchasePrice'] : []),
+      ...(hasPermission(auth.user, 'sensitive.costPrice') ? ['sensitive.costPrice'] : []),
+    ];
+    for (const p of products) {
+      sheet.addRow({
+        name: p.name,
+        spec: p.spec || '',
+        taxCode: p.taxCode || '',
+        barcode: p.barcode || '',
+        category: p.category || '',
+        brand: p.brand || '',
+        primaryUnit: p.primaryUnit,
+        stockQty: Number(p.stockQty),
+        minStock: Number(p.minStock),
+        ...(hasPermission(auth.user, 'sensitive.purchasePrice') ? { purchasePrice: Number(p.purchasePrice) } : {}),
+        ...(hasPermission(auth.user, 'sensitive.costPrice') ? { costPrice: Number(p.costPrice) } : {}),
+        wholesalePrice: Number(p.wholesalePrice),
+        retailPrice: Number(p.retailPrice),
+        remark: p.remark || '',
+      });
+    }
+
+    sheet.getRow(1).font = { bold: true };
+    sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6FAFC' } };
+    rowCount = products.length;
+    filename = `商品列表-${makeTimestamp()}.xlsx`;
+  } else if (type === 'customers') {
+    const sensitivePermissionError = requirePermission(auth.user, 'sensitive.customerDebt');
+    if (sensitivePermissionError) return sensitivePermissionError;
+    const onlyDebtors = sp.get('onlyDebtors') === '1';
+    const customers = await prisma.customer.findMany({
+      where: {
+        isActive: true,
+        ...(onlyDebtors ? { debtBalance: { gt: 0 } } : {}),
+        ...(q
+          ? {
+              OR: [
+                { name: { contains: q, mode: 'insensitive' } },
+                { pinyin: { contains: q.toLowerCase() } },
+                { phone: { contains: q } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ debtBalance: 'desc' }, { updatedAt: 'desc' }],
+    });
+
+    const sheet = workbook.addWorksheet('客户欠款表', { views: [{ state: 'frozen', ySplit: 1 }] });
+    sheet.columns = [
+      { header: '客户名称', key: 'name', width: 24 },
+      { header: '联系人', key: 'contact', width: 14 },
+      ...(hasPermission(auth.user, 'sensitive.customerPhone') ? [{ header: '联系电话', key: 'phone', width: 16 }] : []),
+      ...(hasPermission(auth.user, 'sensitive.customerAddress') ? [{ header: '收货地址', key: 'address', width: 32 }] : []),
+      { header: '授信额度', key: 'creditLimit', width: 14 },
+      ...(hasPermission(auth.user, 'sensitive.customerDebt') ? [{ header: '当前累计欠款', key: 'debtBalance', width: 16 }] : []),
+      { header: '备注', key: 'remark', width: 26 },
+    ];
+
+    sensitivePermissions = [
+      'sensitive.customerDebt',
+      ...(hasPermission(auth.user, 'sensitive.customerPhone') ? ['sensitive.customerPhone'] : []),
+      ...(hasPermission(auth.user, 'sensitive.customerAddress') ? ['sensitive.customerAddress'] : []),
+    ];
+    let totalDebt = 0;
+    for (const c of customers) {
+      const debt = Number(c.debtBalance);
+      totalDebt += debt;
+      sheet.addRow({
+        name: c.name,
+        contact: c.contact || '',
+        ...(hasPermission(auth.user, 'sensitive.customerPhone') ? { phone: c.phone || '' } : {}),
+        ...(hasPermission(auth.user, 'sensitive.customerAddress') ? { address: c.address || '' } : {}),
+        creditLimit: Number(c.creditLimit),
+        ...(hasPermission(auth.user, 'sensitive.customerDebt') ? { debtBalance: debt } : {}),
+      });
+    }
+    if (hasPermission(auth.user, 'sensitive.customerDebt')) sheet.addRow({ name: '合计', debtBalance: Math.round(totalDebt * 100) / 100 }).font = { bold: true };
+    sheet.getRow(1).font = { bold: true };
+    sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6FAFC' } };
+    rowCount = customers.length;
+    filename = `客户欠款表-${makeTimestamp()}.xlsx`;
+  } else {
+    return NextResponse.json({ error: '不支持的导出类型' }, { status: 400 });
+  }
+
+  const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+  // 持久化保存最近 30 天导出记录，供「导出记录」弹窗随时再次下载
+  await persistExportFile(filename, buffer, { ownerId: auth.user.userId, sensitivePermissions });
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'DATA_EXPORT',
+    entityType: type.toUpperCase(),
+    ipAddress: ip,
+    summary: `导出 Excel (.xlsx)：${filename}，共 ${rowCount} 条记录`,
+  });
+
+  return new NextResponse(buffer, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}

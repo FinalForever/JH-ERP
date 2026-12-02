@@ -1,0 +1,438 @@
+'use client';
+import { CspStyled } from '@/lib/csp-nonce';
+
+
+import React, { forwardRef, useLayoutEffect, useRef, useState } from 'react';
+import Image from 'next/image';
+import {
+  PrintElement,
+  PrintRenderContext,
+  PrintTemplateRecord,
+  ensureAllTableColumns,
+  calculateDynamicPrintFooterOffsetMm,
+  paginatePrintTemplate,
+  resolveVariables,
+  shouldMoveDynamicPrintFooterElement,
+} from '@/lib/print-template';
+import { fmtMoney, toChineseMoney } from '@/lib/types';
+
+interface PrintRendererProps {
+  template: PrintTemplateRecord;
+  context: PrintRenderContext;
+  showTractorHoles?: boolean;
+  scale?: number;
+  /** print: 严格按针打硬件边距输出；image: 微信导图专用，自动左右对称居中且隐藏定位孔 */
+  mode?: 'print' | 'hardware_print' | 'image';
+}
+
+export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
+  function PrintRenderer({ template, context, showTractorHoles = false, scale = 1, mode = 'print' }, ref) {
+    const sheets = paginatePrintTemplate(template, context.items);
+    const totalOrderAmount = context.items.reduce((s, i) => s + Number(i.amount || 0), 0);
+    const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
+    const tableMeasureRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+    const [measuredTableHeights, setMeasuredTableHeights] = useState<Record<number, number>>({});
+    useLayoutEffect(() => {
+      const next: Record<number, number> = {};
+      for (const sheet of sheets) {
+        const node = tableMeasureRefs.current.get(sheet.pageNo);
+        if (node && node.offsetHeight > 0) {
+          next[sheet.pageNo] = Math.round((node.offsetHeight * 25.4 / 96) * 100) / 100;
+        }
+      }
+      setMeasuredTableHeights((previous) => {
+        const keys = Object.keys(next);
+        if (keys.length === Object.keys(previous).length
+          && keys.every((key) => Math.abs((previous[Number(key)] || 0) - next[Number(key)]) < 0.01)) return previous;
+        return next;
+      });
+    }, [sheets, template.widthMm, template.heightMm, scale]);
+
+    // =========================================================================
+    // 真正生效的页边距坐标映射引擎：
+    // 将画布上所有元素的整体外包框 [designMinX, designMaxX] 严格映射到用户设定的
+    // 可打印区域 [marginLeft, widthMm - marginRight] 内，并按 marginTop 同步偏移 Y。
+    // 这样在 80 列针式打印机（如映美 630K，物理最大可打宽 ~203mm）上调大右边距/调小左边距时，
+    // 整张单据会整体左移并按比例收窄进可打印区，彻底杜绝右侧“单据编号/备注/签收人”被切！
+    // =========================================================================
+    const allEls = template.layoutJson?.elements || [];
+    const isImageMode = mode === 'image';
+    const isHardwarePrint = mode === 'hardware_print';
+    const isNeedlePaper = template.paperType === 'HALF' || template.paperType === 'FULL' || template.paperType === 'THIRD';
+
+    const rawLeft = Math.max(0, Number(template.marginLeft) || 0);
+    const rawRight = Math.max(0, Number(template.marginRight) || 0);
+    const safeTop = isImageMode ? 8 : Math.max(0, Number(template.marginTop) || 0);
+    const safeBottom = isImageMode ? 8 : Math.max(0, Number(template.marginBottom) || 0);
+
+    // 视觉预览与物理针打分离，彻底兼顾「预览居中美观」与「80列针打居中不切边」：
+    // 1. 针式连续纸（241mm）的左右 14mm 为定位孔撕边，用户设置的「左 5 / 右 5」即代表撕边内侧的居中留白：
+    //    - 视觉预览（mode="print"）：实际渲染在 [14 + 左, 241 - 14 - 右] 内，画面自然居中，绝不偏左别扭！
+    //    - 物理出纸（mode="hardware_print"）：80列针打驱动原点已在孔边内侧，自动映射为 [2 + (左-5), 241 - (42 + (右-5))]
+    //      （即默认左5/右5 -> 物理左2/右42，有效打印宽197mm，居中不切边；微调左/右仍按 1mm 精准偏移！）。
+    // 2. A4 / 80mm 小票 / 自定义纸张：预览与物理出纸均严格使用 rawLeft / rawRight，互不干扰。
+    let safeLeft = isImageMode ? 10 : rawLeft;
+    let safeRight = isImageMode ? 10 : rawRight;
+    if (!isImageMode && isNeedlePaper) {
+      if (isHardwarePrint) {
+        // 物理针打输出：以 左 5 / 右 5 为居中基准（等效物理 左 2 / 右 42），微调按 1mm 线性生效
+        safeLeft = Math.max(0, 2 + (rawLeft - 5));
+        safeRight = Math.max(0, 42 + (rawRight - 5));
+      } else {
+        // 视觉预览：以两侧 14mm 定位孔内侧为基准展示，左 5 / 右 5 自然居中
+        safeLeft = 14 + rawLeft;
+        safeRight = 14 + rawRight;
+      }
+    }
+
+    const printableW = Math.max(40, template.widthMm - safeLeft - safeRight);
+    const printableH = Math.max(40, template.heightMm - safeTop - safeBottom);
+
+    const designMinX = allEls.length > 0 ? Math.min(...allEls.map((e) => e.x)) : safeLeft;
+    const designMaxX = allEls.length > 0 ? Math.max(...allEls.map((e) => e.x + e.w)) : template.widthMm - safeRight;
+    const designMinY = allEls.length > 0 ? Math.min(...allEls.map((e) => e.y)) : safeTop;
+    const designMaxY = allEls.length > 0 ? Math.max(...allEls.map((e) => e.y + e.h)) : template.heightMm - safeBottom;
+    const designSpanX = Math.max(1, designMaxX - designMinX);
+    const designSpanY = Math.max(1, designMaxY - designMinY);
+
+    const scaleX = designSpanX > printableW ? printableW / designSpanX : 1;
+    const scaleY = designSpanY > printableH ? Math.max(0.85, printableH / designSpanY) : 1;
+    const renderedSpanX = designSpanX * scaleX;
+    const baseLeft = isImageMode
+      ? Math.max(safeLeft, (template.widthMm - renderedSpanX) / 2)
+      : safeLeft;
+
+    function mapRect(el: PrintElement) {
+      return {
+        x: Math.round((baseLeft + (el.x - designMinX) * scaleX) * 100) / 100,
+        y: Math.round(Math.max(0, safeTop + (el.y - designMinY) * scaleY) * 100) / 100,
+        w: Math.round(el.w * scaleX * 100) / 100,
+        h: el.h,
+      };
+    }
+
+    function renderElement(el: PrintElement, vars: Record<string, string>, yOffsetMm = 0) {
+      const rect = mapRect(el);
+      const baseStyle: React.CSSProperties = {
+        position: 'absolute',
+        left: `${rect.x}mm`,
+        top: `${rect.y + yOffsetMm}mm`,
+        width: `${rect.w}mm`,
+        height: `${rect.h}mm`,
+        boxSizing: 'border-box',
+        zIndex: el.zIndex ?? (el.type === 'table' ? 10 : 20),
+      };
+
+      if (el.type === 'rect') {
+        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, border: `${el.borderWidth || 1}px solid ${el.color || '#111827'}` }} />;
+      }
+      if (el.type === 'line_h') {
+        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, borderTop: `${el.borderWidth || 1}px solid ${el.color || '#111827'}`, height: '1px' }} />;
+      }
+      if (el.type === 'line_v') {
+        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, borderLeft: `${el.borderWidth || 1}px solid ${el.color || '#111827'}`, width: '1px' }} />;
+      }
+      if (el.type === 'image') {
+        let src = el.imageUrl || '';
+        if (src === '{{shop_logo}}') src = context.shopLogoUrl || '';
+        if (src === '{{shop_stamp}}') src = context.shopStampUrl || '';
+        if (!src) return null;
+        return (
+          <CspStyled as={Image}
+            key={el.id}
+            src={src}
+            alt=""
+            width={Math.max(1, Math.round(rect.w * 96 / 25.4))}
+            height={Math.max(1, Math.round(rect.h * 96 / 25.4))}
+            unoptimized
+            cssStyle={{ ...baseStyle, objectFit: 'contain', opacity: el.imageUrl === '{{shop_stamp}}' ? 0.85 : 1 }}
+          />
+        );
+      }
+      if (el.type === 'text') {
+        const text = resolveVariables(el.text || '', vars);
+        const scaledFontPt = Math.max(7, Math.round((el.fontSize || 9) * Math.min(1, scaleX + 0.04) * 10) / 10);
+        return (
+          <CspStyled as="div"
+            key={el.id}
+            cssStyle={{
+              ...baseStyle,
+              fontSize: `${scaledFontPt}pt`,
+              fontFamily: el.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+              fontWeight: el.bold ? 700 : 400,
+              textDecoration: el.underline ? 'underline' : 'none',
+              textAlign: el.align || 'left',
+              color: el.color || '#000000',
+              lineHeight: 1.3,
+              whiteSpace: 'pre-wrap',
+              overflow: 'hidden',
+            }}
+          >
+            {text}
+          </CspStyled>
+        );
+      }
+      return null;
+    }
+
+    return (
+      <>
+        <CspStyled as="div"
+          ref={ref}
+          id="erp-print-area"
+          className="inline-flex flex-col gap-4 bg-white"
+          cssStyle={scale !== 1 ? { transform: `scale(${scale})`, transformOrigin: 'top center' } : undefined}
+        >
+          {sheets.map((sheet) => {
+            const pageVars: Record<string, string> = {
+              ...context.variables,
+              page_no: String(sheet.pageNo),
+              page_total: String(sheet.totalPages),
+            };
+            const tableEl = sheet.tableElement;
+            const visibleColsRaw = ensureAllTableColumns(tableEl?.columns).filter((c) => c.visible);
+            const tableRect = tableEl ? mapRect(tableEl) : null;
+            const dynamicFooterOffset = tableEl
+              ? calculateDynamicPrintFooterOffsetMm(
+                  Boolean(tableEl.fixedRowsEnabled),
+                  tableEl.h,
+                  measuredTableHeights[sheet.pageNo]
+                )
+              : 0;
+            const totalColW = visibleColsRaw.reduce((s, c) => s + (c.widthMm || 15), 0) || 1;
+            const visibleCols = visibleColsRaw.map((c) => ({
+              ...c,
+              renderWidthPct: ((c.widthMm || 15) / totalColW) * 100,
+            }));
+
+            const cellBorder = tableEl?.showAllBorders === false ? 'none' : '1px solid #111';
+            const rowH = Math.max(4.5, Number(tableEl?.rowHeightMm) || 6.5);
+            const showTotalRow = tableEl
+              ? tableEl.showTotalRow !== false && (tableEl.showUpperTotal || tableEl.showTotalRow)
+              : false;
+
+            return (
+              <CspStyled as="div"
+                key={sheet.pageNo}
+                className={`erp-print-sheet relative bg-white text-black overflow-hidden ${isImageMode ? '' : 'shadow-sm border border-slate-300'}`}
+                cssStyle={{
+                  position: 'relative',
+                  display: 'block',
+                  overflow: 'hidden',
+                  backgroundColor: '#ffffff',
+                  color: '#000000',
+                  width: `${template.widthMm}mm`,
+                  height: `${template.heightMm}mm`,
+                }}
+              >
+                {showTractorHoles && !isImageMode && (template.paperType === 'HALF' || template.paperType === 'FULL' || template.paperType === 'THIRD') && (
+                  <>
+                    <CspStyled as="div"
+                      className="tractor-holes-deco pointer-events-none absolute top-0 bottom-0 left-0 border-r border-dashed border-slate-300 flex flex-col justify-between items-center py-3"
+                      cssStyle={{ width: '14mm' }}
+                    >
+                      {Array.from({ length: template.paperType === 'FULL' ? 20 : template.paperType === 'THIRD' ? 7 : 10 }).map((_, i) => (
+                        <span key={i} className="w-3 h-3 rounded-full bg-slate-200 border border-slate-300" />
+                      ))}
+                    </CspStyled>
+                    <CspStyled as="div"
+                      className="tractor-holes-deco pointer-events-none absolute top-0 bottom-0 right-0 border-l border-dashed border-slate-300 flex flex-col justify-between items-center py-3"
+                      cssStyle={{ width: '14mm' }}
+                    >
+                      {Array.from({ length: template.paperType === 'FULL' ? 20 : template.paperType === 'THIRD' ? 7 : 10 }).map((_, i) => (
+                        <span key={i} className="w-3 h-3 rounded-full bg-slate-200 border border-slate-300" />
+                      ))}
+                    </CspStyled>
+                  </>
+                )}
+
+                {sheet.headerElements.map((el) => renderElement(el, pageVars))}
+
+                {tableEl && tableRect && (
+                  <CspStyled as="div"
+                    ref={(node: HTMLDivElement | null) => {
+                      if (node) tableMeasureRefs.current.set(sheet.pageNo, node);
+                      else tableMeasureRefs.current.delete(sheet.pageNo);
+                    }}
+                    cssStyle={{
+                      position: 'absolute',
+                      left: `${tableRect.x}mm`,
+                      top: `${tableRect.y}mm`,
+                      width: `${tableRect.w}mm`,
+                      zIndex: tableEl.zIndex ?? 10,
+                      lineHeight: 1.2,
+                      fontSize: `${Math.max(7, Math.round((tableEl.fontSize || 8.5) * Math.min(1, scaleX + 0.04) * 10) / 10)}pt`,
+                      fontFamily: tableEl.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+                    }}
+                  >
+                    <CspStyled as="table" cssStyle={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+                      <thead>
+                        <CspStyled as="tr" cssStyle={{ height: `${rowH}mm` }}>
+                          {visibleCols.map((col) => (
+                            <CspStyled as="th"
+                              key={col.key}
+                              cssStyle={{
+                                width: `${col.renderWidthPct}%`,
+                                border: cellBorder,
+                                borderBottom: '1px solid #111',
+                                padding: '0 0.8mm',
+                                textAlign: col.align,
+                                fontWeight: 600,
+                                backgroundColor: 'rgba(248, 250, 252, 0.72)',
+                              }}
+                            >
+                              {col.label}
+                            </CspStyled>
+                          ))}
+                        </CspStyled>
+                      </thead>
+                      <tbody>
+                        {sheet.items.map((row) => (
+                          <CspStyled as="tr" key={row.lineNo} cssStyle={{ height: `${rowH}mm` }}>
+                            {visibleCols.map((col) => {
+                              if (col.key === 'image') {
+                                return (
+                                  <CspStyled as="td"
+                                    key={col.key}
+                                    cssStyle={{
+                                      border: cellBorder,
+                                      padding: '0.3mm',
+                                      textAlign: 'center',
+                                      verticalAlign: 'middle',
+                                    }}
+                                  >
+                                    {row.imageUrl ? (
+                                      <CspStyled as={Image}
+                                        src={row.imageUrl}
+                                        alt=""
+                                        width={1}
+                                        height={1}
+                                        unoptimized
+                                        cssStyle={{
+                                          width: 'auto',
+                                          height: 'auto',
+                                          maxHeight: `${Math.max(4, rowH - 1)}mm`,
+                                          maxWidth: '100%',
+                                          objectFit: 'contain',
+                                          display: 'inline-block',
+                                          verticalAlign: 'middle',
+                                        }}
+                                      />
+                                    ) : null}
+                                  </CspStyled>
+                                );
+                              }
+
+                              let val: string | number = '';
+                              if (col.key === 'lineNo') val = row.lineNo;
+                              else if (col.key === 'productName') val = row.productName;
+                              else if (col.key === 'spec') val = row.spec;
+                              else if (col.key === 'skuCode') val = row.skuCode;
+                              else if (col.key === 'barcode') val = row.barcode || '';
+                              else if (col.key === 'brand') val = row.brand || '';
+                              else if (col.key === 'category') val = row.category || '';
+                              else if (col.key === 'supplierName') val = row.supplierName || '';
+                              else if (col.key === 'weight') val = row.weight || '';
+                              else if (col.key === 'origin') val = row.origin || '';
+                              else if (col.key === 'taxCode') val = row.taxCode || '';
+                              else if (col.key === 'unit') val = row.unit;
+                              else if (col.key === 'qty') val = row.qty;
+                              else if (col.key === 'unitPrice') val = fmtMoney(row.unitPrice);
+                              else if (col.key === 'discountPercent') val = `${row.discountPercent ?? 100}%`;
+                              else if (col.key === 'amount') val = fmtMoney(row.amount);
+                              else if (col.key === 'remark') val = row.remark;
+                              else if (col.key.startsWith('custom_')) val = row.customAttrs?.[col.key.slice(7)] || '';
+
+                              return (
+                                <CspStyled as="td"
+                                  key={col.key}
+                                  cssStyle={{
+                                    border: cellBorder,
+                                    padding: '0 0.8mm',
+                                    textAlign: col.align,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {val}
+                                </CspStyled>
+                              );
+                            })}
+                          </CspStyled>
+                        ))}
+
+                        {Array.from({ length: sheet.emptyPadCount }).map((_, padIdx) => (
+                          <CspStyled as="tr" key={`pad_${padIdx}`} cssStyle={{ height: `${rowH}mm` }}>
+                            {visibleCols.map((col) => (
+                              <CspStyled as="td" key={col.key} cssStyle={{ border: cellBorder, padding: '0.4mm 0.8mm' }}>
+                                &nbsp;
+                              </CspStyled>
+                            ))}
+                          </CspStyled>
+                        ))}
+
+                        {(() => {
+                          const amtIdx = visibleCols.findIndex((c) => c.key === 'amount');
+                          const targetIdx = amtIdx >= 0 ? amtIdx : Math.max(0, visibleCols.length - 1);
+                          const leftSpan = Math.max(1, targetIdx);
+                          const rightSpan = Math.max(0, visibleCols.length - 1 - targetIdx);
+                          return (
+                            <>
+                              {tableEl.showPageSubtotal && (
+                                <CspStyled as="tr" cssStyle={{ height: `${rowH}mm`, fontWeight: 600 }}>
+                                  <CspStyled as="td"
+                                    colSpan={leftSpan}
+                                    cssStyle={{ border: cellBorder, padding: '0 1.2mm', textAlign: 'left' }}
+                                  >
+                                    本页小计{tableEl.showSubtotalQty ? `（数量：${sheet.pageQtySubtotal}）` : ''}
+                                  </CspStyled>
+                                  <CspStyled as="td" cssStyle={{ border: cellBorder, padding: '0 0.8mm', textAlign: 'right' }}>
+                                    ¥{fmtMoney(sheet.pageSubtotal)}
+                                  </CspStyled>
+                                  {rightSpan > 0 && (
+                                    <CspStyled as="td" colSpan={rightSpan} cssStyle={{ border: cellBorder, padding: '0 0.8mm' }} />
+                                  )}
+                                </CspStyled>
+                              )}
+
+                              {showTotalRow && (
+                                <CspStyled as="tr" cssStyle={{ height: `${rowH}mm`, fontWeight: 700 }}>
+                                  <CspStyled as="td"
+                                    colSpan={leftSpan}
+                                    cssStyle={{ border: cellBorder, padding: '0 1.2mm', textAlign: 'left' }}
+                                  >
+                                    {tableEl.showUpperTotal
+                                      ? `合计（金额大写）：${pageVars.amount_upper || toChineseMoney(totalOrderAmount)}`
+                                      : '合计'}
+                                    {tableEl.showSubtotalQty ? `（总数量：${totalOrderQty}）` : ''}
+                                  </CspStyled>
+                                  <CspStyled as="td" cssStyle={{ border: cellBorder, padding: '0 0.8mm', textAlign: 'right' }}>
+                                    ¥{pageVars.receivable_amount || fmtMoney(totalOrderAmount)}
+                                  </CspStyled>
+                                  {rightSpan > 0 && (
+                                    <CspStyled as="td" colSpan={rightSpan} cssStyle={{ border: cellBorder, padding: '0 0.8mm' }} />
+                                  )}
+                                </CspStyled>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </tbody>
+                    </CspStyled>
+                  </CspStyled>
+                )}
+
+                {sheet.footerElements.map((el) => renderElement(
+                  el,
+                  pageVars,
+                  shouldMoveDynamicPrintFooterElement(el, Boolean(tableEl?.fixedRowsEnabled)) ? dynamicFooterOffset : 0
+                ))}
+              </CspStyled>
+            );
+          })}
+        </CspStyled>
+      </>
+    );
+  }
+);

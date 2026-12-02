@@ -1,0 +1,1163 @@
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.14）
+
+> 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
+
+## 1. 项目定位与永久红线
+
+* **产品名称**：**嘉恒进销存**（项目目录、容器前缀、文档与包名统一为 `JH-ERP` / `jh-erp`，数据库默认名为 `jh_erp`；全项目严禁出现任何第三方竞品名称）。
+
+* **核心定位**：自托管、PC（浏览器 + Windows Electron 客户端）与移动端（PWA + iOS/iPadOS Capacitor 客户端）自适应的中文进销存系统，专为**批发贸易、老客历史报价记忆、赊销挂账、80 列针式打印机套打与多主账号独立隔离**深度优化。
+
+* **【永久禁止项】任何二次开发均不得引入**：
+
+  * 严禁开发：商城、云店、门店收银台（POS）、应用中心、以及任何 AI 功能。
+
+  * 严禁引入：重型 ERP 多级审批流、生产制造 BOM、复杂复式会计凭证。
+
+## 2. 技术栈与核心开发参数
+
+| 维度 | 技术栈 / 版本 | 关键参数与配置说明 | 
+| ----- | ----- | ----- | 
+| 全栈框架 | Next.js `16.4.6` (App Router) + React `19.3.1` + TypeScript JS `6.0.3` / TypeScript 7 原生检查器 `7.0.2`（lockfile 版本） | Node.js `24` / npm `11.19.1`；`output: 'standalone'`，`poweredByHeader: false`，Tailwind CSS `4.3.5` | 
+| 数据库与 ORM | PostgreSQL `18.7` + Prisma `7.10.1`（`@prisma/adapter-pg` + `pg`） | `DECIMAL(12, 2)` 金额精度；PG18 卷挂载 `/var/lib/postgresql`；仅 Docker 内网通信，**严禁映射 5432 端口到宿主机** | 
+| 多主账号隔离 | **PostgreSQL Schema-per-Tenant** + Node.js `AsyncLocalStorage` + 每 schema 一个 Prisma 连接池 | 初始主账套在 `public` Schema；每个新主账号自动建独立 Schema `jh_t_<slug>_<hex6>`；池 max 随单进程预算动态收缩：public `min(10,max(1,floor(budget/2)))`，每租户 `min(5,max(1,budget-publicMax))`；默认预算 40 时池上限仍为 10/5；预算 2 时两池各 max 1，租户并行列表查询在池内排队；所有池共用 FIFO 许可闸门，空闲连接 1 秒回收；获准后 socket 建连超时 20 秒；许可等待 deadline 默认 15 秒（`PG_CONNECTION_WAIT_TIMEOUT_MS`，可配置 100–19999ms），超时/取消从 FIFO 队列移除；多 app 实例须将预算相加并为备份/运维连接留余量 | 
+| 认证与会话 | `bcryptjs` (12 轮) + `jose` (HS256 JWT HttpOnly Cookie) + `otplib` + `qrcode` | 账套登录 Cookie `erp_session`（12h）；平台超管使用浏览器会话 Cookie，页面离开时 best-effort 撤销对应服务端会话；连续失败 5 次锁 15 分钟 | 
+| 应用层加密 | Node.js 原生 `crypto` **AES-256-GCM**（Prisma `$extends` 拦截器） | 密文前缀 `enc:v1:<iv>:<tag>:<cipher>`；加密密钥以不可逆指纹绑定并在 app/seed 启动校验，错钥 fail-closed；透明加密用户 TOTP/电话、客户/供应商隐私字段及销售收货信息 | 
+| Web 安全防护 | `src/proxy.ts` + `src/lib/csp-policy.ts` + `next.config.ts` | 请求级随机 nonce CSP；`script-src` 不含 `'unsafe-inline'`；主策略与 PDF 策略均设 `style-src-attr 'none'`，动态样式经白名单转 nonce stylesheet class；另含 CSRF、限流、`no-store`、HSTS 与安全响应头 | 
+| 真实矢量 PDF | 服务端 Alpine `chromium` + `font-noto-cjk`；Windows 端 Electron `printToPDF` | 真正可选/可复制中文矢量 PDF，精确 `@page { size: Wmm Hmm; margin: 0; }`，自动内联 `/api/uploads/` 本地图片 | 
+| 打印与导图 | Pointer Events + `PrintRenderer` + `html-to-image` | 1:1 mm 毫米级画布、2mm 磁吸网格、固定行数/行高分页；编辑器拖动/缩放由 pointer events 驱动，打印与导图样式走 nonce stylesheet/class | 
+| Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
+| Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与目录选择保存 PNG | 
+| iOS/iPadOS 客户端 | Capacitor `9` + WKWebView（Bundle ID `com.jherp.mobile`） | App 内置静态 UI，服务器仅提供 API；Node.js `24`、iOS `16+`；扫码、系统分享与 AirPrint 经原生桥接；当前 CI 只生成未签名 IPA | 
+| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；默认保留 30 天，可选同步 S3/WebDAV | 
+
+## 3. 全量环境变量参数清单（`.env`）
+
+| 变量名 | 默认值 / 格式 | 作用与注意事项 | 
+| ----- | ----- | ----- | 
+| `APP_PORT` | `3000` | 应用对外映射端口 | 
+| `TZ` | `Asia/Shanghai` | app/backup 使用本地展示与定时备份时区；PostgreSQL 会话固定 UTC，统一无时区 Prisma `DateTime` 与 SQL `now()` | 
+| `POSTGRES_USER` | `erp_user` | PostgreSQL 用户名 | 
+| `POSTGRES_PASSWORD` | 32 位以上强随机口令 | PostgreSQL 密码；Compose 入口使用 URL API 编码，可用特殊字符（`.env` 中含 `$`、`#` 或空格时用单引号包围） | 
+| `POSTGRES_DB` | `jh_erp` | 数据库名（内含各主账号独立 Schema） | 
+| `DATABASE_URL` | Compose 启动入口从 `POSTGRES_*` 构造；纯 Docker 手动提供 | Prisma 连接字符串；纯 Docker 方式的用户名/密码需先做 URL 百分号编码 | 
+| `PG_CONNECTION_BUDGET` | `40`（1–90） | 单个 app 进程中所有 Schema 池共享的 PostgreSQL 物理连接上限；多 app 实例预算相加不得挤占数据库运维余量 |
+| `PG_CONNECTION_WAIT_TIMEOUT_MS` | `15000`（100–19999ms） | FIFO 连接许可最大排队时间；超时/取消均退出队列并返回明确错误码 | 
+| `JWT_SECRET` | `openssl rand -hex 32` | JWT 会话与提权 Cookie 签名密钥 | 
+| `DATA_ENCRYPTION_KEY` | `openssl rand -hex 32` | **AES-256-GCM 敏感字段独立加密密钥**；上线前定好并离线备份，切勿随意更换，勿含空格或 `$`；留空时自动从 `JWT_SECRET` 派生 | 
+| `COOKIE_SECURE` | `auto`（默认）/ `true` / `false` | v1.37：`auto` 跟随本次请求是否 HTTPS 决定 Secure | 
+| `HTTP_ALLOWED_CIDRS` | `192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8` | v1.37：允许明文 http 的来源网段白名单，其余 http 整站 403 | 
+| `PROXY_SHARED_SECRET` | `openssl rand -hex 24` | v1.37：frpc https2http / NAS 本机反代附带的 `X-JH-Proxy-Secret`，匹配才视为 HTTPS | 
+| `HTTP_ACCESS_GUARD` | `on` | v1.37：访问守卫总开关，仅排障时 `off` | 
+| `BACKUP_ENCRYPTION_KEY` | `openssl rand -hex 32` | 定时备份文件加密与 HMAC 完整性校验口令；必须与密文及 `.mac` sidecar 一起保管 | 
+| `BACKUP_RETENTION_DAYS` | `30` | 本地加密备份保留天数 | 
+| `BACKUP_CRON` | `0 3 * * *` | 每日定时备份时间 | 
+| `RCLONE_REMOTE` | 留空 `""` | 留空仅本地备份；填远程路径则同步异地 S3/WebDAV | 
+| `IP2REGION_DB_DIR` | `/app/geoip` | 可选离线登录地点数据库目录；Compose 将宿主机 `./geoip` 只读挂载到该路径。xdb 不随源码包或 Docker 构建上下文分发 | 
+
+## 4. 关键开发红线与历史踩坑记录（切勿回退！）
+
+1. **PostgreSQL `$queryRaw` 显式类型转换**：`src/lib/sequence.ts` 中传入 `$queryRaw` 的 JS `number` 会被 Prisma 绑定为 `bigint`，`SUBSTRING(... FROM ${startPos}::int)` 等位置必须保留显式 `::int` 强转，否则会报 `ERROR 42883: function pg_catalog.substring(text, bigint) does not exist`。
+
+2. **严禁在打印样式里写 `@page { size: 241mm 139mm; }`**（仅在服务端导出 PDF 时用）：打印时 Chromium 看到 `宽 > 高` 会强制自动旋转 90°，导致 80 列针打（如映美 FP-630KII Pro）出纸方向错误；Electron 打印通过 `pageSize` 微米 + `landscape: false` 直发驱动。
+
+3. **导出记录双目录容错**：宿主机 bind-mount 的 `./uploads` 若属主非容器 UID `1001`，写入会报 `EACCES`；`src/app/api/export/excel/route.ts` 优先写 `${UPLOAD_DIR}/exports/${schema}`，失败自动降级写 `${os.tmpdir()}/jh-erp-exports/${schema}`，查询与下载同时扫描两目录。
+
+4. **严格 TypeScript 检查**：`next build` 会执行完整 `tsc`，严禁写未标注类型的 `const arr = []`，必须写明确类型如 `const arr: Array<...> = []`。
+
+5. **Docker Runner 与 Electron 打包约束**：
+
+   * `Dockerfile` 的 `runner` 阶段必须拷贝完整 `node_modules`（Prisma 6 CLI 依赖 `effect` 等传递依赖），并安装 `chromium font-noto-cjk` 以支持真实矢量 PDF 导出。
+
+   * `desktop/package.json` 必须保留 `"signAndEditExecutable": false`，且 `artifactName` 不可用 `${target}` 宏；所有 `.bat` 文件必须保持 CRLF 行尾。
+
+6. **业务铁律**：
+
+   * **零售客户默认不能欠账**：前后端双重强制，选中 `isDefaultWalkIn` 客户开销售单时自动 `receivedAmount = receivableAmount`、`unpaidAmount = 0`；批发客户（`isDefaultWholesale`）正常支持赊销欠账。
+
+   * **新商品延迟建档**：开单输入未建档商品仅显示红色 `新` 标，仅在保存单据时于同一事务中建档。
+
+   * **客户导入忽略历史欠款列**：欠款严格按库内实际单据计算（支持 `/api/customers/recalc-debt` 一键校准）。
+
+   * **员工敏感字段脱敏**：所有商品、单据、分析 API 必须经 `serializeForRole()` 处理；按字段权限返回敏感数据时传入 `auth.user.permissions`，未传权限表时员工敏感字段默认隐藏。
+
+## 5. 项目主要文件职责详解
+
+### 5.1 根目录部署、构建与文档文件（12 个）
+
+| 文件路径 | 具体作用与开发细节 | 
+| ----- | ----- | 
+| `package.json` | 定义项目包名 `jh-erp`、依赖与构建/数据库脚本；`allowScripts` 以精确包名与版本授权必需安装脚本。锁文件决定实际安装版本。 | 
+| `.npmrc` | `strict-allow-scripts=true`：未进入 `package.json` 精确版本授权清单的依赖安装脚本会被 npm 11 阻止。 | 
+| `next.config.ts` | 开启 `output: 'standalone'` 与 `poweredByHeader: false`，设置 HSTS、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy` 等安全响应头；CSP 不在此静态配置。 | 
+| `tsconfig.json` | TypeScript 严格模式配置与 `@/*` -> `./src/*` 路径别名。 | 
+| `tailwind.config.ts` | Tailwind CSS 主题配置（定义 `brand` 品牌青蓝色系与扫描路径）。 | 
+| `postcss.config.js` | PostCSS 插件配置（`tailwindcss` + `autoprefixer`）。 | 
+| `Dockerfile` | 三阶段构建：Node `24-alpine`，固定 npm `11.19.1` 并复制 `.npmrc`；`deps` 执行受严格授权控制的 `npm ci`，`builder` 执行 Prisma/Next 构建，`runner` 安装 `openssl tzdata chromium font-noto-cjk` 并以非 root `nextjs(1001)` 运行。 | 
+| `docker-entrypoint.sh` | 容器启动入口脚本：用 `node ./node_modules/prisma/build/index.js db push` 同步表结构，按 `RUN_SEED_ON_BOOT` 幂等运行 `seed.cjs`，最后启动 `node server.js`。 | 
+| `docker-compose.yml` | 编排 `jh-erp-app`、`jh-erp-db`（内网隔离，不映射 5432）、`jh-erp-backup` 三容器，注入 `DATA_ENCRYPTION_KEY`、`TZ=Asia/Shanghai`、`no-new-privileges:true`。 | 
+| `.env.example` | 全部环境变量配置模板与安全填写说明。 | 
+| `.gitattributes` | 强制锁定 `*.bat` 为 CRLF、`*.sh`/`*.ts` 为 LF，防止 Windows 批处理乱码。 | 
+| `启动嘉恒进销存-Windows客户端.bat` | 免编译 Windows 快捷启动器（纯 CRLF），调用本机 Edge/Chrome `--app` 模式无地址栏运行系统。 | 
+| `README.md` / `INSTALL.md` / `AI-AGENT-HANDOFF.md` | 项目概览、通用 Docker & Docker Compose 全参数部署指南、本 AI 交接文档。 | 
+
+### 5.2 加密备份容器与 Windows Electron 桌面端（11 个）
+
+| 文件路径 | 具体作用与开发细节 | 
+| ----- | ----- | 
+| `backup/Dockerfile` | 基于 `alpine:3.20` 安装 `postgresql16-client`、`openssl`、`rclone`、`tzdata`，通过 `crond` 按 `BACKUP_CRON` 定时执行备份。 | 
+| `backup/backup.sh` | 执行 `pg_dump`（全库含所有租户 Schema）-> `gzip` -> `openssl enc -aes-256-cbc -pbkdf2`，为密文生成 HMAC-SHA256 `.mac` sidecar，密文最后发布；自动清理超期本地备份，若配置了 `RCLONE_REMOTE` 则同步云端。 | 
+| `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 | 
+| `backup/rclone.conf.example` | S3/WebDAV 云端异地备份配置示例（首次部署复制为 `rclone.conf` 占位即可）。 | 
+| `desktop/package.json` | Electron 33 应用配置（`appId: com.jherp.desktop`，`productName: 嘉恒进销存`，`signAndEditExecutable: false` 绕过非管理员软链权限错误，分别输出 NSIS 安装包与 Portable 免安装版）。 | 
+| `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制 PNG (`copy-image-png`)、原生目录选择保存 PNG (`save-image-png`)。 | 
+| `desktop/trusted-sender.js` | Electron sender 来源校验：使用 `fileURLToPath()` 正确解析 Windows 盘符 URL，按平台路径规则比对唯一配置文件，并仅允许主框架调用 IPC。 | 
+| `desktop/navigation.js` | Electron 服务器导航超时保护：远端页面加载超过指定时间时停止导航并回到本地配置页；调用方可标记旧导航无效，避免过期计时器覆盖当前页面。 | 
+| `desktop/printer-profiles.js` | Electron 本机打印机分配配置白名单、旧数据归一化与打印机名称校验；配置仅写入本机 `electron-store`，不会同步到租户服务器。 | 
+| `desktop/preload.js` | 安全上下文隔离桥接，向渲染进程暴露 `window.erpDesktop`（`getServerUrl`、`saveServerUrl`、`getPrinters`、`printHtml`、`exportPdf`、`copyImagePng`、`saveImagePng`）。 | 
+| `desktop/setup.html` | 首次启动或切换服务器地址的引导配置页；使用通用服务器访问地址文案，并提供受信任 IPC 的“退出客户端”按钮。 | 
+| `desktop/打包Windows安装包.bat` | 纯 ASCII + CRLF 的 Windows 一键打包脚本（自动配置 npmmirror 镜像加速打包）。 | 
+
+### 5.3 数据库模型、种子脚本与 PWA 静态资源（5 个）
+
+| 文件路径 | 具体作用与开发细节 | 
+| ----- | ----- | 
+| `prisma/schema.prisma` | 完整 PostgreSQL 18 数据模型：平台表（`Tenant`、`PlatformSetting`）、账号权限表（`User`、`RoleDefinition`、`LoginAttempt`、`AuditLog`）、配置与序列（`SystemSetting`、`DocSequence`、`PrintTemplate`）、业务表（`Product`、`ProductVariant`、`Customer`、`CustomerPrice`、`Supplier`、`FundAccount`、`SalesOrder`、`SalesOrderItem`、`PurchaseOrder`、`PurchaseOrderItem`、`InventoryLog`、`StocktakeOrder`、`StocktakeItem`、`FundFlow`、`PaymentAllocation`）。 | 
+| `prisma/seed.ts` | 幂等初始化脚本：创建默认 `SystemSetting`、`admin` 与 `sales01` 账号、4 个资金账户、默认「零售客户」与示例客户/商品/供应商、内置二等分与 A4 打印模板。 | 
+| `public/manifest.json` | PWA 应用清单（名称「嘉恒进销存」、standalone 显示模式、主题色）。 | 
+| `public/sw.js` | 轻量 Service Worker（缓存名 `jh-erp-v1`，支持移动端添加到主屏幕）。 | 
+| `public/icon.svg` | 应用矢量图标。 | 
+
+### 5.4 核心工具库 `src/lib/`（主要文件）
+
+| 文件路径 | 具体作用与开发细节 | 
+| ----- | ----- | 
+| `src/lib/prisma.ts` | **多租户核心路由层**：基于 `AsyncLocalStorage` 维护当前请求的 `tenantSchema`，维护 `Map<schema, PrismaClient>` 连接池；每池使用固定 `search_path`，并把外部 `pg.Pool` 生命周期交给 Prisma adapter；暴露 `publicPrisma`（固定查 `public` 平台表）和 `prisma` Proxy（自动路由到当前主账号专属 Schema），并在 `$extends` 中挂载 AES-256-GCM 透明加解密拦截器。 | 
+| `src/lib/pg-connection-budget.ts` | 单 Node 进程级 FIFO 连接许可闸门；自定义 `pg.Client` 在打开 PostgreSQL socket 前取得许可、socket 关闭时归还；预算默认 40、允许 1–90；等待 deadline 默认 15000ms、允许 100–19999ms，超时/取消分别以 `PG_CONNECTION_BUDGET_TIMEOUT` / `PG_CONNECTION_BUDGET_CANCELLED` 结束并移除排队项；`getPgPoolMax()` 按预算分配 public/租户池上限。 | 
+| `src/lib/crypto-field.ts` | **AES-256-GCM 敏感字段加解密引擎**：从 `DATA_ENCRYPTION_KEY`（降级 `JWT_SECRET`）派生并缓存 32 字节密钥，提供 `encryptWriteData()`（按模型白名单加密写入）与 `decryptResultDeep()`（递归解密所有 `enc:v1:` 字符串，自动跳过 Date/Buffer/Decimal，兼容明文老数据）。 | 
+| `src/lib/tenant.ts` | **多主账号自动化建库引擎**：`ensurePlatformBootstrap()` 同步平台主账套与注册开关；`findTenantByAccount()` 按主账号/邮箱定位 Schema；`provisionTenantAccount()` 执行 `CREATE SCHEMA` + `prisma db push` + 种子初始化（角色/管理员/账户/零售客户/打印模板），失败自动 `DROP SCHEMA CASCADE` 回滚；`dropTenantSchema()` 彻底销毁子账套。 | 
+| `src/lib/auth.ts` | JWT 签发与校验（`erp_session` 12h、`erp_elevated` 15m、系统初始化专用 HttpOnly Cookie 60s）；防爆破锁定、TOTP、会话版本校验，以及页面授权刷新时的实时管理员复核；提供 `requireSystemInitAccess()` 等鉴权入口。 | 
+| `src/lib/ip-location.ts` | 使用 `ip2region.js` 本地文件版 Searcher，按可信 IP 规范化/识别 v4/v6 并过滤私网、保留网段；验证数据库族别后缓存 searcher。缺库、错库或查询异常均回退“未定位”，不信任客户端地点头，也不把查询故障转成认证失败。 | 
+| `src/lib/permissions.ts` | 8 大功能模块三级联动权限树 (`PERMISSION_MODULES`)、3 组敏感数据权限 (`SENSITIVE_PERMISSIONS`)、4 个内置预设角色（管理员/销售/仓管/财务）及菜单可见性判断 `hasModuleAccess()`。 | 
+| `src/lib/security.ts` | `serializeForRole(data, role, permissions)`：递归解密并将 Prisma `Decimal` 转为 `number`；按敏感权限剔除员工无权查看的进货/成本/毛利、客户电话/联系人/地址/备注、欠款/授信、应收、账户余额及配送信息等字段。 | 
+| `src/lib/sequence.ts` | `generateDocNo(tx, prefix, date)`：在事务中结合 `doc_sequences` 与目标业务表当日最大流水号做 `GREATEST(...) + 1`（带 `::int` 显式转换），彻底防撞号。 | 
+| `src/lib/money.ts` | `round2()`、`applyRoundingRule()`（不抹零/抹分/抹角/四舍五入到元）、`calcPaymentStatus()`、`parsePagination()`（强制后端分页 20/50/100）。 | 
+| `src/lib/pinyin.ts` | 基于 `pinyin-pro` 生成中文拼音首字母简拼，用于商品/客户/供应商极速搜索。 | 
+| `src/lib/upload.ts` | 真实 **Magic Bytes** 文件格式校验（仅放行 JPG/PNG/WEBP/PDF，≤10MB，最多 5 个）、UUID 重命名与 `isSafeUploadFilename()` 路径穿越防护；新上传文件记录租户内上传者 sidecar，仅允许上传者在 12 小时内预览未关联附件。 | 
+| `src/lib/upload-access.ts` | 图片/PDF 附件资源级读取授权：根据当前租户 Schema 中的实际业务引用，检查商品/规格、销售单、进货单、资金流水、系统设置或打印模板对应权限；查询失败默认拒绝，不根据客户端传入的 scope 授权。 | 
+| `src/lib/image-variants.ts` / `image-variant-constants.ts` / `image-variant-url.ts` | Sharp 服务端图片变体生成、尺寸白名单、Accept 协商 AVIF/WebP、按租户/源文件/尺寸/格式隔离缓存，以及仅为本地上传资源创建受控变体 URL；不转换二维码、外部 URL 与打印画布。 | 
+| `src/lib/audit.ts` | `writeAuditLog()`：统一向当前租户 `audit_logs` 写入操作人、IP、动作与变动摘要。 | 
+| `src/lib/print-template.ts` | 打印模板数据结构、18 项标准商品列 + 自定义商品属性列定义 (`DEFAULT_TABLE_COLUMNS` / `ensureAllTableColumns`)、内置二等分 (241×139mm) 与 A4 (210×297mm) 布局、固定行数/行高精确毫米分页引擎 (`paginatePrintTemplate`)。 | 
+| `src/lib/sales-grid-prefs.ts` | 销售开单页与查看销售单页共享的列显隐、列前后顺序、鼠标拖动列宽配置（持久化于 `localStorage`，并通过自定义事件实时跨标签同步）。 | 
+| `src/lib/product-stock-validation.ts` / `src/lib/sales-variant-picker.ts` | 共用负库存策略、显式库存参数有限数值归一化，以及销售多规格选项上下键边界移动。 | 
+| `src/lib/workspace-tabs.ts` | 子标签去重与来源排序：已有子标签重开时移到来源后，首页保持固定在首位。 | 
+| `src/lib/export-pdf.ts` | 调用 `POST /api/export/pdf` 获取服务端 Chromium 生成的真实矢量 PDF，并在现代浏览器中拉起 `showSaveFilePicker` 目录选择保存（不支持时自动回退下载）。 | 
+| `src/lib/share-image.ts` | 2 倍高清白底 PNG 渲染：`copyElementPngToClipboard()`（直接写入系统剪贴板 Ctrl+V 粘贴微信）与 `saveElementPngToFile()`（支持 `showSaveFilePicker` 选目录保存 PNG）。 | 
+| `src/lib/types.ts` | 全站共享 TypeScript 类型（`CurrentUser`、`SystemSettings`、`ProductItem`、`CustomerItem`、`SalesOrderRow`、`ProductFieldConfig`）及金额格式化 `fmtMoney()`、中文大写金额 `toChineseMoney()`。 | 
+
+### 5.5 路由中间件与前端入口页面 `src/app/`（5 个）
+
+| 文件路径 | 具体作用与开发细节 | 
+| ----- | ----- | 
+| `src/middleware.ts` | 全局请求拦截器：生成每请求 CSP nonce，连同 CSP 与 `x-nonce` 转发给 Next.js，并给直接响应加 CSP；执行 CSRF、内存限流、会话校验及 API `no-store`。 | 
+| `src/app/layout.tsx` | 强制动态渲染的根布局（读取请求 headers 以供 nonce CSP 注入；标题「嘉恒进销存」、引入 `globals.css` 与 `PwaRegister`）。 | 
+| `src/app/globals.css` | 全局基础样式、16px 根字号（配合动态等比缩放）与打印辅助规则。 | 
+| `src/app/page.tsx` | SSR 首页入口：调用 `getCurrentUser()`（未登录跳转 `/login`），读取当前租户 `SystemSetting`，渲染 `<ErpWorkspace />`。 | 
+| `src/app/login/page.tsx` | 三行多用户登录页（主账号/邮箱 + 员工用户名 + 密码 + 2FA 弹窗）；自动查询 `GET /api/tenants/register`，仅当超级管理员开放注册时显示「注册新主账号」表单（支持邀请码）。 | 
+
+### 5.6 全部 REST API 路由 `src/app/api/`（40 个）
+
+| 路由分组 | 文件路径 | 具体作用与开发细节 | 
+| ----- | ----- | ----- | 
+| **认证与二次验证** | `auth/login/route.ts` | 三行登录验证：防爆破检查 -> `findTenantByAccount` 定位租户 Schema -> `enterTenantSchema` -> 验密与 2FA -> 签发绑定 `tenantSchema` 的 `erp_session` Cookie；成功及触发锁定的通知从访问守卫取得可信 IP 并以本地 ip2region 数据库查询地点。 | 
+|  | `auth/logout/route.ts` | 清除 `erp_session` 与 `erp_elevated` Cookie。 | 
+|  | `auth/me/route.ts` | 返回当前登录用户信息、角色标签与权限集合。 | 
+|  | `auth/2fa/route.ts` | 生成 TOTP 密钥与二维码、验证 6 位动态口令开启或关闭 2FA。 | 
+|  | `auth/reauth/route.ts` | `GET` 查询是否已完成二次验证与是否开启 2FA；`POST` 校验管理员密码 + 2FA 并签发 15 分钟 `erp_elevated` Cookie。 | 
+| **多主账号管理** | `tenants/route.ts` | 仅 `requireElevatedSuperAdmin()` 可调用：`GET` 查全部主账号与注册开关；`POST` 手动建新主账号与独立 Schema；`PATCH` 开关自主注册/改邀请码/停启用主账号；`DELETE` 销毁非主租户及其 Schema。 | 
+|  | `tenants/register/route.ts` | 公开接口：`GET` 返回是否开放注册与是否需邀请码；`POST` 仅在开关开启且邀请码匹配时创建新主账号及独立 Schema。 | 
+| **员工与角色** | `users/route.ts` | `?options=1` 供开单页查业务员列表；其余 `GET/POST/PATCH/DELETE` 均需 `requireElevatedAdmin()`，管理员工账号、手机号、邮箱、绑定角色、重置密码与停用/删除。 | 
+|  | `roles/route.ts` | 需 `requireElevatedAdmin()`：自动初始化 4 个内置角色，支持自定义角色增改删与权限矩阵保存，并同步更新绑定用户的 `roleLabel`/`role`。 | 
+| **商品与查价** | `products/route.ts` | 商品分页查询（名称/简拼/货号/条码/低库存筛选，支持按客户带出历史价）与新建商品（含扩展字段、自定义属性、多单位、初始库存流水）。 | 
+|  | `products/[id]/route.ts` | 单个商品详情、编辑（支持直接改库存并自动补写 `STOCKTAKE` 流水）、软删除（`isActive: false`）。 | 
+|  | `products/quick-price/route.ts` | 顶部「快速查价」接口：返回商品档案价、客户上次成交价与历史最高/最低价。 | 
+|  | `products/import/route.ts` | 兼容 3 行合并表头模板与 38 列导出表的高速 Excel 导入（内存按 \`name | 
+| **客户与核销** | `customers/route.ts` | 客户分页查询（自动同步默认零售客户与默认批发客户，按欠款/默认排序）与新增客户（支持自定义账期 `paymentTerms`）。 | 
+|  | `customers/[id]/route.ts` | 客户详情与未结清欠款单列表、编辑客户档案（含自定义账期）、设置客户专属价、软删除（保护默认零售/批发客户）。 | 
+|  | `customers/[id]/collect/route.ts` | 客户收款核销：事务内加行锁，支持指定单据或按日期 FIFO 自动核销欠款单，扣减客户欠款、增加资金账户余额并写 `FundFlow` 与 `PaymentAllocation`。 | 
+|  | `customers/[id]/statement/route.ts` | 生成指定日期区间的客户往来欠款对账单数据。 | 
+|  | `customers/import/route.ts` | 兼容 2 行合并表头与单行表头的客户 Excel 导入（严格忽略导入文件中的欠款列）。 | 
+|  | `customers/recalc-debt/route.ts` | 按数据库内实际有效的未结清销售单/退货单，一键重算并校准全部客户累计欠款。 | 
+| **销售单** | `sales/route.ts` | `GET` 支持 `?facets=1`（业务员/制单人下拉）、全套 3 行高级条件查询、CSV 导出与汇总统计；`POST` 事务内加行锁开单（自动建档新商品、强制零售客户全款不可欠账、扣库存、更新客户报价与欠款、写资金流水）。 | 
+|  | `sales/[id]/route.ts` | 单据详情、`PUT` 改单（事务内先精确回滚原单库存/欠款/收款再应用新单）、`PATCH` 标记开票/打印或作废回滚。 | 
+|  | `sales/import/route.ts` | 按单据编号自动合并跨行商品明细的历史销售单 Excel 导入，自动建档缺失客户/商品并学习历史成交价。 | 
+| **进货与供应商** | `purchases/route.ts` | 进货单分页查询；`POST` 多行进货入库（事务内行锁加库存、重算移动加权成本与最新进货价、记应付欠款与随单付款流水）。 | 
+|  | `suppliers/route.ts` | 供应商完整 CRUD（分页查询+累计应付汇总、新增、编辑、欠款为 0 时软删除）。 | 
+| **库存、资金与分析** | `inventory/route.ts` | 库存流水查询与盘点调账（生成 `StocktakeOrder` + 写 `InventoryLog`）。 | 
+|  | `finance/route.ts` | 资金账户列表与资金流水查询、新增其他收支记录与账户余额变动。 | 
+|  | `dashboard/route.ts` | 首页今日/本月核心指标、待收欠款 Top 客户与低库存预警汇总。 | 
+|  | `analytics/route.ts` | 经营分析报表（销售趋势、热销商品排行、客户贡献排行；员工角色自动脱敏毛利）。 | 
+| **打印与导出** | `print-templates/route.ts` | 按单据类型查询打印模板（为空自动补建二等分/A4 默认模板）与新建模板。 | 
+|  | `print-templates/[id]/route.ts` | 编辑打印模板、切换默认模板与删除模板。 | 
+|  | `export/excel/route.ts` | 销售单（**单据主信息列自动纵向合并单元格** + 自定义列顺序 + 全套高级筛选条件）、商品列表、客户欠款表 `.xlsx` 导出；内置按租户 Schema 隔离的近 30 天导出记录（`?history=1` / `?download=`）与权限受限自动降级目录容错。 | 
+|  | `export/pdf/route.ts` | **服务端真实矢量 PDF 生成接口**：内联本地 `/api/uploads/` 图片、过滤危险标签、调用无头 Chromium + Noto CJK 按精确毫米纸张尺寸输出矢量 PDF。 | 
+| **系统设置与运维** | `settings/route.ts` | 读写 `SystemSetting`；修改 `orgAccount`/`orgEmail`/`shopName` 时同步更新全局 `public.tenants`；修改默认零售/批发客户名称时立即同步 `customers` 表。 | 
+|  | `settings/system-init/access/route.ts` | `GET` 查询初始化专用授权状态；`POST` 仅管理员校验密码及按需 TOTP，签发仅限 `/api/settings` 的 HttpOnly Cookie。 | 
+|  | `settings/system-init/access/activity/route.ts` | 对页面活动进行授权续期；每次续期重新核对当前管理员、账套与会话版本，撤权或登出后拒绝。 | 
+|  | `settings/backup/route.ts` | 全量导出前服务端要求系统初始化专用授权；操作完成后，仅当管理员会话仍有效时续签 60 秒授权。 | 
+|  | `settings/backup/import/route.ts` | 全量恢复先校验 JSON 结构、账套与大小，再事务替换业务数据并写审计；失败保持事务回滚契约，动作响应完成后按当前管理员状态续签。 | 
+|  | `settings/system-init/route.ts` | 服务端要求系统初始化授权，在单事务内清空当前账套业务数据并写审计；前端保留风险勾选/二次确认。 | 
+|  | `uploads/route.ts` & `uploads/[filename]/route.ts` | Magic Bytes 校验与权限控制上传；读取附件时按当前租户的实际引用对象做资源级鉴权，普通图片可协商返回 Sharp 生成并缓存的 AVIF/WebP 变体，PDF 原样读取且 API 保持 `no-store`。 | 
+|  | `audit-logs/route.ts` | 安全审计日志分页查询。 | 
+|  | `health/route.ts` | 容器健康检查接口。 | 
+
+### 5.7 前端核心组件 `src/components/`（20 个）
+
+| 分组 | 文件路径 | 具体作用与开发细节 | 
+| ----- | ----- | ----- | 
+| **工作台与通用组件** | `ErpWorkspace.tsx` | 顶栏（嘉字徽标、店铺名、快速查价、当前角色与姓名、退出）、PC 左侧 9 项导航（按角色权限动态过滤）、多标签页管理、移动端底部 4 Tab 与全局字号缩放恢复。 | 
+|  | `PrintOrderModal.tsx` | 打印/导出预览弹窗：切换打印模板、**导出真实矢量 PDF**、**复制图片到剪贴板**、**选择目录导出 PNG**、选择打印机与份数直打；内置双 `PrintRenderer`（预览用 `mode="print"`，导出 PDF/图片用离屏严格居中的 `mode="image"`）。 | 
+|  | `QuickPriceModal.tsx` | 顶部全局「快速查价」弹窗。 | 
+|  | `AttachmentUploader.tsx` | 支持拖拽与 Ctrl+V 粘贴上传图片/PDF 附件（最多 5 个，≤10MB）。 | 
+|  | `PaginationBar.tsx` | 通用后端分页条（20/50/100 条每页 + 页码跳转）。 | 
+|  | `PwaRegister.tsx` | 客户端注册 `/sw.js` Service Worker。 | 
+| **打印设计器** | `print/PrintRenderer.tsx` | 毫米级精准渲染器：`mode="print"` 映射 80 列针打物理可打宽；`mode="image"` 按整纸宽度数学居中且隐藏定位孔；支持全部 18 种商品属性列、自定义属性与商品缩略图渲染。 | 
+|  | `print/PrintTemplateEditor.tsx` | 三栏可视化模板设计器：pointer events 磁吸拖拽/缩放、2mm 网格、0.5mm 键盘微调、85% 适屏缩放、pointercancel 清理与画布边界夹限、右侧「打印设置」与「表格设置」（自动同步商品自定义属性、支持固定行数与行高）。 | 
+|  | `print/PrintTemplatesManager.tsx` | 打印模板列表（设为默认、编辑、复制、删除、新建）；按单据类型提供导入入口与单模板导出，不再显示重复的全局导入按钮。 | 
+|  | `print/PaperPrinterSettings.tsx` | Windows 客户端本机打印机设置：列出系统打印机并为 A4、针式、小票、标签纸型保存独立映射；浏览器端说明由浏览器打印对话框选择设备。 | 
+|  | `src/lib/printer-routing.ts` | 按纸张预设、商品标签文档类型及自定义尺寸推断打印机类别；活动模板自动匹配本机打印机，映射设备不可用时安全回退到上次/默认可用打印机。 | 
+| **业务模块页面** | `modules/DashboardView.tsx` | 首页经营概览、快捷入口、欠款提醒与库存预警。 | 
+|  | `modules/ProductsView.tsx` | 铺满宽屏的 3 块式商品新建/编辑、右侧滑出「商品设置」抽屉（字段显隐 + 自定义下拉/文本属性）、批量导入/导出与删除。 | 
+|  | `modules/SalesOrderEditor.tsx` | 类 Excel 多行开单（销售单/退货单/报价单/挂单）：空白行单位留空、新商品红「新」标、与详情页共享列显隐/顺序/拖动列宽、零售客户强制全款不可欠账、`Alt+S`/`Alt+D` 快捷键。 | 
+|  | `modules/SalesOrderListView.tsx` | 销售单列表：快捷日期预设 + 完整 3 行高级条件查询（含客户拼音联想下拉）、左侧多选与批量操作、整单合并单元格自定义导出（支持鼠标拖拽调列顺序）、30 天导出记录弹窗、历史销售单导入。 | 
+|  | `modules/SalesOrderDetailView.tsx` | 独立单据详情页（与开单页同步自定义列与拖动列宽）、一键导出 PDF / 分享 / 打印 / 修改 / 作废 / 开票。 | 
+|  | `modules/CustomersView.tsx` | 客户列表（含「账期」列，未填自动展示默认账期）、新增/编辑（支持自定义账期）、收款核销、客户对账单、导入导出与一键按单据校准欠款。 | 
+|  | `modules/PurchasesView.tsx` | 双标签（进货入库单 + 供应商管理）：供应商完整增删改查；点击新增进货单进入类 Excel 多行开单界面（自动带出商品进货价、快捷新建供应商、`Alt+S` 入库）。 | 
+|  | `modules/InventoryView.tsx` | 库存流水查询与盘点调账界面。 | 
+|  | `modules/FinanceView.tsx` | 资金账户余额总览、资金流水与记一笔收支。 | 
+|  | `modules/AnalyticsView.tsx` | 经营分析可视化报表（销售趋势与商品/客户排行）。 | 
+|  | `modules/SettingsView.tsx` | 9 大设置子页；系统初始化仅管理员可进入，进入时校验密码与按需 TOTP，授权闲置 60 秒失效；键鼠/触屏操作续期，导出/恢复/初始化期间暂停前端倒计时并在动作完成后重新计时；密码/TOTP 不保存到本地存储，恢复与初始化保留风险勾选及二次确认。 | 
+|  | `modules/RolePermissionsManager.tsx` | 用户管理表 + 三段式角色权限矩阵编辑器（一级/二级/功能三级联动勾选 + 敏感数据权限）。 | 
+|  | `modules/TenantManager.tsx` | 超级管理员专属主账号管理台：自主注册总开关 + 邀请码、手动开通独立 Schema 主账号、停启用与彻底销毁子账套。 | 
+
+## 6. 接手开发检查清单
+
+1. **新增或修改 API 路由时**：确认调用了对应级别的鉴权（`requireAuth` / `requireAdmin` / `requireElevatedAdmin` / `requireElevatedSuperAdmin`），并用 `serializeForRole()` 脱敏员工响应。
+
+2. **新增数据库字段或表时**：修改 `prisma/schema.prisma` 后，启动入口先同步 `public`，再由 `prisma/sync-tenant-columns.mjs` 遍历 `public.tenants` 对每个合法 `jh_t_*` 执行 Prisma 7 CLI `prisma db push`（不要使用已移除的 `--skip-generate`）；任一租户同步失败会阻止应用启动。该路径不自动播种账号、不使用 `--accept-data-loss`；遇到数据丢失风险应先人工审查与备份，不能为了启动而强制接受。
+
+3. **新增敏感隐私字段时**：若该字段不需要模糊检索或 `SUM` 聚合，可直接加入 `src/lib/crypto-field.ts` 的 `ENCRYPTED_MODEL_FIELDS` 白名单，即可自动获得透明 AES-256-GCM 加密保护。
+
+## 历史版本记录（v1.x；仅用于追溯）
+
+> 以下 v1.x 更新记录保留原貌供定位历史变更，不代表 v2.0.3 当前技术栈或操作要求。当前版本参数以本文第 2 节及文末最新修复与复核记录为准；v2.0.3 按 PostgreSQL 18 全新空数据目录部署，不提供 1.x 数据迁移。
+
+### v1.16.1 更新记录（资金模块全面重构：收款单/付款单核销与对账体系）
+
+* **数据库 Schema 扩展（`prisma/schema.prisma`）**：
+
+  * `FundFlowType` 枚举新增 `TRANSFER`（账户内部转账）。
+
+  * `FundFlow` 新增 `status`（支持作废与隐藏作废单据）、`discountAmount`（优惠金额）、`prepayDeduct`（预存款抵扣）、`receiptMode`（`BY_ORDER` 按单收/付款 vs `DIRECT` 直接收/付款）、`accountSplits`（多账户拆分收付款 JSON）、`salespersonId`/`salespersonName`（业务员）、`category`（其他收支科目）、`transferGroupNo`（转账关联单号）、`attachments`（最多 5 个附件）、`voidedAt`、`updatedAt`。
+
+  * `PaymentAllocation` 将 `salesOrderId` 改为可选并新增 `purchaseOrderId`，同时支持销售单核销与进货单核销。
+
+  * `src/lib/sequence.ts` 单号生成器新增 `ZZD`（转账单）、`QTS`（其他收入）、`QTZ`（其他支出）。
+
+* **新增后端 API（7 个路由）**：
+
+  * `src/app/api/finance/accounts/route.ts`：资金账户列表、新增、编辑与总余额统计。
+
+  * `src/app/api/finance/transfers/route.ts`：账户间内部转账（原子扣减转出账户、增加转入账户并生成关联流水）。
+
+  * `src/app/api/finance/orders/route.ts`：收款单（`SKD`，增加账户资金）与付款单（`FKD`，减少账户资金）的列表筛选/排序/汇总与事务开单（支持多账户拆分、优惠金额、按单核销与直接收付款）。
+
+  * `src/app/api/finance/orders/[id]/route.ts`：收付款单详情、事务修改（先全量回滚旧账户/往来/核销状态再重算）、事务作废回滚、行内修改备注与附件。
+
+  * `src/app/api/finance/unpaid-orders/route.ts`：查询指定客户/供应商的未结清销售单/进货单（供「选择欠款单据」弹窗使用，编辑时自动临时加回本单原核销金额）。
+
+  * `src/app/api/finance/orders/export/route.ts`：收款单/付款单列表 `.xlsx` 导出（含汇总行）。
+
+  * `src/app/api/finance/reconciliation/route.ts`：客户对账与供应商对账汇总及按时间范围明细流水。
+
+* **前端资金模块全面升级**：
+
+  * `src/components/modules/FinanceOrderPrintModal.tsx`：收款单/付款单专用打印预览、矢量 PDF 导出、复制图片与导出 PNG 图片弹窗。
+
+  * `src/components/modules/FinanceOrderManager.tsx`：统一承载收款单与付款单全流程（日期筛选/隐藏作废/搜索/排序/汇总/导出；新增/修改支持客户/供应商搜索、实时欠款显示、「选择欠款单据」弹窗多选核销、快捷优惠、多账户拆分「添加」、附件拖拽与粘贴上传、`Alt+S` 保存、`Alt+D` 保存并打印；详情页支持修改、作废、行内改备注、传附件、分享/PDF/打印）。
+
+  * `src/components/modules/FinanceView.tsx`：顶部按「账户（账户概览/转账）」「收支（收款单/付款单/其他收入/其他支出）」「对账（客户对账/供应商对账/资金流水）」三大分组集成 9 个子功能。
+
+  * `src/components/ErpWorkspace.tsx`：左侧导航「资金」按钮新增悬浮三列分组快捷菜单（收款/付款旁提供 `+` 快捷开单入口）。
+
+* **v1.16.1 修复**：修复 `$queryRaw` 绕过 Prisma `$extends` 导致首页「低库存预警提醒」及原生 SQL 锁定查询显示 `enc:v1:...` 密文的问题（在 `src/lib/security.ts` `serializeForRole` 统一兜底 `decryptResultDeep`，并在 `dashboard`、`inventory`、`sales`、`purchases`、`customers/[id]/collect` 原生 SQL 查询点显式解密）。
+
+* **v1.16.1 全量加密深度排查修复**：修复 `src/app/api/analytics/route.ts` 的 `groupBy` 按随机 IV 加密名称（`productName`/`customerName`）分组导致同名商品/客户被拆分的问题（改为仅按 `productId`/`customerId` 分组再反查解密名称）；在 `src/lib/prisma.ts` 拦截器中补齐 `aggregate` 遇到加密 `where` 检索条件时的自动内存解密汇总，避免带搜索词筛选时销售/进货/客户/资金列表底部合计行归零。
+
+* **v1.16.1 设置与店铺 Logo 精简优化**：移除「设置 → 打印设置」中的「单据打印抬头与电子印章」重复区块（单据抬头统一取自基础设置店铺信息，需要印章/图片时直接在打印模板编辑器内添加）；在 `SystemSetting` 新增 `shopLogoUrl` 字段，并在「基础设置 · 店铺信息」支持上传店铺 Logo 图片（上传后自动显示在系统左上角顶栏，并接入打印模板 `{{shop_logo}}` 占位符）。
+
+* **v1.16.1 打印模板编辑器与纸张边界全面校准**：
+
+  * 画布元素右键菜单：右键任意元素（特别是图片/印章）弹出「复制 / 置于顶层 / 置于底层 / 删除」菜单，通过 `PrintElement.zIndex` 在编辑器、预览、打印与 PDF/导图中统一生效；选中图片时右侧提供「上传 / 更换图片」及「置于顶层 / 置于底层」快捷按钮。
+
+  * 画布缩放比例：默认改为 `100% (1:1)`，提供 `75%`、`100% (1:1)`、`125%` 三档（不设 150% 以避免 241mm 宽纸张溢出常规视口）。
+
+  * 标准纸张尺寸与 14mm 定位孔边界校准：一等分 `241×280mm`、二等分 `241×140mm`、三等分 `241×93mm` 统一配备两侧 14mm 撕边定位孔虚线及 `左右 18mm` 默认安全边距（有效可打宽 205mm）；A4 `210×297mm`（四边 10mm）；80mm 小票 `80×200mm`（四边 4mm）。
+
+  * 彻底修复编辑与预览不一致：`PrintRenderer` 在 `print`/预览模式下取消额外 `offsetY` 强制偏移，严格 1:1 按画布 `(x, y)` 渲染；编辑器与渲染器统一表格行高/内边距/字体并取消编辑器表格高度裁切，确保所见即所得。
+
+* **v1.16.1 单据合计列对齐与分享/打印职责分离**：
+
+  * 查看销售单（`SalesOrderDetailView.tsx`）与查看进货单（`PurchasesView.tsx`）明细表底部合计行改为原生 `<tfoot>` 列对齐，数量总和严格对齐「数量」列、金额总和严格对齐「金额」列。
+
+  * 单据详情页右上角精简为「分享」与「打印/预览」两个入口（同步收付款单详情页）；`PrintOrderModal` / `FinanceOrderPrintModal` 严格按模式分离职责：**分享模式**专职选模板 + 导出 PDF / 复制图片 / 导出图片（无打印控件），**打印/预览模式**专职选模板 + 选打印机 / 份数 / 打印（无导图与 PDF 按钮）。
+
+  * `PrintRenderer.tsx` 与 `PrintTemplateEditor.tsx` 表格的「本页小计」和「合计」行改为动态定位「金额」列（`amount`），将小写金额精准落入「金额」列下（备注列留空），且编辑器画布同步展示 `¥#本页小计` / `¥#合计金额` 占位列，保证编辑与预览完全一致。
+
+* **v1.16.1 全单据自查统一**：同步将「新增/修改销售单」「查看进货单」「新增/修改进货单」的明细表底部数量/金额汇总全部改为原生 `<tfoot>` 列对齐；移除「查看进货单」顶栏残留的独立「导出 PDF」按钮；将销售单列表与进货单列表操作列的 `PDF` 统一调整为 `打印`（与 `分享` 职责彻底分离：打印专职打印，分享专职导出 PDF / 复制图片 / 导出图片）。
+
+* **v1.16.1 分享弹窗文案精简**：`PrintOrderModal.tsx` 分享模式标题改为「单据分享与导出」，模板选择标签改为「模板：」，并隐藏底部针式打印机边距提示。
+
+* **v1.16.1 修复模板图片与收付款附件上传**：修正 `PrintTemplateEditor.tsx` 与 `FinanceOrderManager.tsx` 调用 `/api/upload`（单数）导致 404 未写入图片 URL 的问题，统一改为 `/api/uploads` 并正确解析 `d.files[0].url`，确保上传图片立即显示于编辑器画布、打印预览、分享图片与矢量 PDF 中。
+
+
+* **v1.16.1 全项目图片上传点自查与店铺 Logo 预览打通**：确认商品图片、销售单附件、店铺 Logo 均经由 `AttachmentUploader` 调用 `/api/uploads` 正常落盘；同时打通 `SettingsView → PrintTemplatesManager → PrintTemplateEditor` 的 `shopLogoUrl` 透传，使打印模板画布及编辑器预览中的 `{{shop_logo}}` 实时渲染已上传的店铺 Logo。
+- **v1.16.1 修复 `/app/uploads` 挂载权限 `EACCES` 报错**：保持容器严格非 root（`USER nextjs` UID 1001）运行；`src/lib/upload.ts` 在写入 `/app/uploads` 遇到 `EACCES`/`EPERM`/`EROFS` 时自动降级写入 `os.tmpdir()/jh-erp-uploads`，`src/app/api/uploads/[filename]/route.ts` 与 `src/app/api/export/pdf/route.ts` 通过 `readUploadedFile` 统一双路径读取。
+- **v1.16.1 根治多页打印/PDF 叠加错位与页边距失效**：
+  - **多页叠加根因修复**：此前 `.erp-print-sheet` 仅靠 Tailwind 类名 `relative overflow-hidden` 定位，在未加载 Tailwind 的服务端 Chromium PDF、浏览器隔离打印 iframe 与 Electron 离屏打印窗口中退化为 `position: static`，导致第 2 页及后续页的所有绝对定位元素全部叠加在第 1 页 `(0,0)` 上；现已在 `PrintRenderer.tsx` 内联样式以及 `export/pdf/route.ts`、`PrintOrderModal.tsx`、`desktop/main.js` 的 CSS 中强制写入 `position: relative !important; display: block !important; overflow: hidden !important; page-break-inside: avoid;`。
+  - **上下左右页边距实时生效 + 80 列针打右侧防切边**：`PrintRenderer.tsx` 恢复完整的 `[safeLeft, widthMm - safeRight]` 与 `[safeTop, heightMm - safeBottom]` 映射（修改上/下/左/右边距均实时生效，内容超宽时自动等比收窄进可打区，分享/PDF 模式仍保持自动居中）；`PrintTemplateEditor.tsx` 右侧面板新增实时有效打印宽显示及「一键适配 80 列针打（左 2 / 右 42）」快捷按钮。
+- **v1.16.1 针式连续纸默认参数固化**：将 241mm 针式连续纸（一等分 / 二等分 / 三等分）默认页边距统一固化为实测最佳的 `左 2 / 右 42`（有效打印宽 197mm，开箱即居中不切边）；A4 独立保持 `10/10/10/10`，80mm 小票独立保持 `4/4/4/4`，且分享/PDF（`mode="image"`）仍自动左右对称居中，互不干扰。
+- **v1.16.1 全库主数据修改事务级联同步与读取实时一致性**：
+  - **客户名称变更**：`PATCH /api/customers/[id]` 与 `PATCH /api/settings`（修改默认零售/批发客户名）在事务内级联更新 `SalesOrder.customerName`。
+  - **商品资料变更**：`PATCH /api/products/[id]` 在事务内级联同步 `SalesOrderItem`（`productName`、`barcode`、`skuCode`、非多规格行 `spec`）、`PurchaseOrderItem`（`productName`、`skuCode`、`spec`）与 `StocktakeItem.productName`。
+  - **供应商名称变更**：`PATCH /api/suppliers` 在事务内级联更新 `PurchaseOrder.supplierName`。
+  - **员工/管理员姓名变更**：`PATCH /api/users` 在事务内级联更新 `SalesOrder`（`salespersonName`/`creatorName`）、`PurchaseOrder.creatorName`、`FundFlow`（`salespersonName`/`operatorName`）、`InventoryLog.operatorName` 与 `StocktakeOrder.operatorName`。
+  - **历史单据读取实时映射**：`GET /api/sales`、`GET /api/sales/[id]`、`GET /api/purchases`、`GET /api/purchases/[id]` 同步优先映射关联主表的最新名称、条形码、货号与规格，升级前已修改过的历史单据也能立即显示最新资料。
+- **v1.16.1 默认首页落地、打印预览视觉居中与单据紧凑行高**：
+  - `ErpWorkspace.tsx`：默认进入系统仅打开并停留在「首页」，不再默认跳到「新增销售单」。
+  - **视觉居中与物理针打补偿分离**：`PAPER_PRESETS` 针式连续纸默认边距回归直观的 `上 5 / 下 6 / 左 5 / 右 5`（以两侧 14mm 定位孔内侧为基准），`PrintTemplateEditor` 与 `PrintRenderer(mode="print")` 在编辑器与预览弹窗中均自然对称居中展示；`PrintOrderModal` 实际执行打印时通过 `PrintRenderer(mode="hardware_print")` 自动对针式连续纸套用 80 列针打硬件补偿（默认 `左 5 / 右 5` 自动映射为物理 `左 2 / 右 42`，且微调上/下/左/右均按 1mm 同步生效，A4 纸保持 `10/10/10/10` 互不影响）。
+  - `SalesOrderDetailView.tsx` 与 `PurchasesView.tsx`：查看销售单与查看进货单明细表行高统一由 `py-3`/`py-2.5` 收紧为 `py-1.5`，一屏可清晰浏览更多商品行。
+- **v1.16.1 打印模板行高解耦与图片尺寸精确输入**：`PrintTemplateEditor.tsx` 表格设置中的「表格行高 (mm)」独立展示，取消勾选「固定每页行数」时依然可自由设置行高；选中图片/印章元素时自动切换至设置面板并支持直接输入「宽 (mm) / 高 (mm)」精确调整尺寸。
+- **v1.16.1 新商品单位留空修复与全模块商品图片悬停放大**：
+  - `SalesOrderEditor.tsx`：手动输入新商品名称时不再自动填充默认单位「件」，保持单位为空供直接输入。
+  - 新增通用组件 `src/components/ProductThumb.tsx`（32×32 缩略图 + `position: fixed` 智能定位 240×240 鼠标悬停放大浮层，绝不被滚动表格裁切），已全面接入 **查看销售单**（`SalesOrderDetailView.tsx`）、**销售单列表底部商品明细**（`SalesOrderListView.tsx`）、**商品列表**（`ProductsView.tsx`，无图显示浅灰占位图标）与 **查看进货单**（`PurchasesView.tsx`）。
+
+### v1.17.0 变更记录（独立超级管理员控制台 + 全量租户隔离初始化 + 打印模板导入导出）
+- **独立平台超级管理员（`PlatformAdmin`）**：新增 `platform_admins` 表（`name`/`totpSecret` 纳入严格 AES-256-GCM 加密），与业务主账号彻底解耦。登录页新增「超级管理员入口」，超级管理员登录后仅进入 `SuperAdminWorkspace` 独立控制台（不含任何销售开单/商品/库存/资金模块），专注：自主注册开关与邀请码、主账号添加/停用/删除、跨租户账号查看与密码找回/强制修改/解绑 2FA/解除登录锁定（`/api/tenants/[id]/users`）、超管自身密码与 2FA 及平台审计日志（`/api/superadmin/security`）。普通业务主账号（含 `jiaheng`）设置页移除「主账号与注册管理」。
+- **当前租户全量系统初始化**：升级 `/api/settings/system-init` 与 `SettingsView.tsx`，默认同步将**当前主账号**的全部系统设置（保留 `orgAccount`/`orgEmail` 登录绑定）与打印模板恢复为出厂默认状态（二等分 241×140 上5下6左5右5 + A4 标准），严格隔离在当前租户独立 Schema 内，绝不影响其他主账号。
+- **打印模板导入导出**：新增 `/api/print-templates/import`（Zod 严格校验 + 同名自动追加 `(导入)` 不覆盖原有模板），在 `PrintTemplatesManager.tsx` 支持单模板导出、一键导出全部模板及 `.json` 导入，并在 `PrintTemplateEditor.tsx` 工具栏新增「导出」按钮。
+
+### v1.17.1 安全加固（零 `.env` 账号密码 + 一次性超管网页引导 + 不可查看原密码隐私约束）
+- **彻底移除 `.env` / `docker-compose.yml` 中的全部账号与明文密码参数**：删除 `INIT_ADMIN_PASSWORD`、`INIT_STAFF_PASSWORD`、`RUN_SEED_ON_BOOT`、`SUPER_ADMIN_USERNAME`、`SUPER_ADMIN_PASSWORD`，`docker-entrypoint.sh` 不再自动注入任何硬编码默认账号或演示数据；已有老库（含既有 `public` 租户数据）升级完全兼容无损。
+- **独立超管首次一次性网页引导（`/api/superadmin/setup`）**：当 `platform_admins` 为空时，登录页显示「首次初始化超级管理员」，允许自定义超管账号名、设置 ≥10 位含字母数字强密码，并支持当场扫码绑定 2FA 双重验证（防止仅凭密码登录）；首位超管创建完成后该接口永久返回 `403` 锁死。若超管遗忘密码，仅限 NAS 宿主机通过 `docker exec -it jh-erp-app node prisma/reset-superadmin.mjs` 重置。
+- **全系统隐私安全（仅支持强制重置，绝不可查看任何原密码）**：全系统密码均以 bcrypt（12 轮）不可逆单向哈希存储，所有 API（含备份与超管跨租户接口）均严格禁止返回 `passwordHash` / `totpSecret`，超级管理员仅可强制重置新密码、解绑 2FA 与解除登录锁定。
+
+### v1.17.2 隐蔽超级管理员入口
+- **登录页彻底隐藏超管入口**：移除登录页所有可见的「超级管理员入口」按钮与未初始化提示横幅，防止普通用户误触或未初始化阶段暴露入口。
+- **双隐蔽进入方式**：在登录页**静默连续点击「主账号」三个字 15 次**（无任何计数提示，2.5 秒内连点有效），或直接访问 `/login?mode=superadmin` 即可进入超级管理员初始化/登录界面；超级管理员退出登录后自动返回普通 `/login` 页面。
+
+### v1.17.3 表格缩放与列宽拖拽全局修复 + 打印模板列宽数值输入
+- **修复打印模板表格高度只能拉大不能缩小**：移除画布元素 `minHeight: el.h` 锁定，改为 `height: el.h`（表格 `overflow: visible`），上下拖拽 Moveable 边框可自由放大与缩小。
+- **全系统表格相邻两列互补拖拽（其他列纹丝不动）**：全面修复 `PrintTemplateEditor`（拖动列分隔线时锁定 Moveable 拖拽、阻止 `onPointerDown`/`onMouseDown` 冒泡并互补调整左右相邻两列 `widthMm`）以及 `SalesOrderEditor`（销售单/退货单/报价单）、`SalesOrderDetailView`（查看销售单）、`PurchasesView`（进货入库单/查看进货单），拖动分隔线时先快照实际渲染像素宽，再仅互补联动相邻两列，彻底消除整个表格跟着跑/所有列联动漂移的问题。
+- **打印模板单元格精确列宽参数**：在右侧「表格设置」选中列名称下方新增「选中列宽度 (mm)」数字输入框，并在列设置列表每列右侧显示当前 `mm` 宽度。
+
+### v1.17.4 打印模板保存修复与单模板导入导出优化
+- **修复打印模板保存失败**：前后端统一安全数值转换与范围放宽（边距 `0~150mm`、名称最多 80 字、去除 `undefined`/`NaN`），审计日志移出事务避免回滚，前端 `handleSave` 补充完整 `try/catch` 错误提示。
+- **单模板优先导入导出**：移除强行导出全部模板按钮；每个模板卡片均直接展示「导出」按钮支持单模板导出，每种单据类型行均新增「导入」按钮支持单模板导入；若导入文件包含多个模板则自动弹窗供用户勾选需要导入的单个/指定模板。
+
+### v1.17.5 全 6 类单据专属内置默认打印模板
+- **每类单据均配齐开箱即用的专属默认模板**：在 `src/lib/print-template.ts` 新增 `getBuiltinDefaultTemplates()` 与 `createDefaultLayoutForDocType(docType)`，为**销售单**（二等分 + A4）、**报价单**（`【报价单】` 二等分 + A4）、**进货单**（`【进货入库单】` 二等分）、**收款单**（`【收款单】` 二等分）、**客户对账单**（`客 户 对 账 单` A4）与**商品标签**（80×50mm 标签）全部提供专属默认模板，标题与字段文案严格独立、绝不复用「销售单」字样。
+- **新建与升级自动补齐**：新建模板自动匹配对应单据类型专属布局；`GET /api/print-templates` 自动检测并补齐老账套缺失的单据类型默认模板（绝不覆盖用户已有自定义模板）；新开主账号与系统初始化同步写入全套 8 个内置模板。
+
+### v1.17.6 全量修复非 `public` 独立租户写接口 AsyncLocalStorage 上下文丢失（根治「管理员账号状态异常」与「打印模板保存失败」）
+- **根因**：在 Next.js 15 App Router 中，`requireAuth()`/`requireAdmin()` 内部调用 `AsyncLocalStorage.enterWith(tenantSchema)` 后，若紧接着执行 `await req.json()` 或 `await req.formData()`，Undici Web Stream 回调会恢复请求初始上下文，导致 `tenantStorage.getStore()` 回落为 `undefined`（默认命中 `public` Schema）。在全新部署中通过独立超管创建的业务主账号位于独立 Schema（`jh_t_...`），从而引发 `reauth` 查不到用户报「管理员账号状态异常」、`print-templates` 保存 404/FK 异常等跨 Schema 漂移问题。
+- **全量根治**：在全部 31 个业务写/上传 API 路由的 `await req.json()` / `await req.formData()` 之后立即重新执行 `enterTenantSchema(auth.user.tenantSchema || 'public')`，彻底锁死当前请求的多租户 Schema 上下文。
+
+### v1.17.7 彻底根治 Server Component 与全量 GET/写 API 多租户 Schema 上下文隔离
+- **修复 `src/app/page.tsx` 读取到默认 `public` 设置（显示 `jiaheng`）**：Server Component 直接通过 `getPrismaForSchema(session.tenantSchema || 'public')` 查询当前独立租户的 `system_settings`，不再依赖子函数 `getCurrentUser()` 内部的 `enterWith()` 跨 `await` 回传。
+- **全量 API 顶层句柄锁定租户 Schema**：在全部 37 个业务 API 路由（覆盖所有 `GET`/`POST`/`PATCH`/`PUT`/`DELETE`）鉴权通过后立即于当前路由顶层帧调用 `enterTenantSchema(auth.user.tenantSchema || 'public')`，并在每次 `req.json()`/`req.formData()` 后再次锁定，彻底杜绝任何独立主账号回落至 `public` Schema。
+
+### v1.17.8 全库多租户与异步边界深度审计加固
+- **全量动态 `[id]` 路由锁定**：在全部动态参数路由（销售单/进货单/商品/客户/对账/收款/打印模板/财务单据）的 `await context.params` 之后补充 `enterTenantSchema(...)` 锁定，彻底杜绝异步参数解析阶段上下文漂移。
+- **鉴权与超管审计显式绑定**：`getCurrentUser()` 改为直接调用 `getPrismaForSchema(tenantSchema)` 核验用户；超级管理员路由写入审计日志前显式锁定 `public` Schema。
+- **全库审计确认**：已核验全部 `$queryRaw` 文本结果均经 `decryptResultDeep` 解密、全部主数据改名（客户/供应商/商品/员工）均事务级联同步历史单据、所有销售/进货/盘点/收付款单据均采用行级锁（`FOR UPDATE`）+ 单事务原子提交。
+
+### v1.18.0 专属「操作日志」模块与细粒度授权
+- **独立「操作日志」视图（`AuditLogsView.tsx`）**：在「设置 → 操作日志」提供全员操作审计中心，按中文标签与颜色徽章高亮展示全部人员对销售单/退货单/报价单、进货单、商品档案、客户/供应商、库存盘点、资金收支、打印模板及系统敏感设置（含登录/2FA/权限变更/备份/初始化）的增删改查记录。
+- **支持管理员授权给指定角色**：在 `src/lib/permissions.ts` 新增 `settings.auditLogs.view`（「查看全员操作日志」）权限项，默认仅管理员可见；管理员可在「员工与角色权限」中勾选授权给指定角色/员工。
+- **多维筛选与加密兼容检索**：升级 `GET /api/audit-logs`，支持按业务模块、操作人员、起止日期及关键词（单号/商品/客户/操作人/IP/摘要）实时筛选与分页，兼容全库 AES-256-GCM 严格加密。
+
+### v1.22.0 单据并发编辑乐观锁防覆盖 + 一键回退我的修改与强制覆盖
+- **后端事务级乐观锁（409 Conflict）**：销售单（`PUT /api/sales/[id]`）、进货单（`PUT /api/purchases/[id]`）、收付款单（`PUT /api/finance/orders/[id]`）在事务开头先对单据行加 `FOR UPDATE` 行级锁并比对 `expectedUpdatedAt` 与数据库最新 `updatedAt`，检测到并发修改即拦截保存并返回 HTTP `409` 及最新完整单据；传入 `forceOverwrite: true` 时强制覆盖并在操作日志中记录「强制覆盖并发冲突版本」。
+- **前端冲突核对、回退与强制覆盖闭环（`ConflictResolutionModal.tsx`）**：触发冲突时自动暂存用户本地完整草稿，支持「加载最新单据查看」核对对方修改；若确认对方改错，顶部横幅可一键「回退到我刚才的修改」并点击「强制覆盖保存」，也可在双方版本间自由来回切换对比。
+
+- **v1.20.0（客户管理列对齐修复 + 账期显示规范 + 联系人/电话拆分 + 客户/商品列表自定义列显示与顺序）**：
+  - 新增通用组件 `src/components/ColumnConfigModal.tsx`（含 `TableColumnPref`、`loadTableColumns`、`saveTableColumns`、`startAdjacentColumnResize`），支持勾选显示/隐藏列、↑/↓ 调整列顺序、一键恢复默认顺序（自动保存至 `localStorage`）以及相邻两列互补拖拽调宽。
+  - 修复 `src/components/modules/CustomersView.tsx` 原表格 `<tbody>` 漏渲染 `账期` 列导致「授信额度 / 当前累计欠款 / 操作」全部左移错位的问题；改为基于 `visibleColumns` 动态渲染表头与表体，彻底杜绝列错位。
+  - 客户列表 `账期` 与 `授信额度` 未设置时统一显示为 `未设置`（不再显示易产生歧义的 `不限`）；将原 `联系人 / 电话` 拆分为独立的 `联系人` 和 `电话` 两列；表头左上角齿轮与工具栏均支持打开「自定义客户列表列显示与顺序」。
+  - 同步升级 `src/components/modules/ProductsView.tsx`，支持「自定义商品列表列显示与顺序」（管理员可选进货价，普通员工自动屏蔽进货价）与相邻列互补拖拽调宽，并将商品名称、规格、货号、条形码、品牌、商品类别等拆分为可独立显隐与排序的列。
+
+- **v1.21.0（默认零售客户置顶 + 销售单多行合并导入彻底修复 + 导入标准示例模板 + 改单客户漂移与单人误报并发冲突修复）**：
+  - `src/app/api/customers/route.ts` 与 `src/components/modules/SalesOrderEditor.tsx`：新增 `all=1&sort=picker` 全量客户下拉模式（突破原 100 条分页截断），自动补齐并置顶「零售客户」(#1) 与「批发客户」(#2)；新开单及清空表单默认选中「零售客户」；编辑已有单据时保底注入原单据客户，彻底修复改单时客户名称漂移为其他客户的 bug。
+  - `src/app/api/sales/import/route.ts`：修复 ExcelJS 读取纵向合并单元格时重复返回主单元格 `orderNo` 导致多行单据被拆散丢行（仅剩第 1 行但表头总额仍为整单金额）的严重 bug，改为按 `Map<string, ParsedOrderGroup>` 归组并严格以商品明细汇总校验折后金额与应收金额；同时新增 `GET /api/sales/import?template=1` 下载含多行示例与填写说明的《销售单导入标准示例模板.xlsx》，并在 `SalesOrderListView.tsx` 导入弹窗提供一键下载；同步为客户导入模板与解析补全 `账期` 字段。
+  - `src/app/api/sales/[id]/route.ts`、`SalesOrderEditor.tsx`、`ErpWorkspace.tsx`：`PATCH` 仅切换开票/打印标记时保留原 `updatedAt`；打开改单页面时自动向后端拉取最新单据与最新 `updatedAt`，保存改单后同步关闭旧的查看单据标签页，彻底消除单人操作误报并发冲突。
+
+- **v1.22.0（商品多规格全链路完善 + 多规格导入/标准模板 + 全项目去除「编号/货号」改用「税收分类编码」与「条形码」）**：
+  - 扩展 `prisma/schema.prisma`（`Product.specLabel` 及 `ProductVariant.taxCode/image/initialStock/initialCost/subPrices/isDisabled/sortOrder`）；容器启动时先同步 `public`，再逐个同步 `public.tenants` 登记的 `jh_t_*` Schema，任何同步失败会阻止应用启动。
+  - 新增 `src/components/ProductMultiSpecEditor.tsx` 并集成到 `ProductsView.tsx`：支持规格名称（尺寸/型号/容量/颜色等）、规格值批量添加/排序/删除、规格独立图片上传、多单位价格切换（如主单位/辅单位）、税收分类编码批量填充、条形码一键自动生成、进货价/零售价/批发价批量设价、规格停用开关以及分规格库存与初始成本管理；商品列表展示「多规格(N)」标签，开单联想下拉支持直接按启用规格带出对应价格、条码与库存。
+  - 升级 `/api/products/import`：新增含单规格与多规格/多单位示例及填写说明的《商品导入标准模板（支持多规格）.xlsx》；导入解析同时兼容新标准模板与 38 列全量商品导出表，自动按同名多规格归组并落库 `ProductVariant`，且自动将旧导出表中的「编号/货号」列识别映射到「税收分类编码」。
+  - 全项目移除「编号/货号」界面、搜索项、列配置、打印模板列与导出表列（涉及商品、销售开单、销售列表、进货、库存、快速查价、首页预警及 Excel 导出），统一以「条形码」与「税收分类编码」替代。
+
+
+### v1.22.0 最终缺陷修复与真实 PostgreSQL 集成测试（2026-11-28）
+
+> 本节记录按本交接指南完成的最终修复和测试；后续维护应保留这些校验、隔离与拒绝路径，不要为使启动或业务流程“看起来成功”而移除安全检查。
+
+- **收付款核销与往来余额保护**：统一检查收款/付款类型、客户或供应商归属、订单状态、重复核销、可核销未结余额及核销金额合计；直接收款、直接付款及旧财务 API 同样拒绝超过实际应收/应付的金额，避免欠款被扣成负数。调整事务内行锁顺序以降低并发死锁风险；改单和作废时回滚旧资金流水与核销，再按新数据重算。报价单不应生成实际收付款记录。
+- **权限与敏感数据**：补齐业务路由权限检查；员工 API 响应依据权限脱敏成本、毛利及敏感配送信息。销售改单继续执行单据类型、权限和结算边界校验。
+- **租户 Schema 启动同步**：启动迁移只从 `public.tenants` 读取租户，并校验 Schema 名称后逐个执行 `prisma db push --skip-generate`；任一租户同步失败必须阻止应用启动。该路径不得自动播种账号，也不得使用 `--accept-data-loss`。入口用 Node `URL` API 构造数据库连接串，确保含 `@`、`#`、`:`、`/`、`?`、`&`、`%` 等特殊字符的密码能正确编码。
+- **真实 PostgreSQL 下的超管初始化**：PostgreSQL advisory lock 函数返回 `void`，Prisma 6 无法将其反序列化；锁查询现返回布尔值且保持在同一事务内。首次初始化成功、重复初始化被拒绝均已实测。
+- **超管租户管理路由**：中间件只为受 `requireSuperAdmin` 保护的 `/api/tenants` 管理路由放行，不再把超管请求误拦为普通账套 API；该路由自身仍执行超管鉴权，超管访问普通业务 API 仍拒绝。
+- **加密备份与恢复原子性**：备份先生成密文与 HMAC-SHA256 `.mac` 校验文件，校验文件成功写成后才发布密文。恢复必须提供同名 `.mac` 并通过完整性校验，只允许恢复到空数据库，并在单事务中执行；篡改 MAC、缺少 MAC、错误密钥、非空目标均须拒绝。备份密文、`.mac` 文件与 `BACKUP_ENCRYPTION_KEY` 必须一起保管。没有 `.mac` 的旧格式备份不兼容此恢复流程。
+- **生产启动与交付安全**：Standalone 生产构建需包含静态资源。交付包不得包含 `node_modules`、`.next`、真实 `.env`、测试库、业务数据或 rclone 凭证；原始用户上传归档不应被覆盖。
+- **验证结果（此前实测）**：在 Docker Compose + PostgreSQL 16 环境通过 **61/61 项 API 集成断言**、**16/16 项离线单测**；覆盖新建/重复超管初始化、CSRF、注册开关与邀请码、租户创建和停用、双租户 Schema 与数据隔离、收付款边界和记账、加密备份/真实恢复及对应拒绝路径。TypeScript、Prisma 校验、Docker 生产镜像构建、健康检查和 ZIP CRC 检查均通过。两套独立租户在应用重启后完成 Schema 同步。
+- **尚未实测与运维提示**：Windows Electron 安装/图形界面、真实打印机输出和目标生产环境配置未在 Windows 设备上实测。该阶段 lint 曾有 22 条非阻断警告，后续在下节记录中清零；Next.js 15 的 `next lint` 命令已弃用，升级 Next.js 16 前需迁移到 ESLint CLI。
+- **测试环境记录**：使用 Docker Engine 29.1.3、Compose 2.40.3、Compose PostgreSQL 16.16，并检查宿主 PostgreSQL 16.15。此前测试用 Compose 容器、镜像、临时数据库和凭证目录已清理；测试库未打入项目 ZIP。
+
+### v1.22.0 前端图片迁移与 lint 告警清理（较早阶段记录，2026-11-28）
+- **图片告警与显示兼容**：将原先触发 `@next/next/no-img-element` 的 17 个 `<img>` 改为 `next/image`，并一并迁移此前已单独抑制告警的商品规格缩略图；共统一 18 处图片组件。所有图片均设为 `unoptimized`，继续直接读取原始上传路径或二维码 Data URL，不经过图片代理/重写；显式保留原有像素尺寸、CSS 裁切/包含、自然比例悬浮预览和毫米级打印布局。源码不再含原生 `<img>` 标签。
+- **失效员工管理旧代码**：`SettingsView.tsx` 中旧式用户列表/新建/启停状态和操作，以及不可达的旧编辑弹窗均已移除；员工管理仍由现用 `RolePermissionsManager` 提供，没有变更其权限与业务流程。
+- **遗留参数提示**：中间件本地 `getClientIp()` 删除未使用的请求参数，继续固定返回 `untrusted-peer`、不信任可伪造转发头；`exportOrShareHdPng()` 保留第三个 `_title` 参数以兼容既有调用签名，并显式标记目前不使用。
+- **复测（此前前端清理阶段）**：当时 `npm run lint` 0 条 ESLint 警告/错误、TypeScript/Prisma/生产构建通过、`npm run test:unit` 16/16 通过。该阶段未改 API，未重跑 PostgreSQL 集成测试；后续服务端图片 API 权限与变体改动、以及本轮单据风险复核见下方最新记录。
+
+### v1.22.0 服务端图片变体与单据数据风险复核（前一阶段记录，2026-11-28）
+- **存储现状与范围**：核对当前实现后确认，原图位于按租户 Schema 分隔的本地上传目录；目录不可写时回退到系统临时目录。数据库保存 URL/文件名而非图片二进制。本轮保留既有存储方式，不做数据库迁移，不接外部图片服务。
+- **服务端图片变体**：新增直接依赖 `sharp@0.35.5`；`src/lib/image-variants.ts` 使用白名单尺寸、按 `Accept` 协商 AVIF/WebP，并按租户/原文件/尺寸/格式缓存；`src/lib/image-variant-url.ts` 仅为本地上传资源拼受控尺寸 URL。通过原 `/api/uploads/{filename}` 路径鉴权服务，图片响应继续 `private, no-store`。二维码、外部 URL、打印模板图片和打印渲染画布保持原样。
+- **附件权限**：`src/lib/upload-access.ts` 查询当前租户内实际引用文件的商品/规格、销售单、进货单、资金流水、系统设置和打印模板，并要求相应模块权限；数据库授权查询失败时拒绝访问。上传 API 要求对应业务写权限；刚上传未关联业务对象时只允许上传者在 12 小时会话窗口内预览，上传者 sidecar 存于同租户上传目录。
+- **本轮验证**：`npm run test:unit` 19 项 TypeScript + 3 项 Node 测试 **22/22 通过**；`npm run lint` 0 警告/错误；`npx tsc --noEmit --pretty false` 通过；设置临时占位 `DATABASE_URL` 后 `npx prisma validate` 通过；`npm run build` 的 Prisma Client、Next.js 生产构建、46 个静态页与 standalone 资源准备通过；`npm audit --omit=dev` 报告 0 个生产依赖漏洞。
+- **数据库测试边界**：本轮没有连接或写入业务数据库；当前 Sandbox 的 Docker Socket 不可用，因此未重跑 PostgreSQL API 集成测试。历史 61/61 API 断言为此前实测结果，覆盖范围有限，不能替代本轮新增单据逻辑审查，也不能证明所有改单/作废/导入/对账/导出分支无误。
+- **只读审查发现，尚未修复或运行时复现**：销售导入退货/报价的台账与金额校验、导入原子性和改单版本戳存在缺口；进货改单/作废成本回算、供应商初始应付非负约束有风险；作废收款仍计入客户对账、未结单筛选先截断；财务作废方向/转账配对回滚、付款与转账余额校验、预存抵扣来源有风险；多规格库存与父商品同步、负库存调整、空盘点单、多规格期初流水、商品条码冲突及批量导入原子性有缺口；对账/Excel 导出分页和筛选范围不一致，以及财务/通用导出权限检查缺口。相关结果已逐项写入 `JH-ERP-v1.22.0-测试报告.md`。
+- **阶段说明**：上列待修复项是前一阶段只读审查结论；已在下方“单据逻辑缺陷修复与隔离 PostgreSQL 全链路复测”逐项处理并按对应范围回归。早先“全部单据均使用行锁/事务”及历史集成测试的描述仍不应被当作覆盖所有当前分支的保证。
+
+### v1.22.0 单据逻辑缺陷修复与隔离 PostgreSQL 全链路复测（2026-11-28，本轮收尾）
+- **库存与商品导入**：多规格商品导入初始库存流水改为直接使用事务中新建商品/规格对象，不再用已透明加密的商品名二次检索；避免库存已写入而 `INIT` 流水缺失。商品导入拒绝重复/冲突条码、负库存及事务中途失败，且验证父商品汇总库存、规格库存与逐规格流水一致。
+- **盘点与供应商期初应付**：拒绝负实际库存、空盘点、重复商品/规格行、跨商品规格及未发生变化的盘点；成功盘点同步更新规格及父商品库存并记录精确差额。供应商新增校验期初应付必须是有限非负金额。
+- **销售与进货逻辑**：销售导入以明细校验应收金额，正确处理销售、退货和报价的资金/欠款台账，整批导入保持原子性；进货新增、改单、超额付款拒绝、作废均核对库存、移动成本、供应商应付与账户余额。改单/作废边界与并发版本要求已纳入 API 或单元回归。
+- **资金与对账**：其他收入/支出作废按实际现金方向反向入账；转账须使用存在且启用的不同账户、金额精确至分且不超过转出可用余额，配对流水保持同额、方向相反并在作废时原子回滚。无法证明余额来源的预存抵扣被拒绝。作废收款不再进入客户对账/往来流水；超额收付款及不能安全反冲的流水保持余额不变并返回业务拒绝。
+- **对账与导出**：对账分页及全量导出筛选回归验证覆盖超过 200 条未结单，不在截断后才筛选；销售导出 ID 与页面筛选取交集。财务订单及客户/供应商对账导出要求 `finance.export`，应收/应付与客户欠款导出另校验敏感权限；通用 Excel 按模块权限和敏感列权限导出，历史文件按创建者和当前敏感权限限制列表及下载。另修复默认管理员权限映射为空时通用导出遗漏进货价、成本价等敏感列的问题，敏感字段改用统一服务端权限判断。
+- **API 回归**：隔离 PostgreSQL 完整链路覆盖库存盘点、父子规格同步、商品导入流水/条码冲突/原子回滚、供应商初始应付、其他收支作废、转账配对与余额保护、收款作废后的对账重算及销售冲销；另复跑销售导入 **15 项**、进货改单/作废 **6 项**、对账/导出 **8 项**，财务/通用导出权限与管理员敏感列 **13 项**断言，全部通过。销售、进货、商品、规格、账户、客户/供应商余额均恢复到测试前 fixture；临时商品、单据、角色、用户、导出文件及对应测试审计清理完成。该环境仅为隔离 QA PostgreSQL，不含生产业务数据。
+- **最终静态与构建检查**：`npm run test:unit` **43/43**（40 项 TypeScript + 3 项 Node）通过；`npx tsc --noEmit --pretty false`、`npx prisma generate`、`npx prisma validate` 均通过；`npm run lint` 0 警告/错误（仅 Next.js 15 `next lint` 弃用提示）；`npm run build` 生产构建及 46 个静态页、standalone 资源准备通过；`npm audit --omit=dev` 生产依赖漏洞 0。构建前已停止共享 `.next` 的 QA 开发服务。
+- **边界说明**：上述数据库回归使用隔离 fixture，结论不代表目标生产库或 Windows/Electron/实体打印机的运行验证；Windows 安装与真实打印仍未实测。此前历史测试记录保留，禁止为清理 fixture 删除既有已作废历史单据。
+
+### v1.22.0 加密字段搜索优化与隔离规模测试（2026-11-28）
+- **关联搜索正确性修复**：`src/lib/crypto-field.ts` 现在会正确拆解 Prisma relation filter（`some` / `every` / `none` / `is` / `isNot`），并递归识别加密字段；修复销售/进货通过 `items.some` 搜索时 `count` 与 `aggregate` 因明细未纳入应用层过滤而返回 0、但列表已有匹配单据的问题。
+- **无迁移扫描优化**：`src/lib/prisma.ts` 对加密 where 先按条件生成最小字段投影，只读取过滤字段及必要关联；列表先解密匹配、排序分页，再只为当前页按 ID 取回原有完整 include/select。AES-256-GCM 密文字段、严格解密与租户 schema 保持不变；未新增明文影子字段或数据库结构迁移。
+- **隔离数据与性能结果**：生产模式本地 API 使用独立数据库/租户 schema，含 2 万商品、2 千规格、2 万客户、2 万销售单及 4 万明细、2 万进货单及 4 万明细。单路观测时延：商品约 2.77s→0.98s、客户约 1.35s→0.69s、销售明细约 6.53s→2.28s、进货明细约 5.64s→1.75s；四路并发均 HTTP 200，最长约 2.89s。八路同时执行四类搜索的 8 个请求均 HTTP 200，耗时约 6.04–7.30s，未复现 P2024。销售与进货明细搜索分别正确统计 19,800 条有效单据并返回 20 条分页结果，汇总与合成数据一致；第 1 页与第 10 页各 20 条、单号交集为 0。
+- **验证**：新增 `tests/crypto-field.test.ts` 4 项关联过滤回归；`npm run test:unit` 共 47/47 通过，`npx tsc --noEmit --pretty false`、`npm run lint`（0 警告/错误，保留 Next.js 15 弃用提示）、`npx prisma validate` 与 `npm run build` 均通过。
+- **性能边界与后续方向**：含 AES 加密字段的任意子串 `contains` 仍需扫描候选集并在应用层解密，复杂度仍随租户数据量增长；当前改进降低了扫描字段/关联负载，但不是索引查询。若需在更大数据量或 8 路以上并发下接近亚秒响应，可另行设计 keyed HMAC n-gram 盲索引/倒排表、按租户增量双写和限速回填；不得对敏感字段保存明文副本，且需评估盲索引的词频/相等性侧信道、独立密钥和轮换策略。本轮未加表、未做回填，也未接触生产库。
+### v1.22.0 商品导入、商品身份与主档唯一性复核（2026-11-28，本轮）
+- **2 万行商品导入**：以用户提供的 `test-import-data/QA真机测试-商品-20000条.xlsx` 通过隔离 QA 环境真实 API 完整导入；HTTP 200，新增 20,000 件商品，无跳过及警告，约 29 秒。相同文件复导 HTTP 200，新增 0、跳过 20,000，约 9 秒，证明可幂等复导；该工作簿本身可用，失败并非由这些商品行的数据导致。修复商品导入的批处理/库存流水写入与去重路径，2 万行流程不再触发此前失败。
+- **库存核对**：导入后商品总数 20,000、`INIT` 库存流水 20,000 条；逐商品当前库存、期初库存与流水数量合计均为 5,990,000，与工作簿期初数量总和一致。
+- **商品身份唯一性**：统一以规范化后的商品名称、规格、型号、品牌作为身份；单规格和多规格导入/新增均按完整身份判重，型号、品牌或规格不同仍可分别新增。多规格重复变体及重新创建会拒绝；并发导入相同身份最终仅新增一条。商品编辑接口也使用一致判重逻辑。
+- **销售开单选择**：桌面端和移动端候选先列商品名称与规格名称；选定后再展示具体规格/型号，保留具体型号选项，同时增加源级结构回归测试。
+- **其他主档重复创建检查**：客户新增、默认客户同步、客户 Excel 导入、供应商、资金账户和角色新增/改名均增加规范化名称冲突检查。API 冲突返回 HTTP 409；并发创建每类均为一个 HTTP 201、一个 HTTP 409；客户 Excel 重复行会跳过，复导全跳过。资金账户与角色写入使用事务级 advisory lock 防止并发穿透。另修复管理员二次验证令牌补带 `sessionVersion`，并有结构回归断言。
+- **验证**：最终 `npm run test:unit` 共 54 项 TypeScript + 3 项 Node，57/57 通过；TypeScript、`npm run lint`、Prisma validate 通过。标准 `NODE_ENV=production npm run build` 通过（Next.js 15.5.29，46 个静态页，standalone 资源准备就绪）；lint 无警告/错误，仅显示 Next.js 15 `next lint` 弃用提示。
+- **测试边界与清理**：2 万行 API 与并发唯一性回归均在单独 QA PostgreSQL 数据库和临时管理员上运行，没有连接或修改生产库。回归完成后已删除本轮数据库 `jh_erp_qa_import_20261128_18957`、同名角色及本轮 `/tmp/jh-*` 合成夹具/响应/cookie，并清除测试终端的隔离 DB/JWT/加密密钥环境变量；原始用户 QA 工作簿保留在 `test-import-data/`。
+
+### v1.23.0 销售开单允许重复选择同一商品及具体规格（2026-11-28）
+- **桌面端与移动端手工选品**：`SalesOrderEditor.tsx` 不再按父商品 `productId` 把新选择合并进已有行；同一普通商品、同一多规格商品及同一具体型号均可在销售单中分别添加多行，保留原来的“先选商品、再选具体规格/型号”两步流程。
+- **扫码合并范围收窄**：新增 `src/lib/sales-product-selection.ts`。仅当管理员开启“扫码商品条形码时，若商品相同时，进行合并”，且当前输入与已选商品/具体规格条码完全一致时，才合并数量；多规格按商品 ID、规格、型号和条码共同匹配，不会把同商品的不同规格合并错行。
+- **回归测试**：新增 `tests/sales-product-selection.test.ts`，覆盖普通商品手工重复选择、多规格同商品/同型号重复选择、多规格条码扫码只合并相同具体型号、合并开关关闭和桌面/移动端调用链。
+- **验证**：`npm run test:unit` 共 59 项 TypeScript + 3 项 Node，62/62 通过；`npx tsc --noEmit --pretty false`、`npm run lint`、Prisma validate 与标准生产构建均通过。Prisma 校验与构建使用仅供 CLI 解析的占位 `DATABASE_URL`，没有连接数据库；未修改 Prisma schema 或执行数据库迁移。`next lint` 仅显示 Next.js 15 弃用迁移提示，无 lint 警告/错误。
+- **测试边界**：本轮以纯函数和源级回归验证选品/扫码分支，不代表浏览器真机、Windows/Electron 或生产数据库的运行验收；本轮没有访问生产数据。
+
+### v1.24.0 采购/收货多规格选型与移动加权成本回归（2026-11-28）
+- **采购编辑器两步选型**：`src/components/modules/PurchasesView.tsx` 先选商品，再选择具体规格/型号；选择型号后同步填入该变体的 SKU、条码及进价，保存明细携带对应 `variantId`。多规格行没有选择具体型号时会阻止保存。新建、改单及冲突恢复均重置旧候选状态并还原变体选项。
+- **查询与回显**：`src/app/api/purchases/route.ts` 和 `src/app/api/purchases/[id]/route.ts` 按明细变体回显规格、SKU 与条码；改单还原时使用该商品的变体列表，避免编辑已有采购单时规格丢失。
+- **库存与成本过账**：新增 `src/lib/purchase-inventory.ts`，将数量单位换算与移动加权成本计算拆为可测的纯函数，并接入采购创建 API 的实际入库路径。按具体变体逐项更新库存、库存流水和成本；测试覆盖同一型号连续入库、不同型号独立库存/成本、首笔入库成本初始化及进货单位换算，并核对父商品汇总库存/成本。
+- **回归保护**：`tests/purchase-variant-inventory.test.ts` 覆盖采购变体 ID 提交、后端归属校验、变体级库存流水及成本过账；继续验证 v1.23.0 销售的手动重复选品和扫码精确合并规则，并确认销售、退货、报价共享重复多规格选择流程。
+- **版本与数据库**：`package.json` 与 `package-lock.json` 递增为 `1.24.0`。未改 Prisma schema、未执行数据库迁移，也未访问生产数据。
+- **验证结果**：`npm run test:unit` 共 64 项 TypeScript + 3 项 Node，67/67 通过；`npx tsc --noEmit --pretty false` 通过；`npm run lint` 零警告/错误（仅保留 Next.js 15 的 `next lint` 弃用提示）；Prisma validate 通过；`npm run build` 生产构建通过，Next.js 15.5.29 生成 46 个静态页，standalone 资源就绪。Prisma 校验与构建使用占位数据库 URL，不连接业务数据库。
+- **测试边界**：新增回归以离线单元/源码链测试为主；本轮未运行 PostgreSQL API 集成测试。Sandbox 的 Docker Socket 调用被拒绝，且未使用或写入已有用途未确认的 QA 数据库。浏览器真机、Windows/Electron、生产数据库及实体打印机未作运行验收。
+
+
+### v1.25.0 销售多规格选型 ID 保存链路修复（2026-11-28）
+- **问题根因**：销售开单的规格选择器把所选规格名称、SKU、条码及价格写入显示行，但没有保存具体规格的 `variantId`；创建/改单请求因此只带文本规格，触发后端“必须选择具体规格”校验。销售单类型与后端 API 已有 `variantId` 字段及商品归属校验，断点在前端行状态和请求映射。
+- **修复范围**：`src/components/modules/SalesOrderEditor.tsx` 的 `GridRow` 加入 `variantId`；桌面与移动端选择规格时传入变体 ID，保存负载显式提交；更改商品名会清空旧 ID。打开改单、刷新回填及从挂单载入均恢复原明细 `variantId`。`src/lib/types.ts` 为销售明细类型补充该字段。
+- **回归保护**：扩展 `tests/sales-product-selection.test.ts`，覆盖两端 picker、保存负载、改单/挂单回填、切换商品清除旧关联及创建/改单 API 的 ID 接收、归属验证与落库契约；保留销售/退货/报价共用选择和重复选品行为。
+- **版本**：`package.json`、`package-lock.json` 与本交接指南版本标题统一更新为 `1.25.0`。
+- **验证结果**：`npm run test:unit` 为 67 项 TypeScript + 3 项 Node，**70/70 通过**；`npx tsc --noEmit --pretty false` 通过；`npm run lint` 通过且 0 条 ESLint 警告/错误（保留 Next.js 15 `next lint` 弃用提示）；使用占位 URL 的 `npx prisma validate` 通过；`npm run build` 通过，生成 46 个静态页面并完成 standalone 资源准备。详细结果见 `测试报告-v1.25.0.md`。
+- **真实验收边界**：未连接真实 PostgreSQL、未执行 API 集成测试、未在浏览器中进行登录后开单验收。当前没有 `DATABASE_URL`，Docker API 返回权限拒绝；占位 URL 仅用于 Prisma schema 解析和构建，不建立连接。未执行数据库迁移，未访问生产数据。上述离线检查和构建不等同于生产数据库/浏览器验收。
+
+
+### v1.26.0 商品高级筛选与查询手动提交（2026-11-28）
+- **商品高级筛选**：新增 `src/lib/product-search.ts`，按现有商品档案字段构造筛选条件，覆盖商品名称、型号、条码、规格、类别、供应商、品牌、重量、产地、税收编码、主单位、库存/售价范围、多规格、库存状态及停用状态；商品列表 API 与 Excel 导出复用筛选条件。进货价条件仍由服务端权限控制；非法数值及超出 `Decimal(12,2)` 范围的筛选输入会被拒绝/忽略，避免无效 Prisma 查询。同步修正商品导出税收分类编码列误取 `skuCode` 的字段映射。
+- **查询仅显式提交**：将客户、销售单、采购单/供应商、对账汇总与详情、资金流水、收付款单、经营分析、操作日志列表筛选改为草稿条件与已提交条件分离；仅点击查询按钮后请求，翻页/刷新沿用最近提交条件。移除销售客户候选输入时的网络查询，改为本地匹配；快速查价改为输入后不请求、点击放大镜才查询。开单商品联想选品仍按交互需要即时搜索。
+- **回归保护**：新增 `tests/product-search.test.ts` 覆盖真实筛选字段、数值边界、进货价权限与导出字段映射；更新 `tests/manual-query-submit.test.ts` 覆盖多个列表/详情仅按已提交条件请求及快速查价点击行为，并检查客户输入不触发候选网络请求。
+- **版本与数据库**：`package.json`、`package-lock.json` 及本指南版本标题递增为 `1.26.0`。未修改 Prisma schema、未执行数据库迁移，也未访问生产数据。
+- **验证结果**：`npm run test:unit` 共 76 项 TypeScript + 3 项 Node，**79/79 通过**；`npx tsc --noEmit --pretty false` 通过；`npm run lint` 通过且无 ESLint 警告/错误（Next.js 15 的 `next lint` 弃用提示仍会显示）；占位 `DATABASE_URL` 下 `npx prisma validate` 通过；占位 URL 下 `NODE_ENV=production npm run build` 通过，Prisma Client 生成、Next.js 15.5.29 生产构建、46 个静态页面与 standalone 资源准备成功。构建和校验没有连接数据库。详见 `测试报告-v1.26.0.md`。
+- **真实验收边界**：本轮没有真实 PostgreSQL/API 集成测试、浏览器登录后的界面验收、Windows/Electron 安装运行或生产验收；没有执行迁移或访问生产数据。离线回归、schema 校验和生产构建不能替代以上运行验收。
+
+
+### v1.27.0 销售单大批量导入事务优化与商品/客户列表多选（2026-11-28）
+- **导入超时根因与修复**：旧实现把全部销售单放入一个 Prisma interactive transaction，默认事务时限 5 秒，且在事务内存在重复主档读取与逐明细成交价 upsert。现在按 100 张单据切分独立事务，设置 `maxWait: 15s`、`timeout: 30s`；现有客户/商品主档先预加载，每批仅重查本批客户及未命中的条码；成交价先在内存聚合后通过参数化 SQL 批量 upsert（每次最多 500 项），去掉逐明细成交价查询/写入。长文件因此不会被单个默认 5 秒事务覆盖；事务耗时限制仍按每批设置，而不是无限延长整文件事务。
+- **一致性与重传语义**：单批事务原子提交；失败时当前批次整体回滚，之前提交的批次保留，计数和缓存只在该批提交成功后更新。遇到首个失败批次后停止并返回批次范围、失败原因及重传提示；有前序提交时 HTTP 207，否则 HTTP 400。重传按单号跳过已有单据。销售页现明确展示部分完成与失败批次，并在部分成功时保留已选 Excel 文件供处理原因后重传。销售/退货库存、客户欠款、资金流水与报价排除逻辑保持原业务语义。
+- **商品/客户列表**：`ProductsView.tsx`、`CustomersView.tsx` 增加当前页行勾选、全选、选中数量与清除选择；列表刷新时清空选择。`src/lib/list-selection.ts` 提供纯函数，未新增批量删除或其他破坏性操作。
+- **回归测试**：新增/更新 `tests/sales-import-bulk.test.ts`、`tests/sales-integrity.test.ts`、`tests/list-selection.test.ts`，覆盖 20,000 张单据与 40,000 行明细按批切分、成功批次保留/失败批次回滚契约、计数与缓存提交时机、成交价批量 upsert、部分成功前端提示与重传，以及商品/客户列表当前页选择。
+- **版本与数据库**：`package.json`、`package-lock.json` 与本指南标题正常递增为 `1.27.0`；未修改 Prisma schema，未执行数据库迁移。环境没有 `DATABASE_URL`，Docker API 访问被拒绝，因此未运行 PostgreSQL/API 集成测试，也未实际导入 20,000 张销售单；占位 URL 仅用于 Prisma validate 和生产构建，不连接数据库。
+- **验证结果**：`npm run test:unit` 共 86 项 TypeScript + 3 项 Node，**89/89 通过**；`npx tsc --noEmit --pretty false` 通过；`npm run lint` 通过且无 ESLint 警告/错误（显示 Next.js 15 `next lint` 弃用提示）；占位 `DATABASE_URL` 下 `npx prisma validate` 通过；占位 URL 下 `NODE_ENV=production npm run build` 通过，Next.js 15.5.29 生成 46 个静态页面并完成 standalone 资源准备。详见 `测试报告-v1.27.0.md`。
+- **交付**：源码更新包为 `JH-ERP-v1.27.0-source.zip`，位于项目目录上级 `erp-qa/`；不包含 `node_modules`、`.next`、上传数据、备份或真实 `.env`。
+
+### v1.28.0 销售导入成交价 upsert SQL 修复与列表跨页选择保持（2026-11-28）
+- **销售导入 SQL 列值数量修复**：根因为 `INSERT INTO customer_prices` 目标列含 8 列（包括 `updated_at`），而每条 `VALUES` 仅生成 7 个表达式，导致 PostgreSQL 42601 `INSERT has more target columns than expressions`。新增 `src/lib/sales-import-prices.ts`，统一生成参数化成交价 upsert SQL；每条记录现在包含 UUID、客户/商品 ID、最近成交价/折扣、最低/最高价及 `NOW()` 共 8 个表达式。最多每条 SQL 500 组；同一客户/商品在批次中先聚合为唯一冲突键，保留最后成交价/折扣并累计最低/最高价。冲突时继续更新最近价与折扣、保留全历史最低/最高价并刷新时间戳。
+- **单批原子性复核**：SQL flush 在 `prisma.$transaction` callback 内，异常未被 callback 吞掉；只有事务成功返回后才更新导入计数、缓存和已存在单号集合。因此 `$executeRaw` 失败会令当前 Prisma 事务回滚，之前已提交批次保留，失败批次的单据/主档/库存/欠款/资金/成交价写入均随事务回滚。此结论来自实现与契约回归检查；本版未连接 PostgreSQL，未实测数据库回滚。
+- **商品/客户列表选择**：`ProductsView.tsx`、`CustomersView.tsx` 移除列表加载时的选择清空，翻页、换每页条数及普通刷新均保留已选 ID，返回原页继续显示勾选。仅当提交的规范化商品筛选参数或客户筛选条件实际变化时才清空旧选择。全选/取消全选复用 `togglePageSelection`，只处理当前页，其他页已选项不会被清除；行取消只移除对应 ID。
+- **销售/退货/报价列表选择**：三种单据共用 `SalesOrderListView`，现以同样规则保留跨页选择，当前页表头全选/取消只影响该页；真正提交不同筛选条件时清空旧范围。选中范围为当前已提交筛选条件下用户跨页明确勾选的单据 ID；没有新增批量删除、批量作废等破坏性动作。
+- **回归测试**：扩展 `tests/sales-import-bulk.test.ts`，直接生成 Prisma SQL 并覆盖 0、1、2、499、500、501、1000、1001 组边界，逐条检查目标列/VALUES 表达式数量、绑定参数数量、分块上限、冲突更新字段及重复客户商品聚合；检查成交价 SQL 位于批次事务内、错误向外传播且成功计数在提交后更新。扩展 `tests/list-selection.test.ts`，覆盖跨页行勾选/取消、页内全选/清除不影响其他页、筛选变化重置和三类销售单据共用选择路径。
+- **版本与验证**：`package.json`、`package-lock.json` 与本指南标题递增为 `1.28.0`。`npm run test:unit` 共 89 项 TypeScript 测试 + 3 项 Node 测试，92/92 通过；`npx tsc --noEmit --pretty false`、`npm run lint`、占位 URL 下 `npx prisma validate`、占位 URL 下 `NODE_ENV=production npm run build` 均通过。Lint 无规则警告/错误，仅提示 Next.js 15 的 `next lint` 即将弃用；生产构建生成 46 个静态页面并完成 standalone 资源准备。
+- **验收边界**：当前环境未配置 `DATABASE_URL`。没有运行真实 PostgreSQL/API 集成测试，没有实际导入首批 `QAXS20261128-00001` 至 `QAXS20261128-00100`，也没有登录浏览器操作验收；没有执行迁移或访问生产数据。SQL 测试验证生成的参数化 SQL 结构和代码级事务契约，不等于数据库端到端导入成功。
+- **交付**：源码更新包为 `JH-ERP-v1.28.0-source.zip`，位于项目目录上级 `erp-qa/`；排除 `node_modules`、`.next`、上传数据、备份及真实 `.env`。
+
+### v1.29.0 商品联想相关度、列表排序与销售入口拆分（2026-11-28）
+- **商品联想候选相关度**：新增 `src/lib/product-relevance.ts`，商品快速查价/开单候选先匹配并按相关度排序，再截取有限候选并加载完整详情；完整名称、前缀、较早位置包含、拼音、商品/变体货号、条码及规格均参与评分，精确条码/货号与名称匹配优先于弱包含。补充单测覆盖相关度顺序、变体字段与单规格字段。
+- **销售单列表**：打开时默认筛选包含今天在内的最近 30 个本地日历日；日期、单号、客户、应收/实收/待收、收款/开票、备注和打印状态列可点击切换升降序。销售 API 对请求排序字段实行白名单与稳定次序；客户名在解密后排序再分页。
+- **商品/客户列表**：可排序表头复用 `SortableColumnHeader`，覆盖各列表中实际可见的商品名称、规格、条码、品牌、类别、库存及价格字段，以及客户名称、联系人、电话、地址、账期、授信和欠款字段。列表 API 对字段实行白名单；加密文本在应用层排序后再分页，排序结果保持稳定。
+- **敏感字段排序权限**：销售待收金额排序受 `sensitive.unpaidAmount` 控制，备注排序受 `sensitive.customerAddress` 控制；商品进货价/备注分别受 `sensitive.purchasePrice` / `sensitive.customerAddress` 控制；客户联系人/电话、地址/备注、欠款/授信分别受 `sensitive.customerPhone`、`sensitive.customerAddress`、`sensitive.customerDebt` 控制。无权字段的排序请求会被忽略；客户默认欠款排序和选客排序不会再按不可见欠款值改变顺序。商品/客户列表使用权限序列化，新增回归覆盖联系人及授信字段的拒绝/授权返回。
+- **销售入口与新建单据**：工作区将销售单、销售退货单、报价单拆为三个独立导航与列表入口；各列表固定对应单据类型，新建入口将该类型传给开单编辑器。共享的列表筛选、导出和跨页选择行为保留。
+- **版本与验证**：`package.json`、`package-lock.json` 与本指南标题更新至 `1.29.0`。最终 `npm run test:unit` 为 95 项 TypeScript 测试与 3 项 Node 测试全部通过；`npx tsc --noEmit --pretty false`、`npm run lint`、占位 `DATABASE_URL` 下 `npx prisma validate`、以及占位 URL 下 `NODE_ENV=production npm run build` 均通过。Lint 无警告/错误（显示 Next.js 15 `next lint` 弃用提示）；生产构建生成 46 个静态页面并完成 standalone 资源准备。
+- **验收边界**：本次未连接真实 PostgreSQL、未运行真实 API/数据库集成验收、未执行 Prisma 数据库迁移，也未在登录页面进行人工 UI 验收。排序与过滤变更通过单测、静态类型检查和生产构建验证。
+- **交付**：源码包为 `JH-ERP-v1.29.0-source.zip`，位于项目目录上级 `erp-qa/`；排除 `node_modules`、`.next`、上传/备份数据、日志及真实环境密钥文件，保留 `.env.example`。
+
+### v1.30.0 开单商品联想异步响应竞态修复（2026-11-28）
+- **问题根因**：开单输入每次变化都会请求 `/api/products/quick-price`，此前无请求序号保护；较早的宽泛查询（如 `78`）若比最新查询（如 `789`）更晚返回，会覆盖当前候选。v1.29.0 已在服务端排序，但无法阻止前端旧响应覆写新结果。
+- **修复**：`SalesOrderEditor.tsx` 为每次商品搜索递增请求序号，响应只有在仍属最新请求时才更新候选；开始新查询时先清空旧列表并显示“正在搜索商品...”，选择商品时令尚未结束的搜索失效。这样旧的 `78` 结果不能再覆盖最新的 `789` 结果或被误选。
+- **回归覆盖**：`tests/manual-query-submit.test.ts` 增加开单联想请求序号、旧响应忽略、请求期间清理旧候选和加载提示断言；`tests/product-relevance.test.ts` 既有相关度排序用例继续通过。
+- **版本与验证**：`package.json`、`package-lock.json` 与本指南标题更新至 `1.30.0`。`npm run test:unit`：96 项 TypeScript 测试 + 3 项 Node 测试全部通过；`npx tsc --noEmit --pretty false`、`npm run lint`、占位 `DATABASE_URL` 下 `npx prisma validate`、以及占位 URL 下 `NODE_ENV=production npm run build` 均通过。Lint 无警告/错误；Next.js 15 提示 `next lint` 将来弃用。生产构建生成 46 个静态页面并完成 standalone 资源准备。详见 `测试报告-v1.30.0.md`。
+- **验收边界**：本次未连接真实 PostgreSQL、未运行 API/数据库集成测试或迁移，也未在浏览器中进行人工端到端操作验证；回归用例检查前端竞态保护契约，不能替代真实环境 UI 验收。
+
+### v1.31.0 商品/客户只读详情、多单位开单换算与多标签表单保活（2026-11-28）
+- **商品与客户只读详情**：商品列表和客户列表每条记录新增清晰的「查看」入口，和「编辑」操作区分。两类详情均通过独立 GET 加载只读弹层，不复用可编辑表单；商品详情展示档案字段、库存、价格、多单位换算及多规格概要，客户详情展示档案、专属价格及 API 提供的未结销售单。GET API 保留对应查看权限与员工敏感字段序列化。
+- **销售/退货/报价多单位**：新增 `src/lib/order-units.ts`，仅从商品已保存单位配置生成选项，并允许已选规格的 `subPrices` 覆盖换算率、条码和单价。销售、销售退货、报价共享单位下拉与明细恢复逻辑，切换单位时按现有单位定价模型更新单价并提交 `unitRate`。销售创建/改单 API 校验单位与换算率，单据金额按选定单位数量及单价计算，成本/库存数量按换算后的基础数量记账，退货方向保持相反。
+- **采购/收货多单位**：进货表格单位列改为已配置单位下拉，不再允许任意文本单位；切换单位同步带出对应进价和 `unitRate`，历史明细改单/冲突恢复时保留原单位。采购创建/改单 API 校验当前配置或 unchanged 历史单位，金额按单据单位数量与单价结算；库存按 `qty × unitRate` 入账，基础单位成本按单位单价除以换算率计算并参与移动加权成本。
+- **多标签未保存状态**：新增 `PersistentTabPanes.tsx`，工作区只隐藏非活动 pane 而不卸载，已打开标签各自保留本地编辑状态；关闭标签会卸载，重新打开创建新表单。未引入自动提交或未保存内容持久化；成功保存仍按既有回调重置/关闭流程处理。
+- **回归测试**：新增单位配置/变体覆盖/价格与基础数量换算测试；增加销售、退货、报价及采购的单位负载、API 校验与明细恢复契约测试；新增 `react-test-renderer` 组件用例，实测切换标签后状态保留且不自动提交、关闭后重开状态重置。最终 `npm run test:unit` 为 104 项 TypeScript 测试 + 3 项 Node 测试，107/107 通过。
+- **版本与验证**：`package.json`、`package-lock.json` 与本指南标题正常递增至 `1.31.0`。`npx tsc --noEmit --pretty false` 通过；`npm run lint` 通过、无 ESLint 警告/错误（Next.js 15 仍提示 `next lint` 将来弃用）；占位 `DATABASE_URL` 下 `npx prisma validate` 通过；占位 URL 下 `NODE_ENV=production npm run build` 通过，生成 46 个静态页面并完成 standalone 资源准备。详见 `测试报告-v1.31.0.md`。
+- **验收边界**：环境未配置真实 `DATABASE_URL`，Docker API 访问被拒绝；因此未连接 PostgreSQL、未运行 API/数据库集成测试或迁移。未完成浏览器端到端业务操作验证；未安装/运行 Windows 或 Electron 客户端。单元与组件测试、类型检查、Prisma schema 校验和生产构建不等于真实数据库及目标设备验收。
+- **交付**：源码包 `JH-ERP-v1.31.0-source.zip` 位于项目目录上级 `erp-qa/`，排除 `node_modules`、`.next`、上传/备份数据、日志及真实环境密钥文件，保留 `.env.example`。
+
+### v1.32.0 操作日志汉化、全量 JSON 备份恢复与商品详情调整（2026-11-28）
+- **操作日志中文展示**：新增统一事件码中文标签并用于业务账套与平台操作日志；覆盖当前及历史常见事件，未识别事件显示“其他系统操作”。数据库中的原始事件码保持不变，筛选仍使用原事件码，并补齐相关分类映射。
+- **全量备份恢复**：在“系统初始化”加入全量 `.json` 备份选择、覆盖风险勾选和恢复前二次确认。新增 `/api/settings/backup/import`，按现有导出 JSON 格式校验全部集合、记录 ID、单据明细与账套标识，限制文件不超过 100 MB；恢复前必验当前管理员密码，管理员启用 2FA 时必须通过 TOTP。业务数据删除与重建在同一事务内完成，失败回滚；员工账号、角色、登录认证配置和历史审计不被备份覆盖，并在同一事务内记录 `DATA_RESTORE` 审计。全量 JSON 不包含 `uploads` 中的图片/附件实体，跨设备迁移仍须单独备份该目录。未修改 Prisma schema、未执行迁移。
+- **商品详情**：商品详情弹窗标题改为通用“商品详情”；商品名称移入详情字段网格首项，移除商品级 SKU 编码行，在规格后增加来自商品编辑配置的规格名称，基本信息显示在商品图片之前。管理员进货价仍位于零售价之后。
+- **回归测试**：`tests/backup-restore.test.ts` 覆盖备份格式、账套匹配、密码/按需 TOTP、事务及日志事件映射；新增 `tests/product-details.test.ts` 检查商品详情字段顺序与展示。`npm run test:unit` 共 113 项 TypeScript 测试 + 3 项 Node 测试，**116/116 通过**。
+- **版本与检查**：`package.json`、`package-lock.json` 与本指南标题正常递增为 `1.32.0`。`npx tsc --noEmit --pretty false` 通过；`npm run lint` 通过且无 ESLint 警告/错误（Next.js 15 的 `next lint` 弃用提示仍会显示）；占位 `DATABASE_URL` 下 `npx prisma validate` 通过；占位 URL 下 `NODE_ENV=production npm run build` 通过，Next.js 15.5.29 生成 47 个静态页并完成 standalone 资源准备。
+- **真实验收边界**：环境未配置真实 `DATABASE_URL`，Docker 服务不可用；因此未连接 PostgreSQL、未运行真实数据库/API 恢复集成测试或数据库迁移。未完成登录后的浏览器端到端操作验收。占位连接串只用于 Prisma schema 校验与构建，不连接数据库；离线回归和生产构建不等于真实数据库或浏览器验收。
+- **交付**：源码更新包 `JH-ERP-v1.32.0-source.zip` 位于 `erp-qa/`；排除依赖、构建产物、上传/备份数据与真实密钥文件。测试报告为 `erp-qa/JH-ERP-v1.32.0-测试报告.md`。
+
+### v1.33.0 系统初始化一次验证与一分钟闲置门禁（2026-11-28）
+- **管理员进入门禁**：系统初始化入口只允许业务账套管理员进入；进入时校验管理员密码，已启用 TOTP 时强制校验有效动态口令。验证成功后签发路径限于 `/api/settings` 的 HttpOnly 专用 Cookie，不使用通用提权权限；密码/TOTP 不写入 localStorage。
+- **一分钟闲置与服务端保护**：授权 JWT 与 Cookie 均为 60 秒。指针/键盘/触屏/滚轮/输入活动重置页面闲置计时并通过活动接口续签；导出、导入恢复、初始化工作期间暂停页面倒计时，响应完成后重新开始 60 秒。服务端每次续签及敏感 API 调用均核对管理员、账套和会话版本；登出清授权 Cookie，撤权/版本变化/授权过期后请求被拒绝。导出/恢复/初始化成功与异常完成路径均处理授权续签，且不会再次索取密码或 TOTP。
+- **数据安全与防误触**：全量恢复继续检查不可信 JSON 结构、数据集合和账套标识，在事务中替换业务数据并写审计；初始化重置和审计同事务，失败回滚。初始化风险提示、勾选及最终确认仍保留。未修改 Prisma Schema，未执行迁移。
+- **回归测试与验证**：`npm run test:unit` 为 119 项 TypeScript + 3 项 Node，122/122 通过；覆盖管理员凭据、错误密码、2FA 开关、授权主体/账套/会话版本、过期/登出/权限变更、活动续期、操作暂停/完成计时及敏感 API 入口。`npx tsc --noEmit --pretty false` 通过；`npm run lint` 通过且无 ESLint 警告/错误（显示 Next.js 15 `next lint` 弃用提示）；占位 `DATABASE_URL` 下 `npx prisma validate` 通过；占位 URL 下 `NODE_ENV=production npm run build` 通过，生成 49 个静态页面并完成 standalone 资源准备。详见 `erp-qa/JH-ERP-v1.33.0-测试报告.md`。
+- **验收边界**：环境无真实 `DATABASE_URL`，未连接真实 PostgreSQL、未执行真实数据恢复/系统初始化、未运行数据库/API 集成或迁移，也未完成浏览器端到端人工验收。占位 URL 不连接数据库；单测与生产构建不等于真实数据库或浏览器验收。本工作目录无 Git 元数据，未提供 Git diff/提交。
+- **交付**：源码更新包 `erp-qa/JH-ERP-v1.33.0-source.zip`；排除依赖目录、`.next` 构建产物、上传/备份数据、日志及真实 `.env`，保留 `.env.example`。测试报告路径如上。
+
+### v1.34.0 系统初始化审计时效文案与商品详情规格/图片展示修正（2026-11-28）
+- **系统初始化二次验证审计**：新增 `src/lib/system-init-access.ts` 的 `buildSystemInitAccessAuditSummary()`，由 `/api/settings/system-init/access` 在创建 `SECURITY_REAUTH` 事件时生成摘要，写明“闲置 1 分钟后需重新验证，活跃操作期间自动续期”，并保留按需 2FA 说明；不再写固定“15 分钟有效”。不回写或批量改动审计历史，已落库旧事件仍保留其当时存储的摘要。全项目复查后，剩余的 15 分钟文案属于员工/角色管理二次验证、通用高危权限二次验证或登录防爆破锁定，与系统初始化门禁无关。
+- **商品详情**：在详情网格中移除独立“规格名称”字段，将多规格名称与值组合显示为“尺寸：18cm / 20cm / …”；没有规格值时回退为变体名称，普通单规格不附加多规格名称。新增“图片”详情项，在字段格内显示商品图片，无图时显示“—”。
+- **回归测试**：系统初始化摘要测试覆盖闲置重新验证、活跃期间续期、含/不含 2FA 及不含“15 分钟”，并确认访问 API 使用该生成函数。商品详情测试覆盖规格组合与变体回退、普通规格、图片详情项及图片渲染。`npm run test:unit` 为 121 项 TypeScript + 3 项 Node，124/124 通过。
+- **版本与验证**：`package.json`、`package-lock.json` 与本指南正常递增至 `1.34.0`。`npx tsc --noEmit --pretty false`、`npm run lint`（零 ESLint 警告/错误；仍有 Next.js `next lint` 弃用提示）、占位 URL 下 `npx prisma validate` 均通过；占位 URL 下 `NODE_ENV=production npm run build` 通过，生成 49 个静态页并完成 standalone 资源准备。详见 `erp-qa/JH-ERP-v1.34.0-测试报告.md`。
+- **验收边界**：未改 Prisma Schema、未执行数据库迁移。占位数据库 URL 仅用于 Schema 校验/构建，不连库；Docker API 权限拒绝，因此未运行 PostgreSQL/API 集成测试。未做浏览器人工端到端验收；离线测试、类型检查和生产构建不能替代真实数据库/浏览器验收。本工作目录无 Git 元数据，未提供 Git diff/提交。
+- **交付**：源码包 `erp-qa/JH-ERP-v1.34.0-source.zip`；排除 `node_modules`、`.next`、上传/备份数据、日志与真实 `.env`，保留 `.env.example`。测试报告路径如上。
+
+### v1.35.0 单据保存后转详情与未保存表单关闭确认（2026-11-28）
+- **创建后详情导航**：销售单、销售退货单、报价单保存成功后，将当前新增标签改为对应的刚创建详情标签，详情按创建响应 ID 回载；重复详情会去重更新，失败保存不离开表单，错误单据类型不会被显示。采购单按返回 ID 加载详情，库存盘点展示本次保存的盘点单；收款/付款单延续保存成功后查看详情的流程。
+- **关闭草稿确认**：销售/退货/报价、采购、收款/付款、转账、其他收入/支出及库存盘点创建表单均上报有效未保存输入状态。关闭含草稿标签时先 `window.confirm`；取消时不关闭标签，表单和输入保持挂载状态。空白表单及普通列表/详情标签无需确认。默认商品空行、默认客户/供应商/账户、账面库存、零金额及默认日期不会单独触发提示。
+- **回归测试**：`tests/document-creation-navigation.test.ts` 覆盖销售/退货/报价转换、采购/收付款/盘点创建详情、保存失败分支、详情去重与 ID 回载、多标签状态保留，以及空表单直接关闭、有草稿需确认、取消确认保留标签状态。`pnpm test:unit` 为 131 项 TypeScript 测试与 3 项 Node 测试，134/134 通过。
+- **版本与验证**：`package.json`、`package-lock.json` 与本指南正常递增至 `1.35.0`。`pnpm exec tsc --noEmit` 通过；`pnpm lint` 通过且无 ESLint 警告/错误（Next.js 15 仍提示 `next lint` 将来弃用）；占位 `DATABASE_URL` 下 `prisma validate` 通过；占位 URL 下生产构建通过，Next.js 15.5.29 编译成功、生成 49 个静态页面并完成 standalone 资源准备。详见 `erp-qa/JH-ERP-v1.35.0-测试报告.md`。
+- **验收边界**：未连接真实 PostgreSQL，未运行真实 API/数据库集成测试或迁移；Docker API 访问不可用。未进行登录后的浏览器人工 UI 验收。占位 URL 仅用于 Prisma Schema 校验与构建，不连接数据库；自动化测试和构建不等于真实环境验收。本工作目录无 Git 元数据，未提供 Git diff/提交。
+- **交付**：源码更新包 `erp-qa/JH-ERP-v1.35.0-source.zip`；排除 `node_modules`、`.next`、上传/备份数据、日志与真实 `.env`，保留 `.env.example`。测试报告路径如上。
+
+
+### v1.36.0 搜索性能、账务一致性与公网安全加固（2026-11-28）
+
+* **加密字段检索红线**：商品/客户/单据的名称、规格、货号、拼音等为随机 IV 密文，`src/lib/prisma.ts` 拦截器对其 `contains/equals` 条件只能「全表读出 + 逐行解密 + 内存过滤」，15 万单时单次搜索 43 秒、4 GB 内存。**新增接口严禁直接对加密字段写 where 条件**，必须先通过 `src/lib/search-cache.ts`（`searchProducts` / `searchCustomers` / `findProductIdsByExactName` / `listCustomerNames`）解析为 ID，再以 `id/productId/customerId IN (...)` 交给 SQL。
+* `search-cache.ts`：按 Schema 的进程内已解密轻量索引；查询前执行 `max(updated_at), count(*)` 指纹 SQL 做增量刷新，行数减少时全量重载，每 30 分钟后台全量校正。依赖所有写入都会更新 `updated_at`（Prisma `@updatedAt`）；如有绕过 Prisma 的原生 SQL 更新商品/客户检索字段，必须同时更新 `updated_at`。
+* 已改造：`products/quick-price`、`products?q=`、`customers?q=`、`sales` 列表关键字/客户名/商品名条件、开单新商品与新建商品/客户的重名校验、`customers` GET 默认客户同步快速路径；销售单综合关键字不再包含备注（备注走高级条件）。前端开单联想 150ms 防抖 + AbortController。
+* 账务：多规格明细同样记录客户历史成交价；指定单据收款的超额部分继续 FIFO 核销；`customers/recalc-debt` 扣除未核销到单据的 `CUSTOMER_RECEIPT`（`amount + discount_amount - allocations`）。
+* 安全：`src/lib/pdf-sanitize.ts` 白名单净化 + `default-src 'none'` CSP + `--blink-settings=scriptEnabled=false`，修复 PDF 导出读取容器文件/SSRF；不可信 IP 时登录锁定只按账号维度；已登录请求按会话分桶限流；新增 `TRUST_PROXY_HEADERS`（仅在会覆盖 `X-Real-IP`/`X-Forwarded-For` 的反向代理后设为 `true`）。
+* 压测与端到端脚本：`scripts/bench/`、`scripts/e2e/`（不参与构建类型检查）。详见 `测试报告-v1.36.0.md`。
+
+### v1.37.0 历史价按规格/单位、期初欠款单、排序走索引与访问来源守卫（2026-11-29）
+
+* **访问来源守卫**：`scripts/peer-stamp.cjs` 以 `node -r` 预加载，在 Node HTTP 层把 `socket.remoteAddress` 写入 `x-jh-peer`（先删除客户端同名头）；`src/lib/access-guard.ts` + `src/middleware.ts` 判定：带正确 `X-JH-Proxy-Secret`（= `PROXY_SHARED_SECRET`，≥24 位，常数时间比较）的请求视为 HTTPS；其余明文 http 仅放行 `HTTP_ALLOWED_CIDRS`，否则整站 403（`/api/health` 除外）。中间件把判定结果写入内部头 `x-jh-https`、`x-jh-client-ip`（覆盖客户端同名头），`auth.ts` 的 `getClientIp` 与 `cookieSecureForCurrentRequest` 只读这两个头。**启动入口必须带 `-r ./peer-stamp.cjs`**，否则生产环境缺 `x-jh-peer` 会被全部拒绝。`next dev` 下缺 peer 时放行。
+* Cookie 写入函数（`setSessionCookie` 等）改为 async，需 `await`。生产环境中间件缺 `JWT_SECRET` 时不再回退开发密钥。
+* **客户历史价**：`customer_prices` 新增 `variant_key`（多规格=variantId，单规格=''），唯一键改为 `(customer_id, product_id, variant_key)`；`last/min/max_sale_price` 改为 `numeric(14,4)` 的**每基本单位**价格。统一经 `src/lib/customer-price.ts` 的 `recordCustomerSalePrice` 写入（新开单、改单 PUT）；导入走 `sales-import-prices.ts`。`quick-price` 返回 `customerPrice`（单规格）与 `variantCustomerPrices`（按 variantId），历史最低/最高价也按基本单位折算；开单界面切换单位时，客户价按「基本单位价 × 换算率」。
+* **结构预迁移**：`prisma/pre-push-migrations.mjs` 在 `db push` 前对 public 与所有租户 Schema 执行幂等 SQL（加列、换唯一索引、放宽精度），否则 db push 会因唯一约束变更要求 `--accept-data-loss` 而拒绝启动。后续若再改唯一键/类型，照此模式追加。
+* **期初欠款单**：新表 `customer_opening_debts`（每客户至多一张，单号前缀 `QCQ`），新建客户填写的期初欠款（可负=预收）生成单据；`recalc-debt` 口径 = 期初欠款单 + 有效销售/退货未收 − 未核销收款，支持 `?dryRun=1` 预览（前端校准前先展示将被改动的客户）；对账单列出期初欠款单；全量备份/恢复（可选集合，兼容旧备份）与系统初始化已覆盖。v1.37 之前新建客户时直接填写、没有单据的期初欠款，校准仍会清除——升级后先看预览。
+* **排序**：`search-cache` 条目新增 `sortKeys`（商品/客户加密列的已解密值），`pageIdsBySortKey` 只对 ID 排序取本页；销售单按客户名排序用 `customerNameRanks`。明文列排序直接 SQL `ORDER BY` + 分页。不再有全量读入解密的排序路径。
+* **错误出口**：`src/lib/api-error.ts` 的 `safeErrorMessage`：业务中文提示原样返回，Prisma/SQL/子进程输出只记日志。开通主账号用 `TenantInputError` 区分可展示错误。
+* **CSP**：生产去掉 `'unsafe-eval'`（已核对客户端包无 eval/new Function，并用无头浏览器验证页面与开单流程无 CSP 报错），新增 `object-src 'none'`；`'unsafe-inline'` 仍保留（App Router 内联水合脚本，去掉需改 nonce + 全站动态渲染）。
+* 限流计数仍在进程内存（见上表），单实例可接受。
+* 测试：`tests/access-guard.test.ts`；`scripts/e2e/e2e-full.mjs` 已更正 v1.36 的错误期望（已有 FIFO 核销的单据改单/作废被拒属既定规则）并加入 v1.37 用例；`scripts/bench/bench-sort.ts`。详见 `测试报告-v1.37.0.md`。
+
+### v1.38.0 第三方评估采纳项：条码并发、导入分批、联想与采购搜索（2026-11-29）
+
+* **条码唯一性**：新增 `src/lib/barcode-guard.ts` 的 `assertBarcodesAvailable(tx, codes, excludeProductId)`，商品新建/编辑都改为在 `jh-erp:product-identity-unique` 咨询锁内校验（原先在事务外，并发建档可写入相同规格/单位条码）。主条码与 JSON 中的单位条码用 SQL 精确匹配，规格条码（密文）只读非空规格条码列；不再把全部商品连同规格读进内存。
+* **重要修复（v1.36 引入）**：持锁事务内调用 `findProductIdsByExactName` / `listCustomerNames` 时，缓存刷新会向连接池再借连接；并发时持锁事务占满连接池，互相等待到超时（并发建档全部 500）。`search-cache` 的这些函数现在接受事务客户端参数，事务内必须传 `tx`。商品新建/编辑、客户新建事务设置 `maxWait 15s / timeout 30s`。
+* **红线补充**：`src/lib/prisma.ts` 的加密字段 where 拦截器会改用**连接池上的基础客户端**全表读取解密——在事务里写 `tx.xxx.findMany({ where: { 加密字段 } })` 既读不到本事务内的数据，又会在并发持锁时耗尽连接池。事务内一律用 ID/明文列条件，或用原生 SQL 取列后 `decryptField`。
+* 商品编辑的同名校验原来用 `where: { name }`（密文字段），销售导入每批用 `where: { name: { in } }` 查客户（每 100 单一次 3 万客户全表解密），均已改为事务内经检索索引解析 ID。
+* **客户导入**：每 500 家一个小事务提交，失败批次回滚、其余保留，返回 `failedBatches`（HTTP 207）；已有客户名改从检索索引读取；同一事务内不再 `Promise.all` 并发更新。
+* **采购开单商品搜索**：请求编号 + AbortController，选中商品后作废在途请求。
+* **开单联想 `quick-price`**：改为 `select` 必需列（不取备注、图片、拼音、期初等），减少传输与解密。
+* **依赖**：删除过期的 `pnpm-lock.yaml`（Docker 用 `npm ci` + `package-lock.json`，`npm audit --omit=dev` 0 个漏洞）。今后以 npm 与 `package-lock.json` 为准，不要再混用 pnpm 锁文件。
+
+
+### v1.38.1 条码、客户历史价、多规格成本与开单响应优化（2026-11-29）
+
+* **条码规范化与查重**：新增 `src/lib/barcode-normalize.ts`，商品创建、编辑及 Excel 导入在写入前规范化主条码、多单位条码、规格条码与嵌套辅单位条码；查重逻辑兼容历史主条码和 JSON 条码字段中已存在的首尾空白，避免修剪后重复写入。覆盖同商品主/辅单位重复条码与跨商品重复条码校验。
+* **作废销售单后重算客户历史价**：在销售单作废事务内，按受影响客户、商品及规格重算最近成交价与最低/最高价；作废后仍有成交时恢复剩余有效成交统计，无剩余成交时清空成交统计，客户自定义价保留。
+* **多规格父商品成本**：新增 `src/lib/product-cost.ts`，按各规格库存数量计算库存加权父成本；规格总库存为零时沿用指定回退成本。商品创建、编辑以及 Excel 新建/更新均使用一致口径。
+* **开单客户与商品联想**：开单客户选择支持名称/拼音检索，最多显示 50 项；商品联想使用轻量 `mode=suggest`，跳过全局历史价聚合并省略非必要字段，同时保留当前客户历史价；顶部完整快速查价继续返回历史最低/最高价及库存警戒值。隔离回归样本中完整与轻量响应分别为 2344 与 2177 字节（减少 167 字节，约 7.12%，仅代表该样本）。
+* **standalone 租户开通修复**：真实生产模式测试发现 Next.js standalone 的工作目录未包含 Prisma CLI 与 schema；新增 `src/lib/prisma-cli-path.ts`，从应用目录及父目录同时定位 CLI 和 schema，并在 `prisma db push` 中显式传入 `--schema`，修复 standalone 下新建租户失败。
+* **测试脚本依赖与失败状态**：`pg` 明确加入 `devDependencies`，供 E2E 直接读取隔离 PostgreSQL；`scripts/e2e/lib.mjs` 失败断言设置非零退出码，避免失败用例误报为成功；E2E 登录密码仅通过环境变量提供，源码不含固定测试密码。
+* **版本与验证**：`package.json`、`package-lock.json` 与本指南标题正常递增至 `1.38.1`。`npm run test:unit` 为 144 项 TypeScript 测试与 3 项 Node 测试，147/147 通过；`npx tsc --noEmit --pretty false`、`npm run lint`、`npx prisma validate`、最终 `npm run build` 均通过。最终生产构建连接专用临时 PostgreSQL，完整 API/数据库 E2E 为 70/70 通过，实际覆盖销售开单/收款与库存流水、历史价作废回滚、多规格成本、条码并发/旧空白冲突、完整与轻量查价、真实 Excel 商品导入与更新，以及租户 schema 初始化。详见 `测试报告-v1.38.1.md`。
+* **验收边界**：使用本机专用临时 PostgreSQL 库和合成数据，未连接用户或生产账套；本轮完成的是 API/数据库端到端验证，未另做人工浏览器视觉验收或 Windows/Electron 设备验收。测试服务已停止，测试数据库、角色、临时环境凭证文件和健康检查临时文件均已清理。
+* **交付**：源码包为 `erp-qa/JH-ERP-v1.38.1.zip`，排除 `node_modules`、`.next`、临时测试数据、上传/备份数据及真实环境密钥文件；随包保留本报告与本交接记录。
+
+### v1.39.0 商品编辑/查看改为独立标签页并按参考图重做（2026-11-29）
+
+* **修复**：商品列表点「编辑」原先在同一标签内把列表替换成编辑表单；现在「新增 / 查看 / 编辑 / 复制」都在工作区新标签打开（键：`product-new`、`product-view-<id>`、`product-edit-<id>`、`product-copy-<id>`），列表保留。保存后关闭编辑标签、刷新列表与已打开的查看页（`productRefresh`）。编辑页有未保存内容时关闭标签会确认。
+* **编辑页** `src/components/modules/ProductEditor.tsx`（从 ProductsView 拆出，含「商品设置」字段抽屉）：顶部「基础信息 / 商品价格 / 商品库存」锚点；主单位 + 启用多单位（最多 2 个辅单位，`MAX_AUX_UNITS`）+ 开单默认单位（销售 / 进货）；规格名 + 规格值标签（回车或逗号添加、自定义排序、规格图片）；价格表按「规格 × 单位」逐行编辑货号、条码、进货价、零售价、批发价，表头「批量」「自动生成」；规格停用开关；库存表按规格。修改已有规格时期初库存原样回传，不再被当前库存覆盖。
+* **查看页** `src/components/modules/ProductDetailView.tsx`：左图右信息（主单位、辅单位换算、开单默认单位、备注、商品属性）；价格表按「规格 × 单位」；当前库存可切换单位显示；初始库存；库存预警；底部「返回列表 / 复制 / 编辑」。
+* **数据**：`Product` 新增 `defaultSalesUnit`、`defaultPurchaseUnit`（可空，空 = 主单位；服务端只接受已配置的辅单位）。`multiUnits` 校验补上 `purchasePrice`。`db push` 自动加列，无数据迁移。
+* **开单**：销售开单按 `defaultSalesUnit`、采购开单按 `defaultPurchaseUnit` 默认选中单位（`pickDefaultUnitOption`）。单位价格为 0 视为未设置，按「主单位价 × 换算率」计算（`getSalesUnitPrice` / `getPurchaseUnitPrice`）。
+* 未做：参考图中的「批量打印标签」、当前库存旁的快捷盘点按钮（系统暂无对应功能）。
+
+### v1.50.0 第三方 v1.39 测试报告采纳项（2026-11-29）
+
+* **附件纳入备份**：backup 容器只读挂载 `./uploads:/uploads:ro`；`backup.sh` 每次生成同一时间戳的 `jh_erp_<ts>.uploads.tar.gz.enc` + `.mac`（与数据库同口令加密、HMAC 认证，跳过可再生成的 `.image-cache`），本地保留期与 rclone 异地同步一并处理。`restore.sh` 自动找同时间戳的附件包，先校验两份 MAC，再恢复数据库，附件解包到空目录 `/restore-uploads`（宿主机 `./restore-uploads`，非空拒绝），由人工停 app 后整体替换 `./uploads`。v1.50 之前的备份不含附件，恢复时给出提示。备份镜像加装 GNU tar。
+* **辅单位上限统一**：`MAX_AUX_UNITS = 2` 定义在 `src/lib/order-units.ts`，编辑页、新建接口（zod，含规格 subPrices）、修改接口（新增校验）共用；导入模板本身只有 1 个辅单位。
+* **采购开单联想**：改调 `/api/products/quick-price?for=purchase`（按 `purchases.create`/`purchases.edit` 放行，强制联想模式，不返回客户历史价与全局历史价）。
+* **客户下拉**：销售开单不再 `all=1` 拉取最多 5000 个客户；首屏取默认客户 + 前 50 位，输入后防抖 200ms 到服务端 `q=` 搜索（取消旧请求），结果合并进本地缓存。
+* 删除残留的 `pnpm-workspace.yaml`。
+* 未采纳：原生 `alert/confirm/prompt` 换成应用内弹窗（体验优化，改动面大，单独排期）。
+
+### v1.51.0 应用内弹窗 + 导入模板重做（2026-11-29）
+
+* **应用内弹窗**：`src/lib/app-dialog.ts` 提供 `appAlert / appConfirm / appPrompt`（Promise），`src/components/AppDialogHost.tsx` 挂在根布局渲染：排队显示、Enter 确定、Esc 取消、删除/作废等危险操作确认按钮为红色。全站 86 处原生 `alert/confirm/prompt` 已全部替换（`tests/v1.51-dialogs-imports.test.ts` 扫描源码防回退）。**新代码不要再用原生弹窗**；`confirm` 改为 `if (!(await appConfirm(...))) return;`，所在函数需 async。工作区关标签 `closeTab` 已改为 async。
+* **客户导入**：模板列「期初欠款」真正生效——只对新建客户，生成期初欠款单（与手工新建一致，需客户欠款权限），已存在客户只给提示不改欠款；逐行校验长度/电话/数字，任何一行有错整份拒绝并列行号；更新模式只改填了值的单元格（原先会把空列清空）；模板示例行自动跳过；附填写说明。
+* **商品导入**：模板与档案一致——`编号/货号（型号）` 映射 skuCode（旧导出表的「编号/货号」仍按税收编码，兼容）、最多 2 个辅单位（`辅单位2/换算率2/条形码（辅单位2）/三种价格（辅单位2）`）、`默认销售单位/默认进货单位`、`自定义价`、`预警下限`；数字填错、辅单位缺换算率、单位重名、默认单位不在本行单位里都整份拒绝并列行号（原先静默当 0 或丢掉辅单位）。
+* **销售单导入**：明细单位按商品档案解析换算率（原先一律按 1，辅单位行会扣错库存、记错成本和客户历史价）；单位留空 = 主单位，档案里没有的单位拒绝；日期只接受明确年月日（原先识别不了就改成今天）；单号字符校验；写库前整体预检（单位、多规格、金额勾稽、零售客户必须结清）；没填货号/品牌时可宽松匹配档案里唯一的同名同规格商品（原先会重复建档），有歧义报错；模板示例单号 `EXAMPLE` 开头自动跳过，修正了原模板「零售客户挂账」示例必然导入失败的问题。
+* 模板的数据验证用区域方式添加（`addRangeValidation`），不预生成空行。
+* 新增 `scripts/e2e/e2e-templates.mjs`：下载三个模板→按模板填写→导入，覆盖正确导入与各类填错拒绝（22 项）。
+
+### v1.51.1 实测回归修复与开单、盘点体验完善（2026-11-29）
+
+* **客户欠款权限统一**：客户对账单欠款汇总与客户资料欠款字段统一受 `customerDebt` 权限控制；无此权限的员工响应不包含 `currentDebtBalance` 与 `customer.debtBalance`，管理员仍可查看欠款汇总。
+* **商品 Excel 更新的空值/零值语义**：区分空白单元格或未提供列与显式输入 `0`。仅填写名称更新商品时，未填写的价格、成本、库存及单位字段保留原值；明确填写 `0` 时按更新值写入。
+* **销售开单可靠性与移动端行展开**：`SalesOrderEditor.tsx` 使用同步保存锁，防止慢请求期间连续按 `Alt+S` 重复创建单据，并在请求结束后释放以便失败重试；保存成功且选择「保存后继续开单」时清空收货人、电话和地址。移动端点击「添加一行商品」每次只展开一行，避免一次显示所有预留空行。
+* **多规格库存盘点**：盘点表单选择具体规格并将对应 `variantId` 提交给 API，按该规格库存读数和更新。原生 SQL 锁定查询绕过 Prisma 解密拦截器，已在写入盘点明细前对查询结果调用 `decryptResultDeep`，详情显示明文规格名。新增 `tests/inventory-stocktake-variants.test.ts` 回归断言。
+* **版本与验证**：`package.json` 与 `package-lock.json` 正常递增到 `1.51.1`。全量单测 169/169 通过；`npx tsc --noEmit --pretty false`、`npm run lint`、最终 `npm run build` 通过。专用合成数据库 API/DB E2E 为 70/70，真实 Excel 更新及员工欠款权限检查为 7/7。生产构建上的 Playwright 浏览器回归为 11/11：390px 移动端逐行展开、延迟保存时仅一次销售 POST、续开清空配送字段，以及多规格红色库存 4→6、蓝色保持 7、父商品库存 13；盘点详情规格名为明文且无 `enc:v1:` 前缀。测试使用专用合成账套，未连接用户生产数据。
+* **Prisma 与 Docker Compose 部署实测**：`npx prisma validate` 通过。将源码复制到独立临时目录，以随机数据库/JWT/字段加密/备份凭证和仅绑定 `127.0.0.1` 的临时端口执行 `docker compose up -d --build`；应用、PostgreSQL、备份三个服务均正常启动，PostgreSQL health 为 healthy，`/api/health` 返回 `status: ok`。确认应用宿主机映射仅为 loopback、数据库 `5432` 没有宿主机端口绑定；重启应用后健康检查仍通过。验证后执行 Compose 清理，移除容器、卷、临时源码与随机凭证，未遗留测试部署资源。
+
+### v1.51.2 上传失败修复 + Node 24（2026-11-29）
+
+* **上传全部失败的根因**：`.dockerignore` 的 `**/uploads` 和 `.gitignore` 的 `uploads/` 会匹配任意层级名为 uploads 的目录，把上传接口 `src/app/api/uploads` 一起排除——Docker 镜像里没有该接口（POST /api/uploads 返回 404 的 HTML 页面），前端 `res.json()` 抛错后统一显示「上传网络异常」，http / https 都一样。v1.51.1 源码包本身也缺这个目录（已从 v1.51.0 恢复）。两个忽略文件改为只排除根目录 `/uploads`、`/restore-uploads`、`/backups`、`/data`；Dockerfile 构建前后检查上传接口存在；单测防回退。
+* **附件目录权限**：容器原先直接 `USER nextjs`，宿主机挂载的 `./uploads` 归 root 时写入失败，`saveValidatedUpload` 会静默改写到容器 /tmp（重建即丢、不在备份里）。现在入口脚本以 root 启动→`chown -R nextjs:nodejs $UPLOAD_DIR`→`su-exec` 降权；生产环境不再静默回退临时目录（`UPLOAD_ALLOW_TMP_FALLBACK=1` 可手动开启），改为明确报错；启动时检测目录可写并打印提示。
+* **其他上传点**：新增 `src/lib/upload-client.ts`（`uploadFilesToServer`），按 HTTP 状态给出具体原因（404 接口缺失、413 被代理拦截、401/403 等）。附件上传组件、财务单据附件（原先失败不提示）、打印模板图片、旧规格图片组件（原先请求不存在的 `/api/upload`）全部改用它。
+* **Node 24 LTS**：Dockerfile 三个阶段改为 `node:24-alpine`；用 Node 24.22.3 实测 `npm ci`、tsc、lint、单测、构建、e2e 全部通过。
+
+### v1.51.3 负库存设置与来源标签排序（2026-11-29）
+
+* **负库存设置生效**：商品新增 `src/app/api/products/route.ts` 与编辑 `src/app/api/products/[id]/route.ts` 均读取 `SystemSetting.allowNegativeStock`；开启时允许负数库存，关闭时拒绝。`ProductEditor.tsx` 保留负数输入，并在设置关闭时阻止提交；服务端校验为最终防线。共用校验逻辑位于 `src/lib/product-stock-validation.ts`，覆盖单规格与多规格商品。
+* **标签按来源插入**：`src/lib/workspace-tabs.ts` 提供按父标签插入子标签的逻辑；`ErpWorkspace.tsx` 在商品、销售单、详情及首页快捷入口等打开标签时传入来源标签。首页始终固定在首位，其他子标签紧跟来源标签，例如“销售单、查看销售单、商品列表、查看商品”。
+* **版本与验证**：`package.json`、`package-lock.json` 及本指南标题正常递增至 `1.51.3`。全量单元测试 174 项、负库存和标签顺序定向回归 5 项通过；TypeScript、Lint、Prisma schema 校验/客户端生成、生产构建及 E2E 脚本语法检查通过。生产构建使用占位 `DATABASE_URL`，不代表已连接数据库。
+* **部署验收与合成数据库 E2E**：首次 Compose 构建在 Alpine 解包 `librsvg` 时遇到 `I/O error`；同一隔离配置重试后 Docker Compose 的 app、backup、PostgreSQL 镜像均构建成功并启动，PostgreSQL 为 healthy，`GET /api/health` 返回 `{"status":"ok"}`。确认测试应用端口仅绑定 `127.0.0.1`，数据库 `HostConfig.PortBindings` 为 `{}`。生产容器内运行 `scripts/e2e/e2e-full.mjs`，83/83 通过，覆盖允许负库存开关关闭/开启时单品与多规格商品的新增和编辑，以及库存流水与其他合成 API/数据库工作流。测试使用随机临时凭证和合成账套，结束后已移除容器、网络、凭证及数据库目录，确认无测试资源残留；详见 `测试报告-v1.51.3.md`。
+
+### v1.51.4 Excel 库存策略、商品库存校验、子标签排序与规格键盘选择（2026-11-30）
+* **P3-1 Excel 商品导入库存策略与流水**：导入按租户 `SystemSetting.allowNegativeStock` 决定是否接受负库存，并复用 `hasForbiddenNegativeStock`；创建与覆盖更新继续整批预校验，任何行不合规则整批不写入。单品/规格 INIT 流水写入真实期初数；更新既有库存写入实际前后数量与 STOCKTAKE 调整差额，新增加的规格单独记 INIT。
+* **P3-2 商品 PATCH 库存参数**：父商品与规格库存统一使用共享数值归一化及校验；显式 `null`、非有限或非法数字返回 HTTP 400 和清晰参数错误；有限数字字符串归一化为数值；省略 `stockQty` 保留当前值且不生成伪流水，并继续遵守租户负库存设置。
+* **P3-3 工作区子标签顺序**：重复打开已存在的子标签时先去重，再将该标签移到来源标签之后；首页固定首位，其他标签顺序保持合理。新增/更新回归覆盖已有/新标签、缺失来源、首页与重复项。
+* **P3-4 销售多规格键盘选择**：桌面和移动端独立选择器均可用上下键移动规格、Enter 确认、Escape 返回；当前项有可见高亮并自动滚入可视区域。保持父商品建议的键盘导航及商品/规格 ID、单价映射。
+* **回归测试与版本**：新增/更新库存策略、导入原子校验与库存流水、PATCH 数值边界、标签顺序和桌面/移动选项行为测试；`package.json`、`package-lock.json` 与本指南标题递增至 `1.51.4`。
+* **自动化检查**：`npm run test:unit` 共 173 项 TypeScript + 3 项 Node 测试，**176/176 通过**；本轮定向回归 **17/17 通过**；`npx tsc --noEmit`、Lint、Prisma schema 校验/客户端生成、生产构建及 E2E/UI 脚本语法检查通过。
+* **隔离部署与真实流程验收**：使用新建的隔离 PostgreSQL 数据库、随机合成超管/租户及生产模式 standalone 应用（仅绑定 `127.0.0.1`），未连接生产数据。`scripts/e2e/e2e-full.mjs` 共 **103/103 通过**：覆盖负库存设置开/关、单规格/多规格、导入创建/覆盖更新、整批拒绝无副作用、INIT/STOCKTAKE 实际数量，以及父商品/规格 PATCH 非有限参数与省略库存字段。实际核对流水中的 before/after/change 数量，例如单品从 -3 调整至 -8 记 -5，多规格的各规格按各自实际差额记 STOCKTAKE，新规格记 INIT。
+* **浏览器验收**：Chromium 在桌面与 390px 手机视口实际操作销售单，共 **9/9 通过**；两端均确认父商品建议键盘导航、Escape 返回、规格高亮/滚动，以及选中规格批发价映射为 37。详见 `测试报告-v1.51.4.md`。
+* **交付**：源码 ZIP 为 `JH-ERP-v1.51.4.zip`；排除 `node_modules`、`.next`、TypeScript 构建缓存和本次隔离环境凭证。
+* **测试资源清理**：本机生产模式应用已停止，专用隔离数据库与角色已删除并确认不存在；临时测试凭证和 Chromium/Playwright 辅助文件已清除，3000 端口已关闭。
+
+
+### v1.51.5 核查 v1.51.3 测试建议并修复（2026-11-30）
+
+* **I1 seed 密钥兼容性**：在 `src/lib/seed-encryption-check.ts` 与 `prisma/seed.ts` 增加首笔写入前的密文兼容性检查；seed 从项目根目录加载 `.env`，要求明确授权与有效管理密码，当前密钥无法解开既有业务密文时以非零状态退出并说明原因，不写入或覆盖数据。INSTALL 补充与应用共用密钥、不要直接轮换历史加密密钥的说明。隔离 seed 数据库验证正确密钥运行成功；换错密钥时明确失败，密文/设置/用户行数前后不变。
+* **I2 坏密文影响范围**：核对 v1.51.4 与 v1.51.5 的登录路由及平台初始化路径相同；超管登录认证阶段会初始化/核对平台设置与租户登记、统计 public 用户并查询 PlatformAdmin，不读取 Customer（成功后另写审计日志）。真实 HTTP 复现中，在同一隔离数据库的 `public` 与租户 Schema 放入格式损坏的 Customer 密文后，超管登录仍为 200，普通租户登录也为 200；对应租户的客户列表读取为 500。故报告所称“坏客户数据导致超管登录 500”不成立，但严格解密会使确实读取坏行的业务列表失败。本轮不把密文解密异常全局吞掉或静默改为空值，避免损坏的商品/单据/金额字段被误当成正常业务数据；需保留隔离范围内的坏行修复/迁移能力。
+* **S1 Docker 单测运行目录**：v1.51.4 的 `.dockerignore` 排除 `.gitignore`，而上传回归测试读取该文件。Docker 构建上下文已增加 `!.gitignore`，保留原始忽略规则验证。源码树单测确认相关测试通过；Docker daemon 当前不可访问，容器内复跑未能执行，不能声称已完成容器实测。
+* **S2 双批测试汇总**：`scripts/test-unit.mjs` 先后独立运行 TypeScript 与 Node.js 两批并聚合退出码，不再由 `&&` 短路；新增 runner 回归测试。最终 TypeScript 176/176、Node.js 3/3。
+* **S3 登录页缓存**：登录页设置动态渲染并由 middleware 给 HTML 返回 `Cache-Control: private, no-store, max-age=0`。最新生产构建的 `/login` 返回 200，实测响应不含 `s-maxage`；健康接口返回 `{"status":"ok"}`。
+* **S4 HTTP CIDR 部署说明**：INSTALL 补充 Docker/反代场景的按实际来源核验方式，建议仅添加可信且最窄网段；明确不应为消除 403 无差别放行整个 `172.16.0.0/12`，公网仍走 HTTPS 与代理共享密钥。
+* **S5 容器化测试入口**：新增 `Dockerfile.test` 与 `docker-compose.test.yml`，使用 `npm ci` 提供统一单测镜像入口；`docker compose -f docker-compose.test.yml config` 解析通过。因 Docker API 返回 `permission denied`，本轮未能构建/运行测试容器；后续在可用 Docker daemon 环境执行该入口。
+* **T1–T3 未证实或长期项**：未做 50+ 租户压测（T1，仍为架构风险）；CSP 的 `unsafe-inline` 仍保留，作为长期加固项（T2）；T3 的 install-scripts 授权风险本轮未实测/未做广泛策略改造，Dockerfile 采用锁文件 `npm ci` 且移除了不锁定回退；当前本机复用依赖生成 Prisma Client 与构建成功，不等于验证了依赖脚本授权行为。
+* **版本与自动化检查**：`package.json`、`package-lock.json`、本指南标题已正常递增至 `1.51.5`。最终单测 TS 176/176、MJS 3/3；Prisma validate/generate、TypeScript 检查、Lint、生产构建全部通过。登录响应头与健康接口在生产模式复核通过。
+* **隔离业务验收**：专用合成数据库中完成 103/103 生产模式 API/数据库 E2E，覆盖超管初始化、租户创建、进货、销售、收款、库存、Excel 导入及数据一致性。另以合成 PNG 实际验证 POST `/api/uploads` 返回 201、GET 附件返回 200、68 字节与原文件一致、`image/png` 且 `no-store`。全程未连接生产数据库；详细结论见 `测试报告-v1.51.5.md`，源码交付为 `JH-ERP-v1.51.5.zip`。
+
+
+### v1.51.6 Seed 空库密钥校验与坏密文按字段隔离（2026-11-30）
+
+* **空库 seed 密钥门槛**：`src/lib/crypto-field.ts` 增加 seed 专用有效密钥检查；`prisma/seed.ts` 在任何数据库读取/写入前先运行 `src/lib/seed-encryption-check.ts`，没有历史密文样本的空库也必须提供应用共用的 `DATA_ENCRYPTION_KEY`（至少 32 字符）或 `JWT_SECRET`，拒绝开发回退密钥。现存 public 加密列会逐列抽样并校验当前密钥可解密；不匹配时在首笔写入前拒绝继续。seed 仍要求显式 `MANUAL_SEED=1` 和人工提供的足够长度管理密码。
+* **单条坏密文隔离**：`decryptResultDeep()` 捕获字段级解密异常并返回显式 `[JH-ERP 加密数据异常：密钥不匹配或密文损坏，无法解密]` 标记，不再因单一字段损坏中断整条列表/认证响应；底层严格 `decryptField()` 仍保留抛错语义。`encryptField()` 拒绝将异常标记写回，避免错误值覆盖数据库原密文；解密过滤也会把异常标记视为不匹配。
+* **版本与回归**：`package.json`、`package-lock.json`、`INSTALL.md` 与本指南标题递增到 `1.51.6`。网络隔离环境单测 TypeScript **180/180**、Node.js **3/3**；Next.js/TypeScript 生产构建通过。VPS ARM64 合成 API/DB E2E **109/109**，覆盖损坏客户字段、普通用户显示名及启用中的 TOTP 密钥相关场景。
+* **空库负向验收**：在独立空 PostgreSQL 数据库中清空 `DATA_ENCRYPTION_KEY` 和 `JWT_SECRET` 后，生产 app 镜像中的 seed 按预期以非零状态拒绝，日志说明需要有效字段加密密钥；失败后核对 `public` 业务表为 0、租户 Schema 为 0。另一次运行的 Docker `die` 事件确认 seed 进程 exit 1，E2E 运行容器 exit 0。
+* **ARM64 部署实测**：VPS1 `aarch64` / Ubuntu 26.04，PostgreSQL **16.16**；app 与 backup 镜像架构均为 `linux/arm64`。容器内 `GET /api/health` 为 HTTP 200、`{"status":"ok"}`。隔离数据库 E2E 后有 26 张 public 表和 1 个租户 Schema，均为合成数据。
+* **未解决的部署阻塞**：Docker Compose 配置声明 app 仅发布至 `127.0.0.1:48139`，但容器运行状态未显示任何主机端口映射（仅 `3000/tcp`），VPS 本机访问 `127.0.0.1:48139` 被拒；容器内健康接口仍正常，未放宽网络隔离。另一次完整 Compose 构建在 BuildKit 导出阶段因磁盘空间不足 (`no space left on device`) 失败；随后使用已有 ARM64 app/backup 镜像以 `--no-build` 启动并完成 E2E，本轮未重试 Compose 构建。
+* **隔离与清理**：测试仅使用唯一项目 `jh51arm-v1515-20261130-7c3e2a`、internal 网络和合成数据库；验证后已按该项目执行 Compose down，移除本轮 app/backup 专用镜像及 `/tmp/jh51arm-v1515-20261130-7c3e2a`。确认项目容器、网络、卷均无残留；共享 `postgres:16-alpine` 保留。清理后根盘可用 7.8 GB、inode 使用 4%。完整结果见 `测试报告-v1.51.6.md`；源码包为 `JH-ERP-v1.51.6.zip`。
+
+
+### v1.51.7 字段加密密钥绑定与损坏 TOTP 拒绝（2026-11-30）
+
+* **不可逆密钥绑定**：新增 `EncryptionKeyBinding` Prisma 模型，每个 public / 租户 schema 单独保存版本号、64 位十六进制 HMAC-SHA256 指纹与创建时间；指纹由实际 AES 派生密钥通过领域分隔标签计算，数据库绝不保存原始密钥或 AES 密钥。`src/lib/encryption-key-binding.ts` 使用固定 schema 名校验、常数时间比较和 `INSERT ... ON CONFLICT DO NOTHING` 后重读，保证并发应用启动只能同意同一密钥。
+* **启动次序与旧库迁移**：`docker-entrypoint.sh` 先同步 schema；Next.js 扫描 `src/instrumentation.ts`，该 Edge-safe entry 依据 `NEXT_RUNTIME=nodejs` 条件式加载 `src/instrumentation-node.ts`，由 Node-only worker 在开始接收请求前绑定/校验 `public` 及登记的租户 schema。无绑定旧 schema 会按每个加密字段最多抽样 16 个历史密文；若发现密文但没有任何一个能由当前密钥解开，则拒绝建立绑定、不写绑定记录并提示恢复旧密钥。空 schema 无历史密文时由 app 建立初始绑定。新租户的创建流程在该租户 `db push` 后、第一笔基础业务写入前绑定。
+* **Seed 只读门槛**：`prisma/seed.ts` 的第一笔业务写入前只读取并比较 public 绑定；无绑定、密钥错配或记录版本/格式无效时非零退出，seed 无权创建或替换指纹。`INSTALL.md` 明确部署顺序、旧库升级、备份与受控重加密恢复方式，禁止手动更改绑定记录。
+* **损坏 TOTP 拒绝**：共享 `verifyTotpCode()` 拒绝解密错误标记；系统初始化凭据校验也在调用 verifier 前拒绝标记；管理员 reauth 修复了「2FA 已启用但 secret 为空」可绕过的问题，并对缺失或损坏 secret 失败关闭。保留登录路径的损坏 TOTP 拒绝。
+* **自动化检查**：Node v24.22.1 / npm 11.19.1 下 `npm ci --no-audit --no-fund` 完成；`npm run test:unit` TypeScript **187/187**、Node.js **3/3** 通过；`npx prisma validate` 通过；用合成 URL / 密钥运行 `npm run build`，Prisma Client 生成、Next.js 编译、类型检查、静态页面和 standalone 资源准备全部通过。Next.js Node/Edge 双 runtime 的构建通过，instrumentation entry 仅按 Node runtime 条件加载 `src/instrumentation-node.ts`；已核实 `.next/standalone/.next/server/instrumentation.js` 实际含 worker 与密钥绑定代码，Edge 入口不含 Node worker。首次测试的一条旧密文 mock 用例因 mock 未覆盖单个 SELECT 而失败，修正 fixture 后最终全量通过。
+* **ARM64 验收最终状态**：v1.51.7 ARM64 构建、隔离部署和请求项复测已完成；最终结果、明确未验证项与精确清理记录见下方“v1.51.7 ARM64 最终验收补充”。
+
+
+### v1.51.7 ARM64 最终验收补充（2026-11-30）
+
+* **部署与自动化结果**：VPS1 `aarch64` / Ubuntu 26.04；生产 app 镜像 `linux/arm64` 构建成功；PostgreSQL 16.16 为 healthy。隔离生产模式 API/DB E2E **109/109** 通过。ARM64 `Dockerfile.test` 容器以 `--network none` 运行，TypeScript **187/187**、Node.js **3/3**，共 **190/190**；本地同套单测 190/190，Prisma validate（合成占位 URL）和生产构建通过。
+* **密钥绑定与 seed**：长度合规错误 app 密钥未通过启动密钥门槛，原绑定/业务计数不变；恢复正确密钥后健康。错误密钥 seed 非零退出，未写业务表或覆盖绑定；正确密钥下 seed 守卫读绑定成功，Prisma SQL 事件为 **2 SELECT、0 写入**。用 v1.51.5 原始 `crypto-field.ts` 生成的历史格式密文通过 v1.51.7 绑定/解密验证。
+* **坏密文、TOTP 与附件**：损坏客户字段及用户显示字段以异常标记返回，列表 HTTP 200；登录态 PATCH 写回标记 HTTP 400，原始密文、其他字段和审计计数不变。损坏 TOTP 登录 HTTP 401、无会话。真实合成 PNG 上传 API HTTP 201，受保护读取 HTTP 200、`image/png` 且字节完全一致。
+* **健康与端口边界**：PostgreSQL `HostConfig.PortBindings={}`，app `HostConfig.PortBindings={}`，Compose 网络 `internal=true`。本轮临时转发器仅监听 `127.0.0.1:49152`，loopback `/api/health` HTTP 200；`/login` 为 `private, no-store, max-age=0`。此结果证明本机 loopback 访问有效，**不代表 Compose app 端口映射已修复**。
+* **旧项状态**：v1.51.5 I1/I2 与 v1.51.6 S1–S5 已按报告列项核对；T1（50+ 租户负载）、T2（CSP `unsafe-inline` 加固）及 T3（install-scripts 授权策略）本轮未完成/未证明，不声称通过。未做公网反代、完整浏览器 UI、备份恢复或 Windows 客户端测试。详细测试矩阵见 `JH-ERP-v1.51.5-repair/测试报告-v1.51.7.md`。
+* **清理与安全边界**：已仅对项目 `jh51arm-v1517-20261130-caa5e7` 执行 Compose down，项目容器/网络/卷均无残留；精确删除本轮 app 镜像，并对 `postgres:16-alpine` 做非强制精确删除且成功；远端 `/tmp/jh51arm-v1517-20261130-caa5e7`、临时转发器与 49152 监听均已清除。`/home/ubuntu/.ssh/authorized_keys` 移除与本轮公钥对应的唯一授权行，剩余 2 行且其他条目字节未变；本地临时公私钥与三个隐藏探针已删除。VPS 清理后根盘可用约 16 GiB。未运行 prune，也未触及生产容器、数据、卷或网络。
+
+
+### v1.51.8 请求级 CSP、npm 安装脚本授权与租户容量验证（2026-11-30）
+
+* **CSP nonce**：`src/lib/csp-policy.ts` 为每次请求生成随机 nonce；`src/middleware.ts` 将 nonce CSP 与 `x-nonce` 一并转发给 Next.js，并给中间件直接返回的响应设置 CSP。`src/app/layout.tsx` 强制动态渲染；移除 `next.config.ts` 的静态 CSP。生产 `script-src` 与 `style-src` 均无 `'unsafe-inline'`；考虑到 React 动态 `style` 属性仍依赖内联样式，`style-src-attr 'unsafe-inline'` 是唯一保留的明确例外，不应描述为全站彻底移除 `unsafe-inline`。打印 iframe/PDF 样式块使用 nonce，PrintRenderer 动态样式已移入 `globals.css`。
+* **npm 安装脚本授权**：`.npmrc` 启用 `strict-allow-scripts=true`；`package.json` 只对精确版本 `@prisma/client@6.19.3`、`@prisma/engines@6.19.3`、`prisma@6.19.3`、`esbuild@0.28.2`、`fsevents@2.3.3` 授权。Dockerfile 与 Dockerfile.test 固定 npm `11.19.1` 并复制 `.npmrc`。隔离副本 `npm ci` 安装 566 个包；Linux 实际执行 4 个已批准安装脚本，未留未审脚本。`fsevents` 是 macOS optional dependency：独立 fixture 验证精确版本审批后 pending 清零，但未在 Linux 执行其原生脚本；registry 元数据与锁定 tarball manifest 有 install 字段差异，升级时应重新核查。官方资料见 Next.js CSP 指南及 npm v11 `approve-scripts`、`ci`、配置和 `package.json` 文档。
+* **自动化验证**：Node.js `24.22.1` / npm `11.19.1`；TypeScript 单测 `190/190`、Node.js 单测 `3/3`，合计 `193/193`；Prisma schema validate 与生产构建通过。生产模式 CSP 实测：两次 `/login` nonce 不同，每次 13 个 script 标签均与该响应 nonce 一致；`/login` 为 `private, no-store`，health API 与无效登录 API 为 `no-store`，无效登录 API 为 401 且带 nonce CSP。
+* **合成租户容量验收**：通过本地隔离生产应用真实调用 `/api/superadmin/setup` 和 `/api/tenants` 串行创建 55 个合成租户，API 创建 `55/55` 成功、0 失败；独立只读 SQL 核验 55 个注册项、55 个唯一 schema。每个 schema 均有 1 个设置、1 个管理员及管理员角色绑定、4 个预设角色、4 个资金账户、1 个默认散客、8 个打印模板、1 个密钥绑定；销售单与明细均为 0；`org_account` 与注册表一致，店铺名/管理员显示名为密文且 schema 间 ciphertext 独立。容量基线数据库 `9,329,687` bytes，最终只读核验 `101,522,455` bytes，增长 `92,192,768` bytes；0.5 秒采样连接峰值 5，最低磁盘余量 `9,740,587,008` bytes。未触及停止门槛（磁盘 <2 GiB、数据库增长 >1 GiB、连接 >20、连续两次租户失败）。
+* **本机执行器说明与边界**：容量执行器已写出 55 个成功结果后，因临时 Python 脚本末尾误留 `PY` 退出码为 1；未重跑创建脚本，独立只读 SQL 断言随后全部通过。本机测试为单机串行容量检查，不是并发压测、长稳测试或完整业务吞吐；0.5 秒采样可能错过短峰值。VPS/ARM64 实际验收见下方补充。
+* **本机交付/清理**：本轮测试报告为 `测试报告-v1.51.8.md`，源码包为 `JH-ERP-v1.51.8.zip`。已停止仅监听 `127.0.0.1` 的本地 v1.51.8 应用与临时 PostgreSQL，确认 `43118` 与 `55432` 无监听；删除仅本机本轮创建的隔离数据库目录、socket、日志及 `/tmp` 测试脚本/结果。VPS 精确清理与 SSH key 保留状态见下方补充。
+
+
+### v1.51.8 ARM64 真机验收补充（2026-11-30）
+* **主机与隔离部署**：VPS1 为 ARM64/aarch64、Ubuntu `26.04.1`、Docker `29.10.1`、PostgreSQL `16`。在 internal Compose 网络中构建并启动测试/生产镜像，大小分别为 `1,764,946,349` 与 `2,771,484,903` bytes；app/DB 均 healthy，DB 未映射宿主端口，容器内 `/api/health` HTTP 200。全程仅用本轮隔离项目和合成数据。
+* **自动化与 Web 安全**：ARM64 Dockerfile.test 单测 TypeScript `190/190`、Node `3/3`（合计 `193/193`），隔离 API/DB E2E `109/109`；VPS `npm ci` 安装 566 个包、`npm audit` 0 漏洞。npm 11 strict fixture 验证未授权脚本 `ESTRICTALLOWSCRIPTS` 拒绝且 marker 不存在，官方 pin 授权后脚本执行成功。两次 production `/login` HTTP 200、nonce 不同、13/13 script 标签匹配各自 nonce；`script-src`/`style-src` 无 `'unsafe-inline'`，保留 `style-src-attr 'unsafe-inline'` 例外，缓存 `private, no-store`。
+* **租户容量与阈值**：经隔离 app API 串行创建 `cap1518b001` 至 `cap1518b055` 共 55 个合成租户，`55/55` 成功、0 失败。只读审计确认 55 条 registry、55 个唯一 schema、无孤立 schema；每个 schema 初始化有系统设置、启用管理员及角色、4 个资金账户（1 个默认）、散客、打印模板。55/55 密钥绑定为 version 1、64 位十六进制，跨 schema 指纹一致；任何指纹值均未输出。峰值 DB 增长 `93,462,528` bytes、连接 `11`；最低根盘余量 `11,526,443,008` bytes，均未触发停止线。
+* **密钥绑定负向验证**：production app 使用随机长度合规错密钥时日志报“已绑定到另一把字段加密密钥”，内部 `/api/health` HTTP 500；进程在观察窗口仍 running。因此健康服务被拒绝，但不能称进程已退出。seed 错密钥实测使用仅有 CONNECT、public USAGE、binding SELECT 的临时角色，并强制 `default_transaction_read_only=on`；绑定不匹配发生在 seed 初始化标记前，public 所有表行数与绑定记录逐字节均未变化。临时角色、凭证和探测资源已删除。
+* **部署端口阻塞**：Compose 与 HostConfig 声明只绑定 `127.0.0.1:45569`，Docker `NetworkSettings.Ports` 为 null、`docker port` 无结果、宿主机无监听/NAT，loopback 访问被拒绝。没有改为 `0.0.0.0`/公网监听；内部容器健康不能证明宿主端口映射已修复。该项为后续需定位的部署阻塞。
+* **精确清理与凭证保留**：仅对项目 `jh-erp-v1518-20261130-b713a4` 执行 Compose `down --volumes --remove-orphans`；项目容器、卷、网络、runner/探测容器及本轮 app/test 镜像标签均无残留，专属 `/tmp/jh-erp-v1518-arm64-20261130-b713a4` 已删除。原有 12 个运行容器仍在，清理后根盘可用 `16,015,118,336` bytes，45569 无监听。本地 SSH keypair 与 VPS `authorized_keys` 中对应指纹均保留（远端恰好 1 条）；没有全局 prune，未归属的共享 BuildKit 缓存保持不动。详细结果见 `JH-ERP-v1.51.5-repair/测试报告-v1.51.8.md`。
+
+### v1.52.0 超级管理员三项新功能（2026-11-30）
+
+* **注册邀请码**：新表 `registration_invites`（code 唯一、max_uses 可空、used_count、expires_at 可空、is_active）；`platform_settings.require_invite_code` 控制是否必须邀请码。旧字段 `registration_invite_code` 由 `ensurePlatformBootstrap` 一次性迁移为一条不限次数永久邀请码后清空。扣次数用单条带条件 UPDATE（`src/lib/registration-invite.ts`），注册失败退还。邀请码错误按 IP 单独计数（`invite-ip:<ip>`，10 次锁 15 分钟），不与登录锁定混用。接口 `/api/superadmin/invites`。
+* **超管二次验证**：`src/lib/superadmin-reauth.ts`（密码 + 已开启时 2FA，失败写 `SUPERADMIN_REAUTH_FAILED` 审计并计入 `superadmin:<username>` 锁定）。用于删除账套（`DELETE /api/tenants` 需 body：id、confirmAccountCode、password、totpCode、keepFinalBackup）、恢复/删除账套备份。只带 `?id=` 的旧删除方式已不可用。
+* **账套备份**：`src/lib/tenant-backup.ts`。备份在 RepeatableRead 事务里按表 `jsonb_agg` 分页（2000 行/页）导出数据库原值（加密字段保持密文），gzip + AES-256-GCM（`deriveSubKey('tenant-backup-v1')`）写入 `<TENANT_BACKUP_DIR>/<schema>/<id>.jhbak`，附件 link/copy 到 `<schema>/files/` 去重，`<id>.files.json` 记清单供删除后回收。排除表见 `TENANT_BACKUP_EXCLUDED_TABLES`（审计、登录锁定、平台级表）。恢复：先完整解密校验，再另存 PRE_RESTORE，然后单事务：普通表按外键逆序整表删除；被审计日志引用的 users/roles（`computeUpsertTables`）只删备份中没有的行并按主键 upsert，保证 audit_logs 外键不断；按外键正序 `jsonb_populate_recordset` 写回两边共有的列；最后 users.session_version +1 强制重新登录。恢复到其他账套时把 system_settings.orgAccount/orgEmail 改为目标账套。
+* 只有 AUTO 参与轮换（`rotateAutoBackups`）；PRE_INIT（系统初始化前）、PRE_IMPORT（JSON 导入前）、PRE_RESTORE、PRE_DELETE、MANUAL 永不自动删。初始化/导入前备份失败则拒绝执行。
+* 定时任务在 `instrumentation-node.ts` 启动（`startTenantBackupScheduler`，进程内单例 + 每 schema 串行锁；多实例部署需改成数据库锁）。失败后 30 分钟重试，错误写入 policy.lastError。
+* Docker：compose 挂载 `./tenant-backups:/app/tenant-backups`，入口脚本 root 阶段 chown 后降权；忽略规则与打包脚本排除根目录 `/tenant-backups`。
+* 测试：`tests/v1.52-superadmin.test.ts`（7 项）；`scripts/e2e/e2e-superadmin.mjs`（60 项，需服务端 `TENANT_BACKUP_CHECK_INTERVAL_MS=30000`，脚本会临时开启超管 2FA 并在结束时关闭）。顺带修正 `tests/csp-policy.test.ts` 把 base64 nonce 直接拼进正则导致的偶发失败。
+
+### v1.52.0 依赖与底层升级（2026-11-30）
+
+* Next.js 15.5.29 → 16.x（15 的安全维护期到 2027-01-31）：`src/middleware.ts` 改名 `src/proxy.ts`、导出函数改名 `proxy`（Next 16 规定）；`next lint` 已被移除，改为 `eslint src` + `eslint.config.mjs` 扁平配置（删除 `.eslintrc.json`）；eslint-plugin-react-hooks v7 新增的 React Compiler 规则（set-state-in-effect 等，存量约 100 处）先关闭，经典 hooks 规则照旧。构建改为 `next build --webpack`：Next 16 默认的 Turbopack 会因上传/备份目录的动态文件访问把整个项目（含 src、tests、文档）追踪进 standalone，产物从 71M 变 123M；改用 webpack 与之前产物一致。以后要换 Turbopack，需先处理 image-variants.ts / tenant-backup.ts 里的动态路径追踪。
+* jose 5 → 6、bcryptjs 2 → 3（自带类型，删除 @types/bcryptjs；兼容旧 $2a/$2b 哈希）、lucide-react 0.469 → 1.x、sharp 0.35.5 → 0.35.6、autoprefixer 10.7.1、@types/node 22 → 24（与运行时 Node 24 对齐）。
+* backup 容器基础镜像 alpine:3.20（已于 2026-04-01 停止支持）→ alpine:3.24（支持到 2028-06-01），postgresql16-client 照旧。
+* 未升级（需要单独一版做迁移）：Prisma 6 → 7（改用 driver adapter + prisma.config.ts，多租户按 schema 建客户端的方式要重写）、Tailwind 3 → 4（配置与样式体系重写）、TypeScript 5 → 7、ESLint 9 → 10（eslint-config-next 尚需验证）、otplib 12 → 13（API 重写，涉及全部 2FA）。PostgreSQL 保持 16（支持到 2028-11-09；跨大版本需 dump/恢复或 pg_upgrade，不能直接改镜像标签）。
+
+## v2.0.0 底层全面升级（2026-11-30）
+
+在 v1.52.0 基础上把全部依赖升到最新稳定版。用户确认目前为测试阶段、旧数据可丢弃，因此**不提供 1.x → 2.0 的数据迁移**，部署 2.0 请使用全新的数据目录。
+
+| 组件 | 版本 | 要点 |
+| --- | --- | --- |
+| Prisma | 6.19 → 7.10 | 生成器改为 `prisma-client`，客户端生成到 `src/generated/prisma`（不入库、不进发布包，构建与 `npm run test:unit` 前自动 `prisma generate`）；连接改用 `@prisma/adapter-pg` + `pg`，每个账套一个连接池（public 10、账套 5），并用 `options: -c search_path=...` 与适配器 `schema` 选项固定 Schema；CLI 连接地址在 `prisma.config.ts`；`db push` 不再支持 `--skip-generate`；Prisma.dmmf 已移除，加密绑定校验改用 `ENCRYPTED_MODEL_TABLES` 静态映射（单测对照 schema 校验）。浏览器端会用到的库只能从 `@/generated/prisma/enums` 引枚举，引 `client` 会把 node 模块打进前端导致构建失败（单测已防回退）。`instrumentation.ts` 改为 `await import()`（ESM 客户端下 `require` 会在运行时报 “a is not a function”）。运维脚本（sync-tenant-columns、reset-superadmin）改用 `pg` 直连；删除旧数据专用的 `pre-push-migrations.mjs`。 |
+| PostgreSQL | 16 → 18（18.7） | 18 的官方镜像把 PGDATA 改为 `/var/lib/postgresql/18/docker`，卷必须挂 `/var/lib/postgresql`；compose 改为 `./data/pg18:/var/lib/postgresql`。backup 容器改装 `postgresql18-client`（pg_dump 版本须 ≥ 服务器）。未选 19.0：2026-11-19 刚发布，Prisma 7.10 与周边尚未验证。 |
+| Tailwind CSS | 3.4 → 4.3 | `@import "tailwindcss"` + `@config "../../tailwind.config.mjs"`（配置改为 .mjs）；PostCSS 插件改为 `@tailwindcss/postcss`，移除 autoprefixer；按官方升级规则批量改名 756 处（rounded→rounded-sm、shadow→shadow-sm、shadow-sm→shadow-xs、outline-none→outline-hidden 等）；globals.css 加 v3 兼容层（默认边框色 gray-200、占位符 gray-400、按钮手型）。截图比对 9 个页面与 v1.52 基本一致（最大像素差 29/255，来自 v4 的 oklch 调色）。 |
+| TypeScript | 5.9 → 7.0.2 + 6.0.3 | TS 7（Go 原生编译器）不提供 JS API，Next.js 构建期类型检查和 typescript-eslint 仍需 JS 版，所以 `typescript` 装 6.0.3（最后一个 JS 版），TS 7 以 `typescript7` 别名安装，`npm run typecheck` 用 TS 7 做全量类型检查。两者均 0 错误。 |
+| ESLint | 9 → 10 | eslint-config-next 16 内含的 eslint-plugin-react 声明的 peer 上限是 ESLint 9（npm 会有 peer 警告），实测 `npm run lint` 正常。 |
+| otplib | 12 → 13 | API 重写：`generateSecret / generateURI / verifySync`；新密钥 20 字节；13 默认要求密钥 ≥16 字节，用 guardrails 放宽到 10 字节以兼容 12 生成的旧密钥。 |
+
+## 8. v2.0.0 ARM64 全量验收补充（2026-11-30）
+
+完整中文报告：`JH-ERP-v2.0.0-run/测试报告-v2.0.4.md`。以下记录只反映本轮证据，不代表未覆盖项已通过。
+
+### 结果摘要
+
+* 发布 ZIP 289 项 CRC 通过；原始包和 VPS 测试副本 SHA-256 均为 `03d039ca415e65724773cebcf1d73f78aa1e66a25be6a14262ab86bba6b357fb`；未修改发布源码。
+* ARM64/aarch64、Ubuntu 26.04.1、Docker 29.10.1、PostgreSQL 18.7 真机全新部署与构建通过。npm ci、依赖安装脚本允许/拒绝夹具、lint、npm audit（0 个已知漏洞）、202 个 TS 单测、3 个 Node 单测、类型检查及 48/48 页面生产构建通过。
+* ARM64 业务 E2E 110/110、模板 E2E 23/23、客户导入 E2E 3/3；浏览器核验商品创建/详情、未保存销售单跨工作区保留、关闭确认、保存后新建标签转详情。合成销售单 `XSD202611300281` 为 1 件、¥8、已结清。
+* 安全与隔离检查：未登录/错误登录 401；CSP nonce 与安全响应头符合检查结果；两账套内访问 200、跨账套 404、跨站 POST 403。`style-src-attr 'unsafe-inline'` 保留，详见验收报告。
+* 降速短测 120.6 秒 700/700 成功（销售 175、采购 175、商品读取 175、客户读取 175）；库存及单号一致性复核通过。首轮 620 请求有 23 个失败、未留失败状态，归因未知，不报为产品缺陷。
+* 55 个合成租户串行创建 55/55 成功，共 57 schemas；不是 55 用户并发测试。全库加密备份恢复到隔离空库通过，错误密钥、MAC 篡改和非空目标均拒绝，附件哈希匹配。
+
+### 容量观察、未完成专项与测试器纠正
+
+* 55 租户串行容量测试期间 PostgreSQL 连接峰值 14；另一次超管专项 app 重建并同步 57 schemas 后，API 断言开始前观察到 67 条连接（PG 上限 100，超过预设 60 停止线）。停 app 后回落至 9。未验证连接拒绝或长期耗尽，按**容量风险观察**处理；不因单次值声称发生服务故障。严禁为重跑测试放宽既定停止线。
+* 较早的一次超管 runner wrapper 放在容器 `/tmp`，不能解析镜像内 `/app/node_modules/pg`，以 `ERR_MODULE_NOT_FOUND` 退出；同次尝试还因 67 个 PostgreSQL 连接超过 60 条停止线而未到 API 断言。这与后续独立 fresh-only 专项不同。fresh-only 专项实际结果为原始 runner 58/62；剩余 4 项已诊断为测试器时区构造错误，并做了 focused 调度/轮换复测，详见文末专项补充；完整修正版 runner 未重跑，不宣称 62/62。
+* 55 租户脚本首次 TOTP 种子不一致属测试器问题；修正为外部注入隔离 DB 中的合成 TOTP 后 55/55 成功。首轮负载失败未记录 HTTP 状态，不能可靠归因。
+* 随附文档已确认残留：README 写 Next 15/PG16、`.env.example` 与 INSTALL 写 PG16、INSTALL 使用 v1.3 包名、README 旧库升级保留数据与 INSTALL 的 v2 全新数据目录说明矛盾。用户明确不要求旧版兼容，因此没有执行旧数据迁移测试，也不把迁移不兼容作为缺陷。
+
+### 清理与未覆盖
+
+* 精确本轮 Compose 项目容器、专属网络、测试目录、测试 app/backup 镜像已清理，项目资源计数 0；VPS 恢复为 12 容器、7 网络、0 卷，历史 v1.51.9 网络保留。共享 PostgreSQL 基础镜像与归属不明的 BuildKit 缓存保留；没有全局 prune。两个本地隧道关闭，持久 SSH key 保留且权限 600。
+* 清理后可用磁盘 `17,423,216,640` bytes。没有向生产/运行库恢复；测试数据所在隔离目录已删除。
+* 未覆盖公网 HTTPS 反代、Windows 客户端、真实打印、长期 soak、55 用户并发及 1.x 数据目录迁移。超管专项实际结果与追加清理另见下节；详见上述报告及 `JH-ERP-v2.0.0-evidence/` 证据目录。
+
+## v2.0.0 fresh-only 超管 2FA／账套备份专项续测（2026-11-30）
+
+* **隔离和范围**：只在一次性合成数据库、Compose 项目及专属备份/上传目录 `jh-erp-v2sa-e2e-20261130-1916` 执行。使用新合成超管/TOTP 安全注入；未触碰生产/共享数据库与真实文件目录。发布源码未修改。
+* **原始 E2E 与通过范围**：fresh-only 官方 runner 为 `58/62`。超管密码+TOTP 登录、2FA 状态、注册邀请码及并发用量、加密手动备份/附件、PRE_INIT、恢复二次验证、删除账套、跨账套恢复和审计等断言通过；4 项失败涉及三次自动备份与轮换保留断言。
+* **测试器根因和 focused retest**：`TenantBackupPolicy.lastRunAt` 映射 PostgreSQL `timestamp without time zone`。原 runner 用 `now() - interval '2 hours'` 回拨，VPS `Asia/Shanghai` 把本地墙钟写入列，而 Prisma/API 按 UTC 读取，测试 API 得到未来时间（`2026-11-30T17:36:14.464Z`，当时应用时间 `2026-11-30T11:38:20.041Z`），scheduler 因此认为策略尚未到期。修正测试器为 `last_run_at = (now() AT TIME ZONE 'UTC') - interval '2 hours'`；独立调度复现成功，随后 3/3 AUTO 成功，保留两份并删除最早一份，`lastError=NULL`。修正版完整 runner 未重跑，应报告为“原始 58/62 + focused scheduler/rotation retest”，不得记为 62/62。此项是测试器错误，不是已确认的产品缺陷。
+* **最终隔离状态与阈值**：注册/邀请码开关 `false/false`；合成超管 2FA 仍启用；策略禁用；备份记录 AUTO 2、PRE_DELETE 1、PRE_INIT 1、PRE_RESTORE 2；`/api/health` HTTP 200。517 个监控样本最低可用磁盘 `16,763,822,080` bytes，PG 连接峰值 24；磁盘 2 GiB 与 PG 60 连接停止线均未触发。早先 57-schema 同步时观测的 67 条连接仍单独保留为容量风险，不能与本次 fresh DB 峰值混为一谈。
+* **精确清理**：删除该专项 2 个容器、专属网络、app 镜像 `jh-erp-v2sa-e2e:20261130` 和 `/home/ubuntu/jh-erp-v2sa-e2e-20261130-1916` 测试目录；共享 `postgres:18-alpine` 保留。项目容器/网络/卷均无残留；VPS 回到 12 个容器、7 个网络、0 个卷，可用磁盘 `18,855,931,904` bytes，测试端口 45575 无监听。持久 SSH key 保留且权限 600；未全局 prune。
+* **证据**：详见专项说明 `JH-ERP-v2.0.0-evidence/e2e-superadmin-2fa/RUN-SUPERADMIN-E2E.md`；原始 runner 日志 `e2e-superadmin-v2-fresh-rerun.log`、诊断 `scheduler-timezone-diagnose-run.log`、UTC 轮换结果 `scheduler-rotation-utc.log`、最终隔离状态 `post-run-final-state-rerun.txt`、停止线记录 `monitor-thresholds-final-rerun.log`。主报告：`JH-ERP-v2.0.0-run/测试报告-v2.0.4.md`。
+
+
+## v2.0.1 修复与复核（2026-11-30）
+
+* 发布版本在 `package.json` / `package-lock.json` 从 2.0.0 按 patch 正常提升为 2.0.1。README、INSTALL、`.env.example`、Compose 已统一说明 PostgreSQL 18、正确 ZIP 名和全新空数据目录范围；没有旧版原地迁移承诺，也没有要求删除旧数据的安装步骤。
+* `src/lib/pg-connection-budget.ts` 新增进程级 FIFO socket 许可闸门及 `BudgetedPgClient`：默认 `PG_CONNECTION_BUDGET=40`、允许 1–90；客户端在打开连接前取许可，在物理 socket 关闭后归还。`src/lib/prisma.ts` 将自建 `pg.Pool` 交给 PrismaPg 管理并固定每个 schema 的 `search_path`；public/租户池上限保持 10/5，连接超时 20 秒、空闲超时缩短为 5 秒，以使排队许可可从其他空闲租户池释放。多 app 实例预算相加必须为 PG 备份、管理和其他客户端留出余量。
+* `tests/pg-connection-budget.test.ts` 覆盖连接数上限、FIFO 移交、取消等待及幂等释放。验证结果：TypeScript 单测 205/205、Node 单测 3/3，TypeScript 7 typecheck、ESLint、Next.js 16 生产构建通过（48/48 页面）。
+* 真实驱动集成检查使用一次性 PostgreSQL 18 容器与四个合成 schema；设置连接预算为 2 时峰值恰为 2，四个池的固定 `search_path` 均正确，结束后物理连接归零。standalone 应用另在全新合成数据库以预算 2 启动，健康检查 200，不存在的合成用户登录 401。
+* `scripts/e2e/e2e-superadmin.mjs` 与证据副本改用 UTC wall-clock 构造 `timestamp without time zone` 的过期值；`conservative-load.mjs` 失败汇总增加 worker、方法、路径、HTTP 状态、耗时、原因。本次没有重跑整套超管 E2E 或负载测试；勿将历史 58/62 改记为 62/62。
+* CSP 的 `style-src-attr 'unsafe-inline'` 本次暂不移除：约 58 处 React 内联样式依赖它，尤其是打印模板/PDF；`script-src` 仍不含 unsafe-inline。此为待专项重构的兼容性观察，不是已确认漏洞。完整复核见 `测试报告-v2.0.4.md` 末尾的“v2.0.1 修复复核补充”。
+* 本轮未使用用户 ARM64 测试环境；本地 PostgreSQL 18 容器为易清理的无持久卷测试实例，测试使用合成数据。整套生产/业务 E2E、负载和 ARM64 重跑仍不在本次声明的通过范围内。
+* 修复版 ZIP `JH-ERP-v2.0.1.zip` 含 291 个源码/文档条目，打包器 UTF-8 文件名自检与 ZIP CRC 检查通过；不包含 `node_modules`、`.next`、`src/generated/prisma`、本地密钥或增量编译缓存。
+
+
+## v2.0.3 ARM64 全新安装验收续测（2026-11-30）
+
+* **版本与代码状态**：当前包版本为 `2.0.3`，按正常 patch 版本迭代。`src/lib/pg-connection-budget.ts` 实现 Node 进程级 FIFO 物理 socket 许可、public/租户池预算分配及可取消等待；`src/lib/prisma.ts` 将其接入按 schema 隔离的 pg.Pool，空闲回收 1 秒，连接超时 20 秒；预算默认为 40、允许 1–90。该预算只约束单个 Node 进程，多进程部署额度会相加，必须保留 PG 管理/备份连接。
+* **本地验证**：`npm run test:unit && npm run typecheck && npm run lint && npm run build` 全部通过；TypeScript 单测 206/206、Node.js 单测 3/3、TS 7 类型检查与 ESLint 通过，Next.js 16 构建生成 48/48 页面并产生 standalone 产物。原始输出：`JH-ERP-v2.0.0-evidence/v203-local-validation.log`。
+* **ARM64 fresh-only 超管 E2E**：专属 Compose 项目、全新 PostgreSQL 18 目录（UID:GID 70:70）、合成超管/TOTP 与合成业务数据；数据库无宿主机发布端口，app 仅绑定 loopback。完整 runner 62/62 通过、0 失败；容器内 health 200，匿名商品 API 401。宿主机转发观察到的 403 为 `HTTP_ACCESS_GUARD` 对 Docker 桥接源的拒绝，不应误报成容器内接口异常。
+* **负载根因与复测**：新增失败状态日志后，15.36 秒/618 请求复现 21 个失败，均为 HTTP 429、无超时；`src/proxy.ts` 对每会话每分钟限额 600 次，故根因是压测超过会话限流，非 ARM64 慢请求或预算失效。700ms/操作节流复测 120.53 秒，835/835 成功。审计库存 100,000→99,995 与 416 条流水总变动一致；210 个销售单号和 205 个采购单号各自唯一，跨类型无重复。
+* **连接预算 ARM64 观测**：负载服务设 `PG_CONNECTION_BUDGET=2`，应用物理连接峰值 2；监控查询自用一条连接，因此 PostgreSQL 总连接峰值 3。E2E 的 PG 峰值 6。负载/E2E 的 2 GiB 磁盘和 60 PG 连接停止线，以及 E2E 额外 2 GiB 内存停止线均未触发。监控、延迟及数据审计详情见验收报告末尾和 `JH-ERP-v2.0.0-evidence/` 下 `arm64-v203-*`、`e2e-superadmin-v203-*` 证据。
+* **CSP 未关闭项**：`src/lib/csp-policy.ts` 保留 `style-src-attr 'unsafe-inline'`；当前 TSX 约 50 处 `style={{...}}`，打印编辑器动态毫米尺寸/缩放/列宽/行高与拖拽定位依赖 style 属性。现在移除会有破坏 UI、打印预览和导出的风险，故记录为“本版无法安全移除”，不是已修复漏洞。后续先迁移至 class/受控 CSS 变量或 nonce 样式表，并完成打印/导出回归，再收紧。`script-src` 仍保持 nonce 且不含 `'unsafe-inline'`。
+* **剩余工程限制**：FIFO 许可等待没有独立可配置 deadline；池连接超时为 20 秒、等待支持取消，但长队列饥饿/超时交互未专项压测。后续建议增加等待者 deadline 与取消回归。未覆盖长期 soak、55 用户并发、公网 HTTPS 反代、Windows 客户端实机、真实打印机/NAS；未做 1.x 迁移（符合本次用户范围）。
+* **精确清理与安全边界**：只删除本轮命名的 E2E Compose 资源、临时 v2.0.3 镜像和一次性目录；保留既有服务及合成负载项目，后者恢复到 v2.0.2 镜像且 health 200。SSH key 保留并复核仍可认证，未读取/改动；未运行全局 prune。最终 VPS 为 14 容器、8 网络、0 卷，剩余磁盘 `12,813,271,040` bytes。
+* **发布交付已完成**：`scripts/package-release.py` 已生成 `JH-ERP-v2.0.3.zip`。`package.json`/`package-lock.json` 均为 2.0.3；ZIP 291 个条目、CRC 通过、关键中文文件存在，未发现 `.env`、本地数据目录、依赖/构建产物、Prisma 生成客户端、日志或增量缓存。最终 ZIP 的 SHA-256 与文件大小见独立核验记录 `JH-ERP-v2.0.0-evidence/v203-release-verification.txt`。最终验收报告：`JH-ERP-v2.0.0-run/测试报告-v2.0.4.md`。
+
+## v2.0.4 CSP 内联样式收紧与 FIFO 许可 deadline（2026-11-30）
+
+* **版本**：从 v2.0.3 正常递增至 v2.0.4；`package.json` 与 `package-lock.json` 均同步。v2.0.3 段落里的 CSP/等待期限未关闭项仅记录当时历史状态；本节及最新报告覆盖并关闭这两项。
+* **CSP 样式**：主 CSP 与 PDF 独立策略均为 `style-src-attr 'none'`，不再允许 style 属性 inline。44 个 TSX/JSX 文件经 TypeScript AST 扫描，JSX style 属性为 0；源码没有 DOM `.style` 写入。静态 JSX 样式用 class；动态值经 `CspStyled` 属性/值白名单映射为请求级 nonce stylesheet 中的生成类。导出序列化 computed style 为独立 `.jh-pdf-N` 类，HTML 清洗剥离 style 标签/属性，允许的 CSS 再以 nonce 样式表注入。
+* **打印编辑器**：`PrintTemplateEditor` 不再使用 Moveable 的 DOM 样式交互，改用 pointer events；支持单选/Shift 多选拖动、四角缩放、边界与最小尺寸夹限、表格列宽调整、打印预览，并补上 `pointercancel` 清理。组件合成测试通过，见 `JH-ERP-v2.0.0-evidence/v204-editor-pointer-smoke.log`。
+* **打印/PDF/PNG 浏览器回归**：Chromium strict-CSP 合成页直接调用项目导出序列化、PDF 清洗和 `html-to-image`；nonce CSS 及打印 iframe 样式可用，未观察到 CSP violation。实际输出 1 页 90×50mm PDF（可提取文字）与 320×105 PNG。摘要和成品：`JH-ERP-v2.0.0-evidence/v204-export-browser-smoke.txt`、`v204-export-browser-smoke.pdf`、`v204-export-browser-smoke.png`。本地合成 DOM 不等于登录态 ERP、真实打印机、Windows Electron 或 NAS 打印链路 E2E。
+* **PostgreSQL FIFO deadline/取消**：`PG_CONNECTION_WAIT_TIMEOUT_MS` 默认 15000ms，可设 100–19999ms；排队超时和 AbortSignal 取消分别返回 `PG_CONNECTION_BUDGET_TIMEOUT` 与 `PG_CONNECTION_BUDGET_CANCELLED`，均从队列移除，许可可由后继等待者取得，不泄漏。覆盖 FIFO、公平移交、超时、取消、参数范围和幂等释放。
+* **验证**：TypeScript 单测 211/211、Node 单测 3/3；TypeScript 7 typecheck、ESLint、Next.js 16 生产构建通过，静态页 48/48 并生成 standalone 产物。`docker compose --env-file .env.example config --quiet` 仅解析配置并通过，服务未启动。日志 `JH-ERP-v2.0.0-evidence/v204-local-validation.log`。
+* **ARM64 历史基线与范围**：v2.0.3 的 ARM64 合成数据超管 fresh-only 62/62、节流负载 835/835 继续保留为历史证据；本轮没有在 v2.0.4 ARM64 上重跑，不能表述为 v2.0.4 新验证。本轮没有访问用户 VPS、生产服务/数据或 SSH key；未做完整登录态业务 E2E、打印机硬件验证或长期 soak。
+* **报告与发布交接**：v2.0.4 当时的验收报告 `JH-ERP-v2.0.0-run/测试报告-v2.0.4.md`；对应发布 ZIP `JH-ERP-v2.0.4.zip`。CRC、条目、排除项、SHA-256 和大小记录 `JH-ERP-v2.0.0-evidence/v204-release-verification.txt`。
+
+## v2.0.6 ARM64 fresh-only 验收与 PDF 空白尾页修复（2026-12-01）
+
+* **版本与 PDF 修复**：版本正常递增并同步 `package.json` / `package-lock.json` 至 2.0.6。v2.0.5 销售单和进货单真实 PDF 均复现为 2 页，第二页无非空文本；根因是导出快照根容器的 `inline-flex`、固定整页高度与 `gap` 共同影响 Chromium 分页。v2.0.6 在 `src/lib/print-layout.ts` 汇总分页 CSS，并供服务端 PDF、浏览器打印 iframe、全局打印和桌面 PDF/打印路径复用；ARM64 实测两类单据均输出 1 页且非空。
+* **本地质量门**：TypeScript 单测 212/212、Node.js 单测 3/3；TypeScript 类型检查、ESLint、Next.js 生产构建通过，静态页面 48/48。日志 `JH-ERP-v2.0.0-evidence/v206-local-validation.log`。
+* **ARM64 fresh-only**：Compose 项目 `jh-erp-v206-arm64-20261201-0055`，全新合成数据库 `jh_erp_v206_fresh`，app 镜像元数据 `linux/arm64` 且包内版本 2.0.6，PostgreSQL 18.7/aarch64；应用仅映射宿主机 `127.0.0.1:45732`，数据库无宿主机端口。健康检查 200，核心业务 E2E 110/110 通过。完整输出 `JH-ERP-v2.0.0-evidence/v206-arm64-fresh-20261201/run-v206-arm64-tests-console.log`。
+* **真实 PostgreSQL 预算集成**：350ms 等待 deadline 在 351ms 以 `PG_CONNECTION_BUDGET_TIMEOUT` 结束；取消返回 `PG_CONNECTION_BUDGET_CANCELLED`；超时/取消后许可可复用。运行连接峰值 12（低于 60 停止线）；最低可用磁盘 6,904,590,336 bytes（高于 2 GiB 停止线）。
+* **登录态 UI 与导出**：strict CSP 明确 `style-src-attr 'none'`，0 个 CSP violation、业务 DOM style 属性计数 0。六类打印模板加载/预览通过，拖动与缩放通过；销售/进货真实合成单据的打印 iframe 布局与打印调用通过。UI smoke 30/30；销售/进货 PDF 各 1 页且非空，PNG 签名有效。日志及导出物见 `JH-ERP-v2.0.0-evidence/v206-arm64-fresh-20261201/`。
+* **精确清理**：v2.0.6 项目容器/网络/卷为 0/0/0，专属 app/backup 镜像及唯一远端测试目录均删除，远端 45732 与本地隧道均无监听。共享 `postgres:18-alpine`、其他服务及历史 v2.0.1 后续栈保留；未运行全局 prune。清理后总盘点 14 个容器、8 个网络、0 个卷，可用磁盘 8,144,793,600 bytes。SSH key 保留、权限 600、认证成功；未读取或输出密钥内容。
+* **发布与报告**：最新报告 `JH-ERP-v2.0.0-run/测试报告-v2.0.6.md`；最终包 `JH-ERP-v2.0.6.zip`；CRC、版本、排除项和 SHA-256 核验记录 `JH-ERP-v2.0.0-evidence/v206-arm64-fresh-20261201/v206-release-verification.txt`。最终状态与覆盖边界见 `JH-ERP-v2.0.0-evidence/v206-arm64-fresh-20261201/v206-arm64-final-state.txt`。
+
+## v2.0.7（2026-12-01）
+* **登录/退出改为整页跳转**：`router.replace` 软跳转会让根布局拿到新的 CSP nonce，之后运行时 `<style nonce>` 被拒，打印预览/PDF/缩略图失去样式直到刷新。新增 `src/lib/full-page-navigation.ts`（`window.location.replace`），`app/login/page.tsx`、`ErpWorkspace`、`SuperAdminWorkspace` 不再引用 `next/navigation`。测试 `tests/v2.0.7-auth-navigation.test.ts` 禁止 `src` 中出现 `router.replace/push`。
+* `tests/pg-connection-budget.test.ts` 加 ref 保活计时器，修复 Node 22 下 4 个用例 cancelled。
+* `docker-compose.yml` 可选透传 `TENANT_BACKUP_CHECK_INTERVAL_MS`；`e2e-templates.mjs` 不再内置默认密码；INSTALL/README 版本号与 `chmod 777 uploads` 说明更正；Dockerfile 注释改为 Prisma 7。详见 `测试报告-v2.0.7.md`。
+
+
+## v2.0.8 审查修复、通知/设备/采购退货（2026-12-01）
+
+* **版本**：`package.json` 与 `package-lock.json` 为 `2.0.8`，在隔离工作副本 `JH-ERP-v2.0.8-work` 中修改；原 v2.0.7 ZIP 与旧版目录未写入。
+* **数据与权限修复**：销售导入强制 `sales.import`；导入销售单号尾号做有界解析；商品编辑不覆盖打开表单后发生的库存变化；多规格父库存汇总规格数量；销售导入拒绝可能被数据库舍入为零的超精度数量；新账套/seed 默认禁止负库存；客户收款核销不接受退货单；销售改单重建客户/商品规格历史价；条码加密字段使用解密投影/内存匹配，不进入 SQL where。新增/修订的回归断言见 `tests/`。
+* **通知中心**：超级管理员与账套管理员分别配置 Telegram Bot、Webhook、默认模板、通知事件与紧急度；添加登录、销售/采购改单、采购退货、盘点、用户/角色、设置/初始化等通知派发。无可信代理 GeoIP 时地点标注未定位。配置序列化不得泄露 Bot token、chat ID 与 webhook URL；备份告警接口使用签名与 nonce 防重放。通知消息的真实外部送达没有测试凭据，因此未验证。
+* **设备并发**：默认每账套电脑 5 台、手机/平板 10 台；在每个租户 schema 使用 advisory transaction lock 串行化设备计数与新会话创建；上限后拒绝新设备登录；管理员可按设备类别查看并撤销。数据库级多 worker 竞争尚未集成验证。
+* **供应商采购退货**：新增 UI/API 创建和作废；先 FIFO 冲减供应商欠款，超额退款到指定资金账户；创建使用语义请求摘要与幂等键，验证重复明细/数量精度；采购单稳定 ID 锁序；退款 `FundFlow` 由唯一 `purchaseReturnId` 关系定位和回滚。单测覆盖计算、规范化请求摘要、幂等键、锁序、退款关系；尚无真实 PostgreSQL 并发重试验证。
+* **采购成本未完全关闭**：采购过账与历史成本 helper 保留四位小数，并新增精度断言；但采购作废/改单对后续库存流水的移动加权成本还没有可验证的安全逆算/重放方案。不得将审查报告中此项标为端到端已修复；真机 E2E 前需先确定安全行为并覆盖后续销售/盘点/退货组合。
+* **Chromium 检查**：Chromium 151 headless DOM 烟测确认聚焦选择完整数字框值，替换值在失焦后保持并恢复 `number` 类型；滚轮输入时数值不变。测试为独立 DOM 烟测而非登录态 ERP 端到端浏览器验收。
+* **最终本地质量门**：`npx prisma validate` 通过；TypeScript 单测 264/264，Node 单测 8/8；`npm run typecheck` 与 `npm run lint` 均退出 0；`npm run build` 成功并准备好 Next.js standalone 资源。最终命令输出摘要记录于 `/tmp/v208-unit.log`、`/tmp/v208-typecheck.log`、`/tmp/v208-lint.log`（这些临时日志不打包）。
+* **x86 Ubuntu fresh-only 尚未验收**：可用设备目录未列出 x86 Ubuntu；Sandbox 只读 IP/路由检查未见本机 `.5` / `.6` 地址，但远端 `.6` 是否冲突无法验证。未找到可用的 EasyTier network name/secret（保存秘密搜索无匹配）；因此未启动 overlay、未 SSH、未部署，未接触目标服务或业务数据。需取得 EasyTier network name/secret 后，先确认远端连通和目标 `.6`，再只读盘点主机资源/磁盘/容器/网络，并在隔离 Compose 项目和全新 PostgreSQL 18 数据卷上做合成数据全新安装验收。继续使用已保留 SSH 测试密钥；不做旧版迁移，不运行全局 Docker prune。
+* **交付**：更新报告为 `测试报告-v2.0.8.md`；发布 ZIP 为工作区外 `JH-ERP-v2.0.8.zip`。ZIP 条目/CRC/SHA-256 与文件大小见 `JH-ERP-v2.0.8-release-verification.txt`。报告明确区分本地通过项与尚未验证项，不将低危 14 项笼统宣称全部关闭。
+
+## v2.0.9 修复与验收记录（2026-12-01；以下为测试前快照，最终结果见文末更新）
+
+* **版本规划**：下一版按 patch 递增为 `2.0.9`。独立副本 `JH-ERP-v2.0.9-work`；v2.0.8 源码树与 ZIP 保持未修改。
+* **已实施、尚未验证**：设备会话 advisory lock 查询改为返回布尔值，避免 Prisma 7 adapter 反序列化 PostgreSQL `void`；Webhook 固定 DNS lookup 兼容 Node 24 `all: true` 数组回调并设置 `autoSelectFamily: false`；`/api/settings` GET/PATCH 响应改为显式安全字段投影；通知新增 `login_failed` 和平台级 `disk_low` 事件。
+* **依赖安全**：锁文件原有 `cross-spawn 7.0.6` 命中 GHSA-ghv9-86vm-4v8m / CVE-2026-137199（Windows batch 文件命令注入，critical）；`package.json` 已增加 override 到官方修复版 `7.1.0`，`package-lock.json` 已更新，复审生产依赖 audit 待执行。官方公告：<https://github.com/advisories/GHSA-ghv9-86vm-4v8m>。
+* **Webhook 保存校验**：平台与账套通知 PATCH 在新增/更改地址或启用渠道时做 DNS 查询，拒绝空解析或任一解析到非公网地址；发送时仍保留 DNS 检查与目标 IP 固定，防止仅靠保存阶段校验。新增可注入 resolver 的单元测试，待执行。
+* **其他审查项**：Compose 将 PostgreSQL 会话时区固定为 UTC，邀请过期 SQL 显式按 UTC wall time 比较；子账号创建/重置与平台超管改密统一要求 8–64 位且含字母和数字；带会话 Cookie 的写 API 缺少 Origin 时拒绝，备份 HMAC 接口无 Cookie 时仍能工作；模板 E2E 日期文案断言改为匹配当前服务端响应。
+* **报告表述更正**：登录失败和邀请码猜测计数读写 `public.login_attempts` 数据库表，不是 Node 进程内存；邀请码失败计数代码仍采用读后写，上线前需关注并发尝试的原子性，不能称为跨 worker 并发已压测通过。
+* **登录失败告警**：各平台/账套失败分支仅在 `recordLoginFailure()` 返回 `lockedNow`（现有 5 次/15 分钟锁定阈值）时 best-effort 派发 `login_failed`，不带密码/密钥且不等待通知结果；需测试锁定边界及派发失败不改变认证响应。
+* **低磁盘告警**：备份脚本按 `BACKUP_DISK_LOW_USED_PERCENT` 检查备份目录文件系统，默认已用 85% 触发；复用 HMAC、短时戳和数据库 nonce 的 `/api/internal/backup-alert`，严格校验 disk_low 指标。告警未送达只记录警告并继续备份；需做脚本和签名路由回归验证。
+* **新增测试**：`tests/v2.0.9-settings-response.test.ts`、`tests/v2.0.9-notifications-security.test.ts`；补充 `backup-script.test.mjs` 与 `backup-alert-signature.test.ts`。截至本记录尚未运行本轮测试。
+* **采购成本边界**：后续库存流水存在时的采购作废/改单移动加权成本逆算仍无安全实现和 E2E 证据，继续列为未解决，不得报告关闭。
+* **ARM 只读盘点**：SSH 可达，aarch64；可用内存约 14 GiB、根分区可用约 12 GiB、已建立连接 12；只读 `sudo docker` 显示无容器、Compose 项目或卷，现有镜像与约 17 GiB Docker 构建缓存保留。宿主机另有 `127.0.0.1:5432` 监听；后续唯一可接受的测试栈须使用隔离 Compose 项目/新数据目录且数据库不映射宿主端口。当前未部署、未改动 ARM。
+* **x86 状态**：v2.0.8 构建此前在依赖安装阶段 SSH 超时退出；近期只读探测仍不可达。尝试前必须先只读核查本地 EasyTier 进程/网络；目标仍不可达则停止，不重启目标机或重复构建。
+
+
+## v2.0.9 当前验收状态（2026-12-01；ARM 部署前）
+
+* **本地质量门已通过**：Prisma schema 校验通过；TypeScript 单测 277/277、Node.js 单测 9/9；类型检查、ESLint、Next.js standalone 生产构建、以虚拟值执行的 Docker Compose 配置校验均退出 0；基于当前 lockfile 的生产依赖 `npm audit --omit=dev` 为 0 项漏洞。生产构建与测试运行时为 Node.js 24.22.1 / npm 11.19.1。`cross-spawn` 锁定 7.1.0；官方 GHSA-ghv9-86vm-4v8m 已在 v2.0.8 报告中记录，见 <https://github.com/advisories/GHSA-ghv9-86vm-4v8m>。
+* **v2.0.9 修复回归**：advisory lock 查询返回布尔值；Node 24 Webhook DNS lookup 使用 `all:true` 数组形式且禁用 autoSelectFamily；设置 API 使用明确 allowlist；新增登录锁定与平台低磁盘告警；通知 Webhook 保存阶段拒绝无解析/私网 DNS；Cookie 会话写请求校验 Origin；PostgreSQL 会话时区固定 UTC、邀请码过期按 UTC 比较；账号密码强制字母与数字；模板 E2E 日期断言同步更新。单测验证仅代表代码与脚本自动化结果，仍需结合 ARM 真机行为判断。
+* **ARM 只读盘点**：使用持久 SSH 测试 key 直连成功，目标为 aarch64。可用内存约 14.5 GiB，根盘约 40 GiB 可用；当前 12 条 established TCP 连接，低于 60 条停止线。主机已有 12 个运行容器，包括 OpenResty、MySQL 等服务，以及既有 `jh-erp-v1519-20261130-1426_default` 网络；不改动其容器、镜像、网络、构建缓存或数据。Compose 测试须使用全新项目和目录、独立内部网络并且数据库 5432 只 `expose`、不发布到宿主机。预定目录 `/home/ubuntu/jh-erp-v2.0.9-acceptance-20261201` 尚不存在；部署前仍须再次复核资源和端口。
+* **ARM 真机状态**：截至此处只做只读盘点，尚未上传 ZIP、构建或启动任何测试容器；后续真机结果由文末最终更新记载。用户最新指示为先在 ARM 验收，x86 暂缓。
+* **未关闭/未验证边界**：采购作废/改单在后续库存流水后的移动加权成本安全逆算仍未实现；邀请码猜测失败计数虽然保存在 `public.login_attempts`，其读后写更新的并发原子性未验证；不得宣称审查报告中低危 14 项全部关闭。真实 Telegram/Webhook 送达、远端备份故障通知及真实高并发设备竞争仍待相应集成验证。
+
+
+## v2.0.9 ARM64 fresh-install 合成数据验收最终记录（2026-12-01）
+
+* **部署基线**：ARM64 `aarch64` 主机；使用独立 Compose 项目 `jh-erp-v2-0-9-arm-acceptance`、测试目录 `/home/ubuntu/jh-erp-v2.0.9-acceptance-20261201` 与全新 PostgreSQL 18 数据目录。测试源码归档 `JH-ERP-v2.0.9-arm-test-source.zip`，SHA-256 `7b1882aa6620d5d87c4a4bf41f7172c3cd1f9ed3453bf731940f89c192d0c8e7`；319 个归档条目与 v2.0.9 工作树对应文件核对一致。安装时 PostgreSQL healthy、应用 `/api/health` 为 200；应用仅映射 `127.0.0.1:38109 -> 3000`，数据库 5432 仅 Compose 内部可达，不发布宿主机。全程仅合成数据，不做旧版迁移。
+* **ARM E2E 通过**：主业务 110/110（`JH-ERP-v2.0.9-arm-evidence/e2e-full.log`）；通知/设备 32/32（`e2e-notifications-devices.log`）；客户导入 3/3（`e2e-import.log`）；模板导入与销售流程 23/23（`e2e-templates.log`）；平台超管/邀请码/备份恢复等 62/62（`e2e-superadmin.log`）；账套及平台超管登录锁定 8/8（`e2e-login-lockout.log`）。六套合计 238/238。通知/设备套件覆盖平台/账套权限隔离、配置脱敏、PC/移动默认上限 5/10、超额拒绝、管理员查看/踢设备及单 app 实例上限为 1 时一次成功/一次拒绝。
+* **登录锁定测试器误报**：首轮为 6/8，两个失败断言将 PostgreSQL 无时区 UTC 时间按上海时区解释；API 的 5 次失败锁定与第 6 次 429 已符合预期。直接按 PostgreSQL UTC 比较确认 `login_attempts` 已锁，修正断言后重跑为 8/8。该问题属于测试器时区解析，不是产品代码缺陷。
+* **备份告警分支（非外发通过）**：受控触发低磁盘告警与远端同步配置失败；没有填满系统盘。日志显示本地加密备份成功生成，但远端同步失败后整项以退出码 1 结束，未误报成功；增加 2 条有效签名 nonce。Telegram/Webhook 未配置启用，低磁盘及平台告警均未送达；证据 `JH-ERP-v2.0.9-arm-evidence/e2e-backup-alert.log`。不宣称真实 Telegram/Webhook 送达通过。
+* **资源观察**：停止线为 MemAvailable < 2 GiB 或 established TCP >= 60。整个 E2E 过程中最低 MemAvailable `14,158,768 KB`、established 峰值 `20`，均未触线。
+* **精确清理**：删除本轮 3 个 Compose 容器、唯一测试网络、经容器引用核对后确认仅供本轮使用的 app 镜像 `sha256:e77c16c23e799e5040d369a58c2fab300022a15f2671428f1141223bbaa1d9de`、backup 镜像 `sha256:3bbf7c8c3fa413b16f7af86183abc9541953cff6dd4fb8d894bfac1bc6e25c38` 与独立目录。未运行全局 prune；共享 `postgres:18-alpine`、构建缓存、其他服务和既有数据未清理；持久 SSH key 保留。清理前后 12 个既有容器的 ID/名称/镜像/端口映射一致且全部仍运行；7 个既有网络 ID/名称/驱动一致；Docker 卷均为 0。38109 已解绑。清理对比 `JH-ERP-v2.0.9-arm-evidence/cleanup-comparison.md`，完整快照见同目录 `pre-cleanup-state.txt`、`pre-cleanup-invariants.txt`、`post-cleanup-final-state.txt`。
+* **本轮最终报告**：`JH-ERP-v2.0.9-work/测试报告-v2.0.9.md`。已覆盖路径没有发现需新增产品代码修复的缺陷；本轮最终只更新报告与 handoff，没有修改产品代码。
+* **明确未验证/未解决**：真实 Telegram/Webhook 外发；设备上限在多 app worker/进程下的竞争；邀请码失败计数读后写更新的并发原子性；采购退货 FIFO 抵供应商欠款与超额退款到指定账户的真实 PostgreSQL API 完整事务。本地 `tests/purchase-return-accounting.test.ts` 仅覆盖计算与源码契约，不能替代此 E2E；当前验收没有运行该 API 流程。采购作废/改单在后续库存流水存在时的移动加权成本安全逆算仍未解决。未做 x86 验收、旧版迁移；不声明低危 14 项全部关闭。
+* **发布包报告取舍**：当前 ZIP 保留 v2.0.8 验收报告、v2.0.9 最终报告及本 handoff；更早独立测试报告仅从本次发布 ZIP 排除，不删除工作树中的文件。保留的历史维护说明继续见本 handoff 历史章节。最终发布 ZIP `JH-ERP-v2.0.9.zip`；文件数、CRC 与 SHA-256 记录在 `JH-ERP-v2.0.9-release-verification.txt`。
+
+## v2.0.10 企业微信 Webhook 与测试渠道修复（2026-12-01）
+* **版本**：在 v2.0.9 基础上正常递增为 `2.0.10`；`package.json`、`package-lock.json`、README、INSTALL 与本 handoff 主标题同步更新。
+* **根因与修复**：`src/lib/notifications.ts` 原先对所有 Webhook 发送通用 JH-ERP JSON，企业微信机器人端点要求 `msgtype=text` 与 `text.content`。现在对 `qyapi.weixin.qq.com/cgi-bin/webhook/send` 使用企业微信文本 payload，其他 Webhook 继续使用既有通用格式；对于企业微信 HTTP 200，再校验 JSON `errcode === 0`，非零/无效回执按失败处理。
+* **测试按钮串发**：两个通知中心前端原本已提交 `channel`；平台和账套两个 POST API 忽略请求体并发送全部已启用渠道。现要求请求显式提供 `telegram` 或 `webhook`，非法/缺省值返回 HTTP 400，所选渠道单独投递；未启用或配置不全也直接报错，不回退其他渠道。普通事件通知仍可向所有启用渠道发送。
+* **回归覆盖**：新增 `tests/v2.0.10-notifications-webhook.test.ts`，覆盖企业微信 payload、通用 Webhook 兼容、企业微信业务回执检查、严格渠道解析/过滤及平台/账套 API 参数传递。本地 TypeScript 单测 283/283、Node 单测 9/9、`npm run typecheck`、`npm run lint`、`npm run build` 均通过。Next build 对 27 个位于工作树外的依赖追踪文件给出提示；根因为当前 `node_modules` 是指向 v2.0.8 工作树的符号链接，构建仍成功并生成 55/55 静态页面与 standalone 资源。
+* **未验证边界**：用户消息中企业微信 key 已脱敏，本轮没有真实企业微信/Telegram 外网送达测试，也未将 v2.0.10 部署到 ARM/x86 服务器。不要把 payload/回执单测描述为实际送达证明。
+* **阶段包说明**：此前仅含通知修复的 345 条目 ZIP 已被本节认证修复后的最终发布包替代；不得使用旧阶段包作为交付件。
+
+
+## v2.0.10 认证退出安全修复与最终验收记录（2026-12-01）
+* **新增问题与根因**：用户报告超管点击退出后移除 `/login` 或访问根路径，会在无需密码的情况下重新进入超管台。超管 JWT 有效期内原先没有数据库会话行可撤销，旧退出逻辑清 Cookie 后旧 JWT 仍可重放；同时客户端没有检查退出请求结果，工作台挂载及 BFCache 恢复也没有重新向 `/api/auth/me` 校验。
+* **逐设备修复**：新增 `PlatformAdminSession` 数据模型。超管每次登录创建随机 session ID 对应的服务端会话记录，认证时检查撤销状态和过期时间；退出仅撤销当前超管会话，不使所有设备会话失效。兼容无 session ID 的旧版超管 JWT：仅按令牌摘要撤销当前旧令牌。账套退出撤销当前 `DeviceSession`。退出 API 清理 Cookie；会话撤销失败返回错误，审计写入失败不阻断退出。审计按当前用户 `tenantSchema` 明确选择 Prisma client，避免异步请求上下文落到 `public`；平台超管 ID 不属于账套 `users`，故超管审计保留用户名/动作/摘要但 `userId` 置空；账套审计仍关联本 Schema 的用户 ID。两个工作台只在退出成功后跳转，挂载和 `pageshow.persisted`（BFCache 恢复）时重新请求 `/api/auth/me`；受保护文档、身份复核和代理直接返回的认证错误均 `no-store`，SSR 根路径重新认证失败时跳转 `/login`。
+* **通知修复保留**：本版同时保留此前企业微信机器人 `msgtype=text` payload 与 `errcode === 0` 回执校验；平台/账套通知测试 API 强制显式渠道并只向所选渠道发送，不回退其他渠道。通用 Webhook payload 与普通事件向多个启用渠道广播行为保持兼容。
+* **最终验证**：`tests/v2.0.10-auth-logout-security.test.ts` 定向回归 10/10；最终全量 TypeScript 单测 287/287、Node 单测 9/9；`npm run typecheck`、`npm run lint`、`npm run build` 均通过。最终 standalone 构建生成 55/55 静态页。此前 React renderer 的 TSX `require` 互操作在测试 worker 中偶发缺少 `act()`；改用 `createRequire` 并将 TypeScript 测试文件串行化后，本轮 `npm run test:unit` 全套稳定通过。构建有 27 个 trace 路径在工作树外提示，系 `node_modules` 指向 v2.0.8 工作树的符号链接，构建成功。
+* **合成 HTTP E2E**：最终构建 + 临时 PostgreSQL + 合成账号/账套 **23/23**。新式超管会话 A 退出后重放旧 Cookie 请求 `/` 得到 `307 /login`；独立会话 B 仍为 `200`。旧版无 `sessionId` 超管 JWT 升级后仍可登录，退出重放得到 `307 /login`。账套用户退出后重放旧 Cookie 请求 `/` 得到 `307 /login`，`/api/auth/me` 为 `401` 且 `no-store`；退出前的工作台响应均明确 `no-store`，退出响应均清除 Cookie。E2E 直接核验超管退出审计写入 public 且不违反用户外键，账套退出审计写入自身 Schema。
+* **未验证边界**：企业微信 key 已脱敏，未做企业微信/Telegram 实际网络送达；BFCache 仅做代码/契约校验，没有真实浏览器前进/后退恢复测试；未部署用户远端服务，也未做 ARM64/x86 实机验收。临时 HTTP 测试仅使用合成数据。
+* **最终报告/发布**：验收报告 `测试报告-v2.0.10.md`；最终源码包 `JH-ERP-v2.0.10.zip`，348 条目，CRC、版本、关键文件与排除项均通过；文件大小和 SHA-256 见独立校验记录 `JH-ERP-v2.0.10-release-verification.txt`。
+
+
+## v2.0.10 发布配置补充：PostgreSQL 镜像固定（2026-12-01）
+
+* **用户授权的生产镜像**：`docker-compose.yml` 固定为官方精确标签 `postgres:18.7-alpine3.24`；`INSTALL.md` 的独立启动命令同步此标签，升级配置回归测试也检查该精确值。官方 Docker Hub 支持标签页面及 Docker Official Images 索引均列出 `18.7-alpine3.24`，索引包含 amd64 与 arm64v8：<https://hub.docker.com/_/postgres>、<https://github.com/docker-library/official-images/blob/master/library/postgres>。
+* **静态校验**：使用仅供解析的占位环境变量执行 `docker compose config --quiet`，通过；`npx tsx --test tests/v2.0-upgrades.test.ts` 为 5/5 通过。未启动容器、未拉取镜像、未部署或改动远端。
+* **发布 ZIP 更新**：重打包后条目数、CRC、排除项、文件大小和 SHA-256 记入独立校验文件 `JH-ERP-v2.0.10-release-verification.txt`；包为 `JH-ERP-v2.0.10.zip`。
+
+
+## v2.0.10 采购库存历史修复与最终合成验收补记（2026-12-01）
+
+* **采购快照与安全回滚**：`prisma/schema.prisma` 为 `PurchaseOrderItem` 增加 `inventoryQtyBefore`、`stockCostBefore`、`purchasePriceBefore`；`src/app/api/purchases/route.ts` 在新采购入库前保存快照；`src/app/api/purchases/[id]/route.ts` 在改单/作废时检查库存流水链尾、当前数量和快照的数量/成本连续性，只有能证明回滚安全时才恢复原库存、成本、采购价。存在后续库存流水、库存与流水不符、快照不完整/顺序异常或旧数据缺少可证明的成本基线时 fail closed，提示通过当前期间的采购退货/库存调整处理。商品 Excel 库存覆盖前增加商品行锁，见 `src/app/api/products/import/route.ts`。
+* **真实业务 E2E**：新增 `scripts/e2e/e2e-purchase-inventory-history.mjs`。以合成管理员经 HTTP API 建供应商、期初商品、采购单；在临时 PostgreSQL 验证快照和移动加权成本、成功改单、后续同商品采购造成的旧单改单/作废拒绝且状态不变、链尾单作废恢复库存/成本/采购价及供应商应付。最终生产构建运行 **16/16**。认证退出脚本 `scripts/e2e/e2e-auth-logout.mjs` 在同一最终构建和临时 PostgreSQL 上复跑 **23/23**。
+* **最终质量门**：TypeScript 单测 **295/295**、Node.js 单测 **9/9**；Prisma format/validate/generate、`pnpm typecheck`、`pnpm lint`、`pnpm build` 通过。Next.js 生产构建生成 55/55 静态页并完成 standalone 准备。27 个依赖 trace 位于工作树外的警告来自 `node_modules` 符号链接到相邻 v2.0.8 工作树；最终构建及两个 HTTP E2E 均通过。PostgreSQL 镜像配置回归 5/5，Compose 静态解析通过。
+* **测试环境与边界**：实际拉取官方 `postgres:18.7-alpine3.24`（digest `sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71`），仅在 Sandbox 以临时容器和合成数据库完成验收；数据库映射到本机临时端口，测试后停止容器并移除本次镜像。未连接或更改用户远端服务，未向企业微信/Telegram 发送真实通知；BFCache 未做真实浏览器前进/后退测试，未做 ARM64/x86 验收或数据库升级迁移。
+* **报告与发布包**：最终报告为 `测试报告-v2.0.10.md`。先前的 348 条目 ZIP 是采购验收前阶段包，已由包含本次采购 E2E 与最新 handoff/报告的当前工作树发布包替代；最终条目、CRC、排除项、大小和 SHA-256 以 `JH-ERP-v2.0.10-release-verification.txt` 为准。
+
+
+## v2.0.10 旧缺口证据复核补记（2026-12-01）
+
+* **设备上限多 worker 竞争仍未验证**：`src/lib/device-sessions.ts` 通过 PostgreSQL advisory transaction lock 串行化创建；历史 ARM 证据 `JH-ERP-v2.0.9-arm-evidence/e2e-notifications-devices.log` 的 32/32 含上限为 1 时两次并发 PC 登录一成功、一拒绝，但该记录验证的是单个 app 实例内的并发请求，不是多个 app worker/进程。v2.0.10 本轮 16/16 采购库存 E2E、23/23 退出安全 E2E 均未启动多 app 实例，跨 worker 竞争不据此宣称通过。
+* **邀请码失败计数原子性尚无并发集成证据**：当前 `src/lib/login-attempts.ts` 在同一 PostgreSQL 事务中先确保行存在，再 `SELECT ... FOR UPDATE` 并更新失败状态；`tests/login-attempt-lockout.test.ts` 测状态机和 SQL/调用源码契约。历史 `JH-ERP-v2.0.9-arm-evidence/e2e-login-lockout.log` 的 8/8 是账套与平台密码失败锁定流程，不包含邀请码注册接口，也不是并发请求。因此实现采用数据库行锁，但错误邀请码竞争时的 PostgreSQL HTTP 行为仍未实测。
+* **采购退货完整 API 事务仍未验证**：`src/app/api/purchases/returns/route.ts` 有按 FIFO 冲减应付、超额部分进入所选资金账户的实现；`tests/purchase-return-accounting.test.ts` 是纯计算与源码契约断言，并未调用 Prisma/API。`scripts/e2e/e2e-purchase-inventory-history.mjs` 的 16/16 验证采购入库历史、改单和作废，不覆盖采购退货；历史 ARM E2E 日志没有该退货事务证据。必须保持报告为未验收，不将采购库存 E2E 误作退货流程通过。
+* **交付同步与校验完成**：上述边界已补入 `测试报告-v2.0.10.md` 和本 handoff；随后从当前源码工作树重建 `JH-ERP-v2.0.10.zip`。最终为 354 个唯一条目，CRC 和工作树逐文件一致性均 354/354，通过版本、必要文件与运行时/密钥/生成物排除检查；实际大小和 SHA-256 以 `JH-ERP-v2.0.10-release-verification.txt` 为准。
+
+
+## v2.0.10 最终三项验收缺口闭环与发布复核（2026-12-01）
+
+* **状态覆盖说明**：本节与 `测试报告-v2.0.10.md` 是截至本轮的当前最终结论，覆盖上文 v2.0.10“设备多 worker、邀请码并发、采购退货未验证”的历史阶段记录；旧条目保留仅为说明当时证据边界，不代表当前状态。
+* **测试环境**：在 Sandbox 以固定 PostgreSQL `18.7-alpine3.24` 建立一次性本地数据库，运行生产构建的两个独立 Next.js app 进程（3011/3012）共用该数据库。管理员、供应商、商品、采购单、邀请码与资金交易全部为合成数据；未连接/改动用户远端或发送真实通知。结束时停止两个 app 进程，删除临时数据库容器，并在确认没有其他容器引用后删除本轮 PostgreSQL 镜像标签。
+* **设备多进程竞争**：`scripts/e2e/e2e-multiworker-device-invite.mjs` 结果 **9/9**。PC 设备上限设为 1，两个进程同时登录恰好一条 200、一条 409；数据库仅一个有效会话，获胜 Cookie 可跨另一进程验证为 200。
+* **邀请码计数缺陷与修复**：首轮 E2E 复现 Prisma 在计数行不存在时并发 `upsert` 的唯一键 `P2002`，导致请求 500。`src/lib/login-attempts.ts` 现于同一事务先调用 `pg_advisory_xact_lock(hashtextextended(key, 0))` 串行化建行，再执行 upsert 与 `SELECT ... FOR UPDATE`，并保留状态更新逻辑；查询以布尔投影返回，兼容 Prisma pg adapter。`tests/login-attempt-lockout.test.ts` 新增锁与 upsert 顺序断言。全新 app 进程最终并发 24 个未知邀请码请求均到达 API 并返回 403；`public.login_attempts` 的 `fail_count=10` 且 PostgreSQL UTC 比较确认 `locked_until` 在未来；锁定后 API 返回 429 且计数不再变化。结果 **9/9**。验收脚本区分邀请码锁定 429 和 proxy 每进程每分钟 20 次的代理限流 429；以数据库 UTC 比较无时区列，避免 Node pg 客户端本地时区造成误报。
+* **采购退货 FIFO 与指定账户退款**：`scripts/e2e/e2e-purchase-return-accounting.mjs` 真实 HTTP + PostgreSQL 结果 **18/18**。用 $20、$10 两笔未付单与 $100 全额付款来源单，API 退货 $100；数据库分配 $20+$10 至 FIFO 欠款，超额 $70 进入选定资金账户、仅生成一条 `SUPPLIER_REFUND` 入账流水；供应商应付归零，库存减少 5 并有退货流水，详情分摊正确，幂等重试不重复入账。
+* **最终质量门**：TypeScript 单测 **295/295**、Node.js 单测 **9/9**；`pnpm typecheck`、`pnpm lint`、最终 `pnpm build` 退出码为 0；Next.js 55/55 静态页及 standalone 资源准备完成。既有采购库存历史 E2E **16/16**、认证退出安全 E2E **23/23**；PostgreSQL 镜像配置测试 **5/5**，Compose 配置静态解析通过。构建提示的 27 个外部依赖 trace 路径来自 `node_modules` 指向相邻 v2.0.8 工作树的符号链接，不影响构建或上述 E2E。
+* **当前未验证边界**：企业微信/Telegram 真实外发；真实浏览器 BFCache 前进/后退；用户远端部署；本轮 ARM64/x86 实机；既有生产数据库升级迁移。三项并发/退货缺口已由本轮真实流程覆盖，不再标记未验证；除此之外不扩大验收声明。
+* **发布同步**：最终源码 ZIP 已从本工作树重建，含两支新 E2E 脚本、修复代码、回归断言和本次报告/交接记录。最终条目数、CRC、逐文件一致性、关键文件/排除项、大小和 SHA-256 见 `JH-ERP-v2.0.10-release-verification.txt`；不得继续使用此前 354 条目旧包作为最终包。
+
+
+## v2.1.0 版本号同步与 ARM 安全门记录（2026-12-01）
+
+* **版本确定**：按用户最新指示，将 `package.json` / `package-lock.json` 从 `2.0.10` 调整为 `2.1.0`；README、INSTALL、handoff 当前标题和新验收报告同步。产品业务源代码未改动，v2.0.10 历史章节保留为阶段记录。
+* **既有测试的证据范围**：本 handoff 的“v2.0.10 最终三项验收缺口闭环”与 `测试报告-v2.1.0.md` 中的 9/9、9/9、18/18 以及质量门结果，均来自 v2.0.10 阶段的 Sandbox 生产构建 + 一次性 PostgreSQL 验收。由于 v2.1.0 只是版本元数据/文档同步，本轮未重新构建或重跑；不得把这些结果描述为 v2.1.0 ARM 实机通过。
+* **ARM 安全门**：只读检查未发现可选择的 ARM 执行环境，现有资料也未能明确识别目标 SSH 主机地址/别名。为避免碰错主机或现有服务，没有尝试 SSH、上传 ZIP、运行 Docker/Compose 命令或修改任何远端状态。按用户要求停止 ARM 操作。
+* **当前待验收对象**：发布目标版本是 `JH-ERP-v2.1.0.zip`；本轮 ARM 实机验收仍为未验证。若后续恢复执行，必须使用独立 Compose 项目和数据目录、只在项目内部网络开放数据库且不发布宿主机 5432 端口，并全程使用合成数据。发布 ZIP 的条目核对和 SHA-256 见 `JH-ERP-v2.1.0-release-verification.txt`。
+
+
+## v2.1.0 ARM64 实机验收与最终发布记录（2026-12-01；覆盖上文部署前状态）
+
+* **发布对象与部署**：测试前 `JH-ERP-v2.1.0.zip` SHA-256 为 `1e0ec6cd9a371b9b97efc697a50ea5ade463ed3dbb0ade4535274ecd92f51de4`。在 ARM VPS1 使用独立 Compose 项目 `jh-erp-v210-arm-20261201`、隔离内部网络、全新合成 PostgreSQL 目录部署；PostgreSQL 固定为 `18.7-alpine3.24`，账套 schema 为 `jh_t_jiaheng_16ae01`。应用镜像为 ARM64，ID `sha256:e3916b046013f4bd9e5db6acd8f343f66ed5a71f9446b0ba9a267b503164a526`；app1/app2/DB 健康，项目网络内健康接口 HTTP 200。数据库无宿主机端口映射，宿主机 5432 未监听。
+* **ARM E2E**：主业务 110/110、超管/账套退出 23/23、客户导入 3/3、模板导入/销售 23/23、采购库存历史 16/16、采购退货 FIFO/资金账户 18/18、超管备份/恢复 62/62、双 app 设备限制/邀请码并发 9/9。日志及校验清单位于 `JH-ERP-v2.0.9-work/arm-v2.1.0-evidence-20261201/`。
+* **并发证据**：设备 PC 限额 1 时两个独立 app 同时登录结果为 HTTP 200/409；数据库只有一个有效设备会话，获胜 Cookie 跨 app 进程有效。24 个并发错误邀请码到达业务校验；`public.login_attempts` 实际 key 为 `invite-ip:172.22.0.5`，`fail_count=10` 且锁定时间在未来；随后重试 HTTP 429，计数仍为 10，未触发代理限流。
+* **采购退货证据**：FIFO 抵欠 `$20 + $10`，超额 `$70` 入指定资金账户；资金余额 `$25 → $95`、库存减 5、幂等重放不重复入账（18/18）。采购库存历史/改单作废回归 16/16。
+* **测试副本修正，不是产品代码改动**：原采购 E2E 的业务表断言误查 `public`，原多 worker 脚本把租户设备表误查 `public`，并把邀请码来源 key 固定为 loopback `127.0.0.1`。实际业务在租户 schema、邀请码全局表 key 使用 E2E 容器 IP `172.22.0.5`。临时副本已分别更正 schema 与实际 key 查询，最终结果如上；首轮 0/1 采购断言及 7/9 多 worker 断言是测试器假设错误，原始日志仍保存在证据目录。临时副本分别见 `arm-v2.1.0-e2e-corrected/`，未进入发布包；多 worker 副本最终 SHA-256 `4f39012191a74cfc3a57554fb0356891bc8c8ac18a71bc47a06ec56d96d66870`。
+* **端口观察**：临时验收 Compose 预期绑定 `127.0.0.1:39110`，但 `docker inspect` 的 app1 HostPort 实为 `null`，宿主机 39110 无监听；因此仅确认项目内网络访问，不声明宿主机端口可用。未调整防火墙、Docker 网络或既有服务。
+* **精确清理**：日志先复制并逐项校验 SHA-256，再只清理本项目 3 个容器、1 个内部网络、合成 PostgreSQL bind 数据目录、临时 `.env` 和专属 app 镜像标签；项目资源清零。共享 PostgreSQL 镜像、持久 SSH 测试 key、旧版 JH-ERP 网络及其他用户服务保留；未运行全局 prune。前后快照证明 12 个项目外容器、7 个项目外网络未变。清理记录见证据目录 `cleanup-comparison.md`。
+* **最终发布包同步**：本次产品业务源代码没有改动。更新后的 ZIP 与实测原包仅 `测试报告-v2.1.0.md` 和本 handoff 两个文档条目不同，其余文件逐项字节一致；最终 ZIP 条目、CRC、版本、排除项、大小与 SHA-256 见 `JH-ERP-v2.1.0-release-verification.txt`。
+* **仍未验证**：企业微信/Telegram 实际外发、真实浏览器 BFCache、x86 实机、旧生产数据库迁移以及宿主机 39110 端口访问；本轮未升级任何线上生产实例。
+
+
+## v2.1.0 对用户补充的 v2.0.9 复测报告之逐项复核（2026-12-01）
+
+* **复核结论**：对补充报告中的 12 类风险/建议逐项对照当前源码、测试及 ARM 原始日志；没有发现新的确证产品缺陷，因此本次不修改业务源代码。用户报告中采购成本回滚、采购退货 FIFO、邀请码失败计数并发、多 worker 设备上限等“仍待验证”陈述已被 v2.1.0 ARM E2E 覆盖，应更新为已验证；以下已明确标注的 coverage gap 仍保持未验证。
+* **已关闭的旧缺口**：采购库存历史/安全回滚 16/16；采购退货 FIFO 抵供应商欠款、超额进入指定资金账户及幂等性 18/18；设备限额跨 app 竞争及邀请码并发失败计数 9/9。依据及详细说明见 `测试报告-v2.1.0.md` ARM 实测章节及 `JH-ERP-v2.0.9-work/arm-v2.1.0-evidence-20261201/`。
+* **报告中的过时陈述**：v2.0.9 所称 PostgreSQL 会话时区未固定已不适用于当前 Compose，当前固定为 UTC；但 `timestamp without time zone` 的跨 UTC/Asia/Shanghai 数据往返与调度矩阵仍未实测。v2.0.9 所称 ARM/PG18/Compose 均未验证也需细化：v2.1.0 ARM64 + PostgreSQL 18.7 + 内网隔离已实测，x86、完整生产 Compose backup 容器与宿主机 39110 访问尚未验证。
+* **通知边界**：显式渠道选择、Telegram/Webhook 分开测试、企业微信 payload/回执已有 14/14 单测；真实接收端外发仍未验证。
+* **备份边界**：ARM 超管 E2E 62/62 是应用层账套备份/恢复与账套级轮换，不等价于生产 `backup` 容器真实 cron、`pg_dump`、加密归档/sidecar、附件恢复、`restore.sh` 空库恢复和故障注入；容器级完整流程仍需隔离 Docker/PG18 实测。v2.0.9 的 62/65 与本轮 62/62 属不同环境/脚本，不能互相替代。
+* **仍需覆盖的场景**：真实浏览器 BFCache、多标签与完整点击走查；Windows Electron x64 构建/安装/升级/配置保留/服务不可达；密钥/schema 绑定在真实 PostgreSQL 下的同钥、错钥、多 schema、启动拒绝与恢复换钥；长时间多 schema 连接池/许可队列、真实 cron 窗口和故障恢复；x86_64 与宿主机应用端口访问。源码/单测存在不等于这些实机路径已通过。
+* **发布同步**：本次仅更新报告和 handoff，产品源码不变。最终 ZIP 继续从原 ARM 测试 ZIP 重建/更新 Unicode 路径安全的文档条目；报告与 handoff 的差异以 `JH-ERP-v2.1.0-release-verification.txt` 的最终对照结果为准。
+
+
+## v2.1.0 x86_64 既有 EasyTier relay 路由检查记录（2026-12-01）
+
+* **执行范围**：仅核实已授权 x86 测试机 `192.0.2.6` 是否能通过既有 EasyTier relay 访问；不部署 JH-ERP，不安装/重配 EasyTier，不启用 P2P，不改旧测试栈、既有服务或组网。
+* **本机网络证据**：Sandbox 执行 `ip route get 192.0.2.6` 返回经默认网关 `169.254.0.22`、`eth0`（源地址 `169.254.0.21`）；`ip -brief address` 仅列出 `lo`、`eth0`、`docker0`，没有 EasyTier 隧道接口；TCP/22 探测不可达。环境未安装 `ping`，故未执行 ICMP 测试。该结果不能证明流量经过目标已有 relay。
+* **停止及影响**：因 relay 路径及 SSH 连接均未确认，立即停止，没有使用用户提供的 SSH 密码、没有 SSH 登录、没有远端命令；未安装 EasyTier v2.7.1，未设置 `cue` hostname，也没有改动目标机网络/服务。测试机旧 JH-ERP 栈和既有 EasyTier 配置按要求保留。
+* **验收结论**：x86_64 实机部署和真实业务流未开始，仍属未验证；这不是产品测试通过，也不是产品缺陷证据。ARM64 实机验收结论及所有既有未验证项见 `测试报告-v2.1.0.md`。本轮无业务源代码修改。
+
+
+## v2.1.1 通知中心职责拆分与设置文案修正（2026-12-01）
+
+* **事件范围按实际职责分开**：平台超管只配置平台登录成功/锁定失败、整库备份失败、异地备份同步失败及备份磁盘空间不足；账套管理员配置账套登录、销售/进货/采购退货单据、库存盘点、用户/角色与账套设置变更。平台侧不再出现业务单据/账套用户事件，账套侧不再出现平台备份运维告警。备份告警来自全库备份容器，界面与默认消息明确标为“整库备份失败”，避免与超管管理的单个账套备份混淆。
+* **服务端强制隔离**：`src/lib/notifications.ts` 增加平台/账套事件清单；两套配置 API 分别按 scope 序列化、校验允许事件，拒绝跨范围事件；事件派发器使用范围化类型和运行时白名单，避免仅依赖前端隐藏。旧配置中越权范围的事件不再下发或显示，正常通过 UI 保存后仅保留当前管理范围的事件。Telegram/Webhook 与原有登录通知、单据通知、备份签名校验逻辑保持不变。
+* **库存设置文案**：`src/components/modules/SettingsView.tsx` 将“允许负库存（默认开）”改为“允许负库存”；仅移除括号提示，不更改 `allowNegativeStock` 的数据默认值或业务行为。
+* **版本与兼容**：从 v2.1.0 按 patch 规则递增至 v2.1.1；同步 `package.json`、`package-lock.json` 根包版本、README、INSTALL 与本 handoff 标题。没有数据库 schema 变更；INSTALL 已说明 v2.1.0 到 v2.1.1 保留现有数据目录升级，1.x 仍不支持迁移。
+* **自动化验证**：TypeScript 单测 **299/299**、Node.js 单测 **9/9**；`npm run typecheck`、`npm run lint`、`npm run build` 均通过。构建完成 Prisma Client、55/55 静态页与 standalone 资源。Next.js 提示 27 个外部 trace 文件在 `node_modules` 符号链接目标 `JH-ERP-v2.0.8-work` 之外，构建仍成功；真实 Telegram/Webhook 收件端投递未在本轮验证。
+
+## v2.1.2 新建商品默认主单位空值修复（2026-12-01）
+* **根因**：设置接口可以保存并返回空字符串；新建商品编辑器仍在初始状态、单位选项、价格表显示及提交 payload 中多处用“件”兜底，商品创建 API 的 Zod schema 也会在请求缺少 `primaryUnit` 时默认成“件”。因此账套设置留空后，新建表单仍会静默填入“件”。
+* **修复**：新建表单改为使用 `defaultUnit` 原值，包含设置异步更新时仅在主单位字段尚未手动编辑的同步；空值保持空白，单位选项和提交 payload 不再注入“件”。主单位原有必填校验保留，未填写时提示“请填写主单位”；商品创建 API 现在要求显式提供非空主单位，缺省请求返回参数错误，不再使用“件”兜底。数据库结构未变。
+* **兼容范围**：不改商品 Excel 导入的既有默认“件”行为，也不改已有商品更新逻辑；复制/编辑的商品单位仍来自原商品数据。README、INSTALL、`package.json` 与锁文件版本均同步至 v2.1.2。
+* **验证**：新增回归测试确认默认值为空时新建表单保持空白、前端仍必填、API 不再有“件”默认值，并确认 Excel 导入仍沿用既有默认单位行为。TypeScript 单测 **300/300**、Node.js 单测 **9/9**；`npm run typecheck`、`npm run lint`、`npm run build` 均通过，生产构建完成 **55/55** 静态页面并准备好 standalone 资源。构建中有 27 个依赖 trace 路径落在 `node_modules` 符号链接目标 `JH-ERP-v2.0.8-work` 之外的提示；构建成功。未做真实浏览器点击验收、未部署用户远端或执行 ARM64/x86 实机测试。
+
+## v2.1.3 x86 v2.1.0 复测报告审查与测试资产修正（2026-12-01）
+* **报告与 F1 结论**：复核用户报告 `/home/ubuntu/upload/edQp1Hs6sUN8gFMJlMhtTD/测试报告-v2.1.0-x86复测.md`。报告中的三套 E2E 脚本错用 `public` 读取账套表的问题真实，但属于测试资产，不是产品业务缺陷：采购、库存、资金、`system_settings` 与 `device_sessions` 属于租户 schema；`public.tenants`、`public.platform_settings`、`public.login_attempts` 则是平台层，必须继续查 `public`。新增 `tenantDb(accountCode)`，从 `public.tenants` 解析并校验 schema 后设 `search_path`；修正采购库存、采购退货、双实例脚本。邀请码失败计数键包含实际来源 IP，不能固定为 `127.0.0.1`，改为按 `invite-ip:%` 查询。报告所述补丁版 E2E 结果是 v2.1.0 x86 环境的既有证据，本轮未重新执行真实 HTTP E2E。
+* **F2 / F3 结论**：F2 真实；`Dockerfile.test` 基于 Alpine 未安装 Bash，但备份脚本单测调用 `bash -n`，现已安装 Bash。F3 是真实的测试前置条件遗漏，不是备份调度产品逻辑缺陷：超管 E2E 每轮最多轮询 40 次、每次 2.5 秒（约 100 秒），需在被测 app 启动前设 `TENANT_BACKUP_CHECK_INTERVAL_MS=30000`；脚本头注释原已写明，INSTALL 现补齐。测试说明也提醒连续套件需清理测试产生的设备会话/登录限流状态，采购退货重跑前重置资金余额或测试库。
+* **F4 与告警结论**：F4 是权限边界/操作指引，不应放宽安全权限；`/backups` 的 root-only 目录及 `700`/`600` 文件权限是为保护备份而设。INSTALL 已补充用 `sudo cp` 或逐个 `sudo docker cp` 安全取回归档和对应 `.mac`，不得 `chmod 777`。未配置通知渠道时低磁盘告警投递失败而备份继续是合理的非阻断行为；INSTALL 已说明记录 WARN、不影响备份。
+* **版本与验证**：按正常 patch 规则由 v2.1.2 升至 v2.1.3；同步 `package.json`、`package-lock.json` 根包、README、INSTALL 和本 handoff 标题。新增 E2E 测试资产静态回归 5/5；修改后的 E2E helper/三套脚本/超管脚本及新增 Node 测试语法检查通过。完整单测 TypeScript **300/300**、Node **14/14**；`npm run typecheck`、`npm run lint`、`npm run build` 通过，生产构建生成 55/55 静态页并准备 standalone 资源。`sudo docker compose -f docker-compose.test.yml run --build --rm test` 官方测试入口亦通过（300/300 + 14/14），确认 Bash 缺失已修。构建仍有 27 个依赖 trace 指向 `node_modules` 符号链接目标 `JH-ERP-v2.0.8-work` 之外的既有提示，不影响成功结果。
+* **通知与未验证边界**：用户反馈企业微信通知已实测正常，Telegram 上一版实测正常但当前版本未复测；本轮未发送真实通知，也未改通知业务代码。没有新建一次性 PostgreSQL，因此未在 v2.1.3 重新跑真实 HTTP E2E；没有连接或改动用户远端，也未重新做 x86/ARM 实机验收。
+
+
+## v2.1.4 v2.1.3 x86 复测报告复核与 E2E 商品主单位修正（2026-12-02）
+
+* **R1 定性**：复核 `/home/ubuntu/upload/edQp1Hs6sUN8gFMJlMhtTD/测试报告-v2.1.3-x86复测.md`。`POST /api/products` 要求显式非空 `primaryUnit` 是 v2.1.2 按“默认主单位空时仍须必填、不静默回填‘件’”的需求实施，并非 v2.1.3 新增回归；不恢复 API `.default('件')`。README 已说明 API 集成方必须显式传入主单位。
+* **真实测试资产缺陷及修正**：全量扫描 21 个官方 E2E 商品创建请求，发现 18 个遗漏必填主单位（`e2e-full` 17 个、`e2e-superadmin` 1 个）。已在 `scripts/e2e/e2e-full.mjs`、`scripts/e2e/e2e-superadmin.mjs` 补入 `primaryUnit: '件'`，另在 `tests/e2e-test-assets.test.mjs` 增加静态守卫；官方 E2E 脚本 `node --check` 全部通过。API 契约及产品业务 API 未改。
+* **新建商品表单证据**：`tests/product-editor-primary-unit.test.ts` 新增系统设置序列化与真实 React `ProductEditor` 回归：默认 `defaultUnit: ''` 被原样保留并显示空白；单位设置从“箱”变为空后仍显示空白；主单位空值提交提示“请填写主单位”、不发建档 POST。既有测试确认 Excel 导入仍缺省“件”。普通真实浏览器操作未复现用户反馈；本轮未改表单源码，以免设置更新时静默覆盖用户正在编辑的值。需要用户提供具体复现顺序才能进一步区分初次加载与既有草稿场景。
+* **版本及发布过滤**：版本从 v2.1.3 按 patch 规则升至 v2.1.4；同步 `package.json`、`package-lock.json` 根包、README、INSTALL 与本标题。`scripts/package-release.py` 现排除 v2.0.0 之前的历史测试报告，新包仍保留 v2.0.0 及之后报告。
+* **质量门**：`npm run test:unit` 的 TypeScript **302/302**、Node **15/15** 均通过；`npm run typecheck`、`npm run lint`、`npm run build` 均通过；生产构建生成 **55/55** 静态页面并准备 standalone 产物。构建保留 27 个 trace 文件指向相邻 `JH-ERP-v2.0.8-work/node_modules` 符号链接目录之外的提示，构建成功。
+* **报告实测与当前复核边界**：x86 报告所列 F1–F4、E2E 110/110 与 62/62、备份/恢复对账和 MITM 探针是报告提供的原始主张，本轮未独立重跑。Sandbox 未连接 x86 EasyTier 主机或 ARM VPS；没有生产 Compose 部署、真实 HTTP + PostgreSQL E2E、浏览器/BFCache 走查、容器备份恢复、MITM/业务越权探针、真实通知投递或长时间连接池测试。工作盘约 2.3 GB 可用，且未找到固定 `postgres:18.7-alpine3.24` 镜像，因此未冒险进行容器构建部署。无用户远端被访问或改动。
+* **交付**：当前验收记录为 `JH-ERP-v2.0.9-work/测试报告-v2.1.4.md`；源码包 `JH-ERP-v2.1.4.zip` 的 ZIP 条目、版本、CRC、旧报告过滤及 SHA-256 见 `JH-ERP-v2.1.4-release-verification.txt`。
+
+
+## v2.1.5 商品结构化筛选提速与同设备登录 409 复核（2026-12-02）
+
+* **根因与证据**：复核用户提供的 `/home/ubuntu/upload/edQp1Hs6sUN8gFMJlMhtTD/测试报告-v2.1.4-x86复测.md`。2 万商品时货号 226–352ms、条码 323ms、名称 110ms、类别 111ms，`q` 为 20–38ms。`src/lib/crypto-field.ts` 将商品及规格多项文本字段以随机 IV AES-256-GCM 加密；`src/lib/prisma.ts` 遇到密文 `where` 时剥除相关 SQL 条件、取候选行后逐条解密匹配。商品 GET 的分页查询和 `count` 分别触发该回退，原列索引不能对明文包含匹配起作用；`q` 已走进程内解密缓存，因此快得多。
+* **实现**：`src/lib/search-cache.ts` 增加结构化文本字段缓存匹配，含变体货号/条码/规格/税码，复用 `q` 查询的同一解密索引；`src/app/api/products/route.ts` 将缓存匹配转成商品 ID SQL 条件，保留大小写不敏感包含、AND、`isActive` 与其他 SQL 条件。最多下推 20,000 个 ID，任何条件组合命中超限时恢复原 `q`/结构化条件走旧兼容路径，不截断宽泛结果。新增 `tests/product-structured-cache.test.ts` 覆盖 20,000 条合成商品、字段/变体、AND/大小写、与 q 组合和路由回退守卫。未改加密/密钥格式、持久化方式、schema 或权限。
+* **同设备 409 定性**：`src/lib/device-sessions.ts` 只从 User-Agent 分电脑/移动端，不保存/比较设备指纹；在账套内统计全部用户同类、未撤销且未过期会话。`src/app/api/auth/login/route.ts` 在相应类别会话数达到账套配置上限时返回 409 并提示管理员踢下线。报告里的“同设备指纹”是观察相关性，不是代码判定条件。保留现有限额与退出/管理员撤销要求；若要支持收银台同机交班免退出，需先决定可信设备身份和可审计交接方案，不自动放宽或替换会话。
+* **版本与质量门**：按 patch 从 v2.1.4 升至 v2.1.5；同步 `package.json`、`package-lock.json` 根包、README、INSTALL 与 handoff 标题。`npm run test:unit` TypeScript **306/306**、Node.js **15/15**；`npm run typecheck`、`npm run lint`、`npm run build` 均通过。构建生成 **55/55** 静态页面，保留 27 个由于 `node_modules` 指向相邻项目而未纳入 standalone 的 trace 警告。
+* **验收边界**：合成单测不是 API 延迟或数据库 E2E；本轮没有重测优化后的接口耗时，没有真实 PostgreSQL + HTTP E2E、生产 Compose 部署或 x86/ARM 实机验收。没有连接或修改用户远端。工作盘约 2.3 GB 可用，本 Sandbox 无应用 `.env` 与当前版独立测试栈；此版无 schema 变更，无需迁移。
+* **交付**：验收报告 `JH-ERP-v2.0.9-work/测试报告-v2.1.5.md`；源码发布包 `JH-ERP-v2.1.5.zip`；ZIP CRC、版本、报告过滤检查与 SHA-256 记录 `JH-ERP-v2.1.5-release-verification.txt`。
+
+## v2.1.6 Windows Electron 客户端本地页信任与启动回退修复（2026-12-02）
+* **报错根因**：用户截图显示在 Windows 客户端保存 `https://example.invalid` 时，`save-server-url` IPC 报“拒绝来自不可信页面的调用”。旧版 `desktop/main.js` 以 `path.resolve(decodeURIComponent(fileURL.pathname))` 比较本地配置页。在 Windows 上 `file:///C:/...` 的 URL pathname 带 `/C:/` 前缀，不能直接当作普通平台路径解析，导致打包后的 `setup.html` 与发送者 URL 路径比对失败。
+* **修复**：新建 `desktop/trusted-sender.js`，通过 `fileURLToPath()` 解析 file URL，Windows 路径按大小写不敏感比较且仍精确匹配唯一 setup 文件；IPC 要求发送者是主框架，并继续仅允许受信任服务器 origin。`desktop/package.json` 的显式打包清单已包含该模块及 `desktop/navigation.js`，避免安装包漏带运行依赖。
+* **慢启动回退**：新建 `desktop/navigation.js`，自动连接已保存地址和手动保存地址均有 15 秒页面加载上限。超时会停止旧导航并回到本地配置页，地址仍保存在配置中；新导航会使过期计时器失效，不覆盖当前页面。该机制解决远端页面未响应时的长时间等待；首次 Electron 冷启动或 Windows Defender 扫描耗时未在本环境测量。
+* **版本与文档**：根项目与 lockfile 从 v2.1.5 正常递增为 v2.1.6；桌面包从 1.2.0 递增为 1.2.1。README、INSTALL、handoff 当前标题和本版测试报告同步；`INSTALL.md` 标注无数据库结构变化，v2.1.5 数据可直接承接。
+* **测试**：新增 `tests/desktop-client-security.test.mjs`，桌面端回归 **8/8**；`npm run test:unit` TypeScript **306/306**、Node.js **23/23**；`npm run typecheck` 与 `npm run lint` 通过。版本元数据及 Electron 显式打包白名单检查通过；Windows 批处理脚本仍为 ASCII + CRLF。
+* **报告与边界**：测试报告 `测试报告-v2.1.6.md`。本轮未运行 Windows 打包批处理、安装新版 `.exe`、真实 Windows Electron 或 example.invalid 网络连接；Windows 路径通过 Sandbox 中的 Windows 文件 URL 模拟测试，最终安装包需要在 Windows 设备运行 `desktop/打包Windows安装包.bat` 生成。
+
+
+## v2.1.7 Windows 客户端可退出配置页与纸型打印机分配（2026-12-02）
+
+* **服务器地址配置页**：`desktop/setup.html` 将提示统一为“请输入您的服务器访问地址”，新增“退出客户端”按钮；`desktop/preload.js` 仅暴露无参数 `quitApp()`，`desktop/main.js` 新增 `quit-app` IPC 且通过既有 `assertTrusted()` 校验后执行 `app.quit()`。系统菜单项改为通用“切换服务器地址”。根目录 Windows 启动 BAT 的提示亦已泛化，并保留 CRLF 行尾。
+* **NAS 品牌范围**：移除启动器、Windows 客户端包描述、菜单、`.env.example` 和 README 中面向特定品牌/机型的限制表达；README 改为通用自托管 Docker Compose 指引，适用于 Linux 服务器、VPS、NAS 等主机。INSTALL 中 NAS 作为一种可选部署环境及其特有权限说明保留，不再把项目描述为仅供该环境使用。
+* **模板纸型打印机路由**：新增 `src/lib/printer-routing.ts`，将 A4、HALF/FULL/THIRD 针式连续纸、RECEIPT_80 小票及 PRODUCT_LABEL 商品标签映射到四个稳定类别；CUSTOM 按文档类型和毫米尺寸归类。`src/components/print/PaperPrinterSettings.tsx` 在设置页列出本机 Windows 打印机，允许清空/更改四类分配；说明与映射仅保存在当前客户端。Electron `electron-store` 新增 `printerMappings`，`desktop/printer-profiles.js` 负责类别白名单、长度和已枚举设备校验，保存经受信任 IPC 执行。`PrintOrderModal` 按活动模板自动预选已配置且仍可用的打印机；设备失效时退回有效的上次选择或系统默认/首个可用设备，用户仍能在当前打印窗口临时改选。浏览器模式仍使用浏览器系统打印对话框。
+* **模板管理器整理**：移除 `PrintTemplatesManager` 页眉右侧重复的全局单模板导入按钮，单据类型行内导入保持不变。
+* **版本与兼容**：根项目及 lockfile 从 v2.1.6 递增至 v2.1.7，Windows Electron 包从 1.2.1 递增至 1.2.2；README、INSTALL、`.env.example` 和本 handoff 更新。无 Prisma/schema、服务器 API 或租户数据变更。
+* **自动化验证**：`npm run test:unit` TypeScript **309/309**、Node.js **27/27** 通过；`npm run typecheck`、`npm run lint`、`npm run build` 与 `node --check`（Electron main/preload/printer profiles）通过。新增 `tests/printer-routing.test.ts`、`tests/desktop-printer-profiles.test.mjs`、`tests/desktop-client-settings.test.mjs`。生产构建保留 `node_modules` 相邻项目符号链接造成的 trace 路径警告，不影响构建。
+* **验收边界与交付**：本 Sandbox 未运行 Windows 桌面打包脚本、未安装/启动新版 Electron、未接真实打印机出纸，也未做远端部署或 x86/ARM 实机验收；设备/驱动对自定义纸张方向的最终表现仍须 Windows 实测。源码包 `JH-ERP-v2.1.7.zip`；发布核验记录 `JH-ERP-v2.1.7-release-verification.txt`；本轮测试记录 `测试报告-v2.1.7.md`。
+
+
+## v2.1.7 后续追加问题修复、复核与 GeoIP 诊断（2026-12-02）
+
+* **最大化后滚动条位置**：`SettingsView.tsx` 原右侧滚动容器带 `max-w-5xl`，导致它在宽屏工作区内只占有限宽度，滚动条落在该窄容器边缘，看起来停在窗口中部。容器已去掉最大宽度限制，并添加 `min-w-0 min-h-0 w-full`，让它铺满可用工作区且正确参与 flex 收缩；该设置页承载通知中心与操作日志。新增布局契约测试确认容器保持铺满宽度与可收缩。
+* **系统配置审计中文化**：根因是 `/api/settings` 将 `Object.keys(data)` 原始拼入审计 `summary`，持久化及日志 UI 都不转换。新增 `src/lib/system-setting-audit.ts` 为 API 当前允许的 31 个设置字段统一映射中文名；新日志和设置变更通知只记录标签，不保存配置值；`AuditLogsView.tsx` 对历史 `SETTINGS_UPDATE` 摘要也转换英文字段 key，非目标事件摘要保持原样。单测检查映射完整覆盖 API allowlist、顺序/组合、未知字段回退和历史日志格式。
+* **通知 GeoIP 地点诊断（本版未接入定位数据源）**：`src/app/api/auth/login/route.ts` 只从 `x-vercel-ip-city` / `cf-ipcity`、`x-vercel-ip-country-region` / `cf-region`、`x-vercel-ip-country` / `cf-ipcountry` 取城市、地区、国家；不从 `X-Real-IP`、`X-Forwarded-For`、`REMOTE-HOST` 或 `X-Forwarded-Proto` 推导城市。真实 IP 只能作为本地 GeoIP 查询输入。`access-guard.ts` 经有效 `X-JH-Proxy-Secret` 后才采用 `X-Real-IP` 或最后一个 `X-Forwarded-For`；`src/proxy.ts` 覆盖客户端同名 `x-jh-client-ip` 并传给登录路由。当前登录地点函数未对 Cloudflare/Vercel GeoIP 头来源作独立验证，头只用于通知显示、从不用于认证授权；不得把普通客户端传来的自定义地点头直接作为可信值。
+* **与现有代理架构的兼容建议**：`INSTALL.md` 记录的 VPS OpenResty `stream + ssl_preread` 是 TLS 透传，无法查看 HTTP 或注入 HTTP 头；该链路由 NAS 上 frpc `https2http` 解密后才到应用。本版没有本地 MMDB 数据库、也没有外部定位请求。保持现有隐私边界的建议是在应用侧挂载管理员取得的离线城市 MMDB，用内部可信客户端 IP 做本地查询；或在真正 TLS 终止后的 HTTP 层使用本地库并由代理主动清理/覆盖自定义 GeoIP 头，同时在应用侧建立代理来源约束。当前环境没有数据库或部署配置，故仅记录诊断与建议，未改用户反代/远端状态，也未声称城市定位通过。
+* **最终验证**：`npm run test:unit` TypeScript **313/313**、Node.js **27/27** 通过；`npm run typecheck`、`npm run lint`、`npm run build` 通过，生产构建生成 55/55 静态页面并准备 standalone。Electron JS 语法检查通过，Windows BAT 文件 CRLF 检查通过。build 仍出现 27 个已有 `node_modules` 符号链接路径在 tracing root 外的警告，不影响构建。
+* **验收边界与发布同步**：未在真实浏览器最大化窗口、Windows Electron、真实打印机、远端 VPS、x86 或 ARM 设备执行验收；未配置离线 GeoIP 数据库，现有反向代理头未现场抓包验证。最终测试记录为 `测试报告-v2.1.7.md`；源码 ZIP `JH-ERP-v2.1.7.zip`；条目、版本、CRC、历史报告过滤与 SHA-256 记录 `JH-ERP-v2.1.7-release-verification.txt`。重新打包需按 `scripts/package-release.py` 从当前工作树生成，不能沿用此前 ZIP。
+
+
+## v2.1.8 登录通知接入 ip2region 离线地点库（2026-12-02）
+
+* **实现范围**：新增 `src/lib/ip-location.ts`，依赖 `ip2region.js@3.1.8` 的本地 xdb API；按 IP 地址族分别打开 `ip2region_v4.xdb` / `ip2region_v6.xdb`，校验 xdb header 与地址族，缓存每族 Searcher。IPv4-mapped IPv6 先归一化；私网、保留及文档示例地址不查询。缺文件、错族/损坏、无匹配和读取异常均回退地点文案，不把定位结果用于认证，也不因定位异常改变登录结果。
+* **认证通知路径**：`src/app/api/auth/login/route.ts` 明确运行于 Node.js。成功登录及登录失败达到既有锁定阈值时，只用 `getClientIp(req)` / 内部已解析的 `input.ip` 查询本地位置；不使用请求端提交的 Cloudflare/Vercel 地点头。失败锁定通知仍为后台异步发送。
+* **部署和数据边界**：Compose 通过只读 bind mount 将宿主机 `./geoip` 挂至 `IP2REGION_DB_DIR`（默认 `/app/geoip`）；`.env.example`、README、INSTALL 已说明配置。纯 Docker app 命令也挂载该目录只读。`geoip/` 加入 `.gitignore`、`.dockerignore` 和 `scripts/package-release.py` 根目录排除项，不进入源码包或 Docker 构建上下文。用户从 <https://github.com/lionsoul2014/ip2region/tree/master/data> 取得原始 `.xdb` 并放入项目根目录 `geoip/`；raw URL 为 IPv4 <https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb>、IPv6 <https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb>。上游未提供准确度或更新 SLA；不要从代码许可证推断原始数据库可再分发。
+* **版本与依赖**：版本按 patch 从 v2.1.7 升至 v2.1.8；同步 `package.json`、npm lockfile、pnpm lockfile、README、INSTALL 与本交接文档。没有 Prisma/schema 或 API 契约变化；Windows Electron 版本保持 1.2.2。
+* **验证**：`npm run test:unit` TypeScript **320/320**、Node.js **27/27**；`npm run typecheck`、`npm run lint`、`npm run build` 均通过；`docker compose --env-file .env.example config --quiet` 通过。新增 `tests/ip-location.test.ts` 覆盖地址归一化、v4/v6 选择、私网过滤、缺库/异常回退、可信 IP 通知路径及 Compose/源码包规则。另从官方 raw URL 临时下载 xdb 到 `/tmp`，通过实际 app resolver 查询 `8.8.8.8` 和 `2606:4700:4700::1111` 成功，并确认 `10.0.0.8` 被过滤；`.next/server/app/api/auth/login/route.js` 含打包后的查询实现。
+* **验收边界与交付**：未连接 PostgreSQL、用户远端或生产服务；未实测真实登录/通知投递、生产部署、Windows、x86 或 ARM 设备。验收记录 `测试报告-v2.1.8.md`；源码包 `JH-ERP-v2.1.8.zip`；ZIP 条目、版本、CRC、GeoIP 数据排除与 SHA-256 见 `JH-ERP-v2.1.8-release-verification.txt`。
+
+
+## v2.1.8 GeoIP 目录权限缺陷（v2.1.9 已修复）
+
+* **用户现场复现与根因**：v2.1.8 Compose 将宿主机 `./geoip` 以只读 bind mount 挂载到 `/app/geoip`，应用以 UID `1001` 的 `nextjs` 用户运行。NAS 上目录初始权限为 `770` 时，容器用户无权遍历目录，离线 IP 地点查询无法读取数据库；将目录改为 `775` 后定位恢复。当前每次部署需再通过 SSH 手工调整权限，部署体验不合预期。
+* **v2.1.9 修复**：Compose 用无网络的一次性 root `geoip-init` 对目录设 `755`、对 `.xdb` 设 `644`，应用等待 helper 成功后以只读挂载启动；纯 Docker 指引加入同款 helper。没有使用 `chmod 777`，也不要求通过 SSH 手动改权限。
+* **验收标准与本轮边界**：Compose 配置校验通过；宿主机合成目录从 `770`、文件从 `600` 经同款 shell 命令变为 `755`、`644`，且配置确认应用挂载只读、helper 无网络。resolver 单测覆盖地址族选择、中文格式化、缺库/异常回退和缓存，但本轮没有真实 `.xdb` 数据文件。Sandbox Docker socket 因权限被拒，未能运行容器并以 UID 1001 打开有效 xdb；容器级部署测试仍须在可运行 Docker 的环境补做。
+
+
+## v2.1.9 单据提示、桌面返回、日志中文 GeoIP 与目录权限修复（2026-12-02）
+
+* **单据提示配置**：`src/lib/sales-price-hint.ts` 为批发价、零售价、客户上次价、客户历史价区间、进货价定义 allowlist 和旧值默认完整显示；`SystemSetting.salesPriceHintFields` 为 nullable JSON，设置 API 校验未知键并拒绝非法类型，审计摘要用中文标签，公开设置响应沿用精确字段投影。`SettingsView.tsx` 在“单据设置”逐项勾选，`SalesOrderEditor.tsx` 根据设置显示浅蓝提示框；进货价仍按 `user.role === 'ADMIN'` 隐藏，管理员启用该项不会让员工越权。
+* **IP 地点中文与日志展示**：`src/lib/ip-location.ts` 增加国家/地区/城市常见别名及 `Intl.DisplayNames('zh-CN')` 国家代码回退，并为进程内 resolver 增加按 IP 地址缓存；`Brazil|Pernambuco|0|0|BR` 返回 `巴西 伯南布哥州`。审计日志 API 对来源 IP 本地补充地点，`AuditLogsView.tsx` 显示于 IP 下方；通知继续复用同一离线函数，不调用外部定位服务。
+* **Electron 配置误入返回**：`desktop/setup.html` 根据本机已保存地址显示“返回系统继续开单”；`desktop/preload.js` 只暴露无参数方法；`desktop/main.js` 经 `assertTrusted()` 后从本地 store 读取服务器 origin 并回到系统，不保存配置页输入。桌面包版本由 1.2.2 升至 1.2.3。
+* **GeoIP mode 770 修复**：Compose 新增 `busybox:1.37.0`、root、`network_mode: none` 的一次性 `geoip-init`；只将 bind-mounted `./geoip` 设为 `755`、已有 `.xdb` 设为 `644`，Shell `$file` 用 `$$file` 防止 Compose 插值。`app` 等待 helper `service_completed_successfully` 后仍以只读方式挂载数据库。纯 Docker 安装说明加入同款 helper；不使用 `chmod 777`，`.xdb` 仍不随源码包/镜像分发。
+* **版本和兼容性**：服务端由 v2.1.8 正常递增至 v2.1.9；`package.json`、npm `package-lock.json`、README、INSTALL 与本标题已同步。`pnpm-lock.yaml` 不记录根包版本且依赖无变化，因此不改。`prisma/schema.prisma` 新 nullable 设置列由标准 app schema sync 自动补齐既有 public/租户 schema；没有删除业务数据。PostgreSQL Compose 镜像复核仍为 `postgres:18.7-alpine3.24`。
+* **测试**：最终 `npm run test:unit` TypeScript **325/325**、Node **27/27**；`npm run typecheck`、`npm run lint`、`npm run db:generate`、Electron `node --check` 均通过；`docker compose --env-file .env.example config --quiet` 通过，JSON config 确认 helper 无网络、app 等待 helper、PostgreSQL tag 固定。`npm run build` 通过，生成 **55/55** 静态页面并准备 standalone。构建有 27 个 trace 警告指向共享 `node_modules` 符号链接目标 `JH-ERP-v2.0.8-work` 之外，未阻断产物。
+* **GeoIP 测试范围**：在临时目录以同一 shell 权限命令从目录 `770`、xdb `600` 合成转为 `755`、`644`。Sandbox 的 Docker socket 返回 `permission denied`，未能运行 helper 容器、以容器 UID 1001 打开有效 xdb 或完成 Compose/数据库部署；该部署验收仍需在可运行 Docker 的环境执行。未连接 PostgreSQL、用户 VPS、x86 EasyTier 或 ARM 设备；未做真实 HTTP E2E、真实通知、Windows `.exe` 安装/打印或真实 xdb 查询。未修改用户远端。
+* **共享依赖环境**：本工作树 `node_modules` 指向 v2.0.8 工作树，缺少项目 manifest/lockfile 已声明的 `ip2region.js@3.1.8`。单测与构建期间将缓存中的该包放到隔离 `/tmp`，仅通过临时 `src/lib/node_modules` 链接供 TypeScript/Node 解析；打包前已删除该临时链接和隔离目录，未改动共享 `node_modules` 链接。
+* **交付**：本版验收记录 `JH-ERP-v2.0.9-work/测试报告-v2.1.9.md`；源码发布包 `JH-ERP-v2.1.9.zip`；版本、条目 CRC、GeoIP 数据与旧报告过滤、SHA-256 见 `JH-ERP-v2.1.9-release-verification.txt`。
+
+## v2.1.10 通知中心 SMTP 邮件发送（2026-12-02）
+* **范围**：按用户澄清，邮件只需发送，不需要读取。平台超级管理员与每个账套管理员分别管理自己的邮件通知设置；本版本只实现 SMTP 发信，不包含 IMAP/邮箱读取能力。
+* **配置与隔离**：`prisma/schema.prisma` 为 `PlatformSetting` 和 `SystemSetting` 增加邮件启用、SMTP 主机/端口/隐式 TLS/用户名/密码、发件地址、收件地址字段。平台配置只从 `publicPrisma.platformSetting` 读取与派发；账套配置经现有 `tenantSchema`/`getPrismaForSchema(schema)` 路由，只影响对应账套。标准 schema sync 会自动为既有数据库补齐字段。
+* **实现与安全**：`src/lib/notification-mail.ts` 通过 Nodemailer 发送纯文本邮件，接收人可配置多个；非隐式 TLS 连接强制 STARTTLS，使用证书校验和 8 秒连接/问候/套接字超时，投递后关闭 transporter。SMTP 密码纳入 `src/lib/crypto-field.ts` 透明 AES-GCM 字段白名单；GET 仅返回密码已配置状态，不回显凭据。保存 SMTP 配置对主机、端口、邮件地址和账号/密码组合做校验；空密码表示保持原密码，显式清除需要用户勾选。
+* **管理界面与 API**：账套通知中心和平台通知中心均能独立设置 SMTP/发件/收件信息、设置事件类型/紧急程度/模板，并分别投递测试邮件。现有鉴权和配置范围不变。运行依赖锁定 `nodemailer@10.6.2`，类型声明锁定 `@types/nodemailer@8.0.2`；未保留不需要的 IMAP 依赖。
+* **验证**：最终 `npm run test:unit` 共 **359/359**（TypeScript 332/332、Node.js 27/27）；`npm run typecheck`、`npm run lint`、`npm run build` 均通过，生产构建生成 **55/55** 静态页并准备 standalone；`npm audit` 全量依赖审计为 **0 项漏洞**。构建仍有 27 条 trace 路径位于共享 `node_modules` 链接目标之外的警告，不影响产物。邮件专项覆盖 SMTP 配置校验、凭据脱敏/透明加密、STARTTLS、收件人投递、测试渠道与平台/账套配置隔离。
+* **边界**：合成测试使用模拟 SMTP sender 验证投递内容和安全选项；未连接真实 SMTP 服务账户、未实际发送外部邮件，部署前须由管理员按邮件服务商信息配置并自行发送测试邮件。未连接或修改用户的远端服务器。
+* **发布交付补齐**：最终测试报告 `测试报告-v2.1.10.md`；源码 ZIP `JH-ERP-v2.1.10.zip`；最终条目、CRC、版本一致性、排除项、文件大小和 SHA-256 见 `JH-ERP-v2.1.10-release-verification.txt`。
+
+* **本轮 HTTP 部署验收补充**：使用本机临时 PostgreSQL 18.7、standalone 生产构建、本地 TLS SMTP 模拟器与合成凭据，完成空库超管初始化、登录、账套创建、分别保存配置、脱敏、两个测试邮件投递和跨范围访问拒绝，共 **12/12 项 API 断言通过**；模拟器恰收到平台和账套各一封，收件范围无串用。未连接真实 SMTP 或用户远端。Docker 应用镜像构建在低磁盘空间时未完成；改用 standalone 产物启动服务完成上述验收。
+* **验收环境清理**：本轮临时 standalone 服务、PostgreSQL/SMTP 模拟器容器、合成账号/配置、`src/lib/node_modules` 临时链接与 `.next` 构建输出均已清理；npm 下载缓存从约 1.3GB 清至约 117MB。未对约 18GB 的共享 Docker BuildKit 缓存做全局 prune；本环境未安装 buildx CLI，避免用不明确的筛选器误删其他任务缓存。
+
+## v2.1.11 销售客户历史价、动态打印页脚与 GeoIP 部署调整（2026-12-02）
+* **基线与版本**：唯一基线为 `JH-ERP-v2.1.10.zip`（SHA-256：`64aaffa2f9b58281a44b0a926940244848105e6bb08f6eef06d31b0779c1e8a6`），基线 ZIP 保持不变；实施目录为 `JH-ERP-v2.1.10-next-work`。服务端按 patch 从 v2.1.10 升至 v2.1.11，已同步 `package.json`、`package-lock.json`、README、INSTALL 与本 handoff 标题；无数据库 schema 变化，没有新增移动端专属兼容改动。
+* **销售客户切换**：`src/components/modules/SalesOrderEditor.tsx` 统一客户变更入口并取消旧客户商品搜索/历史价请求；按当前客户刷新已输入行的商品价格提示，响应应用前校验客户、商品、规格和行身份。`src/app/api/products/quick-price/route.ts` 支持按 `productIds` 精确查询并仍按当前客户返回价格；`src/lib/sales-customer-price.ts` 集中处理历史价选择、过期目标身份校验和零售自动实收清理。离开零售客户时仅清除值仍与系统自动零售金额一致的实收，手工更改保留。新增 `tests/sales-customer-price-regressions.test.ts`。
+* **打印布局与纸高**：`src/lib/print-template.ts` 新增实际页脚偏移和页码脚注识别逻辑；`src/components/print/PrintRenderer.tsx` 测量表格 DOM 高度，仅在非固定行数时移动普通页脚，固定行数与页码/页数脚注不变。二等分纸预设与 Electron fallback 改为 140 mm，保留微米 `pageSize` 与 `landscape:false`，不添加 `@page size`。同步修正 `prisma/seed.ts` 旧纸高注释；新增 `tests/print-dynamic-footer.test.ts`。
+* **GeoIP 与文档**：`docker-compose.yml` 移除 `geoip-init` 服务和 app 启动依赖，保留宿主机 `geoip/` 到容器 `/app/geoip/` 的只读挂载；`.xdb` 仍从源码 ZIP 排除。`INSTALL.md` 当前 Compose 与纯 Docker 指引统一为 NAS SSH 设置 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`，明确禁止 `chmod 777`；README 增加 v2.1.11 摘要。更新 `tests/ip-location.test.ts`，断言以当前操作指引为范围并允许历史版本记录保留原状。
+* **质量门**：最终 `npm run test:unit` TypeScript **339/339**、Node.js **27/27**，总计 **366/366**；`npm run typecheck`、`npm run lint` 与 `npm run build` 通过，生产构建生成 **55/55** 静态页面并准备 standalone 产物。`docker compose --env-file .env.example config -q` 静态解析通过。构建后工作区仍有约 **1.7 GB** 可用空间。
+* **部署/设备验收边界**：Docker daemon API 返回 `permission denied`，故未启动 Compose、未部署镜像或运行 PostgreSQL/HTTP 真实业务工作流。`192.0.2.6:22` 从 Sandbox 探测超时，Sandbox 未找到 SSH 身份密钥；`example.invalid` DNS 可解析，但未取得 ARM VPS 的直接 SSH 条件。本轮没有登录或修改用户远端，也没有真实 `.xdb`、真实打印机或纸张撕纸位置验收；这些边界详见 `测试报告-v2.1.11.md`。
+* **发布交付**：功能验收报告 `JH-ERP-v2.1.10-next-work/测试报告-v2.1.11.md`；源码 ZIP `JH-ERP-v2.1.11.zip`；ZIP 条目、版本、外置 GeoIP 与旧测试报告排除规则、文件大小及 SHA-256 见 `JH-ERP-v2.1.11-release-verification.txt`。
+
+## v2.1.12 全应用移动端 UI 与操作体验优化（2026-12-03）
+* **基线与版本**：从正式交付 v2.1.11 工作树 `JH-ERP-v2.1.10-next-work` 继续，未使用此前被拒绝的 v2.1.12 手机兼容包；按正常 patch 递增至 v2.1.12，同步 `package.json`、`package-lock.json`、README 与本 handoff 标题。工作树无 `.git` 元数据，无法输出仓库级 diff/status。
+* **全局移动端基线**：`src/app/globals.css` 为 767px 以下视口增加横向溢出约束、输入/触控尺寸、表格局部横向滚动、短屏弹窗与动态视口/安全区规则；`src/app/layout.tsx` 启用 `viewport-fit=cover` 并不再限制页面缩放。
+* **工作台与公共组件**：`ErpWorkspace.tsx` 调整手机顶栏、抽屉和安全区底部导航；`SuperAdminWorkspace.tsx` 让超管窄屏标签可横向滑动；`PaginationBar.tsx` 手机端突出当前页并提高翻页触控尺寸。
+* **业务模块**：`SalesOrderEditor.tsx` 保留桌面明细表，手机使用商品卡片及易触达的数量、结算、删除、保存控件；销售单与采购、库存宽表在局部滚动容器内显示；`ProductsView.tsx`、`CustomersView.tsx` 与 `FinanceView.tsx` 新增移动卡片和窄屏工具栏布局，原业务/API与弹窗流程不变。新增 `tests/mobile-ui-layout.test.ts` 覆盖全局、工作台、销售开单、分页和超管布局契约。
+* **验证**：`npm run test:unit` TypeScript **346/346**、Node.js **27/27**，合计 **373/373**；`npm run typecheck`、`npm run lint` 通过；`npm run build` 成功，生成 **55/55** 静态页面并准备 standalone。详细结果见 `测试报告-v2.1.12.md`。
+* **部署与验收边界**：本轮无 schema、API、环境变量、Compose 或部署参数改动，`INSTALL.md` 部署步骤无需更新。未做真实手机浏览器/软键盘视觉验收，也未启动数据库或业务 HTTP 工作流。
+* **发布交付**：测试报告 `JH-ERP-v2.1.10-next-work/测试报告-v2.1.12.md`；源码 ZIP `JH-ERP-v2.1.12.zip`；条目、版本、测试报告排除项、文件大小及 SHA-256 核验记录 `JH-ERP-v2.1.12-release-verification.txt`。
+
+## v2.1.13 账套登录记住账号密码与超管关闭网页退出（2026-12-03）
+* **基线与版本**：以当前正式交付 v2.1.12 源码工作树 `JH-ERP-v2.1.10-next-work` 为基线，未使用此前被拒绝的独立 v2.1.12 手机兼容包；服务端按 patch 正常递增到 v2.1.13，同步 `package.json`、`package-lock.json`、README 与本 handoff 标题。工作树没有 `.git` 元数据，无法生成仓库级 diff/status。
+* **账套凭据记忆**：`src/app/login/page.tsx` 仅账套登录表单提供“记住主账号、员工账号和密码”选项；用户明确勾选、凭据验证成功（包括需要时完成 TOTP）后才写入该浏览器 `localStorage`，取消勾选立即删除保存项。`src/lib/login-credentials.ts` 负责白名单字段读取、写入和清除；密码是浏览器本地明文存储，界面提示公用设备不要勾选。超管表单不读取或提供此记忆选项，账套现有主账号记忆行为仍保留。
+* **超管关闭网页退出**：`src/lib/auth.ts` 为 Cookie setter 增加 session-only 选项；平台超管密码登录和首次初始化自动登录均将 `erp_session`、`erp_elevated` 设置为不带 Max-Age/Expires 的浏览器会话 Cookie，账套原有 12 小时生命周期不变。`src/lib/use-session-guard.ts` 在超管工作台 pagehide 时用 keepalive POST `/api/auth/logout` 尽力撤销当前 `PlatformAdminSession`；BFCache 恢复直接重定向登录页，保留 `/api/auth/me` 复核、服务端 session 撤销/过期校验、no-store 和旧界面失效保护。浏览器关闭时的网络请求受浏览器/网络状态影响，服务端记录仍有 12 小时绝对到期上限；pagehide 撤销同一个会话也会使共享该会话的其他超管标签页失效。
+* **回归与部署**：新增 `tests/v2.1.13-login-remember-and-session.test.ts`，覆盖本地凭据 round-trip/删除、仅账套显示且登录成功后保存、超管登录和初始化的 session-only Cookie、账套 12h Cookie 保持不变、超管 pagehide 撤销与 BFCache 旧界面阻断；更新 `tests/v2.0.10-auth-logout-security.test.ts` 接受超管专用守卫参数。定向回归 **17/17**；`npm run test:unit` TypeScript **350/350**、Node.js **27/27**，合计 **377/377**；`npm run typecheck`、`npm run lint`、`npm run build` 均通过，生产构建生成 **55/55** 静态页面并准备 standalone，日志无 warning。无 Prisma/schema、部署参数或账套业务 API 变化。测试报告 `测试报告-v2.1.13.md`。
+* **验收边界**：本轮不连接用户生产数据库/VPS，不运行 PostgreSQL 登录 API 集成或真实浏览器关闭页实测。pagehide 只能 best-effort；session-only Cookie 与既有服务端校验构成浏览器关闭后的主要保护，若浏览器启用了“恢复上次会话”，行为还取决于其对会话 Cookie 的恢复策略。
+* **发布交付**：测试报告 `JH-ERP-v2.1.10-next-work/测试报告-v2.1.13.md`；源码 ZIP `JH-ERP-v2.1.13.zip`；条目、版本一致性、旧测试报告与本地数据排除规则、文件大小及 SHA-256 核验记录 `JH-ERP-v2.1.13-release-verification.txt`。
+
+## v2.1.14 Capacitor 9 iOS/iPadOS 客户端（2026-12-03）
+
+* **基线与版本**：以当前 v2.1.13 工作树 `JH-ERP-v2.1.10-next-work` 为基线，按 patch 正常递增至 v2.1.14；根包、npm lockfile、pnpm lockfile、移动端包、Capacitor User-Agent 与 Xcode Debug/Release 默认 `MARKETING_VERSION` 均同步为 `2.1.14`。Bundle ID 为 `com.jherp.mobile`，最低 iOS 16。无数据库 schema 变化。
+* **App 架构与服务器设置**：新增 `mobile/` Capacitor 9 工程；设置、错误页与原生桥接脚本内置，`mobile/scripts/build-mobile-ui.mjs` 从服务器页面生成独立 `/erp/` 静态 UI，仅将 `/api/...` 请求代理到用户填写的服务器地址。首开可输入地址并测试 `/api/health`，可在 App 内随时切换，外链交系统浏览器。为静态导出增加仅作用于临时导出目录的 `mobile/scripts/csp-nonce-static.tsx`；服务器动态 CSP nonce 与逐请求校验保持不变。
+* **原生能力**：销售开单、进货、盘点、商品列表搜索、商品编辑条码格提供相机扫码按钮，识别 EAN-13、EAN-8、UPC、Code 128、Code 39 和 QR，并复用业务输入/选品流程；原生扫码 `hint: 17` 是插件 ALL 类型集合，最终具体码制需真机复验。PDF/图片交系统分享面板，服务器矢量 PDF 交 iOS 打印面板（AirPrint），只有打印成功回调才标记已打印；登录令牌存于 iOS Keychain。
+* **移动认证与安全边界**：`src/lib/mobile-client.ts`、`src/proxy.ts` 与 App 桥接对固定 Capacitor Origin、`X-JH-Client`、UA、预检方法/请求头与 Bearer 会话令牌执行校验；iPad 同样按手机/平板设备类别统计，并服从移动并发上限。Origin、UA、`X-JH-Client` 是跨域与类别识别信号，不是不可伪造的 App 安装/硬件证明；任意可自定义 HTTP 请求头的非浏览器客户端都能伪装类别，因此移动设备配额不是唯一设备身份认证。所有业务 API 仍要求有效账号会话令牌与服务端权限校验。当前移动会话有效期 12 小时且无 refresh 流程，过期后需重新登录；若未来要求抗伪造的设备身份，应另行设计设备密钥/App Attest 等机制，不能把现有标记当作证明。
+* **macOS 工作流**：`.github/workflows/ios.yml` 在 GitHub `macos-latest` 上使用 Node 24 与 Xcode 构建未签名 IPA；校验根包、移动端包和版本标签一致；只有推送 `v<版本>` 标签才创建 GitHub Release，手动运行仅保留 Actions 构建产物。未签名 IPA 不能直接安装或提交 TestFlight/App Store。
+* **验证**：`npm run build:mobile-ui` 成功，`/` 与 `/login` 静态页面生成到忽略目录 `mobile/www/erp/`；完整单测 TypeScript **358/358**、Node.js **27/27**，总计 **385/385**；`npm run typecheck` 和 `npm run lint` 均退出码 0。新增移动 CORS、扫码业务入口、PDF 分享/打印取消语义、令牌类别与 iPad 归类回归，以及静态/服务器 CSP 隔离守卫。版本脚本曾在临时副本验证可写入 v2.1.14；本轮最终 Xcode 工程默认版本同步后另做元数据一致性检查。未生成或纳入测试报告。
+* **验收边界与交付排除**：当前 Sandbox 为 Linux，不能运行 Xcode 或验证 macOS GitHub Actions，也未做 iPhone/iPad 真机扫码、分享目标、Keychain 与 AirPrint 验收；这些须由标签触发的 GitHub macOS 工作流和后续签名真机测试确认。提交时必须排除 `mobile/www/erp/`、`node_modules`、`.next`、测试报告/测试数据/实机证据、`.env` 与签名密钥；不把未签名或已签名 IPA、构建产物纳入源码提交。

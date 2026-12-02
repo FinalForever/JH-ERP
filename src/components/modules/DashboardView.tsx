@@ -1,0 +1,215 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { FilePlus2, AlertTriangle, TrendingUp, Users, ArrowRight } from 'lucide-react';
+import { Role, fmtMoney } from '@/lib/types';
+
+interface DashboardData {
+  today: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
+  month: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
+  totalReceivableDebt: number;
+  debtorCount: number;
+  topDebtors: Array<{ id: string; name: string; phone: string | null; debtBalance: number; creditLimit: number }>;
+  lowStockProducts: Array<{ id: string; name: string; barcode?: string | null; stock_qty: number; min_stock: number; primary_unit: string }>;
+  recentOrders: Array<{
+    id: string;
+    orderNo: string;
+    orderDate: string;
+    customerName: string;
+    receivableAmount: number;
+    receivedAmount: number;
+    unpaidAmount: number;
+    paymentStatus: string;
+  }>;
+}
+
+interface DashboardViewProps {
+  role: Role;
+  onNavigate: (tabKey: string) => void;
+}
+
+export function DashboardView({ role, onNavigate }: DashboardViewProps) {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    fetch('/api/dashboard')
+      .then((r) => r.json())
+      .then((d) => setData(d))
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading || !data) {
+    return <div className="p-8 text-center text-slate-400">正在加载经营数据...</div>;
+  }
+
+  return (
+    <div className="p-4 space-y-4">
+      {/* 快捷操作条 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-lg border border-slate-200">
+        <div>
+          <h2 className="text-base font-semibold text-slate-800">经营概况工作台</h2>
+          <p className="text-xs text-slate-500 mt-0.5">批发销售与赊销挂账实时汇总（所有统计均基于 PostgreSQL 事务账本）</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('sales-new')}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium shadow-xs"
+          >
+            <FilePlus2 className="w-4 h-4" />
+            快捷开单 (销售单)
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('customers')}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium"
+          >
+            <Users className="w-4 h-4" />
+            客户欠款核销
+          </button>
+        </div>
+      </div>
+
+      {/* 今日 & 本月核心指标卡片 */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+        <div className="bg-white p-4 rounded-lg border border-slate-200">
+          <div className="text-xs text-slate-500 flex items-center justify-between">
+            <span>今日销售额 ({data.today.orderCount} 单)</span>
+            <TrendingUp className="w-4 h-4 text-brand-500" />
+          </div>
+          <div className="text-2xl font-bold text-slate-800 font-mono mt-1.5">¥{fmtMoney(data.today.salesAmount)}</div>
+          <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
+            <span>今日实收：<b className="text-emerald-600">¥{fmtMoney(data.today.receivedAmount)}</b></span>
+            <span>今日待收：<b className="text-red-500">¥{fmtMoney(data.today.unpaidAmount)}</b></span>
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-lg border border-slate-200">
+          <div className="text-xs text-slate-500">本月销售额 ({data.month.orderCount} 单)</div>
+          <div className="text-2xl font-bold text-brand-600 font-mono mt-1.5">¥{fmtMoney(data.month.salesAmount)}</div>
+          <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
+            <span>本月实收：<b className="text-emerald-600">¥{fmtMoney(data.month.receivedAmount)}</b></span>
+            <span>本月待收：<b className="text-red-500">¥{fmtMoney(data.month.unpaidAmount)}</b></span>
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-lg border border-slate-200">
+          <div className="text-xs text-slate-500">客户累计欠款总额</div>
+          <div className="text-2xl font-bold text-red-600 font-mono mt-1.5">¥{fmtMoney(data.totalReceivableDebt)}</div>
+          <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
+            <span>欠款客户数：{data.debtorCount} 家</span>
+            <button type="button" onClick={() => onNavigate('customers')} className="text-brand-600 hover:underline">
+              去催收对账 →
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-lg border border-slate-200">
+          <div className="text-xs text-slate-500">
+            {role === 'ADMIN' ? '本月估算毛利（仅老板可见）' : '低库存预警商品'}
+          </div>
+          {role === 'ADMIN' ? (
+            <>
+              <div className="text-2xl font-bold text-emerald-600 font-mono mt-1.5">
+                ¥{fmtMoney(data.month.grossProfit ?? 0)}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
+                <span>今日毛利：¥{fmtMoney(data.today.grossProfit ?? 0)}</span>
+                <span>预警商品：{data.lowStockProducts.length} 个</span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="text-2xl font-bold text-amber-600 font-mono mt-1.5">{data.lowStockProducts.length} 种</div>
+              <div className="text-[11px] text-slate-500 mt-2">
+                <button type="button" onClick={() => onNavigate('inventory')} className="text-brand-600 hover:underline">
+                  查看库存预警清单 →
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* 欠款排行 + 低库存预警 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <span className="font-semibold text-slate-700 text-xs">客户欠款排行榜 (Top 10)</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('customers')}
+              className="text-xs text-brand-600 flex items-center gap-0.5 hover:underline"
+            >
+              全部客户 <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {data.topDebtors.length === 0 ? (
+              <div className="p-6 text-center text-slate-400 text-xs">暂无客户欠款</div>
+            ) : (
+              data.topDebtors.map((c, idx) => (
+                <div key={c.id} className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-slate-50">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`w-5 h-5 rounded-full text-[11px] font-bold flex items-center justify-center ${
+                        idx < 3 ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div>
+                      <div className="font-medium text-slate-800">{c.name}</div>
+                      <div className="text-[11px] text-slate-400">{c.phone || '未留电话'}</div>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-mono font-bold text-red-600">¥{fmtMoney(c.debtBalance)}</div>
+                    {c.creditLimit > 0 && c.debtBalance > c.creditLimit && (
+                      <span className="text-[10px] text-red-500">已超授信额度</span>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <span className="font-semibold text-slate-700 text-xs flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+              低库存预警提醒
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('inventory')}
+              className="text-xs text-brand-600 flex items-center gap-0.5 hover:underline"
+            >
+              进入库存 <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {data.lowStockProducts.length === 0 ? (
+              <div className="p-6 text-center text-slate-400 text-xs">库存充足，暂无预警商品</div>
+            ) : (
+              data.lowStockProducts.map((p) => (
+                <div key={p.id} className="px-4 py-2.5 flex items-center justify-between text-xs hover:bg-slate-50">
+                  <div>
+                    <div className="font-medium text-slate-800">{p.name}</div>
+                    <div className="text-[11px] text-slate-400">条码：{p.barcode || '-'}</div>
+                  </div>
+                  <div className="text-right font-mono">
+                    <span className="text-red-600 font-bold">{p.stock_qty}</span>
+                    <span className="text-slate-400"> / 预警 {p.min_stock} {p.primary_unit}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

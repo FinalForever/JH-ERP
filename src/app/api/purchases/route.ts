@@ -1,0 +1,364 @@
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { safeErrorMessage } from '@/lib/api-error';
+import { decryptResultDeep } from '@/lib/crypto-field';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { calcPaymentStatus, parsePagination, round2 } from '@/lib/money';
+import { generateDocNo } from '@/lib/sequence';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
+import { assertConfiguredOrderUnit } from '@/lib/order-units';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.view');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const sp = req.nextUrl.searchParams;
+  const { page, pageSize, skip, take } = parsePagination(sp);
+  const q = (sp.get('q') || '').trim();
+  const hideVoided = sp.get('hideVoided') !== '0';
+  const startDate = sp.get('startDate');
+  const endDate = sp.get('endDate');
+
+  const where: Prisma.PurchaseOrderWhereInput = {
+    ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
+    ...(startDate || endDate
+      ? {
+          orderDate: {
+            ...(startDate ? { gte: new Date(`${startDate}T00:00:00+08:00`) } : {}),
+            ...(endDate ? { lte: new Date(`${endDate}T23:59:59+08:00`) } : {}),
+          },
+        }
+      : {}),
+    ...(q
+      ? {
+          OR: [
+            { orderNo: { contains: q, mode: 'insensitive' } },
+            { supplierName: { contains: q, mode: 'insensitive' } },
+            { remark: { contains: q, mode: 'insensitive' } },
+            { items: { some: { productName: { contains: q, mode: 'insensitive' } } } },
+          ],
+        }
+      : {}),
+  };
+
+  const [items, total, agg] = await Promise.all([
+    prisma.purchaseOrder.findMany({
+      where,
+      include: { items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true, purchasePrice: true, variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } } } }, supplier: { select: { name: true } }, account: { select: { id: true, name: true } } },
+      orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }],
+      skip,
+      take,
+    }),
+    prisma.purchaseOrder.count({ where }),
+    prisma.purchaseOrder.aggregate({
+      where,
+      _sum: { payableAmount: true, paidAmount: true, unpaidAmount: true },
+    }),
+  ]);
+
+  const syncedItems = items.map((o) => ({
+    ...o,
+    supplierName: o.supplier?.name || o.supplierName,
+    items: (o.items || []).map((it) => {
+      const variant = it.product?.variants.find((v) => v.id === it.variantId);
+      const barcode = variant?.barcode ?? it.product?.barcode ?? null;
+      return {
+        ...it,
+        productName: it.product?.name || it.productName,
+        skuCode: variant?.skuCode ?? (it.variantId ? it.skuCode : it.product?.skuCode ?? it.skuCode),
+        spec: variant?.specName ?? (it.variantId ? it.spec : it.product?.spec ?? it.spec),
+        barcode,
+        product: it.product ? { ...it.product, barcode, skuCode: variant?.skuCode ?? it.product.skuCode } : null,
+      };
+    }),
+  }));
+
+  return NextResponse.json(
+    serializeForRole(
+      {
+        items: syncedItems,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        summary: {
+          payableAmount: agg._sum.payableAmount ?? 0,
+          paidAmount: agg._sum.paidAmount ?? 0,
+          unpaidAmount: agg._sum.unpaidAmount ?? 0,
+        },
+      },
+      auth.user.role,
+      auth.user.permissions
+    )
+  );
+}
+
+const purchaseSchema = z.object({
+  supplierId: z.string().min(1, '请选择供应商'),
+  orderDate: optionalBusinessDateSchema,
+  paidAmount: z.number().min(0).default(0),
+  accountId: z.string().optional().nullable(),
+  remark: z.string().optional().nullable(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        variantId: z.string().optional().nullable(),
+        productName: z.string().min(1),
+        spec: z.string().optional().nullable(),
+        skuCode: z.string().optional().nullable(),
+        unit: z.string().default('件'),
+        unitRate: z.number().positive().default(1),
+        qty: z.number().positive(),
+        unitPrice: z.number().min(0),
+        remark: z.string().optional().nullable(),
+      })
+    )
+    .min(1, '请至少录入一行进货商品'),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.create');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = purchaseSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '进货单参数错误' }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  const ip = getClientIp(req);
+
+  try {
+    const order = await prisma.$transaction(async (tx) => {
+      const settings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { enableMultiUnit: true } });
+      const sups = await tx.$queryRaw<Array<{ id: string; name: string; is_active: boolean }>>`
+        SELECT id, name, is_active FROM suppliers WHERE id = ${d.supplierId} FOR UPDATE
+      `;
+      if (sups.length === 0) throw new Error('供应商不存在');
+      if (!sups[0].is_active) throw new Error('所选供应商已停用，不能新建进货单');
+      const sup = decryptResultDeep(sups)[0];
+
+      const productStates = new Map<string, { hasMultiSpec: boolean }>();
+      const productIds = [...new Set(d.items.map((item) => item.productId))].sort();
+      for (const productId of productIds) {
+        const products = await tx.$queryRaw<Array<{ id: string; has_multi_spec: boolean; is_active: boolean }>>`
+          SELECT id, has_multi_spec, is_active FROM products WHERE id = ${productId} FOR UPDATE
+        `;
+        if (products.length === 0) throw new Error(`商品不存在：${productId}`);
+        if (!products[0].is_active) throw new Error(`商品已停用，不能新建进货单：${productId}`);
+        productStates.set(productId, { hasMultiSpec: products[0].has_multi_spec });
+      }
+      const unitProducts = await tx.product.findMany({
+        where: { id: { in: productIds } },
+        select: {
+          id: true, primaryUnit: true, multiUnits: true, barcode: true,
+          purchasePrice: true, retailPrice: true, wholesalePrice: true,
+          variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
+        },
+      });
+      const unitProductMap = new Map(unitProducts.map((product) => [product.id, product]));
+
+      const variants = new Map<string, { productId: string; specName: string; stockQty: number; purchasePrice: number; initialCost: number }>();
+      for (const variantId of [...new Set(d.items.map((item) => item.variantId).filter((v): v is string => Boolean(v)))].sort()) {
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; purchase_price: number; initial_cost: number; is_disabled: boolean }>>`
+          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost, is_disabled
+          FROM product_variants WHERE id = ${variantId} FOR UPDATE
+        `;
+        if (rows.length === 0) throw new Error(`商品规格不存在：${variantId}`);
+        if (rows[0].is_disabled) throw new Error(`商品规格已停用，不能新建进货单：${rows[0].spec_name}`);
+        variants.set(variantId, { productId: rows[0].product_id, specName: rows[0].spec_name, stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
+      }
+      for (const [idx, row] of d.items.entries()) {
+        const product = productStates.get(row.productId);
+        if (!product) throw new Error(`第 ${idx + 1} 行商品不存在`);
+        if (product.hasMultiSpec && !row.variantId) throw new Error(`第 ${idx + 1} 行是多规格商品，必须选择具体规格后入库`);
+        if (!product.hasMultiSpec && row.variantId) throw new Error(`第 ${idx + 1} 行单规格商品不能关联多规格变体`);
+        if (row.variantId && variants.get(row.variantId)?.productId !== row.productId) throw new Error(`第 ${idx + 1} 行商品与所选规格不匹配`);
+        const unitProduct = unitProductMap.get(row.productId);
+        if (!unitProduct) throw new Error(`第 ${idx + 1} 行商品单位配置不存在`);
+        const unitVariant = row.variantId ? unitProduct.variants.find((variant) => variant.id === row.variantId) : null;
+        assertConfiguredOrderUnit(unitProduct, unitVariant, row.unit, row.unitRate, settings?.enableMultiUnit ?? true);
+      }
+
+      const itemsData = d.items.map((row, idx) => ({
+        lineNo: idx + 1,
+        productId: row.productId,
+        variantId: row.variantId || null,
+        productName: row.productName,
+        spec: row.variantId ? variants.get(row.variantId)!.specName : row.spec || null,
+        skuCode: row.skuCode || null,
+        unit: row.unit,
+        unitRate: row.unitRate,
+        qty: round2(row.qty),
+        unitPrice: round2(row.unitPrice),
+        amount: round2(row.qty * row.unitPrice),
+        remark: row.remark || null,
+      }));
+
+      const totalQty = round2(itemsData.reduce((s, r) => s + r.qty, 0));
+      const payableAmount = round2(itemsData.reduce((s, r) => s + r.amount, 0));
+      const paidAmount = round2(d.paidAmount);
+      if (paidAmount > payableAmount + 0.005) throw new Error('实付金额不能超过进货单应付金额');
+      const unpaidAmount = round2(Math.max(0, payableAmount - paidAmount));
+      const paymentStatus = calcPaymentStatus(payableAmount, paidAmount);
+      const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : new Date();
+      const orderNo = await generateDocNo(tx, 'JHD', orderDate);
+
+      let accountId = d.accountId || null;
+      if (paidAmount > 0 && !accountId) {
+        const defAcc = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true } });
+        accountId = defAcc?.id ?? null;
+      }
+      if (paidAmount > 0) {
+        if (!accountId) throw new Error('存在实付金额时必须选择有效的结算账户');
+        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
+          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
+        `;
+        if (!accounts[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
+        if (round2(Number(accounts[0].balance) - paidAmount) < 0) throw new Error('实付金额超过锁定后的账户可用余额');
+      }
+
+      const created = await tx.purchaseOrder.create({
+        data: {
+          orderNo,
+          orderDate,
+          supplierId: sup.id,
+          supplierName: sup.name,
+          creatorId: auth.user.userId,
+          creatorName: auth.user.name,
+          totalQty,
+          payableAmount,
+          paidAmount,
+          unpaidAmount,
+          paymentStatus,
+          accountId,
+          remark: d.remark || null,
+          items: { create: itemsData },
+        },
+        include: { items: true },
+      });
+
+      // 行级锁增加商品/规格库存，并同步父商品汇总与移动加权成本
+      for (const item of itemsData) {
+        const createdItem = created.items.find((row) => row.lineNo === item.lineNo);
+        if (!createdItem) throw new Error(`采购单明细创建不完整（行 ${item.lineNo}）`);
+        const rows = await tx.$queryRaw<Array<{ id: string; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean }>>`
+          SELECT id, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec
+          FROM products WHERE id = ${item.productId} FOR UPDATE
+        `;
+        if (rows.length === 0) throw new Error(`商品不存在：${item.productId}`);
+        let beforeQty: number;
+        let afterQty: number;
+        let addQty: number;
+        let unitBasePrice: number;
+        if (item.variantId) {
+          const variant = variants.get(item.variantId);
+          if (!variant) throw new Error(`商品规格不存在：${item.variantId}`);
+          const oldCost = variant.initialCost || variant.purchasePrice;
+          const posting = calculatePurchaseInventoryPosting({ beforeQty: variant.stockQty, currentCost: oldCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
+          ({ beforeQty, afterQty, addQty, unitBasePrice } = posting);
+          await tx.purchaseOrderItem.update({ where: { id: createdItem.id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: oldCost, purchasePriceBefore: variant.purchasePrice } });
+          await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty, purchasePrice: unitBasePrice, initialCost: posting.weightedCost } });
+          variants.set(item.variantId, { ...variant, stockQty: afterQty, purchasePrice: unitBasePrice, initialCost: posting.weightedCost });
+          const aggregate = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
+          const totalStock = round2(aggregate.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          const totalValue = aggregate.reduce((sum, v) => sum + Number(v.stockQty) * Number(v.initialCost || v.purchasePrice), 0);
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, purchasePrice: unitBasePrice, costPrice: totalStock > 0 ? round2(totalValue / totalStock) : unitBasePrice } });
+        } else {
+          const oldCost = rows[0].cost_price || rows[0].purchase_price;
+          const posting = calculatePurchaseInventoryPosting({ beforeQty: rows[0].stock_qty, currentCost: oldCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
+          ({ beforeQty, afterQty, addQty, unitBasePrice } = posting);
+          await tx.purchaseOrderItem.update({ where: { id: createdItem.id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: oldCost, purchasePriceBefore: rows[0].purchase_price } });
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty, purchasePrice: unitBasePrice, costPrice: posting.weightedCost } });
+        }
+
+        await tx.inventoryLog.create({
+          data: {
+            productId: item.productId,
+            variantId: item.variantId,
+            changeQty: addQty,
+            beforeQty,
+            afterQty,
+            unitCost: unitBasePrice,
+            bizType: InventoryBizType.PURCHASE,
+            bizId: created.id,
+            bizNo: orderNo,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: `进货入库 (${sup.name})`,
+          },
+        });
+      }
+
+      // 未付部分挂供应商应付账款
+      if (unpaidAmount > 0) {
+        await tx.supplier.update({
+          where: { id: sup.id },
+          data: { payableBalance: { increment: unpaidAmount } },
+        });
+      }
+
+      // 随单付款扣减资金账户并写资金流水
+      if (paidAmount > 0 && accountId) {
+        const flowNo = await generateDocNo(tx, 'FKD', orderDate);
+        await tx.fundAccount.update({
+          where: { id: accountId },
+          data: { balance: { decrement: paidAmount } },
+        });
+        await tx.fundFlow.create({
+          data: {
+            flowNo,
+            flowType: FundFlowType.PURCHASE_PAYMENT,
+            direction: FundDirection.OUT,
+            accountId,
+            amount: paidAmount,
+            supplierId: sup.id,
+            purchaseOrderId: created.id,
+            bizDate: orderDate,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: `进货单 ${orderNo} 随单付款`,
+          },
+        });
+      }
+
+      await writeAuditLog(
+        {
+          userId: auth.user.userId,
+          username: auth.user.username,
+          action: 'PURCHASE_CREATE',
+          entityType: 'PurchaseOrder',
+          entityId: created.id,
+          ipAddress: ip,
+          summary: `录入进货单 ${orderNo}（供应商:${sup.name}，应付:¥${payableAmount}，实付:¥${paidAmount}，挂应付:¥${unpaidAmount}）`,
+        },
+        tx
+      );
+
+      return created;
+    });
+
+    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_created', {
+      docNo: order.orderNo, amount: order.payableAmount, operator: auth.user.name,
+    });
+    return NextResponse.json(serializeForRole({ order }, auth.user.role, auth.user.permissions), { status: 201 });
+  } catch (err) {
+    return NextResponse.json({ error: safeErrorMessage(err, '进货入库失败') }, { status: 400 });
+  }
+}

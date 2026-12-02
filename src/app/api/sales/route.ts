@@ -1,0 +1,704 @@
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { safeErrorMessage } from '@/lib/api-error';
+import { decryptResultDeep } from '@/lib/crypto-field';
+import { recordCustomerSalePrice } from '@/lib/customer-price';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import {
+  FundDirection,
+  FundFlowType,
+  InventoryBizType,
+  OrderStatus,
+  OrderType,
+  PaymentStatus,
+  Prisma,
+  UserRole,
+} from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { applyRoundingRule, parsePagination, round2 } from '@/lib/money';
+import { calculateSalesSettlement } from '@/lib/sales-settlement';
+import { generateDocNo } from '@/lib/sequence';
+import { toPinyinInitials } from '@/lib/pinyin';
+import { writeAuditLog } from '@/lib/audit';
+import { requireAnyPermission, requirePermission } from '@/lib/permissions';
+import { productIdentityKey } from '@/lib/product-identity';
+import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
+import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
+import { findProductIdsByExactName } from '@/lib/search-cache';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const facetsOnly = req.nextUrl.searchParams.get('facets') === '1';
+  const permissionError = facetsOnly
+    ? requireAnyPermission(auth.user, ['sales.view', 'sales.create'])
+    : requirePermission(auth.user, 'sales.view');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const sp = req.nextUrl.searchParams;
+
+  // 高级查询下拉选项（业务员、制单人），所有登录角色可用
+  if (sp.get('facets') === '1') {
+    const [users, spRows, crRows] = await Promise.all([
+      prisma.user.findMany({ where: { isActive: true }, select: { name: true }, orderBy: { createdAt: 'asc' } }),
+      prisma.salesOrder.findMany({ select: { salespersonName: true }, distinct: ['salespersonName'] }),
+      prisma.salesOrder.findMany({ select: { creatorName: true }, distinct: ['creatorName'] }),
+    ]);
+    const salespeople = Array.from(
+      new Set([
+        ...users.map((u) => u.name).filter(Boolean),
+        ...spRows.map((r) => r.salespersonName).filter(Boolean),
+      ])
+    );
+    const creators = Array.from(
+      new Set([
+        ...users.map((u) => u.name).filter(Boolean),
+        ...crRows.map((r) => r.creatorName).filter(Boolean),
+      ])
+    );
+    return NextResponse.json({ salespeople, creators });
+  }
+
+  const { page, pageSize, skip, take } = parsePagination(sp);
+
+  const hideVoided = sp.get('hideVoided') !== '0';
+  const orderType = sp.get('orderType') as OrderType | null;
+  const status = sp.get('status') as OrderStatus | null;
+  const q = (sp.get('q') || '').trim();
+  const startDate = sp.get('startDate');
+  const endDate = sp.get('endDate');
+  const requestedSortBy = sp.get('sortBy') || 'orderDate';
+  const sortDirection = sp.get('sortDir') === 'asc' ? 'asc' : 'desc';
+  const sortableFields = new Set(['orderDate', 'orderNo', 'customerName', 'receivableAmount', 'receivedAmount', 'unpaidAmount', 'paymentStatus', 'invoiceStatus', 'status', 'printStatus', 'remark']);
+  let sortBy = sortableFields.has(requestedSortBy) ? requestedSortBy : 'orderDate';
+  const canSortUnpaidAmount = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.unpaidAmount'] === true;
+  const canSortRemark = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerAddress'] === true;
+  if (sortBy === 'unpaidAmount' && !canSortUnpaidAmount) sortBy = 'orderDate';
+  if (sortBy === 'remark' && !canSortRemark) sortBy = 'orderDate';
+  const sortCustomerInMemory = sortBy === 'customerName';
+
+  // 高级查询条件
+  const productName = (sp.get('productName') || '').trim();
+  const spec = (sp.get('spec') || '').trim();
+  const skuCode = (sp.get('skuCode') || '').trim();
+  const barcode = (sp.get('barcode') || '').trim();
+  const customerId = (sp.get('customerId') || '').trim();
+  const customerName = (sp.get('customerName') || '').trim();
+  const salespersonId = (sp.get('salespersonId') || '').trim();
+  const salespersonName = (sp.get('salespersonName') || '').trim();
+  const creatorId = (sp.get('creatorId') || '').trim();
+  const creatorName = (sp.get('creatorName') || '').trim();
+  const paymentStatus = sp.get('paymentStatus') as PaymentStatus | null;
+  const invoiceStatus = sp.get('invoiceStatus') as 'UNINVOICED' | 'INVOICED' | null;
+  const trackingNo = (sp.get('trackingNo') || '').trim();
+  const remark = (sp.get('remark') || '').trim();
+  const itemRemark = (sp.get('itemRemark') || '').trim();
+
+  const where: Prisma.SalesOrderWhereInput = {};
+
+  if (status) {
+    where.status = status;
+  } else if (hideVoided) {
+    where.status = { not: OrderStatus.VOIDED };
+  }
+
+  if (orderType && ['SALE', 'RETURN', 'QUOTE'].includes(orderType)) {
+    where.orderType = orderType;
+  }
+  const searchSchema = auth.user.tenantSchema || 'public';
+  let searchTruncated = false;
+  if (customerId) where.customerId = customerId;
+  else if (customerName) {
+    // v1.36：客户名称为密文，先在已解密内存索引中匹配客户 ID，再走 customer_id 索引
+    const matched = limitIds(await searchCustomers(searchSchema, customerName, { fields: ['name', 'pinyin'] }));
+    searchTruncated = searchTruncated || matched.truncated;
+    where.customerId = { in: matched.ids };
+  }
+  if (salespersonId) where.salespersonId = salespersonId;
+  else if (salespersonName) where.salespersonName = { contains: salespersonName, mode: 'insensitive' };
+  if (creatorId) where.creatorId = creatorId;
+  else if (creatorName) where.creatorName = { contains: creatorName, mode: 'insensitive' };
+  if (paymentStatus && ['UNPAID', 'PARTIAL', 'PAID'].includes(paymentStatus)) {
+    where.paymentStatus = paymentStatus;
+  }
+  if (invoiceStatus && ['UNINVOICED', 'INVOICED'].includes(invoiceStatus)) {
+    where.invoiceStatus = invoiceStatus;
+  }
+  if (trackingNo) where.trackingNo = { contains: trackingNo, mode: 'insensitive' };
+  if (remark) where.remark = { contains: remark, mode: 'insensitive' };
+
+  if (startDate || endDate) {
+    where.orderDate = {};
+    if (startDate) where.orderDate.gte = new Date(`${startDate}T00:00:00+08:00`);
+    if (endDate) where.orderDate.lte = new Date(`${endDate}T23:59:59+08:00`);
+  }
+
+  if (q) {
+    // v1.36：综合关键字 = 单号（明文，走 SQL）+ 客户名称/拼音 + 商品名称/货号/条码/拼音。
+    // 客户与商品先在内存已解密索引中解析为 ID 集合，避免对全部单据和明细逐行解密。
+    // 备注为密文，请使用高级查询中的「备注」条件单独检索。
+    const [custMatches, prodMatches] = await Promise.all([
+      searchCustomers(searchSchema, q, { fields: ['name', 'pinyin'] }),
+      searchProducts(searchSchema, q),
+    ]);
+    const cust = limitIds(custMatches);
+    const prod = limitIds(prodMatches);
+    searchTruncated = searchTruncated || cust.truncated || prod.truncated;
+    where.OR = [
+      { orderNo: { contains: q, mode: 'insensitive' } },
+      ...(cust.ids.length ? [{ customerId: { in: cust.ids } }] : []),
+      ...(prod.ids.length ? [{ items: { some: { productId: { in: prod.ids } } } }] : []),
+    ];
+  }
+
+  const itemConditions: Prisma.SalesOrderItemWhereInput = {};
+  if (productName) {
+    const prod = limitIds(await searchProducts(searchSchema, productName));
+    searchTruncated = searchTruncated || prod.truncated;
+    itemConditions.productId = { in: prod.ids };
+  }
+  if (spec) itemConditions.spec = { contains: spec, mode: 'insensitive' };
+  if (skuCode) itemConditions.skuCode = { contains: skuCode, mode: 'insensitive' };
+  if (barcode) itemConditions.barcode = { contains: barcode, mode: 'insensitive' };
+  if (itemRemark) itemConditions.remark = { contains: itemRemark, mode: 'insensitive' };
+  if (Object.keys(itemConditions).length > 0) {
+    where.items = { some: itemConditions };
+  }
+
+  // CSV 导出支持（写审计日志）
+  if (sp.get('export') === 'csv') {
+    const exportPermissionError = requirePermission(auth.user, 'sales.export');
+    if (exportPermissionError) return exportPermissionError;
+    const exportRows = await prisma.salesOrder.findMany({
+      where,
+      orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }],
+    });
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'DATA_EXPORT',
+      entityType: 'SalesOrder',
+      ipAddress: getClientIp(req),
+      summary: `导出销售单 CSV，共 ${exportRows.length} 条记录`,
+    });
+    const header = '业务日期,单据编号,单据类型,客户,应收金额,实收金额,待收金额,收款状态,开票状态,打印状态,备注\n';
+    const lines = exportRows
+      .map((r) =>
+        [
+          r.orderDate.toISOString().slice(0, 10),
+          r.orderNo,
+          r.orderType,
+          `"${(r.customerName || '').replace(/"/g, '""')}"`,
+          Number(r.receivableAmount).toFixed(2),
+          Number(r.receivedAmount).toFixed(2),
+          auth.user.permissions?.['sensitive.unpaidAmount'] || auth.user.role === 'ADMIN' ? Number(r.unpaidAmount).toFixed(2) : '',
+          r.paymentStatus,
+          r.invoiceStatus,
+          r.printStatus,
+          `"${(r.remark || '').replace(/"/g, '""')}"`,
+        ].join(',')
+      )
+      .join('\n');
+    return new NextResponse('\uFEFF' + header + lines, {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="sales-orders-${Date.now()}.csv"`,
+      },
+    });
+  }
+
+  const orderBy: Prisma.SalesOrderOrderByWithRelationInput[] = sortCustomerInMemory
+    ? [{ orderDate: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }]
+    : [{ [sortBy]: sortDirection } as Prisma.SalesOrderOrderByWithRelationInput, { createdAt: 'desc' }, { id: 'asc' }];
+  const orderInclude = {
+    items: { orderBy: { lineNo: 'asc' as const }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, primaryUnit: true, multiUnits: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } } } } } },
+    customer: { select: { name: true } },
+    account: { select: { id: true, name: true } },
+  };
+  // v1.37：按客户名排序时只取 (id, customer_id) 两列，用内存中已解密客户名的排名排序，再只取本页整单（不再全量读入并解密）
+  const pageIdsPromise = sortCustomerInMemory
+    ? (async () => {
+        const [idRows, ranks] = await Promise.all([
+          prisma.salesOrder.findMany({ where, select: { id: true, customerId: true }, orderBy }),
+          customerNameRanks(searchSchema),
+        ]);
+        const sign = sortDirection === 'asc' ? 1 : -1;
+        const missing = Number.MAX_SAFE_INTEGER;
+        return idRows
+          .map((row, index) => ({ id: row.id, index, rank: ranks.get(row.customerId) ?? missing }))
+          .sort((a, b) => {
+            if (a.rank === b.rank) return a.index - b.index;
+            if (a.rank === missing || b.rank === missing) return a.rank === missing ? 1 : -1;
+            return (a.rank - b.rank) * sign;
+          })
+          .slice(skip, skip + take)
+          .map((row) => row.id);
+      })()
+    : null;
+  const [rows, total, agg] = await Promise.all([
+    pageIdsPromise
+      ? pageIdsPromise.then(async (ids) => {
+          if (!ids.length) return [];
+          const found = await prisma.salesOrder.findMany({ where: { id: { in: ids } }, include: orderInclude });
+          const byId = new Map(found.map((r) => [r.id, r]));
+          return ids.map((id) => byId.get(id)).filter((r) => r !== undefined);
+        })
+      : prisma.salesOrder.findMany({ where, include: orderInclude, orderBy, skip, take }),
+    prisma.salesOrder.count({ where }),
+    prisma.salesOrder.aggregate({
+      where,
+      _sum: {
+        receivableAmount: true,
+        receivedAmount: true,
+        unpaidAmount: true,
+        grossProfit: true,
+      },
+    }),
+  ]);
+
+  const items = rows;
+  const syncedItems = items.map((o) => ({
+    ...o,
+    customerName: o.customer?.name || o.customerName,
+    items: (o.items || []).map((it) => ({
+      ...it,
+      productName: it.product?.name || it.productName,
+      barcode: it.product?.barcode ?? it.barcode,
+      skuCode: it.product?.skuCode ?? it.skuCode,
+      spec: it.variantId ? it.spec : (it.product?.spec ?? it.spec),
+    })),
+  }));
+
+  return NextResponse.json(
+    serializeForRole(
+      {
+        items: syncedItems,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        searchTruncated,
+        summary: {
+          receivableAmount: agg._sum.receivableAmount ?? 0,
+          receivedAmount: agg._sum.receivedAmount ?? 0,
+          unpaidAmount: agg._sum.unpaidAmount ?? 0,
+          grossProfit: agg._sum.grossProfit ?? 0,
+        },
+      },
+      auth.user.role,
+      auth.user.permissions
+    )
+  );
+}
+
+const orderItemSchema = z.object({
+  productId: z.string().optional().nullable(),
+  variantId: z.string().optional().nullable(),
+  productName: z.string().trim().min(1, '商品名称不能为空'),
+  spec: z.string().optional().nullable(),
+  skuCode: z.string().optional().nullable(),
+  barcode: z.string().optional().nullable(),
+  unit: z.string().default('件'),
+  unitRate: z.number().positive().default(1),
+  qty: z.number().positive('数量必须大于 0'),
+  unitPrice: z.number().min(0, '单价不能为负'),
+  discountPercent: z.number().min(0).max(100).default(100),
+  remark: z.string().optional().nullable(),
+});
+
+const createOrderSchema = z.object({
+  orderType: z.enum(['SALE', 'RETURN', 'QUOTE']).default('SALE'),
+  status: z.enum(['DRAFT', 'COMPLETED']).default('COMPLETED'),
+  orderDate: optionalBusinessDateSchema,
+  customerId: z.string().min(1, '请选择客户'),
+  salespersonId: z.string().optional().nullable(),
+  salespersonName: z.string().optional(),
+  discountPercent: z.number().min(0).max(100).default(100),
+  freightAmount: z.number().min(0).default(0),
+  receivedAmount: z.number().min(0).default(0),
+  accountId: z.string().optional().nullable(),
+  deliveryCompany: z.string().optional().nullable(),
+  trackingNo: z.string().optional().nullable(),
+  deliveryAddress: z.string().optional().nullable(),
+  receiverName: z.string().optional().nullable(),
+  receiverPhone: z.string().optional().nullable(),
+  remark: z.string().max(1000).optional().nullable(),
+  attachments: z.array(z.string()).max(5).default([]),
+  items: z.array(orderItemSchema).min(1, '请至少录入一行商品明细'),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const createPermissionError = requirePermission(auth.user, 'sales.create');
+  if (createPermissionError) return createPermissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = createOrderSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '开单数据校验失败' }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  const specializedPermissionError = d.orderType === 'RETURN'
+    ? requirePermission(auth.user, 'sales.return.create')
+    : d.orderType === 'QUOTE'
+      ? requirePermission(auth.user, 'sales.quote.create')
+      : null;
+  if (specializedPermissionError) return specializedPermissionError;
+  const ip = getClientIp(req);
+
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      const settings = await tx.systemSetting.findUnique({ where: { id: 1 } });
+      const allowNeg = settings?.allowNegativeStock ?? true;
+      const autoCreate = settings?.autoCreateProduct ?? true;
+      const roundingRule = settings?.roundingRule ?? 'NONE';
+
+      // 锁定客户行防并发欠款覆盖
+      const lockedCustomers = await tx.$queryRaw<Array<{ id: string; name: string; is_default_walk_in: boolean; is_active: boolean }>>`
+        SELECT id, name, is_default_walk_in, is_active FROM customers WHERE id = ${d.customerId} FOR UPDATE
+      `;
+      if (lockedCustomers.length === 0) throw new Error('所选客户不存在');
+      if (d.orderType !== 'RETURN' && !lockedCustomers[0].is_active) throw new Error('所选客户已停用，不能新建销售单');
+      const customer = decryptResultDeep(lockedCustomers)[0];
+
+      // 确定商品列表（若开启自动新增商品，自动入库）
+      const resolvedItems: Array<{
+        lineNo: number;
+        productId: string;
+        variantId: string | null;
+        productName: string;
+        spec: string | null;
+        skuCode: string | null;
+        barcode: string | null;
+        unit: string;
+        unitRate: number;
+        qty: number;
+        unitPrice: number;
+        discountPercent: number;
+        amount: number;
+        unitCost: number;
+        costAmount: number;
+        grossProfit: number;
+        remark: string | null;
+      }> = [];
+      const autoCreatedProducts = new Map<string, { id: string; unitCost: number; primaryUnit: string }>();
+
+      for (let idx = 0; idx < d.items.length; idx++) {
+        const row = d.items[idx];
+        let productId = row.productId || '';
+        let unitCost = 0;
+        let variantSpec: string | null = null;
+        let unitProduct: { primaryUnit: string; multiUnits: unknown; barcode?: string | null; purchasePrice?: unknown; retailPrice?: unknown; wholesalePrice?: unknown } | null = null;
+        let unitVariant: { barcode?: string | null; purchasePrice?: unknown; retailPrice?: unknown; wholesalePrice?: unknown; subPrices?: unknown } | null = null;
+
+        if (!productId) {
+          if (row.variantId) throw new Error(`第 ${idx + 1} 行新商品不能指定已有规格 ID`);
+          if (!autoCreate) {
+            throw new Error(`第 ${idx + 1} 行商品“${row.productName}”未在商品库中，且未开启“自动新增商品”`);
+          }
+          const identityKey = productIdentityKey({ name: row.productName, spec: row.spec, skuCode: row.skuCode, brand: null });
+          const alreadyCreated = autoCreatedProducts.get(identityKey);
+          if (alreadyCreated) {
+            productId = alreadyCreated.id;
+            unitCost = alreadyCreated.unitCost;
+            unitProduct = { primaryUnit: alreadyCreated.primaryUnit, multiUnits: null };
+          } else {
+            const identityLockName = 'jh-erp:product-identity-unique';
+            await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
+            const sameNameProducts = await tx.product.findMany({
+              where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema || 'public', row.productName, tx) } },
+              select: { id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, costPrice: true, purchasePrice: true, primaryUnit: true, multiUnits: true, barcode: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, specName: true, skuCode: true } } },
+            });
+            const singleMatch = sameNameProducts.find((product) => !product.hasMultiSpec && productIdentityKey({ name: product.name, spec: product.spec, skuCode: product.skuCode, brand: product.brand }) === identityKey);
+            if (singleMatch) {
+              productId = singleMatch.id;
+              unitCost = Number(singleMatch.costPrice || singleMatch.purchasePrice || 0);
+              unitProduct = singleMatch;
+            } else {
+              const variantMatch = sameNameProducts.some((product) => product.hasMultiSpec && product.variants.some((variant) =>
+                productIdentityKey({ name: product.name, spec: variant.specName, skuCode: variant.skuCode ?? product.skuCode, brand: product.brand }) === identityKey
+              ));
+              if (variantMatch) throw new Error(`第 ${idx + 1} 行商品“${row.productName}”已存在于多规格商品档案，请先选择商品并指定具体规格/型号`);
+              const newProd = await tx.product.create({
+                data: {
+                  name: row.productName,
+                  pinyin: toPinyinInitials(row.productName),
+                  spec: row.spec || null,
+                  skuCode: row.skuCode || null,
+                  barcode: row.barcode || null,
+                  primaryUnit: row.unit || '件',
+                  wholesalePrice: row.unitPrice,
+                  retailPrice: row.unitPrice,
+                  stockQty: 0,
+                },
+              });
+              productId = newProd.id;
+              unitCost = 0;
+              unitProduct = newProd;
+              autoCreatedProducts.set(identityKey, { id: newProd.id, unitCost, primaryUnit: row.unit || '件' });
+            }
+          }
+        } else {
+          const prod = await tx.product.findUnique({ where: { id: productId } });
+          if (!prod) throw new Error(`第 ${idx + 1} 行商品不存在`);
+          if (d.orderType !== 'RETURN' && !prod.isActive) throw new Error(`第 ${idx + 1} 行商品已停用，不能新建销售单`);
+          unitProduct = prod;
+          if (prod.hasMultiSpec && !row.variantId) throw new Error(`第 ${idx + 1} 行是多规格商品，必须选择具体规格`);
+          if (!prod.hasMultiSpec && row.variantId) throw new Error(`第 ${idx + 1} 行单规格商品不能关联多规格变体`);
+          if (row.variantId) {
+            const variant = await tx.productVariant.findFirst({ where: { id: row.variantId, productId }, select: { id: true, specName: true, initialCost: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, barcode: true, subPrices: true, isDisabled: true } });
+            if (!variant) throw new Error(`第 ${idx + 1} 行商品与所选规格不匹配`);
+            if (d.orderType !== 'RETURN' && variant.isDisabled) throw new Error(`第 ${idx + 1} 行商品规格已停用，不能新建销售单`);
+            variantSpec = variant.specName;
+            unitCost = Number(variant.initialCost || variant.purchasePrice || 0);
+            unitVariant = variant;
+          } else {
+            unitCost = Number(prod.costPrice || prod.purchasePrice || 0);
+          }
+        }
+
+        if (unitProduct) {
+          assertConfiguredOrderUnit(unitProduct, unitVariant, row.unit, row.unitRate, settings?.enableMultiUnit ?? true);
+        } else if (Number(row.unitRate) !== 1) {
+          throw new Error(`第 ${idx + 1} 行新商品只能使用 1:1 单位换算`);
+        }
+        const lineTotals = calculateOrderLineTotals({ qty: row.qty, unitRate: row.unitRate, unitPrice: row.unitPrice, discountPercent: row.discountPercent });
+        const amount = lineTotals.amount;
+        const costAmount = round2(lineTotals.baseQty * unitCost);
+        const grossProfit = round2(amount - costAmount);
+
+        resolvedItems.push({
+          lineNo: idx + 1,
+          productId,
+          variantId: row.variantId || null,
+          productName: row.productName,
+          spec: variantSpec || row.spec || null,
+          skuCode: row.skuCode || null,
+          barcode: row.barcode || null,
+          unit: row.unit || '件',
+          unitRate: lineTotals.unitRate,
+          qty: lineTotals.qty,
+          unitPrice: lineTotals.unitPrice,
+          discountPercent: row.discountPercent,
+          amount,
+          unitCost,
+          costAmount,
+          grossProfit,
+          remark: row.remark || null,
+        });
+      }
+
+      const totalQty = round2(resolvedItems.reduce((s, r) => s + r.qty, 0));
+      const goodsAmount = round2(resolvedItems.reduce((s, r) => s + r.amount, 0));
+      const discountedAmount = round2(goodsAmount * (d.discountPercent / 100));
+      const rawReceivable = round2(discountedAmount + d.freightAmount);
+      const receivableAmount = d.orderType === 'SALE' ? applyRoundingRule(rawReceivable, roundingRule) : rawReceivable;
+      const settlement = calculateSalesSettlement({
+        orderType: d.orderType,
+        status: d.status,
+        isDefaultWalkIn: Boolean(customer.is_default_walk_in),
+        receivableAmount,
+        requestedReceivedAmount: d.receivedAmount,
+      });
+      const { receivedAmount, unpaidAmount, paymentStatus } = settlement;
+      const totalCost = round2(resolvedItems.reduce((s, r) => s + r.costAmount, 0));
+      const totalProfit = round2(receivableAmount - d.freightAmount - totalCost);
+
+      const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : new Date();
+      const prefix = d.orderType === 'RETURN' ? 'XST' : d.orderType === 'QUOTE' ? 'BJD' : 'XSD';
+      const orderNo = await generateDocNo(tx, prefix, orderDate);
+
+      let accountId = d.orderType === 'QUOTE' ? null : d.accountId || null;
+      if (receivedAmount > 0 && !accountId) {
+        const defAcc = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true } });
+        accountId = defAcc?.id ?? null;
+      }
+      if (d.status === 'COMPLETED' && d.orderType !== 'QUOTE' && receivedAmount > 0) {
+        if (!accountId) throw new Error('存在实收/退款金额时必须选择有效的结算账户');
+        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
+          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
+        `;
+        if (!accounts[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
+        if (d.orderType === 'RETURN' && round2(Number(accounts[0].balance) - receivedAmount) < 0) throw new Error('退款金额超过锁定后的账户可用余额');
+      }
+
+      const order = await tx.salesOrder.create({
+        data: {
+          orderNo,
+          orderType: d.orderType,
+          status: d.status,
+          orderDate,
+          customerId: customer.id,
+          customerName: customer.name,
+          salespersonId: d.salespersonId || auth.user.userId,
+          salespersonName: d.salespersonName || auth.user.name,
+          creatorId: auth.user.userId,
+          creatorName: auth.user.name,
+          totalQty,
+          goodsAmount,
+          discountPercent: d.discountPercent,
+          discountedAmount,
+          freightAmount: round2(d.freightAmount),
+          receivableAmount,
+          receivedAmount,
+          unpaidAmount,
+          costAmount: totalCost,
+          grossProfit: totalProfit,
+          paymentStatus,
+          accountId,
+          deliveryCompany: d.deliveryCompany || null,
+          trackingNo: d.trackingNo || null,
+          deliveryAddress: d.deliveryAddress || null,
+          receiverName: d.receiverName || null,
+          receiverPhone: d.receiverPhone || null,
+          remark: d.remark || null,
+          attachments: d.attachments.slice(0, 5),
+          items: { create: resolvedItems },
+        },
+        include: { items: true },
+      });
+
+      // 正式单据（非草稿、非报价单）：行级锁原子更新库存、欠款、资金账户、客户历史报价
+      if (d.status === 'COMPLETED' && d.orderType !== 'QUOTE') {
+        const stockSign = d.orderType === 'RETURN' ? 1 : -1;
+        const uniqueProdIds = [...new Set(resolvedItems.map((i) => i.productId))].sort();
+
+        // v1.36：抽出客户历史成交价记录，单规格与多规格明细都要记录（旧版多规格明细被 continue 跳过）
+        // v1.37：历史成交价按商品+规格分别记录，并折算为每基本单位价格（避免按箱价被当成按个价带出）
+        const recordCustomerPrice = async (pid: string, item: (typeof resolvedItems)[number]) => {
+          if (d.orderType !== 'SALE') return;
+          await recordCustomerSalePrice(tx, {
+            customerId: customer.id,
+            productId: pid,
+            variantId: item.variantId,
+            unitPrice: item.unitPrice,
+            unitRate: item.unitRate,
+            discountPercent: item.discountPercent,
+          });
+        };
+
+        for (const pid of uniqueProdIds) {
+          const lockedProds = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; has_multi_spec: boolean }>>`
+            SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+          `;
+          if (lockedProds.length === 0) continue;
+          let currentQty = lockedProds[0].stock_qty;
+          const hasMultiSpec = lockedProds[0].has_multi_spec;
+
+          const relatedItems = resolvedItems.filter((i) => i.productId === pid);
+          for (const item of relatedItems) {
+            const delta = round2(item.qty * item.unitRate * stockSign);
+            if (hasMultiSpec && !item.variantId) throw new Error(`多规格商品“${item.productName}”缺少规格 ID，不能提交单据`);
+            if (!hasMultiSpec && item.variantId) throw new Error(`单规格商品“${item.productName}”不能关联规格 ID`);
+            if (item.variantId) {
+              const variants = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number; is_disabled: boolean }>>`
+                SELECT id, product_id, stock_qty::float8 AS stock_qty, is_disabled FROM product_variants WHERE id = ${item.variantId} FOR UPDATE
+              `;
+              if (!variants[0] || variants[0].product_id !== pid) throw new Error(`商品“${item.productName}”与所选规格不匹配`);
+              const beforeQty = variants[0].stock_qty;
+              const afterQty = round2(beforeQty + delta);
+              if (!allowNeg && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”当前库存 ${beforeQty}，不允许负库存出库`);
+              await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
+              await tx.inventoryLog.create({ data: { productId: pid, variantId: item.variantId, changeQty: delta, beforeQty, afterQty, unitCost: item.unitCost, bizType: d.orderType === 'RETURN' ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: order.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `${d.orderType === 'RETURN' ? '销售退货入库' : '销售开单出库'} (${customer.name}) - ${item.spec || '规格'}` } });
+              await recordCustomerPrice(pid, item);
+              continue;
+            }
+            const afterQty = round2(currentQty + delta);
+            if (!allowNeg && afterQty < 0) {
+              throw new Error(`商品“${item.productName}”当前库存 ${currentQty}，不允许负库存出库`);
+            }
+            await tx.inventoryLog.create({
+              data: {
+                productId: pid,
+                variantId: item.variantId,
+                changeQty: delta,
+                beforeQty: currentQty,
+                afterQty,
+                unitCost: item.unitCost,
+                bizType: d.orderType === 'RETURN' ? InventoryBizType.RETURN : InventoryBizType.SALE,
+                bizId: order.id,
+                bizNo: order.orderNo,
+                operatorId: auth.user.userId,
+                operatorName: auth.user.name,
+                remark: `${d.orderType === 'RETURN' ? '销售退货入库' : '销售开单出库'} (${customer.name})`,
+              },
+            });
+            currentQty = afterQty;
+            await recordCustomerPrice(pid, item);
+          }
+
+          if (hasMultiSpec) {
+            const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true } });
+            currentQty = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          }
+          await tx.product.update({ where: { id: pid }, data: { stockQty: currentQty } });
+        }
+
+        // 原子更新客户累计欠款
+        const debtDelta = d.orderType === 'RETURN' ? -unpaidAmount : unpaidAmount;
+        if (debtDelta !== 0) {
+          await tx.customer.update({
+            where: { id: customer.id },
+            data: { debtBalance: { increment: debtDelta } },
+          });
+        }
+
+        // 随单收款/退款流水与资金账户余额更新
+        if (receivedAmount > 0 && accountId) {
+          const isReturn = d.orderType === 'RETURN';
+          const flowNo = await generateDocNo(tx, isReturn ? 'FKD' : 'SKD', orderDate);
+          await tx.fundAccount.update({
+            where: { id: accountId },
+            data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } },
+          });
+          await tx.fundFlow.create({
+            data: {
+              flowNo,
+              flowType: isReturn ? FundFlowType.SALE_REFUND : FundFlowType.SALE_RECEIPT,
+              direction: isReturn ? FundDirection.OUT : FundDirection.IN,
+              accountId,
+              amount: receivedAmount,
+              customerId: customer.id,
+              salesOrderId: order.id,
+              bizDate: orderDate,
+              operatorId: auth.user.userId,
+              operatorName: auth.user.name,
+              remark: `${order.orderNo} 随单${isReturn ? '退款' : '收款'}`,
+            },
+          });
+        }
+      }
+
+      await writeAuditLog(
+        {
+          userId: auth.user.userId,
+          username: auth.user.username,
+          action: d.status === 'DRAFT' ? 'ORDER_DRAFT' : 'ORDER_CREATE',
+          entityType: 'SalesOrder',
+          entityId: order.id,
+          ipAddress: ip,
+          summary: `${d.status === 'DRAFT' ? '挂单暂存' : '开立'}${order.orderNo}（客户:${customer.name}，应收:¥${receivableAmount}，实收:¥${receivedAmount}，挂账:¥${unpaidAmount}）`,
+        },
+        tx
+      );
+
+      return order;
+    });
+
+    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'sales_created', {
+      docNo: created.orderNo, amount: created.receivableAmount, operator: auth.user.name,
+    });
+    return NextResponse.json(serializeForRole({ order: created }, auth.user.role, auth.user.permissions), { status: 201 });
+  } catch (err) {
+    const message = safeErrorMessage(err, '保存销售单失败');
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
+}

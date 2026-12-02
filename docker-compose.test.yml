@@ -1,0 +1,7 @@
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    image: jh-erp-test:local
+    command: ["npm", "run", "test:unit"]

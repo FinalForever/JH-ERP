@@ -1,0 +1,954 @@
+'use client';
+import { CspStyled } from '@/lib/csp-nonce';
+
+
+import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, Search, Wallet, FileSpreadsheet, Printer, Share2, Download, Upload, Edit2, Trash2, RefreshCw, X, Settings, Eye } from 'lucide-react';
+import { exportOrShareHdPng } from '@/lib/share-image';
+import { CustomerItem, SystemSettings, fmtMoney } from '@/lib/types';
+import { PaginationBar } from '@/components/PaginationBar';
+
+import { SortableColumnHeader } from '@/components/SortableColumnHeader';
+import { SortDirection } from '@/lib/list-sorting';
+import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
+import {
+  ColumnConfigModal,
+  TableColumnPref,
+  loadTableColumns,
+  saveTableColumns,
+  startAdjacentColumnResize,
+} from '@/components/ColumnConfigModal';
+
+type CustomerDetailPrice = {
+  id: string;
+  customPrice: number | string | null;
+  lastDiscount: number | string;
+  product?: { name?: string | null; spec?: string | null; skuCode?: string | null } | null;
+};
+type CustomerDetailOrder = {
+  id: string;
+  orderNo: string;
+  orderDate: string | Date;
+  receivableAmount: number | string;
+  receivedAmount: number | string;
+  unpaidAmount: number | string;
+  remark: string | null;
+};
+type CustomerDetail = CustomerItem & {
+  isActive?: boolean;
+  customerPrices?: CustomerDetailPrice[];
+  unpaidOrders?: CustomerDetailOrder[];
+};
+
+const CUSTOMERS_COL_STORAGE_KEY = 'jh_erp_customers_cols_v1';
+const CUSTOMER_SORT_KEYS: Record<string, string> = { name: 'name', contact: 'contact', phone: 'phone', address: 'address', paymentTerms: 'paymentTerms', creditLimit: 'creditLimit', debtBalance: 'debtBalance', remark: 'remark' };
+
+
+
+const DEFAULT_CUSTOMER_COLUMNS: TableColumnPref[] = [
+  { key: 'name', label: '客户名称', visible: true, widthPx: 190, minWidthPx: 110, align: 'left', locked: true },
+  { key: 'contact', label: '联系人', visible: true, widthPx: 105, minWidthPx: 70, align: 'left' },
+  { key: 'phone', label: '电话', visible: true, widthPx: 130, minWidthPx: 90, align: 'left' },
+  { key: 'address', label: '收货地址', visible: true, widthPx: 190, minWidthPx: 90, align: 'left' },
+  { key: 'paymentTerms', label: '账期', visible: true, widthPx: 100, minWidthPx: 70, align: 'left' },
+  { key: 'creditLimit', label: '授信额度', visible: true, widthPx: 110, minWidthPx: 80, align: 'right' },
+  { key: 'debtBalance', label: '当前累计欠款', visible: true, widthPx: 130, minWidthPx: 95, align: 'right' },
+  { key: 'remark', label: '备注', visible: false, widthPx: 160, minWidthPx: 80, align: 'left' },
+];
+
+export function CustomersView({ settings }: { settings?: SystemSettings }) {
+  const defaultTerms = settings?.defaultPaymentTerms || '月结30天';
+  const [items, setItems] = useState<CustomerItem[]>([]);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalDebt, setTotalDebt] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [totalPages, setTotalPages] = useState(1);
+  const [q, setQ] = useState('');
+  const [onlyDebtors, setOnlyDebtors] = useState(false);
+  const [appliedFilters, setAppliedFilters] = useState({ q: '', onlyDebtors: false });
+  const [loading, setLoading] = useState(false);
+  const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'debtBalance', direction: 'desc' });
+  const currentPageIds = items.map((item) => item.id);
+  const allChecked = isPageFullySelected(currentPageIds, checkedIds);
+
+  // 自定义表格列显示、顺序与列宽
+  const [columns, setColumns] = useState<TableColumnPref[]>(() => DEFAULT_CUSTOMER_COLUMNS.map((c) => ({ ...c })));
+  const [showColModal, setShowColModal] = useState(false);
+
+  useEffect(() => {
+    setColumns(loadTableColumns(CUSTOMERS_COL_STORAGE_KEY, DEFAULT_CUSTOMER_COLUMNS));
+  }, []);
+
+  const updateColumns = useCallback((next: TableColumnPref[], commit = true) => {
+    setColumns(next);
+    if (commit) saveTableColumns(CUSTOMERS_COL_STORAGE_KEY, next);
+  }, []);
+
+  const visibleColumns = useMemo(
+    () => columns.filter((c) => c.locked || c.visible),
+    [columns]
+  );
+
+  // 新建客户弹窗
+  const [showNew, setShowNew] = useState(false);
+  const [editCustomer, setEditCustomer] = useState<{ id: string; name: string; contact: string; phone: string; address: string; creditLimit: string; paymentTerms: string; remark: string } | null>(null);
+  const [showImport, setShowImport] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<{ created: number; updated: number; skipped: number } | null>(null);
+  const [newForm, setNewForm] = useState({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
+
+  // 独立只读客户详情：仅请求 GET，不复用编辑表单状态或提交逻辑
+  const [viewCustomer, setViewCustomer] = useState<CustomerDetail | null>(null);
+  const [viewCustomerLoading, setViewCustomerLoading] = useState(false);
+  const [viewCustomerError, setViewCustomerError] = useState('');
+
+  // 收款核销弹窗
+  const [collectTarget, setCollectTarget] = useState<CustomerItem | null>(null);
+  const [unpaidOrders, setUnpaidOrders] = useState<Array<{ id: string; orderNo: string; orderDate: string; unpaidAmount: number }>>([]);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [accounts, setAccounts] = useState<Array<{ id: string; name: string }>>([]);
+  const [collectAccountId, setCollectAccountId] = useState('');
+  const [collectAmount, setCollectAmount] = useState('');
+  const [collectRemark, setCollectRemark] = useState('');
+
+  // 对账单弹窗
+  const [statementCustomer, setStatementCustomer] = useState<CustomerItem | null>(null);
+  const [stmtStart, setStmtStart] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+  });
+  const [stmtEnd, setStmtEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const stmtPrintRef = useRef<HTMLDivElement>(null);
+  const [stmtData, setStmtData] = useState<{
+    shop: { shopName: string; shopPhone: string; shopAddress: string };
+    summary: { periodSales: number; periodReturns: number; periodReceived: number; currentDebtBalance: number };
+    orders: Array<{ id: string; orderNo: string; orderDate: string; orderType: string; receivableAmount: number; receivedAmount: number; unpaidAmount: number }>;
+    receipts: Array<{ id: string; flowNo: string; bizDate: string; amount: number; account: { name: string }; remark: string | null }>;
+  } | null>(null);
+
+  function handleSort(key: string) {
+    setSort((previous) => ({ key, direction: previous.key === key && previous.direction === 'asc' ? 'desc' : 'asc' }));
+    setPage(1);
+  }
+
+  const loadCustomers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: String(pageSize),
+        sort: 'debt',
+        sortBy: sort.key,
+        sortDir: sort.direction,
+        ...(appliedFilters.onlyDebtors ? { onlyDebtors: '1' } : {}),
+        ...(appliedFilters.q.trim() ? { q: appliedFilters.q.trim() } : {}),
+      });
+      const res = await fetch(`/api/customers?${params}`);
+      const data = await res.json();
+      setItems(data.items || []);
+      setTotal(data.total || 0);
+      setTotalDebt(data.totalDebt || 0);
+      setTotalPages(data.totalPages || 1);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, pageSize, appliedFilters, sort]);
+
+  useEffect(() => {
+    loadCustomers();
+  }, [loadCustomers]);
+
+  async function openCollect(c: CustomerItem) {
+    setCollectTarget(c);
+    setCollectAmount(c.debtBalance > 0 ? String(c.debtBalance) : '');
+    setCollectRemark('');
+    setSelectedOrderIds([]);
+    const [detailRes, finRes] = await Promise.all([
+      fetch(`/api/customers/${c.id}`).then((r) => r.json()),
+      fetch('/api/finance?page=1&pageSize=20').then((r) => r.json()),
+    ]);
+    setUnpaidOrders(detailRes.unpaidOrders || []);
+    const accs = finRes.accounts || [];
+    setAccounts(accs);
+    if (accs[0]) setCollectAccountId(accs[0].id);
+  }
+
+  async function openCustomerView(c: CustomerItem) {
+    setViewCustomer(null);
+    setViewCustomerError('');
+    setViewCustomerLoading(true);
+    try {
+      const res = await fetch(`/api/customers/${c.id}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '读取客户详情失败');
+      setViewCustomer(data.customer ? { ...data.customer, unpaidOrders: data.unpaidOrders || [] } : null);
+      if (!data.customer) setViewCustomerError('未获取到客户详情');
+    } catch (error) {
+      setViewCustomerError(error instanceof Error ? error.message : '读取客户详情失败');
+    } finally {
+      setViewCustomerLoading(false);
+    }
+  }
+
+  async function submitCollect(e: React.FormEvent) {
+    e.preventDefault();
+    if (!collectTarget) return;
+    const res = await fetch(`/api/customers/${collectTarget.id}/collect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accountId: collectAccountId,
+        amount: Number(collectAmount),
+        remark: collectRemark || undefined,
+        orderIds: selectedOrderIds.length > 0 ? selectedOrderIds : undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      appAlert(data.error || '收款核销失败');
+      return;
+    }
+    setCollectTarget(null);
+    loadCustomers();
+  }
+
+  async function loadStatement(c: CustomerItem, s = stmtStart, e = stmtEnd) {
+    setStatementCustomer(c);
+    const res = await fetch(`/api/customers/${c.id}/statement?startDate=${s}&endDate=${e}`);
+    const data = await res.json();
+    setStmtData(data);
+  }
+
+  async function handleImportCustomers(e: React.FormEvent) {
+    e.preventDefault();
+    if (!importFile) return;
+    setImporting(true);
+    setImportResult(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', importFile);
+      fd.append('mode', importMode);
+      const res = await fetch('/api/customers/import', { method: 'POST', body: fd });
+      const d = await res.json();
+      if (!res.ok) { appAlert(d.error || '导入失败'); return; }
+      setImportResult(d);
+      const notes = [d.error, ...((d.warnings as string[] | undefined) || []).slice(0, 10)].filter(Boolean);
+      if (notes.length) appAlert(notes.join('\n'));
+      setImportFile(null);
+      loadCustomers();
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function handleSaveEditCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editCustomer) return;
+    const res = await fetch(`/api/customers/${editCustomer.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: editCustomer.name.trim(),
+        contact: editCustomer.contact.trim() || null,
+        phone: editCustomer.phone.trim() || null,
+        address: editCustomer.address.trim() || null,
+        creditLimit: Number(editCustomer.creditLimit) || 0,
+        paymentTerms: editCustomer.paymentTerms.trim() || null,
+        remark: editCustomer.remark.trim() || null,
+      }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      appAlert(d.error || '保存客户修改失败');
+      return;
+    }
+    setEditCustomer(null);
+    loadCustomers();
+  }
+
+  async function handleDeleteCustomer(c: CustomerItem) {
+    if (!(await appConfirm(`确定要删除客户「${c.name}」吗？`))) return;
+    const res = await fetch(`/api/customers/${c.id}`, { method: 'DELETE' });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      appAlert(d.error || '删除客户失败');
+      return;
+    }
+    loadCustomers();
+  }
+
+  async function handleRecalcDebt() {
+    // v1.37：先预览会被改动的客户，再确认执行
+    const preview = await fetch('/api/customers/recalc-debt?dryRun=1', { method: 'POST' });
+    const p = await preview.json().catch(() => ({}));
+    if (!preview.ok) {
+      appAlert(p.error || '预览校准结果失败');
+      return;
+    }
+    if (!p.changedCount) {
+      appAlert('所有客户的累计欠款都与单据一致，无需校准。');
+      return;
+    }
+    const sample = (p.changes || [])
+      .slice(0, 15)
+      .map((c: { name: string; before: number; after: number }) => `${c.name || '（未命名）'}：¥${fmtMoney(c.before)} → ¥${fmtMoney(c.after)}`)
+      .join('\n');
+    const more = p.changedCount > 15 ? `\n……共 ${p.changedCount} 家` : '';
+    if (!(await appConfirm(`将按「期初欠款单 + 有效销售/退货单 − 未核销收款」重算欠款，以下客户的欠款会被改动：\n\n${sample}${more}\n\n没有单据支撑的欠款（例如 v1.37 之前新建客户时直接填写、未生成期初欠款单的金额）会被清除。是否继续？`))) return;
+    const res = await fetch('/api/customers/recalc-debt', { method: 'POST' });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      appAlert(d.error || '重算欠款失败');
+      return;
+    }
+    appAlert(`校准完成！共调整 ${d.updatedCount} 家；当前有欠款客户 ${d.debtorCount} 家，实际累计应收欠款：¥${fmtMoney(d.totalDebt)}`);
+    loadCustomers();
+  }
+
+  async function handleCreateCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch('/api/customers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...newForm,
+        creditLimit: Number(newForm.creditLimit) || 0,
+        debtBalance: Number(newForm.debtBalance) || 0,
+      }),
+    });
+    if (res.ok) {
+      setShowNew(false);
+      setNewForm({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
+      loadCustomers();
+    }
+  }
+
+  return (
+    <div className="flex flex-col h-full bg-white">
+      <div className="p-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3 text-xs min-w-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setShowNew(true)}
+            className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3.5 py-2 sm:py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium"
+          >
+            <Plus className="w-3.5 h-3.5" /> 新增客户
+          </button>
+          <button
+            type="button"
+            onClick={() => { setImportResult(null); setImportFile(null); setShowImport(true); }}
+            className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 font-medium"
+          >
+            <Upload className="w-3.5 h-3.5" /> 导入客户 (.xlsx)
+          </button>
+          <a href={`/api/export/excel?type=customers&onlyDebtors=${appliedFilters.onlyDebtors ? "1" : "0"}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出 Excel (.xlsx)</a>
+          <button
+            type="button"
+            onClick={handleRecalcDebt}
+            title="按数据库实际销售单据重新计算所有客户累计欠款"
+            className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 font-medium"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> 按单据校准欠款
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowColModal(true)}
+            title="自定义客户列表显示列与顺序"
+            className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600 hover:text-brand-600"
+          >
+            <Settings className="w-3.5 h-3.5" /> 自定义列/顺序
+          </button>
+          <label className="inline-flex min-h-11 sm:min-h-0 items-center gap-2 cursor-pointer text-slate-700">
+            <input
+              type="checkbox"
+              checked={onlyDebtors}
+              onChange={(e) => setOnlyDebtors(e.target.checked)}
+              className="w-5 h-5 accent-brand-500"
+            />
+            <span>仅看欠款客户</span>
+          </label>
+          <span className="px-2.5 py-1 rounded-sm bg-red-50 text-red-600 font-semibold">
+            当前筛选累计应收欠款：¥{fmtMoney(totalDebt)}
+          </span>
+          {checkedIds.length > 0 && (
+            <span className="inline-flex items-center gap-2 px-2 py-1 rounded-sm bg-brand-50 text-brand-700">
+              已勾选 {checkedIds.length} 个客户
+              <button type="button" onClick={() => setCheckedIds([])} className="underline">取消选择</button>
+            </span>
+          )}
+        </div>
+
+        <div className="flex w-full sm:w-auto min-w-0">
+          <input
+            type="text"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="客户名称 / 拼音首字母 / 电话"
+            className="flex-1 min-w-0 sm:w-56 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const filtersChanged = q.trim() !== appliedFilters.q.trim() || onlyDebtors !== appliedFilters.onlyDebtors;
+              if (filtersChanged) setCheckedIds([]);
+              setPage(1);
+              setAppliedFilters({ q, onlyDebtors });
+            }}
+            aria-label="搜索客户"
+            className="min-w-12 h-11 sm:h-8 px-3 bg-brand-500 text-white rounded-r"
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 min-w-0 overflow-auto">
+        <div className="sm:hidden p-3 space-y-3">
+          {loading ? (
+            <div className="py-10 text-center text-slate-400">正在加载客户档案...</div>
+          ) : items.length === 0 ? (
+            <div className="py-10 text-center text-slate-400">暂无客户数据</div>
+          ) : items.map((c, rowIdx) => (
+            <article key={c.id} className={`rounded-md border p-3 min-w-0 ${checkedIds.includes(c.id) ? 'border-brand-300 bg-brand-50/80' : 'border-slate-200 bg-white'}`}>
+              <div className="flex items-start gap-2">
+                <input type="checkbox" checked={checkedIds.includes(c.id)} onChange={() => setCheckedIds((previous) => toggleRowSelection(previous, c.id))} aria-label={`选择客户 ${c.name}`} className="mt-1 w-5 h-5 shrink-0 accent-brand-500" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="font-semibold text-sm text-slate-800 break-words">{c.name}{c.isDefaultWalkIn && <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-500">默认散客</span>}</h3>
+                    <span className="shrink-0 text-xs text-slate-400">{(page - 1) * pageSize + rowIdx + 1}</span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                    {visibleColumns.filter((col) => col.key !== 'name').map((col) => {
+                      const values: Record<string, React.ReactNode> = {
+                        contact: c.contact || '-', phone: c.phone || '-', address: c.address || '-',
+                        paymentTerms: c.paymentTerms?.trim() || '未设置',
+                        creditLimit: c.creditLimit > 0 ? `¥${fmtMoney(c.creditLimit)}` : '未设置',
+                        debtBalance: <span className={c.debtBalance > 0 ? 'font-bold text-red-600' : 'font-bold text-emerald-600'}>¥{fmtMoney(c.debtBalance)}</span>,
+                        remark: c.remark || '-',
+                      };
+                      return <div key={col.key} className="min-w-0"><dt className="text-slate-500">{col.label}</dt><dd className="mt-0.5 text-slate-800 break-words">{values[col.key] ?? '-'}</dd></div>;
+                    })}
+                  </div>
+                  <div className="mt-3 pt-2 border-t border-slate-100 grid grid-cols-2 gap-1">
+                    <button type="button" onClick={() => openCustomerView(c)} className="min-h-11 px-2 text-slate-700 hover:text-brand-600 inline-flex items-center justify-center gap-1"><Eye className="w-4 h-4" />查看</button>
+                    <button type="button" onClick={() => openCollect(c)} className="min-h-11 px-2 text-brand-600 inline-flex items-center justify-center gap-1"><Wallet className="w-4 h-4" />收款核销</button>
+                    <button type="button" onClick={() => loadStatement(c)} className="min-h-11 px-2 text-slate-700 inline-flex items-center justify-center gap-1"><FileSpreadsheet className="w-4 h-4" />欠款对账单</button>
+                    <button type="button" onClick={() => setEditCustomer({ id: c.id, name: c.name, contact: c.contact || '', phone: c.phone || '', address: c.address || '', creditLimit: String(c.creditLimit ?? 0), paymentTerms: c.paymentTerms || '', remark: c.remark || '' })} className="min-h-11 px-2 text-brand-600 inline-flex items-center justify-center gap-1"><Edit2 className="w-4 h-4" />编辑</button>
+                    {!c.isDefaultWalkIn && !c.isDefaultWholesale && <button type="button" onClick={() => handleDeleteCustomer(c)} className="min-h-11 px-2 text-red-500 inline-flex items-center justify-center gap-1"><Trash2 className="w-4 h-4" />删除</button>}
+                  </div>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+        <div className="hidden sm:block overflow-x-auto">
+        <table className="w-full text-left border-collapse text-xs table-fixed min-w-full">
+          <thead className="bg-[#f2f5f9] text-slate-600 sticky top-0 z-10 border-b border-slate-200">
+            <tr className="divide-x divide-slate-300/80">
+              <th className="py-2 px-1 w-16 text-center">
+                <div className="inline-flex items-center justify-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    onChange={() => setCheckedIds((previous) => togglePageSelection(previous, currentPageIds))}
+                    disabled={loading || items.length === 0}
+                    aria-label="全选当前页客户"
+                    title="全选/取消当前页客户"
+                    className="accent-brand-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowColModal(true)}
+                    title="自定义列显示与顺序"
+                    className="inline-flex items-center justify-center p-1 rounded-sm text-slate-500 hover:text-brand-600 hover:bg-slate-200/70"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </th>
+              {visibleColumns.map((col, idx) => {
+                const nextCol = visibleColumns[idx + 1];
+                const sortKey = CUSTOMER_SORT_KEYS[col.key];
+                const style = { width: `${col.widthPx}px`, minWidth: `${col.minWidthPx ?? 60}px` };
+                const alignClass = col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left';
+                const resizeHandle = nextCol && (
+                  <span role="separator" onMouseDown={(e) => startAdjacentColumnResize(e, col.key, nextCol.key, columns, updateColumns)} title="拖动调整列宽" className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-400/60" />
+                );
+                return sortKey ? (
+                  <SortableColumnHeader key={col.key} label={col.label} sortKey={sortKey} activeSortKey={sort.key} direction={sort.direction} onSort={handleSort} align={col.align || 'left'} dataColKey={col.key} cssStyle={style} className={`py-2 px-2.5 ${alignClass}`}>
+                    {resizeHandle}
+                  </SortableColumnHeader>
+                ) : (
+                  <CspStyled as="th" key={col.key} data-col-key={col.key} cssStyle={style} className={`py-2 px-2.5 relative select-none truncate ${alignClass}`}>
+                    <span>{col.label}</span>
+                    {resizeHandle}
+                  </CspStyled>
+                );
+              })}
+              <th className="py-2 px-3 w-[250px] text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {loading ? (
+              <tr>
+                <td colSpan={visibleColumns.length + 2} className="py-10 text-center text-slate-400">
+                  正在加载客户档案...
+                </td>
+              </tr>
+            ) : items.length === 0 ? (
+              <tr>
+                <td colSpan={visibleColumns.length + 2} className="py-10 text-center text-slate-400">
+                  暂无客户数据
+                </td>
+              </tr>
+            ) : (
+              items.map((c, rowIdx) => (
+                <tr key={c.id} className={checkedIds.includes(c.id) ? 'bg-brand-50/80' : 'hover:bg-brand-50/40'}>
+                  <td className="py-2.5 px-1 text-center text-slate-400 font-mono">
+                    <div className="inline-flex items-center justify-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={checkedIds.includes(c.id)}
+                        onChange={() => setCheckedIds((previous) => toggleRowSelection(previous, c.id))}
+                        aria-label={`选择客户 ${c.name}`}
+                        className="accent-brand-500"
+                      />
+                      {(page - 1) * pageSize + rowIdx + 1}
+                    </div>
+                  </td>
+                  {visibleColumns.map((col) => {
+                    switch (col.key) {
+                      case 'name':
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 font-medium text-slate-800 truncate" title={c.name}>
+                            <span>{c.name}</span>
+                            {c.isDefaultWalkIn && (
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-500">
+                                默认散客
+                              </span>
+                            )}
+                          </td>
+                        );
+                      case 'contact':
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 text-slate-600 truncate" title={c.contact || ''}>
+                            {c.contact || '-'}
+                          </td>
+                        );
+                      case 'phone':
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 text-slate-600 font-mono truncate" title={c.phone || ''}>
+                            {c.phone || '-'}
+                          </td>
+                        );
+                      case 'address':
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 text-slate-500 truncate" title={c.address || ''}>
+                            {c.address || '-'}
+                          </td>
+                        );
+                      case 'paymentTerms':
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 text-slate-600 truncate">
+                            {c.paymentTerms && c.paymentTerms.trim() ? (
+                              <span>{c.paymentTerms}</span>
+                            ) : (
+                              <span className="text-slate-400">未设置</span>
+                            )}
+                          </td>
+                        );
+                      case 'creditLimit':
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 text-right font-mono text-slate-600 truncate">
+                            {c.creditLimit > 0 ? (
+                              `¥${fmtMoney(c.creditLimit)}`
+                            ) : (
+                              <span className="text-slate-400">未设置</span>
+                            )}
+                          </td>
+                        );
+                      case 'debtBalance':
+                        return (
+                          <td
+                            key={col.key}
+                            className={`py-2.5 px-2.5 text-right font-mono font-bold truncate ${
+                              c.debtBalance > 0 ? 'text-red-600' : 'text-emerald-600'
+                            }`}
+                          >
+                            ¥{fmtMoney(c.debtBalance)}
+                          </td>
+                        );
+                      case 'remark':
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 text-slate-500 truncate" title={c.remark || ''}>
+                            {c.remark || '-'}
+                          </td>
+                        );
+                      default:
+                        return (
+                          <td key={col.key} className="py-2.5 px-2.5 text-slate-400">
+                            -
+                          </td>
+                        );
+                    }
+                  })}
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-2.5">
+                    <button
+                      type="button"
+                      onClick={() => openCustomerView(c)}
+                      className="text-slate-700 hover:text-brand-600 hover:underline inline-flex items-center gap-0.5"
+                      aria-label={`查看客户 ${c.name} 详情`}
+                    >
+                      <Eye className="w-3.5 h-3.5" /> 查看
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openCollect(c)}
+                      className="text-brand-600 hover:underline inline-flex items-center gap-0.5"
+                    >
+                      <Wallet className="w-3.5 h-3.5" /> 收款核销
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => loadStatement(c)}
+                      className="text-slate-700 hover:text-brand-600 hover:underline inline-flex items-center gap-0.5"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" /> 欠款对账单
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditCustomer({
+                          id: c.id,
+                          name: c.name,
+                          contact: c.contact || '',
+                          phone: c.phone || '',
+                          address: c.address || '',
+                          creditLimit: String(c.creditLimit ?? 0),
+                          paymentTerms: c.paymentTerms || '',
+                          remark: c.remark || '',
+                        })
+                      }
+                      className="text-brand-600 hover:underline inline-flex items-center gap-0.5"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" /> 编辑
+                    </button>
+                    {!c.isDefaultWalkIn && !c.isDefaultWholesale && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomer(c)}
+                        className="text-red-500 hover:underline inline-flex items-center gap-0.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> 删除
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+        </div>
+      </div>
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        totalPages={totalPages}
+        onPageChange={setPage}
+        onPageSizeChange={(s) => {
+          setPageSize(s);
+          setPage(1);
+        }}
+      />
+
+      {/* 新建客户弹窗 */}
+      {showNew && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateCustomer} className="bg-white rounded-lg shadow-xl w-full max-w-md p-4 space-y-3 text-xs">
+            <h3 className="font-semibold text-sm">新增客户档案</h3>
+            <input required placeholder="客户名称*" value={newForm.name} onChange={(e) => setNewForm({ ...newForm, name: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+            <div className="grid grid-cols-2 gap-2">
+              <input placeholder="联系人" value={newForm.contact} onChange={(e) => setNewForm({ ...newForm, contact: e.target.value })} className="h-8 px-2.5 border rounded-sm" />
+              <input placeholder="联系电话" value={newForm.phone} onChange={(e) => setNewForm({ ...newForm, phone: e.target.value })} className="h-8 px-2.5 border rounded-sm" />
+            </div>
+            <input placeholder="收货地址" value={newForm.address} onChange={(e) => setNewForm({ ...newForm, address: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-slate-500">授信额度 (0=不限)</span>
+                <input type="number" value={newForm.creditLimit} onChange={(e) => setNewForm({ ...newForm, creditLimit: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-500">期初欠款（负数为预收，自动生成期初欠款单）</span>
+                <input type="number" value={newForm.debtBalance} onChange={(e) => setNewForm({ ...newForm, debtBalance: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-slate-500">自定义账期（留空则使用默认账期：{defaultTerms}）</span>
+              <input placeholder={`留空默认：${defaultTerms}`} value={newForm.paymentTerms} onChange={(e) => setNewForm({ ...newForm, paymentTerms: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowNew(false)} className="px-3 py-1.5 border rounded-sm">取消</button>
+              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm">保存</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 收款核销弹窗 */}
+      {collectTarget && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form onSubmit={submitCollect} className="bg-white rounded-lg shadow-xl w-full max-w-lg p-4 space-y-3 text-xs">
+            <div className="flex justify-between items-center border-b pb-2">
+              <h3 className="font-semibold text-sm">客户收款核销 · {collectTarget.name}</h3>
+              <button type="button" onClick={() => setCollectTarget(null)}><X className="w-4 h-4" /></button>
+            </div>
+            <div className="bg-red-50 text-red-700 px-3 py-2 rounded-sm">
+              当前累计欠款：<b>¥{fmtMoney(collectTarget.debtBalance)}</b>
+            </div>
+            {unpaidOrders.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-slate-600 font-medium">勾选要优先核销的欠款单（不勾选则按日期先后自动核销）：</div>
+                <div className="max-h-40 overflow-auto border rounded-sm divide-y">
+                  {unpaidOrders.map((o) => (
+                    <label key={o.id} className="flex items-center justify-between px-2.5 py-1.5 hover:bg-slate-50 cursor-pointer">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedOrderIds.includes(o.id)}
+                          onChange={(e) =>
+                            setSelectedOrderIds((prev) =>
+                              e.target.checked ? [...prev, o.id] : prev.filter((id) => id !== o.id)
+                            )
+                          }
+                          className="accent-brand-500"
+                        />
+                        <span className="font-mono text-brand-600">{o.orderNo}</span>
+                        <span className="text-slate-400">{o.orderDate.slice(0, 10)}</span>
+                      </span>
+                      <span className="font-mono text-red-600 font-semibold">待收 ¥{fmtMoney(o.unpaidAmount)}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-slate-600">本次实收金额*</span>
+                <input required type="number" step="any" value={collectAmount} onChange={(e) => setCollectAmount(e.target.value)} className="w-full h-8 px-2 border rounded-sm font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600">收款账户*</span>
+                <select value={collectAccountId} onChange={(e) => setCollectAccountId(e.target.value)} className="w-full h-8 px-2 border rounded-sm bg-white">
+                  {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </label>
+            </div>
+            <input placeholder="收款备注（如微信转账截图核对）" value={collectRemark} onChange={(e) => setCollectRemark(e.target.value)} className="w-full h-8 px-2 border rounded-sm" />
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCollectTarget(null)} className="px-3 py-1.5 border rounded-sm">取消</button>
+              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium">确认收款并核销</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 客户欠款对账单弹窗（支持打印） */}
+      {statementCustomer && stmtData && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-2.5 bg-slate-800 text-white flex flex-wrap items-center justify-between gap-2 text-xs no-print">
+              <span className="font-semibold">客户欠款对账单 · {statementCustomer.name}</span>
+              <div className="flex items-center gap-2">
+                <input type="date" value={stmtStart} onChange={(e) => setStmtStart(e.target.value)} className="h-7 px-1.5 rounded-sm text-slate-900" />
+                <span>至</span>
+                <input type="date" value={stmtEnd} onChange={(e) => setStmtEnd(e.target.value)} className="h-7 px-1.5 rounded-sm text-slate-900" />
+                <button type="button" onClick={() => loadStatement(statementCustomer, stmtStart, stmtEnd)} className="px-2.5 py-1 bg-brand-500 rounded-sm">查询</button>
+                <button type="button" onClick={async () => { if (stmtPrintRef.current && statementCustomer) { await exportOrShareHdPng(stmtPrintRef.current, `对账单_${statementCustomer.name}_${stmtStart}_${stmtEnd}.png`, `客户对账单 ${statementCustomer.name}`); } }} className="px-2.5 py-1 bg-brand-500 rounded-sm flex items-center gap-1"><Share2 className="w-3.5 h-3.5" /> 高清图片发微信</button>
+                <button type="button" onClick={() => window.print()} className="px-2.5 py-1 bg-emerald-600 rounded-sm flex items-center gap-1">
+                  <Printer className="w-3.5 h-3.5" /> 打印
+                </button>
+                <button type="button" onClick={() => setStatementCustomer(null)}><X className="w-4 h-4" /></button>
+              </div>
+            </div>
+            <div ref={stmtPrintRef} id="erp-print-area" className="flex-1 overflow-auto p-6 space-y-4 text-xs bg-white">
+              <div className="text-center border-b pb-3">
+                <h2 className="text-lg font-bold">{stmtData.shop.shopName} · 客户往来对账单</h2>
+                <div className="text-slate-500 mt-1">
+                  对账客户：<b>{statementCustomer.name}</b> | 周期：{stmtStart} 至 {stmtEnd}
+                </div>
+              </div>
+              <div className="grid grid-cols-4 gap-2 bg-slate-50 p-3 rounded-sm border text-center">
+                <div><div className="text-slate-500">本期销售</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtData.summary.periodSales)}</div></div>
+                <div><div className="text-slate-500">本期退货</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtData.summary.periodReturns)}</div></div>
+                <div><div className="text-slate-500">本期收款</div><div className="font-mono font-bold text-sm text-emerald-600">¥{fmtMoney(stmtData.summary.periodReceived)}</div></div>
+                <div><div className="text-slate-500">当前累计欠款</div><div className="font-mono font-bold text-sm text-red-600">¥{fmtMoney(stmtData.summary.currentDebtBalance)}</div></div>
+              </div>
+              <table className="w-full border-collapse border text-xs">
+                <thead className="bg-slate-100">
+                  <tr>
+                    <th className="border py-1.5 px-2">日期</th>
+                    <th className="border py-1.5 px-2">单号</th>
+                    <th className="border py-1.5 px-2">类型</th>
+                    <th className="border py-1.5 px-2 text-right">应收</th>
+                    <th className="border py-1.5 px-2 text-right">实收</th>
+                    <th className="border py-1.5 px-2 text-right">待收</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stmtData.orders.map((o) => (
+                    <tr key={o.id}>
+                      <td className="border py-1 px-2">{o.orderDate.slice(0, 10)}</td>
+                      <td className="border py-1 px-2 font-mono">{o.orderNo}</td>
+                      <td className="border py-1 px-2">{o.orderType === 'RETURN' ? '退货' : '销售'}</td>
+                      <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
+                      <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivedAmount)}</td>
+                      <td className="border py-1 px-2 text-right font-mono text-red-600">{fmtMoney(o.unpaidAmount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showImport && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form onSubmit={handleImportCustomers} className="bg-white rounded-lg shadow-2xl w-full max-w-md overflow-hidden text-xs">
+            <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
+              <span className="font-semibold text-sm">批量导入客户 (.xlsx)</span>
+              <button type="button" onClick={() => setShowImport(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="bg-brand-50 border border-brand-200 text-brand-800 rounded-sm p-3 leading-5">
+                <div>请按标准模板填写（也兼容《客户导入模板-v1.6.xlsx》和本系统导出的客户表）。「期初欠款」只对新建客户生效，会生成一张期初欠款单；已存在客户的欠款不会改动。选「更新」时只改表里填了值的单元格。任何一行有错，整份表格都不导入，并提示出错行号。</div>
+                <div className="mt-1">
+                  {/* This API endpoint returns an XLSX workbook; keep native download navigation. */}
+                  {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+                  <a href="/api/customers/import?template=1" className="text-brand-600 font-semibold underline">下载标准客户导入模板 (.xlsx)</a>
+                </div>
+              </div>
+              <input type="file" accept=".xlsx" required onChange={(e) => setImportFile(e.target.files?.[0] || null)} className="w-full p-2 border border-dashed border-slate-300 rounded-sm bg-slate-50" />
+              <div className="flex gap-4">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="radio" name="cImportMode" checked={importMode === 'skip'} onChange={() => setImportMode('skip')} className="accent-brand-500" />
+                  <span>跳过已存在客户</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="radio" name="cImportMode" checked={importMode === 'update'} onChange={() => setImportMode('update')} className="accent-brand-500" />
+                  <span>覆盖更新联系信息与地址</span>
+                </label>
+              </div>
+              {importResult && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-sm font-medium">
+                  导入完成！新增 {importResult.created} 家，更新 {importResult.updated} 家，跳过 {importResult.skipped} 家。
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button type="button" onClick={() => setShowImport(false)} className="px-4 py-1.5 border rounded-sm">关闭</button>
+                <button type="submit" disabled={!importFile || importing} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
+                  {importing ? '正在导入...' : '开始导入'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editCustomer && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveEditCustomer} className="bg-white rounded-lg shadow-xl w-full max-w-md p-4 space-y-3 text-xs">
+            <h3 className="font-semibold text-sm">编辑客户档案</h3>
+            <label className="block space-y-1">
+              <span className="text-slate-600">客户名称*</span>
+              <input required value={editCustomer.name} onChange={(e) => setEditCustomer({ ...editCustomer, name: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-slate-600">联系人</span>
+                <input value={editCustomer.contact} onChange={(e) => setEditCustomer({ ...editCustomer, contact: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600">联系电话</span>
+                <input value={editCustomer.phone} onChange={(e) => setEditCustomer({ ...editCustomer, phone: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-slate-600">收货地址</span>
+              <input value={editCustomer.address} onChange={(e) => setEditCustomer({ ...editCustomer, address: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="space-y-1">
+                <span className="text-slate-600">授信额度 (0=不限)</span>
+                <input type="number" value={editCustomer.creditLimit} onChange={(e) => setEditCustomer({ ...editCustomer, creditLimit: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-600">自定义账期（留空用默认）</span>
+                <input placeholder={`默认：${defaultTerms}`} value={editCustomer.paymentTerms} onChange={(e) => setEditCustomer({ ...editCustomer, paymentTerms: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-slate-600">备注</span>
+              <input value={editCustomer.remark} onChange={(e) => setEditCustomer({ ...editCustomer, remark: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditCustomer(null)} className="px-3 py-1.5 border rounded-sm">取消</button>
+              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium">保存修改</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {(viewCustomerLoading || viewCustomerError || viewCustomer) && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="customer-view-title">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden text-xs">
+            <div className="px-4 py-3 border-b flex items-center justify-between">
+              <h3 id="customer-view-title" className="font-semibold text-sm">客户详情{viewCustomer?.name ? ` · ${viewCustomer.name}` : ''}</h3>
+              <button type="button" onClick={() => { setViewCustomer(null); setViewCustomerError(''); }} aria-label="关闭客户详情"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-4 overflow-auto space-y-4">
+              {viewCustomerLoading ? <div className="py-8 text-center text-slate-400">正在加载客户详情...</div> : viewCustomerError ? <div role="alert" className="py-6 text-center text-red-600">{viewCustomerError}</div> : viewCustomer && <>
+                <section>
+                  <h4 className="font-semibold text-slate-700 mb-2">客户档案</h4>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {([
+                      ['客户名称', viewCustomer.name], ['联系人', viewCustomer.contact], ['联系电话', viewCustomer.phone], ['收货地址', viewCustomer.address],
+                      ['账期', viewCustomer.paymentTerms], ['授信额度', Number(viewCustomer.creditLimit) > 0 ? `¥${fmtMoney(viewCustomer.creditLimit)}` : '未设置（不限）'],
+                      ['当前累计欠款', `¥${fmtMoney(viewCustomer.debtBalance)}`], ['客户状态', viewCustomer.isActive === false ? '停用' : '正常'],
+                      ['客户类型', viewCustomer.isDefaultWalkIn ? '默认散客' : viewCustomer.isDefaultWholesale ? '默认批发客户' : '普通客户'], ['备注', viewCustomer.remark],
+                    ] as Array<[string, unknown]>).map(([label, value]) => <div key={label} className="rounded-sm bg-slate-50 px-3 py-2"><dt className="text-slate-500 mb-1">{label}</dt><dd className="text-slate-800 whitespace-pre-wrap break-words">{value == null || value === '' ? '—' : String(value)}</dd></div>)}
+                  </dl>
+                </section>
+                <section>
+                  <h4 className="font-semibold text-slate-700 mb-2">客户专属商品价格（{viewCustomer.customerPrices?.length || 0}）</h4>
+                  {viewCustomer.customerPrices?.length ? <div className="overflow-auto border rounded-sm"><table className="w-full text-left"><thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-1.5">商品</th><th className="px-2 py-1.5">规格</th><th className="px-2 py-1.5">编码</th><th className="px-2 py-1.5 text-right">专属价格</th><th className="px-2 py-1.5 text-right">最近折扣</th></tr></thead><tbody className="divide-y">{viewCustomer.customerPrices.map((price) => <tr key={price.id}><td className="px-2 py-1.5">{price.product?.name || '—'}</td><td className="px-2 py-1.5">{price.product?.spec || '—'}</td><td className="px-2 py-1.5">{price.product?.skuCode || '—'}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(price.customPrice)}</td><td className="px-2 py-1.5 text-right">{fmtMoney(price.lastDiscount)}%</td></tr>)}</tbody></table></div> : <p className="text-slate-400">暂无客户专属商品价格</p>}
+                </section>
+                <section>
+                  <h4 className="font-semibold text-slate-700 mb-2">未结销售单（{viewCustomer.unpaidOrders?.length || 0}）</h4>
+                  {viewCustomer.unpaidOrders?.length ? <div className="overflow-auto border rounded-sm"><table className="w-full text-left"><thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-1.5">日期</th><th className="px-2 py-1.5">单号</th><th className="px-2 py-1.5 text-right">应收</th><th className="px-2 py-1.5 text-right">已收</th><th className="px-2 py-1.5 text-right">待收</th><th className="px-2 py-1.5">备注</th></tr></thead><tbody className="divide-y">{viewCustomer.unpaidOrders.map((order) => <tr key={order.id}><td className="px-2 py-1.5">{order.orderDate ? String(order.orderDate).slice(0, 10) : '—'}</td><td className="px-2 py-1.5 font-mono">{order.orderNo}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivableAmount)}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivedAmount)}</td><td className="px-2 py-1.5 text-right text-red-600">¥{fmtMoney(order.unpaidAmount)}</td><td className="px-2 py-1.5">{order.remark || '—'}</td></tr>)}</tbody></table></div> : <p className="text-slate-400">暂无未结销售单</p>}
+                </section>
+              </>}
+            </div>
+            <div className="border-t px-4 py-2.5 flex justify-end"><button type="button" onClick={() => { setViewCustomer(null); setViewCustomerError(''); }} className="px-4 py-1.5 border rounded-sm hover:bg-slate-50">关闭</button></div>
+          </div>
+        </div>
+      )}
+
+      <ColumnConfigModal
+        open={showColModal}
+        title="自定义客户列表列显示与顺序"
+        columns={columns}
+        onChange={(next) => updateColumns(next, true)}
+        onReset={() => updateColumns(DEFAULT_CUSTOMER_COLUMNS.map((c) => ({ ...c })), true)}
+        onClose={() => setShowColModal(false)}
+      />
+    </div>
+  );
+}

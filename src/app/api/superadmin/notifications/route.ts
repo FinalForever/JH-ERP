@@ -1,0 +1,36 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
+import { getClientIp, requireSuperAdmin } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { parseNotificationConfigPatch, serializeNotificationConfig, validateWebhookDns, type StoredNotificationConfig } from '@/lib/notifications';
+
+export async function GET() {
+  const auth = await requireSuperAdmin();
+  if (auth.error) return auth.error;
+  const row = await publicPrisma.platformSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
+  return NextResponse.json({ config: serializeNotificationConfig(row as unknown as StoredNotificationConfig, 'platform') });
+}
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireSuperAdmin();
+  if (auth.error) return auth.error;
+  const body = await req.json().catch(() => null);
+  const current = await publicPrisma.platformSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
+  const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'platform');
+  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  const effectiveWebhook = parsed.data.notificationWebhookUrl === undefined ? current.notificationWebhookUrl : parsed.data.notificationWebhookUrl;
+  if ((parsed.data.notificationWebhookUrl !== undefined || parsed.data.notificationWebhookEnabled === true) && effectiveWebhook) {
+    const dnsError = await validateWebhookDns(effectiveWebhook);
+    if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
+  }
+  const update = { ...parsed.data } as Record<string, unknown>;
+  if (update.notificationEvents) update.notificationEvents = update.notificationEvents as Prisma.InputJsonValue;
+  const saved = await publicPrisma.platformSetting.update({ where: { id: 1 }, data: update as Prisma.PlatformSettingUpdateInput });
+  enterTenantSchema('public');
+  await writeAuditLog({
+    username: auth.user.username, action: 'PLATFORM_NOTIFICATION_SETTINGS_UPDATE', entityType: 'PlatformSetting', entityId: '1',
+    ipAddress: getClientIp(req), summary: '超级管理员更新平台通知渠道、事件或模板配置（未记录凭据）',
+  });
+  return NextResponse.json({ config: serializeNotificationConfig(saved as unknown as StoredNotificationConfig, 'platform') });
+}

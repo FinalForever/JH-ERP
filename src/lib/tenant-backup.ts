@@ -1,0 +1,671 @@
+import crypto from 'crypto';
+import { createWriteStream } from 'fs';
+import fs from 'fs/promises';
+import path from 'path';
+import { pipeline } from 'stream/promises';
+import { createGzip, gunzipSync } from 'zlib';
+import { Prisma } from '@/generated/prisma/client';
+import { deriveSubKey } from '@/lib/crypto-field';
+import { getPrismaForSchema, isValidTenantSchema, publicPrisma } from '@/lib/prisma';
+import { getFallbackUploadDir, getUploadDir, isSafeUploadFilename } from '@/lib/upload';
+import { invalidateSearchCache } from '@/lib/search-cache';
+
+/**
+ * v1.52：账套（租户 Schema）级全量备份与恢复，只有平台超级管理员可见可用。
+ *
+ * - 备份内容：该账套 Schema 内除审计日志/登录锁定/平台级表以外的全部表（含员工账号与角色），
+ *   以数据库原值保存（加密字段仍是密文），加上该账套的全部附件。
+ * - 备份文件：gzip 后用 AES-256-GCM 加密（密钥由 DATA_ENCRYPTION_KEY/JWT_SECRET 派生），带完整性校验。
+ * - 附件按文件名去重存放在 <备份目录>/<schema>/files/，多份备份共用；删除备份后清理无人引用的附件。
+ * - 只有 AUTO（定时）备份按份数轮换；初始化前/恢复前/导入前/删除前/手动备份不会被自动删除。
+ */
+
+export type TenantBackupKind = 'AUTO' | 'MANUAL' | 'PRE_INIT' | 'PRE_IMPORT' | 'PRE_RESTORE' | 'PRE_DELETE';
+
+export const TENANT_BACKUP_KIND_LABELS: Record<TenantBackupKind, string> = {
+  AUTO: '定时备份',
+  MANUAL: '手动备份',
+  PRE_INIT: '初始化前自动备份',
+  PRE_IMPORT: '导入恢复前自动备份',
+  PRE_RESTORE: '超管恢复前自动备份',
+  PRE_DELETE: '删除账套前最终备份',
+};
+
+/** 不进入账套备份、恢复时也不触碰的表：审计与登录锁定保持连续，平台级表只属于平台 */
+export const TENANT_BACKUP_EXCLUDED_TABLES = new Set([
+  'audit_logs',
+  'login_attempts',
+  'tenants',
+  'platform_settings',
+  'platform_admins',
+  'encryption_key_bindings',
+  'registration_invites',
+  'tenant_backup_policies',
+  'tenant_backups',
+  '_prisma_migrations',
+]);
+
+const MAGIC = Buffer.from('JHTBAK01', 'ascii');
+const PAGE_SIZE = 2000;
+const TX_TIMEOUT_MS = 30 * 60 * 1000;
+
+export const POLICY_LIMITS = { minIntervalHours: 1, maxIntervalHours: 24 * 30, minKeep: 1, maxKeep: 100 };
+
+/** 备注与审计里的时间统一按北京时间显示 */
+export function formatBackupTime(d: Date): string {
+  return d.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+}
+
+export function getTenantBackupRoot(): string {
+  return process.env.TENANT_BACKUP_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), 'tenant-backups');
+}
+
+function assertSchema(schema: string): void {
+  if (schema !== 'public' && !isValidTenantSchema(schema)) throw new Error('无效的账套数据库空间');
+}
+
+function qi(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+function schemaDir(schema: string): string {
+  assertSchema(schema);
+  return path.join(getTenantBackupRoot(), schema);
+}
+
+function backupFilePath(schema: string, fileName: string): string {
+  if (!/^[a-z0-9]+\.jhbak$/.test(fileName)) throw new Error('无效的备份文件名');
+  return path.join(schemaDir(schema), fileName);
+}
+
+function manifestPath(schema: string, fileName: string): string {
+  return backupFilePath(schema, fileName).replace(/\.jhbak$/, '.files.json');
+}
+
+function attachmentStoreDir(schema: string): string {
+  return path.join(schemaDir(schema), 'files');
+}
+
+// ---------- 同一账套的备份/恢复串行执行 ----------
+const schemaLocks = new Map<string, Promise<unknown>>();
+
+export async function withTenantBackupLock<T>(schema: string, fn: () => Promise<T>): Promise<T> {
+  const prev = schemaLocks.get(schema) || Promise.resolve();
+  const run = prev.catch(() => undefined).then(fn);
+  const tail = run.catch(() => undefined);
+  schemaLocks.set(schema, tail);
+  try {
+    return await run;
+  } finally {
+    if (schemaLocks.get(schema) === tail) schemaLocks.delete(schema);
+  }
+}
+
+// ---------- 数据库结构读取 ----------
+type Db = Prisma.TransactionClient | typeof publicPrisma;
+
+async function listTables(db: Db, schema: string): Promise<string[]> {
+  const rows = await db.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = $1 AND c.relkind IN ('r', 'p') ORDER BY c.relname`,
+    schema,
+  );
+  return rows.map((r) => r.name);
+}
+
+async function listColumns(db: Db, schema: string, table: string): Promise<string[]> {
+  const rows = await db.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT column_name AS name FROM information_schema.columns
+      WHERE table_schema = $1 AND table_name = $2 AND is_generated = 'NEVER' ORDER BY ordinal_position`,
+    schema,
+    table,
+  );
+  return rows.map((r) => r.name);
+}
+
+async function listPrimaryKey(db: Db, schema: string, table: string): Promise<string[]> {
+  const rows = await db.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT a.attname AS name FROM pg_index i
+       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+      WHERE i.indrelid = ($1 || '.' || $2)::regclass AND i.indisprimary`,
+    qi(schema),
+    qi(table),
+  );
+  return rows.map((r) => r.name);
+}
+
+async function listForeignKeys(db: Db, schema: string): Promise<Array<{ child: string; parent: string }>> {
+  return db.$queryRawUnsafe<Array<{ child: string; parent: string }>>(
+    `SELECT src.relname AS child, tgt.relname AS parent FROM pg_constraint c
+       JOIN pg_class src ON src.oid = c.conrelid
+       JOIN pg_class tgt ON tgt.oid = c.confrelid
+       JOIN pg_namespace n ON n.oid = src.relnamespace
+       JOIN pg_namespace tn ON tn.oid = tgt.relnamespace
+      WHERE c.contype = 'f' AND n.nspname = $1 AND tn.nspname = $1`,
+    schema,
+  );
+}
+
+/** 父表在前的拓扑顺序（忽略自引用） */
+export function topoSortTables(tables: string[], fks: Array<{ child: string; parent: string }>): string[] {
+  const set = new Set(tables);
+  const indeg = new Map(tables.map((t) => [t, 0]));
+  const children = new Map<string, string[]>(tables.map((t) => [t, []]));
+  for (const { child, parent } of fks) {
+    if (child === parent || !set.has(child) || !set.has(parent)) continue;
+    children.get(parent)!.push(child);
+    indeg.set(child, (indeg.get(child) || 0) + 1);
+  }
+  const queue = tables.filter((t) => indeg.get(t) === 0).sort();
+  const out: string[] = [];
+  while (queue.length) {
+    const t = queue.shift()!;
+    out.push(t);
+    for (const c of children.get(t) || []) {
+      indeg.set(c, (indeg.get(c) || 0) - 1);
+      if (indeg.get(c) === 0) queue.push(c);
+    }
+  }
+  // 存在环时把剩余表按名字追加（当前库结构无环）
+  for (const t of tables) if (!out.includes(t)) out.push(t);
+  return out;
+}
+
+/** 被排除表（审计日志等）引用的表及其上游：恢复时只能按主键覆盖，不能整表清空 */
+export function computeUpsertTables(
+  restoreTables: string[],
+  fks: Array<{ child: string; parent: string }>,
+  excluded: Set<string> = TENANT_BACKUP_EXCLUDED_TABLES,
+): Set<string> {
+  const restoreSet = new Set(restoreTables);
+  const result = new Set<string>();
+  const stack: string[] = [];
+  for (const { child, parent } of fks) {
+    if (excluded.has(child) && restoreSet.has(parent)) stack.push(parent);
+  }
+  while (stack.length) {
+    const t = stack.pop()!;
+    if (result.has(t)) continue;
+    result.add(t);
+    for (const { child, parent } of fks) {
+      if (child === t && parent !== t && restoreSet.has(parent)) stack.push(parent);
+    }
+  }
+  return result;
+}
+
+// ---------- 附件 ----------
+async function listTenantAttachments(schema: string): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  const dirs = [path.join(getUploadDir(), schema), path.join(getFallbackUploadDir(), schema)];
+  if (schema === 'public') dirs.push(getUploadDir(), getFallbackUploadDir());
+  for (const dir of dirs) {
+    let names: string[] = [];
+    try {
+      names = await fs.readdir(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!isSafeUploadFilename(name) || found.has(name)) continue;
+      const full = path.join(dir, name);
+      try {
+        if ((await fs.stat(full)).isFile()) found.set(name, full);
+      } catch {
+        // 文件在扫描期间被删除，跳过
+      }
+    }
+  }
+  return found;
+}
+
+async function linkOrCopy(src: string, dst: string): Promise<void> {
+  try {
+    await fs.access(dst);
+    return;
+  } catch {
+    // 目标不存在，继续
+  }
+  try {
+    await fs.link(src, dst);
+  } catch {
+    await fs.copyFile(src, dst);
+  }
+}
+
+// ---------- 加密文件 ----------
+function backupKey(): Buffer {
+  return deriveSubKey('tenant-backup-v1');
+}
+
+function decryptBackupBuffer(buf: Buffer): string {
+  if (buf.length < MAGIC.length + 12 + 16 || !buf.subarray(0, MAGIC.length).equals(MAGIC)) {
+    throw new Error('备份文件格式不正确');
+  }
+  const iv = buf.subarray(MAGIC.length, MAGIC.length + 12);
+  const tag = buf.subarray(buf.length - 16);
+  const body = buf.subarray(MAGIC.length + 12, buf.length - 16);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', backupKey(), iv);
+  decipher.setAuthTag(tag);
+  let plain: Buffer;
+  try {
+    plain = Buffer.concat([decipher.update(body), decipher.final()]);
+  } catch {
+    throw new Error('备份文件校验失败：文件已损坏，或当前加密密钥与备份时不一致');
+  }
+  return gunzipSync(plain).toString('utf8');
+}
+
+export interface BackupMeta {
+  format: 'jh-erp-tenant-backup';
+  version: 1;
+  schemaName: string;
+  accountCode: string;
+  shopName: string;
+  createdAt: string;
+  tables: Array<{ name: string; rows: number; columns: string[] }>;
+  attachments: string[];
+}
+
+// ---------- 备份 ----------
+export interface TenantRef {
+  id: string | null;
+  schemaName: string;
+  accountCode: string;
+  shopName: string;
+}
+
+export async function createTenantBackup(
+  tenant: TenantRef,
+  opts: { kind: TenantBackupKind; createdBy: string; note?: string },
+) {
+  assertSchema(tenant.schemaName);
+  return withTenantBackupLock(tenant.schemaName, () => createTenantBackupUnlocked(tenant, opts));
+}
+
+async function createTenantBackupUnlocked(
+  tenant: TenantRef,
+  opts: { kind: TenantBackupKind; createdBy: string; note?: string },
+) {
+  const schema = tenant.schemaName;
+  const dir = schemaDir(schema);
+  await fs.mkdir(attachmentStoreDir(schema), { recursive: true, mode: 0o700 });
+
+  const id = crypto.randomBytes(12).toString('hex');
+  const fileName = `${Date.now().toString(36)}${id}.jhbak`;
+  const finalPath = backupFilePath(schema, fileName);
+  const tmpPath = `${finalPath}.tmp`;
+
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', backupKey(), iv);
+  const gzip = createGzip({ level: 6 });
+  await fs.writeFile(tmpPath, Buffer.concat([MAGIC, iv]), { mode: 0o600 });
+  const out = createWriteStream(tmpPath, { flags: 'a' });
+  const done = pipeline(gzip, cipher, out);
+
+  const write = (text: string) =>
+    new Promise<void>((resolve, reject) => {
+      const ok = gzip.write(text, (err) => (err ? reject(err) : undefined));
+      if (ok) resolve();
+      else gzip.once('drain', resolve);
+    });
+
+  const attachmentsMap = await listTenantAttachments(schema);
+  const attachments = [...attachmentsMap.keys()].sort();
+  const counts: Record<string, number> = {};
+  let rowCount = 0;
+
+  try {
+    await publicPrisma.$transaction(
+      async (tx) => {
+        const tables = (await listTables(tx, schema)).filter((t) => !TENANT_BACKUP_EXCLUDED_TABLES.has(t));
+        const tableMeta: BackupMeta['tables'] = [];
+        for (const t of tables) {
+          const [{ n }] = await tx.$queryRawUnsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${qi(schema)}.${qi(t)}`);
+          tableMeta.push({ name: t, rows: n, columns: await listColumns(tx, schema, t) });
+          counts[t] = n;
+          rowCount += n;
+        }
+        const meta: BackupMeta = {
+          format: 'jh-erp-tenant-backup',
+          version: 1,
+          schemaName: schema,
+          accountCode: tenant.accountCode,
+          shopName: tenant.shopName,
+          createdAt: new Date().toISOString(),
+          tables: tableMeta,
+          attachments,
+        };
+        await write(`M\t${JSON.stringify(meta)}\n`);
+        for (const t of tableMeta) {
+          for (let offset = 0; offset < t.rows; offset += PAGE_SIZE) {
+            const [{ j }] = await tx.$queryRawUnsafe<Array<{ j: string }>>(
+              `SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb)::text AS j
+                 FROM (SELECT * FROM ${qi(schema)}.${qi(t.name)} ORDER BY ctid LIMIT ${PAGE_SIZE} OFFSET ${offset}) x`,
+            );
+            await write(`D\t${t.name}\t${j}\n`);
+          }
+        }
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: TX_TIMEOUT_MS, maxWait: 60_000 },
+    );
+    gzip.end();
+    await done;
+    await fs.appendFile(tmpPath, cipher.getAuthTag());
+
+    for (const name of attachments) {
+      await linkOrCopy(attachmentsMap.get(name)!, path.join(attachmentStoreDir(schema), name));
+    }
+    await fs.writeFile(manifestPath(schema, fileName), JSON.stringify(attachments), { mode: 0o600 });
+    await fs.rename(tmpPath, finalPath);
+  } catch (err) {
+    gzip.destroy();
+    await done.catch(() => undefined);
+    await fs.unlink(tmpPath).catch(() => undefined);
+    await fs.unlink(manifestPath(schema, fileName)).catch(() => undefined);
+    throw err;
+  }
+
+  const stat = await fs.stat(finalPath);
+  void dir;
+  return publicPrisma.tenantBackup.create({
+    data: {
+      tenantId: tenant.id,
+      schemaName: schema,
+      accountCode: tenant.accountCode,
+      shopName: tenant.shopName,
+      kind: opts.kind,
+      fileName,
+      sizeBytes: BigInt(stat.size),
+      rowCount,
+      attachmentCount: attachments.length,
+      summary: {
+        products: counts.products || 0,
+        customers: counts.customers || 0,
+        suppliers: counts.suppliers || 0,
+        salesOrders: counts.sales_orders || 0,
+        purchaseOrders: counts.purchase_orders || 0,
+        users: counts.users || 0,
+      },
+      note: (opts.note || '').slice(0, 200),
+      createdBy: opts.createdBy,
+    },
+  });
+}
+
+/** 业务侧危险操作前调用：按 schema 找到账套登记信息并做一份保护性备份 */
+export async function createProtectiveBackupForSchema(schema: string, kind: TenantBackupKind, createdBy: string, note = '') {
+  const tenant = await publicPrisma.tenant.findFirst({ where: { schemaName: schema } });
+  return createTenantBackup(
+    {
+      id: tenant?.id ?? null,
+      schemaName: schema,
+      accountCode: tenant?.accountCode ?? schema,
+      shopName: tenant?.shopName ?? '',
+    },
+    { kind, createdBy, note },
+  );
+}
+
+// ---------- 删除与轮换 ----------
+async function garbageCollectAttachments(schema: string): Promise<void> {
+  const remaining = await publicPrisma.tenantBackup.findMany({ where: { schemaName: schema }, select: { fileName: true } });
+  const keep = new Set<string>();
+  for (const b of remaining) {
+    try {
+      const names = JSON.parse(await fs.readFile(manifestPath(schema, b.fileName), 'utf8')) as string[];
+      names.forEach((n) => keep.add(n));
+    } catch {
+      // 清单缺失时保守处理：不删除任何附件
+      return;
+    }
+  }
+  let files: string[] = [];
+  try {
+    files = await fs.readdir(attachmentStoreDir(schema));
+  } catch {
+    return;
+  }
+  for (const f of files) {
+    if (!keep.has(f) && isSafeUploadFilename(f)) await fs.unlink(path.join(attachmentStoreDir(schema), f)).catch(() => undefined);
+  }
+}
+
+export async function deleteTenantBackup(id: string): Promise<{ schemaName: string; fileName: string } | null> {
+  const backup = await publicPrisma.tenantBackup.findUnique({ where: { id } });
+  if (!backup) return null;
+  return withTenantBackupLock(backup.schemaName, async () => {
+    await publicPrisma.tenantBackup.delete({ where: { id } });
+    await fs.unlink(backupFilePath(backup.schemaName, backup.fileName)).catch(() => undefined);
+    await fs.unlink(manifestPath(backup.schemaName, backup.fileName)).catch(() => undefined);
+    await garbageCollectAttachments(backup.schemaName);
+    return { schemaName: backup.schemaName, fileName: backup.fileName };
+  });
+}
+
+/** 定时备份超过保留份数时，从最早的开始删除（只处理 AUTO） */
+export async function rotateAutoBackups(schema: string, keepCount: number): Promise<number> {
+  const autos = await publicPrisma.tenantBackup.findMany({
+    where: { schemaName: schema, kind: 'AUTO' },
+    orderBy: { createdAt: 'desc' },
+    select: { id: true },
+  });
+  const extra = autos.slice(Math.max(1, keepCount));
+  for (const b of extra) await deleteTenantBackup(b.id);
+  return extra.length;
+}
+
+// ---------- 恢复 ----------
+export async function readBackupContent(schema: string, fileName: string): Promise<{ meta: BackupMeta; chunks: Map<string, string[]> }> {
+  const text = decryptBackupBuffer(await fs.readFile(backupFilePath(schema, fileName)));
+  const lines = text.split('\n');
+  let meta: BackupMeta | null = null;
+  const chunks = new Map<string, string[]>();
+  for (const line of lines) {
+    if (!line) continue;
+    if (line.startsWith('M\t')) {
+      meta = JSON.parse(line.slice(2)) as BackupMeta;
+      continue;
+    }
+    if (line.startsWith('D\t')) {
+      const sep = line.indexOf('\t', 2);
+      const table = line.slice(2, sep);
+      const json = line.slice(sep + 1);
+      if (!chunks.has(table)) chunks.set(table, []);
+      chunks.get(table)!.push(json);
+    }
+  }
+  if (!meta || meta.format !== 'jh-erp-tenant-backup' || meta.version !== 1) throw new Error('备份文件内容不完整或版本不受支持');
+  return { meta, chunks };
+}
+
+function mergeJsonArrays(chunks: string[]): string {
+  const parts = chunks.map((c) => c.trim().slice(1, -1).trim()).filter(Boolean);
+  return `[${parts.join(',')}]`;
+}
+
+export async function restoreTenantBackup(opts: {
+  backupId: string;
+  target: TenantRef;
+  createdBy: string;
+}): Promise<{ preRestoreBackupId: string; rowCount: number; attachmentsRestored: number }> {
+  const backup = await publicPrisma.tenantBackup.findUnique({ where: { id: opts.backupId } });
+  if (!backup) throw new Error('备份不存在');
+  const targetSchema = opts.target.schemaName;
+  assertSchema(targetSchema);
+
+  // 先完整解密校验，避免对一个坏文件开始覆盖数据
+  const { meta, chunks } = await readBackupContent(backup.schemaName, backup.fileName);
+
+  return withTenantBackupLock(targetSchema, async () => {
+    const pre = await createTenantBackupUnlocked(opts.target, {
+      kind: 'PRE_RESTORE',
+      createdBy: opts.createdBy,
+      note: `恢复「${backup.accountCode} ${formatBackupTime(backup.createdAt)}」的备份之前的数据`,
+    });
+
+    let rowCount = 0;
+    await publicPrisma.$transaction(
+      async (tx) => {
+        const current = (await listTables(tx, targetSchema)).filter((t) => !TENANT_BACKUP_EXCLUDED_TABLES.has(t));
+        const fks = await listForeignKeys(tx, targetSchema);
+        const order = topoSortTables(current, fks);
+        const upsert = computeUpsertTables(current, fks);
+        const backupTables = new Map(meta.tables.map((t) => [t.name, t]));
+
+        // 1) 普通表：子表在前整表清空
+        for (const t of [...order].reverse()) {
+          if (upsert.has(t)) continue;
+          await tx.$executeRawUnsafe(`DELETE FROM ${qi(targetSchema)}.${qi(t)}`);
+        }
+        // 2) 被审计日志引用的表（员工、角色）：删除备份里没有的行，保留其余行的主键以免审计记录断链
+        for (const t of [...order].reverse()) {
+          if (!upsert.has(t)) continue;
+          const pk = await listPrimaryKey(tx, targetSchema, t);
+          const rows = backupTables.has(t) ? mergeJsonArrays(chunks.get(t) || []) : '[]';
+          if (!pk.length) {
+            await tx.$executeRawUnsafe(`DELETE FROM ${qi(targetSchema)}.${qi(t)}`);
+            continue;
+          }
+          const cond = pk.map((c) => `b.${qi(c)} = x.${qi(c)}`).join(' AND ');
+          await tx.$executeRawUnsafe(
+            `DELETE FROM ${qi(targetSchema)}.${qi(t)} x WHERE NOT EXISTS (
+               SELECT 1 FROM jsonb_populate_recordset(NULL::${qi(targetSchema)}.${qi(t)}, $1::jsonb) b WHERE ${cond})`,
+            rows,
+          );
+        }
+        // 3) 父表在前写回备份数据（只写两边都有的列；新版本新增的列取默认值）
+        for (const t of order) {
+          const info = backupTables.get(t);
+          const parts = chunks.get(t) || [];
+          if (!info || !parts.length) continue;
+          const currentCols = new Set(await listColumns(tx, targetSchema, t));
+          const cols = info.columns.filter((c) => currentCols.has(c));
+          if (!cols.length) continue;
+          const colSql = cols.map(qi).join(', ');
+          let conflict = '';
+          if (upsert.has(t)) {
+            const pk = await listPrimaryKey(tx, targetSchema, t);
+            const updates = cols.filter((c) => !pk.includes(c)).map((c) => `${qi(c)} = EXCLUDED.${qi(c)}`);
+            conflict = pk.length
+              ? ` ON CONFLICT (${pk.map(qi).join(', ')}) DO ${updates.length ? `UPDATE SET ${updates.join(', ')}` : 'NOTHING'}`
+              : '';
+          }
+          for (const json of parts) {
+            rowCount += await tx.$executeRawUnsafe(
+              `INSERT INTO ${qi(targetSchema)}.${qi(t)} (${colSql})
+               SELECT ${colSql} FROM jsonb_populate_recordset(NULL::${qi(targetSchema)}.${qi(t)}, $1::jsonb)${conflict}`,
+              json,
+            );
+          }
+        }
+        // 4) 恢复后所有员工必须重新登录
+        if (current.includes('users')) {
+          const userCols = await listColumns(tx, targetSchema, 'users');
+          if (userCols.includes('session_version')) {
+            await tx.$executeRawUnsafe(`UPDATE ${qi(targetSchema)}."users" SET "session_version" = "session_version" + 1`);
+          }
+        }
+      },
+      { timeout: TX_TIMEOUT_MS, maxWait: 60_000 },
+    );
+
+    // 恢复到另一个账套时，账套登录标识以目标账套为准
+    if (backup.schemaName !== targetSchema) {
+      const target = await publicPrisma.tenant.findFirst({ where: { schemaName: targetSchema } });
+      if (target) {
+        await getPrismaForSchema(targetSchema)
+          .systemSetting.updateMany({ data: { orgAccount: target.accountCode, orgEmail: target.email || '' } })
+          .catch(() => undefined);
+      }
+    }
+
+    // 附件：把备份引用的文件放回目标账套的附件目录（已存在的不覆盖）
+    let attachmentsRestored = 0;
+    const uploadDir = path.join(getUploadDir(), targetSchema);
+    await fs.mkdir(uploadDir, { recursive: true });
+    for (const name of meta.attachments) {
+      if (!isSafeUploadFilename(name)) continue;
+      const src = path.join(attachmentStoreDir(backup.schemaName), name);
+      const dst = path.join(uploadDir, name);
+      try {
+        await fs.access(dst);
+        continue;
+      } catch {
+        // 不存在才复制
+      }
+      try {
+        await fs.copyFile(src, dst);
+        attachmentsRestored += 1;
+      } catch (err) {
+        console.warn(`[ERP][TENANT-BACKUP] 附件 ${name} 未能恢复：${err instanceof Error ? err.message : err}`);
+      }
+    }
+    invalidateSearchCache(targetSchema);
+    return { preRestoreBackupId: pre.id, rowCount, attachmentsRestored };
+  });
+}
+
+// ---------- 定时任务 ----------
+export function isBackupDue(policy: { enabled: boolean; intervalHours: number; lastRunAt: Date | null }, now = new Date()): boolean {
+  if (!policy.enabled) return false;
+  if (!policy.lastRunAt) return true;
+  return now.getTime() - policy.lastRunAt.getTime() >= policy.intervalHours * 3600_000;
+}
+
+const RETRY_AFTER_FAILURE_MS = 30 * 60 * 1000;
+
+export async function runDueTenantBackups(now = new Date()): Promise<number> {
+  const policies = await publicPrisma.tenantBackupPolicy.findMany({ where: { enabled: true } });
+  let ran = 0;
+  for (const policy of policies) {
+    if (!isBackupDue(policy, now)) continue;
+    const tenant = await publicPrisma.tenant.findUnique({ where: { id: policy.tenantId } });
+    if (!tenant || !tenant.isActive) continue;
+    try {
+      await createTenantBackup(
+        { id: tenant.id, schemaName: tenant.schemaName, accountCode: tenant.accountCode, shopName: tenant.shopName },
+        { kind: 'AUTO', createdBy: 'system' },
+      );
+      await rotateAutoBackups(tenant.schemaName, policy.keepCount);
+      await publicPrisma.tenantBackupPolicy.update({ where: { tenantId: tenant.id }, data: { lastRunAt: new Date(), lastError: null } });
+      ran += 1;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[ERP][TENANT-BACKUP] 账套 ${tenant.accountCode} 定时备份失败：${message}`);
+      // 失败后 30 分钟再试，不等一整个周期
+      const retryAt = new Date(Date.now() - policy.intervalHours * 3600_000 + RETRY_AFTER_FAILURE_MS);
+      await publicPrisma.tenantBackupPolicy
+        .update({ where: { tenantId: tenant.id }, data: { lastRunAt: retryAt, lastError: message.slice(0, 300) } })
+        .catch(() => undefined);
+    }
+  }
+  return ran;
+}
+
+const SCHEDULER_KEY = Symbol.for('jh-erp.tenant-backup-scheduler');
+
+export function startTenantBackupScheduler(): void {
+  if ((process.env.TENANT_BACKUP_SCHEDULER || '').toLowerCase() === 'off') return;
+  const g = globalThis as unknown as Record<symbol, unknown>;
+  if (g[SCHEDULER_KEY]) return;
+  let running = false;
+  const tick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await runDueTenantBackups();
+    } catch (err) {
+      console.error('[ERP][TENANT-BACKUP] 定时检查失败：', err instanceof Error ? err.message : err);
+    } finally {
+      running = false;
+    }
+  };
+  const intervalMs = Math.max(30_000, Number(process.env.TENANT_BACKUP_CHECK_INTERVAL_MS) || 5 * 60_000);
+  const first = setTimeout(tick, Math.min(60_000, intervalMs));
+  const timer = setInterval(tick, intervalMs);
+  first.unref?.();
+  timer.unref?.();
+  g[SCHEDULER_KEY] = timer;
+  console.info(`[ERP][TENANT-BACKUP] 账套定时备份已启动，每 ${Math.round(intervalMs / 1000)} 秒检查一次，备份目录 ${getTenantBackupRoot()}`);
+}

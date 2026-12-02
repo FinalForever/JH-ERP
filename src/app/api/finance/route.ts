@@ -1,0 +1,246 @@
+import { safeErrorMessage } from '@/lib/api-error';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { FundDirection, FundFlowType, OrderStatus, Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { parsePagination, round2 } from '@/lib/money';
+import { generateDocNo } from '@/lib/sequence';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { assertSettlementWithinBalance } from '@/lib/payment-allocation';
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError0 = requirePermission(auth.user, 'finance.view');
+  if (permissionError0) return permissionError0;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const sp = req.nextUrl.searchParams;
+  const { page, pageSize, skip, take } = parsePagination(sp);
+  const accountId = sp.get('accountId') || undefined;
+  const direction = sp.get('direction') as FundDirection | null;
+  const flowType = sp.get('flowType') as FundFlowType | null;
+  const dateFrom = sp.get('dateFrom') || undefined;
+  const dateTo = sp.get('dateTo') || undefined;
+  const q = (sp.get('q') || '').trim();
+  const hideVoided = sp.get('hideVoided') !== 'false';
+
+  const where: Prisma.FundFlowWhereInput = {
+    ...(accountId ? { accountId } : {}),
+    ...(direction && ['IN', 'OUT'].includes(direction) ? { direction } : {}),
+    ...(flowType ? { flowType } : {}),
+    ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
+    ...(dateFrom || dateTo
+      ? {
+          bizDate: {
+            ...(dateFrom ? { gte: new Date(`${dateFrom}T00:00:00+08:00`) } : {}),
+            ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999+08:00`) } : {}),
+          },
+        }
+      : {}),
+    ...(q
+      ? {
+          OR: [
+            { flowNo: { contains: q, mode: 'insensitive' } },
+            { remark: { contains: q, mode: 'insensitive' } },
+            { category: { contains: q, mode: 'insensitive' } },
+            { customer: { name: { contains: q, mode: 'insensitive' } } },
+            { supplier: { name: { contains: q, mode: 'insensitive' } } },
+          ],
+        }
+      : {}),
+  };
+
+  const [accounts, flows, total, inAgg, outAgg] = await Promise.all([
+    prisma.fundAccount.findMany({ where: { isActive: true }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }] }),
+    prisma.fundFlow.findMany({
+      where,
+      include: {
+        account: { select: { id: true, name: true, type: true } },
+        customer: { select: { id: true, name: true } },
+        supplier: { select: { id: true, name: true } },
+        salesOrder: { select: { id: true, orderNo: true } },
+        purchaseOrder: { select: { id: true, orderNo: true } },
+      },
+      orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }],
+      skip,
+      take,
+    }),
+    prisma.fundFlow.count({ where }),
+    prisma.fundFlow.aggregate({
+      where: { ...where, direction: FundDirection.IN, status: { not: OrderStatus.VOIDED } },
+      _sum: { amount: true },
+    }),
+    prisma.fundFlow.aggregate({
+      where: { ...where, direction: FundDirection.OUT, status: { not: OrderStatus.VOIDED } },
+      _sum: { amount: true },
+    }),
+  ]);
+
+  const totalIn = round2(Number(inAgg._sum.amount ?? 0));
+  const totalOut = round2(Number(outAgg._sum.amount ?? 0));
+  const totalBalance = round2(accounts.reduce((s, a) => s + Number(a.balance), 0));
+
+  return NextResponse.json(
+    serializeForRole(
+      {
+        accounts,
+        items: flows,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        summary: {
+          totalIn,
+          totalOut,
+          netAmount: round2(totalIn - totalOut),
+          totalBalance,
+        },
+      },
+      auth.user.role
+    )
+  );
+}
+
+const createFlowSchema = z.object({
+  flowType: z.enum(['CUSTOMER_RECEIPT', 'SUPPLIER_PAYMENT', 'OTHER_IN', 'OTHER_OUT']),
+  accountId: z.string().min(1, '请选择资金账户'),
+  amount: z.number().positive('金额必须大于 0'),
+  customerId: z.string().optional().nullable(),
+  supplierId: z.string().optional().nullable(),
+  category: z.string().max(60).optional().nullable(),
+  bizDate: z.string().optional(),
+  remark: z.string().max(300).optional().nullable(),
+  attachments: z.array(z.string()).max(5).optional(),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError1 = requirePermission(auth.user, 'finance.record');
+  if (permissionError1) return permissionError1;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = createFlowSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '资金单据参数错误' }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  const amount = round2(d.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return NextResponse.json({ error: '金额必须是有效的正数' }, { status: 400 });
+  }
+  if (d.flowType === 'CUSTOMER_RECEIPT' && !d.customerId) {
+    return NextResponse.json({ error: '收款单必须选择客户' }, { status: 400 });
+  }
+  if (d.flowType === 'SUPPLIER_PAYMENT' && !d.supplierId) {
+    return NextResponse.json({ error: '付款单必须选择供应商' }, { status: 400 });
+  }
+  const isIn = d.flowType === 'CUSTOMER_RECEIPT' || d.flowType === 'OTHER_IN';
+  const ip = getClientIp(req);
+
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+    if (d.flowType === 'CUSTOMER_RECEIPT' && d.customerId) {
+      const rows = await tx.$queryRaw<Array<{ id: string; debt_balance: number }>>`
+        SELECT id, debt_balance::float8 AS debt_balance FROM customers WHERE id = ${d.customerId} FOR UPDATE
+      `;
+      if (rows.length === 0) throw new Error('客户不存在');
+      assertSettlementWithinBalance('RECEIPT', amount, rows[0].debt_balance);
+    }
+    if (d.flowType === 'SUPPLIER_PAYMENT' && d.supplierId) {
+      const rows = await tx.$queryRaw<Array<{ id: string; payable_balance: number }>>`
+        SELECT id, payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${d.supplierId} FOR UPDATE
+      `;
+      if (rows.length === 0) throw new Error('供应商不存在');
+      assertSettlementWithinBalance('PAYMENT', amount, rows[0].payable_balance);
+    }
+
+    const accountRows = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
+      SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${d.accountId} FOR UPDATE
+    `;
+    if (!accountRows[0]?.is_active) throw new Error('资金账户不存在或已停用');
+    if (!isIn && Number(accountRows[0].balance) < amount) throw new Error('支出金额超过锁定后的账户可用余额');
+
+    const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : new Date();
+    const prefix =
+      d.flowType === 'OTHER_IN'
+        ? 'QTS'
+        : d.flowType === 'OTHER_OUT'
+          ? 'QTZ'
+          : isIn
+            ? 'SKD'
+            : 'FKD';
+    const flowNo = await generateDocNo(tx, prefix, bizDate);
+
+    const acc = await tx.fundAccount.update({
+      where: { id: d.accountId },
+      data: { balance: isIn ? { increment: amount } : { decrement: amount } },
+    });
+
+    if (d.flowType === 'CUSTOMER_RECEIPT' && d.customerId) {
+      await tx.customer.update({
+        where: { id: d.customerId },
+        data: { debtBalance: { decrement: amount } },
+      });
+    }
+    if (d.flowType === 'SUPPLIER_PAYMENT' && d.supplierId) {
+      await tx.supplier.update({
+        where: { id: d.supplierId },
+        data: { payableBalance: { decrement: amount } },
+      });
+    }
+
+    const flow = await tx.fundFlow.create({
+      data: {
+        flowNo,
+        flowType: d.flowType as FundFlowType,
+        status: OrderStatus.COMPLETED,
+        direction: isIn ? FundDirection.IN : FundDirection.OUT,
+        accountId: d.accountId,
+        accountSplits: [{ accountId: acc.id, accountName: acc.name, amount }],
+        amount,
+        customerId: d.customerId || null,
+        supplierId: d.supplierId || null,
+        category: d.category || null,
+        bizDate,
+        operatorId: auth.user.userId,
+        operatorName: auth.user.name,
+        salespersonId: auth.user.userId,
+        salespersonName: auth.user.name,
+        remark: d.remark || null,
+        attachments: d.attachments || [],
+      },
+      include: {
+        account: { select: { id: true, name: true, type: true } },
+      },
+    });
+
+    await writeAuditLog(
+      {
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'PAYMENT_CREATE',
+        entityType: 'FundFlow',
+        entityId: flow.id,
+        ipAddress: ip,
+        summary: `新增${d.flowType === 'OTHER_IN' ? '其他收入' : d.flowType === 'OTHER_OUT' ? '其他支出' : isIn ? '收款' : '付款'}单 ${flowNo}，金额 ¥${amount}`,
+      },
+      tx
+    );
+
+    return flow;
+    });
+
+    return NextResponse.json(serializeForRole({ flow: created }, auth.user.role, auth.user.permissions), { status: 201 });
+  } catch (err) {
+    const message = safeErrorMessage(err, '保存资金单据失败');
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
+}

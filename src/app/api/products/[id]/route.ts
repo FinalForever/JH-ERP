@@ -1,0 +1,463 @@
+import { safeErrorMessage } from '@/lib/api-error';
+import { MAX_AUX_UNITS } from '@/lib/order-units';
+import { findProductIdsByExactName } from '@/lib/search-cache';
+import { assertBarcodesAvailable, BarcodeTakenError } from '@/lib/barcode-guard';
+import { NextRequest, NextResponse } from 'next/server';
+import { InventoryBizType, Prisma, UserRole } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { toPinyinInitials } from '@/lib/pinyin';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { hasDuplicateProductIdentities, normalizeProductIdentityPart, productIdentityKey, productIdentityKeys, type ProductIdentityFields } from '@/lib/product-identity';
+import { normalizeBarcode, normalizeBarcodeFields } from '@/lib/barcode-normalize';
+import { calculateWeightedVariantCost } from '@/lib/product-cost';
+import { hasForbiddenNegativeStock, toFiniteProductStockNumber } from '@/lib/product-stock-validation';
+
+function collectBarcodeValues(value: unknown, key = ''): string[] {
+  if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
+  if (!value || typeof value !== 'object') return key.toLowerCase().includes('barcode') && typeof value === 'string' && value.trim() ? [value.trim()] : [];
+  return Object.entries(value as Record<string, unknown>).flatMap(([childKey, child]) => collectBarcodeValues(child, childKey));
+}
+
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError0 = requirePermission(auth.user, 'products.view');
+  if (permissionError0) return permissionError0;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const product = await prisma.product.findUnique({
+    where: { id },
+    include: { variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+  });
+  if (!product) {
+    return NextResponse.json({ error: '商品不存在' }, { status: 404 });
+  }
+  return NextResponse.json(serializeForRole({ product }, auth.user.role, auth.user.permissions));
+}
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError1 = requirePermission(auth.user, 'products.edit');
+  if (permissionError1) return permissionError1;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const isAdmin = auth.user.role === UserRole.ADMIN;
+
+  try {
+    const body = await req.json();
+    enterTenantSchema(auth.user.tenantSchema || 'public');
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      if (body.barcode !== undefined) body.barcode = normalizeBarcode(body.barcode);
+      if (body.multiUnits !== undefined) body.multiUnits = normalizeBarcodeFields(body.multiUnits);
+      if (Array.isArray(body.variants)) body.variants = normalizeBarcodeFields(body.variants);
+    }
+    const existing = await prisma.product.findUnique({ where: { id }, include: { variants: true } });
+    if (!existing) {
+      return NextResponse.json({ error: '商品不存在' }, { status: 404 });
+    }
+
+    const nextBarcode =
+      body.barcode !== undefined ? (body.barcode ? String(body.barcode).trim() : null) : undefined;
+
+    const incomingVariants = Array.isArray(body.variants) ? body.variants : null;
+    const stockSettings = await prisma.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
+    const allowNegativeStock = stockSettings?.allowNegativeStock ?? true;
+    if (body.stockQty !== undefined) {
+      const stockQty = toFiniteProductStockNumber(body.stockQty);
+      if (stockQty === null) return NextResponse.json({ error: '商品库存参数 stockQty 必须是有限数字' }, { status: 400 });
+      body.stockQty = stockQty;
+    }
+    if (incomingVariants) {
+      for (const variant of incomingVariants) {
+        if (!variant || typeof variant !== 'object' || Array.isArray(variant) || variant.stockQty === undefined) continue;
+        const stockQty = toFiniteProductStockNumber(variant.stockQty);
+        if (stockQty === null) return NextResponse.json({ error: '规格库存参数 stockQty 必须是有限数字' }, { status: 400 });
+        variant.stockQty = stockQty;
+      }
+    }
+    if (body.stockQty !== undefined && hasForbiddenNegativeStock([body.stockQty], allowNegativeStock)) {
+      return NextResponse.json({ error: '商品库存不能为负数' }, { status: 400 });
+    }
+    if (incomingVariants && incomingVariants.some((variant: { stockQty?: unknown }) => variant?.stockQty !== undefined && hasForbiddenNegativeStock([variant.stockQty], allowNegativeStock))) {
+      return NextResponse.json({ error: '规格库存不能为负数' }, { status: 400 });
+    }
+    const candidateBarcodes = [
+      nextBarcode === undefined ? existing.barcode : nextBarcode,
+      ...collectBarcodeValues(body.multiUnits === undefined ? existing.multiUnits : body.multiUnits),
+      ...collectBarcodeValues(incomingVariants === null ? existing.variants : incomingVariants),
+    ].map((code) => String(code || '').trim()).filter(Boolean);
+    if (new Set(candidateBarcodes).size !== candidateBarcodes.length) return NextResponse.json({ error: '商品主条码、多单位条码或规格条码重复' }, { status: 409 });
+
+    const updateData: Prisma.ProductUpdateInput = {};
+    if (typeof body.name === 'string' && body.name.trim()) {
+      updateData.name = body.name.trim();
+      updateData.pinyin = toPinyinInitials(body.name.trim());
+    }
+    if (nextBarcode !== undefined) updateData.barcode = nextBarcode;
+    if (body.skuCode !== undefined) updateData.skuCode = body.skuCode ? String(body.skuCode).trim() : null;
+    if (body.category !== undefined) updateData.category = body.category ? String(body.category).trim() : null;
+    if (body.supplierName !== undefined) updateData.supplierName = body.supplierName ? String(body.supplierName).trim() : null;
+    if (body.brand !== undefined) updateData.brand = body.brand ? String(body.brand).trim() : null;
+    if (body.weight !== undefined) updateData.weight = body.weight ? String(body.weight).trim() : null;
+    if (body.origin !== undefined) updateData.origin = body.origin ? String(body.origin).trim() : null;
+    if (body.customAttrs !== undefined) updateData.customAttrs = body.customAttrs ? (body.customAttrs as Prisma.InputJsonValue) : Prisma.JsonNull;
+    if (body.taxCode !== undefined) updateData.taxCode = body.taxCode ? String(body.taxCode).trim() : null;
+    if (body.remark !== undefined) updateData.remark = body.remark ? String(body.remark).trim() : null;
+    if (body.primaryUnit !== undefined) updateData.primaryUnit = String(body.primaryUnit).trim() || '件';
+    if (Array.isArray(body.multiUnits) && body.multiUnits.length > MAX_AUX_UNITS) {
+      return NextResponse.json({ error: `辅助单位最多 ${MAX_AUX_UNITS} 个` }, { status: 400 });
+    }
+    if (Array.isArray(body.variants) && body.variants.some((v: { subPrices?: unknown }) => Array.isArray(v?.subPrices) && v.subPrices.length > MAX_AUX_UNITS)) {
+      return NextResponse.json({ error: `规格辅助单位最多 ${MAX_AUX_UNITS} 个` }, { status: 400 });
+    }
+    if (body.multiUnits !== undefined) {
+      updateData.multiUnits = body.multiUnits ? (body.multiUnits as Prisma.InputJsonValue) : Prisma.JsonNull;
+    }
+    // v1.39：开单默认单位——只能是最终配置里的辅单位；主单位/无效值存 null
+    if (body.defaultSalesUnit !== undefined || body.defaultPurchaseUnit !== undefined || body.multiUnits !== undefined || body.primaryUnit !== undefined) {
+      const finalPrimary = String(body.primaryUnit ?? existing.primaryUnit ?? '件').trim() || '件';
+      const finalUnits = (Array.isArray(body.multiUnits) ? body.multiUnits : body.multiUnits === null ? [] : Array.isArray(existing.multiUnits) ? existing.multiUnits : []) as Array<{ unit?: unknown }>;
+      const allowed = new Set(finalUnits.map((u) => String(u?.unit || '').trim()).filter(Boolean));
+      const pick = (value: unknown, current: string | null) => {
+        const unit = String(value === undefined ? current || '' : value || '').trim();
+        return unit && unit !== finalPrimary && allowed.has(unit) ? unit : null;
+      };
+      updateData.defaultSalesUnit = pick(body.defaultSalesUnit, existing.defaultSalesUnit);
+      updateData.defaultPurchaseUnit = pick(body.defaultPurchaseUnit, existing.defaultPurchaseUnit);
+    }
+    if (body.spec !== undefined) updateData.spec = body.spec ? String(body.spec).trim() : null;
+    if (body.specLabel !== undefined) updateData.specLabel = body.specLabel ? String(body.specLabel).trim() : null;
+    if (typeof body.hasMultiSpec === 'boolean') updateData.hasMultiSpec = body.hasMultiSpec;
+
+    if (body.hasMultiSpec && incomingVariants && incomingVariants.length > 0) {
+      updateData.spec = incomingVariants
+        .map((v: { specName?: string }) => String(v.specName || '').trim())
+        .filter(Boolean)
+        .join(' / ')
+        .slice(0, 120);
+      const firstV = incomingVariants[0];
+      if (firstV) {
+        updateData.retailPrice = Number(firstV.retailPrice) || 0;
+        updateData.wholesalePrice = Number(firstV.wholesalePrice) || 0;
+        if (isAdmin) {
+          updateData.purchasePrice = Number(firstV.purchasePrice) || 0;
+        }
+      }
+      const sumStock = Math.round(
+        incomingVariants.reduce((s: number, v: { stockQty?: number }) => s + (Number(v.stockQty) || 0), 0) * 100
+      ) / 100;
+      updateData.stockQty = sumStock;
+    }
+    if (Array.isArray(body.images)) updateData.images = body.images.slice(0, 5);
+    if (typeof body.retailPrice === 'number' && Number.isFinite(body.retailPrice)) updateData.retailPrice = body.retailPrice;
+    if (typeof body.wholesalePrice === 'number' && Number.isFinite(body.wholesalePrice)) updateData.wholesalePrice = body.wholesalePrice;
+    if (typeof body.customPrice === 'number' && Number.isFinite(body.customPrice)) updateData.customPrice = body.customPrice;
+    if (typeof body.stockAlertEnabled === 'boolean') updateData.stockAlertEnabled = body.stockAlertEnabled;
+    if (typeof body.minStock === 'number' && Number.isFinite(body.minStock)) updateData.minStock = body.minStock;
+    if (typeof body.isActive === 'boolean') updateData.isActive = body.isActive;
+
+    if (isAdmin) {
+      if (typeof body.purchasePrice === 'number' && Number.isFinite(body.purchasePrice)) updateData.purchasePrice = body.purchasePrice;
+      if (typeof body.costPrice === 'number' && Number.isFinite(body.costPrice)) updateData.costPrice = body.costPrice;
+      if (typeof body.initialCost === 'number' && Number.isFinite(body.initialCost)) {
+        updateData.initialCost = body.initialCost;
+        if (body.costPrice === undefined) updateData.costPrice = body.initialCost;
+      }
+    }
+
+    const nextName = String(updateData.name ?? existing.name);
+    const nextBrand = updateData.brand === undefined ? existing.brand : String(updateData.brand ?? '');
+    const nextSkuCode = updateData.skuCode === undefined ? existing.skuCode : String(updateData.skuCode ?? '');
+    const nextHasMultiSpec = updateData.hasMultiSpec === undefined ? existing.hasMultiSpec : Boolean(updateData.hasMultiSpec);
+    const nextVariants = incomingVariants ?? existing.variants;
+    const candidateIdentities: ProductIdentityFields[] = nextHasMultiSpec && nextVariants.length > 0
+      ? nextVariants.map((variant: { id?: string; specName?: string; skuCode?: string | null }) => {
+          const oldVariant = existing.variants.find((item) => item.id === variant.id) || existing.variants.find((item) => normalizeProductIdentityPart(item.specName) === normalizeProductIdentityPart(variant.specName));
+          return { name: nextName, spec: variant.specName, skuCode: variant.skuCode ?? oldVariant?.skuCode ?? nextSkuCode, brand: nextBrand };
+        })
+      : [{ name: nextName, spec: updateData.spec === undefined ? existing.spec : String(updateData.spec ?? ''), skuCode: nextSkuCode, brand: nextBrand }];
+    if (hasDuplicateProductIdentities(candidateIdentities)) {
+      return NextResponse.json({ error: '商品内存在相同的名称、规格、型号和品牌，不能重复建立' }, { status: 409 });
+    }
+    const otherSameNameProducts = await prisma.product.findMany({
+      where: { id: { not: id }, name: nextName },
+      select: { name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, variants: { select: { specName: true, skuCode: true } } },
+    });
+    const otherIdentityKeys = new Set(otherSameNameProducts.flatMap(productIdentityKeys));
+    if (candidateIdentities.some((identity) => otherIdentityKeys.has(productIdentityKey(identity)))) {
+      return NextResponse.json({ error: '已存在名称、规格、型号和品牌完全相同的商品，不能保存重复档案' }, { status: 409 });
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      // 库存单据同样锁商品行；确保库存比较基于当前提交值而非打开表单时的快照。
+      const [lockedProduct] = await tx.$queryRaw<Array<{ stockQty: number }>>`SELECT stock_qty::float8 AS "stockQty" FROM products WHERE id = ${id} FOR UPDATE`;
+      const oldStock = Number(lockedProduct?.stockQty ?? existing.stockQty);
+      const hasStockChange = body.stockQty !== undefined &&
+        (body.stockQtyAtOpen === undefined || Math.abs(Number(body.stockQty) - Number(body.stockQtyAtOpen)) > 0.0001) &&
+        Math.abs(Number(body.stockQty) - oldStock) > 0.0001;
+      if (hasStockChange && !(body.hasMultiSpec === true && incomingVariants?.length)) updateData.stockQty = body.stockQty;
+      const identityLockName = 'jh-erp:product-identity-unique';
+      await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
+      // v1.38：名称是密文，改为经内存检索索引精确匹配出 ID（原 where name= 会触发全表解密扫描）
+      const sameNameIds = (await findProductIdsByExactName(auth.user.tenantSchema || 'public', nextName, tx)).filter((pid) => pid !== id);
+      const concurrentSameName = await tx.product.findMany({
+        where: { id: { in: sameNameIds } },
+        select: { name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, variants: { select: { specName: true, skuCode: true } } },
+      });
+      const concurrentKeys = new Set(concurrentSameName.flatMap(productIdentityKeys));
+      if (candidateIdentities.some((identity) => concurrentKeys.has(productIdentityKey(identity)))) {
+        throw new Error('PRODUCT_IDENTITY_DUPLICATE');
+      }
+      // v1.38：条码查重移入身份锁内，并改为精确查询
+      await assertBarcodesAvailable(tx, candidateBarcodes, id);
+      const currentVariants = await tx.productVariant.findMany({ where: { productId: id }, select: { id: true, stockQty: true } });
+      const retainedVariantIds = new Set<string>((incomingVariants || []).map((v: { id?: string }) => v.id).filter((value: string | undefined): value is string => Boolean(value)));
+      const variantsToRemove = body.hasMultiSpec === false ? currentVariants : incomingVariants ? currentVariants.filter((v) => !retainedVariantIds.has(v.id)) : [];
+      for (const variant of variantsToRemove) {
+        if (Number(variant.stockQty) !== 0) throw new Error('规格仍有库存，必须先将库存盘点为 0 后才能删除或改为单规格');
+        const [salesRefs, purchaseRefs, logRefs, stocktakeRefs] = await Promise.all([
+          tx.salesOrderItem.count({ where: { productId: id, variantId: variant.id } }),
+          tx.purchaseOrderItem.count({ where: { productId: id, variantId: variant.id } }),
+          tx.inventoryLog.count({ where: { productId: id, variantId: variant.id } }),
+          tx.stocktakeItem.count({ where: { productId: id, variantId: variant.id } }),
+        ]);
+        if (salesRefs + purchaseRefs + logRefs + stocktakeRefs > 0) throw new Error(`规格“${variant.id}”已有历史单据或库存流水，不能删除；请保留并停用该规格`);
+      }
+      if (body.hasMultiSpec === false) {
+        await tx.productVariant.deleteMany({ where: { productId: id } });
+      } else if (body.hasMultiSpec === true && incomingVariants) {
+        const keepIds: string[] = [];
+        for (let idx = 0; idx < incomingVariants.length; idx++) {
+          const v = incomingVariants[idx] as {
+            id?: string;
+            specName?: string;
+            skuCode?: string | null;
+            taxCode?: string | null;
+            barcode?: string | null;
+            image?: string | null;
+            purchasePrice?: number;
+            retailPrice?: number;
+            wholesalePrice?: number;
+            subPrices?: unknown;
+            initialStock?: number;
+            initialCost?: number;
+            stockQty?: number;
+            stockQtyAtOpen?: number;
+            isDisabled?: boolean;
+          };
+          const specName = String(v.specName || '').trim();
+          if (!specName) continue;
+          const originalVariant = existing.variants.find((item) => item.id === v.id) || existing.variants.find((item) => normalizeProductIdentityPart(item.specName) === normalizeProductIdentityPart(specName));
+          const vData = {
+            specName,
+            skuCode: v.skuCode !== undefined ? (v.skuCode ? String(v.skuCode).trim() : null) : originalVariant?.skuCode ?? null,
+            taxCode: v.taxCode ? String(v.taxCode).trim() : null,
+            barcode: v.barcode ? String(v.barcode).trim() : null,
+            image: v.image ? String(v.image).trim() : null,
+            retailPrice: Number(v.retailPrice) || 0,
+            wholesalePrice: Number(v.wholesalePrice) || 0,
+            subPrices: Array.isArray(v.subPrices) ? (v.subPrices as Prisma.InputJsonValue) : Prisma.JsonNull,
+            initialStock: Number(v.initialStock ?? v.stockQty) || 0,
+            stockQty: Number(v.stockQty ?? originalVariant?.stockQty ?? 0),
+            isDisabled: Boolean(v.isDisabled),
+            sortOrder: idx,
+            ...(isAdmin
+              ? {
+                  purchasePrice: Number(v.purchasePrice) || 0,
+                  initialCost: Number(v.initialCost ?? v.purchasePrice) || 0,
+                }
+              : {}),
+          };
+          if (v.id) {
+            const existsV = await tx.productVariant.findFirst({ where: { id: v.id, productId: id }, select: { id: true, stockQty: true } });
+            if (existsV) {
+              const beforeQty = Number(existsV.stockQty);
+              const stockWasExplicitlyChanged = v.stockQty !== undefined &&
+                (v.stockQtyAtOpen === undefined || Math.abs(Number(v.stockQty) - Number(v.stockQtyAtOpen)) > 0.0001);
+              if (!stockWasExplicitlyChanged) vData.stockQty = beforeQty;
+              await tx.productVariant.update({ where: { id: v.id }, data: vData });
+              const afterQty = Number(vData.stockQty);
+              if (stockWasExplicitlyChanged && Math.abs(afterQty - beforeQty) > 0.0001) {
+                await tx.inventoryLog.create({ data: { productId: id, variantId: v.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(vData.initialCost || vData.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: '编辑商品档案调整规格库存' } });
+              }
+              keepIds.push(v.id);
+              continue;
+            }
+          }
+          const createdV = await tx.productVariant.create({
+            data: { ...vData, productId: id },
+          });
+          if (Number(vData.stockQty) !== 0) {
+            await tx.inventoryLog.create({ data: { productId: id, variantId: createdV.id, changeQty: Number(vData.stockQty), beforeQty: 0, afterQty: Number(vData.stockQty), unitCost: Number(vData.initialCost || vData.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: '新增商品规格期初库存' } });
+          }
+          keepIds.push(createdV.id);
+        }
+        await tx.productVariant.deleteMany({
+          where: { productId: id, ...(keepIds.length > 0 ? { id: { notIn: keepIds } } : {}) },
+        });
+      }
+
+      if (nextHasMultiSpec && incomingVariants !== null) {
+        const parentVariants = await tx.productVariant.findMany({
+          where: { productId: id },
+          select: { stockQty: true, initialCost: true, purchasePrice: true },
+        });
+        const totalVariantStock = parentVariants.reduce((sum, variant) => sum + Number(variant.stockQty), 0);
+        updateData.stockQty = Math.round(totalVariantStock * 100) / 100;
+        if (isAdmin) {
+          const firstIncomingVariant = incomingVariants[0] as { initialCost?: number; purchasePrice?: number } | undefined;
+          const zeroStockFallback = Number(firstIncomingVariant?.initialCost) ||
+            Number(firstIncomingVariant?.purchasePrice) || Number(existing.purchasePrice) || 0;
+          updateData.costPrice = calculateWeightedVariantCost(
+            parentVariants.map((variant) => ({
+              stockQty: Number(variant.stockQty),
+              initialCost: Number(variant.initialCost),
+              purchasePrice: Number(variant.purchasePrice),
+            })),
+            zeroStockFallback
+          );
+        }
+      }
+
+      const saved = await tx.product.update({
+        where: { id },
+        data: updateData,
+        include: { variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+      });
+
+      // 级联同步更新所有关联单据明细中的商品名称、条形码、货号、规格，保持全库数据一致
+      const salesItemSync: Prisma.SalesOrderItemUpdateManyMutationInput = {};
+      const purchaseItemSync: Prisma.PurchaseOrderItemUpdateManyMutationInput = {};
+      if (typeof updateData.name === 'string' && updateData.name !== existing.name) {
+        salesItemSync.productName = updateData.name;
+        purchaseItemSync.productName = updateData.name;
+        await tx.stocktakeItem.updateMany({
+          where: { productId: id },
+          data: { productName: updateData.name },
+        });
+      }
+      if (nextBarcode !== undefined && nextBarcode !== existing.barcode) {
+        salesItemSync.barcode = nextBarcode;
+      }
+      if (updateData.skuCode !== undefined && updateData.skuCode !== existing.skuCode) {
+        salesItemSync.skuCode = updateData.skuCode as string | null;
+        purchaseItemSync.skuCode = updateData.skuCode as string | null;
+      }
+      if (Object.keys(salesItemSync).length > 0) {
+        await tx.salesOrderItem.updateMany({
+          where: { productId: id },
+          data: salesItemSync,
+        });
+      }
+      if (updateData.spec !== undefined && updateData.spec !== existing.spec) {
+        // 仅同步无多规格变体的明细行，不覆盖多规格子项的专属规格名
+        await tx.salesOrderItem.updateMany({
+          where: { productId: id, variantId: null },
+          data: { spec: updateData.spec as string | null },
+        });
+        purchaseItemSync.spec = updateData.spec as string | null;
+      }
+      if (Object.keys(purchaseItemSync).length > 0) {
+        await tx.purchaseOrderItem.updateMany({
+          where: { productId: id },
+          data: purchaseItemSync,
+        });
+      }
+
+      if (hasStockChange && !(body.hasMultiSpec === true && incomingVariants?.length)) {
+        const diff = Math.round((body.stockQty - oldStock) * 100) / 100;
+        await tx.inventoryLog.create({
+          data: {
+            productId: id,
+            changeQty: diff,
+            beforeQty: oldStock,
+            afterQty: body.stockQty,
+            unitCost: Number(saved.costPrice || saved.purchasePrice || 0),
+            bizType: InventoryBizType.STOCKTAKE,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: '编辑商品档案直接调整库存',
+          },
+        });
+      }
+
+      await writeAuditLog(
+        {
+          userId: auth.user.userId,
+          username: auth.user.username,
+          action: 'PRODUCT_UPDATE',
+          entityType: 'Product',
+          entityId: saved.id,
+          ipAddress: getClientIp(req),
+          summary: `更新商品档案：${saved.name}${hasStockChange ? `（库存 ${oldStock} -> ${body.stockQty}）` : ''}`,
+        },
+        tx
+      );
+
+      return saved;
+    }, { maxWait: 15_000, timeout: 30_000 });
+
+    return NextResponse.json(serializeForRole({ product: updated }, auth.user.role, auth.user.permissions));
+  } catch (err) {
+    if (err instanceof BarcodeTakenError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'PRODUCT_IDENTITY_DUPLICATE') {
+      return NextResponse.json({ error: '已存在名称、规格、型号和品牌完全相同的商品，不能保存重复档案' }, { status: 409 });
+    }
+    return NextResponse.json(
+      { error: safeErrorMessage(err, '保存商品失败') },
+      { status: 400 }
+    );
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError2 = requirePermission(auth.user, 'products.delete');
+  if (permissionError2) return permissionError2;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const existing = await prisma.product.findUnique({ where: { id } });
+  if (!existing) {
+    return NextResponse.json({ error: '商品不存在' }, { status: 404 });
+  }
+
+  // 软删除并释放条形码，防止历史单据外键报错且允许后续复用条码
+  await prisma.product.update({
+    where: { id },
+    data: { isActive: false, barcode: null },
+  });
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'PRODUCT_DELETE',
+    entityType: 'Product',
+    entityId: id,
+    ipAddress: getClientIp(req),
+    summary: `删除商品档案：${existing.name}`,
+  });
+
+  return NextResponse.json({ ok: true });
+}

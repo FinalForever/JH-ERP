@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor: https://localhost; script-src 'self' capacitor: https://localhost; style-src 'self' capacitor: https://localhost; img-src 'self' data: capacitor: https://localhost; connect-src 'none'" />
+  <title>连接嘉恒进销存服务器</title>
+  <link rel="stylesheet" href="setup.css" />
+</head>
+<body>
+  <main class="card">
+    <header class="head">
+      <h1>嘉恒进销存 · 移动客户端</h1>
+      <p>请输入您自建服务器的访问地址</p>
+    </header>
+    <section class="body">
+      <label for="url">服务器访问地址</label>
+      <input id="url" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"
+        placeholder="例如 https://erp.yourdomain.com 或 http://192.168.1.88:3000" />
+      <p class="tip">外网请使用 https:// 地址；局域网可用 http://内网IP:端口。保存后下次打开将自动直连，登录后可在顶栏或登录页点「切换服务器」回到此页。</p>
+      <p id="warn" class="warn" hidden></p>
+      <p id="msg" class="msg" role="status" aria-live="polite"></p>
+      <button id="test" class="secondary" type="button">测试连接</button>
+      <button id="save" type="button">保存并进入系统</button>
+      <button id="return" class="secondary" type="button" hidden>返回当前服务器</button>
+      <p class="current" id="current" hidden></p>
+    </section>
+  </main>
+  <script src="server-url.js"></script>
+  <script src="setup.js"></script>
+</body>
+</html>

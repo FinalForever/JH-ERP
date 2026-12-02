@@ -1,0 +1,104 @@
+import { NextRequest, NextResponse } from 'next/server';
+import bcrypt from 'bcryptjs';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import {
+  getClientIp,
+  requireAdmin,
+  setElevatedCookie,
+  signElevatedToken,
+  verifyElevatedAccess,
+  verifyTotpCode,
+} from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { isDecryptionErrorValue } from '@/lib/crypto-field';
+import { isTrustedMobileRequest } from '@/lib/mobile-client';
+
+/**
+ * 查询当前管理员是否已完成敏感权限区二次身份验证（15 分钟内有效）以及是否开启了 2FA
+ */
+export async function GET() {
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const [elevated, dbUser] = await Promise.all([
+    verifyElevatedAccess(auth.user),
+    prisma.user.findUnique({
+      where: { id: auth.user.userId },
+      select: { totpEnabled: true },
+    }),
+  ]);
+
+  return NextResponse.json(
+    {
+      elevated,
+      totpEnabled: Boolean(dbUser?.totpEnabled),
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
+/**
+ * 校验当前管理员登录密码 + 2FA 动态口令（若已开启），签发 15 分钟有效的二次验证 HttpOnly Cookie
+ */
+export async function POST(req: NextRequest) {
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json().catch(() => ({}));
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const password = String(body.password || '');
+  const totpCode = String(body.totpCode || '').trim();
+
+  if (!password) {
+    return NextResponse.json({ error: '请输入当前管理员登录密码' }, { status: 400 });
+  }
+
+  const dbUser = await prisma.user.findUnique({
+    where: { id: auth.user.userId },
+    select: { id: true, passwordHash: true, totpEnabled: true, totpSecret: true, isActive: true },
+  });
+  if (!dbUser || !dbUser.isActive) {
+    return NextResponse.json({ error: '管理员账号状态异常' }, { status: 403 });
+  }
+
+  const passOk = await bcrypt.compare(password, dbUser.passwordHash);
+  if (!passOk) {
+    return NextResponse.json({ error: '管理员密码不正确' }, { status: 401 });
+  }
+
+  if (dbUser.totpEnabled && (!dbUser.totpSecret || isDecryptionErrorValue(dbUser.totpSecret))) {
+    return NextResponse.json({ error: '管理员 2FA 密钥缺失或无法解密，拒绝二次认证；请通过受控恢复流程处理' }, { status: 401 });
+  }
+
+  if (dbUser.totpEnabled && dbUser.totpSecret) {
+    if (!totpCode) {
+      return NextResponse.json({ error: '请输入 6 位 2FA 动态口令' }, { status: 400 });
+    }
+    if (!verifyTotpCode(totpCode, dbUser.totpSecret)) {
+      return NextResponse.json({ error: '2FA 动态口令不正确，请核对验证器' }, { status: 401 });
+    }
+  }
+
+  const token = await signElevatedToken({
+    userId: auth.user.userId,
+    tenantSchema: auth.user.tenantSchema || 'public',
+    sessionVersion: auth.user.sessionVersion,
+  });
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'SECURITY_REAUTH',
+    entityType: 'User',
+    entityId: auth.user.userId,
+    ipAddress: getClientIp(req),
+    summary: `管理员通过密码${dbUser.totpEnabled ? '与 2FA ' : ''}二次验证，解锁高危权限管理区（15 分钟有效）`,
+  });
+
+  const mobile = isTrustedMobileRequest(req.headers);
+  const res = NextResponse.json({ ok: true, elevated: true, ...(mobile ? { mobileElevatedToken: token } : {}) });
+  await setElevatedCookie(res, token);
+  return res;
+}

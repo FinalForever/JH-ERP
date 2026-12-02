@@ -1,0 +1,139 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { Role, fmtMoney } from '@/lib/types';
+
+function shanghaiDateString(date: Date) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(date);
+}
+
+interface AnalyticsData {
+  isAdmin: boolean;
+  overview: {
+    orderCount: number;
+    totalQty: number;
+    salesAmount: number;
+    receivedAmount: number;
+    unpaidAmount: number;
+    costAmount?: number;
+    grossProfit?: number;
+    profitMargin?: number;
+  };
+  topProducts: Array<{ productId: string; productName: string; qty: number; amount: number; grossProfit?: number }>;
+  topCustomers: Array<{ customerId: string; customerName: string; orderCount: number; salesAmount: number; unpaidAmount: number; grossProfit?: number }>;
+}
+
+export function AnalyticsView({ role }: { role: Role }) {
+  const [startDate, setStartDate] = useState(() => {
+    const today = shanghaiDateString(new Date());
+    return `${today.slice(0, 7)}-01`;
+  });
+  const [endDate, setEndDate] = useState(() => shanghaiDateString(new Date()));
+  const [submittedStartDate, setSubmittedStartDate] = useState(startDate);
+  const [submittedEndDate, setSubmittedEndDate] = useState(endDate);
+  const [data, setData] = useState<AnalyticsData | null>(null);
+
+  const load = useCallback(async () => {
+    const res = await fetch(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`);
+    const d = await res.json();
+    setData(d);
+  }, [submittedStartDate, submittedEndDate]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  if (!data) return <div className="p-8 text-center text-slate-400">正在加载经营分析...</div>;
+
+  return (
+    <div className="p-4 space-y-4 overflow-auto h-full">
+      <div className="bg-white p-3 rounded-lg border flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-semibold text-slate-700">统计区间：</span>
+        <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-8 px-2 border rounded-sm" />
+        <span>至</span>
+        <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-8 px-2 border rounded-sm" />
+        <button type="button" onClick={() => {
+          setSubmittedStartDate(startDate);
+          setSubmittedEndDate(endDate);
+        }} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm">统计查询</button>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="bg-white p-3.5 rounded-lg border">
+          <div className="text-xs text-slate-500">区间净销售额（含退货，{data.overview.orderCount}单）</div>
+          <div className="text-xl font-bold font-mono text-brand-600 mt-1">¥{fmtMoney(data.overview.salesAmount)}</div>
+        </div>
+        <div className="bg-white p-3.5 rounded-lg border">
+          <div className="text-xs text-slate-500">区间实收</div>
+          <div className="text-xl font-bold font-mono text-emerald-600 mt-1">¥{fmtMoney(data.overview.receivedAmount)}</div>
+        </div>
+        <div className="bg-white p-3.5 rounded-lg border">
+          <div className="text-xs text-slate-500">区间新增挂账</div>
+          <div className="text-xl font-bold font-mono text-red-600 mt-1">¥{fmtMoney(data.overview.unpaidAmount)}</div>
+        </div>
+        {role === 'ADMIN' && (
+          <>
+            <div className="bg-white p-3.5 rounded-lg border">
+              <div className="text-xs text-slate-500">销售毛利（仅老板可见）</div>
+              <div className="text-xl font-bold font-mono text-emerald-700 mt-1">¥{fmtMoney(data.overview.grossProfit ?? 0)}</div>
+            </div>
+            <div className="bg-white p-3.5 rounded-lg border">
+              <div className="text-xs text-slate-500">综合毛利率</div>
+              <div className="text-xl font-bold font-mono text-slate-800 mt-1">{data.overview.profitMargin ?? 0}%</div>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-lg border overflow-hidden">
+          <div className="px-4 py-2.5 bg-slate-50 border-b font-semibold text-xs text-slate-700">商品销量排行 (Top 15)</div>
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50/60 border-b text-slate-500">
+              <tr>
+                <th className="py-2 px-3">商品名称</th>
+                <th className="py-2 px-2 text-right">销量</th>
+                <th className="py-2 px-2 text-right">销售额</th>
+                {role === 'ADMIN' && <th className="py-2 px-3 text-right">毛利</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {data.topProducts.map((p) => (
+                <tr key={p.productId}>
+                  <td className="py-2 px-3 font-medium">{p.productName}</td>
+                  <td className="py-2 px-2 text-right font-mono">{p.qty}</td>
+                  <td className="py-2 px-2 text-right font-mono text-brand-600">¥{fmtMoney(p.amount)}</td>
+                  {role === 'ADMIN' && <td className="py-2 px-3 text-right font-mono text-emerald-600">¥{fmtMoney(p.grossProfit ?? 0)}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="bg-white rounded-lg border overflow-hidden">
+          <div className="px-4 py-2.5 bg-slate-50 border-b font-semibold text-xs text-slate-700">客户销售与欠款分析 (Top 15)</div>
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50/60 border-b text-slate-500">
+              <tr>
+                <th className="py-2 px-3">客户名称</th>
+                <th className="py-2 px-2 text-right">单数</th>
+                <th className="py-2 px-2 text-right">销售额</th>
+                <th className="py-2 px-3 text-right">区间待收</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {data.topCustomers.map((c) => (
+                <tr key={c.customerId}>
+                  <td className="py-2 px-3 font-medium">{c.customerName}</td>
+                  <td className="py-2 px-2 text-right font-mono">{c.orderCount}</td>
+                  <td className="py-2 px-2 text-right font-mono text-brand-600">¥{fmtMoney(c.salesAmount)}</td>
+                  <td className="py-2 px-3 text-right font-mono text-red-600">¥{fmtMoney(c.unpaidAmount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

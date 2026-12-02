@@ -1,0 +1,226 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prisma';
+import { getClientIp, requireSuperAdmin } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
+import { createTenantBackup } from '@/lib/tenant-backup';
+import { dropTenantSchema, ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
+
+/**
+ * 独立平台超级管理员专属：查看所有主账号、控制自主注册开关、手动开通/停用/删除主账号
+ */
+export async function GET() {
+  const auth = await requireSuperAdmin();
+  if (auth.error) return auth.error;
+
+  const platformSetting = await ensurePlatformBootstrap();
+  const tenants = await publicPrisma.tenant.findMany({
+    orderBy: [{ isOwner: 'desc' }, { createdAt: 'asc' }],
+  });
+
+  // 统计各独立账套下的用户数（安全隔离读取，仅统计人数，不暴露任何业务单据）
+  const enriched = await Promise.all(
+    tenants.map(async (t) => {
+      try {
+        const tp = getPrismaForSchema(t.schemaName);
+        const userCount = await tp.user.count();
+        return { ...t, userCount };
+      } catch {
+        return { ...t, userCount: 0 };
+      }
+    })
+  );
+
+  return NextResponse.json({
+    platformSetting: {
+      allowPublicRegistration: platformSetting.allowPublicRegistration,
+      requireInviteCode: platformSetting.requireInviteCode,
+    },
+    tenants: enriched,
+  });
+}
+
+const createTenantSchema = z.object({
+  accountCode: z.string().trim().min(3, '主账号至少 3 个字符').max(32),
+  email: z.string().trim().max(80).optional().nullable(),
+  shopName: z.string().trim().min(1, '请输入企业或店铺名称').max(60),
+  adminUsername: z.string().trim().min(2, '管理员用户名至少 2 个字符').max(32).default('admin'),
+  adminName: z.string().trim().min(1, '请输入管理员姓名').max(32).default('管理员'),
+  adminPassword: z.string().min(8, '初始密码至少 8 位').max(64),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireSuperAdmin();
+  if (auth.error) return auth.error;
+
+  const body = await req.json();
+  const parsed = createTenantSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
+  }
+
+  try {
+    const tenant = await provisionTenantAccount(parsed.data);
+    enterTenantSchema('public');
+    await writeAuditLog({
+      username: auth.user.username,
+      action: 'TENANT_CREATE',
+      entityType: 'Tenant',
+      entityId: tenant.id,
+      ipAddress: getClientIp(req),
+      summary: `超级管理员开通新主账号 ${tenant.accountCode}（${tenant.shopName}），独立数据库空间: ${tenant.schemaName}`,
+    });
+    return NextResponse.json({ tenant }, { status: 201 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: publicTenantErrorMessage(err, '创建主账号失败') },
+      { status: 400 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireSuperAdmin();
+  if (auth.error) return auth.error;
+
+  await ensurePlatformBootstrap();
+  const body = await req.json();
+
+  // 1. 更新平台注册开关与邀请码
+  if (body.action === 'platform_settings') {
+    const allowPublicRegistration = Boolean(body.allowPublicRegistration);
+    // v1.52：邀请码改为列表管理（有效期 + 次数），这里只保存「是否必须邀请码」
+    const requireInviteCode = Boolean(body.requireInviteCode);
+
+    const updated = await publicPrisma.platformSetting.upsert({
+      where: { id: 1 },
+      update: { allowPublicRegistration, requireInviteCode },
+      create: { id: 1, allowPublicRegistration, requireInviteCode },
+    });
+
+    enterTenantSchema('public');
+    await writeAuditLog({
+      username: auth.user.username,
+      action: 'SETTINGS_UPDATE',
+      entityType: 'PlatformSetting',
+      entityId: '1',
+      ipAddress: getClientIp(req),
+      summary: `超级管理员更新自主注册开关：${allowPublicRegistration ? '已开启' : '已关闭'}${requireInviteCode ? '（须使用邀请码）' : '（无需邀请码）'}`,
+    });
+
+    return NextResponse.json({ platformSetting: updated });
+  }
+
+  // v1.52：修改账套备注（仅超管可见）
+  if (body.action === 'remark') {
+    const target = await publicPrisma.tenant.findUnique({ where: { id: String(body.id || '') } });
+    if (!target) return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+    const remark = String(body.remark ?? '').trim().slice(0, 200);
+    const updated = await publicPrisma.tenant.update({ where: { id: target.id }, data: { remark } });
+    enterTenantSchema('public');
+    await writeAuditLog({
+      username: auth.user.username,
+      action: 'TENANT_UPDATE',
+      entityType: 'Tenant',
+      entityId: target.id,
+      ipAddress: getClientIp(req),
+      summary: `超级管理员修改主账号 ${target.accountCode} 的备注：${remark || '（清空）'}`,
+    });
+    return NextResponse.json({ tenant: updated });
+  }
+
+  // 2. 停用 / 启用指定主账号
+  if (body.id && typeof body.isActive === 'boolean') {
+    const target = await publicPrisma.tenant.findUnique({ where: { id: String(body.id) } });
+    if (!target) {
+      return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+    }
+    if (target.isOwner && !body.isActive) {
+      return NextResponse.json({ error: '不能停用平台初始主账套' }, { status: 400 });
+    }
+    const updated = await publicPrisma.tenant.update({
+      where: { id: target.id },
+      data: { isActive: body.isActive },
+    });
+
+    enterTenantSchema('public');
+    await writeAuditLog({
+      username: auth.user.username,
+      action: 'TENANT_UPDATE',
+      entityType: 'Tenant',
+      entityId: updated.id,
+      ipAddress: getClientIp(req),
+      summary: `超级管理员${body.isActive ? '启用' : '停用'}主账号 ${updated.accountCode}`,
+    });
+
+    return NextResponse.json({ tenant: updated });
+  }
+
+  return NextResponse.json({ error: '无效的操作请求' }, { status: 400 });
+}
+
+export async function DELETE(req: NextRequest) {
+  const auth = await requireSuperAdmin();
+  if (auth.error) return auth.error;
+
+  const body = await req.json().catch(() => ({}));
+  const id = String(body.id || req.nextUrl.searchParams.get('id') || '').trim();
+  if (!id) {
+    return NextResponse.json({ error: '缺少主账号 ID' }, { status: 400 });
+  }
+
+  const target = await publicPrisma.tenant.findUnique({ where: { id } });
+  if (!target) {
+    return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+  }
+  if (target.isOwner || target.schemaName === 'public') {
+    return NextResponse.json({ error: '禁止删除平台初始主账套（public）' }, { status: 400 });
+  }
+  if (String(body.confirmAccountCode || '').trim() !== target.accountCode) {
+    return NextResponse.json({ error: '请输入要删除的主账号标识以确认' }, { status: 400 });
+  }
+
+  // v1.52：删除账套必须验证超级管理员密码，已开启 2FA 时还要动态口令
+  const ip = getClientIp(req);
+  const reauthError = await verifySuperAdminReauth({
+    userId: auth.user.userId,
+    ip,
+    password: body.password,
+    totpCode: body.totpCode,
+    actionLabel: '删除账套',
+  });
+  if (reauthError) return reauthError;
+
+  // 默认在删除前保留一份最终备份（超级管理员可在「账套备份」里恢复到新账套或删除）
+  const keepFinalBackup = body.keepFinalBackup !== false;
+  let finalBackupId: string | null = null;
+  if (keepFinalBackup) {
+    try {
+      const b = await createTenantBackup(
+        { id: target.id, schemaName: target.schemaName, accountCode: target.accountCode, shopName: target.shopName },
+        { kind: 'PRE_DELETE', createdBy: auth.user.username, note: '删除账套前的最终备份' },
+      );
+      finalBackupId = b.id;
+    } catch (err) {
+      console.error('[ERP][TENANT-BACKUP] 删除前最终备份失败：', err instanceof Error ? err.message : err);
+      return NextResponse.json({ error: '删除前的最终备份失败，已取消删除。可取消勾选「保留最终备份」后再删除。' }, { status: 500 });
+    }
+  }
+
+  await dropTenantSchema(target.schemaName);
+  await publicPrisma.tenant.delete({ where: { id: target.id } });
+  await publicPrisma.tenantBackupPolicy.deleteMany({ where: { tenantId: target.id } });
+
+  enterTenantSchema('public');
+  await writeAuditLog({
+    username: auth.user.username,
+    action: 'TENANT_DELETE',
+    entityType: 'Tenant',
+    entityId: target.id,
+    ipAddress: ip,
+    summary: `超级管理员（已验证密码${body.totpCode ? '与 2FA' : ''}）删除主账号 ${target.accountCode} 并销毁其独立数据库空间 ${target.schemaName}${finalBackupId ? '，已保留最终备份' : '，未保留备份'}`,
+  });
+
+  return NextResponse.json({ ok: true, finalBackupId });
+}

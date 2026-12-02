@@ -1,0 +1,355 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, PaymentStatus, Prisma } from '@/generated/prisma/client';
+import { prisma, enterTenantSchema } from '@/lib/prisma';
+import { requireAuth, getClientIp } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
+import { writeAuditLog } from '@/lib/audit';
+import { generateDocNo } from '@/lib/sequence';
+import { parsePagination, round2 } from '@/lib/money';
+import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
+import { hashPurchaseReturnIntent, isValidIdempotencyKey } from '@/lib/purchase-return-idempotency';
+import { safeErrorMessage } from '@/lib/api-error';
+import { serializeForRole } from '@/lib/security';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+const schema = z.object({
+  sourcePurchaseOrderId: z.string().min(1),
+  accountId: z.string().nullable().optional(),
+  remark: z.string().nullable().optional(),
+  items: z.array(z.object({ sourcePurchaseOrderItemId: z.string().min(1), qty: z.number().positive() })).min(1),
+}).superRefine((data, ctx) => {
+  const seen = new Set<string>();
+  data.items.forEach((item, index) => {
+    if (seen.has(item.sourcePurchaseOrderItemId)) {
+      ctx.addIssue({ code: 'custom', path: ['items', index, 'sourcePurchaseOrderItemId'], message: '同一来源商品不能重复填写，请合并退货数量' });
+    }
+    seen.add(item.sourcePurchaseOrderItemId);
+    if (!hasAtMostDecimalPlaces(item.qty, 2)) {
+      ctx.addIssue({ code: 'custom', path: ['items', index, 'qty'], message: '退货数量最多支持两位小数' });
+    }
+  });
+});
+const paymentStatus = (payable: number, paid: number): PaymentStatus =>
+  paid <= 0 ? PaymentStatus.UNPAID : paid + 0.005 >= payable ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
+
+class IdempotencyConflictError extends Error {}
+
+function replayResponse(existing: unknown, requestHash: string) {
+  const order = existing as { requestHash?: string | null } | null;
+  if (!order) return null;
+  if (order.requestHash !== requestHash) throw new IdempotencyConflictError('该幂等键已用于不同的退货请求，请重新确认当前内容');
+  return existing;
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.view');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const params = req.nextUrl.searchParams;
+  if (params.get('sourceOrders') === '1') {
+    const supplierId = params.get('supplierId');
+    if (!supplierId) return NextResponse.json({ sourceOrders: [], accounts: [] });
+    const [orders, accounts] = await Promise.all([
+      prisma.purchaseOrder.findMany({
+        where: { supplierId, status: OrderStatus.COMPLETED },
+        include: {
+          items: true,
+          supplier: { select: { name: true, payableBalance: true } },
+          purchaseReturns: { where: { status: { not: OrderStatus.VOIDED } }, include: { items: true } },
+        },
+        orderBy: { orderDate: 'desc' },
+      }),
+      prisma.fundAccount.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    ]);
+    const sourceOrders = orders.map((order) => ({
+      id: order.id,
+      orderNo: order.orderNo,
+      orderDate: order.orderDate,
+      supplierId: order.supplierId,
+      supplierName: order.supplier.name,
+      supplierPayableBalance: Number(order.supplier.payableBalance),
+      unpaidAmount: Number(order.unpaidAmount),
+      items: order.items.map((item) => {
+        const returned = order.purchaseReturns.flatMap((ret) => ret.items)
+          .filter((line) => line.sourcePurchaseOrderItemId === item.id)
+          .reduce((sum, line) => sum + Number(line.qty), 0);
+        return {
+          id: item.id,
+          productId: item.productId,
+          variantId: item.variantId,
+          productName: item.productName,
+          spec: item.spec,
+          unit: item.unit,
+          unitRate: Number(item.unitRate),
+          qty: Number(item.qty),
+          unitPrice: Number(item.unitPrice),
+          returnedQty: returned,
+          remainingQty: round2(Number(item.qty) - returned),
+        };
+      }).filter((item) => item.remainingQty > 0),
+    })).filter((order) => order.items.length > 0);
+    return NextResponse.json({ sourceOrders, accounts });
+  }
+
+  const { page, pageSize, skip, take } = parsePagination(params);
+  const where: Prisma.PurchaseReturnWhereInput = params.get('hideVoided') === '1'
+    ? { status: { not: OrderStatus.VOIDED } }
+    : {};
+  const [items, total, aggregate] = await Promise.all([
+    prisma.purchaseReturn.findMany({
+      where,
+      include: { supplier: { select: { name: true } }, sourcePurchaseOrder: { select: { orderNo: true } }, account: { select: { name: true } }, items: true },
+      orderBy: { createdAt: 'desc' }, skip, take,
+    }),
+    prisma.purchaseReturn.count({ where }),
+    prisma.purchaseReturn.aggregate({ where, _sum: { totalAmount: true, debtOffsetAmount: true, cashRefundAmount: true } }),
+  ]);
+  return NextResponse.json(serializeForRole({
+    items,
+    total,
+    page,
+    pageSize,
+    summary: {
+      totalAmount: aggregate._sum.totalAmount ?? 0,
+      debtOffsetAmount: aggregate._sum.debtOffsetAmount ?? 0,
+      cashRefundAmount: aggregate._sum.cashRefundAmount ?? 0,
+    },
+  }, auth.user.role, auth.user.permissions));
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.create');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const parsed = schema.safeParse(await req.json());
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '退货参数错误' }, { status: 400 });
+  const data = parsed.data;
+  const idempotencyKey = req.headers.get('idempotency-key')?.trim() || '';
+  if (!isValidIdempotencyKey(idempotencyKey)) {
+    return NextResponse.json({ error: '缺少有效的 Idempotency-Key 请求头，请使用每次退货提交唯一且重试时保持不变的键' }, { status: 400 });
+  }
+  const requestHash = hashPurchaseReturnIntent(data);
+  const ipAddress = getClientIp(req);
+
+  try {
+    const prior = await prisma.purchaseReturn.findUnique({
+      where: { idempotencyKey },
+      include: { items: true, allocations: true },
+    });
+    const replay = replayResponse(prior, requestHash);
+    if (replay) return NextResponse.json({ order: replay, replayed: true });
+
+    const result = await prisma.$transaction(async (tx) => {
+      // Match purchase edit/void routes: lock affected purchase orders in stable ID order before the supplier.
+      const header = await tx.purchaseOrder.findUnique({ where: { id: data.sourcePurchaseOrderId }, select: { supplierId: true } });
+      if (!header) throw new Error('来源进货单不存在');
+      const candidateDebtOrders = await tx.purchaseOrder.findMany({
+        where: { supplierId: header.supplierId, status: OrderStatus.COMPLETED, unpaidAmount: { gt: 0 } },
+        select: { id: true },
+      });
+      const purchaseOrderIds = [...new Set([data.sourcePurchaseOrderId, ...candidateDebtOrders.map((order) => order.id)])].sort();
+      for (const id of purchaseOrderIds) {
+        await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${id} FOR UPDATE`;
+      }
+      const suppliers = await tx.$queryRaw<Array<{ id: string; payable_balance: number }>>`
+        SELECT id, payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${header.supplierId} FOR UPDATE
+      `;
+      if (!suppliers.length) throw new Error('供应商不存在');
+
+      const duplicate = await tx.purchaseReturn.findUnique({ where: { idempotencyKey }, include: { items: true, allocations: true } });
+      const duplicateReplay = replayResponse(duplicate, requestHash);
+      if (duplicateReplay) return { order: duplicateReplay, replayed: true as const };
+
+      const source = await tx.purchaseOrder.findUnique({ where: { id: data.sourcePurchaseOrderId }, include: { items: true } });
+      if (!source || source.status !== OrderStatus.COMPLETED) throw new Error('仅可对有效的已完成进货单退货');
+      if (source.supplierId !== header.supplierId) throw new Error('来源单供应商已变化，请重试');
+
+      const sourceItemIds = data.items.map((item) => item.sourcePurchaseOrderItemId).sort();
+      for (const id of sourceItemIds) {
+        await tx.$queryRaw`SELECT id FROM purchase_order_items WHERE id = ${id} FOR UPDATE`;
+      }
+      const allReturns = await tx.purchaseReturn.findMany({
+        where: { sourcePurchaseOrderId: source.id, status: { not: OrderStatus.VOIDED } },
+        include: { items: true },
+      });
+      const returnedByItem = new Map<string, number>();
+      for (const ret of allReturns) {
+        for (const item of ret.items) {
+          returnedByItem.set(item.sourcePurchaseOrderItemId, (returnedByItem.get(item.sourcePurchaseOrderItemId) || 0) + Number(item.qty));
+        }
+      }
+      const sourceItems = new Map(source.items.map((item) => [item.id, item]));
+      const lines = data.items.map((input) => {
+        const item = sourceItems.get(input.sourcePurchaseOrderItemId);
+        if (!item) throw new Error('退货明细不属于来源进货单');
+        const qty = round2(input.qty);
+        if (qty > round2(Number(item.qty) - (returnedByItem.get(item.id) || 0))) {
+          throw new Error(`商品“${item.productName}”退货数量超过可退数量`);
+        }
+        return { source: item, qty, amount: round2(Number(item.unitPrice) * qty) };
+      });
+      const total = round2(lines.reduce((sum, line) => sum + line.amount, 0));
+      const payable = Number(suppliers[0].payable_balance);
+      const debtOffset = round2(Math.min(total, Math.max(0, payable)));
+      const cashRefund = round2(total - debtOffset);
+      if (cashRefund > 0 && !data.accountId) throw new Error('退款超过供应商应付余额，请选择退款资金账户');
+      if (cashRefund > 0) {
+        const financePermissionError = requirePermission(auth.user, 'finance.create');
+        if (financePermissionError) throw new Error('无资金账户退款权限');
+      }
+
+      const productIds = [...new Set(lines.map((line) => line.source.productId))].sort();
+      for (const id of productIds) await tx.$queryRaw`SELECT id FROM products WHERE id = ${id} FOR UPDATE`;
+      const variantIds = [...new Set(lines.map((line) => line.source.variantId).filter((id): id is string => Boolean(id)))].sort();
+      for (const id of variantIds) await tx.$queryRaw`SELECT id FROM product_variants WHERE id = ${id} FOR UPDATE`;
+      if (cashRefund > 0) {
+        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean }>>`
+          SELECT id, is_active FROM fund_accounts WHERE id = ${data.accountId} FOR UPDATE
+        `;
+        if (!accounts[0]?.is_active) throw new Error('退款账户不存在或已停用');
+      }
+
+      // Re-read FIFO balances only after the supplier and candidate purchase rows are serialized.
+      const debtOrders = await tx.purchaseOrder.findMany({
+        where: { supplierId: source.supplierId, status: OrderStatus.COMPLETED, unpaidAmount: { gt: 0 } },
+        orderBy: [{ orderDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+      const orderDate = new Date();
+      const returnNo = await generateDocNo(tx, 'PDD', orderDate);
+      const created = await tx.purchaseReturn.create({
+        data: {
+          returnNo,
+          idempotencyKey,
+          requestHash,
+          sourcePurchaseOrderId: source.id,
+          supplierId: source.supplierId,
+          accountId: cashRefund > 0 ? data.accountId : null,
+          orderDate,
+          totalAmount: total,
+          debtOffsetAmount: debtOffset,
+          cashRefundAmount: cashRefund,
+          status: OrderStatus.COMPLETED,
+          remark: data.remark?.trim() || null,
+          operatorId: auth.user.userId,
+          operatorName: auth.user.name,
+          ipAddress,
+          items: {
+            create: lines.map((line) => ({
+              sourcePurchaseOrderItemId: line.source.id,
+              productId: line.source.productId,
+              variantId: line.source.variantId,
+              productName: line.source.productName,
+              spec: line.source.spec,
+              unit: line.source.unit,
+              unitRate: line.source.unitRate,
+              qty: line.qty,
+              unitPrice: line.source.unitPrice,
+              amount: line.amount,
+            })),
+          },
+        },
+      });
+
+      let remainingOffset = debtOffset;
+      for (const debtOrder of debtOrders) {
+        if (remainingOffset <= 0) break;
+        const allocation = round2(Math.min(remainingOffset, Number(debtOrder.unpaidAmount)));
+        if (allocation <= 0) continue;
+        const unpaidAmount = round2(Number(debtOrder.unpaidAmount) - allocation);
+        const payableAmount = round2(Number(debtOrder.payableAmount) - allocation);
+        await tx.purchaseOrder.update({
+          where: { id: debtOrder.id },
+          data: { payableAmount, unpaidAmount, paymentStatus: paymentStatus(payableAmount, Number(debtOrder.paidAmount)) },
+        });
+        await tx.purchaseReturnDebtAllocation.create({ data: { returnId: created.id, purchaseOrderId: debtOrder.id, amount: allocation } });
+        remainingOffset = round2(remainingOffset - allocation);
+      }
+      // Any remaining supplier balance may be opening debt not associated with a purchase order.
+      await tx.supplier.update({ where: { id: source.supplierId }, data: { payableBalance: { decrement: debtOffset } } });
+
+      const settings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
+      const allowNegativeStock = settings?.allowNegativeStock ?? true;
+      for (const line of lines) {
+        const basicQty = round2(line.qty * Number(line.source.unitRate));
+        if (line.source.variantId) {
+          const rows = await tx.$queryRaw<Array<{ stock_qty: number; initial_cost: number }>>`
+            SELECT stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost
+            FROM product_variants WHERE id = ${line.source.variantId}
+          `;
+          const beforeQty = Number(rows[0]?.stock_qty || 0);
+          const afterQty = round2(beforeQty - basicQty);
+          if (!allowNegativeStock && afterQty < 0) throw new Error(`规格“${line.source.spec || line.source.productName}”库存不足，无法退货`);
+          await tx.productVariant.update({ where: { id: line.source.variantId }, data: { stockQty: afterQty } });
+          const variants = await tx.productVariant.findMany({ where: { productId: line.source.productId }, select: { stockQty: true } });
+          await tx.product.update({ where: { id: line.source.productId }, data: { stockQty: round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0)) } });
+          await tx.inventoryLog.create({
+            data: {
+              productId: line.source.productId, variantId: line.source.variantId, changeQty: -basicQty,
+              beforeQty, afterQty, unitCost: Number(rows[0]?.initial_cost || 0), bizType: InventoryBizType.PURCHASE_RETURN,
+              bizId: created.id, bizNo: returnNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `采购退货 ${returnNo}`,
+            },
+          });
+        } else {
+          const rows = await tx.$queryRaw<Array<{ stock_qty: number; cost_price: number }>>`
+            SELECT stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price FROM products WHERE id = ${line.source.productId}
+          `;
+          const beforeQty = Number(rows[0]?.stock_qty || 0);
+          const afterQty = round2(beforeQty - basicQty);
+          if (!allowNegativeStock && afterQty < 0) throw new Error(`商品“${line.source.productName}”库存不足，无法退货`);
+          await tx.product.update({ where: { id: line.source.productId }, data: { stockQty: afterQty } });
+          await tx.inventoryLog.create({
+            data: {
+              productId: line.source.productId, changeQty: -basicQty, beforeQty, afterQty,
+              unitCost: Number(rows[0]?.cost_price || 0), bizType: InventoryBizType.PURCHASE_RETURN,
+              bizId: created.id, bizNo: returnNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `采购退货 ${returnNo}`,
+            },
+          });
+        }
+      }
+
+      if (cashRefund > 0) {
+        await tx.fundAccount.update({ where: { id: data.accountId! }, data: { balance: { increment: cashRefund } } });
+        await tx.fundFlow.create({
+          data: {
+            flowNo: await generateDocNo(tx, 'FKD', orderDate), flowType: FundFlowType.SUPPLIER_REFUND,
+            status: OrderStatus.COMPLETED, direction: FundDirection.IN, accountId: data.accountId!, amount: cashRefund,
+            supplierId: source.supplierId, purchaseOrderId: source.id, purchaseReturnId: created.id, bizDate: orderDate,
+            operatorId: auth.user.userId, operatorName: auth.user.name, remark: `采购退货退款 ${returnNo}`,
+          },
+        });
+      }
+      await writeAuditLog({
+        userId: auth.user.userId, username: auth.user.username, action: 'CREATE', entityType: 'PurchaseReturn',
+        entityId: created.id, ipAddress, summary: `创建供应商退货 ${returnNo}，金额 ${total}`,
+      }, tx);
+      return { order: await tx.purchaseReturn.findUnique({ where: { id: created.id }, include: { items: true, allocations: true } }), replayed: false as const };
+    });
+
+    if (!result.replayed && result.order) {
+      const order = result.order as { returnNo?: string; totalAmount?: unknown; cashRefundAmount?: unknown };
+      void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_return_created', {
+        docNo: order.returnNo, amount: order.totalAmount, refund: order.cashRefundAmount, operator: auth.user.name,
+      });
+    }
+    return NextResponse.json({ order: result.order, replayed: result.replayed });
+  } catch (error) {
+    if (error instanceof IdempotencyConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
+    const existing = await prisma.purchaseReturn.findUnique({ where: { idempotencyKey }, include: { items: true, allocations: true } }).catch(() => null);
+    if (existing) {
+      try {
+        const replay = replayResponse(existing, requestHash);
+        if (replay) return NextResponse.json({ order: replay, replayed: true });
+      } catch (conflict) {
+        if (conflict instanceof IdempotencyConflictError) return NextResponse.json({ error: conflict.message }, { status: 409 });
+      }
+    }
+    return NextResponse.json({ error: safeErrorMessage(error, '创建采购退货失败') }, { status: 400 });
+  }
+}

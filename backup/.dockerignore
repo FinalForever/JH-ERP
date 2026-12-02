@@ -1,0 +1,9 @@
+rclone.conf
+*.conf
+*.sql
+*.sql.gz
+*.sql.gz.enc
+*.mac
+*.tmp
+backups
+.DS_Store

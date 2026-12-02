@@ -1,0 +1,115 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: jh-erp-app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-erp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+      BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
+      PG_CONNECTION_BUDGET: ${PG_CONNECTION_BUDGET:-40}
+      PG_CONNECTION_WAIT_TIMEOUT_MS: ${PG_CONNECTION_WAIT_TIMEOUT_MS:-15000}
+      JWT_SECRET: ${JWT_SECRET}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-auto}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      HTTP_ALLOWED_CIDRS: ${HTTP_ALLOWED_CIDRS:-192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8}
+      PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:-}
+      HTTP_ACCESS_GUARD: ${HTTP_ACCESS_GUARD:-on}
+      UPLOAD_DIR: /app/uploads
+      IP2REGION_DB_DIR: ${IP2REGION_DB_DIR:-/app/geoip}
+      # v1.52：账套定时全量备份目录（仅超级管理员可见）
+      TENANT_BACKUP_DIR: /app/tenant-backups
+      # 账套定时备份检查间隔（毫秒，最小 30000，留空为 300000）；仅测试/排障时调小
+      TENANT_BACKUP_CHECK_INTERVAL_MS: ${TENANT_BACKUP_CHECK_INTERVAL_MS:-}
+    # v1.37：此端口只给局域网/组网用，路由器严禁把它端口转发到公网；公网只经 frp 的 HTTPS 访问
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    volumes:
+      - ./uploads:/app/uploads
+      - type: bind
+        source: ./geoip
+        target: ${IP2REGION_DB_DIR:-/app/geoip}
+        read_only: true
+      - ./tenant-backups:/app/tenant-backups
+    networks:
+      - erp_internal
+    security_opt:
+      - no-new-privileges:true
+
+  db:
+    # v2.0：固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像（支持到 2030-11）。18 起官方镜像的数据目录改为 /var/lib/postgresql/18/docker，
+    # 必须把卷挂在 /var/lib/postgresql；用新的 ./data/pg18 目录，不与旧版 16 的 ./data/postgres 混用
+    image: postgres:18.7-alpine3.24
+    command: ["postgres", "-c", "timezone=UTC"]
+    container_name: jh-erp-db
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      POSTGRES_USER: ${POSTGRES_USER:-erp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+    # 严禁将 5432 端口映射到宿主机外部，仅允许 Docker 内部网络访问
+    expose:
+      - "5432"
+    volumes:
+      - ./data/pg18:/var/lib/postgresql
+    networks:
+      - erp_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-erp_user} -d ${POSTGRES_DB:-jh_erp}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  backup:
+    build:
+      context: ./backup
+      dockerfile: Dockerfile
+    container_name: jh-erp-backup
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      app:
+        condition: service_started
+    environment:
+      TZ: Asia/Shanghai
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-erp_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-jh_erp}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY}
+      BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+      BACKUP_DISK_LOW_USED_PERCENT: ${BACKUP_DISK_LOW_USED_PERCENT:-85}
+      BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
+      RCLONE_REMOTE: ${RCLONE_REMOTE:-}
+    volumes:
+      - ./backups:/backups
+      # v1.50：附件随数据库一起加密备份（只读挂载）
+      - ./uploads:/uploads:ro
+      # 恢复附件时的空白目标目录（恢复后再整体替换 ./uploads）
+      - ./restore-uploads:/restore-uploads
+      - ./backup/rclone.conf:/config/rclone/rclone.conf:ro
+    networks:
+      - erp_internal
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  erp_internal:
+    driver: bridge

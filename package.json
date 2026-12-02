@@ -1,0 +1,68 @@
+{
+  "name": "jh-erp",
+  "version": "2.1.14",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "prisma generate && next build --webpack && node scripts/prepare-standalone.mjs",
+    "build:mobile-ui": "prisma generate && node mobile/scripts/build-mobile-ui.mjs",
+    "start": "node -r ./scripts/peer-stamp.cjs .next/standalone/server.js",
+    "lint": "eslint src",
+    "test:unit": "prisma generate && node scripts/test-unit.mjs",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:seed": "tsx prisma/seed.ts",
+    "typecheck": "node node_modules/typescript7/bin/tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "bcryptjs": "^3.0.3",
+    "exceljs": "^4.4.0",
+    "html-to-image": "^1.11.11",
+    "ip2region.js": "^3.1.8",
+    "jose": "^6.2.18",
+    "lucide-react": "^1.84.0",
+    "next": "^16.4.6",
+    "nodemailer": "^10.6.2",
+    "otplib": "^13.6.0",
+    "pg": "^8.23.1",
+    "pinyin-pro": "^3.26.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-moveable": "^0.56.0",
+    "sharp": "0.35.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^24.19.4",
+    "@types/nodemailer": "^8.0.2",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.0.7",
+    "@types/react-dom": "^19.0.3",
+    "eslint": "^10.16.0",
+    "eslint-config-next": "^16.4.6",
+    "postcss": "8.5.34",
+    "prisma": "^7.10.1",
+    "react-test-renderer": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.19.2",
+    "typescript": "^6.0.3",
+    "typescript7": "npm:typescript@^7.0.2"
+  },
+  "overrides": {
+    "deepmerge-ts": "8.0.2",
+    "effect": "3.22.1",
+    "cross-spawn": "7.1.0",
+    "postcss": "8.5.34",
+    "uuid": "11.1.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": true,
+    "prisma@7.10.1": true,
+    "@prisma/engines@7.10.1": true
+  }
+}

@@ -1,0 +1,348 @@
+import { NextRequest, NextResponse } from 'next/server';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { UserRole } from '@/generated/prisma/enums';
+import { enterTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
+import { ensurePlatformBootstrap, findTenantByAccount } from '@/lib/tenant';
+import {
+  checkLoginLockout,
+  clearLoginFailures,
+  createPlatformAdminSession,
+  getClientIp,
+  recordLoginFailure,
+  setElevatedCookie,
+  setSessionCookie,
+  signElevatedToken,
+  signSessionToken,
+  verifyTotpCode,
+} from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { isDecryptionErrorValue } from '@/lib/crypto-field';
+import { createTenantDeviceSession, DeviceLimitError, describeDevice } from '@/lib/device-sessions';
+import { dispatchPlatformNotification, dispatchTenantNotification } from '@/lib/notifications';
+import { lookupIpLocation } from '@/lib/ip-location';
+import { isTrustedMobileRequest } from '@/lib/mobile-client';
+
+export const runtime = 'nodejs';
+const loginSchema = z.object({
+  loginType: z.enum(['tenant', 'superadmin']).optional().default('tenant'),
+  account: z.string().trim().max(80).optional().default(''),
+  username: z.string().trim().min(1, '请输入用户名').max(50),
+  password: z.string().min(1, '请输入密码').max(128),
+  totpCode: z.string().trim().max(12).optional(),
+});
+
+function notifyLoginFailureAtLockout(input: {
+  lockedNow: boolean;
+  failCount: number;
+  scope: 'platform' | 'tenant';
+  tenantSchema?: string;
+  account: string;
+  username: string;
+  ip: string;
+  req: NextRequest;
+  reason: string;
+  loginMethod: string;
+}) {
+  if (!input.lockedNow) return;
+  const values = {
+    account: input.account.slice(0, 80) || '未知主账号',
+    username: input.username.slice(0, 50),
+    failedCount: input.failCount,
+    reason: input.reason,
+    ip: input.ip,
+    loginMethod: input.loginMethod,
+    device: describeDevice(input.req.headers.get('user-agent') || ''),
+  };
+  void lookupIpLocation(input.ip).then(async (location) => {
+    const notificationValues = { ...values, location };
+    if (input.scope === 'platform') {
+      await dispatchPlatformNotification('login_failed', notificationValues);
+      return;
+    }
+    if (input.tenantSchema) await dispatchTenantNotification(input.tenantSchema, 'login_failed', notificationValues);
+  }).catch((error) => console.warn('Login-failure notification location lookup failed:', error));
+}
+
+export async function POST(req: NextRequest) {
+  const ip = getClientIp(req);
+  try {
+    const body = await req.json();
+    const parsed = loginSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+    }
+
+    const { loginType, account, username, password, totpCode } = parsed.data;
+
+    // ==================== 分支 A：独立平台超级管理员登录 ====================
+    if (loginType === 'superadmin') {
+      await ensurePlatformBootstrap();
+      const saCount = await publicPrisma.platformAdmin.count();
+      if (saCount === 0) {
+        return NextResponse.json(
+          { error: '平台超级管理员尚未初始化，请刷新页面完成首次超管设置' },
+          { status: 400 }
+        );
+      }
+      const lockKey = `superadmin:${username.toLowerCase()}`;
+
+      const lock = await checkLoginLockout(ip, lockKey);
+      if (lock.locked) {
+        return NextResponse.json(
+          { error: `登录失败次数过多，账号或当前 IP 已被锁定，请 ${lock.remainingMin} 分钟后重试` },
+          { status: 429 }
+        );
+      }
+
+      const sa = await publicPrisma.platformAdmin.findUnique({
+        where: { username },
+      });
+
+      if (!sa || !sa.isActive) {
+        const fail = await recordLoginFailure(ip, lockKey);
+        notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username, ip, req, reason: '账号不存在或已停用', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
+        return NextResponse.json(
+          { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '超级管理员账号或密码错误' },
+          { status: 401 }
+        );
+      }
+
+      const validPass = await bcrypt.compare(password, sa.passwordHash);
+      if (!validPass) {
+        const fail = await recordLoginFailure(ip, lockKey);
+        notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username: sa.username, ip, req, reason: '密码错误', loginMethod: '密码' });
+        await writeAuditLog({
+          username: sa.username,
+          action: 'SUPERADMIN_LOGIN_FAILED',
+          entityType: 'PlatformAdmin',
+          entityId: sa.id,
+          ipAddress: ip,
+          summary: `超级管理员密码错误，累计失败 ${fail.failCount} 次`,
+        });
+        return NextResponse.json(
+          { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '超级管理员账号或密码错误' },
+          { status: 401 }
+        );
+      }
+
+      if (sa.totpEnabled && (!sa.totpSecret || isDecryptionErrorValue(sa.totpSecret))) {
+        return NextResponse.json(
+          { error: '双重验证密钥数据损坏，登录已拒绝，请联系管理员处理。', requireTotp: true },
+          { status: 401 },
+        );
+      }
+      if (sa.totpEnabled) {
+        if (!totpCode) {
+          return NextResponse.json({ requireTotp: true, message: '请输入 6 位双重验证动态口令' }, { status: 200 });
+        }
+        if (!verifyTotpCode(totpCode, sa.totpSecret!)) {
+          const fail = await recordLoginFailure(ip, lockKey);
+          notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username: sa.username, ip, req, reason: 'TOTP 动态口令错误', loginMethod: '密码 + TOTP 双重验证' });
+          return NextResponse.json(
+            { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '双重验证动态口令错误', requireTotp: true },
+            { status: 401 }
+          );
+        }
+      }
+
+      await clearLoginFailures(ip, lockKey);
+      const sessionId = await createPlatformAdminSession(sa.id);
+      const token = await signSessionToken({
+        userId: sa.id,
+        username: sa.username,
+        name: sa.name,
+        role: UserRole.ADMIN,
+        tenantSchema: 'public',
+        isSuperAdmin: true,
+        sessionVersion: sa.sessionVersion,
+        sessionId,
+      });
+      const elevatedToken = await signElevatedToken({ userId: sa.id, tenantSchema: 'public', sessionVersion: sa.sessionVersion });
+
+      await writeAuditLog({
+        username: sa.username,
+        action: 'SUPERADMIN_LOGIN',
+        entityType: 'PlatformAdmin',
+        entityId: sa.id,
+        ipAddress: ip,
+        summary: `平台超级管理员 ${isDecryptionErrorValue(sa.name) ? sa.username : sa.name} 登录独立管理控制台`,
+      });
+      const location = await lookupIpLocation(ip);
+      await dispatchPlatformNotification('login_success', { username: sa.username, name: isDecryptionErrorValue(sa.name) ? sa.username : sa.name, ip, location, loginMethod: sa.totpEnabled ? '密码 + TOTP 双重验证' : '密码', device: describeDevice(req.headers.get('user-agent') || '') });
+
+      const res = NextResponse.json({
+        ...(isTrustedMobileRequest(req.headers) ? { mobileToken: token, mobileElevatedToken: elevatedToken } : {}),
+        user: {
+          id: sa.id,
+          username: sa.username,
+          name: sa.name,
+          role: UserRole.ADMIN,
+          isSuperAdmin: true,
+          totpEnabled: sa.totpEnabled,
+        },
+      });
+      await setSessionCookie(res, token, { sessionOnly: true });
+      await setElevatedCookie(res, elevatedToken, { sessionOnly: true });
+      return res;
+    }
+
+    // ==================== 分支 B：业务主账号三行登录 ====================
+    if (!account) {
+      return NextResponse.json({ error: '请输入主账号或邮箱' }, { status: 400 });
+    }
+
+    const lockKey = `${account.toLowerCase()}:${username}`;
+
+    // 1. 校验防爆破锁定状态
+    const lock = await checkLoginLockout(ip, lockKey);
+    if (lock.locked) {
+      return NextResponse.json(
+        { error: `登录失败次数过多，账号或当前 IP 已被锁定，请 ${lock.remainingMin} 分钟后重试` },
+        { status: 429 }
+      );
+    }
+
+    // 2. 根据第 1 行「主账号/邮箱」定位独立隔离的 PostgreSQL Schema
+    const tenant = await findTenantByAccount(account);
+    if (!tenant) {
+      const fail = await recordLoginFailure(ip, lockKey);
+      notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account, username, ip, req, reason: '主账号/邮箱或用户名错误', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
+      return NextResponse.json(
+        { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '主账号/邮箱、用户名或密码错误' },
+        { status: 401 }
+      );
+    }
+    if (!tenant.isActive) {
+      return NextResponse.json({ error: '该主账号已被平台超级管理员停用' }, { status: 403 });
+    }
+
+    // 切换到该主账号专属 Schema，后续所有数据库操作均物理隔离在该 Schema 内
+    enterTenantSchema(tenant.schemaName);
+
+    const user = await prisma.user.findUnique({
+      where: { username },
+      include: { customRole: { select: { name: true, permissions: true } } },
+    });
+
+    if (!user || !user.isActive) {
+      const fail = await recordLoginFailure(ip, lockKey);
+      notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'tenant', tenantSchema: tenant.schemaName, account: tenant.accountCode, username, ip, req, reason: '用户名不存在或已停用', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
+      await writeAuditLog({
+        username,
+        action: 'LOGIN_FAILED',
+        entityType: 'User',
+        ipAddress: ip,
+        summary: `登录失败（账号不存在或已停用），累计失败 ${fail.failCount} 次`,
+      });
+      return NextResponse.json(
+        { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '主账号/邮箱、用户名或密码错误' },
+        { status: 401 }
+      );
+    }
+
+    const validPassword = await bcrypt.compare(password, user.passwordHash);
+    if (!validPassword) {
+      const fail = await recordLoginFailure(ip, lockKey);
+      notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'tenant', tenantSchema: tenant.schemaName, account: tenant.accountCode, username: user.username, ip, req, reason: '密码错误', loginMethod: '密码' });
+      await writeAuditLog({
+        userId: user.id,
+        username: user.username,
+        action: 'LOGIN_FAILED',
+        entityType: 'User',
+        entityId: user.id,
+        ipAddress: ip,
+        summary: `密码错误，累计失败 ${fail.failCount} 次`,
+      });
+      return NextResponse.json(
+        { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '主账号/邮箱、用户名或密码错误' },
+        { status: 401 }
+      );
+    }
+
+    // 3. 若开启了 TOTP 双重验证，要求输入 6 位验证码
+    if (user.totpEnabled && (!user.totpSecret || isDecryptionErrorValue(user.totpSecret))) {
+      return NextResponse.json(
+        { error: '双重验证密钥数据损坏，登录已拒绝，请联系管理员处理。', requireTotp: true },
+        { status: 401 },
+      );
+    }
+    if (user.totpEnabled) {
+      if (!totpCode) {
+        return NextResponse.json({ requireTotp: true, message: '请输入 6 位双重验证动态口令' }, { status: 200 });
+      }
+      if (!verifyTotpCode(totpCode, user.totpSecret!)) {
+        const fail = await recordLoginFailure(ip, lockKey);
+        notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'tenant', tenantSchema: tenant.schemaName, account: tenant.accountCode, username: user.username, ip, req, reason: 'TOTP 动态口令错误', loginMethod: '密码 + TOTP 双重验证' });
+        await writeAuditLog({
+          userId: user.id,
+          username: user.username,
+          action: 'LOGIN_FAILED',
+          entityType: 'User',
+          entityId: user.id,
+          ipAddress: ip,
+          summary: `2FA 动态口令验证失败，累计失败 ${fail.failCount} 次`,
+        });
+        return NextResponse.json(
+          { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '双重验证动态口令错误', requireTotp: true },
+          { status: 401 }
+        );
+      }
+    }
+
+    // 4. 登录成功：先在租户数据库原子校验设备上限并登记本设备，再签发绑定设备会话的 HttpOnly Cookie。
+    let deviceSession;
+    try {
+      deviceSession = await createTenantDeviceSession(tenant.schemaName, user.id, req);
+    } catch (err) {
+      if (err instanceof DeviceLimitError) {
+        await writeAuditLog({ userId: user.id, username: user.username, action: 'LOGIN_DEVICE_LIMIT_REACHED', entityType: 'DeviceSession', ipAddress: ip, summary: `${err.message}；新设备登录被拒绝` });
+        return NextResponse.json({ error: err.message, deviceType: err.deviceType, limit: err.limit, current: err.current, requiresAdminKick: true }, { status: 409 });
+      }
+      throw err;
+    }
+    await clearLoginFailures(ip, lockKey);
+    const token = await signSessionToken({
+      userId: user.id,
+      username: user.username,
+      name: user.name,
+      role: user.role,
+      tenantId: tenant.id,
+      tenantSchema: tenant.schemaName,
+      isSuperAdmin: false,
+      sessionVersion: user.sessionVersion,
+      deviceSessionId: deviceSession.id,
+    });
+
+    await writeAuditLog({
+      userId: user.id,
+      username: user.username,
+      action: 'LOGIN',
+      entityType: 'User',
+      entityId: user.id,
+      ipAddress: ip,
+      summary: `${isDecryptionErrorValue(user.name) ? user.username : user.name} (${user.customRole?.name || user.role}) 登录主账号 ${tenant.accountCode}`,
+    });
+    await dispatchTenantNotification(tenant.schemaName, 'login_success', {
+      username: user.username, name: isDecryptionErrorValue(user.name) ? user.username : user.name, ip,
+      location: await lookupIpLocation(ip), loginMethod: user.totpEnabled ? '密码 + TOTP 双重验证' : '密码', device: deviceSession.deviceName,
+    });
+
+    const res = NextResponse.json({
+      ...(isTrustedMobileRequest(req.headers) ? { mobileToken: token } : {}),
+      user: {
+        id: user.id,
+        username: user.username,
+        name: user.name,
+        role: user.role,
+        isSuperAdmin: false,
+        totpEnabled: user.totpEnabled,
+      },
+    });
+    await setSessionCookie(res, token);
+    return res;
+  } catch (err) {
+    console.error('Login error:', err);
+    return NextResponse.json({ error: '登录服务异常，请稍后重试' }, { status: 500 });
+  }
+}

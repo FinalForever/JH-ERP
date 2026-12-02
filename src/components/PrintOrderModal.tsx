@@ -1,0 +1,634 @@
+'use client';
+import { CspStyled } from '@/lib/csp-nonce';
+
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Printer, Copy, ImageDown, FileDown, X, Minus, Plus } from 'lucide-react';
+import { SalesOrderRow, SystemSettings, fmtMoney, toChineseMoney } from '@/lib/types';
+import {
+  PrintRenderContext,
+  PrintTemplateRecord,
+  createA4SalesLayout,
+  createHalfPaperSalesLayout,
+} from '@/lib/print-template';
+import { PrintRenderer } from '@/components/print/PrintRenderer';
+import { copyElementPngToClipboard, renderElementToHdPngDataUrl, saveElementPngToFile } from '@/lib/share-image';
+import { exportOrderSheetsToPdf } from '@/lib/export-pdf';
+import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
+import { serializeElementWithComputedStyles } from '@/lib/export-html';
+import { PRINT_LAYOUT_CSS } from '@/lib/print-layout';
+import { PaperPrinterMappings, resolvePrinterForTemplate } from '@/lib/printer-routing';
+import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
+
+interface DesktopBridge {
+  isDesktop?: boolean;
+  getPrinters?: () => Promise<{
+    printers: Array<{ name: string; displayName: string; isDefault: boolean }>;
+    lastPrinter: string;
+    printerMappings?: PaperPrinterMappings;
+  }>;
+  printHtml?: (payload: {
+    html: string;
+    styleCss: string;
+    deviceName?: string;
+    copies?: number;
+    widthMm: number;
+    heightMm: number;
+    landscape?: boolean;
+    silent?: boolean;
+  }) => Promise<{ ok: boolean; error?: string | null }>;
+  exportPdf?: (payload: { html: string; styleCss: string; filename: string; widthMm: number; heightMm: number }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
+  copyImagePng?: (dataUrl: string) => Promise<{ ok: boolean; error?: string | null }>;
+  saveImagePng?: (payload: { dataUrl: string; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
+}
+
+interface PrintOrderModalProps {
+  order: SalesOrderRow | null;
+  settings: SystemSettings | null;
+  customerDebt?: number;
+  initialMode?: 'print' | 'share' | 'pdf';
+  docTypeOverride?: 'PURCHASE_ORDER';
+  onClose: () => void;
+  onPrinted?: (orderId: string) => void;
+}
+
+const FALLBACK_TEMPLATES: PrintTemplateRecord[] = [
+  {
+    id: 'fallback_half',
+    name: '二等分（默认）',
+    docType: 'SALES_ORDER',
+    isDefault: true,
+    paperType: 'HALF',
+    widthMm: 241,
+    heightMm: 140,
+    marginTop: 5,
+    marginBottom: 6,
+    marginLeft: 5,
+    marginRight: 5,
+    repeatHeader: true,
+    repeatFooter: true,
+    footerHeightMm: 8,
+    layoutJson: createHalfPaperSalesLayout(),
+  },
+  {
+    id: 'fallback_a4',
+    name: 'A4 标准送货单',
+    docType: 'SALES_ORDER',
+    isDefault: false,
+    paperType: 'A4',
+    widthMm: 210,
+    heightMm: 297,
+    marginTop: 10,
+    marginBottom: 10,
+    marginLeft: 10,
+    marginRight: 10,
+    repeatHeader: true,
+    repeatFooter: true,
+    footerHeightMm: 10,
+    layoutJson: createA4SalesLayout(),
+  },
+];
+
+export function PrintOrderModal({
+  order,
+  settings,
+  customerDebt,
+  initialMode = 'print',
+  docTypeOverride,
+  onClose,
+  onPrinted,
+}: PrintOrderModalProps) {
+  const [templates, setTemplates] = useState<PrintTemplateRecord[]>(FALLBACK_TEMPLATES);
+  const [selectedTplId, setSelectedTplId] = useState<string>('fallback_half');
+  const [printers, setPrinters] = useState<Array<{ name: string; displayName: string; isDefault: boolean }>>([]);
+  const [printerMappings, setPrinterMappings] = useState<PaperPrinterMappings>({});
+  const [fallbackPrinter, setFallbackPrinter] = useState('');
+  const [selectedPrinter, setSelectedPrinter] = useState<string>('');
+  const [copies, setCopies] = useState<number>(1);
+  const [landscape, setLandscape] = useState<boolean>(false); // 针式二等分严格默认 false（不旋转 90°）
+  const [printing, setPrinting] = useState(false);
+  const [copyingImg, setCopyingImg] = useState(false);
+  const [savingImg, setSavingImg] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [tip, setTip] = useState('');
+  const renderRef = useRef<HTMLDivElement>(null);
+  const hardwarePrintRef = useRef<HTMLDivElement>(null);
+  const shareImageRef = useRef<HTMLDivElement>(null);
+
+  const desktopBridge =
+    typeof window !== 'undefined'
+      ? ((window as unknown as { erpDesktop?: DesktopBridge }).erpDesktop ?? null)
+      : null;
+  const isElectron = Boolean(desktopBridge?.isDesktop && desktopBridge?.printHtml);
+  const mobileBridge = typeof window !== 'undefined' ? getMobileBridge() : null;
+  const isShareMode = initialMode === 'share' || initialMode === 'pdf';
+
+  useEffect(() => {
+    if (!order) return;
+    const docType = docTypeOverride || (order.orderType === 'QUOTE' ? 'QUOTE' : 'SALES_ORDER');
+    fetch(`/api/print-templates?docType=${docType}`)
+      .then((r) => r.json())
+      .then((d) => {
+        const fallbackList =
+          docTypeOverride === 'PURCHASE_ORDER'
+            ? FALLBACK_TEMPLATES.map((t) => ({
+                ...t,
+                docType: 'PURCHASE_ORDER' as const,
+                layoutJson: {
+                  elements: t.layoutJson.elements.map((el) =>
+                    el.type === 'text' && el.text
+                      ? {
+                          ...el,
+                          text: el.text
+                            .replace('【销售单】', '【进货入库单】')
+                            .replace('销 售 送 货 单', '进 货 入 库 单')
+                            .replace('客户名称：', '供应商：')
+                            .replace('本单应收:', '本单应付:')
+                            .replace('本单实收:', '本单实付:')
+                            .replace('本单欠款:', '挂应付:'),
+                        }
+                      : el
+                  ),
+                },
+              }))
+            : FALLBACK_TEMPLATES;
+        const list: PrintTemplateRecord[] = d.items && d.items.length > 0 ? d.items : fallbackList;
+        setTemplates(list);
+        const def = list.find((t) => t.isDefault) || list[0];
+        if (def) setSelectedTplId(def.id);
+      })
+      .catch(() => setTemplates(FALLBACK_TEMPLATES));
+
+    if (desktopBridge?.getPrinters) {
+      desktopBridge.getPrinters().then((res) => {
+        setPrinters(res.printers || []);
+        const pick =
+          res.lastPrinter ||
+          res.printers.find((p) => p.isDefault)?.name ||
+          res.printers[0]?.name ||
+          '';
+        setPrinterMappings(res.printerMappings || {});
+        setFallbackPrinter(pick);
+      });
+    }
+  }, [order, desktopBridge, docTypeOverride]);
+
+  const activeTemplate = useMemo(
+    () => templates.find((t) => t.id === selectedTplId) || templates[0],
+    [templates, selectedTplId]
+  );
+
+  useEffect(() => {
+    if (!activeTemplate) return;
+    setSelectedPrinter(resolvePrinterForTemplate(activeTemplate, printerMappings, printers, fallbackPrinter));
+  }, [activeTemplate, printerMappings, printers, fallbackPrinter]);
+
+  const renderContext = useMemo<PrintRenderContext | null>(() => {
+    if (!order) return null;
+    const prevDebt = Math.max(0, (customerDebt ?? order.unpaidAmount) - order.unpaidAmount);
+    const totalDebt = customerDebt ?? order.unpaidAmount;
+    const discountAmt = Math.max(0, order.goodsAmount - order.discountedAmount);
+
+    return {
+      shopLogoUrl: settings?.shopLogoUrl || null,
+      shopStampUrl: settings?.shopStampUrl || null,
+      variables: {
+        shop_name: settings?.shopName || '嘉恒进销存',
+        shop_address: settings?.shopAddress || '',
+        shop_phone: settings?.shopPhone || '',
+        shop_bank: '',
+        shop_bank_account: '',
+        customer_name: order.customerName,
+        customer_tax_no: '',
+        delivery_address: order.deliveryAddress || '',
+        receiver_phone: order.receiverPhone || '',
+        receiver_name: order.receiverName || '',
+        customer_remark: '',
+        order_no: order.orderNo,
+        order_date: order.orderDate.slice(0, 10),
+        salesperson_name: order.salespersonName || '',
+        creator_name: order.creatorName || '',
+        discount_percent: `${order.discountPercent}%`,
+        discount_amount: fmtMoney(discountAmt),
+        discounted_amount: fmtMoney(order.discountedAmount),
+        freight_amount: fmtMoney(order.freightAmount),
+        rounding_amount: '0.00',
+        receivable_amount: fmtMoney(order.receivableAmount),
+        account_name: '',
+        received_amount: fmtMoney(order.receivedAmount),
+        unpaid_amount: fmtMoney(order.unpaidAmount),
+        previous_debt: fmtMoney(prevDebt),
+        total_debt: fmtMoney(totalDebt),
+        amount_upper: toChineseMoney(order.receivableAmount),
+        order_remark: order.remark || '',
+      },
+      items: order.items.map((it) => ({
+        lineNo: it.lineNo,
+        productName: it.productName,
+        spec: it.spec || '',
+        skuCode: it.skuCode || '',
+        barcode: it.barcode || '',
+        brand: it.product?.brand || '',
+        category: it.product?.category || '',
+        supplierName: it.product?.supplierName || '',
+        weight: it.product?.weight || '',
+        origin: it.product?.origin || '',
+        taxCode: it.product?.taxCode || '',
+        imageUrl: it.product?.images?.[0] || '',
+        customAttrs: it.product?.customAttrs || {},
+        unit: it.unit,
+        qty: it.qty,
+        unitPrice: it.unitPrice,
+        discountPercent: it.discountPercent ?? 100,
+        amount: it.amount,
+        remark: it.remark || '',
+      })),
+    };
+  }, [order, settings, customerDebt]);
+
+  if (!order || !activeTemplate || !renderContext) return null;
+
+  async function markPrinted() {
+    if (!order || docTypeOverride === 'PURCHASE_ORDER') return;
+    await fetch(`/api/sales/${order.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ printStatus: 'PRINTED' }),
+    }).catch(() => {});
+    onPrinted?.(order.id);
+  }
+
+  /**
+   * 精确打印：
+   * - 在 Windows Electron 客户端中：通过离屏窗口 + 微米级 pageSize + landscape:false 直发所选打印机（如 Jolimark FP-630KII Pro），彻底不旋转 90°！
+   * - 在普通网页浏览器中：通过干净的隔离 iframe 打印，避免主界面布局干扰。
+   */
+  async function handlePrint() {
+    const printNode = hardwarePrintRef.current || renderRef.current;
+    if (!printNode || !activeTemplate) return;
+    setPrinting(true);
+    setTip('');
+    try {
+      const exportSnapshot = serializeElementWithComputedStyles(printNode);
+      const sheetHtml = exportSnapshot.html;
+      if (mobileBridge) {
+        const pdfResponse = await fetch('/api/export/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: exportSnapshot.html, styleCss: exportSnapshot.styleCss, filename: `${getOrderDocLabel()}_${order!.orderNo}.pdf`, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm }) });
+        if (!pdfResponse.ok) throw new Error('服务器生成打印 PDF 失败');
+        const pdf = await pdfResponse.blob();
+        const result = await mobileBridge.printPdf({ base64: await blobToBase64(pdf), jobName: `${getOrderDocLabel()}_${order!.orderNo}` });
+        if (result.ok) { await markPrinted(); setTip('已发送至 AirPrint'); }
+        else if (result.error && result.error !== 'cancelled') setTip(`打印失败：${result.error}`);
+        return;
+      }
+      if (isElectron && desktopBridge?.printHtml) {
+        const res = await desktopBridge.printHtml({
+          html: sheetHtml,
+          styleCss: exportSnapshot.styleCss,
+          deviceName: selectedPrinter,
+          copies,
+          widthMm: activeTemplate.widthMm,
+          heightMm: activeTemplate.heightMm,
+          landscape,
+          silent: Boolean(selectedPrinter),
+        });
+        if (res.ok) {
+          await markPrinted();
+          setTip(`已发送至打印机「${selectedPrinter || '默认打印机'}」（${copies} 份）`);
+        } else if (res.error && res.error !== 'cancelled') {
+          setTip(`打印失败：${res.error}`);
+        }
+        return;
+      }
+
+      // 浏览器端隔离 iframe 打印（无 @page size 自动 90° 旋转冲突）
+      const iframe = document.createElement('iframe');
+      iframe.className = 'jh-print-iframe';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentDocument || iframe.contentWindow?.document;
+      if (doc) {
+        doc.open();
+        doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><style${getDocumentCspNonceAttribute()}>
+          ${exportSnapshot.styleCss}
+          * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          html, body { margin: 0; padding: 0; background: #fff; font-family: "Microsoft YaHei", "SimSun", sans-serif; }
+          @page { margin: 0; }
+          .tractor-holes-deco { display: none !important; }
+          ${PRINT_LAYOUT_CSS}
+        </style></head><body>${sheetHtml}</body></html>`);
+        doc.close();
+        setTimeout(async () => {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          await markPrinted();
+          setTimeout(() => document.body.removeChild(iframe), 1000);
+        }, 250);
+      }
+    } finally {
+      setPrinting(false);
+    }
+  }
+
+  function getOrderDocLabel(): string {
+    if (!order) return '单据';
+    if (docTypeOverride === 'PURCHASE_ORDER') return '进货单';
+    if (order.status === 'DRAFT') return '预订单';
+    if (order.orderType === 'QUOTE') return '报价单';
+    if (order.orderType === 'RETURN') return '销售退货单';
+    return '销售单';
+  }
+
+  async function handleCopyImage() {
+    const targetNode = shareImageRef.current || renderRef.current;
+    if (!targetNode || !order) return;
+    setCopyingImg(true);
+    setTip('');
+    try {
+      if (isElectron && desktopBridge?.copyImagePng) {
+        const dataUrl = await renderElementToHdPngDataUrl(targetNode);
+        const res = await desktopBridge.copyImagePng(dataUrl);
+        if (res.ok) {
+          setTip('已复制高清图片到剪贴板，可直接 Ctrl+V 粘贴到微信或任意聊天窗口！');
+        } else {
+          setTip(`复制图片失败：${res.error || '未知错误'}`);
+        }
+        return;
+      }
+      await copyElementPngToClipboard(targetNode);
+      setTip('已复制高清图片到剪贴板，可直接 Ctrl+V 粘贴到微信或任意聊天窗口！');
+    } catch (err) {
+      setTip(err instanceof Error ? err.message : '复制图片失败，请改用「导出图片」');
+    } finally {
+      setCopyingImg(false);
+    }
+  }
+
+  async function handleExportImage() {
+    const targetNode = shareImageRef.current || renderRef.current;
+    if (!targetNode || !order) return;
+    setSavingImg(true);
+    setTip('');
+    const docLabel = getOrderDocLabel();
+    const filename = `${docLabel}_${order.orderNo}_${order.customerName}.png`;
+    try {
+      if (isElectron && desktopBridge?.saveImagePng) {
+        const dataUrl = await renderElementToHdPngDataUrl(targetNode);
+        const res = await desktopBridge.saveImagePng({ dataUrl, filename });
+        if (res.ok) {
+          setTip(`已成功导出图片：${filename}`);
+        } else if (res.error && res.error !== 'cancelled') {
+          setTip(`导出图片失败：${res.error}`);
+        }
+        return;
+      }
+      const res = await saveElementPngToFile(targetNode, filename);
+      if (res.saved) {
+        setTip(`已成功导出图片：${filename}`);
+      }
+    } catch (err) {
+      setTip(err instanceof Error ? err.message : '导出图片失败，请重试');
+    } finally {
+      setSavingImg(false);
+    }
+  }
+
+  async function handleExportPdf() {
+    const targetNode = shareImageRef.current || renderRef.current;
+    if (!targetNode || !order || !activeTemplate) return;
+    setExportingPdf(true);
+    setTip('');
+    const docLabel = getOrderDocLabel();
+    const filename = `${docLabel}_${order.orderNo}_${order.customerName}.pdf`;
+    try {
+      if (isElectron && desktopBridge?.exportPdf) {
+        const exportSnapshot = serializeElementWithComputedStyles(targetNode);
+        const res = await desktopBridge.exportPdf({
+          html: exportSnapshot.html,
+          styleCss: exportSnapshot.styleCss,
+          filename,
+          widthMm: activeTemplate.widthMm,
+          heightMm: activeTemplate.heightMm,
+        });
+        if (res.ok) {
+          setTip(`已成功导出矢量 PDF：${filename}`);
+        } else if (res.error && res.error !== 'cancelled') {
+          setTip(`导出 PDF 失败：${res.error}`);
+        }
+        return;
+      }
+
+      const res = await exportOrderSheetsToPdf(targetNode, filename, activeTemplate.widthMm, activeTemplate.heightMm);
+      if (res.saved) {
+        setTip(`已成功导出矢量 PDF：${filename}`);
+      }
+    } catch (err) {
+      setTip(err instanceof Error ? err.message : '导出矢量 PDF 失败，请重试');
+    } finally {
+      setExportingPdf(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3">
+      <div className="bg-white rounded-lg shadow-2xl w-[96vw] max-w-[1060px] overflow-hidden flex flex-col max-h-[94vh]">
+        {/* 顶部标题栏（对标截图6打印预览） */}
+        <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between bg-white shrink-0">
+          <div className="w-6" />
+          <h2 className="text-base font-semibold text-slate-800">
+            {isShareMode ? '单据分享与导出' : '单据打印 / 预览'}
+          </h2>
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* 模板选择栏 */}
+        <div className="px-5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white text-sm shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="text-slate-600">{isShareMode ? '模板：' : '打印模板：'}</span>
+            <select
+              value={selectedTplId}
+              onChange={(e) => setSelectedTplId(e.target.value)}
+              className="h-8 px-2.5 rounded-sm border border-slate-300 bg-white text-slate-800 focus:border-brand-500 focus:outline-hidden"
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.widthMm}×{t.heightMm}mm)
+                </option>
+              ))}
+            </select>
+          </div>
+          {isShareMode && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={handleExportPdf}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-sm border border-red-500 text-red-600 hover:bg-red-50 text-xs font-medium disabled:opacity-50"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                {exportingPdf ? '生成矢量 PDF 中...' : '导出 PDF'}
+              </button>
+              <button
+                type="button"
+                disabled={copyingImg}
+                onClick={handleCopyImage}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-sm border border-brand-500 text-brand-700 hover:bg-brand-50 text-xs font-medium disabled:opacity-50"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                {copyingImg ? '复制中...' : '复制图片'}
+              </button>
+              <button
+                type="button"
+                disabled={savingImg}
+                onClick={handleExportImage}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-sm border border-emerald-500 text-emerald-700 hover:bg-emerald-50 text-xs font-medium disabled:opacity-50"
+              >
+                <ImageDown className="w-3.5 h-3.5" />
+                {savingImg ? '导出中...' : '导出图片'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {tip && (
+          <div className="px-5 py-2 bg-emerald-50 border-b border-emerald-200 text-emerald-700 text-xs shrink-0">
+            {tip}
+          </div>
+        )}
+
+        {/* 中部 1:1 真实二等分纸张预览（带定位孔装饰，绝不裁剪） */}
+        <div className="p-5 bg-[#dcdfe6] overflow-auto flex-1">
+          <div className="mx-auto w-fit">
+            <PrintRenderer
+              ref={renderRef}
+              template={activeTemplate}
+              context={renderContext}
+              showTractorHoles={!isShareMode}
+              mode={isShareMode ? 'image' : 'print'}
+            />
+          </div>
+          {/* 物理打印专用离屏容器：针式连续纸自动套用 80 列物理边距补偿（左2/右42），A4 保持原值 */}
+          <CspStyled as="div" cssStyle={{ position: 'fixed', left: '-99999px', top: 0, pointerEvents: 'none' }} aria-hidden="true">
+            <PrintRenderer
+              ref={hardwarePrintRef}
+              template={activeTemplate}
+              context={renderContext}
+              showTractorHoles={false}
+              mode="hardware_print"
+            />
+          </CspStyled>
+          {/* 分享与导出 PDF 专用离屏居中容器：左右对称边距、无定位孔、白底居中 */}
+          <CspStyled as="div" cssStyle={{ position: 'fixed', left: '-99999px', top: 0, pointerEvents: 'none' }} aria-hidden="true">
+            <PrintRenderer
+              ref={shareImageRef}
+              template={activeTemplate}
+              context={renderContext}
+              showTractorHoles={false}
+              mode="image"
+            />
+          </CspStyled>
+          {!isShareMode && (
+            <div className="text-center text-[11px] text-slate-500 mt-3">
+              不同打印机边距可能略有差异，请以实际出纸效果为准（针式二等分纸请在 Windows 打印机首选项中设置纸张为「241×140mm 纵向」）
+            </div>
+          )}
+        </div>
+
+        {/* 底部控制栏：分享模式仅显示关闭；打印模式专职打印机与份数控制 */}
+        {isShareMode ? (
+          <div className="px-5 py-3 border-t border-slate-200 bg-white flex justify-end shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-6 py-1.5 rounded-sm border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm"
+            >
+              关 闭
+            </button>
+          </div>
+        ) : (
+        <div className="px-5 py-3 border-t border-slate-200 bg-white space-y-3 text-sm shrink-0">
+          <div className="flex flex-wrap items-center gap-6">
+            <div className="flex items-center gap-2">
+              <span className="text-slate-600">当前打印机：</span>
+              {isElectron && printers.length > 0 ? (
+                <select
+                  value={selectedPrinter}
+                  onChange={(e) => setSelectedPrinter(e.target.value)}
+                  className="h-8 min-w-[220px] px-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                >
+                  {printers.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.displayName} {p.isDefault ? '(默认)' : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs text-slate-500">
+                  浏览器打印（安装 Windows 客户端后可直选针式打印机静默打印）
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-slate-600">打印份数：</span>
+              <button
+                type="button"
+                onClick={() => setCopies((c) => Math.max(1, c - 1))}
+                className="w-6 h-6 rounded-full bg-brand-500 text-white flex items-center justify-center hover:bg-brand-600"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={copies}
+                onChange={(e) => setCopies(Math.max(1, Number(e.target.value) || 1))}
+                className="w-12 h-7 border border-slate-300 rounded-sm text-center font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => setCopies((c) => Math.min(20, c + 1))}
+                className="w-6 h-6 rounded-full bg-brand-500 text-white flex items-center justify-center hover:bg-brand-600"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {isElectron && (
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={landscape}
+                  onChange={(e) => setLandscape(e.target.checked)}
+                  className="accent-brand-500"
+                />
+                <span>横向旋转 90°（针式二等分保持不勾选）</span>
+              </label>
+            )}
+          </div>
+
+          <div className="flex justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-6 py-1.5 rounded-sm border border-slate-300 text-slate-600 hover:bg-slate-50"
+            >
+              取 消
+            </button>
+            <button
+              type="button"
+              disabled={printing}
+              onClick={handlePrint}
+              className="px-8 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <Printer className="w-4 h-4" />
+              {printing ? '发送打印中...' : '打 印'}
+            </button>
+          </div>
+        </div>
+        )}
+      </div>
+    </div>
+  );
+}

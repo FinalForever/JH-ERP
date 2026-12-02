@@ -1,0 +1,245 @@
+import { NextRequest, NextResponse } from 'next/server';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { UserRole } from '@/generated/prisma/enums';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth, requireElevatedAdmin } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { dispatchTenantNotification } from '@/lib/notifications';
+import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const onlyOptions = req.nextUrl.searchParams.get('options') === '1';
+  if (onlyOptions) {
+    const users = await prisma.user.findMany({
+      where: { isActive: true },
+      select: { id: true, name: true, role: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return NextResponse.json({ items: users });
+  }
+
+  const elevated = await requireElevatedAdmin();
+  if (elevated.error) return elevated.error;
+  enterTenantSchema(elevated.user.tenantSchema || 'public');
+
+  const users = await prisma.user.findMany({
+    select: {
+      id: true,
+      username: true,
+      name: true,
+      phone: true,
+      email: true,
+      role: true,
+      roleLabel: true,
+      customRoleId: true,
+      isActive: true,
+      totpEnabled: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+  return NextResponse.json({ items: users });
+}
+
+const createUserSchema = z.object({
+  username: z.string().trim().min(2, '登录用户名至少 2 个字符').max(32).regex(/^[a-zA-Z0-9_.-]+$/, '登录用户名仅支持字母、数字及 _.-'),
+  name: z.string().trim().min(1, '请输入员工姓名').max(32),
+  phone: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().max(80).optional().nullable(),
+  password: z.string().min(8, '密码至少 8 位').max(64).refine(isValidAccountPassword, USER_PASSWORD_POLICY_ERROR),
+  role: z.enum(['ADMIN', 'STAFF']).default('STAFF'),
+  customRoleId: z.string().optional().nullable(),
+});
+
+export async function POST(req: NextRequest) {
+  // 用户创建及管理员角色分配都必须先通过管理员二次验证。
+  const auth = await requireElevatedAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = createUserSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
+  }
+
+  const existing = await prisma.user.findUnique({ where: { username: parsed.data.username } });
+  if (existing) {
+    return NextResponse.json({ error: '该登录用户名已存在' }, { status: 409 });
+  }
+
+  let resolvedRole: UserRole = parsed.data.role;
+  let resolvedRoleLabel: string | null = null;
+  let resolvedCustomRoleId: string | null = null;
+
+  if (parsed.data.customRoleId) {
+    const roleDef = await prisma.roleDefinition.findUnique({ where: { id: parsed.data.customRoleId } });
+    if (!roleDef) {
+      return NextResponse.json({ error: '指定的角色不存在' }, { status: 400 });
+    }
+    resolvedRole = roleDef.baseRole;
+    resolvedRoleLabel = roleDef.name;
+    resolvedCustomRoleId = roleDef.id;
+  }
+
+  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+  const created = await prisma.user.create({
+    data: {
+      username: parsed.data.username,
+      name: parsed.data.name,
+      phone: parsed.data.phone || null,
+      email: parsed.data.email || null,
+      passwordHash,
+      role: resolvedRole,
+      roleLabel: resolvedRoleLabel,
+      customRoleId: resolvedCustomRoleId,
+    },
+    select: { id: true, username: true, name: true, phone: true, email: true, role: true, roleLabel: true, customRoleId: true, isActive: true, createdAt: true },
+  });
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'PERMISSION_CHANGE',
+    entityType: 'User',
+    entityId: created.id,
+    ipAddress: getClientIp(req),
+    summary: `新增子用户 ${created.username} (${created.name})，角色: ${created.roleLabel || created.role}`,
+  });
+
+  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+    detail: `新增子用户 ${created.username}`, operator: auth.user.name,
+  });
+  return NextResponse.json({ user: created }, { status: 201 });
+}
+
+const updateUserSchema = z.object({
+  id: z.string().min(1),
+  isActive: z.boolean().optional(),
+  role: z.enum(['ADMIN', 'STAFF']).optional(),
+  name: z.string().trim().min(1).max(32).optional(),
+  phone: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().max(80).optional().nullable(),
+  roleLabel: z.string().trim().max(20).optional().nullable(),
+  customRoleId: z.string().optional().nullable(),
+  newPassword: z.string().min(8).max(64).refine(isValidAccountPassword, USER_PASSWORD_POLICY_ERROR).optional(),
+});
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireElevatedAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = updateUserSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+  }
+
+  const { id, isActive, role, name, phone, email, roleLabel, customRoleId, newPassword } = parsed.data;
+  if (id === auth.user.userId && isActive === false) {
+    return NextResponse.json({ error: '不能停用当前正在使用的管理员账号' }, { status: 400 });
+  }
+
+  const data: Record<string, unknown> = {};
+  const accessChanged = isActive !== undefined || role !== undefined || customRoleId !== undefined;
+  if (isActive !== undefined) data.isActive = isActive;
+  if (role !== undefined) data.role = role;
+  if (name !== undefined) data.name = name;
+  if (phone !== undefined) data.phone = phone || null;
+  if (email !== undefined) data.email = email || null;
+  if (roleLabel !== undefined) data.roleLabel = roleLabel || null;
+  if (customRoleId !== undefined) {
+    if (customRoleId) {
+      const roleDef = await prisma.roleDefinition.findUnique({ where: { id: customRoleId } });
+      if (roleDef) {
+        data.customRoleId = roleDef.id;
+        data.role = roleDef.baseRole;
+        data.roleLabel = roleDef.name;
+      }
+    } else {
+      data.customRoleId = null;
+    }
+  }
+  if (newPassword) data.passwordHash = await bcrypt.hash(newPassword, 12);
+  if (newPassword || accessChanged) data.sessionVersion = { increment: 1 };
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const saved = await tx.user.update({
+      where: { id },
+      data,
+      select: { id: true, username: true, name: true, phone: true, email: true, role: true, roleLabel: true, customRoleId: true, isActive: true, totpEnabled: true },
+    });
+    if (typeof name === 'string' && name.trim()) {
+      const cleanName = name.trim();
+      await Promise.all([
+        tx.salesOrder.updateMany({ where: { salespersonId: id }, data: { salespersonName: cleanName } }),
+        tx.salesOrder.updateMany({ where: { creatorId: id }, data: { creatorName: cleanName } }),
+        tx.purchaseOrder.updateMany({ where: { creatorId: id }, data: { creatorName: cleanName } }),
+        tx.fundFlow.updateMany({ where: { salespersonId: id }, data: { salespersonName: cleanName } }),
+        tx.fundFlow.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } }),
+        tx.inventoryLog.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } }),
+        tx.stocktakeOrder.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } }),
+      ]);
+    }
+    return saved;
+  });
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'PERMISSION_CHANGE',
+    entityType: 'User',
+    entityId: updated.id,
+    ipAddress: getClientIp(req),
+    summary: `修改用户 ${updated.username} (启用=${updated.isActive}, 角色=${updated.roleLabel || updated.role}${newPassword ? ', 已重置密码' : ''})`,
+  });
+
+  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+    detail: `修改用户 ${updated.username}${newPassword ? '并重置密码' : ''}`, operator: auth.user.name,
+  });
+  return NextResponse.json({ user: updated });
+}
+
+export async function DELETE(req: NextRequest) {
+  const auth = await requireElevatedAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const id = (req.nextUrl.searchParams.get('id') || '').trim();
+  if (!id) {
+    return NextResponse.json({ error: '缺少用户 ID' }, { status: 400 });
+  }
+  if (id === auth.user.userId) {
+    return NextResponse.json({ error: '不能删除当前正在登录的管理员账号' }, { status: 400 });
+  }
+
+  const target = await prisma.user.findUnique({ where: { id } });
+  if (!target) {
+    return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+  }
+
+  await prisma.user.delete({ where: { id } });
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'PERMISSION_CHANGE',
+    entityType: 'User',
+    entityId: id,
+    ipAddress: getClientIp(req),
+    summary: `删除用户账号 ${target.username} (${target.name})`,
+  });
+
+  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+    detail: `删除用户账号 ${target.username}`, operator: auth.user.name,
+  });
+  return NextResponse.json({ ok: true });
+}

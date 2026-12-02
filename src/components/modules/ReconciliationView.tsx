@@ -1,0 +1,1018 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  Copy,
+  Download,
+  FileDown,
+  ImageDown,
+  Printer,
+  Share2,
+  X,
+} from 'lucide-react';
+import { SystemSettings, fmtMoney } from '@/lib/types';
+import { PaginationBar } from '@/components/PaginationBar';
+import { copyElementPngToClipboard, saveElementPngToFile } from '@/lib/share-image';
+import { exportOrderSheetsToPdf } from '@/lib/export-pdf';
+import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
+import { getMobileBridge } from '@/lib/mobile-bridge';
+import { serializeElementWithComputedStyles } from '@/lib/export-html';
+
+interface SummaryRow {
+  id: string;
+  name: string;
+  category: string;
+  contact: string;
+  phone: string;
+  openingDebt: number;
+  periodDebt: number;
+  cumulativeDebt: number;
+}
+
+interface DetailItemLine {
+  productName: string;
+  spec: string;
+  unit: string;
+  qty: number;
+  unitPrice: number;
+  amount: number;
+}
+
+interface LedgerEntry {
+  id: string;
+  seq: number;
+  bizDate: string;
+  docNo: string;
+  docType: string;
+  items: DetailItemLine[];
+  freightAmount: number;
+  discountAmount: number;
+  receivableAmount: number;
+  receivedAmount: number;
+  debtDelta: number;
+  cumulativeDebt: number;
+  remark: string;
+}
+
+interface UnpaidRow {
+  id: string;
+  orderNo: string;
+  orderDate: string;
+  receivableAmount: number;
+  receivedAmount: number;
+  unpaidAmount: number;
+  remark: string;
+}
+
+interface PartyDetail {
+  party: {
+    id: string;
+    name: string;
+    category: string;
+    phone: string;
+    openingDebt: number;
+    periodDebt: number;
+    cumulativeDebt: number;
+  };
+  dateFrom: string;
+  dateTo: string;
+  entries: LedgerEntry[];
+  totals: {
+    qty: number;
+    goodsAmount: number;
+    freightAmount: number;
+    discountAmount: number;
+    receivableAmount: number;
+    receivedAmount: number;
+    debtDelta: number;
+  };
+  unpaidOrders: UnpaidRow[];
+}
+
+interface Props {
+  kind: 'CUSTOMER' | 'SUPPLIER';
+  settings: SystemSettings | null;
+  onQuickSettle?: () => void;
+}
+
+function getMonthRange(offsetMonth = 0): { from: string; to: string } {
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth() + offsetMonth, 1);
+  const y = d.getFullYear();
+  const m = d.getMonth() + 1;
+  const lastDay = new Date(y, m, 0).getDate();
+  const mm = String(m).padStart(2, '0');
+  return { from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(lastDay).padStart(2, '0')}` };
+}
+
+function getPeriodDates(preset: string): { from: string; to: string } {
+  const now = new Date();
+  const y = now.getFullYear();
+  if (preset === 'thisMonth') return getMonthRange(0);
+  if (preset === 'lastMonth') return getMonthRange(-1);
+  if (preset === 'thisQuarter') {
+    const qStartMonth = Math.floor(now.getMonth() / 3) * 3;
+    const endMonth = qStartMonth + 3;
+    const lastDay = new Date(y, endMonth, 0).getDate();
+    return {
+      from: `${y}-${String(qStartMonth + 1).padStart(2, '0')}-01`,
+      to: `${y}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
+  if (preset === 'thisYear') {
+    return { from: `${y}-01-01`, to: `${y}-12-31` };
+  }
+  return getMonthRange(0);
+}
+
+export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
+  const isCustomer = kind === 'CUSTOMER';
+  const partyLabel = isCustomer ? '客户' : '供应商';
+  const docTitle = isCustomer ? '客户对账单' : '供应商对账单';
+
+  const initMonth = getMonthRange(0);
+  const [periodPreset, setPeriodPreset] = useState<'thisMonth' | 'lastMonth' | 'thisQuarter' | 'thisYear' | 'custom'>('thisMonth');
+  const [dateFrom, setDateFrom] = useState(initMonth.from);
+  const [dateTo, setDateTo] = useState(initMonth.to);
+  const [hideZero, setHideZero] = useState(true);
+  const [q, setQ] = useState('');
+  const [category, setCategory] = useState('全部');
+  const [categories, setCategories] = useState<string[]>(['未分类']);
+  const [sortBy, setSortBy] = useState<'periodDebt' | 'cumulativeDebt'>('cumulativeDebt');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [appliedFilters, setAppliedFilters] = useState({
+    dateFrom: initMonth.from,
+    dateTo: initMonth.to,
+    hideZero: true,
+    q: '',
+    category: '全部',
+    sortBy: 'cumulativeDebt' as 'periodDebt' | 'cumulativeDebt',
+    sortDir: 'desc' as 'asc' | 'desc',
+  });
+
+  // 汇总列表状态（图 51）
+  const [items, setItems] = useState<SummaryRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [totalPages, setTotalPages] = useState(1);
+  const [summary, setSummary] = useState({ openingDebt: 0, periodDebt: 0, cumulativeDebt: 0 });
+
+  // 单客户对账单状态（图 52）
+  const [selectedPartyId, setSelectedPartyId] = useState<string | null>(null);
+  const [appliedDetailFilters, setAppliedDetailFilters] = useState({ partyId: '', dateFrom: initMonth.from, dateTo: initMonth.to });
+  const [detailTab, setDetailTab] = useState<'ledger' | 'unpaid'>('ledger');
+  const [showItems, setShowItems] = useState(true);
+  const [detail, setDetail] = useState<PartyDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [allParties, setAllParties] = useState<Array<{ id: string; name: string }>>([]);
+
+  // 分享/打印弹窗
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareTip, setShareTip] = useState('');
+  const [busy, setBusy] = useState<'pdf' | 'copy' | 'save' | null>(null);
+  const printSheetRef = useRef<HTMLDivElement>(null);
+
+  const loadSummary = useCallback(async () => {
+    setLoading(true);
+    try {
+      const sp = new URLSearchParams({
+        kind,
+        dateFrom: appliedFilters.dateFrom,
+        dateTo: appliedFilters.dateTo,
+        hideZero: String(appliedFilters.hideZero),
+        sortBy: appliedFilters.sortBy,
+        sortDir: appliedFilters.sortDir,
+        page: String(page),
+        pageSize: String(pageSize),
+      });
+      if (appliedFilters.q.trim()) sp.set('q', appliedFilters.q.trim());
+      if (appliedFilters.category && appliedFilters.category !== '全部') sp.set('category', appliedFilters.category);
+      const res = await fetch(`/api/finance/reconciliation?${sp}`);
+      const d = await res.json();
+      setItems(d.items || []);
+      setTotal(d.total || 0);
+      setTotalPages(d.totalPages || 1);
+      setSummary(d.summary || { openingDebt: 0, periodDebt: 0, cumulativeDebt: 0 });
+      if (Array.isArray(d.categories) && d.categories.length > 0) setCategories(d.categories);
+    } finally {
+      setLoading(false);
+    }
+  }, [kind, appliedFilters, page, pageSize]);
+
+  useEffect(() => {
+    setSelectedPartyId(null);
+    setDetail(null);
+  }, [kind]);
+
+  useEffect(() => {
+    if (!selectedPartyId) {
+      loadSummary();
+    }
+  }, [selectedPartyId, loadSummary]);
+
+  const loadDetail = useCallback(
+    async (pid: string, from: string, to: string) => {
+      setDetailLoading(true);
+      try {
+        const sp = new URLSearchParams({ kind, partyId: pid, dateFrom: from, dateTo: to });
+        const res = await fetch(`/api/finance/reconciliation?${sp}`);
+        const d = await res.json();
+        if (d.party) setDetail(d);
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [kind]
+  );
+
+  useEffect(() => {
+    if (selectedPartyId) {
+      const endpoint = isCustomer ? '/api/customers?pageSize=200' : '/api/suppliers?pageSize=200';
+      fetch(endpoint)
+        .then((r) => r.json())
+        .then((d) => setAllParties((d.items || []).map((x: { id: string; name: string }) => ({ id: x.id, name: x.name }))))
+        .catch(() => {});
+    }
+  }, [selectedPartyId, isCustomer]);
+
+  function handlePresetChange(preset: typeof periodPreset) {
+    setPeriodPreset(preset);
+    if (preset !== 'custom') {
+      const r = getPeriodDates(preset);
+      setDateFrom(r.from);
+      setDateTo(r.to);
+    }
+  }
+
+  function toggleSort(col: 'periodDebt' | 'cumulativeDebt') {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(col);
+      setSortDir('desc');
+    }
+  }
+
+  function exportSummaryExcel() {
+    const sp = new URLSearchParams({
+      kind,
+      dateFrom: appliedFilters.dateFrom,
+      dateTo: appliedFilters.dateTo,
+      hideZero: String(appliedFilters.hideZero),
+      sortBy: appliedFilters.sortBy,
+      sortDir: appliedFilters.sortDir,
+    });
+    if (appliedFilters.q.trim()) sp.set('q', appliedFilters.q.trim());
+    if (appliedFilters.category && appliedFilters.category !== '全部') sp.set('category', appliedFilters.category);
+    window.open(`/api/finance/reconciliation/export?${sp}`, '_blank');
+  }
+
+  function exportDetailExcel() {
+    if (!detail || !appliedDetailFilters.partyId) return;
+    const sp = new URLSearchParams({
+      kind,
+      partyId: appliedDetailFilters.partyId,
+      dateFrom: appliedDetailFilters.dateFrom,
+      dateTo: appliedDetailFilters.dateTo,
+      showItems: String(showItems),
+    });
+    window.open(`/api/finance/reconciliation/export?${sp}`, '_blank');
+  }
+
+  function handlePrintStatement() {
+    if (!printSheetRef.current || !detail) return;
+    const bridge = getMobileBridge();
+    if (bridge) {
+      const snapshot = serializeElementWithComputedStyles(printSheetRef.current);
+      void fetch('/api/export/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: snapshot.html, styleCss: snapshot.styleCss, filename: `${docTitle}-${detail.party.name}.pdf`, widthMm: 297, heightMm: 210 }) }).then(async (response) => {
+        if (!response.ok) throw new Error('服务器生成打印 PDF 失败');
+        const { blobToBase64 } = await import('@/lib/mobile-bridge');
+        const result = await bridge.printPdf({ base64: await blobToBase64(await response.blob()), jobName: `${docTitle}-${detail.party.name}` });
+        if (!result.ok && result.error !== 'cancelled') setShareTip(`打印失败：${result.error || '未知错误'}`);
+      }).catch((error) => setShareTip(error instanceof Error ? error.message : '打印失败'));
+      return;
+    }
+    const iframe = document.createElement('iframe');
+    iframe.className = 'jh-print-iframe';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument;
+    if (doc) {
+      doc.open();
+      doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${docTitle}-${detail.party.name}</title><style${getDocumentCspNonceAttribute()}>
+        *{box-sizing:border-box;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
+        body{background:#fff;color:#111;padding:10mm;font-size:11px;}
+        table{width:100%;border-collapse:collapse;font-size:10px;margin-top:8px;}
+        th,td{border:1px solid #333;padding:4px 5px;}
+        th{background:#f2f5f9;font-weight:600;}
+      </style></head><body>${printSheetRef.current.innerHTML}</body></html>`);
+      doc.close();
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    }
+    setTimeout(() => {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    }, 1500);
+  }
+
+  async function handleCopyShareImage() {
+    if (!printSheetRef.current) return;
+    setBusy('copy');
+    setShareTip('');
+    try {
+      await copyElementPngToClipboard(printSheetRef.current);
+      setShareTip('已复制高清对账单图片到剪贴板，可直接 Ctrl+V 粘贴到微信');
+    } catch (e) {
+      setShareTip(e instanceof Error ? e.message : '复制图片失败');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSaveShareImage() {
+    if (!printSheetRef.current || !detail) return;
+    setBusy('save');
+    setShareTip('');
+    try {
+      const res = await saveElementPngToFile(
+        printSheetRef.current,
+        `${docTitle}-${detail.party.name}-${dateFrom}_${dateTo}.png`
+      );
+      if (res.saved) setShareTip('高清 PNG 对账单已导出');
+    } catch (e) {
+      setShareTip(e instanceof Error ? e.message : '导出图片失败');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleExportPdf() {
+    if (!printSheetRef.current || !detail) return;
+    setBusy('pdf');
+    setShareTip('');
+    try {
+      const res = await exportOrderSheetsToPdf(
+        printSheetRef.current,
+        `${docTitle}-${detail.party.name}-${dateFrom}_${dateTo}.pdf`,
+        297,
+        210
+      );
+      if (res.saved) setShareTip('矢量 PDF 对账单已导出');
+    } catch (e) {
+      setShareTip(e instanceof Error ? e.message : '导出 PDF 失败');
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // ==================== 视图 1：图 51 对账汇总页 ====================
+  if (!selectedPartyId) {
+    return (
+      <div className="flex flex-col h-full bg-white text-xs">
+        {/* 筛选区域（严格对标图 51） */}
+        <div className="px-4 py-3 border-b border-slate-200 space-y-2.5">
+          <div>
+            <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hideZero}
+                  onChange={(e) => {
+                    setHideZero(e.target.checked);
+                  }}
+                className="accent-brand-500"
+              />
+              隐藏零欠款
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-600">对账周期</span>
+                <select
+                  value={periodPreset}
+                  onChange={(e) => handlePresetChange(e.target.value as typeof periodPreset)}
+                  className="h-7 px-2 border border-slate-300 rounded-sm bg-white text-slate-700"
+                >
+                  <option value="thisMonth">本月</option>
+                  <option value="lastMonth">上月</option>
+                  <option value="thisQuarter">本季</option>
+                  <option value="thisYear">今年</option>
+                  <option value="custom">自定义</option>
+                </select>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => {
+                    setPeriodPreset('custom');
+                    setDateFrom(e.target.value);
+                  }}
+                  className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
+                />
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => {
+                    setPeriodPreset('custom');
+                    setDateTo(e.target.value);
+                  }}
+                  className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-600">{partyLabel}名称</span>
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="全部"
+                  className="h-7 px-2.5 w-36 border border-slate-300 rounded-sm"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-600">{partyLabel}分类</span>
+                <select
+                  value={category}
+                  onChange={(e) => {
+                    setCategory(e.target.value);
+                  }}
+                  className="h-7 px-2 w-28 border border-slate-300 rounded-sm bg-white"
+                >
+                  <option value="全部">全部</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAppliedFilters({ dateFrom, dateTo, hideZero, q, category, sortBy, sortDir });
+                setPage(1);
+              }}
+              className="h-7 px-4 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium"
+            >
+              查询
+            </button>
+          </div>
+        </div>
+
+        {/* 导出按钮栏 */}
+        <div className="px-4 py-2 border-b border-slate-100 flex justify-end">
+          <button
+            type="button"
+            onClick={exportSummaryExcel}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:bg-slate-50 text-slate-700"
+          >
+            <Download className="w-3.5 h-3.5" /> 导出
+          </button>
+        </div>
+
+        {/* 汇总表格 */}
+        <div className="flex-1 overflow-auto">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200 sticky top-0 z-10">
+              <tr>
+                <th className="py-2.5 px-3 w-14 text-center">序号</th>
+                <th className="py-2.5 px-3">{partyLabel}名称</th>
+                <th className="py-2.5 px-3">{partyLabel}分类</th>
+                <th className="py-2.5 px-3 text-right">{isCustomer ? '期初欠款' : '期初应付'}</th>
+                <th
+                  className="py-2.5 px-3 text-right cursor-pointer hover:text-brand-600 select-none"
+                  onClick={() => toggleSort('periodDebt')}
+                >
+                  <span className="inline-flex items-center gap-1">
+                    {isCustomer ? '本期欠款' : '本期应付'} <ArrowUpDown className="w-3 h-3" />
+                  </span>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right cursor-pointer hover:text-brand-600 select-none"
+                  onClick={() => toggleSort('cumulativeDebt')}
+                >
+                  <span className="inline-flex items-center gap-1">
+                    {isCustomer ? '累计欠款' : '累计应付'} <ArrowUpDown className="w-3 h-3" />
+                  </span>
+                </th>
+                <th className="py-2.5 px-4 text-center w-24">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="py-14 text-center text-slate-400">加载对账汇总中...</td>
+                </tr>
+              ) : items.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-16 text-center text-slate-400">暂无欠款对账记录</td>
+                </tr>
+              ) : (
+                items.map((row, idx) => (
+                  <tr key={row.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-3 text-center text-slate-500">{(page - 1) * pageSize + idx + 1}</td>
+                    <td className="py-2.5 px-3 font-medium text-slate-800">{row.name}</td>
+                    <td className="py-2.5 px-3 text-slate-500">{row.category || '未分类'}</td>
+                    <td className="py-2.5 px-3 text-right font-mono">{fmtMoney(row.openingDebt)}</td>
+                    <td className="py-2.5 px-3 text-right font-mono">{fmtMoney(row.periodDebt)}</td>
+                    <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
+                      {fmtMoney(row.cumulativeDebt)}
+                    </td>
+                    <td className="py-2.5 px-4 text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPartyId(row.id);
+                          setDetail(null);
+                          setDetailTab('ledger');
+                        }}
+                        className="text-brand-600 hover:underline font-medium"
+                      >
+                        对账
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            <tfoot className="bg-slate-50 border-t border-slate-200 font-bold text-slate-900 sticky bottom-0">
+              <tr>
+                <td colSpan={3} className="py-2.5 px-3">合计</td>
+                <td className="py-2.5 px-3 text-right font-mono">{fmtMoney(summary.openingDebt)}</td>
+                <td className="py-2.5 px-3 text-right font-mono">{fmtMoney(summary.periodDebt)}</td>
+                <td className="py-2.5 px-3 text-right font-mono">{fmtMoney(summary.cumulativeDebt)}</td>
+                <td />
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        <PaginationBar
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          totalPages={totalPages}
+          onPageChange={setPage}
+          onPageSizeChange={(s) => {
+            setPageSize(s);
+            setPage(1);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // ==================== 视图 2：图 52 单个客户/供应商对账单 ====================
+  return (
+    <div className="flex flex-col h-full bg-white text-xs">
+      {/* 顶部子标签：流水对账 | 欠款单据 */}
+      <div className="px-4 pt-2 border-b border-slate-200 flex items-center justify-between">
+        <div className="flex items-center gap-5">
+          <button
+            type="button"
+            onClick={() => setDetailTab('ledger')}
+            className={`pb-2 font-medium border-b-2 transition ${
+              detailTab === 'ledger'
+                ? 'border-brand-500 text-brand-600'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            流水对账
+          </button>
+          <button
+            type="button"
+            onClick={() => setDetailTab('unpaid')}
+            className={`pb-2 font-medium border-b-2 transition ${
+              detailTab === 'unpaid'
+                ? 'border-brand-500 text-brand-600'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            欠款单据{detail ? `（${detail.unpaidOrders.length}）` : ''}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setSelectedPartyId(null)}
+          className="pb-2 flex items-center gap-1 text-slate-500 hover:text-brand-600"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> 返回{partyLabel}对账汇总
+        </button>
+      </div>
+
+      {/* 筛选条 */}
+      <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-slate-600">对账周期</span>
+          <select
+            value={periodPreset}
+            onChange={(e) => handlePresetChange(e.target.value as typeof periodPreset)}
+            className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
+          >
+            <option value="thisMonth">本月</option>
+            <option value="lastMonth">上月</option>
+            <option value="thisQuarter">本季</option>
+            <option value="thisYear">今年</option>
+            <option value="custom">自定义</option>
+          </select>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => {
+              setPeriodPreset('custom');
+              setDateFrom(e.target.value);
+            }}
+            className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
+          />
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => {
+              setPeriodPreset('custom');
+              setDateTo(e.target.value);
+            }}
+            className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
+          />
+
+          <span className="text-slate-600 ml-1">{partyLabel}名称</span>
+          <select
+            value={selectedPartyId}
+            onChange={(e) => {
+              setSelectedPartyId(e.target.value);
+              setDetail(null);
+            }}
+            className="h-7 px-2 border border-slate-300 rounded-sm bg-white min-w-[160px]"
+          >
+            {allParties.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+
+          {detailTab === 'ledger' && (
+            <label className="inline-flex items-center gap-1.5 ml-1 text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={showItems}
+                onChange={(e) => setShowItems(e.target.checked)}
+                className="accent-brand-500"
+              />
+              显示商品明细
+            </label>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!selectedPartyId) return;
+            setAppliedDetailFilters({ partyId: selectedPartyId, dateFrom, dateTo });
+            loadDetail(selectedPartyId, dateFrom, dateTo);
+          }}
+          className="h-7 px-4 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium"
+        >
+          查询
+        </button>
+      </div>
+
+      {/* 期初/本期/累计 KPI + 操作按钮（对标图 52） */}
+      <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/50">
+        <div className="flex flex-wrap items-center gap-5 text-sm">
+          <div>
+            <span className="text-slate-500 text-xs">{isCustomer ? '期初欠款' : '期初应付'}：</span>
+            <span className="font-mono font-bold text-slate-900">¥{fmtMoney(detail?.party.openingDebt ?? 0)}</span>
+          </div>
+          <div className="text-slate-300">|</div>
+          <div>
+            <span className="text-slate-500 text-xs">{isCustomer ? '本期欠款' : '本期应付'}：</span>
+            <span className="font-mono font-bold text-slate-900">¥{fmtMoney(detail?.party.periodDebt ?? 0)}</span>
+          </div>
+          <div className="text-slate-300">|</div>
+          <div>
+            <span className="text-slate-500 text-xs">{isCustomer ? '累计欠款' : '累计应付'}：</span>
+            <span className="font-mono font-bold text-rose-600">¥{fmtMoney(detail?.party.cumulativeDebt ?? 0)}</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {onQuickSettle && (
+            <button
+              type="button"
+              onClick={onQuickSettle}
+              className="px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-brand-50 hover:text-brand-600 hover:border-brand-300 text-slate-700"
+            >
+              {isCustomer ? '收款' : '付款'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handlePrintStatement}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+          >
+            <Printer className="w-3.5 h-3.5" /> 打印
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShareTip('');
+              setShareOpen(true);
+            }}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+          >
+            <Share2 className="w-3.5 h-3.5" /> 分享账单
+          </button>
+          <button
+            type="button"
+            onClick={exportDetailExcel}
+            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+          >
+            <Download className="w-3.5 h-3.5" /> 导出
+          </button>
+        </div>
+      </div>
+
+      {/* 主体：流水对账 OR 欠款单据 */}
+      <div className="flex-1 overflow-auto p-4">
+        {detailLoading || !detail ? (
+          <div className="py-16 text-center text-slate-400">加载对账单中...</div>
+        ) : detailTab === 'ledger' ? (
+          <div ref={printSheetRef} className="bg-white">
+            {/* 账单标题 */}
+            <div className="text-center mb-3">
+              <div className="text-lg font-bold text-slate-900">{docTitle}</div>
+              <div className="flex flex-wrap items-center justify-between text-xs text-slate-600 mt-1.5">
+                <div>{partyLabel}名称：<span className="font-medium text-slate-800">{detail.party.name}</span></div>
+                <div>日期：{detail.dateFrom}至{detail.dateTo}</div>
+                <div>单位：元</div>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-sm overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
+                  <tr>
+                    <th className="py-2 px-2 text-center border-r border-slate-200 w-10">序号</th>
+                    <th className="py-2 px-2 border-r border-slate-200 whitespace-nowrap">业务日期</th>
+                    <th className="py-2 px-2 border-r border-slate-200 whitespace-nowrap">单据编号</th>
+                    <th className="py-2 px-2 border-r border-slate-200 whitespace-nowrap">单据类型</th>
+                    {showItems && (
+                      <>
+                        <th className="py-2 px-2 border-r border-slate-200 min-w-[130px]">商品</th>
+                        <th className="py-2 px-2 border-r border-slate-200">规格</th>
+                        <th className="py-2 px-2 border-r border-slate-200 text-center">单位</th>
+                        <th className="py-2 px-2 border-r border-slate-200 text-right">数量</th>
+                        <th className="py-2 px-2 border-r border-slate-200 text-right">单价</th>
+                        <th className="py-2 px-2 border-r border-slate-200 text-right">金额</th>
+                      </>
+                    )}
+                    <th className="py-2 px-2 border-r border-slate-200 text-right">运费</th>
+                    <th className="py-2 px-2 border-r border-slate-200 text-right">优惠金额</th>
+                    <th className="py-2 px-2 border-r border-slate-200 text-right">{isCustomer ? '应收金额' : '应付金额'}</th>
+                    <th className="py-2 px-2 border-r border-slate-200 text-right">{isCustomer ? '实收金额' : '实付金额'}</th>
+                    <th className="py-2 px-2 border-r border-slate-200 text-right">欠款金额</th>
+                    <th className="py-2 px-2 border-r border-slate-200 text-right">累计欠款</th>
+                    <th className="py-2 px-2">备注</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {/* 期初欠款行 */}
+                  <tr className="bg-slate-50/70">
+                    <td colSpan={3} className="py-2 px-2 border-r border-slate-200" />
+                    <td className="py-2 px-2 border-r border-slate-200 font-medium text-slate-700">期初欠款</td>
+                    {showItems && <td colSpan={6} className="py-2 px-2 border-r border-slate-200" />}
+                    <td colSpan={5} className="py-2 px-2 border-r border-slate-200" />
+                    <td className="py-2 px-2 border-r border-slate-200 text-right font-mono font-semibold">
+                      {fmtMoney(detail.party.openingDebt)}
+                    </td>
+                    <td className="py-2 px-2" />
+                  </tr>
+
+                  {detail.entries.length === 0 ? (
+                    <tr>
+                      <td colSpan={showItems ? 17 : 11} className="py-12 text-center text-slate-400">
+                        该对账周期内无往来流水
+                      </td>
+                    </tr>
+                  ) : (
+                    detail.entries.map((entry) => {
+                      const lines =
+                        showItems && entry.items.length > 0
+                          ? entry.items
+                          : [{ productName: '', spec: '', unit: '', qty: 0, unitPrice: 0, amount: 0 }];
+                      const span = lines.length;
+                      const hasProd = showItems && entry.items.length > 0;
+
+                      return lines.map((it, idx) => (
+                        <tr key={`${entry.id}-${idx}`} className="hover:bg-slate-50/60">
+                          {idx === 0 && (
+                            <>
+                              <td rowSpan={span} className="py-2 px-2 text-center border-r border-slate-200 align-middle text-slate-500">
+                                {entry.seq}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle whitespace-nowrap">
+                                {entry.bizDate}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle font-mono text-brand-600 whitespace-nowrap">
+                                {entry.docNo}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle whitespace-nowrap">
+                                {entry.docType}
+                              </td>
+                            </>
+                          )}
+
+                          {showItems && (
+                            <>
+                              <td className="py-1.5 px-2 border-r border-slate-200">{hasProd ? it.productName : ''}</td>
+                              <td className="py-1.5 px-2 border-r border-slate-200 text-slate-500">{hasProd ? it.spec : ''}</td>
+                              <td className="py-1.5 px-2 border-r border-slate-200 text-center">{hasProd ? it.unit : ''}</td>
+                              <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono">{hasProd ? it.qty : ''}</td>
+                              <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono">
+                                {hasProd ? fmtMoney(it.unitPrice) : ''}
+                              </td>
+                              <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono">
+                                {hasProd ? fmtMoney(it.amount) : ''}
+                              </td>
+                            </>
+                          )}
+
+                          {idx === 0 && (
+                            <>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle text-right font-mono">
+                                {fmtMoney(entry.freightAmount)}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle text-right font-mono">
+                                {fmtMoney(entry.discountAmount)}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle text-right font-mono">
+                                {fmtMoney(entry.receivableAmount)}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle text-right font-mono text-emerald-700">
+                                {fmtMoney(entry.receivedAmount)}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle text-right font-mono">
+                                {fmtMoney(entry.debtDelta)}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 border-r border-slate-200 align-middle text-right font-mono font-semibold">
+                                {fmtMoney(entry.cumulativeDebt)}
+                              </td>
+                              <td rowSpan={span} className="py-2 px-2 align-middle text-slate-500">
+                                {entry.remark}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      ));
+                    })
+                  )}
+                </tbody>
+                <tfoot className="bg-slate-50 border-t border-slate-300 font-bold text-slate-900">
+                  <tr>
+                    <td colSpan={4} className="py-2.5 px-2 border-r border-slate-200">合计</td>
+                    {showItems && (
+                      <>
+                        <td colSpan={3} className="py-2.5 px-2 border-r border-slate-200" />
+                        <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono">{detail.totals.qty}</td>
+                        <td className="py-2.5 px-2 border-r border-slate-200" />
+                        <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono">
+                          {fmtMoney(detail.totals.goodsAmount)}
+                        </td>
+                      </>
+                    )}
+                    <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono">
+                      {fmtMoney(detail.totals.freightAmount)}
+                    </td>
+                    <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono">
+                      {fmtMoney(detail.totals.discountAmount)}
+                    </td>
+                    <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono">
+                      {fmtMoney(detail.totals.receivableAmount)}
+                    </td>
+                    <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono text-emerald-700">
+                      {fmtMoney(detail.totals.receivedAmount)}
+                    </td>
+                    <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono">
+                      {fmtMoney(detail.totals.debtDelta)}
+                    </td>
+                    <td className="py-2.5 px-2 border-r border-slate-200 text-right font-mono text-rose-600">
+                      {fmtMoney(detail.party.cumulativeDebt)}
+                    </td>
+                    <td className="py-2.5 px-2" />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between text-xs text-slate-700">
+              <div className="font-semibold">
+                累计总欠款：¥{fmtMoney(detail.party.cumulativeDebt)}
+                {settings?.shopName ? `（${settings.shopName}）` : ''}
+              </div>
+              <div>{partyLabel}签字：______________________</div>
+            </div>
+          </div>
+        ) : (
+          /* 欠款单据 Tab */
+          <div className="border border-slate-200 rounded-sm overflow-hidden">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
+                <tr>
+                  <th className="py-2 px-3 w-12 text-center">序号</th>
+                  <th className="py-2 px-3">单据日期</th>
+                  <th className="py-2 px-3">单据编号</th>
+                  <th className="py-2 px-3 text-right">{isCustomer ? '应收金额' : '应付金额'}</th>
+                  <th className="py-2 px-3 text-right">{isCustomer ? '已收金额' : '已付金额'}</th>
+                  <th className="py-2 px-3 text-right">{isCustomer ? '未收欠款' : '未付欠款'}</th>
+                  <th className="py-2 px-3">备注</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {detail.unpaidOrders.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-12 text-center text-slate-400">当前无未结清欠款单据</td>
+                  </tr>
+                ) : (
+                  detail.unpaidOrders.map((u, i) => (
+                    <tr key={u.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 text-center text-slate-500">{i + 1}</td>
+                      <td className="py-2 px-3">{u.orderDate}</td>
+                      <td className="py-2 px-3 font-mono text-brand-600">{u.orderNo}</td>
+                      <td className="py-2 px-3 text-right font-mono">{fmtMoney(u.receivableAmount)}</td>
+                      <td className="py-2 px-3 text-right font-mono text-emerald-600">{fmtMoney(u.receivedAmount)}</td>
+                      <td className="py-2 px-3 text-right font-mono font-semibold text-rose-600">{fmtMoney(u.unpaidAmount)}</td>
+                      <td className="py-2 px-3 text-slate-500">{u.remark}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              <tfoot className="bg-slate-50 border-t border-slate-200 font-bold">
+                <tr>
+                  <td colSpan={3} className="py-2 px-3">合计（{detail.unpaidOrders.length} 笔）</td>
+                  <td className="py-2 px-3 text-right font-mono">
+                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.receivableAmount, 0))}
+                  </td>
+                  <td className="py-2 px-3 text-right font-mono text-emerald-600">
+                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.receivedAmount, 0))}
+                  </td>
+                  <td className="py-2 px-3 text-right font-mono text-rose-600">
+                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.unpaidAmount, 0))}
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* 分享账单弹窗（复制图片 / 导出图片 / 导出矢量 PDF） */}
+      {shareOpen && detail && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-md p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-sm text-slate-800">分享{docTitle}（{detail.party.name}）</h3>
+              <button type="button" onClick={() => setShareOpen(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {shareTip && (
+              <div className="px-3 py-2 rounded-sm bg-emerald-50 border border-emerald-200 text-emerald-700">
+                {shareTip}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-2.5">
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={handleCopyShareImage}
+                className="w-full py-2.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-medium flex items-center justify-center gap-2"
+              >
+                <Copy className="w-4 h-4" /> {busy === 'copy' ? '正在生成图片...' : '复制图片（直接 Ctrl+V 发微信）'}
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={handleSaveShareImage}
+                className="w-full py-2.5 rounded-lg border border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 font-medium flex items-center justify-center gap-2"
+              >
+                <ImageDown className="w-4 h-4" /> {busy === 'save' ? '正在导出...' : '导出高清 PNG 图片'}
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={handleExportPdf}
+                className="w-full py-2.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 font-medium flex items-center justify-center gap-2"
+              >
+                <FileDown className="w-4 h-4" /> {busy === 'pdf' ? '正在生成 PDF...' : '导出矢量 PDF 文件'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

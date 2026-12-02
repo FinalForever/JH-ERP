@@ -1,0 +1,869 @@
+import { hasAtMostDecimalPlaces, isValidBusinessDate } from '@/lib/input-bounds';
+import { safeErrorMessage } from '@/lib/api-error';
+import { NextRequest, NextResponse } from 'next/server';
+import ExcelJS from 'exceljs';
+import { FundDirection, FundFlowType, InventoryBizType, InvoiceStatus, OrderStatus, OrderType, Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { chunkArray } from '@/lib/batch';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
+import { round2 } from '@/lib/money';
+import { toPinyinInitials } from '@/lib/pinyin';
+import { writeAuditLog } from '@/lib/audit';
+import { generateDocNo } from '@/lib/sequence';
+import { calculateSalesSettlement } from '@/lib/sales-settlement';
+import { normalizeUniqueName } from '@/lib/name-identity';
+import { normalizeProductIdentityPart, productIdentityKey } from '@/lib/product-identity';
+import { customerPriceVariantKey, toBaseUnitPrice } from '@/lib/customer-price';
+import { getCustomerSearchRows } from '@/lib/search-cache';
+import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
+import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
+
+const MAX_IMPORT_SIZE = 20 * 1024 * 1024;
+const SALES_IMPORT_BATCH_SIZE = 100;
+const SALES_IMPORT_TRANSACTION_MAX_WAIT_MS = 15_000;
+const SALES_IMPORT_TRANSACTION_TIMEOUT_MS = 30_000;
+
+async function flushCustomerPriceBatch(tx: Prisma.TransactionClient, writes: CustomerPriceImportWrite[]): Promise<void> {
+  for (const statement of buildCustomerPriceImportUpserts(writes)) await tx.$executeRaw(statement);
+}
+
+function cellText(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  if (typeof val === 'object') {
+    if ('text' in val && typeof val.text === 'string') return val.text.trim();
+    if ('result' in val && val.result !== undefined && val.result !== null) return String(val.result).trim();
+    if ('richText' in val && Array.isArray(val.richText)) return val.richText.map((r) => r.text).join('').trim();
+  }
+  return String(val).trim();
+}
+
+function cellNum(val: ExcelJS.CellValue, label = '数值'): number {
+  const s = cellText(val).replace(/,/g, '').replace(/%/g, '');
+  if (!s) return 0;
+  const n = Number(s);
+  if (!Number.isFinite(n)) throw new Error(`${label}必须是有效数字`);
+  return n;
+}
+
+function validateSalesImportLine(input: { qty: number; unitPrice: number; discountPercent: number; amount: number }) {
+  const { qty, unitPrice, discountPercent, amount } = input;
+  if (![qty, unitPrice, discountPercent, amount].every(Number.isFinite)) throw new Error('明细金额包含无效数值');
+  if (qty <= 0 || unitPrice < 0 || discountPercent < 0 || discountPercent > 100 || amount < 0) throw new Error('明细数量、单价、折扣或金额超出允许范围');
+  if (!hasAtMostDecimalPlaces(qty, 2)) throw new Error('明细数量最多支持两位小数');
+  if (Math.abs(unitPrice * 100 - Math.round(unitPrice * 100)) > 1e-7 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7) throw new Error('明细单价和金额最多支持两位小数');
+  const calculated = round2(qty * unitPrice * discountPercent / 100);
+  if (Math.abs(calculated - amount) > 0.005) throw new Error(`明细金额不一致：应为 ${calculated.toFixed(2)}`);
+  return calculated;
+}
+
+function validateSalesImportTotals(input: { goodsAmount: number; discountPercent: number; discountedAmount: number; freightAmount: number; receivableAmount: number; receivedAmount: number }) {
+  const { goodsAmount, discountPercent, discountedAmount, freightAmount, receivableAmount, receivedAmount } = input;
+  if (![goodsAmount, discountPercent, discountedAmount, freightAmount, receivableAmount, receivedAmount].every(Number.isFinite)) throw new Error('单据金额包含无效数值');
+  if (discountPercent < 0 || discountPercent > 100 || discountedAmount < 0 || freightAmount < 0 || receivableAmount < 0 || receivedAmount < 0) throw new Error('整单折扣、折后金额、运费、应收及实收必须在有效范围内');
+  for (const [label, value] of [['折后金额', discountedAmount], ['运费', freightAmount], ['应收金额', receivableAmount], ['实收金额', receivedAmount]] as const) {
+    if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-7) throw new Error(`${label}最多支持两位小数`);
+  }
+  const expectedDiscounted = round2(goodsAmount * discountPercent / 100);
+  if (Math.abs(discountedAmount - expectedDiscounted) > 0.005) throw new Error(`折后金额不一致：应为 ${expectedDiscounted.toFixed(2)}`);
+  const expectedReceivable = round2(expectedDiscounted + freightAmount);
+  if (Math.abs(receivableAmount - expectedReceivable) > 0.005) throw new Error(`应收金额不一致：应为 ${expectedReceivable.toFixed(2)}`);
+  if (receivedAmount > receivableAmount + 0.005) throw new Error('实收金额不能超过应收金额');
+}
+
+
+interface ParsedOrderGroup {
+  orderNo: string;
+  orderDate: string;
+  invoiceStatus: InvoiceStatus;
+  customerName: string;
+  discountPercent: number;
+  discountedAmount: number;
+  freightAmount: number;
+  receivableAmount: number;
+  receivedAmount: number;
+  remark: string | null;
+  salespersonName: string;
+  firstRow: number;
+  items: Array<{
+    rowNo: number;
+    productName: string;
+    barcode: string | null;
+    spec: string | null;
+    skuCode: string | null;
+    unit: string;
+    qty: number;
+    unitPrice: number;
+    discountPercent: number;
+    amount: number;
+    remark: string | null;
+  }>;
+}
+
+/**
+ * GET /api/sales/import?template=1 -> 下载销售单导入标准示例模板 (.xlsx)
+ */
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  if (req.nextUrl.searchParams.get('template') !== '1') {
+    return NextResponse.json({ error: '无效请求' }, { status: 400 });
+  }
+
+  // v1.51：模板与导入规则一致；示例单号以 EXAMPLE 开头，导入时自动跳过
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('销售单');
+  ws.columns = [
+    { header: '单据编号', key: 'orderNo', width: 18 },
+    { header: '单据日期', key: 'orderDate', width: 12 },
+    { header: '开票状态', key: 'invoiceStatus', width: 9 },
+    { header: '客户名称', key: 'customerName', width: 18 },
+    { header: '商品名称', key: 'productName', width: 18 },
+    { header: '条形码', key: 'barcode', width: 16 },
+    { header: '规格', key: 'spec', width: 10 },
+    { header: '编号/货号', key: 'skuCode', width: 12 },
+    { header: '单位', key: 'unit', width: 7 },
+    { header: '数量', key: 'qty', width: 8 },
+    { header: '单价', key: 'unitPrice', width: 9 },
+    { header: '单行折扣(%)', key: 'lineDiscount', width: 11 },
+    { header: '金额', key: 'amount', width: 10 },
+    { header: '备注', key: 'itemRemark', width: 12 },
+    { header: '整单折扣(%)', key: 'orderDiscount', width: 11 },
+    { header: '折后金额', key: 'discountedAmount', width: 10 },
+    { header: '运费', key: 'freightAmount', width: 8 },
+    { header: '应收金额', key: 'receivableAmount', width: 10 },
+    { header: '实收金额', key: 'receivedAmount', width: 10 },
+    { header: '单据备注', key: 'orderRemark', width: 16 },
+    { header: '业务员', key: 'salespersonName', width: 10 },
+  ];
+  ws.getRow(1).font = { bold: true };
+  ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEAF2FA' } };
+  for (const c of ['A1', 'E1']) ws.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE2E2' } };
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  ws.getColumn('orderNo').numFmt = '@';
+  ws.getColumn('barcode').numFmt = '@';
+  ws.getColumn('skuCode').numFmt = '@';
+  ws.getColumn('orderDate').numFmt = 'yyyy-mm-dd';
+
+  const base = { orderDate: '2026-11-01', invoiceStatus: '未开票', lineDiscount: 100, orderDiscount: 100, freightAmount: 0, salespersonName: '管理员' };
+  // 示例 1：一张单两行商品，第二行用辅单位「箱」（商品档案须有「箱」这个单位），已全额收款
+  ws.addRow({ ...base, orderNo: 'EXAMPLE001', invoiceStatus: '已开票', customerName: '示例批发客户', productName: '不锈钢圆盘', barcode: '2023040810758', spec: '18CM', unit: '个', qty: 10, unitPrice: 3.5, amount: 35, discountedAmount: 155, receivableAmount: 155, receivedAmount: 155, orderRemark: '示例单（导入时自动跳过）' });
+  ws.addRow({ ...base, orderNo: 'EXAMPLE001', invoiceStatus: '已开票', customerName: '示例批发客户', productName: '不锈钢圆盘', barcode: '2023040810758', spec: '18CM', unit: '箱', qty: 1, unitPrice: 120, amount: 120, discountedAmount: 155, receivableAmount: 155, receivedAmount: 155, orderRemark: '示例单（导入时自动跳过）' });
+  // 示例 2：挂账（部分收款）必须是具体客户，不能用默认「零售客户」
+  ws.addRow({ ...base, orderNo: 'EXAMPLE002', customerName: '示例批发客户', productName: '大锅灶', spec: '70cm', unit: '台', qty: 2, unitPrice: 260, lineDiscount: 95, amount: 494, itemRemark: '保修一年', discountedAmount: 494, freightAmount: 30, receivableAmount: 524, receivedAmount: 200, orderRemark: '挂账示例：应收 524，已收 200' });
+
+  const help = wb.addWorksheet('填写说明');
+  help.columns = [{ header: '项目', key: 'k', width: 22 }, { header: '说明', key: 'v', width: 96 }];
+  help.getRow(1).font = { bold: true };
+  [
+    ['必填', '「单据编号」「商品名称」必填。单据编号只能用字母、数字、横线、下划线，最多 40 位；以 XST 开头导入为销售退货单，BJD 开头为报价单，其余为销售单。系统里已有的单号自动跳过。'],
+    ['一张单多行商品', '多行填相同的单据编号即可（也兼容合并单元格，或第一行填单号、后面几行留空）。单据日期、客户、整单金额以该单第一行为准。'],
+    ['单据日期', '必填；写成 2026-11-01、2026/11/1 或 Excel 日期格式；留空或无法识别的日期会报错，不会自动改成今天。'],
+    ['客户', '按名称匹配，找不到会自动新建客户。客户名称留空 = 默认「零售客户」。零售客户的销售单必须全额收款，挂账请写具体客户名称。'],
+    ['商品匹配', '先按条形码匹配；没填条码时按「商品名称 + 规格 + 编号/货号」匹配，没填货号也能匹配到档案里唯一的同名同规格商品；可能对应多个商品或规格时会报错，请补条码、规格或货号。都找不到时自动新建商品，并以该行的单位作为主单位。'],
+    ['单位', '留空 = 商品主单位；填写时必须是该商品档案里的主单位或辅单位（如「箱」），系统按档案换算率扣库存、记成本和客户历史价。档案里没有的单位会报错，避免按 1 换算扣错库存。'],
+    ['金额勾稽', '金额 = 数量 × 单价 × 单行折扣%（单价、金额最多两位小数）；折后金额 = 全部明细金额合计 × 整单折扣%；应收金额 = 折后金额 + 运费；实收不能超过应收。金额相关列留空时自动计算。'],
+    ['同步库存与欠款', '导入页勾选「同步扣库存/欠款」时才会扣库存、加客户欠款和记收款流水（迁移历史单据时一般不勾）。'],
+    ['出错处理', '写入前先整体检查：任何一行有错（数字、日期、单位、金额、零售客户未结清），整份表格都不导入，并列出单号和行号。'],
+    ['示例行', '单号以 EXAMPLE 开头的示例单导入时自动跳过。'],
+  ].forEach(([k, v]) => help.addRow({ k, v }));
+  help.getColumn('v').alignment = { wrapText: true, vertical: 'top' };
+
+  const buf = await wb.xlsx.writeBuffer();
+  return new NextResponse(Buffer.from(buf), {
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('销售单导入标准示例模板.xlsx')}`,
+    },
+  });
+}
+
+/**
+ * POST /api/sales/import
+ * 兼容常见进销存导出的多行合并销售单 Excel（如《销售单-20261123161159944.xlsx》）：
+ * - 自动按“单据编号”归组后续空单号明细行
+ * - 自动匹配或创建客户与商品，并自动学习写入客户历史成交价 (CustomerPrice)
+ * - 可选开关 applyLedger：默认关闭（历史单据迁移不重复扣库存/欠款），勾选则同步更新客户欠款与库存
+ */
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'sales.import');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const ip = getClientIp(req);
+
+  try {
+    const formData = await req.formData();
+    enterTenantSchema(auth.user.tenantSchema || 'public');
+    const file = formData.get('file');
+    const applyLedger = formData.get('applyLedger') === '1';
+
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: '请先选择要导入的销售单 .xlsx 文件' }, { status: 400 });
+    }
+    if (file.size === 0 || file.size > MAX_IMPORT_SIZE) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 400 });
+    }
+
+    const arrayBuf = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
+      return NextResponse.json({ error: '仅支持真实 .xlsx 格式的 Excel 文件' }, { status: 400 });
+    }
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(arrayBuf);
+    const ws = wb.getWorksheet('销售单') || wb.worksheets[0];
+    if (!ws) return NextResponse.json({ error: 'Excel 中未找到有效工作表' }, { status: 400 });
+
+    const colCount = Math.min(ws.columnCount || 40, 60);
+    let headerRow = 1;
+    for (let r = 1; r <= Math.min(4, ws.rowCount); r++) {
+      for (let c = 1; c <= colCount; c++) {
+        if (cellText(ws.getRow(r).getCell(c).value).includes('单据编号')) {
+          headerRow = r;
+          break;
+        }
+      }
+      if (headerRow > 1) break;
+    }
+
+    const colIdx: Record<string, number> = {};
+    for (let c = 1; c <= colCount; c++) {
+      const h = cellText(ws.getRow(headerRow).getCell(c).value);
+      if (h === '单据编号') colIdx.orderNo = c;
+      else if (h === '单据日期' || h === '业务日期') colIdx.orderDate = c;
+      else if (h === '开票状态') colIdx.invoiceStatus = c;
+      else if (h === '客户名称' || h === '客户') colIdx.customerName = c;
+      else if (h === '商品名称') colIdx.productName = c;
+      else if (h === '条形码') colIdx.barcode = c;
+      else if (h === '规格') colIdx.spec = c;
+      else if (h === '编号/货号' || h === '货号') colIdx.skuCode = c;
+      else if (h === '单位') colIdx.unit = c;
+      else if (h === '数量') colIdx.qty = c;
+      else if (h === '原价' || h === '单价') { if (!colIdx.unitPrice) colIdx.unitPrice = c; }
+      else if (h.includes('单行折扣')) colIdx.lineDiscount = c;
+      else if (h === '金额') colIdx.amount = c;
+      else if (h === '备注') colIdx.itemRemark = c;
+      else if (h.includes('整单折扣')) colIdx.orderDiscount = c;
+      else if (h === '折后金额') colIdx.discountedAmount = c;
+      else if (h === '运费') colIdx.freightAmount = c;
+      else if (h === '本单应收' || h === '应收金额') colIdx.receivableAmount = c;
+      else if (h === '本单实收' || h === '实收金额') colIdx.receivedAmount = c;
+      else if (h === '单据备注') colIdx.orderRemark = c;
+      else if (h === '业务员') colIdx.salespersonName = c;
+    }
+
+    if (!colIdx.orderNo || !colIdx.productName) {
+      return NextResponse.json({ error: '未识别到“单据编号”或“商品名称”列，请确认上传的是销售单导出表' }, { status: 400 });
+    }
+
+    // 1. 解析并归组多行合并单据（同时兼容：纵向合并单元格、每行重复填同单号、以及首行填单号后续行留空）
+    const groups: ParsedOrderGroup[] = [];
+    const groupMap = new Map<string, ParsedOrderGroup>();
+    let current: ParsedOrderGroup | null = null;
+    const parseErrors: string[] = [];
+
+    for (let r = headerRow + 1; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const orderNo = cellText(row.getCell(colIdx.orderNo).value);
+      const productName = cellText(row.getCell(colIdx.productName).value);
+
+      // 跳过完全空白行或合计行
+      if (!orderNo && !productName) continue;
+      if (/^EXAMPLE/i.test(orderNo)) { current = null; continue; } // 模板示例单
+      if (orderNo === '合计' || productName === '合计') continue;
+
+      try {
+      if (orderNo) {
+        const existingGroup = groupMap.get(orderNo);
+        if (existingGroup) {
+          // 关键修复：ExcelJS 读取纵向合并单元格时，合并区域内每一行都会返回主单元格的 orderNo；
+          // 同一单据编号必须归入同一张单据，绝不能拆成多张单导致丢行！
+          current = existingGroup;
+        } else {
+          const invText = colIdx.invoiceStatus ? cellText(row.getCell(colIdx.invoiceStatus).value) : '';
+          const rawDate = colIdx.orderDate ? cellText(row.getCell(colIdx.orderDate).value) : '';
+          const normalizedDate = normalizeImportDate(rawDate);
+          if (!normalizedDate || !isValidBusinessDate(normalizedDate)) parseErrors.push(`第 ${r} 行单据 ${orderNo} 的日期「${rawDate || '（留空）'}」无效或超过允许的未来日期范围`);
+          if (!/^[A-Za-z0-9_-]{1,40}$/.test(orderNo)) parseErrors.push(`第 ${r} 行单据编号「${orderNo}」只能包含字母、数字、横线和下划线，最多 40 位`);
+          current = {
+            orderNo,
+            firstRow: r,
+            orderDate: normalizedDate || '',
+            invoiceStatus: invText.includes('已开票') ? InvoiceStatus.INVOICED : InvoiceStatus.UNINVOICED,
+            customerName: (colIdx.customerName ? cellText(row.getCell(colIdx.customerName).value) : '') || '零售客户',
+            discountPercent: colIdx.orderDiscount && cellText(row.getCell(colIdx.orderDiscount).value) ? cellNum(row.getCell(colIdx.orderDiscount).value, '整单折扣') : 100,
+            discountedAmount: colIdx.discountedAmount && cellText(row.getCell(colIdx.discountedAmount).value) ? cellNum(row.getCell(colIdx.discountedAmount).value, '折后金额') : -1,
+            freightAmount: colIdx.freightAmount && cellText(row.getCell(colIdx.freightAmount).value) ? cellNum(row.getCell(colIdx.freightAmount).value, '运费') : 0,
+            receivableAmount: colIdx.receivableAmount && cellText(row.getCell(colIdx.receivableAmount).value) ? cellNum(row.getCell(colIdx.receivableAmount).value, '应收金额') : -1,
+            receivedAmount: colIdx.receivedAmount && cellText(row.getCell(colIdx.receivedAmount).value) ? cellNum(row.getCell(colIdx.receivedAmount).value, '实收金额') : 0,
+            remark: colIdx.orderRemark ? cellText(row.getCell(colIdx.orderRemark).value) || null : null,
+            salespersonName: (colIdx.salespersonName ? cellText(row.getCell(colIdx.salespersonName).value) : '') || auth.user.name,
+            items: [],
+          };
+          groupMap.set(orderNo, current);
+          groups.push(current);
+        }
+      }
+
+      if (current && productName) {
+        const qty = colIdx.qty ? cellNum(row.getCell(colIdx.qty).value, '数量') : 1;
+        const safeQty = qty;
+        const unitPrice = colIdx.unitPrice ? cellNum(row.getCell(colIdx.unitPrice).value, '单价') : 0;
+        const lineDisc = colIdx.lineDiscount && cellText(row.getCell(colIdx.lineDiscount).value) ? cellNum(row.getCell(colIdx.lineDiscount).value, '单行折扣') : 100;
+        const calcLineAmt = round2(safeQty * unitPrice * (lineDisc / 100));
+        const rawAmt = colIdx.amount && cellText(row.getCell(colIdx.amount).value) ? cellNum(row.getCell(colIdx.amount).value, '明细金额') : calcLineAmt;
+        validateSalesImportLine({ qty: safeQty, unitPrice, discountPercent: lineDisc, amount: rawAmt });
+
+        current.items.push({
+          rowNo: r,
+          productName,
+          barcode: colIdx.barcode ? cellText(row.getCell(colIdx.barcode).value) || null : null,
+          spec: colIdx.spec ? cellText(row.getCell(colIdx.spec).value) || null : null,
+          skuCode: colIdx.skuCode ? cellText(row.getCell(colIdx.skuCode).value) || null : null,
+          // v1.51：单位留空 = 商品主单位（导入时按档案解析），不再默认写成「件」
+          unit: colIdx.unit ? cellText(row.getCell(colIdx.unit).value) : '',
+          qty: safeQty,
+          unitPrice,
+          discountPercent: lineDisc,
+          amount: rawAmt,
+          remark: colIdx.itemRemark ? cellText(row.getCell(colIdx.itemRemark).value) || null : null,
+        });
+      }
+      } catch (err) {
+        parseErrors.push(`第 ${r} 行：${err instanceof Error ? err.message : '数据格式错误'}`);
+      }
+    }
+
+    if (parseErrors.length) {
+      return NextResponse.json({ error: `表格有 ${parseErrors.length} 处问题，未导入任何单据，请修改后重新上传：${parseErrors.slice(0, 20).join('；')}${parseErrors.length > 20 ? '……' : ''}`, rowErrors: parseErrors }, { status: 400 });
+    }
+    if (groups.length === 0) {
+      return NextResponse.json({ error: '表格中未解析到任何有效销售单记录' }, { status: 400 });
+    }
+
+    // 2. 预加载现有单号、客户、商品
+    const [existingOrders, existingCustomers, existingProducts] = await Promise.all([
+      prisma.salesOrder.findMany({ where: { orderNo: { in: groups.map((g) => g.orderNo) } }, select: { orderNo: true } }),
+      prisma.customer.findMany({ select: { id: true, name: true, isDefaultWalkIn: true } }),
+      prisma.product.findMany({
+        select: {
+          id: true, name: true, spec: true, skuCode: true, brand: true, barcode: true, costPrice: true, purchasePrice: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true,
+          variants: { select: { id: true, specName: true, skuCode: true, barcode: true, initialCost: true, purchasePrice: true, subPrices: true } },
+        },
+      }),
+    ]);
+
+    const existingOrderNos = new Set(existingOrders.map((o) => o.orderNo));
+    let customerMapCache = new Map<string, string>(existingCustomers.map((c) => [normalizeUniqueName(c.name), c.id]));
+    let customerWalkInCache = new Map<string, boolean>(existingCustomers.map((c) => [c.id, c.isDefaultWalkIn]));
+    type ProductImportInfo = { id: string; cost: number; variantId: string | null; hasMultiSpec: boolean; name: string; spec: string; skuCode: string | null; brand: string | null; primaryUnit: string; units: Record<string, number> };
+    const unitMapOf = (primaryUnit: string | null | undefined, multiUnits: unknown, subPrices?: unknown): Record<string, number> => {
+      const primary = (primaryUnit || '件').trim() || '件';
+      const map: Record<string, number> = { [primary]: 1 };
+      for (const list of [multiUnits, subPrices]) {
+        if (!Array.isArray(list)) continue;
+        for (const u of list) {
+          if (u && typeof u === 'object' && typeof (u as { unit?: unknown }).unit === 'string') {
+            const name = String((u as { unit: string }).unit).trim();
+            const rate = Number((u as { rate?: unknown }).rate);
+            if (name && rate > 0) map[name] = rate;
+          }
+        }
+      }
+      return map;
+    };
+    let productByIdentityCache = new Map<string, ProductImportInfo>();
+    let productByBarcodeCache = new Map<string, ProductImportInfo>();
+    // v1.51：宽松匹配索引（名称+规格 / 仅名称）。导入行没填货号或品牌时，档案里唯一的同名同规格商品也能匹配上，不再重复建档
+    let productLooseCache = new Map<string, ProductImportInfo[]>();
+    const looseKeys = (name: string, spec: string) => [`ns:${normalizeProductIdentityPart(name)}|${normalizeProductIdentityPart(spec)}`, `n:${normalizeProductIdentityPart(name)}`];
+    const registerLoose = (info: ProductImportInfo, map = productLooseCache) => {
+      for (const key of looseKeys(info.name, info.spec)) {
+        const list = map.get(key) || [];
+        if (!list.some((x) => x.id === info.id && x.variantId === info.variantId)) list.push(info);
+        map.set(key, list);
+      }
+    };
+    const findLoose = (name: string, spec: string | null, map = productLooseCache): { match?: ProductImportInfo; ambiguous?: number } => {
+      const [nsKey, nKey] = looseKeys(name, spec || '');
+      const list = (spec ? map.get(nsKey) : map.get(nKey)) || [];
+      if (list.length === 1) return { match: list[0] };
+      if (list.length > 1) return { ambiguous: list.length };
+      return {};
+    };
+    const registerBarcode = (barcode: string, info: ProductImportInfo, barcodeMap = productByBarcodeCache) => {
+      const key = barcode.trim();
+      if (!key) return;
+      const existing = barcodeMap.get(key);
+      if (existing && (existing.id !== info.id || existing.variantId !== info.variantId)) throw new Error(`商品档案中条码“${key}”重复，无法安全导入`);
+      barcodeMap.set(key, info);
+    };
+
+    const registerExistingProduct = (
+      p: (typeof existingProducts)[number],
+      identityMap = productByIdentityCache,
+      barcodeMap = productByBarcodeCache,
+      looseMap = productLooseCache,
+    ) => {
+      if (p.hasMultiSpec) {
+        for (const variant of p.variants) {
+          const info: ProductImportInfo = { id: p.id, cost: Number(variant.initialCost || variant.purchasePrice || 0), variantId: variant.id, hasMultiSpec: true, name: p.name.trim(), spec: variant.specName.trim(), skuCode: variant.skuCode?.trim() || p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits, variant.subPrices) };
+          identityMap.set(productIdentityKey({ name: p.name, spec: variant.specName, skuCode: info.skuCode, brand: p.brand }), info);
+          registerLoose(info, looseMap);
+          if (variant.barcode) registerBarcode(variant.barcode, info, barcodeMap);
+          if (Array.isArray(variant.subPrices)) {
+            for (const unit of variant.subPrices) {
+              if (unit && typeof unit === 'object' && 'barcode' in unit && typeof unit.barcode === 'string' && unit.barcode.trim()) registerBarcode(unit.barcode, info, barcodeMap);
+            }
+          }
+        }
+      } else {
+        const info: ProductImportInfo = { id: p.id, cost: Number(p.costPrice || p.purchasePrice || 0), variantId: null, hasMultiSpec: false, name: p.name.trim(), spec: (p.spec || '').trim(), skuCode: p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits) };
+        identityMap.set(productIdentityKey({ name: p.name, spec: p.spec || '', skuCode: p.skuCode, brand: p.brand }), info);
+        registerLoose(info, looseMap);
+        if (p.barcode) registerBarcode(p.barcode, info, barcodeMap);
+      }
+    };
+    for (const p of existingProducts) registerExistingProduct(p);
+
+    // v1.51：写库前整体预检（单位、多规格、金额勾稽、零售客户结清），有问题整份拒绝并列出单号/行号
+    const preErrors: string[] = [];
+    const walkInIds = new Set(existingCustomers.filter((c) => c.isDefaultWalkIn).map((c) => c.id));
+    for (const g of groups) {
+      if (existingOrderNos.has(g.orderNo) || g.items.length === 0) continue;
+      let goods = 0;
+      for (const it of g.items) {
+        goods = round2(goods + it.amount);
+        const key = productIdentityKey({ name: it.productName, spec: it.spec || '', skuCode: it.skuCode, brand: null });
+        let match = (it.barcode ? productByBarcodeCache.get(it.barcode) : undefined) || productByIdentityCache.get(key);
+        if (!match && !it.barcode) {
+          const loose = findLoose(it.productName, it.spec);
+          if (loose.ambiguous) { preErrors.push(`第 ${it.rowNo} 行「${it.productName}${it.spec ? ' ' + it.spec : ''}」在商品档案里有 ${loose.ambiguous} 个可能的商品/规格，请填写条形码、规格或编号/货号加以区分`); continue; }
+          match = loose.match;
+        }
+        if (!match) continue; // 新商品会以该行单位为主单位自动建档
+        if (match.hasMultiSpec && !match.variantId) preErrors.push(`第 ${it.rowNo} 行「${it.productName}」是多规格商品，请填写规格或规格条码`);
+        if (!resolveImportUnit(match.units, match.primaryUnit, it.unit)) {
+          preErrors.push(`第 ${it.rowNo} 行「${it.productName}」的单位「${it.unit}」不在商品档案里（可用：${Object.keys(match.units).join('、')}）`);
+        }
+      }
+      try {
+        const discounted = g.discountedAmount < 0 ? round2(goods * g.discountPercent / 100) : g.discountedAmount;
+        const receivable = g.receivableAmount < 0 ? round2(discounted + g.freightAmount) : g.receivableAmount;
+        validateSalesImportTotals({ goodsAmount: goods, discountPercent: g.discountPercent, discountedAmount: discounted, freightAmount: g.freightAmount, receivableAmount: receivable, receivedAmount: g.receivedAmount });
+        const custId = customerMapCache.get(normalizeUniqueName(g.customerName));
+        const isSale = !g.orderNo.startsWith('XST') && !g.orderNo.startsWith('BJD');
+        if (isSale && custId && walkInIds.has(custId) && Math.abs(round2(g.receivedAmount) - receivable) > 0.005) {
+          throw new Error(`客户「${g.customerName}」是默认零售客户，必须全额收款（实收应为 ${receivable.toFixed(2)}）；挂账请填写具体客户名称`);
+        }
+      } catch (err) {
+        preErrors.push(`单据 ${g.orderNo}（第 ${g.firstRow} 行起）：${err instanceof Error ? err.message : '金额校验失败'}`);
+      }
+    }
+    if (preErrors.length) {
+      return NextResponse.json({ error: `表格有 ${preErrors.length} 处问题，未导入任何单据，请修改后重新上传：${preErrors.slice(0, 20).join('；')}${preErrors.length > 20 ? '……' : ''}`, rowErrors: preErrors }, { status: 400 });
+    }
+
+    let createdOrders = 0;
+    let createdItems = 0;
+    let skippedOrders = 0;
+    let createdCustomers = 0;
+    let createdProducts = 0;
+    let committedBatches = 0;
+    let failedBatch: { index: number; firstOrderNo: string; lastOrderNo: string; error: string } | null = null;
+    const warnings: string[] = [];
+
+    for (const [batchIndex, batch] of chunkArray(groups, SALES_IMPORT_BATCH_SIZE).entries()) {
+      try {
+        const batchResult = await prisma.$transaction(async (tx) => {
+          const customerMap = new Map(customerMapCache);
+          const customerWalkInMap = new Map(customerWalkInCache);
+          const productByIdentity = new Map(productByIdentityCache);
+          const productByBarcode = new Map(productByBarcodeCache);
+          const productLoose = new Map(Array.from(productLooseCache.entries()).map(([k, v]) => [k, [...v]]));
+          const customerPriceWrites = new Map<string, CustomerPriceImportWrite>();
+          let batchCreatedOrders = 0;
+          let batchCreatedItems = 0;
+          let batchSkippedOrders = 0;
+          let batchCreatedCustomers = 0;
+          let batchCreatedProducts = 0;
+
+          const customerLockName = 'jh-erp:customer-name-unique';
+          await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${customerLockName})) IS NULL AS locked`;
+          const productLockName = 'jh-erp:product-identity-unique';
+          await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${productLockName})) IS NULL AS locked`;
+
+          const batchCustomerNames = Array.from(new Set(batch.map((group) => group.customerName)));
+          // v1.38：客户名为密文，`where: { name: { in } }` 会被拦截器改为连接池上的全表解密（每批一次），改为在本事务内经检索索引解析 ID
+          const wantedNames = new Set(batchCustomerNames);
+          const matchedCustomerIds = (await getCustomerSearchRows(auth.user.tenantSchema || 'public', tx))
+            .filter((row) => wantedNames.has(row.name))
+            .map((row) => row.id);
+          const currentCustomers = matchedCustomerIds.length
+            ? await tx.customer.findMany({ where: { id: { in: matchedCustomerIds } }, select: { id: true, name: true, isDefaultWalkIn: true } })
+            : [];
+          for (const customer of currentCustomers) {
+            const key = normalizeUniqueName(customer.name);
+            if (!customerMap.has(key)) customerMap.set(key, customer.id);
+            customerWalkInMap.set(customer.id, customer.isDefaultWalkIn);
+          }
+
+          const batchBarcodes = Array.from(new Set(batch.flatMap((group) => group.items.map((item) => item.barcode).filter((barcode): barcode is string => Boolean(barcode)))))
+            .filter((barcode) => !productByBarcode.has(barcode));
+          if (batchBarcodes.length > 0) {
+            // Product/variant barcodes are randomized AES-GCM ciphertext. Never filter them in SQL;
+            // project the rows in this transaction, let the Prisma field layer decrypt them, then
+            // compare only in process memory. This also sees products committed since the cache load.
+            const barcodeProducts = await tx.product.findMany({
+              select: {
+                id: true, name: true, spec: true, skuCode: true, brand: true, barcode: true, costPrice: true, purchasePrice: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true,
+                variants: { select: { id: true, specName: true, skuCode: true, barcode: true, initialCost: true, purchasePrice: true, subPrices: true } },
+              },
+            });
+            for (const product of barcodeProducts) registerExistingProduct(product, productByIdentity, productByBarcode, productLoose);
+          }
+
+          for (const g of batch) {
+      if (existingOrderNos.has(g.orderNo) || g.items.length === 0) {
+        batchSkippedOrders++;
+        continue;
+      }
+
+      // 确保客户存在
+      const customerKey = normalizeUniqueName(g.customerName);
+      let customerId = customerMap.get(customerKey);
+      if (!customerId) {
+        const newCust = await tx.customer.create({
+          data: {
+            name: g.customerName,
+            pinyin: toPinyinInitials(g.customerName),
+            debtBalance: 0,
+          },
+        });
+        customerId = newCust.id;
+        customerMap.set(customerKey, customerId);
+        customerWalkInMap.set(customerId, false);
+        batchCreatedCustomers++;
+      }
+
+      // 确保每个明细商品存在
+      const resolvedItems: Array<{
+        lineNo: number;
+        productId: string;
+        variantId: string | null;
+        productName: string;
+        spec: string | null;
+        skuCode: string | null;
+        barcode: string | null;
+        unit: string;
+        unitRate: number;
+        qty: number;
+        unitPrice: number;
+        discountPercent: number;
+        amount: number;
+        unitCost: number;
+        costAmount: number;
+        grossProfit: number;
+        remark: string | null;
+      }> = [];
+      for (let i = 0; i < g.items.length; i++) {
+        const it = g.items[i];
+        const identityKey = productIdentityKey({ name: it.productName, spec: it.spec || '', skuCode: it.skuCode, brand: null });
+        const barcodeMatch = it.barcode ? productByBarcode.get(it.barcode) : undefined;
+        const identityMatch = productByIdentity.get(identityKey);
+        if (barcodeMatch && normalizeProductIdentityPart(barcodeMatch.name) !== normalizeProductIdentityPart(it.productName)) throw new Error(`导入行“${it.productName}”的条码“${it.barcode}”属于商品“${barcodeMatch.name}”，已拒绝错配`);
+        if (barcodeMatch && it.spec && barcodeMatch.spec && normalizeProductIdentityPart(barcodeMatch.spec) !== normalizeProductIdentityPart(it.spec)) throw new Error(`导入行商品“${it.productName}”的规格“${it.spec}”与条码“${it.barcode}”对应规格“${barcodeMatch.spec}”不一致`);
+        if (barcodeMatch && it.skuCode && barcodeMatch.skuCode && normalizeProductIdentityPart(barcodeMatch.skuCode) !== normalizeProductIdentityPart(it.skuCode)) throw new Error(`导入行商品“${it.productName}”的型号与条码“${it.barcode}”对应型号不一致`);
+        if (barcodeMatch && identityMatch && (barcodeMatch.id !== identityMatch.id || barcodeMatch.variantId !== identityMatch.variantId)) throw new Error(`导入行商品“${it.productName}”的条码与商品身份匹配结果冲突`);
+        let prodInfo = barcodeMatch || identityMatch;
+        if (!prodInfo && !it.barcode) {
+          const loose = findLoose(it.productName, it.spec, productLoose);
+          if (loose.ambiguous) throw new Error(`第 ${it.rowNo} 行「${it.productName}」匹配到多个商品/规格，请填写条形码、规格或编号/货号`);
+          prodInfo = loose.match;
+        }
+
+        if (!prodInfo) {
+          const safeBarcode = it.barcode && !productByBarcode.has(it.barcode) ? it.barcode : null;
+          const newProd = await tx.product.create({
+            data: {
+              name: it.productName,
+              pinyin: toPinyinInitials(it.productName),
+              spec: it.spec,
+              skuCode: it.skuCode,
+              barcode: safeBarcode,
+              primaryUnit: it.unit.trim() || '件',
+              retailPrice: it.unitPrice,
+              wholesalePrice: it.unitPrice,
+              stockQty: 0,
+            },
+          });
+          const newUnit = it.unit.trim() || '件';
+          prodInfo = { id: newProd.id, cost: 0, variantId: null, hasMultiSpec: false, name: it.productName.trim(), spec: (it.spec || '').trim(), skuCode: it.skuCode?.trim() || null, brand: null, primaryUnit: newUnit, units: { [newUnit]: 1 } };
+          productByIdentity.set(identityKey, prodInfo);
+          registerLoose(prodInfo, productLoose);
+          if (safeBarcode) registerBarcode(safeBarcode, prodInfo, productByBarcode);
+          batchCreatedProducts++;
+        }
+
+        if (prodInfo.hasMultiSpec && !prodInfo.variantId) throw new Error(`多规格商品“${it.productName}”必须在导入行中提供可匹配的规格或条码`);
+
+        const resolvedUnit = resolveImportUnit(prodInfo.units, prodInfo.primaryUnit, it.unit);
+        if (!resolvedUnit) throw new Error(`第 ${it.rowNo} 行「${it.productName}」的单位「${it.unit}」不在商品档案里（可用：${Object.keys(prodInfo.units).join('、')}）`);
+        const costAmount = round2(it.qty * resolvedUnit.rate * prodInfo.cost);
+        resolvedItems.push({
+          lineNo: i + 1,
+          productId: prodInfo.id,
+          variantId: prodInfo.variantId,
+          productName: it.productName,
+          spec: it.spec,
+          skuCode: it.skuCode,
+          barcode: it.barcode,
+          unit: resolvedUnit.unit,
+          unitRate: resolvedUnit.rate,
+          qty: it.qty,
+          unitPrice: it.unitPrice,
+          discountPercent: it.discountPercent,
+          amount: it.amount,
+          unitCost: prodInfo.cost,
+          costAmount,
+          grossProfit: round2(it.amount - costAmount),
+          remark: it.remark,
+        });
+      }
+
+      const totalQty = round2(resolvedItems.reduce((s, x) => s + x.qty, 0));
+      const goodsAmount = round2(resolvedItems.reduce((s, x) => s + x.amount, 0));
+      const orderType = g.orderNo.startsWith('XST') ? OrderType.RETURN : g.orderNo.startsWith('BJD') ? OrderType.QUOTE : OrderType.SALE;
+      const calcDiscounted = round2(goodsAmount * (g.discountPercent / 100));
+      const discountedAmount = g.discountedAmount < 0 ? calcDiscounted : g.discountedAmount;
+      const calcReceivable = round2(discountedAmount + g.freightAmount);
+      const receivableAmount = g.receivableAmount < 0 ? calcReceivable : g.receivableAmount;
+      validateSalesImportTotals({ goodsAmount, discountPercent: g.discountPercent, discountedAmount, freightAmount: g.freightAmount, receivableAmount, receivedAmount: g.receivedAmount });
+      const isDefaultWalkIn = customerWalkInMap.get(customerId!);
+      if (isDefaultWalkIn === undefined) throw new Error(`客户不存在：${g.customerName}`);
+      const settlement = calculateSalesSettlement({ orderType, status: 'COMPLETED', isDefaultWalkIn, receivableAmount, requestedReceivedAmount: g.receivedAmount });
+      if (orderType === OrderType.SALE && isDefaultWalkIn && Math.abs(settlement.receivedAmount - round2(g.receivedAmount)) > 0.005) throw new Error('默认零售客户销售单必须全额结清，导入实收金额与应收金额不一致');
+      const receivedAmount = settlement.receivedAmount;
+      const unpaidAmount = settlement.unpaidAmount;
+      const totalCost = round2(resolvedItems.reduce((s, x) => s + x.costAmount, 0));
+      const grossProfit = round2(receivableAmount - g.freightAmount - totalCost);
+      const paymentStatus = settlement.paymentStatus;
+      const orderDate = new Date(`${g.orderDate}T12:00:00+08:00`);
+      if (Number.isNaN(orderDate.getTime())) throw new Error(`单据 ${g.orderNo} 日期无效`);
+      let ledgerAccountId: string | null = null;
+      if (applyLedger && orderType !== OrderType.QUOTE && receivedAmount > 0) {
+        const account = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true }, select: { id: true } });
+        if (!account) throw new Error('同步实收/退款流水需要一个有效的默认资金账户');
+        ledgerAccountId = account.id;
+      }
+
+        const order = await tx.salesOrder.create({
+          data: {
+            orderNo: g.orderNo,
+            orderType,
+            status: OrderStatus.COMPLETED,
+            orderDate,
+            customerId: customerId!,
+            customerName: g.customerName,
+            salespersonId: auth.user.userId,
+            salespersonName: g.salespersonName,
+            creatorId: auth.user.userId,
+            creatorName: auth.user.name,
+            totalQty,
+            goodsAmount,
+            discountPercent: g.discountPercent,
+            discountedAmount,
+            freightAmount: g.freightAmount,
+            receivableAmount,
+            receivedAmount,
+            unpaidAmount,
+            costAmount: totalCost,
+            grossProfit,
+            paymentStatus,
+            accountId: ledgerAccountId,
+            invoiceStatus: g.invoiceStatus,
+            remark: g.remark,
+            items: { create: resolvedItems },
+          },
+        });
+
+        // 在内存中合并本批同一客户/商品组合，事务末尾用一次批量 upsert 写入历史价。
+        for (const it of (orderType === OrderType.SALE ? resolvedItems : [])) {
+          const basePrice = toBaseUnitPrice(it.unitPrice, it.unitRate);
+          recordCustomerPriceImportWrite(customerPriceWrites, {
+            customerId: customerId!,
+            productId: it.productId,
+            variantKey: customerPriceVariantKey(it.variantId),
+            lastSalePrice: basePrice,
+            lastDiscount: it.discountPercent,
+            minSalePrice: basePrice,
+            maxSalePrice: basePrice,
+          });
+        }
+
+        if (applyLedger && orderType !== OrderType.QUOTE) {
+          const setting = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
+          const stockSign = orderType === OrderType.RETURN ? 1 : -1;
+          for (const item of resolvedItems) {
+            const productRows = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; has_multi_spec: boolean }>>`
+              SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${item.productId} FOR UPDATE
+            `;
+            const product = productRows[0];
+            if (!product) throw new Error(`商品不存在：${item.productId}`);
+            if (product.has_multi_spec && !item.variantId) throw new Error(`多规格商品“${item.productName}”缺少规格 ID`);
+            if (!product.has_multi_spec && item.variantId) throw new Error(`单规格商品“${item.productName}”不能关联规格 ID`);
+            const changeQty = round2(item.qty * item.unitRate * stockSign);
+            if (item.variantId) {
+              const variantRows = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number; is_disabled: boolean }>>`
+                SELECT id, product_id, stock_qty::float8 AS stock_qty, is_disabled FROM product_variants WHERE id = ${item.variantId} FOR UPDATE
+              `;
+              const variant = variantRows[0];
+              if (!variant || variant.product_id !== product.id || variant.is_disabled) throw new Error(`商品“${item.productName}”对应的规格不存在或已停用`);
+              const beforeQty = round2(variant.stock_qty);
+              const afterQty = round2(beforeQty + changeQty);
+              if (stockSign < 0 && setting?.allowNegativeStock === false && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”库存不足，不能导入出库`);
+              await tx.productVariant.update({ where: { id: variant.id }, data: { stockQty: afterQty } });
+              await tx.inventoryLog.create({ data: { productId: product.id, variantId: variant.id, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
+              const variants = await tx.productVariant.findMany({ where: { productId: product.id }, select: { stockQty: true } });
+              await tx.product.update({ where: { id: product.id }, data: { stockQty: round2(variants.reduce((sum, row) => sum + Number(row.stockQty), 0)) } });
+            } else {
+              const beforeQty = round2(product.stock_qty);
+              const afterQty = round2(beforeQty + changeQty);
+              if (stockSign < 0 && setting?.allowNegativeStock === false && afterQty < 0) throw new Error(`商品“${item.productName}”库存不足，不能导入出库`);
+              await tx.product.update({ where: { id: product.id }, data: { stockQty: afterQty } });
+              await tx.inventoryLog.create({ data: { productId: product.id, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
+            }
+          }
+
+          const debtDelta = orderType === OrderType.RETURN ? -unpaidAmount : unpaidAmount;
+          if (debtDelta !== 0) await tx.customer.update({ where: { id: customerId! }, data: { debtBalance: { increment: debtDelta } } });
+
+          if (receivedAmount > 0) {
+            if (!ledgerAccountId) throw new Error('同步实收/退款流水需要一个有效的默认资金账户');
+            const accountRows = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
+              SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${ledgerAccountId} FOR UPDATE
+            `;
+            const account = accountRows[0];
+            if (!account?.is_active) throw new Error('默认资金账户不存在或已停用');
+            const isReturn = orderType === OrderType.RETURN;
+            if (isReturn && round2(account.balance - receivedAmount) < 0) throw new Error('默认资金账户余额不足，不能同步退货退款');
+            await tx.fundAccount.update({ where: { id: account.id }, data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } } });
+            await tx.fundFlow.create({
+              data: {
+                flowNo: await generateDocNo(tx, isReturn ? 'FKD' : 'SKD', orderDate),
+                flowType: isReturn ? FundFlowType.SALE_REFUND : FundFlowType.SALE_RECEIPT,
+                status: OrderStatus.COMPLETED,
+                direction: isReturn ? FundDirection.OUT : FundDirection.IN,
+                accountId: account.id,
+                amount: receivedAmount,
+                customerId: customerId!,
+                salesOrderId: order.id,
+                bizDate: orderDate,
+                operatorId: auth.user.userId,
+                operatorName: auth.user.name,
+                remark: `${g.orderNo} 导入随单${isReturn ? '退款' : '收款'}`,
+              },
+            });
+          }
+        }
+
+      batchCreatedOrders++;
+      batchCreatedItems += resolvedItems.length;
+    }
+
+          await flushCustomerPriceBatch(tx, Array.from(customerPriceWrites.values()));
+          return {
+            createdOrders: batchCreatedOrders,
+            createdItems: batchCreatedItems,
+            skippedOrders: batchSkippedOrders,
+            createdCustomers: batchCreatedCustomers,
+            createdProducts: batchCreatedProducts,
+            customerMap,
+            customerWalkInMap,
+            productByIdentity,
+            productByBarcode,
+            productLoose,
+          };
+        }, {
+          maxWait: SALES_IMPORT_TRANSACTION_MAX_WAIT_MS,
+          timeout: SALES_IMPORT_TRANSACTION_TIMEOUT_MS,
+        });
+
+        createdOrders += batchResult.createdOrders;
+        createdItems += batchResult.createdItems;
+        skippedOrders += batchResult.skippedOrders;
+        createdCustomers += batchResult.createdCustomers;
+        createdProducts += batchResult.createdProducts;
+        customerMapCache = batchResult.customerMap;
+        customerWalkInCache = batchResult.customerWalkInMap;
+        productByIdentityCache = batchResult.productByIdentity;
+        productByBarcodeCache = batchResult.productByBarcode;
+        productLooseCache = batchResult.productLoose;
+        for (const group of batch) existingOrderNos.add(group.orderNo);
+        committedBatches++;
+      } catch (err) {
+        failedBatch = {
+          index: batchIndex + 1,
+          firstOrderNo: batch[0]?.orderNo || '',
+          lastOrderNo: batch[batch.length - 1]?.orderNo || '',
+          error: safeErrorMessage(err, '未知数据库错误'),
+        };
+        break;
+      }
+    }
+
+    const auditSummary = `Excel 导入销售单（${file.name}）：导入 ${createdOrders} 单（共 ${createdItems} 行明细），跳过重复 ${skippedOrders} 单（自动新建客户 ${createdCustomers} 家、商品 ${createdProducts} 个，同步扣库存/欠款=${applyLedger}），已提交 ${committedBatches} 批${failedBatch ? `，第 ${failedBatch.index} 批失败` : ''}`;
+    try {
+      await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'SALES_IMPORT',
+      entityType: 'SalesOrder',
+      ipAddress: ip,
+        summary: auditSummary,
+      });
+    } catch (auditErr) {
+      console.error('Sales import audit log error:', auditErr);
+    }
+
+    if (failedBatch) {
+      const partial = committedBatches > 0;
+      return NextResponse.json({
+        partial,
+        created: createdOrders,
+        createdItems,
+        skipped: skippedOrders,
+        createdCustomers,
+        createdProducts,
+        committedBatches,
+        failedBatch,
+        remainingOrders: Math.max(0, groups.length - (failedBatch.index - 1) * SALES_IMPORT_BATCH_SIZE),
+        retryable: true,
+        retryHint: '已成功批次保留；重新上传同一文件时，重复单据编号会自动跳过。请先处理失败原因后重传。',
+        error: `第 ${failedBatch.index} 批（${failedBatch.firstOrderNo} 至 ${failedBatch.lastOrderNo}）导入失败：${failedBatch.error}`,
+      }, { status: partial ? 207 : 400 });
+    }
+
+    return NextResponse.json({
+      partial: false,
+      created: createdOrders,
+      createdItems,
+      skipped: skippedOrders,
+      createdCustomers,
+      createdProducts,
+      committedBatches,
+      warnings: warnings.slice(0, 20),
+    });
+  } catch (err) {
+    console.error('Sales import error:', err);
+    return NextResponse.json(
+      { error: err instanceof Error ? `导入失败：${err.message}` : '销售单 Excel 解析失败' },
+      { status: 400 }
+    );
+  }
+}

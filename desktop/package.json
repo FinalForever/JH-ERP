@@ -1,0 +1,60 @@
+{
+  "name": "jh-erp-desktop",
+  "productName": "嘉恒进销存",
+  "version": "1.2.3",
+  "author": "JH-ERP",
+  "description": "嘉恒进销存 Windows 桌面客户端（连接自建服务器，支持按纸张类型分配 A4、针式、小票和标签打印机）",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis portable --x64"
+  },
+  "dependencies": {
+    "electron-store": "^8.2.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.jherp.desktop",
+    "productName": "嘉恒进销存",
+    "forceCodeSigning": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "printer-profiles.js",
+      "trusted-sender.js",
+      "navigation.js",
+      "preload.js",
+      "setup.html",
+      "package.json"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "${productName}-安装版-${version}.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "嘉恒进销存"
+    },
+    "portable": {
+      "artifactName": "${productName}-绿色免安装版-${version}.${ext}"
+    }
+  }
+}

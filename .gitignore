@@ -1,0 +1,50 @@
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+backup/rclone.conf
+/backups/
+/data/
+# 只忽略根目录的运行时附件；写成 uploads/ 会把 src/app/api/uploads（上传接口）一起忽略
+/uploads/
+/restore-uploads/
+/tenant-backups/
+/geoip/
+*.log
+.DS_Store
+# v2.0：Prisma 7 生成的客户端（构建时 prisma generate 生成）
+/src/generated/
+# 本地验收报告、测试数据与实机证据不进入源码仓库
+/测试报告*.md
+/arm-v*-evidence-*/
+/scripts/bench/gen-bench-data.sql
+/src/app/api/purchases/.manus-*.tmp
+# Capacitor 同步时复制的静态导出产物由 CI 生成，不提交编译结果
+/mobile/www/erp/
+/mobile/ios/App/App/public/
+# 本地测试结果、数据集与截图证据不进入源码仓库
+/test-results/
+/test-data/
+/test-artifacts/
+/playwright-report/
+# iOS/macOS 构建结果与签名凭据；只允许存放在 CI Secrets，不得提交
+/build/
+/mobile/ios/build/
+*.ipa
+*.xcarchive/
+*.p12
+*.mobileprovision
+*.p8
+*.pfx
+*.key
+*.pem
+*.cer
+*.certSigningRequest
+*.keystore
+*.jks
+*.xcuserstate

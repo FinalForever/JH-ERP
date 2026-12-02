@@ -1,0 +1,219 @@
+@import "tailwindcss";
+/* v2.0：Tailwind 4 继续沿用 tailwind.config.mjs 里的品牌色与字号设置 */
+@config "../../tailwind.config.mjs";
+
+/*
+ * Tailwind 4 兼容层：v4 把默认边框色、占位符颜色、按钮鼠标样式改了，
+ * 这里恢复成 v3 的表现，保证界面与升级前一致。
+ */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentcolor);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@layer base {
+  html,
+  body {
+    min-height: 100%;
+    background-color: #f2f5f9;
+    color: #1f2937;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+  }
+  body {
+    min-height: 100dvh;
+  }
+}
+
+html[data-erp-ui-font="14"] { font-size: 14px; }
+html[data-erp-ui-font="16"] { font-size: 16px; }
+html[data-erp-ui-font="18"] { font-size: 18px; }
+html[data-erp-ui-font="20"] { font-size: 20px; }
+
+.jh-print-iframe {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 0;
+  height: 0;
+  border: 0;
+}
+
+body.jh-column-resize-cursor,
+body.jh-column-resize-cursor * {
+  cursor: col-resize !important;
+}
+
+/* 细滚动条，贴合桌面进销存工作台 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* 类 Excel 开单表格输入框 */
+.grid-input {
+  @apply w-full h-8 px-2 bg-transparent border border-transparent focus:border-brand-500 focus:bg-white focus:outline-hidden text-xs;
+}
+
+/*
+ * 全应用手机基线：桌面工作台保留原布局；小屏确保控件可触摸、表格在自身容器内滚动，
+ * 弹窗在动态视口/软键盘下仍可滚动，避免把内容挤成逐字竖排。
+ */
+@media screen and (max-width: 767px) {
+  html,
+  body {
+    width: 100%;
+    overflow-x: clip;
+  }
+
+  @supports not (overflow: clip) {
+    html,
+    body {
+      overflow-x: hidden;
+    }
+  }
+
+  body,
+  button,
+  input,
+  select,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  [role="button"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+  select,
+  textarea {
+    box-sizing: border-box;
+    max-width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    min-height: 20px;
+    flex: 0 0 auto;
+  }
+
+  textarea {
+    min-height: 88px;
+  }
+
+  /* 桌面数据表在手机里保持可读列宽，并只在最近的表格容器内横向滚动。 */
+  div:has(> table) {
+    max-width: 100%;
+    overflow-x: auto !important;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+
+  div:has(> table) > table {
+    width: max-content;
+    min-width: 100%;
+    max-width: none;
+  }
+
+  div:has(> table) > table:has(> thead > tr > th:nth-child(5)) {
+    min-width: 44rem;
+  }
+
+  div:has(> table) > table:has(> thead > tr > th:nth-child(8)) {
+    min-width: 60rem;
+  }
+
+  /* 所有常见遮罩弹窗均使用动态视口和安全区；面板整体可滚动，键盘弹出时操作仍可达。 */
+  div.fixed.inset-0.z-50[class*="bg-black"] {
+    align-items: flex-start !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-top: max(12px, env(safe-area-inset-top)) !important;
+    padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+  }
+
+  div.fixed.inset-0.z-50[class*="bg-black"] > :is(div.bg-white, form.bg-white, section.bg-white) {
+    max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* 打印样式：支持二等分 (241mm x 140mm) 与 A4 */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  #erp-print-area,
+  #erp-print-area * {
+    visibility: visible !important;
+  }
+  #erp-print-area {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    display: block !important;
+    height: auto !important;
+    gap: 0 !important;
+    margin: 0 !important;
+    padding: 4mm !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+
+@media print {
+  @page { margin: 0 !important; }
+  #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
+  .erp-print-sheet {
+    position: relative !important;
+    display: block !important;
+    overflow: hidden !important;
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    page-break-after: auto !important;
+    break-after: auto !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .erp-print-sheet:not(:last-child) { page-break-after: always !important; break-after: page !important; }
+  .tractor-holes-deco { display: none !important; }
+}

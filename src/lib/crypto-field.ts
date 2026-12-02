@@ -1,0 +1,569 @@
+import crypto from 'crypto';
+
+export const ENC_PREFIX = 'enc:v1:';
+export const DECRYPTION_ERROR_MARKER = '[JH-ERP 加密数据异常：密钥不匹配或密文损坏，无法解密]';
+const DEVELOPMENT_FALLBACK_ENCRYPTION_KEY = 'dev-only-insecure-field-key';
+export type EncryptionKeyEnvironment = {
+  DATA_ENCRYPTION_KEY?: string;
+  JWT_SECRET?: string;
+};
+let cachedKey: Buffer | null = null;
+let cachedKeyMaterial: string | null = null;
+
+function getProcessEncryptionKeyEnvironment(): EncryptionKeyEnvironment {
+  return {
+    DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY,
+    JWT_SECRET: process.env.JWT_SECRET,
+  };
+}
+
+function resolveRawEncryptionKey(env: EncryptionKeyEnvironment = getProcessEncryptionKeyEnvironment()): string {
+  return (
+    (env.DATA_ENCRYPTION_KEY || '').trim() ||
+    (env.JWT_SECRET || '').trim() ||
+    DEVELOPMENT_FALLBACK_ENCRYPTION_KEY
+  );
+}
+
+export function assertEncryptionKeyConfigured(env: EncryptionKeyEnvironment = getProcessEncryptionKeyEnvironment()): void {
+  const raw = resolveRawEncryptionKey(env);
+  if (raw.length < 32 || raw === DEVELOPMENT_FALLBACK_ENCRYPTION_KEY) {
+    throw new Error(
+      '[ERP][CRYPTO] 需要有效的字段加密密钥：请配置 DATA_ENCRYPTION_KEY（至少 32 个字符）或 JWT_SECRET；拒绝使用开发回退密钥。',
+    );
+  }
+}
+
+/**
+ * 只用于持久化数据库绑定：HMAC 的输入密钥是应用实际派生的 AES 密钥，
+ * 输出带固定领域分隔标签的单向指纹；原始密钥与 AES 密钥都不会写入数据库。
+ */
+export function getEncryptionKeyFingerprint(env: EncryptionKeyEnvironment = getProcessEncryptionKeyEnvironment()): string {
+  assertEncryptionKeyConfigured(env);
+  const raw = resolveRawEncryptionKey(env);
+  const aesKey = crypto.createHash('sha256').update(`jh-erp-aes256gcm-v1:${raw}`).digest();
+  return crypto.createHmac('sha256', aesKey).update('jh-erp:encryption-key-binding:v1').digest('hex');
+}
+
+/**
+ * Manual seed must not rely on the development fallback. An empty database has
+ * no ciphertext sample to compare, so at minimum require the same configured
+ * key source and length policy used by the application before any writes.
+ */
+export function assertSeedEncryptionKeyConfigured(env: EncryptionKeyEnvironment = getProcessEncryptionKeyEnvironment()): void {
+  try {
+    assertEncryptionKeyConfigured(env);
+  } catch {
+    throw new Error(
+      '[ERP][SEED] 需要有效的字段加密密钥：请在应用与 seed 共用的环境中配置 DATA_ENCRYPTION_KEY（至少 32 个字符）或 JWT_SECRET；拒绝使用开发回退密钥。',
+    );
+  }
+}
+
+export function isDecryptionErrorValue(value: unknown): boolean {
+  return typeof value === 'string' && value.includes(DECRYPTION_ERROR_MARKER);
+}
+
+/**
+ * 派生 32 字节 AES-256 密钥（启动后缓存于内存，单次加解密仅约 5 微秒）
+ * 强烈建议配置独立 DATA_ENCRYPTION_KEY；若未配置则从 JWT_SECRET 派生专用子密钥。
+ */
+function deriveEncryptionKey(raw: string): Buffer {
+  return crypto.createHash('sha256').update(`jh-erp-aes256gcm-v1:${raw}`).digest();
+}
+
+function getEncryptionKey(): Buffer {
+  const raw = resolveRawEncryptionKey();
+  if (cachedKey && cachedKeyMaterial === raw) return cachedKey;
+  cachedKey = deriveEncryptionKey(raw);
+  cachedKeyMaterial = raw;
+  return cachedKey;
+}
+
+export function encryptField(plain: string | null | undefined): string | null | undefined {
+  if (plain === null || plain === undefined || plain === '') return plain;
+  if (isDecryptionErrorValue(plain)) {
+    throw new Error('[ERP][CRYPTO] 拒绝写入解密错误标记；请先恢复原值或录入已核实的新值。');
+  }
+  if (plain.startsWith(ENC_PREFIX)) return plain;
+
+  const key = getEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+/**
+ * 严格 AES-256-GCM 解密（不兼容未加密明文）：
+ * 仅合法的 enc:v1:<iv>:<tag>:<cipher> 且密钥/认证标签校验通过才返回明文；
+ * 若数据库泄露给无 DATA_ENCRYPTION_KEY 的第三方，所有业务文本均无法解密读取。
+ */
+function decryptFieldUsingKey(value: string | null | undefined, strict: boolean, key: Buffer): string | null | undefined {
+  if (value === null || value === undefined || value === '') return value;
+  if (!value.startsWith(ENC_PREFIX)) {
+    if (strict) {
+      throw new Error('检测到未加密的明文敏感字段（当前已启用全库严格加密模式，请清空旧库并重新导入数据）');
+    }
+    return value;
+  }
+
+  const parts = value.slice(ENC_PREFIX.length).split(':');
+  if (parts.length !== 3) {
+    throw new Error('密文格式损坏，无法解密');
+  }
+  const iv = Buffer.from(parts[0], 'base64');
+  const tag = Buffer.from(parts[1], 'base64');
+  const ciphertext = Buffer.from(parts[2], 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return decrypted.toString('utf8');
+}
+
+export function decryptField(value: string | null | undefined, strict = true): string | null | undefined {
+  return decryptFieldUsingKey(value, strict, getEncryptionKey());
+}
+
+/** Verify a legacy ciphertext with the candidate application key, without changing process environment. */
+export function decryptFieldWithEnvironment(
+  value: string | null | undefined,
+  env: EncryptionKeyEnvironment,
+  strict = true,
+): string | null | undefined {
+  assertEncryptionKeyConfigured(env);
+  return decryptFieldUsingKey(value, strict, deriveEncryptionKey(resolveRawEncryptionKey(env)));
+}
+
+/**
+ * 全业务表核心敏感/业务文本字段加密清单（覆盖 17 张核心业务表）
+ * 数据库中存储的客户/供应商/商品/订单/流水/店铺/员工/审计文本全部为 AES-256-GCM 密文。
+ */
+export const ENCRYPTED_MODEL_FIELDS: Record<string, string[]> = {
+  RoleDefinition: ['description'],
+  User: ['name', 'phone', 'email', 'totpSecret', 'roleLabel'],
+  SystemSetting: [
+    'orgEmail',
+    'shopName',
+    'shopAddress',
+    'shopPhone',
+    'defaultCustomerName',
+    'defaultWholesaleCustomerName',
+    'defaultPaymentTerms',
+    'notificationTelegramToken',
+    'notificationTelegramChatId',
+    'notificationWebhookUrl',
+    'notificationSmtpHost',
+    'notificationSmtpUsername',
+    'notificationSmtpPassword',
+    'notificationEmailFrom',
+    'notificationEmailTo',
+  ],
+  Product: [
+    'name',
+    'pinyin',
+    'skuCode',
+    'category',
+    'supplierName',
+    'brand',
+    'weight',
+    'origin',
+    'taxCode',
+    'remark',
+    'spec',
+  ],
+  ProductVariant: ['specName', 'skuCode', 'barcode'],
+  Customer: ['name', 'pinyin', 'category', 'phone', 'contact', 'address', 'paymentTerms', 'remark'],
+  Supplier: ['name', 'pinyin', 'category', 'phone', 'contact', 'address', 'remark'],
+  SalesOrder: [
+    'customerName',
+    'salespersonName',
+    'creatorName',
+    'deliveryCompany',
+    'trackingNo',
+    'deliveryAddress',
+    'receiverName',
+    'receiverPhone',
+    'remark',
+  ],
+  SalesOrderItem: ['productName', 'spec', 'skuCode', 'barcode', 'remark'],
+  PurchaseOrder: ['supplierName', 'creatorName', 'remark'],
+  PurchaseOrderItem: ['productName', 'spec', 'skuCode', 'remark'],
+  InventoryLog: ['operatorName', 'remark'],
+  StocktakeOrder: ['operatorName', 'remark'],
+  StocktakeItem: ['productName', 'remark'],
+  FundFlow: ['salespersonName', 'operatorName', 'category', 'remark'],
+  AuditLog: ['username', 'ipAddress', 'summary'],
+  Tenant: ['shopName'],
+  PlatformAdmin: ['name', 'totpSecret'],
+  PlatformSetting: [
+    'notificationTelegramToken',
+    'notificationTelegramChatId',
+    'notificationWebhookUrl',
+    'notificationSmtpHost',
+    'notificationSmtpUsername',
+    'notificationSmtpPassword',
+    'notificationEmailFrom',
+    'notificationEmailTo',
+  ],
+  DeviceSession: ['deviceName', 'userAgent', 'ipAddress'],
+};
+
+/**
+ * 关联子表映射（用于嵌套写入 items.create / variants.create 时自动递归加密，以及查询拦截时识别关联模型）
+ */
+export const RELATION_MODEL_MAP: Record<string, Record<string, string>> = {
+  Product: { variants: 'ProductVariant' },
+  SalesOrder: { items: 'SalesOrderItem', customer: 'Customer' },
+  SalesOrderItem: { product: 'Product', order: 'SalesOrder' },
+  PurchaseOrder: { items: 'PurchaseOrderItem', supplier: 'Supplier' },
+  PurchaseOrderItem: { product: 'Product', order: 'PurchaseOrder' },
+  StocktakeOrder: { items: 'StocktakeItem' },
+  FundFlow: { customer: 'Customer', supplier: 'Supplier', salesOrder: 'SalesOrder', purchaseOrder: 'PurchaseOrder' },
+  PaymentAllocation: { fundFlow: 'FundFlow', salesOrder: 'SalesOrder', purchaseOrder: 'PurchaseOrder' },
+  InventoryLog: { product: 'Product' },
+  CustomerPrice: { customer: 'Customer', product: 'Product' },
+  AuditLog: { user: 'User' },
+};
+
+export function isEncryptedField(model: string, field: string): boolean {
+  const list = ENCRYPTED_MODEL_FIELDS[model];
+  return Boolean(list && list.includes(field));
+}
+
+export function encryptWriteData(model: string, data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+
+  if (Array.isArray(data)) {
+    for (const row of data) encryptWriteData(model, row);
+    return;
+  }
+
+  const obj = data as Record<string, unknown>;
+  const fields = ENCRYPTED_MODEL_FIELDS[model] || [];
+
+  for (const field of fields) {
+    const val = obj[field];
+    if (typeof val === 'string' && val.length > 0) {
+      obj[field] = encryptField(val);
+    } else if (val && typeof val === 'object' && 'set' in (val as Record<string, unknown>)) {
+      const setObj = val as { set?: unknown };
+      if (typeof setObj.set === 'string' && setObj.set.length > 0) {
+        setObj.set = encryptField(setObj.set);
+      }
+    }
+  }
+
+  // 递归加密嵌套关联写入（如 salesOrder.create({ data: { items: { create: [...] } } })）
+  const relMap = RELATION_MODEL_MAP[model];
+  if (relMap) {
+    for (const [relKey, targetModel] of Object.entries(relMap)) {
+      const relVal = obj[relKey];
+      if (!relVal || typeof relVal !== 'object') continue;
+      const rObj = relVal as Record<string, unknown>;
+      if (rObj.create) encryptWriteData(targetModel, rObj.create);
+      if (rObj.createMany && typeof rObj.createMany === 'object') {
+        const cm = rObj.createMany as Record<string, unknown>;
+        if (cm.data) encryptWriteData(targetModel, cm.data);
+      }
+      if (rObj.update) encryptWriteData(targetModel, rObj.update);
+      if (rObj.upsert && typeof rObj.upsert === 'object') {
+        const up = rObj.upsert as Record<string, unknown>;
+        if (up.create) encryptWriteData(targetModel, up.create);
+        if (up.update) encryptWriteData(targetModel, up.update);
+      }
+    }
+  }
+}
+
+/**
+ * 递归还原返回对象中的 enc:v1: 密文字段（自动覆盖所有 include 嵌套关联对象）；
+ * 单字段损坏时返回显式错误标记，底层 decryptField 仍保持严格抛错。
+ */
+export interface DecryptResultContext {
+  model?: string;
+}
+
+interface DecryptFieldLocation extends DecryptResultContext {
+  field?: string;
+  recordId?: string | number;
+}
+
+// 同一「模型+字段+记录」的降级告警在进程内只打一次，避免列表页批量损坏时刷屏。
+const decryptionDegradedWarned = new Set<string>();
+const DECRYPTION_DEGRADED_WARN_CAP = 500;
+
+function warnDecryptionDegraded(location: DecryptFieldLocation | undefined, err: unknown): void {
+  const dedupeKey = `${location?.model ?? ''}|${location?.field ?? ''}|${location?.recordId ?? ''}`;
+  if (decryptionDegradedWarned.has(dedupeKey)) return;
+  if (decryptionDegradedWarned.size >= DECRYPTION_DEGRADED_WARN_CAP) decryptionDegradedWarned.clear();
+  decryptionDegradedWarned.add(dedupeKey);
+  // 只记录失败类别，严禁把明文或密文写入日志。
+  const message = err instanceof Error ? err.message : String(err);
+  const reason = /authenticate|GCM|auth/i.test(message) ? 'gcm-auth-failed' : 'decrypt-failed';
+  console.warn(
+    '[ERP][CRYPTO] 字段解密失败，已降级为异常标记：' +
+      JSON.stringify({
+        model: location?.model ?? null,
+        field: location?.field ?? null,
+        recordId: location?.recordId ?? null,
+        reason,
+      }),
+  );
+}
+
+export function decryptResultDeep<T>(value: T, context?: DecryptResultContext): T {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    return (value.startsWith(ENC_PREFIX) ? decryptResultField(value, context) : value) as unknown as T;
+  }
+  if (typeof value !== 'object') return value;
+  if (value instanceof Date || Buffer.isBuffer(value)) return value;
+
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      value[i] = decryptResultDeep(value[i], context);
+    }
+    return value;
+  }
+
+  // 跳过 Prisma Decimal 实例（保留原样，不破坏数值方法）
+  if ('d' in (value as Record<string, unknown>) && 'e' in (value as Record<string, unknown>) && 's' in (value as Record<string, unknown>)) {
+    return value;
+  }
+
+  const obj = value as Record<string, unknown>;
+  const recordId = typeof obj.id === 'string' || typeof obj.id === 'number' ? obj.id : undefined;
+  for (const key of Object.keys(obj)) {
+    const v = obj[key];
+    if (typeof v === 'string') {
+      if (v.startsWith(ENC_PREFIX)) {
+        obj[key] = decryptResultField(v, { ...context, field: key, recordId });
+      }
+    } else if (v && typeof v === 'object') {
+      obj[key] = decryptResultDeep(v, context);
+    }
+  }
+  return value;
+}
+
+/**
+ * Read-result recovery is deliberately field-scoped and visibly marked.
+ * Strict callers must continue using decryptField directly so corrupted data
+ * cannot be mistaken for a valid value in business calculations.
+ */
+function decryptResultField(value: string, location?: DecryptFieldLocation): string {
+  try {
+    return decryptField(value, true) as string;
+  } catch (err) {
+    warnDecryptionDegraded(location, err);
+    return DECRYPTION_ERROR_MARKER;
+  }
+}
+
+/**
+ * 检测 Prisma where 条件是否命中了任意加密字段（含 OR / AND / 嵌套关联字段）
+ */
+function unwrapRelationWhere(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const obj = value as Record<string, unknown>;
+  for (const key of ['some', 'every', 'none', 'is', 'isNot']) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) return obj[key];
+  }
+  return value;
+}
+
+export function hasEncryptedWhereFilter(model: string, where: unknown): boolean {
+  if (!where || typeof where !== 'object') return false;
+  const w = where as Record<string, unknown>;
+  const relMap = RELATION_MODEL_MAP[model] || {};
+
+  for (const [key, val] of Object.entries(w)) {
+    if (val === undefined || val === null) continue;
+    if (key === 'OR' || key === 'AND' || key === 'NOT') {
+      const arr = Array.isArray(val) ? val : [val];
+      if (arr.some((sub) => hasEncryptedWhereFilter(model, sub))) return true;
+    } else if (isEncryptedField(model, key)) {
+      return true;
+    } else if (relMap[key] && typeof val === 'object' && val !== null) {
+      if (hasEncryptedWhereFilter(relMap[key], unwrapRelationWhere(val))) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 剔除 where 中涉及加密字段的条件，保留其余可在 PostgreSQL 层高效下推的条件（如日期、状态、外键、isActive 等）
+ */
+export function stripEncryptedWhere(model: string, where: unknown): Record<string, unknown> | undefined {
+  if (!where || typeof where !== 'object') return undefined;
+  const w = where as Record<string, unknown>;
+  const relMap = RELATION_MODEL_MAP[model] || {};
+  const out: Record<string, unknown> = {};
+
+  for (const [key, val] of Object.entries(w)) {
+    if (val === undefined) continue;
+    if (key === 'OR') {
+      // 如果 OR 任一分支包含加密字段，则整组 OR 需交由应用层解密后评估（避免 SQL 层漏掉命中项）
+      const arr = Array.isArray(val) ? val : [val];
+      if (!arr.some((sub) => hasEncryptedWhereFilter(model, sub))) {
+        out.OR = val;
+      }
+    } else if (key === 'AND') {
+      const arr = Array.isArray(val) ? val : [val];
+      const kept = arr
+        .map((sub) => stripEncryptedWhere(model, sub))
+        .filter((x): x is Record<string, unknown> => Boolean(x && Object.keys(x).length > 0));
+      if (kept.length > 0) out.AND = kept;
+    } else if (key === 'NOT') {
+      const arr = Array.isArray(val) ? val : [val];
+      if (!arr.some((sub) => hasEncryptedWhereFilter(model, sub))) {
+        out.NOT = val;
+      }
+    } else if (isEncryptedField(model, key)) {
+      continue;
+    } else if (relMap[key] && typeof val === 'object' && val !== null) {
+      if (!hasEncryptedWhereFilter(relMap[key], unwrapRelationWhere(val))) {
+        out[key] = val;
+      }
+    } else {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * 收集 where 中引用的关联关系名，确保在应用层评估过滤条件前这些关联已随主记录一并查出
+ */
+export function collectWhereRelations(model: string, where: unknown, acc = new Set<string>()): Set<string> {
+  if (!where || typeof where !== 'object') return acc;
+  const w = where as Record<string, unknown>;
+  const relMap = RELATION_MODEL_MAP[model] || {};
+  for (const [key, val] of Object.entries(w)) {
+    if (!val || typeof val !== 'object') continue;
+    if (key === 'OR' || key === 'AND' || key === 'NOT') {
+      const arr = Array.isArray(val) ? val : [val];
+      arr.forEach((sub) => collectWhereRelations(model, sub, acc));
+    } else if (relMap[key]) {
+      if (hasEncryptedWhereFilter(relMap[key], unwrapRelationWhere(val))) acc.add(key);
+    }
+  }
+  return acc;
+}
+
+function collectWhereSelectInto(
+  model: string,
+  where: unknown,
+  select: Record<string, unknown>
+): void {
+  if (!where || typeof where !== 'object') return;
+  const w = where as Record<string, unknown>;
+  const relMap = RELATION_MODEL_MAP[model] || {};
+
+  for (const [key, val] of Object.entries(w)) {
+    if (val === undefined || val === null) continue;
+    if (key === 'OR' || key === 'AND' || key === 'NOT') {
+      const arr = Array.isArray(val) ? val : [val];
+      arr.forEach((sub) => collectWhereSelectInto(model, sub, select));
+    } else if (relMap[key] && typeof val === 'object') {
+      const current = select[key] as { select?: Record<string, unknown> } | undefined;
+      const nestedSelect = current?.select || { id: true };
+      select[key] = { select: nestedSelect };
+      collectWhereSelectInto(relMap[key], unwrapRelationWhere(val), nestedSelect);
+    } else {
+      select[key] = true;
+    }
+  }
+}
+
+/**
+ * 为应用层解密过滤构造最小 Prisma select；只读取 where 涉及的标量和关联字段。
+ */
+export function collectWhereSelect(model: string, where: unknown): Record<string, unknown> {
+  const select: Record<string, unknown> = { id: true };
+  collectWhereSelectInto(model, where, select);
+  return select;
+}
+
+function matchStringCondition(actual: unknown, cond: unknown): boolean {
+  if (isDecryptionErrorValue(actual)) return false;
+  if (typeof cond === 'string') {
+    return String(actual ?? '') === cond;
+  }
+  if (!cond || typeof cond !== 'object') return true;
+  const c = cond as Record<string, unknown>;
+  const str = String(actual ?? '');
+  const insensitive = c.mode === 'insensitive';
+  const a = insensitive ? str.toLowerCase() : str;
+
+  if (typeof c.equals === 'string') {
+    const target = insensitive ? c.equals.toLowerCase() : c.equals;
+    if (a !== target) return false;
+  }
+  if (typeof c.contains === 'string') {
+    const target = insensitive ? c.contains.toLowerCase() : c.contains;
+    if (!a.includes(target)) return false;
+  }
+  if (typeof c.startsWith === 'string') {
+    const target = insensitive ? c.startsWith.toLowerCase() : c.startsWith;
+    if (!a.startsWith(target)) return false;
+  }
+  if (typeof c.endsWith === 'string') {
+    const target = insensitive ? c.endsWith.toLowerCase() : c.endsWith;
+    if (!a.endsWith(target)) return false;
+  }
+  if (Array.isArray(c.in)) {
+    if (!c.in.includes(actual)) return false;
+  }
+  return true;
+}
+
+/**
+ * 在解密后的对象上执行完整的 Prisma where 过滤匹配
+ */
+export function matchesDecryptedWhere(model: string, row: Record<string, unknown>, where: unknown): boolean {
+  if (!where || typeof where !== 'object') return true;
+  const w = where as Record<string, unknown>;
+  const relMap = RELATION_MODEL_MAP[model] || {};
+
+  for (const [key, val] of Object.entries(w)) {
+    if (val === undefined) continue;
+    if (key === 'OR') {
+      const arr = Array.isArray(val) ? val : [val];
+      if (!arr.some((sub) => matchesDecryptedWhere(model, row, sub))) return false;
+    } else if (key === 'AND') {
+      const arr = Array.isArray(val) ? val : [val];
+      if (!arr.every((sub) => matchesDecryptedWhere(model, row, sub))) return false;
+    } else if (key === 'NOT') {
+      const arr = Array.isArray(val) ? val : [val];
+      if (arr.some((sub) => matchesDecryptedWhere(model, row, sub))) return false;
+    } else if (relMap[key] && typeof val === 'object' && val !== null) {
+      const target = relMap[key];
+      const relCond = val as Record<string, unknown>;
+      const relData = row[key];
+      if ('some' in relCond) {
+        if (!Array.isArray(relData)) return false;
+        if (!relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.some))) {
+          return false;
+        }
+      } else if ('is' in relCond) {
+        if (!relData || typeof relData !== 'object') return false;
+        if (!matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.is)) return false;
+      } else {
+        if (!relData || typeof relData !== 'object') return false;
+        if (!matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond)) return false;
+      }
+    } else if (isEncryptedField(model, key) || (typeof val === 'object' && val !== null && ('contains' in val || 'startsWith' in val || 'endsWith' in val))) {
+      if (!matchStringCondition(row[key], val)) return false;
+    }
+  }
+  return true;
+}
+
+/** v1.52：从字段加密主密钥按用途派生独立子密钥（例如账套备份文件加密），与字段密文互不复用 */
+export function deriveSubKey(info: string, env: EncryptionKeyEnvironment = getProcessEncryptionKeyEnvironment()): Buffer {
+  const raw = resolveRawEncryptionKey(env);
+  return Buffer.from(crypto.hkdfSync('sha256', Buffer.from(raw, 'utf8'), Buffer.from('jh-erp-subkey-v1', 'utf8'), Buffer.from(info, 'utf8'), 32));
+}

@@ -1,0 +1,972 @@
+// v2.0：Prisma 7。新版生成器（无 Rust 查询引擎），客户端生成到 src/generated/prisma；
+// 数据库连接地址改在 prisma.config.ts 中读取 DATABASE_URL
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  ADMIN
+  STAFF
+}
+
+enum OrderType {
+  SALE
+  RETURN
+  QUOTE
+}
+
+enum OrderStatus {
+  DRAFT
+  COMPLETED
+  VOIDED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIAL
+  PAID
+}
+
+enum InvoiceStatus {
+  UNINVOICED
+  INVOICED
+}
+
+enum PrintStatus {
+  UNPRINTED
+  PRINTED
+}
+
+enum AccountType {
+  CASH
+  WECHAT
+  ALIPAY
+  BANK
+}
+
+enum InventoryBizType {
+  INIT
+  SALE
+  SALE_EDIT
+  SALE_VOID
+  RETURN
+  PURCHASE
+  PURCHASE_VOID
+  PURCHASE_RETURN
+  PURCHASE_RETURN_VOID
+  STOCKTAKE
+}
+
+enum FundFlowType {
+  SALE_RECEIPT
+  CUSTOMER_RECEIPT
+  SUPPLIER_PAYMENT
+  PURCHASE_PAYMENT
+  SUPPLIER_REFUND
+  SALE_REFUND
+  OTHER_IN
+  OTHER_OUT
+  TRANSFER
+}
+
+enum FundDirection {
+  IN
+  OUT
+}
+
+enum PriceRefMode {
+  LATEST
+  COST
+  PURCHASE
+  HISTORY_RANGE
+}
+
+enum RoundingRule {
+  NONE
+  DROP_FEN
+  DROP_JIAO
+  ROUND_YUAN
+}
+
+model RoleDefinition {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  isSystem    Boolean  @default(false) @map("is_system")
+  baseRole    UserRole @default(STAFF) @map("base_role")
+  permissions Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users User[]
+
+  @@map("roles")
+}
+
+model User {
+  id             String   @id @default(cuid())
+  username       String   @unique
+  passwordHash   String   @map("password_hash")
+  name           String
+  phone          String?
+  email          String?
+  role           UserRole @default(STAFF)
+  roleLabel      String?  @map("role_label")
+  customRoleId   String?  @map("custom_role_id")
+  isActive       Boolean  @default(true) @map("is_active")
+  totpEnabled    Boolean  @default(false) @map("totp_enabled")
+  totpSecret     String?  @map("totp_secret")
+  sessionVersion Int      @default(0) @map("session_version")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  customRole     RoleDefinition? @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
+  auditLogs      AuditLog[]
+  deviceSessions DeviceSession[]
+
+  @@map("users")
+}
+
+model LoginAttempt {
+  id          String    @id @default(cuid())
+  key         String    @unique
+  failCount   Int       @default(0) @map("fail_count")
+  lockedUntil DateTime? @map("locked_until")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([lockedUntil])
+  @@map("login_attempts")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?  @map("user_id")
+  username   String
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  ipAddress  String   @map("ip_address")
+  summary    String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([action, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+model DocSequence {
+  prefix  String
+  dateStr String @map("date_str")
+  lastSeq Int    @default(0) @map("last_seq")
+
+  @@id([prefix, dateStr])
+  @@map("doc_sequences")
+}
+
+model SystemSetting {
+  id Int @id @default(1)
+
+  // 1. 基础设置（含三行登录主账号/邮箱）
+  orgAccount   String  @default("jiaheng") @map("org_account")
+  orgEmail     String  @default("") @map("org_email")
+  shopName     String  @default("嘉恒进销存") @map("shop_name")
+  shopAddress  String  @default("") @map("shop_address")
+  shopPhone    String  @default("") @map("shop_phone")
+  shopLogoUrl  String? @map("shop_logo_url")
+  shopStampUrl String? @map("shop_stamp_url")
+
+  // 2. 商品设置
+  defaultUnit          String  @default("件") @map("default_unit")
+  barcodePrefix        String  @default("690") @map("barcode_prefix")
+  enableMultiUnit      Boolean @default(true) @map("enable_multi_unit")
+  enableMultiSpec      Boolean @default(true) @map("enable_multi_spec")
+  defaultLowStockAlert Boolean @default(true) @map("default_low_stock_alert")
+  productFieldConfig   Json?   @map("product_field_config")
+
+  // 3. 客户/供应商设置
+  defaultCustomerName          String  @default("零售客户") @map("default_customer_name")
+  defaultWholesaleCustomerName String  @default("批发客户") @map("default_wholesale_customer_name")
+  enableCreditLimitWarn        Boolean @default(true) @map("enable_credit_limit_warn")
+  defaultPaymentTerms          String  @default("月结30天") @map("default_payment_terms")
+
+  // 4. 单据设置 (全部实用开关)
+  priceRefMode           PriceRefMode @default(HISTORY_RANGE) @map("price_ref_mode")
+  autoFillCustomerPrice  Boolean      @default(true) @map("auto_fill_customer_price")
+  allowNegativeStock     Boolean      @default(false) @map("allow_negative_stock")
+  enableLineDiscount     Boolean      @default(false) @map("enable_line_discount")
+  warnBelowPurchasePrice Boolean      @default(true) @map("warn_below_purchase_price")
+  mergeSameProductOnScan Boolean      @default(true) @map("merge_same_product_on_scan")
+  defaultFullPayment     Boolean      @default(false) @map("default_full_payment")
+  showProfitOnSalesOrder Boolean      @default(false) @map("show_profit_on_sales_order")
+  enableMultiSpecBatch   Boolean      @default(true) @map("enable_multi_spec_batch")
+  salesPriceHintFields   Json?        @map("sales_price_hint_fields")
+  roundingRule           RoundingRule @default(NONE) @map("rounding_rule")
+  autoCreateProduct      Boolean      @default(true) @map("auto_create_product")
+  priceIncludesTax       Boolean      @default(true) @map("price_includes_tax")
+
+  // 5. 通用设置
+  priceDecimals Int @default(2) @map("price_decimals")
+  qtyDecimals   Int @default(2) @map("qty_decimals")
+
+  // 6. 通知与账套级设备并发上限（凭据字段由 Prisma 扩展透明加密）
+  notificationTelegramEnabled Boolean @default(false) @map("notification_telegram_enabled")
+  notificationTelegramToken   String? @map("notification_telegram_token")
+  notificationTelegramChatId  String? @map("notification_telegram_chat_id")
+  notificationWebhookEnabled  Boolean @default(false) @map("notification_webhook_enabled")
+  notificationWebhookUrl      String? @map("notification_webhook_url")
+  notificationEvents          Json    @default("{}") @map("notification_events")
+  notificationEmailEnabled    Boolean @default(false) @map("notification_email_enabled")
+  notificationSmtpHost        String? @map("notification_smtp_host")
+  notificationSmtpPort        Int     @default(587) @map("notification_smtp_port")
+  notificationSmtpSecure      Boolean @default(false) @map("notification_smtp_secure")
+  notificationSmtpUsername    String? @map("notification_smtp_username")
+  notificationSmtpPassword    String? @map("notification_smtp_password")
+  notificationEmailFrom       String? @map("notification_email_from")
+  notificationEmailTo         String? @map("notification_email_to")
+  maxPcDevices                Int     @default(5) @map("max_pc_devices")
+  maxMobileDevices            Int     @default(10) @map("max_mobile_devices")
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
+}
+
+enum DeviceType {
+  PC
+  MOBILE
+}
+
+/// 每个租户 Schema 内独立存储；管理员可按设备撤销而非全员登出。
+model DeviceSession {
+  id         String     @id
+  userId     String     @map("user_id")
+  deviceType DeviceType @map("device_type")
+  deviceName String     @map("device_name")
+  userAgent  String?    @map("user_agent")
+  ipAddress  String     @map("ip_address")
+  createdAt  DateTime   @default(now()) @map("created_at")
+  lastSeenAt DateTime   @default(now()) @map("last_seen_at")
+  expiresAt  DateTime   @map("expires_at")
+  revokedAt  DateTime?  @map("revoked_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([revokedAt, expiresAt, lastSeenAt])
+  @@index([deviceType, revokedAt, lastSeenAt])
+  @@index([userId, revokedAt])
+  @@map("device_sessions")
+}
+
+model Product {
+  id                  String   @id @default(cuid())
+  name                String
+  pinyin              String   @default("")
+  barcode             String?  @unique
+  skuCode             String?  @map("sku_code")
+  category            String?
+  supplierName        String?  @map("supplier_name")
+  brand               String?
+  weight              String?
+  origin              String?
+  taxCode             String?  @map("tax_code")
+  customAttrs         Json?    @map("custom_attrs")
+  remark              String?
+  primaryUnit         String   @default("件") @map("primary_unit")
+  multiUnits          Json?    @map("multi_units") // [{ unit, rate, barcode?, purchasePrice?, retailPrice?, wholesalePrice? }]
+  defaultSalesUnit    String?  @map("default_sales_unit") // v1.39 开单默认销售单位（空=主单位）
+  defaultPurchaseUnit String?  @map("default_purchase_unit") // v1.39 开单默认进货单位（空=主单位）
+  spec                String?
+  specLabel           String?  @map("spec_label")
+  hasMultiSpec        Boolean  @default(false) @map("has_multi_spec")
+  images              String[] @default([])
+
+  // 商品价格 (员工接口自动剔除 purchasePrice / costPrice / initialCost)
+  purchasePrice  Decimal @default(0) @map("purchase_price") @db.Decimal(12, 2)
+  costPrice      Decimal @default(0) @map("cost_price") @db.Decimal(14, 4)
+  retailPrice    Decimal @default(0) @map("retail_price") @db.Decimal(12, 2)
+  wholesalePrice Decimal @default(0) @map("wholesale_price") @db.Decimal(12, 2)
+  customPrice    Decimal @default(0) @map("custom_price") @db.Decimal(12, 2)
+
+  // 商品库存
+  stockAlertEnabled Boolean @default(true) @map("stock_alert_enabled")
+  minStock          Decimal @default(10) @map("min_stock") @db.Decimal(12, 2)
+  initialStock      Decimal @default(0) @map("initial_stock") @db.Decimal(12, 2)
+  initialCost       Decimal @default(0) @map("initial_cost") @db.Decimal(14, 4)
+  stockQty          Decimal @default(0) @map("stock_qty") @db.Decimal(12, 2)
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  variants       ProductVariant[]
+  customerPrices CustomerPrice[]
+  salesItems     SalesOrderItem[]
+  purchaseItems  PurchaseOrderItem[]
+  inventoryLogs  InventoryLog[]
+  stocktakeItems StocktakeItem[]
+
+  @@index([pinyin])
+  @@index([skuCode])
+  @@index([barcode])
+  @@index([name, pinyin])
+  @@index([isActive, stockQty])
+  @@map("products")
+}
+
+model ProductVariant {
+  id             String  @id @default(cuid())
+  productId      String  @map("product_id")
+  specName       String  @map("spec_name")
+  skuCode        String? @map("sku_code")
+  taxCode        String? @map("tax_code")
+  barcode        String?
+  image          String?
+  purchasePrice  Decimal @default(0) @map("purchase_price") @db.Decimal(12, 2)
+  retailPrice    Decimal @default(0) @map("retail_price") @db.Decimal(12, 2)
+  wholesalePrice Decimal @default(0) @map("wholesale_price") @db.Decimal(12, 2)
+  subPrices      Json?   @map("sub_prices")
+  initialStock   Decimal @default(0) @map("initial_stock") @db.Decimal(12, 2)
+  initialCost    Decimal @default(0) @map("initial_cost") @db.Decimal(14, 4)
+  stockQty       Decimal @default(0) @map("stock_qty") @db.Decimal(12, 2)
+  isDisabled     Boolean @default(false) @map("is_disabled")
+  sortOrder      Int     @default(0) @map("sort_order")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@index([barcode])
+  @@map("product_variants")
+}
+
+model Customer {
+  id                 String   @id @default(cuid())
+  name               String
+  pinyin             String   @default("")
+  category           String   @default("未分类")
+  phone              String?
+  contact            String?
+  address            String?
+  creditLimit        Decimal  @default(0) @map("credit_limit") @db.Decimal(12, 2)
+  debtBalance        Decimal  @default(0) @map("debt_balance") @db.Decimal(12, 2)
+  isDefaultWalkIn    Boolean  @default(false) @map("is_default_walk_in")
+  isDefaultWholesale Boolean  @default(false) @map("is_default_wholesale")
+  paymentTerms       String?  @map("payment_terms")
+  remark             String?
+  isActive           Boolean  @default(true) @map("is_active")
+  createdAt          DateTime @default(now()) @map("created_at")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  salesOrders    SalesOrder[]
+  customerPrices CustomerPrice[]
+  fundFlows      FundFlow[]
+  openingDebt    CustomerOpeningDebt?
+
+  @@index([pinyin])
+  @@index([debtBalance(sort: Desc)])
+  @@index([name, pinyin])
+  @@map("customers")
+}
+
+model CustomerPrice {
+  id            String   @id @default(cuid())
+  customerId    String   @map("customer_id")
+  productId     String   @map("product_id")
+  /// v1.37：多规格商品按规格分别记录（值为 variantId）；单规格商品为空串
+  variantKey    String   @default("") @map("variant_key")
+  customPrice   Decimal? @map("custom_price") @db.Decimal(12, 2)
+  /// v1.37 起以下三个价格均为「每基本单位」价格（成交单价 ÷ 单位换算率），保留 4 位小数以免按箱反算时丢精度
+  lastSalePrice Decimal? @map("last_sale_price") @db.Decimal(14, 4)
+  lastDiscount  Decimal  @default(100) @map("last_discount") @db.Decimal(5, 2)
+  minSalePrice  Decimal? @map("min_sale_price") @db.Decimal(14, 4)
+  maxSalePrice  Decimal? @map("max_sale_price") @db.Decimal(14, 4)
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, productId, variantKey])
+  @@index([productId])
+  @@map("customer_prices")
+}
+
+/// v1.37：期初欠款单。新建客户时填写的期初欠款（可为负数=期初预收）以单据形式留痕，一键校准会计入它
+model CustomerOpeningDebt {
+  id           String   @id @default(cuid())
+  docNo        String   @unique @map("doc_no")
+  customerId   String   @unique @map("customer_id")
+  amount       Decimal  @db.Decimal(12, 2)
+  bizDate      DateTime @map("biz_date")
+  operatorId   String?  @map("operator_id")
+  operatorName String   @default("") @map("operator_name")
+  remark       String?
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@map("customer_opening_debts")
+}
+
+model Supplier {
+  id             String   @id @default(cuid())
+  name           String
+  pinyin         String   @default("")
+  category       String   @default("未分类")
+  phone          String?
+  contact        String?
+  address        String?
+  payableBalance Decimal  @default(0) @map("payable_balance") @db.Decimal(12, 2)
+  remark         String?
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  purchaseOrders  PurchaseOrder[]
+  fundFlows       FundFlow[]
+  purchaseReturns PurchaseReturn[]
+
+  @@index([pinyin])
+  @@index([payableBalance(sort: Desc)])
+  @@map("suppliers")
+}
+
+model FundAccount {
+  id        String      @id @default(cuid())
+  name      String      @unique
+  type      AccountType @default(CASH)
+  balance   Decimal     @default(0) @db.Decimal(12, 2)
+  isDefault Boolean     @default(false) @map("is_default")
+  isActive  Boolean     @default(true) @map("is_active")
+  createdAt DateTime    @default(now()) @map("created_at")
+
+  salesOrders     SalesOrder[]
+  purchaseOrders  PurchaseOrder[]
+  fundFlows       FundFlow[]
+  purchaseReturns PurchaseReturn[]
+
+  @@map("fund_accounts")
+}
+
+model SalesOrder {
+  id              String      @id @default(cuid())
+  orderNo         String      @unique @map("order_no")
+  orderType       OrderType   @default(SALE) @map("order_type")
+  status          OrderStatus @default(COMPLETED)
+  orderDate       DateTime    @map("order_date")
+  customerId      String      @map("customer_id")
+  customerName    String      @map("customer_name")
+  salespersonId   String?     @map("salesperson_id")
+  salespersonName String      @default("") @map("salesperson_name")
+  creatorId       String      @map("creator_id")
+  creatorName     String      @map("creator_name")
+
+  totalQty         Decimal @default(0) @map("total_qty") @db.Decimal(12, 2)
+  goodsAmount      Decimal @default(0) @map("goods_amount") @db.Decimal(12, 2)
+  discountPercent  Decimal @default(100) @map("discount_percent") @db.Decimal(5, 2)
+  discountedAmount Decimal @default(0) @map("discounted_amount") @db.Decimal(12, 2)
+  freightAmount    Decimal @default(0) @map("freight_amount") @db.Decimal(12, 2)
+  receivableAmount Decimal @default(0) @map("receivable_amount") @db.Decimal(12, 2)
+  receivedAmount   Decimal @default(0) @map("received_amount") @db.Decimal(12, 2)
+  unpaidAmount     Decimal @default(0) @map("unpaid_amount") @db.Decimal(12, 2)
+  costAmount       Decimal @default(0) @map("cost_amount") @db.Decimal(12, 2)
+  grossProfit      Decimal @default(0) @map("gross_profit") @db.Decimal(12, 2)
+
+  paymentStatus PaymentStatus @default(UNPAID) @map("payment_status")
+  invoiceStatus InvoiceStatus @default(UNINVOICED) @map("invoice_status")
+  printStatus   PrintStatus   @default(UNPRINTED) @map("print_status")
+
+  accountId       String?  @map("account_id")
+  deliveryCompany String?  @map("delivery_company")
+  trackingNo      String?  @map("tracking_no")
+  deliveryAddress String?  @map("delivery_address")
+  receiverName    String?  @map("receiver_name")
+  receiverPhone   String?  @map("receiver_phone")
+  remark          String?
+  attachments     String[] @default([])
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  voidedAt  DateTime? @map("voided_at")
+
+  customer    Customer            @relation(fields: [customerId], references: [id])
+  account     FundAccount?        @relation(fields: [accountId], references: [id])
+  items       SalesOrderItem[]
+  allocations PaymentAllocation[]
+  fundFlows   FundFlow[]
+
+  @@index([orderDate(sort: Desc), status])
+  @@index([customerId, orderDate(sort: Desc)])
+  @@index([orderType, status, orderDate(sort: Desc)])
+  @@index([paymentStatus, status])
+  @@index([invoiceStatus, status])
+  @@index([trackingNo])
+  @@map("sales_orders")
+}
+
+model SalesOrderItem {
+  id              String  @id @default(cuid())
+  orderId         String  @map("order_id")
+  lineNo          Int     @map("line_no")
+  productId       String  @map("product_id")
+  variantId       String? @map("variant_id")
+  productName     String  @map("product_name")
+  spec            String?
+  skuCode         String? @map("sku_code")
+  barcode         String?
+  unit            String  @default("件")
+  unitRate        Decimal @default(1) @map("unit_rate") @db.Decimal(12, 4)
+  qty             Decimal @db.Decimal(12, 2)
+  unitPrice       Decimal @map("unit_price") @db.Decimal(12, 2)
+  discountPercent Decimal @default(100) @map("discount_percent") @db.Decimal(5, 2)
+  amount          Decimal @db.Decimal(12, 2)
+  unitCost        Decimal @default(0) @map("unit_cost") @db.Decimal(14, 4)
+  costAmount      Decimal @default(0) @map("cost_amount") @db.Decimal(12, 2)
+  grossProfit     Decimal @default(0) @map("gross_profit") @db.Decimal(12, 2)
+  remark          String?
+
+  order   SalesOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product    @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([skuCode])
+  @@index([barcode])
+  @@map("sales_order_items")
+}
+
+model PurchaseOrder {
+  id            String        @id @default(cuid())
+  orderNo       String        @unique @map("order_no")
+  status        OrderStatus   @default(COMPLETED)
+  orderDate     DateTime      @map("order_date")
+  supplierId    String        @map("supplier_id")
+  supplierName  String        @map("supplier_name")
+  creatorId     String        @map("creator_id")
+  creatorName   String        @map("creator_name")
+  totalQty      Decimal       @default(0) @map("total_qty") @db.Decimal(12, 2)
+  payableAmount Decimal       @default(0) @map("payable_amount") @db.Decimal(12, 2)
+  paidAmount    Decimal       @default(0) @map("paid_amount") @db.Decimal(12, 2)
+  unpaidAmount  Decimal       @default(0) @map("unpaid_amount") @db.Decimal(12, 2)
+  paymentStatus PaymentStatus @default(UNPAID) @map("payment_status")
+  accountId     String?       @map("account_id")
+  remark        String?
+  attachments   String[]      @default([])
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+  voidedAt      DateTime?     @map("voided_at")
+
+  supplier              Supplier                       @relation(fields: [supplierId], references: [id])
+  account               FundAccount?                   @relation(fields: [accountId], references: [id])
+  items                 PurchaseOrderItem[]
+  allocations           PaymentAllocation[]
+  fundFlows             FundFlow[]
+  purchaseReturns       PurchaseReturn[]
+  debtReturnAllocations PurchaseReturnDebtAllocation[]
+
+  @@index([orderDate(sort: Desc), status])
+  @@index([supplierId, orderDate(sort: Desc)])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id                  String   @id @default(cuid())
+  orderId             String   @map("order_id")
+  lineNo              Int      @map("line_no")
+  productId           String   @map("product_id")
+  variantId           String?  @map("variant_id")
+  productName         String   @map("product_name")
+  spec                String?
+  skuCode             String?  @map("sku_code")
+  unit                String   @default("件")
+  unitRate            Decimal  @default(1) @map("unit_rate") @db.Decimal(12, 4)
+  qty                 Decimal  @db.Decimal(12, 2)
+  unitPrice           Decimal  @map("unit_price") @db.Decimal(12, 2)
+  amount              Decimal  @db.Decimal(12, 2)
+  inventoryQtyBefore  Decimal? @map("inventory_qty_before") @db.Decimal(12, 2)
+  stockCostBefore     Decimal? @map("stock_cost_before") @db.Decimal(14, 4)
+  purchasePriceBefore Decimal? @map("purchase_price_before") @db.Decimal(12, 2)
+  remark              String?
+
+  order       PurchaseOrder        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product     Product              @relation(fields: [productId], references: [id])
+  returnItems PurchaseReturnItem[]
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([variantId])
+  @@map("purchase_order_items")
+}
+
+model InventoryLog {
+  id           String           @id @default(cuid())
+  productId    String           @map("product_id")
+  variantId    String?          @map("variant_id")
+  changeQty    Decimal          @map("change_qty") @db.Decimal(12, 2)
+  beforeQty    Decimal          @map("before_qty") @db.Decimal(12, 2)
+  afterQty     Decimal          @map("after_qty") @db.Decimal(12, 2)
+  unitCost     Decimal          @default(0) @map("unit_cost") @db.Decimal(14, 4)
+  bizType      InventoryBizType @map("biz_type")
+  bizId        String?          @map("biz_id")
+  bizNo        String?          @map("biz_no")
+  operatorId   String?          @map("operator_id")
+  operatorName String           @default("") @map("operator_name")
+  remark       String?
+  createdAt    DateTime         @default(now()) @map("created_at")
+
+  product Product @relation(fields: [productId], references: [id])
+
+  @@index([productId, createdAt(sort: Desc)])
+  @@index([bizType, createdAt(sort: Desc)])
+  @@map("inventory_logs")
+}
+
+model StocktakeOrder {
+  id           String          @id @default(cuid())
+  orderNo      String          @unique @map("order_no")
+  orderDate    DateTime        @map("order_date")
+  operatorId   String          @map("operator_id")
+  operatorName String          @map("operator_name")
+  remark       String?
+  createdAt    DateTime        @default(now()) @map("created_at")
+  items        StocktakeItem[]
+
+  @@index([orderDate(sort: Desc)])
+  @@map("stocktake_orders")
+}
+
+model StocktakeItem {
+  id          String  @id @default(cuid())
+  orderId     String  @map("order_id")
+  productId   String  @map("product_id")
+  variantId   String? @map("variant_id")
+  productName String  @map("product_name")
+  bookQty     Decimal @map("book_qty") @db.Decimal(12, 2)
+  actualQty   Decimal @map("actual_qty") @db.Decimal(12, 2)
+  diffQty     Decimal @map("diff_qty") @db.Decimal(12, 2)
+  remark      String?
+
+  order   StocktakeOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@index([variantId])
+  @@map("stocktake_items")
+}
+
+model FundFlow {
+  id               String        @id @default(cuid())
+  flowNo           String        @unique @map("flow_no")
+  flowType         FundFlowType  @map("flow_type")
+  status           OrderStatus   @default(COMPLETED)
+  direction        FundDirection
+  accountId        String        @map("account_id")
+  amount           Decimal       @db.Decimal(12, 2)
+  discountAmount   Decimal       @default(0) @map("discount_amount") @db.Decimal(12, 2)
+  prepayDeduct     Decimal       @default(0) @map("prepay_deduct") @db.Decimal(12, 2)
+  receiptMode      String        @default("DIRECT") @map("receipt_mode")
+  accountSplits    Json?         @map("account_splits")
+  customerId       String?       @map("customer_id")
+  supplierId       String?       @map("supplier_id")
+  salesOrderId     String?       @map("sales_order_id")
+  purchaseOrderId  String?       @map("purchase_order_id")
+  purchaseReturnId String?       @unique @map("purchase_return_id")
+  salespersonId    String?       @map("salesperson_id")
+  salespersonName  String        @default("") @map("salesperson_name")
+  bizDate          DateTime      @map("biz_date")
+  operatorId       String?       @map("operator_id")
+  operatorName     String        @default("") @map("operator_name")
+  category         String?
+  transferGroupNo  String?       @map("transfer_group_no")
+  remark           String?
+  attachments      String[]      @default([])
+  voidedAt         DateTime?     @map("voided_at")
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @default(now()) @updatedAt @map("updated_at")
+
+  account        FundAccount         @relation(fields: [accountId], references: [id])
+  customer       Customer?           @relation(fields: [customerId], references: [id])
+  supplier       Supplier?           @relation(fields: [supplierId], references: [id])
+  salesOrder     SalesOrder?         @relation(fields: [salesOrderId], references: [id])
+  purchaseOrder  PurchaseOrder?      @relation(fields: [purchaseOrderId], references: [id])
+  purchaseReturn PurchaseReturn?     @relation(fields: [purchaseReturnId], references: [id])
+  allocations    PaymentAllocation[]
+
+  @@index([bizDate(sort: Desc)])
+  @@index([flowType, status, bizDate(sort: Desc)])
+  @@index([accountId, bizDate(sort: Desc)])
+  @@index([customerId, bizDate(sort: Desc)])
+  @@index([supplierId, bizDate(sort: Desc)])
+  @@map("fund_flows")
+}
+
+model PaymentAllocation {
+  id              String   @id @default(cuid())
+  fundFlowId      String   @map("fund_flow_id")
+  salesOrderId    String?  @map("sales_order_id")
+  purchaseOrderId String?  @map("purchase_order_id")
+  amount          Decimal  @db.Decimal(12, 2)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  fundFlow      FundFlow       @relation(fields: [fundFlowId], references: [id], onDelete: Cascade)
+  salesOrder    SalesOrder?    @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+
+  @@index([fundFlowId])
+  @@index([salesOrderId])
+  @@index([purchaseOrderId])
+  @@map("payment_allocations")
+}
+
+enum PrintDocType {
+  SALES_ORDER
+  QUOTE
+  PURCHASE_ORDER
+  RECEIPT
+  CUSTOMER_STATEMENT
+  PRODUCT_LABEL
+}
+
+enum PrintPaperType {
+  HALF
+  A4
+  FULL
+  THIRD
+  RECEIPT_80
+  CUSTOM
+}
+
+model PrintTemplate {
+  id             String         @id @default(cuid())
+  name           String
+  docType        PrintDocType   @default(SALES_ORDER) @map("doc_type")
+  isDefault      Boolean        @default(false) @map("is_default")
+  paperType      PrintPaperType @default(HALF) @map("paper_type")
+  widthMm        Decimal        @default(241) @map("width_mm") @db.Decimal(6, 1)
+  heightMm       Decimal        @default(140) @map("height_mm") @db.Decimal(6, 1)
+  marginTop      Decimal        @default(5) @map("margin_top") @db.Decimal(5, 1)
+  marginBottom   Decimal        @default(6) @map("margin_bottom") @db.Decimal(5, 1)
+  marginLeft     Decimal        @default(5) @map("margin_left") @db.Decimal(5, 1)
+  marginRight    Decimal        @default(5) @map("margin_right") @db.Decimal(5, 1)
+  repeatHeader   Boolean        @default(true) @map("repeat_header")
+  repeatFooter   Boolean        @default(true) @map("repeat_footer")
+  footerHeightMm Decimal        @default(8) @map("footer_height_mm") @db.Decimal(5, 1)
+  layoutJson     Json           @map("layout_json")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  @@index([docType, isDefault])
+  @@map("print_templates")
+}
+
+model Tenant {
+  id          String   @id @default(cuid())
+  accountCode String   @unique @map("account_code")
+  email       String?  @unique
+  shopName    String   @map("shop_name")
+  schemaName  String   @unique @map("schema_name")
+  isOwner     Boolean  @default(false) @map("is_owner")
+  isActive    Boolean  @default(true) @map("is_active")
+  /// v1.52：超级管理员给账套写的备注（仅超管可见）
+  remark      String   @default("")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("tenants")
+}
+
+model PlatformSetting {
+  id                          Int      @id @default(1)
+  allowPublicRegistration     Boolean  @default(false) @map("allow_public_registration")
+  registrationInviteCode      String   @default("") @map("registration_invite_code")
+  /// v1.52：开启后自主注册必须使用「注册邀请码」列表中仍有效的邀请码（有效期 + 次数限制）
+  requireInviteCode           Boolean  @default(false) @map("require_invite_code")
+  notificationTelegramEnabled Boolean  @default(false) @map("notification_telegram_enabled")
+  notificationTelegramToken   String?  @map("notification_telegram_token")
+  notificationTelegramChatId  String?  @map("notification_telegram_chat_id")
+  notificationWebhookEnabled  Boolean  @default(false) @map("notification_webhook_enabled")
+  notificationWebhookUrl      String?  @map("notification_webhook_url")
+  notificationEvents          Json     @default("{}") @map("notification_events")
+  notificationEmailEnabled    Boolean  @default(false) @map("notification_email_enabled")
+  notificationSmtpHost        String?  @map("notification_smtp_host")
+  notificationSmtpPort        Int      @default(587) @map("notification_smtp_port")
+  notificationSmtpSecure      Boolean  @default(false) @map("notification_smtp_secure")
+  notificationSmtpUsername    String?  @map("notification_smtp_username")
+  notificationSmtpPassword    String?  @map("notification_smtp_password")
+  notificationEmailFrom       String?  @map("notification_email_from")
+  notificationEmailTo         String?  @map("notification_email_to")
+  updatedAt                   DateTime @updatedAt @map("updated_at")
+
+  @@map("platform_settings")
+}
+
+/// 平台备份失败告警的短时 HMAC nonce；跨 app 实例唯一去重，定期清理过期项。
+model BackupAlertNonce {
+  nonce     String   @id
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([expiresAt])
+  @@map("backup_alert_nonces")
+}
+
+model PlatformAdmin {
+  id             String                 @id @default(cuid())
+  username       String                 @unique
+  passwordHash   String                 @map("password_hash")
+  name           String                 @default("超级管理员")
+  isActive       Boolean                @default(true) @map("is_active")
+  totpEnabled    Boolean                @default(false) @map("totp_enabled")
+  totpSecret     String?                @map("totp_secret")
+  sessionVersion Int                    @default(0) @map("session_version")
+  createdAt      DateTime               @default(now()) @map("created_at")
+  updatedAt      DateTime               @updatedAt @map("updated_at")
+  sessions       PlatformAdminSession[]
+
+  @@map("platform_admins")
+}
+
+/// 平台超管逐会话撤销；旧版无会话 ID 的令牌仅在退出时按令牌摘要建立撤销记录。
+model PlatformAdminSession {
+  id              String    @id
+  platformAdminId String    @map("platform_admin_id")
+  expiresAt       DateTime  @map("expires_at")
+  revokedAt       DateTime? @map("revoked_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  platformAdmin PlatformAdmin @relation(fields: [platformAdminId], references: [id], onDelete: Cascade)
+
+  @@index([platformAdminId, revokedAt, expiresAt])
+  @@index([expiresAt])
+  @@map("platform_admin_sessions")
+}
+
+model EncryptionKeyBinding {
+  id                 Int      @id @default(1)
+  fingerprint        String   @db.Char(64)
+  fingerprintVersion Int      @default(1) @map("fingerprint_version")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@map("encryption_key_bindings")
+}
+
+/// v1.52：注册邀请码（超级管理员管理）。maxUses 为空表示不限次数，expiresAt 为空表示永久有效
+model RegistrationInvite {
+  id        String    @id @default(cuid())
+  code      String    @unique
+  note      String    @default("")
+  maxUses   Int?      @map("max_uses")
+  usedCount Int       @default(0) @map("used_count")
+  expiresAt DateTime? @map("expires_at")
+  isActive  Boolean   @default(true) @map("is_active")
+  createdBy String    @default("") @map("created_by")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  @@map("registration_invites")
+}
+
+/// v1.52：每个账套的定时全量备份策略（仅超级管理员可见）
+model TenantBackupPolicy {
+  tenantId      String    @id @map("tenant_id")
+  enabled       Boolean   @default(false)
+  intervalHours Int       @default(24) @map("interval_hours")
+  keepCount     Int       @default(7) @map("keep_count")
+  lastRunAt     DateTime? @map("last_run_at")
+  lastError     String?   @map("last_error")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@map("tenant_backup_policies")
+}
+
+/// v1.52：账套全量备份记录（文件在 TENANT_BACKUP_DIR；账套管理员不可见）。
+/// kind：AUTO 定时（按份数轮换）/ MANUAL 手动 / PRE_INIT 初始化前 / PRE_IMPORT 导入恢复前 / PRE_RESTORE 超管恢复前 / PRE_DELETE 删除账套前；只有 AUTO 参与轮换
+model TenantBackup {
+  id              String   @id @default(cuid())
+  tenantId        String?  @map("tenant_id")
+  schemaName      String   @map("schema_name")
+  accountCode     String   @map("account_code")
+  shopName        String   @default("") @map("shop_name")
+  kind            String
+  fileName        String   @map("file_name")
+  sizeBytes       BigInt   @default(0) @map("size_bytes")
+  rowCount        Int      @default(0) @map("row_count")
+  attachmentCount Int      @default(0) @map("attachment_count")
+  summary         Json?
+  note            String   @default("")
+  createdBy       String   @default("") @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([schemaName, createdAt])
+  @@index([tenantId, kind, createdAt])
+  @@map("tenant_backups")
+}
+
+model PurchaseReturn {
+  id                    String                         @id @default(cuid())
+  returnNo              String                         @unique @map("return_no")
+  idempotencyKey        String?                        @unique @map("idempotency_key")
+  requestHash           String?                        @map("request_hash")
+  sourcePurchaseOrderId String                         @map("source_purchase_order_id")
+  supplierId            String                         @map("supplier_id")
+  accountId             String?                        @map("account_id")
+  orderDate             DateTime                       @map("order_date")
+  totalAmount           Decimal                        @default(0) @map("total_amount") @db.Decimal(12, 2)
+  debtOffsetAmount      Decimal                        @default(0) @map("debt_offset_amount") @db.Decimal(12, 2)
+  cashRefundAmount      Decimal                        @default(0) @map("cash_refund_amount") @db.Decimal(12, 2)
+  status                OrderStatus                    @default(COMPLETED)
+  remark                String?
+  operatorId            String?                        @map("operator_id")
+  operatorName          String                         @default("") @map("operator_name")
+  ipAddress             String                         @default("") @map("ip_address")
+  createdAt             DateTime                       @default(now()) @map("created_at")
+  voidedAt              DateTime?                      @map("voided_at")
+  sourcePurchaseOrder   PurchaseOrder                  @relation(fields: [sourcePurchaseOrderId], references: [id])
+  supplier              Supplier                       @relation(fields: [supplierId], references: [id])
+  account               FundAccount?                   @relation(fields: [accountId], references: [id])
+  refundFlow            FundFlow?
+  items                 PurchaseReturnItem[]
+  allocations           PurchaseReturnDebtAllocation[]
+
+  @@index([supplierId, orderDate])
+  @@map("purchase_returns")
+}
+
+model PurchaseReturnItem {
+  id                        String            @id @default(cuid())
+  returnId                  String            @map("return_id")
+  sourcePurchaseOrderItemId String            @map("source_purchase_order_item_id")
+  productId                 String            @map("product_id")
+  variantId                 String?           @map("variant_id")
+  productName               String            @map("product_name")
+  spec                      String?
+  unit                      String
+  unitRate                  Decimal           @map("unit_rate") @db.Decimal(12, 4)
+  qty                       Decimal           @db.Decimal(12, 2)
+  unitPrice                 Decimal           @map("unit_price") @db.Decimal(12, 2)
+  amount                    Decimal           @db.Decimal(12, 2)
+  return                    PurchaseReturn    @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  sourceItem                PurchaseOrderItem @relation(fields: [sourcePurchaseOrderItemId], references: [id])
+
+  @@index([sourcePurchaseOrderItemId])
+  @@map("purchase_return_items")
+}
+
+model PurchaseReturnDebtAllocation {
+  id              String         @id @default(cuid())
+  returnId        String         @map("return_id")
+  purchaseOrderId String         @map("purchase_order_id")
+  amount          Decimal        @db.Decimal(12, 2)
+  return          PurchaseReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  purchaseOrder   PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id])
+
+  @@index([purchaseOrderId])
+  @@map("purchase_return_debt_allocations")
+}

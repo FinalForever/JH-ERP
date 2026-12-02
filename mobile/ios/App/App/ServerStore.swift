@@ -1,0 +1,114 @@
+import Foundation
+import Security
+import SwiftUI
+
+/// 嘉恒进销存：保存用户自建服务器地址，并在切换服务器时让 SwiftUI 重新创建 Capacitor 视图控制器。
+///
+/// - 地址保存在 UserDefaults（仅本机）；API 会话令牌放在 iOS Keychain，不使用跨站 Cookie。
+/// - `generation` 变化会让 `CapacitorView().id(generation)` 重建，从而用新的 InstanceDescriptor（新 serverURL）启动 Bridge。
+/// - 所有读写都在主线程进行（插件回调里通过 DispatchQueue.main 调用）。
+final class ServerStore: ObservableObject {
+    static let shared = ServerStore()
+
+    private let serverKey = "jh.serverUrl"
+    @Published private(set) var generation = UUID()
+    /// 本次运行是否显示本地设置页（用户点了「切换服务器」或尚未配置）
+    private(set) var showSetup = false
+
+    var savedServerURL: String? {
+        guard let value = UserDefaults.standard.string(forKey: serverKey), !value.isEmpty else { return nil }
+        return value
+    }
+
+    /// 当前加载的仍是 App 内置 UI；服务器地址仅作为 API 目的地，不加载服务器网页。
+    var activeServerURL: String? {
+        guard !showSetup, savedServerURL != nil else { return nil }
+        return "capacitor://localhost/erp/"
+    }
+
+    func save(_ url: URL) {
+        if savedServerURL != url.absoluteString {
+            MobileTokenStore.clear()
+        }
+        UserDefaults.standard.set(url.absoluteString, forKey: serverKey)
+        showSetup = false
+        reload()
+    }
+
+    func openSetup() {
+        showSetup = true
+        reload()
+    }
+
+    @discardableResult
+    func returnToServer() -> Bool {
+        guard savedServerURL != nil else { return false }
+        showSetup = false
+        reload()
+        return true
+    }
+
+    func reload() {
+        generation = UUID()
+    }
+
+    /// 规则与 mobile/www/server-url.js、Windows 客户端 parseServerUrl 一致：
+    /// 只允许 http/https，不允许账号密码、查询参数、片段与路径；统一保存为 `scheme://host[:port]/`（带末尾斜杠，
+    /// 避免 Capacitor 按前缀判断应用内导航时把 example.com.evil.com 当成同一服务器）。
+    static func normalize(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2048,
+              !trimmed.contains("?"), !trimmed.contains("#"),
+              var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.path.isEmpty || components.path == "/" else {
+            return nil
+        }
+        components.scheme = scheme
+        components.host = host.lowercased()
+        components.path = "/"
+        return components.url
+    }
+}
+
+/// 仅保存服务器签发的短期移动 API 令牌；不保存账号密码。
+enum MobileTokenStore {
+    private static let service = Bundle.main.bundleIdentifier ?? "com.jherp.mobile"
+    private static let accounts = ["session", "elevated", "system-init"]
+
+    static func read(_ account: String) -> String? {
+        guard accounts.contains(account) else { return nil }
+        var result: CFTypeRef?
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func write(_ value: String?, account: String) {
+        guard accounts.contains(account) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        guard let value, !value.isEmpty else { return }
+        var item = query
+        item[kSecValueData as String] = Data(value.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        SecItemAdd(item as CFDictionary, nil)
+    }
+
+    static func clear() {
+        for account in accounts { write(nil, account: account) }
+    }
+}

@@ -1,0 +1,121 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, RotateCcw, Ban } from 'lucide-react';
+import { PaginationBar } from '@/components/PaginationBar';
+import { appAlert, appConfirm } from '@/lib/app-dialog';
+
+ type Account = { id: string; name: string };
+type ReturnItem = { productName: string; spec: string | null; unit: string; unitRate: number; qty: number; unitPrice: number; amount: number };
+type PurchaseReturn = { id: string; returnNo: string; orderDate: string; status: string; totalQty: number; returnAmount: number; debtOffsetAmount: number; cashRefundAmount: number; remark: string | null; sourceOrderNo: string; supplierName: string; items: ReturnItem[]; account: Account | null };
+type SourceItem = { id: string; productId: string; variantId: string | null; productName: string; spec: string | null; unit: string; unitRate: number; qty: number; unitPrice: number; returnedQty: number; remainingQty: number };
+type SourceOrder = { id: string; orderNo: string; orderDate: string; supplierId: string; supplierName: string; supplierPayableBalance: number; unpaidAmount: number; items: SourceItem[] };
+type Supplier = { id: string; name: string };
+const money = (value: number) => (Number(value) || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export function PurchaseReturnManager() {
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const [records, setRecords] = useState<PurchaseReturn[]>([]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [supplierId, setSupplierId] = useState('');
+  const [sources, setSources] = useState<SourceOrder[]>([]);
+  const [sourceId, setSourceId] = useState('');
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accountId, setAccountId] = useState('');
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [remark, setRemark] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const loadList = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const res = await fetch(`/api/purchases/returns?page=${page}&pageSize=${pageSize}&hideVoided=1`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '采购退货列表加载失败');
+      setRecords(data.items || []); setTotal(Number(data.total || 0)); setTotalPages(Number(data.totalPages || Math.max(1, Math.ceil((data.total || 0) / pageSize))));
+    } catch (e) { setError(e instanceof Error ? e.message : '采购退货列表加载失败'); }
+    finally { setLoading(false); }
+  }, [page, pageSize]);
+  useEffect(() => { void loadList(); }, [loadList]);
+
+  async function startCreate() {
+    setCreating(true); setSupplierId(''); setSourceId(''); setSources([]); setQuantities({}); setRemark(''); setError('');
+    try {
+      const [supplierRes, sourceRes] = await Promise.all([fetch('/api/suppliers?page=1&pageSize=100'), fetch('/api/purchases/returns?sourceOrders=1')]);
+      const supplierData = await supplierRes.json(); const sourceData = await sourceRes.json();
+      if (!supplierRes.ok) throw new Error(supplierData.error || '供应商加载失败');
+      if (!sourceRes.ok) throw new Error(sourceData.error || '来源采购单加载失败');
+      setSuppliers(supplierData.items || []); setAccounts(sourceData.accounts || []);
+    } catch (e) { setError(e instanceof Error ? e.message : '来源数据加载失败'); }
+  }
+  async function chooseSupplier(id: string) {
+    setSupplierId(id); setSourceId(''); setSources([]); setQuantities({});
+    if (!id) return;
+    try {
+      const res = await fetch(`/api/purchases/returns?sourceOrders=1&supplierId=${encodeURIComponent(id)}`); const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '可退采购单加载失败');
+      setSources(data.sourceOrders || []); setAccounts(data.accounts || []);
+    } catch (e) { setError(e instanceof Error ? e.message : '可退采购单加载失败'); }
+  }
+  const source = sources.find((item) => item.id === sourceId);
+  const selectedItems = useMemo(() => (source?.items || []).filter((item) => Number(quantities[item.id]) > 0), [source, quantities]);
+  const estimate = selectedItems.reduce((sum, item) => sum + Number(quantities[item.id]) * Number(item.unitPrice), 0);
+  const supplierPayableBalance = Math.max(0, Number(source?.supplierPayableBalance || 0));
+  const debtOffset = Math.min(estimate, supplierPayableBalance);
+  const cashRefund = Math.max(0, estimate - debtOffset);
+
+  async function submitReturn() {
+    if (!source || selectedItems.length === 0) return;
+    if (selectedItems.some((item) => Number(quantities[item.id]) > Number(item.remainingQty))) { await appAlert('退货数量不能超过剩余可退数'); return; }
+    if (cashRefund > 0 && !accountId) { await appAlert('本次预计有超额退款，请先选择资金账户'); return; }
+    if (!(await appConfirm(`确认创建采购退货？预估金额 ¥${money(estimate)}，预计抵扣欠款 ¥${money(debtOffset)}，需退款 ¥${money(cashRefund)}。最终金额以服务器返回为准。`))) return;
+    setSaving(true);
+    try {
+      const payload = { sourcePurchaseOrderId: source.id, accountId: cashRefund > 0 ? accountId : null, remark: remark.trim() || null, items: selectedItems.map((item) => ({ sourcePurchaseOrderItemId: item.id, qty: Number(quantities[item.id]) })) };
+      const fingerprint = JSON.stringify(payload);
+      if (!idempotencyRef.current || idempotencyRef.current.fingerprint !== fingerprint) {
+        idempotencyRef.current = { fingerprint, key: crypto.randomUUID() };
+      }
+      const res = await fetch('/api/purchases/returns', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyRef.current.key }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      if (!res.ok) { await appAlert(data.error || '创建采购退货失败'); return; }
+      const order = data.order;
+      if (order) await appAlert(`退货单已创建：${order.returnNo || ''}，服务端确认金额 ¥${money(Number(order.returnAmount || 0))}，抵扣欠款 ¥${money(Number(order.debtOffsetAmount || 0))}，退款 ¥${money(Number(order.cashRefundAmount || 0))}`);
+      idempotencyRef.current = null;
+      setCreating(false); setPage(1); await loadList();
+    } catch { await appAlert('创建采购退货失败，请检查服务器连接'); }
+    finally { setSaving(false); }
+  }
+  async function voidReturn(record: PurchaseReturn) {
+    if (!(await appConfirm(`确定作废退货单 ${record.returnNo}？此操作将回滚该单对应的退货库存、欠款抵扣及退款资金影响。`, { danger: true }))) return;
+    try {
+      const res = await fetch(`/api/purchases/returns/${record.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'void' }) }); const data = await res.json();
+      if (!res.ok) { await appAlert(data.error || '作废采购退货失败'); return; }
+      await loadList();
+    } catch { await appAlert('作废采购退货失败，请检查服务器连接'); }
+  }
+  const inputClass = 'h-9 rounded-sm border border-slate-300 bg-white px-2.5 text-sm focus:border-brand-500 focus:outline-hidden';
+
+  if (creating) return <section className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 space-y-4 text-sm" aria-label="新增采购退货">
+    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold">新增采购退货</h2><button type="button" onClick={() => setCreating(false)} className="h-9 px-3 border rounded-sm">返回列表</button></div>
+    {error && <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-red-700">{error}</div>}
+    <div className="grid gap-3 sm:grid-cols-2"><label className="grid gap-1">供应商<select className={inputClass} value={supplierId} onChange={(e) => void chooseSupplier(e.target.value)}><option value="">请选择供应商</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label><label className="grid gap-1">来源采购单<select className={inputClass} value={sourceId} onChange={(e) => { setSourceId(e.target.value); setQuantities({}); }} disabled={!supplierId}><option value="">请选择已完成采购单</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.orderNo} · {s.orderDate.slice(0, 10)}</option>)}</select></label></div>
+    {source && <><p className="text-slate-600">供应商当前应付余额：<strong>¥{money(source.supplierPayableBalance)}</strong>　来源单：{source.orderNo}</p><div className="overflow-x-auto rounded border border-slate-200"><table className="w-full min-w-[760px] text-left"><thead className="bg-slate-50 text-slate-600"><tr>{['选择','商品','规格/单位','原价','来源数量','已退','剩余可退','退货数量','预估金额'].map((h) => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead><tbody>{source.items.map((item) => { const qty = Number(quantities[item.id] || 0); return <tr key={item.id} className="border-t"><td className="px-3 py-2"><input aria-label={`选择${item.productName}`} type="checkbox" checked={qty > 0} onChange={(e) => setQuantities((old) => ({ ...old, [item.id]: e.target.checked ? '1' : '' }))} /></td><td className="px-3 py-2 font-medium">{item.productName}</td><td className="px-3 py-2">{item.spec || '--'} / {item.unit}</td><td className="px-3 py-2">¥{money(item.unitPrice)}</td><td className="px-3 py-2">{item.qty}</td><td className="px-3 py-2">{item.returnedQty}</td><td className="px-3 py-2">{item.remainingQty}</td><td className="px-3 py-2"><input className={`${inputClass} w-24`} type="number" min="0" max={item.remainingQty} step="any" aria-label={`${item.productName}退货数量`} value={quantities[item.id] || ''} onChange={(e) => setQuantities((old) => ({ ...old, [item.id]: e.target.value }))} /></td><td className="px-3 py-2">¥{money(qty * Number(item.unitPrice))}</td></tr>; })}</tbody></table></div>
+      <div className="grid gap-3 rounded border bg-slate-50 p-3 sm:grid-cols-2"><div>预估退货金额：<strong>¥{money(estimate)}</strong><p className="mt-1 text-slate-600">预计抵扣供应商欠款：¥{money(debtOffset)}　需退款：¥{money(cashRefund)}</p><p className="mt-1 text-slate-500">抵扣将按供应商未付采购单 FIFO 顺序分摊；未关联采购单的期初欠款也计入供应商应付余额。</p></div>{cashRefund > 0 && <label className="grid gap-1">退款资金账户<select className={inputClass} value={accountId} onChange={(e) => setAccountId(e.target.value)}><option value="">请选择账户</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}<label className="grid gap-1 sm:col-span-2">备注<textarea className="min-h-20 rounded-sm border border-slate-300 p-2" value={remark} onChange={(e) => setRemark(e.target.value)} /></label></div>
+    </>}
+    <div className="flex justify-end"><button type="button" disabled={!source || selectedItems.length === 0 || saving} onClick={() => void submitReturn()} className="h-10 rounded-sm bg-brand-500 px-5 font-medium text-white disabled:opacity-50">{saving ? '提交中…' : '确认创建退货单'}</button></div>
+  </section>;
+
+  return <section className="flex min-h-0 flex-1 flex-col overflow-auto text-sm" aria-label="采购退货管理">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3"><div><h2 className="font-semibold">采购退货</h2><p className="mt-1 text-xs text-slate-500">退货金额、欠款抵扣及资金变动以服务端确认结果为准。</p></div><button type="button" onClick={() => void startCreate()} className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-brand-500 px-3 text-white"><Plus className="h-4 w-4" />新增采购退货</button></div>
+    {loading ? <div className="p-8 text-center text-slate-500" role="status">加载采购退货…</div> : error ? <div role="alert" className="m-4 rounded border border-red-200 bg-red-50 p-4 text-red-700">{error}<button type="button" onClick={() => void loadList()} className="ml-3 underline">重试</button></div> : records.length === 0 ? <div className="p-10 text-center text-slate-500">暂无采购退货记录</div> : <><div className="grid gap-3 p-3 md:grid-cols-2">{records.map((record) => <article key={record.id} className="rounded border border-slate-200 p-3 shadow-sm"><div className="flex flex-wrap items-start justify-between gap-2"><div><strong>{record.returnNo}</strong><span className={`ml-2 rounded px-1.5 py-0.5 text-xs ${record.status === 'VOIDED' ? 'bg-slate-100 text-slate-500' : 'bg-emerald-50 text-emerald-700'}`}>{record.status === 'VOIDED' ? '已作废' : '有效'}</span><p className="mt-1 text-slate-600">{record.supplierName} · 来源 {record.sourceOrderNo}</p><p className="text-xs text-slate-500">{record.orderDate.slice(0, 10)} · 共 {record.totalQty} 件</p></div>{record.status !== 'VOIDED' && <button type="button" onClick={() => void voidReturn(record)} className="inline-flex h-8 items-center gap-1 rounded border border-red-200 px-2 text-red-600"><Ban className="h-3.5 w-3.5" />作废</button>}</div><div className="mt-3 grid grid-cols-2 gap-2 rounded bg-slate-50 p-2 text-xs sm:grid-cols-4"><span>退货金额 <b>¥{money(record.returnAmount)}</b></span><span>欠款抵扣 ¥{money(record.debtOffsetAmount)}</span><span>现金退款 ¥{money(record.cashRefundAmount)}</span><span>账户 {record.account?.name || '—'}</span></div><details className="mt-2"><summary className="cursor-pointer text-xs text-brand-600">查看明细（{record.items?.length || 0}）</summary><div className="mt-2 space-y-1">{record.items?.map((item, i) => <p key={`${record.id}-${i}`} className="text-xs text-slate-600">{item.productName} {item.spec || ''} · {item.qty} {item.unit} × ¥{money(item.unitPrice)} = ¥{money(item.amount)}</p>)}</div></details>{record.remark && <p className="mt-2 text-xs text-slate-500">备注：{record.remark}</p>}</article>)}</div><PaginationBar page={page} pageSize={pageSize} total={total} totalPages={totalPages} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} /></>}
+    <div className="px-3 py-2 text-xs text-slate-400"><RotateCcw className="mr-1 inline h-3.5 w-3.5" />作废操作由服务器处理库存与账务回滚。</div>
+  </section>;
+}

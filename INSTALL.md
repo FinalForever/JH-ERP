@@ -1,0 +1,533 @@
+# 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
+
+> 本指南适用于任意 Linux 服务器、VPS 或支持 Docker 的 NAS 环境，同时提供 **Docker Compose 一键编排部署** 与 **纯 Docker 命令行分步部署** 两种完整方案，并逐一详解系统涉及的全部环境变量、挂载卷与网络参数。
+
+---
+
+## 一、环境准备与目录初始化
+
+1. **确认环境**：Linux (x86_64 / ARM64)，已安装 Docker 20.10+（推荐同时安装 Docker Compose v2）。
+2. **解压源码并创建挂载目录**：
+   ```bash
+   unzip JH-ERP-v2.1.14.zip -d JH-ERP-v2.1.14
+   cd JH-ERP-v2.1.14
+
+   # 创建持久化数据目录
+   mkdir -p data/pg18 uploads backups restore-uploads tenant-backups geoip
+
+   # 无需 chmod 777：app 容器以 root 启动入口脚本时会自动把 uploads、tenant-backups 交给运行用户 uid 1001 后再降权。
+   # 若 NAS 共享目录禁止容器内 chown，再在宿主机执行：sudo chown -R 1001:1001 uploads tenant-backups
+
+   # 创建 rclone 配置文件占位（仅本地加密备份时无需修改内容，但文件必须存在以免挂载成目录）
+   cp -n backup/rclone.conf.example backup/rclone.conf
+   ```
+
+   登录通知地点定位库为可选项，不随源码包或 Docker 镜像分发。需要启用时，从 [ip2region 官方 data 目录](https://github.com/lionsoul2014/ip2region/tree/master/data) 下载以下两个文件，放到项目根目录的 `geoip/`：
+   ```bash
+   curl -fL https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb -o geoip/ip2region_v4.xdb
+   curl -fL https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb -o geoip/ip2region_v6.xdb
+   ```
+   文件在应用容器内只读挂载为 `/app/geoip/`；安装包已排除此目录。若启用 GeoIP，请通过 NAS SSH 在项目根目录设置 UID/GID 1001 的最小读取权限（目录 `750`、xdb 文件 `640`），使应用容器用户可遍历目录并读取数据库；Compose 和纯 Docker 均不再运行权限 helper，禁止使用 `chmod 777`。如 NAS 使用 ACL，请确保 UID/GID 1001 有目录执行/遍历及文件读取权限。ip2region 数据不定期更新，定位结果只作参考；软件许可不自动代表原始 IP 数据可再分发，分发数据库前请另核对数据许可。
+   ```bash
+   # 通过 NAS SSH 登录后，在项目根目录运行
+   sudo chown 1001:1001 ./geoip
+   sudo find ./geoip -maxdepth 1 -type f -name '*.xdb' -exec chown 1001:1001 {} +
+   sudo chmod 750 ./geoip
+   sudo find ./geoip -maxdepth 1 -type f -name '*.xdb' -exec chmod 640 {} +
+   ```
+
+---
+
+## 二、全量环境变量参数详解
+
+复制模板创建 `.env` 文件：
+```bash
+cp .env.example .env
+```
+
+以下为系统全部环境变量参数（含 `.env` 外部配置项与容器内部默认参数）：
+
+### 1. 端口与基础运行参数
+
+| 参数名 | 所属容器 | 是否必填 | 默认值 / 示例 | 详细说明与注意事项 |
+| --- | --- | --- | --- | --- |
+| `APP_PORT` | `app`（宿主机映射） | 选填 | `3000` | 宿主机对外开放端口，映射到容器内 `3000` 端口；可按需改为 `3333`、`8080` 等未占用端口。 |
+| `TZ` | `app` / `backup` | 推荐 | `Asia/Shanghai` | 应用和备份容器时区，影响界面/审计日期和定时备份触发；PostgreSQL 会话独立固定为 UTC，以统一 Prisma `DateTime` 与 SQL `now()`。 |
+| `NODE_ENV` | `app` | 固定 | `production` | Next.js 生产运行模式，容器内默认配置，勿改。 |
+| `UPLOAD_DIR` | `app` | 固定 | `/app/uploads` | 容器内附件、电子印章与 30 天 Excel 导出记录的存储根路径，与宿主机 `./uploads` 绑定。 |
+| `IP2REGION_DB_DIR` | `app` | 可选 | `/app/geoip` | 离线登录地点数据库目录；Compose 将宿主机 `./geoip` 只读挂载到此路径，文件名固定为 `ip2region_v4.xdb` 和 `ip2region_v6.xdb`。 |
+
+### 2. 数据库连接参数
+
+| 参数名 | 所属容器 | 是否必填 | 默认值 / 示例 | 详细说明与注意事项 |
+| --- | --- | --- | --- | --- |
+| `POSTGRES_USER` | `db` / `app` / `backup` | 必填 | `erp_user` | PostgreSQL 数据库超级用户名。 |
+| `POSTGRES_PASSWORD` | `db` / `app` / `backup` | **必填（强密码）** | 32 位以上随机字符 | 数据库访问密码。Compose 部署由入口脚本使用 URL API 编码连接串，支持强随机符号；若 `.env` 值含 `$`、`#` 或空格，请用单引号括起，避免 Compose 插值。 |
+| `POSTGRES_DB` | `db` / `app` / `backup` | 必填 | `jh_erp` | 数据库名（多主账号模式会在该库内为每个新主账号自动创建独立隔离的 PostgreSQL Schema）。 |
+| `DATABASE_URL` | `app` | Compose 启动时安全构造；纯 Docker 必填 | `postgresql://erp_user:URL编码密码@db:5432/jh_erp?schema=public` | Prisma 连接字符串；Compose 会从 `POSTGRES_*` 原始凭证构造并编码。纯 Docker 手动提供时，用户名和密码中的 URL 保留字符必须先做百分号编码；默认连接 `public` Schema。 |
+| `PG_CONNECTION_BUDGET` | `app` | 可选 | `40`（范围 1–90） | 单个 app Node.js 进程允许建立的 PostgreSQL 物理连接总数，跨所有 Schema 连接池共享。每池上限按预算动态限制：public 为 `min(10,max(1,floor(budget/2)))`，每个租户池为 `min(5,max(1,budget-publicMax))`；预算 2 时两类池各 max 1，租户内并行查询会在池内串行排队。空闲连接 1 秒后回收。多 app 实例时，各实例预算相加，再加备份、管理和其他客户端连接，必须低于数据库 `max_connections` 并留出运维余量。 |
+| `PG_CONNECTION_WAIT_TIMEOUT_MS` | `app` | 可选 | `15000` 毫秒（范围 100–19999） | 等待进程级 FIFO 连接许可的独立 deadline。超时会从队列移除并以 `PG_CONNECTION_BUDGET_TIMEOUT` 错误码拒绝；连接取消时以 `PG_CONNECTION_BUDGET_CANCELLED` 拒绝，不占用或泄漏许可。该期限短于 `connectionTimeoutMillis=20s`（仅限制取得许可后的 socket 建立）。 |
+
+### 3. 安全、加密与会话参数
+
+| 参数名 | 所属容器 | 是否必填 | 默认值 / 示例 | 详细说明与注意事项 |
+| --- | --- | --- | --- | --- |
+| `JWT_SECRET` | `app` | **必填（≥32位）** | `openssl rand -hex 32` | 登录会话 JWT 签名密钥。更改后所有已登录设备会立即退出并需要重新登录。 |
+| `DATA_ENCRYPTION_KEY` | `app` | **强烈推荐（≥32位）** | `openssl rand -hex 32` | **应用层敏感字段 AES-256-GCM 独立加密密钥**，自动加密员工 2FA 密钥与手机号、客户/供应商电话与地址/备注、销售单收货电话与配送地址。**上线前定好并离线备份，切勿随意更换**（更换后历史加密字段无法解密）；勿含空格或 `$`。留空时实际使用 `JWT_SECRET` 派生的字段密钥。应用首次启动会在每个 schema 的 `encryption_key_bindings` 表中只保存版本化 HMAC 指纹，不保存密钥；后续密钥与绑定不符时拒绝启动和 seed。 |
+| `COOKIE_SECURE` | `app` | 可选 | `auto`（默认） | v1.37：`auto` = HTTPS 访问时登录 Cookie 加 Secure，白名单内网的 http 访问不加；`true`/`false` 为强制。一般保持 `auto`，内网和公网都能正常登录。 |
+| `HTTP_ALLOWED_CIDRS` | `app` | 可选 | `192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8` | v1.37：允许**明文 http** 访问的来源网段白名单（逗号分隔）。不在名单内的 http 请求整站拒绝（403），提示改用 HTTPS。建议改成实际局域网网段（如 `192.168.1.0/24`），组网（Tailscale `100.64.0.0/10`、ZeroTier 分配的网段）按需加入。默认刻意不含 `127.0.0.0/8` 和 Docker 的 `172.16.0.0/12`，防止 frp 误配成明文转发时公网流量被当成本机放行。被拒绝的来源 IP 会打印在容器日志里（`[ERP][ACCESS]`），便于补白名单。 |
+| `PROXY_SHARED_SECRET` | `app` | 公网访问时必填（≥24位） | `openssl rand -hex 24` | v1.37：frpc https2http 插件（或其他在 NAS 上终止 TLS 的反代）转发时附带的共享密钥请求头 `X-JH-Proxy-Secret`。只有带正确密钥的请求才被视为 HTTPS；留空则只能白名单内网 http 访问。 |
+| `HTTP_ACCESS_GUARD` | `app` | 可选 | `on` | v1.37：访问守卫总开关。仅排障时临时设 `off`（会关闭 http 白名单），排障后务必改回。 |
+| `TRUST_PROXY_HEADERS` | `app` | 可选 | `false` | 旧选项。v1.37 起应用直接读取真实 TCP 来源 IP，经共享密钥认证的转发才采用 `X-Forwarded-For`，一般保持 `false`。 |
+
+**Docker / 内网 HTTP 白名单排障**：默认值刻意不放行 `127.0.0.0/8` 或整个 Docker 私网 `172.16.0.0/12`。如果从另一容器访问应用时被 403，先查看 app 日志中的 `[ERP][ACCESS]` 来源地址，并用 `docker network inspect <项目网络名>` 确认对应网络的实际子网；只把可信的、最窄的 LAN / overlay / Docker 子网加入 `HTTP_ALLOWED_CIDRS`。例如仅在日志确认请求来自专用 `172.20.0.0/24` 且该网络只连接可信服务时，才追加该网段。不要为消除 403 而无差别放行整个 `172.16.0.0/12`；公网仍应走 HTTPS 与 `PROXY_SHARED_SECRET`。本机测试若确认来源确为 loopback，`127.0.0.1/32` 也只应加在隔离测试环境，不要作为生产通用默认值。
+
+### 4. 首次启动初始化
+
+容器入口仅等待数据库并执行 Prisma schema 同步，不执行 `seed`，不创建默认 admin/staff/平台超管账号，也不注入任何账号密码环境变量。schema 同步后，Next.js Node 服务在接收请求前先建立或校验 `public` 与现有租户 schema 的密钥绑定。首次部署后通过登录页的一次性平台超管引导创建强密码并绑定 2FA；再由平台超管建立业务主账号。v2.1.9 新增可空 `SystemSetting.salesPriceHintFields` 字段，从 v2.1.8 升级会由标准 schema 同步自动补齐，不删除或重写业务数据；升级前仍应按现有流程备份。PostgreSQL 18 部署约束不变，不提供 1.x 数据目录迁移。
+
+`prisma/seed.ts` 仅作为人工维护/初始化工具，默认拒绝执行；仅在人工审阅并明确设置 `MANUAL_SEED=1` 与 `SEED_ADMIN_PASSWORD`（至少 12 位）时运行，密码不写日志。不可将它接入自动容器启动。
+
+人工运行 seed 时应从项目根目录启动，使脚本读取该目录的 `.env`，并确保与运行应用时使用同一份密钥配置；显式导出的进程环境变量优先于 `.env`，请先排除冲突值。实际生效的 `DATA_ENCRYPTION_KEY`（若未设置则为 `JWT_SECRET`）必须至少 32 个字符。**必须先启动一次已完成 schema 同步的应用**：seed 只读核验 `public` schema 中由应用建立的版本化指纹，不会自行建立或替换绑定；缺少绑定、密钥错误或记录版本异常时，会在第一笔业务写入前退出。
+
+**密钥恢复**：如应用报告绑定不匹配，先恢复最初使用的 `DATA_ENCRYPTION_KEY`；如果一直使用 JWT 回退，则恢复当时的 `JWT_SECRET`。不要删除或手工改写 `encryption_key_bindings`。若原密钥丢失，应恢复与其配套的数据库和密钥备份；没有可用密钥备份时，只能在维护窗口执行经审计的专用重加密迁移（用旧密钥解密、用新密钥重新加密，并在迁移完成后更新指纹）。如果无法解密旧密文，停止服务并从匹配备份恢复，不能通过更换数据库指纹来绕过保护。
+
+### 5. 定时加密备份容器参数
+
+| 参数名 | 所属容器 | 是否必填 | 默认值 / 示例 | 详细说明与注意事项 |
+| --- | --- | --- | --- | --- |
+| `BACKUP_ENCRYPTION_KEY` | `backup` | **必填（强口令）** | `openssl rand -hex 32` | AES-256-CBC 加密及 HMAC-SHA256 完整性认证口令。恢复时须使用同一口令并保留 `.sql.gz.enc` 与对应 `.mac` 文件；无 MAC 的旧格式备份默认拒绝恢复。 |
+| `BACKUP_ALERT_SECRET` | `app` / `backup` | **必填（独立随机密钥）** | `openssl rand -hex 32` | 备份容器通过 HMAC-SHA256 向应用内部 API 提交失败事件；两个容器必须使用同一个值，且不得与数据库、JWT 或备份加密密钥复用。Compose 会在缺少该值时拒绝启动。 |
+| `BACKUP_RETENTION_DAYS` | `backup` | 选填 | `30` | 本地 `./backups` 目录加密备份文件自动保留天数，超期自动清理。 |
+| `BACKUP_CRON` | `backup` | 选填 | `0 3 * * *` | 定时备份 Cron 表达式（默认每天凌晨 03:00 执行）。 |
+| `RCLONE_REMOTE` | `backup` | 选填 | 留空 `""` | 留空仅做本地加密备份；如需同步云端 S3/WebDAV，先配置 `backup/rclone.conf`，再填如 `s3backup:my-bucket/jh-erp`。 |
+| `PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE` | `backup` | Compose 自动映射；纯 Docker 必填 | `db` / `5432` / 同上 | `pg_dump` / `psql` 连接数据库容器所用参数。 |
+| 备份任务状态 | `backup` | — | — | 未设置 `RCLONE_REMOTE` 时会明确输出“本地备份成功，远端异地备份未配置”；设置远端但配置文件缺失、为空、仍为示例或 rclone 同步/清理失败时，脚本以非零状态失败，不输出任务成功标记。失败会携带短时 HMAC 签名请求应用内部 API，由平台通知中心当前启用的渠道转发；API 拒绝或渠道未送达时，backup 日志会明确提示未送达。低磁盘告警是非阻断提示：通知发送失败只记录 WARN，不会中止备份。检查 `docker compose logs backup` 与平台「通知中心」配置。失败详情不打印密钥或环境变量。 |
+
+> **一键生成 4 把独立随机密钥**：
+> ```bash
+> echo "JWT_SECRET=$(openssl rand -hex 32)"
+> echo "DATA_ENCRYPTION_KEY=$(openssl rand -hex 32)"
+> echo "BACKUP_ENCRYPTION_KEY=$(openssl rand -hex 32)"
+> echo "BACKUP_ALERT_SECRET=$(openssl rand -hex 32)"
+> ```
+
+---
+
+## 三、目录挂载与网络架构说明
+
+| 宿主机路径 | 容器内路径 | 挂载容器 | 权限 | 说明 |
+| --- | --- | --- | --- | --- |
+| `./data/pg18` | `/var/lib/postgresql` | `jh-erp-db` | 读写 | PostgreSQL 18 全部业务数据（含所有主账号的独立 Schema） |
+| `./uploads` | `/app/uploads` | `jh-erp-app` | 读写 | 商品图片、单据附件、电子印章及近 30 天 Excel 导出缓存 |
+| `./geoip` | `/app/geoip` | `jh-erp-app`（只读） | NAS SSH 设置目录所有者 UID/GID `1001:1001`、目录 `750`、xdb `640`；app 只读(`ro`) | 管理员从 ip2region 官方仓库下载的 IPv4/IPv6 `.xdb`；不进源码包和镜像，未配置时地点会显示“未定位” |
+| `./backups` | `/backups` | `jh-erp-backup` | 读写 | 每日定时生成的 `jh_erp_YYYYMMDD_HHMMSS.sql.gz.enc`（数据库）与 `jh_erp_YYYYMMDD_HHMMSS.uploads.tar.gz.enc`（附件，v1.50 起）加密备份及各自的 `.mac` 认证标签 |
+| `./uploads` | `/uploads` | `jh-erp-backup` | 只读(`ro`) | v1.50 起附件（商品图片、电子印章、PDF 等）随数据库一起加密备份；图片缩略图缓存 `.image-cache` 不备份（可再生成） |
+| `./restore-uploads` | `/restore-uploads` | `jh-erp-backup` | 读写 | 恢复附件时的空白目标目录；恢复后停 app，再用它整体替换 `./uploads` |
+| `./backup/rclone.conf` | `/config/rclone/rclone.conf` | `jh-erp-backup` | 只读(`ro`) | 可选云端异地同步配置文件（默认占位文件，不做云备份无需修改） |
+
+* **网络隔离**：app、db、backup 运行在独立的桥接网络（`erp_internal`）中。**PostgreSQL 的 `5432` 端口绝不映射到宿主机**，仅暴露 `app` 容器的 `${APP_PORT}:3000`。
+
+> **安全取回备份**：备份归档是加密文件，须连同对应 `.mac` 认证标签和 `BACKUP_ENCRYPTION_KEY` 一并安全保管。备份容器会限制目录/文件权限（通常为 `700`/`600`）；若普通账号遇到 `Permission denied`，先查看 `sudo ls -ld ./backups`，再用 `sudo cp ./backups/<归档文件> ./backups/<归档文件>.mac <安全目录>/`，或对归档与 `.mac` 分别执行 `sudo docker cp jh-erp-backup:/backups/<文件名> <安全目录>/`。不要用 `chmod 777` 放宽密文权限。
+
+---
+
+## 四、部署方式一：Docker Compose 一键部署（推荐）
+
+在 `JH-ERP` 目录配好 `.env` 后，直接执行：
+
+```bash
+# 构建镜像并启动 app、db、backup
+docker compose up -d --build
+```
+
+验证容器运行状态与健康检查：
+```bash
+docker compose ps
+docker compose logs -f --tail=100 app
+```
+
+看到 `jh-erp-db` 为 `(healthy)`、`jh-erp-app` 与 `jh-erp-backup` 均为 `Up` 即启动完成。GeoIP 为可选项；未配置 `.xdb` 时应用仍可正常启动，登录地点显示未定位。已配置 GeoIP 时，请按第一节在 NAS SSH 中为 UID/GID 1001 设置读取权限。
+
+---
+
+## 五、部署方式二：纯 Docker 命令行分步部署（不依赖 Compose）
+
+如果你的环境只有 `docker` CLI 没有 `docker compose`，可按以下 5 步完整手动部署：
+
+### 第 1 步：创建隔离内网并加载 `.env`
+
+```bash
+cd JH-ERP
+set -a && source .env && set +a
+
+docker network create jh_erp_internal
+```
+
+### 第 2 步：构建应用镜像与备份镜像
+
+```bash
+# 构建 Web 应用镜像
+docker build -t jh-erp-app:latest .
+
+# 构建加密备份容器镜像
+docker build -t jh-erp-backup:latest ./backup
+```
+
+### 第 3 步：启动 PostgreSQL 18.7 / Alpine 3.24 数据库容器（仅内网可见，不映射 5432）
+
+```bash
+docker run -d \
+  --name jh-erp-db \
+  --restart unless-stopped \
+  --network jh_erp_internal \
+  --network-alias db \
+  --security-opt no-new-privileges:true \
+  -e TZ=Asia/Shanghai \
+  -e POSTGRES_USER="${POSTGRES_USER}" \
+  -e POSTGRES_PASSWORD="${POSTGRES_PASSWORD}" \
+  -e POSTGRES_DB="${POSTGRES_DB}" \
+  -v "$(pwd)/data/pg18:/var/lib/postgresql" \
+  postgres:18.7-alpine3.24
+```
+
+等待 5 秒确认数据库就绪：
+```bash
+docker exec jh-erp-db pg_isready -U "${POSTGRES_USER}" -d "${POSTGRES_DB}"
+```
+
+### 第 4 步：启动 JH-ERP 应用容器
+
+如果启用 GeoIP，请先按第一节通过 NAS SSH 将 `geoip/` 及 `.xdb` 文件的所有者设为 `1001:1001`、目录设为 `750`、文件设为 `640`。纯 Docker app 命令保留 GeoIP 只读挂载；未配置 `.xdb` 时可跳过权限设置且应用仍能启动。
+
+```bash
+docker run -d \
+  --name jh-erp-app \
+  --restart unless-stopped \
+  --network jh_erp_internal \
+  --security-opt no-new-privileges:true \
+  -p "${APP_PORT:-3000}:3000" \
+  -e TZ=Asia/Shanghai \
+  -e NODE_ENV=production \
+  -e DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public" \
+  -e JWT_SECRET="${JWT_SECRET}" \
+  -e BACKUP_ALERT_SECRET="${BACKUP_ALERT_SECRET}" \
+  -e DATA_ENCRYPTION_KEY="${DATA_ENCRYPTION_KEY}" \
+  -e PG_CONNECTION_BUDGET="${PG_CONNECTION_BUDGET:-40}" \
+  -e PG_CONNECTION_WAIT_TIMEOUT_MS="${PG_CONNECTION_WAIT_TIMEOUT_MS:-15000}" \
+  -e COOKIE_SECURE="${COOKIE_SECURE:-auto}" \
+  -e HTTP_ALLOWED_CIDRS="${HTTP_ALLOWED_CIDRS:-192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8}" \
+  -e PROXY_SHARED_SECRET="${PROXY_SHARED_SECRET:-}" \
+  -e UPLOAD_DIR=/app/uploads \
+  -e IP2REGION_DB_DIR="${IP2REGION_DB_DIR:-/app/geoip}" \
+  -v "$(pwd)/uploads:/app/uploads" \
+  -v "$(pwd)/geoip:${IP2REGION_DB_DIR:-/app/geoip}:ro" \
+  jh-erp-app:latest
+```
+
+### 第 5 步：启动每日定时 AES-256 加密备份容器
+
+```bash
+docker run -d \
+  --name jh-erp-backup \
+  --restart unless-stopped \
+  --network jh_erp_internal \
+  --security-opt no-new-privileges:true \
+  -e TZ=Asia/Shanghai \
+  -e PGHOST=db \
+  -e PGPORT=5432 \
+  -e PGUSER="${POSTGRES_USER}" \
+  -e PGPASSWORD="${POSTGRES_PASSWORD}" \
+  -e PGDATABASE="${POSTGRES_DB}" \
+  -e BACKUP_ENCRYPTION_KEY="${BACKUP_ENCRYPTION_KEY}" \
+  -e BACKUP_ALERT_SECRET="${BACKUP_ALERT_SECRET}" \
+  -e BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}" \
+  -e BACKUP_CRON="${BACKUP_CRON:-0 3 * * *}" \
+  -e RCLONE_REMOTE="${RCLONE_REMOTE:-}" \
+  -v "$(pwd)/backups:/backups" \
+  -v "$(pwd)/backup/rclone.conf:/config/rclone/rclone.conf:ro" \
+  jh-erp-backup:latest
+```
+
+---
+
+## 六、公网 HTTPS 访问配置（v1.37 起）
+
+v1.37 的访问规则：
+
+1. **应用端口（默认 3000）只给局域网 / 组网用，严禁在路由器上端口转发到公网。**
+2. 明文 http 只有来源 IP 在 `HTTP_ALLOWED_CIDRS` 白名单里才能访问；其他来源的 http 请求整站返回 403。
+3. 公网一律走 HTTPS，且**证书放在 NAS 上**，由 NAS 端解密；中转用的 VPS 只转发加密流量，看不到内容。NAS 端转发进应用时带上 `PROXY_SHARED_SECRET`，应用据此认定这是 HTTPS 请求，并给登录 Cookie 加 Secure。
+
+### 方案 A（推荐，NAS 不能跑 Nginx 时）：frpc https2http + VPS 透传
+
+```
+浏览器 ──HTTPS──> VPS:443 (OpenResty stream，按域名原样转发，不解密)
+        ──> frps vhostHTTPSPort ──frp 隧道(TLS)──> NAS 上 frpc（用 NAS 上的证书解密）
+        ──> http://127.0.0.1:3000（附带 X-JH-Proxy-Secret）
+```
+
+**1. NAS：申请证书。** 用 acme.sh 的 DNS 验证（不需要开放 80 端口），例如阿里云 DNS：
+
+```bash
+export Ali_Key="..." Ali_Secret="..."
+acme.sh --issue --dns dns_ali -d erp.yourdomain.com
+acme.sh --install-cert -d erp.yourdomain.com \
+  --fullchain-file /volume1/docker/frpc/certs/fullchain.pem \
+  --key-file       /volume1/docker/frpc/certs/privkey.pem \
+  --reloadcmd      "docker restart frpc"
+```
+
+> frpc 只在启动时读取证书，所以续期后要重启 frpc（上面的 `--reloadcmd` 已处理）。
+
+**2. NAS：frpc.toml**
+
+```toml
+serverAddr = "VPS 公网 IP"
+serverPort = 7000
+auth.token = "与 frps 相同的强随机 token"
+transport.tls.enable = true
+
+[[proxies]]
+name = "jh-erp"
+type = "https"
+customDomains = ["erp.yourdomain.com"]
+
+[proxies.plugin]
+type = "https2http"
+localAddr = "127.0.0.1:3000"
+crtPath = "/certs/fullchain.pem"
+keyPath = "/certs/privkey.pem"
+# 必须与 .env 的 PROXY_SHARED_SECRET 完全一致；frpc 会覆盖客户端自带的同名头，外部无法伪造
+requestHeaders.set.x-jh-proxy-secret = "PROXY_SHARED_SECRET 的值"
+# 不要设置 hostHeaderRewrite，否则系统的 CSRF 同源校验会拦截所有保存操作
+```
+
+**3. VPS：frps.toml**
+
+```toml
+bindPort = 7000
+vhostHTTPSPort = 8443
+auth.token = "与 frpc 相同的强随机 token"
+```
+
+云服务器安全组只放行 443 和 7000，**不要放行 8443**（只给本机 OpenResty 用）。
+
+**4. VPS：OpenResty 用 stream 模块按域名透传（不解密）**
+
+在 `nginx.conf` 顶层（与 `http {}` 同级）加入：
+
+```nginx
+stream {
+    map $ssl_preread_server_name $sni_upstream {
+        erp.yourdomain.com   127.0.0.1:8443;   # 进销存 → frps，原样透传
+        default              127.0.0.1:4443;   # 其他站点 → OpenResty 自己的 https
+    }
+    server {
+        listen 443;
+        listen [::]:443;
+        ssl_preread on;
+        proxy_pass $sni_upstream;
+    }
+}
+```
+
+VPS 上原有的其他 HTTPS 站点把 `listen 443 ssl` 改成 `listen 127.0.0.1:4443 ssl`。注意：这样改后其他站点看到的来源 IP 会变成 127.0.0.1，如需真实 IP 请在 stream 与 http 两侧同时开启 `proxy_protocol`。
+
+**5. NAS：.env**
+
+```ini
+PROXY_SHARED_SECRET=（openssl rand -hex 24 生成，与 frpc 里的一致）
+COOKIE_SECURE=auto
+HTTP_ALLOWED_CIDRS=192.168.1.0/24,100.64.0.0/10   # 改成你实际的局域网 / 组网网段
+```
+
+修改后执行 `docker compose up -d` 重建 app 容器。
+
+**6. 局域网 / 组网访问**：继续用 `http://NAS-IP:3000`，来源 IP 在白名单内即可登录；组网（Tailscale、WireGuard、ZeroTier）隧道本身是加密的。局域网内如果有访客或不可信设备，请把访客 Wi-Fi 与办公网络隔离。**不建议**为局域网配置会让浏览器弹红色警告的自签证书。
+
+**自检清单**
+
+- 公网 `https://erp.yourdomain.com` 能登录；浏览器开发者工具里 `erp_session` Cookie 带 `Secure`。
+- 公网 `http://VPS-IP:8443`、`http://你的公网IP:3000` 均无法访问（前者应被防火墙拦截，后者路由器不应有端口转发）。
+- 用手机 4G 访问 `http://NAS 的公网地址:3000`（如有）应返回 403「请使用 HTTPS 访问」。
+- 容器日志出现 `[ERP][ACCESS] 拒绝明文 http 访问：来源 x.x.x.x` 时，确认该来源是否是自己的内网设备，是则加入白名单。
+
+### 方案 B：在 NAS 本机运行 Caddy / Nginx 终止 TLS
+
+若 NAS 能运行反代，同样把证书放在 NAS 上，并在转发时加上共享密钥头：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-JH-Proxy-Secret "PROXY_SHARED_SECRET 的值";
+    client_max_body_size 30m;
+}
+```
+
+```caddyfile
+erp.yourdomain.com {
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-JH-Proxy-Secret "PROXY_SHARED_SECRET 的值"
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+```
+
+> **不推荐**在 VPS 上的 Nginx/OpenResty 解密后再经 frp 明文转发：那样 VPS 能看到全部业务数据和登录 Cookie。若确实只能这样做，VPS 就必须和 NAS 一样被当作可信设备来加固。
+
+> **说明**：系统内置 CSRF 同源校验，反向代理必须透传原始 `Host`（frpc https2http 默认保持原值，不要设置 hostHeaderRewrite）。
+
+---
+
+## 七、首次登录与初始化
+
+v1.17.1 起不会自动创建业务账号或种子数据。部署完成后访问登录页面，使用一次性超级管理员网页引导自行设置超管账号、至少 10 位强密码并绑定 2FA。首位平台超管创建后，引导永久关闭。随后在独立平台管理界面创建业务主账号，进入新账套后再按需添加员工。
+
+不要查找 `.env` 默认密码；项目不设置、输出或记录任何默认明文账号密码。v2.1.6 可直接承接 v2.1.5 数据（本次无数据库结构变更）；v2.1.5 可直接承接 v2.1.4 数据；v2.1.4 可承接 v2.1.3 数据；v2.1.3 可承接 v2.1.2 数据；v2.1.2 可承接 v2.1.1 数据；v2.1.1 也可承接 v2.1.0 数据；1.x 仍不兼容且不提供就地迁移。需要保留既有数据时，严禁删除或替换数据库、附件、备份目录。
+
+> **员工账号与角色（重要）**：普通员工（STAFF）账号在未分配自定义角色时，默认没有任何列表与功能权限，登录后访问商品、客户、销售等列表会返回 403「权限不足」。请管理员先在账套内创建自定义角色、按需勾选权限，再把角色分配给员工账号，员工才能正常使用。此为默认拒绝的安全策略，与旧版本「未分配角色也可直接查看列表」的行为不同；从旧版本升级后，请逐一检查既有员工账号的角色分配，避免员工突然无法使用。
+
+## 八、日常运维与灾备命令
+
+```bash
+# 更新代码后重建应用容器（Docker Compose 方式，不影响数据库数据）
+docker compose up -d --build --force-recreate app
+
+# 更新代码后重建应用容器（纯 Docker 方式）
+docker build -t jh-erp-app:latest .
+docker rm -f jh-erp-app
+# 再执行第五节「第 4 步」的 docker run 命令即可
+
+# 解除连续输错 5 次触发的 15 分钟防爆破登录锁定
+docker exec jh-erp-db psql -U erp_user -d jh_erp -c "DELETE FROM login_attempts;"
+
+# 手动立即执行一次全库加密并带 HMAC-SHA256 完整性认证的备份（包含所有主账号的 Schema）
+docker exec jh-erp-backup /scripts/backup.sh
+
+# 恢复脚本只接受带 .mac 的认证备份，并拒绝向非空数据库合并或覆盖
+# 请先停止 app，在全新空数据库/隔离实例中恢复、检查后再切换；脚本不会删除现有数据
+docker exec -it jh-erp-backup /scripts/restore.sh /backups/jh_erp_YYYYMMDD_HHMMSS.sql.gz.enc
+# v1.50 起：同一时间戳的附件备份（.uploads.tar.gz.enc）会自动校验并解包到空目录 ./restore-uploads
+# 确认无误后整体替换附件目录；备份容器只读挂载该目录，必须重建/重启以刷新挂载视图：
+# docker compose stop app backup
+# mv uploads uploads.old && mv restore-uploads uploads && mkdir restore-uploads
+# docker compose up -d --force-recreate backup app
+```
+
+
+## 附件上传排障（v1.51.2）
+
+* 上传提示「找不到上传接口（HTTP 404）」：部署的代码缺少 `src/app/api/uploads`。v1.51.1 及更早的 `.dockerignore`（`**/uploads`）和 `.gitignore`（`uploads/`）会把它当成附件目录一起排除；v1.51.2 已改为只排除根目录的 `/uploads`，构建时也会检查该接口是否存在。
+* 上传提示「附件目录没有写入权限」：容器以 root 启动后会自动把 `./uploads` 交给运行用户（uid 1001）再降权运行；如果 NAS 共享目录不允许 chown，请在宿主机执行 `chown -R 1001:1001 ./uploads`。启动日志里出现 `[ERP][ERROR] 附件目录 … 不可写` 也是同一原因。
+* 上传提示「HTTP 413」：文件超过了 frp / 反向代理的请求体上限，需在代理侧调大（应用本身单文件上限 10MB）。
+
+## 单元测试（v1.51.7）
+
+在源码根目录、Docker daemon 可用时运行：
+
+```bash
+docker compose -f docker-compose.test.yml run --build --rm test
+```
+
+该入口使用 Node 24 容器（含 Bash）、锁文件安装依赖并生成 Prisma Client；TypeScript 与 MJS 两批测试都会执行，最后统一汇总结果，任一批失败都会返回非零状态。若需本机运行，先执行 `npm ci` 与 `npx prisma generate`，再运行 `npm run test:unit`。
+
+v1.51.6 另覆盖空数据库缺少有效字段加密密钥时 seed 在访问数据库前拒绝、混合正常/损坏密文的逐字段显式标记、错误标记不泄露原密文且禁止写回，以及损坏 TOTP 密钥时登录拒绝。
+
+v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、不同但长度合规的密钥被拒绝、旧库密文须先验证再绑定、错误密钥失败时不建立绑定或执行 seed 业务写入；并保留严格解密、损坏标记禁止写回和 TOTP 损坏拒绝。生产启动顺序是 schema push → Node app 启动绑定校验 → 可选人工 seed；seed 只读验证绑定，不能成为绑定的首个写入者。
+
+### 真实 HTTP E2E 测试（仅限一次性测试环境）
+
+`scripts/e2e/` 中的套件会通过真实 HTTP API 写入测试账套、商品、单据、库存和资金数据；必须使用可丢弃的测试数据库、隔离的测试备份目录/附件目录，严禁连接生产库。每个脚本头部列出所需账号、服务地址和路径变量；采购退货套件会消耗测试资金账户余额，重复运行前需重置或重新 seed 测试库。双实例套件要求两个同版本 app 实例共享同一临时数据库。若多个套件连续复用同一测试账套，要清理测试产生的 `device_sessions` 和登录锁定/限流记录，或重置测试库；若后续登录因设备数或限流被拒，是安全策略正常生效，不应误判为业务缺陷，也不要通过关闭安全限制绕过。
+
+运行 `e2e-superadmin.mjs` 时，必须在被测 **app 服务端** 启动前设置 `TENANT_BACKUP_CHECK_INTERVAL_MS=30000`（最小合法间隔），不能只给运行 E2E 脚本的 shell 设置；脚本三轮自动备份轮询每轮最多等待约 100 秒。若使用默认 5 分钟间隔，后续轮询可能因等待窗口不足而假失败。
+
+
+## 十、超级管理员：注册邀请码、删除账套验证、账套定时备份（v1.52.0）
+
+### 1. 注册邀请码（有效期 + 次数）
+* 超管控制台「主账号与注册管理」：开启「允许自主注册」后，可勾选「注册时必须填写邀请码」。
+* 「注册邀请码」列表里新建邀请码：可留空自动生成 8 位码，选有效期（永久 / 1、3、7、30、90 天 / 指定截止时间）和可用次数（不限或 N 次）。每注册成功一个账套扣一次，并发注册不会超用；注册失败会退还次数。
+* 邀请码可随时停用、启用、删除；同一 IP 连续输错 10 次邀请码锁定 15 分钟。
+* 升级时，旧版的单一邀请码会自动迁移为一条「不限次数、永久有效」的邀请码，并自动开启「必须邀请码」，注册行为与升级前一致。
+
+### 2. 删除账套
+* 必须输入主账号标识、超级管理员登录密码；超管已开启 2FA 时还要输入动态口令。错误次数与超管登录共用锁定计数。
+* 默认勾选「删除前保留一份最终备份」，删除后仍可在「账套备份与恢复」里把它恢复到一个新建的账套。
+
+### 3. 账套定时全量备份（只有超级管理员可见）
+* 超管控制台「账套备份与恢复」：每个账套单独设置是否开启、备份间隔（6/12/24/48 小时、每周或自定义 1~720 小时）和保留份数（1~100）。超过份数自动删除时间最早的定时备份，循环进行。
+* 内容：该账套数据库里除审计日志、登录锁定以外的全部数据（含员工账号、角色、设置、打印模板）和全部附件。文件用 AES-256-GCM 加密（密钥由 DATA_ENCRYPTION_KEY 派生，换密钥后旧备份无法恢复），附件按文件去重存放。
+* 账套管理员看不到这些备份，也没有任何接口能访问。
+* 账套管理员执行「系统初始化」或「导入 JSON 备份」前，系统会自动另存一份备份；这类备份和手动备份、恢复前备份、删除前备份都**不参与轮换**，只能由超管手动删除。所以账套初始化后反悔，可以找超管恢复。
+* 恢复：可恢复到原账套，也可恢复到另一个账套（例如原账套已删除时先新建一个）。恢复需要超管密码（+2FA），恢复前自动另存一份当前数据，恢复后该账套所有人需要重新登录；审计日志保留不动。
+* 存放位置：容器内 `/app/tenant-backups`，对应宿主机 `./tenant-backups`（docker-compose 已挂载，入口脚本自动授权给运行用户；若 NAS 不允许 chown，执行 `chown -R 1001:1001 ./tenant-backups`）。该目录不可写时，账套初始化/导入会被拒绝，以免没有备份就清空数据。
+* 这个目录与原有的整库异地备份（backup 容器）是两套机制；如需把账套备份也同步到异地，可把 `./tenant-backups` 加入你的 NAS 备份或 rclone 同步。
+* 定时检查每 5 分钟一次（`TENANT_BACKUP_CHECK_INTERVAL_MS` 可调，最小 30 秒）；`TENANT_BACKUP_SCHEDULER=off` 可关闭定时任务。停用的账套暂停定时备份。
+
+
+## 十一、2.1.4 部署与升级说明
+
+* v2.1.4 使用 Next.js 16、Prisma 7 与 PostgreSQL 18。本版本不改数据库结构或商品 API 契约；从 v2.1.3 升级时保留既有项目目录、`.env`、数据库与附件，只更新应用代码/镜像并按既有 Compose 项目重建 app。**不要清理或覆盖持久化目录。**从 1.x 升级仍不受支持。
+* 本版本对齐官方 E2E 商品创建用例与既有主单位必填契约，新增真实 React 表单回归，并确保源码 ZIP 排除 v2.0.0 以下测试报告；不改变 Excel 导入的“件”默认行为或已有商品更新逻辑。
+* 仅首次部署时，在全新、独立的项目目录初始化：`mkdir -p data/pg18 uploads backups restore-uploads tenant-backups`，然后按本指南配置 `.env` 并运行 `docker compose up -d --build`。不要对已有项目执行清理或覆盖命令。
+* 数据库卷为 `./data/pg18:/var/lib/postgresql`（PostgreSQL 18 官方镜像的数据目录要求）；数据库 5432 仅在 Compose 内部网络开放。
+* 默认 `PG_CONNECTION_BUDGET=40` 是单个 app 进程的总物理连接上限，不是整个数据库集群的上限。预算为 2 时 public 池与每个租户池各最多 1 条连接，避免低预算下列表并行查询等待无法取得的第二个租户 socket。多实例部署时须合并所有 app 预算，并为 PostgreSQL 备份、管理及其他客户端预留连接；不要把每个实例都设到数据库的 `max_connections`。
+* `PG_CONNECTION_WAIT_TIMEOUT_MS=15000` 为 FIFO 许可等待者的默认上限，可配置为 100–19999ms；超时/取消分别返回 `PG_CONNECTION_BUDGET_TIMEOUT` / `PG_CONNECTION_BUDGET_CANCELLED`，等待者会从队列移除，许可仅在持有连接关闭后归还。
+* 本地开发：`npm ci` 后先 `npx prisma generate`（构建和单测脚本会自动执行）；类型检查 `npm run typecheck`（TypeScript 7）。
+
+## 十二、2.1.5 部署与升级说明
+* v2.1.5 不改数据库结构、加密密钥格式、商品筛选语义或设备登录策略；从 v2.1.4 升级只需替换应用源码/镜像并按既有 Compose 项目重建 app，保留 `.env`、数据库、附件与备份目录。
+* 商品结构化文本筛选复用每个账套进程内的解密检索缓存，将匹配商品 ID 与 `isActive`、库存/价格等数据库条件组合后再分页/计数。名称、货号、条码、规格、类别、供应商、品牌、重量、产地和税收分类编码继续使用原有大小写不敏感“包含”匹配；多规格货号、条码、规格和税收分类编码也继续参与匹配。
+* 为避免过长 `IN` 列表，结构化筛选命中超过 20,000 个商品时仍走原来的加密兼容筛选路径，结果不截断。首次访问账套或进程重启后的缓存冷加载开销仍存在；热缓存查询会先核对索引指纹并增量刷新。
+* 电脑/移动端在线会话上限仍按账套内设备类型计数，默认 5/10；不按设备指纹自动合并或踢出会话。该版本没有为交班场景放宽限制，管理员强制撤销会话的既有流程保持不变。
+
+## 十三、2.1.7 部署与升级说明
+
+* v2.1.7 不改数据库结构、加密密钥格式或服务器业务 API；从 v2.1.6 升级只需替换应用源码/镜像并按既有 Compose 项目重建 app，保留 `.env`、数据库、附件与备份目录。
+* Windows 客户端服务器地址页新增“退出客户端”按钮，地址提示与系统菜单统一使用通用服务器文案，不再限定特定 NAS 品牌。
+* 打印设置新增按 A4、针式连续纸、小票和商品标签纸型分配本机打印机；配置通过受信任 Electron IPC 保存在当前 Windows 客户端。打印弹窗按活动模板自动选机，并仍允许本次打印手动改选；普通浏览器继续使用系统打印对话框。
+* 移除打印模板管理器顶部重复的全局导入按钮，每种单据类型的行内导入入口保留。Windows 客户端包版本由 1.2.1 升至 1.2.2；在 Windows 电脑运行 `desktop/打包Windows安装包.bat` 可生成新版安装版与绿色免安装版。此版本的真实 Windows 安装/启动和物理打印机出纸仍需在目标 Windows 设备验证。
+
+
+## 十四、2.1.8 离线登录地点部署与升级说明
+
+* v2.1.8 不改数据库结构、加密密钥格式或登录接口契约；从 v2.1.7 升级保留现有 `.env`、数据库、附件与备份目录，只更新应用源码/镜像。Compose 从宿主机 `./geoip` 只读挂载到 `IP2REGION_DB_DIR`（默认 `/app/geoip`）。
+* 如需登录成功/锁定失败通知显示地点，从 [ip2region 官方 data 目录](https://github.com/lionsoul2014/ip2region/tree/master/data) 下载 `ip2region_v4.xdb` 与 `ip2region_v6.xdb`，放在项目根目录 `geoip/`。示例命令见本指南第一节。该目录已加入 `.gitignore`、`.dockerignore` 和源码打包排除规则，数据库不会进入源码 ZIP 或 Docker 构建上下文。
+* 查询仅在本机运行，使用访问守卫生成的可信客户端 IP；不再读取请求内的 Cloudflare/Vercel 地点头。IPv4 与 IPv6 分别使用对应数据库。私网/保留 IP、数据库缺失、版本不匹配或无匹配时会返回清楚的“未定位”提示，不影响认证结果。纯 Docker 部署需传入 `-e IP2REGION_DB_DIR="${IP2REGION_DB_DIR:-/app/geoip}" -v "$(pwd)/geoip:${IP2REGION_DB_DIR:-/app/geoip}:ro"`。
+* ip2region 数据不定期更新，官方未承诺位置准确度或更新时间 SLA；VPN、运营商地址分配及数据更新会影响结果，位置仅作登录提醒参考。仓库软件许可证不应被推断为原始 IP 数据的再分发许可。
+
+## 十五、2.1.9 单据价格提示、日志地点与 GeoIP 权限修复
+
+* 从 v2.1.8 升级时保留 `.env`、数据库、附件与备份；应用 schema 同步会为 `SystemSetting` 添加 nullable `salesPriceHintFields` 字段，旧设置自动继续显示全部原有价格提示。升级不会删除现有数据。
+* `设置 → 单据设置` 可选择销售开单价格提示项目；员工即使管理员选择显示进货价，也不会看到该项。日志来源 IP 下的地点与登录通知采用同一套本地中文名称转换，不发送 IP 到外部服务。
+* Windows 客户端从“系统 → 切换服务器地址”误入配置页时，可选择“返回系统继续开单”，回到此前保存的地址；不会覆盖本机已保存服务器。
+* GeoIP 数据仍需自行放入项目根目录 `geoip/`，不随源码包或镜像分发。Compose 自动执行 `geoip-init`；纯 Docker 请先执行第四节 BusyBox 命令。目录 `755`、xdb 文件 `644`，应用挂载只读；不得使用 `chmod 777`。
+
+## 十六、2.1.10 SMTP 邮件通知部署与升级说明
+
+* 从 v2.1.9 升级时保留 `.env`、数据库、附件与备份；应用标准 schema 同步会为平台设置及每个账套的设置表添加邮件字段，无需手工数据库迁移，也不会删除既有业务数据。
+* 平台超级管理员在平台通知中心独立配置平台通知 SMTP；每个账套管理员在账套通知中心配置该账套的 SMTP、发件地址和收件地址。平台配置只负责平台事件，各账套配置只负责本账套事件，配置与密码不跨范围共享。
+* 邮件渠道仅用于发送通知：按启用的事件、严重程度和消息模板投递纯文本邮件。非隐式 TLS 连接要求服务器协商 STARTTLS；账号密码以应用层透明加密保存，读取配置时不回显密码。测试按钮会实际投递一封测试邮件到所配收件地址。
+* 如果邮件服务要求授权码而非邮箱登录密码，请在 SMTP 密码栏填写服务商提供的 SMTP 授权凭据。是否需要开启 SSL/TLS、使用哪个端口和 SMTP 主机，请以邮件服务商提供的发信设置为准。
+* 本地开发与验证：`npm ci` 后执行 `npm run db:generate`、`npm run test:unit`、`npm run typecheck`、`npm run lint` 和 `npm run build`。
+
+
+## 十七、2.1.11 销售单与打印、GeoIP 部署调整
+
+* 从 v2.1.10 升级不改数据库结构、加密字段或登录接口契约；保留现有 `.env`、数据库、附件、GeoIP 外置数据和备份目录，仅更新应用源码/镜像。
+* 新建销售单切换客户后，已输入商品的客户历史价提示按当前客户、商品与规格刷新；旧客户的搜索/查价响应会被取消或丢弃。离开零售客户时，仅清除仍保持系统自动来源的零售全收金额；若用户手动输入或更改实收，则保留。
+* 打印模板未勾选“固定每页行数”时，应用测量实际表格高度并将普通页脚与明细表保持原有间距；页码/页数脚注不移动，固定行数模板不改变。二等分纸设为 `241×140mm`；Electron 仍用微米单位 `pageSize` 与 `landscape:false`，未加入 `@page size` 以避免驱动自动旋转。
+* GeoIP `.xdb` 不随源码发布包或镜像分发，`geoip/` 仍只读挂载。新版移除 `geoip-init` 服务和 app 启动依赖；若启用离线定位，请按本指南第一节通过 NAS SSH 将目录及 `.xdb` 归属 UID/GID `1001:1001`，目录权限 `750`、文件权限 `640`，禁止 `chmod 777`。本版不包含移动端兼容改动。
+
+## 十八、2.1.14 iOS / iPadOS 客户端
+* App 使用 Capacitor 9 与 WKWebView；UI 和静态资源构建后内置在 App，服务器只提供 API。首次打开填写自建服务器地址，可测试连通并随时切换；服务器必须部署在根路径。公网使用有效 HTTPS；局域网 HTTP 仍受 iOS ATS 与服务器 `HTTP_ALLOWED_CIDRS` 约束。
+* 登录、敏感操作令牌存放在 iOS Keychain；精确 `Origin`、`X-JH-Client`、User-Agent 标记、CORS 预检和 Bearer 校验用于跨域接入及客户端类别识别。上述标记不是不可伪造的硬件证明，能自定义 HTTP 请求头的非浏览器客户端可以伪装设备类别；所有业务 API 仍要求有效会话令牌并执行服务端权限校验。iPhone 和 iPad App 都按「手机/平板」计数；浏览器、PWA、Windows 客户端行为不变。摄像头扫码、系统分享和 AirPrint 均通过 iOS 原生桥接。
+* GitHub Actions 工作流 `.github/workflows/ios.yml` 在 macOS runner 上先运行 `npm run build:mobile-ui`，再执行 `npx cap sync ios` 并构建未签名 IPA。推送与根目录和 `mobile/package.json` 版本一致的 `v<版本>` 标签后，IPA 会发布到GitHub Releases；手动运行工作流只保留 Actions 构建产物。未签名 IPA 不能直接安装或提交 TestFlight/App Store。
+* 服务器部署不需要新增环境变量、数据库 schema 或 Compose 参数；从旧版服务器升级至 v2.1.14 才能使用本版 App 的移动认证和跨域 API。当前构建机是 Linux，无法运行 Xcode/iOS 真机验收；扫码、系统分享、AirPrint 仍需 GitHub macOS 构建后在 iPhone/iPad 上实测。
+* 详细功能和使用限制见 [`mobile/README-移动端.md`](mobile/README-移动端.md)。

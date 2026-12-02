@@ -1,0 +1,105 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAdmin } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { round2 } from '@/lib/money';
+
+/**
+ * POST /api/customers/recalc-debt
+ * 按期初欠款单 + 有效销售单/退货单 − 未核销收款重新精确校准所有客户的累计欠款（清除没有单据支撑的欠款）
+ */
+export async function POST(req: NextRequest) {
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  // v1.37：?dryRun=1 只预览会被改动的客户（含改动前后金额），不写库
+  const dryRun = req.nextUrl.searchParams.get('dryRun') === '1';
+
+  const result = await prisma.$transaction(async (tx) => {
+    // v1.37：先算出每个客户的「单据口径」欠款 = 期初欠款单 + 有效销售/退货未收 − 未核销到单据的客户收款
+    const computed = await tx.$queryRaw<Array<{ id: string; current_debt: number; target_debt: number }>>`
+      SELECT c.id, c.debt_balance::float8 AS current_debt, (
+        COALESCE((SELECT o.amount FROM customer_opening_debts o WHERE o.customer_id = c.id), 0)
+        + COALESCE((
+          SELECT ROUND(SUM(
+            CASE
+              WHEN s.order_type = 'SALE' THEN s.unpaid_amount
+              WHEN s.order_type = 'RETURN' THEN -s.unpaid_amount
+              ELSE 0
+            END
+          )::numeric, 2)
+          FROM sales_orders s
+          WHERE s.customer_id = c.id
+            AND s.status = 'COMPLETED'
+            AND s.order_type IN ('SALE', 'RETURN')
+        ), 0)
+        - COALESCE((
+          SELECT ROUND(SUM(GREATEST(0, f.amount + COALESCE(f.discount_amount, 0) - COALESCE((
+            SELECT SUM(a.amount) FROM payment_allocations a WHERE a.fund_flow_id = f.id
+          ), 0)))::numeric, 2)
+          FROM fund_flows f
+          WHERE f.customer_id = c.id
+            AND f.flow_type = 'CUSTOMER_RECEIPT'
+            AND f.status <> 'VOIDED'
+        ), 0)
+      )::float8 AS target_debt
+      FROM customers c
+      FOR UPDATE OF c
+    `;
+    const changes = computed
+      .map((row) => ({ id: row.id, before: round2(Number(row.current_debt)), after: round2(Number(row.target_debt)) }))
+      .filter((row) => Math.abs(row.before - row.after) > 0.004);
+
+    if (dryRun) {
+      return { dryRun: true as const, changes };
+    }
+
+    if (changes.length > 0) {
+      await tx.$executeRaw`
+        UPDATE customers c SET debt_balance = v.after
+        FROM unnest(${changes.map((c) => c.id)}::text[], ${changes.map((c) => c.after)}::numeric[]) AS v(id, after)
+        WHERE c.id = v.id
+      `;
+    }
+    const updatedRows = changes.length;
+
+    const totalAgg = await tx.customer.aggregate({
+      where: { isActive: true, debtBalance: { gt: 0 } },
+      _sum: { debtBalance: true },
+      _count: { id: true },
+    });
+
+    await writeAuditLog(
+      {
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'CUSTOMER_DEBT_RECALC',
+        entityType: 'Customer',
+        ipAddress: getClientIp(req),
+        summary: `按数据库实际有效单据重算全部客户累计欠款（更新 ${updatedRows} 家，当前有效欠款总额 ¥${Number(totalAgg._sum.debtBalance ?? 0).toFixed(2)}）`,
+      },
+      tx
+    );
+
+    return {
+      dryRun: false as const,
+      changes,
+      updatedCount: Number(updatedRows),
+      totalDebt: Number(totalAgg._sum.debtBalance ?? 0),
+      debtorCount: totalAgg._count.id,
+    };
+  });
+
+  if (result.dryRun) {
+    const names = await prisma.customer.findMany({ where: { id: { in: result.changes.slice(0, 200).map((c) => c.id) } }, select: { id: true, name: true } });
+    const nameMap = new Map(names.map((n) => [n.id, n.name]));
+    return NextResponse.json({
+      dryRun: true,
+      changedCount: result.changes.length,
+      changes: result.changes.slice(0, 200).map((c) => ({ ...c, name: nameMap.get(c.id) || '', delta: round2(c.after - c.before) })),
+    });
+  }
+  const { changes: _changes, ...rest } = result;
+  void _changes;
+  return NextResponse.json(rest);
+}

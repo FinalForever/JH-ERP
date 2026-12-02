@@ -1,0 +1,794 @@
+'use client';
+
+import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { useCallback, useEffect, useState } from 'react';
+import { Plus, ShieldCheck, Users, X, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { CurrentUser } from '@/lib/types';
+import {
+  PERMISSION_MODULES,
+  SENSITIVE_PERMISSIONS,
+  buildPermissionMap,
+} from '@/lib/permissions';
+
+interface ManagedUser {
+  id: string;
+  username: string;
+  name: string;
+  phone?: string | null;
+  email?: string | null;
+  role: 'ADMIN' | 'STAFF';
+  roleLabel?: string | null;
+  customRoleId?: string | null;
+  isActive: boolean;
+  totpEnabled: boolean;
+}
+
+interface RoleItem {
+  id: string;
+  name: string;
+  description: string;
+  isSystem: boolean;
+  baseRole: 'ADMIN' | 'STAFF';
+  permissions: Record<string, boolean>;
+  userCount: number;
+}
+
+interface RolePermissionsManagerProps {
+  currentUser: CurrentUser;
+  onCurrentUserUpdated?: (patch: Partial<CurrentUser>) => void;
+}
+
+export function RolePermissionsManager({
+  currentUser,
+  onCurrentUserUpdated,
+}: RolePermissionsManagerProps) {
+  const [tab, setTab] = useState<'users' | 'roles'>('users');
+  const [users, setUsers] = useState<ManagedUser[]>([]);
+  const [roles, setRoles] = useState<RoleItem[]>([]);
+  const [notice, setNotice] = useState('');
+
+  // 新增/编辑用户弹窗
+  const [userModal, setUserModal] = useState<{
+    mode: 'create' | 'edit';
+    id?: string;
+    username: string;
+    name: string;
+    phone: string;
+    email: string;
+    password: string;
+    customRoleId: string;
+    role: 'ADMIN' | 'STAFF';
+  } | null>(null);
+
+  // 编辑/新增角色权限矩阵状态（对标图 35 & 36）
+  const [editingRole, setEditingRole] = useState<{
+    id?: string;
+    name: string;
+    description: string;
+    isSystem: boolean;
+    baseRole: 'ADMIN' | 'STAFF';
+    permissions: Record<string, boolean>;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const loadAll = useCallback(async () => {
+    const [uRes, rRes] = await Promise.all([
+      fetch('/api/users'),
+      fetch('/api/roles'),
+    ]);
+    const uData = await uRes.json().catch(() => ({}));
+    const rData = await rRes.json().catch(() => ({}));
+    if (Array.isArray(uData.items)) setUsers(uData.items);
+    if (Array.isArray(rData.items)) setRoles(rData.items);
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  function flash(msg: string) {
+    setNotice(msg);
+    setTimeout(() => setNotice(''), 2500);
+  }
+
+  function openCreateUser() {
+    const defaultStaffRole = roles.find((r) => r.name === '销售') || roles.find((r) => r.baseRole === 'STAFF');
+    setUserModal({
+      mode: 'create',
+      username: '',
+      name: '',
+      phone: '',
+      email: '',
+      password: '',
+      customRoleId: defaultStaffRole?.id || '',
+      role: 'STAFF',
+    });
+  }
+
+  function openEditUser(u: ManagedUser) {
+    setUserModal({
+      mode: 'edit',
+      id: u.id,
+      username: u.username,
+      name: u.name,
+      phone: u.phone || '',
+      email: u.email || '',
+      password: '',
+      customRoleId: u.customRoleId || '',
+      role: u.role,
+    });
+  }
+
+  async function handleSaveUser(e: React.FormEvent) {
+    e.preventDefault();
+    if (!userModal) return;
+    setSaving(true);
+    try {
+      const selectedRole = roles.find((r) => r.id === userModal.customRoleId);
+      if (userModal.mode === 'create') {
+        const res = await fetch('/api/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: userModal.username.trim(),
+            name: userModal.name.trim(),
+            phone: userModal.phone.trim() || null,
+            email: userModal.email.trim() || null,
+            password: userModal.password,
+            customRoleId: userModal.customRoleId || null,
+            role: selectedRole?.baseRole || userModal.role,
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok) {
+          appAlert(d.error || '创建用户失败');
+          return;
+        }
+        flash(`已新增用户 ${userModal.username.trim()}`);
+      } else {
+        const payload: Record<string, unknown> = {
+          id: userModal.id,
+          name: userModal.name.trim(),
+          phone: userModal.phone.trim() || null,
+          email: userModal.email.trim() || null,
+          customRoleId: userModal.customRoleId || null,
+          role: selectedRole?.baseRole || userModal.role,
+          roleLabel: selectedRole?.name || null,
+        };
+        if (userModal.password.trim()) {
+          payload.newPassword = userModal.password.trim();
+        }
+        const res = await fetch('/api/users', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const d = await res.json();
+        if (!res.ok) {
+          appAlert(d.error || '保存用户失败');
+          return;
+        }
+        if (userModal.id === currentUser.id && onCurrentUserUpdated) {
+          onCurrentUserUpdated({ name: d.user.name, roleLabel: d.user.roleLabel });
+        }
+        flash(`已更新用户 ${userModal.username}`);
+      }
+      setUserModal(null);
+      await loadAll();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleUserActive(u: ManagedUser) {
+    const res = await fetch('/api/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: u.id, isActive: !u.isActive }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      appAlert(d.error || '操作失败');
+      return;
+    }
+    await loadAll();
+  }
+
+  async function deleteUser(u: ManagedUser) {
+    if (!(await appConfirm(`确定要删除用户「${u.name} (${u.username})」吗？删除后该账号将无法登录。`))) return;
+    const res = await fetch(`/api/users?id=${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) {
+      appAlert(d.error || '删除失败');
+      return;
+    }
+    flash(`已删除用户 ${u.username}`);
+    await loadAll();
+  }
+
+  function setPermsBatch(keys: string[], checked: boolean) {
+    setEditingRole((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev.permissions };
+      for (const k of keys) next[k] = checked;
+      return { ...prev, permissions: next };
+    });
+  }
+
+  async function handleSaveRole() {
+    if (!editingRole) return;
+    if (!editingRole.name.trim()) {
+      appAlert('请输入角色名称');
+      return;
+    }
+    setSaving(true);
+    try {
+      const isNew = !editingRole.id;
+      const res = await fetch('/api/roles', {
+        method: isNew ? 'POST' : 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(editingRole.id ? { id: editingRole.id } : {}),
+          name: editingRole.name.trim(),
+          description: editingRole.description.trim(),
+          baseRole: editingRole.baseRole,
+          permissions: editingRole.permissions,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) {
+        appAlert(d.error || '保存角色失败');
+        return;
+      }
+      flash(`角色「${editingRole.name.trim()}」权限已保存`);
+      setEditingRole(null);
+      await loadAll();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDeleteRole(r: RoleItem) {
+    if (!(await appConfirm(`确定要删除自定义角色「${r.name}」吗？`))) return;
+    const res = await fetch(`/api/roles?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) {
+      appAlert(d.error || '删除失败');
+      return;
+    }
+    flash(`已删除角色「${r.name}」`);
+    await loadAll();
+  }
+
+  // 若正在编辑/新增角色，展示完整三段式权限矩阵（对标图 35 & 36）
+  if (editingRole) {
+    const isBuiltInAdmin = editingRole.isSystem && editingRole.baseRole === 'ADMIN';
+    return (
+      <div className="space-y-5">
+        <div className="flex items-center justify-between border-b pb-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEditingRole(null)}
+              className="px-2.5 py-1 border rounded-sm text-slate-600 hover:bg-slate-50 flex items-center gap-1"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> 返回角色列表
+            </button>
+            <h3 className="text-sm font-bold text-slate-800">
+              {editingRole.id ? `编辑角色权限：${editingRole.name}` : '新增自定义角色'}
+            </h3>
+          </div>
+          {!isBuiltInAdmin && (
+            <div className="space-x-3 text-brand-600">
+              <button
+                type="button"
+                onClick={() => setEditingRole({ ...editingRole, permissions: buildPermissionMap(true) })}
+                className="hover:underline"
+              >
+                全部勾选
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingRole({ ...editingRole, permissions: buildPermissionMap(false) })}
+                className="hover:underline"
+              >
+                全部取消
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 1. 基本信息 */}
+        <section className="space-y-3 max-w-xl">
+          <div className="font-semibold text-slate-800">基本信息</div>
+          <label className="flex items-center gap-3">
+            <span className="w-20 text-right text-slate-600 shrink-0">角色名称 *</span>
+            <input
+              disabled={isBuiltInAdmin}
+              value={editingRole.name}
+              onChange={(e) => setEditingRole({ ...editingRole, name: e.target.value })}
+              placeholder="如：销售、仓管、财务、店长"
+              className="flex-1 h-8 px-2.5 border border-slate-300 rounded-sm disabled:bg-slate-100"
+            />
+          </label>
+          <label className="flex items-start gap-3">
+            <span className="w-20 text-right text-slate-600 shrink-0 pt-1">角色描述</span>
+            <textarea
+              rows={2}
+              value={editingRole.description}
+              onChange={(e) => setEditingRole({ ...editingRole, description: e.target.value })}
+              placeholder="说明该角色的职责与权限范围"
+              className="flex-1 p-2 border border-slate-300 rounded-sm"
+            />
+          </label>
+          {isBuiltInAdmin && (
+            <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-sm px-3 py-1.5">
+              内置「管理员」默认拥有全系统最高权限，防止误操作导致管理员失去后台管理能力。
+            </div>
+          )}
+        </section>
+
+        {/* 2. 功能权限矩阵（一级 / 二级 / 功能 三级联动） */}
+        <section className="space-y-2">
+          <div className="font-semibold text-slate-800">功能权限</div>
+          <div className="border border-slate-200 rounded-sm overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead className="bg-slate-50 text-slate-600 border-b">
+                <tr>
+                  <th className="py-2 px-3 text-left w-28 border-r">一级模块</th>
+                  <th className="py-2 px-3 text-left w-36 border-r">二级菜单</th>
+                  <th className="py-2 px-3 text-left">功能操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {PERMISSION_MODULES.map((mod) => {
+                  const modKeys = mod.subModules.flatMap((s) => s.actions.map((a) => a.key));
+                  const modAllChecked = modKeys.every((k) => Boolean(editingRole.permissions[k]));
+                  return mod.subModules.map((sub, subIdx) => {
+                    const subKeys = sub.actions.map((a) => a.key);
+                    const subAllChecked = subKeys.every((k) => Boolean(editingRole.permissions[k]));
+                    return (
+                      <tr key={sub.key} className="hover:bg-slate-50/50">
+                        {subIdx === 0 && (
+                          <td
+                            rowSpan={mod.subModules.length}
+                            className="py-2.5 px-3 border-r align-middle bg-slate-50/40 font-medium text-slate-700"
+                          >
+                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                disabled={isBuiltInAdmin}
+                                checked={modAllChecked}
+                                onChange={(e) => setPermsBatch(modKeys, e.target.checked)}
+                                className="accent-brand-500"
+                              />
+                              <span>{mod.label}</span>
+                            </label>
+                          </td>
+                        )}
+                        <td className="py-2.5 px-3 border-r text-slate-700">
+                          <label className="inline-flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              disabled={isBuiltInAdmin}
+                              checked={subAllChecked}
+                              onChange={(e) => setPermsBatch(subKeys, e.target.checked)}
+                              className="accent-brand-500"
+                            />
+                            <span>{sub.label}</span>
+                          </label>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex flex-wrap gap-x-5 gap-y-1.5">
+                            {sub.actions.map((act) => (
+                              <label key={act.key} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                                <input
+                                  type="checkbox"
+                                  disabled={isBuiltInAdmin}
+                                  checked={Boolean(editingRole.permissions[act.key])}
+                                  onChange={(e) => setPermsBatch([act.key], e.target.checked)}
+                                  className="accent-brand-500"
+                                />
+                                <span>{act.label}</span>
+                              </label>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  });
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* 3. 敏感数据权限（对标图 35 & 36 底部） */}
+        <section className="space-y-2">
+          <div className="font-semibold text-slate-800">敏感数据权限</div>
+          <div className="border border-slate-200 rounded-sm overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <tbody className="divide-y divide-slate-200">
+                {SENSITIVE_PERMISSIONS.map((grp) => {
+                  const grpKeys = grp.actions.map((a) => a.key);
+                  const grpAllChecked = grpKeys.every((k) => Boolean(editingRole.permissions[k]));
+                  return (
+                    <tr key={grp.key} className="hover:bg-slate-50/50">
+                      <td className="py-2.5 px-3 w-36 border-r bg-slate-50/40 font-medium text-slate-700">
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            disabled={isBuiltInAdmin}
+                            checked={grpAllChecked}
+                            onChange={(e) => setPermsBatch(grpKeys, e.target.checked)}
+                            className="accent-brand-500"
+                          />
+                          <span>{grp.label}</span>
+                        </label>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap gap-x-6 gap-y-1.5">
+                          {grp.actions.map((act) => (
+                            <label key={act.key} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                              <input
+                                type="checkbox"
+                                disabled={isBuiltInAdmin}
+                                checked={Boolean(editingRole.permissions[act.key])}
+                                onChange={(e) => setPermsBatch([act.key], e.target.checked)}
+                                className="accent-brand-500"
+                              />
+                              <span>{act.label}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <div className="flex justify-center gap-3 pt-3 border-t">
+          <button
+            type="button"
+            onClick={() => setEditingRole(null)}
+            className="px-6 py-1.5 border border-slate-300 rounded-sm text-slate-600 hover:bg-slate-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSaveRole}
+            className="px-7 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50"
+          >
+            {saving ? '保存中...' : '保存角色权限'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* 顶部子标签：用户 / 角色权限（对标图 34） */}
+      <div className="flex items-center justify-between border-b border-slate-200">
+        <div className="flex items-center gap-6">
+          <button
+            type="button"
+            onClick={() => setTab('users')}
+            className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
+              tab === 'users'
+                ? 'border-brand-500 text-brand-600'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <Users className="w-4 h-4" /> 用户管理 ({users.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('roles')}
+            className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
+              tab === 'roles'
+                ? 'border-brand-500 text-brand-600'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" /> 角色权限 ({roles.length})
+          </button>
+        </div>
+
+        {notice && (
+          <span className="text-emerald-600 flex items-center gap-1 text-xs pb-2">
+            <CheckCircle2 className="w-3.5 h-3.5" /> {notice}
+          </span>
+        )}
+      </div>
+
+      {/* Tab 1：用户管理（对标图 34） */}
+      {tab === 'users' && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={openCreateUser}
+              className="px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新增用户
+            </button>
+            <span className="text-[11px] text-slate-400">
+              子用户使用「主账号/邮箱 + 登录账号（如 staff1）+ 密码」三行登录
+            </span>
+          </div>
+
+          <div className="border border-slate-200 rounded-sm overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[#f2f5f9] text-slate-600 border-b">
+                <tr>
+                  <th className="py-2.5 px-3">姓名</th>
+                  <th className="py-2.5 px-3">登录用户名</th>
+                  <th className="py-2.5 px-3">手机号</th>
+                  <th className="py-2.5 px-3">角色</th>
+                  <th className="py-2.5 px-3">状态</th>
+                  <th className="py-2.5 px-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => {
+                  const isSelf = u.id === currentUser.id;
+                  const boundRole = roles.find((r) => r.id === u.customRoleId);
+                  return (
+                    <tr key={u.id} className={!u.isActive ? 'text-slate-400 bg-slate-50/40' : 'hover:bg-slate-50'}>
+                      <td className="py-2.5 px-3 font-medium">
+                        <span>{u.name}</span>
+                        {isSelf && (
+                          <span className="ml-1.5 px-1.5 py-0.5 text-[10px] border border-red-400 text-red-500 rounded-sm bg-red-50">
+                            当前
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono">{u.username}</td>
+                      <td className="py-2.5 px-3 font-mono">{u.phone || '-'}</td>
+                      <td className="py-2.5 px-3">
+                        {boundRole?.name || u.roleLabel || (u.role === 'ADMIN' ? '管理员' : '销售')}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {u.isActive ? (
+                          <span className="text-emerald-600">启用中</span>
+                        ) : (
+                          <span className="text-slate-400">已停用</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right space-x-3 whitespace-nowrap">
+                        <button type="button" onClick={() => openEditUser(u)} className="text-brand-600 hover:underline">
+                          修改
+                        </button>
+                        {!isSelf && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => toggleUserActive(u)}
+                              className="text-brand-600 hover:underline"
+                            >
+                              {u.isActive ? '停用' : '启用'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteUser(u)}
+                              className="text-red-500 hover:underline"
+                            >
+                              删除
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2：角色权限列表 */}
+      {tab === 'roles' && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() =>
+                setEditingRole({
+                  name: '',
+                  description: '',
+                  isSystem: false,
+                  baseRole: 'STAFF',
+                  permissions: buildPermissionMap(false),
+                })
+              }
+              className="px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新增角色
+            </button>
+            <span className="text-[11px] text-slate-400">
+              管理员可编辑任意角色的模块可见范围、功能操作与敏感数据权限
+            </span>
+          </div>
+
+          <div className="border border-slate-200 rounded-sm overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[#f2f5f9] text-slate-600 border-b">
+                <tr>
+                  <th className="py-2.5 px-3 w-32">角色名称</th>
+                  <th className="py-2.5 px-3">角色描述</th>
+                  <th className="py-2.5 px-3 w-24 text-center">已分配人数</th>
+                  <th className="py-2.5 px-3 w-36 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {roles.map((r) => (
+                  <tr key={r.id} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-3 font-semibold text-slate-800">
+                      {r.name}
+                      {r.isSystem && (
+                        <span className="ml-1.5 px-1.5 py-0.5 text-[10px] bg-slate-100 text-slate-500 rounded-sm font-normal">
+                          内置
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-600">{r.description || '-'}</td>
+                    <td className="py-2.5 px-3 text-center font-mono">{r.userCount}</td>
+                    <td className="py-2.5 px-3 text-right space-x-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingRole({
+                            id: r.id,
+                            name: r.name,
+                            description: r.description,
+                            isSystem: r.isSystem,
+                            baseRole: r.baseRole,
+                            permissions: { ...buildPermissionMap(false), ...r.permissions },
+                          })
+                        }
+                        className="text-brand-600 hover:underline font-medium"
+                      >
+                        编辑权限
+                      </button>
+                      {!r.isSystem && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRole(r)}
+                          className="text-red-500 hover:underline"
+                        >
+                          删除
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 新增 / 修改用户弹窗 */}
+      {userModal && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveUser}
+            className="bg-white rounded-lg shadow-2xl w-full max-w-md overflow-hidden text-xs"
+          >
+            <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
+              <span className="font-semibold text-sm">
+                {userModal.mode === 'create' ? '新增子用户' : `修改用户 (${userModal.username})`}
+              </span>
+              <button type="button" onClick={() => setUserModal(null)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <label className="block space-y-1">
+                <span className="text-slate-600">登录用户名（登录第 2 行，如 staff1、staff2）*</span>
+                <input
+                  required
+                  disabled={userModal.mode === 'edit'}
+                  value={userModal.username}
+                  onChange={(e) => setUserModal({ ...userModal, username: e.target.value })}
+                  placeholder="例如：staff1"
+                  className="w-full h-8 px-2.5 border rounded-sm font-mono disabled:bg-slate-100"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-slate-600">员工姓名 *</span>
+                <input
+                  required
+                  value={userModal.name}
+                  onChange={(e) => setUserModal({ ...userModal, name: e.target.value })}
+                  placeholder="例如：小王 / 销售1号"
+                  className="w-full h-8 px-2.5 border rounded-sm"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block space-y-1">
+                  <span className="text-slate-600">手机号</span>
+                  <input
+                    value={userModal.phone}
+                    onChange={(e) => setUserModal({ ...userModal, phone: e.target.value })}
+                    placeholder="选填"
+                    className="w-full h-8 px-2.5 border rounded-sm font-mono"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-slate-600">绑定邮箱（可用于登录第 1 行）</span>
+                  <input
+                    type="email"
+                    value={userModal.email}
+                    onChange={(e) => setUserModal({ ...userModal, email: e.target.value })}
+                    placeholder="选填"
+                    className="w-full h-8 px-2.5 border rounded-sm"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-slate-600">分配角色 *</span>
+                <select
+                  value={userModal.customRoleId}
+                  onChange={(e) => {
+                    const r = roles.find((x) => x.id === e.target.value);
+                    setUserModal({
+                      ...userModal,
+                      customRoleId: e.target.value,
+                      role: r?.baseRole || 'STAFF',
+                    });
+                  }}
+                  className="w-full h-8 px-2.5 border rounded-sm bg-white"
+                >
+                  {roles.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}（{r.baseRole === 'ADMIN' ? '管理员级' : '员工级'}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-slate-600">
+                  {userModal.mode === 'create' ? '登录密码（至少 8 位）*' : '重置密码（不改请留空，至少 8 位）'}
+                </span>
+                <input
+                  type="password"
+                  required={userModal.mode === 'create'}
+                  minLength={userModal.mode === 'create' ? 8 : undefined}
+                  value={userModal.password}
+                  onChange={(e) => setUserModal({ ...userModal, password: e.target.value })}
+                  placeholder={userModal.mode === 'create' ? '请输入初始密码' : '留空则保持原密码不变'}
+                  className="w-full h-8 px-2.5 border rounded-sm"
+                />
+              </label>
+
+              <div className="flex justify-end gap-2 pt-3 border-t">
+                <button type="button" onClick={() => setUserModal(null)} className="px-4 py-1.5 border rounded-sm">
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50"
+                >
+                  {saving ? '保存中...' : '确认保存'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

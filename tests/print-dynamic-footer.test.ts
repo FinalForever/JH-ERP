@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import {
+  calculateDynamicPrintFooterOffsetMm,
+  PAPER_PRESETS,
+  shouldMoveDynamicPrintFooterElement,
+  type PrintElement,
+} from '../src/lib/print-template';
+
+const renderer = readFileSync('src/components/print/PrintRenderer.tsx', 'utf8');
+const electronPrinter = readFileSync('desktop/main.js', 'utf8');
+
+function textElement(text: string): PrintElement {
+  return { id: text, type: 'text', x: 10, y: 40, w: 100, h: 5, text };
+}
+
+test('非固定行数时按表格实测高度计算普通页脚偏移', () => {
+  assert.equal(calculateDynamicPrintFooterOffsetMm(false, 54, 30), -24);
+  assert.equal(calculateDynamicPrintFooterOffsetMm(false, 54, 60.25), 6.25);
+  assert.equal(calculateDynamicPrintFooterOffsetMm(false, 54, null), 0);
+});
+
+test('固定行数模板和页码/页数脚注保持原位', () => {
+  assert.equal(calculateDynamicPrintFooterOffsetMm(true, 54, 30), 0);
+  assert.equal(shouldMoveDynamicPrintFooterElement(textElement('本单应收：{{receivable_amount}}'), false), true);
+  assert.equal(shouldMoveDynamicPrintFooterElement(textElement('第{{page_no}}页 / 共{{page_total}}页'), false), false);
+  assert.equal(shouldMoveDynamicPrintFooterElement(textElement('普通页脚'), true), false);
+});
+
+test('二等分纸预设为 140mm，渲染器测量表格并应用动态页脚偏移', () => {
+  assert.equal(PAPER_PRESETS.HALF.heightMm, 140);
+  assert.match(renderer, /tableMeasureRefs/);
+  assert.match(renderer, /node\.offsetHeight/);
+  assert.match(renderer, /calculateDynamicPrintFooterOffsetMm/);
+  assert.match(renderer, /shouldMoveDynamicPrintFooterElement/);
+  assert.match(electronPrinter, /heightMm = 140/);
+  assert.match(electronPrinter, /boundedNumber\(heightMm, 140/);
+  assert.match(electronPrinter, /landscape: Boolean\(landscape\)/);
+  assert.match(electronPrinter, /width: Math\.round\(safeWidth \* 1000\),[\s\S]*?height: Math\.round\(safeHeight \* 1000\)/);
+  assert.doesNotMatch(electronPrinter, /@page\s*\{[^}]*size\s*:/i);
+});

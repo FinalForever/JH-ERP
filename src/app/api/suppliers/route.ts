@@ -1,0 +1,225 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { parsePagination } from '@/lib/money';
+import { toPinyinInitials } from '@/lib/pinyin';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError0 = requirePermission(auth.user, 'suppliers.view');
+  if (permissionError0) return permissionError0;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const sp = req.nextUrl.searchParams;
+  const { page, pageSize, skip, take } = parsePagination(sp);
+  const q = (sp.get('q') || '').trim();
+
+  const where = {
+    isActive: true,
+    ...(q
+      ? {
+          OR: [
+            { name: { contains: q, mode: 'insensitive' as const } },
+            { pinyin: { contains: q.toLowerCase() } },
+            { contact: { contains: q, mode: 'insensitive' as const } },
+          ],
+        }
+      : {}),
+  };
+
+  const [items, total, agg] = await Promise.all([
+    prisma.supplier.findMany({ where, orderBy: [{ payableBalance: 'desc' }, { updatedAt: 'desc' }], skip, take }),
+    prisma.supplier.count({ where }),
+    prisma.supplier.aggregate({ where, _sum: { payableBalance: true } }),
+  ]);
+
+  return NextResponse.json(
+    serializeForRole(
+      {
+        items,
+        total,
+        page,
+        pageSize,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        totalPayable: agg._sum.payableBalance ?? 0,
+      },
+      auth.user.role
+    )
+  );
+}
+
+const createSupplierSchema = z.object({
+  name: z.string().trim().min(1, '供应商名称不能为空').max(100),
+  phone: z.string().optional().nullable(),
+  contact: z.string().optional().nullable(),
+  address: z.string().optional().nullable(),
+  payableBalance: z.number().finite().min(0, '初始应付金额不能为负数').default(0),
+  remark: z.string().optional().nullable(),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError1 = requirePermission(auth.user, 'suppliers.manage');
+  if (permissionError1) return permissionError1;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = createSupplierSchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+
+  const d = parsed.data;
+  const payableBalance = Number(d.payableBalance);
+  if (!Number.isFinite(payableBalance) || payableBalance < 0) {
+    return NextResponse.json({ error: '初始应付金额必须为非负数' }, { status: 400 });
+  }
+  let supplier: Awaited<ReturnType<typeof prisma.supplier.create>>;
+  try {
+    supplier = await prisma.$transaction(async (tx) => {
+      const lockName = 'jh-erp:supplier-name-unique';
+      await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
+      const existingNames = await tx.supplier.findMany({ select: { name: true } });
+      if (hasNameConflict(d.name, existingNames.map((item) => item.name))) throw new Error('SUPPLIER_NAME_DUPLICATE');
+      const created = await tx.supplier.create({
+        data: {
+          name: d.name,
+          pinyin: toPinyinInitials(d.name),
+          phone: d.phone || null,
+          contact: d.contact || null,
+          address: d.address || null,
+          payableBalance,
+          remark: d.remark || null,
+        },
+      });
+      await writeAuditLog({
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'SUPPLIER_CREATE',
+        entityType: 'Supplier',
+        entityId: created.id,
+        ipAddress: getClientIp(req),
+        summary: `新建供应商：${created.name}`,
+      }, tx);
+      return created;
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'SUPPLIER_NAME_DUPLICATE') {
+      return NextResponse.json({ error: `供应商名称「${d.name}」已存在，不能重复创建` }, { status: 409 });
+    }
+    throw err;
+  }
+
+  return NextResponse.json(serializeForRole({ supplier }, auth.user.role, auth.user.permissions), { status: 201 });
+}
+
+const updateSupplierSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1, '供应商名称不能为空').max(100),
+  phone: z.string().optional().nullable(),
+  contact: z.string().optional().nullable(),
+  address: z.string().optional().nullable(),
+  remark: z.string().optional().nullable(),
+});
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError2 = requirePermission(auth.user, 'suppliers.manage');
+  if (permissionError2) return permissionError2;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = updateSupplierSchema.safeParse(body);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+
+  const d = parsed.data;
+  const existingSup = await prisma.supplier.findUnique({ where: { id: d.id } });
+  let supplier: Awaited<ReturnType<typeof prisma.supplier.update>>;
+  try {
+    supplier = await prisma.$transaction(async (tx) => {
+      if (!existingSup || normalizeUniqueName(existingSup.name) !== normalizeUniqueName(d.name)) {
+        const lockName = 'jh-erp:supplier-name-unique';
+        await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
+        const otherNames = await tx.supplier.findMany({ where: { id: { not: d.id } }, select: { name: true } });
+        if (hasNameConflict(d.name, otherNames.map((item) => item.name))) throw new Error('SUPPLIER_NAME_DUPLICATE');
+      }
+      const saved = await tx.supplier.update({
+        where: { id: d.id },
+        data: {
+          name: d.name,
+          pinyin: toPinyinInitials(d.name),
+          phone: d.phone || null,
+          contact: d.contact || null,
+          address: d.address || null,
+          remark: d.remark || null,
+        },
+      });
+      if (!existingSup || existingSup.name !== d.name) {
+        await tx.purchaseOrder.updateMany({
+          where: { supplierId: d.id },
+          data: { supplierName: d.name },
+        });
+      }
+      return saved;
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'SUPPLIER_NAME_DUPLICATE') {
+      return NextResponse.json({ error: '该供应商名称已被使用，不能重复保存' }, { status: 409 });
+    }
+    throw err;
+  }
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'SUPPLIER_UPDATE',
+    entityType: 'Supplier',
+    entityId: supplier.id,
+    ipAddress: getClientIp(req),
+    summary: `编辑供应商：${supplier.name}`,
+  });
+
+  return NextResponse.json(serializeForRole({ supplier }, auth.user.role, auth.user.permissions));
+}
+
+export async function DELETE(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError3 = requirePermission(auth.user, 'suppliers.manage');
+  if (permissionError3) return permissionError3;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const id = (req.nextUrl.searchParams.get('id') || '').trim();
+  if (!id) return NextResponse.json({ error: '缺少供应商 ID' }, { status: 400 });
+
+  const existing = await prisma.supplier.findUnique({ where: { id } });
+  if (!existing) return NextResponse.json({ error: '供应商不存在' }, { status: 404 });
+  if (Number(existing.payableBalance) > 0) {
+    return NextResponse.json({ error: `该供应商尚有 ¥${Number(existing.payableBalance).toFixed(2)} 应付欠款，结清后再删除` }, { status: 400 });
+  }
+
+  await prisma.supplier.update({
+    where: { id },
+    data: { isActive: false },
+  });
+
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'SUPPLIER_DELETE',
+    entityType: 'Supplier',
+    entityId: id,
+    ipAddress: getClientIp(req),
+    summary: `删除供应商：${existing.name}`,
+  });
+
+  return NextResponse.json({ ok: true });
+}

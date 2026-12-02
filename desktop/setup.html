@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>连接嘉恒进销存服务器</title>
+  <style>
+    body {
+      margin: 0; font-family: "Microsoft YaHei", sans-serif;
+      background: linear-gradient(135deg, #0d2247 0%, #133262 60%, #0b3c5d 100%);
+      height: 100vh; display: flex; align-items: center; justify-content: center; color: #1f2937;
+    }
+    .card {
+      width: 440px; background: #fff; border-radius: 12px; box-shadow: 0 20px 45px rgba(0,0,0,.35);
+      overflow: hidden;
+    }
+    .head { background: #0d2247; color: #fff; padding: 20px 24px; }
+    .head h1 { margin: 0; font-size: 18px; }
+    .head p { margin: 4px 0 0; font-size: 12px; color: #cbd5e1; }
+    .body { padding: 24px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: #334155; }
+    input {
+      width: 100%; box-sizing: border-box; height: 38px; padding: 0 12px;
+      border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; outline: none;
+    }
+    input:focus { border-color: #00b5c8; }
+    .tip { font-size: 12px; color: #64748b; margin-top: 8px; line-height: 1.6; }
+    button {
+      margin-top: 18px; width: 100%; height: 40px; border: none; border-radius: 6px;
+      background: #00b5c8; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { background: #009eb0; }
+    button.secondary {
+      margin-top: 10px; background: transparent; color: #475569;
+      border: 1px solid #cbd5e1;
+    }
+    button.secondary:hover { background: #f8fafc; }
+    .err { color: #dc2626; font-size: 12px; margin-top: 8px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <h1>嘉恒进销存 · Windows 客户端</h1>
+      <p>请输入您的服务器访问地址</p>
+    </div>
+    <div class="body">
+      <label for="url">服务器访问地址</label>
+      <input id="url" type="url" placeholder="例如 https://erp.yourdomain.com 或 http://192.168.1.88:3000" />
+      <div class="tip">
+        提示：保存后下次打开将自动直连该地址；如需切换服务器，可随时点击左上角菜单「系统 → 切换服务器地址」。
+      </div>
+      <div id="err" class="err"></div>
+      <button id="btn">保存并进入系统</button>
+      <button id="return" class="secondary" type="button" hidden>返回系统继续开单</button>
+      <button id="quit" class="secondary" type="button">退出客户端</button>
+    </div>
+  </div>
+  <script>
+    const input = document.getElementById('url');
+    const err = document.getElementById('err');
+    const btn = document.getElementById('btn');
+    const returnBtn = document.getElementById('return');
+    const quit = document.getElementById('quit');
+
+    window.erpDesktop.getServerUrl().then((u) => {
+      if (u) {
+        input.value = u;
+        returnBtn.hidden = false;
+      }
+    });
+
+    btn.addEventListener('click', async () => {
+      err.textContent = '';
+      try {
+        await window.erpDesktop.saveServerUrl(input.value);
+      } catch (e) {
+        err.textContent = e.message || '连接失败，请确认地址可访问';
+      }
+    });
+
+    returnBtn.addEventListener('click', async () => {
+      err.textContent = '';
+      try {
+        await window.erpDesktop.returnToServer();
+      } catch (e) {
+        err.textContent = e.message || '返回系统失败，请检查服务器是否可访问';
+      }
+    });
+
+    quit.addEventListener('click', () => window.erpDesktop.quitApp());
+  </script>
+</body>
+</html>

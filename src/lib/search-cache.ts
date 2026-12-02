@@ -1,0 +1,376 @@
+import { getPrismaForSchema } from '@/lib/prisma';
+
+export const PRODUCT_STRUCTURED_FILTER_FIELDS = [
+  'name', 'skuCode', 'barcode', 'spec', 'category', 'supplierName', 'brand', 'weight', 'origin', 'taxCode',
+] as const;
+export type ProductStructuredFilterField = (typeof PRODUCT_STRUCTURED_FILTER_FIELDS)[number];
+export type ProductStructuredFilters = Partial<Record<ProductStructuredFilterField, string>>;
+
+/**
+ * 进程内解密搜索索引（v1.36 性能补丁）
+ *
+ * 背景：商品名称/规格/货号/拼音、客户名称/拼音等字段为 AES-256-GCM 随机 IV 密文，
+ * 数据库无法对其做 LIKE/索引检索。旧实现每次搜索都把整张表读出、逐行解密再过滤，
+ * 数据量上万后单次搜索需要数秒、内存数 GB。
+ *
+ * 本模块按账套 Schema 在内存中维护一份「已解密的轻量检索字段」：
+ *  - 首次使用时全量加载一次；
+ *  - 之后每次查询前只执行一条 `max(updated_at), count(*)` 指纹 SQL（毫秒级），
+ *    仅增量加载 updated_at 更新过的行；行数变少（硬删除）或超过 TTL 时全量重载；
+ *  - 检索在内存中完成，6 万商品单次检索约 5–20ms。
+ * 明文只存在于应用进程内存（与原先请求期间的解密结果同一信任边界），不落盘、不写日志。
+ */
+
+const FULL_RELOAD_MS = 30 * 60 * 1000;
+const MAX_MATCH_IDS = 5000;
+
+export interface ProductSearchEntry {
+  id: string;
+  name: string;
+  spec: string;
+  pinyin: string;
+  skuCode: string;
+  barcode: string;
+  isActive: boolean;
+  updatedAt: Date;
+  variants: Array<{ specName: string; skuCode: string; barcode: string; taxCode: string }>;
+  haystack: string;
+  /** v1.37：加密字段的已解密排序键（列表按这些列排序时不再全表读出解密） */
+  sortKeys: Record<string, string>;
+}
+
+export interface CustomerSearchEntry {
+  id: string;
+  name: string;
+  pinyin: string;
+  phone: string;
+  contact: string;
+  isActive: boolean;
+  updatedAt: Date;
+  haystack: string;
+  /** v1.37：加密字段的已解密排序键 */
+  sortKeys: Record<string, string>;
+}
+
+/** v1.37：需要走内存排序键的加密列（其余列是明文，直接 SQL ORDER BY） */
+export const PRODUCT_CACHED_SORT_FIELDS = ['name', 'spec', 'skuCode', 'brand', 'category', 'supplierName', 'weight', 'origin', 'taxCode', 'remark'] as const;
+export const CUSTOMER_CACHED_SORT_FIELDS = ['name', 'contact', 'phone', 'address', 'paymentTerms', 'remark'] as const;
+
+interface CacheState<T> {
+  rows: Map<string, T>;
+  maxUpdatedAt: number;
+  count: number;
+  loadedAt: number;
+  refreshing: Promise<void> | null;
+}
+
+const productCaches = new Map<string, CacheState<ProductSearchEntry>>();
+const customerCaches = new Map<string, CacheState<CustomerSearchEntry>>();
+
+function lower(value: unknown): string {
+  return String(value ?? '').trim().toLocaleLowerCase();
+}
+
+function emptyState<T>(): CacheState<T> {
+  return { rows: new Map(), maxUpdatedAt: 0, count: -1, loadedAt: 0, refreshing: null };
+}
+
+type FingerprintRow = { m: Date | null; c: bigint | number };
+
+/** v1.38：可传入事务客户端，持有咨询锁的事务内刷新缓存时不再向连接池借第二个连接（并发时会互相等待直至超时） */
+type DbClient = Pick<ReturnType<typeof getPrismaForSchema>, '$queryRawUnsafe' | 'product' | 'customer'>;
+
+async function fingerprint(schema: string, table: 'products' | 'customers', client?: DbClient): Promise<{ m: number; c: number }> {
+  const db = client ?? getPrismaForSchema(schema);
+  const rows = await db.$queryRawUnsafe<FingerprintRow[]>(`SELECT max(updated_at) AS m, count(*) AS c FROM "${table}"`);
+  const row = rows[0];
+  return { m: row?.m ? new Date(row.m).getTime() : 0, c: Number(row?.c ?? 0) };
+}
+
+function toProductEntry(p: {
+  id: string; name: string | null; spec: string | null; pinyin: string | null; skuCode: string | null; barcode: string | null;
+  brand: string | null; category: string | null; supplierName: string | null; weight: string | null; origin: string | null; taxCode: string | null; remark: string | null;
+  isActive: boolean; updatedAt: Date; variants: Array<{ specName: string | null; skuCode: string | null; barcode: string | null; taxCode: string | null }>;
+}): ProductSearchEntry {
+  const variants = (p.variants || []).map((v) => ({ specName: v.specName || '', skuCode: v.skuCode || '', barcode: v.barcode || '', taxCode: v.taxCode || '' }));
+  const parts = [p.name, p.spec, p.pinyin, p.skuCode, p.barcode, ...variants.flatMap((v) => [v.specName, v.skuCode, v.barcode])];
+  return {
+    id: p.id,
+    name: p.name || '',
+    spec: p.spec || '',
+    pinyin: p.pinyin || '',
+    skuCode: p.skuCode || '',
+    barcode: p.barcode || '',
+    isActive: p.isActive,
+    updatedAt: p.updatedAt,
+    variants,
+    haystack: parts.map(lower).filter(Boolean).join('\u0001'),
+    sortKeys: {
+      name: p.name || '', spec: p.spec || '', skuCode: p.skuCode || '', brand: p.brand || '', category: p.category || '',
+      supplierName: p.supplierName || '', weight: p.weight || '', origin: p.origin || '', taxCode: p.taxCode || '', remark: p.remark || '',
+    },
+  };
+}
+
+function toCustomerEntry(c: {
+  id: string; name: string | null; pinyin: string | null; phone: string | null; contact: string | null; isActive: boolean; updatedAt: Date;
+  address: string | null; paymentTerms: string | null; remark: string | null;
+}): CustomerSearchEntry {
+  return {
+    id: c.id,
+    name: c.name || '',
+    pinyin: c.pinyin || '',
+    phone: c.phone || '',
+    contact: c.contact || '',
+    isActive: c.isActive,
+    updatedAt: c.updatedAt,
+    haystack: [c.name, c.pinyin, c.phone, c.contact].map(lower).filter(Boolean).join('\u0001'),
+    sortKeys: {
+      name: c.name || '', contact: c.contact || '', phone: c.phone || '', address: c.address || '', paymentTerms: c.paymentTerms || '', remark: c.remark || '',
+    },
+  };
+}
+
+const productSelect = {
+  id: true, name: true, spec: true, pinyin: true, skuCode: true, barcode: true, isActive: true, updatedAt: true,
+  brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, remark: true,
+  variants: { select: { specName: true, skuCode: true, barcode: true, taxCode: true } },
+} as const;
+
+const customerSelect = { id: true, name: true, pinyin: true, phone: true, contact: true, isActive: true, updatedAt: true, address: true, paymentTerms: true, remark: true } as const;
+
+async function refreshProducts(schema: string, state: CacheState<ProductSearchEntry>, client?: DbClient) {
+  const db = client ?? getPrismaForSchema(schema);
+  const pool = getPrismaForSchema(schema);
+  const fp = await fingerprint(schema, 'products', client);
+  const now = Date.now();
+  const needFull = state.count < 0 || fp.c < state.count;
+  if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
+    // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
+    state.loadedAt = now;
+    void pool.product.findMany({ select: productSelect })
+      .then((rows) => {
+        state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
+        // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
+        state.maxUpdatedAt = Math.min(state.maxUpdatedAt, fp.m);
+      })
+      .catch(() => { state.loadedAt = 0; });
+  }
+  if (needFull) {
+    const rows = await db.product.findMany({ select: productSelect });
+    state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
+    state.loadedAt = now;
+  } else if (fp.m > state.maxUpdatedAt || fp.c !== state.count) {
+    // 用 >= 防止同一毫秒内的多次更新被漏掉
+    const rows = await db.product.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: productSelect });
+    for (const r of rows) state.rows.set(r.id, toProductEntry(r));
+  }
+  state.maxUpdatedAt = fp.m;
+  state.count = fp.c;
+}
+
+async function refreshCustomers(schema: string, state: CacheState<CustomerSearchEntry>, client?: DbClient) {
+  const db = client ?? getPrismaForSchema(schema);
+  const pool = getPrismaForSchema(schema);
+  const fp = await fingerprint(schema, 'customers', client);
+  const now = Date.now();
+  const needFull = state.count < 0 || fp.c < state.count;
+  if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
+    // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
+    state.loadedAt = now;
+    void pool.customer.findMany({ select: customerSelect })
+      .then((rows) => {
+        state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
+        // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
+        state.maxUpdatedAt = Math.min(state.maxUpdatedAt, fp.m);
+      })
+      .catch(() => { state.loadedAt = 0; });
+  }
+  if (needFull) {
+    const rows = await db.customer.findMany({ select: customerSelect });
+    state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
+    state.loadedAt = now;
+  } else if (fp.m > state.maxUpdatedAt || fp.c !== state.count) {
+    const rows = await db.customer.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: customerSelect });
+    for (const r of rows) state.rows.set(r.id, toCustomerEntry(r));
+  }
+  state.maxUpdatedAt = fp.m;
+  state.count = fp.c;
+}
+
+async function ensureFresh<T>(
+  caches: Map<string, CacheState<T>>,
+  schema: string,
+  refresh: (schema: string, state: CacheState<T>, client?: DbClient) => Promise<void>,
+  client?: DbClient,
+): Promise<CacheState<T>> {
+  let state = caches.get(schema);
+  if (!state) {
+    state = emptyState<T>();
+    caches.set(schema, state);
+  }
+  if (client) {
+    // 事务内：用本事务的连接直接刷新，不等待可能卡在连接池上的共享刷新
+    await refresh(schema, state, client);
+    return state;
+  }
+  if (!state.refreshing) {
+    const s = state;
+    s.refreshing = refresh(schema, s).finally(() => {
+      s.refreshing = null;
+    });
+  }
+  await state.refreshing;
+  return state;
+}
+
+export async function getProductSearchRows(schema: string, client?: DbClient): Promise<ProductSearchEntry[]> {
+  const state = await ensureFresh(productCaches, schema, refreshProducts, client);
+  return Array.from(state.rows.values());
+}
+
+export async function getCustomerSearchRows(schema: string, client?: DbClient): Promise<CustomerSearchEntry[]> {
+  const state = await ensureFresh(customerCaches, schema, refreshCustomers, client);
+  return Array.from(state.rows.values());
+}
+
+/** 名称/规格/拼音/货号/条码（含多规格）包含关键字的商品 */
+export async function searchProducts(schema: string, keyword: string, opts: { activeOnly?: boolean } = {}): Promise<ProductSearchEntry[]> {
+  const kw = lower(keyword);
+  const rows = await getProductSearchRows(schema);
+  if (!kw) return rows.filter((r) => !opts.activeOnly || r.isActive);
+  return rows.filter((r) => (!opts.activeOnly || r.isActive) && r.haystack.includes(kw));
+}
+
+function productFilterValues(row: ProductSearchEntry, field: ProductStructuredFilterField): string[] {
+  switch (field) {
+    case 'name': return [row.name];
+    case 'skuCode': return [row.skuCode, ...row.variants.map((variant) => variant.skuCode)];
+    case 'barcode': return [row.barcode, ...row.variants.map((variant) => variant.barcode)];
+    case 'spec': return [row.spec, ...row.variants.map((variant) => variant.specName)];
+    case 'category':
+    case 'supplierName':
+    case 'brand':
+    case 'weight':
+    case 'origin': return [row.sortKeys[field]];
+    case 'taxCode': return [row.sortKeys.taxCode, ...row.variants.map((variant) => variant.taxCode)];
+  }
+}
+
+/** Pure matcher for the case-insensitive substring semantics used by structured product filters. */
+export function filterProductSearchRows(
+  rows: readonly ProductSearchEntry[],
+  keyword: string,
+  filters: ProductStructuredFilters = {},
+  opts: { activeOnly?: boolean } = {},
+): ProductSearchEntry[] {
+  const kw = lower(keyword);
+  const activeFilters = Object.entries(filters)
+    .filter((entry): entry is [ProductStructuredFilterField, string] => Boolean(entry[1]?.trim()))
+    .map(([field, value]) => [field, value.trim().toLowerCase()] as const);
+  return rows.filter((row) => {
+    if (opts.activeOnly && !row.isActive) return false;
+    if (kw && !row.haystack.includes(kw)) return false;
+    return activeFilters.every(([field, value]) => productFilterValues(row, field)
+      .some((actual) => actual.toLowerCase().includes(value)));
+  });
+}
+
+/** q and structured encrypted-text filters share one decrypted cache read and preserve AND semantics. */
+export async function searchProductsByFilters(
+  schema: string,
+  keyword: string,
+  filters: ProductStructuredFilters,
+  opts: { activeOnly?: boolean } = {},
+): Promise<ProductSearchEntry[]> {
+  return filterProductSearchRows(await getProductSearchRows(schema), keyword, filters, opts);
+}
+
+/** 名称/拼音/电话/联系人包含关键字的客户 */
+export async function searchCustomers(schema: string, keyword: string, opts: { activeOnly?: boolean; fields?: Array<'name' | 'pinyin' | 'phone' | 'contact'> } = {}): Promise<CustomerSearchEntry[]> {
+  const kw = lower(keyword);
+  const rows = await getCustomerSearchRows(schema);
+  const fields = opts.fields;
+  return rows.filter((r) => {
+    if (opts.activeOnly && !r.isActive) return false;
+    if (!kw) return true;
+    if (!fields) return r.haystack.includes(kw);
+    return fields.some((f) => lower(r[f]).includes(kw));
+  });
+}
+
+/**
+ * 返回匹配 ID 列表；匹配数过多时按最近更新截断，避免生成超长 IN 列表。
+ * truncated=true 时调用方必须显式处理（例如回退到完整的数据库兼容筛选路径），不得静默丢弃结果。
+ */
+export function limitIds<T extends { id: string; updatedAt: Date }>(rows: T[], max = MAX_MATCH_IDS): { ids: string[]; truncated: boolean } {
+  if (rows.length <= max) return { ids: rows.map((r) => r.id), truncated: false };
+  const sorted = [...rows].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  return { ids: sorted.slice(0, max).map((r) => r.id), truncated: true };
+}
+
+/** 测试/运维用：清空指定账套缓存 */
+export function invalidateSearchCache(schema?: string) {
+  if (schema) {
+    productCaches.delete(schema);
+    customerCaches.delete(schema);
+  } else {
+    productCaches.clear();
+    customerCaches.clear();
+  }
+}
+
+/** 名称完全相等的商品 ID（替代对密文字段 `where: { name }` 的全表解密扫描） */
+export async function findProductIdsByExactName(schema: string, name: string, client?: DbClient): Promise<string[]> {
+  const rows = await getProductSearchRows(schema, client);
+  return rows.filter((r) => r.name === name).map((r) => r.id);
+}
+
+/** 全部客户名称（含停用），用于重名校验 */
+export async function listCustomerNames(schema: string, client?: DbClient): Promise<string[]> {
+  return (await getCustomerSearchRows(schema, client)).map((r) => r.name);
+}
+
+/**
+ * v1.37：按加密列排序时只在内存索引上比较已解密排序键。
+ * 调用方先用 SQL 取出满足筛选条件的 ID（只取 id 一列，无需解密），这里按排序键稳定排序后返回本页 ID。
+ */
+export async function pageIdsBySortKey(
+  kind: 'product' | 'customer',
+  schema: string,
+  ids: readonly string[],
+  field: string,
+  direction: 'asc' | 'desc',
+  skip: number,
+  take: number,
+): Promise<string[]> {
+  const state = kind === 'product'
+    ? await ensureFresh(productCaches, schema, refreshProducts)
+    : await ensureFresh(customerCaches, schema, refreshCustomers);
+  const rows = state.rows as Map<string, { sortKeys: Record<string, string> }>;
+  const sign = direction === 'asc' ? 1 : -1;
+  const keyed = ids.map((id, index) => ({ id, index, key: rows.get(id)?.sortKeys[field] ?? '' }));
+  keyed.sort((a, b) => {
+    const aEmpty = a.key === '';
+    const bEmpty = b.key === '';
+    if (aEmpty || bEmpty) return aEmpty === bEmpty ? a.index - b.index : aEmpty ? 1 : -1;
+    const c = sortCollator.compare(a.key, b.key);
+    return c === 0 ? a.index - b.index : c * sign;
+  });
+  return keyed.slice(skip, skip + take).map((row) => row.id);
+}
+
+const sortCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+
+/** v1.37：客户名称排名（销售单按客户名排序用），按缓存版本惰性重建 */
+const customerRankCache = new Map<string, { version: string; rank: Map<string, number> }>();
+export async function customerNameRanks(schema: string): Promise<Map<string, number>> {
+  const state = await ensureFresh(customerCaches, schema, refreshCustomers);
+  const version = `${state.maxUpdatedAt}:${state.count}:${state.loadedAt}:${state.rows.size}`;
+  const cached = customerRankCache.get(schema);
+  if (cached && cached.version === version) return cached.rank;
+  const sorted = Array.from(state.rows.values()).sort((a, b) => sortCollator.compare(a.sortKeys.name, b.sortKeys.name) || a.id.localeCompare(b.id));
+  const rank = new Map(sorted.map((row, index) => [row.id, index]));
+  customerRankCache.set(schema, { version, rank });
+  return rank;
+}

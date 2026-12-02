@@ -1,0 +1,167 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { createProtectiveBackupForSchema } from '@/lib/tenant-backup';
+import { Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
+import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { getBuiltinDefaultTemplates } from '@/lib/print-template';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+/**
+ * 系统初始化（仅当前主账号管理员通过系统初始化页面门禁后可用）：
+ * 仅在当前主账号独立隔离的 PostgreSQL Schema 内执行单事务重置：
+ * 1. 清空全部业务数据（商品/客户/供应商/单据/库存/资金/盘点/流水号）；
+ * 2. 将当前主账号的系统设置恢复为出厂初始设置（保留登录主账号 orgAccount 与绑定邮箱 orgEmail，防止登录解绑）；
+ * 3. 将当前主账号的打印模板恢复为默认二等分与 A4 模板（除非显式勾选保留）；
+ * 4. 资金账户余额归零、重建默认「零售客户」；
+ * 5. 保留当前账号的员工登录账户与角色权限，且绝不影响其他主账号或平台超级管理员配置。
+ */
+export async function POST(req: NextRequest) {
+  const auth = await requireSystemInitAccess();
+  if (auth.error) return auth.error;
+  try {
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  if (auth.user.isSuperAdmin) {
+    return NextResponse.json({ error: '超级管理员控制台不支持业务账套初始化，请登录对应业务主账号操作' }, { status: 403 });
+  }
+
+  const body = await req.json().catch(() => ({}));
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  // 默认重置打印模板与系统设置（仅当显式传入 keepPrintTemplates === true 时才保留自定义打印模板）
+  const keepPrintTemplates = body.keepPrintTemplates === true;
+
+  const currentSchema = getCurrentTenantSchema();
+  const existingSetting = await prisma.systemSetting.findUnique({ where: { id: 1 } });
+  const preservedOrgAccount = existingSetting?.orgAccount?.trim() || 'jiaheng';
+  const preservedOrgEmail = existingSetting?.orgEmail?.trim() || '';
+
+  const defaultSettingData = {
+    orgAccount: preservedOrgAccount,
+    orgEmail: preservedOrgEmail,
+    shopName: '嘉恒进销存',
+    shopAddress: '',
+    shopPhone: '',
+    shopLogoUrl: null,
+    shopStampUrl: null,
+    defaultUnit: '件',
+    barcodePrefix: '690',
+    enableMultiUnit: true,
+    enableMultiSpec: true,
+    defaultLowStockAlert: true,
+    productFieldConfig: Prisma.JsonNull,
+    defaultCustomerName: '零售客户',
+    defaultWholesaleCustomerName: '批发客户',
+    enableCreditLimitWarn: true,
+    defaultPaymentTerms: '月结30天',
+    priceRefMode: 'HISTORY_RANGE' as const,
+    autoFillCustomerPrice: true,
+    allowNegativeStock: false,
+    enableLineDiscount: false,
+    warnBelowPurchasePrice: true,
+    mergeSameProductOnScan: true,
+    defaultFullPayment: false,
+    showProfitOnSalesOrder: false,
+    salesPriceHintFields: ['wholesalePrice', 'retailPrice', 'lastSalePrice', 'historyRange', 'purchasePrice'],
+    enableMultiSpecBatch: true,
+    roundingRule: 'NONE' as const,
+    autoCreateProduct: true,
+    priceIncludesTax: true,
+    priceDecimals: 2,
+    qtyDecimals: 2,
+  };
+
+  // v1.52：初始化前在平台侧保留一份全量备份（账套管理员不可见、不会被初始化删除），后悔时可找平台管理员恢复
+  try {
+    await createProtectiveBackupForSchema(currentSchema, 'PRE_INIT', auth.user.username, '账套管理员执行系统初始化前');
+  } catch (err) {
+    console.error('[ERP][TENANT-BACKUP] 初始化前自动备份失败：', err instanceof Error ? err.message : err);
+    return renewSystemInitAccessCookie(NextResponse.json(
+      { error: '初始化前自动保留数据失败，已取消初始化，当前数据未改动。请联系平台管理员检查备份目录。' },
+      { status: 500 },
+    ), auth.user);
+  }
+
+  await prisma.$transaction(async (tx) => {
+    // 1. 严格按外键依赖顺序清空当前主账号 Schema 内的全部业务表
+    await tx.paymentAllocation.deleteMany();
+    await tx.fundFlow.deleteMany();
+    await tx.salesOrderItem.deleteMany();
+    await tx.salesOrder.deleteMany();
+    await tx.purchaseOrderItem.deleteMany();
+    await tx.purchaseOrder.deleteMany();
+    await tx.stocktakeItem.deleteMany();
+    await tx.stocktakeOrder.deleteMany();
+    await tx.inventoryLog.deleteMany();
+    await tx.customerPrice.deleteMany();
+    await tx.customerOpeningDebt.deleteMany();
+    await tx.productVariant.deleteMany();
+    await tx.product.deleteMany();
+    await tx.customer.deleteMany();
+    await tx.supplier.deleteMany();
+    await tx.docSequence.deleteMany();
+
+    // 2. 资金账户余额全部归零
+    await tx.fundAccount.updateMany({
+      data: { balance: 0 },
+    });
+
+    // 3. 系统设置全部恢复出厂默认值（仅保留当前主账号标识 orgAccount 与 orgEmail）
+    await tx.systemSetting.upsert({
+      where: { id: 1 },
+      update: defaultSettingData,
+      create: { id: 1, ...defaultSettingData },
+    });
+
+    // 4. 重建默认散客，保证初始化后可直接开单
+    await tx.customer.create({
+      data: {
+        name: '零售客户',
+        pinyin: 'lskh',
+        creditLimit: 0,
+        debtBalance: 0,
+        isDefaultWalkIn: true,
+        isActive: true,
+      },
+    });
+
+    // 5. 默认将当前主账号的打印模板恢复为内置标准二等分（241×140）与 A4 模板
+    if (!keepPrintTemplates) {
+      await tx.printTemplate.deleteMany();
+      await tx.printTemplate.createMany({
+        data: getBuiltinDefaultTemplates(),
+      });
+    }
+
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'SYSTEM_RESET',
+      entityType: 'SYSTEM',
+      ipAddress: getClientIp(req),
+      summary: `管理员对当前主账号（${preservedOrgAccount}）执行了系统初始化，已清空业务数据、恢复初始系统设置${keepPrintTemplates ? '（已保留自定义打印模板）' : '并恢复默认打印模板'}`,
+    }, tx);
+  });
+
+  // 同步当前主账号在全局注册表中的店铺名称（仅更新当前 schemaName，绝不影响其他主账号）
+  await publicPrisma.tenant
+    .updateMany({
+      where: { schemaName: currentSchema },
+      data: { shopName: defaultSettingData.shopName },
+    })
+    .catch(() => {});
+
+  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'settings_changed', {
+    detail: '已完成系统初始化并恢复默认配置', operator: auth.user.name,
+  });
+  return renewSystemInitAccessCookie(NextResponse.json({
+    ok: true,
+    message: '当前主账号已完成系统初始化，业务数据、系统设置与打印模板均已恢复初始状态。初始化前的数据已由平台自动保留，如需找回请联系平台管理员。',
+  }), auth.user);
+  } catch {
+    return renewSystemInitAccessCookie(NextResponse.json(
+      { error: '系统初始化未能完成；当前数据应由事务保持完整，请检查后再重试。' },
+      { status: 500 },
+    ), auth.user);
+  }
+}

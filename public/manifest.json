@@ -1,0 +1,18 @@
+{
+  "name": "嘉恒进销存",
+  "short_name": "嘉恒进销存",
+  "description": "自托管批发货品与赊销挂账进销存开单系统（PC 与移动端自适应 PWA）",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f3f6fa",
+  "theme_color": "#1677ff",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

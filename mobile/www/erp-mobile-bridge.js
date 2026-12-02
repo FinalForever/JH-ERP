@@ -1,0 +1,283 @@
+/*
+ * 嘉恒进销存 Capacitor 原生桥。
+ * UI 与 Next.js 静态资源均内置于 App；只把 /api 请求发往用户保存的自建服务器。
+ * 移动会话令牌由 iOS Keychain 保存，普通浏览器 / PWA / Windows 不加载此桥。
+ */
+(function () {
+  'use strict';
+  if (window.erpMobile) return;
+  var cap = window.Capacitor;
+  if (!cap || typeof cap.nativePromise !== 'function') return;
+  var APP_VERSION = '2.1.14';
+  var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
+  if (platform !== 'ios' && platform !== 'android') return;
+  var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
+  var NATIVE = 'JHNative';
+  var SCANNER = 'CapacitorBarcodeScanner';
+  var authContext = null;
+  var authContextPromise = null;
+  var serverUrlPromise = null;
+
+  var html = document.documentElement;
+  if (html) {
+    html.classList.add('jh-native-app', 'jh-native-' + platform);
+    var viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) {
+      var viewportContent = viewport.getAttribute('content') || '';
+      if (!/viewport-fit\s*=/.test(viewportContent)) viewport.setAttribute('content', viewportContent + (viewportContent ? ', ' : '') + 'viewport-fit=cover');
+    }
+  }
+  try {
+    var statusStyle = window.location.pathname.indexOf('/erp/') === 0 ? 'LIGHT' : 'DARK';
+    var pendingStyle = cap.nativePromise('StatusBar', 'setStyle', { style: statusStyle });
+    if (pendingStyle && typeof pendingStyle.catch === 'function') pendingStyle.catch(function () {});
+  } catch (e) {}
+
+  function call(plugin, method, options) {
+    return cap.nativePromise(plugin, method, options || {});
+  }
+  function getServerUrl() {
+    if (!serverUrlPromise) {
+      serverUrlPromise = call(NATIVE, 'getServerUrl').then(function (result) {
+        var value = result && result.url;
+        return value ? String(value).replace(/\/$/, '') : null;
+      }).catch(function () { return null; });
+    }
+    return serverUrlPromise;
+  }
+  function getAuthContext() {
+    if (authContext) return Promise.resolve(authContext);
+    if (!authContextPromise) {
+      authContextPromise = call(NATIVE, 'getAuthContext').then(function (result) {
+        authContext = {
+          sessionToken: result && result.sessionToken || null,
+          elevatedToken: result && result.elevatedToken || null,
+          systemInitToken: result && result.systemInitToken || null
+        };
+        return authContext;
+      }).catch(function () {
+        authContext = { sessionToken: null, elevatedToken: null, systemInitToken: null };
+        return authContext;
+      });
+    }
+    return authContextPromise;
+  }
+  function saveAuthContext(patch) {
+    return getAuthContext().then(function (current) {
+      authContext = Object.assign({}, current, patch || {});
+      authContextPromise = Promise.resolve(authContext);
+      return call(NATIVE, 'saveAuthContext', authContext);
+    }).then(function (result) {
+      return result && result.ok !== false;
+    }).catch(function () { return false; });
+  }
+  function clearAuthContext() {
+    authContext = { sessionToken: null, elevatedToken: null, systemInitToken: null };
+    authContextPromise = Promise.resolve(authContext);
+    return call(NATIVE, 'clearAuthContext').then(function () { return true; }).catch(function () { return false; });
+  }
+  function normalizeResult(result) {
+    if (result && typeof result === 'object' && 'ok' in result) return result;
+    return { ok: true };
+  }
+  function isCancel(error) {
+    var code = error && error.code || '';
+    var message = String(error && error.message || error || '');
+    return code === 'OS-PLUG-BARC-0006' || /cancel/i.test(code) || /cancel|取消/i.test(message);
+  }
+  function fail(error) {
+    if (isCancel(error)) return { ok: false, error: 'cancelled' };
+    return { ok: false, error: String(error && error.message || error || '未知错误') };
+  }
+  function routeApiUrl(inputUrl, serverUrl) {
+    var target;
+    try { target = new URL(inputUrl, window.location.href); } catch (e) { return null; }
+    if (target.origin !== window.location.origin || !/^\/api(?:\/|$)/.test(target.pathname)) return null;
+    try {
+      var base = new URL(serverUrl + '/');
+      target.protocol = base.protocol;
+      target.host = base.host;
+      target.username = '';
+      target.password = '';
+      return target;
+    } catch (e) { return null; }
+  }
+  function shouldCaptureTokens(pathname) {
+    return pathname === '/api/auth/login' || pathname === '/api/superadmin/login' ||
+      pathname === '/api/auth/reauth' || pathname === '/api/settings/system-init/access';
+  }
+  function captureTokens(pathname, response) {
+    if (pathname === '/api/auth/logout' && response.ok) return clearAuthContext();
+    var patch = {};
+    var renewedSystemInitToken = response.headers.get('X-JH-System-Init-Token');
+    if (!response.ok || !shouldCaptureTokens(pathname)) {
+      if (renewedSystemInitToken) patch.systemInitToken = renewedSystemInitToken;
+      return Object.keys(patch).length ? saveAuthContext(patch) : Promise.resolve();
+    }
+    return response.clone().json().then(function (data) {
+      if ((pathname === '/api/auth/login' || pathname === '/api/superadmin/login') && data && data.mobileToken) {
+        patch.sessionToken = data.mobileToken;
+        patch.elevatedToken = data.mobileElevatedToken || null;
+        patch.systemInitToken = null;
+      }
+      if (pathname === '/api/auth/reauth' && data && data.mobileElevatedToken) patch.elevatedToken = data.mobileElevatedToken;
+      if (pathname === '/api/settings/system-init/access' && data) {
+        if (data.mobileSystemInitToken) patch.systemInitToken = data.mobileSystemInitToken;
+        else if (data.authorized === false && !renewedSystemInitToken) patch.systemInitToken = null;
+      }
+      if (renewedSystemInitToken) patch.systemInitToken = renewedSystemInitToken;
+      if (Object.keys(patch).length) return saveAuthContext(patch);
+    }, function () {
+      if (renewedSystemInitToken) return saveAuthContext({ systemInitToken: renewedSystemInitToken });
+    });
+  }
+
+  var originalFetch = window.fetch;
+  if (typeof originalFetch === 'function') {
+    window.fetch = function (input, init) {
+      var inputUrl = typeof input === 'string' ? input : (input && input.url) || String(input);
+      var localTarget;
+      try { localTarget = new URL(inputUrl, window.location.href); } catch (e) { return originalFetch.call(this, input, init); }
+      if (localTarget.origin !== window.location.origin || !/^\/api(?:\/|$)/.test(localTarget.pathname)) {
+        return originalFetch.call(this, input, init);
+      }
+      return getServerUrl().then(function (serverUrl) {
+        var remoteUrl = serverUrl && routeApiUrl(inputUrl, serverUrl);
+        if (!remoteUrl) throw new Error('请先在 App 中设置并测试服务器地址');
+        return getAuthContext().then(function (tokens) {
+          var headers = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
+          headers.set('X-JH-Client', CLIENT_ID);
+          if (tokens.sessionToken) headers.set('Authorization', 'Bearer ' + tokens.sessionToken);
+          if (tokens.elevatedToken) headers.set('X-JH-Elevated-Token', tokens.elevatedToken);
+          if (tokens.systemInitToken) headers.set('X-JH-System-Init-Token', tokens.systemInitToken);
+          var requestInput = input instanceof Request ? new Request(remoteUrl.href, input) : remoteUrl.href;
+          var requestInit = Object.assign({}, init || {}, { headers: headers, credentials: 'omit', mode: 'cors' });
+          return originalFetch.call(window, requestInput, requestInit).then(function (response) {
+            return captureTokens(remoteUrl.pathname, response).then(function () { return response; });
+          });
+        });
+      });
+    };
+  }
+
+  // 通过 Authorization 拉取受保护图片，再以本地 blob URL 显示；不把会话令牌放进 URL/Referer。
+  var imageBlobCache = new Map();
+  var imageSrcDescriptor = typeof HTMLImageElement !== 'undefined' ? Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src') : null;
+  function setImageSrcNative(image, value) {
+    if (imageSrcDescriptor && imageSrcDescriptor.set) imageSrcDescriptor.set.call(image, value);
+    else image.setAttribute('src', value);
+  }
+  function processImage(image, value) {
+    var raw = String(value || '');
+    var target;
+    try { target = new URL(raw, window.location.href); } catch (e) { return false; }
+    if (target.origin !== window.location.origin || !/^\/api\/uploads(?:\/|$)/.test(target.pathname)) return false;
+    if (image.dataset.jhMobileImageSource === target.href) return true;
+    image.dataset.jhMobileImageSource = target.href;
+    setImageSrcNative(image, 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=');
+    var key = target.href;
+    var blobPromise = imageBlobCache.get(key);
+    if (!blobPromise) {
+      blobPromise = window.fetch(target.pathname + target.search).then(function (response) {
+        if (!response.ok) throw new Error('图片请求失败');
+        return response.blob();
+      }).then(function (blob) { return URL.createObjectURL(blob); });
+      imageBlobCache.set(key, blobPromise);
+    }
+    blobPromise.then(function (blobUrl) {
+      if (image.dataset.jhMobileImageSource === key) setImageSrcNative(image, blobUrl);
+    }).catch(function () {
+      if (image.dataset.jhMobileImageSource === key) image.removeAttribute('src');
+    });
+    return true;
+  }
+  if (imageSrcDescriptor && imageSrcDescriptor.get && imageSrcDescriptor.set) {
+    try {
+      Object.defineProperty(HTMLImageElement.prototype, 'src', {
+        configurable: true,
+        enumerable: imageSrcDescriptor.enumerable,
+        get: function () { return imageSrcDescriptor.get.call(this); },
+        set: function (value) { if (!processImage(this, value)) imageSrcDescriptor.set.call(this, value); }
+      });
+    } catch (e) {}
+  }
+  var originalSetAttribute = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    if (this instanceof HTMLImageElement && String(name).toLowerCase() === 'src' && processImage(this, value)) return;
+    return originalSetAttribute.call(this, name, value);
+  };
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    var imageObserver = new MutationObserver(function (records) {
+      records.forEach(function (record) {
+        if (record.type === 'attributes' && record.target instanceof HTMLImageElement) processImage(record.target, record.target.getAttribute('src'));
+        (record.addedNodes || []).forEach(function (node) {
+          if (!(node instanceof Element)) return;
+          if (node instanceof HTMLImageElement) processImage(node, node.getAttribute('src'));
+          node.querySelectorAll && node.querySelectorAll('img[src]').forEach(function (image) { processImage(image, image.getAttribute('src')); });
+        });
+      });
+    });
+    imageObserver.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
+  }
+
+  // App 本地业务 UI 中打开的外部网页交由系统浏览器，避免跳离内置客户端。
+  document.addEventListener('click', function (event) {
+    var node = event.target;
+    var anchor = node && node.closest ? node.closest('a[href]') : null;
+    if (!anchor || !anchor.href) return;
+    var target;
+    try { target = new URL(anchor.href); } catch (e) { return; }
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') return;
+    if (target.origin === window.location.origin) return;
+    event.preventDefault();
+    event.stopPropagation();
+    call(NATIVE, 'openExternalUrl', { url: target.href }).catch(function () {});
+  }, true);
+
+  var bridge = {
+    isMobile: true,
+    platform: platform,
+    appVersion: APP_VERSION,
+    clientId: CLIENT_ID,
+    getServerUrl: getServerUrl,
+    saveServerUrl: function (url) {
+      return call(NATIVE, 'saveServerUrl', { url: url }).then(function (result) {
+        if (result && result.ok) serverUrlPromise = Promise.resolve(String(result.url || url).replace(/\/$/, ''));
+        return normalizeResult(result);
+      }, fail);
+    },
+    testServer: function (url) { return call(NATIVE, 'testServer', { url: url }).then(normalizeResult, fail); },
+    returnToServer: function () { return call(NATIVE, 'returnToServer').then(function (result) { return !!(result && result.ok); }, function () { return false; }); },
+    openServerSettings: function () { return call(NATIVE, 'openServerSettings').then(function () { return true; }, function () { return false; }); },
+    getAppInfo: function () { return call(NATIVE, 'getAppInfo'); },
+    scanBarcode: function (options) {
+      return call(SCANNER, 'scanBarcode', {
+        hint: 17,
+        scanInstructions: options && options.prompt || '将条码/二维码放入取景框',
+        scanButton: false,
+        scanText: ' ',
+        cameraDirection: 1,
+        scanOrientation: 3,
+        cancelButtonAccessibilityLabel: '取消扫码',
+        torchButtonOnAccessibilityLabel: '关闭手电筒',
+        torchButtonOffAccessibilityLabel: '打开手电筒'
+      }).then(function (result) { return { ok: true, text: result && result.ScanResult, format: result && result.format }; }, fail);
+    },
+    shareFile: function (payload) {
+      return call(NATIVE, 'shareFile', { base64: payload.base64, filename: payload.filename, mimeType: payload.mimeType || 'application/octet-stream', title: payload.title || payload.filename }).then(normalizeResult, fail);
+    },
+    saveFile: function (payload) { return bridge.shareFile(payload); },
+    sharePdf: function (payload) { return bridge.shareFile({ base64: payload.base64, filename: payload.filename, mimeType: 'application/pdf', title: payload.title }); },
+    shareImage: function (payload) {
+      var value = String(payload.dataUrl || '');
+      var comma = value.indexOf(',');
+      return bridge.shareFile({ base64: comma >= 0 ? value.slice(comma + 1) : value, filename: payload.filename, mimeType: 'image/png', title: payload.title });
+    },
+    printPdf: function (payload) { return call(NATIVE, 'printPdf', { base64: payload.base64, jobName: payload.jobName || '嘉恒进销存' }).then(normalizeResult, fail); },
+    printHtml: function (payload) { return call(NATIVE, 'printHtml', { html: payload.html, jobName: payload.jobName || '嘉恒进销存' }).then(normalizeResult, fail); },
+    getAuthContext: getAuthContext,
+    clearAuthContext: clearAuthContext
+  };
+  try { Object.defineProperty(window, 'erpMobile', { value: Object.freeze(bridge), writable: false, configurable: false, enumerable: false }); }
+  catch (e) { window.erpMobile = bridge; }
+})();

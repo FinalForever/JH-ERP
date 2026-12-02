@@ -1,0 +1,264 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { Copy, Plus, RefreshCw } from 'lucide-react';
+import { appAlert, appConfirm } from '@/lib/app-dialog';
+
+interface InviteRow {
+  id: string;
+  code: string;
+  note: string;
+  maxUses: number | null;
+  usedCount: number;
+  expiresAt: string | null;
+  isActive: boolean;
+  createdAt: string;
+  status: 'ACTIVE' | 'EXPIRED' | 'USED_UP' | 'DISABLED';
+}
+
+const STATUS_STYLE: Record<InviteRow['status'], [string, string]> = {
+  ACTIVE: ['有效', 'bg-emerald-100 text-emerald-700'],
+  EXPIRED: ['已过期', 'bg-slate-200 text-slate-600'],
+  USED_UP: ['次数用完', 'bg-amber-100 text-amber-700'],
+  DISABLED: ['已停用', 'bg-red-100 text-red-600'],
+};
+
+const VALIDITY_OPTIONS = [
+  { value: 'forever', label: '永久有效' },
+  { value: '1', label: '1 天' },
+  { value: '3', label: '3 天' },
+  { value: '7', label: '7 天' },
+  { value: '30', label: '30 天' },
+  { value: '90', label: '90 天' },
+  { value: 'custom', label: '指定截止时间' },
+];
+
+function formatTime(iso: string | null): string {
+  if (!iso) return '永久';
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** v1.52：注册邀请码列表（有效期 + 次数限制） */
+export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
+  const [invites, setInvites] = useState<InviteRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState({ code: '', note: '', validity: '7', customEnd: '', unlimited: false, maxUses: '1' });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/superadmin/invites', { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok) setInvites(d.invites || []);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function create(e: React.FormEvent) {
+    e.preventDefault();
+    let expiresAt: string | null = null;
+    if (form.validity === 'custom') {
+      if (!form.customEnd) {
+        appAlert('请选择截止时间');
+        return;
+      }
+      expiresAt = new Date(form.customEnd).toISOString();
+    } else if (form.validity !== 'forever') {
+      expiresAt = new Date(Date.now() + Number(form.validity) * 86400_000).toISOString();
+    }
+    const maxUses = form.unlimited ? null : Math.round(Number(form.maxUses));
+    if (maxUses !== null && (!Number.isFinite(maxUses) || maxUses < 1)) {
+      appAlert('可用次数至少 1 次');
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await fetch('/api/superadmin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: form.code.trim(), note: form.note.trim(), maxUses, expiresAt }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '新建邀请码失败');
+        return;
+      }
+      setForm((f) => ({ ...f, code: '', note: '' }));
+      await load();
+      onChanged?.();
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function patch(row: InviteRow, data: Record<string, unknown>) {
+    const res = await fetch('/api/superadmin/invites', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: row.id, ...data }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) appAlert(d.error || '操作失败');
+    await load();
+    onChanged?.();
+  }
+
+  async function remove(row: InviteRow) {
+    if (!(await appConfirm(`确认删除邀请码「${row.code}」吗？已用它注册的账套不受影响。`))) return;
+    const res = await fetch(`/api/superadmin/invites?id=${encodeURIComponent(row.id)}`, { method: 'DELETE' });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) appAlert(d.error || '删除失败');
+    await load();
+    onChanged?.();
+  }
+
+  async function copy(code: string) {
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      appAlert(`邀请码：${code}`);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      <form onSubmit={create} className="flex flex-wrap items-end gap-2 p-3 bg-white border border-slate-200 rounded-lg">
+        <label className="space-y-1">
+          <span className="block text-slate-600">邀请码（留空自动生成）</span>
+          <input
+            value={form.code}
+            onChange={(e) => setForm({ ...form, code: e.target.value })}
+            placeholder="自动生成 8 位"
+            maxLength={40}
+            className="w-36 h-8 px-2 border border-slate-300 rounded-sm font-mono"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="block text-slate-600">有效期</span>
+          <select
+            value={form.validity}
+            onChange={(e) => setForm({ ...form, validity: e.target.value })}
+            className="h-8 px-2 border border-slate-300 rounded-sm bg-white"
+          >
+            {VALIDITY_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {form.validity === 'custom' && (
+          <label className="space-y-1">
+            <span className="block text-slate-600">截止时间</span>
+            <input
+              type="datetime-local"
+              value={form.customEnd}
+              onChange={(e) => setForm({ ...form, customEnd: e.target.value })}
+              className="h-8 px-2 border border-slate-300 rounded-sm"
+            />
+          </label>
+        )}
+        <label className="space-y-1">
+          <span className="block text-slate-600">可用次数</span>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              disabled={form.unlimited}
+              value={form.maxUses}
+              onChange={(e) => setForm({ ...form, maxUses: e.target.value })}
+              className="w-20 h-8 px-2 border border-slate-300 rounded-sm disabled:bg-slate-100"
+            />
+            <label className="flex items-center gap-1 text-slate-600">
+              <input type="checkbox" checked={form.unlimited} onChange={(e) => setForm({ ...form, unlimited: e.target.checked })} />
+              不限次数
+            </label>
+          </div>
+        </label>
+        <label className="space-y-1">
+          <span className="block text-slate-600">备注（选填）</span>
+          <input
+            value={form.note}
+            onChange={(e) => setForm({ ...form, note: e.target.value })}
+            maxLength={60}
+            className="w-40 h-8 px-2 border border-slate-300 rounded-sm"
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={creating}
+          className="h-8 px-3.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium flex items-center gap-1 disabled:opacity-50"
+        >
+          <Plus className="w-3.5 h-3.5" /> {creating ? '生成中...' : '新建邀请码'}
+        </button>
+        <button type="button" onClick={load} className="h-8 px-3 border border-slate-300 rounded-sm text-slate-600 hover:bg-slate-50 flex items-center gap-1">
+          <RefreshCw className="w-3.5 h-3.5" /> 刷新
+        </button>
+      </form>
+
+      <div className="border border-slate-200 rounded-lg overflow-x-auto bg-white">
+        <table className="w-full text-left text-xs">
+          <thead className="bg-[#f2f5f9] text-slate-600 border-b">
+            <tr>
+              <th className="py-2 px-3">邀请码</th>
+              <th className="py-2 px-3">状态</th>
+              <th className="py-2 px-3">已用 / 可用次数</th>
+              <th className="py-2 px-3">有效期至</th>
+              <th className="py-2 px-3">备注</th>
+              <th className="py-2 px-3 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {loading ? (
+              <tr>
+                <td colSpan={6} className="py-6 text-center text-slate-400">正在加载...</td>
+              </tr>
+            ) : invites.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="py-6 text-center text-slate-400">还没有邀请码</td>
+              </tr>
+            ) : (
+              invites.map((row) => {
+                const [label, cls] = STATUS_STYLE[row.status];
+                return (
+                  <tr key={row.id} className={row.status === 'ACTIVE' ? '' : 'text-slate-400'}>
+                    <td className="py-2 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                      {row.code}
+                      <button type="button" onClick={() => copy(row.code)} className="ml-1.5 text-slate-400 hover:text-brand-600 align-middle" aria-label="复制邀请码">
+                        <Copy className="w-3.5 h-3.5 inline" />
+                      </button>
+                    </td>
+                    <td className="py-2 px-3">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] ${cls}`}>{label}</span>
+                    </td>
+                    <td className="py-2 px-3 font-mono">
+                      {row.usedCount} / {row.maxUses ?? '不限'}
+                    </td>
+                    <td className="py-2 px-3 font-mono whitespace-nowrap">{formatTime(row.expiresAt)}</td>
+                    <td className="py-2 px-3">{row.note || '-'}</td>
+                    <td className="py-2 px-3 text-right space-x-3 whitespace-nowrap">
+                      <button type="button" onClick={() => patch(row, { isActive: !row.isActive })} className="text-amber-600 hover:underline">
+                        {row.isActive ? '停用' : '启用'}
+                      </button>
+                      <button type="button" onClick={() => remove(row)} className="text-red-600 hover:underline">
+                        删除
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,809 @@
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { safeErrorMessage } from '@/lib/api-error';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { calcPaymentStatus, round2 } from '@/lib/money';
+import { generateDocNo } from '@/lib/sequence';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { assertConfiguredOrderUnit } from '@/lib/order-units';
+import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
+import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
+type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
+function calculatePurchaseCost(initialQty: number, initialCost: number, entries: PurchaseCostEntry[]) {
+  let qty = Math.max(0, initialQty), value = qty * initialCost;
+  const ordered = [...entries].sort((a, b) => a.orderDate.getTime() - b.orderDate.getTime());
+  for (const entry of ordered) {
+    const added = Number(entry.qty) * Number(entry.unitRate);
+    if (added <= 0) continue;
+    value += added * (Number(entry.unitPrice) / Number(entry.unitRate)); qty += added;
+  }
+  return { costPrice: qty > 0 ? round4(value / qty) : 0, purchasePrice: ordered.length ? round4(Number(ordered.at(-1)!.unitPrice) / Number(ordered.at(-1)!.unitRate)) : round4(initialCost) };
+}
+
+class PurchaseInventoryHistoryConflict extends Error {}
+
+type PurchaseRollbackItem = {
+  id: string;
+  lineNo: number;
+  productId: string;
+  variantId: string | null;
+  productName?: string;
+  qty: unknown;
+  unitRate: unknown;
+  unitPrice: unknown;
+  inventoryQtyBefore: unknown;
+  stockCostBefore: unknown;
+  purchasePriceBefore: unknown;
+};
+
+type PurchaseRollbackPlan = {
+  productId: string;
+  variantId: string | null;
+  qtyBefore: number;
+  costBefore: number;
+  purchasePriceBefore: number | null;
+};
+
+const stockKey = (productId: string, variantId: string | null) => `${productId}\u0000${variantId || ''}`;
+const sameQty = (a: number, b: number) => Math.abs(a - b) < 0.005;
+const sameCost = (a: number, b: number) => Math.abs(a - b) < 0.00011;
+
+/**
+ * 仅允许对库存估值链尾的采购单做编辑/作废。后续流水存在时不重放已确认销售、盘点等历史；
+ * 新订单使用明细快照精确恢复入库前数量/成本。旧数据若入库前数量非零且没有成本快照则 fail closed。
+ */
+async function buildPurchaseRollbackPlans(
+  tx: Prisma.TransactionClient,
+  orderId: string,
+  items: PurchaseRollbackItem[],
+): Promise<Map<string, PurchaseRollbackPlan>> {
+  const grouped = new Map<string, PurchaseRollbackItem[]>();
+  for (const item of items) {
+    const key = stockKey(item.productId, item.variantId);
+    grouped.set(key, [...(grouped.get(key) || []), item]);
+  }
+
+  const plans = new Map<string, PurchaseRollbackPlan>();
+  for (const [key, group] of grouped) {
+    const orderedItems = [...group].sort((a, b) => a.lineNo - b.lineNo);
+    const first = orderedItems[0];
+    const sourceLogs = await tx.inventoryLog.findMany({
+      where: { bizId: orderId, bizType: InventoryBizType.PURCHASE, productId: first.productId, variantId: first.variantId },
+      select: { createdAt: true, beforeQty: true, afterQty: true, changeQty: true, unitCost: true },
+    });
+    if (sourceLogs.length === 0) {
+      throw new PurchaseInventoryHistoryConflict(`进货单商品“${first.productName || first.productId}”缺少原始入库流水，无法安全修改或作废`);
+    }
+
+    const latestSourceAt = sourceLogs.reduce((latest, row) => row.createdAt > latest ? row.createdAt : latest, sourceLogs[0].createdAt);
+    const laterLog = await tx.inventoryLog.findFirst({
+      where: {
+        productId: first.productId,
+        variantId: first.variantId,
+        createdAt: { gte: latestSourceAt },
+        OR: [{ bizId: null }, { bizId: { not: orderId } }],
+      },
+      select: { bizType: true, bizNo: true },
+    });
+    if (laterLog) {
+      const doc = laterLog.bizNo ? `（${laterLog.bizNo}）` : '';
+      throw new PurchaseInventoryHistoryConflict(`进货单入库后，商品“${first.productName || first.productId}”已有后续库存流水${doc}。为保护移动加权成本和已确认单据，不能修改或作废；请通过当前期间的采购退货/库存调整处理`);
+    }
+
+    const hasSnapshots = orderedItems.every((item) => item.inventoryQtyBefore != null && item.stockCostBefore != null && item.purchasePriceBefore != null);
+    const hasAnySnapshots = orderedItems.some((item) => item.inventoryQtyBefore != null || item.stockCostBefore != null || item.purchasePriceBefore != null);
+    let qtyBefore = 0;
+    let costBefore = 0;
+    let expectedQty = 0;
+    let expectedCost = 0;
+
+    let purchasePriceBefore: number | null = null;
+    if (hasSnapshots) {
+      qtyBefore = Number(orderedItems[0].inventoryQtyBefore);
+      costBefore = Number(orderedItems[0].stockCostBefore);
+      purchasePriceBefore = Number(orderedItems[0].purchasePriceBefore);
+      expectedQty = qtyBefore;
+      expectedCost = costBefore;
+      for (const item of orderedItems) {
+        const lineQtyBefore = Number(item.inventoryQtyBefore);
+        const lineCostBefore = Number(item.stockCostBefore);
+        if (!Number.isFinite(lineQtyBefore) || !Number.isFinite(lineCostBefore) || !Number.isFinite(Number(item.purchasePriceBefore)) || !sameQty(lineQtyBefore, expectedQty) || !sameCost(lineCostBefore, expectedCost)) {
+          throw new PurchaseInventoryHistoryConflict(`进货单商品“${item.productId}”入库前成本快照与明细顺序不一致，无法安全修改或作废`);
+        }
+        const posting = calculatePurchaseInventoryPosting({ beforeQty: expectedQty, currentCost: expectedCost, qty: Number(item.qty), unitRate: Number(item.unitRate), unitPrice: Number(item.unitPrice) });
+        expectedQty = posting.afterQty;
+        expectedCost = posting.weightedCost;
+      }
+    } else {
+      if (hasAnySnapshots) {
+        throw new PurchaseInventoryHistoryConflict(`旧进货单商品“${first.productId}”成本快照不完整，无法安全修改或作废`);
+      }
+      const priorVoid = await tx.inventoryLog.findFirst({
+        where: { bizId: orderId, bizType: InventoryBizType.PURCHASE_VOID, productId: first.productId, variantId: first.variantId },
+        select: { id: true },
+      });
+      if (priorVoid || sourceLogs.length !== orderedItems.length) {
+        throw new PurchaseInventoryHistoryConflict(`旧进货单商品“${first.productId}”存在无法区分的历史冲回记录，不能安全修改或作废`);
+      }
+
+      const legacyLogs = [...sourceLogs].sort((a, b) => Number(a.beforeQty) - Number(b.beforeQty));
+      qtyBefore = Number(legacyLogs[0].beforeQty);
+      if (!sameQty(qtyBefore, 0)) {
+        throw new PurchaseInventoryHistoryConflict(`旧进货单商品“${first.productId}”入库前库存不为零且没有成本快照，无法精确恢复移动加权成本；请使用采购退货单处理`);
+      }
+      expectedQty = qtyBefore;
+      expectedCost = 0;
+      for (let index = 0; index < orderedItems.length; index += 1) {
+        const item = orderedItems[index];
+        const log = legacyLogs[index];
+        const posting = calculatePurchaseInventoryPosting({ beforeQty: expectedQty, currentCost: expectedCost, qty: Number(item.qty), unitRate: Number(item.unitRate), unitPrice: Number(item.unitPrice) });
+        if (!sameQty(Number(log.beforeQty), expectedQty) || !sameQty(Number(log.afterQty), posting.afterQty) || !sameQty(Number(log.changeQty), posting.addQty) || !sameCost(Number(log.unitCost), posting.unitBasePrice)) {
+          throw new PurchaseInventoryHistoryConflict(`旧进货单商品“${first.productId}”入库流水与采购明细不匹配，无法安全修改或作废`);
+        }
+        expectedQty = posting.afterQty;
+        expectedCost = posting.weightedCost;
+      }
+      costBefore = 0;
+    }
+
+    const currentRow = first.variantId
+      ? await tx.productVariant.findUnique({ where: { id: first.variantId }, select: { stockQty: true } })
+      : await tx.product.findUnique({ where: { id: first.productId }, select: { stockQty: true } });
+    if (!currentRow || !sameQty(Number(currentRow.stockQty), expectedQty)) {
+      throw new PurchaseInventoryHistoryConflict(`商品“${first.productId}”当前库存与进货入库流水不一致，不能安全修改或作废`);
+    }
+    if (!sourceLogs.some((row) => row.createdAt.getTime() === latestSourceAt.getTime() && sameQty(Number(row.afterQty), expectedQty))) {
+      throw new PurchaseInventoryHistoryConflict(`进货单商品“${first.productId}”最新入库流水与成本快照不一致，不能安全修改或作废`);
+    }
+
+    plans.set(key, { productId: first.productId, variantId: first.variantId, qtyBefore, costBefore, purchasePriceBefore });
+  }
+  return plans;
+}
+
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.view');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const order = await prisma.purchaseOrder.findUnique({
+    where: { id },
+    include: {
+      items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true, purchasePrice: true, variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } } } },
+      supplier: { select: { name: true } },
+      account: { select: { id: true, name: true } },
+    },
+  });
+  if (!order) return NextResponse.json({ error: '进货单不存在' }, { status: 404 });
+
+  const syncedOrder = {
+    ...order,
+    supplierName: order.supplier?.name || order.supplierName,
+    items: (order.items || []).map((it) => {
+      const variant = it.product?.variants.find((v) => v.id === it.variantId);
+      const barcode = variant?.barcode ?? it.product?.barcode ?? null;
+      return {
+        ...it,
+        productName: it.product?.name || it.productName,
+        skuCode: variant?.skuCode ?? (it.variantId ? it.skuCode : it.product?.skuCode ?? it.skuCode),
+        spec: variant?.specName ?? (it.variantId ? it.spec : it.product?.spec ?? it.spec),
+        barcode,
+        product: it.product ? { ...it.product, barcode, skuCode: variant?.skuCode ?? it.product.skuCode } : null,
+      };
+    }),
+  };
+  return NextResponse.json(serializeForRole({ order: syncedOrder }, auth.user.role, auth.user.permissions));
+}
+
+const updatePurchaseSchema = z.object({
+  supplierId: z.string().min(1, '请选择供应商'),
+  orderDate: optionalBusinessDateSchema,
+  paidAmount: z.number().min(0).default(0),
+  accountId: z.string().optional().nullable(),
+  remark: z.string().optional().nullable(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        variantId: z.string().optional().nullable(),
+        productName: z.string().min(1),
+        spec: z.string().optional().nullable(),
+        skuCode: z.string().optional().nullable(),
+        unit: z.string().default('件'),
+        unitRate: z.number().positive().default(1),
+        qty: z.number().positive(),
+        unitPrice: z.number().min(0),
+        remark: z.string().optional().nullable(),
+      })
+    )
+    .min(1, '请至少录入一行进货商品'),
+  expectedUpdatedAt: z.string().optional().nullable(),
+  forceOverwrite: z.boolean().optional(),
+});
+
+/**
+ * 修改进货单（在单个数据库事务中精确回滚原单库存、供应商应付欠款与付款流水，再按新单重新入库）
+ */
+export async function PUT(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.edit');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = updatePurchaseSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '进货单参数错误' }, { status: 400 });
+  }
+
+  const d = parsed.data;
+  const ip = getClientIp(req);
+
+  const expectedUpdatedAt = (d.expectedUpdatedAt || '').trim();
+  const forceOverwrite = d.forceOverwrite === true;
+  if (!forceOverwrite && !expectedUpdatedAt) return NextResponse.json({ error: '改单必须提供有效的 expectedUpdatedAt；如需覆盖并发修改请明确设置 forceOverwrite' }, { status: 400 });
+  if (!forceOverwrite && Number.isNaN(Date.parse(expectedUpdatedAt))) return NextResponse.json({ error: 'expectedUpdatedAt 无效' }, { status: 400 });
+
+  try {
+    const txResult = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${id} FOR UPDATE`;
+      const existing = await tx.purchaseOrder.findUnique({
+        where: { id },
+        include: {
+          items: {
+            orderBy: { lineNo: 'asc' },
+            include: {
+              product: {
+                select: {
+                  barcode: true,
+                  brand: true,
+                  category: true,
+                  supplierName: true,
+                  weight: true,
+                  origin: true,
+                  taxCode: true,
+                  customAttrs: true,
+                  hasMultiSpec: true,
+                  primaryUnit: true,
+                  multiUnits: true,
+                  purchasePrice: true,
+                  variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+                },
+              },
+            },
+          },
+          supplier: true,
+          account: true,
+        },
+      });
+      if (!existing) throw new Error('进货单不存在');
+      if (existing.status === OrderStatus.VOIDED) throw new Error('已作废的进货单不可修改');
+      if (await tx.purchaseReturn.count({ where: { sourcePurchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } } })) throw new Error('该进货单已有有效退货，不能修改');
+      const existingAllocations = await tx.paymentAllocation.count({ where: { purchaseOrderId: existing.id } });
+      if (existingAllocations > 0) throw new Error('该单已有按单付款核销，请先作废或调整相关付款单后再改单');
+
+      const actualUpdatedAt = existing.updatedAt.toISOString();
+      if (!forceOverwrite && expectedUpdatedAt !== actualUpdatedAt) {
+        return { conflict: true as const, latestUpdatedAt: actualUpdatedAt, latestOrder: existing };
+      }
+
+      // 1. 按 ID 排序锁定涉及的供应商与商品行防死锁
+      const supIds = Array.from(new Set([existing.supplierId, d.supplierId])).sort();
+      for (const sid of supIds) {
+        await tx.$queryRaw`SELECT id FROM suppliers WHERE id = ${sid} FOR UPDATE`;
+      }
+      const newSup = await tx.supplier.findUnique({ where: { id: d.supplierId } });
+      if (!newSup) throw new Error('所选供应商不存在');
+
+      const allProdIds = Array.from(
+        new Set([...existing.items.map((i) => i.productId), ...d.items.map((i) => i.productId)])
+      ).sort();
+      const productStates = new Map<string, boolean>();
+      for (const pid of allProdIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; has_multi_spec: boolean }>>`
+          SELECT id, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+        `;
+        if (rows[0]) productStates.set(pid, rows[0].has_multi_spec);
+      }
+      const unitProducts = await tx.product.findMany({
+        where: { id: { in: allProdIds } },
+        select: {
+          id: true, primaryUnit: true, multiUnits: true, barcode: true,
+          purchasePrice: true, retailPrice: true, wholesalePrice: true,
+          variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
+        },
+      });
+      const unitProductMap = new Map(unitProducts.map((product) => [product.id, product]));
+      const unitSettings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { enableMultiUnit: true } });
+
+      const variantIds = [...new Set([...existing.items.map((item) => item.variantId), ...d.items.map((item) => item.variantId)].filter((v): v is string => Boolean(v)))].sort();
+      const variantMap = new Map<string, { productId: string; specName: string; stockQty: number; purchasePrice: number; initialCost: number }>();
+      for (const variantId of variantIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; purchase_price: number; initial_cost: number }>>`
+          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost
+          FROM product_variants WHERE id = ${variantId} FOR UPDATE
+        `;
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: rows[0].spec_name, stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
+      }
+      const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
+      for (const [idx, row] of d.items.entries()) {
+        const multi = productStates.get(row.productId);
+        if (multi === undefined) throw new Error(`第 ${idx + 1} 行商品不存在`);
+        if (multi && !row.variantId) throw new Error(`第 ${idx + 1} 行是多规格商品，必须选择具体规格后入库`);
+        if (!multi && row.variantId) throw new Error(`第 ${idx + 1} 行单规格商品不能关联多规格变体`);
+        if (row.variantId && variantMap.get(row.variantId)?.productId !== row.productId) throw new Error(`第 ${idx + 1} 行商品与所选规格不匹配`);
+        const unitProduct = unitProductMap.get(row.productId);
+        if (!unitProduct) throw new Error(`第 ${idx + 1} 行商品单位配置不存在`);
+        const unitVariant = row.variantId ? unitProduct.variants.find((variant) => variant.id === row.variantId) : null;
+        const oldUnitLine = existing.items.find((item) =>
+          item.productId === row.productId && (item.variantId || null) === (row.variantId || null) &&
+          item.unit === row.unit && Math.abs(Number(item.unitRate || 1) - Number(row.unitRate || 1)) < 0.0001
+        );
+        assertConfiguredOrderUnit(
+          unitProduct,
+          unitVariant,
+          row.unit,
+          row.unitRate,
+          unitSettings?.enableMultiUnit ?? true,
+          oldUnitLine ? { unit: oldUnitLine.unit, rate: Number(oldUnitLine.unitRate || 1) } : undefined
+        );
+      }
+
+      // 编辑视为原单冲回后重新入库；禁止负库存时，不允许任何回冲行令库存变负。
+      const stockSettings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
+      const allowNegativeStock = stockSettings?.allowNegativeStock ?? true;
+      // 2. 精确回滚原单库存
+      for (const oldItem of existing.items) {
+        if (productStates.get(oldItem.productId) && !oldItem.variantId) throw new Error(`原单商品“${oldItem.productName}”已是多规格商品但历史明细无规格编号，无法安全回滚`);
+        if (oldItem.variantId) {
+          const variant = variantMap.get(oldItem.variantId);
+          if (!variant) throw new Error(`原单商品规格不存在，无法安全回滚：${oldItem.variantId}`);
+          const beforeQty = variant.stockQty;
+          const subQty = round2(Number(oldItem.qty) * Number(oldItem.unitRate));
+          const afterQty = round2(beforeQty - subQty);
+          if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`规格“${variant.specName}”库存不足，不能改单`);
+          await tx.productVariant.update({ where: { id: oldItem.variantId }, data: { stockQty: afterQty } });
+          variantMap.set(oldItem.variantId, { ...variant, stockQty: afterQty });
+          await tx.inventoryLog.create({ data: { productId: oldItem.productId, variantId: oldItem.variantId, changeQty: -subQty, beforeQty, afterQty, unitCost: Number(variant.initialCost || variant.purchasePrice), bizType: InventoryBizType.PURCHASE_VOID, bizId: existing.id, bizNo: existing.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单回滚原规格入库 (${existing.orderNo})` } });
+          const variants = await tx.productVariant.findMany({ where: { productId: oldItem.productId }, select: { stockQty: true } });
+          await tx.product.update({ where: { id: oldItem.productId }, data: { stockQty: round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0)) } });
+          continue;
+        }
+        const prod = await tx.product.findUnique({ where: { id: oldItem.productId }, select: { stockQty: true, costPrice: true } });
+        if (!prod) continue;
+        const beforeQty = Number(prod.stockQty);
+        const subQty = round2(Number(oldItem.qty) * Number(oldItem.unitRate));
+        const afterQty = round2(beforeQty - subQty);
+        if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`商品“${oldItem.productName}”库存不足，不能改单`);
+        await tx.product.update({
+          where: { id: oldItem.productId },
+          data: { stockQty: afterQty },
+        });
+        await tx.inventoryLog.create({
+          data: {
+            productId: oldItem.productId,
+            changeQty: -subQty,
+            beforeQty,
+            afterQty,
+            unitCost: Number(prod.costPrice),
+            bizType: InventoryBizType.PURCHASE_VOID,
+            bizId: existing.id,
+            bizNo: existing.orderNo,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: `修改进货单 ${existing.orderNo} 回滚原入库`,
+          },
+        });
+      }
+
+      // 恢复原单入库前的移动加权成本与规格采购价；仅数量回减会让后续采购继续沿用错误成本。
+      for (const plan of rollbackPlans.values()) {
+        if (plan.variantId) {
+          const variant = variantMap.get(plan.variantId);
+          if (!variant) throw new Error(`原单商品规格不存在，无法恢复成本：${plan.variantId}`);
+          const data = { stockQty: plan.qtyBefore, initialCost: plan.costBefore, ...(plan.purchasePriceBefore === null ? {} : { purchasePrice: plan.purchasePriceBefore }) };
+          await tx.productVariant.update({ where: { id: plan.variantId }, data });
+          variantMap.set(plan.variantId, { ...variant, ...data });
+        } else {
+          await tx.product.update({ where: { id: plan.productId }, data: { stockQty: plan.qtyBefore, costPrice: plan.costBefore, ...(plan.purchasePriceBefore === null ? {} : { purchasePrice: plan.purchasePriceBefore }) } });
+        }
+      }
+      const variantProductIds = [...new Set([...rollbackPlans.values()].filter((plan) => plan.variantId).map((plan) => plan.productId))];
+      for (const productId of variantProductIds) {
+        const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true } });
+        const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+        const totalValue = variants.reduce((sum, variant) => sum + Number(variant.stockQty) * Number(variant.initialCost), 0);
+        await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : 0 } });
+      }
+
+      // 3. 回滚原供应商应付欠款与原随单付款流水
+      const oldUnpaid = round2(Number(existing.unpaidAmount));
+      if (oldUnpaid > 0) {
+        await tx.supplier.update({
+          where: { id: existing.supplierId },
+          data: { payableBalance: { decrement: oldUnpaid } },
+        });
+      }
+      const oldFlows = await tx.fundFlow.findMany({
+        where: { purchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } },
+      });
+      for (const accountId of [...new Set(oldFlows.map((flow) => flow.accountId))].sort()) {
+        await tx.$queryRaw`SELECT id FROM fund_accounts WHERE id = ${accountId} FOR UPDATE`;
+      }
+      for (const fl of oldFlows) {
+        await tx.fundAccount.update({
+          where: { id: fl.accountId },
+          data: {
+            balance: fl.direction === FundDirection.OUT
+              ? { increment: Number(fl.amount) }
+              : { decrement: Number(fl.amount) },
+          },
+        });
+        await tx.fundFlow.update({
+          where: { id: fl.id },
+          data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
+        });
+      }
+
+      // 4. 写入新明细并重新计算入库、加权成本与应付账款
+      const itemsData = d.items.map((row, idx) => ({
+        lineNo: idx + 1,
+        productId: row.productId,
+        variantId: row.variantId || null,
+        productName: row.productName,
+        spec: row.variantId ? variantMap.get(row.variantId)!.specName : row.spec || null,
+        skuCode: row.skuCode || null,
+        unit: row.unit,
+        unitRate: row.unitRate,
+        qty: round2(row.qty),
+        unitPrice: round2(row.unitPrice),
+        amount: round2(row.qty * row.unitPrice),
+        remark: row.remark || null,
+      }));
+
+      const totalQty = round2(itemsData.reduce((s, r) => s + r.qty, 0));
+      const payableAmount = round2(itemsData.reduce((s, r) => s + r.amount, 0));
+      const paidAmount = round2(d.paidAmount);
+      if (paidAmount > payableAmount + 0.005) throw new Error('实付金额不能超过进货单应付金额');
+      const unpaidAmount = round2(Math.max(0, payableAmount - paidAmount));
+      const paymentStatus = calcPaymentStatus(payableAmount, paidAmount);
+      const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : existing.orderDate;
+
+      let accountId = d.accountId || null;
+      if (paidAmount > 0 && !accountId) {
+        const defAcc = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true } });
+        accountId = defAcc?.id ?? null;
+      }
+      if (paidAmount > 0) {
+        if (!accountId) throw new Error('存在实付金额时必须选择有效的结算账户');
+        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
+          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
+        `;
+        if (!accounts[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
+        if (round2(Number(accounts[0].balance) - paidAmount) < 0) throw new Error('实付金额超过锁定后的账户可用余额');
+      }
+
+      await tx.purchaseOrderItem.deleteMany({ where: { orderId: existing.id } });
+
+      const saved = await tx.purchaseOrder.update({
+        where: { id: existing.id },
+        data: {
+          orderDate,
+          supplierId: newSup.id,
+          supplierName: newSup.name,
+          totalQty,
+          payableAmount,
+          paidAmount,
+          unpaidAmount,
+          paymentStatus,
+          accountId,
+          remark: d.remark || null,
+          items: { create: itemsData },
+        },
+        include: { items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } } } }, account: { select: { id: true, name: true } } },
+      });
+
+      for (const item of itemsData) {
+        if (item.variantId) {
+          const variant = variantMap.get(item.variantId);
+          if (!variant) throw new Error(`商品规格不存在：${item.variantId}`);
+          const beforeQty = variant.stockQty;
+          const addQty = round2(item.qty * item.unitRate);
+          const afterQty = round2(beforeQty + addQty);
+          const currentCost = variant.initialCost || variant.purchasePrice;
+          const posting = calculatePurchaseInventoryPosting({ beforeQty, currentCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
+          await tx.purchaseOrderItem.update({ where: { id: saved.items[item.lineNo - 1].id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: currentCost, purchasePriceBefore: variant.purchasePrice } });
+          await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty, purchasePrice: posting.unitBasePrice, initialCost: posting.weightedCost } });
+          variantMap.set(item.variantId, { ...variant, stockQty: afterQty, purchasePrice: posting.unitBasePrice, initialCost: posting.weightedCost });
+          const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
+          const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          const totalValue = variants.reduce((sum, v) => sum + Number(v.stockQty) * Number(v.initialCost || v.purchasePrice), 0);
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : posting.weightedCost, purchasePrice: posting.unitBasePrice } });
+          // Former calculation used round2(item.unitPrice / item.unitRate); posting now retains 4-decimal unit cost.
+          const unitBasePrice = posting.unitBasePrice;
+          await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: addQty, beforeQty, afterQty, unitCost: unitBasePrice, bizType: InventoryBizType.PURCHASE, bizId: saved.id, bizNo: saved.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单后规格入库 (${newSup.name})` } });
+          continue;
+        }
+        const prod = await tx.product.findUnique({ where: { id: item.productId }, select: { stockQty: true, costPrice: true, purchasePrice: true } });
+        if (!prod) continue;
+        const beforeQty = Number(prod.stockQty);
+        const addQty = round2(item.qty * item.unitRate);
+        const afterQty = round2(beforeQty + addQty);
+        const currentCost = Number(prod.costPrice || prod.purchasePrice);
+        const posting = calculatePurchaseInventoryPosting({ beforeQty, currentCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
+        await tx.purchaseOrderItem.update({ where: { id: saved.items[item.lineNo - 1].id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: currentCost, purchasePriceBefore: Number(prod.purchasePrice) } });
+        await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty, costPrice: posting.weightedCost, purchasePrice: posting.unitBasePrice } });
+        await tx.inventoryLog.create({
+          data: { productId: item.productId, changeQty: addQty, beforeQty, afterQty, unitCost: posting.unitBasePrice,
+            bizType: InventoryBizType.PURCHASE, bizId: saved.id, bizNo: saved.orderNo,
+            operatorId: auth.user.userId, operatorName: auth.user.name, remark: `修改进货单重新入库 (${newSup.name})` },
+        });
+      }
+
+      if (unpaidAmount > 0) {
+        await tx.supplier.update({
+          where: { id: newSup.id },
+          data: { payableBalance: { increment: unpaidAmount } },
+        });
+      }
+
+      if (paidAmount > 0 && accountId) {
+        const flowNo = await generateDocNo(tx, 'FKD', orderDate);
+        await tx.fundAccount.update({
+          where: { id: accountId },
+          data: { balance: { decrement: paidAmount } },
+        });
+        await tx.fundFlow.create({
+          data: {
+            flowNo,
+            flowType: FundFlowType.PURCHASE_PAYMENT,
+            direction: FundDirection.OUT,
+            accountId,
+            amount: paidAmount,
+            supplierId: newSup.id,
+            purchaseOrderId: saved.id,
+            bizDate: orderDate,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: `进货单 ${saved.orderNo} 修改后付款`,
+          },
+        });
+      }
+
+      await writeAuditLog(
+        {
+          userId: auth.user.userId,
+          username: auth.user.username,
+          action: 'PURCHASE_EDIT',
+          entityType: 'PurchaseOrder',
+          entityId: saved.id,
+          ipAddress: ip,
+          summary: `修改进货单 ${saved.orderNo}（供应商:${newSup.name}，应付:¥${payableAmount}，实付:¥${paidAmount}）${forceOverwrite ? '（强制覆盖并发冲突版本）' : ''}`,
+        },
+        tx
+      );
+
+      return { conflict: false as const, order: saved };
+    });
+
+    if (txResult.conflict) {
+      return NextResponse.json(
+        {
+          error: '该进货单已被其他设备或人员修改，为防止覆盖对方修改已拦截本次保存',
+          conflict: true,
+          latestUpdatedAt: txResult.latestUpdatedAt,
+          latestOrder: serializeForRole(txResult.latestOrder, auth.user.role, auth.user.permissions),
+        },
+        { status: 409 }
+      );
+    }
+
+    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_updated', {
+      docNo: txResult.order.orderNo, amount: txResult.order.payableAmount, operator: auth.user.name,
+    });
+    return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));
+  } catch (err) {
+    return NextResponse.json({ error: safeErrorMessage(err, '修改进货单失败') }, { status: 400 });
+  }
+}
+
+/**
+ * 作废进货单（事务内回滚库存、供应商应付欠款与随单付款资金流水）
+ */
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.void');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const body = await req.json().catch(() => ({}));
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  if (body.action !== 'void') {
+    return NextResponse.json({ error: '不支持的操作' }, { status: 400 });
+  }
+
+  const ip = getClientIp(req);
+
+  try {
+    const voided = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${id} FOR UPDATE`;
+      const existing = await tx.purchaseOrder.findUnique({
+        where: { id },
+        include: { items: true },
+      });
+      if (!existing) throw new Error('进货单不存在');
+      if (existing.status === OrderStatus.VOIDED) throw new Error('该进货单已作废');
+      if (await tx.purchaseReturn.count({ where: { sourcePurchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } } })) throw new Error('该进货单已有有效退货，不能作废');
+      const existingAllocations = await tx.paymentAllocation.count({ where: { purchaseOrderId: existing.id } });
+      if (existingAllocations > 0) throw new Error('该单已有按单付款核销，请先作废相关付款单后再作废进货单');
+
+      await tx.$queryRaw`SELECT id FROM suppliers WHERE id = ${existing.supplierId} FOR UPDATE`;
+      const prodIds = Array.from(new Set(existing.items.map((i) => i.productId))).sort();
+      const productStates = new Map<string, boolean>();
+      for (const pid of prodIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; has_multi_spec: boolean }>>`
+          SELECT id, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+        `;
+        if (rows[0]) productStates.set(pid, rows[0].has_multi_spec);
+      }
+      const variantMap = new Map<string, { productId: string; stockQty: number; purchasePrice: number; initialCost: number }>();
+      for (const variantId of [...new Set(existing.items.map((item) => item.variantId).filter((v): v is string => Boolean(v)))].sort()) {
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number; purchase_price: number; initial_cost: number }>>`
+          SELECT id, product_id, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost
+          FROM product_variants WHERE id = ${variantId} FOR UPDATE
+        `;
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
+      }
+      const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
+
+      const stockSettings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
+      const allowNegativeStock = stockSettings?.allowNegativeStock ?? true;
+      for (const item of existing.items) {
+        if (productStates.get(item.productId) && !item.variantId) throw new Error(`原单商品“${item.productName}”已是多规格商品但历史明细无规格编号，无法安全回滚`);
+        if (item.variantId) {
+          const variant = variantMap.get(item.variantId);
+          if (!variant || variant.productId !== item.productId) throw new Error(`进货单规格关联已失效，无法安全作废：${item.variantId}`);
+          const beforeQty = variant.stockQty;
+          const subQty = round2(Number(item.qty) * Number(item.unitRate));
+          const afterQty = round2(beforeQty - subQty);
+          if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`规格库存不足，不能作废进货单`);
+          await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
+          variantMap.set(item.variantId, { ...variant, stockQty: afterQty });
+          const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0)) } });
+          await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: -subQty, beforeQty, afterQty, unitCost: Number(variant.initialCost || variant.purchasePrice), bizType: InventoryBizType.PURCHASE_VOID, bizId: existing.id, bizNo: existing.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `作废进货单 ${existing.orderNo} 回滚规格库存` } });
+          continue;
+        }
+        const prod = await tx.product.findUnique({ where: { id: item.productId }, select: { stockQty: true, costPrice: true } });
+        if (!prod) continue;
+        const beforeQty = Number(prod.stockQty);
+        const subQty = round2(Number(item.qty) * Number(item.unitRate));
+        const afterQty = round2(beforeQty - subQty);
+        if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`商品库存不足，不能作废进货单`);
+        await tx.product.update({
+          where: { id: item.productId },
+          data: { stockQty: afterQty },
+        });
+        await tx.inventoryLog.create({
+          data: {
+            productId: item.productId,
+            changeQty: -subQty,
+            beforeQty,
+            afterQty,
+            unitCost: Number(prod.costPrice),
+            bizType: InventoryBizType.PURCHASE_VOID,
+            bizId: existing.id,
+            bizNo: existing.orderNo,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: `作废进货单 ${existing.orderNo} 回滚库存`,
+          },
+        });
+      }
+
+      for (const plan of rollbackPlans.values()) {
+        if (plan.variantId) {
+          const variant = variantMap.get(plan.variantId);
+          if (!variant) throw new Error(`进货单规格不存在，无法恢复成本：${plan.variantId}`);
+          await tx.productVariant.update({ where: { id: plan.variantId }, data: { stockQty: plan.qtyBefore, initialCost: plan.costBefore, ...(plan.purchasePriceBefore === null ? {} : { purchasePrice: plan.purchasePriceBefore }) } });
+        } else {
+          await tx.product.update({ where: { id: plan.productId }, data: { stockQty: plan.qtyBefore, costPrice: plan.costBefore, ...(plan.purchasePriceBefore === null ? {} : { purchasePrice: plan.purchasePriceBefore }) } });
+        }
+      }
+      const variantProductIds = [...new Set([...rollbackPlans.values()].filter((plan) => plan.variantId).map((plan) => plan.productId))];
+      for (const productId of variantProductIds) {
+        const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true } });
+        const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+        const totalValue = variants.reduce((sum, variant) => sum + Number(variant.stockQty) * Number(variant.initialCost), 0);
+        await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : 0 } });
+      }
+
+      const oldUnpaid = round2(Number(existing.unpaidAmount));
+      if (oldUnpaid > 0) {
+        await tx.supplier.update({
+          where: { id: existing.supplierId },
+          data: { payableBalance: { decrement: oldUnpaid } },
+        });
+      }
+
+      const flows = await tx.fundFlow.findMany({
+        where: { purchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } },
+      });
+      for (const accountId of [...new Set(flows.map((flow) => flow.accountId))].sort()) {
+        await tx.$queryRaw`SELECT id FROM fund_accounts WHERE id = ${accountId} FOR UPDATE`;
+      }
+      for (const fl of flows) {
+        await tx.fundAccount.update({
+          where: { id: fl.accountId },
+          data: {
+            balance: fl.direction === FundDirection.OUT
+              ? { increment: Number(fl.amount) }
+              : { decrement: Number(fl.amount) },
+          },
+        });
+        await tx.fundFlow.update({
+          where: { id: fl.id },
+          data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
+        });
+      }
+
+      const res = await tx.purchaseOrder.update({
+        where: { id: existing.id },
+        data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
+      });
+
+      await writeAuditLog(
+        {
+          userId: auth.user.userId,
+          username: auth.user.username,
+          action: 'PURCHASE_VOID',
+          entityType: 'PurchaseOrder',
+          entityId: existing.id,
+          ipAddress: ip,
+          summary: `作废进货单 ${existing.orderNo}（已回滚库存与供应商应付账款）`,
+        },
+        tx
+      );
+
+      return res;
+    });
+
+    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_voided', {
+      docNo: voided.orderNo, operator: auth.user.name,
+    });
+    return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));
+  } catch (err) {
+    return NextResponse.json({ error: safeErrorMessage(err, '作废进货单失败') }, { status: 400 });
+  }
+}
+
+
+Object.assign(PATCH, { calculatePurchaseCost });

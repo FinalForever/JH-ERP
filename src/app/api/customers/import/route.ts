@@ -1,0 +1,362 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { addRangeValidation } from '@/lib/import-helpers';
+import { safeErrorMessage } from '@/lib/api-error';
+import { getCustomerSearchRows, listCustomerNames } from '@/lib/search-cache';
+import ExcelJS from 'exceljs';
+import { Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { toPinyinInitials } from '@/lib/pinyin';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { normalizeUniqueName } from '@/lib/name-identity';
+import { generateDocNo } from '@/lib/sequence';
+
+const MAX_IMPORT_SIZE = 20 * 1024 * 1024;
+
+function cellText(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    if ('text' in val && typeof val.text === 'string') return val.text.trim();
+    if ('result' in val && val.result !== undefined && val.result !== null) return String(val.result).trim();
+    if ('richText' in val && Array.isArray(val.richText)) return val.richText.map((r) => r.text).join('').trim();
+  }
+  return String(val).trim();
+}
+
+
+/**
+ * GET /api/customers/import?template=1 -> 下载客户导入标准模板 (.xlsx)
+ */
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError0 = requirePermission(auth.user, 'customers.import');
+  if (permissionError0) return permissionError0;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  if (req.nextUrl.searchParams.get('template') !== '1') {
+    return NextResponse.json({ error: '无效请求' }, { status: 400 });
+  }
+
+  // v1.51：模板与导入规则一一对应；第 1 行表头，第 2 行起为数据；附「填写说明」工作表
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('客户数据');
+  ws.columns = [
+    { header: '客户名称（必填）', key: 'name', width: 26 },
+    { header: '联系人', key: 'contact', width: 14 },
+    { header: '联系电话', key: 'phone', width: 18 },
+    { header: '详细地址', key: 'address', width: 34 },
+    { header: '期初欠款', key: 'debtBalance', width: 14 },
+    { header: '账期', key: 'paymentTerms', width: 14 },
+    { header: '授信额度', key: 'creditLimit', width: 14 },
+    { header: '备注', key: 'remark', width: 26 },
+  ];
+  ws.addRow({ name: '示例批发客户（可删除此行）', contact: '陈经理', phone: '13900139000', address: '广州市白云区建材城A区10号', debtBalance: 1200.5, paymentTerms: '月结30天', creditLimit: 50000, remark: '示例行导入时会自动跳过' });
+  ws.getRow(1).font = { bold: true };
+  ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6FAFC' } };
+  ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE2E2' } };
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  ws.getColumn('phone').numFmt = '@';
+  for (const key of ['debtBalance', 'creditLimit']) ws.getColumn(key).numFmt = '0.00';
+  // 用区域数据验证，不预先生成空行（否则在表格末尾追加数据会落到第 2000 行之后）
+  addRangeValidation(ws, 'E2:E2000', { type: 'decimal', operator: 'between', formulae: [-99999999, 99999999], allowBlank: true, showErrorMessage: true, errorTitle: '期初欠款', error: '请输入数字，最多两位小数' });
+  addRangeValidation(ws, 'G2:G2000', { type: 'decimal', operator: 'between', formulae: [0, 99999999], allowBlank: true, showErrorMessage: true, errorTitle: '授信额度', error: '请输入不小于 0 的数字' });
+  const help = wb.addWorksheet('填写说明');
+  help.columns = [{ header: '列', key: 'k', width: 16 }, { header: '说明', key: 'v', width: 90 }];
+  help.getRow(1).font = { bold: true };
+  [
+    ['客户名称', '必填，最多 100 字。与系统里已有客户同名（忽略空格和大小写）时，按导入页选择的方式「跳过」或「更新」。'],
+    ['联系人 / 联系电话 / 详细地址', '选填。电话只允许数字、空格、+、-、括号、转、#；最多 32 位。地址最多 200 字。'],
+    ['期初欠款', '选填，最多两位小数。正数 = 客户欠我们；负数 = 期初预收。只对新建的客户生效，会生成一张「期初欠款单」，一键校准不会抹掉；已存在的客户不会改动欠款。需要「客户欠款」权限。'],
+    ['账期', '选填，最多 50 字，如「月结30天」。'],
+    ['授信额度', '选填，不小于 0，最多两位小数。'],
+    ['备注', '选填，最多 500 字。'],
+    ['更新模式', '选「更新」时只改表格里填了值的单元格；空单元格保留系统原值，不会被清空。'],
+    ['出错处理', '任何一行有错（数字格式、超长、权限），整份表格都不会导入，并列出出错的行号，改好后重新上传即可。'],
+    ['示例行', '名称里带「示例…可删除」的行导入时自动跳过。'],
+  ].forEach(([k, v]) => help.addRow({ k, v }));
+  help.getColumn('v').alignment = { wrapText: true, vertical: 'top' };
+
+  const buf = await wb.xlsx.writeBuffer();
+  return new NextResponse(Buffer.from(buf), {
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('客户导入标准模板.xlsx')}`,
+    },
+  });
+}
+
+/**
+ * POST /api/customers/import
+ * 兼容常见进销存《客户导入模板-v1.6.xlsx》（2行合并表头）与单行表头 Excel
+ */
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError1 = requirePermission(auth.user, 'customers.import');
+  if (permissionError1) return permissionError1;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const ip = getClientIp(req);
+
+  try {
+    const formData = await req.formData();
+    enterTenantSchema(auth.user.tenantSchema || 'public');
+    const file = formData.get('file');
+    const duplicateMode = String(formData.get('mode') || 'skip'); // 'skip' | 'update'
+
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: '请先选择要导入的 .xlsx 文件' }, { status: 400 });
+    }
+    if (file.size === 0 || file.size > MAX_IMPORT_SIZE) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 400 });
+    }
+
+    const arrayBuf = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
+      return NextResponse.json({ error: '仅支持真实 .xlsx 格式的 Excel 文件' }, { status: 400 });
+    }
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(arrayBuf);
+    const ws = wb.getWorksheet('客户数据') || wb.worksheets[0];
+    if (!ws) return NextResponse.json({ error: 'Excel 中未找到有效工作表' }, { status: 400 });
+
+    const colCount = Math.min(ws.columnCount || 30, 50);
+    let headerRow = 1;
+    for (let r = 1; r <= Math.min(4, ws.rowCount); r++) {
+      for (let c = 1; c <= colCount; c++) {
+        if (cellText(ws.getRow(r).getCell(c).value).includes('客户名称')) {
+          headerRow = r;
+          break;
+        }
+      }
+      if (headerRow > 1) break;
+    }
+
+    const colIdx: Record<string, number> = {};
+    for (let c = 1; c <= colCount; c++) {
+      const h = cellText(ws.getRow(headerRow).getCell(c).value);
+      if (h.includes('客户名称')) colIdx.name = c;
+      else if (h === '联系人') colIdx.contact = c;
+      else if (h === '联系电话') colIdx.phone = c;
+      else if (h === '详细地址' || h === '收货地址') colIdx.address = c;
+      else if (h === '收货人') colIdx.receiver = c;
+      else if (h === '收货人联系电话') colIdx.receiverPhone = c;
+      else if (h === '收货详细地址') colIdx.receiverAddress = c;
+      else if (h.includes('期初欠款') || h.includes('初始欠款') || h.includes('累计欠款') || h.includes('欠款')) colIdx.debtBalance = c;
+      else if (h.includes('账期')) colIdx.paymentTerms = c;
+      else if (h.includes('授信额度')) colIdx.creditLimit = c;
+      else if (h === '备注') colIdx.remark = c;
+    }
+
+    if (!colIdx.name) {
+      return NextResponse.json({ error: '未识别到“客户名称”列，请确认上传的是客户导入表' }, { status: 400 });
+    }
+
+    // v1.38：客户名称为密文，改从内存检索索引取（不再全表解密）
+    const existingList = await getCustomerSearchRows(auth.user.tenantSchema || 'public');
+    const byName = new Map<string, string>(existingList.map((c) => [normalizeUniqueName(c.name), c.id]));
+
+    // v1.51：逐行校验（长度、数字格式），任何一行有错就整份拒绝并列出行号，避免「部分写入 + 静默清零」
+    const canSetOpeningDebt = auth.user.role === 'ADMIN' || auth.user.permissions?.['sensitive.customerDebt'] === true;
+    const rowErrors: string[] = [];
+    const warnings: string[] = [];
+    const LIMITS: Record<string, [string, number]> = { name: ['客户名称', 100], contact: ['联系人', 50], phone: ['联系电话', 32], address: ['详细地址', 200], paymentTerms: ['账期', 50], remark: ['备注', 500] };
+    const strictNum = (raw: string, label: string, rowNo: number, opts: { min?: number; max?: number }) => {
+      const text = raw.replace(/[,，\s¥￥]/g, '');
+      if (!text) return 0;
+      const n = Number(text);
+      if (!Number.isFinite(n)) { rowErrors.push(`第 ${rowNo} 行「${label}」不是数字：${raw}`); return 0; }
+      if (opts.min !== undefined && n < opts.min) { rowErrors.push(`第 ${rowNo} 行「${label}」不能小于 ${opts.min}：${raw}`); return 0; }
+      if (opts.max !== undefined && Math.abs(n) > opts.max) { rowErrors.push(`第 ${rowNo} 行「${label}」超出范围：${raw}`); return 0; }
+      if (Math.round(n * 100) !== Math.round(n * 1000) / 10) { rowErrors.push(`第 ${rowNo} 行「${label}」最多两位小数：${raw}`); return 0; }
+      return Math.round(n * 100) / 100;
+    };
+
+    const toCreate: Prisma.CustomerCreateManyInput[] = [];
+    const openingDebtByName = new Map<string, number>();
+    const pendingIdx = new Map<string, number>();
+    const toUpdateMap = new Map<string, Prisma.CustomerUpdateInput>();
+    let skipped = 0;
+
+    for (let r = headerRow + 1; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const name = cellText(row.getCell(colIdx.name).value);
+      if (!name) continue;
+      if (/示例.*可删除/.test(name)) continue; // 模板自带示例行
+      const nameKey = normalizeUniqueName(name);
+      const pick = (...keys: string[]) => {
+        for (const key of keys) {
+          if (colIdx[key]) {
+            const v = cellText(row.getCell(colIdx[key]).value);
+            if (v) return v;
+          }
+        }
+        return '';
+      };
+      const values: Record<string, string> = {
+        name,
+        contact: pick('contact', 'receiver'),
+        phone: pick('phone', 'receiverPhone'),
+        address: pick('address', 'receiverAddress'),
+        paymentTerms: pick('paymentTerms'),
+        remark: pick('remark'),
+      };
+      for (const [key, [label, max]] of Object.entries(LIMITS)) {
+        if (values[key].length > max) rowErrors.push(`第 ${r} 行「${label}」超过 ${max} 个字`);
+      }
+      if (values.phone && !/^[0-9+\-()（）\s转#,，/]{3,32}$/.test(values.phone)) rowErrors.push(`第 ${r} 行「联系电话」格式不对：${values.phone}`);
+      const creditLimit = colIdx.creditLimit ? strictNum(pick('creditLimit'), '授信额度', r, { min: 0, max: 99999999 }) : 0;
+      const openingDebt = colIdx.debtBalance ? strictNum(pick('debtBalance'), '期初欠款', r, { max: 99999999 }) : 0;
+
+      const existingId = byName.get(nameKey);
+      // 更新模式只改表格里填了值的列；空单元格或表格里没有的列保留原值（原先会被清空）
+      const patch: Prisma.CustomerUpdateInput = {};
+      if (values.contact) patch.contact = values.contact;
+      if (values.phone) patch.phone = values.phone;
+      if (values.address) patch.address = values.address;
+      if (values.paymentTerms) patch.paymentTerms = values.paymentTerms;
+      if (values.remark) patch.remark = values.remark;
+      if (colIdx.creditLimit && pick('creditLimit')) patch.creditLimit = creditLimit;
+
+      if (existingId === 'PENDING') {
+        const idx = pendingIdx.get(nameKey);
+        if (duplicateMode === 'update' && idx !== undefined) {
+          toCreate[idx] = { ...toCreate[idx], ...(patch as Prisma.CustomerCreateManyInput) };
+          if (openingDebt !== 0) openingDebtByName.set(nameKey, openingDebt);
+        } else {
+          skipped++;
+        }
+        continue;
+      }
+
+      if (existingId) {
+        if (openingDebt !== 0) warnings.push(`第 ${r} 行「${name}」已存在，期初欠款只在新建客户时生效，本次未改动其欠款`);
+        if (duplicateMode === 'update') {
+          if (Object.keys(patch).length) toUpdateMap.set(existingId, { ...(toUpdateMap.get(existingId) || {}), ...patch });
+          else skipped++;
+        } else {
+          skipped++;
+        }
+        continue;
+      }
+
+      if (openingDebt !== 0) {
+        if (!canSetOpeningDebt) rowErrors.push(`第 ${r} 行填写了期初欠款，但当前账号没有「客户欠款」权限`);
+        openingDebtByName.set(nameKey, openingDebt);
+      }
+      byName.set(nameKey, 'PENDING');
+      pendingIdx.set(nameKey, toCreate.length);
+      toCreate.push({
+        name,
+        pinyin: toPinyinInitials(name),
+        contact: values.contact || null,
+        phone: values.phone || null,
+        address: values.address || null,
+        debtBalance: 0,
+        paymentTerms: values.paymentTerms || null,
+        creditLimit,
+        remark: values.remark || null,
+      });
+    }
+
+    if (rowErrors.length) {
+      const shown = rowErrors.slice(0, 20).join('；');
+      return NextResponse.json(
+        { error: `表格有 ${rowErrors.length} 处问题，未导入任何数据，请修改后重新上传：${shown}${rowErrors.length > 20 ? '……' : ''}`, rowErrors },
+        { status: 400 },
+      );
+    }
+
+    // v1.38：分批提交（每批 500 家，各自一个小事务），失败批次回滚、其余批次保留，并返回失败批次与原因
+    const BATCH = 500;
+    const schemaName = auth.user.tenantSchema || 'public';
+    let createdCount = 0;
+    let updatedCount = 0;
+    const failedBatches: Array<{ kind: '新增' | '更新'; from: number; to: number; error: string }> = [];
+
+    for (let i = 0; i < toCreate.length; i += BATCH) {
+      const batch = toCreate.slice(i, i + BATCH);
+      try {
+        const result = await prisma.$transaction(async (tx) => {
+          const lockName = 'jh-erp:customer-name-unique';
+          await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
+          // 名称是密文：加锁后经内存检索索引取已提交的全部客户名（不再每批全表解密）
+          const currentNames = new Set((await listCustomerNames(schemaName, tx)).map((n) => normalizeUniqueName(n)));
+          let localSkipped = 0;
+          const safe = batch.filter((item) => {
+            const key = normalizeUniqueName(item.name);
+            if (currentNames.has(key)) {
+              localSkipped++;
+              return false;
+            }
+            currentNames.add(key);
+            return true;
+          });
+          const plain = safe.filter((item) => !openingDebtByName.has(normalizeUniqueName(item.name)));
+          const withDebt = safe.filter((item) => openingDebtByName.has(normalizeUniqueName(item.name)));
+          const res = plain.length ? await tx.customer.createMany({ data: plain }) : { count: 0 };
+          // v1.51：期初欠款与手工新建客户一致——生成「期初欠款单」并计入欠款，一键校准不会抹掉
+          for (const item of withDebt) {
+            const amount = openingDebtByName.get(normalizeUniqueName(item.name)) || 0;
+            const created = await tx.customer.create({ data: { ...item, debtBalance: amount } as Prisma.CustomerCreateInput, select: { id: true } });
+            const bizDate = new Date();
+            const docNo = await generateDocNo(tx, 'QCQ', bizDate);
+            await tx.customerOpeningDebt.create({
+              data: { docNo, customerId: created.id, amount, bizDate, operatorId: auth.user.userId, operatorName: auth.user.name, remark: amount < 0 ? 'Excel 导入的期初预收' : 'Excel 导入的期初欠款' },
+            });
+          }
+          return { created: res.count + withDebt.length, skipped: localSkipped };
+        }, { maxWait: 15_000, timeout: 60_000 });
+        createdCount += result.created;
+        skipped += result.skipped;
+      } catch (err) {
+        failedBatches.push({ kind: '新增', from: i + 1, to: i + batch.length, error: safeErrorMessage(err, '该批写入失败') });
+      }
+    }
+
+    const toUpdate = Array.from(toUpdateMap.entries()).map(([id, data]) => ({ id, data }));
+    for (let i = 0; i < toUpdate.length; i += BATCH) {
+      const batch = toUpdate.slice(i, i + BATCH);
+      try {
+        await prisma.$transaction(async (tx) => {
+          // 同一事务内逐条更新（不在一个事务里并发 Promise.all）
+          for (const item of batch) await tx.customer.update({ where: { id: item.id }, data: item.data });
+        }, { maxWait: 15_000, timeout: 60_000 });
+        updatedCount += batch.length;
+      } catch (err) {
+        failedBatches.push({ kind: '更新', from: i + 1, to: i + batch.length, error: safeErrorMessage(err, '该批更新失败') });
+      }
+    }
+
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'CUSTOMER_IMPORT',
+      entityType: 'Customer',
+      ipAddress: ip,
+      summary: `Excel 导入客户（${file.name}）：新增 ${createdCount} 家，更新 ${updatedCount} 家，跳过 ${skipped} 家${failedBatches.length ? `，失败 ${failedBatches.length} 批` : ''}`,
+    });
+
+    const partial = failedBatches.length > 0;
+    return NextResponse.json(
+      {
+        created: createdCount,
+        updated: updatedCount,
+        skipped,
+        failedBatches,
+        warnings,
+        ...(partial ? { error: `部分批次导入失败（成功批次已保留，可修正后重新导入，已存在的客户会自动跳过或更新）：${failedBatches.map((b) => `${b.kind}第 ${b.from}-${b.to} 条：${b.error}`).join('；')}` } : {}),
+      },
+      { status: partial ? 207 : 200 },
+    );
+  } catch (err) {
+    return NextResponse.json(
+      { error: `导入失败：${safeErrorMessage(err, '客户 Excel 解析失败')}` },
+      { status: 400 }
+    );
+  }
+}

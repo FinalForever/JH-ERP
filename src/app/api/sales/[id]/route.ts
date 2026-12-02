@@ -1,0 +1,731 @@
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { safeErrorMessage } from '@/lib/api-error';
+import { NextRequest, NextResponse } from 'next/server';
+import { recomputeCustomerSalePrices } from '@/lib/customer-price';
+import { z } from 'zod';
+import { FundDirection, FundFlowType, InventoryBizType, OrderStatus } from '@/generated/prisma/enums';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { applyRoundingRule, round2 } from '@/lib/money';
+import { calculateSalesSettlement } from '@/lib/sales-settlement';
+import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
+import { generateDocNo } from '@/lib/sequence';
+import { writeAuditLog } from '@/lib/audit';
+import { toPinyinInitials } from '@/lib/pinyin';
+import { requirePermission } from '@/lib/permissions';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'sales.view');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const order = await prisma.salesOrder.findUnique({
+    where: { id },
+    include: {
+      items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, primaryUnit: true, multiUnits: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } } } } } },
+      customer: { select: { id: true, name: true, phone: true, address: true, debtBalance: true } },
+      account: { select: { id: true, name: true } },
+    },
+  });
+  if (!order) return NextResponse.json({ error: '单据不存在' }, { status: 404 });
+
+  const syncedOrder = {
+    ...order,
+    customerName: order.customer?.name || order.customerName,
+    items: (order.items || []).map((it) => ({
+      ...it,
+      productName: it.product?.name || it.productName,
+      barcode: it.product?.barcode ?? it.barcode,
+      skuCode: it.product?.skuCode ?? it.skuCode,
+      spec: it.variantId ? it.spec : (it.product?.spec ?? it.spec),
+    })),
+  };
+  return NextResponse.json(serializeForRole({ order: syncedOrder }, auth.user.role, auth.user.permissions));
+}
+
+const updateItemSchema = z.object({
+  productId: z.string().optional().nullable(),
+  variantId: z.string().optional().nullable(),
+  productName: z.string().trim().min(1, '商品名称不能为空'),
+  spec: z.string().optional().nullable(),
+  skuCode: z.string().optional().nullable(),
+  barcode: z.string().optional().nullable(),
+  unit: z.string().optional(),
+  unitRate: z.number().positive().optional(),
+  qty: z.number().positive('数量必须大于 0'),
+  unitPrice: z.number().min(0, '单价不能为负'),
+  discountPercent: z.number().min(0).max(100).optional(),
+  remark: z.string().optional().nullable(),
+});
+
+const updateOrderSchema = z.object({
+  orderType: z.enum(['SALE', 'RETURN', 'QUOTE']).optional(),
+  status: z.enum(['DRAFT', 'COMPLETED']).optional(),
+  orderDate: optionalBusinessDateSchema,
+  customerId: z.string().min(1).optional(),
+  salespersonId: z.string().optional().nullable(),
+  salespersonName: z.string().optional(),
+  discountPercent: z.number().min(0).max(100).optional(),
+  freightAmount: z.number().min(0).optional(),
+  receivedAmount: z.number().min(0).optional(),
+  accountId: z.string().optional().nullable(),
+  deliveryCompany: z.string().optional().nullable(),
+  trackingNo: z.string().optional().nullable(),
+  deliveryAddress: z.string().optional().nullable(),
+  receiverName: z.string().optional().nullable(),
+  receiverPhone: z.string().optional().nullable(),
+  remark: z.string().max(1000).optional().nullable(),
+  attachments: z.array(z.string()).max(5).optional(),
+  items: z.array(updateItemSchema).min(1, '请至少保留一行商品明细'),
+  expectedUpdatedAt: z.string().optional(),
+  forceOverwrite: z.boolean().optional(),
+});
+
+/**
+ * 快捷状态更新：一键标记开票、标记已打印、或事务原子作废单据
+ */
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const ip = getClientIp(req);
+
+  if (body.action === 'void') {
+    const permissionError = requirePermission(auth.user, 'sales.void');
+    if (permissionError) return permissionError;
+    try {
+      const voided = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM sales_orders WHERE id = ${id} FOR UPDATE`;
+        const order = await tx.salesOrder.findUnique({
+          where: { id },
+          include: { items: true },
+        });
+        if (!order) throw new Error('单据不存在');
+        if (order.status === OrderStatus.VOIDED) throw new Error('单据已作废，请勿重复操作');
+        const existingAllocations = await tx.paymentAllocation.count({ where: { salesOrderId: order.id } });
+        if (existingAllocations > 0) throw new Error('该单已有按单收款核销，请先作废相关收款单后再作废销售单');
+
+        // 仅已完成且非报价单需要回滚库存、欠款与资金账户
+        if (order.status === OrderStatus.COMPLETED && order.orderType !== 'QUOTE') {
+          await tx.$queryRaw`SELECT id FROM customers WHERE id = ${order.customerId} FOR UPDATE`;
+          const settings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
+          const allowNeg = settings?.allowNegativeStock ?? true;
+
+          const reverseSign = order.orderType === 'RETURN' ? -1 : 1;
+          const uniqueProdIds = [...new Set(order.items.map((i) => i.productId))].sort();
+          for (const pid of uniqueProdIds) {
+            const rows = await tx.$queryRaw<Array<{ id: string; stock_qty: number; has_multi_spec: boolean }>>`
+              SELECT id, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+            `;
+            if (rows.length === 0) continue;
+            let cur = rows[0].stock_qty;
+            const hasMultiSpec = rows[0].has_multi_spec;
+            for (const item of order.items.filter((i) => i.productId === pid)) {
+              const delta = round2(Number(item.qty) * Number(item.unitRate) * reverseSign);
+              if (hasMultiSpec && !item.variantId) throw new Error(`原销售单商品“${item.productName}”缺少规格 ID，无法安全作废`);
+              if (!hasMultiSpec && item.variantId) throw new Error(`原销售单商品“${item.productName}”的规格关联已失效，无法安全作废`);
+              if (item.variantId) {
+                const variants = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number }>>`
+                  SELECT id, product_id, stock_qty::float8 AS stock_qty FROM product_variants WHERE id = ${item.variantId} FOR UPDATE
+                `;
+                if (!variants[0] || variants[0].product_id !== pid) throw new Error(`原销售单规格关联已失效：${item.variantId}`);
+                const beforeQty = variants[0].stock_qty;
+                const afterQty = round2(beforeQty + delta);
+                if (!allowNeg && afterQty < 0) throw new Error(`作废后规格库存将为负数，无法作废单据 ${order.orderNo}`);
+                await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
+                await tx.inventoryLog.create({ data: { productId: pid, variantId: item.variantId, changeQty: delta, beforeQty, afterQty, unitCost: item.unitCost, bizType: InventoryBizType.SALE_VOID, bizId: order.id, bizNo: order.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `单据 ${order.orderNo} 作废自动回滚规格库存` } });
+                continue;
+              }
+              const after = round2(cur + delta);
+              if (!allowNeg && after < 0) throw new Error(`作废后商品库存将为负数，无法作废单据 ${order.orderNo}`);
+              await tx.inventoryLog.create({
+                data: {
+                  productId: pid,
+                  changeQty: delta,
+                  beforeQty: cur,
+                  afterQty: after,
+                  unitCost: item.unitCost,
+                  bizType: InventoryBizType.SALE_VOID,
+                  bizId: order.id,
+                  bizNo: order.orderNo,
+                  operatorId: auth.user.userId,
+                  operatorName: auth.user.name,
+                  remark: `单据 ${order.orderNo} 作废自动回滚库存`,
+                },
+              });
+              cur = after;
+            }
+            if (hasMultiSpec) {
+              const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true } });
+              cur = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+            }
+            await tx.product.update({ where: { id: pid }, data: { stockQty: cur } });
+          }
+
+          // 回滚客户欠款
+          const unpaid = round2(Number(order.unpaidAmount));
+          if (unpaid !== 0) {
+            const debtRollback = order.orderType === 'RETURN' ? unpaid : -unpaid;
+            await tx.customer.update({
+              where: { id: order.customerId },
+              data: { debtBalance: { increment: debtRollback } },
+            });
+          }
+
+          // 回滚并保留随单收款/退款流水历史
+          const flows = await tx.fundFlow.findMany({
+            where: { salesOrderId: order.id, status: { not: OrderStatus.VOIDED } },
+          });
+          for (const flow of flows) {
+            await tx.fundAccount.update({
+              where: { id: flow.accountId },
+              data: {
+                balance: flow.direction === FundDirection.IN
+                  ? { decrement: Number(flow.amount) }
+                  : { increment: Number(flow.amount) },
+              },
+            });
+            await tx.fundFlow.update({
+              where: { id: flow.id },
+              data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
+            });
+          }
+        }
+
+        const updated = await tx.salesOrder.update({
+          where: { id },
+          data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
+        });
+
+        if (order.status === OrderStatus.COMPLETED && order.orderType === 'SALE') {
+          await recomputeCustomerSalePrices(
+            tx,
+            order.customerId,
+            order.items.map((item) => ({ productId: item.productId, variantId: item.variantId }))
+          );
+        }
+
+        await writeAuditLog(
+          {
+            userId: auth.user.userId,
+            username: auth.user.username,
+            action: 'ORDER_VOID',
+            entityType: 'SalesOrder',
+            entityId: id,
+            ipAddress: ip,
+            summary: `作废单据 ${order.orderNo}（客户:${order.customerName}，原应收:¥${Number(order.receivableAmount).toFixed(2)}，已自动回滚库存与欠款）`,
+          },
+          tx
+        );
+
+        return updated;
+      });
+
+      void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'sales_voided', {
+        docNo: voided.orderNo, operator: auth.user.name,
+      });
+      return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));
+    } catch (err) {
+      return NextResponse.json({ error: safeErrorMessage(err, '作废失败') }, { status: 400 });
+    }
+  }
+
+  if (body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED') {
+    const permissionError = requirePermission(auth.user, 'sales.invoice');
+    if (permissionError) return permissionError;
+  }
+  if (body.printStatus === 'PRINTED' || body.printStatus === 'UNPRINTED') {
+    const permissionError = requirePermission(auth.user, 'sales.print');
+    if (permissionError) return permissionError;
+  }
+  if (!['INVOICED', 'UNINVOICED'].includes(body.invoiceStatus) && !['PRINTED', 'UNPRINTED'].includes(body.printStatus)) {
+    return NextResponse.json({ error: '不支持的单据状态操作' }, { status: 400 });
+  }
+
+  const existing = await prisma.salesOrder.findUnique({ where: { id }, select: { id: true, updatedAt: true } });
+  if (!existing) return NextResponse.json({ error: '单据不存在' }, { status: 404 });
+
+  const updateData: Record<string, unknown> = {
+    // 仅切换开票/打印标记不推进 updatedAt，避免单人打印/标记开票后误触发改单并发冲突
+    updatedAt: existing.updatedAt,
+  };
+  if (body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED') {
+    updateData.invoiceStatus = body.invoiceStatus;
+  }
+  if (body.printStatus === 'PRINTED' || body.printStatus === 'UNPRINTED') {
+    updateData.printStatus = body.printStatus;
+  }
+
+  const updated = await prisma.salesOrder.update({ where: { id }, data: updateData });
+  return NextResponse.json(serializeForRole({ order: updated }, auth.user.role, auth.user.permissions));
+}
+
+/**
+ * 修改已保存销售单：在 PostgreSQL 事务中先精确差量回滚原库存、原欠款与原收款，再应用新数据并写审计日志
+ */
+export async function PUT(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'sales.edit');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = updateOrderSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '改单数据校验失败' }, { status: 400 });
+  }
+  const d = parsed.data;
+  const ip = getClientIp(req);
+
+  const expectedUpdatedAt = typeof d.expectedUpdatedAt === 'string' ? d.expectedUpdatedAt.trim() : '';
+  const forceOverwrite = d.forceOverwrite === true;
+  if (!forceOverwrite && !expectedUpdatedAt) return NextResponse.json({ error: '改单必须提供有效的 expectedUpdatedAt；如需覆盖并发修改请明确设置 forceOverwrite' }, { status: 400 });
+  if (!forceOverwrite && Number.isNaN(Date.parse(expectedUpdatedAt))) return NextResponse.json({ error: 'expectedUpdatedAt 无效' }, { status: 400 });
+
+  try {
+    const txResult = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM sales_orders WHERE id = ${id} FOR UPDATE`;
+      const oldOrder = await tx.salesOrder.findUnique({
+        where: { id },
+        include: {
+          items: {
+            orderBy: { lineNo: 'asc' },
+            include: {
+              product: {
+                select: {
+                  brand: true,
+                  category: true,
+                  supplierName: true,
+                  weight: true,
+                  origin: true,
+                  taxCode: true,
+                  customAttrs: true,
+                },
+              },
+            },
+          },
+          customer: true,
+          account: true,
+        },
+      });
+      if (!oldOrder) throw new Error('原单据不存在');
+      if (oldOrder.status === OrderStatus.VOIDED) throw new Error('已作废单据不可修改');
+      if (d.orderType && d.orderType !== oldOrder.orderType) throw new Error('改单不能变更单据类型');
+      const existingAllocations = await tx.paymentAllocation.count({ where: { salesOrderId: oldOrder.id } });
+      if (existingAllocations > 0) throw new Error('该单已有按单收款核销，请先作废或调整相关收款单后再改单');
+
+      const actualUpdatedAt = oldOrder.updatedAt.toISOString();
+      if (!forceOverwrite && expectedUpdatedAt !== actualUpdatedAt) {
+        return { conflict: true as const, latestUpdatedAt: actualUpdatedAt, latestOrder: oldOrder };
+      }
+
+      const settings = await tx.systemSetting.findUnique({ where: { id: 1 } });
+      const allowNeg = settings?.allowNegativeStock ?? true;
+      const roundingRule = settings?.roundingRule ?? 'NONE';
+
+      const newCustomerId = String(d.customerId || oldOrder.customerId);
+      const newStatus: OrderStatus = d.status === 'DRAFT' ? OrderStatus.DRAFT : OrderStatus.COMPLETED;
+      const newItemsRaw = d.items;
+      if (newItemsRaw.length === 0) throw new Error('请至少保留一行商品明细');
+      const autoCreate = settings?.autoCreateProduct ?? true;
+
+      // 改单时若录入了新商品（无 productId），按单据设置自动新建入商品库
+      for (let i = 0; i < newItemsRaw.length; i++) {
+        const row = newItemsRaw[i];
+        if (!row.productId) {
+          if (Number(row.unitRate ?? 1) !== 1) throw new Error(`第 ${i + 1} 行新商品只能使用 1:1 单位换算`);
+          if (!autoCreate) {
+            throw new Error(`第 ${i + 1} 行商品“${row.productName}”未在商品库中，且未开启“自动新增商品”`);
+          }
+          const createdProd = await tx.product.create({
+            data: {
+              name: String(row.productName || '').trim(),
+              pinyin: toPinyinInitials(String(row.productName || '').trim()),
+              spec: row.spec || null,
+              skuCode: row.skuCode || null,
+              barcode: row.barcode || null,
+              primaryUnit: row.unit || '件',
+              wholesalePrice: Number(row.unitPrice) || 0,
+              retailPrice: Number(row.unitPrice) || 0,
+              stockQty: 0,
+            },
+          });
+          row.productId = createdProd.id;
+        }
+      }
+
+      const normalizedItems = newItemsRaw.map((row, idx) => {
+        if (!row.productId) throw new Error(`第 ${idx + 1} 行商品缺少商品 ID`);
+        return { ...row, productId: row.productId };
+      });
+
+      // 按 ID 排序加行级锁，避免死锁
+      const customerIdsToLock = [...new Set([oldOrder.customerId, newCustomerId])].sort();
+      for (const cid of customerIdsToLock) {
+        await tx.$queryRaw`SELECT id FROM customers WHERE id = ${cid} FOR UPDATE`;
+      }
+
+      const newCust = await tx.customer.findUnique({ where: { id: newCustomerId } });
+      if (!newCust) throw new Error('目标客户不存在');
+
+      const allProdIds = [
+        ...new Set([
+          ...oldOrder.items.map((i) => i.productId),
+          ...normalizedItems.map((i) => i.productId),
+        ]),
+      ].sort() as string[];
+
+      const stockMap = new Map<string, { qty: number; cost: number; hasMultiSpec: boolean; unitConfig: { primaryUnit: string; multiUnits: unknown; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number } }>();
+      for (const pid of allProdIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean; primary_unit: string; multi_units: unknown; barcode: string | null; retail_price: number; wholesale_price: number }>>`
+          SELECT id, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec, primary_unit, multi_units, barcode, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price
+          FROM products WHERE id = ${pid} FOR UPDATE
+        `;
+        if (rows[0]) {
+          stockMap.set(pid, {
+            qty: rows[0].stock_qty,
+            cost: rows[0].cost_price || rows[0].purchase_price || 0,
+            hasMultiSpec: rows[0].has_multi_spec,
+            unitConfig: { primaryUnit: rows[0].primary_unit, multiUnits: rows[0].multi_units, barcode: rows[0].barcode, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price },
+          });
+        }
+      }
+      const variantMap = new Map<string, { productId: string; specName: string; qty: number; cost: number; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number; subPrices: unknown }>();
+      const variantIds = [...new Set([...oldOrder.items.map((i) => i.variantId), ...normalizedItems.map((i) => i.variantId)].filter((v): v is string => Boolean(v)))].sort();
+      for (const variantId of variantIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number; retail_price: number; wholesale_price: number; barcode: string | null; sub_prices: unknown }>>`
+          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price, barcode, sub_prices
+          FROM product_variants WHERE id = ${variantId} FOR UPDATE
+        `;
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: rows[0].spec_name, qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, barcode: rows[0].barcode, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices });
+      }
+      for (const [idx, row] of normalizedItems.entries()) {
+        const state = stockMap.get(row.productId);
+        if (!state) throw new Error(`第 ${idx + 1} 行商品不存在`);
+        if (state.hasMultiSpec && !row.variantId) throw new Error(`第 ${idx + 1} 行是多规格商品，必须选择具体规格`);
+        if (!state.hasMultiSpec && row.variantId) throw new Error(`第 ${idx + 1} 行单规格商品不能关联多规格变体`);
+        const variant = row.variantId ? variantMap.get(row.variantId) : null;
+        if (row.variantId && variant?.productId !== row.productId) throw new Error(`第 ${idx + 1} 行商品与所选规格不匹配`);
+        const unit = row.unit?.trim() || state.unitConfig.primaryUnit || '件';
+        const unitRate = Number(row.unitRate ?? 1);
+        const oldLine = oldOrder.items.find((item) => item.productId === row.productId && (item.variantId || null) === (row.variantId || null) && item.unit === unit && Math.abs(Number(item.unitRate) - unitRate) < 0.0001);
+        assertConfiguredOrderUnit(state.unitConfig, variant, unit, unitRate, settings?.enableMultiUnit ?? true, oldLine ? { unit: oldLine.unit, rate: Number(oldLine.unitRate) } : undefined);
+        row.unit = unit;
+        row.unitRate = unitRate;
+      }
+
+      // 第一步：若原单已生效（COMPLETED 且非 QUOTE），先精确回滚原库存、原欠款与原随单收款
+      if (oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE') {
+        const oldReverseSign = oldOrder.orderType === 'RETURN' ? -1 : 1;
+        for (const oldItem of oldOrder.items) {
+          const st = stockMap.get(oldItem.productId);
+          if (!st) continue;
+          const delta = round2(Number(oldItem.qty) * Number(oldItem.unitRate) * oldReverseSign);
+          if (st.hasMultiSpec && !oldItem.variantId) throw new Error(`原销售单商品“${oldItem.productName}”缺少规格 ID，无法安全改单`);
+          if (!st.hasMultiSpec && oldItem.variantId) throw new Error(`原销售单商品“${oldItem.productName}”的规格关联已失效，无法安全改单`);
+          if (oldItem.variantId) {
+            const variant = variantMap.get(oldItem.variantId);
+            if (!variant || variant.productId !== oldItem.productId) throw new Error(`原销售单规格关联已失效：${oldItem.variantId}`);
+            const beforeQty = variant.qty;
+            const afterQty = round2(beforeQty + delta);
+            if (!allowNeg && afterQty < 0) throw new Error(`改单回滚后规格库存将为负数，无法修改 ${oldOrder.orderNo}`);
+            await tx.productVariant.update({ where: { id: oldItem.variantId }, data: { stockQty: afterQty } });
+            variantMap.set(oldItem.variantId, { ...variant, qty: afterQty });
+            await tx.inventoryLog.create({ data: { productId: oldItem.productId, variantId: oldItem.variantId, changeQty: delta, beforeQty, afterQty, unitCost: oldItem.unitCost, bizType: InventoryBizType.SALE_EDIT, bizId: oldOrder.id, bizNo: oldOrder.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单回滚原规格数量 (${oldOrder.orderNo})` } });
+            continue;
+          }
+          const after = round2(st.qty + delta);
+          await tx.inventoryLog.create({
+            data: {
+              productId: oldItem.productId,
+              changeQty: delta,
+              beforeQty: st.qty,
+              afterQty: after,
+              unitCost: oldItem.unitCost,
+              bizType: InventoryBizType.SALE_EDIT,
+              bizId: oldOrder.id,
+              bizNo: oldOrder.orderNo,
+              operatorId: auth.user.userId,
+              operatorName: auth.user.name,
+              remark: `改单回滚原数量 (${oldOrder.orderNo})`,
+            },
+          });
+          st.qty = after;
+        }
+
+        const oldUnpaid = round2(Number(oldOrder.unpaidAmount));
+        if (oldUnpaid !== 0) {
+          const rollbackDebt = oldOrder.orderType === 'RETURN' ? oldUnpaid : -oldUnpaid;
+          await tx.customer.update({
+            where: { id: oldOrder.customerId },
+            data: { debtBalance: { increment: rollbackDebt } },
+          });
+        }
+
+        const oldFlows = await tx.fundFlow.findMany({
+          where: { salesOrderId: oldOrder.id, status: { not: OrderStatus.VOIDED } },
+        });
+        for (const flow of oldFlows) {
+          await tx.fundAccount.update({
+            where: { id: flow.accountId },
+            data: {
+              balance: flow.direction === FundDirection.IN
+                ? { decrement: Number(flow.amount) }
+                : { increment: Number(flow.amount) },
+            },
+          });
+          await tx.fundFlow.update({
+            where: { id: flow.id },
+            data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
+          });
+        }
+      }
+
+      // 第二步：重算新单据明细与金额
+      const resolvedItems = normalizedItems.map((row, idx) => {
+          const disc = Number(row.discountPercent ?? 100);
+          const lineTotals = calculateOrderLineTotals({ qty: Number(row.qty), unitRate: Number(row.unitRate ?? 1), unitPrice: Number(row.unitPrice), discountPercent: disc });
+          const { unitRate, qty, unitPrice, amount } = lineTotals;
+          const unitCost = row.variantId ? variantMap.get(row.variantId)?.cost ?? 0 : stockMap.get(row.productId)?.cost ?? 0;
+          const costAmount = round2(lineTotals.baseQty * unitCost);
+          return {
+            lineNo: idx + 1,
+            productId: row.productId,
+            variantId: row.variantId || null,
+            productName: row.productName,
+            spec: row.variantId ? variantMap.get(row.variantId)?.specName || row.spec || null : row.spec || null,
+            skuCode: row.skuCode || null,
+            barcode: row.barcode || null,
+            unit: row.unit || '件',
+            unitRate,
+            qty,
+            unitPrice,
+            discountPercent: disc,
+            amount,
+            unitCost,
+            costAmount,
+            grossProfit: round2(amount - costAmount),
+            remark: row.remark || null,
+          };
+        });
+
+      const discountPercent = Number(d.discountPercent ?? 100);
+      const freightAmount = round2(Number(d.freightAmount ?? 0));
+      const totalQty = round2(resolvedItems.reduce((s: number, r: { qty: number }) => s + r.qty, 0));
+      const goodsAmount = round2(resolvedItems.reduce((s: number, r: { amount: number }) => s + r.amount, 0));
+      const discountedAmount = round2(goodsAmount * (discountPercent / 100));
+      const rawReceivable = round2(discountedAmount + freightAmount);
+      const receivableAmount =
+        oldOrder.orderType === 'SALE' ? applyRoundingRule(rawReceivable, roundingRule) : rawReceivable;
+      const settlement = calculateSalesSettlement({
+        orderType: oldOrder.orderType,
+        status: newStatus,
+        isDefaultWalkIn: Boolean(newCust.isDefaultWalkIn),
+        receivableAmount,
+        requestedReceivedAmount: Number(d.receivedAmount ?? 0),
+      });
+      const { receivedAmount, unpaidAmount, paymentStatus } = settlement;
+      const totalCost = round2(resolvedItems.reduce((s: number, r: { costAmount: number }) => s + r.costAmount, 0));
+      const totalProfit = round2(receivableAmount - freightAmount - totalCost);
+      const newAccountId = oldOrder.orderType === 'QUOTE' ? null : d.accountId || oldOrder.accountId || null;
+      if (newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && receivedAmount > 0) {
+        if (!newAccountId) throw new Error('存在实收/退款金额时必须选择有效的结算账户');
+        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
+          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${newAccountId} FOR UPDATE
+        `;
+        if (!accounts[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
+        if (oldOrder.orderType === 'RETURN' && round2(Number(accounts[0].balance) - receivedAmount) < 0) throw new Error('退款金额超过锁定后的账户可用余额');
+      }
+
+      // 第三步：若新状态为 COMPLETED 且非 QUOTE，应用新库存、新欠款与新资金流水
+      if (newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE') {
+        const applySign = oldOrder.orderType === 'RETURN' ? 1 : -1;
+        for (const item of resolvedItems) {
+          const st = stockMap.get(item.productId);
+          if (!st) continue;
+          const delta = round2(item.qty * item.unitRate * applySign);
+          if (st.hasMultiSpec && !item.variantId) throw new Error(`多规格商品“${item.productName}”缺少规格 ID，不能提交改单`);
+          if (item.variantId) {
+            const variant = variantMap.get(item.variantId);
+            if (!variant || variant.productId !== item.productId) throw new Error(`商品“${item.productName}”与所选规格不匹配`);
+            const beforeQty = variant.qty;
+            const afterQty = round2(beforeQty + delta);
+            if (!allowNeg && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”回滚后库存 ${beforeQty}，不足以出库 ${item.qty}`);
+            await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
+            variantMap.set(item.variantId, { ...variant, qty: afterQty });
+            await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: delta, beforeQty, afterQty, unitCost: item.unitCost, bizType: InventoryBizType.SALE_EDIT, bizId: oldOrder.id, bizNo: oldOrder.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单应用新规格数量 (${oldOrder.orderNo})` } });
+            continue;
+          }
+          const after = round2(st.qty + delta);
+          if (!allowNeg && after < 0) {
+            throw new Error(`商品“${item.productName}”回滚后库存 ${st.qty}，不足以出库 ${item.qty}`);
+          }
+          await tx.inventoryLog.create({
+            data: {
+              productId: item.productId,
+              changeQty: delta,
+              beforeQty: st.qty,
+              afterQty: after,
+              unitCost: item.unitCost,
+              bizType: InventoryBizType.SALE_EDIT,
+              bizId: oldOrder.id,
+              bizNo: oldOrder.orderNo,
+              operatorId: auth.user.userId,
+              operatorName: auth.user.name,
+              remark: `改单应用新数量 (${oldOrder.orderNo})`,
+            },
+          });
+          st.qty = after;
+        }
+
+        if (unpaidAmount !== 0) {
+          const newDebtDelta = oldOrder.orderType === 'RETURN' ? -unpaidAmount : unpaidAmount;
+          await tx.customer.update({
+            where: { id: newCustomerId },
+            data: { debtBalance: { increment: newDebtDelta } },
+          });
+        }
+
+        if (receivedAmount > 0 && newAccountId) {
+          const isReturn = oldOrder.orderType === 'RETURN';
+          await tx.fundAccount.update({
+            where: { id: newAccountId },
+            data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } },
+          });
+          const flowDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : oldOrder.orderDate;
+          const flowNo = await generateDocNo(tx, isReturn ? 'FKD' : 'SKD', flowDate);
+          await tx.fundFlow.create({
+            data: {
+              flowNo,
+              flowType: isReturn ? FundFlowType.SALE_REFUND : FundFlowType.SALE_RECEIPT,
+              direction: isReturn ? FundDirection.OUT : FundDirection.IN,
+              status: OrderStatus.COMPLETED,
+              accountId: newAccountId,
+              amount: receivedAmount,
+              customerId: newCustomerId,
+              salesOrderId: oldOrder.id,
+              bizDate: flowDate,
+              operatorId: auth.user.userId,
+              operatorName: auth.user.name,
+              remark: `改单重算随单收款 (${oldOrder.orderNo})`,
+            },
+          });
+        }
+      }
+
+      // 将所有受影响商品的最终库存落库
+      for (const [pid, st] of stockMap.entries()) {
+        const finalQty = st.hasMultiSpec
+          ? round2((await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true } })).reduce((sum, variant) => sum + Number(variant.stockQty), 0))
+          : st.qty;
+        await tx.product.update({ where: { id: pid }, data: { stockQty: finalQty } });
+      }
+
+      // 替换明细行并更新主单
+      await tx.salesOrderItem.deleteMany({ where: { orderId: id } });
+      const saved = await tx.salesOrder.update({
+        where: { id },
+        data: {
+          status: newStatus,
+          orderDate: d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : oldOrder.orderDate,
+          customerId: newCust.id,
+          customerName: newCust.name,
+          salespersonId: d.salespersonId || oldOrder.salespersonId,
+          salespersonName: d.salespersonName || oldOrder.salespersonName,
+          totalQty,
+          goodsAmount,
+          discountPercent,
+          discountedAmount,
+          freightAmount,
+          receivableAmount,
+          receivedAmount,
+          unpaidAmount,
+          costAmount: totalCost,
+          grossProfit: totalProfit,
+          paymentStatus,
+          accountId: newAccountId,
+          deliveryCompany: d.deliveryCompany ?? oldOrder.deliveryCompany,
+          trackingNo: d.trackingNo ?? oldOrder.trackingNo,
+          deliveryAddress: d.deliveryAddress ?? oldOrder.deliveryAddress,
+          receiverName: d.receiverName ?? oldOrder.receiverName,
+          receiverPhone: d.receiverPhone ?? oldOrder.receiverPhone,
+          remark: d.remark ?? oldOrder.remark,
+          attachments: d.attachments ?? oldOrder.attachments,
+          items: { create: resolvedItems },
+        },
+        include: { items: true },
+      });
+
+      // Rebuild affected price summaries from the now-effective order history.
+      // This removes this order's old contribution (including for a former
+      // customer/product/variant) and preserves the latest remaining sale.
+      if (oldOrder.orderType === 'SALE') {
+        const affectedItems = [...oldOrder.items, ...resolvedItems].map((item) => ({
+          productId: item.productId,
+          variantId: item.variantId,
+        }));
+        for (const cid of [...new Set([oldOrder.customerId, newCustomerId])].sort()) {
+          await recomputeCustomerSalePrices(tx, cid, affectedItems);
+        }
+      }
+
+      await writeAuditLog(
+        {
+          userId: auth.user.userId,
+          username: auth.user.username,
+          action: 'ORDER_UPDATE',
+          entityType: 'SalesOrder',
+          entityId: id,
+          ipAddress: ip,
+          summary: `修改销售单 ${oldOrder.orderNo}：应收 ¥${Number(oldOrder.receivableAmount).toFixed(2)} -> ¥${receivableAmount.toFixed(2)}，实收 ¥${Number(oldOrder.receivedAmount).toFixed(2)} -> ¥${receivedAmount.toFixed(2)}，已事务回滚并重算库存/欠款${forceOverwrite ? '（强制覆盖并发冲突版本）' : ''}`,
+        },
+        tx
+      );
+
+      return { conflict: false as const, order: saved };
+    });
+
+    if (txResult.conflict) {
+      return NextResponse.json(
+        {
+          error: '该单据已被其他设备或人员修改，为防止覆盖对方修改已拦截本次保存',
+          conflict: true,
+          latestUpdatedAt: txResult.latestUpdatedAt,
+          latestOrder: serializeForRole(txResult.latestOrder, auth.user.role, auth.user.permissions),
+        },
+        { status: 409 }
+      );
+    }
+
+    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'sales_updated', {
+      docNo: txResult.order.orderNo, amount: txResult.order.receivableAmount, operator: auth.user.name,
+    });
+    return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));
+  } catch (err) {
+    return NextResponse.json({ error: safeErrorMessage(err, '修改单据失败') }, { status: 400 });
+  }
+}

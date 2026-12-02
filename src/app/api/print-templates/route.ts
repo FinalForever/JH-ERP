@@ -1,0 +1,144 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { getBuiltinDefaultTemplates } from '@/lib/print-template';
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const docType = req.nextUrl.searchParams.get('docType') as PrintDocType | null;
+  const where = docType ? { docType } : {};
+
+  // 自动补齐尚未拥有默认模板的单据类型（确保老账套升级后每类单据至少有 1 个可用默认模板，且绝不覆盖已有自定义模板）
+  const existingCounts = await prisma.printTemplate.groupBy({
+    by: ['docType'],
+    _count: { _all: true },
+  });
+  const presentTypes = new Set(existingCounts.map((g) => g.docType));
+  const missingDefaults = getBuiltinDefaultTemplates().filter((t) => !presentTypes.has(t.docType as PrintDocType));
+  if (missingDefaults.length > 0) {
+    await prisma.printTemplate.createMany({
+      data: missingDefaults.map((t) => ({
+        ...t,
+        docType: t.docType as PrintDocType,
+        paperType: t.paperType as PrintPaperType,
+        layoutJson: t.layoutJson as Prisma.InputJsonValue,
+      })),
+    });
+  }
+
+  const items = await prisma.printTemplate.findMany({
+    where,
+    orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
+  });
+
+  return NextResponse.json({
+    items: items.map((t) => ({
+      ...t,
+      widthMm: Number(t.widthMm),
+      heightMm: Number(t.heightMm),
+      marginTop: Number(t.marginTop),
+      marginBottom: Number(t.marginBottom),
+      marginLeft: Number(t.marginLeft),
+      marginRight: Number(t.marginRight),
+      footerHeightMm: Number(t.footerHeightMm),
+    })),
+  });
+}
+
+const createTemplateSchema = z.object({
+  name: z.string().trim().min(1, '模板名称不能为空').max(80, '模板名称不能超过 80 个字符'),
+  docType: z.enum(['SALES_ORDER', 'QUOTE', 'PURCHASE_ORDER', 'RECEIPT', 'CUSTOMER_STATEMENT', 'PRODUCT_LABEL']).default('SALES_ORDER'),
+  isDefault: z.boolean().default(false),
+  paperType: z.enum(['HALF', 'A4', 'FULL', 'THIRD', 'RECEIPT_80', 'CUSTOM']).default('HALF'),
+  widthMm: z.coerce.number().min(20).max(600).default(241),
+  heightMm: z.coerce.number().min(20).max(1000).default(140),
+  marginTop: z.coerce.number().min(0).max(150).default(5),
+  marginBottom: z.coerce.number().min(0).max(150).default(6),
+  marginLeft: z.coerce.number().min(0).max(150).default(5),
+  marginRight: z.coerce.number().min(0).max(150).default(5),
+  repeatHeader: z.boolean().default(true),
+  repeatFooter: z.boolean().default(true),
+  footerHeightMm: z.coerce.number().min(0).max(150).default(8),
+  layoutJson: z.object({ elements: z.array(z.any()) }),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  try {
+    const body = await req.json();
+    enterTenantSchema(auth.user.tenantSchema || 'public');
+    const parsed = createTemplateSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0]?.message || '模板参数错误' }, { status: 400 });
+    }
+
+    const d = parsed.data;
+    const created = await prisma.$transaction(async (tx) => {
+      if (d.isDefault) {
+        await tx.printTemplate.updateMany({
+          where: { docType: d.docType as PrintDocType, isDefault: true },
+          data: { isDefault: false },
+        });
+      }
+      return tx.printTemplate.create({
+        data: {
+          name: d.name,
+          docType: d.docType as PrintDocType,
+          isDefault: d.isDefault,
+          paperType: d.paperType as PrintPaperType,
+          widthMm: d.widthMm,
+          heightMm: d.heightMm,
+          marginTop: d.marginTop,
+          marginBottom: d.marginBottom,
+          marginLeft: d.marginLeft,
+          marginRight: d.marginRight,
+          repeatHeader: d.repeatHeader,
+          repeatFooter: d.repeatFooter,
+          footerHeightMm: d.footerHeightMm,
+          layoutJson: d.layoutJson as Prisma.InputJsonValue,
+        },
+      });
+    });
+
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'PRINT_TEMPLATE_CREATE',
+      entityType: 'PrintTemplate',
+      entityId: created.id,
+      ipAddress: getClientIp(req),
+      summary: `新建打印模板「${created.name}」(${created.docType}, ${d.widthMm}×${d.heightMm}mm)`,
+    }).catch(() => {});
+
+    return NextResponse.json(
+      {
+        template: {
+          ...created,
+          widthMm: Number(created.widthMm),
+          heightMm: Number(created.heightMm),
+          marginTop: Number(created.marginTop),
+          marginBottom: Number(created.marginBottom),
+          marginLeft: Number(created.marginLeft),
+          marginRight: Number(created.marginRight),
+          footerHeightMm: Number(created.footerHeightMm),
+        },
+      },
+      { status: 201 }
+    );
+  } catch (err) {
+    console.error('Create print template error:', err);
+    return NextResponse.json(
+      { error: err instanceof Error ? `保存失败：${err.message}` : '保存打印模板失败，请重试' },
+      { status: 500 }
+    );
+  }
+}

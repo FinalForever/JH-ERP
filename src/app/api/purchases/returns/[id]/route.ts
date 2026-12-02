@@ -1,0 +1,167 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { InventoryBizType, OrderStatus, PaymentStatus } from '@/generated/prisma/client';
+import { prisma, enterTenantSchema } from '@/lib/prisma';
+import { requireAuth, getClientIp } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
+import { writeAuditLog } from '@/lib/audit';
+import { safeErrorMessage } from '@/lib/api-error';
+import { round2 } from '@/lib/money';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+const bodySchema = z.object({ action: z.literal('void') });
+const paymentStatus = (payable: number, paid: number): PaymentStatus =>
+  paid <= 0 ? PaymentStatus.UNPAID : paid + 0.005 >= payable ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
+
+type RouteContext = { params: Promise<{ id: string }> };
+
+export async function GET(_req: NextRequest, ctx: RouteContext) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.view');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const { id } = await ctx.params;
+  const order = await prisma.purchaseReturn.findUnique({
+    where: { id },
+    include: {
+      items: true,
+      allocations: { include: { purchaseOrder: { select: { id: true, orderNo: true } } } },
+      supplier: { select: { name: true } },
+      sourcePurchaseOrder: { select: { id: true, orderNo: true } },
+      account: { select: { id: true, name: true } },
+    },
+  });
+  if (!order) return NextResponse.json({ error: '采购退货单不存在' }, { status: 404 });
+  return NextResponse.json({ order });
+}
+
+export async function PATCH(req: NextRequest, ctx: RouteContext) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'purchases.void');
+  if (permissionError) return permissionError;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = bodySchema.safeParse(await req.json());
+  if (!parsed.success) return NextResponse.json({ error: '无效操作' }, { status: 400 });
+  const { id } = await ctx.params;
+
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const header = await tx.purchaseReturn.findUnique({
+        where: { id },
+        select: { supplierId: true, sourcePurchaseOrderId: true, accountId: true },
+      });
+      if (!header) throw new Error('采购退货单不存在');
+      const allocationHeaders = await tx.purchaseReturnDebtAllocation.findMany({ where: { returnId: id }, select: { purchaseOrderId: true } });
+      const purchaseOrderIds = [...new Set([header.sourcePurchaseOrderId, ...allocationHeaders.map((row) => row.purchaseOrderId)])].sort();
+      // Same stable lock order as creation and purchase document edits: purchase rows before supplier.
+      for (const purchaseOrderId of purchaseOrderIds) {
+        await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${purchaseOrderId} FOR UPDATE`;
+      }
+      const suppliers = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM suppliers WHERE id = ${header.supplierId} FOR UPDATE
+      `;
+      if (!suppliers.length) throw new Error('供应商不存在');
+      await tx.$queryRaw`SELECT id FROM purchase_returns WHERE id = ${id} FOR UPDATE`;
+      const order = await tx.purchaseReturn.findUnique({ where: { id }, include: { items: true, allocations: true } });
+      if (!order) throw new Error('采购退货单不存在');
+      if (order.status === OrderStatus.VOIDED) return { order, replayed: true as const };
+
+      const productIds = [...new Set(order.items.map((item) => item.productId))].sort();
+      for (const productId of productIds) await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} FOR UPDATE`;
+      const variantIds = [...new Set(order.items.map((item) => item.variantId).filter((value): value is string => Boolean(value)))].sort();
+      for (const variantId of variantIds) await tx.$queryRaw`SELECT id FROM product_variants WHERE id = ${variantId} FOR UPDATE`;
+      if (order.cashRefundAmount.gt(0)) {
+        if (!order.accountId) throw new Error('原退款账户缺失');
+        const accountRows = await tx.$queryRaw<Array<{ balance: number }>>`
+          SELECT balance::float8 AS balance FROM fund_accounts WHERE id = ${order.accountId} FOR UPDATE
+        `;
+        if (!accountRows[0] || round2(Number(accountRows[0].balance) - Number(order.cashRefundAmount)) < 0) {
+          throw new Error('退款账户余额不足，不能作废退货');
+        }
+      }
+
+      for (const item of order.items) {
+        const basicQty = round2(Number(item.qty) * Number(item.unitRate));
+        if (item.variantId) {
+          const rows = await tx.$queryRaw<Array<{ stock_qty: number; initial_cost: number }>>`
+            SELECT stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost
+            FROM product_variants WHERE id = ${item.variantId}
+          `;
+          const beforeQty = Number(rows[0]?.stock_qty || 0);
+          const afterQty = round2(beforeQty + basicQty);
+          await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
+          const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0)) } });
+          await tx.inventoryLog.create({
+            data: {
+              productId: item.productId, variantId: item.variantId, changeQty: basicQty, beforeQty, afterQty,
+              unitCost: Number(rows[0]?.initial_cost || 0), bizType: InventoryBizType.PURCHASE_RETURN_VOID,
+              bizId: order.id, bizNo: order.returnNo, operatorId: auth.user.userId, operatorName: auth.user.name,
+              remark: `作废退货恢复库存 ${order.returnNo}`,
+            },
+          });
+        } else {
+          const rows = await tx.$queryRaw<Array<{ stock_qty: number; cost_price: number }>>`
+            SELECT stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price FROM products WHERE id = ${item.productId}
+          `;
+          const beforeQty = Number(rows[0]?.stock_qty || 0);
+          const afterQty = round2(beforeQty + basicQty);
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty } });
+          await tx.inventoryLog.create({
+            data: {
+              productId: item.productId, changeQty: basicQty, beforeQty, afterQty,
+              unitCost: Number(rows[0]?.cost_price || 0), bizType: InventoryBizType.PURCHASE_RETURN_VOID,
+              bizId: order.id, bizNo: order.returnNo, operatorId: auth.user.userId, operatorName: auth.user.name,
+              remark: `作废退货恢复库存 ${order.returnNo}`,
+            },
+          });
+        }
+      }
+
+      for (const allocation of order.allocations) {
+        const purchaseOrder = await tx.purchaseOrder.findUnique({
+          where: { id: allocation.purchaseOrderId },
+          select: { payableAmount: true, paidAmount: true, unpaidAmount: true },
+        });
+        if (!purchaseOrder) throw new Error('退货欠款分摊对应的采购单不存在，已拒绝部分回滚');
+        const payableAmount = round2(Number(purchaseOrder.payableAmount) + Number(allocation.amount));
+        const unpaidAmount = round2(Number(purchaseOrder.unpaidAmount) + Number(allocation.amount));
+        await tx.purchaseOrder.update({
+          where: { id: allocation.purchaseOrderId },
+          data: { payableAmount, unpaidAmount, paymentStatus: paymentStatus(payableAmount, Number(purchaseOrder.paidAmount)) },
+        });
+      }
+      await tx.supplier.update({ where: { id: order.supplierId }, data: { payableBalance: { increment: order.debtOffsetAmount } } });
+
+      if (order.cashRefundAmount.gt(0) && order.accountId) {
+        await tx.fundAccount.update({ where: { id: order.accountId }, data: { balance: { decrement: order.cashRefundAmount } } });
+        const flow = await tx.fundFlow.findUnique({ where: { purchaseReturnId: order.id }, select: { id: true, status: true } });
+        if (!flow || flow.status !== OrderStatus.COMPLETED) throw new Error('采购退款资金流水不存在或状态异常，已拒绝作废');
+        await tx.fundFlow.update({ where: { id: flow.id }, data: { status: OrderStatus.VOIDED, voidedAt: new Date() } });
+      }
+
+      const saved = await tx.purchaseReturn.update({ where: { id }, data: { status: OrderStatus.VOIDED, voidedAt: new Date() } });
+      await writeAuditLog({
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'VOID',
+        entityType: 'PurchaseReturn',
+        entityId: id,
+        ipAddress: getClientIp(req),
+        summary: `作废供应商退货 ${order.returnNo}`,
+      }, tx);
+      return { order: saved, replayed: false as const };
+    });
+
+    if (!result.replayed) {
+      void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_return_voided', {
+        docNo: result.order.returnNo, amount: result.order.totalAmount, operator: auth.user.name,
+      });
+    }
+    return NextResponse.json({ order: result.order, replayed: result.replayed });
+  } catch (error) {
+    return NextResponse.json({ error: safeErrorMessage(error, '作废采购退货失败') }, { status: 400 });
+  }
+}

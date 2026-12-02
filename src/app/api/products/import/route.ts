@@ -1,0 +1,903 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { addRangeValidation } from '@/lib/import-helpers';
+import ExcelJS from 'exceljs';
+import { InventoryBizType, Prisma, UserRole } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { toPinyinInitials } from '@/lib/pinyin';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { multiSpecParentKey, productIdentityKey, productIdentityKeys } from '@/lib/product-identity';
+import { normalizeBarcode } from '@/lib/barcode-normalize';
+import { calculateWeightedVariantCost } from '@/lib/product-cost';
+import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
+
+function collectBarcodeValues(value: unknown, key = ''): string[] {
+  if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
+  if (!value || typeof value !== 'object') return key.toLowerCase().includes('barcode') && typeof value === 'string' && value.trim() ? [value.trim()] : [];
+  return Object.entries(value as Record<string, unknown>).flatMap(([childKey, child]) => collectBarcodeValues(child, childKey));
+}
+
+const MAX_IMPORT_SIZE = 20 * 1024 * 1024; // 20MB
+
+function cellText(val: ExcelJS.CellValue): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    if ('text' in val && typeof val.text === 'string') return val.text.trim();
+    if ('result' in val && val.result !== undefined && val.result !== null) return String(val.result).trim();
+    if ('richText' in val && Array.isArray(val.richText)) return val.richText.map((r) => r.text).join('').trim();
+  }
+  return String(val).trim();
+}
+
+
+/**
+ * GET /api/products/import?template=1 -> 下载标准商品导入模板（含单规格与多规格/多单位示例）
+ */
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError0 = requirePermission(auth.user, 'products.import');
+  if (permissionError0) return permissionError0;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  if (req.nextUrl.searchParams.get('template') !== '1') {
+    return NextResponse.json({ error: '无效请求' }, { status: 400 });
+  }
+
+  // v1.51：模板与当前商品档案一致——最多 2 个辅单位、开单默认单位、自定义价、预警下限；附填写说明
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('商品导入模板');
+  ws.columns = [
+    { header: '商品名称（必填）', key: 'name', width: 24 },
+    { header: '编号/货号（型号）', key: 'skuCode', width: 16 },
+    { header: '税收分类编码', key: 'taxCode', width: 22 },
+    { header: '规格', key: 'spec', width: 12 },
+    { header: '多规格名称', key: 'specLabel', width: 11 },
+    { header: '规格值', key: 'specValue', width: 11 },
+    { header: '主单位', key: 'primaryUnit', width: 8 },
+    { header: '辅单位', key: 'subUnit', width: 8 },
+    { header: '换算率', key: 'unitRate', width: 8 },
+    { header: '辅单位2', key: 'subUnit2', width: 8 },
+    { header: '换算率2', key: 'unitRate2', width: 8 },
+    { header: '默认销售单位', key: 'defaultSalesUnit', width: 12 },
+    { header: '默认进货单位', key: 'defaultPurchaseUnit', width: 12 },
+    { header: '条形码（主单位）', key: 'barcode', width: 17 },
+    { header: '条形码（辅单位）', key: 'barcodeSub', width: 17 },
+    { header: '条形码（辅单位2）', key: 'barcodeSub2', width: 17 },
+    { header: '进货价（主单位）', key: 'purchasePrice', width: 14 },
+    { header: '批发价（主单位）', key: 'wholesalePrice', width: 14 },
+    { header: '零售价（主单位）', key: 'retailPrice', width: 14 },
+    { header: '自定义价', key: 'customPrice', width: 10 },
+    { header: '进货价（辅单位）', key: 'purchasePriceSub', width: 14 },
+    { header: '批发价（辅单位）', key: 'wholesalePriceSub', width: 14 },
+    { header: '零售价（辅单位）', key: 'retailPriceSub', width: 14 },
+    { header: '进货价（辅单位2）', key: 'purchasePriceSub2', width: 15 },
+    { header: '批发价（辅单位2）', key: 'wholesalePriceSub2', width: 15 },
+    { header: '零售价（辅单位2）', key: 'retailPriceSub2', width: 15 },
+    { header: '当前库存', key: 'stockQty', width: 10 },
+    { header: '当前成本', key: 'costPrice', width: 10 },
+    { header: '预警下限', key: 'minStock', width: 10 },
+    { header: '商品类别', key: 'category', width: 12 },
+    { header: '品牌', key: 'brand', width: 10 },
+    { header: '供应商', key: 'supplierName', width: 14 },
+    { header: '重量', key: 'weight', width: 9 },
+    { header: '产地', key: 'origin', width: 10 },
+    { header: '备注', key: 'remark', width: 22 },
+  ];
+  ws.getRow(1).font = { bold: true };
+  ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEAF2FA' } };
+  ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDE2E2' } };
+  ws.views = [{ state: 'frozen', ySplit: 1, xSplit: 1 }];
+  for (const key of ['skuCode', 'taxCode', 'barcode', 'barcodeSub', 'barcodeSub2']) ws.getColumn(key).numFmt = '@';
+
+  // 示例 1：单规格 + 1 个辅单位（导入时示例行自动跳过）
+  ws.addRow({ name: '小炒锅（单规格示例）', skuCode: 'CG-32', taxCode: '1080424000000000000', spec: '32CM', primaryUnit: '口', subUnit: '箱', unitRate: 10, defaultSalesUnit: '口', defaultPurchaseUnit: '箱', barcode: '2026000000001', barcodeSub: '2026000000018', purchasePrice: 28, wholesalePrice: 42, retailPrice: 55, purchasePriceSub: 270, wholesalePriceSub: 400, stockQty: 20, costPrice: 28, minStock: 5, category: '厨具', brand: '恒昌', remark: '示例行导入时自动跳过' });
+  // 示例 2：多规格 + 2 个辅单位（1 套 = 6 节，1 箱 = 24 节）
+  const multiExamples = [
+    { val: '35CM', bc: '2023040805815', subBc: '2023040805822', pur: 12.5, wh: 25, ret: 35, stock: 10 },
+    { val: '40CM', bc: '2023040805839', subBc: '2023040805846', pur: 16, wh: 32, ret: 45, stock: 8 },
+  ];
+  for (const ex of multiExamples) {
+    ws.addRow({ name: '不锈钢蒸笼（多规格示例）', taxCode: '1080424000000000000', specLabel: '尺寸', specValue: ex.val, primaryUnit: '节', subUnit: '套', unitRate: 6, subUnit2: '箱', unitRate2: 24, defaultSalesUnit: '套', defaultPurchaseUnit: '箱', barcode: ex.bc, barcodeSub: ex.subBc, purchasePrice: ex.pur, wholesalePrice: ex.wh, retailPrice: ex.ret, stockQty: ex.stock, costPrice: ex.pur, category: '厨具', brand: '恒昌', remark: '辅单位价格留空 = 按主单位价 × 换算率' });
+  }
+  // 用区域数据验证，不预先生成空行
+  for (const col of ['I', 'K']) addRangeValidation(ws, `${col}2:${col}3000`, { type: 'decimal', operator: 'greaterThan', formulae: [0], allowBlank: true, showErrorMessage: true, errorTitle: '换算率', error: '请输入大于 0 的数字' });
+  for (const col of ['Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC']) addRangeValidation(ws, `${col}2:${col}3000`, { type: 'decimal', operator: 'greaterThanOrEqual', formulae: [0], allowBlank: true, showErrorMessage: true, errorTitle: '数字', error: '请输入不小于 0 的数字' });
+  const help = wb.addWorksheet('填写说明');
+  help.columns = [{ header: '项目', key: 'k', width: 22 }, { header: '说明', key: 'v', width: 96 }];
+  help.getRow(1).font = { bold: true };
+  [
+    ['必填', '只有「商品名称」必填。主单位留空按「件」。'],
+    ['单规格商品', '「多规格名称」「规格值」留空，规格写在「规格」列。'],
+    ['多规格商品', '一个规格一行，「商品名称」保持一致；「多规格名称」填尺寸 / 型号 / 颜色等，「规格值」填该行的规格。同名多行会合并成一个多规格商品。'],
+    ['多单位', '最多 2 个辅单位：「辅单位」+「换算率」（1 辅单位 = 多少主单位），需要第二个时再填「辅单位2」+「换算率2」。换算率也可写成「1套=6节」。填了辅单位就必须填换算率；三个单位不能重名。'],
+    ['开单默认单位', '「默认销售单位」「默认进货单位」只能填本行的主单位或辅单位；留空 = 主单位。'],
+    ['价格', '价格不能为负数，最多两位小数。辅单位价格留空 = 开单时按「主单位价 × 换算率」自动计算。进货价、成本只有管理员导入时才写入。'],
+    ['编号/货号', '「编号/货号（型号）」对应商品编辑页的「编号/货号」。注意：旧版导出表里名为「编号/货号」的列会按税收分类编码导入。'],
+    ['库存', '新商品的「当前库存」作为期初库存并记库存流水；选择「覆盖更新」时，已有单规格商品的库存会被改成表里的数并记一笔盘点调整。「预警下限」填写后自动开启库存预警。'],
+    ['条形码', '所有条码（主单位、辅单位、辅单位2）在表内和系统里都不能重复，冲突时整份拒绝并提示行号。'],
+    ['出错处理', '任何一行有错（数字格式、缺换算率、单位重名、默认单位不对），整份表格都不会导入，并列出出错行号。'],
+    ['示例行', '名称带「（单规格示例）」「（多规格示例）」的行导入时自动跳过。'],
+  ].forEach(([k, v]) => help.addRow({ k, v }));
+  help.getColumn('v').alignment = { wrapText: true, vertical: 'top' };
+
+  const buf = await wb.xlsx.writeBuffer();
+  return new NextResponse(Buffer.from(buf), {
+    headers: {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('商品导入标准模板（支持多规格）.xlsx')}`,
+    },
+  });
+}
+
+interface ParsedMultiSpecRow {
+  rowNo: number;
+  name: string;
+  specLabel: string;
+  specName: string;
+  skuCode: string | null;
+  taxCode: string | null;
+  barcode: string | null;
+  subBarcode: string | null;
+  primaryUnit: string;
+  subUnit: string | null;
+  subRate: number;
+  purchasePrice: number;
+  wholesalePrice: number;
+  retailPrice: number;
+  customPrice: number;
+  purchasePriceSub: number;
+  wholesalePriceSub: number;
+  retailPriceSub: number;
+  /** v1.51：第二个辅单位 */
+  subUnit2: string | null;
+  subRate2: number;
+  subBarcode2: string | null;
+  purchasePriceSub2: number;
+  wholesalePriceSub2: number;
+  retailPriceSub2: number;
+  defaultSalesUnit: string | null;
+  defaultPurchaseUnit: string | null;
+  minStock: number | null;
+  stockQty: number;
+  costPrice: number;
+  category: string | null;
+  supplierName: string | null;
+  brand: string | null;
+  weight: string | null;
+  origin: string | null;
+  remark: string | null;
+}
+
+/**
+ * POST /api/products/import
+ * 兼容：
+ * 1) 本系统标准模板（含单规格与多规格/多单位）
+ * 2) 38 列全量商品导出表（支持 5000+ 行批量导入、多规格自动归组，且自动将旧「编号/货号」映射到「税收分类编码」）
+ */
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError1 = requirePermission(auth.user, 'products.import');
+  if (permissionError1) return permissionError1;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const isAdmin = auth.user.role === UserRole.ADMIN;
+  const ip = getClientIp(req);
+
+  try {
+    const formData = await req.formData();
+    enterTenantSchema(auth.user.tenantSchema || 'public');
+    const file = formData.get('file');
+    const duplicateMode = (formData.get('mode') as string) || 'skip'; // skip | update
+
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: '请先选择要导入的 .xlsx 文件' }, { status: 400 });
+    }
+    if (file.size === 0 || file.size > MAX_IMPORT_SIZE) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 400 });
+    }
+
+    const arrayBuf = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
+      return NextResponse.json({ error: '仅支持真实 .xlsx 格式的 Excel 文件' }, { status: 400 });
+    }
+
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(arrayBuf);
+    const ws = wb.getWorksheet('商品导入模板') || wb.getWorksheet('商品') || wb.worksheets[0];
+    if (!ws) {
+      return NextResponse.json({ error: 'Excel 中未找到有效工作表' }, { status: 400 });
+    }
+    const stockSettings = await prisma.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
+    const allowNegativeStock = stockSettings?.allowNegativeStock ?? true;
+
+    const maxScanCol = Math.min(ws.columnCount || 45, 60);
+    let headerRow = 1;
+    let dataStartRow = 2;
+
+    const r1Texts: string[] = [];
+    const r2Texts: string[] = [];
+    const r3Texts: string[] = [];
+    for (let c = 1; c <= maxScanCol; c++) {
+      r1Texts[c] = cellText(ws.getRow(1).getCell(c).value);
+      r2Texts[c] = ws.rowCount >= 2 ? cellText(ws.getRow(2).getCell(c).value) : '';
+      r3Texts[c] = ws.rowCount >= 3 ? cellText(ws.getRow(3).getCell(c).value) : '';
+    }
+
+    const isMultiRowHeader =
+      r2Texts.some((t) => t.includes('商品名称')) ||
+      r1Texts.some((t) => t === '基本信息' || t === '商品分类');
+
+    if (isMultiRowHeader) {
+      headerRow = 2;
+      const hasRow3Sub = r3Texts.some((t) => t === '主单位' || t === '辅单位');
+      dataStartRow = hasRow3Sub ? 4 : 3;
+    }
+
+    const colIdx: Record<string, number> = {};
+    let currentGroupR1 = '';
+    let currentGroupR2 = '';
+
+    for (let c = 1; c <= maxScanCol; c++) {
+      const h1 = r1Texts[c];
+      const h2 = isMultiRowHeader ? r2Texts[c] : h1;
+      const h3 = isMultiRowHeader && dataStartRow === 4 ? r3Texts[c] : '';
+      if (h1) currentGroupR1 = h1;
+      if (h2) currentGroupR2 = h2;
+
+      if (h2.includes('商品名称')) colIdx.name = c;
+      else if (h2 === '税收分类编码') colIdx.taxCode = c;
+      else if (h2 === '编号/货号（型号）' || h2 === '货号（型号）' || h2 === '型号' || h2 === '商品型号' || h2.toLowerCase() === 'model') colIdx.skuCode = c;
+      else if (h2 === '辅单位2') colIdx.subUnit2 = c;
+      else if (h2 === '换算率2') colIdx.unitRate2 = c;
+      else if (h2 === '条形码（辅单位2）') colIdx.barcodeSub2 = c;
+      else if (h2 === '进货价（辅单位2）') colIdx.purchasePriceSub2 = c;
+      else if (h2 === '批发价（辅单位2）') colIdx.wholesalePriceSub2 = c;
+      else if (h2 === '零售价（辅单位2）') colIdx.retailPriceSub2 = c;
+      else if (h2 === '默认销售单位') colIdx.defaultSalesUnit = c;
+      else if (h2 === '默认进货单位') colIdx.defaultPurchaseUnit = c;
+      else if (h2 === '预警下限' || h2 === '最低库存' || h2 === '库存预警下限') colIdx.minStock = c;
+      else if (h2.includes('编号') || h2.includes('货号')) colIdx.legacyCode = c;
+      else if (h2 === '规格') colIdx.spec = c;
+      else if (h2 === '多规格' || h2 === '多规格名称') colIdx.specLabel = c;
+      else if (h2 === '规格值' || h2 === '规格1内容') colIdx.specVal1 = c;
+      else if (h2 === '规格2内容') colIdx.specVal2 = c;
+      else if (h2 === '规格3内容') colIdx.specVal3 = c;
+      else if (h2 === '规格4内容') colIdx.specVal4 = c;
+      else if (h2 === '规格5内容') colIdx.specVal5 = c;
+      else if (h2 === '条形码（主单位）') colIdx.barcodeMain = c;
+      else if (h2 === '条形码（辅单位）') colIdx.barcodeSub = c;
+      else if (h2 === '条形码' && !colIdx.barcode) colIdx.barcode = c;
+      else if (currentGroupR1 === '条形码' && h2 === '主单位') colIdx.barcodeMain = c;
+      else if (currentGroupR1 === '条形码' && h2 === '辅单位') colIdx.barcodeSub = c;
+      else if (h2 === '主单位' && currentGroupR1 !== '条形码' && currentGroupR1 !== '价格' && !colIdx.unit) colIdx.unit = c;
+      else if (h2 === '单位' && currentGroupR1 !== '条形码' && currentGroupR1 !== '价格' && !colIdx.unit) colIdx.unit = c;
+      else if (h2 === '辅单位' && currentGroupR1 !== '条形码' && currentGroupR1 !== '价格') colIdx.subUnit = c;
+      else if (h2 === '换算率') colIdx.unitRate = c;
+      else if (h2 === '进货价（主单位）') colIdx.purchasePrice = c;
+      else if (h2 === '进货价（辅单位）') colIdx.purchasePriceSub = c;
+      else if (h2 === '批发价（主单位）') colIdx.wholesalePrice = c;
+      else if (h2 === '批发价（辅单位）') colIdx.wholesalePriceSub = c;
+      else if (h2 === '零售价（主单位）') colIdx.retailPrice = c;
+      else if (h2 === '零售价（辅单位）') colIdx.retailPriceSub = c;
+      else if (currentGroupR2 === '进货价') {
+        if (h3 === '辅单位') colIdx.purchasePriceSub = c;
+        else if (!colIdx.purchasePrice) colIdx.purchasePrice = c;
+      } else if (currentGroupR2 === '批发价') {
+        if (h3 === '辅单位') colIdx.wholesalePriceSub = c;
+        else if (!colIdx.wholesalePrice) colIdx.wholesalePrice = c;
+      } else if (currentGroupR2 === '零售价') {
+        if (h3 === '辅单位') colIdx.retailPriceSub = c;
+        else if (!colIdx.retailPrice) colIdx.retailPrice = c;
+      } else if (currentGroupR2.includes('自定义价格1') || h2 === '自定义价') {
+        if (h3 !== '辅单位' && !colIdx.customPrice) colIdx.customPrice = c;
+      } else if (h2 === '初始库存' || h2 === '当前库存') colIdx.stockQty = c;
+      else if (h2 === '初始成本' || h2 === '当前成本' || (h1 === '初始成本' && !h2)) colIdx.costPrice = c;
+      else if (h2 === '一级分类' || h2 === '商品类别') colIdx.category = c;
+      else if (h2 === '供应商') colIdx.supplierName = c;
+      else if (h2 === '重量') colIdx.weight = c;
+      else if (h2 === '产地') colIdx.origin = c;
+      else if (h2 === '品牌') colIdx.brand = c;
+      else if (h2 === '备注') colIdx.remark = c;
+    }
+
+    if (!colIdx.name) {
+      return NextResponse.json({ error: '未能识别到“商品名称”列，请确认上传的是标准商品导入模板或导出表' }, { status: 400 });
+    }
+
+    // 预加载现有商品
+    const existingList = await prisma.product.findMany({
+      select: { id: true, name: true, spec: true, skuCode: true, brand: true, specLabel: true, barcode: true, hasMultiSpec: true, multiUnits: true, variants: { select: { id: true, specName: true, skuCode: true, barcode: true, subPrices: true } } },
+    });
+    const byBarcode = new Map<string, string>();
+    const barcodeOwners = new Map<string, { id: string; name: string; specName: string | null; skuCode: string | null; brand: string | null; hasMultiSpec: boolean; isVariant: boolean; role: 'main' | 'sub' }>();
+    const byIdentity = new Map<string, string>();
+    const byMultiParent = new Map<string, string>();
+    const usedBarcodes = new Set<string>();
+
+    function registerExistingBarcode(code: string | null | undefined, owner: { id: string; name: string; specName: string | null; skuCode: string | null; brand: string | null; hasMultiSpec: boolean; isVariant: boolean; role: 'main' | 'sub' }) {
+      const normalized = String(code || '').trim();
+      if (!normalized) return;
+      byBarcode.set(normalized, owner.id);
+      usedBarcodes.add(normalized);
+      if (!barcodeOwners.has(normalized)) barcodeOwners.set(normalized, owner);
+    }
+
+    const registerExistingProduct = (p: (typeof existingList)[number]) => {
+      for (const identity of productIdentityKeys(p)) byIdentity.set(identity, p.id);
+      if (p.hasMultiSpec) byMultiParent.set(multiSpecParentKey(p.name, p.brand, p.specLabel), p.id);
+      registerExistingBarcode(p.barcode, { id: p.id, name: p.name.trim(), specName: p.spec?.trim() || null, skuCode: p.skuCode?.trim() || null, brand: p.brand?.trim() || null, hasMultiSpec: p.hasMultiSpec, isVariant: false, role: 'main' });
+      for (const code of collectBarcodeValues(p.multiUnits)) registerExistingBarcode(code, { id: p.id, name: p.name.trim(), specName: p.spec?.trim() || null, skuCode: p.skuCode?.trim() || null, brand: p.brand?.trim() || null, hasMultiSpec: p.hasMultiSpec, isVariant: false, role: 'sub' });
+      for (const variant of p.variants) {
+        const variantSkuCode = variant.skuCode?.trim() || p.skuCode?.trim() || null;
+        registerExistingBarcode(variant.barcode, { id: p.id, name: p.name.trim(), specName: variant.specName.trim(), skuCode: variantSkuCode, brand: p.brand?.trim() || null, hasMultiSpec: true, isVariant: true, role: 'main' });
+        for (const code of collectBarcodeValues(variant.subPrices)) registerExistingBarcode(code, { id: p.id, name: p.name.trim(), specName: variant.specName.trim(), skuCode: variantSkuCode, brand: p.brand?.trim() || null, hasMultiSpec: true, isVariant: true, role: 'sub' });
+      }
+    };
+    for (const p of existingList) registerExistingProduct(p);
+
+    const toCreateSingle: Prisma.ProductCreateManyInput[] = [];
+    const toUpdateSingleMap = new Map<string, Prisma.ProductUpdateInput>();
+    const multiSpecGroups = new Map<string, ParsedMultiSpecRow[]>();
+    const importBarcodeCandidates: Array<{ rowNo: number; name: string; specName: string; skuCode: string | null; brand: string | null; isMultiSpec: boolean; role: 'main' | 'sub'; code: string }> = [];
+    const warnings: string[] = [];
+    const seenFileIdentities = new Set<string>();
+    let skipped = 0;
+
+    // v1.51：逐行严格校验，任何一行有错整份拒绝（不再把填错的数字静默当 0、把缺换算率的辅单位静默丢掉）
+    const rowErrors: string[] = [];
+    const hasValue = (row: ExcelJS.Row, key: string): boolean => Boolean(colIdx[key] && cellText(row.getCell(colIdx[key]).value) !== '');
+    const num = (row: ExcelJS.Row, key: string, label: string, r: number, min = 0): number => {
+      if (!colIdx[key]) return 0;
+      const raw = cellText(row.getCell(colIdx[key]).value);
+      const text = raw.replace(/[,，\s¥￥]/g, '');
+      if (!text) return 0;
+      const n = Number(text);
+      if (!Number.isFinite(n)) { rowErrors.push(`第 ${r} 行「${label}」不是数字：${raw}`); return 0; }
+      if (n < min) { rowErrors.push(`第 ${r} 行「${label}」不能小于 ${min}：${raw}`); return 0; }
+      return Math.round(n * 100) / 100;
+    };
+    const parseRate = (raw: string) => {
+      if (!raw) return 0;
+      const m = raw.match(/=\s*([\d.]+)/);
+      const n = m ? Number(m[1]) : Number(raw.replace(/[,，\s]/g, ''));
+      return Number.isFinite(n) && n > 0 ? n : -1;
+    };
+
+    function parseUnitInfo(row: ExcelJS.Row, r: number) {
+      const rawUnit = colIdx.unit ? cellText(row.getCell(colIdx.unit).value) : '';
+      const explicitSubUnit = colIdx.subUnit ? cellText(row.getCell(colIdx.subUnit).value) : '';
+      const rawRate = colIdx.unitRate ? cellText(row.getCell(colIdx.unitRate).value) : '';
+      let primaryUnit = rawUnit || '件';
+      let subUnit: string | null = explicitSubUnit || null;
+      if (rawUnit.includes('/')) {
+        const parts = rawUnit.split('/').map((x) => x.trim()).filter(Boolean);
+        primaryUnit = parts[0] || '件';
+        if (!subUnit && parts[1]) subUnit = parts[1];
+      }
+      let subRate = parseRate(rawRate);
+      const subUnit2Raw = colIdx.subUnit2 ? cellText(row.getCell(colIdx.subUnit2).value) : '';
+      let subUnit2: string | null = subUnit2Raw || null;
+      let subRate2 = parseRate(colIdx.unitRate2 ? cellText(row.getCell(colIdx.unitRate2).value) : '');
+      if (subRate < 0) rowErrors.push(`第 ${r} 行「换算率」应为大于 0 的数字（如 6 或 1套=6节）：${rawRate}`);
+      if (subUnit && subRate === 0) rowErrors.push(`第 ${r} 行填了辅单位「${subUnit}」但没有填换算率`);
+      if (!subUnit && subRate > 0) rowErrors.push(`第 ${r} 行填了换算率但没有填辅单位`);
+      if (subRate2 < 0) rowErrors.push(`第 ${r} 行「换算率2」应为大于 0 的数字`);
+      if (subUnit2 && subRate2 === 0) rowErrors.push(`第 ${r} 行填了辅单位2「${subUnit2}」但没有填换算率2`);
+      if (subUnit2 && !subUnit) rowErrors.push(`第 ${r} 行填了辅单位2，请先填辅单位（第一个）`);
+      const names = [primaryUnit, subUnit, subUnit2].filter(Boolean) as string[];
+      if (new Set(names).size !== names.length) rowErrors.push(`第 ${r} 行主单位、辅单位、辅单位2 不能重复：${names.join('、')}`);
+      if (!subUnit || subRate <= 0) { subUnit = null; subRate = 0; }
+      if (!subUnit2 || subRate2 <= 0) { subUnit2 = null; subRate2 = 0; }
+      const units = [primaryUnit, subUnit, subUnit2].filter(Boolean) as string[];
+      const pickDefault = (key: string, label: string) => {
+        const raw = colIdx[key] ? cellText(row.getCell(colIdx[key]).value) : '';
+        if (!raw || raw === primaryUnit) return null;
+        if (!units.includes(raw)) { rowErrors.push(`第 ${r} 行「${label}」${raw} 不是本商品的主单位或辅单位`); return null; }
+        return raw;
+      };
+      return { primaryUnit, subUnit, subRate, subUnit2, subRate2, defaultSalesUnit: pickDefault('defaultSalesUnit', '默认销售单位'), defaultPurchaseUnit: pickDefault('defaultPurchaseUnit', '默认进货单位') };
+    }
+
+    const buildSubUnits = (x: { subUnit: string | null; subRate: number; subBarcode: string | null; purchasePriceSub: number; wholesalePriceSub: number; retailPriceSub: number; subUnit2: string | null; subRate2: number; subBarcode2: string | null; purchasePriceSub2: number; wholesalePriceSub2: number; retailPriceSub2: number }) => {
+      const list: Array<{ unit: string; rate: number; barcode?: string; purchasePrice?: number; wholesalePrice?: number; retailPrice?: number }> = [];
+      if (x.subUnit && x.subRate > 0) list.push({ unit: x.subUnit, rate: x.subRate, barcode: x.subBarcode || undefined, purchasePrice: isAdmin ? x.purchasePriceSub || undefined : undefined, wholesalePrice: x.wholesalePriceSub || undefined, retailPrice: x.retailPriceSub || undefined });
+      if (x.subUnit2 && x.subRate2 > 0) list.push({ unit: x.subUnit2, rate: x.subRate2, barcode: x.subBarcode2 || undefined, purchasePrice: isAdmin ? x.purchasePriceSub2 || undefined : undefined, wholesalePrice: x.wholesalePriceSub2 || undefined, retailPrice: x.retailPriceSub2 || undefined });
+      return list;
+    };
+
+    for (let r = dataStartRow; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const name = cellText(row.getCell(colIdx.name).value);
+      if (!name) continue;
+
+      const directTax = colIdx.taxCode ? cellText(row.getCell(colIdx.taxCode).value) : '';
+      const legacyCode = colIdx.legacyCode ? cellText(row.getCell(colIdx.legacyCode).value) : '';
+      const taxCode = directTax || legacyCode || null;
+      const skuCode = colIdx.skuCode ? cellText(row.getCell(colIdx.skuCode).value) || null : null;
+
+      const specLabel = colIdx.specLabel ? cellText(row.getCell(colIdx.specLabel).value) : '';
+      const specParts = [colIdx.specVal1, colIdx.specVal2, colIdx.specVal3, colIdx.specVal4, colIdx.specVal5]
+        .filter((idx): idx is number => Boolean(idx))
+        .map((idx) => cellText(row.getCell(idx).value))
+        .filter(Boolean);
+      const multiSpecVal = specParts.join(' / ');
+
+      const rawBarcode = normalizeBarcode(
+        (colIdx.barcodeMain ? cellText(row.getCell(colIdx.barcodeMain).value) : '') ||
+        (colIdx.barcode ? cellText(row.getCell(colIdx.barcode).value) : '')
+      );
+      const subBarcode = normalizeBarcode(colIdx.barcodeSub ? cellText(row.getCell(colIdx.barcodeSub).value) : '');
+
+      const { primaryUnit, subUnit, subRate, subUnit2, subRate2, defaultSalesUnit, defaultPurchaseUnit } = parseUnitInfo(row, r);
+      const purchasePrice = isAdmin ? num(row, 'purchasePrice', '进货价（主单位）', r) : 0;
+      const wholesalePrice = num(row, 'wholesalePrice', '批发价（主单位）', r);
+      const retailPrice = num(row, 'retailPrice', '零售价（主单位）', r);
+      const customPrice = num(row, 'customPrice', '自定义价', r);
+      const purchasePriceSub = isAdmin ? num(row, 'purchasePriceSub', '进货价（辅单位）', r) : 0;
+      const wholesalePriceSub = num(row, 'wholesalePriceSub', '批发价（辅单位）', r);
+      const retailPriceSub = num(row, 'retailPriceSub', '零售价（辅单位）', r);
+      const purchasePriceSub2 = isAdmin ? num(row, 'purchasePriceSub2', '进货价（辅单位2）', r) : 0;
+      const wholesalePriceSub2 = num(row, 'wholesalePriceSub2', '批发价（辅单位2）', r);
+      const retailPriceSub2 = num(row, 'retailPriceSub2', '零售价（辅单位2）', r);
+      const subBarcode2 = normalizeBarcode(colIdx.barcodeSub2 ? cellText(row.getCell(colIdx.barcodeSub2).value) : '');
+      const stockQty = num(row, 'stockQty', '库存', r, Number.NEGATIVE_INFINITY);
+      const minStockRaw = colIdx.minStock ? cellText(row.getCell(colIdx.minStock).value) : '';
+      const minStock = minStockRaw ? num(row, 'minStock', '预警下限', r) : null;
+      const rawCost = isAdmin ? num(row, 'costPrice', '成本', r) : 0;
+      if (/示例.*(可修改|可删除)|（(单|多)规格示例）/.test(name)) continue; // 模板自带示例行
+      const costPrice = rawCost || purchasePrice;
+      const category = colIdx.category ? cellText(row.getCell(colIdx.category).value) || null : null;
+      const supplierName = colIdx.supplierName ? cellText(row.getCell(colIdx.supplierName).value) || null : null;
+      const weight = colIdx.weight ? cellText(row.getCell(colIdx.weight).value) || null : null;
+      const origin = colIdx.origin ? cellText(row.getCell(colIdx.origin).value) || null : null;
+      const brand = colIdx.brand ? cellText(row.getCell(colIdx.brand).value) || null : null;
+      const remark = colIdx.remark ? cellText(row.getCell(colIdx.remark).value) || null : null;
+      if (hasForbiddenNegativeStock([stockQty], allowNegativeStock)) rowErrors.push(`第 ${r} 行库存不能为负数`);
+      const isMultiSpec = Boolean(specLabel || multiSpecVal);
+      const candidateSpecName = isMultiSpec ? (multiSpecVal || (colIdx.spec ? cellText(row.getCell(colIdx.spec).value) : '') || '默认规格') : (colIdx.spec ? cellText(row.getCell(colIdx.spec).value) : '');
+      if (isMultiSpec) {
+        const multiIdentity = productIdentityKey({ name, spec: candidateSpecName, skuCode, brand });
+        if (seenFileIdentities.has(multiIdentity)) {
+          skipped++;
+          warnings.push(`第 ${r} 行「${name}」的规格、型号和品牌组合在文件中重复，已跳过重复行`);
+          continue;
+        }
+        seenFileIdentities.add(multiIdentity);
+      }
+      if (rawBarcode) importBarcodeCandidates.push({ rowNo: r, name, specName: candidateSpecName, skuCode, brand, isMultiSpec, role: 'main', code: rawBarcode });
+      if (subBarcode) importBarcodeCandidates.push({ rowNo: r, name, specName: candidateSpecName, skuCode, brand, isMultiSpec, role: 'sub', code: subBarcode });
+      if (subBarcode2) importBarcodeCandidates.push({ rowNo: r, name, specName: candidateSpecName, skuCode, brand, isMultiSpec, role: 'sub', code: subBarcode2 });
+
+      // 多规格行：归组到 multiSpecGroups
+      if (specLabel || multiSpecVal) {
+        const groupKey = multiSpecParentKey(name, brand, specLabel || '规格');
+        const list = multiSpecGroups.get(groupKey) || [];
+        list.push({
+          rowNo: r,
+          name,
+          specLabel: specLabel || '规格',
+          specName: candidateSpecName,
+          skuCode,
+          taxCode,
+          barcode: rawBarcode,
+          subBarcode,
+          primaryUnit,
+          subUnit,
+          subRate,
+          purchasePrice,
+          wholesalePrice,
+          retailPrice,
+          customPrice,
+          purchasePriceSub,
+          wholesalePriceSub,
+          retailPriceSub,
+          subUnit2,
+          subRate2,
+          subBarcode2,
+          purchasePriceSub2,
+          wholesalePriceSub2,
+          retailPriceSub2,
+          defaultSalesUnit,
+          defaultPurchaseUnit,
+          minStock,
+          stockQty,
+          costPrice,
+          category,
+          supplierName,
+          brand,
+          weight,
+          origin,
+          remark,
+        });
+        multiSpecGroups.set(groupKey, list);
+        continue;
+      }
+
+      // 单规格行
+      const spec = colIdx.spec ? cellText(row.getCell(colIdx.spec).value) || null : null;
+      const subList = buildSubUnits({ subUnit, subRate, subBarcode, purchasePriceSub, wholesalePriceSub, retailPriceSub, subUnit2, subRate2, subBarcode2, purchasePriceSub2, wholesalePriceSub2, retailPriceSub2 });
+      const multiUnits = subList.length ? subList : null;
+
+      const identityKey = productIdentityKey({ name, spec, skuCode, brand });
+      if (seenFileIdentities.has(identityKey)) {
+        skipped++;
+        warnings.push(`第 ${r} 行「${name}」的规格、型号和品牌组合在文件中重复，已跳过重复行`);
+        continue;
+      }
+      seenFileIdentities.add(identityKey);
+      const existingId = (rawBarcode ? byBarcode.get(rawBarcode) : undefined) || byIdentity.get(identityKey);
+
+      if (existingId) {
+        if (duplicateMode === 'update' && existingId !== 'PENDING') {
+          const upd: Prisma.ProductUpdateInput = {
+            taxCode: taxCode ?? undefined,
+            barcode: rawBarcode ?? undefined,
+            ...(hasValue(row, 'skuCode') ? { skuCode } : {}),
+            ...(hasValue(row, 'spec') ? { spec } : {}),
+            ...(hasValue(row, 'unit') ? { primaryUnit } : {}),
+            ...(hasValue(row, 'subUnit') || hasValue(row, 'unitRate') || hasValue(row, 'subUnit2') || hasValue(row, 'unitRate2') ? { multiUnits: multiUnits ? (multiUnits as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
+            ...(hasValue(row, 'defaultSalesUnit') ? { defaultSalesUnit: defaultSalesUnit ?? primaryUnit } : {}),
+            ...(hasValue(row, 'defaultPurchaseUnit') ? { defaultPurchaseUnit: defaultPurchaseUnit ?? primaryUnit } : {}),
+            ...(minStock !== null ? { minStock, stockAlertEnabled: true } : {}),
+            ...(hasValue(row, 'wholesalePrice') ? { wholesalePrice } : {}),
+            ...(hasValue(row, 'retailPrice') ? { retailPrice } : {}),
+            ...(hasValue(row, 'customPrice') ? { customPrice } : {}),
+            ...(hasValue(row, 'stockQty') ? { stockQty } : {}),
+            ...(hasValue(row, 'category') ? { category } : {}),
+            ...(hasValue(row, 'supplierName') ? { supplierName } : {}),
+            ...(hasValue(row, 'brand') ? { brand } : {}),
+            ...(hasValue(row, 'weight') ? { weight } : {}),
+            ...(hasValue(row, 'origin') ? { origin } : {}),
+            ...(hasValue(row, 'remark') ? { remark } : {}),
+          };
+          if (isAdmin) {
+            if (hasValue(row, 'purchasePrice')) upd.purchasePrice = purchasePrice;
+            if (hasValue(row, 'costPrice')) upd.costPrice = rawCost;
+          }
+          toUpdateSingleMap.set(existingId, upd);
+        } else {
+          skipped++;
+        }
+        continue;
+      }
+
+      let safeBarcode: string | null = rawBarcode;
+      if (safeBarcode && usedBarcodes.has(safeBarcode)) {
+        warnings.push(`第 ${r} 行「${name}」条形码 ${safeBarcode} 重复，已自动清空条码后导入`);
+        safeBarcode = null;
+      }
+      if (safeBarcode) {
+        usedBarcodes.add(safeBarcode);
+        byBarcode.set(safeBarcode, 'PENDING');
+      }
+      byIdentity.set(identityKey, 'PENDING');
+
+      toCreateSingle.push({
+        name,
+        pinyin: toPinyinInitials(name),
+        barcode: safeBarcode,
+        skuCode,
+        taxCode,
+        category,
+        supplierName,
+        brand,
+        weight,
+        origin,
+        remark,
+        primaryUnit,
+        multiUnits: multiUnits ? (multiUnits as Prisma.InputJsonValue) : Prisma.JsonNull,
+        defaultSalesUnit,
+        defaultPurchaseUnit,
+        ...(minStock !== null ? { minStock, stockAlertEnabled: true } : {}),
+        spec,
+        hasMultiSpec: false,
+        images: [],
+        purchasePrice: isAdmin ? purchasePrice : 0,
+        costPrice: isAdmin ? costPrice : 0,
+        initialCost: isAdmin ? costPrice : 0,
+        wholesalePrice,
+        retailPrice,
+        customPrice,
+        stockQty,
+        initialStock: stockQty,
+      });
+    }
+
+    if (rowErrors.length) {
+      return NextResponse.json({ error: `表格有 ${rowErrors.length} 处问题，未导入任何商品，请修改后重新上传：${rowErrors.slice(0, 20).join('；')}${rowErrors.length > 20 ? '……' : ''}`, rowErrors }, { status: 400 });
+    }
+    const fileBarcodeOwners = new Map<string, (typeof importBarcodeCandidates)[number]>();
+    for (const candidate of importBarcodeCandidates) {
+      const previous = fileBarcodeOwners.get(candidate.code);
+      if (previous) return NextResponse.json({ error: `第 ${candidate.rowNo} 行条码 ${candidate.code} 与第 ${previous.rowNo} 行重复；请先修正后再导入` }, { status: 400 });
+      fileBarcodeOwners.set(candidate.code, candidate);
+      const owner = barcodeOwners.get(candidate.code);
+      if (owner) {
+        const sameIdentity = productIdentityKey({ name: owner.name, spec: owner.specName, skuCode: owner.skuCode, brand: owner.brand }) ===
+          productIdentityKey({ name: candidate.name, spec: candidate.specName, skuCode: candidate.skuCode, brand: candidate.brand });
+        const sameOwner = sameIdentity && owner.hasMultiSpec === candidate.isMultiSpec && owner.isVariant === candidate.isMultiSpec && owner.role === candidate.role;
+        if (!sameOwner) return NextResponse.json({ error: `第 ${candidate.rowNo} 行条码 ${candidate.code} 已属于商品“${owner.name}”或其他规格，不能重复导入` }, { status: 409 });
+      }
+    }
+
+    const importResult = await prisma.$transaction(async (tx) => {
+    const identityLockName = 'jh-erp:product-identity-unique';
+    await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
+    byBarcode.clear();
+    barcodeOwners.clear();
+    byIdentity.clear();
+    byMultiParent.clear();
+    usedBarcodes.clear();
+    const currentProducts = await tx.product.findMany({
+      select: { id: true, name: true, spec: true, skuCode: true, brand: true, specLabel: true, barcode: true, hasMultiSpec: true, multiUnits: true, variants: { select: { id: true, specName: true, skuCode: true, barcode: true, subPrices: true } } },
+    });
+    for (const product of currentProducts) registerExistingProduct(product);
+    for (const candidate of importBarcodeCandidates) {
+      const owner = barcodeOwners.get(candidate.code);
+      if (!owner) continue;
+      const sameIdentity = productIdentityKey({ name: owner.name, spec: owner.specName, skuCode: owner.skuCode, brand: owner.brand }) ===
+        productIdentityKey({ name: candidate.name, spec: candidate.specName, skuCode: candidate.skuCode, brand: candidate.brand });
+      const sameOwner = sameIdentity && owner.hasMultiSpec === candidate.isMultiSpec && owner.isVariant === candidate.isMultiSpec && owner.role === candidate.role;
+      if (!sameOwner) throw new Error(`第 ${candidate.rowNo} 行条码 ${candidate.code} 已属于商品“${owner.name}”或其他规格，不能重复导入`);
+    }
+    const safeToCreateSingle: Prisma.ProductCreateManyInput[] = [];
+    for (const item of toCreateSingle) {
+      const key = productIdentityKey({ name: item.name, spec: item.spec, skuCode: item.skuCode, brand: item.brand });
+      if (byIdentity.has(key)) {
+        skipped++;
+        warnings.push(`商品“${item.name}”的名称、规格、型号和品牌在写入前已存在，已跳过重复项`);
+        continue;
+      }
+      byIdentity.set(key, 'PENDING');
+      safeToCreateSingle.push(item);
+    }
+    // 1. 批量写入单规格商品（每批 500 条）
+    let createdCount = 0;
+    for (let i = 0; i < safeToCreateSingle.length; i += 500) {
+      const batch = safeToCreateSingle.slice(i, i + 500);
+      const res = await tx.product.createManyAndReturn({
+        data: batch,
+        skipDuplicates: true,
+        select: { id: true, name: true, stockQty: true, initialCost: true, purchasePrice: true },
+      });
+      createdCount += res.length;
+      const initialLogs: Prisma.InventoryLogCreateManyInput[] = [];
+      for (const product of res) {
+        const qty = Number(product.stockQty);
+        if (qty !== 0) initialLogs.push({ productId: product.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: Number(product.initialCost || product.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 导入单规格期初库存：${product.name}` });
+      }
+      for (let j = 0; j < initialLogs.length; j += 500) await tx.inventoryLog.createMany({ data: initialLogs.slice(j, j + 500) });
+    }
+
+    const toUpdateList = Array.from(toUpdateSingleMap.entries()).map(([id, data]) => ({ id, data }));
+    let updatedCount = 0;
+    for (let i = 0; i < toUpdateList.length; i += 100) {
+      const chunk = toUpdateList.slice(i, i + 100);
+      const stockLogs: Prisma.InventoryLogCreateManyInput[] = [];
+      for (const item of chunk) {
+        await tx.$queryRaw`SELECT id FROM products WHERE id = ${item.id} FOR UPDATE`;
+        const before = await tx.product.findUnique({ where: { id: item.id }, select: { name: true, stockQty: true, costPrice: true, purchasePrice: true } });
+        if (!before) continue;
+        const after = await tx.product.update({ where: { id: item.id }, data: item.data, select: { name: true, stockQty: true } });
+        const beforeQty = Number(before.stockQty);
+        const afterQty = Number(after.stockQty);
+        if (Math.abs(afterQty - beforeQty) > 0.0001) {
+          stockLogs.push({ productId: item.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(before.costPrice || before.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: 'Excel 商品导入库存调整' });
+        }
+      }
+      if (stockLogs.length) await tx.inventoryLog.createMany({ data: stockLogs });
+      updatedCount += chunk.length;
+    }
+
+    // 2. 写入多规格商品（每个商品及其所有规格变体在事务内原子落库）
+    let createdMultiProducts = 0;
+    let createdVariants = 0;
+    const multiInitialLogs: Prisma.InventoryLogCreateManyInput[] = [];
+    const multiStockLogs: Prisma.InventoryLogCreateManyInput[] = [];
+    for (const [groupKey, rows] of multiSpecGroups.entries()) {
+      const first = rows[0];
+      const prodName = first.name;
+      const exactExistingIdentity = rows
+        .map((row) => byIdentity.get(productIdentityKey({ name: row.name, spec: row.specName, skuCode: row.skuCode, brand: row.brand })))
+        .find((found): found is string => Boolean(found && found !== 'PENDING'));
+      const existingProdId = byMultiParent.get(groupKey) || exactExistingIdentity;
+
+      // 合并辅单位定义
+      const subUnitRow = rows.find((x) => x.subUnit && x.subRate > 0);
+      const productMultiUnits = subUnitRow
+        ? buildSubUnits(subUnitRow).map((u) => ({ unit: u.unit, rate: u.rate }))
+        : null;
+      const groupDefaults = rows.find((x) => x.defaultSalesUnit || x.defaultPurchaseUnit) || first;
+      const groupMinStock = rows.find((x) => x.minStock !== null)?.minStock ?? null;
+
+      const totalStock = Math.round(rows.reduce((s, x) => s + x.stockQty, 0) * 100) / 100;
+      const specSummary = Array.from(new Set(rows.map((x) => x.specName))).join(' / ').slice(0, 120);
+
+      const variantPayloads = rows.map((x, idx) => ({
+        specName: x.specName,
+        skuCode: x.skuCode,
+        taxCode: x.taxCode,
+        barcode: x.barcode,
+        purchasePrice: isAdmin ? x.purchasePrice : 0,
+        retailPrice: x.retailPrice,
+        wholesalePrice: x.wholesalePrice,
+        subPrices: buildSubUnits(x).length ? (buildSubUnits(x) as Prisma.InputJsonValue) : Prisma.JsonNull,
+        initialStock: x.stockQty,
+        initialCost: isAdmin ? x.costPrice : 0,
+        stockQty: x.stockQty,
+        isDisabled: false,
+        sortOrder: idx,
+      }));
+      const multiSpecParentCost = calculateWeightedVariantCost(
+        variantPayloads.map((variant) => ({
+          stockQty: Number(variant.stockQty),
+          initialCost: Number(variant.initialCost),
+          purchasePrice: Number(variant.purchasePrice),
+        })),
+        Number(first.costPrice) || Number(first.purchasePrice) || 0
+      );
+
+      if (existingProdId) {
+        if (duplicateMode === 'update') {
+          {
+            await tx.$queryRaw`SELECT id FROM products WHERE id = ${existingProdId} FOR UPDATE`;
+            await tx.product.update({
+              where: { id: existingProdId },
+              data: {
+                hasMultiSpec: true,
+                specLabel: first.specLabel,
+                spec: specSummary,
+                taxCode: first.taxCode ?? undefined,
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'unit')) ? { primaryUnit: first.primaryUnit } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'subUnit') || hasValue(ws.getRow(x.rowNo), 'unitRate') || hasValue(ws.getRow(x.rowNo), 'subUnit2') || hasValue(ws.getRow(x.rowNo), 'unitRate2')) ? { multiUnits: productMultiUnits ? (productMultiUnits as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultSalesUnit')) ? { defaultSalesUnit: groupDefaults.defaultSalesUnit ?? first.primaryUnit } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultPurchaseUnit')) ? { defaultPurchaseUnit: groupDefaults.defaultPurchaseUnit ?? first.primaryUnit } : {}),
+                ...(groupMinStock !== null ? { minStock: groupMinStock, stockAlertEnabled: true } : {}),
+                ...(isAdmin && rows.some((x) => hasValue(ws.getRow(x.rowNo), 'purchasePrice')) ? { purchasePrice: first.purchasePrice } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'wholesalePrice')) ? { wholesalePrice: first.wholesalePrice } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'retailPrice')) ? { retailPrice: first.retailPrice } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'stockQty')) ? { stockQty: totalStock } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'category')) ? { category: first.category } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'brand')) ? { brand: first.brand } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'supplierName')) ? { supplierName: first.supplierName } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'remark')) ? { remark: first.remark } : {}),
+              },
+            });
+            const oldVariants = await tx.productVariant.findMany({ where: { productId: existingProdId }, select: { id: true, specName: true, skuCode: true, stockQty: true, initialStock: true, purchasePrice: true, wholesalePrice: true, retailPrice: true, initialCost: true, taxCode: true, barcode: true, subPrices: true } });
+            for (const v of variantPayloads) {
+              const wantedKey = productIdentityKey({ name: prodName, spec: v.specName, skuCode: v.skuCode, brand: first.brand });
+              const old = oldVariants.find((candidate) => productIdentityKey({ name: prodName, spec: candidate.specName, skuCode: candidate.skuCode, brand: first.brand }) === wantedKey);
+              if (old) {
+                const row = rows.find((candidate) => candidate.specName === v.specName && candidate.skuCode === v.skuCode) || first;
+                const patch = {
+                  ...(hasValue(ws.getRow(row.rowNo), 'skuCode') ? { skuCode: v.skuCode } : {}),
+                  ...(hasValue(ws.getRow(row.rowNo), 'taxCode') || hasValue(ws.getRow(row.rowNo), 'legacyCode') ? { taxCode: v.taxCode } : {}),
+                  ...(hasValue(ws.getRow(row.rowNo), 'barcodeMain') || hasValue(ws.getRow(row.rowNo), 'barcode') ? { barcode: v.barcode } : {}),
+                  ...(isAdmin && hasValue(ws.getRow(row.rowNo), 'purchasePrice') ? { purchasePrice: v.purchasePrice } : {}),
+                  ...(hasValue(ws.getRow(row.rowNo), 'wholesalePrice') ? { wholesalePrice: v.wholesalePrice } : {}),
+                  ...(hasValue(ws.getRow(row.rowNo), 'retailPrice') ? { retailPrice: v.retailPrice } : {}),
+                  ...(hasValue(ws.getRow(row.rowNo), 'stockQty') ? { stockQty: v.stockQty } : {}),
+                  ...(isAdmin && hasValue(ws.getRow(row.rowNo), 'costPrice') ? { initialCost: row.costPrice } : {}),
+                  ...(hasValue(ws.getRow(row.rowNo), 'subUnit') || hasValue(ws.getRow(row.rowNo), 'unitRate') || hasValue(ws.getRow(row.rowNo), 'subUnit2') || hasValue(ws.getRow(row.rowNo), 'unitRate2') || hasValue(ws.getRow(row.rowNo), 'purchasePriceSub') || hasValue(ws.getRow(row.rowNo), 'wholesalePriceSub') || hasValue(ws.getRow(row.rowNo), 'retailPriceSub') ? { subPrices: v.subPrices } : {}),
+                };
+                const savedVariant = await tx.productVariant.update({ where: { id: old.id }, data: patch, select: { stockQty: true } });
+                const beforeQty = Number(old.stockQty);
+                const afterQty = Number(savedVariant.stockQty);
+                if (hasValue(ws.getRow(row.rowNo), 'stockQty') && Math.abs(afterQty - beforeQty) > 0.0001) {
+                  multiStockLogs.push({ productId: existingProdId, variantId: old.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(old.initialCost || old.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 多规格导入库存调整：${v.specName}` });
+                }
+              } else {
+                const row = rows.find((candidate) => candidate.specName === v.specName && candidate.skuCode === v.skuCode) || first;
+                const hasImportedStock = hasValue(ws.getRow(row.rowNo), 'stockQty');
+                const openingStock = hasImportedStock ? v.stockQty : 0;
+                const createdVariant = await tx.productVariant.create({ data: { ...v, productId: existingProdId, stockQty: openingStock, initialStock: openingStock } });
+                if (openingStock !== 0) multiInitialLogs.push({ productId: existingProdId, variantId: createdVariant.id, changeQty: openingStock, beforeQty: 0, afterQty: openingStock, unitCost: Number(v.initialCost || v.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 导入新增规格期初库存：${v.specName}` });
+              }
+            }
+            const remaining = await tx.productVariant.findMany({ where: { productId: existingProdId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
+            const remainingStock = Math.round(remaining.reduce((n, v) => n + Number(v.stockQty), 0) * 100) / 100;
+            await tx.product.update({
+              where: { id: existingProdId },
+              data: {
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'stockQty')) ? { stockQty: remainingStock } : {}),
+                ...(isAdmin && rows.some((x) => hasValue(ws.getRow(x.rowNo), 'costPrice') || hasValue(ws.getRow(x.rowNo), 'purchasePrice')) ? {
+                  costPrice: calculateWeightedVariantCost(
+                    remaining.map((variant) => ({
+                      stockQty: Number(variant.stockQty),
+                      initialCost: Number(variant.initialCost),
+                      purchasePrice: Number(variant.purchasePrice),
+                    })),
+                    Number(first.costPrice) || Number(first.purchasePrice) || 0
+                  ),
+                } : {}),
+              },
+            });
+          }
+          updatedCount++;
+          createdVariants += variantPayloads.length;
+        } else {
+          skipped++;
+        }
+        continue;
+      }
+
+      const made = await tx.product.create({
+        data: {
+          name: prodName,
+          pinyin: toPinyinInitials(prodName),
+          barcode: null,
+          taxCode: first.taxCode,
+          category: first.category,
+          supplierName: first.supplierName,
+          brand: first.brand,
+          weight: first.weight,
+          origin: first.origin,
+          remark: first.remark,
+          primaryUnit: first.primaryUnit,
+          multiUnits: productMultiUnits ? (productMultiUnits as Prisma.InputJsonValue) : Prisma.JsonNull,
+          defaultSalesUnit: groupDefaults.defaultSalesUnit,
+          defaultPurchaseUnit: groupDefaults.defaultPurchaseUnit,
+          ...(groupMinStock !== null ? { minStock: groupMinStock, stockAlertEnabled: true } : {}),
+          specLabel: first.specLabel,
+          spec: specSummary,
+          hasMultiSpec: true,
+          images: [],
+          purchasePrice: isAdmin ? first.purchasePrice : 0,
+          costPrice: isAdmin ? multiSpecParentCost : 0,
+          initialCost: isAdmin ? multiSpecParentCost : 0,
+          wholesalePrice: first.wholesalePrice,
+          retailPrice: first.retailPrice,
+          customPrice: first.customPrice,
+          stockQty: totalStock,
+          initialStock: totalStock,
+          variants: { create: variantPayloads },
+        },
+        include: { variants: true },
+      });
+      for (const v of made.variants) {
+        const qty = Number(v.stockQty);
+        if (qty !== 0) {
+          multiInitialLogs.push({ productId: made.id, variantId: v.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: Number(v.initialCost || v.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入多规格期初库存：${v.specName}` });
+        }
+      }
+      createdCount++;
+      createdMultiProducts++;
+      createdVariants += variantPayloads.length;
+    }
+    for (let i = 0; i < multiInitialLogs.length; i += 500) await tx.inventoryLog.createMany({ data: multiInitialLogs.slice(i, i + 500) });
+    for (let i = 0; i < multiStockLogs.length; i += 500) await tx.inventoryLog.createMany({ data: multiStockLogs.slice(i, i + 500) });
+
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'PRODUCT_IMPORT',
+      entityType: 'Product',
+      ipAddress: ip,
+      summary: `Excel 导入商品（${file.name}）：新增 ${createdCount} 条（含多规格商品 ${createdMultiProducts} 个 / ${createdVariants} 个规格），更新 ${updatedCount} 条，跳过 ${skipped} 条`,
+    }, tx);
+
+      return { createdCount, createdMultiProducts, createdVariants, updatedCount, skipped, warnings };
+    }, { maxWait: 15_000, timeout: 120_000 });
+    const { createdCount, createdMultiProducts, createdVariants, updatedCount, skipped: importedSkipped, warnings: importWarnings } = importResult;
+
+    return NextResponse.json({
+      created: createdCount,
+      createdMultiProducts,
+      createdVariants,
+      updated: updatedCount,
+      skipped: importedSkipped,
+      warnings: importWarnings.slice(0, 20),
+      headerRow,
+    });
+  } catch (err) {
+    console.error('Product import error:', err);
+    return NextResponse.json(
+      { error: err instanceof Error ? `导入失败：${err.message}` : 'Excel 解析或导入失败' },
+      { status: 400 }
+    );
+  }
+}

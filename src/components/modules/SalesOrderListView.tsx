@@ -1,0 +1,1329 @@
+'use client';
+
+import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Search,
+  ChevronDown,
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  Download,
+  Upload,
+  Printer,
+  History,
+  GripVertical,
+  X,
+} from 'lucide-react';
+import { SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
+import { SortableColumnHeader } from '@/components/SortableColumnHeader';
+import { getDateRangeForLastDays, SortDirection } from '@/lib/list-sorting';
+import { PaginationBar } from '@/components/PaginationBar';
+import { PrintOrderModal } from '@/components/PrintOrderModal';
+import { ProductThumb } from '@/components/ProductThumb';
+import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
+
+interface SalesOrderListViewProps {
+  settings: SystemSettings;
+  orderType?: 'SALE' | 'RETURN' | 'QUOTE';
+  onNewOrder: (orderType: 'SALE' | 'RETURN' | 'QUOTE') => void;
+  onViewOrder: (order: SalesOrderRow) => void;
+  onEditOrder: (order: SalesOrderRow) => void;
+}
+
+const EXPORT_COL_OPTIONS: Array<{ key: string; label: string; group: 'order' | 'item' }> = [
+  { key: 'seq', label: '序号', group: 'order' },
+  { key: 'orderDate', label: '单据日期', group: 'order' },
+  { key: 'orderNo', label: '单据编号', group: 'order' },
+  { key: 'orderType', label: '单据类型', group: 'order' },
+  { key: 'customerName', label: '客户名称', group: 'order' },
+  { key: 'invoiceStatus', label: '开票状态', group: 'order' },
+  { key: 'paymentStatus', label: '收款状态', group: 'order' },
+  { key: 'orderDiscount', label: '整单折扣(%)', group: 'order' },
+  { key: 'discountedAmount', label: '折后金额', group: 'order' },
+  { key: 'freightAmount', label: '运费', group: 'order' },
+  { key: 'receivableAmount', label: '本单应收', group: 'order' },
+  { key: 'receivedAmount', label: '本单实收', group: 'order' },
+  { key: 'unpaidAmount', label: '待收金额', group: 'order' },
+  { key: 'accountName', label: '结算账户', group: 'order' },
+  { key: 'salespersonName', label: '业务员', group: 'order' },
+  { key: 'orderRemark', label: '单据备注', group: 'order' },
+  { key: 'receiverName', label: '收货人', group: 'order' },
+  { key: 'receiverPhone', label: '联系电话', group: 'order' },
+  { key: 'deliveryAddress', label: '配送地址', group: 'order' },
+  { key: 'productName', label: '商品名称', group: 'item' },
+  { key: 'spec', label: '规格', group: 'item' },
+  { key: 'barcode', label: '条形码', group: 'item' },
+  { key: 'brand', label: '品牌', group: 'item' },
+  { key: 'category', label: '商品类别', group: 'item' },
+  { key: 'taxCode', label: '税收分类编码', group: 'item' },
+  { key: 'unit', label: '单位', group: 'item' },
+  { key: 'qty', label: '数量', group: 'item' },
+  { key: 'unitPrice', label: '原价/单价', group: 'item' },
+  { key: 'lineDiscount', label: '单行折扣(%)', group: 'item' },
+  { key: 'discountedPrice', label: '折后价', group: 'item' },
+  { key: 'amount', label: '金额', group: 'item' },
+  { key: 'itemRemark', label: '行备注', group: 'item' },
+];
+
+const DEFAULT_EXPORT_COLS = [
+  'seq',
+  'orderDate',
+  'orderNo',
+  'customerName',
+  'productName',
+  'spec',
+  'unit',
+  'qty',
+  'unitPrice',
+  'amount',
+  'itemRemark',
+  'receivableAmount',
+  'receivedAmount',
+  'unpaidAmount',
+  'paymentStatus',
+  'invoiceStatus',
+  'orderRemark',
+];
+
+const EXPORT_COLS_STORAGE_KEY = 'erp_sales_export_cols_v1';
+
+function buildSalesOrderFilterParams(filters: {
+  startDate: string;
+  endDate: string;
+  hideVoided: boolean;
+  q: string;
+  adv: Record<string, string>;
+}) {
+  const params = new URLSearchParams({ hideVoided: filters.hideVoided ? '1' : '0' });
+  if (filters.q.trim()) params.set('q', filters.q.trim());
+  if (filters.startDate) params.set('startDate', filters.startDate);
+  if (filters.endDate) params.set('endDate', filters.endDate);
+  Object.entries(filters.adv).forEach(([key, value]) => {
+    if (value.trim()) params.set(key, value.trim());
+  });
+  return params;
+}
+
+export function SalesOrderListView({
+  settings,
+  orderType: fixedOrderType = 'SALE',
+  onNewOrder,
+  onViewOrder,
+  onEditOrder,
+}: SalesOrderListViewProps) {
+  const [items, setItems] = useState<SalesOrderRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [totalPages, setTotalPages] = useState(1);
+  const [summary, setSummary] = useState({ receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0 });
+  const [loading, setLoading] = useState(false);
+  const [initialDateRange] = useState(() => getDateRangeForLastDays(30));
+  const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'orderDate', direction: 'desc' });
+
+  // 多选复选框（图 26 & 27）
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [showBatchMenu, setShowBatchMenu] = useState(false);
+
+  // 基础筛选与快捷日期预设
+  const [datePreset, setDatePreset] = useState<'all' | 'custom' | 'today' | 'yesterday' | 'last7' | 'last30' | 'thisMonth' | 'lastMonth' | 'thisYear'>('last30');
+  const [startDate, setStartDate] = useState(initialDateRange.startDate);
+  const [endDate, setEndDate] = useState(initialDateRange.endDate);
+  const [hideVoided, setHideVoided] = useState(true);
+  const [q, setQ] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const [adv, setAdv] = useState({
+    productName: '',
+    spec: '',
+    skuCode: '',
+    barcode: '',
+    customerId: '',
+    customerName: '',
+    salespersonName: '',
+    creatorName: '',
+    paymentStatus: '',
+    invoiceStatus: '',
+    orderType: '',
+    trackingNo: '',
+    remark: '',
+    itemRemark: '',
+  });
+  const [appliedFilters, setAppliedFilters] = useState({
+    startDate: initialDateRange.startDate,
+    endDate: initialDateRange.endDate,
+    hideVoided: true,
+    q: '',
+    adv: { ...adv },
+  });
+  const [queryVersion, setQueryVersion] = useState(0);
+
+  // 高级查询下拉选项（客户联想下拉 + 业务员/制单人列表，对标图 32/33）
+  const [customerOptions, setCustomerOptions] = useState<Array<{ id: string; name: string; pinyin?: string }>>([]);
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [salespeopleOptions, setSalespeopleOptions] = useState<string[]>([]);
+  const [creatorOptions, setCreatorOptions] = useState<string[]>([]);
+
+  // 底部“商品明细”抽屉
+  const [selectedOrder, setSelectedOrder] = useState<SalesOrderRow | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // 导入弹窗
+  const [showImport, setShowImport] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [applyLedger, setApplyLedger] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<{
+    created: number;
+    createdItems?: number;
+    skipped: number;
+    createdCustomers: number;
+    createdProducts: number;
+    partial?: boolean;
+    committedBatches?: number;
+    failedBatch?: { index: number; firstOrderNo: string; lastOrderNo: string; error: string };
+    remainingOrders?: number;
+    retryable?: boolean;
+    retryHint?: string;
+    error?: string;
+    warnings?: string[];
+  } | null>(null);
+
+  // 导出设置弹窗 + 导出记录弹窗（图 28）
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportScope, setExportScope] = useState<'selected' | 'all'>('all');
+  const [exportCols, setExportCols] = useState<string[]>(DEFAULT_EXPORT_COLS);
+  const [dragColIdx, setDragColIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [showExportHistory, setShowExportHistory] = useState(false);
+  const [exportRecords, setExportRecords] = useState<Array<{ filename: string; exportedAt: string; size: number }>>([]);
+
+  // 打印/分享弹窗
+  const [printOrder, setPrintOrder] = useState<SalesOrderRow | null>(null);
+  const [printModalMode, setPrintModalMode] = useState<'print' | 'share' | 'pdf'>('print');
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(EXPORT_COLS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) setExportCols(parsed);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // 展开高级查询时加载客户列表、业务员与制单人选项
+  useEffect(() => {
+    if (!showAdvanced) return;
+    fetch('/api/sales?facets=1')
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.salespeople)) setSalespeopleOptions(d.salespeople);
+        if (Array.isArray(d.creators)) setCreatorOptions(d.creators);
+      })
+      .catch(() => {});
+    fetch('/api/customers?page=1&pageSize=100')
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.items)) {
+          setCustomerOptions(d.items.map((c: { id: string; name: string; pinyin?: string }) => ({ id: c.id, name: c.name, pinyin: c.pinyin })));
+        }
+      })
+      .catch(() => {});
+  }, [showAdvanced]);
+
+  function applyDatePreset(preset: typeof datePreset) {
+    setDatePreset(preset);
+    const now = new Date();
+    const fmt = (d: Date) => {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    };
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+    } else if (preset === 'today') {
+      const s = fmt(now);
+      setStartDate(s);
+      setEndDate(s);
+    } else if (preset === 'yesterday') {
+      const y = new Date(now);
+      y.setDate(y.getDate() - 1);
+      const s = fmt(y);
+      setStartDate(s);
+      setEndDate(s);
+    } else if (preset === 'last7') {
+      const s = new Date(now);
+      s.setDate(s.getDate() - 6);
+      setStartDate(fmt(s));
+      setEndDate(fmt(now));
+    } else if (preset === 'last30') {
+      const s = new Date(now);
+      s.setDate(s.getDate() - 29);
+      setStartDate(fmt(s));
+      setEndDate(fmt(now));
+    } else if (preset === 'thisMonth') {
+      setStartDate(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`);
+      setEndDate(fmt(now));
+    } else if (preset === 'lastMonth') {
+      const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const last = new Date(now.getFullYear(), now.getMonth(), 0);
+      setStartDate(fmt(first));
+      setEndDate(fmt(last));
+    } else if (preset === 'thisYear') {
+      setStartDate(`${now.getFullYear()}-01-01`);
+      setEndDate(fmt(now));
+    }
+  }
+
+  const buildParams = useCallback(
+    (p = page, ps = pageSize) => {
+      const params = buildSalesOrderFilterParams(appliedFilters);
+      params.set('orderType', fixedOrderType);
+      params.set('sortBy', sort.key);
+      params.set('sortDir', sort.direction);
+      params.set('page', String(p));
+      params.set('pageSize', String(ps));
+      return params;
+    },
+    [page, pageSize, appliedFilters, fixedOrderType, sort]
+  );
+
+  const fetchOrders = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/sales?${buildParams()}`);
+      const data = await res.json();
+      setItems(data.items || []);
+      setTotal(data.total || 0);
+      setTotalPages(data.totalPages || 1);
+      setSummary(data.summary || { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0 });
+    } finally {
+      setLoading(false);
+    }
+  }, [buildParams]);
+
+  useEffect(() => {
+    fetchOrders();
+  }, [fetchOrders, queryVersion]);
+
+  const currentPageIds = items.map((order) => order.id);
+  const allChecked = isPageFullySelected(currentPageIds, checkedIds);
+  const visibleCustomerOptions = customerOptions.filter((customer) => {
+    const keyword = adv.customerName.trim().toLowerCase();
+    return !keyword || customer.name.toLowerCase().includes(keyword) || (customer.pinyin || '').toLowerCase().includes(keyword);
+  });
+
+  function submitQuery() {
+    const nextFilters = { startDate, endDate, hideVoided, q, adv: { ...adv } };
+    if (buildSalesOrderFilterParams(nextFilters).toString() !== buildSalesOrderFilterParams(appliedFilters).toString()) setCheckedIds([]);
+    setAppliedFilters(nextFilters);
+    setPage(1);
+    setQueryVersion((version) => version + 1);
+  }
+
+  function handleSort(key: string) {
+    setSort((previous) => ({ key, direction: previous.key === key && previous.direction === 'asc' ? 'desc' : 'asc' }));
+    setPage(1);
+  }
+
+  function renderSortHeader(label: string, key: string, align: 'left' | 'right' = 'left') {
+    return <SortableColumnHeader label={label} sortKey={key} activeSortKey={sort.key} direction={sort.direction} onSort={handleSort} align={align} className={`py-2 px-2 ${align === 'right' ? 'text-right' : ''}`} />;
+  }
+
+  function toggleAllChecked() {
+    setCheckedIds((previous) => togglePageSelection(previous, currentPageIds));
+  }
+
+  function toggleOneChecked(id: string) {
+    setCheckedIds((previous) => toggleRowSelection(previous, id));
+  }
+
+  async function runBatchInvoice(status: 'INVOICED' | 'UNINVOICED') {
+    setShowBatchMenu(false);
+    if (checkedIds.length === 0) {
+      appAlert('请先在左侧勾选要操作的单据');
+      return;
+    }
+    await Promise.all(
+      checkedIds.map((id) =>
+        fetch(`/api/sales/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ invoiceStatus: status }),
+        })
+      )
+    );
+    fetchOrders();
+  }
+
+  async function runBatchVoid() {
+    setShowBatchMenu(false);
+    if (checkedIds.length === 0) {
+      appAlert('请先在左侧勾选要作废的单据');
+      return;
+    }
+    if (!(await appConfirm(`确定要批量作废选中的 ${checkedIds.length} 张单据吗？库存与客户欠款将在事务中自动回滚。`))) return;
+    for (const id of checkedIds) {
+      await fetch(`/api/sales/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'void' }),
+      });
+    }
+    fetchOrders();
+  }
+
+  function openExportModal(preferSelected = false) {
+    setShowBatchMenu(false);
+    setExportScope(preferSelected && checkedIds.length > 0 ? 'selected' : checkedIds.length > 0 ? 'selected' : 'all');
+    setShowExportModal(true);
+  }
+
+  function saveExportCols(next: string[]) {
+    setExportCols(next);
+    try {
+      localStorage.setItem(EXPORT_COLS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+
+  function toggleExportCol(key: string) {
+    const next = exportCols.includes(key)
+      ? exportCols.filter((k) => k !== key)
+      : [...exportCols, key];
+    saveExportCols(next);
+  }
+
+  function moveExportCol(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= exportCols.length) return;
+    const next = [...exportCols];
+    [next[index], next[target]] = [next[target], next[index]];
+    saveExportCols(next);
+  }
+
+  function reorderExportCol(fromIdx: number, toIdx: number) {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= exportCols.length || toIdx >= exportCols.length) return;
+    const next = [...exportCols];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    saveExportCols(next);
+  }
+
+  function executeExport() {
+    if (exportCols.length === 0) {
+      appAlert('请至少勾选一列导出字段');
+      return;
+    }
+    const params = buildParams(1, 100);
+    params.set('type', 'sales');
+    params.set('cols', exportCols.join(','));
+    if (exportScope === 'selected' && checkedIds.length > 0) {
+      params.set('ids', checkedIds.join(','));
+    }
+    // 这是触发 Excel 文件下载的接口地址，不是页面跳转
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.href = `/api/export/excel?${params.toString()}`;
+    setShowExportModal(false);
+  }
+
+  async function openExportHistory() {
+    setShowExportHistory(true);
+    try {
+      const res = await fetch(`/api/export/excel?history=1&_t=${Date.now()}`, { cache: 'no-store' });
+      const d = await res.json();
+      setExportRecords(Array.isArray(d.items) ? d.items : []);
+    } catch {
+      setExportRecords([]);
+    }
+  }
+
+  async function handleImportSales(e: React.FormEvent) {
+    e.preventDefault();
+    if (!importFile) return;
+    setImporting(true);
+    setImportResult(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', importFile);
+      fd.append('applyLedger', applyLedger ? '1' : '0');
+      const res = await fetch('/api/sales/import', { method: 'POST', body: fd });
+      const d = await res.json();
+      if (!res.ok) {
+        appAlert(d.error || '导入失败');
+        return;
+      }
+      setImportResult(d);
+      if (!d.partial) setImportFile(null);
+      fetchOrders();
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function toggleInvoice(order: SalesOrderRow) {
+    const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
+    const res = await fetch(`/api/sales/${order.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invoiceStatus: next }),
+    });
+    if (res.ok) {
+      setItems((prev) => prev.map((o) => (o.id === order.id ? { ...o, invoiceStatus: next } : o)));
+    }
+  }
+
+  async function handleVoid(order: SalesOrderRow) {
+    if (!(await appConfirm(`确定要作废单据 ${order.orderNo} 吗？系统将在事务中自动回滚库存与客户欠款。`))) return;
+    const res = await fetch(`/api/sales/${order.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'void' }),
+    });
+    if (res.ok) {
+      fetchOrders();
+    } else {
+      const d = await res.json();
+      appAlert(d.error || '作废失败');
+    }
+  }
+
+  return (
+    <div className="flex flex-col h-full bg-white">
+      {/* 顶部筛选栏 */}
+      <div className="p-3 border-b border-slate-200 space-y-2.5 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 text-xs min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="text-slate-600">单据日期</span>
+            <select
+              value={datePreset}
+              onChange={(e) => applyDatePreset(e.target.value as typeof datePreset)}
+              className="h-11 sm:h-8 max-w-full px-2 border border-slate-300 rounded-sm bg-white text-slate-700"
+            >
+              <option value="all">全部日期</option>
+              <option value="custom">自定义</option>
+              <option value="today">今天</option>
+              <option value="yesterday">昨天</option>
+              <option value="last7">近7天</option>
+              <option value="last30">近30天</option>
+              <option value="thisMonth">本月</option>
+              <option value="lastMonth">上月</option>
+              <option value="thisYear">本年</option>
+            </select>
+            <input type="date" value={startDate} onChange={(e) => { setDatePreset('custom'); setStartDate(e.target.value); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
+            <span className="text-slate-400">至</span>
+            <input type="date" value={endDate} onChange={(e) => { setDatePreset('custom'); setEndDate(e.target.value); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
+            <label className="inline-flex items-center gap-1.5 ml-2 cursor-pointer text-slate-700">
+              <input type="checkbox" checked={hideVoided} onChange={(e) => setHideVoided(e.target.checked)} className="accent-brand-500" />
+              <span>隐藏作废单据</span>
+            </label>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+            <div className="flex w-full sm:w-auto min-w-0">
+              <input
+                type="text"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                                placeholder="单据编号/客户/商品名称/条码/备注"
+                className="w-full sm:w-56 md:w-64 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+              />
+              <button type="button" onClick={submitQuery} className="min-w-11 h-11 sm:h-8 px-3 bg-brand-500 hover:bg-brand-600 text-white rounded-r flex items-center justify-center">
+                <Search className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <button type="button" onClick={() => setShowAdvanced((v) => !v)} className="min-h-11 sm:min-h-0 text-left text-slate-600 hover:text-brand-600 flex items-center gap-0.5">
+              高级查询
+              {showAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        {showAdvanced && (
+          <div className="p-3 bg-slate-50/80 rounded-sm border border-slate-200 space-y-2.5 text-xs">
+            {/* 第 1 行：商品名称 / 规格 / 条形码 / 条形码 / 客户联想下拉 */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">商品名称</span>
+                <input
+                  placeholder="商品名称 / 简拼 / 条码"
+                  value={adv.productName}
+                  onChange={(e) => setAdv({ ...adv, productName: e.target.value })}
+                                    className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">规格</span>
+                <input
+                  placeholder="请输入规格搜索"
+                  value={adv.spec}
+                  onChange={(e) => setAdv({ ...adv, spec: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-16 text-right text-slate-600 shrink-0">税收编码</span>
+                <input
+                  placeholder="请输入税收分类编码"
+                  value={adv.skuCode}
+                  onChange={(e) => setAdv({ ...adv, skuCode: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">条形码</span>
+                <input
+                  placeholder="请输入条形码"
+                  value={adv.barcode}
+                  onChange={(e) => setAdv({ ...adv, barcode: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+              <div className="flex items-center gap-1.5 relative">
+                <span className="w-14 text-right text-slate-600 shrink-0">客户</span>
+                <div className="flex-1 min-w-0 relative">
+                  <input
+                    placeholder="全部（可输入客户名称）"
+                    value={adv.customerName}
+                    onFocus={() => setCustomerDropdownOpen(true)}
+                    onBlur={() => setTimeout(() => setCustomerDropdownOpen(false), 180)}
+                    onChange={(e) => {
+                      setAdv({ ...adv, customerId: '', customerName: e.target.value });
+                      setCustomerDropdownOpen(true);
+                    }}
+                                        className="w-full h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  />
+                  {customerDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-9 z-40 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-sm shadow-lg py-1">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setAdv({ ...adv, customerId: '', customerName: '' });
+                          setCustomerDropdownOpen(false);
+                        }}
+                        className={`w-full px-3 py-1.5 text-left hover:bg-brand-50 ${!adv.customerId && !adv.customerName ? 'bg-brand-50 text-brand-700 font-medium' : 'text-slate-700'}`}
+                      >
+                        全部
+                      </button>
+                      {visibleCustomerOptions.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setAdv({ ...adv, customerId: c.id, customerName: c.name });
+                            setCustomerDropdownOpen(false);
+                          }}
+                          className={`w-full px-3 py-1.5 text-left truncate hover:bg-brand-50 ${adv.customerId === c.id ? 'bg-brand-50 text-brand-700 font-medium' : 'text-slate-700'}`}
+                        >
+                          {c.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 第 2 行：业务员 / 制单人 / 收款状态 / 开票状态 / 商品备注 */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">业务员</span>
+                <select
+                  value={adv.salespersonName}
+                  onChange={(e) => setAdv({ ...adv, salespersonName: e.target.value })}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                >
+                  <option value="">全部</option>
+                  {salespeopleOptions.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">制单人</span>
+                <select
+                  value={adv.creatorName}
+                  onChange={(e) => setAdv({ ...adv, creatorName: e.target.value })}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                >
+                  <option value="">全部</option>
+                  {creatorOptions.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-16 text-right text-slate-600 shrink-0">收款状态</span>
+                <select
+                  value={adv.paymentStatus}
+                  onChange={(e) => setAdv({ ...adv, paymentStatus: e.target.value })}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                >
+                  <option value="">全部</option>
+                  <option value="UNPAID">未结清</option>
+                  <option value="PARTIAL">部分结清</option>
+                  <option value="PAID">已结清</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">开票状态</span>
+                <select
+                  value={adv.invoiceStatus}
+                  onChange={(e) => setAdv({ ...adv, invoiceStatus: e.target.value })}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                >
+                  <option value="">全部</option>
+                  <option value="UNINVOICED">未开票</option>
+                  <option value="INVOICED">已开票</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">商品备注</span>
+                <input
+                  placeholder="明细行备注关键字"
+                  value={adv.itemRemark}
+                  onChange={(e) => setAdv({ ...adv, itemRemark: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+            </div>
+
+            {/* 第 3 行：单据备注 / 快递单号 / 单据类型 + 右侧 清空 / 查询 */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-center">
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">单据备注</span>
+                <input
+                  placeholder="单据备注关键字"
+                  value={adv.remark}
+                  onChange={(e) => setAdv({ ...adv, remark: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-14 text-right text-slate-600 shrink-0">快递单号</span>
+                <input
+                  placeholder="请输入快递单号"
+                  value={adv.trackingNo}
+                  onChange={(e) => setAdv({ ...adv, trackingNo: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-16 text-right text-slate-600 shrink-0">单据类型</span>
+                <select
+                  value={fixedOrderType}
+                  disabled
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                >
+                  <option value="">全部</option>
+                  <option value="SALE">销售单</option>
+                  <option value="RETURN">销售退货单</option>
+                  <option value="QUOTE">报价单</option>
+                </select>
+              </label>
+              <div className="lg:col-span-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdv({
+                      productName: '',
+                      spec: '',
+                      skuCode: '',
+                      barcode: '',
+                      customerId: '',
+                      customerName: '',
+                      salespersonName: '',
+                      creatorName: '',
+                      paymentStatus: '',
+                      invoiceStatus: '',
+                      orderType: '',
+                      trackingNo: '',
+                      remark: '',
+                      itemRemark: '',
+                    });
+                    setDatePreset('all');
+                    setStartDate('');
+                    setEndDate('');
+                    setQ('');
+                  }}
+                  className="min-h-11 sm:min-h-0 px-4 h-11 sm:h-8 border border-slate-300 hover:border-brand-500 rounded-sm bg-white text-slate-700"
+                >
+                  清空
+                </button>
+                <button
+                  type="button"
+                  onClick={submitQuery}
+                  className="min-h-11 sm:min-h-0 px-5 h-11 sm:h-8 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium"
+                >
+                  查询
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 工具栏（严格对标图 26/27/28：新增、批量操作、导入、导出、导出记录） */}
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 relative">
+            <button type="button" onClick={() => onNewOrder(fixedOrderType)} className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium">
+              <Plus className="w-3.5 h-3.5" /> 新增{fixedOrderType === 'RETURN' ? '销售退货单' : fixedOrderType === 'QUOTE' ? '报价单' : '销售单'}
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowBatchMenu((v) => !v)}
+                className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-700 bg-white"
+              >
+                <span>批量操作{checkedIds.length > 0 ? ` (${checkedIds.length})` : ''}</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              {showBatchMenu && (
+                <div className="absolute left-0 top-9 z-30 w-40 bg-white border border-slate-200 rounded-sm shadow-lg py-1 text-xs">
+                  <button type="button" onClick={() => openExportModal(true)} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                    导出选中单据 (.xlsx)
+                  </button>
+                  <button type="button" onClick={() => runBatchInvoice('INVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                    批量标记已开票
+                  </button>
+                  <button type="button" onClick={() => runBatchInvoice('UNINVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                    批量取消开票
+                  </button>
+                  <button type="button" onClick={runBatchVoid} className="w-full px-3 py-2 text-left text-red-600 hover:bg-red-50">
+                    批量作废单据
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {checkedIds.length > 0 && (
+              <span className="text-xs text-brand-600 font-medium">
+                已勾选 {checkedIds.length} 单
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { setImportResult(null); setImportFile(null); setShowImport(true); }}
+              className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium"
+            >
+              <Upload className="w-3.5 h-3.5" /> 导入销售单 (.xlsx)
+            </button>
+            <button
+              type="button"
+              onClick={() => openExportModal(false)}
+              className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-700"
+            >
+              <Download className="w-3.5 h-3.5" /> 导出明细 (.xlsx)
+            </button>
+            <button
+              type="button"
+              onClick={openExportHistory}
+              className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600"
+              title="查看近 30 天导出记录"
+            >
+              <History className="w-3.5 h-3.5" /> 导出记录
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 列表主表格（含左侧复选框多选，对标图 26/27） */}
+      <div className="flex-1 min-w-0 max-w-full overflow-auto overscroll-x-contain">
+        <table className="w-full min-w-[1050px] sm:min-w-0 text-left border-collapse text-xs">
+          <thead className="bg-[#f2f5f9] text-slate-600 sticky top-0 z-10 border-b border-slate-200">
+            <tr className="divide-x divide-slate-300/80">
+              <th className="py-2 px-2 text-center w-9">
+                <input
+                  type="checkbox"
+                  checked={allChecked}
+                  onChange={toggleAllChecked}
+                  className="w-4 h-4 accent-brand-500 cursor-pointer align-middle"
+                />
+              </th>
+              <th className="py-2 px-2 text-center w-10">#</th>
+              {renderSortHeader('业务日期', 'orderDate')}
+              {renderSortHeader('单据编号', 'orderNo')}
+              {renderSortHeader('客户', 'customerName')}
+              {renderSortHeader('应收金额', 'receivableAmount', 'right')}
+              {renderSortHeader('实收金额', 'receivedAmount', 'right')}
+              {renderSortHeader('待收金额', 'unpaidAmount', 'right')}
+              {renderSortHeader('收款状态', 'paymentStatus')}
+              {renderSortHeader('开票状态', 'invoiceStatus')}
+              {renderSortHeader('备注', 'remark')}
+              {renderSortHeader('打印状态', 'printStatus')}
+              <th className="py-2 px-2 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {loading ? (
+              <tr>
+                <td colSpan={13} className="py-10 text-center text-slate-400">正在加载销售单列表...</td>
+              </tr>
+            ) : items.length === 0 ? (
+              <tr>
+                <td colSpan={13} className="py-10 text-center text-slate-400">暂无符合条件的销售单据</td>
+              </tr>
+            ) : (
+              items.map((o, idx) => {
+                const isSelected = selectedOrder?.id === o.id;
+                const isChecked = checkedIds.includes(o.id);
+                const isVoided = o.status === 'VOIDED';
+                return (
+                  <tr
+                    key={o.id}
+                    onClick={() => {
+                      setSelectedOrder(o);
+                      setDrawerOpen(true);
+                    }}
+                    className={`cursor-pointer ${
+                      isChecked ? 'bg-brand-50/90' : isSelected ? 'bg-brand-50/40' : 'hover:bg-slate-50'
+                    } ${isVoided ? 'opacity-50 line-through' : ''}`}
+                  >
+                    <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleOneChecked(o.id)}
+                        className="w-4 h-4 accent-brand-500 cursor-pointer align-middle"
+                      />
+                    </td>
+                    <td className="py-2 px-2 text-center text-slate-400">{(page - 1) * pageSize + idx + 1}</td>
+                    <td className="py-2 px-2 whitespace-nowrap">{o.orderDate.slice(0, 10)}</td>
+                    <td className="py-2.5 px-2 font-mono text-brand-600 font-medium whitespace-nowrap">
+                      <button type="button" onClick={(e) => { e.stopPropagation(); onViewOrder(o); }} className="hover:underline">
+                        {o.orderNo}
+                      </button>
+                      {o.status === 'DRAFT' && (
+                        <span className="ml-1 px-1 py-0.5 text-[10px] bg-amber-100 text-amber-700 rounded-sm">挂单</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 font-medium text-slate-800">{o.customerName}</td>
+                    <td className="py-2 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
+                    <td className="py-2 px-2 text-right font-mono text-emerald-600">{o.orderType === 'QUOTE' ? '—' : fmtMoney(o.receivedAmount)}</td>
+                    <td className="py-2 px-2 text-right font-mono font-medium text-red-600">{o.orderType === 'QUOTE' ? '—' : fmtMoney(o.unpaidAmount)}</td>
+                    <td className="py-2 px-2">
+                      {o.orderType === 'QUOTE' ? (
+                        <span className="text-sky-700">报价单</span>
+                      ) : o.paymentStatus === 'PAID' ? (
+                        <span className="text-emerald-600">已结清</span>
+                      ) : o.paymentStatus === 'PARTIAL' ? (
+                        <span className="text-amber-600">部分结清</span>
+                      ) : (
+                        <span className="text-red-500">未结清</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-2" onClick={(e) => { e.stopPropagation(); toggleInvoice(o); }}>
+                      <button type="button" title="点击一键切换开票状态" className={`hover:underline ${o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}`}>
+                        {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
+                      </button>
+                    </td>
+                    <td className="py-2 px-2 max-w-[160px] truncate text-slate-500">{o.remark || ''}</td>
+                    <td className="py-2 px-2">
+                      <span className={o.printStatus === 'PRINTED' ? 'text-slate-500' : 'text-red-500'}>
+                        {o.printStatus === 'PRINTED' ? '已打印' : '未打印'}
+                      </span>
+                    </td>
+                    <td className="py-2 px-2 text-right whitespace-nowrap space-x-2 text-brand-600" onClick={(e) => e.stopPropagation()}>
+                      <button type="button" onClick={() => onViewOrder(o)} className="hover:underline">查看</button>
+                      {!isVoided && (
+                        <>
+                          <button type="button" onClick={() => onEditOrder(o)} className="hover:underline">修改</button>
+                          <button type="button" onClick={() => { setPrintModalMode('print'); setPrintOrder(o); }} className="hover:underline">打印</button>
+                          <button type="button" onClick={() => { setPrintModalMode('share'); setPrintOrder(o); }} className="hover:underline">分享</button>
+                          <button type="button" onClick={() => handleVoid(o)} className="text-red-500 hover:underline">作废</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+          <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-xs sticky bottom-0">
+            <tr>
+              <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
+              <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.receivableAmount)}</td>
+              <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.receivedAmount)}</td>
+              <td className="py-2 px-2 text-right font-mono text-red-600">{fmtMoney(summary.unpaidAmount)}</td>
+              <td colSpan={5} />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        total={total}
+        totalPages={totalPages}
+        onPageChange={setPage}
+        onPageSizeChange={(s) => { setPageSize(s); setPage(1); }}
+      />
+
+      {/* 底部“商品明细”抽屉 */}
+      <div className="border-t border-slate-200 bg-slate-50">
+        <div className="flex justify-center">
+          <button type="button" onClick={() => setDrawerOpen((v) => !v)} className="px-4 py-1 text-xs text-slate-600 hover:text-brand-600 flex items-center gap-1 bg-white border-x border-b border-slate-200 rounded-b shadow-xs">
+            <span>商品明细 {selectedOrder ? `(${selectedOrder.orderNo})` : ''}</span>
+            {drawerOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+
+        {drawerOpen && (
+          <div className="p-3 max-h-52 overflow-auto bg-white border-t border-slate-200">
+            {!selectedOrder ? (
+              <div className="text-center text-xs text-slate-400 py-4">请点击上方列表中的任意一行单据预览商品明细</div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between mb-2 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    {selectedOrder.orderNo} · {selectedOrder.customerName}（共 {selectedOrder.items.length} 行）
+                  </span>
+                  <button type="button" onClick={() => { setPrintModalMode('print'); setPrintOrder(selectedOrder); }} className="text-brand-600 flex items-center gap-1 hover:underline">
+                    <Printer className="w-3.5 h-3.5" /> 打印此单
+                  </button>
+                </div>
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-100 text-slate-600">
+                    <tr>
+                      <th className="py-1.5 px-2">序号</th>
+                      <th className="py-1.5 px-2">商品名称</th>
+                      <th className="py-1.5 px-2">规格</th>
+                      <th className="py-1.5 px-2">条形码</th>
+                      <th className="py-1.5 px-2 text-right">数量</th>
+                      <th className="py-1.5 px-2">单位</th>
+                      <th className="py-1.5 px-2 text-right">单价</th>
+                      <th className="py-1.5 px-2 text-right">金额</th>
+                      <th className="py-1.5 px-2">行备注</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {selectedOrder.items.map((it) => (
+                      <tr key={it.id}>
+                        <td className="py-1.5 px-2">{it.lineNo}</td>
+                        <td className="py-1.5 px-2">
+                          <div className="flex items-center gap-2">
+                            <ProductThumb src={it.product?.images?.[0]} alt={it.productName} size="sm" />
+                            <div>
+                              <div className="font-medium text-slate-800">{it.productName}</div>
+                              {it.barcode && <div className="text-[10px] text-slate-400 font-mono">{it.barcode}</div>}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-slate-500">{it.spec || '-'}</td>
+                        <td className="py-1.5 px-2 text-slate-500">{it.barcode || '-'}</td>
+                        <td className="py-1.5 px-2 text-right font-mono">{it.qty}</td>
+                        <td className="py-1.5 px-2">{it.unit}</td>
+                        <td className="py-1.5 px-2 text-right font-mono">¥{fmtMoney(it.unitPrice)}</td>
+                        <td className="py-1.5 px-2 text-right font-mono font-semibold">¥{fmtMoney(it.amount)}</td>
+                        <td className="py-1.5 px-2 text-slate-400">{it.remark || ''}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 自定义导出销售单明细弹窗 */}
+      {showExportModal && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden text-xs">
+            <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between shrink-0">
+              <span className="font-semibold text-sm">自定义导出销售单明细 (.xlsx)</span>
+              <button type="button" onClick={() => setShowExportModal(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              <div className="flex flex-wrap items-center gap-6 bg-slate-50 p-3 rounded-sm border">
+                <span className="font-semibold text-slate-700">导出范围：</span>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="exportScope"
+                    disabled={checkedIds.length === 0}
+                    checked={exportScope === 'selected'}
+                    onChange={() => setExportScope('selected')}
+                    className="accent-brand-500"
+                  />
+                  <span className={checkedIds.length === 0 ? 'text-slate-400' : 'font-medium text-brand-700'}>
+                    仅导出已勾选的 {checkedIds.length} 张单据
+                  </span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="exportScope"
+                    checked={exportScope === 'all'}
+                    onChange={() => setExportScope('all')}
+                    className="accent-brand-500"
+                  />
+                  <span>导出当前筛选条件下的全部单据</span>
+                </label>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">1. 勾选需要导出的列（自动记忆本次选择）：</span>
+                  <div className="space-x-3 text-brand-600">
+                    <button type="button" onClick={() => saveExportCols(EXPORT_COL_OPTIONS.map((c) => c.key))} className="hover:underline">全选</button>
+                    <button type="button" onClick={() => saveExportCols(DEFAULT_EXPORT_COLS)} className="hover:underline">推荐精简列</button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] text-slate-400 mb-1.5">单据主信息列（多商品单据导出时自动纵向合并单元格）</div>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {EXPORT_COL_OPTIONS.filter((c) => c.group === 'order').map((c) => (
+                      <label key={c.key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={exportCols.includes(c.key)} onChange={() => toggleExportCol(c.key)} className="accent-brand-500" />
+                        <span>{c.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t">
+                  <div className="text-[11px] text-slate-400 mb-1.5">商品明细列（多商品单据自动按行展开）</div>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                    {EXPORT_COL_OPTIONS.filter((c) => c.group === 'item').map((c) => (
+                      <label key={c.key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={exportCols.includes(c.key)} onChange={() => toggleExportCol(c.key)} className="accent-brand-500" />
+                        <span>{c.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">
+                    2. 导出列前后顺序预览（共 {exportCols.length} 列，按从左到右排列，支持直接拖动或点箭头调整）：
+                  </span>
+                </div>
+                {exportCols.length === 0 ? (
+                  <div className="text-slate-400 py-2 bg-slate-50 rounded-sm border text-center">请先勾选至少一列</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 p-2.5 bg-slate-50 rounded-sm border max-h-44 overflow-y-auto">
+                    {exportCols.map((key, idx) => {
+                      const def = EXPORT_COL_OPTIONS.find((c) => c.key === key);
+                      if (!def) return null;
+                      const isDragging = dragColIdx === idx;
+                      const isOver = dragOverIdx === idx && dragColIdx !== null && dragColIdx !== idx;
+                      return (
+                        <div
+                          key={key}
+                          draggable
+                          onDragStart={(e) => {
+                            setDragColIdx(idx);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', String(idx));
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverIdx !== idx) setDragOverIdx(idx);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverIdx === idx) setDragOverIdx(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const from = dragColIdx ?? Number(e.dataTransfer.getData('text/plain'));
+                            if (Number.isFinite(from)) reorderExportCol(from, idx);
+                            setDragColIdx(null);
+                            setDragOverIdx(null);
+                          }}
+                          onDragEnd={() => {
+                            setDragColIdx(null);
+                            setDragOverIdx(null);
+                          }}
+                          title="按住直接拖动可调整列顺序"
+                          className={`inline-flex items-center gap-1 bg-white border rounded-sm px-2 py-1 cursor-grab active:cursor-grabbing select-none transition ${
+                            isDragging
+                              ? 'opacity-40 border-brand-400'
+                              : isOver
+                                ? 'border-brand-500 ring-2 ring-brand-400/50 bg-brand-50'
+                                : 'border-slate-300 hover:border-brand-400'
+                          }`}
+                        >
+                          <GripVertical className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="text-[10px] text-slate-400 font-mono">{idx + 1}.</span>
+                          <span className={def.group === 'order' ? 'text-slate-800 font-medium' : 'text-brand-700'}>
+                            {def.label}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveExportCol(idx, -1)}
+                            title="左移一列"
+                            className="p-0.5 text-slate-500 hover:text-brand-600 disabled:opacity-25"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === exportCols.length - 1}
+                            onClick={() => moveExportCol(idx, 1)}
+                            title="右移一列"
+                            className="p-0.5 text-slate-500 hover:text-brand-600 disabled:opacity-25"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t">
+                <button type="button" onClick={() => setShowExportModal(false)} className="px-4 py-1.5 border rounded-sm text-slate-600">取消</button>
+                <button type="button" onClick={executeExport} className="px-5 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium flex items-center gap-1">
+                  <Download className="w-3.5 h-3.5" /> 立即导出 Excel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 导出记录弹窗（对标图 28：保留 30 天，一键重新下载） */}
+      {showExportHistory && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <div className="bg-white rounded-lg shadow-2xl w-full max-w-2xl overflow-hidden text-xs">
+            <div className="px-5 py-3.5 border-b flex items-center justify-between">
+              <div className="w-4" />
+              <span className="font-semibold text-sm text-slate-800">导出记录</span>
+              <button type="button" onClick={() => setShowExportHistory(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-4 space-y-2">
+              <div className="text-[11px] text-slate-400">仅保存 30 天内导出的数据，支持随时重新下载</div>
+              <div className="max-h-80 overflow-auto border rounded-sm">
+                <table className="w-full text-left border-collapse">
+                  <thead className="bg-slate-50 border-b text-slate-600">
+                    <tr>
+                      <th className="py-2 px-3">文件名</th>
+                      <th className="py-2 px-3">导出时间</th>
+                      <th className="py-2 px-3">状态</th>
+                      <th className="py-2 px-3 text-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {exportRecords.length === 0 ? (
+                      <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无导出记录</td></tr>
+                    ) : (
+                      exportRecords.map((rec) => (
+                        <tr key={rec.filename} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 font-mono text-slate-700">{rec.filename}</td>
+                          <td className="py-2 px-3 text-slate-500">{new Date(rec.exportedAt).toLocaleString('zh-CN', { hour12: false })}</td>
+                          <td className="py-2 px-3 text-emerald-600">导出成功</td>
+                          <td className="py-2 px-3 text-right">
+                            <a href={`/api/export/excel?download=${encodeURIComponent(rec.filename)}`} className="text-brand-600 hover:underline font-medium">
+                              下载
+                            </a>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 批量导入历史销售单弹窗 */}
+      {showImport && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form onSubmit={handleImportSales} className="bg-white rounded-lg shadow-2xl w-full max-w-lg overflow-hidden text-xs">
+            <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
+              <span className="font-semibold text-sm">批量导入历史销售单 (.xlsx)</span>
+              <button type="button" onClick={() => setShowImport(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="bg-brand-50 border border-brand-200 text-brand-800 rounded-sm p-3 leading-5 space-y-1.5">
+                <div>
+                  按模板填写：同一张单多行商品填相同单号；单位留空 = 商品主单位，填写时必须是商品档案里的单位（系统按换算率扣库存）；金额按明细严格勾稽。写入前先整体检查，任何一行有错整份不导入并提示单号和行号；已存在的单号自动跳过。找不到的客户、商品会自动建档。
+                </div>
+                <div>
+                  {/* This API endpoint returns an XLSX workbook; keep native download navigation. */}
+                  {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+                  <a href="/api/sales/import?template=1" className="text-brand-600 font-semibold underline">
+                    下载销售单导入标准示例模板 (.xlsx)
+                  </a>
+                  <span className="ml-2 text-[11px] text-slate-500">（含多行商品单据示例与填写说明）</span>
+                </div>
+              </div>
+              <input type="file" accept=".xlsx" required onChange={(e) => setImportFile(e.target.files?.[0] || null)} className="w-full p-2 border border-dashed border-slate-300 rounded-sm bg-slate-50" />
+              <label className="flex items-start gap-2 cursor-pointer p-2.5 bg-amber-50 border border-amber-200 rounded-sm text-amber-800">
+                <input type="checkbox" checked={applyLedger} onChange={(e) => setApplyLedger(e.target.checked)} className="accent-brand-500 mt-0.5" />
+                <div>
+                  <div className="font-semibold">同步扣减商品库存并累加客户欠款（迁移历史单据建议不勾选）</div>
+                  <div className="text-[11px] mt-0.5">若你已经通过商品表和客户表导入了最新库存与欠款，保持不勾选可避免重复扣减。</div>
+                </div>
+              </label>
+              {importResult && (
+                <div className={`p-3 rounded-sm space-y-1.5 ${importResult.partial ? 'bg-amber-50 border border-amber-300 text-amber-900' : 'bg-emerald-50 border border-emerald-200 text-emerald-800'}`}>
+                  <div className="font-medium">
+                    {importResult.partial ? '部分导入完成：' : '导入完成！'}成功导入 {importResult.created} 张销售单
+                    {typeof importResult.createdItems === 'number' ? `（共 ${importResult.createdItems} 行商品明细）` : ''}
+                    ，跳过重复 {importResult.skipped} 单（自动新建客户 {importResult.createdCustomers} 家、商品 {importResult.createdProducts} 个）。
+                  </div>
+                  {importResult.partial && (
+                    <div role="alert" className="text-[11px] bg-white/70 border border-amber-200 rounded-sm p-2 space-y-1">
+                      {importResult.error && <div className="font-medium">{importResult.error}</div>}
+                      {typeof importResult.remainingOrders === 'number' && <div>失败批次及其后尚有约 {importResult.remainingOrders} 张单据待处理。</div>}
+                      {importResult.retryHint && <div>{importResult.retryHint}</div>}
+                      {importFile && <div>已保留当前 Excel 文件；处理失败原因后可再次点击“修复后重传”，已导入的单号会自动跳过。</div>}
+                    </div>
+                  )}
+                  {importResult.warnings && importResult.warnings.length > 0 && (
+                    <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-sm p-2 max-h-24 overflow-auto space-y-0.5">
+                      <div className="font-semibold">金额核算提示：</div>
+                      {importResult.warnings.map((w, i) => (
+                        <div key={i}>• {w}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button type="button" onClick={() => setShowImport(false)} className="px-4 py-1.5 border rounded-sm">关闭</button>
+                <button type="submit" disabled={!importFile || importing} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
+                  {importing ? '正在解析导入...' : importResult?.partial && importFile ? '修复后重传' : '开始导入'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <PrintOrderModal
+        order={printOrder}
+        initialMode={printModalMode}
+        settings={settings}
+        onClose={() => setPrintOrder(null)}
+        onPrinted={(id) =>
+          setItems((prev) => prev.map((o) => (o.id === id ? { ...o, printStatus: 'PRINTED' } : o)))
+        }
+      />
+    </div>
+  );
+}

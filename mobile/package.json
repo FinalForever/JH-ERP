@@ -1,0 +1,23 @@
+{
+  "name": "jh-erp-mobile",
+  "version": "2.1.14",
+  "private": true,
+  "description": "嘉恒进销存 移动客户端（Capacitor 壳，连接自建服务器；当前交付 iOS，Android 预留）",
+  "scripts": {
+    "build:ui": "npm --prefix .. run build:mobile-ui",
+    "sync:ios": "cap sync ios",
+    "open:ios": "cap open ios",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/barcode-scanner": "^4.0.0",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/keyboard": "^9.0.0",
+    "@capacitor/status-bar": "^9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.0.0"
+  }
+}

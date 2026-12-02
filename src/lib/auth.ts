@@ -1,0 +1,571 @@
+import { SignJWT, jwtVerify } from 'jose';
+import { createHash, randomUUID } from 'crypto';
+import { cookies, headers } from 'next/headers';
+import { INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER, resolveCookieSecure } from './access-guard';
+import { NextRequest, NextResponse } from 'next/server';
+import { UserRole } from '@/generated/prisma/enums';
+import { createGuardrails, generateSecret, generateURI, verifySync } from 'otplib';
+import QRCode from 'qrcode';
+import { enterTenantSchema, getPrismaForSchema, isValidTenantSchema, publicPrisma } from './prisma';
+import { recordLoginAttemptFailure } from './login-attempts';
+import { isDecryptionErrorValue } from './crypto-field';
+import { MOBILE_IOS_CLIENT_ID } from './mobile-client';
+import {
+  SYSTEM_INIT_COOKIE_NAME,
+  SYSTEM_INIT_COOKIE_PATH,
+  signSystemInitAccessToken,
+  verifySystemInitAccessToken,
+} from './system-init-access';
+
+export const SESSION_COOKIE_NAME = 'erp_session';
+export const ELEVATED_COOKIE_NAME = 'erp_elevated';
+export { SYSTEM_INIT_COOKIE_NAME } from './system-init-access';
+const LOCK_THRESHOLD = 5;
+const LOCK_MINUTES = 15;
+const UNTRUSTED_PEER = 'untrusted-peer';
+
+/**
+ * v1.36：无法取得可信客户端 IP 时，不再按「IP」维度锁定——否则全部访客共用 ip:untrusted-peer，
+ * 任何人在公网连续输错 5 次密码即可让全公司 15 分钟无法登录。此时仅按账号维度锁定。
+ */
+function lockoutKeys(ip: string, username: string): string[] {
+  const userKey = `user:${username.toLowerCase()}`;
+  return ip === UNTRUSTED_PEER ? [userKey] : [`ip:${ip}`, userKey];
+}
+
+export interface SessionUser {
+  userId: string;
+  username: string;
+  name: string;
+  role: UserRole;
+  roleLabel?: string | null;
+  permissions?: Record<string, boolean> | null;
+  tenantId?: string;
+  tenantSchema?: string;
+  isSuperAdmin?: boolean;
+  sessionVersion?: number;
+  deviceSessionId?: string;
+  sessionId?: string;
+}
+
+function getJwtSecret(): Uint8Array {
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < 16) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_SECRET 环境变量未正确配置（至少 16 位）');
+    }
+    return new TextEncoder().encode('dev-only-insecure-secret-change-me');
+  }
+  return new TextEncoder().encode(secret);
+}
+
+export async function signSessionToken(payload: SessionUser): Promise<string> {
+  return new SignJWT({ ...payload })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime('12h')
+    .sign(getJwtSecret());
+}
+
+const PLATFORM_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+export function legacyPlatformAdminSessionId(token: string): string {
+  return `legacy:${createHash('sha256').update(token).digest('hex')}`;
+}
+
+export async function createPlatformAdminSession(platformAdminId: string): Promise<string> {
+  const now = new Date();
+  await publicPrisma.platformAdminSession.deleteMany({ where: { expiresAt: { lte: now } } });
+  const sessionId = randomUUID();
+  await publicPrisma.platformAdminSession.create({
+    data: { id: sessionId, platformAdminId, expiresAt: new Date(now.getTime() + PLATFORM_SESSION_TTL_MS) },
+  });
+  return sessionId;
+}
+
+export async function revokePlatformAdminSession(session: SessionUser, token: string | undefined): Promise<void> {
+  const now = new Date();
+  if (session.sessionId) {
+    await publicPrisma.platformAdminSession.updateMany({
+      where: { id: session.sessionId, platformAdminId: session.userId, revokedAt: null },
+      data: { revokedAt: now },
+    });
+    return;
+  }
+  if (!token) throw new Error('缺少超级管理员会话令牌，无法安全撤销');
+  const id = legacyPlatformAdminSessionId(token);
+  await publicPrisma.platformAdminSession.upsert({
+    where: { id },
+    create: {
+      id,
+      platformAdminId: session.userId,
+      expiresAt: new Date(now.getTime() + PLATFORM_SESSION_TTL_MS),
+      revokedAt: now,
+    },
+    update: { revokedAt: now },
+  });
+}
+
+export async function verifySessionToken(token: string): Promise<SessionUser | null> {
+  try {
+    const { payload } = await jwtVerify(token, getJwtSecret());
+    if (
+      typeof payload.userId === 'string' &&
+      typeof payload.username === 'string' &&
+      typeof payload.name === 'string' &&
+      (payload.role === 'ADMIN' || payload.role === 'STAFF')
+    ) {
+      const schema = typeof payload.tenantSchema === 'string' && isValidTenantSchema(payload.tenantSchema)
+        ? payload.tenantSchema
+        : 'public';
+      return {
+        userId: payload.userId,
+        username: payload.username,
+        name: payload.name,
+        role: payload.role,
+        tenantId: typeof payload.tenantId === 'string' ? payload.tenantId : undefined,
+        tenantSchema: schema,
+        isSuperAdmin: payload.isSuperAdmin === true,
+        sessionVersion: typeof payload.sessionVersion === 'number' ? payload.sessionVersion : 0,
+        deviceSessionId: typeof payload.deviceSessionId === 'string' ? payload.deviceSessionId : undefined,
+        sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setSessionCookie(
+  response: NextResponse,
+  token: string,
+  options: { sessionOnly?: boolean } = {},
+): Promise<void> {
+  const isSecure = await cookieSecureForCurrentRequest();
+
+  response.cookies.set(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: '/',
+    ...(options.sessionOnly ? {} : { maxAge: 60 * 60 * 12 }),
+  });
+}
+
+export async function clearSessionCookie(response: NextResponse): Promise<void> {
+  const isSecure = await cookieSecureForCurrentRequest();
+  response.cookies.set(SESSION_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  });
+  response.cookies.set(ELEVATED_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  });
+  response.cookies.set(SYSTEM_INIT_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: SYSTEM_INIT_COOKIE_PATH,
+    maxAge: 0,
+  });
+}
+
+export async function signElevatedToken(payload: { userId: string; tenantSchema: string; sessionVersion?: number }): Promise<string> {
+  return new SignJWT({ ...payload, elevated: true })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime('15m')
+    .sign(getJwtSecret());
+}
+
+export async function setElevatedCookie(
+  response: NextResponse,
+  token: string,
+  options: { sessionOnly?: boolean } = {},
+): Promise<void> {
+  const isSecure = await cookieSecureForCurrentRequest();
+
+  response.cookies.set(ELEVATED_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: '/',
+    ...(options.sessionOnly ? {} : { maxAge: 60 * 15 }),
+  });
+}
+
+const MOBILE_MARKER = 'x-jh-trusted-mobile';
+async function trustedMobileHeader(name: string): Promise<string | undefined> {
+  try { const h = await headers(); return h.get(MOBILE_MARKER) === '1' ? h.get(name) || undefined : undefined; } catch { return undefined; }
+}
+export async function verifyElevatedAccess(session: SessionUser): Promise<boolean> {
+  try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(ELEVATED_COOKIE_NAME)?.value || await trustedMobileHeader('x-jh-elevated-token');
+    if (!token) return false;
+    const { payload } = await jwtVerify(token, getJwtSecret());
+    return (
+      payload.elevated === true &&
+      payload.userId === session.userId &&
+      payload.tenantSchema === (session.tenantSchema || 'public') && payload.sessionVersion === (session.sessionVersion ?? 0)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function signSystemInitToken(session: SessionUser): Promise<string> {
+  return signSystemInitAccessToken(
+    {
+      userId: session.userId,
+      tenantSchema: session.tenantSchema || 'public',
+      role: session.role,
+      isSuperAdmin: session.isSuperAdmin,
+      sessionVersion: session.sessionVersion,
+    },
+    getJwtSecret(),
+  );
+}
+
+export async function verifySystemInitToken(token: string, session: SessionUser): Promise<boolean> {
+  return verifySystemInitAccessToken(
+    token,
+    {
+      userId: session.userId,
+      tenantSchema: session.tenantSchema || 'public',
+      role: session.role,
+      isSuperAdmin: session.isSuperAdmin,
+      sessionVersion: session.sessionVersion,
+    },
+    getJwtSecret(),
+  );
+}
+
+export async function setSystemInitCookie(response: NextResponse, token: string): Promise<void> {
+  const isSecure = await cookieSecureForCurrentRequest();
+  response.cookies.set(SYSTEM_INIT_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: SYSTEM_INIT_COOKIE_PATH,
+    maxAge: 60,
+  });
+}
+
+export async function clearSystemInitCookie(response: NextResponse): Promise<void> {
+  const isSecure = await cookieSecureForCurrentRequest();
+  response.cookies.set(SYSTEM_INIT_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: SYSTEM_INIT_COOKIE_PATH,
+    maxAge: 0,
+  });
+}
+
+export async function renewSystemInitAccessCookie(response: NextResponse, session: SessionUser): Promise<NextResponse> {
+  const current = await requireAdmin().catch(() => null);
+  if (
+    !current ||
+    current.error ||
+    current.user.userId !== session.userId ||
+    (current.user.tenantSchema || 'public') !== (session.tenantSchema || 'public') ||
+    current.user.isSuperAdmin
+  ) {
+    await clearSystemInitCookie(response);
+    return response;
+  }
+  const token = await signSystemInitToken(current.user);
+  await setSystemInitCookie(response, token);
+  const mobile = await trustedMobileHeader('x-jh-client');
+  if (mobile === MOBILE_IOS_CLIENT_ID) response.headers.set('X-JH-System-Init-Token', token);
+  return response;
+}
+
+export async function verifySystemInitAccess(session: SessionUser): Promise<boolean> {
+  try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SYSTEM_INIT_COOKIE_NAME)?.value || await trustedMobileHeader('x-jh-system-init-token');
+    if (!token) return false;
+    return verifySystemInitToken(token, session);
+  } catch {
+    return false;
+  }
+}
+
+export function getClientIp(req: NextRequest): string {
+  // v1.37：由中间件根据真实 TCP 来源（或经共享密钥认证的 frpc 转发头）写入，客户端同名头已被覆盖
+  const ip = req.headers.get(INTERNAL_CLIENT_IP_HEADER)?.trim();
+  return ip && /^[0-9a-zA-Z:._-]+$/.test(ip) ? ip : UNTRUSTED_PEER;
+}
+
+/** v1.37：COOKIE_SECURE=auto（默认）时 HTTPS 请求下发 Secure Cookie，白名单内网的明文 http 不加 Secure；true/false 为强制 */
+export async function cookieSecureForCurrentRequest(): Promise<boolean> {
+  let httpsFlag: string | null = null;
+  try {
+    httpsFlag = (await headers()).get(INTERNAL_HTTPS_HEADER);
+  } catch {
+    httpsFlag = null;
+  }
+  return resolveCookieSecure(httpsFlag, process.env.COOKIE_SECURE);
+}
+
+/**
+ * 服务端强制校验 Session 与账号启用状态：
+ * - 独立平台超级管理员：核验 public.platform_admins，与业务主账号完全隔离，不进入进销存开单系统；
+ * - 业务主账号用户：核验对应独立 PostgreSQL Schema 下的 users 表，isSuperAdmin 恒为 false。
+ */
+export async function getCurrentUser(): Promise<SessionUser | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value || await trustedMobileHeader('authorization').then(v => v?.match(/^Bearer (.+)$/)?.[1]);
+  if (!token) return null;
+
+  const parsed = await verifySessionToken(token);
+  if (!parsed) return null;
+
+  // 独立超级管理员会话
+  if (parsed.isSuperAdmin) {
+    enterTenantSchema('public');
+    const sa = await publicPrisma.platformAdmin.findUnique({
+      where: { id: parsed.userId },
+      select: { id: true, username: true, name: true, isActive: true, sessionVersion: true },
+    });
+    if (!sa || !sa.isActive || sa.sessionVersion !== parsed.sessionVersion) return null;
+    const sessionRecord = await publicPrisma.platformAdminSession.findUnique({
+      where: { id: parsed.sessionId || legacyPlatformAdminSessionId(token) },
+      select: { platformAdminId: true, expiresAt: true, revokedAt: true },
+    });
+    if (parsed.sessionId) {
+      if (!sessionRecord || sessionRecord.platformAdminId !== sa.id || sessionRecord.revokedAt || sessionRecord.expiresAt <= new Date()) return null;
+    } else if (sessionRecord) {
+      // v2.0.9 及更早版本的令牌没有会话 ID；退出时仅按其令牌摘要撤销本设备令牌。
+      return null;
+    }
+    return {
+      userId: sa.id,
+      username: sa.username,
+      name: sa.name,
+      role: UserRole.ADMIN,
+      roleLabel: '平台超级管理员',
+      permissions: null,
+      tenantSchema: 'public',
+      isSuperAdmin: true,
+      sessionVersion: sa.sessionVersion,
+      sessionId: parsed.sessionId,
+    };
+  }
+
+  const tenantSchema = parsed.tenantSchema && isValidTenantSchema(parsed.tenantSchema)
+    ? parsed.tenantSchema
+    : 'public';
+
+  if (tenantSchema !== 'public') {
+    const tenant = await publicPrisma.tenant.findUnique({
+      where: { schemaName: tenantSchema },
+      select: { id: true, isActive: true },
+    });
+    if (!tenant || !tenant.isActive) return null;
+  }
+
+  enterTenantSchema(tenantSchema);
+  const tenantDb = getPrismaForSchema(tenantSchema);
+
+  const dbUser = await tenantDb.user.findUnique({
+    where: { id: parsed.userId },
+    select: {
+      id: true,
+      username: true,
+      name: true,
+      role: true,
+      roleLabel: true,
+      isActive: true,
+      sessionVersion: true,
+      customRole: { select: { name: true, permissions: true } },
+      deviceSessions: parsed.deviceSessionId ? { where: { id: parsed.deviceSessionId }, take: 1, select: { id: true, revokedAt: true, expiresAt: true, lastSeenAt: true } } : false,
+    },
+  });
+
+  if (!dbUser || !dbUser.isActive || dbUser.sessionVersion !== parsed.sessionVersion) return null;
+  // Tenant sessions without a server-side device record are invalid; old cookies must re-authenticate once after this release.
+  if (!parsed.deviceSessionId) return null;
+  const deviceSession = dbUser.deviceSessions[0];
+  const now = new Date();
+  if (!deviceSession || deviceSession.revokedAt || deviceSession.expiresAt <= now) return null;
+  if (deviceSession.lastSeenAt.getTime() < now.getTime() - 60_000) {
+    await tenantDb.deviceSession.updateMany({ where: { id: deviceSession.id, revokedAt: null, expiresAt: { gt: now }, lastSeenAt: { lt: new Date(now.getTime() - 60_000) } }, data: { lastSeenAt: now } });
+  }
+
+  return {
+    userId: dbUser.id,
+    username: dbUser.username,
+    name: dbUser.name,
+    role: dbUser.role,
+    roleLabel: dbUser.customRole?.name || dbUser.roleLabel,
+    permissions: (dbUser.customRole?.permissions as Record<string, boolean> | null) ?? null,
+    tenantId: parsed.tenantId,
+    tenantSchema,
+    isSuperAdmin: false,
+    sessionVersion: dbUser.sessionVersion,
+    deviceSessionId: deviceSession.id,
+  };
+}
+
+export async function requireAuth(): Promise<
+  { user: SessionUser; error: null } | { user: null; error: NextResponse }
+> {
+  const user = await getCurrentUser();
+  if (!user) {
+    return {
+      user: null,
+      error: NextResponse.json({ error: '未登录或会话已过期，请重新登录' }, { status: 401 }),
+    };
+  }
+  return { user, error: null };
+}
+
+export async function requireAdmin(): Promise<
+  { user: SessionUser; error: null } | { user: null; error: NextResponse }
+> {
+  const auth = await requireAuth();
+  if (auth.error) return auth;
+  if (auth.user.role !== UserRole.ADMIN) {
+    return {
+      user: null,
+      error: NextResponse.json({ error: '权限不足：仅管理员（老板）可执行此操作' }, { status: 403 }),
+    };
+  }
+  return auth;
+}
+
+/**
+ * 防暴力破解：检查 IP 或账号是否处于 15 分钟锁定期
+ */
+export async function checkLoginLockout(ip: string, username: string): Promise<{ locked: boolean; remainingMin: number }> {
+  const keys = lockoutKeys(ip, username);
+  const now = new Date();
+  const attempts = await publicPrisma.loginAttempt.findMany({
+    where: { key: { in: keys } },
+  });
+
+  for (const att of attempts) {
+    if (att.lockedUntil && att.lockedUntil > now) {
+      const remainingMin = Math.ceil((att.lockedUntil.getTime() - now.getTime()) / 60000);
+      return { locked: true, remainingMin };
+    }
+  }
+  return { locked: false, remainingMin: 0 };
+}
+
+export async function recordLoginFailure(ip: string, username: string): Promise<{ lockedNow: boolean; failCount: number }> {
+  const keys = lockoutKeys(ip, username);
+  let maxFail = 0;
+  let lockedNow = false;
+
+  for (const key of keys) {
+    const result = await recordLoginAttemptFailure(key, LOCK_THRESHOLD, LOCK_MINUTES);
+    if (result.failCount > maxFail) maxFail = result.failCount;
+    if (result.lockedNow) lockedNow = true;
+  }
+
+  return { lockedNow, failCount: maxFail };
+}
+
+export async function clearLoginFailures(ip: string, username: string): Promise<void> {
+  const keys = lockoutKeys(ip, username);
+  await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: keys } } });
+}
+
+/**
+ * TOTP 2FA 二维码生成与校验
+ */
+export async function generateTotpSetup(username: string, shopName = '嘉恒进销存') {
+  // v1.53：otplib 13。新密钥 20 字节（160 位，RFC 推荐长度），与 Google Authenticator 等兼容
+  const secret = generateSecret({ length: 20 });
+  const otpauth = generateURI({ issuer: shopName, label: username, secret });
+  const qrCodeDataUrl = await QRCode.toDataURL(otpauth);
+  return { secret, otpauth, qrCodeDataUrl };
+}
+
+// otplib 12 生成的旧密钥只有 10 字节，13 默认要求至少 16 字节；放宽下限以免已绑定的 2FA 全部失效
+const TOTP_GUARDRAILS = createGuardrails({ MIN_SECRET_BYTES: 10 });
+
+export function verifyTotpCode(token: string, secret: string): boolean {
+  if (isDecryptionErrorValue(secret)) return false;
+  const code = token.replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(code)) return false;
+  try {
+    // 允许前后各 1 个 30 秒时间片，避免手机时间略有偏差或刚好跨过时间片边界时被误判
+    return verifySync({ secret, token: code, guardrails: TOTP_GUARDRAILS, epochTolerance: 30 }).valid;
+  } catch {
+    return false;
+  }
+}
+
+export async function requireSuperAdmin(): Promise<
+  { user: SessionUser; error: null } | { user: null; error: NextResponse }
+> {
+  const auth = await requireAuth();
+  if (auth.error) return auth;
+  if (!auth.user.isSuperAdmin) {
+    return {
+      user: null,
+      error: NextResponse.json({ error: '仅独立平台超级管理员可执行此操作' }, { status: 403 }),
+    };
+  }
+  return auth;
+}
+
+export async function requireElevatedAdmin(): Promise<
+  { user: SessionUser; error: null } | { user: null; error: NextResponse }
+> {
+  const auth = await requireAdmin();
+  if (auth.error) return auth;
+  const ok = await verifyElevatedAccess(auth.user);
+  if (!ok) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: '请先验证管理员密码（及 2FA 动态口令）后再查看或操作', requireReauth: true },
+        { status: 403 }
+      ),
+    };
+  }
+  return auth;
+}
+
+export async function requireSystemInitAccess(): Promise<
+  { user: SessionUser; error: null } | { user: null; error: NextResponse }
+> {
+  const auth = await requireAdmin();
+  if (auth.error) return auth;
+  if (auth.user.isSuperAdmin) {
+    return {
+      user: null,
+      error: NextResponse.json({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 }),
+    };
+  }
+  if (!(await verifySystemInitAccess(auth.user))) {
+    return {
+      user: null,
+      error: NextResponse.json(
+        { error: '系统初始化授权已失效，请重新验证管理员身份', requireReauth: true },
+        { status: 403 },
+      ),
+    };
+  }
+  return auth;
+}
+
+export async function requireElevatedSuperAdmin(): Promise<
+  { user: SessionUser; error: null } | { user: null; error: NextResponse }
+> {
+  return requireSuperAdmin();
+}

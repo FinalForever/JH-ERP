@@ -1,0 +1,136 @@
+#!/bin/bash
+set -Eeuo pipefail
+
+TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
+BACKUP_FAILURE_EVENT=backup_failed
+RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
+BACKUP_DIR="${BACKUP_DIR:-/backups}"
+UPLOADS_SRC="${UPLOADS_DIR:-/uploads}"
+FILENAME="jh_erp_${TIMESTAMP}.sql.gz.enc"
+FILEPATH="${BACKUP_DIR}/${FILENAME}"
+UPLOADS_FILEPATH="${BACKUP_DIR}/jh_erp_${TIMESTAMP}.uploads.tar.gz.enc"
+TMP="${FILEPATH}.tmp.$$"
+UTMP="${UPLOADS_FILEPATH}.tmp.$$"
+
+# Never print command arguments or environment values: these include credentials.
+cleanup() { rm -f "$TMP" "${TMP}.mac" "$UTMP" "${UTMP}.mac"; }
+send_backup_alert_body() {
+  local body="$1"
+  local secret="${BACKUP_ALERT_SECRET:-}"
+  [ "${#secret}" -ge 32 ] || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  local ts nonce signature
+  ts=$(date +%s)
+  nonce=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)
+  nonce=$(printf '%s' "$nonce" | tr -d '-')
+  [ "${#nonce}" -eq 32 ] || return 1
+  signature=$(printf '%s' "${ts}.${nonce}.${body}" | openssl dgst -sha256 -hmac "$secret" -binary | od -An -tx1 | tr -d ' \n') || return 1
+  curl --fail --silent --show-error --connect-timeout 2 --max-time 6 \
+    -X POST 'http://app:3000/api/internal/backup-alert' \
+    -H 'Content-Type: application/json' \
+    -H "x-jh-backup-timestamp: ${ts}" \
+    -H "x-jh-backup-nonce: ${nonce}" \
+    -H "x-jh-backup-signature: ${signature}" \
+    --data-binary "$body" >/dev/null 2>&1
+}
+send_backup_failure_alert() {
+  local body
+  body=$(printf '{"event":"%s","detail":"备份任务失败，退出码 %s","runId":"%s-%s"}' "$BACKUP_FAILURE_EVENT" "$1" "$TIMESTAMP" "$$")
+  send_backup_alert_body "$body"
+}
+check_backup_disk_space() {
+  local threshold="${BACKUP_DISK_LOW_USED_PERCENT:-85}"
+  if [[ ! "$threshold" =~ ^[0-9]{1,2}$ ]] || [ "$threshold" -lt 1 ] || [ "$threshold" -gt 99 ]; then
+    echo '[Backup][WARN] BACKUP_DISK_LOW_USED_PERCENT 无效，低磁盘预警检查已跳过；备份继续。' >&2
+    return 0
+  fi
+  local stats available_kb used_text used_percent body
+  if ! stats=$(df -Pk "$BACKUP_DIR" 2>/dev/null | awk 'NR == 2 { print $4, $5 }'); then
+    echo '[Backup][WARN] 无法读取备份目录磁盘空间；低磁盘预警检查已跳过，备份继续。' >&2
+    return 0
+  fi
+  read -r available_kb used_text <<< "$stats"
+  used_percent="${used_text%\%}"
+  if [[ ! "$available_kb" =~ ^[0-9]+$ ]] || [[ ! "$used_percent" =~ ^[0-9]{1,3}$ ]] || [ "$used_percent" -gt 100 ]; then
+    echo '[Backup][WARN] 磁盘空间数据格式异常；低磁盘预警检查已跳过，备份继续。' >&2
+    return 0
+  fi
+  if [ "$used_percent" -ge "$threshold" ]; then
+    body=$(printf '{"event":"disk_low","detail":"备份目录可用空间低于预警阈值","runId":"%s-%s","mountPoint":"备份目录所在文件系统","availableKb":%s,"usedPercent":%s,"thresholdPercent":%s}' "$TIMESTAMP" "$$" "$available_kb" "$used_percent" "$threshold")
+    if ! send_backup_alert_body "$body"; then
+      echo '[Backup][WARN] 低磁盘告警未送达；备份仍继续，请检查平台通知渠道。' >&2
+    fi
+  fi
+  return 0
+}
+report_failure() {
+  local rc="$1"
+  trap - ERR
+  echo "[Backup][ERROR] $(date '+%F %T') 备份任务失败（退出码 ${rc}）；请检查本地磁盘、数据库连接及远端配置，未报告成功。" >&2
+  cleanup || true
+  if ! send_backup_failure_alert "$rc"; then
+    echo '[Backup][WARN] 平台通知未送达；请检查告警密钥、应用容器及通知渠道配置。' >&2
+  fi
+  exit "$rc"
+}
+on_error() { local rc=$?; report_failure "$rc"; }
+trap cleanup EXIT
+trap on_error ERR
+
+if [ -z "${BACKUP_ENCRYPTION_KEY:-}" ]; then
+  echo '[Backup][ERROR] 未设置备份加密密钥；任务失败。' >&2
+  report_failure 1
+fi
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+check_backup_disk_space
+MAC_KEY=$(printf 'jh-erp-backup-mac-v1:%s' "$BACKUP_ENCRYPTION_KEY" | sha256sum | awk '{print $1}')
+seal() { # 加密后对密文做 HMAC，权限收紧
+  openssl dgst -sha256 -mac HMAC -macopt "hexkey:$MAC_KEY" "$1" | awk '{print $NF}' > "$1.mac"
+  chmod 600 "$1" "$1.mac"
+}
+
+pg_dump --format=plain --no-owner --no-acl | gzip -9 | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$TMP"
+seal "$TMP"
+
+UPLOAD_COUNT=0
+if [ -d "$UPLOADS_SRC" ]; then
+  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type f -not -path '*/.image-cache/*' | wc -l | tr -d ' ')
+  tar -C "$UPLOADS_SRC" --exclude='.image-cache' -czf - . \
+    | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$UTMP"
+  seal "$UTMP"
+else
+  echo "[Backup][WARN] 未找到附件目录；本次仅包含数据库备份。" >&2
+fi
+
+# 先发布 MAC，最后发布密文；中途中断时恢复脚本会拒绝孤立 MAC。
+mv "${TMP}.mac" "${FILEPATH}.mac"
+mv "$TMP" "$FILEPATH"
+if [ -f "$UTMP" ]; then
+  mv "${UTMP}.mac" "${UPLOADS_FILEPATH}.mac"
+  mv "$UTMP" "$UPLOADS_FILEPATH"
+fi
+
+echo "[Backup] $(date '+%F %T') 本地加密备份已完成：$FILEPATH ($(du -h "$FILEPATH" | cut -f1))"
+[ -f "$UPLOADS_FILEPATH" ] && echo "[Backup] 附件备份：$UPLOADS_FILEPATH（${UPLOAD_COUNT} 个文件，$(du -h "$UPLOADS_FILEPATH" | cut -f1)）"
+
+# 删除过期数据前，应先完成可选远端同步，防止同步失败仍被误判为任务成功。
+if [ -n "${RCLONE_REMOTE:-}" ]; then
+  BACKUP_FAILURE_EVENT=backup_sync_failed
+  RCLONE_CONFIG=/config/rclone/rclone.conf
+  if [ ! -s "$RCLONE_CONFIG" ] || ! grep -Eq '^\[[^]]+\]' "$RCLONE_CONFIG" || ! grep -Eq '^[[:space:]]*(type|provider|url)[[:space:]]*=' "$RCLONE_CONFIG"; then
+    echo '[Backup][ERROR] 已配置 RCLONE_REMOTE，但 rclone.conf 缺失、为空或仍为示例占位配置；远端同步未完成，任务失败。' >&2
+    report_failure 1
+  fi
+  for f in "$FILEPATH" "${FILEPATH}.mac" "$UPLOADS_FILEPATH" "${UPLOADS_FILEPATH}.mac"; do
+    [ -f "$f" ] && rclone --config "$RCLONE_CONFIG" copy "$f" "$RCLONE_REMOTE" --transfers 2
+  done
+  rclone --config "$RCLONE_CONFIG" delete "$RCLONE_REMOTE" --min-age "${RETENTION_DAYS}d"
+  echo "[Backup] 远端同步与远端过期文件清理均已完成。"
+  BACKUP_FAILURE_EVENT=backup_failed
+else
+  echo '[Backup][STATUS] 未配置 RCLONE_REMOTE：本地备份成功，远端异地备份未配置。'
+fi
+
+find "$BACKUP_DIR" -type f \( -name 'jh_erp_*.sql.gz.enc' -o -name 'jh_erp_*.sql.gz.enc.mac' -o -name 'jh_erp_*.uploads.tar.gz.enc' -o -name 'jh_erp_*.uploads.tar.gz.enc.mac' \) -mtime "+${RETENTION_DAYS}" -delete
+echo '[Backup][OK] 本地备份任务完成。'

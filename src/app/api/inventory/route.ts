@@ -1,0 +1,236 @@
+import { safeErrorMessage } from '@/lib/api-error';
+import { decryptResultDeep } from '@/lib/crypto-field';
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { InventoryBizType, Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { serializeForRole } from '@/lib/security';
+import { parsePagination, round2 } from '@/lib/money';
+import { generateDocNo } from '@/lib/sequence';
+import { writeAuditLog } from '@/lib/audit';
+import { requirePermission } from '@/lib/permissions';
+import { dispatchTenantNotification } from '@/lib/notifications';
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError0 = requirePermission(auth.user, 'inventory.view');
+  if (permissionError0) return permissionError0;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const sp = req.nextUrl.searchParams;
+  const tab = sp.get('tab') || 'logs'; // logs | stocktakes | alerts
+  const { page, pageSize, skip, take } = parsePagination(sp);
+
+  if (tab === 'alerts') {
+    const rows = await prisma.$queryRaw<
+      Array<{ id: string; name: string; sku_code: string | null; spec: string | null; primary_unit: string; stock_qty: number; min_stock: number }>
+    >`
+      SELECT id, name, sku_code, spec, primary_unit, stock_qty::float8 AS stock_qty, min_stock::float8 AS min_stock
+      FROM products
+      WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+      ORDER BY stock_qty ASC
+      LIMIT ${take} OFFSET ${skip}
+    `;
+    const countRows = await prisma.$queryRaw<Array<{ cnt: number }>>`
+      SELECT COUNT(*)::int AS cnt FROM products
+      WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+    `;
+    const total = countRows[0]?.cnt ?? 0;
+    return NextResponse.json(
+      serializeForRole(
+        {
+          items: decryptResultDeep(rows),
+          total,
+          page,
+          pageSize,
+          totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        },
+        auth.user.role
+      )
+    );
+  }
+
+  if (tab === 'stocktakes') {
+    const [items, total] = await Promise.all([
+      prisma.stocktakeOrder.findMany({
+        include: { items: true },
+        orderBy: { orderDate: 'desc' },
+        skip,
+        take,
+      }),
+      prisma.stocktakeOrder.count(),
+    ]);
+    return NextResponse.json(
+      serializeForRole({ items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) }, auth.user.role, auth.user.permissions)
+    );
+  }
+
+  // 默认：库存流水查询
+  const productId = sp.get('productId') || undefined;
+  const where = productId ? { productId } : {};
+  const [items, total] = await Promise.all([
+    prisma.inventoryLog.findMany({
+      where,
+      include: { product: { select: { name: true, skuCode: true, primaryUnit: true } } },
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take,
+    }),
+    prisma.inventoryLog.count({ where }),
+  ]);
+
+  return NextResponse.json(
+    serializeForRole({ items, total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) }, auth.user.role, auth.user.permissions)
+  );
+}
+
+const stocktakeSchema = z.object({
+  remark: z.string().optional().nullable(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        variantId: z.string().optional().nullable(),
+        actualQty: z.number().min(0, '盘点库存不能为负数'),
+        remark: z.string().optional().nullable(),
+      })
+    )
+    .min(1, '请至少盘点一个商品')
+    .superRefine((items, ctx) => {
+      const seen = new Set<string>();
+      items.forEach((item, index) => {
+        const key = `${item.productId}::${item.variantId || 'parent'}`;
+        if (seen.has(key)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [index, 'productId'], message: '盘点单中同一商品/规格不能重复' });
+        seen.add(key);
+      });
+    }),
+});
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  const permissionError1 = requirePermission(auth.user, 'inventory.stocktake');
+  if (permissionError1) return permissionError1;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const body = await req.json();
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const parsed = stocktakeSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '盘点参数错误' }, { status: 400 });
+  }
+
+  const ip = getClientIp(req);
+  let result: Prisma.StocktakeOrderGetPayload<{ include: { items: true } }> | null;
+  try {
+    result = await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    const orderNo = await generateDocNo(tx, 'PDD', now);
+    const createdItems = [];
+
+    for (const row of parsed.data.items) {
+      const locked = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; cost_price: number; has_multi_spec: boolean }>>`
+        SELECT id, name, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, has_multi_spec
+        FROM products WHERE id = ${row.productId} FOR UPDATE
+      `;
+      if (locked.length === 0) throw new Error(`商品不存在：${row.productId}`);
+      const p = decryptResultDeep(locked)[0];
+      if (p.has_multi_spec && !row.variantId) throw new Error(`多规格商品“${p.name}”必须选择具体规格盘点`);
+      if (!p.has_multi_spec && row.variantId) throw new Error(`单规格商品“${p.name}”不能关联规格盘点`);
+      let variantSpec: string | null = null;
+      let variantCost = p.cost_price;
+      let bookQty = round2(p.stock_qty);
+      if (row.variantId) {
+        const variants = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number }>>`
+          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price
+          FROM product_variants WHERE id = ${row.variantId} FOR UPDATE
+        `;
+        const variant = decryptResultDeep(variants)[0];
+        if (!variant || variant.product_id !== p.id) throw new Error(`商品“${p.name}”与所选规格不匹配`);
+        bookQty = round2(variant.stock_qty);
+        variantSpec = variant.spec_name;
+        variantCost = variant.initial_cost || variant.purchase_price;
+      }
+      const actualQty = round2(row.actualQty);
+      const diffQty = round2(actualQty - bookQty);
+
+      if (diffQty !== 0) {
+        if (row.variantId) {
+          await tx.productVariant.update({ where: { id: row.variantId }, data: { stockQty: actualQty } });
+          const variants = await tx.productVariant.findMany({ where: { productId: p.id }, select: { stockQty: true } });
+          await tx.product.update({ where: { id: p.id }, data: { stockQty: round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0)) } });
+        } else {
+          await tx.product.update({ where: { id: p.id }, data: { stockQty: actualQty } });
+        }
+        await tx.inventoryLog.create({
+          data: {
+            productId: p.id,
+            variantId: row.variantId || null,
+            changeQty: diffQty,
+            beforeQty: bookQty,
+            afterQty: actualQty,
+            unitCost: variantCost,
+            bizType: InventoryBizType.STOCKTAKE,
+            bizNo: orderNo,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: row.remark || `库存盘点盈亏调整 (${orderNo})`,
+          },
+        });
+      }
+
+      createdItems.push({
+        productId: p.id,
+        variantId: row.variantId || null,
+        productName: variantSpec ? `${p.name} - ${variantSpec}` : p.name,
+        bookQty,
+        actualQty,
+        diffQty,
+        remark: row.remark || null,
+      });
+    }
+
+    if (createdItems.length === 0 || createdItems.every((item) => item.diffQty === 0)) return null;
+
+    const order = await tx.stocktakeOrder.create({
+      data: {
+        orderNo,
+        orderDate: now,
+        operatorId: auth.user.userId,
+        operatorName: auth.user.name,
+        remark: parsed.data.remark || null,
+        items: { create: createdItems },
+      },
+      include: { items: true },
+    });
+
+    await writeAuditLog(
+      {
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'STOCKTAKE',
+        entityType: 'StocktakeOrder',
+        entityId: order.id,
+        ipAddress: ip,
+        summary: `完成库存盘点 ${orderNo}，共盘点 ${createdItems.length} 个商品`,
+      },
+      tx
+    );
+
+    return order;
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: safeErrorMessage(err, '库存盘点失败') },
+      { status: 400 }
+    );
+  }
+
+  if (!result) return NextResponse.json({ error: '盘点单没有库存变化，不能提交空盘点' }, { status: 400 });
+  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'stocktake_completed', {
+    docNo: result.orderNo, operator: auth.user.name, itemCount: result.items.length,
+  });
+  return NextResponse.json(serializeForRole({ stocktake: result }, auth.user.role, auth.user.permissions), { status: 201 });
+}

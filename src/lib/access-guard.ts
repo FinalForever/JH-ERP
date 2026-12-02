@@ -1,0 +1,186 @@
+/**
+ * v1.37 访问来源守卫（Edge / Node 通用，不依赖 node:* 模块）。
+ *
+ * 规则：
+ *  1. 经 frpc https2http（或其他在本机终止 TLS 的反代）转发、且携带正确 X-JH-Proxy-Secret 的请求视为 HTTPS，放行；
+ *  2. 其余请求都是明文 http，只有 TCP 来源 IP 命中 HTTP_ALLOWED_CIDRS 白名单才放行；
+ *  3. 白名单外的明文 http 一律拒绝（不止登录，整个站点），提示改用 HTTPS。
+ *
+ * 来源 IP 取自 scripts/peer-stamp.cjs 在 Node HTTP 层写入的 x-jh-peer（取 socket.remoteAddress，并先删除客户端自带的同名头），
+ * 不信任任何客户端可伪造的 X-Forwarded-For / X-Real-IP。
+ */
+
+export const PEER_HEADER = 'x-jh-peer';
+export const PROXY_SECRET_HEADER = 'x-jh-proxy-secret';
+/** 中间件写给后续路由的内部头（中间件会先覆盖客户端同名头） */
+export const INTERNAL_HTTPS_HEADER = 'x-jh-https';
+export const INTERNAL_CLIENT_IP_HEADER = 'x-jh-client-ip';
+
+/** 默认白名单：常见家庭/办公内网 + Tailscale(100.64/10) + IPv6 ULA。刻意不含 127.0.0.0/8 与 Docker 常用的 172.16.0.0/12。 */
+export const DEFAULT_HTTP_ALLOWED_CIDRS = '192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8';
+
+type Cidr = { v: 4; net: number; mask: number } | { v: 6; net: bigint; mask: bigint };
+
+export function normalizeIp(raw: string | null | undefined): string {
+  let ip = String(raw || '').trim();
+  if (!ip) return '';
+  if (ip.startsWith('[') && ip.includes(']')) ip = ip.slice(1, ip.indexOf(']'));
+  const zone = ip.indexOf('%');
+  if (zone >= 0) ip = ip.slice(0, zone);
+  const lower = ip.toLowerCase();
+  if (lower.startsWith('::ffff:') && /^\d+\.\d+\.\d+\.\d+$/.test(lower.slice(7))) return lower.slice(7);
+  return lower;
+}
+
+function parseV4(ip: string): number | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (!m) return null;
+  const parts = m.slice(1).map(Number);
+  if (parts.some((p) => p > 255)) return null;
+  return ((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
+}
+
+function parseV6(ip: string): bigint | null {
+  if (!/^[0-9a-f:.]+$/i.test(ip) || !ip.includes(':')) return null;
+  let head = ip;
+  let tailV4: number | null = null;
+  const lastColon = ip.lastIndexOf(':');
+  if (ip.slice(lastColon + 1).includes('.')) {
+    tailV4 = parseV4(ip.slice(lastColon + 1));
+    if (tailV4 === null) return null;
+    head = ip.slice(0, lastColon + 1) + '0:0';
+  }
+  const dbl = head.split('::');
+  if (dbl.length > 2) return null;
+  const left = dbl[0] ? dbl[0].split(':') : [];
+  const right = dbl.length === 2 && dbl[1] ? dbl[1].split(':') : [];
+  const missing = 8 - left.length - right.length;
+  if (dbl.length === 1 && missing !== 0) return null;
+  if (missing < 0) return null;
+  const groups = [...left, ...Array(dbl.length === 2 ? missing : 0).fill('0'), ...right];
+  if (groups.length !== 8) return null;
+  let value = BigInt(0);
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    value = (value << BigInt(16)) + BigInt(parseInt(g, 16));
+  }
+  if (tailV4 !== null) value = (value & ~BigInt(0xffffffff)) + BigInt(tailV4);
+  return value;
+}
+
+export function parseCidrList(raw: string | undefined | null): Cidr[] {
+  const text = raw === undefined || raw === null ? DEFAULT_HTTP_ALLOWED_CIDRS : String(raw);
+  const result: Cidr[] = [];
+  for (const piece of text.split(/[\s,;]+/)) {
+    const item = piece.trim();
+    if (!item) continue;
+    const [addr, bitsRaw] = item.split('/');
+    const ip = normalizeIp(addr);
+    const v4 = parseV4(ip);
+    if (v4 !== null) {
+      const bits = bitsRaw === undefined ? 32 : Number(bitsRaw);
+      if (!Number.isInteger(bits) || bits < 0 || bits > 32) continue;
+      const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+      result.push({ v: 4, net: (v4 & mask) >>> 0, mask });
+      continue;
+    }
+    const v6 = parseV6(ip);
+    if (v6 !== null) {
+      const bits = bitsRaw === undefined ? 128 : Number(bitsRaw);
+      if (!Number.isInteger(bits) || bits < 0 || bits > 128) continue;
+      const all = (BigInt(1) << BigInt(128)) - BigInt(1);
+      const mask = bits === 0 ? BigInt(0) : (all << BigInt(128 - bits)) & all;
+      result.push({ v: 6, net: v6 & mask, mask });
+    }
+  }
+  return result;
+}
+
+export function ipInCidrs(rawIp: string, cidrs: Cidr[]): boolean {
+  const ip = normalizeIp(rawIp);
+  const v4 = parseV4(ip);
+  const v6 = v4 === null ? parseV6(ip) : null;
+  for (const c of cidrs) {
+    if (c.v === 4 && v4 !== null && ((v4 & c.mask) >>> 0) === c.net) return true;
+    if (c.v === 6 && v6 !== null && (v6 & c.mask) === c.net) return true;
+  }
+  return false;
+}
+
+/** 常数时间比较，避免按字节提前返回泄露密钥长度/前缀 */
+export function safeEqual(a: string, b: string): boolean {
+  const len = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < len; i += 1) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  return diff === 0;
+}
+
+export interface AccessDecision {
+  allowed: boolean;
+  https: boolean;
+  peer: string;
+  clientIp: string;
+  reason: 'proxy-https' | 'allowed-cidr' | 'guard-off' | 'dev-no-peer' | 'not-whitelisted' | 'no-peer';
+}
+
+export interface AccessEnv {
+  NODE_ENV?: string;
+  HTTP_ALLOWED_CIDRS?: string;
+  PROXY_SHARED_SECRET?: string;
+  HTTP_ACCESS_GUARD?: string;
+  TRUST_PROXY_HEADERS?: string;
+}
+
+let cidrCacheKey: string | null | undefined;
+let cidrCache: Cidr[] = [];
+function cachedCidrs(raw: string | undefined): Cidr[] {
+  const key = raw ?? null;
+  if (key !== cidrCacheKey) {
+    cidrCacheKey = key;
+    cidrCache = parseCidrList(raw);
+  }
+  return cidrCache;
+}
+
+function lastForwardedIp(h: Headers): string {
+  const realIp = normalizeIp(h.get('x-real-ip'));
+  if (realIp && /^[0-9a-f:.]+$/i.test(realIp)) return realIp;
+  const xff = normalizeIp(h.get('x-forwarded-for')?.split(',').at(-1));
+  if (xff && /^[0-9a-f:.]+$/i.test(xff)) return xff;
+  return '';
+}
+
+export function evaluateAccess(h: Headers, env: AccessEnv): AccessDecision {
+  const peer = normalizeIp(h.get(PEER_HEADER));
+  const secret = (env.PROXY_SHARED_SECRET || '').trim();
+  const presented = h.get(PROXY_SECRET_HEADER) || '';
+  const proxied = secret.length >= 24 && presented.length > 0 && safeEqual(presented, secret);
+
+  if (proxied) {
+    return { allowed: true, https: true, peer, clientIp: lastForwardedIp(h) || 'untrusted-peer', reason: 'proxy-https' };
+  }
+
+  const legacyIp = env.TRUST_PROXY_HEADERS === 'true' ? lastForwardedIp(h) : '';
+  const clientIp = legacyIp || peer || 'untrusted-peer';
+
+  if ((env.HTTP_ACCESS_GUARD || '').toLowerCase() === 'off') {
+    return { allowed: true, https: false, peer, clientIp, reason: 'guard-off' };
+  }
+  if (!peer) {
+    // 只有 next dev 等未经 peer-stamp 启动的场景才会缺 x-jh-peer；生产环境缺失视为配置错误，拒绝
+    if (env.NODE_ENV !== 'production') return { allowed: true, https: false, peer, clientIp, reason: 'dev-no-peer' };
+    return { allowed: false, https: false, peer, clientIp, reason: 'no-peer' };
+  }
+  if (ipInCidrs(peer, cachedCidrs(env.HTTP_ALLOWED_CIDRS))) {
+    return { allowed: true, https: false, peer, clientIp, reason: 'allowed-cidr' };
+  }
+  return { allowed: false, https: false, peer, clientIp, reason: 'not-whitelisted' };
+}
+
+/** COOKIE_SECURE：true/false 强制；auto（默认）跟随本次请求是否为 HTTPS */
+export function resolveCookieSecure(httpsFlag: string | null | undefined, cookieSecureEnv: string | undefined): boolean {
+  const mode = (cookieSecureEnv || 'auto').trim().toLowerCase();
+  if (mode === 'true') return true;
+  if (mode === 'false') return false;
+  return httpsFlag === '1';
+}

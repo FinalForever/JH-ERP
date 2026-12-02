@@ -1,0 +1,232 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { createProtectiveBackupForSchema } from '@/lib/tenant-backup';
+import { Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
+import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import {
+  backupMatchesCurrentTenant,
+  MAX_FULL_BACKUP_BYTES,
+  validateFullBackupPayload,
+  type BackupRow,
+  type FullBackupPayload,
+} from '@/lib/backup-restore';
+
+export const runtime = 'nodejs';
+
+const DATE_FIELDS: Record<string, string[]> = {
+  systemSettings: ['updatedAt'],
+  printTemplates: ['createdAt', 'updatedAt'],
+  fundAccounts: ['createdAt'],
+  products: ['createdAt', 'updatedAt'],
+  customers: ['createdAt', 'updatedAt'],
+  customerPrices: ['updatedAt'],
+  customerOpeningDebts: ['bizDate', 'createdAt', 'updatedAt'],
+  suppliers: ['createdAt', 'updatedAt'],
+  salesOrders: ['orderDate', 'createdAt', 'updatedAt', 'voidedAt'],
+  purchaseOrders: ['orderDate', 'createdAt', 'updatedAt', 'voidedAt'],
+  inventoryLogs: ['createdAt'],
+  stocktakeOrders: ['orderDate', 'createdAt'],
+  fundFlows: ['bizDate', 'voidedAt', 'createdAt', 'updatedAt'],
+  paymentAllocations: ['createdAt'],
+};
+
+const JSON_FIELDS: Record<string, string[]> = {
+  systemSettings: ['productFieldConfig'],
+  printTemplates: ['layoutJson'],
+  products: ['customAttrs', 'multiUnits'],
+  productVariants: ['subPrices'],
+  fundFlows: ['accountSplits'],
+};
+
+function prepareRows(
+  collection: string,
+  rows: BackupRow[],
+  options: { omitItems?: boolean; preserveOrgIdentity?: { orgAccount: string; orgEmail: string } } = {},
+): BackupRow[] {
+  return rows.map((source) => {
+    const row: BackupRow = { ...source };
+    if (options.omitItems) delete row.items;
+    if (collection === 'systemSettings' && options.preserveOrgIdentity) {
+      row.orgAccount = options.preserveOrgIdentity.orgAccount;
+      row.orgEmail = options.preserveOrgIdentity.orgEmail;
+    }
+    for (const field of DATE_FIELDS[collection] || []) {
+      const value = row[field];
+      if (value === null || value === undefined) continue;
+      const date = value instanceof Date ? value : new Date(String(value));
+      if (!Number.isFinite(date.getTime())) throw new Error(`备份中的 ${collection}.${field} 日期无效`);
+      row[field] = date;
+    }
+    for (const field of JSON_FIELDS[collection] || []) {
+      if (row[field] === null) row[field] = Prisma.DbNull;
+    }
+    return row;
+  });
+}
+
+async function createManyBatched(delegate: unknown, rows: BackupRow[]): Promise<void> {
+  if (!rows.length) return;
+  const model = delegate as { createMany: (args: { data: unknown[] }) => Promise<unknown> };
+  const batchSize = 500;
+  for (let start = 0; start < rows.length; start += batchSize) {
+    await model.createMany({ data: rows.slice(start, start + batchSize) });
+  }
+}
+
+/** 仅限已通过系统初始化页面门禁的当前业务账套管理员导入；数据清理和恢复必须在同一事务中原子完成。 */
+export async function POST(req: NextRequest) {
+  const auth = await requireSystemInitAccess();
+  if (auth.error) return auth.error;
+  try {
+  if (auth.user.isSuperAdmin) {
+    return NextResponse.json({ error: '平台超级管理员不能导入业务账套备份，请登录对应业务主账号操作' }, { status: 403 });
+  }
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const contentLength = Number(req.headers.get('content-length') || 0);
+  if (contentLength > MAX_FULL_BACKUP_BYTES + 1024 * 1024) {
+    return renewSystemInitAccessCookie(NextResponse.json({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
+  }
+
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch {
+    return renewSystemInitAccessCookie(NextResponse.json({ error: '无法读取上传内容，请选择全量备份 JSON 文件' }, { status: 400 }), auth.user);
+  }
+  const file = form.get('backupFile');
+  if (!(file instanceof File) || file.size === 0) {
+    return renewSystemInitAccessCookie(NextResponse.json({ error: '请选择需要恢复的全量备份 JSON 文件' }, { status: 400 }), auth.user);
+  }
+  if (file.size > MAX_FULL_BACKUP_BYTES) {
+    return renewSystemInitAccessCookie(NextResponse.json({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch {
+    return renewSystemInitAccessCookie(NextResponse.json({ error: 'JSON 文件无法解析，备份可能已损坏' }, { status: 400 }), auth.user);
+  }
+  const validation = validateFullBackupPayload(parsed);
+  if (!validation.ok) {
+    return renewSystemInitAccessCookie(NextResponse.json({ error: validation.error }, { status: 400 }), auth.user);
+  }
+  const payload: FullBackupPayload = validation.payload;
+
+  const currentSchema = getCurrentTenantSchema();
+  const importedCounts = Object.fromEntries(
+    Object.entries(payload.data).map(([key, rows]) => [key, rows.length]),
+  );
+  // v1.52：导入会覆盖现有业务数据，先在平台侧保留一份当前数据的全量备份（账套管理员不可见，可找平台管理员找回）
+  try {
+    await createProtectiveBackupForSchema(currentSchema, 'PRE_IMPORT', auth.user.username, '账套管理员导入 JSON 备份前');
+  } catch (err) {
+    console.error('[ERP][TENANT-BACKUP] 导入前自动备份失败：', err instanceof Error ? err.message : err);
+    return renewSystemInitAccessCookie(NextResponse.json({ error: '导入前自动保留当前数据失败，已取消导入，请联系平台管理员检查备份目录' }, { status: 500 }), auth.user);
+  }
+  try {
+    await prisma.$transaction(async (tx) => {
+      const currentSetting = await tx.systemSetting.findUnique({
+        where: { id: 1 },
+        select: { orgAccount: true, orgEmail: true },
+      });
+      if (!backupMatchesCurrentTenant(payload, currentSetting)) {
+        throw new Error('BACKUP_TENANT_MISMATCH');
+      }
+
+      // 先删子表，再删主表；员工、角色、登录设置与审计历史不会被备份导入覆盖。
+      await tx.paymentAllocation.deleteMany();
+      await tx.fundFlow.deleteMany();
+      await tx.salesOrderItem.deleteMany();
+      await tx.salesOrder.deleteMany();
+      await tx.purchaseOrderItem.deleteMany();
+      await tx.purchaseOrder.deleteMany();
+      await tx.stocktakeItem.deleteMany();
+      await tx.stocktakeOrder.deleteMany();
+      await tx.inventoryLog.deleteMany();
+      await tx.customerPrice.deleteMany();
+      await tx.customerOpeningDebt.deleteMany();
+      await tx.productVariant.deleteMany();
+      await tx.product.deleteMany();
+      await tx.customer.deleteMany();
+      await tx.supplier.deleteMany();
+      await tx.fundAccount.deleteMany();
+      await tx.docSequence.deleteMany();
+      await tx.printTemplate.deleteMany();
+
+      const backupSetting = payload.data.systemSettings[0];
+      const restoredOrgIdentity = currentSetting
+        ? { orgAccount: currentSetting.orgAccount, orgEmail: currentSetting.orgEmail }
+        : {
+            orgAccount: String(backupSetting.orgAccount || ''),
+            orgEmail: String(backupSetting.orgEmail || ''),
+          };
+      const preparedSetting = prepareRows('systemSettings', [backupSetting], {
+        preserveOrgIdentity: restoredOrgIdentity,
+      })[0];
+      const settingFields = { ...preparedSetting };
+      delete settingFields.id;
+      await tx.systemSetting.upsert({
+        where: { id: 1 },
+        create: { id: 1, ...settingFields } as Prisma.SystemSettingUncheckedCreateInput,
+        update: settingFields as Prisma.SystemSettingUncheckedUpdateInput,
+      });
+
+      await createManyBatched(tx.printTemplate, prepareRows('printTemplates', payload.data.printTemplates));
+      await createManyBatched(tx.fundAccount, prepareRows('fundAccounts', payload.data.fundAccounts));
+      await createManyBatched(tx.product, prepareRows('products', payload.data.products));
+      await createManyBatched(tx.productVariant, prepareRows('productVariants', payload.data.productVariants));
+      await createManyBatched(tx.customer, prepareRows('customers', payload.data.customers));
+      await createManyBatched(tx.customerPrice, prepareRows('customerPrices', payload.data.customerPrices));
+      // v1.37：期初欠款单为可选集合，兼容 v1.36 及更早的备份文件
+      const openingRows = (payload.data as unknown as { customerOpeningDebts?: BackupRow[] }).customerOpeningDebts;
+      if (Array.isArray(openingRows)) await createManyBatched(tx.customerOpeningDebt, prepareRows('customerOpeningDebts', openingRows));
+      await createManyBatched(tx.supplier, prepareRows('suppliers', payload.data.suppliers));
+      await createManyBatched(tx.salesOrder, prepareRows('salesOrders', payload.data.salesOrders, { omitItems: true }));
+      await createManyBatched(tx.purchaseOrder, prepareRows('purchaseOrders', payload.data.purchaseOrders, { omitItems: true }));
+      await createManyBatched(tx.salesOrderItem, prepareRows('salesOrderItems', payload.data.salesOrders.flatMap((row) => row.items as BackupRow[])));
+      await createManyBatched(tx.purchaseOrderItem, prepareRows('purchaseOrderItems', payload.data.purchaseOrders.flatMap((row) => row.items as BackupRow[])));
+      await createManyBatched(tx.inventoryLog, prepareRows('inventoryLogs', payload.data.inventoryLogs));
+      await createManyBatched(tx.stocktakeOrder, prepareRows('stocktakeOrders', payload.data.stocktakeOrders, { omitItems: true }));
+      await createManyBatched(tx.stocktakeItem, prepareRows('stocktakeItems', payload.data.stocktakeOrders.flatMap((row) => row.items as BackupRow[])));
+      await createManyBatched(tx.fundFlow, prepareRows('fundFlows', payload.data.fundFlows));
+      await createManyBatched(tx.paymentAllocation, prepareRows('paymentAllocations', payload.data.paymentAllocations));
+      await createManyBatched(tx.docSequence, prepareRows('docSequences', payload.data.docSequences));
+
+      await writeAuditLog({
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'DATA_RESTORE',
+        entityType: 'SYSTEM',
+        ipAddress: getClientIp(req),
+        summary: `管理员导入全量备份并替换当前账套业务数据（商品 ${importedCounts.products}、客户 ${importedCounts.customers}、销售单 ${importedCounts.salesOrders}、进货单 ${importedCounts.purchaseOrders}）`,
+      }, tx);
+    }, { maxWait: 15_000, timeout: 300_000 });
+  } catch (error) {
+    const tenantMismatch = error instanceof Error && error.message === 'BACKUP_TENANT_MISMATCH';
+    return renewSystemInitAccessCookie(NextResponse.json(
+      { error: tenantMismatch ? '该备份属于其他账套，与当前账号不匹配，已拒绝恢复' : '全量备份恢复失败，事务已回滚，当前数据未变更。请确认备份完整且兼容当前系统版本。' },
+      { status: tenantMismatch ? 403 : 400 },
+    ), auth.user);
+  }
+
+  const restoredShopName = String(payload.data.systemSettings[0].shopName || '嘉恒进销存');
+  await publicPrisma.tenant.updateMany({
+    where: { schemaName: currentSchema },
+    data: { shopName: restoredShopName },
+  }).catch(() => {});
+
+  return renewSystemInitAccessCookie(NextResponse.json({
+    ok: true,
+    message: '全量备份恢复成功，当前账套业务数据与系统设置已替换。',
+    counts: importedCounts,
+  }), auth.user);
+  } catch {
+    return renewSystemInitAccessCookie(NextResponse.json(
+      { error: '全量备份处理失败；若恢复事务已经启动，其变更将按事务结果完整提交或回滚。' },
+      { status: 500 },
+    ), auth.user);
+  }
+}

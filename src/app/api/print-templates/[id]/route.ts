@@ -1,0 +1,150 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@/generated/prisma/client';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const tpl = await prisma.printTemplate.findUnique({ where: { id } });
+  if (!tpl) return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
+
+  return NextResponse.json({
+    template: {
+      ...tpl,
+      widthMm: Number(tpl.widthMm),
+      heightMm: Number(tpl.heightMm),
+      marginTop: Number(tpl.marginTop),
+      marginBottom: Number(tpl.marginBottom),
+      marginLeft: Number(tpl.marginLeft),
+      marginRight: Number(tpl.marginRight),
+      footerHeightMm: Number(tpl.footerHeightMm),
+    },
+  });
+}
+
+function toSafeNum(val: unknown, min: number, max: number): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.max(min, Math.min(max, n));
+}
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  try {
+    const { id } = await context.params;
+    enterTenantSchema(auth.user.tenantSchema || 'public');
+    const body = await req.json();
+    enterTenantSchema(auth.user.tenantSchema || 'public');
+
+    const existing = await prisma.printTemplate.findUnique({ where: { id } });
+    if (!existing) return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (body.isDefault === true) {
+        await tx.printTemplate.updateMany({
+          where: { docType: existing.docType, isDefault: true, id: { not: id } },
+          data: { isDefault: false },
+        });
+      }
+
+      const data: Prisma.PrintTemplateUpdateInput = {};
+      if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 80);
+      if (typeof body.isDefault === 'boolean') data.isDefault = body.isDefault;
+      if (body.paperType) data.paperType = body.paperType;
+      const w = toSafeNum(body.widthMm, 20, 600);
+      if (w !== undefined) data.widthMm = w;
+      const h = toSafeNum(body.heightMm, 20, 1000);
+      if (h !== undefined) data.heightMm = h;
+      const mt = toSafeNum(body.marginTop, 0, 150);
+      if (mt !== undefined) data.marginTop = mt;
+      const mb = toSafeNum(body.marginBottom, 0, 150);
+      if (mb !== undefined) data.marginBottom = mb;
+      const ml = toSafeNum(body.marginLeft, 0, 150);
+      if (ml !== undefined) data.marginLeft = ml;
+      const mr = toSafeNum(body.marginRight, 0, 150);
+      if (mr !== undefined) data.marginRight = mr;
+      if (typeof body.repeatHeader === 'boolean') data.repeatHeader = body.repeatHeader;
+      if (typeof body.repeatFooter === 'boolean') data.repeatFooter = body.repeatFooter;
+      const fh = toSafeNum(body.footerHeightMm, 0, 150);
+      if (fh !== undefined) data.footerHeightMm = fh;
+      if (body.layoutJson) data.layoutJson = body.layoutJson as Prisma.InputJsonValue;
+
+      return tx.printTemplate.update({ where: { id }, data });
+    });
+
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'PRINT_TEMPLATE_UPDATE',
+      entityType: 'PrintTemplate',
+      entityId: id,
+      ipAddress: getClientIp(req),
+      summary: `更新打印模板「${updated.name}」${updated.isDefault ? '（已设为默认）' : ''}`,
+    }).catch(() => {});
+
+    return NextResponse.json({
+      template: {
+        ...updated,
+        widthMm: Number(updated.widthMm),
+        heightMm: Number(updated.heightMm),
+        marginTop: Number(updated.marginTop),
+        marginBottom: Number(updated.marginBottom),
+        marginLeft: Number(updated.marginLeft),
+        marginRight: Number(updated.marginRight),
+        footerHeightMm: Number(updated.footerHeightMm),
+      },
+    });
+  } catch (err) {
+    console.error('Update print template error:', err);
+    return NextResponse.json(
+      { error: err instanceof Error ? `保存失败：${err.message}` : '更新打印模板失败，请重试' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+
+  const { id } = await context.params;
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const existing = await prisma.printTemplate.findUnique({ where: { id } });
+  if (!existing) return NextResponse.json({ error: '模板不存在' }, { status: 404 });
+  if (existing.isDefault) {
+    return NextResponse.json({ error: '默认模板不可直接删除，请先将其他模板设为默认' }, { status: 400 });
+  }
+
+  await prisma.printTemplate.delete({ where: { id } });
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'PRINT_TEMPLATE_DELETE',
+    entityType: 'PrintTemplate',
+    entityId: id,
+    ipAddress: getClientIp(req),
+    summary: `删除打印模板「${existing.name}」`,
+  }).catch(() => {});
+
+  return NextResponse.json({ ok: true });
+}

@@ -1,0 +1,2167 @@
+'use client';
+import { CspStyled } from '@/lib/csp-nonce';
+
+
+import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Plus,
+  Search,
+  Trash2,
+  ArrowLeft,
+  CheckCircle2,
+  Building2,
+  FileText,
+  Edit2,
+  Ban,
+  ChevronDown,
+  ChevronUp,
+  Settings,
+  ArrowUp,
+  ArrowDown,
+  RotateCcw,
+  Share2,
+  Printer,
+  X,
+} from 'lucide-react';
+import { ProductItem, ProductVariantItem, SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
+import { PaginationBar } from '@/components/PaginationBar';
+import { MobileScanButton } from '@/components/MobileScanButton';
+import { PrintOrderModal } from '@/components/PrintOrderModal';
+import { ConflictCompareBanner, ConflictResolutionModal } from '@/components/ConflictResolutionModal';
+import { ProductThumb } from '@/components/ProductThumb';
+import { getProductOrderUnitOptions, getPurchaseUnitPrice, pickDefaultUnitOption, withHistoricalOrderUnit, type ProductOrderUnitOption, type ProductOrderUnitSource } from '@/lib/order-units';
+import { loadDocumentDetailById } from '@/lib/document-navigation';
+import { PurchaseReturnManager } from '@/components/modules/PurchaseReturnManager';
+import {
+  SalesGridColumnPref,
+  buildDefaultPurchaseGridColumns,
+  loadPurchaseGridColumns,
+  savePurchaseGridColumns,
+} from '@/lib/sales-grid-prefs';
+
+interface PurchaseOrderItemRow {
+  id: string;
+  lineNo: number;
+  productId: string;
+  variantId?: string | null;
+  productName: string;
+  spec: string | null;
+  skuCode: string | null;
+  barcode?: string | null;
+  unit: string;
+  unitRate: number;
+  qty: number;
+  unitPrice: number;
+  amount: number;
+  remark: string | null;
+  product?: {
+    barcode?: string | null;
+    brand?: string | null;
+    category?: string | null;
+    supplierName?: string | null;
+    weight?: string | null;
+    origin?: string | null;
+    taxCode?: string | null;
+    images?: string[];
+    customAttrs?: Record<string, string> | null;
+    hasMultiSpec?: boolean;
+    primaryUnit?: string;
+    multiUnits?: ProductItem['multiUnits'];
+    purchasePrice?: number;
+    variants?: ProductVariantItem[];
+  } | null;
+}
+
+interface PurchaseRow {
+  id: string;
+  orderNo: string;
+  status: 'DRAFT' | 'COMPLETED' | 'VOIDED';
+  orderDate: string;
+  updatedAt?: string;
+  supplierId: string;
+  supplierName: string;
+  creatorName: string;
+  totalQty: number;
+  payableAmount: number;
+  paidAmount: number;
+  unpaidAmount: number;
+  paymentStatus: 'UNPAID' | 'PARTIAL' | 'PAID';
+  accountId: string | null;
+  account?: { id: string; name: string } | null;
+  remark: string | null;
+  items: PurchaseOrderItemRow[];
+}
+
+interface SupplierItem {
+  id: string;
+  name: string;
+  contact: string | null;
+  phone: string | null;
+  address: string | null;
+  payableBalance: number;
+  remark: string | null;
+}
+
+interface PurchaseGridRow {
+  rowKey: string;
+  productId: string | null;
+  variantId: string | null;
+  hasMultiSpec: boolean;
+  variantOptions: ProductVariantItem[];
+  productName: string;
+  spec: string;
+  skuCode: string;
+  barcode: string;
+  brand: string;
+  category: string;
+  supplierName: string;
+  weight: string;
+  origin: string;
+  taxCode: string;
+  customAttrs: Record<string, string>;
+  primaryUnit: string;
+  multiUnits: ProductItem['multiUnits'];
+  /** v1.39：商品档案的开单默认进货单位 */
+  defaultPurchaseUnit?: string | null;
+  unit: string;
+  unitRate: number;
+  unitOptions: ProductOrderUnitOption[];
+  basePurchasePrice: number;
+  qty: string;
+  unitPrice: string;
+  remark: string;
+}
+
+function makeBlankRow(idx: number): PurchaseGridRow {
+  return {
+    rowKey: `prow_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    productId: null,
+    variantId: null,
+    hasMultiSpec: false,
+    variantOptions: [],
+    productName: '',
+    spec: '',
+    skuCode: '',
+    barcode: '',
+    brand: '',
+    category: '',
+    supplierName: '',
+    weight: '',
+    origin: '',
+    taxCode: '',
+    customAttrs: {},
+    primaryUnit: '',
+    multiUnits: null,
+    unit: '',
+    unitRate: 1,
+    unitOptions: [],
+    basePurchasePrice: 0,
+    qty: '',
+    unitPrice: '',
+    remark: '',
+  };
+}
+
+function makeDefaultRows(): PurchaseGridRow[] {
+  return Array.from({ length: 8 }, (_, i) => makeBlankRow(i));
+}
+
+function buildPurchaseRowUnitOptions(
+  product: ProductOrderUnitSource | null | undefined,
+  variantId: string | null | undefined,
+  unit: string,
+  unitRate: number,
+  enableMultiUnit = true
+) {
+  const source = product || { primaryUnit: unit || '件', multiUnits: null };
+  const variants = (product as { variants?: ProductVariantItem[] } | null | undefined)?.variants || [];
+  const variant = variants.find((item) => item.id === variantId);
+  return withHistoricalOrderUnit(getProductOrderUnitOptions(source, variant, enableMultiUnit), unit, unitRate);
+}
+
+function toPrintableOrder(po: PurchaseRow): SalesOrderRow {
+  return {
+    id: po.id,
+    orderNo: po.orderNo,
+    orderType: 'SALE',
+    status: po.status,
+    orderDate: po.orderDate,
+    customerId: po.supplierId,
+    customerName: po.supplierName,
+    salespersonId: null,
+    salespersonName: po.creatorName || '',
+    creatorName: po.creatorName || '',
+    totalQty: po.totalQty,
+    goodsAmount: po.payableAmount,
+    discountPercent: 100,
+    discountedAmount: po.payableAmount,
+    freightAmount: 0,
+    receivableAmount: po.payableAmount,
+    receivedAmount: po.paidAmount,
+    unpaidAmount: po.unpaidAmount,
+    paymentStatus: po.paymentStatus,
+    invoiceStatus: 'UNINVOICED',
+    printStatus: 'UNPRINTED',
+    accountId: po.accountId,
+    deliveryCompany: null,
+    trackingNo: null,
+    deliveryAddress: null,
+    receiverName: null,
+    receiverPhone: null,
+    remark: po.remark,
+    attachments: [],
+    items: (po.items || []).map((it) => ({
+      id: it.id,
+      lineNo: it.lineNo,
+      productId: it.productId,
+      productName: it.productName,
+      spec: it.spec,
+      skuCode: it.skuCode,
+      barcode: it.product?.barcode || null,
+      unit: it.unit,
+      unitRate: it.unitRate || 1,
+      qty: it.qty,
+      unitPrice: it.unitPrice,
+      discountPercent: 100,
+      amount: it.amount,
+      remark: it.remark,
+      product: it.product || null,
+    })),
+  };
+}
+
+export function PurchasesView({
+  settings,
+  onUnsavedChangesChange,
+}: {
+  settings?: SystemSettings;
+  onUnsavedChangesChange?: (hasUnsavedChanges: boolean) => void;
+}) {
+  const [subTab, setSubTab] = useState<'orders' | 'suppliers' | 'returns'>('orders');
+  const [mode, setMode] = useState<'list' | 'view' | 'create' | 'edit'>('list');
+
+  // 自定义列显示、顺序与拖动列宽（开单与查看同步，对标图 41）
+  const [columns, setColumns] = useState<SalesGridColumnPref[]>(() => buildDefaultPurchaseGridColumns(settings));
+  const [showColModal, setShowColModal] = useState(false);
+
+  // 打印 / 导出 PDF / 分享弹窗
+  const [printTarget, setPrintTarget] = useState<PurchaseRow | null>(null);
+  const [printMode, setPrintMode] = useState<'print' | 'share' | 'pdf'>('print');
+
+  useEffect(() => {
+    const sync = () => setColumns(loadPurchaseGridColumns(settings));
+    sync();
+    window.addEventListener('erp-purchase-grid-prefs-changed', sync);
+    return () => window.removeEventListener('erp-purchase-grid-prefs-changed', sync);
+  }, [settings]);
+
+  const visibleColumns = useMemo(() => columns.filter((c) => c.visible), [columns]);
+
+  function updateColumns(next: SalesGridColumnPref[]) {
+    setColumns(next);
+    savePurchaseGridColumns(next);
+  }
+
+  function moveColumn(idx: number, dir: -1 | 1) {
+    const target = idx + dir;
+    if (target < 0 || target >= columns.length) return;
+    const next = [...columns];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    updateColumns(next);
+  }
+
+  function startColResize(colKey: string, e: React.MouseEvent<HTMLSpanElement>) {
+    const visIdx = visibleColumns.findIndex((c) => c.key === colKey);
+    if (visIdx < 0 || visIdx >= visibleColumns.length - 1) return;
+    const rightKey = visibleColumns[visIdx + 1].key;
+
+    // 锁定当前屏幕实际渲染像素宽度，确保拖动时不发生跳变且仅联动相邻两列、其余列纹丝不动
+    const tr = e.currentTarget.closest('tr');
+    const actualMap = new Map<string, number>();
+    if (tr) {
+      tr.querySelectorAll<HTMLElement>('th[data-col-key]').forEach((th) => {
+        const k = th.dataset.colKey;
+        if (k) actualMap.set(k, Math.round(th.getBoundingClientRect().width));
+      });
+    }
+
+    const leftInit = actualMap.get(colKey) ?? visibleColumns[visIdx].widthPx;
+    const rightInit = actualMap.get(rightKey) ?? visibleColumns[visIdx + 1].widthPx;
+    const startX = e.clientX;
+    const MIN_PX = 48;
+
+    let latestCols = columns.map((c) =>
+      actualMap.has(c.key) ? { ...c, widthPx: actualMap.get(c.key)! } : c
+    );
+
+    function onMove(ev: MouseEvent) {
+      const rawDelta = ev.clientX - startX;
+      const clampedDelta = Math.round(Math.max(MIN_PX - leftInit, Math.min(rightInit - MIN_PX, rawDelta)));
+      const nextLeft = leftInit + clampedDelta;
+      const nextRight = rightInit - clampedDelta;
+      latestCols = latestCols.map((c) => {
+        if (c.key === colKey) return { ...c, widthPx: nextLeft };
+        if (c.key === rightKey) return { ...c, widthPx: nextRight };
+        return c;
+      });
+      setColumns(latestCols);
+    }
+    function onUp() {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      savePurchaseGridColumns(latestCols);
+    }
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }
+
+  // 进货单列表
+  const [items, setItems] = useState<PurchaseRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [totalPages, setTotalPages] = useState(1);
+  const [summary, setSummary] = useState({ payableAmount: 0, paidAmount: 0, unpaidAmount: 0 });
+  const [orderQ, setOrderQ] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [hideVoided, setHideVoided] = useState(true);
+  const [submittedOrderFilters, setSubmittedOrderFilters] = useState({ q: '', startDate: '', endDate: '', hideVoided: true });
+
+  const [selectedOrder, setSelectedOrder] = useState<PurchaseRow | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [viewingOrder, setViewingOrder] = useState<PurchaseRow | null>(null);
+  const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
+  const [editingOrderNo, setEditingOrderNo] = useState<string>('');
+  const [editingBaseUpdatedAt, setEditingBaseUpdatedAt] = useState<string>('');
+  const [conflictState, setConflictState] = useState<{
+    open: boolean;
+    message: string;
+    latestUpdatedAt: string;
+    latestOrder: PurchaseRow | null;
+  } | null>(null);
+  const [comparePhase, setComparePhase] = useState<'viewing_latest' | 'restored_mine' | null>(null);
+  const [myPurchaseSnapshot, setMyPurchaseSnapshot] = useState<{
+    supplierId: string;
+    orderDate: string;
+    paidInput: string;
+    accountId: string;
+    remark: string;
+    rows: PurchaseGridRow[];
+  } | null>(null);
+  const [latestPurchaseCache, setLatestPurchaseCache] = useState<PurchaseRow | null>(null);
+
+  // 供应商列表
+  const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
+  const [supTotal, setSupTotal] = useState(0);
+  const [supPage, setSupPage] = useState(1);
+  const [supPageSize, setSupPageSize] = useState(20);
+  const [supTotalPages, setSupTotalPages] = useState(1);
+  const [supQ, setSupQ] = useState('');
+  const [submittedSupQ, setSubmittedSupQ] = useState('');
+  const [totalPayable, setTotalPayable] = useState(0);
+
+  const [supModal, setSupModal] = useState<{
+    mode: 'create' | 'edit';
+    id?: string;
+    name: string;
+    contact: string;
+    phone: string;
+    address: string;
+    remark: string;
+  } | null>(null);
+
+  // 类 Excel 进货入库单编辑状态
+  const [allSuppliers, setAllSuppliers] = useState<SupplierItem[]>([]);
+  const [editorSupplierQ, setEditorSupplierQ] = useState('');
+  const [editorSupplierPage, setEditorSupplierPage] = useState(1);
+  const [editorSupplierTotalPages, setEditorSupplierTotalPages] = useState(1);
+  const [accounts, setAccounts] = useState<Array<{ id: string; name: string }>>([]);
+  const [supplierId, setSupplierId] = useState('');
+  const [orderDate, setOrderDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [rows, setRows] = useState<PurchaseGridRow[]>(() => makeDefaultRows());
+  const [paidInput, setPaidInput] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [remark, setRemark] = useState('');
+  const initialCreateSupplierId = useRef('');
+  const initialCreateOrderDate = useRef('');
+  const [saving, setSaving] = useState(false);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [activeRowIdx, setActiveRowIdx] = useState<number | null>(null);
+  const [suggestions, setSuggestions] = useState<ProductItem[]>([]);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
+  const [variantPicker, setVariantPicker] = useState<{ rowIdx: number; product: ProductItem } | null>(null);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchRequestIdRef = useRef(0);
+
+  const hasUnsavedCreateContent = mode === 'create' && (
+    rows.some((row) =>
+      Boolean(row.productId) || Boolean(row.productName.trim()) || Boolean(row.spec.trim()) ||
+      Boolean(row.qty.trim()) || Boolean(row.unitPrice.trim()) || Boolean(row.remark.trim())
+    ) || Boolean(paidInput.trim()) || Boolean(remark.trim()) ||
+    Boolean(orderDate && initialCreateOrderDate.current && orderDate !== initialCreateOrderDate.current) ||
+    Boolean(supplierId && initialCreateSupplierId.current && supplierId !== initialCreateSupplierId.current)
+  );
+
+  useEffect(() => {
+    onUnsavedChangesChange?.(hasUnsavedCreateContent);
+  }, [hasUnsavedCreateContent, onUnsavedChangesChange]);
+
+  const loadOrders = useCallback(async () => {
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: String(pageSize),
+      hideVoided: submittedOrderFilters.hideVoided ? '1' : '0',
+    });
+    if (submittedOrderFilters.q.trim()) params.set('q', submittedOrderFilters.q.trim());
+    if (submittedOrderFilters.startDate) params.set('startDate', submittedOrderFilters.startDate);
+    if (submittedOrderFilters.endDate) params.set('endDate', submittedOrderFilters.endDate);
+    const res = await fetch(`/api/purchases?${params}`);
+    const d = await res.json();
+    setItems(d.items || []);
+    setTotal(d.total || 0);
+    setTotalPages(d.totalPages || 1);
+    setSummary(d.summary || { payableAmount: 0, paidAmount: 0, unpaidAmount: 0 });
+  }, [page, pageSize, submittedOrderFilters]);
+
+  const loadSuppliers = useCallback(async () => {
+    const params = new URLSearchParams({ page: String(supPage), pageSize: String(supPageSize) });
+    if (submittedSupQ.trim()) params.set('q', submittedSupQ.trim());
+    const res = await fetch(`/api/suppliers?${params}`);
+    const d = await res.json();
+    setSuppliers(d.items || []);
+    setSupTotal(d.total || 0);
+    setSupTotalPages(d.totalPages || 1);
+    setTotalPayable(Number(d.totalPayable || 0));
+  }, [supPage, supPageSize, submittedSupQ]);
+
+  useEffect(() => {
+    if (subTab === 'orders' && mode === 'list') loadOrders();
+  }, [subTab, mode, loadOrders]);
+
+  useEffect(() => {
+    if (subTab === 'suppliers') loadSuppliers();
+  }, [subTab, loadSuppliers]);
+
+  async function loadEditorBaseData(selectSupplierId?: string, selectAccountId?: string | null) {
+    const [supRes, finRes] = await Promise.all([
+      fetch('/api/suppliers?page=1&pageSize=100').then((r) => r.json()),
+      fetch('/api/finance?page=1&pageSize=20').then((r) => r.json()),
+    ]);
+    const supList: SupplierItem[] = supRes.items || [];
+    const accList: Array<{ id: string; name: string }> = finRes.accounts || [];
+    setAllSuppliers(supList);
+    setEditorSupplierQ('');
+    setEditorSupplierPage(1);
+    setEditorSupplierTotalPages(supRes.totalPages || 1);
+    setAccounts(accList);
+    if (selectSupplierId) {
+      setSupplierId(selectSupplierId);
+    } else {
+      setSupplierId('');
+    }
+    if (selectAccountId) {
+      setAccountId(selectAccountId);
+    } else if (accList[0]) {
+      setAccountId(accList[0].id);
+    }
+  }
+
+  async function loadEditorSuppliers(q: string, page: number) {
+    const params = new URLSearchParams({ page: String(page), pageSize: '100' });
+    if (q.trim()) params.set('q', q.trim());
+    const res = await fetch(`/api/suppliers?${params}`);
+    const data = await res.json();
+    if (!res.ok) return;
+    setAllSuppliers(data.items || []);
+    setEditorSupplierPage(data.page || page);
+    setEditorSupplierTotalPages(data.totalPages || 1);
+  }
+
+  async function openCreateOrder() {
+    setToast(null);
+    setVariantPicker(null);
+    setActiveRowIdx(null);
+    setSuggestions([]);
+    setActiveSuggestionIdx(-1);
+    setEditingOrderId(null);
+    setEditingOrderNo('');
+    setRows(makeDefaultRows());
+    setPaidInput('');
+    setRemark('');
+    const today = new Date().toISOString().slice(0, 10);
+    initialCreateOrderDate.current = today;
+    initialCreateSupplierId.current = '';
+    setOrderDate(today);
+    await loadEditorBaseData();
+    setMode('create');
+  }
+
+  async function openViewOrder(order: PurchaseRow) {
+    const res = await fetch(`/api/purchases/${order.id}`);
+    const d = await res.json();
+    setViewingOrder(d.order || order);
+    setMode('view');
+  }
+
+  async function openEditOrder(order: PurchaseRow) {
+    setToast(null);
+    setVariantPicker(null);
+    setActiveRowIdx(null);
+    setSuggestions([]);
+    setActiveSuggestionIdx(-1);
+    const res = await fetch(`/api/purchases/${order.id}`);
+    const d = await res.json();
+    const target: PurchaseRow = d.order || order;
+    if (target.status === 'VOIDED') {
+      appAlert('已作废的进货单不可修改');
+      return;
+    }
+    setEditingOrderId(target.id);
+    setEditingOrderNo(target.orderNo);
+    setEditingBaseUpdatedAt(target.updatedAt || '');
+    setConflictState(null);
+    setComparePhase(null);
+    setOrderDate(target.orderDate.slice(0, 10));
+    setPaidInput(Number(target.paidAmount) > 0 ? String(target.paidAmount) : '');
+    setRemark(target.remark || '');
+
+    const loadedRows: PurchaseGridRow[] = (target.items || []).map((it, idx) => ({
+      rowKey: `edit_${it.id}_${idx}`,
+      productId: it.productId,
+      variantId: it.variantId || null,
+      hasMultiSpec: Boolean(it.product?.hasMultiSpec),
+      variantOptions: it.product?.variants || [],
+      productName: it.productName,
+      spec: it.spec || '',
+      skuCode: it.skuCode || '',
+      barcode: it.product?.variants?.find((v) => v.id === it.variantId)?.barcode || it.product?.barcode || '',
+      brand: it.product?.brand || '',
+      category: it.product?.category || '',
+      supplierName: it.product?.supplierName || '',
+      weight: it.product?.weight || '',
+      origin: it.product?.origin || '',
+      taxCode: it.product?.taxCode || '',
+      customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
+      primaryUnit: it.product?.primaryUnit || it.unit || '件',
+      multiUnits: it.product?.multiUnits || null,
+      unit: it.unit || '件',
+      unitRate: Number(it.unitRate || 1),
+      unitOptions: buildPurchaseRowUnitOptions(it.product, it.variantId, it.unit || '件', Number(it.unitRate || 1), settings?.enableMultiUnit ?? true),
+      basePurchasePrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.purchasePrice ?? it.product?.purchasePrice ?? 0),
+      qty: String(it.qty),
+      unitPrice: String(it.unitPrice),
+      remark: it.remark || '',
+    }));
+    while (loadedRows.length < 6) {
+      loadedRows.push(makeBlankRow(loadedRows.length));
+    }
+    setRows(loadedRows);
+    await loadEditorBaseData(target.supplierId, target.accountId);
+    setMode('edit');
+  }
+
+  async function handleVoidOrder(order: PurchaseRow) {
+    if (!(await appConfirm(`确定要作废进货单 ${order.orderNo} 吗？系统将在事务中自动回滚入库库存、供应商应付账款与付款资金流水。`))) return;
+    const res = await fetch(`/api/purchases/${order.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'void' }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      appAlert(d.error || '作废进货单失败');
+      return;
+    }
+    if (mode === 'view') {
+      setMode('list');
+    }
+    loadOrders();
+  }
+
+  function searchProductsForRow(idx: number, keyword: string) {
+    setActiveRowIdx(idx);
+    setVariantPicker(null);
+    setActiveSuggestionIdx(-1);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    // v1.38：与销售开单一致——请求编号 + AbortController，弱网下旧关键词的结果不会覆盖新结果
+    searchAbortRef.current?.abort();
+    const requestId = ++searchRequestIdRef.current;
+    const trimmed = keyword.trim();
+    searchTimerRef.current = setTimeout(async () => {
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      try {
+        // v1.50：改用轻量联想接口（只取开单需要的列），选中后行内已有完整的单位/规格/价格信息
+        const res = await fetch(`/api/products/quick-price?for=purchase&q=${encodeURIComponent(trimmed)}&limit=15`, { signal: controller.signal });
+        const d = await res.json();
+        if (requestId !== searchRequestIdRef.current) return;
+        setSuggestions(res.ok ? d.items || [] : []);
+        setActiveSuggestionIdx(-1);
+      } catch {
+        if (requestId === searchRequestIdRef.current) {
+          setSuggestions([]);
+          setActiveSuggestionIdx(-1);
+        }
+      }
+    }, 150);
+  }
+
+  function applyProductToRow(idx: number, prod: ProductItem, variant?: ProductVariantItem) {
+    // 选中后作废仍在路上的联想请求
+    searchRequestIdRef.current += 1;
+    searchAbortRef.current?.abort();
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    if (prod.hasMultiSpec && !variant) {
+      setVariantPicker({ rowIdx: idx, product: prod });
+      return;
+    }
+    const variantOptions = prod.hasMultiSpec ? (prod.variants || []) : [];
+    const basePurchasePrice = Number(variant?.purchasePrice ?? prod.purchasePrice ?? 0);
+    const primaryUnit = prod.primaryUnit || '件';
+    const unitOptions = getProductOrderUnitOptions(prod, variant, settings?.enableMultiUnit ?? true);
+    // v1.39：按商品档案的「开单默认进货单位」带出单位与价格
+    const primaryOption = pickDefaultUnitOption(unitOptions, prod.defaultPurchaseUnit);
+    setRows((prev) => {
+      const next = [...prev];
+      next[idx] = {
+        ...next[idx],
+        productId: prod.id,
+        variantId: variant?.id || null,
+        hasMultiSpec: Boolean(prod.hasMultiSpec),
+        variantOptions,
+        productName: prod.name,
+        spec: variant?.specName || prod.spec || '',
+        skuCode: variant?.skuCode || prod.skuCode || '',
+        barcode: variant?.barcode || prod.barcode || '',
+        brand: prod.brand || '',
+        category: prod.category || '',
+        supplierName: prod.supplierName || '',
+        weight: prod.weight || '',
+        origin: prod.origin || '',
+        taxCode: prod.taxCode || '',
+        customAttrs: (prod.customAttrs as Record<string, string>) || {},
+        primaryUnit,
+        multiUnits: prod.multiUnits || null,
+        defaultPurchaseUnit: prod.defaultPurchaseUnit || null,
+        unit: primaryOption?.unit || primaryUnit,
+        unitRate: primaryOption?.rate || 1,
+        unitOptions,
+        basePurchasePrice,
+        qty: next[idx].qty || '1',
+        unitPrice: String(getPurchaseUnitPrice(primaryOption, basePurchasePrice)),
+      };
+      if (idx === next.length - 1) {
+        next.push(makeBlankRow(next.length));
+      }
+      return next;
+    });
+    setActiveRowIdx(null);
+    setSuggestions([]);
+    setActiveSuggestionIdx(-1);
+    setVariantPicker(null);
+  }
+
+  function choosePurchaseSuggestion(idx: number, prod: ProductItem) {
+    if (prod.hasMultiSpec) {
+      setVariantPicker({ rowIdx: idx, product: prod });
+      return;
+    }
+    applyProductToRow(idx, prod);
+  }
+
+  function handlePurchaseSuggestionKeyDown(event: React.KeyboardEvent<HTMLInputElement>, idx: number) {
+    if (suggestions.length === 0) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveSuggestionIdx((current) => Math.min(current + 1, suggestions.length - 1));
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveSuggestionIdx((current) => Math.max(0, current - 1));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const selected = suggestions[activeSuggestionIdx >= 0 ? activeSuggestionIdx : 0];
+      if (selected) choosePurchaseSuggestion(idx, selected);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      setActiveRowIdx(null);
+      setSuggestions([]);
+      setActiveSuggestionIdx(-1);
+      setVariantPicker(null);
+    }
+  }
+
+  function applyVariantToRow(idx: number, variant: ProductVariantItem) {
+    const row = rows[idx];
+    const basePurchasePrice = Number(variant.purchasePrice ?? row?.basePurchasePrice ?? 0);
+    const productSource = { primaryUnit: row?.primaryUnit || '件', multiUnits: row?.multiUnits, purchasePrice: basePurchasePrice };
+    const unitOptions = getProductOrderUnitOptions(productSource, variant, settings?.enableMultiUnit ?? true);
+    const primaryOption = pickDefaultUnitOption(unitOptions, row?.defaultPurchaseUnit);
+    updateRow(idx, {
+      variantId: variant.id || null,
+      spec: variant.specName,
+      skuCode: variant.skuCode || '',
+      barcode: variant.barcode || '',
+      taxCode: variant.taxCode || '',
+      unit: primaryOption?.unit || row?.primaryUnit || '件',
+      unitRate: primaryOption?.rate || 1,
+      unitOptions,
+      basePurchasePrice,
+      unitPrice: String(getPurchaseUnitPrice(primaryOption, basePurchasePrice)),
+    });
+  }
+
+  function updateRow(idx: number, patch: Partial<PurchaseGridRow>) {
+    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  }
+
+  const totals = useMemo(() => {
+    let totalQty = 0;
+    let totalAmount = 0;
+    for (const r of rows) {
+      if (!r.productName.trim()) continue;
+      const q = Number(r.qty) || 0;
+      const p = Number(r.unitPrice) || 0;
+      totalQty += q;
+      totalAmount += q * p;
+    }
+    return {
+      totalQty: Math.round(totalQty * 100) / 100,
+      totalAmount: Math.round(totalAmount * 100) / 100,
+    };
+  }, [rows]);
+
+  function applyPurchaseToForm(target: PurchaseRow) {
+    setSupplierId(target.supplierId);
+    setOrderDate(target.orderDate.slice(0, 10));
+    setPaidInput(Number(target.paidAmount) > 0 ? String(target.paidAmount) : '');
+    setAccountId(target.accountId || '');
+    setRemark(target.remark || '');
+    const loadedRows: PurchaseGridRow[] = (target.items || []).map((it, idx) => ({
+      rowKey: `latest_${it.id}_${idx}`,
+      productId: it.productId,
+      variantId: it.variantId || null,
+      hasMultiSpec: Boolean(it.product?.hasMultiSpec),
+      variantOptions: it.product?.variants || [],
+      productName: it.productName,
+      spec: it.spec || '',
+      skuCode: it.skuCode || '',
+      barcode: it.product?.variants?.find((v) => v.id === it.variantId)?.barcode || it.product?.barcode || '',
+      brand: it.product?.brand || '',
+      category: it.product?.category || '',
+      supplierName: it.product?.supplierName || '',
+      weight: it.product?.weight || '',
+      origin: it.product?.origin || '',
+      taxCode: it.product?.taxCode || '',
+      customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
+      primaryUnit: it.product?.primaryUnit || it.unit || '件',
+      multiUnits: it.product?.multiUnits || null,
+      unit: it.unit || '件',
+      unitRate: Number(it.unitRate || 1),
+      unitOptions: buildPurchaseRowUnitOptions(it.product, it.variantId, it.unit || '件', Number(it.unitRate || 1), settings?.enableMultiUnit ?? true),
+      basePurchasePrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.purchasePrice ?? it.product?.purchasePrice ?? 0),
+      qty: String(it.qty),
+      unitPrice: String(it.unitPrice),
+      remark: it.remark || '',
+    }));
+    while (loadedRows.length < 6) loadedRows.push(makeBlankRow(loadedRows.length));
+    setRows(loadedRows);
+  }
+
+  function restoreMyPurchaseSnapshot() {
+    if (!myPurchaseSnapshot) return;
+    setSupplierId(myPurchaseSnapshot.supplierId);
+    setOrderDate(myPurchaseSnapshot.orderDate);
+    setPaidInput(myPurchaseSnapshot.paidInput);
+    setAccountId(myPurchaseSnapshot.accountId);
+    setRemark(myPurchaseSnapshot.remark);
+    setRows(myPurchaseSnapshot.rows.map((r) => ({ ...r, customAttrs: { ...(r.customAttrs || {}) } })));
+    setComparePhase('restored_mine');
+  }
+
+  const handleSavePurchase = useCallback(async (forceOverwrite = false) => {
+    if (!supplierId) {
+      setToast({ type: 'err', text: '请先选择或新建供应商' });
+      return;
+    }
+    const validItems = rows
+      .filter((r) => r.productId && Number(r.qty) > 0)
+      .map((r) => ({
+        productId: r.productId as string,
+        variantId: r.variantId,
+        productName: r.productName.trim(),
+        spec: r.spec || null,
+        skuCode: r.skuCode || null,
+        unit: r.unit || '件',
+        unitRate: Number(r.unitRate || 1),
+        qty: Number(r.qty),
+        unitPrice: Number(r.unitPrice) || 0,
+        remark: r.remark || null,
+      }));
+
+    const missingVariantRow = rows.findIndex((r) => r.productId && Number(r.qty) > 0 && r.hasMultiSpec && !r.variantId);
+    if (missingVariantRow >= 0) {
+      setToast({ type: 'err', text: `第 ${missingVariantRow + 1} 行是多规格商品，请先选择具体规格/型号` });
+      return;
+    }
+
+    if (validItems.length === 0) {
+      setToast({ type: 'err', text: '请至少从商品下拉中选择一行有效商品并填写进货数量' });
+      return;
+    }
+
+    setSaving(true);
+    setToast(null);
+    try {
+      const isEdit = mode === 'edit' && Boolean(editingOrderId);
+      const res = await fetch(isEdit ? `/api/purchases/${editingOrderId}` : '/api/purchases', {
+        method: isEdit ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supplierId,
+          orderDate,
+          paidAmount: paidInput.trim() === '' ? 0 : Number(paidInput) || 0,
+          accountId: accountId || null,
+          remark: remark.trim() || null,
+          items: validItems,
+          ...(isEdit ? { expectedUpdatedAt: editingBaseUpdatedAt || undefined, forceOverwrite } : {}),
+        }),
+      });
+      const d = await res.json();
+      if (res.status === 409 && d.conflict) {
+        setMyPurchaseSnapshot({
+          supplierId,
+          orderDate,
+          paidInput,
+          accountId,
+          remark,
+          rows: rows.map((r) => ({ ...r, customAttrs: { ...(r.customAttrs || {}) } })),
+        });
+        setLatestPurchaseCache(d.latestOrder || null);
+        setConflictState({
+          open: true,
+          message: d.error || '该进货单已被其他设备修改',
+          latestUpdatedAt: d.latestUpdatedAt || '',
+          latestOrder: d.latestOrder || null,
+        });
+        return;
+      }
+      if (!res.ok) {
+        setToast({ type: 'err', text: d.error || '进货入库单保存失败' });
+        return;
+      }
+      const savedOrder = d.order as PurchaseRow | undefined;
+      if (!savedOrder?.id) {
+        setToast({ type: 'err', text: '保存响应未返回单据编号，当前表单已保留' });
+        return;
+      }
+      setConflictState(null);
+      setComparePhase(null);
+      setSubTab('orders');
+      setEditingOrderId(null);
+      void loadOrders();
+      if (isEdit) {
+        setMode('list');
+      } else {
+        const detail = await loadDocumentDetailById('/api/purchases', savedOrder.id, savedOrder);
+        setViewingOrder(detail);
+        setMode('view');
+      }
+    } catch {
+      setToast({ type: 'err', text: '进货入库单保存失败，请检查服务器连接' });
+    } finally {
+      setSaving(false);
+    }
+  }, [supplierId, rows, orderDate, paidInput, accountId, remark, mode, editingOrderId, editingBaseUpdatedAt, loadOrders]);
+
+  useEffect(() => {
+    if (mode !== 'create' && mode !== 'edit') return;
+    function onKey(e: KeyboardEvent) {
+      if (e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSavePurchase();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, handleSavePurchase]);
+
+  async function handleSaveSupplier(e: React.FormEvent) {
+    e.preventDefault();
+    if (!supModal) return;
+    const isEdit = supModal.mode === 'edit' && supModal.id;
+    const res = await fetch('/api/suppliers', {
+      method: isEdit ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(isEdit ? { id: supModal.id } : {}),
+        name: supModal.name.trim(),
+        contact: supModal.contact.trim() || null,
+        phone: supModal.phone.trim() || null,
+        address: supModal.address.trim() || null,
+        remark: supModal.remark.trim() || null,
+      }),
+    });
+    const d = await res.json();
+    if (!res.ok) {
+      appAlert(d.error || '保存供应商失败');
+      return;
+    }
+    const createdId = d.supplier?.id;
+    setSupModal(null);
+    if (mode === 'create' || mode === 'edit') {
+      await loadEditorBaseData(createdId, accountId);
+    }
+    if (subTab === 'suppliers') {
+      await loadSuppliers();
+    }
+  }
+
+  async function handleDeleteSupplier(s: SupplierItem) {
+    if (!(await appConfirm(`确定要删除供应商「${s.name}」吗？`))) return;
+    const res = await fetch(`/api/suppliers?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+    const d = await res.json();
+    if (!res.ok) {
+      appAlert(d.error || '删除失败');
+      return;
+    }
+    loadSuppliers();
+  }
+
+  function renderViewCell(col: SalesGridColumnPref, it: PurchaseOrderItemRow) {
+    const p = it.product;
+    if (col.key === 'productName') {
+      return (
+        <div className="flex items-center gap-2 min-w-0">
+          <ProductThumb src={p?.images?.[0]} alt={it.productName} size="sm" />
+          <div className="min-w-0">
+            <div className="font-medium text-slate-900 truncate">{it.productName}</div>
+            {p?.barcode && <div className="text-[11px] leading-tight text-slate-400 font-mono truncate">{p.barcode}</div>}
+          </div>
+        </div>
+      );
+    }
+    if (col.key === 'spec') return <span className="text-slate-600">{it.spec || '--'}</span>;
+    if (col.key === 'skuCode') return <span className="font-mono text-slate-600">{it.skuCode || '--'}</span>;
+    if (col.key === 'barcode') return <span className="font-mono text-slate-600">{p?.barcode || '--'}</span>;
+    if (col.key === 'brand') return <span className="text-slate-600">{p?.brand || '--'}</span>;
+    if (col.key === 'category') return <span className="text-slate-600">{p?.category || '--'}</span>;
+    if (col.key === 'supplierName') return <span className="text-slate-600">{p?.supplierName || '--'}</span>;
+    if (col.key === 'weight') return <span className="text-slate-600">{p?.weight || '--'}</span>;
+    if (col.key === 'origin') return <span className="text-slate-600">{p?.origin || '--'}</span>;
+    if (col.key === 'taxCode') return <span className="font-mono text-slate-600">{p?.taxCode || '--'}</span>;
+    if (col.key === 'unit') return <span>{it.unit}</span>;
+    if (col.key === 'qty') return <span className="font-mono">{it.qty}</span>;
+    if (col.key === 'unitPrice') return <span className="font-mono">{fmtMoney(it.unitPrice)}</span>;
+    if (col.key === 'amount') return <span className="font-mono font-semibold text-slate-900">{fmtMoney(it.amount)}</span>;
+    if (col.key === 'remark') return <span className="text-slate-500">{it.remark || ''}</span>;
+    if (col.key.startsWith('attr:')) {
+      const attrName = col.key.slice(5);
+      return <span className="text-slate-600">{p?.customAttrs?.[attrName] || '--'}</span>;
+    }
+    return '--';
+  }
+
+  function renderEditorCell(col: SalesGridColumnPref, row: PurchaseGridRow, idx: number, lineAmt: number) {
+    if (col.key === 'productName') {
+      return (
+        <td key={col.key} className="p-0 relative">
+          <input
+            type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-haspopup="listbox"
+            aria-expanded={activeRowIdx === idx && suggestions.length > 0}
+            aria-controls={`purchase-product-listbox-${idx}`}
+            aria-activedescendant={activeRowIdx === idx && activeSuggestionIdx >= 0 ? `purchase-product-option-${idx}-${activeSuggestionIdx}` : undefined}
+            value={row.productName}
+            placeholder={idx === 0 ? '输入商品名 / 简拼 / 条码搜索...' : ''}
+            onFocus={() => searchProductsForRow(idx, row.productName)}
+            onBlur={() => setTimeout(() => setActiveRowIdx((cur) => (cur === idx ? null : cur)), 180)}
+            onChange={(e) => {
+              const val = e.target.value;
+              updateRow(idx, {
+                productName: val,
+                productId: null,
+                variantId: null,
+                hasMultiSpec: false,
+                variantOptions: [],
+                primaryUnit: '',
+                multiUnits: null,
+                unit: '',
+                unitRate: 1,
+                unitOptions: [],
+                basePurchasePrice: 0,
+                ...(val.trim() === '' ? { qty: '', unitPrice: '' } : {}),
+              });
+              searchProductsForRow(idx, val);
+            }}
+            onKeyDown={(e) => handlePurchaseSuggestionKeyDown(e, idx)}
+            className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden"
+          />
+          <MobileScanButton compact label={`第 ${idx + 1} 行扫码选商品`} onScan={(code) => { searchProductsForRow(idx, code); }} />
+          {activeRowIdx === idx && suggestions.length > 0 && (
+            <div id={`purchase-product-listbox-${idx}`} role="listbox" className="absolute left-0 top-9 z-40 w-[440px] max-h-60 overflow-auto bg-white border border-slate-200 rounded-sm shadow-xl divide-y divide-slate-100">
+              {suggestions.map((prod, suggestionIdx) => {
+                const activeVariants = prod.hasMultiSpec && prod.variants ? prod.variants.filter((v) => !v.isDisabled) : [];
+                const isActiveSuggestion = activeSuggestionIdx === suggestionIdx;
+                if (prod.hasMultiSpec) {
+                  if (variantPicker?.rowIdx === idx && variantPicker.product.id === prod.id) {
+                    return (
+                      <div key={`${prod.id}_purchase_variants`}>
+                        <div className="px-3 py-2 bg-slate-50 flex items-center justify-between">
+                          <div className="font-medium text-slate-700 truncate">{prod.name}<span className="ml-1.5 text-xs text-slate-500">{prod.specLabel || '规格'}</span></div>
+                          <button type="button" onMouseDown={(e) => { e.preventDefault(); setVariantPicker(null); }} className="text-xs text-brand-600 hover:underline shrink-0">返回商品</button>
+                        </div>
+                        {activeVariants.length === 0 ? (
+                          <div className="px-3 py-2 text-xs text-slate-400">该商品没有可入库的启用规格</div>
+                        ) : activeVariants.map((v, vIdx) => (
+                          <button
+                            key={`${prod.id}_${v.id || vIdx}`}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); applyProductToRow(idx, prod, v); }}
+                            className="w-full px-3 py-2 text-left hover:bg-brand-50 border-t border-slate-100 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-800 truncate">{v.specName}</div>
+                              <div className="text-[11px] text-slate-400 truncate">型号:{v.skuCode || '-'} · 条码:{v.barcode || '-'} · 库存:{v.stockQty}{prod.primaryUnit}</div>
+                            </div>
+                            <div className="text-right font-mono shrink-0"><div className="text-brand-600 font-semibold">进价 ¥{fmtMoney(v.purchasePrice ?? prod.purchasePrice ?? 0)}</div></div>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  }
+                  return (
+                    <button
+                      key={prod.id}
+                      id={`purchase-product-option-${idx}-${suggestionIdx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isActiveSuggestion}
+                      onMouseDown={(e) => { e.preventDefault(); setVariantPicker({ rowIdx: idx, product: prod }); }}
+                      className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 ${isActiveSuggestion ? 'bg-brand-50' : 'hover:bg-brand-50'}`}
+                    >
+                      <div className="min-w-0"><div className="font-medium text-slate-800 truncate">{prod.name}</div><div className="text-[11px] text-slate-400">规格名称：{prod.specLabel || '规格'} · {activeVariants.length} 个可选规格</div></div>
+                      <span className="text-xs text-brand-600 shrink-0">选择型号 ›</span>
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={prod.id}
+                    id={`purchase-product-option-${idx}-${suggestionIdx}`}
+                    type="button"
+                    role="option"
+                    aria-selected={isActiveSuggestion}
+                    onMouseDown={(e) => { e.preventDefault(); applyProductToRow(idx, prod); }}
+                    className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 ${isActiveSuggestion ? 'bg-brand-50' : 'hover:bg-brand-50'}`}
+                  >
+                    <div className="min-w-0"><div className="font-medium text-slate-800 truncate">{prod.name}</div><div className="text-[11px] text-slate-400">{prod.spec ? `规格: ${prod.spec}` : '默认规格'}{prod.barcode ? ` · 条码: ${prod.barcode}` : ''} · 库存: {prod.stockQty} {prod.primaryUnit}</div></div>
+                    <div className="text-right shrink-0"><div className="font-mono font-semibold text-brand-600">进价 ¥{fmtMoney(prod.purchasePrice ?? 0)}</div></div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </td>
+      );
+    }
+    if (col.key === 'spec') {
+      if (row.hasMultiSpec) {
+        return (
+          <td key={col.key} className="p-0">
+            <select
+              value={row.variantId || ''}
+              onChange={(e) => {
+                const variant = row.variantOptions.find((v) => v.id === e.target.value);
+                if (variant) applyVariantToRow(idx, variant);
+                else updateRow(idx, { variantId: null, spec: '', skuCode: '', barcode: '', unitPrice: '0' });
+              }}
+              className="w-full h-9 px-1 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-600"
+            >
+              <option value="">-- 选择具体规格 --</option>
+              {row.variantOptions.map((variant) => (
+                <option key={variant.id || variant.specName} value={variant.id || ''} disabled={Boolean(variant.isDisabled && variant.id !== row.variantId)}>
+                  {variant.specName}{variant.skuCode ? ` · ${variant.skuCode}` : ''}{variant.isDisabled ? '（已停用）' : ''}
+                </option>
+              ))}
+            </select>
+          </td>
+        );
+      }
+      return <td key={col.key} className="p-0"><input value={row.spec} onChange={(e) => updateRow(idx, { spec: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-600" /></td>;
+    }
+    if (col.key === 'skuCode') {
+      return <td key={col.key} className="p-0"><input value={row.skuCode} onChange={(e) => updateRow(idx, { skuCode: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden font-mono text-slate-600" /></td>;
+    }
+    if (col.key === 'unit') {
+      if (!row.productId) return <td key={col.key} className="p-0"><input value={row.unit} readOnly placeholder="选择商品" className="w-full h-9 px-1 bg-transparent text-center text-slate-400" /></td>;
+      return <td key={col.key} className="p-0">
+        <select
+          aria-label={`第 ${idx + 1} 行进货单位`}
+          value={row.unit}
+          onChange={(e) => {
+            const option = row.unitOptions.find((item) => item.unit === e.target.value);
+            if (!option) return;
+            updateRow(idx, { unit: option.unit, unitRate: option.rate, unitPrice: String(getPurchaseUnitPrice(option, row.basePurchasePrice)) });
+          }}
+          className="w-full h-9 px-1 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-center"
+        >
+          {row.unitOptions.map((option) => <option key={`${option.unit}_${option.rate}`} value={option.unit}>{option.unit}{option.rate !== 1 ? `（${option.rate} ${row.primaryUnit}）` : ''}</option>)}
+        </select>
+      </td>;
+    }
+    if (col.key === 'qty') {
+      return <td key={col.key} className="p-0"><input type="number" step="any" value={row.qty} onChange={(e) => updateRow(idx, { qty: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-right font-mono" /></td>;
+    }
+    if (col.key === 'unitPrice') {
+      return <td key={col.key} className="p-0"><input type="number" step="any" value={row.unitPrice} onChange={(e) => updateRow(idx, { unitPrice: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-right font-mono" /></td>;
+    }
+    if (col.key === 'amount') {
+      return <td key={col.key} className="px-2 text-right font-mono font-medium text-slate-800">{row.productName.trim() ? fmtMoney(lineAmt) : ''}</td>;
+    }
+    if (col.key === 'remark') {
+      return <td key={col.key} className="p-0"><input value={row.remark} onChange={(e) => updateRow(idx, { remark: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-500" /></td>;
+    }
+    // 只读商品扩展属性列
+    let roVal = '';
+    if (col.key === 'barcode') roVal = row.barcode;
+    else if (col.key === 'brand') roVal = row.brand;
+    else if (col.key === 'category') roVal = row.category;
+    else if (col.key === 'supplierName') roVal = row.supplierName;
+    else if (col.key === 'weight') roVal = row.weight;
+    else if (col.key === 'origin') roVal = row.origin;
+    else if (col.key === 'taxCode') roVal = row.taxCode;
+    else if (col.key.startsWith('attr:')) roVal = row.customAttrs[col.key.slice(5)] || '';
+    return <td key={col.key} className="px-2 text-slate-500 truncate">{roVal}</td>;
+  }
+
+  const colConfigModal = showColModal && (
+    <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+      <div className="bg-white rounded-lg shadow-2xl w-full max-w-md overflow-hidden text-xs">
+        <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
+          <span className="font-semibold text-sm">自定义显示列与顺序（开单与查看同步）</span>
+          <button type="button" onClick={() => setShowColModal(false)}><X className="w-4 h-4" /></button>
+        </div>
+        <div className="p-4 space-y-2 max-h-[65vh] overflow-y-auto">
+          {columns.map((col, idx) => (
+            <div key={col.key} className="flex items-center justify-between py-1.5 px-2.5 rounded-sm border border-slate-100 hover:bg-slate-50">
+              <label className="inline-flex items-center gap-2 cursor-pointer flex-1">
+                <input
+                  type="checkbox"
+                  disabled={col.locked}
+                  checked={col.visible}
+                  onChange={(e) =>
+                    updateColumns(columns.map((c) => (c.key === col.key ? { ...c, visible: e.target.checked } : c)))
+                  }
+                  className="accent-brand-500"
+                />
+                <span className={col.locked ? 'font-semibold text-slate-800' : 'text-slate-700'}>
+                  {col.label}
+                  {col.locked && <span className="ml-1 text-[10px] text-slate-400 font-normal">（必显）</span>}
+                </span>
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => moveColumn(idx, -1)}
+                  className="p-1 rounded-sm border border-slate-200 hover:border-brand-500 disabled:opacity-30"
+                  title="上移"
+                >
+                  <ArrowUp className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === columns.length - 1}
+                  onClick={() => moveColumn(idx, 1)}
+                  className="p-1 rounded-sm border border-slate-200 hover:border-brand-500 disabled:opacity-30"
+                  title="下移"
+                >
+                  <ArrowDown className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="px-4 py-3 border-t flex items-center justify-between bg-slate-50">
+          <button
+            type="button"
+            onClick={() => updateColumns(buildDefaultPurchaseGridColumns(settings))}
+            className="text-slate-600 hover:text-brand-600 flex items-center gap-1"
+          >
+            <RotateCcw className="w-3.5 h-3.5" /> 恢复默认列宽与顺序
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowColModal(false)}
+            className="px-5 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium"
+          >
+            完成
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const selectedSupplier = allSuppliers.find((s) => s.id === supplierId) || null;
+
+  // ============================================================================
+  // 视图 A：查看进货单详情页（完整对标图 41：导出PDF / 分享 / 打印预览 / 齿轮自定义列 / 拖动列宽）
+  // ============================================================================
+  if (mode === 'view' && viewingOrder) {
+    const isVoided = viewingOrder.status === 'VOIDED';
+    return (
+      <div className="flex flex-col h-full bg-white text-sm">
+        <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
+          <div className="flex flex-wrap items-center gap-4 text-slate-700 text-xs">
+            <button
+              type="button"
+              onClick={() => setMode('list')}
+              className="px-2.5 py-1 rounded-sm border border-slate-300 hover:border-brand-500 flex items-center gap-1"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> 返回列表
+            </button>
+            {!isVoided && (
+              <button type="button" onClick={() => openEditOrder(viewingOrder)} className="flex items-center gap-1 hover:text-brand-600">
+                <Edit2 className="w-4 h-4 text-brand-500" /> 修改
+              </button>
+            )}
+            {!isVoided && (
+              <button type="button" onClick={() => handleVoidOrder(viewingOrder)} className="flex items-center gap-1 hover:text-red-600">
+                <Ban className="w-4 h-4 text-red-500" /> 作废
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => { setPrintMode('share'); setPrintTarget(viewingOrder); }}
+              className="px-3.5 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-700 flex items-center gap-1.5"
+            >
+              <Share2 className="w-4 h-4" /> 分享
+            </button>
+            <button
+              type="button"
+              onClick={() => { setPrintMode('print'); setPrintTarget(viewingOrder); }}
+              className="px-4 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1.5"
+            >
+              <Printer className="w-4 h-4" /> 打印/预览
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-w-0 overflow-auto p-3 sm:p-6 space-y-5">
+          <div className="relative flex items-center justify-center">
+            <div className="text-center">
+              <h1 className="text-xl font-bold text-slate-800">进货入库单</h1>
+              <div className="mt-1.5">
+                {isVoided ? (
+                  <span className="px-2.5 py-0.5 text-xs rounded-sm border border-slate-300 bg-slate-100 text-slate-500">已作废</span>
+                ) : viewingOrder.paymentStatus === 'PAID' ? (
+                  <span className="px-2.5 py-0.5 text-xs rounded-sm border border-emerald-400 text-emerald-700 bg-emerald-50">已结清</span>
+                ) : viewingOrder.paymentStatus === 'PARTIAL' ? (
+                  <span className="px-2.5 py-0.5 text-xs rounded-sm border border-amber-400 text-amber-700 bg-amber-50">部分结清</span>
+                ) : (
+                  <span className="px-2.5 py-0.5 text-xs rounded-sm border border-red-300 text-red-600 bg-red-50">未结清</span>
+                )}
+              </div>
+            </div>
+            <div className="absolute right-0 top-1 text-xs text-slate-600 font-mono">
+              单据编号：{viewingOrder.orderNo}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs text-slate-700 pt-2">
+            <div>供应商：<span className="font-semibold text-slate-900">{viewingOrder.supplierName}</span></div>
+            <div>进货日期：<span className="font-mono">{viewingOrder.orderDate.slice(0, 10)}</span></div>
+            <div>制单人：<span>{viewingOrder.creatorName || '-'}</span></div>
+            <div>付款账户：<span>{viewingOrder.account?.name || '-'}</span></div>
+          </div>
+
+          <div className="border border-slate-200 rounded-sm overflow-x-auto overscroll-x-contain">
+            <table className="min-w-[760px] sm:min-w-0 w-full text-left border-collapse text-xs table-fixed">
+              <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
+                <tr className="divide-x divide-slate-300/80">
+                  <th className="py-2.5 px-2 text-center w-12">
+                    <button
+                      type="button"
+                      onClick={() => setShowColModal(true)}
+                      title="自定义显示列与顺序（开单与查看同步）"
+                      className="text-brand-600 hover:text-brand-700 inline-flex items-center justify-center"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                    </button>
+                  </th>
+                  {visibleColumns.map((col) => (
+                    <CspStyled as="th"
+                      key={col.key}
+                      data-col-key={col.key}
+                      cssStyle={{ width: `${col.widthPx}px` }}
+                      className={`py-2.5 px-2.5 relative select-none ${
+                        ['qty', 'unitPrice', 'amount'].includes(col.key)
+                          ? 'text-right'
+                          : col.key === 'unit'
+                            ? 'text-center'
+                            : 'text-left'
+                      }`}
+                    >
+                      <span className="truncate block">{col.label}</span>
+                      {visibleColumns[visibleColumns.length - 1]?.key !== col.key && (
+                        <span
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            startColResize(col.key, e);
+                          }}
+                          title="左右拖动调整相邻两列宽度（其他列不动）"
+                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-500/60"
+                        />
+                      )}
+                    </CspStyled>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(viewingOrder.items || []).map((it) => (
+                  <tr key={it.id} className="divide-x divide-slate-100 hover:bg-slate-50/50">
+                    <td className="py-1.5 px-2 text-center text-slate-400 font-mono">{it.lineNo}</td>
+                    {visibleColumns.map((col) => (
+                      <td
+                        key={col.key}
+                        className={`py-1.5 px-2.5 truncate ${
+                          ['qty', 'unitPrice', 'amount'].includes(col.key)
+                            ? 'text-right'
+                            : col.key === 'unit'
+                              ? 'text-center'
+                              : 'text-left'
+                        }`}
+                      >
+                        {renderViewCell(col, it)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-[#f7f9fb] border-t border-slate-200 font-semibold text-xs text-slate-800">
+                <tr className="divide-x divide-slate-200">
+                  <td className="py-2 px-2 text-center text-slate-600">合计</td>
+                  {visibleColumns.map((col) => {
+                    if (col.key === 'qty') {
+                      return (
+                        <td key={col.key} className="py-2 px-2.5 text-right font-mono text-slate-900">
+                          {viewingOrder.totalQty}
+                        </td>
+                      );
+                    }
+                    if (col.key === 'amount') {
+                      return (
+                        <td key={col.key} className="py-2 px-2.5 text-right font-mono text-slate-900">
+                          ¥{fmtMoney(viewingOrder.payableAmount)}
+                        </td>
+                      );
+                    }
+                    return <td key={col.key} className="py-2 px-2.5" />;
+                  })}
+                </tr>
+              </tfoot>
+            </table>
+            <div className="bg-white px-4 py-2 border-t border-slate-200 flex items-center justify-between text-xs">
+              <button
+                type="button"
+                onClick={() => setShowColModal(true)}
+                className="text-slate-500 hover:text-brand-600 flex items-center gap-1"
+              >
+                <Settings className="w-3.5 h-3.5" /> 自定义列/顺序（与开单同步）
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2 text-xs text-slate-700 pt-1">
+            <div className="flex flex-wrap gap-6">
+              <span>应付金额：<b className="text-base font-mono text-brand-600">¥{fmtMoney(viewingOrder.payableAmount)}</b></span>
+              <span>本次实付：<b className="font-mono text-emerald-600">¥{fmtMoney(viewingOrder.paidAmount)}</b></span>
+              <span>挂应付欠款：<b className="font-mono text-red-600">¥{fmtMoney(viewingOrder.unpaidAmount)}</b></span>
+            </div>
+            <div>备注：<span className="text-slate-600">{viewingOrder.remark || '无'}</span></div>
+          </div>
+        </div>
+
+        {colConfigModal}
+        {printTarget && (
+          <PrintOrderModal
+            order={toPrintableOrder(printTarget)}
+            settings={settings || null}
+            initialMode={printMode}
+            docTypeOverride="PURCHASE_ORDER"
+            onClose={() => setPrintTarget(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // 视图 B：类 Excel 新增 / 修改进货入库单（含自定义列/顺序与鼠标拖动列宽）
+  // ============================================================================
+  if (mode === 'create' || mode === 'edit') {
+    const isEdit = mode === 'edit';
+    return (
+      <div className="flex flex-col h-full bg-white text-xs">
+        <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMode('list')}
+              className="px-2.5 py-1 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600 flex items-center gap-1"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> 返回列表
+            </button>
+            <h2 className="text-base font-bold text-slate-800">
+              {isEdit ? `修改进货入库单 (${editingOrderNo})` : '新增进货入库单'}
+            </h2>
+          </div>
+          <span className="text-slate-400">
+            单价自动带出商品「进货价」，保存后自动更新库存、最新进货价与移动加权成本
+          </span>
+        </div>
+
+        <ConflictCompareBanner
+          phase={comparePhase}
+          latestUpdatedAt={conflictState?.latestUpdatedAt || editingBaseUpdatedAt}
+          saving={saving}
+          onRestoreMine={restoreMyPurchaseSnapshot}
+          onViewLatestAgain={() => {
+            if (latestPurchaseCache) {
+              applyPurchaseToForm(latestPurchaseCache);
+              setComparePhase('viewing_latest');
+            }
+          }}
+          onForceOverwrite={() => handleSavePurchase(true)}
+          onDismiss={() => setComparePhase(null)}
+        />
+
+        {toast && (
+          <div
+            className={`px-4 py-2 text-xs flex items-center gap-1.5 border-b ${
+              toast.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                : 'bg-red-50 border-red-200 text-red-700'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{toast.text}</span>
+          </div>
+        )}
+
+        <div className="flex-1 min-w-0 overflow-auto p-3 sm:p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 min-w-0">
+              <span className="text-slate-600 font-medium">供应商</span>
+              <input
+                type="search"
+                value={editorSupplierQ}
+                onChange={(e) => {
+                  const q = e.target.value;
+                  setEditorSupplierQ(q);
+                  void loadEditorSuppliers(q, 1);
+                }}
+                placeholder="搜索全部供应商..."
+                aria-label="搜索供应商"
+                className="h-8 w-44 px-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+              />
+              <select
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+                required
+                aria-label="选择供应商"
+                className="h-8 min-w-[240px] px-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+              >
+                <option value="">-- 请选择供应商 --</option>
+                {allSuppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <button type="button" disabled={editorSupplierPage <= 1} onClick={() => void loadEditorSuppliers(editorSupplierQ, editorSupplierPage - 1)} className="h-8 px-2 border border-slate-300 rounded-sm disabled:opacity-40">上一页</button>
+              <span className="text-xs text-slate-500">{editorSupplierPage}/{editorSupplierTotalPages}</span>
+              <button type="button" disabled={editorSupplierPage >= editorSupplierTotalPages} onClick={() => void loadEditorSuppliers(editorSupplierQ, editorSupplierPage + 1)} className="h-8 px-2 border border-slate-300 rounded-sm disabled:opacity-40">下一页</button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSupModal({ mode: 'create', name: '', contact: '', phone: '', address: '', remark: '' })
+                }
+                className="h-8 px-2.5 border border-brand-500 text-brand-600 hover:bg-brand-50 rounded-sm font-medium flex items-center gap-0.5"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新建
+              </button>
+              {selectedSupplier && (
+                <span className="px-2 py-1 rounded-sm bg-slate-100 text-slate-600 font-mono">
+                  当前应付欠款：¥{fmtMoney(selectedSupplier.payableBalance)}
+                </span>
+              )}
+            </div>
+
+            <label className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <span className="text-slate-600">单据日期</span>
+              <input
+                type="date"
+                value={orderDate}
+                onChange={(e) => setOrderDate(e.target.value)}
+                className="h-8 px-2 border border-slate-300 rounded-sm"
+              />
+            </label>
+          </div>
+
+          <div className="border border-slate-200 rounded-sm overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs table-fixed">
+              <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
+                <tr className="divide-x divide-slate-300/80">
+                  <th className="py-2 px-2 text-center w-11">
+                    <button
+                      type="button"
+                      onClick={() => setShowColModal(true)}
+                      title="自定义显示列与顺序"
+                      className="text-brand-600 hover:text-brand-700 inline-flex items-center justify-center"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                    </button>
+                  </th>
+                  {visibleColumns.map((col) => (
+                    <CspStyled as="th"
+                      key={col.key}
+                      data-col-key={col.key}
+                      cssStyle={{ width: `${col.widthPx}px` }}
+                      className={`py-2 px-2 relative select-none ${
+                        ['qty', 'unitPrice', 'amount'].includes(col.key)
+                          ? 'text-right'
+                          : col.key === 'unit'
+                            ? 'text-center'
+                            : 'text-left'
+                      }`}
+                    >
+                      <span className="truncate block">
+                        {col.label}
+                        {col.key === 'productName' && (
+                          <span className="ml-1 font-normal text-slate-400">拼音/规格/扫条码</span>
+                        )}
+                      </span>
+                      {visibleColumns[visibleColumns.length - 1]?.key !== col.key && (
+                        <span
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            startColResize(col.key, e);
+                          }}
+                          title="左右拖动调整相邻两列宽度（其他列不动）"
+                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-500/60"
+                        />
+                      )}
+                    </CspStyled>
+                  ))}
+                  <th className="py-2 px-1 w-9 text-center" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {rows.map((row, idx) => {
+                  const lineAmt = (Number(row.qty) || 0) * (Number(row.unitPrice) || 0);
+                  return (
+                    <tr key={row.rowKey} className="divide-x divide-slate-200 hover:bg-slate-50/40">
+                      <td className="py-1.5 px-2 text-center text-slate-400 font-mono">{idx + 1}</td>
+                      {visibleColumns.map((col) => renderEditorCell(col, row, idx, lineAmt))}
+                      <td className="text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]))
+                          }
+                          className="text-slate-300 hover:text-red-500 p-1"
+                          title="删除该行"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot className="bg-[#f7f9fb] border-t border-slate-200 font-semibold text-xs text-slate-800">
+                <tr className="divide-x divide-slate-200">
+                  <td className="py-2 px-2 text-center text-slate-600">合计</td>
+                  {visibleColumns.map((col) => {
+                    if (col.key === 'qty') {
+                      return (
+                        <td key={col.key} className="py-2 px-2 text-right font-mono text-slate-900">
+                          {totals.totalQty}
+                        </td>
+                      );
+                    }
+                    if (col.key === 'amount') {
+                      return (
+                        <td key={col.key} className="py-2 px-2 text-right font-mono text-slate-900">
+                          ¥{fmtMoney(totals.totalAmount)}
+                        </td>
+                      );
+                    }
+                    return <td key={col.key} className="py-2 px-2" />;
+                  })}
+                  <td className="py-2 px-2" />
+                </tr>
+              </tfoot>
+            </table>
+
+            <div className="bg-white px-3 py-2 border-t border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setRows((prev) => [...prev, makeBlankRow(prev.length)])}
+                  className="text-brand-600 hover:underline flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" /> 增加一行
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowColModal(true)}
+                  className="text-slate-500 hover:text-brand-600 flex items-center gap-1"
+                >
+                  <Settings className="w-3.5 h-3.5" /> 自定义列/顺序
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3 pt-1">
+            <div className="flex items-center gap-3">
+              <span className="w-16 text-slate-700 font-semibold">本单应付</span>
+              <span className="text-xl font-bold text-brand-500 font-mono">
+                {fmtMoney(totals.totalAmount)}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="w-16 text-slate-700 font-semibold">本次实付</span>
+              <input
+                type="number"
+                step="any"
+                placeholder="留空即 0（全额挂应付账款）"
+                value={paidInput}
+                onChange={(e) => setPaidInput(e.target.value)}
+                className="w-48 h-8 px-2 border border-slate-300 rounded-sm font-mono focus:border-brand-500 focus:outline-hidden"
+              />
+              <select
+                value={accountId}
+                onChange={(e) => setAccountId(e.target.value)}
+                className="h-8 px-2 border border-slate-300 rounded-sm bg-white"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setPaidInput(totals.totalAmount.toFixed(2))}
+                className="text-brand-600 hover:underline"
+              >
+                填入全额
+              </button>
+            </div>
+
+            <div className="flex items-start gap-3 max-w-2xl">
+              <span className="w-16 text-slate-600 pt-1.5">备注</span>
+              <input
+                value={remark}
+                onChange={(e) => setRemark(e.target.value)}
+                placeholder="请输入进货备注（如批次号、物流信息等）"
+                className="flex-1 h-8 px-2.5 border border-slate-300 rounded-sm focus:border-brand-500 focus:outline-hidden"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="px-3 sm:px-4 py-2.5 border-t border-slate-200 bg-white flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setRows(makeDefaultRows());
+              setPaidInput('');
+              setRemark('');
+            }}
+            className="min-h-11 sm:min-h-0 px-4 py-1.5 border border-slate-300 rounded-sm text-slate-600 hover:bg-slate-50"
+          >
+            清空
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => handleSavePurchase(false)}
+            className="min-h-11 sm:min-h-0 px-6 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50"
+          >
+            {saving ? '保存中...' : isEdit ? '保存修改 (Alt+S)' : '确认入库 (Alt+S)'}
+          </button>
+        </div>
+
+        {colConfigModal}
+        <ConflictResolutionModal
+          open={Boolean(conflictState?.open)}
+          latestUpdatedAt={conflictState?.latestUpdatedAt || ''}
+          message={conflictState?.message || ''}
+          saving={saving}
+          onLoadLatest={() => {
+            if (conflictState?.latestOrder) {
+              applyPurchaseToForm(conflictState.latestOrder);
+              if (conflictState.latestUpdatedAt) setEditingBaseUpdatedAt(conflictState.latestUpdatedAt);
+              setComparePhase('viewing_latest');
+            }
+            setConflictState((prev) => (prev ? { ...prev, open: false } : null));
+          }}
+          onForceOverwrite={() => {
+            setConflictState((prev) => (prev ? { ...prev, open: false } : null));
+            handleSavePurchase(true);
+          }}
+          onCancel={() => setConflictState((prev) => (prev ? { ...prev, open: false } : null))}
+        />
+        {supModal && (
+          <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+            <form onSubmit={handleSaveSupplier} className="bg-white rounded-lg shadow-2xl w-full max-w-md overflow-hidden text-xs">
+              <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
+                <span className="font-semibold text-sm">新增供应商</span>
+                <button type="button" onClick={() => setSupModal(null)}><X className="w-4 h-4" /></button>
+              </div>
+              <div className="p-5 space-y-3">
+                <label className="block space-y-1">
+                  <span className="text-slate-600">供应商名称 *</span>
+                  <input required value={supModal.name} onChange={(e) => setSupModal({ ...supModal, name: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="block space-y-1">
+                    <span className="text-slate-600">联系人</span>
+                    <input value={supModal.contact} onChange={(e) => setSupModal({ ...supModal, contact: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-slate-600">联系电话</span>
+                    <input value={supModal.phone} onChange={(e) => setSupModal({ ...supModal, phone: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                  </label>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-slate-600">地址</span>
+                  <input value={supModal.address} onChange={(e) => setSupModal({ ...supModal, address: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-slate-600">备注</span>
+                  <input value={supModal.remark} onChange={(e) => setSupModal({ ...supModal, remark: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                </label>
+                <div className="flex justify-end gap-2 pt-2 border-t">
+                  <button type="button" onClick={() => setSupModal(null)} className="px-4 py-1.5 border rounded-sm">取消</button>
+                  <button type="submit" className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium">保存供应商</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // 视图 C：进货管理主列表（顶部双标签：进货入库单 / 供应商管理）
+  // ============================================================================
+  return (
+    <div className="flex flex-col h-full bg-white text-xs">
+      <div className="px-3 sm:px-4 pt-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-1 bg-white">
+        <button
+          type="button"
+          onClick={() => setSubTab('orders')}
+          className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
+            subTab === 'orders'
+              ? 'border-brand-500 text-brand-600'
+              : 'border-transparent text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <FileText className="w-4 h-4" /> 进货入库单
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('suppliers')}
+          className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
+            subTab === 'suppliers'
+              ? 'border-brand-500 text-brand-600'
+              : 'border-transparent text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <Building2 className="w-4 h-4" /> 供应商管理
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('returns')}
+          className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
+            subTab === 'returns'
+              ? 'border-brand-500 text-brand-600'
+              : 'border-transparent text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <RotateCcw className="w-4 h-4" /> 采购退货
+        </button>
+      </div>
+      {subTab === 'returns' ? <PurchaseReturnManager /> : subTab === 'orders' ? (
+        <>
+          <div className="p-3 border-b border-slate-200 space-y-2.5 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-slate-600">单据日期</span>
+                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-sm" />
+                <span className="text-slate-400">至</span>
+                <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-sm" />
+                <label className="inline-flex items-center gap-1.5 ml-2 cursor-pointer text-slate-700">
+                  <input type="checkbox" checked={hideVoided} onChange={(e) => setHideVoided(e.target.checked)} className="accent-brand-500" />
+                  <span>隐藏作废单据</span>
+                </label>
+              </div>
+              <div className="flex w-full sm:w-auto min-w-0">
+                <input
+                  value={orderQ}
+                  onChange={(e) => setOrderQ(e.target.value)}
+                  placeholder="进货单号 / 供应商 / 商品 / 备注"
+                  className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => { setPage(1); setSubmittedOrderFilters({ q: orderQ, startDate, endDate, hideVoided }); }}
+                  className="min-h-11 sm:min-h-0 px-3 bg-brand-500 text-white rounded-r flex items-center justify-center shrink-0"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <button
+                type="button"
+                onClick={openCreateOrder}
+                className="min-h-11 sm:min-h-0 flex items-center justify-center gap-1 px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新增进货入库单
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('suppliers')}
+                className="min-h-11 sm:min-h-0 flex items-center justify-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-700"
+              >
+                <Building2 className="w-3.5 h-3.5" /> 管理供应商
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-w-0 overflow-auto">
+            <div className="w-full overflow-x-auto overscroll-x-contain">
+            <table className="min-w-[900px] w-full text-left border-collapse text-xs">
+              <thead className="bg-[#f2f5f9] text-slate-600 sticky top-0 z-10 border-b border-slate-200">
+                <tr className="divide-x divide-slate-300/80">
+                  <th className="py-2 px-2 text-center w-10">#</th>
+                  <th className="py-2 px-2">进货日期</th>
+                  <th className="py-2 px-2">进货单号</th>
+                  <th className="py-2 px-2">供应商</th>
+                  <th className="py-2 px-2 text-right">总数量</th>
+                  <th className="py-2 px-2 text-right">应付金额</th>
+                  <th className="py-2 px-2 text-right">本次实付</th>
+                  <th className="py-2 px-2 text-right">挂应付欠款</th>
+                  <th className="py-2 px-2">付款状态</th>
+                  <th className="py-2 px-2">备注</th>
+                  <th className="py-2 px-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {items.length === 0 ? (
+                  <tr><td colSpan={11} className="py-10 text-center text-slate-400">暂无符合条件的进货入库单</td></tr>
+                ) : (
+                  items.map((r, idx) => {
+                    const isVoided = r.status === 'VOIDED';
+                    const isSelected = selectedOrder?.id === r.id;
+                    return (
+                      <tr
+                        key={r.id}
+                        onClick={() => {
+                          setSelectedOrder(r);
+                          setDrawerOpen(true);
+                        }}
+                        className={`cursor-pointer ${isSelected ? 'bg-brand-50/40' : 'hover:bg-slate-50'} ${isVoided ? 'opacity-50 line-through' : ''}`}
+                      >
+                        <td className="py-2 px-2 text-center text-slate-400">{(page - 1) * pageSize + idx + 1}</td>
+                        <td className="py-2 px-2 whitespace-nowrap">{r.orderDate.slice(0, 10)}</td>
+                        <td className="py-2 px-2 font-mono text-brand-600 font-medium whitespace-nowrap">
+                          <button type="button" onClick={(e) => { e.stopPropagation(); openViewOrder(r); }} className="hover:underline">
+                            {r.orderNo}
+                          </button>
+                        </td>
+                        <td className="py-2 px-2 font-medium text-slate-800">{r.supplierName}</td>
+                        <td className="py-2 px-2 text-right font-mono">{r.totalQty}</td>
+                        <td className="py-2 px-2 text-right font-mono">{fmtMoney(r.payableAmount)}</td>
+                        <td className="py-2 px-2 text-right font-mono text-emerald-600">{fmtMoney(r.paidAmount)}</td>
+                        <td className="py-2 px-2 text-right font-mono text-red-600 font-medium">{fmtMoney(r.unpaidAmount)}</td>
+                        <td className="py-2 px-2">
+                          {r.paymentStatus === 'PAID' ? (
+                            <span className="text-emerald-600">已结清</span>
+                          ) : r.paymentStatus === 'PARTIAL' ? (
+                            <span className="text-amber-600">部分结清</span>
+                          ) : (
+                            <span className="text-red-500">未结清</span>
+                          )}
+                        </td>
+                        <td className="py-2 px-2 max-w-[160px] truncate text-slate-500">{r.remark || ''}</td>
+                        <td className="py-2 px-3 text-right whitespace-nowrap space-x-2 text-brand-600" onClick={(e) => e.stopPropagation()}>
+                          <button type="button" onClick={() => openViewOrder(r)} className="hover:underline">查看</button>
+                          {!isVoided && (
+                            <>
+                              <button type="button" onClick={() => openEditOrder(r)} className="hover:underline">修改</button>
+                              <button type="button" onClick={() => { setPrintMode('print'); setPrintTarget(r); }} className="hover:underline">打印</button>
+                              <button type="button" onClick={() => { setPrintMode('share'); setPrintTarget(r); }} className="hover:underline">分享</button>
+                              <button type="button" onClick={() => handleVoidOrder(r)} className="text-red-500 hover:underline">作废</button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+              <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-xs sticky bottom-0">
+                <tr>
+                  <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
+                  <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.payableAmount)}</td>
+                  <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.paidAmount)}</td>
+                  <td className="py-2 px-2 text-right font-mono text-red-600">{fmtMoney(summary.unpaidAmount)}</td>
+                  <td colSpan={3} />
+                </tr>
+              </tfoot>
+            </table>
+            </div>
+          </div>
+
+          <PaginationBar
+            page={page}
+            pageSize={pageSize}
+            total={total}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            onPageSizeChange={(s) => { setPageSize(s); setPage(1); }}
+          />
+
+          <div className="border-t border-slate-200 bg-slate-50">
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setDrawerOpen((v) => !v)}
+                className="px-4 py-1 text-xs text-slate-600 hover:text-brand-600 flex items-center gap-1 bg-white border-x border-b border-slate-200 rounded-b shadow-xs"
+              >
+                <span>商品明细 {selectedOrder ? `(${selectedOrder.orderNo})` : ''}</span>
+                {drawerOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+            {drawerOpen && (
+              <div className="p-3 max-h-52 overflow-auto bg-white border-t border-slate-200">
+                {!selectedOrder ? (
+                  <div className="text-center text-xs text-slate-400 py-4">请点击上方列表中的任意一行进货单预览商品明细</div>
+                ) : (
+                  <table className="min-w-[720px] w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-100 text-slate-600">
+                      <tr>
+                        <th className="py-1.5 px-2">序号</th>
+                        <th className="py-1.5 px-2">商品名称</th>
+                        <th className="py-1.5 px-2">规格</th>
+                        <th className="py-1.5 px-2">条形码</th>
+                        <th className="py-1.5 px-2 text-right">数量</th>
+                        <th className="py-1.5 px-2">单位</th>
+                        <th className="py-1.5 px-2 text-right">进货价</th>
+                        <th className="py-1.5 px-2 text-right">金额</th>
+                        <th className="py-1.5 px-2">备注</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(selectedOrder.items || []).map((it) => (
+                        <tr key={it.id}>
+                          <td className="py-1.5 px-2">{it.lineNo}</td>
+                          <td className="py-1.5 px-2 font-medium">{it.productName}</td>
+                          <td className="py-1.5 px-2 text-slate-500">{it.spec || '-'}</td>
+                          <td className="py-1.5 px-2 text-slate-500">{it.barcode || '-'}</td>
+                          <td className="py-1.5 px-2 text-right font-mono">{it.qty}</td>
+                          <td className="py-1.5 px-2">{it.unit}</td>
+                          <td className="py-1.5 px-2 text-right font-mono">¥{fmtMoney(it.unitPrice)}</td>
+                          <td className="py-1.5 px-2 text-right font-mono font-semibold">¥{fmtMoney(it.amount)}</td>
+                          <td className="py-1.5 px-2 text-slate-400">{it.remark || ''}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="p-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setSupModal({ mode: 'create', name: '', contact: '', phone: '', address: '', remark: '' })
+                }
+                className="flex items-center gap-1 px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium"
+              >
+                <Plus className="w-3.5 h-3.5" /> 新增供应商
+              </button>
+              <span className="px-2.5 py-1 rounded-sm bg-red-50 border border-red-200 text-red-700 font-medium">
+                当前筛选累计应付欠款：¥{fmtMoney(totalPayable)}
+              </span>
+            </div>
+
+            <div className="flex w-full sm:w-auto min-w-0">
+              <input
+                value={supQ}
+                onChange={(e) => setSupQ(e.target.value)}
+                placeholder="供应商名称 / 拼音简拼 / 联系人"
+                className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+              />
+              <button
+                type="button"
+                onClick={() => { setSupPage(1); setSubmittedSupQ(supQ); }}
+                className="min-h-11 sm:min-h-0 px-3 bg-brand-500 text-white rounded-r flex items-center justify-center shrink-0"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-w-0 overflow-auto">
+            <div className="w-full overflow-x-auto overscroll-x-contain">
+            <table className="min-w-[720px] w-full text-left border-collapse text-xs">
+              <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
+                <tr className="divide-x divide-slate-300/80">
+                  <th className="py-2 px-3">供应商名称</th>
+                  <th className="py-2 px-2">联系人</th>
+                  <th className="py-2 px-2">联系电话</th>
+                  <th className="py-2 px-2">地址</th>
+                  <th className="py-2 px-2 text-right">当前应付欠款</th>
+                  <th className="py-2 px-2">备注</th>
+                  <th className="py-2 px-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {suppliers.length === 0 ? (
+                  <tr><td colSpan={7} className="py-10 text-center text-slate-400">暂无供应商，请点击左上角「新增供应商」</td></tr>
+                ) : (
+                  suppliers.map((s) => (
+                    <tr key={s.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-medium text-slate-800">{s.name}</td>
+                      <td className="py-2 px-2 text-slate-600">{s.contact || '-'}</td>
+                      <td className="py-2 px-2 font-mono text-slate-600">{s.phone || '-'}</td>
+                      <td className="py-2 px-2 text-slate-600">{s.address || '-'}</td>
+                      <td className="py-2 px-2 text-right font-mono font-semibold text-red-600">
+                        ¥{fmtMoney(s.payableBalance)}
+                      </td>
+                      <td className="py-2 px-2 text-slate-500">{s.remark || ''}</td>
+                      <td className="py-2 px-3 text-right space-x-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSupModal({
+                              mode: 'edit',
+                              id: s.id,
+                              name: s.name,
+                              contact: s.contact || '',
+                              phone: s.phone || '',
+                              address: s.address || '',
+                              remark: s.remark || '',
+                            })
+                          }
+                          className="text-brand-600 hover:underline"
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSupplier(s)}
+                          className="text-red-500 hover:underline"
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+            </div>
+          </div>
+
+          <PaginationBar
+            page={supPage}
+            pageSize={supPageSize}
+            total={supTotal}
+            totalPages={supTotalPages}
+            onPageChange={setSupPage}
+            onPageSizeChange={(s) => { setSupPageSize(s); setSupPage(1); }}
+          />
+        </>
+      )}
+
+      {printTarget && (
+        <PrintOrderModal
+          order={toPrintableOrder(printTarget)}
+          settings={settings || null}
+          initialMode={printMode}
+          docTypeOverride="PURCHASE_ORDER"
+          onClose={() => setPrintTarget(null)}
+        />
+      )}
+
+      {supModal && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form onSubmit={handleSaveSupplier} className="bg-white rounded-lg shadow-2xl w-full max-w-md overflow-hidden text-xs">
+            <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
+              <span className="font-semibold text-sm">
+                {supModal.mode === 'create' ? '新增供应商' : '编辑供应商'}
+              </span>
+              <button type="button" onClick={() => setSupModal(null)}><X className="w-4 h-4" /></button>
+            </div>
+            <div className="p-5 space-y-3">
+              <label className="block space-y-1">
+                <span className="text-slate-600">供应商名称 *</span>
+                <input required value={supModal.name} onChange={(e) => setSupModal({ ...supModal, name: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block space-y-1">
+                  <span className="text-slate-600">联系人</span>
+                  <input value={supModal.contact} onChange={(e) => setSupModal({ ...supModal, contact: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-slate-600">联系电话</span>
+                  <input value={supModal.phone} onChange={(e) => setSupModal({ ...supModal, phone: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">地址</span>
+                <input value={supModal.address} onChange={(e) => setSupModal({ ...supModal, address: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">备注</span>
+                <input value={supModal.remark} onChange={(e) => setSupModal({ ...supModal, remark: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+              <div className="flex justify-end gap-2 pt-2 border-t">
+                <button type="button" onClick={() => setSupModal(null)} className="px-4 py-1.5 border rounded-sm">取消</button>
+                <button type="submit" className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium">保存供应商</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
