@@ -23,6 +23,7 @@ import { PaginationBar } from '@/components/PaginationBar';
 import { PrintOrderModal } from '@/components/PrintOrderModal';
 import { ProductThumb } from '@/components/ProductThumb';
 import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
+import { openApiDownload } from '@/lib/mobile-bridge';
 
 interface SalesOrderListViewProps {
   settings: SystemSettings;
@@ -429,9 +430,8 @@ export function SalesOrderListView({
     if (exportScope === 'selected' && checkedIds.length > 0) {
       params.set('ids', checkedIds.join(','));
     }
-    // 这是触发 Excel 文件下载的接口地址，不是页面跳转
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-    window.location.href = `/api/export/excel?${params.toString()}`;
+    // 这是触发 Excel 文件下载的接口地址，不是页面跳转（iOS App 内改走原生分享）
+    openApiDownload(`/api/export/excel?${params.toString()}`);
     setShowExportModal(false);
   }
 

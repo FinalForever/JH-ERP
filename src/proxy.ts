@@ -56,7 +56,7 @@ export async function proxy(request: NextRequest) {
     response.headers.set('Content-Security-Policy', cspHeader);
     if (mobileApiRequest) {
       response.headers.set('Access-Control-Allow-Origin', MOBILE_APP_ORIGIN);
-      response.headers.set('Access-Control-Expose-Headers', 'X-JH-System-Init-Token');
+      response.headers.set('Access-Control-Expose-Headers', 'X-JH-System-Init-Token, Content-Disposition');
       const vary = response.headers.get('Vary') || '';
       if (!vary.split(',').some((value) => value.trim().toLowerCase() === 'origin')) {
         response.headers.set('Vary', vary ? `${vary}, Origin` : 'Origin');

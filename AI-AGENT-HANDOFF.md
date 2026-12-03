@@ -1182,6 +1182,18 @@
 * **回归和发布配置**：移动端回归 **6/6** 通过，覆盖首次保存启动路径、`/erp/login/` 文件路由、原生 Bridge 实例授权、错误码呈现与按钮恢复；`node --check` 和 `git diff --check` 通过。`.github/workflows/ios.yml` 移除重复的 Actions artifact 上传步骤，仅保留用户授权的未签名 IPA GitHub Release 附件；不改服务器包版本，也不创建服务端 release 标签。
 * **验证边界**：本轮测试包含 JS bridge mock 与源码契约断言，不能替代 iOS 真机验收，也不宣称 mock 就是真实修复证明。Sandbox 为 Linux，缺少根目录 Next.js 依赖、`xcodebuild` 与 `swiftc`，因此本地无法生成完整静态 UI 或编译 Swift。推送专用标签后以 GitHub macOS Actions 的 Xcode Archive/Release 结果验证编译和 IPA 打包；首次安装后的真实 iPhone 页面路由仍须用户设备实测。未修改生产服务器，未生成/提交测试报告、测试数据、实机证据、IPA、签名材料或密钥。
 * **交付约束**：源码提交仅含 iOS 源码、测试、README、handoff 与 iOS workflow/build 配置；只推送 `ios-v2.1.13-4`，不推送 `main`、`v2.1.13` 或任何服务端发布标签。
+
+## v2.1.13 iOS Build 5：登录前 Load failed 及 App 内导航/导出修复（2026-12-03）
+
+* **基线**：标签 `ios-v2.1.13-4` 所在提交 `7550138`（Build 4 未合入 main），本次一并合入 `main`。服务端/电脑版与 App marketing version 均保持 `2.1.13`，Xcode build number 改为 `5`，iOS 标签 `ios-v2.1.13-5`。
+* **Load failed 根因一（App）**：`mobile/www/erp-mobile-bridge.js` 的 `routeApiUrl` 先以 `capacitor://localhost` 解析 `/api/...`，再给 `URL.protocol` 赋值 `https:`。URL 规范禁止非特殊协议（`capacitor:`）与特殊协议互转，WebKit 静默忽略该赋值，请求实际发往 `capacitor://<服务器域名>/api/auth/me`，`fetch` 抛 `TypeError: Load failed`。原生「测试连接」走 URLSession，所以显示成功。改为 `new URL(path + search, 服务器 origin)` 重建。
+* **Load failed 根因二（服务端）**：`src/lib/mobile-client.ts` 仍是初版的 `2.1.14` 标识，App 发送 `JHERPMobile/2.1.13 (iOS)`，CORS 预检 403。改回 `2.1.13`，并新增测试校验服务端标识与 `mobile/package.json`、`capacitor.config.json`、桥接 `APP_VERSION` 一致。
+* **登录/退出后落回设置页**：`navigateWithFullReload('/')`/`('/login')` 在 App 内跳到 `capacitor://localhost/` 或 `/login`，被 CapacitorRouter 回退到根设置页。`src/lib/full-page-navigation.ts` 在 `NEXT_PUBLIC_MOBILE_APP=1` 静态构建中改为 `/erp/`、`/erp/login/`（登录成功、退出、会话失效三处共用）。
+* **App 内导出/下载**：Excel 导出（`window.location.href`）、对账/财务导出（`window.open`）、导入模板与导出记录链接（`<a href="/api/...">`）会把 WebView 整页导航到 `/api` 本地路径，落回设置页；全量备份与打印模板 JSON 的 `<a download>` 在 WKWebView 中无效。桥接新增 `downloadFile()`：带 Bearer 拉取附件、按 `Content-Disposition` 取文件名、交 `shareFile` 系统分享面板；并拦截 `/api` 链接点击、`window.open('/api/...')` 与 blob/data 下载链接。`SalesOrderListView` 改用 `openApiDownload()`；服务端 CORS `Access-Control-Expose-Headers` 增加 `Content-Disposition`。
+* **UI**：`MobileServerSwitchButton` 传入自定义 className 时丢失 `inline-flex`，图标与文字分两行（连接失败页可见）；改为始终保留弹性布局。
+* **验证**：`node --test mobile/tests/*.test.mjs` 12/12（新增 `app-navigation-download.test.mjs`，在 vm 中实际执行桥接脚本）；`tests/mobile-client-cors.test.ts` 4/4、`tests/full-page-navigation.test.ts` 2/2（Node strip-types 单独运行）。Sandbox 无根依赖/Xcode，完整 `npm run test:unit`、类型检查与 Archive 以 GitHub Actions 为准，仍需真机验收。
+* **部署**：服务端须重新部署（`docker compose up -d --build`）后再安装 Build 5。
+
 ## v2.1.13 iOS 客户端登录后「Load failed」修复（2026-12-03）
 
 * **现象**：App 设置页「测试连接」成功（原生 URLSession 请求 `/api/health`，不经 CORS），保存并进入系统后 `/erp/` 首页报「暂时无法连接服务器 · Load failed」。

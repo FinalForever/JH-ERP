@@ -12,7 +12,7 @@ export function MobileServerSwitchButton({ className, label = '切换服务器' 
   return (
     <button
       type="button"
-      className={className || 'inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs text-slate-200 hover:bg-white/10'}
+      className={`inline-flex items-center justify-center gap-1 ${className || 'rounded-sm px-2 py-1 text-xs text-slate-200 hover:bg-white/10'}`}
       onClick={async () => {
         const bridge = getMobileBridge();
         if (!bridge || !(await bridge.openServerSettings())) await appAlert('无法打开服务器设置，请重启客户端后重试。');

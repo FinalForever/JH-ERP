@@ -49,6 +49,8 @@ export interface ErpMobileBridge {
   printPdf: (payload: { base64: string; jobName: string }) => Promise<MobileResult>;
   /** 系统打印 HTML（无服务端 PDF 时的兜底，样式还原度低于 printPdf） */
   printHtml: (payload: { html: string; jobName: string }) => Promise<MobileResult>;
+  /** 带登录令牌下载服务器 /api 附件并交给系统分享面板（App Build 5+） */
+  downloadFile?: (url: string, fallbackName?: string) => Promise<MobileResult>;
 }
 
 type BridgeWindow = Window & { erpMobile?: Partial<ErpMobileBridge> };
@@ -68,6 +70,18 @@ export function getMobileBridge(win: unknown = typeof window !== 'undefined' ? w
   if (!win) return null;
   const candidate = (win as BridgeWindow).erpMobile;
   return isMobileBridge(candidate) ? candidate : null;
+}
+
+/**
+ * 触发服务器附件下载（Excel 导出等）。浏览器/Windows 客户端沿用整页地址下载；
+ * iOS App 内不能把 WebView 跳到 /api 地址，改由原生桥带令牌拉取后交给系统分享面板。
+ */
+export function openApiDownload(url: string, bridge: ErpMobileBridge | null = getMobileBridge()): void {
+  if (bridge?.downloadFile) {
+    void bridge.downloadFile(url);
+    return;
+  }
+  window.location.href = url;
 }
 
 export function isMobileClient(win?: unknown): boolean {

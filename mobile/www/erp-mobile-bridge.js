@@ -94,12 +94,10 @@
     try { target = new URL(inputUrl, window.location.href); } catch (e) { return null; }
     if (target.origin !== window.location.origin || !/^\/api(?:\/|$)/.test(target.pathname)) return null;
     try {
+      // 不能直接改 target.protocol：URL 规范禁止把非特殊协议 capacitor: 改成 http(s):，WebKit 会静默忽略，
+      // 请求就会发往 capacitor://<服务器域名>/api/... 并以 Load failed 失败。必须以服务器地址为基准重建 URL。
       var base = new URL(serverUrl + '/');
-      target.protocol = base.protocol;
-      target.host = base.host;
-      target.username = '';
-      target.password = '';
-      return target;
+      return new URL(target.pathname + target.search, base.origin + '/');
     } catch (e) { return null; }
   }
   function shouldCaptureTokens(pathname) {
@@ -220,11 +218,90 @@
     imageObserver.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
   }
 
+  // 下载：WKWebView 不支持 <a download>、也不能整页跳到 /api 附件地址（会落回 App 根设置页），
+  // 统一改为带 Bearer 令牌拉取文件，再交给 iOS 系统分享面板（存储到「文件」等）。
+  function isLocalApiUrl(raw) {
+    var target;
+    try { target = new URL(String(raw), window.location.href); } catch (e) { return null; }
+    if (target.origin !== window.location.origin || !/^\/api(?:\/|$)/.test(target.pathname)) return null;
+    return target;
+  }
+  function filenameFromDisposition(disposition, fallback) {
+    var value = String(disposition || '');
+    var star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(value);
+    if (star) { try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, '')); } catch (e) {} }
+    var plain = /filename\s*=\s*"?([^";]+)"?/i.exec(value);
+    if (plain) { try { return decodeURIComponent(plain[1].trim()); } catch (e) { return plain[1].trim(); } }
+    return fallback;
+  }
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var text = String(reader.result || '');
+        var comma = text.indexOf(',');
+        resolve(comma >= 0 ? text.slice(comma + 1) : text);
+      };
+      reader.onerror = function () { reject(reader.error || new Error('读取文件失败')); };
+      reader.readAsDataURL(blob);
+    });
+  }
+  function shareBlob(blob, filename) {
+    return blobToBase64(blob).then(function (base64) {
+      return call(NATIVE, 'shareFile', {
+        base64: base64,
+        filename: filename,
+        mimeType: blob.type || 'application/octet-stream',
+        title: filename
+      });
+    }).then(normalizeResult, fail);
+  }
+  function reportDownloadResult(result) {
+    if (result && !result.ok && result.error && result.error !== 'cancelled') window.alert('文件导出失败：' + result.error);
+    return result;
+  }
+  function downloadFile(rawUrl, fallbackName) {
+    var target = isLocalApiUrl(rawUrl);
+    if (!target) return Promise.resolve({ ok: false, error: '仅支持下载服务器 API 文件' });
+    return window.fetch(target.pathname + target.search, { cache: 'no-store' }).then(function (response) {
+      if (!response.ok) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          throw new Error(data && data.error || ('服务器返回 HTTP ' + response.status));
+        });
+      }
+      var name = filenameFromDisposition(response.headers.get('Content-Disposition'), fallbackName || '导出文件');
+      return response.blob().then(function (blob) { return shareBlob(blob, name); });
+    }).then(reportDownloadResult, function (error) { return reportDownloadResult(fail(error)); });
+  }
+  function shareDownloadAnchor(anchor) {
+    var name = anchor.getAttribute('download') || '导出文件';
+    return originalFetch.call(window, anchor.href).then(function (response) { return response.blob(); })
+      .then(function (blob) { return shareBlob(blob, name); })
+      .then(reportDownloadResult, function (error) { return reportDownloadResult(fail(error)); });
+  }
+  var originalOpen = window.open;
+  window.open = function (url) {
+    if (url != null && isLocalApiUrl(url)) { downloadFile(url); return null; }
+    return originalOpen.apply(window, arguments);
+  };
+
   // App 本地业务 UI 中打开的外部网页交由系统浏览器，避免跳离内置客户端。
   document.addEventListener('click', function (event) {
     var node = event.target;
     var anchor = node && node.closest ? node.closest('a[href]') : null;
     if (!anchor || !anchor.href) return;
+    if (/^(blob|data):/i.test(anchor.href) && anchor.hasAttribute('download')) {
+      event.preventDefault();
+      event.stopPropagation();
+      shareDownloadAnchor(anchor);
+      return;
+    }
+    if (isLocalApiUrl(anchor.href)) {
+      event.preventDefault();
+      event.stopPropagation();
+      downloadFile(anchor.href, anchor.getAttribute('download') || undefined);
+      return;
+    }
     var target;
     try { target = new URL(anchor.href); } catch (e) { return; }
     if (target.protocol !== 'https:' && target.protocol !== 'http:') return;
@@ -250,6 +327,7 @@
     returnToServer: function () { return call(NATIVE, 'returnToServer').then(function (result) { return !!(result && result.ok); }, function () { return false; }); },
     openServerSettings: function () { return call(NATIVE, 'openServerSettings').then(function () { return true; }, function () { return false; }); },
     getAppInfo: function () { return call(NATIVE, 'getAppInfo'); },
+    downloadFile: downloadFile,
     scanBarcode: function (options) {
       return call(SCANNER, 'scanBarcode', {
         hint: 17,

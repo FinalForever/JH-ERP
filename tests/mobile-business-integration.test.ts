@@ -34,7 +34,7 @@ test('mobile bridge captures server token field names and renewed system-init re
   assert.match(bridge, /response\.headers\.get\('X-JH-System-Init-Token'\)/);
   assert.match(proxy, /isTrustedMobilePreflight\(request\.headers\)/);
   assert.match(proxy, /if \(!mobileTrusted && !isMutationOriginAllowed/);
-  assert.match(proxy, /Access-Control-Expose-Headers', 'X-JH-System-Init-Token'/);
+  assert.match(proxy, /Access-Control-Expose-Headers', 'X-JH-System-Init-Token, Content-Disposition'/);
 });
 
 test('static Capacitor UI isolates its CSP style provider while server rendering still requires request nonce', () => {
