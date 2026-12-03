@@ -9,7 +9,7 @@ import {
   versionFromHeader,
   type Searcher,
 } from 'ip2region.js';
-import { Reader as MmdbReader } from 'mmdb-lib';
+import { Reader as MmdbReader, type CityResponse } from 'mmdb-lib';
 import { ipInCidrs, normalizeIp, parseCidrList } from './access-guard';
 
 type IpFamily = 4 | 6;
@@ -161,10 +161,10 @@ export function formatGeoLiteCityRecord(record: GeoLiteCityRecord | null | undef
 }
 
 function defaultCreateMmdbReader(databasePath: string): MmdbReaderLike {
-  const reader = new MmdbReader<GeoLiteCityRecord & Record<string, unknown>>(readFileSync(databasePath));
+  const reader = new MmdbReader<CityResponse>(readFileSync(databasePath));
   const type = String(reader.metadata?.databaseType || '');
   if (!/city|country/i.test(type)) throw new Error(`不是 City/Country 类型的 MMDB（${type || '未知类型'}）`);
-  return { get: (ip) => reader.get(ip) as GeoLiteCityRecord | null };
+  return { get: (ip) => reader.get(ip) as unknown as GeoLiteCityRecord | null };
 }
 
 function defaultCreateSearcher(family: IpFamily, databasePath: string): Searcher {

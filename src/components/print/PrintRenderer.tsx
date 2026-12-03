@@ -7,14 +7,94 @@ import Image from 'next/image';
 import {
   PrintElement,
   PrintRenderContext,
+  type TableColumnConfig,
   PrintTemplateRecord,
   ensureAllTableColumns,
   computeDynamicFooterLayout,
+  isTableRowHeightFixed,
+  isTableRowsFixed,
+  normalizeTableElementFlags,
   paginatePrintTemplate,
   resolveVariables,
   withExactPaperSize,
 } from '@/lib/print-template';
 import { fmtMoney, toChineseMoney } from '@/lib/types';
+
+type RenderCol = TableColumnConfig & { renderWidthPct: number };
+type RenderRow = PrintRenderContext['items'][number];
+
+/** 商品行单元格样式：固定行高时不换行（超出省略），不固定行高时自动换行撑高 */
+function bodyCellStyle(cellBorder: string, align: TableColumnConfig['align'], fixedRowHeight: boolean): React.CSSProperties {
+  return fixedRowHeight
+    ? { border: cellBorder, padding: '0 0.8mm', textAlign: align, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+    : { border: cellBorder, padding: '0.4mm 0.8mm', textAlign: align, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-all' };
+}
+
+function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: string, rowH: number, fixedRowHeight: boolean) {
+  return visibleCols.map((col) => {
+    if (col.key === 'image') {
+      return (
+        <CspStyled as="td"
+          key={col.key}
+          cssStyle={{
+            border: cellBorder,
+            padding: '0.3mm',
+            textAlign: 'center',
+            verticalAlign: 'middle',
+          }}
+        >
+          {row.imageUrl ? (
+            <CspStyled as={Image}
+              src={row.imageUrl}
+              alt=""
+              width={1}
+              height={1}
+              unoptimized
+              cssStyle={{
+                width: 'auto',
+                height: 'auto',
+                maxHeight: `${Math.max(4, rowH - 1)}mm`,
+                maxWidth: '100%',
+                objectFit: 'contain',
+                display: 'inline-block',
+                verticalAlign: 'middle',
+              }}
+            />
+          ) : null}
+        </CspStyled>
+      );
+    }
+
+    let val: string | number = '';
+    if (col.key === 'lineNo') val = row.lineNo;
+    else if (col.key === 'productName') val = row.productName;
+    else if (col.key === 'spec') val = row.spec;
+    else if (col.key === 'skuCode') val = row.skuCode;
+    else if (col.key === 'barcode') val = row.barcode || '';
+    else if (col.key === 'brand') val = row.brand || '';
+    else if (col.key === 'category') val = row.category || '';
+    else if (col.key === 'supplierName') val = row.supplierName || '';
+    else if (col.key === 'weight') val = row.weight || '';
+    else if (col.key === 'origin') val = row.origin || '';
+    else if (col.key === 'taxCode') val = row.taxCode || '';
+    else if (col.key === 'unit') val = row.unit;
+    else if (col.key === 'qty') val = row.qty;
+    else if (col.key === 'unitPrice') val = fmtMoney(row.unitPrice);
+    else if (col.key === 'discountPercent') val = `${row.discountPercent ?? 100}%`;
+    else if (col.key === 'amount') val = fmtMoney(row.amount);
+    else if (col.key === 'remark') val = row.remark;
+    else if (col.key.startsWith('custom_')) val = row.customAttrs?.[col.key.slice(7)] || '';
+
+    return (
+      <CspStyled as="td"
+        key={col.key}
+        cssStyle={bodyCellStyle(cellBorder, col.align, fixedRowHeight)}
+      >
+        {val}
+      </CspStyled>
+    );
+  });
+}
 
 interface PrintRendererProps {
   template: PrintTemplateRecord;
@@ -29,7 +109,29 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
   function PrintRenderer({ template: rawTemplate, context, showTractorHoles = false, scale = 1, mode = 'print' }, ref) {
     // 针式连续纸按精确页高渲染（旧模板的 140 / 280 / 93 校正为 139.7 / 279.4 / 93.1），避免多页连续打印累计错位
     const template = withExactPaperSize(rawTemplate);
-    const sheets = paginatePrintTemplate(template, context.items);
+    const rawTableEl = (template.layoutJson?.elements || []).find((e) => e.type === 'table') || null;
+    const masterTableEl = rawTableEl ? normalizeTableElementFlags(rawTableEl) : null;
+    // 不固定行高：文字可换行撑高，先在隐藏测量表里量出每行实际高度，再按实测高度分页
+    const measureRowHeights = Boolean(masterTableEl && !isTableRowHeightFixed(masterTableEl) && context.items.length > 0);
+    const rowMeasureRef = useRef<HTMLTableSectionElement | null>(null);
+    const [measuredRowHeightsMm, setMeasuredRowHeightsMm] = useState<number[] | null>(null);
+    const sheets = paginatePrintTemplate(template, context.items, {
+      measuredRowHeightsMm: measureRowHeights ? measuredRowHeightsMm || undefined : undefined,
+    });
+    useLayoutEffect(() => {
+      if (!measureRowHeights) return;
+      const body = rowMeasureRef.current;
+      if (!body) return;
+      // 祖先可能有 CSS transform 缩放：用 getBoundingClientRect 与布局宽度之比还原为未缩放的 CSS 像素
+      const table = body.parentElement as HTMLElement | null;
+      const box = table?.getBoundingClientRect();
+      const ratio = table && box && table.offsetWidth > 0 && box.width > 0 ? box.width / table.offsetWidth : 1;
+      const next = Array.from(body.rows).map((row) => Math.round((row.getBoundingClientRect().height / ratio) * 25.4 / 96 * 1000) / 1000);
+      setMeasuredRowHeightsMm((previous) => {
+        if (previous && previous.length === next.length && previous.every((v, i) => Math.abs(v - next[i]) < 0.01)) return previous;
+        return next;
+      });
+    }, [measureRowHeights, context.items, rawTemplate]);
     const totalOrderAmount = context.items.reduce((s, i) => s + Number(i.amount || 0), 0);
     const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
     const tableMeasureRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -195,7 +297,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
             const visibleColsRaw = ensureAllTableColumns(tableEl?.columns).filter((c) => c.visible);
             const tableRect = tableEl ? mapRect(tableEl) : null;
             // 动态表格：先用行数×行高推算的高度定位，测量到真实 DOM 高度后再以实测为准
-            const dynamicFooterOffsets: Record<string, number> = tableEl && !tableEl.fixedRowsEnabled
+            const dynamicFooterOffsets: Record<string, number> = tableEl && !isTableRowsFixed(tableEl)
               ? computeDynamicFooterLayout(
                   template,
                   tableEl,
@@ -211,6 +313,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
 
             const cellBorder = tableEl?.showAllBorders === false ? 'none' : '1px solid #111';
             const rowH = Math.max(4.5, Number(tableEl?.rowHeightMm) || 6.5);
+            const fixedRowHeight = isTableRowHeightFixed(tableEl);
             const showTotalRow = tableEl
               ? tableEl.showTotalRow !== false && (tableEl.showUpperTotal || tableEl.showTotalRow)
               : false;
@@ -293,76 +396,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                       <tbody>
                         {sheet.items.map((row) => (
                           <CspStyled as="tr" key={row.lineNo} cssStyle={{ height: `${rowH}mm` }}>
-                            {visibleCols.map((col) => {
-                              if (col.key === 'image') {
-                                return (
-                                  <CspStyled as="td"
-                                    key={col.key}
-                                    cssStyle={{
-                                      border: cellBorder,
-                                      padding: '0.3mm',
-                                      textAlign: 'center',
-                                      verticalAlign: 'middle',
-                                    }}
-                                  >
-                                    {row.imageUrl ? (
-                                      <CspStyled as={Image}
-                                        src={row.imageUrl}
-                                        alt=""
-                                        width={1}
-                                        height={1}
-                                        unoptimized
-                                        cssStyle={{
-                                          width: 'auto',
-                                          height: 'auto',
-                                          maxHeight: `${Math.max(4, rowH - 1)}mm`,
-                                          maxWidth: '100%',
-                                          objectFit: 'contain',
-                                          display: 'inline-block',
-                                          verticalAlign: 'middle',
-                                        }}
-                                      />
-                                    ) : null}
-                                  </CspStyled>
-                                );
-                              }
-
-                              let val: string | number = '';
-                              if (col.key === 'lineNo') val = row.lineNo;
-                              else if (col.key === 'productName') val = row.productName;
-                              else if (col.key === 'spec') val = row.spec;
-                              else if (col.key === 'skuCode') val = row.skuCode;
-                              else if (col.key === 'barcode') val = row.barcode || '';
-                              else if (col.key === 'brand') val = row.brand || '';
-                              else if (col.key === 'category') val = row.category || '';
-                              else if (col.key === 'supplierName') val = row.supplierName || '';
-                              else if (col.key === 'weight') val = row.weight || '';
-                              else if (col.key === 'origin') val = row.origin || '';
-                              else if (col.key === 'taxCode') val = row.taxCode || '';
-                              else if (col.key === 'unit') val = row.unit;
-                              else if (col.key === 'qty') val = row.qty;
-                              else if (col.key === 'unitPrice') val = fmtMoney(row.unitPrice);
-                              else if (col.key === 'discountPercent') val = `${row.discountPercent ?? 100}%`;
-                              else if (col.key === 'amount') val = fmtMoney(row.amount);
-                              else if (col.key === 'remark') val = row.remark;
-                              else if (col.key.startsWith('custom_')) val = row.customAttrs?.[col.key.slice(7)] || '';
-
-                              return (
-                                <CspStyled as="td"
-                                  key={col.key}
-                                  cssStyle={{
-                                    border: cellBorder,
-                                    padding: '0 0.8mm',
-                                    textAlign: col.align,
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  {val}
-                                </CspStyled>
-                              );
-                            })}
+                            {renderBodyCells(row, visibleCols, cellBorder, rowH, fixedRowHeight)}
                           </CspStyled>
                         ))}
 
@@ -432,6 +466,45 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
             );
           })}
         </CspStyled>
+        {measureRowHeights && masterTableEl && (() => {
+          // 隐藏测量表：与正式表格相同的列宽、字号与换行规则，用于测出每个商品行的实际高度（不在打印/导出内容中）
+          const cols = ensureAllTableColumns(masterTableEl.columns).filter((c) => c.visible);
+          const totalW = cols.reduce((sum, c) => sum + (c.widthMm || 15), 0) || 1;
+          const measureCols = cols.map((c) => ({ ...c, renderWidthPct: ((c.widthMm || 15) / totalW) * 100 }));
+          const rect = mapRect(masterTableEl);
+          const border = masterTableEl.showAllBorders === false ? 'none' : '1px solid #111';
+          const rowH = Math.max(4.5, Number(masterTableEl.rowHeightMm) || 6.5);
+          return (
+            <CspStyled as="div"
+              aria-hidden="true"
+              data-print-measure="rows"
+              cssStyle={{
+                position: 'fixed',
+                left: '-10000px',
+                top: 0,
+                opacity: 0,
+                pointerEvents: 'none',
+                width: `${rect.w}mm`,
+                lineHeight: 1.2,
+                fontSize: `${Math.max(7, Math.round((masterTableEl.fontSize || 8.5) * Math.min(1, scaleX + 0.04) * 10) / 10)}pt`,
+                fontFamily: masterTableEl.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+              }}
+            >
+              <CspStyled as="table" cssStyle={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+                <colgroup>
+                  {measureCols.map((c) => <CspStyled as="col" key={c.key} cssStyle={{ width: `${c.renderWidthPct}%` }} />)}
+                </colgroup>
+                <tbody ref={rowMeasureRef}>
+                  {context.items.map((row, i) => (
+                    <CspStyled as="tr" key={`${row.lineNo}_${i}`} cssStyle={{ height: `${rowH}mm` }}>
+                      {renderBodyCells(row, measureCols, border, rowH, false)}
+                    </CspStyled>
+                  ))}
+                </tbody>
+              </CspStyled>
+            </CspStyled>
+          );
+        })()}
       </>
     );
   }
