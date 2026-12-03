@@ -1,6 +1,6 @@
 export const MOBILE_APP_ORIGIN = 'capacitor://localhost';
-export const MOBILE_IOS_CLIENT_ID = 'jh-mobile-ios/2.1.14';
-export const MOBILE_IOS_USER_AGENT_MARKER = 'JHERPMobile/2.1.14 (iOS)';
+export const MOBILE_IOS_CLIENT_ID = 'jh-mobile-ios/2.1.13';
+export const MOBILE_IOS_USER_AGENT_MARKER = 'JHERPMobile/2.1.13 (iOS)';
 
 export const MOBILE_CORS_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export const MOBILE_CORS_HEADERS = [

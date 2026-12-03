@@ -30,7 +30,7 @@ test('actual iOS requests require exact Capacitor origin, X-JH-Client, and nativ
   assert.equal(isTrustedMobileRequest(wrongOrigin), false);
 
   const wrongClient = actualMobileHeaders();
-  wrongClient.set('x-jh-client', 'jh-mobile-ios/2.1.13');
+  wrongClient.set('x-jh-client', 'jh-mobile-ios/0.0.0');
   assert.equal(isTrustedMobileRequest(wrongClient), false);
 
   const wrongAgent = actualMobileHeaders();
@@ -49,4 +49,18 @@ test('preflight rejects wrong origin, missing client marker, unapproved methods,
   assert.equal(isTrustedMobilePreflight(preflightHeaders({ 'access-control-request-headers': 'authorization, content-type' })), false);
   assert.equal(isTrustedMobilePreflight(preflightHeaders({ 'access-control-request-method': 'TRACE' })), false);
   assert.equal(isTrustedMobilePreflight(preflightHeaders({ 'access-control-request-headers': 'x-jh-client, x-untrusted-header' })), false);
+});
+
+test('server mobile identity matches the version the bundled iOS App actually sends', async () => {
+  const { readFileSync } = await import('node:fs');
+  const path = await import('node:path');
+  const root = process.cwd();
+  const mobilePkg = JSON.parse(readFileSync(path.join(root, 'mobile/package.json'), 'utf8')) as { version: string };
+  const capConfig = JSON.parse(readFileSync(path.join(root, 'mobile/capacitor.config.json'), 'utf8')) as { ios?: { appendUserAgent?: string } };
+  const bridge = readFileSync(path.join(root, 'mobile/www/erp-mobile-bridge.js'), 'utf8');
+  const bridgeVersion = /var APP_VERSION = '([^']+)'/.exec(bridge)?.[1];
+
+  assert.equal(bridgeVersion, mobilePkg.version);
+  assert.equal(MOBILE_IOS_CLIENT_ID, `jh-mobile-ios/${mobilePkg.version}`);
+  assert.equal(capConfig.ios?.appendUserAgent, MOBILE_IOS_USER_AGENT_MARKER);
 });

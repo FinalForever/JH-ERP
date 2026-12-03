@@ -1182,3 +1182,9 @@
 * **回归和发布配置**：移动端回归 **6/6** 通过，覆盖首次保存启动路径、`/erp/login/` 文件路由、原生 Bridge 实例授权、错误码呈现与按钮恢复；`node --check` 和 `git diff --check` 通过。`.github/workflows/ios.yml` 移除重复的 Actions artifact 上传步骤，仅保留用户授权的未签名 IPA GitHub Release 附件；不改服务器包版本，也不创建服务端 release 标签。
 * **验证边界**：本轮测试包含 JS bridge mock 与源码契约断言，不能替代 iOS 真机验收，也不宣称 mock 就是真实修复证明。Sandbox 为 Linux，缺少根目录 Next.js 依赖、`xcodebuild` 与 `swiftc`，因此本地无法生成完整静态 UI 或编译 Swift。推送专用标签后以 GitHub macOS Actions 的 Xcode Archive/Release 结果验证编译和 IPA 打包；首次安装后的真实 iPhone 页面路由仍须用户设备实测。未修改生产服务器，未生成/提交测试报告、测试数据、实机证据、IPA、签名材料或密钥。
 * **交付约束**：源码提交仅含 iOS 源码、测试、README、handoff 与 iOS workflow/build 配置；只推送 `ios-v2.1.13-4`，不推送 `main`、`v2.1.13` 或任何服务端发布标签。
+## v2.1.13 iOS 客户端登录后「Load failed」修复（2026-12-03）
+
+* **现象**：App 设置页「测试连接」成功（原生 URLSession 请求 `/api/health`，不经 CORS），保存并进入系统后 `/erp/` 首页报「暂时无法连接服务器 · Load failed」。
+* **根因**：`8776373` 把 App 版本统一回 `2.1.13` 时遗漏了服务端 `src/lib/mobile-client.ts`，其中 `MOBILE_IOS_CLIENT_ID` / `MOBILE_IOS_USER_AGENT_MARKER` 仍为 `2.1.14`。App 实际发送 `JHERPMobile/2.1.13 (iOS)` UA，`src/proxy.ts` 的 CORS 预检校验失败返回 403，WKWebView `fetch('/api/auth/me')` 抛出 `TypeError: Load failed`。
+* **修复**：服务端常量改回 `jh-mobile-ios/2.1.13` 与 `JHERPMobile/2.1.13 (iOS)`；`tests/mobile-client-cors.test.ts` 新增一致性测试，校验服务端标识与 `mobile/package.json`、`mobile/capacitor.config.json`、`mobile/www/erp-mobile-bridge.js` 的版本一致，防止以后再漂移。
+* **部署**：仅需重新构建/部署服务端（`docker compose up -d --build`），App 无需重新打包。以后升级 App 版本号时须同步修改 `src/lib/mobile-client.ts` 并部署服务端。
