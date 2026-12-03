@@ -1,6 +1,6 @@
 {
   "name": "jh-erp",
-  "version": "2.1.14",
+  "version": "2.1.15",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -23,6 +23,7 @@
     "ip2region.js": "^3.1.8",
     "jose": "^6.2.18",
     "lucide-react": "^1.84.0",
+    "mmdb-lib": "^3.0.5",
     "next": "^16.4.6",
     "nodemailer": "^10.6.2",
     "otplib": "^13.6.0",

@@ -49,6 +49,11 @@ import {
   SAMPLE_PRINT_CONTEXT,
   TableColumnConfig,
   ensureAllTableColumns,
+  expandTableForFixedRows,
+  isTableRowHeightFixed,
+  isTableRowsFixed,
+  normalizeTableElementFlags,
+  syncDynamicTableLayout,
   withExactPaperSize,
 } from '@/lib/print-template';
 import { PrintRenderer } from './PrintRenderer';
@@ -166,7 +171,11 @@ export function PrintTemplateEditor({
   onSaved,
 }: PrintTemplateEditorProps) {
   const [tpl, setTpl] = useState<PrintTemplateRecord>(() => withExactPaperSize(initialTemplate));
-  const normalizedInit = (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? { ...el, columns: ensureAllTableColumns(el.columns) } : el);
+  // 旧模板「固定行数和行高」迁移为两个独立选项；不固定行数时表格框收缩为实际渲染高度，下方内容紧随表格（与打印一致）
+  const normalizedInit = syncDynamicTableLayout(
+    withExactPaperSize(initialTemplate),
+    (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? normalizeTableElementFlags({ ...el, columns: ensureAllTableColumns(el.columns) }) : el)
+  );
   const [elements, setElements] = useState<PrintElement[]>(normalizedInit);
   const [history, setHistory] = useState<PrintElement[][]>([normalizedInit]);
   const [histIdx, setHistIdx] = useState(0);
@@ -272,7 +281,9 @@ export function PrintTemplateEditor({
   }, []);
 
   const commitElements = useCallback(
-    (next: PrintElement[]) => {
+    (raw: PrintElement[]) => {
+      // 动态表格（不固定行数）：每次提交后按打印规则重排表格高度与下方随动内容，编辑器即所打
+      const next = syncDynamicTableLayout(tpl, raw);
       setElements(next);
       setHistory((prev) => {
         const sliced = prev.slice(0, histIdx + 1);
@@ -280,8 +291,13 @@ export function PrintTemplateEditor({
       });
       setHistIdx((i) => Math.min(39, i + 1));
     },
-    [histIdx]
+    [histIdx, tpl]
   );
+
+  // 纸张高度或页脚分隔线变化会影响「页脚区固定元素」判定：同步一次动态表格排版
+  useEffect(() => {
+    setElements((prev) => syncDynamicTableLayout({ heightMm: tpl.heightMm, footerHeightMm: tpl.footerHeightMm }, prev));
+  }, [tpl.heightMm, tpl.footerHeightMm]);
 
   const undo = useCallback(() => {
     if (histIdx <= 0) return;
@@ -417,6 +433,7 @@ export function PrintTemplateEditor({
       rowHeightMm: 6.5,
       fixedRowsEnabled: true,
       fixedRows: 6,
+      fixedRowHeight: true,
       showPageSubtotal: true,
       showTotalRow: true,
       showUpperTotal: true,
@@ -774,7 +791,7 @@ export function PrintTemplateEditor({
       ['x', 'X', true],
       ['y', 'Y', true],
       ['w', '宽', el.type !== 'line_v'],
-      ['h', '高', el.type !== 'line_h'],
+      ['h', '高', el.type !== 'line_h' && !(el.type === 'table' && !isTableRowsFixed(el))],
     ];
     return (
       <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2" data-testid="geometry-panel">
@@ -798,6 +815,9 @@ export function PrintTemplateEditor({
             </label>
           ))}
         </div>
+        {el.type === 'table' && !isTableRowsFixed(el) && (
+          <div className="text-[10px] text-brand-700 leading-4">未勾选「固定行数」：表格高度随商品行数自动伸缩，编辑器按 1 行示例 + 1 行空白显示实际高度。</div>
+        )}
         <div className="text-[10px] text-slate-500 leading-4">拖动四边控制点只改宽或高，四角自由缩放，按住 Shift 保持比例；按住 Alt 拖动临时关闭吸附。</div>
       </div>
     );
@@ -1189,7 +1209,8 @@ export function PrintTemplateEditor({
               {elements.map((el) => {
                 const isSelected = selectedIds.includes(el.id);
                 const visibleCols = (el.columns || []).filter((c) => c.visible);
-                const previewRows = el.fixedRowsEnabled ? Math.min(8, Math.max(1, el.fixedRows || 6)) : 2;
+                const previewRows = isTableRowsFixed(el) ? Math.min(8, Math.max(1, el.fixedRows || 6)) : 2;
+                const dynamicTable = el.type === 'table' && !isTableRowsFixed(el);
                 const rowHpx = mmToPx(Math.max(4.5, el.rowHeightMm || 6.5));
 
                 return (
@@ -1229,7 +1250,7 @@ export function PrintTemplateEditor({
                     className={`cursor-move ${isSelected ? 'ring-1 ring-brand-500 bg-brand-50/15' : 'hover:ring-1 hover:ring-brand-300'}`}
                   >
                     {/* 8 个控制点：四边只改宽或高，四角自由缩放，按住 Shift 保持比例；横线 / 竖线只能改长度 */}
-                    {isSelected && selectedIds.length === 1 && handlesForType(el.type).map((handle) => (
+                    {isSelected && selectedIds.length === 1 && handlesForType(el.type).filter((handle) => !dynamicTable || handle === 'e' || handle === 'w').map((handle) => (
                       <CspStyled as="span" key={handle} data-handle={handle} title={handle.length === 1 ? (handle === 'n' || handle === 's' ? '拖动调整高度' : '拖动调整宽度') : '拖动自由缩放（Shift 保持比例）'}
                         onPointerDown={(e) => startElementPointer(e, el.id, handle)}
                         className={`absolute z-30 w-2 h-2 bg-white border border-brand-600 ${handle.length === 1 ? 'rounded-sm' : 'rounded-full'} ${RESIZE_HANDLE_CLASS[handle]}`} />
@@ -1355,7 +1376,7 @@ export function PrintTemplateEditor({
                                       {rightSpan > 0 && <td colSpan={rightSpan} className={borderCls} />}
                                     </CspStyled>
                                   )}
-                                  {el.showTotalRow !== false && (
+                                  {el.showTotalRow !== false && (el.showUpperTotal || el.showTotalRow) && (
                                     <CspStyled as="tr" cssStyle={{ height: `${rowHpx}px` }}>
                                       <td colSpan={leftSpan} className={`${borderCls} px-1.5 font-bold text-slate-800`}>
                                         {el.showUpperTotal ? '合计（金额大写）：人民币大写金额' : '合计'}
@@ -1668,7 +1689,7 @@ export function PrintTemplateEditor({
                   </div>
                 </div>
 
-                {/* 表格设置（严格对标图7：小计 / 合计 / 大写 / 框线 / 固定行数和行高） */}
+                {/* 表格设置（严格对标图7：小计 / 合计 / 大写 / 框线 / 固定行数 / 固定行高） */}
                 <div className="space-y-2.5 pt-3 border-t border-slate-100">
                   <div className="font-semibold text-slate-700">表格设置</div>
                   <label className="flex items-center gap-2 cursor-pointer">
@@ -1710,24 +1731,24 @@ export function PrintTemplateEditor({
                     <label className="flex items-center gap-2 cursor-pointer font-medium text-brand-700">
                       <input
                         type="checkbox"
-                        checked={Boolean(tableElement.fixedRowsEnabled)}
-                        onChange={(e) =>
-                          updateTable({
-                            fixedRowsEnabled: e.target.checked,
-                            fixedRows: tableElement.fixedRows || 6,
-                          })
-                        }
+                        checked={isTableRowsFixed(tableElement)}
+                        onChange={(e) => {
+                          const fixedRows = tableElement.fixedRows || 6;
+                          const patched = elements.map((el) => (el.id === tableElement.id ? { ...el, fixedRowsEnabled: e.target.checked, fixedRows } : el));
+                          // 勾选固定行数：表格框恢复为容纳每页行数的高度；取消：表格框收缩为实际高度（commitElements 内同步）
+                          commitElements(e.target.checked ? expandTableForFixedRows(tpl, patched, fixedRows) : patched);
+                        }}
                         className="accent-brand-500"
                       />
-                      <span>固定行数和行高</span>
+                      <span>固定行数</span>
                     </label>
                     <p className="pl-6 text-[11px] leading-relaxed text-slate-500">
-                      {tableElement.fixedRowsEnabled
-                        ? '每页固定行数，不足补空行，表格下方内容位置固定。'
+                      {isTableRowsFixed(tableElement)
+                        ? '每页固定行数，不足补空行，表格保持设计高度，表格下方内容位置固定。'
                         : '不勾选：表格随商品行数自动伸缩，表格下方的结算、备注、签收等内容紧随表格下移，排满一页才分页（页码与页脚区内容固定在底部）。'}
                     </p>
 
-                    {tableElement.fixedRowsEnabled && (
+                    {isTableRowsFixed(tableElement) && (
                       <div className="flex items-center justify-between gap-2 pl-4 bg-brand-50/50 p-2 rounded-sm border border-brand-100">
                         <span className="text-[11px] text-slate-600">每页行数</span>
                         <input
@@ -1740,6 +1761,23 @@ export function PrintTemplateEditor({
                         />
                       </div>
                     )}
+
+                    <label className="flex items-center gap-2 cursor-pointer font-medium text-brand-700">
+                      <input
+                        type="checkbox"
+                        checked={isTableRowHeightFixed(tableElement)}
+                        onChange={(e) => updateTable({ fixedRowHeight: e.target.checked })}
+                        className="accent-brand-500"
+                      />
+                      <span>固定行高</span>
+                    </label>
+                    <p className="pl-6 text-[11px] leading-relaxed text-slate-500">
+                      {isTableRowHeightFixed(tableElement)
+                        ? '每行严格使用上方「表格行高」，内容过长不换行（超出部分省略）；不固定行数时每页行数 = 可用高度 ÷ 行高。'
+                        : isTableRowsFixed(tableElement)
+                          ? '不勾选：内容过长自动换行撑高该行（最小为表格行高）；固定行数时换行可能使表格超出设计高度。'
+                          : '不勾选：内容过长自动换行撑高该行（最小为表格行高），按实际行高排版分页。'}
+                    </p>
                   </div>
                 </div>
               </>

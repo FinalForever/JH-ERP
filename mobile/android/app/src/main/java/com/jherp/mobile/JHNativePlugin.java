@@ -1,0 +1,575 @@
+package com.jherp.mobile;
+
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintJob;
+import android.print.PrintManager;
+import android.util.Base64;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Logger;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.SSLException;
+import org.json.JSONObject;
+
+/**
+ * 嘉恒进销存 App 内置原生插件（JS 名 JHNative），与 iOS JHNativePlugin.swift 方法签名一致，供 window.erpMobile 调用。
+ *
+ * | 方法 | 说明 |
+ * | --- | --- |
+ * | getServerUrl | 读取已保存服务器地址 |
+ * | saveServerUrl | 保存地址并进入业务界面（仅 App 内置设置页可调用） |
+ * | testServer | 请求 <服务器>/api/health 测试连通（仅内置设置页可调用） |
+ * | returnToServer / openServerSettings | 返回服务器 / 打开设置页（切换服务器） |
+ * | getAuthContext / saveAuthContext / clearAuthContext | 移动 API 令牌（Android Keystore 加密保存） |
+ * | shareFile | Android 系统分享（微信、QQ、保存到文件…） |
+ * | printPdf / printHtml | Android 系统打印（PrintManager） |
+ * | openExternalUrl | 系统浏览器打开外部链接 |
+ * | getAppInfo | 版本号与构建号 |
+ */
+@CapacitorPlugin(name = "JHNative")
+public class JHNativePlugin extends Plugin {
+
+    private static final int MAX_FILE_BYTES = 50 * 1024 * 1024;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    /** printHtml 的离屏 WebView 需在打印期间保持引用，避免被回收 */
+    private WebView printWebView;
+
+    // ------------------------------------------------------------------ 服务器地址
+
+    @PluginMethod
+    public void getServerUrl(PluginCall call) {
+        String url = ServerStore.savedServerUrl(getContext());
+        JSObject result = new JSObject();
+        result.put("url", url == null ? "" : url);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void saveServerUrl(PluginCall call) {
+        String url = ServerStore.normalize(call.getString("url"));
+        if (url == null) {
+            resolveError(call, "服务器地址无效：只允许 http:// 或 https://，且不能包含路径、参数或账号密码");
+            return;
+        }
+        String policy = ServerStore.cleartextPolicyError(url);
+        if (policy != null) {
+            resolveError(call, policy);
+            return;
+        }
+        requireLocalPage(call, () -> {
+            JSObject result = new JSObject();
+            result.put("ok", true);
+            result.put("url", url);
+            call.resolve(result);
+            // 先回复 JS，再切换到业务界面
+            main.postDelayed(() -> {
+                ServerStore.save(getContext(), url);
+                loadLocal(ServerStore.APP_START_URL);
+            }, 150);
+        });
+    }
+
+    @PluginMethod
+    public void testServer(PluginCall call) {
+        String base = ServerStore.normalize(call.getString("url"));
+        if (base == null) {
+            resolveError(call, "服务器地址无效");
+            return;
+        }
+        String policy = ServerStore.cleartextPolicyError(base);
+        if (policy != null) {
+            resolveError(call, policy);
+            return;
+        }
+        requireLocalPage(call, () -> io.execute(() -> {
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection) new URL(base + "api/health").openConnection();
+                connection.setConnectTimeout(8000);
+                connection.setReadTimeout(8000);
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("Accept", "application/json");
+                connection.setRequestProperty("X-JH-Client", "jh-mobile-android/" + appVersion(getContext()));
+                int status = connection.getResponseCode();
+                String body = status >= 200 && status < 400 ? readAll(connection.getInputStream(), 64 * 1024) : "";
+                boolean healthy = false;
+                try {
+                    healthy = "ok".equals(new JSONObject(body).optString("status"));
+                } catch (Exception ignored) {}
+                JSObject result = new JSObject();
+                result.put("status", status);
+                if (status == 200 && healthy) {
+                    result.put("ok", true);
+                } else if (status == 200) {
+                    result.put("ok", false);
+                    result.put("error", "该地址不是嘉恒进销存服务器（/api/health 返回内容不符）");
+                } else {
+                    result.put("ok", false);
+                    result.put("error", "服务器返回 HTTP " + status + "（数据库未就绪或地址不正确）");
+                }
+                call.resolve(result);
+            } catch (Exception e) {
+                resolveError(call, describe(e));
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }));
+    }
+
+    @PluginMethod
+    public void returnToServer(PluginCall call) {
+        if (!ServerStore.returnToServer(getContext())) {
+            JSObject result = new JSObject();
+            result.put("ok", false);
+            call.resolve(result);
+            return;
+        }
+        resolveOk(call);
+        main.postDelayed(() -> loadLocal(ServerStore.APP_START_URL), 100);
+    }
+
+    @PluginMethod
+    public void openServerSettings(PluginCall call) {
+        ServerStore.openSetup();
+        resolveOk(call);
+        main.postDelayed(() -> loadLocal(ServerStore.SETUP_URL), 100);
+    }
+
+    // ------------------------------------------------------------------ 令牌
+
+    @PluginMethod
+    public void getAuthContext(PluginCall call) {
+        requireBundledPage(call, () -> {
+            Context ctx = getContext();
+            JSObject result = new JSObject();
+            result.put("sessionToken", nz(TokenStore.read(ctx, "session")));
+            result.put("elevatedToken", nz(TokenStore.read(ctx, "elevated")));
+            result.put("systemInitToken", nz(TokenStore.read(ctx, "system-init")));
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void saveAuthContext(PluginCall call) {
+        requireBundledPage(call, () -> {
+            Context ctx = getContext();
+            JSObject data = call.getData();
+            if (data.has("sessionToken")) TokenStore.write(ctx, optString(data, "sessionToken"), "session");
+            if (data.has("elevatedToken")) TokenStore.write(ctx, optString(data, "elevatedToken"), "elevated");
+            if (data.has("systemInitToken")) TokenStore.write(ctx, optString(data, "systemInitToken"), "system-init");
+            resolveOk(call);
+        });
+    }
+
+    @PluginMethod
+    public void clearAuthContext(PluginCall call) {
+        requireBundledPage(call, () -> {
+            TokenStore.clear(getContext());
+            resolveOk(call);
+        });
+    }
+
+    // ------------------------------------------------------------------ 外部链接 / 应用信息
+
+    @PluginMethod
+    public void openExternalUrl(PluginCall call) {
+        String raw = call.getString("url");
+        Uri uri = raw == null ? null : Uri.parse(raw);
+        String scheme = uri == null || uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (uri == null || uri.getHost() == null || (!scheme.equals("http") && !scheme.equals("https"))) {
+            resolveError(call, "仅允许在系统浏览器中打开 HTTP(S) 链接");
+            return;
+        }
+        requireBundledPage(call, () -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                resolveOk(call);
+            } catch (ActivityNotFoundException e) {
+                resolveError(call, "无法打开链接（未找到浏览器）");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getAppInfo(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("version", appVersion(getContext()));
+        result.put("build", String.valueOf(appBuild(getContext())));
+        result.put("platform", "android");
+        call.resolve(result);
+    }
+
+    // ------------------------------------------------------------------ 分享
+
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        byte[] data = decodeFile(call);
+        if (data == null) return;
+        String mimeType = call.getString("mimeType", "application/octet-stream");
+        String filename = safeFilename(call.getString("filename", "单据"), extensionFor(mimeType));
+        String title = call.getString("title", filename);
+        File directory = new File(new File(getContext().getCacheDir(), "jh-share"), UUID.randomUUID().toString());
+        File file = new File(directory, filename);
+        try {
+            cleanupOldShares();
+            if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
+            try (OutputStream out = new FileOutputStream(file)) {
+                out.write(data);
+            }
+        } catch (Exception e) {
+            resolveError(call, "写入临时文件失败：" + e.getMessage());
+            return;
+        }
+        main.post(() -> {
+            try {
+                Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(mimeType);
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.putExtra(Intent.EXTRA_TITLE, title);
+                send.putExtra(Intent.EXTRA_SUBJECT, title);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(send, "分享 " + title);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getActivity().startActivity(chooser);
+                // Android 分享面板不回报用户是否真正发送；已成功拉起即视为完成（临时文件下次分享时清理）
+                resolveOk(call);
+            } catch (Exception e) {
+                resolveError(call, "无法打开系统分享：" + e.getMessage());
+            }
+        });
+    }
+
+    /** 清理 1 小时前的临时分享文件（接收方 App 可能稍后才读取，不能立即删除）。 */
+    private void cleanupOldShares() {
+        File root = new File(getContext().getCacheDir(), "jh-share");
+        File[] dirs = root.listFiles();
+        if (dirs == null) return;
+        long cutoff = System.currentTimeMillis() - 60 * 60 * 1000L;
+        for (File dir : dirs) {
+            if (dir.lastModified() >= cutoff) continue;
+            File[] files = dir.listFiles();
+            if (files != null) for (File f : files) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            //noinspection ResultOfMethodCallIgnored
+            dir.delete();
+        }
+    }
+
+    // ------------------------------------------------------------------ 打印（PrintManager）
+
+    @PluginMethod
+    public void printPdf(PluginCall call) {
+        byte[] data = decodeFile(call);
+        if (data == null) return;
+        if (data.length < 5 || !new String(data, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
+            resolveError(call, "PDF 数据无效，无法打印");
+            return;
+        }
+        String jobName = call.getString("jobName", "嘉恒进销存");
+        main.post(() -> startPrint(call, jobName, new PdfBytesAdapter(data, jobName)));
+    }
+
+    @PluginMethod
+    public void printHtml(PluginCall call) {
+        String html = call.getString("html");
+        if (html == null || html.isEmpty()) {
+            resolveError(call, "没有可打印的内容");
+            return;
+        }
+        String jobName = call.getString("jobName", "嘉恒进销存");
+        main.post(() -> {
+            WebView printView = new WebView(getActivity());
+            printWebView = printView;
+            printView.getSettings().setJavaScriptEnabled(false);
+            printView.setWebViewClient(new WebViewClient() {
+                private boolean started = false;
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    if (started) return;
+                    started = true;
+                    startPrint(call, jobName, view.createPrintDocumentAdapter(jobName));
+                }
+            });
+            printView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+        });
+    }
+
+    /** 拉起系统打印对话框；对话框关闭后按打印任务状态回报：已提交 → ok，取消 → cancelled，失败 → error。 */
+    private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate) {
+        PrintManager manager = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
+        if (manager == null) {
+            resolveError(call, "此设备不支持打印");
+            return;
+        }
+        AtomicBoolean settled = new AtomicBoolean(false);
+        final PrintJob[] job = new PrintJob[1];
+        PrintDocumentAdapter adapter = new PrintDocumentAdapter() {
+            @Override
+            public void onStart() {
+                delegate.onStart();
+            }
+
+            @Override
+            public void onLayout(PrintAttributes oldAttributes, PrintAttributes newAttributes, CancellationSignal cancellationSignal, LayoutResultCallback callback, Bundle extras) {
+                delegate.onLayout(oldAttributes, newAttributes, cancellationSignal, callback, extras);
+            }
+
+            @Override
+            public void onWrite(PageRange[] pages, ParcelFileDescriptor destination, CancellationSignal cancellationSignal, WriteResultCallback callback) {
+                delegate.onWrite(pages, destination, cancellationSignal, callback);
+            }
+
+            @Override
+            public void onFinish() {
+                delegate.onFinish();
+                main.postDelayed(() -> {
+                    printWebView = null;
+                    if (!settled.compareAndSet(false, true)) return;
+                    PrintJob printJob = job[0];
+                    if (printJob == null || printJob.isCancelled()) {
+                        resolveError(call, "cancelled");
+                    } else if (printJob.isFailed()) {
+                        resolveError(call, "打印失败，请检查打印机");
+                    } else {
+                        resolveOk(call);
+                    }
+                }, 300);
+            }
+        };
+        try {
+            PrintAttributes attributes = new PrintAttributes.Builder().build();
+            job[0] = manager.print(jobName, adapter, attributes);
+        } catch (Exception e) {
+            if (settled.compareAndSet(false, true)) resolveError(call, "无法打开系统打印：" + e.getMessage());
+        }
+    }
+
+    /** 直接把服务器生成的矢量 PDF 交给打印服务。 */
+    private static final class PdfBytesAdapter extends PrintDocumentAdapter {
+        private final byte[] data;
+        private final String name;
+
+        PdfBytesAdapter(byte[] data, String name) {
+            this.data = data;
+            this.name = name;
+        }
+
+        @Override
+        public void onLayout(PrintAttributes oldAttributes, PrintAttributes newAttributes, CancellationSignal cancellationSignal, LayoutResultCallback callback, Bundle extras) {
+            if (cancellationSignal.isCanceled()) {
+                callback.onLayoutCancelled();
+                return;
+            }
+            PrintDocumentInfo info = new PrintDocumentInfo.Builder(safeFilename(name, "pdf"))
+                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                .build();
+            callback.onLayoutFinished(info, true);
+        }
+
+        @Override
+        public void onWrite(PageRange[] pages, ParcelFileDescriptor destination, CancellationSignal cancellationSignal, WriteResultCallback callback) {
+            try (OutputStream out = new FileOutputStream(destination.getFileDescriptor())) {
+                out.write(data);
+                callback.onWriteFinished(new PageRange[] { PageRange.ALL_PAGES });
+            } catch (Exception e) {
+                callback.onWriteFailed(e.getMessage());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 工具
+
+    /** 仅 App 内置的服务器设置页（https://localhost/ 或 /index.html）且处于设置流程时，才可测试或修改服务器地址。 */
+    private void requireLocalPage(PluginCall call, Runnable action) {
+        main.post(() -> {
+            String path = currentLocalPath();
+            boolean onSetupPage = path != null && (path.equals("/") || path.isEmpty() || path.equals("/index.html"));
+            boolean setupFlow = ServerStore.canConfigureServerAddress(getContext());
+            if (!onSetupPage || !setupFlow) {
+                Logger.info("JHNative", "rejected server settings call (setupPage=" + onSetupPage + ", setupFlow=" + setupFlow + ")");
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("code", "SERVER_SETTINGS_PAGE_REQUIRED");
+                result.put("error", "服务器设置页状态已失效，请从 App 内重新打开设置页后再试");
+                call.resolve(result);
+                return;
+            }
+            action.run();
+        });
+    }
+
+    /** 敏感原生桥只供 App 内置业务界面（https://localhost/erp/…）使用。 */
+    private void requireBundledPage(PluginCall call, Runnable action) {
+        main.post(() -> {
+            String path = currentLocalPath();
+            if (path == null || !(path.equals("/erp") || path.startsWith("/erp/"))) {
+                resolveError(call, "仅 App 内置界面可调用此功能");
+                return;
+            }
+            action.run();
+        });
+    }
+
+    /** 当前 WebView 页面若是 App 内置 https://localhost 页面，返回其路径；否则 null。 */
+    private String currentLocalPath() {
+        WebView webView = getBridge() == null ? null : getBridge().getWebView();
+        String url = webView == null ? null : webView.getUrl();
+        if (url == null) return null;
+        Uri uri = Uri.parse(url);
+        if (!"https".equals(uri.getScheme()) || !"localhost".equalsIgnoreCase(uri.getHost()) || uri.getPort() != -1) return null;
+        String path = uri.getPath();
+        return path == null ? "" : path;
+    }
+
+    private void loadLocal(String url) {
+        WebView webView = getBridge() == null ? null : getBridge().getWebView();
+        if (webView != null) webView.loadUrl(url);
+    }
+
+    private byte[] decodeFile(PluginCall call) {
+        String base64 = call.getString("base64");
+        byte[] data;
+        try {
+            data = base64 == null ? null : Base64.decode(base64, Base64.DEFAULT);
+        } catch (IllegalArgumentException e) {
+            data = null;
+        }
+        if (data == null || data.length == 0) {
+            resolveError(call, "文件内容为空或格式错误");
+            return null;
+        }
+        if (data.length > MAX_FILE_BYTES) {
+            resolveError(call, "文件过大（超过 50MB）");
+            return null;
+        }
+        return data;
+    }
+
+    private static void resolveOk(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        call.resolve(result);
+    }
+
+    private static void resolveError(PluginCall call, String message) {
+        JSObject result = new JSObject();
+        result.put("ok", false);
+        result.put("error", message);
+        call.resolve(result);
+    }
+
+    private static String nz(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String optString(JSObject data, String key) {
+        Object value = data.opt(key);
+        return value == null || value == JSONObject.NULL ? null : String.valueOf(value);
+    }
+
+    private static String readAll(InputStream in, int limit) throws Exception {
+        try (InputStream input = in; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int n;
+            while ((n = input.read(buffer)) > 0 && out.size() < limit) out.write(buffer, 0, n);
+            return out.toString("UTF-8");
+        }
+    }
+
+    static String appVersion(Context context) {
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            return info.versionName == null ? "0" : info.versionName;
+        } catch (Exception e) {
+            return "0";
+        }
+    }
+
+    static long appBuild(Context context) {
+        try {
+            PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    static String extensionFor(String mimeType) {
+        switch (mimeType == null ? "" : mimeType.toLowerCase(Locale.ROOT)) {
+            case "application/pdf":
+                return "pdf";
+            case "image/png":
+                return "png";
+            case "image/jpeg":
+                return "jpg";
+            case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+                return "xlsx";
+            case "application/json":
+                return "json";
+            default:
+                return "bin";
+        }
+    }
+
+    static String safeFilename(String name, String fallbackExtension) {
+        String cleaned = (name == null ? "" : name).replaceAll("[/\\\\:*?\"<>|\\p{Cntrl}]", "_").trim();
+        if (cleaned.isEmpty() || cleaned.startsWith(".")) cleaned = "单据" + cleaned;
+        if (cleaned.length() > 120) cleaned = cleaned.substring(0, 120);
+        if (!"bin".equals(fallbackExtension) && !cleaned.toLowerCase(Locale.ROOT).endsWith("." + fallbackExtension)) {
+            cleaned += "." + fallbackExtension;
+        }
+        return cleaned;
+    }
+
+    static String describe(Exception e) {
+        if (e instanceof SSLException) return "HTTPS 证书无效或不受信任（自签名证书需先在手机「设置 → 安全 → 加密与凭据」中安装 CA 证书）";
+        if (e instanceof SocketTimeoutException) return "连接超时，请检查地址、端口和网络";
+        if (e instanceof UnknownHostException) return "找不到该域名（或手机未联网）";
+        if (e instanceof ConnectException) return "无法连接到服务器（端口未开放或服务未启动）";
+        String message = e.getMessage();
+        if (message != null && message.toLowerCase(Locale.ROOT).contains("cleartext")) return "系统不允许明文 http 连接该地址，请改用 https://";
+        return message == null ? "连接失败" : message;
+    }
+}

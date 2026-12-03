@@ -1,17 +1,20 @@
 {
   "name": "jh-erp-mobile",
-  "version": "2.1.14",
+  "version": "2.1.15",
   "private": true,
-  "description": "嘉恒进销存 移动客户端（Capacitor 壳，连接自建服务器；当前交付 iOS，Android 预留）",
+  "description": "嘉恒进销存 移动客户端（Capacitor 壳，连接自建服务器；iOS / iPadOS 与 Android）",
   "scripts": {
     "build:ui": "node scripts/build-mobile-ui.mjs",
     "dev:ui": "vite --config app/vite.config.ts",
     "typecheck:ui": "tsc -p app/tsconfig.json",
     "sync:ios": "cap sync ios",
     "open:ios": "cap open ios",
+    "sync:android": "cap sync android",
+    "open:android": "cap open android",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "^9.0.0",
     "@capacitor/app": "^9.0.2",
     "@capacitor/barcode-scanner": "^4.0.0",
     "@capacitor/core": "^9.0.0",

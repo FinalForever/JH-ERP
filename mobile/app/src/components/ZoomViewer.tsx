@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon.tsx';
+import { useBackClose } from '../lib/back-button.ts';
 
 /**
  * 全屏预览：双指捏合缩放（1–5 倍，以手指中心为焦点），放大后单指拖动（原生滚动），双击在 1 倍与 2.5 倍间切换。
  * App 视口禁用了系统缩放（user-scalable=no），这里用容器宽度缩放 + 原生滚动实现，不依赖页面缩放。
  */
 export function ZoomViewer({ images, title, onClose }: { images: string[]; title?: string; onClose: () => void }) {
+  useBackClose(onClose);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   const scaleRef = useRef(1);

@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor: https://localhost; script-src 'self' capacitor: https://localhost; style-src 'self' capacitor: https://localhost; connect-src 'none'" />
+  <!-- Android：Capacitor 原生桥之后加载 window.erpMobile（iOS 已由 WKUserScript 注入，重复加载时自动跳过） -->
+  <script src="/erp-mobile-bridge.js"></script>
   <title>无法连接服务器</title>
   <link rel="stylesheet" href="/setup.css" />
 </head>

@@ -6,6 +6,8 @@
   <meta name="format-detection" content="telephone=no" />
   <meta name="theme-color" content="#d8ecff" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' capacitor: https://localhost; script-src 'self' capacitor: https://localhost; style-src 'self' 'unsafe-inline' capacitor: https://localhost; img-src 'self' data: blob: capacitor: https://localhost; font-src 'self' data:; connect-src 'self' https: http: blob: data: capacitor:; object-src 'none'; base-uri 'none'; frame-src 'none'" />
+  <!-- Android：Capacitor 原生桥之后加载 window.erpMobile（iOS 已由 WKUserScript 注入，重复加载时自动跳过） -->
+  <script src="/erp-mobile-bridge.js"></script>
   <title>嘉恒进销存</title>
 </head>
 <body>

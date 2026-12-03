@@ -5,6 +5,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { describeError } from '../lib/api.ts';
 import { bridge } from '../lib/bridge.ts';
 import { scanCamera } from '../lib/scan.ts';
+import { useBackClose } from '../lib/back-button.ts';
 
 export function Page({
   title, back = true, backFallback, backIcon = 'back', onBack, right, children, footer, header, plain, tabbar, className,
@@ -166,6 +167,7 @@ export function SearchBar({ value, onChange, onSubmit, onScan, placeholder, righ
 }
 
 export function Sheet({ title, onClose, children, footer, full }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; full?: boolean }) {
+  useBackClose(onClose);
   useEffect(() => {
     const previous = document.body.style.overflow;
     document.body.style.overflow = 'hidden';

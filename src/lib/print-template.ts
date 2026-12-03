@@ -43,8 +43,14 @@ export interface PrintElement {
   showUpperTotal?: boolean;
   showSubtotalQty?: boolean;
   showAllBorders?: boolean;
+  /** 固定行数：每页固定 fixedRows 行，不足补空行，表格保持设计高度 */
   fixedRowsEnabled?: boolean;
   fixedRows?: number;
+  /**
+   * 固定行高：每行严格使用 rowHeightMm，文字不换行、不自动撑高。
+   * v2.1.14 及更早模板只有合并选项「固定行数和行高」(fixedRowsEnabled)；缺省时按 fixedRowsEnabled 迁移（见 normalizeTableElementFlags）。
+   */
+  fixedRowHeight?: boolean;
   rowHeightMm?: number;
 }
 
@@ -112,9 +118,36 @@ export function exactPaperHeightMm(paperType: string | null | undefined, heightM
   return h;
 }
 
+/** 表格是否「固定行数」（每页固定行数、补空行、表格保持设计高度） */
+export function isTableRowsFixed(el: Pick<PrintElement, 'fixedRowsEnabled' | 'fixedRows'> | null | undefined): boolean {
+  return Boolean(el && el.fixedRowsEnabled && Number(el.fixedRows) > 0);
+}
+
+/** 表格是否「固定行高」（每行严格 rowHeightMm、不换行）；旧模板缺省时沿用合并选项 fixedRowsEnabled */
+export function isTableRowHeightFixed(el: Pick<PrintElement, 'fixedRowsEnabled' | 'fixedRowHeight'> | null | undefined): boolean {
+  if (!el) return true;
+  return typeof el.fixedRowHeight === 'boolean' ? el.fixedRowHeight : Boolean(el.fixedRowsEnabled);
+}
+
+/** 旧模板迁移：v2.1.14 的合并选项「固定行数和行高」拆成「固定行数」+「固定行高」两个独立选项 */
+export function normalizeTableElementFlags(el: PrintElement): PrintElement {
+  if (el.type !== 'table' || typeof el.fixedRowHeight === 'boolean') return el;
+  return { ...el, fixedRowHeight: Boolean(el.fixedRowsEnabled) };
+}
+
+/**
+ * 读取模板时统一归一化：针式纸精确页高 + 表格「固定行数 / 固定行高」旧合并选项迁移。
+ * 未变化时返回原对象。
+ */
 export function withExactPaperSize<T extends { paperType?: string | null; heightMm: number }>(tpl: T): T {
   const heightMm = exactPaperHeightMm(tpl.paperType, Number(tpl.heightMm));
-  return heightMm === Number(tpl.heightMm) ? tpl : { ...tpl, heightMm };
+  let next: T = heightMm === Number(tpl.heightMm) ? tpl : { ...tpl, heightMm };
+  const layout = (tpl as { layoutJson?: PrintLayoutJson | null }).layoutJson;
+  const elements = layout && Array.isArray(layout.elements) ? layout.elements : null;
+  if (elements && elements.some((el) => el && el.type === 'table' && typeof el.fixedRowHeight !== 'boolean')) {
+    next = { ...next, layoutJson: { ...layout, elements: elements.map((el) => normalizeTableElementFlags(el)) } };
+  }
+  return next;
 }
 
 export const DEFAULT_TABLE_COLUMNS: TableColumnConfig[] = [
@@ -160,6 +193,7 @@ export function createHalfPaperSalesLayout(): PrintLayoutJson {
         fontSize: 8.5,
         rowHeightMm: 6,
         fixedRowsEnabled: true,
+        fixedRowHeight: true,
         fixedRows: 6,
         showPageSubtotal: true,
         showTotalRow: true,
@@ -197,6 +231,7 @@ export function createA4SalesLayout(): PrintLayoutJson {
         fontSize: 9,
         rowHeightMm: 7.5,
         fixedRowsEnabled: false,
+        fixedRowHeight: false,
         fixedRows: 12,
         showPageSubtotal: true,
         showTotalRow: true,
@@ -248,6 +283,7 @@ export function createHalfPaperQuoteLayout(): PrintLayoutJson {
         fontSize: 8.5,
         rowHeightMm: 6,
         fixedRowsEnabled: true,
+        fixedRowHeight: true,
         fixedRows: 6,
         showPageSubtotal: true,
         showTotalRow: true,
@@ -285,6 +321,7 @@ export function createA4QuoteLayout(): PrintLayoutJson {
         fontSize: 9,
         rowHeightMm: 7.5,
         fixedRowsEnabled: false,
+        fixedRowHeight: false,
         fixedRows: 12,
         showPageSubtotal: true,
         showTotalRow: true,
@@ -322,6 +359,7 @@ export function createHalfPaperPurchaseLayout(): PrintLayoutJson {
         fontSize: 8.5,
         rowHeightMm: 6,
         fixedRowsEnabled: true,
+        fixedRowHeight: true,
         fixedRows: 6,
         showPageSubtotal: true,
         showTotalRow: true,
@@ -383,6 +421,7 @@ export function createA4CustomerStatementLayout(): PrintLayoutJson {
         fontSize: 9,
         rowHeightMm: 7.5,
         fixedRowsEnabled: false,
+        fixedRowHeight: false,
         fixedRows: 12,
         showPageSubtotal: true,
         showTotalRow: true,
@@ -414,6 +453,7 @@ export function createProductLabelLayout(): PrintLayoutJson {
         fontSize: 8,
         rowHeightMm: 6.5,
         fixedRowsEnabled: true,
+        fixedRowHeight: true,
         fixedRows: 2,
         showPageSubtotal: false,
         showTotalRow: false,
@@ -665,8 +705,8 @@ export function shouldMoveDynamicPrintFooterElement(element: PrintElement, fixed
 
 /** 非固定行数（动态表格）模式下，表格下方随动元素与上方内容之间保留的最大间距（mm） */
 export const DYNAMIC_ATTACH_GAP_MM = 8;
-/** 动态分页时为边框/舍入预留的安全余量 */
-const DYNAMIC_FIT_SLACK_MM = 0.6;
+/** 动态分页的浮点舍入容差（mm）：可用高度恰好等于 n 行时仍放下 n 行 */
+const DYNAMIC_FIT_EPSILON_MM = 0.01;
 const PAGE_NUMBER_RE = /\{\{page_(?:no|total)\}\}/;
 
 /** 页码/页数元素，以及位于页脚分隔线以下（页脚区）的元素：固定在页面底部，不随表格移动 */
@@ -695,7 +735,7 @@ export interface DynamicFooterLayout {
 }
 
 /**
- * 动态表格（不勾选「固定行数和行高」）的表格下方元素排版：
+ * 动态表格（不勾选「固定行数」）的表格下方元素排版：
  * - 页码 / 页脚区（页脚分隔线以下）元素固定在页面底部不动；
  * - 其余表格下方元素（结算、备注、签收人等）按从上到下的顺序紧随表格流动：随表格实际高度上下移动，
  *   与上方内容的间距保持设计值，但超过 DYNAMIC_ATTACH_GAP_MM 的空白压缩为该值（避免备注/签收被「钉」在页面底部）。
@@ -755,24 +795,37 @@ export function dynamicContentLimitMm(
   return limit;
 }
 
-/** 动态表格每页最多可放的商品行数（按实际可用高度计算，至少 1 行） */
-export function dynamicRowsCapacity(
+/** 动态表格下方内容在表格为 0 行时的最低底边（mm）；表格每增加 1mm，下方随动内容整体下移 1mm（线性） */
+function dynamicBaseContentBottomMm(
+  template: PrintTemplateRecord,
+  tableEl: PrintElement,
+  footerElements: PrintElement[]
+): number {
+  return computeDynamicFooterLayout(template, tableEl, footerElements, expectedPrintTableHeightMm(tableEl, 0)).contentBottomMm;
+}
+
+/** 动态表格中商品行可用的总高度（mm）：纸张可用底边 − 表头/小计/合计与表格下方随动内容 */
+export function dynamicRowsAvailableMm(
   template: PrintTemplateRecord,
   tableEl: PrintElement,
   footerElements: PrintElement[]
 ): number {
   const limit = dynamicContentLimitMm(template, tableEl, footerElements);
-  let best = 0;
-  for (let n = 1; n <= 1000; n++) {
-    const h = expectedPrintTableHeightMm(tableEl, n) + DYNAMIC_FIT_SLACK_MM;
-    const { contentBottomMm } = computeDynamicFooterLayout(template, tableEl, footerElements, h);
-    if (contentBottomMm > limit + 0.01) break;
-    best = n;
-  }
-  return Math.max(1, best);
+  return Math.round((limit - dynamicBaseContentBottomMm(template, tableEl, footerElements)) * 1000) / 1000;
 }
 
-/** 动态表格分页：非末页尽量排满，末页需容纳表格下方的结算/备注/签收等内容；不会产生空白末页 */
+/** 动态表格每页最多可放的商品行数（固定行高：可用高度 ÷ 行高，向下取整；至少 1 行） */
+export function dynamicRowsCapacity(
+  template: PrintTemplateRecord,
+  tableEl: PrintElement,
+  footerElements: PrintElement[]
+): number {
+  const rowH = Math.max(4.5, Number(tableEl.rowHeightMm) || 6.5);
+  const available = dynamicRowsAvailableMm(template, tableEl, footerElements);
+  return Math.max(1, Math.floor((available + DYNAMIC_FIT_EPSILON_MM) / rowH));
+}
+
+/** 动态表格分页（等高行）：非末页尽量排满，末页需容纳表格下方的结算/备注/签收等内容；不会产生空白末页 */
 export function splitDynamicRows(total: number, nonLastCapacity: number, lastCapacity: number): number[] {
   if (total <= 0) return [0];
   const nonLast = Math.max(1, Math.floor(nonLastCapacity));
@@ -789,15 +842,66 @@ export function splitDynamicRows(total: number, nonLastCapacity: number, lastCap
 }
 
 /**
+ * 按每行实际高度分页（不固定行高时行高由渲染器实测）：
+ * 非末页在可用高度内尽量排满（至少 1 行，并为末页至少留 1 行），末页需在可用高度内容纳剩余全部行。
+ * 行高全部相同时与 splitDynamicRows(total, floor(nonLast/行高), floor(last/行高)) 结果一致。
+ */
+export function splitDynamicRowsByHeight(rowHeightsMm: number[], nonLastAvailableMm: number, lastAvailableMm: number): number[] {
+  const n = rowHeightsMm.length;
+  if (n === 0) return [0];
+  const sizes: number[] = [];
+  let i = 0;
+  while (i < n) {
+    let rest = 0;
+    for (let j = i; j < n; j++) rest += rowHeightsMm[j];
+    if (rest <= lastAvailableMm + DYNAMIC_FIT_EPSILON_MM || n - i === 1) {
+      sizes.push(n - i);
+      break;
+    }
+    let take = 0;
+    let used = 0;
+    while (i + take < n - 1 && used + rowHeightsMm[i + take] <= nonLastAvailableMm + DYNAMIC_FIT_EPSILON_MM) {
+      used += rowHeightsMm[i + take];
+      take += 1;
+    }
+    take = Math.max(1, take);
+    sizes.push(take);
+    i += take;
+  }
+  return sizes;
+}
+
+export interface PaginateOptions {
+  /**
+   * 不固定行高时，渲染器实测的每个商品行高度（mm，按 items 下标）；缺省或固定行高时按 rowHeightMm 计算。
+   */
+  measuredRowHeightsMm?: Array<number | null | undefined>;
+}
+
+/** 每个商品行用于分页的高度（mm）：固定行高 = 行高；否则取实测值（不小于行高） */
+export function dynamicRowHeightsMm(tableEl: PrintElement, count: number, measured?: Array<number | null | undefined>): number[] {
+  const rowH = Math.max(4.5, Number(tableEl.rowHeightMm) || 6.5);
+  const fixedHeight = isTableRowHeightFixed(tableEl);
+  return Array.from({ length: count }, (_, i) => {
+    const m = measured?.[i];
+    // 未换行的行实测值只比行高多出边框/舍入（< 0.1mm），按行高计，保证与固定行高的整除结果一致
+    return !fixedHeight && typeof m === 'number' && Number.isFinite(m) && m > rowH + 0.1 ? Math.round(m * 1000) / 1000 : rowH;
+  });
+}
+
+/**
  * 精确毫米级自动分页引擎
- * - 勾选「固定行数和行高」：每页固定行数，不足补空行（原行为不变）；
- * - 不勾选：表格随商品行数伸缩，按纸张实际剩余高度计算每页行数，表格下方内容紧随表格，排满才分页。
+ * - 勾选「固定行数」：每页固定行数，不足补空行，表格保持设计高度（原行为不变）；
+ * - 不勾选：表格随商品行数伸缩，表格下方内容紧随表格，排满才分页：
+ *   · 同时勾选「固定行高」：每页行数 = 可用高度 ÷ 行高；
+ *   · 不固定行高：文字可换行撑高，按渲染器实测的每行高度累计分页（options.measuredRowHeightsMm）。
  */
 export function paginatePrintTemplate(
   template: PrintTemplateRecord,
-  items: PrintRenderContext['items']
+  items: PrintRenderContext['items'],
+  options: PaginateOptions = {}
 ): PaginatedSheet[] {
-  const elements = template.layoutJson?.elements || [];
+  const elements = (template.layoutJson?.elements || []).map((el) => normalizeTableElementFlags(el));
   const tableEl = elements.find((e) => e.type === 'table') || null;
 
   if (!tableEl) {
@@ -821,25 +925,29 @@ export function paginatePrintTemplate(
   const footerElements = elements.filter((e) => e.id !== tableEl.id && e.y >= tableEl.y);
   const pageFooterOnly = footerElements.filter((e) => PAGE_NUMBER_RE.test(e.text || ''));
   const nonLastFooter = template.repeatFooter ? footerElements : pageFooterOnly;
-  const fixedMode = Boolean(tableEl.fixedRowsEnabled && tableEl.fixedRows && tableEl.fixedRows > 0);
+  const fixedMode = isTableRowsFixed(tableEl);
 
   const chunks: Array<PrintRenderContext['items']> = [];
   let rowsPerPage = 0;
+  const rowHeights = fixedMode ? [] : dynamicRowHeightsMm(tableEl, items.length, options.measuredRowHeightsMm);
   if (fixedMode) {
     rowsPerPage = Math.max(1, Math.floor(Number(tableEl.fixedRows)));
     if (items.length === 0) chunks.push([]);
     for (let i = 0; i < items.length; i += rowsPerPage) chunks.push(items.slice(i, i + rowsPerPage));
   } else {
-    const lastCap = dynamicRowsCapacity(template, tableEl, footerElements);
-    const nonLastCap = dynamicRowsCapacity(template, tableEl, nonLastFooter);
+    // 固定行高：每页行数 = 可用高度 ÷ 行高（精确整除）；不固定行高：按实测行高累计排版
+    const lastAvail = dynamicRowsAvailableMm(template, tableEl, footerElements);
+    const nonLastAvail = dynamicRowsAvailableMm(template, tableEl, nonLastFooter);
     let cursor = 0;
-    for (const size of splitDynamicRows(items.length, nonLastCap, lastCap)) {
+    for (const size of splitDynamicRowsByHeight(rowHeights, nonLastAvail, lastAvail)) {
       chunks.push(items.slice(cursor, cursor + size));
       cursor += size;
     }
   }
 
   const totalPages = chunks.length;
+  const chunkStarts: number[] = [];
+  chunks.reduce((start, chunk) => { chunkStarts.push(start); return start + chunk.length; }, 0);
   return chunks.map((chunk, idx) => {
     const pageNo = idx + 1;
     const isFirst = pageNo === 1;
@@ -856,7 +964,10 @@ export function paginatePrintTemplate(
       headerElements: isFirst || template.repeatHeader ? headerElements : [],
       tableElement: tableEl,
       footerElements: isLast ? footerElements : nonLastFooter,
-      expectedTableHeightMm: expectedPrintTableHeightMm(tableEl, chunk.length + emptyPadCount),
+      expectedTableHeightMm: fixedMode
+        ? expectedPrintTableHeightMm(tableEl, chunk.length + emptyPadCount)
+        : Math.round((expectedPrintTableHeightMm(tableEl, 0)
+          + rowHeights.slice(chunkStarts[idx], chunkStarts[idx] + chunk.length).reduce((a, b) => a + b, 0)) * 100) / 100,
     };
   });
 }
@@ -930,4 +1041,69 @@ export function ensureAllTableColumns(
     }
   }
   return merged;
+}
+
+/** 模板编辑器中动态表格预览的商品行数：1 行示例 + 1 行空白 */
+export const EDITOR_DYNAMIC_PREVIEW_ROWS = 2;
+
+/** 编辑器中表格元素应显示的高度（mm）：动态表格 = 表头 + 2 行预览 + 本页小计 + 合计（与实际渲染一致）；固定行数保持设计高度 */
+export function editorTableHeightMm(tableEl: PrintElement): number {
+  if (isTableRowsFixed(tableEl)) return tableEl.h;
+  return expectedPrintTableHeightMm(tableEl, EDITOR_DYNAMIC_PREVIEW_ROWS);
+}
+
+/**
+ * 模板编辑器「所见即所打」排版（不勾选「固定行数」时）：
+ * 表格框收缩为实际渲染高度（表头 + 示例行 + 空白行 + 本页小计 + 合计），
+ * 表格下方的结算 / 备注 / 签收人等随动内容按与打印相同的动态贴附规则（computeDynamicFooterLayout）紧随表格；
+ * 页码与页脚区元素不动。固定行数或没有表格时原样返回。结果是不动点：再次调用不再变化。
+ */
+export function syncDynamicTableLayout(
+  template: Pick<PrintTemplateRecord, 'heightMm' | 'footerHeightMm'>,
+  elements: PrintElement[]
+): PrintElement[] {
+  const tableIdx = elements.findIndex((e) => e.type === 'table');
+  if (tableIdx < 0) return elements;
+  const original = normalizeTableElementFlags(elements[tableIdx]);
+  if (isTableRowsFixed(original)) return elements;
+  let current = elements;
+  for (let pass = 0; pass < 6; pass++) {
+    const tableEl = current[tableIdx];
+    const targetH = editorTableHeightMm(tableEl);
+    const footer = current.filter((e) => e.id !== tableEl.id && e.y >= tableEl.y);
+    const { offsets } = computeDynamicFooterLayout(template, tableEl, footer, targetH);
+    const tableChanged = Math.abs(tableEl.h - targetH) > 0.005;
+    const moved = Object.entries(offsets).some(([, d]) => Math.abs(d) > 0.005);
+    if (!tableChanged && !moved) break;
+    current = current.map((e) => {
+      if (e.id === tableEl.id) return { ...e, h: targetH };
+      const d = offsets[e.id];
+      return d ? { ...e, y: Math.round(Math.max(0, e.y + d) * 100) / 100 } : e;
+    });
+  }
+  return current;
+}
+
+/**
+ * 切换为「固定行数」时：表格框恢复为容纳每页行数所需高度（表头 + n 行 + 小计 + 合计），
+ * 表格下方元素整体下移相同距离，避免与表格重叠。
+ */
+export function expandTableForFixedRows(
+  template: Pick<PrintTemplateRecord, 'heightMm' | 'footerHeightMm'>,
+  elements: PrintElement[],
+  fixedRows: number
+): PrintElement[] {
+  const tableEl = elements.find((e) => e.type === 'table');
+  if (!tableEl) return elements;
+  const targetH = expectedPrintTableHeightMm(tableEl, Math.max(1, Math.floor(fixedRows)));
+  const delta = Math.round((targetH - tableEl.h) * 100) / 100;
+  if (delta <= 0.005) return elements;
+  const bottom = tableEl.y + tableEl.h;
+  return elements.map((e) => {
+    if (e.id === tableEl.id) return { ...e, h: targetH };
+    if (e.y >= bottom - 0.01 && !isFixedPrintFooterElement(e, template)) {
+      return { ...e, y: Math.round(Math.min(Number(template.heightMm) - e.h, e.y + delta) * 100) / 100 };
+    }
+    return e;
+  });
 }

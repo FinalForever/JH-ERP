@@ -84,7 +84,7 @@ test('动态表格：默认二等分模板 (表格框 54mm) 1 行 / 6 行 1 页�
   assert.equal(expectedPrintTableHeightMm(table, 6), 6 * (6 + 3)); // 表头 + 6 行 + 小计 + 合计
 });
 
-test('固定行数和行高：保持原行为（每页固定行数，不足补空行）', () => {
+test('固定行数（旧合并选项）：保持原行为（每页固定行数，不足补空行）', () => {
   const tpl = halfSalesTemplate((_, el) => { el.el_table.fixedRowsEnabled = true; el.el_table.fixedRows = 6; });
   const sheets = paginatePrintTemplate(tpl, items(13));
   assert.deepEqual(sheets.map((s) => [s.items.length, s.emptyPadCount]), [[6, 0], [6, 0], [1, 5]]);
@@ -98,11 +98,12 @@ test('splitDynamicRows：非末页排满、末页至少 1 行、不产生空白�
   assert.deepEqual(splitDynamicRows(10, 12, 7), [9, 1]);
 });
 
-test('模板编辑器：选项名称为「固定行数和行高」并说明动态模式', () => {
+test('模板编辑器：动态模式说明（v2.1.15 起「固定行数」「固定行高」拆为两个选项）', () => {
   const editor = read('../../src/components/print/PrintTemplateEditor.tsx');
-  assert.match(editor, /<span>固定行数和行高<\/span>/);
+  assert.match(editor, /<span>固定行数<\/span>/);
+  assert.match(editor, /<span>固定行高<\/span>/);
   assert.match(editor, /表格下方的结算、备注、签收等内容紧随表格下移，排满一页才分页/);
-  assert.doesNotMatch(editor, /固定每页行数（不足补空行）/);
+  assert.doesNotMatch(editor, /<span>固定行数和行高<\/span>/);
 });
 
 // ---------------------------------------------------------------- 纸张精确尺寸

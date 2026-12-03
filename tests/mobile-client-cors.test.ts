@@ -64,3 +64,42 @@ test('server mobile identity matches the version the bundled iOS App actually se
   assert.equal(MOBILE_IOS_CLIENT_ID, `jh-mobile-ios/${mobilePkg.version}`);
   assert.equal(capConfig.ios?.appendUserAgent, MOBILE_IOS_USER_AGENT_MARKER);
 });
+
+test('Android App: https://localhost origin + jh-mobile-android client + Android UA marker are trusted; platform pieces cannot be mixed', async () => {
+  const mod = await import('../src/lib/mobile-client');
+  const android = () => new Headers({
+    origin: mod.MOBILE_ANDROID_ORIGIN,
+    'x-jh-client': mod.MOBILE_ANDROID_CLIENT_ID,
+    'user-agent': `Mozilla/5.0 (Linux; Android 14; wv) Chrome/130.0 Mobile Safari/537.36 ${mod.MOBILE_ANDROID_USER_AGENT_MARKER}`,
+  });
+  assert.equal(mod.MOBILE_ANDROID_ORIGIN, 'https://localhost');
+  assert.equal(mod.trustedMobileClient(android())?.platform, 'android');
+  assert.equal(mod.isTrustedMobileRequest(android()), true);
+  // iOS 客户端标识配 Android Origin、Android 标识配 iOS Origin 均拒绝
+  const mixed1 = android(); mixed1.set('x-jh-client', MOBILE_IOS_CLIENT_ID);
+  assert.equal(mod.isTrustedMobileRequest(mixed1), false);
+  const mixed2 = android(); mixed2.set('origin', MOBILE_APP_ORIGIN);
+  assert.equal(mod.isTrustedMobileRequest(mixed2), false);
+  const wrongVersion = android(); wrongVersion.set('x-jh-client', 'jh-mobile-android/0.0.0');
+  assert.equal(mod.isTrustedMobileRequest(wrongVersion), false);
+  // 预检：返回对应平台 Origin
+  const pre = new Headers({
+    origin: 'https://localhost',
+    'user-agent': `Mozilla/5.0 ${mod.MOBILE_ANDROID_USER_AGENT_MARKER}`,
+    'access-control-request-method': 'POST',
+    'access-control-request-headers': 'authorization, content-type, x-jh-client',
+  });
+  assert.equal(mod.trustedMobilePreflightClient(pre)?.origin, 'https://localhost');
+  pre.set('user-agent', `Mozilla/5.0 ${MOBILE_IOS_USER_AGENT_MARKER}`);
+  assert.equal(mod.trustedMobilePreflightClient(pre), null, 'iOS UA 不能借 Android Origin 通过预检');
+  assert.equal(mod.isMobileClientId(mod.MOBILE_ANDROID_CLIENT_ID), true);
+  assert.equal(mod.isMobileClientId('jh-mobile-android/0.0.0'), false);
+});
+
+test('proxy echoes the matched platform origin for CORS (not a fixed iOS origin)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const proxy = readFileSync('src/proxy.ts', 'utf8');
+  assert.match(proxy, /Access-Control-Allow-Origin', mobileClient\.origin/);
+  assert.match(proxy, /Access-Control-Allow-Origin', preflightClient\.origin/);
+  assert.doesNotMatch(proxy, /Access-Control-Allow-Origin', MOBILE_APP_ORIGIN/);
+});

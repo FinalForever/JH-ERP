@@ -32,7 +32,7 @@ test('mobile bridge captures server token field names and renewed system-init re
   assert.match(bridge, /data\.mobileElevatedToken/);
   assert.match(bridge, /data\.mobileSystemInitToken/);
   assert.match(bridge, /response\.headers\.get\('X-JH-System-Init-Token'\)/);
-  assert.match(proxy, /isTrustedMobilePreflight\(request\.headers\)/);
+  assert.match(proxy, /trustedMobilePreflightClient\(request\.headers\)/);
   assert.match(proxy, /if \(!mobileTrusted && !isMutationOriginAllowed/);
   assert.match(proxy, /Access-Control-Expose-Headers', 'X-JH-System-Init-Token, Content-Disposition'/);
 });

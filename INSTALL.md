@@ -9,8 +9,8 @@
 1. **确认环境**：Linux (x86_64 / ARM64)，已安装 Docker 20.10+（推荐同时安装 Docker Compose v2）。
 2. **解压源码并创建挂载目录**：
    ```bash
-   unzip JH-ERP-v2.1.14.zip -d JH-ERP-v2.1.14
-   cd JH-ERP-v2.1.14
+   unzip JH-ERP-v2.1.15.zip -d JH-ERP-v2.1.15
+   cd JH-ERP-v2.1.15
 
    # 创建持久化数据目录
    mkdir -p data/pg18 uploads backups restore-uploads tenant-backups geoip
@@ -27,13 +27,17 @@
    curl -fL https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb -o geoip/ip2region_v4.xdb
    curl -fL https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb -o geoip/ip2region_v6.xdb
    ```
+   **v2.1.15 起也支持 MaxMind GeoLite2-City.mmdb**（可与 ip2region 同时存在）：从 [P3TERX/GeoLite.mmdb Releases](https://github.com/P3TERX/GeoLite.mmdb/releases) 下载 `GeoLite2-City.mmdb`，同样放到项目根目录 `geoip/`（容器内 `/app/geoip/GeoLite2-City.mmdb`），或运行仓库自带脚本 `sh scripts/download-geolite2.sh`（默认下载到 `./geoip/`）。两种库都存在时优先使用 GeoLite2（地点名优先取简体中文 `zh-CN`，没有时用英文）；GeoLite2 无匹配、只有国家级结果（中国大陆 IP 常见）或文件损坏时，自动回退 ip2region。两者都缺失时只显示“未定位”，不影响登录。文件不在 `geoip/` 目录时，可用环境变量 `GEOLITE2_CITY_DB` 指定容器内完整路径（并自行挂载该文件）。替换数据库文件后需重启 app 容器（`docker compose restart app`）才会重新加载。
+   ```bash
+   curl -fL https://github.com/P3TERX/GeoLite.mmdb/releases/latest/download/GeoLite2-City.mmdb -o geoip/GeoLite2-City.mmdb
+   ```
    文件在应用容器内只读挂载为 `/app/geoip/`；安装包已排除此目录。若启用 GeoIP，请通过 NAS SSH 在项目根目录设置 UID/GID 1001 的最小读取权限（目录 `750`、xdb 文件 `640`），使应用容器用户可遍历目录并读取数据库；Compose 和纯 Docker 均不再运行权限 helper，禁止使用 `chmod 777`。如 NAS 使用 ACL，请确保 UID/GID 1001 有目录执行/遍历及文件读取权限。ip2region 数据不定期更新，定位结果只作参考；软件许可不自动代表原始 IP 数据可再分发，分发数据库前请另核对数据许可。
    ```bash
    # 通过 NAS SSH 登录后，在项目根目录运行
    sudo chown 1001:1001 ./geoip
-   sudo find ./geoip -maxdepth 1 -type f -name '*.xdb' -exec chown 1001:1001 {} +
+   sudo find ./geoip -maxdepth 1 -type f \( -name '*.xdb' -o -name '*.mmdb' \) -exec chown 1001:1001 {} +
    sudo chmod 750 ./geoip
-   sudo find ./geoip -maxdepth 1 -type f -name '*.xdb' -exec chmod 640 {} +
+   sudo find ./geoip -maxdepth 1 -type f \( -name '*.xdb' -o -name '*.mmdb' \) -exec chmod 640 {} +
    ```
 
 ---
@@ -55,7 +59,8 @@ cp .env.example .env
 | `TZ` | `app` / `backup` | 推荐 | `Asia/Shanghai` | 应用和备份容器时区，影响界面/审计日期和定时备份触发；PostgreSQL 会话独立固定为 UTC，以统一 Prisma `DateTime` 与 SQL `now()`。 |
 | `NODE_ENV` | `app` | 固定 | `production` | Next.js 生产运行模式，容器内默认配置，勿改。 |
 | `UPLOAD_DIR` | `app` | 固定 | `/app/uploads` | 容器内附件、电子印章与 30 天 Excel 导出记录的存储根路径，与宿主机 `./uploads` 绑定。 |
-| `IP2REGION_DB_DIR` | `app` | 可选 | `/app/geoip` | 离线登录地点数据库目录；Compose 将宿主机 `./geoip` 只读挂载到此路径，文件名固定为 `ip2region_v4.xdb` 和 `ip2region_v6.xdb`。 |
+| `IP2REGION_DB_DIR` | `app` | 可选 | `/app/geoip` | 离线登录地点数据库目录；Compose 将宿主机 `./geoip` 只读挂载到此路径，文件名固定为 `ip2region_v4.xdb`、`ip2region_v6.xdb`，v2.1.15 起可再放 `GeoLite2-City.mmdb`（优先使用）。 |
+| `GEOLITE2_CITY_DB` | `app` | 可选 | 留空 | v2.1.15：GeoLite2-City.mmdb 的容器内完整路径；留空时使用 `<IP2REGION_DB_DIR>/GeoLite2-City.mmdb`。 |
 
 ### 2. 数据库连接参数
 
@@ -538,3 +543,18 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
 * iOS App v2.1.14（`ios-v2.1.14-1`）只接受 v2.1.14 服务器的客户端标识；请先升级服务器再安装新 App。
 * 二等分模板页高统一为 139.7mm（9.5×5.5 英寸连续纸）。已保存为 140/139mm 的二等分模板、280mm 一等分、93mm 三等分模板在读取时自动按精确页高渲染；在编辑器中重新保存即写入新值。针式打印机驱动中的自定义纸张也请设为 241×139.7mm（或 9.5×5.5 英寸），否则驱动端仍会累计误差。
 
+## 二十、v2.1.15 GeoLite2 登录地点、打印编辑器、Android App 与统一版本号
+
+* **必须重新部署服务器**：从 v2.1.14 升级时保留 `.env`、数据库、附件与备份，在项目目录执行 `docker compose up -d --build`。无数据库 schema 变化；新增的 `GEOLITE2_CITY_DB` 为可选项，留空即可。
+* **统一版本号**：服务端、电脑版网页、Windows 客户端、iOS App、Android App 从本版起使用同一个版本号（本次均为 2.1.15）。App 的客户端标识必须与服务器一致：App v2.1.15 只被 v2.1.15 服务器识别，请先升级服务器，再安装新 App；以后每次升级 App 都要同时部署对应版本的服务器。
+* **GeoLite2-City（可选）**：把 `GeoLite2-City.mmdb` 放到项目根目录 `./geoip/GeoLite2-City.mmdb`（或执行 `sh scripts/download-geolite2.sh`），再按第一节设置权限并重启应用：
+  ```bash
+  sudo chown 1001:1001 ./geoip ./geoip/GeoLite2-City.mmdb
+  sudo chmod 750 ./geoip
+  sudo chmod 640 ./geoip/GeoLite2-City.mmdb
+  docker compose restart app
+  ```
+  GeoLite2 与 ip2region 可同时存在，优先使用 GeoLite2，无匹配/仅国家级/文件损坏时回退 ip2region。文件不在 `./geoip/` 时，用 `GEOLITE2_CITY_DB` 指定容器内完整路径并自行挂载该文件。以后替换 mmdb 文件同样需要 `docker compose restart app`。
+* **打印模板编辑器**：「固定行数」与「固定行高」拆分为两个选项（旧模板读取时自动迁移，无需手工处理）；不固定行数时编辑器表格框收缩为实际高度，下方内容紧随表格，与实际打印一致。刷新网页或重启 Windows 客户端即生效。
+* **Android App**：在仓库 Releases 下载 `JH-ERP-Android-v2.1.15-<构建号>.apk`，在手机上允许「安装未知来源应用」后安装（Android 8.0 及以上）。服务器网络要求与 iOS 相同（公网用有效 HTTPS；局域网可用私网 http；自签名证书需先在系统中安装为用户 CA）。APK 由 GitHub Actions 签名：仓库配置了 `ANDROID_KEYSTORE_*` Secrets 时使用固定密钥，新版可直接覆盖升级；未配置时每次构建使用临时密钥，升级前需先卸载旧版（会清除 App 内保存的服务器地址与登录状态，不影响服务器数据）。
+* 详细说明见 [`mobile/README-移动端.md`](mobile/README-移动端.md)。

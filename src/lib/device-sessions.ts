@@ -5,7 +5,7 @@ import { getPrismaForSchema } from '@/lib/prisma';
 import { INTERNAL_CLIENT_IP_HEADER } from '@/lib/access-guard';
 
 export function classifyDevice(userAgent: string): DeviceType {
-  return /android|iphone|ipad|ipod|mobile|windows phone|iemobile|jherpmobile\/2\.1\.14 \(ios\)/i.test(userAgent) ? 'MOBILE' : 'PC';
+  return /android|iphone|ipad|ipod|mobile|windows phone|iemobile|jherpmobile\//i.test(userAgent) ? 'MOBILE' : 'PC';
 }
 
 export function describeDevice(userAgent: string): string {

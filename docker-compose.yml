@@ -28,6 +28,8 @@ services:
       HTTP_ACCESS_GUARD: ${HTTP_ACCESS_GUARD:-on}
       UPLOAD_DIR: /app/uploads
       IP2REGION_DB_DIR: ${IP2REGION_DB_DIR:-/app/geoip}
+      # v2.1.15：可选 MaxMind GeoLite2-City.mmdb 完整路径；留空时使用 <IP2REGION_DB_DIR>/GeoLite2-City.mmdb（优先于 ip2region）
+      GEOLITE2_CITY_DB: ${GEOLITE2_CITY_DB:-}
       # v1.52：账套定时全量备份目录（仅超级管理员可见）
       TENANT_BACKUP_DIR: /app/tenant-backups
       # 账套定时备份检查间隔（毫秒，最小 30000，留空为 300000）；仅测试/排障时调小

@@ -4,7 +4,7 @@ import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER } from
 import { buildContentSecurityPolicy, createCspNonce } from '@/lib/csp-policy';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed } from '@/lib/csrf';
-import { isTrustedMobilePreflight, isTrustedMobileRequest, MOBILE_APP_ORIGIN, MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS } from '@/lib/mobile-client';
+import { MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
 
 const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -47,15 +47,16 @@ function logRejected(peer: string, reason: string) {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const mobileTrusted = isTrustedMobileRequest(request.headers);
+  const mobileClient = trustedMobileClient(request.headers);
+  const mobileTrusted = mobileClient !== null;
   const mobileApiRequest = pathname.startsWith('/api/') && mobileTrusted;
 
   const nonce = createCspNonce();
   const cspHeader = buildContentSecurityPolicy(nonce, process.env.NODE_ENV !== 'production');
   const withCsp = (response: NextResponse) => {
     response.headers.set('Content-Security-Policy', cspHeader);
-    if (mobileApiRequest) {
-      response.headers.set('Access-Control-Allow-Origin', MOBILE_APP_ORIGIN);
+    if (mobileApiRequest && mobileClient) {
+      response.headers.set('Access-Control-Allow-Origin', mobileClient.origin);
       response.headers.set('Access-Control-Expose-Headers', 'X-JH-System-Init-Token, Content-Disposition');
       const vary = response.headers.get('Vary') || '';
       if (!vary.split(',').some((value) => value.trim().toLowerCase() === 'origin')) {
@@ -95,9 +96,10 @@ export async function proxy(request: NextRequest) {
   }
   const corsPreflight = request.method === 'OPTIONS' && request.headers.has('access-control-request-method');
   if (corsPreflight) {
-    if (!pathname.startsWith('/api/') || !isTrustedMobilePreflight(request.headers)) return withCsp(new NextResponse(null, { status: 403, headers: { 'Cache-Control': 'no-store' } }));
+    const preflightClient = pathname.startsWith('/api/') ? trustedMobilePreflightClient(request.headers) : null;
+    if (!preflightClient) return withCsp(new NextResponse(null, { status: 403, headers: { 'Cache-Control': 'no-store' } }));
     const preflight = withCsp(new NextResponse(null, { status: 204 }));
-    preflight.headers.set('Access-Control-Allow-Origin', MOBILE_APP_ORIGIN);
+    preflight.headers.set('Access-Control-Allow-Origin', preflightClient.origin);
     preflight.headers.set('Access-Control-Allow-Methods', MOBILE_CORS_METHODS.join(', '));
     preflight.headers.set('Access-Control-Allow-Headers', MOBILE_CORS_HEADERS.map((header) => header.replace(/(^|-)([a-z])/g, (_, sep: string, letter: string) => sep + letter.toUpperCase())).join(', '));
     preflight.headers.set('Access-Control-Max-Age', '600'); preflight.headers.set('Vary', 'Origin');

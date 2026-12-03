@@ -9,7 +9,7 @@ import QRCode from 'qrcode';
 import { enterTenantSchema, getPrismaForSchema, isValidTenantSchema, publicPrisma } from './prisma';
 import { recordLoginAttemptFailure } from './login-attempts';
 import { isDecryptionErrorValue } from './crypto-field';
-import { MOBILE_IOS_CLIENT_ID } from './mobile-client';
+import { isMobileClientId } from './mobile-client';
 import {
   SYSTEM_INIT_COOKIE_NAME,
   SYSTEM_INIT_COOKIE_PATH,
@@ -286,7 +286,7 @@ export async function renewSystemInitAccessCookie(response: NextResponse, sessio
   const token = await signSystemInitToken(current.user);
   await setSystemInitCookie(response, token);
   const mobile = await trustedMobileHeader('x-jh-client');
-  if (mobile === MOBILE_IOS_CLIENT_ID) response.headers.set('X-JH-System-Init-Token', token);
+  if (isMobileClientId(mobile)) response.headers.set('X-JH-System-Init-Token', token);
   return response;
 }
 

@@ -1,0 +1,41 @@
+/**
+ * Android 硬件返回键：erp-mobile-bridge.js 在返回键按下时派发可取消的 `jh-mobile-back` 事件。
+ * 打开的弹层（抽屉、全屏预览）通过 useBackClose 注册；只有最上层的弹层响应并 preventDefault，
+ * 桥就不再执行页面后退 / 退出 App。iOS 没有返回键，不会派发该事件。
+ */
+import { useEffect, useRef } from 'react';
+
+const stack: Array<{ close: () => void }> = [];
+let installed = false;
+
+function install() {
+  if (installed || typeof window === 'undefined') return;
+  installed = true;
+  window.addEventListener('jh-mobile-back', (event) => {
+    const top = stack[stack.length - 1];
+    if (!top) return;
+    event.preventDefault();
+    top.close();
+  });
+}
+
+/** 返回键时关闭最上层弹层；返回 true 表示已处理（供测试）。 */
+export function dispatchBackForTest(): boolean {
+  const event = new CustomEvent('jh-mobile-back', { cancelable: true });
+  return !window.dispatchEvent(event);
+}
+
+export function useBackClose(onClose: () => void, active = true): void {
+  const ref = useRef(onClose);
+  useEffect(() => { ref.current = onClose; }, [onClose]);
+  useEffect(() => {
+    if (!active) return undefined;
+    install();
+    const entry = { close: () => ref.current() };
+    stack.push(entry);
+    return () => {
+      const index = stack.lastIndexOf(entry);
+      if (index >= 0) stack.splice(index, 1);
+    };
+  }, [active]);
+}

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  嘉恒进销存：自建服务器可能部署在局域网（http://192.168.x.x:3000）或使用自签名 HTTPS 证书。
+  - 允许明文 http：Android 网络安全配置无法按私网 IP 段限制，App 原生层（ServerStore.cleartextPolicyError）
+    与 iOS ATS（NSAllowsLocalNetworking）对齐，只接受局域网地址使用 http，公网地址必须 https。
+  - 信任用户手动安装的 CA 证书，便于自签名 HTTPS（与 iOS「安装描述文件并完全信任」对应）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
