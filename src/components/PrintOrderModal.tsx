@@ -10,13 +10,14 @@ import {
   PrintTemplateRecord,
   createA4SalesLayout,
   createHalfPaperSalesLayout,
+  withExactPaperSize,
 } from '@/lib/print-template';
 import { PrintRenderer } from '@/components/print/PrintRenderer';
 import { copyElementPngToClipboard, renderElementToHdPngDataUrl, saveElementPngToFile } from '@/lib/share-image';
 import { exportOrderSheetsToPdf } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
-import { PRINT_LAYOUT_CSS } from '@/lib/print-layout';
+import { PRINT_LAYOUT_CSS, printSheetSizeCss } from '@/lib/print-layout';
 import { PaperPrinterMappings, resolvePrinterForTemplate } from '@/lib/printer-routing';
 import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
 
@@ -60,7 +61,7 @@ const FALLBACK_TEMPLATES: PrintTemplateRecord[] = [
     isDefault: true,
     paperType: 'HALF',
     widthMm: 241,
-    heightMm: 140,
+    heightMm: 139.7,
     marginTop: 5,
     marginBottom: 6,
     marginLeft: 5,
@@ -152,7 +153,9 @@ export function PrintOrderModal({
                 },
               }))
             : FALLBACK_TEMPLATES;
-        const list: PrintTemplateRecord[] = d.items && d.items.length > 0 ? d.items : fallbackList;
+        const list: PrintTemplateRecord[] = d.items && d.items.length > 0
+          ? d.items.map((t: PrintTemplateRecord) => withExactPaperSize(t))
+          : fallbackList;
         setTemplates(list);
         const def = list.find((t) => t.isDefault) || list[0];
         if (def) setSelectedTplId(def.id);
@@ -314,6 +317,7 @@ export function PrintOrderModal({
           @page { margin: 0; }
           .tractor-holes-deco { display: none !important; }
           ${PRINT_LAYOUT_CSS}
+          ${printSheetSizeCss(activeTemplate.widthMm, activeTemplate.heightMm)}
         </style></head><body>${sheetHtml}</body></html>`);
         doc.close();
         setTimeout(async () => {

@@ -4,16 +4,16 @@ export interface ShopForm {
   shopPhone: string;
   shopAddress: string;
   shopLogoUrl: string | null;
-  shopStampUrl: string | null;
 }
 
-export const SHOP_FIELDS = ['shopName', 'shopPhone', 'shopAddress', 'shopLogoUrl', 'shopStampUrl'] as const;
+export const SHOP_FIELDS = ['shopName', 'shopPhone', 'shopAddress', 'shopLogoUrl'] as const;
+// 印章已从店铺信息移除（电脑版同样没有）；数据库字段 shopStampUrl 保留，App 不再读写。
 
 export function shopSettingsPatch(initial: ShopForm, form: ShopForm): Partial<ShopForm> {
   const patch: Record<string, string | null> = {};
   for (const key of SHOP_FIELDS) {
-    const before = key === 'shopLogoUrl' || key === 'shopStampUrl' ? initial[key] || null : String(initial[key] || '').trim();
-    const after = key === 'shopLogoUrl' || key === 'shopStampUrl' ? form[key] || null : String(form[key] || '').trim();
+    const before = key === 'shopLogoUrl' ? initial[key] || null : String(initial[key] || '').trim();
+    const after = key === 'shopLogoUrl' ? form[key] || null : String(form[key] || '').trim();
     if (before !== after) patch[key] = after;
   }
   return patch as Partial<ShopForm>;

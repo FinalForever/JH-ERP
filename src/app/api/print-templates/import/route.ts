@@ -22,6 +22,7 @@ const singleTemplateSchema = z.object({
   footerHeightMm: z.coerce.number().min(0).max(80).default(8),
   layoutJson: z.object({
     elements: z.array(z.record(z.string(), z.any())).max(200),
+    guides: z.object({ v: z.array(z.number()).max(50).optional(), h: z.array(z.number()).max(50).optional() }).optional(),
   }),
 });
 

@@ -8,6 +8,7 @@ import { FunctionsPage } from './pages/Functions.tsx';
 import { AnalyticsPage } from './pages/Analytics.tsx';
 import { MinePage, ShopPage, StaffPage, DevicesPage, MessagesPage, SettingsPage } from './pages/Mine.tsx';
 import { ShopEditPage } from './pages/ShopEdit.tsx';
+import { AuditLogsPage } from './pages/AuditLogs.tsx';
 import { SalesListPage } from './pages/SalesList.tsx';
 import { SalesDetailPage } from './pages/SalesDetail.tsx';
 import { SalesEditorPage } from './pages/SalesEditor.tsx';
@@ -63,6 +64,7 @@ const PAGES: Record<RoutePattern, () => ReactElement> = {
   '/devices': () => <DevicesPage />,
   '/settings': () => <SettingsPage />,
   '/settings/shop': () => <ShopEditPage />,
+  '/settings/audit-logs': () => <AuditLogsPage />,
 };
 
 export function App() {

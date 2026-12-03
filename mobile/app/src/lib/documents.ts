@@ -12,6 +12,7 @@ import {
   createHalfPaperSalesLayout,
   type PrintRenderContext,
   type PrintTemplateRecord,
+  withExactPaperSize,
 } from '../../../../src/lib/print-template.ts';
 import { fmtMoney, toChineseMoney, type SalesOrderRow } from '../../../../src/lib/types.ts';
 import { isImageReady } from './image-ready.ts';
@@ -21,7 +22,7 @@ export type DocKind = 'SALES_ORDER' | 'QUOTE' | 'PURCHASE_ORDER';
 
 export const FALLBACK_TEMPLATES: PrintTemplateRecord[] = [
   {
-    id: 'fallback_half', name: '二等分（默认）', docType: 'SALES_ORDER', isDefault: true, paperType: 'HALF', widthMm: 241, heightMm: 140,
+    id: 'fallback_half', name: '二等分（默认）', docType: 'SALES_ORDER', isDefault: true, paperType: 'HALF', widthMm: 241, heightMm: 139.7,
     marginTop: 5, marginBottom: 6, marginLeft: 5, marginRight: 5, repeatHeader: true, repeatFooter: true, footerHeightMm: 8, layoutJson: createHalfPaperSalesLayout(),
   },
   {
@@ -55,7 +56,8 @@ export function purchaseFallbackTemplates(): PrintTemplateRecord[] {
 export async function loadTemplates(api: ApiClient, kind: DocKind): Promise<PrintTemplateRecord[]> {
   try {
     const data = await api.get<{ items?: PrintTemplateRecord[] }>('/api/print-templates', { docType: kind });
-    if (data.items && data.items.length > 0) return data.items;
+    // 旧服务器可能仍返回 140 / 280 / 93 等近似页高：本地按纸张类型校正为针式连续纸精确页高
+    if (data.items && data.items.length > 0) return data.items.map((item) => withExactPaperSize(item));
   } catch {
     // 使用内置默认模板
   }

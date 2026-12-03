@@ -4,6 +4,7 @@ import { Page, KV, Loading, ErrorBox, Amount, ConfirmSheet, Switch } from '../co
 import { Icon } from '../components/Icon.tsx';
 import { getAppInfo, getServerUrl, isNativeApp, openServerSettings } from '../lib/bridge.ts';
 import { describeError } from '../lib/api.ts';
+import { readBoolPref, writeBoolPref } from '../lib/app-prefs.ts';
 import { shanghaiDate, shanghaiTime, qty } from '../lib/format.ts';
 
 function MenuItem({ icon, color, label, value, onClick }: { icon: string; color: string; label: string; value?: string; onClick: () => void }) {
@@ -196,6 +197,8 @@ export function MessagesPage() {
 export function SettingsPage() {
   const { hideAmounts, setHideAmounts, user, settings, navigate } = useApp();
   const isAdmin = user?.role === 'ADMIN';
+  const [showStockLog, setShowStockLog] = useState(() => readBoolPref('showProductStockLog'));
+  const toggleStockLog = (value: boolean) => { setShowStockLog(value); writeBoolPref('showProductStockLog', value); };
   const [app, setApp] = useState<{ version: string; build: string; platform: string }>({ version: '', build: '', platform: '' });
   const [server, setServer] = useState('');
   useEffect(() => { void getAppInfo().then(setApp); void getServerUrl().then((url) => setServer(url || '')); }, []);
@@ -206,8 +209,19 @@ export function SettingsPage() {
           <div className="field clickable" role="button" onClick={() => navigate('/settings/shop')}>
             <span className="label">店铺信息</span><span className="value sub ellipsis">{settings?.shopName || ''}</span><Icon name="chevron" size={16} className="muted" />
           </div>
+          <div className="field clickable" role="button" onClick={() => navigate('/settings/audit-logs')}>
+            <span className="label">操作日志</span><span className="value sub ellipsis">谁在何时做了什么</span><Icon name="chevron" size={16} className="muted" />
+          </div>
         </div>
       ) : null}
+      <div className="day-head">显示设置</div>
+      <div className="form">
+        <div className="field">
+          <span className="label" style={{ width: 'auto' }}>商品详情显示库存流水</span><span className="grow" />
+          <Switch on={showStockLog} onChange={toggleStockLog} label="商品详情显示库存流水" />
+        </div>
+      </div>
+      <p className="sub" style={{ margin: '4px 6px 0' }}>仅对本机生效，默认关闭；开启后商品详情底部显示最近 20 条库存流水。</p>
       <div className="form">
         <div className="field"><span className="label" style={{ width: 'auto' }}>隐藏金额</span><span className="grow" /><Switch on={hideAmounts} onChange={setHideAmounts} label="隐藏金额" /></div>
         <div className="field"><span className="label">服务器</span><span className="value sub ellipsis">{server || '—'}</span></div>

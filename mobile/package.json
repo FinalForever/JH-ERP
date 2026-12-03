@@ -1,6 +1,6 @@
 {
   "name": "jh-erp-mobile",
-  "version": "2.1.13",
+  "version": "2.1.14",
   "private": true,
   "description": "嘉恒进销存 移动客户端（Capacitor 壳，连接自建服务器；当前交付 iOS，Android 预留）",
   "scripts": {

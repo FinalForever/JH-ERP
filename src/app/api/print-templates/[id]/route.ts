@@ -3,6 +3,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
+import { exactPaperHeightMm } from '@/lib/print-template';
 
 export async function GET(
   _req: NextRequest,
@@ -21,7 +22,7 @@ export async function GET(
     template: {
       ...tpl,
       widthMm: Number(tpl.widthMm),
-      heightMm: Number(tpl.heightMm),
+      heightMm: exactPaperHeightMm(tpl.paperType, Number(tpl.heightMm)),
       marginTop: Number(tpl.marginTop),
       marginBottom: Number(tpl.marginBottom),
       marginLeft: Number(tpl.marginLeft),

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
+import { readBoolPref } from '../lib/app-prefs.ts';
 import { Page, SearchBar, Tabs, Amount, ErrorBox, LoadMore, Loading, Thumb, KV, Sheet, usePagedList } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { OptionSheet, thumbUrl } from '../components/pickers.tsx';
@@ -117,7 +118,7 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
       {sheet === 'sort' ? <OptionSheet title="排序" value={sort} onClose={() => setSheet('')} onPick={setSort} options={SORTS} /> : null}
       {menuFor ? (
         <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
-          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/products/${menuFor.id}`); }}>查看详情与库存流水</button>
+          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/products/${menuFor.id}`); }}>查看详情</button>
           {can('products.edit') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/products/${menuFor.id}/edit`); }}>编辑商品</button> : null}
           <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/quick-price', { q: menuFor.barcode || menuFor.name }); }}>查价（客户历史价）</button>
         </Sheet>
@@ -134,18 +135,22 @@ export function ProductDetailPage() {
   const [product, setProduct] = useState<ProductRow | null>(null);
   const [logs, setLogs] = useState<InventoryLog[] | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // 设置 → 显示设置「商品详情显示库存流水」（本机偏好，默认关闭）
+  const [showStockLog] = useState(() => readBoolPref('showProductStockLog'));
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const data = await api.get<{ product: ProductRow }>(`/api/products/${id}`);
       setProduct(data.product);
-      api.get<{ items: InventoryLog[] }>('/api/inventory', { tab: 'logs', productId: id, page: 1, pageSize: 20 })
-        .then((res) => setLogs(res.items || [])).catch(() => setLogs([]));
+      if (showStockLog) {
+        api.get<{ items: InventoryLog[] }>('/api/inventory', { tab: 'logs', productId: id, page: 1, pageSize: 20 })
+          .then((res) => setLogs(res.items || [])).catch(() => setLogs([]));
+      }
     } catch (err) {
       setError(err);
     }
-  }, [api, id]);
+  }, [api, id, showStockLog]);
   useEffect(() => { void load(); }, [load]);
 
   if (error) return <Page title="商品详情" backFallback="/products"><ErrorBox error={error} onRetry={load} /></Page>;
@@ -192,6 +197,7 @@ export function ProductDetailPage() {
           ))}
         </section>
       ) : null}
+      {showStockLog ? (
       <section className="card">
         <div className="card-title">库存流水 <small>最近 20 条</small></div>
         {logs === null ? <Loading /> : logs.length === 0 ? <div className="empty">暂无库存流水或无查看权限</div> : logs.map((log) => (
@@ -207,6 +213,7 @@ export function ProductDetailPage() {
           </div>
         ))}
       </section>
+      ) : null}
       <div style={{ height: 24 }} />
     </Page>
   );

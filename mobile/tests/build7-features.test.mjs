@@ -239,11 +239,11 @@ test('图片上传：multipart 不手动设置 Content-Type；压缩尺寸与文
 // ---------------------------------------------------------------- 店铺信息
 
 test('店铺信息：只提交有变化的字段；入口仅管理员可见；403 显示权限不足', () => {
-  const initial = { shopName: '嘉恒', shopPhone: '1', shopAddress: '', shopLogoUrl: null, shopStampUrl: '/api/uploads/s.png' };
+  const initial = { shopName: '嘉恒', shopPhone: '1', shopAddress: '', shopLogoUrl: null };
   assert.deepEqual(shopSettingsPatch(initial, { ...initial }), {});
-  assert.deepEqual(shopSettingsPatch(initial, { ...initial, shopName: ' 嘉恒二店 ', shopStampUrl: null, shopLogoUrl: '/api/uploads/l.png' }), { shopName: '嘉恒二店', shopLogoUrl: '/api/uploads/l.png', shopStampUrl: null });
+  assert.deepEqual(shopSettingsPatch(initial, { ...initial, shopName: ' 嘉恒二店 ', shopLogoUrl: '/api/uploads/l.png' }), { shopName: '嘉恒二店', shopLogoUrl: '/api/uploads/l.png' });
   const server = read('../../src/app/api/settings/route.ts');
-  for (const key of ['shopName', 'shopAddress', 'shopPhone', 'shopLogoUrl', 'shopStampUrl']) assert.match(server, new RegExp(`'${key}'`));
+  for (const key of ['shopName', 'shopAddress', 'shopPhone', 'shopLogoUrl']) assert.match(server, new RegExp(`'${key}'`));
   assert.match(server, /export async function PATCH[\s\S]*requireAdmin\(\)/);
   assert.ok(ROUTE_PATTERNS.includes('/settings/shop'));
   assert.equal(resolveRoute('#/settings/shop').pattern, '/settings/shop');

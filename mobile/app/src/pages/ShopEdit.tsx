@@ -6,7 +6,7 @@ import { ApiError, describeError } from '../lib/api.ts';
 import { shopSettingsPatch, type ShopForm } from '../lib/shop-settings.ts';
 
 /**
- * 店铺信息（设置 → 店铺信息）：店铺名称、联系电话、店铺地址、店铺 Logo、印章。
+ * 店铺信息（设置 → 店铺信息）：店铺名称、联系电话、店铺地址、店铺 Logo（与电脑版一致，不提供印章）。
  * 与电脑版「设置 → 基础设置 · 店铺信息」相同，调用 PATCH /api/settings（服务器 requireAdmin：仅管理员 / 老板）。
  * /api/auth/me 不返回细粒度权限：入口只对 ADMIN 显示；其他情况服务器返回 403 时提示「权限不足」。
  */
@@ -14,7 +14,7 @@ export function ShopEditPage() {
   const { api, settings, user, setSession, toast, back } = useApp();
   const initial = useMemo<ShopForm>(() => ({
     shopName: settings?.shopName || '', shopPhone: settings?.shopPhone || '', shopAddress: settings?.shopAddress || '',
-    shopLogoUrl: settings?.shopLogoUrl || null, shopStampUrl: settings?.shopStampUrl || null,
+    shopLogoUrl: settings?.shopLogoUrl || null,
   }), [settings]);
   const [form, setForm] = useState<ShopForm>(initial);
   const [saving, setSaving] = useState(false);
@@ -56,11 +56,6 @@ export function ShopEditPage() {
           <span className="label">店铺 Logo</span>
           {denied ? <ReadonlyImage url={form.shopLogoUrl} /> : <ImageUploader urls={form.shopLogoUrl ? [form.shopLogoUrl] : []} max={1} keepPng onChange={(urls) => set({ shopLogoUrl: urls[0] || null })} />}
           <span className="hint" style={{ marginBottom: 12 }}>显示在电脑版顶栏，可在打印模板中使用</span>
-        </div>
-        <div className="field stack">
-          <span className="label">印章</span>
-          {denied ? <ReadonlyImage url={form.shopStampUrl} /> : <ImageUploader urls={form.shopStampUrl ? [form.shopStampUrl] : []} max={1} keepPng onChange={(urls) => set({ shopStampUrl: urls[0] || null })} />}
-          <span className="hint" style={{ marginBottom: 12 }}>建议透明背景 PNG，打印模板中的「印章」元素使用</span>
         </div>
       </div>
       <p className="sub center" style={{ marginTop: 12 }}>主账号、打印模板与业务参数请在电脑版「设置」中修改</p>

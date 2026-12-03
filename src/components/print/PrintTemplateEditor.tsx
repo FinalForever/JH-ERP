@@ -26,7 +26,15 @@ import {
   Minus,
   Table2,
   AlignHorizontalJustifyStart,
+  AlignHorizontalJustifyCenter,
+  AlignHorizontalJustifyEnd,
   AlignVerticalJustifyStart,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
+  AlignHorizontalDistributeCenter,
+  AlignVerticalDistributeCenter,
+  Magnet,
+  Ruler,
   ArrowUp,
   ArrowDown,
   Download,
@@ -41,8 +49,24 @@ import {
   SAMPLE_PRINT_CONTEXT,
   TableColumnConfig,
   ensureAllTableColumns,
+  withExactPaperSize,
 } from '@/lib/print-template';
 import { PrintRenderer } from './PrintRenderer';
+import {
+  alignRects,
+  boundingRect,
+  centerGroupOnPage,
+  distributeRects,
+  editorContentRect,
+  handlesForType,
+  resizeRect,
+  snapMove,
+  snapResize,
+  type AlignMode,
+  type GuideLine,
+  type ResizeHandle,
+  type UserGuides,
+} from '@/lib/print-editor-geometry';
 
 const PX_PER_MM = 3.7795275591;
 const mmToPx = (mm: number) => mm * PX_PER_MM;
@@ -56,6 +80,17 @@ interface PaletteField {
   w?: number;
   h?: number;
 }
+
+const RESIZE_HANDLE_CLASS: Record<ResizeHandle, string> = {
+  nw: '-left-1 -top-1 cursor-nwse-resize',
+  n: 'left-1/2 -ml-1 -top-1 cursor-ns-resize',
+  ne: '-right-1 -top-1 cursor-nesw-resize',
+  e: '-right-1 top-1/2 -mt-1 cursor-ew-resize',
+  se: '-right-1 -bottom-1 cursor-nwse-resize',
+  s: 'left-1/2 -ml-1 -bottom-1 cursor-ns-resize',
+  sw: '-left-1 -bottom-1 cursor-nesw-resize',
+  w: '-left-1 top-1/2 -mt-1 cursor-ew-resize',
+};
 
 const PALETTE_GROUPS: Array<{ title: string; items: PaletteField[] }> = [
   {
@@ -130,7 +165,7 @@ export function PrintTemplateEditor({
   onClose,
   onSaved,
 }: PrintTemplateEditorProps) {
-  const [tpl, setTpl] = useState<PrintTemplateRecord>(initialTemplate);
+  const [tpl, setTpl] = useState<PrintTemplateRecord>(() => withExactPaperSize(initialTemplate));
   const normalizedInit = (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? { ...el, columns: ensureAllTableColumns(el.columns) } : el);
   const [elements, setElements] = useState<PrintElement[]>(normalizedInit);
   const [history, setHistory] = useState<PrintElement[][]>([normalizedInit]);
@@ -140,6 +175,19 @@ export function PrintTemplateEditor({
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [resizingCol, setResizingCol] = useState(false);
   const [snapGrid, setSnapGrid] = useState(true);
+  // 智能参考线与吸附（拖动 / 缩放时对齐其他元素的边与中心、页面与内容区中心线），按住 Alt 临时不吸附
+  const [smartGuides, setSmartGuides] = useState(true);
+  const [showRulers, setShowRulers] = useState(true);
+  const [liveGuides, setLiveGuides] = useState<GuideLine[]>([]);
+  // 从标尺拖出的固定参考线（mm），随模板保存在 layoutJson.guides，打印渲染不使用
+  const [userGuides, setUserGuides] = useState<Required<UserGuides>>(() => {
+    const g = (initialTemplate.layoutJson as { guides?: UserGuides } | undefined)?.guides;
+    const clean = (list?: number[]) => (Array.isArray(list) ? list.filter((n) => Number.isFinite(n)).slice(0, 50) : []);
+    return { v: clean(g?.v), h: clean(g?.h) };
+  });
+  // 拖动 / 缩放结束后浏览器会在画布上补发一次 click，忽略它以免清空选中（控制点消失）
+  const suppressCanvasClickRef = useRef(false);
+  const [pendingGuide, setPendingGuide] = useState<{ axis: 'v' | 'h'; pos: number } | null>(null);
   const [zoom, setZoom] = useState<number>(1); // 默认 100% (1:1)
   const [rightTab, setRightTab] = useState<'paper' | 'table'>('paper');
   const [selectedColKey, setSelectedColKey] = useState<TableColumnConfig['key'] | null>(null);
@@ -381,16 +429,43 @@ export function PrintTemplateEditor({
     setRightTab('table');
   }
 
-  function alignSelectedBatch(mode: 'left' | 'top') {
-    if (selectedIds.length < 2) return;
+  /** 排列：选中 1 个元素时相对内容区（页面）对齐/居中；多个时相对所选整体外包框 */
+  function arrangeSelected(mode: AlignMode) {
+    if (selectedIds.length === 0) return;
     const selected = elements.filter((e) => selectedIds.includes(e.id));
-    if (mode === 'left') {
-      const minX = Math.min(...selected.map((e) => e.x));
-      commitElements(elements.map((e) => (selectedIds.includes(e.id) ? { ...e, x: minX } : e)));
-    } else {
-      const minY = Math.min(...selected.map((e) => e.y));
-      commitElements(elements.map((e) => (selectedIds.includes(e.id) ? { ...e, y: minY } : e)));
+    const moved = alignRects(selected, mode, editorContentRect(tpl));
+    const byId = new Map(moved.map((e) => [e.id, e]));
+    commitElements(elements.map((e) => byId.get(e.id) || e));
+  }
+
+  function distributeSelected(axis: 'x' | 'y') {
+    if (selectedIds.length < 3) return;
+    const selected = elements.filter((e) => selectedIds.includes(e.id));
+    const moved = distributeRects(selected, axis);
+    const byId = new Map(moved.map((e) => [e.id, e]));
+    commitElements(elements.map((e) => byId.get(e.id) || e));
+  }
+
+  /** 在页面（内容区 / 页边距安全区）内居中：多选时整体平移，保持相对位置 */
+  function centerSelectedOnPage(axis: 'x' | 'y') {
+    if (selectedIds.length === 0) return;
+    const selected = elements.filter((e) => selectedIds.includes(e.id));
+    const moved = centerGroupOnPage(selected, editorContentRect(tpl), axis);
+    const byId = new Map(moved.map((e) => [e.id, e]));
+    commitElements(elements.map((e) => byId.get(e.id) || e));
+  }
+
+  /** 右侧面板数值输入：位置与尺寸 (mm) */
+  function setSelectedGeometry(patch: Partial<Pick<PrintElement, 'x' | 'y' | 'w' | 'h'>>) {
+    if (!primarySelected) return;
+    const clean: Partial<PrintElement> = {};
+    for (const [k, v] of Object.entries(patch) as Array<[keyof typeof patch, number | undefined]>) {
+      if (v === undefined || !Number.isFinite(v)) continue;
+      const min = k === 'w' ? 2 : k === 'h' ? 1 : 0;
+      const max = k === 'x' || k === 'w' ? tpl.widthMm : tpl.heightMm;
+      clean[k] = Math.round(Math.max(min, Math.min(max, v)) * 100) / 100;
     }
+    commitElements(elements.map((e) => (e.id === primarySelected.id ? { ...e, ...clean } : e)));
   }
 
   function moveColumn(colIdx: number, dir: -1 | 1) {
@@ -492,7 +567,7 @@ export function PrintTemplateEditor({
           repeatHeader: tpl.repeatHeader,
           repeatFooter: tpl.repeatFooter,
           footerHeightMm: tpl.footerHeightMm,
-          layoutJson: { elements },
+          layoutJson: { elements, guides: userGuides },
         },
       ],
     };
@@ -531,7 +606,7 @@ export function PrintTemplateEditor({
         repeatHeader: Boolean(tpl.repeatHeader),
         repeatFooter: Boolean(tpl.repeatFooter),
         footerHeightMm: safeNum(tpl.footerHeightMm, 8, 0, 150),
-        layoutJson: { elements: JSON.parse(JSON.stringify(elements)) },
+        layoutJson: { elements: JSON.parse(JSON.stringify(elements)), guides: userGuides },
       };
       const url = saveAsNew || !tpl.id ? '/api/print-templates' : `/api/print-templates/${tpl.id}`;
       const method = saveAsNew || !tpl.id ? 'POST' : 'PATCH';
@@ -558,63 +633,90 @@ export function PrintTemplateEditor({
   const snapStepMm = snapGrid ? 2 : 0.5;
   const selectedCol = tableElement?.columns?.find((c) => c.key === selectedColKey) || null;
 
-  function startElementPointer(e: React.PointerEvent<HTMLElement>, id: string, resize = false, corner = 'se') {
+  const pageBox = { widthMm: tpl.widthMm, heightMm: tpl.heightMm, content: editorContentRect(tpl) };
+
+  function startElementPointer(e: React.PointerEvent<HTMLElement>, id: string, resizeHandle: ResizeHandle | null = null) {
     if (editingTextId || resizingCol || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const hit = elements.find((item) => item.id === id);
     if (!hit) return;
+    const resize = Boolean(resizeHandle);
     const movingIds = !resize && e.shiftKey
       ? (selectedIds.includes(id) ? selectedIds : [...selectedIds, id])
       : !resize && selectedIds.includes(id) ? selectedIds : [id];
     setSelectedIds(movingIds);
     const initial = elements.map((item) => ({ ...item }));
     const selected = initial.filter((item) => movingIds.includes(item.id));
+    const others = initial.filter((item) => !movingIds.includes(item.id));
+    const startBox = boundingRect(selected);
     const startX = e.clientX;
     const startY = e.clientY;
     const scale = PX_PER_MM * zoom;
+    // 约 6 屏幕像素内吸附
+    const threshold = 6 / scale;
     let latest = initial;
+    let moved = false;
     const snap = (v: number) => Math.round(v / snapStepMm) * snapStepMm;
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) / scale;
       const dy = (ev.clientY - startY) / scale;
-      if (resize) {
+      if (!moved && Math.abs(ev.clientX - startX) < 2 && Math.abs(ev.clientY - startY) < 2) return;
+      moved = true;
+      const useGuides = smartGuides && !ev.altKey;
+      if (resizeHandle) {
         const base = selected[0];
-        const right = corner.includes('e');
-        const bottom = corner.includes('s');
-        let x = base.x, y = base.y, w = base.w, h = base.h;
-        if (right) w = Math.max(4, base.w + dx); else { w = Math.max(4, base.w - dx); x = base.x + base.w - w; }
-        if (bottom) h = Math.max(2, base.h + dy); else { h = Math.max(2, base.h - dy); y = base.y + base.h - h; }
-        if (snapGrid) {
-          if (right) w = Math.max(4, snap(w)); else x = snap(x);
-          if (bottom) h = Math.max(2, snap(h)); else y = snap(y);
+        const isLineH = base.type === 'line_h';
+        const isLineV = base.type === 'line_v';
+        let rect = resizeRect(base, resizeHandle, dx, isLineH ? 0 : dy, {
+          keepRatio: ev.shiftKey && !isLineH && !isLineV,
+          minW: isLineV ? base.w : 4,
+          minH: isLineH ? base.h : 2,
+          bounds: { widthMm: tpl.widthMm, heightMm: tpl.heightMm },
+        });
+        if (isLineV) rect = { ...rect, x: base.x, w: base.w };
+        if (snapGrid && !useGuides) {
+          const r = rect;
+          const right = resizeHandle.includes('e');
+          const left = resizeHandle.includes('w');
+          const bottom = resizeHandle.startsWith('s');
+          const top = resizeHandle.startsWith('n');
+          if (right) rect = { ...rect, w: Math.max(4, snap(r.x + r.w) - r.x) };
+          if (left) { const nx = snap(r.x); rect = { ...rect, x: nx, w: Math.max(4, r.x + r.w - nx) }; }
+          if (bottom) rect = { ...rect, h: Math.max(2, snap(r.y + r.h) - r.y) };
+          if (top) { const ny = snap(r.y); rect = { ...rect, y: ny, h: Math.max(2, r.y + r.h - ny) }; }
         }
-        const maxX = Math.max(0, tpl.widthMm - 4);
-        const maxY = Math.max(0, tpl.heightMm - 2);
-        if (right) {
-          x = Math.max(0, Math.min(maxX, x));
-          w = Math.max(4, Math.min(w, tpl.widthMm - x));
-        } else {
-          x = Math.max(0, Math.min(maxX, base.x + base.w - 4, x));
-          w = Math.max(4, Math.min(base.x + base.w - x, tpl.widthMm - x));
+        let guides: GuideLine[] = [];
+        if (useGuides && !ev.shiftKey) {
+          const snapped = snapResize(rect, resizeHandle, others, pageBox, threshold, userGuides, isLineV ? base.w : 4, isLineH ? base.h : 2);
+          rect = snapped.rect;
+          guides = snapped.guides;
         }
-        if (bottom) {
-          y = Math.max(0, Math.min(maxY, y));
-          h = Math.max(2, Math.min(h, tpl.heightMm - y));
-        } else {
-          y = Math.max(0, Math.min(maxY, base.y + base.h - 2, y));
-          h = Math.max(2, Math.min(base.y + base.h - y, tpl.heightMm - y));
-        }
-        latest = initial.map((item) => item.id === id ? { ...item, x, y, w, h } : item);
+        setLiveGuides(guides);
+        latest = initial.map((item) => (item.id === id ? { ...item, ...rect } : item));
       } else {
-        const minDx = Math.max(...selected.map((item) => -item.x));
-        const maxDx = Math.min(...selected.map((item) => tpl.widthMm - item.x - item.w));
-        const minDy = Math.max(...selected.map((item) => -item.y));
-        const maxDy = Math.min(...selected.map((item) => tpl.heightMm - item.y - item.h));
+        const minDx = -startBox.x;
+        const maxDx = tpl.widthMm - startBox.x - startBox.w;
+        const minDy = -startBox.y;
+        const maxDy = tpl.heightMm - startBox.y - startBox.h;
         let moveX = Math.max(minDx, Math.min(maxDx, dx));
         let moveY = Math.max(minDy, Math.min(maxDy, dy));
-        if (snapGrid) { moveX = snap(moveX); moveY = snap(moveY); }
-        latest = initial.map((item) => movingIds.includes(item.id) ? { ...item, x: Math.max(0, Math.min(tpl.widthMm - item.w, item.x + moveX)), y: Math.max(0, Math.min(tpl.heightMm - item.h, item.y + moveY)) } : item);
+        let guides: GuideLine[] = [];
+        if (useGuides) {
+          const result = snapMove({ ...startBox, x: startBox.x + moveX, y: startBox.y + moveY }, others, pageBox, threshold, userGuides);
+          if (result.dx !== 0 || result.guides.some((g) => g.axis === 'x')) moveX += result.dx; else if (snapGrid) moveX = snap(moveX);
+          if (result.dy !== 0 || result.guides.some((g) => g.axis === 'y')) moveY += result.dy; else if (snapGrid) moveY = snap(moveY);
+          guides = result.guides;
+        } else if (snapGrid) {
+          moveX = snap(moveX);
+          moveY = snap(moveY);
+        }
+        moveX = Math.max(minDx, Math.min(maxDx, moveX));
+        moveY = Math.max(minDy, Math.min(maxDy, moveY));
+        setLiveGuides(guides);
+        latest = initial.map((item) => movingIds.includes(item.id)
+          ? { ...item, x: Math.round((item.x + moveX) * 100) / 100, y: Math.round((item.y + moveY) * 100) / 100 }
+          : item);
       }
       setElements(latest);
     };
@@ -622,13 +724,84 @@ export function PrintTemplateEditor({
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      commitElements(latest);
+      setLiveGuides([]);
+      if (moved) {
+        commitElements(latest);
+        suppressCanvasClickRef.current = true;
+        setTimeout(() => { suppressCanvasClickRef.current = false; }, 0);
+      }
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp, { once: true });
     window.addEventListener('pointercancel', onUp, { once: true });
   }
 
+  /** 从标尺拖出参考线（或拖动已有参考线）；拖回标尺 / 拖出纸张即删除 */
+  function startGuideDrag(e: React.PointerEvent<HTMLElement>, axis: 'v' | 'h', existingIndex: number | null = null) {
+    if (e.button !== 0 || !canvasRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const scale = PX_PER_MM * zoom;
+    const posFrom = (ev: { clientX: number; clientY: number }) => {
+      const rect = canvasRef.current!.getBoundingClientRect();
+      const raw = axis === 'v' ? (ev.clientX - rect.left) / scale : (ev.clientY - rect.top) / scale;
+      return Math.round(raw * 2) / 2;
+    };
+    const limit = axis === 'v' ? tpl.widthMm : tpl.heightMm;
+    if (existingIndex !== null) {
+      setUserGuides((g) => ({ ...g, [axis]: g[axis].filter((_, i) => i !== existingIndex) }));
+    }
+    setPendingGuide({ axis, pos: posFrom(e) });
+    const onMove = (ev: PointerEvent) => setPendingGuide({ axis, pos: posFrom(ev) });
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      const pos = posFrom(ev);
+      setPendingGuide(null);
+      if (pos > 0 && pos < limit) setUserGuides((g) => ({ ...g, [axis]: [...g[axis], pos].slice(-50) }));
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  /** 右侧「位置与尺寸」：X / Y / 宽 / 高 (mm) 数值输入，适用于所有元素（横线只改长度，竖线只改高度） */
+  function renderGeometryPanel() {
+    if (!primarySelected) return null;
+    const el = primarySelected;
+    const fields: Array<[keyof Pick<PrintElement, 'x' | 'y' | 'w' | 'h'>, string, boolean]> = [
+      ['x', 'X', true],
+      ['y', 'Y', true],
+      ['w', '宽', el.type !== 'line_v'],
+      ['h', '高', el.type !== 'line_h'],
+    ];
+    return (
+      <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2" data-testid="geometry-panel">
+        <div className="font-semibold text-slate-800">位置与尺寸 (mm)</div>
+        <div className="grid grid-cols-2 gap-2">
+          {fields.map(([key, label, enabled]) => (
+            <label key={key} className="flex items-center gap-1.5 min-w-0">
+              <span className="w-4 text-slate-500 shrink-0">{label}</span>
+              <input
+                type="number"
+                step="0.5"
+                disabled={!enabled}
+                aria-label={`${label} (mm)`}
+                value={Math.round(Number(el[key]) * 100) / 100}
+                onChange={(ev) => {
+                  const v = Number(ev.target.value);
+                  if (ev.target.value !== '' && Number.isFinite(v)) setSelectedGeometry({ [key]: v });
+                }}
+                className="w-full min-w-0 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono disabled:opacity-40"
+              />
+            </label>
+          ))}
+        </div>
+        <div className="text-[10px] text-slate-500 leading-4">拖动四边控制点只改宽或高，四角自由缩放，按住 Shift 保持比例；按住 Alt 拖动临时关闭吸附。</div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-[#e8edf3] flex flex-col overflow-hidden select-none">
@@ -698,22 +871,38 @@ export function PrintTemplateEditor({
           {(['left', 'center', 'right'] as const).map((al) => {
             const Icon = al === 'left' ? AlignLeft : al === 'center' ? AlignCenter : AlignRight;
             return (
-              <button key={al} type="button" disabled={selectedIds.length === 0} onClick={() => updateSelectedProps({ align: al })} className={`p-1.5 rounded-sm disabled:opacity-30 ${primarySelected?.align === al ? 'bg-brand-50 text-brand-600' : 'hover:bg-slate-100'}`}>
+              <button key={al} type="button" disabled={selectedIds.length === 0} title={al === 'left' ? '文字左对齐' : al === 'center' ? '文字居中' : '文字右对齐'} onClick={() => updateSelectedProps({ align: al })} className={`p-1.5 rounded-sm disabled:opacity-30 ${primarySelected?.align === al ? 'bg-brand-50 text-brand-600' : 'hover:bg-slate-100'}`}>
                 <Icon className="w-4 h-4" />
               </button>
             );
           })}
 
-          {selectedIds.length >= 2 && (
-            <>
-              <button type="button" onClick={() => alignSelectedBatch('left')} title="多选左对齐" className="p-1.5 rounded-sm bg-brand-50 text-brand-600">
-                <AlignHorizontalJustifyStart className="w-4 h-4" />
-              </button>
-              <button type="button" onClick={() => alignSelectedBatch('top')} title="多选顶对齐" className="p-1.5 rounded-sm bg-brand-50 text-brand-600">
-                <AlignVerticalJustifyStart className="w-4 h-4" />
-              </button>
-            </>
-          )}
+          <span className="w-px h-4 bg-slate-200 mx-1" />
+          {/* 排列：单选相对页面（内容区）对齐 / 居中；多选相对所选整体对齐；3 个以上可等距分布 */}
+          {([
+            ['left', AlignHorizontalJustifyStart, '左对齐（单选时对齐页面内容区左边）'],
+            ['hcenter', AlignHorizontalJustifyCenter, '水平居中（单选时在页面内水平居中）'],
+            ['right', AlignHorizontalJustifyEnd, '右对齐（单选时对齐页面内容区右边）'],
+            ['top', AlignVerticalJustifyStart, '顶对齐'],
+            ['vmiddle', AlignVerticalJustifyCenter, '垂直居中（单选时在页面内垂直居中）'],
+            ['bottom', AlignVerticalJustifyEnd, '底对齐'],
+          ] as const).map(([mode, Icon, title]) => (
+            <button key={mode} type="button" disabled={selectedIds.length === 0} onClick={() => arrangeSelected(mode)} title={title} aria-label={title} className="p-1.5 rounded-sm hover:bg-slate-100 disabled:opacity-30">
+              <Icon className="w-4 h-4" />
+            </button>
+          ))}
+          <button type="button" disabled={selectedIds.length < 3} onClick={() => distributeSelected('x')} title="水平等距分布（选中 3 个及以上）" aria-label="水平等距分布" className="p-1.5 rounded-sm hover:bg-slate-100 disabled:opacity-30">
+            <AlignHorizontalDistributeCenter className="w-4 h-4" />
+          </button>
+          <button type="button" disabled={selectedIds.length < 3} onClick={() => distributeSelected('y')} title="垂直等距分布（选中 3 个及以上）" aria-label="垂直等距分布" className="p-1.5 rounded-sm hover:bg-slate-100 disabled:opacity-30">
+            <AlignVerticalDistributeCenter className="w-4 h-4" />
+          </button>
+          <button type="button" disabled={selectedIds.length === 0} onClick={() => centerSelectedOnPage('x')} title="页面水平居中（多选时整体居中）" className="px-1.5 py-1 rounded-sm hover:bg-slate-100 disabled:opacity-30 whitespace-nowrap">
+            页面水平居中
+          </button>
+          <button type="button" disabled={selectedIds.length === 0} onClick={() => centerSelectedOnPage('y')} title="页面垂直居中（多选时整体居中）" className="px-1.5 py-1 rounded-sm hover:bg-slate-100 disabled:opacity-30 whitespace-nowrap">
+            页面垂直居中
+          </button>
 
           <span className="w-px h-4 bg-slate-200 mx-1" />
           <select
@@ -736,6 +925,31 @@ export function PrintTemplateEditor({
           >
             <Grid className="w-3.5 h-3.5" /> 网格
           </button>
+          <button
+            type="button"
+            onClick={() => setSmartGuides((v) => !v)}
+            title="拖动 / 缩放时显示参考线并自动吸附到其他元素的边与中心、页面中心线（按住 Alt 临时关闭）"
+            className={`flex items-center gap-1 px-2 py-1 rounded-sm border whitespace-nowrap ${
+              smartGuides ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600'
+            }`}
+          >
+            <Magnet className="w-3.5 h-3.5" /> 参考线吸附
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRulers((v) => !v)}
+            title="显示标尺：从上方 / 左侧标尺拖出固定参考线，拖回标尺即删除"
+            className={`flex items-center gap-1 px-2 py-1 rounded-sm border whitespace-nowrap ${
+              showRulers ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600'
+            }`}
+          >
+            <Ruler className="w-3.5 h-3.5" /> 标尺
+          </button>
+          {userGuides.v.length + userGuides.h.length > 0 && (
+            <button type="button" onClick={() => setUserGuides({ v: [], h: [] })} title="清除全部固定参考线" className="px-1.5 py-1 rounded-sm text-slate-500 hover:bg-slate-100 whitespace-nowrap">
+              清除参考线
+            </button>
+          )}
 
           <button type="button" disabled={selectedIds.length === 0} onClick={deleteSelected} title="删除选中元素 (Delete)" className="p-1.5 rounded-sm text-red-500 hover:bg-red-50 disabled:opacity-30">
             <Trash2 className="w-4 h-4" />
@@ -809,17 +1023,73 @@ export function PrintTemplateEditor({
         <main
           className="flex-1 overflow-auto p-6 relative"
           onClick={() => {
+            if (suppressCanvasClickRef.current) return;
             setSelectedIds([]);
             setEditingTextId(null);
           }}
         >
           <CspStyled as="div"
-            className="mx-auto w-fit"
+            className="mx-auto w-fit relative"
             cssStyle={{
               width: `${mmToPx(tpl.widthMm) * zoom}px`,
               height: `${mmToPx(tpl.heightMm) * zoom}px`,
             }}
           >
+            {/* 标尺（毫米）：从上方标尺向下拖出水平参考线，从左侧标尺向右拖出竖直参考线；标尺上的小三角可拖动，双击或拖出纸张删除 */}
+            {showRulers && (
+              <>
+                <CspStyled as="div"
+                  title="按住向下拖动，拉出水平参考线"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => startGuideDrag(e, 'h')}
+                  className="absolute left-0 right-0 bg-white/95 border border-slate-300 cursor-s-resize overflow-hidden text-[9px] text-slate-500 select-none"
+                  cssStyle={{
+                    top: '-18px',
+                    height: '16px',
+                    backgroundImage: `repeating-linear-gradient(to right, #94a3b8 0 1px, transparent 1px ${mmToPx(10) * zoom}px), repeating-linear-gradient(to right, #cbd5e1 0 1px, transparent 1px ${mmToPx(5) * zoom}px), repeating-linear-gradient(to right, #e2e8f0 0 1px, transparent 1px ${mmToPx(1) * zoom}px)`,
+                    backgroundSize: '100% 16px, 100% 9px, 100% 5px',
+                    backgroundPosition: 'left bottom, left bottom, left bottom',
+                    backgroundRepeat: 'no-repeat',
+                  }}
+                >
+                  {Array.from({ length: Math.floor(tpl.widthMm / 10) + 1 }).map((_, i) => (
+                    <CspStyled as="span" key={i} className="absolute top-0 pl-0.5 leading-none" cssStyle={{ left: `${mmToPx(i * 10) * zoom}px` }}>{i * 10}</CspStyled>
+                  ))}
+                  {userGuides.v.map((pos, i) => (
+                    <CspStyled as="span" key={`gv${i}`} title={`竖直参考线 ${pos}mm（拖动移动，双击删除）`}
+                      onPointerDown={(e) => startGuideDrag(e, 'v', i)}
+                      onDoubleClick={(e) => { e.stopPropagation(); setUserGuides((g) => ({ ...g, v: g.v.filter((_, j) => j !== i) })); }}
+                      className="absolute bottom-0 w-0 h-0 border-x-4 border-x-transparent border-b-[7px] border-b-cyan-500 cursor-ew-resize"
+                      cssStyle={{ left: `${mmToPx(pos) * zoom - 4}px` }} />
+                  ))}
+                </CspStyled>
+                <CspStyled as="div"
+                  title="按住向右拖动，拉出竖直参考线"
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => startGuideDrag(e, 'v')}
+                  className="absolute top-0 bottom-0 bg-white/95 border border-slate-300 cursor-e-resize overflow-hidden text-[9px] text-slate-500 select-none"
+                  cssStyle={{
+                    left: '-18px',
+                    width: '16px',
+                    backgroundImage: `repeating-linear-gradient(to bottom, #94a3b8 0 1px, transparent 1px ${mmToPx(10) * zoom}px), repeating-linear-gradient(to bottom, #cbd5e1 0 1px, transparent 1px ${mmToPx(5) * zoom}px), repeating-linear-gradient(to bottom, #e2e8f0 0 1px, transparent 1px ${mmToPx(1) * zoom}px)`,
+                    backgroundSize: '16px 100%, 9px 100%, 5px 100%',
+                    backgroundPosition: 'right top, right top, right top',
+                    backgroundRepeat: 'no-repeat',
+                  }}
+                >
+                  {Array.from({ length: Math.floor(tpl.heightMm / 10) + 1 }).map((_, i) => (
+                    <CspStyled as="span" key={i} className="absolute left-0 pt-0.5 leading-none" cssStyle={{ top: `${mmToPx(i * 10) * zoom}px` }}>{i * 10}</CspStyled>
+                  ))}
+                  {userGuides.h.map((pos, i) => (
+                    <CspStyled as="span" key={`gh${i}`} title={`水平参考线 ${pos}mm（拖动移动，双击删除）`}
+                      onPointerDown={(e) => startGuideDrag(e, 'h', i)}
+                      onDoubleClick={(e) => { e.stopPropagation(); setUserGuides((g) => ({ ...g, h: g.h.filter((_, j) => j !== i) })); }}
+                      className="absolute right-0 w-0 h-0 border-y-4 border-y-transparent border-r-[7px] border-r-cyan-500 cursor-ns-resize"
+                      cssStyle={{ top: `${mmToPx(pos) * zoom - 4}px` }} />
+                  ))}
+                </CspStyled>
+              </>
+            )}
             <CspStyled as="div"
               ref={canvasRef}
               onDragOver={(e) => e.preventDefault()}
@@ -889,6 +1159,32 @@ export function PrintTemplateEditor({
                 </span>
               </CspStyled>
 
+              {/* 固定参考线（标尺拖出）、拖动中的参考线与智能对齐参考线：仅编辑器显示，不参与打印 */}
+              {userGuides.v.map((pos, i) => (
+                <CspStyled as="div" key={`uv${i}`} className="pointer-events-none absolute top-0 bottom-0 border-l border-cyan-500/70" cssStyle={{ left: `${mmToPx(pos)}px`, zIndex: 40 }} />
+              ))}
+              {userGuides.h.map((pos, i) => (
+                <CspStyled as="div" key={`uh${i}`} className="pointer-events-none absolute left-0 right-0 border-t border-cyan-500/70" cssStyle={{ top: `${mmToPx(pos)}px`, zIndex: 40 }} />
+              ))}
+              {pendingGuide && (
+                <CspStyled as="div"
+                  className={`pointer-events-none absolute border-cyan-500 border-dashed ${pendingGuide.axis === 'v' ? 'top-0 bottom-0 border-l' : 'left-0 right-0 border-t'}`}
+                  cssStyle={pendingGuide.axis === 'v' ? { left: `${mmToPx(pendingGuide.pos)}px`, zIndex: 41 } : { top: `${mmToPx(pendingGuide.pos)}px`, zIndex: 41 }}
+                >
+                  <span className="absolute text-[10px] bg-cyan-500 text-white px-1 rounded-sm whitespace-nowrap">{pendingGuide.pos}mm</span>
+                </CspStyled>
+              )}
+              {liveGuides.map((g, i) => (
+                <CspStyled as="div"
+                  key={`lg${i}`}
+                  data-guide={`${g.axis}:${g.kind}`}
+                  className={`pointer-events-none absolute ${g.kind === 'page' ? 'border-sky-500' : g.kind === 'user' ? 'border-cyan-500' : 'border-pink-500'} ${g.axis === 'x' ? 'border-l' : 'border-t'} ${g.kind === 'page' ? 'border-dashed' : ''}`}
+                  cssStyle={g.axis === 'x'
+                    ? { left: `${mmToPx(g.pos)}px`, top: `${mmToPx(g.from)}px`, height: `${Math.max(1, mmToPx(g.to - g.from))}px`, zIndex: 45 }
+                    : { top: `${mmToPx(g.pos)}px`, left: `${mmToPx(g.from)}px`, width: `${Math.max(1, mmToPx(g.to - g.from))}px`, zIndex: 45 }}
+                />
+              ))}
+
               {/* 画布元素 */}
               {elements.map((el) => {
                 const isSelected = selectedIds.includes(el.id);
@@ -902,6 +1198,7 @@ export function PrintTemplateEditor({
                     onPointerDown={(e) => startElementPointer(e, el.id)}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (suppressCanvasClickRef.current) return;
                       if (e.shiftKey) {
                         setSelectedIds((prev) =>
                           prev.includes(el.id) ? prev.filter((id) => id !== el.id) : [...prev, el.id]
@@ -931,9 +1228,11 @@ export function PrintTemplateEditor({
                     }}
                     className={`cursor-move ${isSelected ? 'ring-1 ring-brand-500 bg-brand-50/15' : 'hover:ring-1 hover:ring-brand-300'}`}
                   >
-                    {isSelected && selectedIds.length === 1 && (['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
-                      <CspStyled as="span" key={corner} onPointerDown={(e) => startElementPointer(e, el.id, true, corner)}
-                        className={`absolute z-30 w-2 h-2 bg-white border border-brand-600 rounded-full ${corner === 'nw' ? '-left-1 -top-1 cursor-nwse-resize' : corner === 'ne' ? '-right-1 -top-1 cursor-nesw-resize' : corner === 'sw' ? '-left-1 -bottom-1 cursor-nesw-resize' : '-right-1 -bottom-1 cursor-nwse-resize'}`} />
+                    {/* 8 个控制点：四边只改宽或高，四角自由缩放，按住 Shift 保持比例；横线 / 竖线只能改长度 */}
+                    {isSelected && selectedIds.length === 1 && handlesForType(el.type).map((handle) => (
+                      <CspStyled as="span" key={handle} data-handle={handle} title={handle.length === 1 ? (handle === 'n' || handle === 's' ? '拖动调整高度' : '拖动调整宽度') : '拖动自由缩放（Shift 保持比例）'}
+                        onPointerDown={(e) => startElementPointer(e, el.id, handle)}
+                        className={`absolute z-30 w-2 h-2 bg-white border border-brand-600 ${handle.length === 1 ? 'rounded-sm' : 'rounded-full'} ${RESIZE_HANDLE_CLASS[handle]}`} />
                     ))}
                     {el.type === 'text' && (
                       editingTextId === el.id ? (
@@ -1181,6 +1480,8 @@ export function PrintTemplateEditor({
                   </div>
                 </div>
 
+                  {renderGeometryPanel()}
+
                   {primarySelected?.type === 'image' && (
                     <div className="p-3 bg-brand-50/60 border border-brand-200 rounded-lg space-y-2.5">
                       <div className="font-semibold text-slate-800">图片 / 印章设置</div>
@@ -1300,6 +1601,7 @@ export function PrintTemplateEditor({
               </div>
             ) : (
               <>
+                {primarySelected?.type === 'table' && renderGeometryPanel()}
                 {/* 列名称与列宽度精确参数编辑（选中表头列后可直接改名与输入 mm 宽度） */}
                 {selectedCol && (
                   <div className="space-y-2 pb-2.5 border-b border-slate-100">
@@ -1417,8 +1719,13 @@ export function PrintTemplateEditor({
                         }
                         className="accent-brand-500"
                       />
-                      <span>固定每页行数（不足补空行）</span>
+                      <span>固定行数和行高</span>
                     </label>
+                    <p className="pl-6 text-[11px] leading-relaxed text-slate-500">
+                      {tableElement.fixedRowsEnabled
+                        ? '每页固定行数，不足补空行，表格下方内容位置固定。'
+                        : '不勾选：表格随商品行数自动伸缩，表格下方的结算、备注、签收等内容紧随表格下移，排满一页才分页（页码与页脚区内容固定在底部）。'}
+                    </p>
 
                     {tableElement.fixedRowsEnabled && (
                       <div className="flex items-center justify-between gap-2 pl-4 bg-brand-50/50 p-2 rounded-sm border border-brand-100">

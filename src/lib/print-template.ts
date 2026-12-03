@@ -50,6 +50,8 @@ export interface PrintElement {
 
 export interface PrintLayoutJson {
   elements: PrintElement[];
+  /** 编辑器固定参考线（mm）：v 为竖线 x 坐标，h 为横线 y 坐标；仅编辑器使用，打印渲染忽略（旧模板没有该字段） */
+  guides?: { v?: number[]; h?: number[] };
 }
 
 export interface PrintTemplateRecord {
@@ -83,13 +85,37 @@ export const PAPER_PRESETS: Record<
   PrintPaperType,
   { label: string; widthMm: number; heightMm: number; marginTop: number; marginBottom: number; marginLeft: number; marginRight: number }
 > = {
-  HALF: { label: '二等分 (241×140mm)', widthMm: 241, heightMm: 140, marginTop: 5, marginBottom: 6, marginLeft: 5, marginRight: 5 },
-  FULL: { label: '一等分 (241×280mm)', widthMm: 241, heightMm: 280, marginTop: 6, marginBottom: 8, marginLeft: 5, marginRight: 5 },
-  THIRD: { label: '三等分 (241×93mm)', widthMm: 241, heightMm: 93, marginTop: 4, marginBottom: 5, marginLeft: 5, marginRight: 5 },
+  HALF: { label: '二等分 (241×139.7mm)', widthMm: 241, heightMm: 139.7, marginTop: 5, marginBottom: 6, marginLeft: 5, marginRight: 5 },
+  FULL: { label: '一等分 (241×279.4mm)', widthMm: 241, heightMm: 279.4, marginTop: 6, marginBottom: 8, marginLeft: 5, marginRight: 5 },
+  THIRD: { label: '三等分 (241×93.1mm)', widthMm: 241, heightMm: 93.1, marginTop: 4, marginBottom: 5, marginLeft: 5, marginRight: 5 },
   A4: { label: 'A4 (210×297mm)', widthMm: 210, heightMm: 297, marginTop: 10, marginBottom: 10, marginLeft: 10, marginRight: 10 },
   RECEIPT_80: { label: '80mm 小票', widthMm: 80, heightMm: 200, marginTop: 4, marginBottom: 4, marginLeft: 4, marginRight: 4 },
   CUSTOM: { label: '自定义尺寸', widthMm: 210, heightMm: 140, marginTop: 6, marginBottom: 6, marginLeft: 10, marginRight: 10 },
 };
+
+/**
+ * 针式连续纸（9.5 英寸宽 × 11 英寸一联）的精确页高：
+ * 一等分 = 11in = 279.4mm，二等分 = 5.5in = 139.7mm，三等分 = 11/3 in ≈ 93.13mm（数据库为 1 位小数，取 93.1）。
+ * 页高必须精确，否则针式打印机连续打印多页时每页误差会累积，导致后面的单据错位。
+ */
+export const EXACT_PIN_FEED_HEIGHTS_MM: Partial<Record<PrintPaperType, number>> = {
+  FULL: 279.4,
+  HALF: 139.7,
+  THIRD: 93.1,
+};
+
+/** 旧模板曾以 280 / 140 / 93 等近似值保存：读取时按纸张类型校正为精确页高，自定义尺寸不受影响 */
+export function exactPaperHeightMm(paperType: string | null | undefined, heightMm: number): number {
+  const exact = EXACT_PIN_FEED_HEIGHTS_MM[paperType as PrintPaperType];
+  const h = Number(heightMm);
+  if (exact && Number.isFinite(h) && Math.abs(h - exact) <= 1.0001) return exact;
+  return h;
+}
+
+export function withExactPaperSize<T extends { paperType?: string | null; heightMm: number }>(tpl: T): T {
+  const heightMm = exactPaperHeightMm(tpl.paperType, Number(tpl.heightMm));
+  return heightMm === Number(tpl.heightMm) ? tpl : { ...tpl, heightMm };
+}
 
 export const DEFAULT_TABLE_COLUMNS: TableColumnConfig[] = [
   { key: 'lineNo', label: '序号', widthMm: 12, visible: true, align: 'center' },
@@ -453,7 +479,7 @@ export function getBuiltinDefaultTemplates(): BuiltinTemplateSeed[] {
       isDefault: true,
       paperType: 'HALF',
       widthMm: 241,
-      heightMm: 140,
+      heightMm: 139.7,
       marginTop: 5,
       marginBottom: 6,
       marginLeft: 5,
@@ -485,7 +511,7 @@ export function getBuiltinDefaultTemplates(): BuiltinTemplateSeed[] {
       isDefault: true,
       paperType: 'HALF',
       widthMm: 241,
-      heightMm: 140,
+      heightMm: 139.7,
       marginTop: 5,
       marginBottom: 6,
       marginLeft: 5,
@@ -517,7 +543,7 @@ export function getBuiltinDefaultTemplates(): BuiltinTemplateSeed[] {
       isDefault: true,
       paperType: 'HALF',
       widthMm: 241,
-      heightMm: 140,
+      heightMm: 139.7,
       marginTop: 5,
       marginBottom: 6,
       marginLeft: 5,
@@ -533,7 +559,7 @@ export function getBuiltinDefaultTemplates(): BuiltinTemplateSeed[] {
       isDefault: true,
       paperType: 'HALF',
       widthMm: 241,
-      heightMm: 140,
+      heightMm: 139.7,
       marginTop: 5,
       marginBottom: 6,
       marginLeft: 5,
@@ -619,6 +645,8 @@ export interface PaginatedSheet {
   headerElements: PrintElement[];
   tableElement: PrintElement | null;
   footerElements: PrintElement[];
+  /** 按行数与行高推算的表格高度（mm），渲染器测量到实际高度前用于定位表格下方元素 */
+  expectedTableHeightMm: number;
 }
 
 export function calculateDynamicPrintFooterOffsetMm(
@@ -635,8 +663,135 @@ export function shouldMoveDynamicPrintFooterElement(element: PrintElement, fixed
   return !/\{\{page_(?:no|total)\}\}/.test(element.text || '');
 }
 
+/** 非固定行数（动态表格）模式下，表格下方随动元素与上方内容之间保留的最大间距（mm） */
+export const DYNAMIC_ATTACH_GAP_MM = 8;
+/** 动态分页时为边框/舍入预留的安全余量 */
+const DYNAMIC_FIT_SLACK_MM = 0.6;
+const PAGE_NUMBER_RE = /\{\{page_(?:no|total)\}\}/;
+
+/** 页码/页数元素，以及位于页脚分隔线以下（页脚区）的元素：固定在页面底部，不随表格移动 */
+export function isFixedPrintFooterElement(
+  element: PrintElement,
+  template: Pick<PrintTemplateRecord, 'heightMm' | 'footerHeightMm'>
+): boolean {
+  if (PAGE_NUMBER_RE.test(element.text || '')) return true;
+  const footerH = Number(template.footerHeightMm) || 0;
+  return footerH > 0 && element.y >= Number(template.heightMm) - footerH - 0.01;
+}
+
+/** 表格实际高度（mm）：表头 + 商品行 + 补空行 + 本页小计 + 合计 */
+export function expectedPrintTableHeightMm(tableEl: PrintElement, bodyRows: number): number {
+  const rowH = Math.max(4.5, Number(tableEl.rowHeightMm) || 6.5);
+  const showTotal = tableEl.showTotalRow !== false && Boolean(tableEl.showUpperTotal || tableEl.showTotalRow);
+  const extraRows = 1 + (tableEl.showPageSubtotal ? 1 : 0) + (showTotal ? 1 : 0);
+  return Math.round(rowH * (extraRows + Math.max(0, bodyRows)) * 100) / 100;
+}
+
+export interface DynamicFooterLayout {
+  /** 每个表格下方元素的纵向偏移（mm，可为负：表格比设计框矮时上移紧贴） */
+  offsets: Record<string, number>;
+  /** 表格与随动元素的最低底边（设计坐标 mm） */
+  contentBottomMm: number;
+}
+
 /**
- * 精确毫米级自动分页引擎（支持「固定行数和行高」自动补空行与严格分页）
+ * 动态表格（不勾选「固定行数和行高」）的表格下方元素排版：
+ * - 页码 / 页脚区（页脚分隔线以下）元素固定在页面底部不动；
+ * - 其余表格下方元素（结算、备注、签收人等）按从上到下的顺序紧随表格流动：随表格实际高度上下移动，
+ *   与上方内容的间距保持设计值，但超过 DYNAMIC_ATTACH_GAP_MM 的空白压缩为该值（避免备注/签收被「钉」在页面底部）。
+ */
+export function computeDynamicFooterLayout(
+  template: Pick<PrintTemplateRecord, 'heightMm' | 'footerHeightMm'>,
+  tableEl: PrintElement,
+  footerElements: PrintElement[],
+  tableHeightMm: number
+): DynamicFooterLayout {
+  const offsets: Record<string, number> = {};
+  const tableOrigBottom = tableEl.y + tableEl.h;
+  const tableNewBottom = tableEl.y + tableHeightMm;
+  const placed: Array<{ origBottom: number; newBottom: number }> = [{ origBottom: tableOrigBottom, newBottom: tableNewBottom }];
+  let contentBottomMm = tableNewBottom;
+  const moving = footerElements
+    .filter((e) => e.id !== tableEl.id && !isFixedPrintFooterElement(e, template))
+    .sort((a, b) => a.y - b.y || a.x - b.x);
+  for (const el of moving) {
+    let newY: number;
+    if (el.y < tableOrigBottom - 0.01) {
+      // 与表格设计框重叠的元素（如压在表格末端的印章）：随表格底边平移
+      newY = el.y + (tableNewBottom - tableOrigBottom);
+    } else {
+      // 紧随上方内容：原间距不超过 DYNAMIC_ATTACH_GAP_MM 时保持原间距，更大的空白压缩为该值（内容整体向上贴紧表格）
+      newY = -Infinity;
+      for (const p of placed) {
+        if (p.origBottom > el.y + 0.5) continue;
+        newY = Math.max(newY, p.newBottom + Math.min(Math.max(0, el.y - p.origBottom), DYNAMIC_ATTACH_GAP_MM));
+      }
+    }
+    offsets[el.id] = Math.round((newY - el.y) * 100) / 100;
+    placed.push({ origBottom: el.y + el.h, newBottom: newY + el.h });
+    contentBottomMm = Math.max(contentBottomMm, newY + el.h);
+  }
+  return { offsets, contentBottomMm: Math.round(contentBottomMm * 100) / 100 };
+}
+
+/** 动态表格下方内容可用的最低底边（设计坐标 mm）：固定页码/页脚元素之上，且不超出纸张可打印区域 */
+export function dynamicContentLimitMm(
+  template: PrintTemplateRecord,
+  tableEl: PrintElement,
+  footerElements: PrintElement[]
+): number {
+  const all = template.layoutJson?.elements || [];
+  const designMinY = all.length > 0 ? Math.min(...all.map((e) => e.y)) : 0;
+  const marginTop = Math.max(0, Number(template.marginTop) || 0);
+  const marginBottom = Math.max(0, Number(template.marginBottom) || 0);
+  let limit = designMinY + (Number(template.heightMm) - marginTop - marginBottom);
+  const moving = footerElements.filter((e) => !isFixedPrintFooterElement(e, template));
+  const designBlockBottom = Math.max(tableEl.y + tableEl.h, ...moving.map((e) => e.y + e.h));
+  for (const el of footerElements) {
+    if (!isFixedPrintFooterElement(el, template)) continue;
+    // 只有位于随动内容下方的固定元素（页码、页脚）才构成下边界
+    if (el.y >= designBlockBottom - 0.5) limit = Math.min(limit, el.y - 1);
+  }
+  return limit;
+}
+
+/** 动态表格每页最多可放的商品行数（按实际可用高度计算，至少 1 行） */
+export function dynamicRowsCapacity(
+  template: PrintTemplateRecord,
+  tableEl: PrintElement,
+  footerElements: PrintElement[]
+): number {
+  const limit = dynamicContentLimitMm(template, tableEl, footerElements);
+  let best = 0;
+  for (let n = 1; n <= 1000; n++) {
+    const h = expectedPrintTableHeightMm(tableEl, n) + DYNAMIC_FIT_SLACK_MM;
+    const { contentBottomMm } = computeDynamicFooterLayout(template, tableEl, footerElements, h);
+    if (contentBottomMm > limit + 0.01) break;
+    best = n;
+  }
+  return Math.max(1, best);
+}
+
+/** 动态表格分页：非末页尽量排满，末页需容纳表格下方的结算/备注/签收等内容；不会产生空白末页 */
+export function splitDynamicRows(total: number, nonLastCapacity: number, lastCapacity: number): number[] {
+  if (total <= 0) return [0];
+  const nonLast = Math.max(1, Math.floor(nonLastCapacity));
+  const last = Math.max(1, Math.floor(lastCapacity));
+  const sizes: number[] = [];
+  let remaining = total;
+  while (remaining > last) {
+    const take = Math.min(nonLast, remaining - 1);
+    sizes.push(take);
+    remaining -= take;
+  }
+  sizes.push(remaining);
+  return sizes;
+}
+
+/**
+ * 精确毫米级自动分页引擎
+ * - 勾选「固定行数和行高」：每页固定行数，不足补空行（原行为不变）；
+ * - 不勾选：表格随商品行数伸缩，按纸张实际剩余高度计算每页行数，表格下方内容紧随表格，排满才分页。
  */
 export function paginatePrintTemplate(
   template: PrintTemplateRecord,
@@ -657,31 +812,30 @@ export function paginatePrintTemplate(
         headerElements: elements,
         tableElement: null,
         footerElements: [],
+        expectedTableHeightMm: 0,
       },
     ];
   }
 
   const headerElements = elements.filter((e) => e.id !== tableEl.id && e.y < tableEl.y);
   const footerElements = elements.filter((e) => e.id !== tableEl.id && e.y >= tableEl.y);
-
-  const rowH = Math.max(4.5, Number(tableEl.rowHeightMm) || 6.5);
-  const showTotal = tableEl.showTotalRow !== false && Boolean(tableEl.showUpperTotal || tableEl.showTotalRow);
-  const fixedRowsCount = 1 + (tableEl.showPageSubtotal ? 1 : 0) + (showTotal ? 1 : 0);
-
-  let rowsPerPage: number;
-  if (tableEl.fixedRowsEnabled && tableEl.fixedRows && tableEl.fixedRows > 0) {
-    rowsPerPage = Math.max(1, Math.floor(tableEl.fixedRows));
-  } else {
-    const usableTableH = Math.max(rowH * 2, tableEl.h - fixedRowsCount * rowH);
-    rowsPerPage = Math.max(1, Math.floor(usableTableH / rowH));
-  }
+  const pageFooterOnly = footerElements.filter((e) => PAGE_NUMBER_RE.test(e.text || ''));
+  const nonLastFooter = template.repeatFooter ? footerElements : pageFooterOnly;
+  const fixedMode = Boolean(tableEl.fixedRowsEnabled && tableEl.fixedRows && tableEl.fixedRows > 0);
 
   const chunks: Array<PrintRenderContext['items']> = [];
-  if (items.length === 0) {
-    chunks.push([]);
+  let rowsPerPage = 0;
+  if (fixedMode) {
+    rowsPerPage = Math.max(1, Math.floor(Number(tableEl.fixedRows)));
+    if (items.length === 0) chunks.push([]);
+    for (let i = 0; i < items.length; i += rowsPerPage) chunks.push(items.slice(i, i + rowsPerPage));
   } else {
-    for (let i = 0; i < items.length; i += rowsPerPage) {
-      chunks.push(items.slice(i, i + rowsPerPage));
+    const lastCap = dynamicRowsCapacity(template, tableEl, footerElements);
+    const nonLastCap = dynamicRowsCapacity(template, tableEl, nonLastFooter);
+    let cursor = 0;
+    for (const size of splitDynamicRows(items.length, nonLastCap, lastCap)) {
+      chunks.push(items.slice(cursor, cursor + size));
+      cursor += size;
     }
   }
 
@@ -690,8 +844,7 @@ export function paginatePrintTemplate(
     const pageNo = idx + 1;
     const isFirst = pageNo === 1;
     const isLast = pageNo === totalPages;
-    const emptyPadCount =
-      tableEl.fixedRowsEnabled && chunk.length < rowsPerPage ? rowsPerPage - chunk.length : 0;
+    const emptyPadCount = fixedMode && chunk.length < rowsPerPage ? rowsPerPage - chunk.length : 0;
 
     return {
       pageNo,
@@ -702,10 +855,8 @@ export function paginatePrintTemplate(
       pageQtySubtotal: Math.round(chunk.reduce((s, r) => s + Number(r.qty || 0), 0) * 100) / 100,
       headerElements: isFirst || template.repeatHeader ? headerElements : [],
       tableElement: tableEl,
-      footerElements:
-        isLast || template.repeatFooter
-          ? footerElements
-          : footerElements.filter((e) => (e.text || '').includes('{{page_no}}')),
+      footerElements: isLast ? footerElements : nonLastFooter,
+      expectedTableHeightMm: expectedPrintTableHeightMm(tableEl, chunk.length + emptyPadCount),
     };
   });
 }
