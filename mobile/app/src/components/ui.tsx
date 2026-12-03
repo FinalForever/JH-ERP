@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from './Icon.tsx';
 import { useApp } from '../lib/app-context.tsx';
 import { describeError } from '../lib/api.ts';
@@ -6,8 +7,11 @@ import { bridge } from '../lib/bridge.ts';
 import { scanCamera } from '../lib/scan.ts';
 
 export function Page({
-  title, back = true, backFallback, right, children, footer, header, plain, tabbar, className,
+  title, back = true, backFallback, backIcon = 'back', onBack, right, children, footer, header, plain, tabbar, className,
 }: {
+  backIcon?: 'back' | 'close';
+  /** 自定义返回动作（如未保存时先确认）；默认返回上一页 */
+  onBack?: () => void;
   title?: ReactNode;
   back?: boolean;
   backFallback?: string;
@@ -20,15 +24,29 @@ export function Page({
   className?: string;
 }) {
   const app = useApp();
+  const pageRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  // 记录顶栏实际高度（含安全区），供吸顶的「选择商品 / 扫码添加」等工具条定位在顶栏正下方
+  useEffect(() => {
+    const header = headerRef.current;
+    const page = pageRef.current;
+    if (!header || !page) return undefined;
+    const apply = () => page.style.setProperty('--page-header-h', `${Math.round(header.getBoundingClientRect().height)}px`);
+    apply();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(apply);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <div className={`page ${tabbar ? 'with-tabbar' : ''} ${className || ''}`}>
-      <header className={`page-header ${plain ? 'plain' : ''}`}>
+    <div ref={pageRef} className={`page ${tabbar ? 'with-tabbar' : ''} ${className || ''}`}>
+      <header ref={headerRef} className={`page-header ${plain ? 'plain' : ''}`}>
         {title !== undefined ? (
           <div className="header-row">
             <div className="header-side">
               {back ? (
-                <button type="button" className="icon-btn" aria-label="返回" onClick={() => app.back(backFallback)}>
-                  <Icon name="back" />
+                <button type="button" className="icon-btn" aria-label={backIcon === 'close' ? '关闭' : '返回'} onClick={() => (onBack ? onBack() : app.back(backFallback))}>
+                  <Icon name={backIcon} />
                 </button>
               ) : null}
             </div>
@@ -153,7 +171,8 @@ export function Sheet({ title, onClose, children, footer, full }: { title: React
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = previous; };
   }, []);
-  return (
+  // 挂到 body：底部操作栏（position: sticky + z-index）会形成层叠上下文，抽屉若渲染在其中会被顶栏遮住
+  return createPortal(
     <div className="sheet-mask" onClick={onClose}>
       <div className={`sheet ${full ? 'full' : ''}`} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
         <div className="sheet-head">
@@ -164,7 +183,8 @@ export function Sheet({ title, onClose, children, footer, full }: { title: React
         <div className="sheet-body">{children}</div>
         {footer ? <div className="sheet-foot">{footer}</div> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -283,4 +303,26 @@ export function ConfirmSheet({ title, message, confirmText = '确定', danger, o
       <div style={{ padding: '12px 2px', lineHeight: 1.7 }}>{message}</div>
     </Sheet>
   );
+}
+
+/**
+ * 吸顶工具条（开单「选择商品 / 扫码添加」）：position: sticky，top = 顶栏高度（含安全区）。
+ * 吸附后加阴影，提示下方明细在其下滚动。
+ */
+export function StickyBar({ children, className = '' }: { children: ReactNode; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return undefined;
+    const check = () => {
+      const top = parseFloat(getComputedStyle(node).top) || 0;
+      setStuck(window.scrollY > 0 && node.getBoundingClientRect().top <= top + 0.5);
+    };
+    check();
+    window.addEventListener('scroll', check, { passive: true });
+    window.addEventListener('resize', check);
+    return () => { window.removeEventListener('scroll', check); window.removeEventListener('resize', check); };
+  }, []);
+  return <div ref={ref} className={`add-bar sticky ${stuck ? 'stuck' : ''} ${className}`} data-sticky-toolbar="">{children}</div>;
 }

@@ -183,7 +183,9 @@ test('摄像头扫码：原生桥按全格式识别（hint=17 → OSBarcodeLib u
     assert.match(read(file), /resolveBarcode/);
   }
   assert.match(read('../app/src/components/LineItems.tsx'), /未找到条码「\$\{result\.code\}」，未创建商品/);
-  assert.match(read('../app/src/pages/Products.tsx'), /<ScanButton onScan=\{\(code\) => set\(\{ barcode: normalizeScanText\(code\) \|\| code \}\)\}/);
+  // Build 7：商品编辑页扫码（扫码录入 / 条形码行）先查重，再规范化填入
+  assert.match(read('../app/src/pages/ProductEditor.tsx'), /onScan=\{\(code\) => applyBarcode\(code, 'scan'\)\}/);
+  assert.match(read('../app/src/pages/ProductEditor.tsx'), /const code = normalizeScanText\(raw\) \|\| raw\.trim\(\);/);
 });
 
 // ---------------------------------------------------------------- 开单计算
@@ -348,7 +350,7 @@ test('构建配置：输出 mobile/www/erp、相对资源路径、CI 脚本与 X
   const workflow = read('../../.github/workflows/ios.yml');
   assert.match(workflow, /npm run build:mobile-ui[\s\S]*npx cap sync ios/);
   const pbx = read('../ios/App/App.xcodeproj/project.pbxproj');
-  assert.equal((pbx.match(/CURRENT_PROJECT_VERSION = 6;/g) || []).length, 2);
+  assert.equal((pbx.match(/CURRENT_PROJECT_VERSION = 7;/g) || []).length, 2);
   assert.equal((pbx.match(/MARKETING_VERSION = 2\.1\.13;/g) || []).length, 2);
   const store = read('../ios/App/App/ServerStore.swift');
   assert.match(store, /return "erp\/index\.html"/);

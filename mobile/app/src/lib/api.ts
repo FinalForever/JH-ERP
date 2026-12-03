@@ -63,8 +63,12 @@ export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   query?: Record<string, QueryValue>;
   body?: unknown;
+  /** multipart 上传（/api/uploads）：不手动设置 Content-Type，由浏览器带 boundary */
+  formData?: FormData;
   signal?: AbortSignal;
 }
+
+export interface UploadedFile { filename: string; url: string; mime?: string; size?: number }
 
 /** 这些接口的 401 表示「账号密码错误 / 需要二次验证」，不能当成会话失效处理。 */
 const AUTH_PATHS = new Set(['/api/auth/login', '/api/auth/reauth', '/api/auth/me', '/api/auth/logout']);
@@ -75,7 +79,9 @@ export function createApiClient(options: ApiClientOptions = {}) {
   async function send(path: string, request: RequestOptions = {}): Promise<Response> {
     const url = apiPath(path, request.query);
     const init: RequestInit = { method: request.method || 'GET', cache: 'no-store', signal: request.signal };
-    if (request.body !== undefined) {
+    if (request.formData) {
+      init.body = request.formData;
+    } else if (request.body !== undefined) {
       init.headers = { 'Content-Type': 'application/json' };
       init.body = JSON.stringify(request.body);
     }
@@ -114,9 +120,20 @@ export function createApiClient(options: ApiClientOptions = {}) {
     return { blob: await response.blob(), filename: filenameFromDisposition(response.headers.get('Content-Disposition')) };
   }
 
+  /** 上传图片等附件到服务器 /api/uploads（与电脑版 AttachmentUploader 相同接口），返回 /api/uploads/... 地址。 */
+  async function upload(file: Blob, filename: string): Promise<UploadedFile> {
+    const form = new FormData();
+    form.append('file', file, filename);
+    const data = await request<{ files?: UploadedFile[] }>('/api/uploads', { method: 'POST', formData: form });
+    const saved = data?.files?.[0];
+    if (!saved?.url) throw new ApiError(500, '服务器未返回上传结果');
+    return saved;
+  }
+
   return {
     request,
     blob,
+    upload,
     get: <T = unknown>(path: string, query?: Record<string, QueryValue>, signal?: AbortSignal) => request<T>(path, { query, signal }),
     post: <T = unknown>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body: body ?? {} }),
     put: <T = unknown>(path: string, body?: unknown) => request<T>(path, { method: 'PUT', body: body ?? {} }),

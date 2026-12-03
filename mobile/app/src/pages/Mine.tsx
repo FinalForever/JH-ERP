@@ -59,7 +59,8 @@ export function MinePage() {
 }
 
 export function ShopPage() {
-  const { settings, navigate } = useApp();
+  const { settings, navigate, user } = useApp();
+  const isAdmin = user?.role === 'ADMIN';
   return (
     <Page title="店铺管理" backFallback="/mine">
       <section className="card">
@@ -73,7 +74,8 @@ export function ShopPage() {
         <KV k="扫码合并相同商品" v={settings?.mergeSameProductOnScan ? '是' : '否'} />
         <KV k="开单默认全额收款" v={settings?.defaultFullPayment ? '是' : '否'} />
       </section>
-      <p className="sub center" style={{ marginTop: 12 }}>店铺资料、打印模板与业务参数请在电脑版「设置」中修改</p>
+      {isAdmin ? <button type="button" className="btn primary block" style={{ marginTop: 14 }} onClick={() => navigate('/settings/shop')}><Icon name="edit" size={18} />编辑店铺信息</button> : null}
+      <p className="sub center" style={{ marginTop: 12 }}>{isAdmin ? '打印模板与业务参数请在电脑版「设置」中修改' : '店铺信息仅管理员（老板）可修改'}</p>
       <button type="button" className="btn ghost block" style={{ marginTop: 12 }} onClick={() => navigate('/staff')}>查看员工</button>
     </Page>
   );
@@ -192,12 +194,20 @@ export function MessagesPage() {
 }
 
 export function SettingsPage() {
-  const { hideAmounts, setHideAmounts, user } = useApp();
+  const { hideAmounts, setHideAmounts, user, settings, navigate } = useApp();
+  const isAdmin = user?.role === 'ADMIN';
   const [app, setApp] = useState<{ version: string; build: string; platform: string }>({ version: '', build: '', platform: '' });
   const [server, setServer] = useState('');
   useEffect(() => { void getAppInfo().then(setApp); void getServerUrl().then((url) => setServer(url || '')); }, []);
   return (
     <Page title="设置" backFallback="/mine">
+      {isAdmin ? (
+        <div className="form">
+          <div className="field clickable" role="button" onClick={() => navigate('/settings/shop')}>
+            <span className="label">店铺信息</span><span className="value sub ellipsis">{settings?.shopName || ''}</span><Icon name="chevron" size={16} className="muted" />
+          </div>
+        </div>
+      ) : null}
       <div className="form">
         <div className="field"><span className="label" style={{ width: 'auto' }}>隐藏金额</span><span className="grow" /><Switch on={hideAmounts} onChange={setHideAmounts} label="隐藏金额" /></div>
         <div className="field"><span className="label">服务器</span><span className="value sub ellipsis">{server || '—'}</span></div>

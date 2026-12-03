@@ -94,6 +94,7 @@ export const ROUTE_PATTERNS = [
   '/staff',
   '/devices',
   '/settings',
+  '/settings/shop',
 ] as const;
 
 export type RoutePattern = (typeof ROUTE_PATTERNS)[number];

@@ -40,7 +40,8 @@ export default defineConfig({
     emptyOutDir: true,
     target: ['safari16', 'es2020'],
     sourcemap: false,
-    chunkSizeWarningLimit: 1200,
+    // pdf.js（分享面板 PDF 预览）按需加载，worker 模块约 1.4MB，仅打包在 App 本地
+    chunkSizeWarningLimit: 1600,
     assetsInlineLimit: 0,
   },
 });

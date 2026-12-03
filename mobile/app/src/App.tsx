@@ -7,11 +7,13 @@ import { HomePage } from './pages/Home.tsx';
 import { FunctionsPage } from './pages/Functions.tsx';
 import { AnalyticsPage } from './pages/Analytics.tsx';
 import { MinePage, ShopPage, StaffPage, DevicesPage, MessagesPage, SettingsPage } from './pages/Mine.tsx';
+import { ShopEditPage } from './pages/ShopEdit.tsx';
 import { SalesListPage } from './pages/SalesList.tsx';
 import { SalesDetailPage } from './pages/SalesDetail.tsx';
 import { SalesEditorPage } from './pages/SalesEditor.tsx';
 import { QuickPricePage } from './pages/QuickPrice.tsx';
-import { ProductsPage, ProductDetailPage, ProductEditorPage } from './pages/Products.tsx';
+import { ProductsPage, ProductDetailPage } from './pages/Products.tsx';
+import { ProductEditorPage } from './pages/ProductEditor.tsx';
 import { CustomersPage, CustomerDetailPage, CustomerEditorPage, SuppliersPage, SupplierEditorPage } from './pages/Parties.tsx';
 import { PurchasesPage, PurchaseDetailPage, PurchaseEditorPage } from './pages/Purchases.tsx';
 import { StocktakeListPage, StocktakeEditorPage, StockAlertsPage } from './pages/Inventory.tsx';
@@ -60,6 +62,7 @@ const PAGES: Record<RoutePattern, () => ReactElement> = {
   '/staff': () => <StaffPage />,
   '/devices': () => <DevicesPage />,
   '/settings': () => <SettingsPage />,
+  '/settings/shop': () => <ShopEditPage />,
 };
 
 export function App() {

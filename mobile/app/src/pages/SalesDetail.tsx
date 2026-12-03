@@ -3,6 +3,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { Page, Loading, ErrorBox, KV, Amount, ConfirmSheet } from '../components/ui.tsx';
 import { DocumentActions } from '../components/DocumentActions.tsx';
 import { describeError } from '../lib/api.ts';
+import { formatDiscountRate, orderDiscountInfo } from '../lib/order-summary.ts';
 import { INVOICE_STATUS_LABELS, ORDER_TYPE_LABELS, money, orderStatusText, qty, shanghaiDate } from '../lib/format.ts';
 import type { SalesOrderRow } from '../../../../src/lib/types.ts';
 
@@ -57,6 +58,7 @@ export function SalesDetailPage() {
   if (!order) return <Page title="单据详情" backFallback="/sales"><Loading /></Page>;
 
   const voided = order.status === 'VOIDED';
+  const discount = orderDiscountInfo(order);
   const kind = order.orderType === 'QUOTE' ? 'QUOTE' : 'SALES_ORDER';
   const typeLabel = order.status === 'DRAFT' ? `${ORDER_TYPE_LABELS[order.orderType]}（草稿）` : ORDER_TYPE_LABELS[order.orderType];
 
@@ -106,8 +108,11 @@ export function SalesDetailPage() {
 
       <section className="card">
         <KV k="商品金额" v={<Amount value={order.goodsAmount} hide={hideAmounts} />} />
-        {Number(order.discountPercent) !== 100 ? <KV k="整单折扣" v={`${order.discountPercent}%`} /> : null}
+        <KV k="整单折扣率" v={formatDiscountRate(discount.rate)} />
+        {discount.discountAmount > 0 ? <KV k="整单优惠" v={<span className="danger">-<Amount value={discount.discountAmount} hide={hideAmounts} /></span>} /> : null}
+        {discount.hasDiscount ? <KV k="折后金额" v={<Amount value={order.discountedAmount} hide={hideAmounts} />} /> : null}
         {Number(order.freightAmount) ? <KV k="运费" v={<Amount value={order.freightAmount} hide={hideAmounts} />} /> : null}
+        {discount.roundingAmount ? <KV k="抹零" v={<Amount value={discount.roundingAmount} hide={hideAmounts} />} /> : null}
         <KV k={order.orderType === 'RETURN' ? '应退' : '应收'} v={<b className="danger"><Amount value={order.receivableAmount} hide={hideAmounts} /></b>} />
         {order.orderType !== 'QUOTE' ? <KV k={order.orderType === 'RETURN' ? '已退' : '实收'} v={<Amount value={order.receivedAmount} hide={hideAmounts} />} /> : null}
         {order.orderType !== 'QUOTE' && order.unpaidAmount !== undefined ? <KV k="未结金额" v={<Amount value={order.unpaidAmount} hide={hideAmounts} />} /> : null}

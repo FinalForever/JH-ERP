@@ -188,7 +188,8 @@ export function SalesEditorPage() {
 
       <div className="form">
         <Field label="商品金额"><span className="value num">¥{money(totals.goodsAmount)}</span></Field>
-        <Field label="整单折扣%"><PriceInput value={discountPercent} onChange={(v) => { setDiscountPercent(Math.min(100, v)); setDirty(true); }} /></Field>
+        <Field label="整单折扣率%"><PriceInput value={discountPercent} onChange={(v) => { setDiscountPercent(Math.min(100, v)); setDirty(true); }} /></Field>
+        {totals.goodsAmount - totals.discountedAmount > 0.004 ? <Field label="整单优惠"><span className="value num danger">-¥{money(totals.goodsAmount - totals.discountedAmount)}</span></Field> : null}
         <Field label="运费"><PriceInput value={freight} onChange={(v) => { setFreight(v); setDirty(true); }} /></Field>
         <Field label={orderType === 'RETURN' ? '应退金额' : '应收金额'}><span className="value num danger" style={{ fontWeight: 700 }}>¥{money(totals.receivable)}</span></Field>
         {orderType !== 'QUOTE' ? (

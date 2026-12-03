@@ -3,7 +3,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { resolveBarcode, type ScanSource } from '../lib/scan.ts';
 import { addOrMergeLine, buildLine, changeLineUnit, lineAmount, type LineMode, type LineProduct, type LineVariant, type OrderLine } from '../lib/order-lines.ts';
 import { ProductPicker, thumbUrl } from './pickers.tsx';
-import { Sheet, ScanButton, Thumb } from './ui.tsx';
+import { Sheet, ScanButton, StickyBar, Thumb } from './ui.tsx';
 import { Icon } from './Icon.tsx';
 import { money, qty as fmtQty } from '../lib/format.ts';
 
@@ -68,10 +68,10 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
 
   return (
     <>
-      <div className="add-bar">
+      <StickyBar>
         <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
         <ScanButton className="btn primary" label="扫码添加" onScan={scan.handleCode} prompt="扫描商品条码" />
-      </div>
+      </StickyBar>
       {lines.map((line, index) => (
         <div key={line.key} className="line-item">
           <div className="row">

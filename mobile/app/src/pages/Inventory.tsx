@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
-import { Page, ErrorBox, LoadMore, Fab, ScanButton, usePagedList, ConfirmSheet } from '../components/ui.tsx';
+import { Page, ErrorBox, LoadMore, Fab, ScanButton, StickyBar, usePagedList, ConfirmSheet } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { PriceInput, useScanAdd } from '../components/LineItems.tsx';
 import { ProductPicker } from '../components/pickers.tsx';
@@ -93,10 +93,10 @@ export function StocktakeEditorPage() {
           <button type="button" className="btn primary" disabled={!lines.length || saving} onClick={() => setConfirm(true)}>提交盘点</button>
         </>
       )}>
-      <div className="add-bar">
+      <StickyBar>
         <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
         <ScanButton className="btn primary" label="扫码盘点" onScan={scan.handleCode} prompt="扫描商品条码，每扫一次实盘 +1" />
-      </div>
+      </StickyBar>
       <p className="sub" style={{ margin: '8px 4px' }}>每扫一次同一商品，实盘数量 +1；也可直接修改实盘数量。</p>
       {lines.map((line) => {
         const diff = Math.round((line.actualQty - line.bookQty) * 100) / 100;

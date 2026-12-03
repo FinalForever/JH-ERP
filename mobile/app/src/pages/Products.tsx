@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
-import { Page, SearchBar, Tabs, Amount, ErrorBox, LoadMore, Loading, Thumb, KV, Field, Switch, ScanButton, Sheet, usePagedList } from '../components/ui.tsx';
+import { Page, SearchBar, Tabs, Amount, ErrorBox, LoadMore, Loading, Thumb, KV, Sheet, usePagedList } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { OptionSheet, thumbUrl } from '../components/pickers.tsx';
-import { PriceInput } from '../components/LineItems.tsx';
 import { describeError } from '../lib/api.ts';
 import { matchBarcode, normalizeScanText } from '../lib/scan.ts';
 import { INVENTORY_BIZ_LABELS, qty, shanghaiDate } from '../lib/format.ts';
@@ -26,6 +25,8 @@ const SORTS = [
 ];
 
 const memory = { q: '', category: '', sort: '', knownCategories: new Set<string>() };
+/** 已见过的商品分类（列表与新增商品的分类选择共用） */
+export const knownCategories = memory.knownCategories;
 
 /** 商品列表；也作为「库存查询」（mode=inventory，突出库存与低库存筛选）。 */
 export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inventory' }) {
@@ -207,107 +208,6 @@ export function ProductDetailPage() {
         ))}
       </section>
       <div style={{ height: 24 }} />
-    </Page>
-  );
-}
-
-/** 新增 / 编辑商品（单规格完整字段；多规格商品只改基础资料，规格请在电脑版维护）。 */
-export function ProductEditorPage() {
-  const { api, route, navigate, toast, user, settings } = useApp();
-  const id = route.params.id || null;
-  const [loaded, setLoaded] = useState(!id);
-  const [error, setError] = useState<unknown>(null);
-  const [saving, setSaving] = useState(false);
-  const [hasMultiSpec, setHasMultiSpec] = useState(false);
-  const [form, setForm] = useState({
-    name: route.query.get('name') || '', barcode: route.query.get('barcode') || '', skuCode: '', spec: '', category: '', brand: '',
-    primaryUnit: settings?.defaultUnit || '件', retailPrice: 0, wholesalePrice: 0, purchasePrice: 0, initialStock: 0, minStock: 10,
-    stockAlertEnabled: Boolean(settings?.defaultLowStockAlert ?? true), remark: '',
-  });
-  const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
-  const canSeePurchase = user?.role === 'ADMIN';
-
-  useEffect(() => {
-    if (!id) return;
-    void api.get<{ product: ProductRow }>(`/api/products/${id}`).then(({ product }) => {
-      setHasMultiSpec(Boolean(product.hasMultiSpec));
-      setForm((prev) => ({
-        ...prev, name: product.name, barcode: product.barcode || '', skuCode: product.skuCode || '', spec: product.spec || '', category: product.category || '',
-        brand: product.brand || '', primaryUnit: product.primaryUnit, retailPrice: Number(product.retailPrice), wholesalePrice: Number(product.wholesalePrice),
-        purchasePrice: Number(product.purchasePrice ?? 0), minStock: Number(product.minStock ?? 0), stockAlertEnabled: Boolean(product.stockAlertEnabled), remark: product.remark || '',
-      }));
-      setLoaded(true);
-    }).catch(setError);
-  }, [api, id]);
-
-  async function save() {
-    if (!form.name.trim()) { toast('请输入商品名称'); return; }
-    if (!form.primaryUnit.trim()) { toast('请输入主单位'); return; }
-    setSaving(true);
-    try {
-      const base = {
-        name: form.name.trim(), category: form.category || null, brand: form.brand || null, remark: form.remark || null,
-        minStock: form.minStock, stockAlertEnabled: form.stockAlertEnabled,
-      };
-      const single = {
-        barcode: form.barcode.trim() || null, skuCode: form.skuCode.trim() || null, spec: form.spec.trim() || null, primaryUnit: form.primaryUnit.trim(),
-        retailPrice: form.retailPrice, wholesalePrice: form.wholesalePrice, ...(canSeePurchase ? { purchasePrice: form.purchasePrice } : {}),
-      };
-      if (id) {
-        await api.patch(`/api/products/${id}`, hasMultiSpec ? base : { ...base, ...single });
-        toast('商品已保存');
-        navigate(`/products/${id}`, undefined, { replace: true });
-      } else {
-        const data = await api.post<{ product: { id: string } }>('/api/products', {
-          ...base, ...single, hasMultiSpec: false, images: [], initialStock: form.initialStock, initialCost: canSeePurchase ? form.purchasePrice : 0,
-        });
-        toast('商品已新增');
-        navigate(`/products/${data.product.id}`, undefined, { replace: true });
-      }
-    } catch (err) {
-      toast(describeError(err, '保存失败'));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  if (error) return <Page title="编辑商品"><ErrorBox error={error} /></Page>;
-  if (!loaded) return <Page title="编辑商品"><Loading /></Page>;
-
-  return (
-    <Page title={id ? '编辑商品' : '新增商品'} plain backFallback="/products"
-      footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
-      {hasMultiSpec ? <div className="error-box" style={{ background: '#fff8e6', color: '#b45309' }}>多规格商品的规格、条码与价格请在电脑版维护，这里只修改基础资料。</div> : null}
-      <div className="form">
-        <Field label="商品名称" required><input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="必填" /></Field>
-        {!hasMultiSpec ? (
-          <>
-            <Field label="条形码">
-              <input value={form.barcode} onChange={(e) => set({ barcode: e.target.value })} placeholder="扫码或输入" inputMode="numeric" />
-              <ScanButton onScan={(code) => set({ barcode: normalizeScanText(code) || code })} label="扫描条码填入" prompt="扫描商品条码" />
-            </Field>
-            <Field label="编号货号"><input value={form.skuCode} onChange={(e) => set({ skuCode: e.target.value })} placeholder="选填" /></Field>
-            <Field label="规格型号"><input value={form.spec} onChange={(e) => set({ spec: e.target.value })} placeholder="选填" /></Field>
-            <Field label="主单位" required><input value={form.primaryUnit} onChange={(e) => set({ primaryUnit: e.target.value })} /></Field>
-          </>
-        ) : null}
-        <Field label="商品类别"><input value={form.category} onChange={(e) => set({ category: e.target.value })} placeholder="选填" /></Field>
-        <Field label="品牌"><input value={form.brand} onChange={(e) => set({ brand: e.target.value })} placeholder="选填" /></Field>
-      </div>
-      {!hasMultiSpec ? (
-        <div className="form">
-          <Field label="零售价"><PriceInput value={form.retailPrice} onChange={(v) => set({ retailPrice: v })} /></Field>
-          <Field label="批发价"><PriceInput value={form.wholesalePrice} onChange={(v) => set({ wholesalePrice: v })} /></Field>
-          {canSeePurchase ? <Field label="进货价"><PriceInput value={form.purchasePrice} onChange={(v) => set({ purchasePrice: v })} /></Field> : null}
-          {!id ? <Field label="期初库存"><PriceInput value={form.initialStock} onChange={(v) => set({ initialStock: v })} /></Field> : null}
-        </div>
-      ) : null}
-      <div className="form">
-        <Field label="库存预警"><span className="grow" /><Switch on={form.stockAlertEnabled} onChange={(on) => set({ stockAlertEnabled: on })} label="库存预警" /></Field>
-        {form.stockAlertEnabled ? <Field label="预警数量"><PriceInput value={form.minStock} onChange={(v) => set({ minStock: v })} /></Field> : null}
-        <Field label="备注"><input value={form.remark} onChange={(e) => set({ remark: e.target.value })} placeholder="选填" /></Field>
-      </div>
-      <p className="sub center" style={{ marginTop: 12 }}>商品图片、多单位与多规格请在电脑版编辑</p>
     </Page>
   );
 }

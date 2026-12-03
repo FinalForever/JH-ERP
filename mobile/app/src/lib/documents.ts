@@ -14,6 +14,7 @@ import {
   type PrintTemplateRecord,
 } from '../../../../src/lib/print-template.ts';
 import { fmtMoney, toChineseMoney, type SalesOrderRow } from '../../../../src/lib/types.ts';
+import { isImageReady } from './image-ready.ts';
 import { printPdfBlob, sharePdfBlob, shareImageDataUrl, describeMobileResult } from './bridge.ts';
 
 export type DocKind = 'SALES_ORDER' | 'QUOTE' | 'PURCHASE_ORDER';
@@ -171,6 +172,7 @@ export function docLabel(kind: DocKind, order: { status?: string; orderType?: st
 }
 
 export async function renderServerPdf(api: ApiClient, element: HTMLElement, template: PrintTemplateRecord, filename: string): Promise<Blob> {
+  await waitForImages(element);
   const snapshot = serializeElementWithComputedStyles(element);
   const { blob } = await api.blob('/api/export/pdf', {
     method: 'POST',
@@ -189,7 +191,24 @@ export async function shareDocumentPdf(api: ApiClient, element: HTMLElement, tem
   return describeMobileResult(await sharePdfBlob(pdf, filename), '已导出 PDF', '分享 PDF 失败');
 }
 
+/** 等待离屏模板中的图片（Logo、印章、商品图）加载完成，最多等待 timeoutMs，超时按现状导出。 */
+export async function waitForImages(element: HTMLElement, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const images = Array.from(element.querySelectorAll('img'));
+    if (images.every((image) => isImageReady(image))) return;
+    if (Date.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/** 生成单据图片（2 倍高清 PNG dataURL），供预览与分享共用同一张图。 */
+export async function renderDocumentImage(element: HTMLElement): Promise<string> {
+  await waitForImages(element);
+  return toPng(element, { pixelRatio: 2, backgroundColor: '#ffffff', cacheBust: false });
+}
+
 export async function shareDocumentImage(element: HTMLElement, filename: string) {
-  const dataUrl = await toPng(element, { pixelRatio: 2, backgroundColor: '#ffffff', cacheBust: false });
+  const dataUrl = await renderDocumentImage(element);
   return describeMobileResult(await shareImageDataUrl(dataUrl, filename), '已导出图片', '分享图片失败');
 }

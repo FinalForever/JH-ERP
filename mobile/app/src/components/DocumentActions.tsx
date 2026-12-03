@@ -1,16 +1,36 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PrintRenderer } from '../../../../src/components/print/PrintRenderer.tsx';
 import type { PrintTemplateRecord } from '../../../../src/lib/print-template.ts';
 import type { SalesOrderRow } from '../../../../src/lib/types.ts';
 import { useApp } from '../lib/app-context.tsx';
-import { buildRenderContext, docLabel, loadTemplates, printDocument, shareDocumentImage, shareDocumentPdf, type DocKind } from '../lib/documents.ts';
+import { buildRenderContext, docLabel, loadTemplates, renderDocumentImage, renderServerPdf, type DocKind } from '../lib/documents.ts';
 import { describeError } from '../lib/api.ts';
+import { describeMobileResult, printPdfBlob, sharePdfBlob, shareImageDataUrl } from '../lib/bridge.ts';
+import { orderTextSummary, shareText } from '../lib/order-summary.ts';
+import { renderPdfPreview } from '../lib/pdf-preview.ts';
 import { Icon } from './Icon.tsx';
 import { OptionSheet } from './pickers.tsx';
+import { Sheet, Tabs } from './ui.tsx';
+import { ZoomViewer } from './ZoomViewer.tsx';
+
+export type ShareTab = 'text' | 'image' | 'pdf';
+
+interface PreviewState {
+  status: 'loading' | 'ready' | 'error';
+  error?: string;
+  /** 预览图（图片页签为 PNG 本身；PDF 页签为 PDF 逐页渲染图） */
+  pages?: string[];
+  totalPages?: number;
+  dataUrl?: string;
+  pdf?: Blob;
+  /** PDF 已生成但 pdf.js 渲染失败时，仍可分享，只是无法预览 */
+  previewError?: string;
+}
 
 /**
- * 单据底部操作：打印（AirPrint）、分享 PDF、分享图片、切换模板。
- * 离屏渲染与电脑版相同的打印模板；用户看不到渲染过程。
+ * 单据底部操作：「打印」（AirPrint）+「分享」。
+ * 分享面板：单据（文字）/ 图片 / PDF 三个页签，显示当前模板并可更换，先预览后分享；点预览可全屏捏合放大。
+ * 离屏渲染与电脑版相同的打印模板，图片与 PDF 预览即为实际分享的文件。
  */
 export function DocumentActions({ order, kind, customerDebt, canPrint = true, canPdf = true, onPrinted }: {
   order: SalesOrderRow;
@@ -23,10 +43,16 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   const { api, settings, toast } = useApp();
   const [templates, setTemplates] = useState<PrintTemplateRecord[]>([]);
   const [templateId, setTemplateId] = useState('');
-  const [busy, setBusy] = useState<'' | 'print' | 'pdf' | 'image'>('');
+  const [printing, setPrinting] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<ShareTab>('image');
   const [picking, setPicking] = useState(false);
+  const [zoom, setZoom] = useState<string[] | null>(null);
+  const [previews, setPreviews] = useState<Record<string, PreviewState>>({});
   const printRef = useRef<HTMLDivElement>(null);
   const shareRef = useRef<HTMLDivElement>(null);
+  const jobs = useRef<Record<string, Promise<void>>>({});
 
   useEffect(() => {
     let alive = true;
@@ -42,21 +68,64 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   const context = useMemo(() => buildRenderContext(order, settings, customerDebt), [order, settings, customerDebt]);
   const label = docLabel(kind, order);
   const baseName = `${label}_${order.orderNo}_${order.customerName}`;
+  const isPurchase = kind === 'PURCHASE_ORDER';
+  const summary = useMemo(() => orderTextSummary(order, { label, shopName: settings?.shopName, partyLabel: isPurchase ? '供应商' : '客户', isPurchase }), [order, label, settings?.shopName, isPurchase]);
 
-  async function run(action: 'print' | 'pdf' | 'image') {
-    if (!template || busy) return;
-    const element = action === 'print' ? printRef.current : shareRef.current;
+  // 单据内容变化（如标记打印、刷新）后清空已生成的预览
+  useEffect(() => { setPreviews({}); jobs.current = {}; }, [context]);
+
+  const previewKey = template ? `${tab}:${template.id}` : '';
+  const preview = previewKey ? previews[previewKey] : undefined;
+
+  const waitForRender = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+  const generate = useCallback(async (which: 'image' | 'pdf', target: PrintTemplateRecord) => {
+    const key = `${which}:${target.id}`;
+    if (key in jobs.current) return jobs.current[key];
+    const job = (async () => {
+      setPreviews((prev) => ({ ...prev, [key]: { status: 'loading' } }));
+      try {
+        await waitForRender();
+        const element = shareRef.current;
+        if (!element) throw new Error('模板尚未就绪');
+        if (which === 'image') {
+          const dataUrl = await renderDocumentImage(element);
+          setPreviews((prev) => ({ ...prev, [key]: { status: 'ready', dataUrl, pages: [dataUrl] } }));
+        } else {
+          const pdf = await renderServerPdf(api, element, target, `${baseName}.pdf`);
+          setPreviews((prev) => ({ ...prev, [key]: { status: 'loading', pdf } }));
+          try {
+            const rendered = await renderPdfPreview(pdf, { maxPages: 10 });
+            setPreviews((prev) => ({ ...prev, [key]: { status: 'ready', pdf, pages: rendered.pages, totalPages: rendered.totalPages } }));
+          } catch (error) {
+            setPreviews((prev) => ({ ...prev, [key]: { status: 'ready', pdf, pages: [], previewError: describeError(error, 'PDF 预览失败') } }));
+          }
+        }
+      } catch (error) {
+        delete jobs.current[key];
+        setPreviews((prev) => ({ ...prev, [key]: { status: 'error', error: describeError(error, '生成失败') } }));
+      }
+    })();
+    jobs.current[key] = job;
+    return job;
+  }, [api, baseName]);
+
+  useEffect(() => {
+    if (!open || !template || tab === 'text') return;
+    if (!previews[`${tab}:${template.id}`]) void generate(tab, template);
+  }, [open, tab, template, previews, generate]);
+
+  async function print() {
+    if (!template || printing) return;
+    const element = printRef.current;
     if (!element) return;
-    setBusy(action);
+    setPrinting(true);
     try {
-      const result = action === 'print'
-        ? await printDocument(api, element, template, `${label}_${order.orderNo}`)
-        : action === 'pdf'
-          ? await shareDocumentPdf(api, element, template, `${baseName}.pdf`)
-          : await shareDocumentImage(element, `${baseName}.png`);
+      const pdf = await renderServerPdf(api, element, template, `${label}_${order.orderNo}.pdf`);
+      const result = describeMobileResult(await printPdfBlob(pdf, `${label}_${order.orderNo}`), '已发送至打印机', '打印失败');
       if (result.saved) {
         toast(result.message);
-        if (action === 'print' && kind !== 'PURCHASE_ORDER') {
+        if (!isPurchase) {
           await api.patch(`/api/sales/${order.id}`, { printStatus: 'PRINTED' }).catch(() => undefined);
           onPrinted?.();
         }
@@ -64,41 +133,104 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
         toast(result.message);
       }
     } catch (error) {
-      toast(describeError(error, '操作失败'));
+      toast(describeError(error, '打印失败'));
     } finally {
-      setBusy('');
+      setPrinting(false);
     }
   }
+
+  async function share() {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      if (tab === 'text') {
+        const result = await shareText(summary, `${label} ${order.orderNo}`);
+        if (result) toast(result);
+        return;
+      }
+      if (!preview || preview.status !== 'ready') { toast('预览生成中，请稍候'); return; }
+      const result = tab === 'image' && preview.dataUrl
+        ? describeMobileResult(await shareImageDataUrl(preview.dataUrl, `${baseName}.png`), '已分享图片', '分享图片失败')
+        : tab === 'pdf' && preview.pdf
+          ? describeMobileResult(await sharePdfBlob(preview.pdf, `${baseName}.pdf`), '已分享 PDF', '分享 PDF 失败')
+          : null;
+      if (result && (result.saved || (!result.cancelled && result.message))) toast(result.message);
+    } catch (error) {
+      toast(describeError(error, '分享失败'));
+    } finally {
+      setSharing(false);
+    }
+  }
+
+  const tabs: Array<{ value: ShareTab; label: string }> = [{ value: 'text', label: '单据' }];
+  if (canPdf) tabs.push({ value: 'image', label: '图片' }, { value: 'pdf', label: 'PDF' });
 
   return (
     <>
       <div className="btn-row" style={{ width: '100%' }}>
         {canPrint ? (
-          <button type="button" className="btn ghost" disabled={!template || Boolean(busy)} onClick={() => run('print')}>
-            <Icon name="printer" size={18} />{busy === 'print' ? '生成中…' : '打印'}
+          <button type="button" className="btn ghost" disabled={!template || printing} onClick={print}>
+            <Icon name="printer" size={18} />{printing ? '生成中…' : '打印'}
           </button>
         ) : null}
-        {canPdf ? (
-          <>
-            <button type="button" className="btn ghost" disabled={!template || Boolean(busy)} onClick={() => run('pdf')}>
-              <Icon name="share" size={18} />{busy === 'pdf' ? '生成中…' : 'PDF'}
-            </button>
-            <button type="button" className="btn ghost" disabled={!template || Boolean(busy)} onClick={() => run('image')}>
-              <Icon name="image" size={18} />{busy === 'image' ? '生成中…' : '图片'}
-            </button>
-          </>
-        ) : null}
-      </div>
-      {templates.length > 1 ? (
-        <button type="button" className="sub" style={{ marginTop: 8, width: '100%' }} onClick={() => setPicking(true)}>
-          模板：{template?.name}（{template?.widthMm}×{template?.heightMm}mm）· 切换
+        <button type="button" className="btn primary" onClick={() => { setTab(canPdf ? 'image' : 'text'); setOpen(true); }}>
+          <Icon name="share" size={18} />分享
         </button>
+      </div>
+
+      {open ? (
+        <Sheet title="分享" full onClose={() => setOpen(false)} footer={(
+          <button type="button" className="btn primary block share-main" disabled={sharing || (tab !== 'text' && preview?.status !== 'ready')} onClick={share}>
+            <Icon name="share" size={18} />{sharing ? '正在打开…' : tab === 'text' ? '分享文字' : '分享'}
+          </button>
+        )}>
+          <div className="share-tabs"><Tabs variant="underline" value={tab} options={tabs} onChange={setTab} /></div>
+          {tab === 'text' ? (
+            <>
+              <div className="share-template sub">文字版单据，可直接发送或粘贴到微信</div>
+              <pre className="share-text">{summary}</pre>
+            </>
+          ) : (
+            <>
+              <div className="share-template">
+                <span className="sub ellipsis grow">当前模版：{template ? `${template.name}（${template.widthMm}×${template.heightMm}mm）` : '加载中…'}</span>
+                <button type="button" className="chip outline" disabled={templates.length < 2} onClick={() => setPicking(true)}>更换模板</button>
+              </div>
+              <div className="share-preview">
+                {!preview || preview.status === 'loading' ? (
+                  <div className="share-preview-msg">{tab === 'pdf' && preview?.pdf ? '正在渲染 PDF 预览…' : `正在生成${tab === 'pdf' ? ' PDF' : '图片'}…`}</div>
+                ) : preview.status === 'error' ? (
+                  <div className="share-preview-msg danger">
+                    {preview.error}
+                    <button type="button" className="chip" style={{ marginTop: 10 }} onClick={() => { if (template) { setPreviews((prev) => { const next = { ...prev }; delete next[previewKey]; return next; }); } }}>重试</button>
+                  </div>
+                ) : preview.pages && preview.pages.length > 0 ? (
+                  <button type="button" className="share-preview-btn" aria-label="点击可放大" onClick={() => setZoom(preview.pages || null)}>
+                    {preview.pages.map((src, index) => <img key={index} src={src} alt={`预览第 ${index + 1} 页`} />)}
+                    <span className="zoom-hint">点击可放大</span>
+                  </button>
+                ) : (
+                  <div className="share-preview-msg">PDF 已生成，可直接分享。<br /><span className="sub">{preview.previewError || '暂无法预览'}</span></div>
+                )}
+              </div>
+              {tab === 'pdf' && preview?.totalPages && preview.totalPages > (preview.pages?.length || 0) ? (
+                <div className="sub center" style={{ marginTop: 6 }}>共 {preview.totalPages} 页，预览前 {preview.pages?.length} 页</div>
+              ) : tab === 'pdf' && preview?.totalPages ? (
+                <div className="sub center" style={{ marginTop: 6 }}>共 {preview.totalPages} 页</div>
+              ) : null}
+              <div className="sub center" style={{ marginTop: 6 }}>点「分享」打开系统分享面板，可发送给微信好友、存储到文件或相册</div>
+            </>
+          )}
+        </Sheet>
       ) : null}
+
       {picking ? (
-        <OptionSheet title="选择打印模板" value={templateId}
-          options={templates.map((item) => ({ value: item.id, label: item.name, sub: `${item.widthMm}×${item.heightMm}mm` }))}
+        <OptionSheet title="更换模板" value={templateId}
+          options={templates.map((item) => ({ value: item.id, label: item.name, sub: `${item.widthMm}×${item.heightMm}mm${item.isDefault ? ' · 默认' : ''}` }))}
           onPick={setTemplateId} onClose={() => setPicking(false)} />
       ) : null}
+      {zoom ? <ZoomViewer images={zoom} title={`${label} ${order.orderNo}`} onClose={() => setZoom(null)} /> : null}
+
       {template ? (
         <div className="offscreen" aria-hidden="true">
           <PrintRenderer ref={printRef} template={template} context={context} showTractorHoles={false} mode="print" />
