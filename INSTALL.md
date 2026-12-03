@@ -9,8 +9,8 @@
 1. **确认环境**：Linux (x86_64 / ARM64)，已安装 Docker 20.10+（推荐同时安装 Docker Compose v2）。
 2. **解压源码并创建挂载目录**：
    ```bash
-   unzip JH-ERP-v2.1.14.zip -d JH-ERP-v2.1.14
-   cd JH-ERP-v2.1.14
+   unzip JH-ERP-v2.1.15.zip -d JH-ERP-v2.1.15
+   cd JH-ERP-v2.1.15
 
    # 创建持久化数据目录
    mkdir -p data/pg18 uploads backups restore-uploads tenant-backups geoip
@@ -543,3 +543,18 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
 * iOS App v2.1.14（`ios-v2.1.14-1`）只接受 v2.1.14 服务器的客户端标识；请先升级服务器再安装新 App。
 * 二等分模板页高统一为 139.7mm（9.5×5.5 英寸连续纸）。已保存为 140/139mm 的二等分模板、280mm 一等分、93mm 三等分模板在读取时自动按精确页高渲染；在编辑器中重新保存即写入新值。针式打印机驱动中的自定义纸张也请设为 241×139.7mm（或 9.5×5.5 英寸），否则驱动端仍会累计误差。
 
+## 二十、v2.1.15 GeoLite2 登录地点、打印编辑器、Android App 与统一版本号
+
+* **必须重新部署服务器**：从 v2.1.14 升级时保留 `.env`、数据库、附件与备份，在项目目录执行 `docker compose up -d --build`。无数据库 schema 变化；新增的 `GEOLITE2_CITY_DB` 为可选项，留空即可。
+* **统一版本号**：服务端、电脑版网页、Windows 客户端、iOS App、Android App 从本版起使用同一个版本号（本次均为 2.1.15）。App 的客户端标识必须与服务器一致：App v2.1.15 只被 v2.1.15 服务器识别，请先升级服务器，再安装新 App；以后每次升级 App 都要同时部署对应版本的服务器。
+* **GeoLite2-City（可选）**：把 `GeoLite2-City.mmdb` 放到项目根目录 `./geoip/GeoLite2-City.mmdb`（或执行 `sh scripts/download-geolite2.sh`），再按第一节设置权限并重启应用：
+  ```bash
+  sudo chown 1001:1001 ./geoip ./geoip/GeoLite2-City.mmdb
+  sudo chmod 750 ./geoip
+  sudo chmod 640 ./geoip/GeoLite2-City.mmdb
+  docker compose restart app
+  ```
+  GeoLite2 与 ip2region 可同时存在，优先使用 GeoLite2，无匹配/仅国家级/文件损坏时回退 ip2region。文件不在 `./geoip/` 时，用 `GEOLITE2_CITY_DB` 指定容器内完整路径并自行挂载该文件。以后替换 mmdb 文件同样需要 `docker compose restart app`。
+* **打印模板编辑器**：「固定行数」与「固定行高」拆分为两个选项（旧模板读取时自动迁移，无需手工处理）；不固定行数时编辑器表格框收缩为实际高度，下方内容紧随表格，与实际打印一致。刷新网页或重启 Windows 客户端即生效。
+* **Android App**：在仓库 Releases 下载 `JH-ERP-Android-v2.1.15-<构建号>.apk`，在手机上允许「安装未知来源应用」后安装（Android 8.0 及以上）。服务器网络要求与 iOS 相同（公网用有效 HTTPS；局域网可用私网 http；自签名证书需先在系统中安装为用户 CA）。APK 由 GitHub Actions 签名：仓库配置了 `ANDROID_KEYSTORE_*` Secrets 时使用固定密钥，新版可直接覆盖升级；未配置时每次构建使用临时密钥，升级前需先卸载旧版（会清除 App 内保存的服务器地址与登录状态，不影响服务器数据）。
+* 详细说明见 [`mobile/README-移动端.md`](mobile/README-移动端.md)。

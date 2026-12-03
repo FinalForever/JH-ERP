@@ -1,5 +1,12 @@
-# 嘉恒进销存 v2.1.14 · 批发与赊销挂账 Web/PWA + iOS 自托管系统
+# 嘉恒进销存 v2.1.15 · 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
 专为批发货品与赊销挂账业务优化的自托管中文进销存系统，界面风格与操作逻辑深度对标主流桌面端进销存，纯净无商城、无云店、无门店收银、无应用中心、无 AI 功能，无重型 ERP 审批流与 BOM。
+
+## v2.1.15 更新（服务端 / 电脑版 / Windows 客户端 / iOS App / Android App 统一 v2.1.15）
+- **统一版本号**：从本版起服务端、电脑版网页、Windows 客户端、iOS App、Android App 共用同一个版本号（本次均为 `2.1.15`，Windows 客户端不再单独使用 1.2.x）。App 发送的客户端标识（`jh-mobile-ios/2.1.15`、`jh-mobile-android/2.1.15` 及 `JHERPMobile/2.1.15 (iOS/Android)` UA）必须与服务器 `src/lib/mobile-client.ts` 一致，**升级 App 前必须先把服务器重新部署到 v2.1.15**（`docker compose up -d --build`），否则 App 登录前会被 CORS 预检拒绝（显示「Load failed」）。
+- **登录地点支持 MaxMind GeoLite2-City**：把 `GeoLite2-City.mmdb` 放到项目根目录 `./geoip/GeoLite2-City.mmdb`（与 ip2region 同目录，可共存），或运行 `sh scripts/download-geolite2.sh`；文件属主设为 UID/GID 1001、权限 `640`（目录 `750`），然后 `docker compose restart app` 生效。两者都存在时优先 GeoLite2（地名优先简体中文），无匹配、只有国家级结果或文件损坏时自动回退 ip2region。文件放在其他位置时可用可选环境变量 `GEOLITE2_CITY_DB` 指定容器内完整路径。
+- **打印模板编辑器**：原「固定行数和行高」拆为「固定行数」「固定行高」两个独立选项（旧模板自动迁移）。不固定行数时，编辑器中的表格框收缩为实际渲染高度（1 行示例 + 1 行空白），表格下方的结算、备注等内容紧随表格，编辑器所见即打印效果；动态分页按纸张实际剩余高度精确计算每页行数。勾选固定行数时表格保持设计高度、不足补空行。
+- **Android App（新增）**：Capacitor 9 客户端（包名 `com.jherp.mobile`，Android 8.0 及以上），与 iOS 共用内置移动端界面；支持服务器设置/切换、摄像头扫码、系统分享、Android 系统打印、返回键导航，登录令牌以 Android Keystore 加密保存。GitHub Actions 由 `android-v<版本>-<构建号>` 标签构建签名 APK 并发布到 Releases，下载后允许「安装未知来源应用」即可侧载安装。详见 [移动端说明](mobile/README-移动端.md)。
+- 无数据库 schema 变化；新增可选环境变量 `GEOLITE2_CITY_DB`。
 
 ## v2.1.14 更新（服务端 / 电脑版 / Windows 客户端 1.2.4 / iOS App v2.1.14 build 1）
 - **打印模板动态分页修复**：不勾选「固定行数和行高」时，表格随商品行数伸缩，按纸张实际剩余高度计算每页行数，表格下方的结算、备注、签收人等内容紧随表格（超过 8mm 的空白自动收紧），排满一页才分页；页码与页脚区（页脚分隔线以下）固定在底部。修复前若表格框按编辑器 2 行预览绘制，每页只能放 2 行（6 个商品被拆成 3 页）。勾选固定行数时行为不变。
