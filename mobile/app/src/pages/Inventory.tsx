@@ -1,0 +1,152 @@
+import { useState } from 'react';
+import { useApp } from '../lib/app-context.tsx';
+import { Page, ErrorBox, LoadMore, Fab, ScanButton, usePagedList, ConfirmSheet } from '../components/ui.tsx';
+import { Icon } from '../components/Icon.tsx';
+import { PriceInput, useScanAdd } from '../components/LineItems.tsx';
+import { ProductPicker } from '../components/pickers.tsx';
+import { describeError } from '../lib/api.ts';
+import { qty, shanghaiDate, shanghaiTime } from '../lib/format.ts';
+import type { OrderLine } from '../lib/order-lines.ts';
+
+interface StocktakeOrder {
+  id: string; orderNo: string; orderDate: string; operatorName?: string; remark?: string | null;
+  items: Array<{ id: string; productName: string; spec?: string | null; bookQty?: number; actualQty: number; diffQty: number }>;
+}
+
+export function StocktakeListPage() {
+  const { api, navigate } = useApp();
+  const list = usePagedList<StocktakeOrder>(async (page) => {
+    const data = await api.get<{ items: StocktakeOrder[]; total: number; totalPages: number }>('/api/inventory', { tab: 'stocktakes', page, pageSize: 20 });
+    return { items: data.items, total: data.total, totalPages: data.totalPages };
+  }, []);
+  return (
+    <Page title="盘点" backFallback="/functions">
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {list.items.map((order) => {
+        const gain = order.items.filter((item) => Number(item.diffQty) > 0).length;
+        const loss = order.items.filter((item) => Number(item.diffQty) < 0).length;
+        return (
+          <div key={order.id} className="list-card">
+            <div className="row between"><span className="title">{order.orderNo}</span><span className="sub">{shanghaiDate(order.orderDate)} {shanghaiTime(order.orderDate)}</span></div>
+            <div className="meta">盘点 {order.items.length} 个商品 · 盘盈 {gain} · 盘亏 {loss}{order.operatorName ? ` · ${order.operatorName}` : ''}</div>
+            {order.items.slice(0, 3).map((item) => (
+              <div key={item.id} className="row between sub" style={{ marginTop: 4 }}>
+                <span className="ellipsis grow">{item.productName}{item.spec ? `（${item.spec}）` : ''}</span>
+                <span className={Number(item.diffQty) < 0 ? 'danger' : 'ok'}>{Number(item.diffQty) > 0 ? '+' : ''}{qty(item.diffQty)}</span>
+              </div>
+            ))}
+          </div>
+        );
+      })}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+      <div style={{ height: 80 }} />
+      <Fab label="新建盘点" onClick={() => navigate('/stocktake/new')} />
+    </Page>
+  );
+}
+
+interface CountLine { key: string; productId: string; variantId: string | null; name: string; spec: string; barcode: string; bookQty: number; actualQty: number; unit: string }
+
+/** 新建盘点：扫码 / 选商品逐个录入实盘数量，提交后服务器按差异生成盘盈盘亏流水。 */
+export function StocktakeEditorPage() {
+  const { api, navigate, toast } = useApp();
+  const [lines, setLines] = useState<CountLine[]>([]);
+  const [remark, setRemark] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+
+  function addFromLine(line: OrderLine) {
+    setLines((prev) => {
+      const index = prev.findIndex((item) => item.productId === line.productId && (item.variantId || '') === (line.variantId || ''));
+      if (index >= 0) {
+        const next = [...prev];
+        next[index] = { ...next[index], actualQty: Math.round((next[index].actualQty + 1) * 100) / 100 };
+        toast(`${line.productName} 实盘 +1`);
+        return next;
+      }
+      return [{ key: line.key, productId: line.productId, variantId: line.variantId, name: line.productName, spec: line.spec, barcode: line.barcode, bookQty: Number(line.stockQty ?? 0), actualQty: 1, unit: line.unitOptions[0]?.unit || line.unit }, ...prev];
+    });
+  }
+  const scan = useScanAdd({ source: 'products', mode: 'purchase', onAdd: (line) => addFromLine(line) });
+
+  async function submit() {
+    setSaving(true);
+    try {
+      await api.post('/api/inventory', { remark: remark || null, items: lines.map((line) => ({ productId: line.productId, variantId: line.variantId, actualQty: Math.round(line.actualQty * 100) / 100 })) });
+      toast('盘点完成，库存已调整');
+      navigate('/stocktake', undefined, { replace: true });
+    } catch (err) {
+      toast(describeError(err, '提交失败'));
+    } finally {
+      setSaving(false);
+      setConfirm(false);
+    }
+  }
+
+  const diffCount = lines.filter((line) => Math.abs(line.actualQty - line.bookQty) > 0.0001).length;
+  return (
+    <Page title="新建盘点" plain backFallback="/stocktake"
+      footer={(
+        <>
+          <div className="grow sub">已录 {lines.length} 个商品，差异 {diffCount} 个</div>
+          <button type="button" className="btn primary" disabled={!lines.length || saving} onClick={() => setConfirm(true)}>提交盘点</button>
+        </>
+      )}>
+      <div className="add-bar">
+        <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
+        <ScanButton className="btn primary" label="扫码盘点" onScan={scan.handleCode} prompt="扫描商品条码，每扫一次实盘 +1" />
+      </div>
+      <p className="sub" style={{ margin: '8px 4px' }}>每扫一次同一商品，实盘数量 +1；也可直接修改实盘数量。</p>
+      {lines.map((line) => {
+        const diff = Math.round((line.actualQty - line.bookQty) * 100) / 100;
+        return (
+          <div key={line.key} className="line-item">
+            <div className="row">
+              <div className="grow">
+                <div className="name ellipsis">{line.name}</div>
+                <div className="sub">{[line.spec, line.barcode].filter(Boolean).join(' · ') || ' '}</div>
+              </div>
+              <button type="button" className="icon-btn" aria-label="删除" onClick={() => setLines((prev) => prev.filter((item) => item.key !== line.key))}><Icon name="trash" size={18} className="muted" /></button>
+            </div>
+            <div className="line-grid">
+              <div><label>账面库存</label><input value={`${qty(line.bookQty)} ${line.unit}`} readOnly /></div>
+              <div><label>实盘数量</label><PriceInput value={line.actualQty} onChange={(value) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, actualQty: value } : item)))} /></div>
+              <div><label>盈亏</label><input value={`${diff > 0 ? '+' : ''}${qty(diff)}`} readOnly className={diff < 0 ? 'danger' : diff > 0 ? 'ok' : ''} /></div>
+            </div>
+          </div>
+        );
+      })}
+      {lines.length === 0 ? <div className="empty">扫码或选择商品开始盘点</div> : null}
+      <div className="form"><div className="field"><span className="label">备注</span><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></div></div>
+      {picking ? <ProductPicker source="products" title="选择盘点商品" onClose={() => setPicking(false)} onPick={(product, variant, code, unit) => addFromLine(scan.make(product, variant, unit))} /> : null}
+      {scan.variantSheet}
+      {confirm ? <ConfirmSheet title="提交盘点" confirmText="确认提交" onClose={() => setConfirm(false)} onConfirm={submit}
+        message={`共 ${lines.length} 个商品，其中 ${diffCount} 个有差异。提交后将按实盘数量直接调整库存，确定提交吗？`} /> : null}
+    </Page>
+  );
+}
+
+interface AlertRow { id: string; name: string; sku_code?: string | null; spec?: string | null; primary_unit: string; stock_qty: number; min_stock: number }
+
+export function StockAlertsPage() {
+  const { api, navigate } = useApp();
+  const list = usePagedList<AlertRow>(async (page) => {
+    const data = await api.get<{ items: AlertRow[]; total: number; totalPages: number }>('/api/inventory', { tab: 'alerts', page, pageSize: 50 });
+    return { items: data.items, total: data.total, totalPages: data.totalPages };
+  }, []);
+  return (
+    <Page title="库存预警" backFallback="/functions" header={<div className="summary"><span>低于预警值的商品 <b className="danger">{list.total}</b> 个</span></div>}>
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {list.items.map((row) => (
+        <button key={row.id} type="button" className="list-card" onClick={() => navigate(`/products/${row.id}`)}>
+          <div className="row between"><span className="title ellipsis grow">{row.name}</span><span className="danger" style={{ fontWeight: 700 }}>{qty(row.stock_qty)} {row.primary_unit}</span></div>
+          <div className="row between meta"><span>{[row.spec, row.sku_code].filter(Boolean).join(' · ') || ' '}</span><span>预警值 {qty(row.min_stock)}</span></div>
+        </button>
+      ))}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+      <div style={{ height: 70 }} />
+      <Fab label="去进货" icon="truck" onClick={() => navigate('/purchases/new')} />
+    </Page>
+  );
+}

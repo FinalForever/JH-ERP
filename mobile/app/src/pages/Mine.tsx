@@ -1,0 +1,215 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useApp } from '../lib/app-context.tsx';
+import { Page, KV, Loading, ErrorBox, Amount, ConfirmSheet, Switch } from '../components/ui.tsx';
+import { Icon } from '../components/Icon.tsx';
+import { getAppInfo, getServerUrl, isNativeApp, openServerSettings } from '../lib/bridge.ts';
+import { describeError } from '../lib/api.ts';
+import { shanghaiDate, shanghaiTime, qty } from '../lib/format.ts';
+
+function MenuItem({ icon, color, label, value, onClick }: { icon: string; color: string; label: string; value?: string; onClick: () => void }) {
+  return (
+    <button type="button" className="menu-item" onClick={onClick}>
+      <span className="mi" style={{ background: color }}><Icon name={icon} size={18} /></span>
+      <span className="grow">{label}</span>
+      {value ? <span className="sub">{value}</span> : null}
+      <Icon name="chevron" size={16} className="muted" />
+    </button>
+  );
+}
+
+export function MinePage() {
+  const { user, settings, navigate, logout } = useApp();
+  const [app, setApp] = useState<{ version: string; build: string }>({ version: '', build: '' });
+  const [server, setServer] = useState('');
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  useEffect(() => {
+    void getAppInfo().then(setApp);
+    void getServerUrl().then((url) => setServer(url || ''));
+  }, []);
+  const roleText = user?.roleLabel || (user?.role === 'ADMIN' ? '管理员' : '员工');
+
+  return (
+    <Page tabbar back={false} header={(
+      <div className="profile">
+        <div className="avatar">{(user?.name || user?.username || '?').slice(0, 1)}</div>
+        <div className="grow">
+          <div style={{ fontSize: 19, fontWeight: 700 }}>{user?.name || user?.username}</div>
+          <div className="sub">{roleText} · {user?.username}</div>
+          <div className="sub ellipsis">{settings?.shopName}</div>
+        </div>
+      </div>
+    )}>
+      <div className="menu">
+        <MenuItem icon="shop" color="#3f8cff" label="店铺管理" onClick={() => navigate('/shop')} />
+        <MenuItem icon="users" color="#f59e0b" label="员工" onClick={() => navigate('/staff')} />
+        {user?.role === 'ADMIN' ? <MenuItem icon="device" color="#6366f1" label="在线设备" onClick={() => navigate('/devices')} /> : null}
+      </div>
+      <div className="menu">
+        <MenuItem icon="bell" color="#ef6c57" label="消息中心" onClick={() => navigate('/messages')} />
+        <MenuItem icon="gear" color="#64748b" label="设置" onClick={() => navigate('/settings')} />
+        {isNativeApp() ? <MenuItem icon="server" color="#00b4c8" label="切换服务器" value={server.replace(/^https?:\/\//, '').replace(/\/$/, '')} onClick={() => void openServerSettings()} /> : null}
+      </div>
+      <button type="button" className="btn danger block" style={{ marginTop: 18 }} onClick={() => setConfirmLogout(true)}>
+        <Icon name="logout" size={18} />退出登录
+      </button>
+      <p className="center sub" style={{ marginTop: 16 }}>嘉恒进销存 App {app.version ? `v${app.version}` : ''}{app.build ? `（Build ${app.build}）` : ''}</p>
+      {confirmLogout ? <ConfirmSheet title="退出登录" message="退出后本设备将从「手机/平板」在线设备中移除，需要重新输入账号密码登录。" confirmText="退出登录" danger onClose={() => setConfirmLogout(false)} onConfirm={logout} /> : null}
+    </Page>
+  );
+}
+
+export function ShopPage() {
+  const { settings, navigate } = useApp();
+  return (
+    <Page title="店铺管理" backFallback="/mine">
+      <section className="card">
+        <KV k="店铺名称" v={settings?.shopName || '—'} />
+        <KV k="主账号" v={String(settings?.orgAccount || '—')} />
+        <KV k="地址" v={settings?.shopAddress || '—'} />
+        <KV k="电话" v={settings?.shopPhone || '—'} />
+        <KV k="默认单位" v={settings?.defaultUnit || '—'} />
+        <KV k="默认零售客户" v={settings?.defaultCustomerName || '—'} />
+        <KV k="允许负库存" v={settings?.allowNegativeStock ? '是' : '否'} />
+        <KV k="扫码合并相同商品" v={settings?.mergeSameProductOnScan ? '是' : '否'} />
+        <KV k="开单默认全额收款" v={settings?.defaultFullPayment ? '是' : '否'} />
+      </section>
+      <p className="sub center" style={{ marginTop: 12 }}>店铺资料、打印模板与业务参数请在电脑版「设置」中修改</p>
+      <button type="button" className="btn ghost block" style={{ marginTop: 12 }} onClick={() => navigate('/staff')}>查看员工</button>
+    </Page>
+  );
+}
+
+export function StaffPage() {
+  const { api } = useApp();
+  const [items, setItems] = useState<Array<{ id: string; name: string; role: string }> | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => { api.get<{ items: Array<{ id: string; name: string; role: string }> }>('/api/users', { options: 1 }).then((d) => setItems(d.items || [])).catch(setError); }, [api]);
+  return (
+    <Page title="员工" backFallback="/mine">
+      <ErrorBox error={error} />
+      {!items && !error ? <Loading /> : null}
+      {items?.map((item) => (
+        <div key={item.id} className="list-card row">
+          <div className="avatar" style={{ width: 40, height: 40, fontSize: 16 }}>{item.name.slice(0, 1)}</div>
+          <span className="grow title">{item.name}</span>
+          <span className={`tag ${item.role === 'ADMIN' ? '' : 'gray'}`}>{item.role === 'ADMIN' ? '管理员' : '员工'}</span>
+        </div>
+      ))}
+      <p className="sub center" style={{ marginTop: 12 }}>新增员工、角色权限请在电脑版「设置 → 员工与角色权限」中管理</p>
+    </Page>
+  );
+}
+
+interface DeviceSession { id: string; deviceType: 'PC' | 'MOBILE'; deviceName: string; ipAddress: string; lastSeenAt: string; userName: string; username: string }
+
+/** 在线设备（管理员）：App 登录计入「手机/平板」，可强制下线。 */
+export function DevicesPage() {
+  const { api, toast } = useApp();
+  const [data, setData] = useState<{ sessions: DeviceSession[]; limits: { pc: number; mobile: number }; counts: { pc: number; mobile: number } } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [kick, setKick] = useState<DeviceSession | null>(null);
+  const load = useCallback(async () => {
+    setError(null);
+    try { setData(await api.get('/api/device-sessions')); } catch (err) { setError(err); }
+  }, [api]);
+  useEffect(() => { void load(); }, [load]);
+  return (
+    <Page title="在线设备" backFallback="/mine">
+      <ErrorBox error={error} onRetry={load} />
+      {!data && !error ? <Loading /> : null}
+      {data ? (
+        <>
+          <div className="kpi card">
+            <div><div className="label">电脑</div><div className="value">{data.counts.pc}<span className="sub"> / {data.limits.pc}</span></div></div>
+            <div><div className="label">手机/平板</div><div className="value">{data.counts.mobile}<span className="sub"> / {data.limits.mobile}</span></div></div>
+          </div>
+          {data.sessions.map((session) => (
+            <div key={session.id} className="list-card">
+              <div className="row between">
+                <span className="title">{session.deviceName}</span>
+                <span className={`tag ${session.deviceType === 'MOBILE' ? '' : 'gray'}`}>{session.deviceType === 'MOBILE' ? '手机/平板' : '电脑'}</span>
+              </div>
+              <div className="row between meta">
+                <span>{session.userName}（{session.username}）· {session.ipAddress}</span>
+                <button type="button" className="danger" onClick={() => setKick(session)}>下线</button>
+              </div>
+              <div className="meta">最近活动 {shanghaiDate(session.lastSeenAt)} {shanghaiTime(session.lastSeenAt)}</div>
+            </div>
+          ))}
+        </>
+      ) : null}
+      {kick ? (
+        <ConfirmSheet title="强制下线" danger confirmText="下线" onClose={() => setKick(null)}
+          message={`确定让「${kick.userName}」的设备「${kick.deviceName}」下线吗？该设备需重新登录。`}
+          onConfirm={async () => {
+            try { await api.del(`/api/device-sessions/${kick.id}`); toast('已下线'); setKick(null); void load(); }
+            catch (err) { toast(describeError(err)); }
+          }} />
+      ) : null}
+    </Page>
+  );
+}
+
+interface Reminder { key: string; title: string; text: string; path: string; tone: 'red' | 'orange' | '' }
+
+/** 消息中心：库存预警、客户欠款提醒等业务提醒（数据来自首页看板接口）。 */
+export function MessagesPage() {
+  const { api, navigate, hideAmounts } = useApp();
+  const [data, setData] = useState<{
+    lowStockProducts?: Array<{ id: string; name: string; stock_qty: number; min_stock: number; primary_unit: string }>;
+    topDebtors?: Array<{ id: string; name: string; debtBalance: number; creditLimit: number }>;
+    today?: { orderCount: number; salesAmount: number; unpaidAmount: number };
+  } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => { api.get('/api/dashboard').then((d) => setData(d as typeof data)).catch(setError); }, [api]);
+  const reminders: Reminder[] = [];
+  for (const product of data?.lowStockProducts || []) {
+    reminders.push({ key: `p${product.id}`, title: '库存预警', text: `「${product.name}」库存 ${qty(product.stock_qty)}${product.primary_unit}，低于预警值 ${qty(product.min_stock)}`, path: `/products/${product.id}`, tone: 'red' });
+  }
+  for (const debtor of data?.topDebtors || []) {
+    const over = Number(debtor.creditLimit) > 0 && Number(debtor.debtBalance) > Number(debtor.creditLimit);
+    reminders.push({ key: `c${debtor.id}`, title: over ? '超出信用额度' : '客户欠款', text: `「${debtor.name}」欠款 ${hideAmounts ? '****' : `¥${Number(debtor.debtBalance).toFixed(2)}`}${over ? `，已超额度 ¥${Number(debtor.creditLimit).toFixed(2)}` : ''}`, path: `/customers/${debtor.id}`, tone: over ? 'red' : 'orange' });
+  }
+  return (
+    <Page title="消息中心" backFallback="/">
+      <ErrorBox error={error} />
+      {!data && !error ? <Loading /> : null}
+      {data?.today ? (
+        <section className="card">
+          <div className="card-title">今日经营</div>
+          <div className="sub">今日 {data.today.orderCount} 笔销售，销售额 <Amount value={data.today.salesAmount} hide={hideAmounts} />，未收 <Amount value={data.today.unpaidAmount} hide={hideAmounts} /></div>
+        </section>
+      ) : null}
+      {data && reminders.length === 0 ? <div className="empty">暂无提醒</div> : null}
+      {reminders.map((item) => (
+        <button key={item.key} type="button" className="list-card" onClick={() => navigate(item.path)}>
+          <div className="row"><span className={`tag ${item.tone}`}>{item.title}</span></div>
+          <div style={{ marginTop: 6 }}>{item.text}</div>
+        </button>
+      ))}
+    </Page>
+  );
+}
+
+export function SettingsPage() {
+  const { hideAmounts, setHideAmounts, user } = useApp();
+  const [app, setApp] = useState<{ version: string; build: string; platform: string }>({ version: '', build: '', platform: '' });
+  const [server, setServer] = useState('');
+  useEffect(() => { void getAppInfo().then(setApp); void getServerUrl().then((url) => setServer(url || '')); }, []);
+  return (
+    <Page title="设置" backFallback="/mine">
+      <div className="form">
+        <div className="field"><span className="label" style={{ width: 'auto' }}>隐藏金额</span><span className="grow" /><Switch on={hideAmounts} onChange={setHideAmounts} label="隐藏金额" /></div>
+        <div className="field"><span className="label">服务器</span><span className="value sub ellipsis">{server || '—'}</span></div>
+        {isNativeApp() ? <div className="field clickable" role="button" onClick={() => void openServerSettings()}><span className="label">切换服务器</span><span className="grow" /><Icon name="chevron" size={16} className="muted" /></div> : null}
+      </div>
+      <div className="form">
+        <div className="field"><span className="label">登录账号</span><span className="value">{user?.username}</span></div>
+        <div className="field"><span className="label">双重验证</span><span className="value">{user?.totpEnabled ? '已开启' : '未开启'}</span></div>
+        <div className="field"><span className="label">App 版本</span><span className="value">{app.version ? `v${app.version}` : '—'}{app.build ? ` (${app.build})` : ''}</span></div>
+        <div className="field"><span className="label">平台</span><span className="value">{app.platform === 'ios' ? 'iOS / iPadOS' : app.platform === 'android' ? 'Android' : '浏览器'}</span></div>
+      </div>
+      <p className="sub center" style={{ marginTop: 12 }}>修改密码、开启双重验证请在电脑版「设置 → 账号安全」中操作</p>
+    </Page>
+  );
+}

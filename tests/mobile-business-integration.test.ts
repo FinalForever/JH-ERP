@@ -37,12 +37,13 @@ test('mobile bridge captures server token field names and renewed system-init re
   assert.match(proxy, /Access-Control-Expose-Headers', 'X-JH-System-Init-Token, Content-Disposition'/);
 });
 
-test('static Capacitor UI isolates its CSP style provider while server rendering still requires request nonce', () => {
+test('App 内置移动端界面由 mobile/app 独立构建，服务器渲染仍要求请求级 CSP nonce', () => {
   const build = source('mobile/scripts/build-mobile-ui.mjs');
-  const staticProvider = source('mobile/scripts/csp-nonce-static.tsx');
+  const viteConfig = source('mobile/app/vite.config.ts');
+  const main = source('mobile/app/src/main.tsx');
   const serverProvider = source('src/lib/csp-nonce.tsx');
-  assert.match(build, /src\/lib\/csp-nonce\.tsx/);
-  assert.match(staticProvider, /<style data-jh-csp-styles>/);
-  assert.doesNotMatch(staticProvider, /nonce=\{context\.nonce\}/);
+  assert.match(build, /vite\.js'\), 'build'/);
+  assert.match(viteConfig, /outDir: path\.join\(mobileDir, 'www\/erp'\)/);
+  assert.match(main, /<CspNonceProvider nonce=\{localNonce\(\)\}>/);
   assert.ok(serverProvider.includes("if (!/^[A-Za-z0-9+/]{16,128}={0,2}$/.test(nonce))"));
 });

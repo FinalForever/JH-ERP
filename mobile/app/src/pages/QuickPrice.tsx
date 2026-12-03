@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState } from 'react';
+import { useApp } from '../lib/app-context.tsx';
+import { Page, SearchBar, Amount, ErrorBox, Loading, Empty, Thumb } from '../components/ui.tsx';
+import { Icon } from '../components/Icon.tsx';
+import { PartyPicker, thumbUrl, type PartyOption } from '../components/pickers.tsx';
+import { matchBarcode, normalizeScanText } from '../lib/scan.ts';
+import { qty } from '../lib/format.ts';
+import type { LineProduct, PriceRecord } from '../lib/order-lines.ts';
+
+type PriceProduct = LineProduct & { historyMinPrice?: number | null; historyMaxPrice?: number | null; brand?: string | null; customPrice?: number };
+
+/** 商品查价：名称/条码检索（含扫码），显示零售/批发/进货价、库存、指定客户的上次成交价与历史区间。 */
+export function QuickPricePage() {
+  const { api, route, navigate, hideAmounts } = useApp();
+  const [draft, setDraft] = useState(route.query.get('q') || '');
+  const [q, setQ] = useState(route.query.get('q') || '');
+  const [customer, setCustomer] = useState<PartyOption | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [items, setItems] = useState<PriceProduct[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const seq = useRef(0);
+
+  useEffect(() => {
+    const id = ++seq.current;
+    setLoading(true);
+    setError(null);
+    void api.get<{ items: PriceProduct[] }>('/api/products/quick-price', { q, limit: 20, customerId: customer?.id }).then((data) => {
+      if (id !== seq.current) return;
+      const list = data.items || [];
+      // 条码精确命中的商品置顶（规则与扫码枪回车一致）
+      const match = q ? matchBarcode(list, q) : { kind: 'none' as const };
+      if (match.kind !== 'none') {
+        const hit = (match as { product: PriceProduct }).product;
+        setHighlight(hit.id);
+        setItems([hit, ...list.filter((item) => item.id !== hit.id)]);
+      } else {
+        setHighlight(null);
+        setItems(list);
+      }
+    }).catch((err) => { if (id === seq.current) setError(err); }).finally(() => { if (id === seq.current) setLoading(false); });
+  }, [api, q, customer]);
+
+  const priceRows = (product: PriceProduct) => {
+    const records: Array<{ label: string; record: PriceRecord | null | undefined }> = product.hasMultiSpec
+      ? (product.variants || []).filter((v) => !v.isDisabled).map((variant) => ({ label: variant.specName, record: product.variantCustomerPrices?.[variant.id || ''] }))
+      : [{ label: '', record: product.customerPrice }];
+    return records.filter((item) => item.record && (item.record.lastSalePrice != null || item.record.customPrice != null));
+  };
+
+  return (
+    <Page title="商品查价" backFallback="/" header={(
+      <>
+        <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} onScan={(code) => { const c = normalizeScanText(code) || code; setDraft(c); setQ(c); }} placeholder="名称 / 规格 / 条码 / 货号 / 简拼" />
+        <button type="button" className="chip" style={{ marginTop: 8 }} onClick={() => setPicking(true)}>
+          <Icon name="users" size={16} />&nbsp;{customer ? `客户：${customer.name}` : '选择客户查看历史成交价'}
+        </button>
+      </>
+    )}>
+      <ErrorBox error={error} />
+      {loading && items.length === 0 ? <Loading /> : null}
+      {!loading && items.length === 0 && !error ? <Empty text="没有匹配的商品" /> : null}
+      {items.map((product) => (
+        <div key={product.id} className="list-card" style={highlight === product.id ? { boxShadow: 'inset 0 0 0 2px var(--accent-2)' } : undefined}>
+          <button type="button" className="row" style={{ width: '100%', textAlign: 'left', alignItems: 'flex-start' }} onClick={() => navigate(`/products/${product.id}`)}>
+            <Thumb src={thumbUrl(product.images?.[0])} />
+            <div className="grow">
+              <div className="title ellipsis">{product.name}{highlight === product.id ? <span className="tag" style={{ marginLeft: 6 }}>条码命中</span> : null}</div>
+              <div className="meta ellipsis">{[product.spec, product.barcode, product.skuCode].filter(Boolean).join(' · ') || ' '}</div>
+              <div className="price-line">
+                <span>零售 <b><Amount value={product.retailPrice} hide={hideAmounts} /></b></span>
+                <span>批发 <b><Amount value={product.wholesalePrice} hide={hideAmounts} /></b></span>
+                {product.purchasePrice !== undefined ? <span>进货 <Amount value={product.purchasePrice} hide={hideAmounts} /></span> : null}
+              </div>
+              <div className="price-line"><span>库存 {qty(product.stockQty)} {product.primaryUnit}</span>
+                {product.historyMinPrice != null ? <span>历史成交 ¥{Number(product.historyMinPrice).toFixed(2)} ~ ¥{Number(product.historyMaxPrice ?? product.historyMinPrice).toFixed(2)}</span> : null}
+              </div>
+            </div>
+          </button>
+          {customer ? (
+            <div style={{ marginTop: 8, borderTop: '1px dashed var(--line)', paddingTop: 8 }}>
+              {priceRows(product).length === 0 ? <div className="sub">该客户暂无成交记录</div> : priceRows(product).map((row, index) => (
+                <div key={index} className="row between sub">
+                  <span>{row.label || '客户价'}</span>
+                  <span>
+                    {row.record?.lastSalePrice != null ? <>上次 <b className="danger">¥{Number(row.record.lastSalePrice).toFixed(2)}</b></> : null}
+                    {row.record?.customPrice != null ? <> · 专属价 ¥{Number(row.record.customPrice).toFixed(2)}</> : null}
+                    {row.record?.minSalePrice != null ? <> · 区间 ¥{Number(row.record.minSalePrice).toFixed(2)}~{Number(row.record.maxSalePrice ?? row.record.minSalePrice).toFixed(2)}</> : null}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ))}
+      {picking ? <PartyPicker kind="customer" selectedId={customer?.id} onClose={() => setPicking(false)} onPick={(party) => { setCustomer(party); setPicking(false); }} /> : null}
+    </Page>
+  );
+}

@@ -11,7 +11,8 @@ const serverStoreSource = readFileSync(new URL('../ios/App/App/ServerStore.swift
 const nativePluginSource = readFileSync(new URL('../ios/App/App/JHNativePlugin.swift', import.meta.url), 'utf8');
 const bridgeControllerSource = readFileSync(new URL('../ios/App/App/JHBridgeViewController.swift', import.meta.url), 'utf8');
 const capacitorRouterSource = readFileSync(new URL('../node_modules/@capacitor/ios/Sources/Capacitor/Router.swift', import.meta.url), 'utf8');
-const mobileBootstrapSource = readFileSync(new URL('../../src/components/MobileBootstrap.tsx', import.meta.url), 'utf8');
+const appRouterSource = readFileSync(new URL('../app/src/lib/router.ts', import.meta.url), 'utf8');
+const appShellSource = readFileSync(new URL('../app/src/App.tsx', import.meta.url), 'utf8');
 const setupDeniedCode = 'SERVER_SETTINGS_PAGE_REQUIRED';
 const setupDeniedMessage = '服务器设置页状态已失效，请从 App 内重新打开设置页后再试';
 
@@ -203,7 +204,9 @@ test('首次保存后从显式 ERP 本地启动文件进入登录，不让 Capac
   assert.match(bridgeControllerSource, /return basePath \+ directoryPath \+ "index\.html"/);
   assert.match(capacitorRouterSource, /if pathUrl\.pathExtension\.isEmpty\s*\{\s*return basePath \+ "\/index\.html"/);
   assert.match(capacitorRouterSource, /return basePath \+ path/);
-  assert.match(mobileBootstrapSource, /window\.location\.replace\('\/erp\/login\/'\)/);
+  // 新版内置界面是单页应用：未登录时在 erp/index.html 内用 hash 路由切到 #/login，不再整页跳转目录
+  assert.match(appRouterSource, /if \(!loggedIn && normalized !== '\/login'\) return '\/login';/);
+  assert.match(appShellSource, /guardRoute\(route\.path, Boolean\(user\)\)/);
 });
 
 test('原生设置授权绑定到选定的设置路由实例，不再依赖 WKWebView 当前 URL', () => {

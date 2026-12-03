@@ -1,21 +1,22 @@
-# 嘉恒进销存 iOS / iPadOS 客户端（App v2.1.13，Build 5；服务端 v2.1.13）
+# 嘉恒进销存 iOS / iPadOS 客户端（App v2.1.13，Build 6；服务端 v2.1.13）
 
-本客户端采用 **Capacitor 9 + WKWebView**。业务界面与静态资源构建后随 App 一起安装；自建服务器只提供登录、业务数据和文件等 API，不负责下发 App 页面。这样 Android 后续也可以复用同一套 UI。
+本客户端采用 **Capacitor 9 + WKWebView**。自 Build 6 起，App 内置一套独立的**原生风格移动端界面**（`mobile/app`，Vite + React + TypeScript，hash 路由），不再打包电脑版 Next.js 静态导出；自建服务器只提供登录、业务数据和文件等 `/api` 接口，不负责下发 App 页面。界面只通过 `window.erpMobile` 调用原生能力，未来 Android 壳实现同名桥即可复用。
 
 - Bundle ID：`com.jherp.mobile`；显示名称：嘉恒进销存。
 - 首次打开填写服务器地址，可测试连接并随时切换；服务器须部署在根路径，不支持反向代理子路径。
 - 当前交付目标为 iOS / iPadOS；仓库暂未加入 Android 原生工程。
-- iOS App marketing version 跟随服务端/电脑版版本；本次为 v2.1.13、Build 5，后续通过 iOS 专用标签末尾的数字递增（如 `ios-v2.1.14-1`）。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
+- iOS App marketing version 跟随服务端/电脑版版本；本次为 v2.1.13、Build 6，后续通过 iOS 专用标签末尾的数字递增（如 `ios-v2.1.14-1`）。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
 
 ## App 能力
 
 | 能力 | 行为 |
 | --- | --- |
 | 服务器设置 | App 内置设置页校验 `http://` / `https://` 地址，连接 `<服务器>/api/health` 测试后保存；页面可随时切换服务器。 |
-| 界面与 API | `/erp/` 下的静态 UI 已打入 App；只有 `/api/...` 请求转发到用户保存的服务器。其他网站链接由系统浏览器打开。 |
+| 界面与 API | 内置界面入口 `www/erp/index.html`（由 `mobile/app` 构建），页面切换使用 `#/sales` 等 hash 路由；只有 `/api/...` 请求经原生桥转发到用户保存的服务器。其他网站链接由系统浏览器打开。 |
+| 页面 | 底部「首页 / 分析 / 我的」。首页：关键数据（今日/本月销售额、毛利、隐藏金额、更新时间）、销售开单、商品查价、常用功能宫格与功能列表；销售单列表（销售/报价/退货、筛选、按日分组）、开单/改单（类型切换、默认零售客户、扫码加商品、多单位、行折扣、收款与结算账户、存草稿）、单据详情（打印、PDF、图片、开票标记、作废）；商品列表/详情/新增编辑；客户、供应商；进货单；库存查询、盘点、库存预警；收付款（按单核销）、日常收支、对账单（导出 Excel）、资金流水、账户；经营分析（利润、近 7/30 天销售趋势、进货统计、商品热销）；我的（店铺、员工、在线设备、消息中心、设置、切换服务器、退出登录）。 |
 | 登录与安全 | App 请求带 `X-JH-Client: jh-mobile-ios/2.1.13` 和 `JHERPMobile/2.1.13 (iOS)` UA。登录及短期敏感操作令牌存放在 iOS Keychain，仅内置 `/erp/` 页面可通过原生桥读写；普通浏览器、PWA 和 Windows 客户端行为不变。 |
 | 在线设备 | iPhone 和 iPad App 登录都按「手机/平板」设备计数，服从账套的移动端并发上限和管理员强制退出策略。 |
-| 摄像头扫码 | 销售开单、进货、盘点、商品列表搜索和商品编辑条码格显示 App 专用扫码按钮；识别结果走对应输入框/扫码枪相同的业务查询或选品路径。格式包括 EAN-13、EAN-8、UPC、Code 128、Code 39 和 QR。 |
+| 摄像头扫码 | 开单、进货、盘点、商品列表/查价/选商品搜索框和商品条码输入框都有扫码按钮（原生桥 `scanBarcode`，hint=17 全码制：EAN-13、EAN-8、UPC、Code 128、Code 39、QR 等）。识别结果经 `normalizeScanText` 后走与扫码枪回车相同的精确匹配（规格条码优先、停用规格不匹配、多规格父条码要求选规格、未找到不建档），另兼容辅助单位条码和 UPC-A 被识别为前置 0 的 EAN-13。 |
 | 分享与导出 | App 内 PDF、图片、Excel 导出、导入模板、全量备份与打印模板 JSON 均调用 iOS 系统分享面板（Build 5 起 /api 附件和 `<a download>` 也走分享面板），可按 iOS 提供的目标存到文件/照片或分享到其他 App。 |
 | AirPrint | 单据由服务器生成矢量 PDF，再交给 iOS 打印面板。只有用户确认打印成功后单据才标记为已打印；取消不会误标。 |
 
@@ -33,20 +34,22 @@
 
 ## 使用 GitHub Actions 构建未签名 IPA
 
-`.github/workflows/ios.yml` 在 GitHub macOS runner 上构建，无需本地 Mac：安装 Node.js 24 及依赖 → 运行 `npm run build:mobile-ui` 生成内置静态 UI → `npx cap sync ios` → 用 Xcode 构建 iOS App → 打包未签名 IPA。
+`.github/workflows/ios.yml` 在 GitHub macOS runner 上构建，无需本地 Mac：安装 Node.js 24 及依赖 → 运行 `npm run build:mobile-ui`（类型检查 + Vite 打包 `mobile/app` → `mobile/www/erp`，只依赖 `mobile/node_modules`） → `npx cap sync ios` → 用 Xcode 构建 iOS App → 打包未签名 IPA。
 
-- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与根 `package.json`、`mobile/package.json` 和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。本次标签为 `ios-v2.1.13-5`，生成 App v2.1.13、Build 5 的 IPA 并作为 GitHub Release 附件发布；工作流不再重复上传 Actions artifact。服务端/电脑版版本与 App marketing version 使用相同的 `2.1.13` 基础版本。
+- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与根 `package.json`、`mobile/package.json` 和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。本次标签为 `ios-v2.1.13-6`，生成 App v2.1.13、Build 6 的 IPA 并作为 GitHub Release 附件发布；工作流不再重复上传 Actions artifact。服务端/电脑版版本与 App marketing version 使用相同的 `2.1.13` 基础版本。
 - 未签名 IPA **不能直接安装到 iPhone/iPad，也不能提交 TestFlight 或 App Store**；它用于核验编译和供后续使用有效 Apple 开发者证书签名。签名或上架不属于当前工作流。
 - Capacitor 9 构建要求使用受支持的 Node.js、Xcode 与 iOS SDK。当前任务环境没有 macOS/Xcode，因此不能在本地完成 iOS 编译、真机扫码、分享或 AirPrint 验收；最终以 GitHub Actions 构建结果及后续真机测试为准。
 
-有 Mac 时可在项目根目录和 `mobile/` 分别执行 `npm ci`，先运行根目录 `npm run build:mobile-ui`，再进入 `mobile/` 执行 `npx cap sync ios`，之后用 Xcode 打开 `mobile/ios/App/App.xcodeproj`。
+本地开发界面：在 `mobile/` 执行 `npm ci` 后运行 `npm run dev:ui`（浏览器预览，无原生能力）、`npm run typecheck:ui`、`npm test`。有 Mac 时先运行根目录 `npm run build:mobile-ui`，再进入 `mobile/` 执行 `npx cap sync ios`，之后用 Xcode 打开 `mobile/ios/App/App.xcodeproj`。
 
 ## 项目目录
 
 ```text
 mobile/
 ├─ capacitor.config.json       Capacitor、App ID 与 UA 配置
-├─ www/                         设置页、错误页、API 桥接脚本
-├─ scripts/build-mobile-ui.mjs  生成打包进 App 的静态 ERP UI
+├─ app/                         App 内置移动端界面源码（Vite + React + TS，产物 → www/erp）
+├─ www/                         设置页、错误页、API 桥接脚本（erp/ 为构建产物，不入库）
+├─ scripts/build-mobile-ui.mjs  类型检查并打包内置界面
+├─ tests/                       node --test 回归（API 客户端、扫码、路由、开单计算、原生桥）
 └─ ios/App/App/                 Swift 原生壳、Keychain、分享与 AirPrint 插件
 ```

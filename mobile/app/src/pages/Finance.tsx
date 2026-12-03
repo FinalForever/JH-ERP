@@ -1,0 +1,417 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useApp } from '../lib/app-context.tsx';
+import { Page, Tabs, SearchBar, Amount, ErrorBox, LoadMore, Loading, Field, Fab, KV, usePagedList } from '../components/ui.tsx';
+import { PriceInput } from '../components/LineItems.tsx';
+import { OptionSheet, PartyPicker, loadAccounts, type AccountOption, type PartyOption } from '../components/pickers.tsx';
+import { describeError } from '../lib/api.ts';
+import { downloadApiFile } from '../lib/bridge.ts';
+import { autoAllocate, type UnpaidOrder } from '../lib/allocation.ts';
+import { ACCOUNT_TYPE_LABELS, FLOW_TYPE_LABELS, dayHeading, groupByDay, money, quickRange, round2, shanghaiDate } from '../lib/format.ts';
+
+interface FlowRow {
+  id: string; flowNo: string; flowType: string; status: string; direction: 'IN' | 'OUT'; amount: number; discountAmount?: number; bizDate: string;
+  category?: string | null; remark?: string | null; operatorName?: string; receiptMode?: string;
+  account?: { id: string; name: string } | null; customer?: { id: string; name: string } | null; supplier?: { id: string; name: string } | null;
+  allocations?: Array<{ amount: number; salesOrder?: { orderNo: string } | null; purchaseOrder?: { orderNo: string } | null }>;
+}
+
+function FlowCard({ row, hide }: { row: FlowRow; hide: boolean }) {
+  const party = row.customer?.name || row.supplier?.name || row.category || FLOW_TYPE_LABELS[row.flowType] || '';
+  const voided = row.status === 'VOIDED';
+  return (
+    <div className="list-card">
+      <div className="row between">
+        <span className="title ellipsis grow">{party}</span>
+        <span className={`amount ${voided ? 'muted' : row.direction === 'IN' ? 'ok' : 'danger'}`}>{row.direction === 'IN' ? '+' : '-'}<Amount value={row.amount} hide={hide} /></span>
+      </div>
+      <div className="row between meta">
+        <span className="ellipsis">{FLOW_TYPE_LABELS[row.flowType] || row.flowType} · {row.flowNo}{row.account ? ` · ${row.account.name}` : ''}</span>
+        {voided ? <span className="tag gray">已作废</span> : null}
+      </div>
+      {row.allocations && row.allocations.length ? (
+        <div className="sub" style={{ marginTop: 4 }}>核销：{row.allocations.map((a) => a.salesOrder?.orderNo || a.purchaseOrder?.orderNo).filter(Boolean).join('、')}</div>
+      ) : null}
+      {row.remark ? <div className="sub" style={{ marginTop: 2 }}>{row.remark}</div> : null}
+    </div>
+  );
+}
+
+/** 收付款单（客户收款 / 供应商付款）。 */
+export function FinanceOrdersPage() {
+  const { api, navigate, route, hideAmounts } = useApp();
+  const [kind, setKind] = useState<'RECEIPT' | 'PAYMENT'>(route.query.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT');
+  const [draft, setDraft] = useState('');
+  const [q, setQ] = useState('');
+  const list = usePagedList<FlowRow>(async (page) => {
+    const data = await api.get<{ items: FlowRow[]; total: number; totalPages: number; summary: { totalAmount: number } }>('/api/finance/orders', { kind, q, page, pageSize: 20 });
+    return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
+  }, [kind, q]);
+  const summary = list.extra as { totalAmount: number } | null;
+  return (
+    <Page title="收付款" backFallback="/" header={(
+      <>
+        <Tabs value={kind} onChange={setKind} options={[{ value: 'RECEIPT', label: '收款单' }, { value: 'PAYMENT', label: '付款单' }]} />
+        <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder={kind === 'RECEIPT' ? '单号 / 客户 / 备注' : '单号 / 供应商 / 备注'} />
+        <div className="summary"><span>共 <b>{list.total}</b> 笔</span><span className="sep" /><span>合计 <b><Amount value={summary?.totalAmount ?? 0} hide={hideAmounts} /></b></span></div>
+      </>
+    )}>
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {groupByDay(list.items, (row) => row.bizDate).map((group) => (
+        <div key={group.day}>
+          <div className="day-head">{dayHeading(group.day)}</div>
+          {group.rows.map((row) => <FlowCard key={row.id} row={row} hide={hideAmounts} />)}
+        </div>
+      ))}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+      <div style={{ height: 80 }} />
+      <Fab label={kind === 'RECEIPT' ? '收款' : '付款'} onClick={() => navigate('/finance/orders/new', { kind })} />
+    </Page>
+  );
+}
+
+export function FinanceOrderEditorPage() {
+  const { api, route, navigate, toast, hideAmounts } = useApp();
+  const kind: 'RECEIPT' | 'PAYMENT' = route.query.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';
+  const presetId = route.query.get('partyId');
+  const [party, setParty] = useState<PartyOption | null>(presetId ? { id: presetId, name: route.query.get('partyName') || '' } : null);
+  const [amount, setAmount] = useState(0);
+  const [discount, setDiscount] = useState(0);
+  const [bizDate, setBizDate] = useState(shanghaiDate());
+  const [accounts, setAccounts] = useState<AccountOption[]>([]);
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const [remark, setRemark] = useState('');
+  const [orders, setOrders] = useState<UnpaidOrder[] | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [sheet, setSheet] = useState<'' | 'party' | 'account'>('');
+  const [saving, setSaving] = useState(false);
+  const label = kind === 'RECEIPT' ? '收款' : '付款';
+
+  useEffect(() => { void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); }); }, [api]);
+  useEffect(() => {
+    if (!party) { setOrders(null); return; }
+    setOrders(null);
+    setSelected(new Set());
+    void api.get<{ items: UnpaidOrder[] }>('/api/finance/unpaid-orders', { kind, partyId: party.id }).then((data) => setOrders(data.items || [])).catch(() => setOrders([]));
+  }, [api, kind, party]);
+
+  const settled = round2(amount + discount);
+  const allocations = useMemo(() => (orders ? autoAllocate(orders, selected, settled) : []), [orders, selected, settled]);
+  const allocatedTotal = round2(allocations.reduce((sum, item) => sum + item.amount, 0));
+  const selectedUnpaid = round2((orders || []).filter((o) => selected.has(o.id)).reduce((sum, o) => sum + Number(o.unpaidAmount), 0));
+
+  async function save() {
+    if (!party) { toast(`请选择${kind === 'RECEIPT' ? '客户' : '供应商'}`); return; }
+    if (!accountId) { toast('请选择结算账户'); return; }
+    if (settled <= 0) { toast(`${label}金额与优惠金额不能同时为 0`); return; }
+    if (selected.size > 0 && allocatedTotal !== settled) { toast(`按单核销时，勾选单据的未结金额（¥${money(selectedUnpaid)}）需不少于${label}+优惠合计`); return; }
+    setSaving(true);
+    try {
+      await api.post('/api/finance/orders', {
+        kind, ...(kind === 'RECEIPT' ? { customerId: party.id } : { supplierId: party.id }), bizDate, discountAmount: discount,
+        accountSplits: [{ accountId, amount }], allocations: selected.size > 0 ? allocations : [], remark: remark || null,
+      });
+      toast(`${label}单已保存`);
+      navigate('/finance/orders', { kind }, { replace: true });
+    } catch (err) {
+      toast(describeError(err, '保存失败'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Page title={`新建${label}单`} plain backFallback="/finance/orders"
+      footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : `确认${label}`}</button>}>
+      <div className="form">
+        <Field label={kind === 'RECEIPT' ? '客户' : '供应商'} required onClick={() => setSheet('party')}><span className="value ellipsis">{party?.name || <span className="muted">请选择</span>}</span></Field>
+        {party && party.debtBalance !== undefined ? <Field label="当前欠款"><span className="value danger"><Amount value={party.debtBalance} hide={hideAmounts} /></span></Field> : null}
+        {party && party.payableBalance !== undefined ? <Field label="当前应付"><span className="value danger"><Amount value={party.payableBalance} hide={hideAmounts} /></span></Field> : null}
+        <Field label={`${label}金额`} required><PriceInput value={amount} onChange={setAmount} /></Field>
+        <Field label="优惠金额"><PriceInput value={discount} onChange={setDiscount} /></Field>
+        <Field label="结算账户" required onClick={() => setSheet('account')}><span className="value">{accounts.find((a) => a.id === accountId)?.name || <span className="muted">请选择</span>}</span></Field>
+        <Field label="日期"><input type="date" value={bizDate} onChange={(e) => setBizDate(e.target.value)} /></Field>
+        <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>
+      </div>
+      {party ? (
+        <section className="card">
+          <div className="card-title">按单核销 <small>不勾选则直接冲减总欠款</small></div>
+          {orders === null ? <Loading /> : orders.length === 0 ? <div className="empty">没有未结清的单据</div> : orders.map((order) => {
+            const alloc = allocations.find((a) => a.orderId === order.id);
+            return (
+              <button key={order.id} type="button" className={`option ${selected.has(order.id) ? 'selected' : ''}`}
+                onClick={() => setSelected((prev) => { const next = new Set(prev); if (next.has(order.id)) next.delete(order.id); else next.add(order.id); return next; })}>
+                <div className="grow"><div>{order.orderNo}</div><div className="sub">{shanghaiDate(order.orderDate)} · 单据 ¥{money(order.totalAmount)}</div></div>
+                <div style={{ textAlign: 'right' }}><div className="danger">未结 ¥{money(order.unpaidAmount)}</div>{alloc ? <div className="sub accent">本次核销 ¥{money(alloc.amount)}</div> : null}</div>
+              </button>
+            );
+          })}
+          {orders && orders.length > 0 ? (
+            <div className="row between" style={{ marginTop: 10 }}>
+              <button type="button" className="chip" onClick={() => { setSelected(new Set(orders.map((o) => o.id))); if (!amount) setAmount(round2(orders.reduce((s, o) => s + Number(o.unpaidAmount), 0))); }}>全选并带出金额</button>
+              <span className="sub">已勾选未结 ¥{money(selectedUnpaid)}</span>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+      {sheet === 'party' ? <PartyPicker kind={kind === 'RECEIPT' ? 'customer' : 'supplier'} selectedId={party?.id} onClose={() => setSheet('')} onPick={(p) => { setParty(p); setSheet(''); }} /> : null}
+      {sheet === 'account' ? <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={setAccountId} /> : null}
+    </Page>
+  );
+}
+
+/** 日常收支（其他收入 / 其他支出）。 */
+export function DailyFinancePage() {
+  const { api, navigate, hideAmounts } = useApp();
+  const [type, setType] = useState<'OTHER_OUT' | 'OTHER_IN'>('OTHER_OUT');
+  const [range, setRange] = useState<'thisMonth' | 'lastMonth' | 'today'>('thisMonth');
+  const list = usePagedList<FlowRow>(async (page) => {
+    const r = quickRange(range);
+    const data = await api.get<{ items: FlowRow[]; total: number; totalPages: number; summary: { totalIn: number; totalOut: number } }>('/api/finance', { flowType: type, dateFrom: r.startDate, dateTo: r.endDate, page, pageSize: 20 });
+    return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
+  }, [type, range]);
+  const summary = list.extra as { totalIn: number; totalOut: number } | null;
+  return (
+    <Page title="日常收支" backFallback="/" header={(
+      <>
+        <Tabs value={type} onChange={setType} options={[{ value: 'OTHER_OUT', label: '支出' }, { value: 'OTHER_IN', label: '收入' }]} />
+        <div className="row" style={{ marginTop: 8, gap: 8 }}>
+          {([['today', '今日'], ['thisMonth', '本月'], ['lastMonth', '上月']] as const).map(([key, label]) => (
+            <button key={key} type="button" className={`chip ${range === key ? 'active' : ''}`} onClick={() => setRange(key)}>{label}</button>
+          ))}
+        </div>
+        <div className="summary"><span>共 <b>{list.total}</b> 笔</span><span className="sep" /><span>合计 <b><Amount value={type === 'OTHER_IN' ? summary?.totalIn ?? 0 : summary?.totalOut ?? 0} hide={hideAmounts} /></b></span></div>
+      </>
+    )}>
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {groupByDay(list.items, (row) => row.bizDate).map((group) => (
+        <div key={group.day}><div className="day-head">{dayHeading(group.day)}</div>{group.rows.map((row) => <FlowCard key={row.id} row={row} hide={hideAmounts} />)}</div>
+      ))}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+      <div style={{ height: 80 }} />
+      <Fab label="记一笔" onClick={() => navigate('/finance/daily/new', { type })} />
+    </Page>
+  );
+}
+
+const CATEGORY_PRESETS: Record<'OTHER_IN' | 'OTHER_OUT', string[]> = {
+  OTHER_OUT: ['房租', '水电', '工资', '运费', '餐费', '办公用品', '其他支出'],
+  OTHER_IN: ['利息', '废品', '补贴', '其他收入'],
+};
+
+export function DailyFinanceEditorPage() {
+  const { api, route, navigate, toast } = useApp();
+  const [type, setType] = useState<'OTHER_OUT' | 'OTHER_IN'>(route.query.get('type') === 'OTHER_IN' ? 'OTHER_IN' : 'OTHER_OUT');
+  const [amount, setAmount] = useState(0);
+  const [category, setCategory] = useState('');
+  const [accounts, setAccounts] = useState<AccountOption[]>([]);
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const [bizDate, setBizDate] = useState(shanghaiDate());
+  const [remark, setRemark] = useState('');
+  const [sheet, setSheet] = useState(false);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); }); }, [api]);
+
+  async function save() {
+    if (!(amount > 0)) { toast('金额必须大于 0'); return; }
+    if (!accountId) { toast('请选择资金账户'); return; }
+    setSaving(true);
+    try {
+      await api.post('/api/finance', { flowType: type, accountId, amount, category: category || null, bizDate, remark: remark || null });
+      toast('已记录');
+      navigate('/finance/daily', undefined, { replace: true });
+    } catch (err) {
+      toast(describeError(err, '保存失败'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Page title="记一笔" plain backFallback="/finance/daily" header={<Tabs value={type} onChange={setType} options={[{ value: 'OTHER_OUT', label: '支出' }, { value: 'OTHER_IN', label: '收入' }]} />}
+      footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
+      <div className="form">
+        <Field label="金额" required><PriceInput value={amount} onChange={setAmount} placeholder="0.00" /></Field>
+        <Field label="资金账户" required onClick={() => setSheet(true)}><span className="value">{accounts.find((a) => a.id === accountId)?.name || <span className="muted">请选择</span>}</span></Field>
+        <Field label="日期"><input type="date" value={bizDate} onChange={(e) => setBizDate(e.target.value)} /></Field>
+        <Field label="类别"><input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="如 房租、水电" /></Field>
+        <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>
+      </div>
+      <div className="chips" style={{ marginTop: 12 }}>
+        {CATEGORY_PRESETS[type].map((name) => <button key={name} type="button" className={`chip ${category === name ? 'active' : ''}`} onClick={() => setCategory(name)}>{name}</button>)}
+      </div>
+      {sheet ? <OptionSheet title="选择资金账户" value={accountId} onClose={() => setSheet(false)} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={setAccountId} /> : null}
+    </Page>
+  );
+}
+
+export function FundFlowsPage() {
+  const { api, hideAmounts } = useApp();
+  const [accountId, setAccountId] = useState('');
+  const [range, setRange] = useState<'today' | 'thisMonth' | 'lastMonth'>('thisMonth');
+  const [accounts, setAccounts] = useState<AccountOption[]>([]);
+  const list = usePagedList<FlowRow>(async (page) => {
+    const r = quickRange(range);
+    const data = await api.get<{ items: FlowRow[]; total: number; totalPages: number; accounts: AccountOption[]; summary: { totalIn: number; totalOut: number; netAmount: number } }>('/api/finance', { accountId, dateFrom: r.startDate, dateTo: r.endDate, page, pageSize: 20 });
+    if (page === 1) setAccounts(data.accounts || []);
+    return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
+  }, [accountId, range]);
+  const summary = list.extra as { totalIn: number; totalOut: number; netAmount: number } | null;
+  return (
+    <Page title="资金流水" backFallback="/functions" header={(
+      <>
+        <div className="chips" style={{ marginTop: 4 }}>
+          {([['today', '今日'], ['thisMonth', '本月'], ['lastMonth', '上月']] as const).map(([key, label]) => (
+            <button key={key} type="button" className={`chip ${range === key ? 'active' : ''}`} onClick={() => setRange(key)}>{label}</button>
+          ))}
+        </div>
+        <div className="chips" style={{ marginTop: 8 }}>
+          <button type="button" className={`chip ${!accountId ? 'active' : ''}`} onClick={() => setAccountId('')}>全部账户</button>
+          {accounts.map((a) => <button key={a.id} type="button" className={`chip ${accountId === a.id ? 'active' : ''}`} onClick={() => setAccountId(a.id)}>{a.name}</button>)}
+        </div>
+        <div className="summary">
+          <span>收入 <b className="ok"><Amount value={summary?.totalIn ?? 0} hide={hideAmounts} /></b></span><span className="sep" />
+          <span>支出 <b className="danger"><Amount value={summary?.totalOut ?? 0} hide={hideAmounts} /></b></span>
+        </div>
+      </>
+    )}>
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {groupByDay(list.items, (row) => row.bizDate).map((group) => (
+        <div key={group.day}><div className="day-head">{dayHeading(group.day)}</div>{group.rows.map((row) => <FlowCard key={row.id} row={row} hide={hideAmounts} />)}</div>
+      ))}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+    </Page>
+  );
+}
+
+export function AccountsPage() {
+  const { api, hideAmounts } = useApp();
+  const [data, setData] = useState<{ items: AccountOption[]; totalBalance?: number } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const load = useCallback(async () => {
+    setError(null);
+    try { setData(await api.get('/api/finance/accounts')); } catch (err) { setError(err); }
+  }, [api]);
+  useEffect(() => { void load(); }, [load]);
+  return (
+    <Page title="账户" backFallback="/functions">
+      <ErrorBox error={error} onRetry={load} />
+      {!data && !error ? <Loading /> : null}
+      {data ? (
+        <>
+          <div className="status-banner"><div>账户总余额</div><div className="big">{data.totalBalance === undefined ? '—' : <Amount value={data.totalBalance} hide={hideAmounts} />}</div></div>
+          {data.items.map((account) => (
+            <div key={account.id} className="list-card row between">
+              <div><div className="title">{account.name}{account.isDefault ? <span className="tag" style={{ marginLeft: 6 }}>默认</span> : null}</div><div className="meta">{ACCOUNT_TYPE_LABELS[account.type || ''] || account.type}</div></div>
+              <span className="amount">{account.balance === undefined ? '—' : <Amount value={account.balance} hide={hideAmounts} />}</span>
+            </div>
+          ))}
+        </>
+      ) : null}
+    </Page>
+  );
+}
+
+interface ReconRow { id: string; name: string; phone?: string; openingDebt: number; periodDebt: number; cumulativeDebt: number }
+
+export function ReconciliationPage() {
+  const { api, navigate, hideAmounts } = useApp();
+  const [kind, setKind] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
+  const [range, setRange] = useState<'thisMonth' | 'lastMonth'>('thisMonth');
+  const [draft, setDraft] = useState('');
+  const [q, setQ] = useState('');
+  const list = usePagedList<ReconRow>(async (page) => {
+    const r = quickRange(range);
+    const data = await api.get<{ items: ReconRow[]; total: number; totalPages: number; summary: { cumulativeDebt: number; periodDebt: number } }>('/api/finance/reconciliation', { kind, dateFrom: r.startDate, dateTo: r.endDate, q, page, pageSize: 20 });
+    return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
+  }, [kind, range, q]);
+  const summary = list.extra as { cumulativeDebt: number; periodDebt: number } | null;
+  return (
+    <Page title="对账" backFallback="/" header={(
+      <>
+        <Tabs value={kind} onChange={setKind} options={[{ value: 'CUSTOMER', label: '客户对账' }, { value: 'SUPPLIER', label: '供应商对账' }]} />
+        <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder="名称 / 电话" />
+        <div className="row" style={{ marginTop: 8, gap: 8 }}>
+          <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>
+          <button type="button" className={`chip ${range === 'lastMonth' ? 'active' : ''}`} onClick={() => setRange('lastMonth')}>上月</button>
+        </div>
+        <div className="summary"><span>本期新增 <b><Amount value={summary?.periodDebt ?? 0} hide={hideAmounts} /></b></span><span className="sep" /><span>累计欠款 <b className="danger"><Amount value={summary?.cumulativeDebt ?? 0} hide={hideAmounts} /></b></span></div>
+      </>
+    )}>
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {list.items.map((row) => (
+        <button key={row.id} type="button" className="list-card" onClick={() => navigate(`/reconciliation/${kind === 'CUSTOMER' ? 'customer' : 'supplier'}/${row.id}`, { range })}>
+          <div className="row between"><span className="title ellipsis grow">{row.name}</span><span className="amount danger"><Amount value={row.cumulativeDebt} hide={hideAmounts} /></span></div>
+          <div className="row between meta"><span>期初 ¥{money(row.openingDebt)}</span><span>本期 ¥{money(row.periodDebt)}</span></div>
+        </button>
+      ))}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+    </Page>
+  );
+}
+
+interface LedgerEntry { id: string; seq: number; bizDate: string; docNo: string; docType: string; receivableAmount: number; receivedAmount: number; debtDelta: number; cumulativeDebt: number; remark?: string; items: Array<{ productName?: string; qty: number; amount: number }> }
+
+export function ReconciliationDetailPage() {
+  const { api, route, toast, hideAmounts } = useApp();
+  const kind = route.params.kind === 'supplier' ? 'SUPPLIER' : 'CUSTOMER';
+  const id = route.params.id;
+  const [range, setRange] = useState<'thisMonth' | 'lastMonth'>(route.query.get('range') === 'lastMonth' ? 'lastMonth' : 'thisMonth');
+  const [data, setData] = useState<{ party: { name: string; phone?: string; openingDebt: number; periodDebt: number; cumulativeDebt: number }; entries: LedgerEntry[] } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const r = quickRange(range);
+  const load = useCallback(async () => {
+    setError(null);
+    setData(null);
+    try { setData(await api.get('/api/finance/reconciliation', { kind, partyId: id, dateFrom: r.startDate, dateTo: r.endDate })); } catch (err) { setError(err); }
+  }, [api, kind, id, r.startDate, r.endDate]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function exportExcel() {
+    const query = new URLSearchParams({ kind, partyId: id, dateFrom: r.startDate, dateTo: r.endDate, showItems: 'true' });
+    const result = await downloadApiFile(`/api/finance/reconciliation/export?${query}`, `对账单-${data?.party.name || ''}.xlsx`);
+    if (!result.ok && result.error && result.error !== 'cancelled') toast(`导出失败：${result.error}`);
+  }
+
+  return (
+    <Page title="对账单" backFallback="/reconciliation" right={data ? <button type="button" className="sub accent" onClick={exportExcel}>导出</button> : undefined}
+      header={(
+        <div className="row" style={{ gap: 8 }}>
+          <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>
+          <button type="button" className={`chip ${range === 'lastMonth' ? 'active' : ''}`} onClick={() => setRange('lastMonth')}>上月</button>
+          <span className="sub">{r.startDate} 至 {r.endDate}</span>
+        </div>
+      )}>
+      <ErrorBox error={error} onRetry={load} />
+      {!data && !error ? <Loading /> : null}
+      {data ? (
+        <>
+          <div className="status-banner">
+            <div style={{ fontSize: 17, fontWeight: 700 }}>{data.party.name}</div>
+            <div className="row between" style={{ marginTop: 8 }}>
+              <span>期初 <Amount value={data.party.openingDebt} hide={hideAmounts} /></span>
+              <span>本期 <Amount value={data.party.periodDebt} hide={hideAmounts} /></span>
+            </div>
+            <div className="big"><Amount value={data.party.cumulativeDebt} hide={hideAmounts} /></div>
+            <div className="sub" style={{ color: 'rgba(255,255,255,.9)' }}>{kind === 'CUSTOMER' ? '累计应收欠款' : '累计应付欠款'}</div>
+          </div>
+          <section className="card">
+            {data.entries.length === 0 ? <div className="empty">本期没有往来记录</div> : data.entries.map((entry) => (
+              <div key={entry.id} className="option" style={{ alignItems: 'flex-start' }}>
+                <div className="grow">
+                  <div>{entry.docType} · {entry.docNo}</div>
+                  <div className="sub">{entry.bizDate}{entry.items?.length ? ` · ${entry.items.length} 种商品` : ''}</div>
+                  {entry.remark ? <div className="sub">{entry.remark}</div> : null}
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div className={entry.debtDelta > 0 ? 'danger' : 'ok'}>{entry.debtDelta > 0 ? '+' : ''}{hideAmounts ? '****' : money(entry.debtDelta)}</div>
+                  <div className="sub">结余 {hideAmounts ? '****' : money(entry.cumulativeDebt)}</div>
+                </div>
+              </div>
+            ))}
+          </section>
+          <KV k="" v={<span className="sub">导出 Excel 可通过系统分享发送给客户</span>} />
+        </>
+      ) : null}
+    </Page>
+  );
+}

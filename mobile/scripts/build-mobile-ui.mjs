@@ -1,66 +1,49 @@
+/**
+ * 构建 App 内置的移动端原生风格界面（mobile/app，Vite + React + TypeScript）。
+ *
+ * - 产物输出到 mobile/www/erp/（启动文件 erp/index.html，见 ServerStore.activeAppStartPath），
+ *   随后由 `npx cap sync ios` 复制进 iOS 工程；界面完全打包在 App 内，服务器只提供 /api 数据接口。
+ * - 只依赖 mobile/node_modules（先在 mobile/ 下执行 npm ci），不再需要 prisma generate 或 Next.js 静态导出。
+ * - 先做 TypeScript 类型检查，再用 Vite 打包；任一步失败即以非零状态退出，CI 会中止。
+ */
 import { spawnSync } from 'node:child_process';
-import {
-  cpSync,
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import os from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const mobileDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rootDir = path.resolve(mobileDir, '..');
-const tempDir = mkdtempSync(path.join(os.tmpdir(), 'jh-erp-mobile-ui-'));
-const copyIfPresent = (from, to) => {
-  if (existsSync(from)) cpSync(from, to, { recursive: true });
-};
+const appDir = path.join(mobileDir, 'app');
+const bin = (pkg, file) => path.join(mobileDir, 'node_modules', pkg, file);
 
-try {
-  for (const name of ['src', 'public']) {
-    copyIfPresent(path.join(rootDir, name), path.join(tempDir, name));
+function run(label, args) {
+  console.log(`\n▶ ${label}`);
+  const result = spawnSync(process.execPath, args, { cwd: mobileDir, stdio: 'inherit', env: { ...process.env, NODE_ENV: 'production' } });
+  if (result.status !== 0) {
+    console.error(`✖ ${label} 失败（退出码 ${result.status ?? result.signal}）`);
+    process.exit(result.status || 1);
   }
-  for (const name of ['next-env.d.ts', 'tsconfig.json', 'postcss.config.js', 'tailwind.config.mjs', 'package.json']) {
-    copyIfPresent(path.join(rootDir, name), path.join(tempDir, name));
-  }
-  symlinkSync(path.join(rootDir, 'node_modules'), path.join(tempDir, 'node_modules'), 'dir');
-
-  // 远端 Next.js SSR 页面与 API 路由不进入客户端产物；App 只携带 React UI，业务数据走服务器 API。
-  rmSync(path.join(tempDir, 'src/app/api'), { recursive: true, force: true });
-  for (const file of ['src/proxy.ts', 'src/middleware.ts', 'src/instrumentation.ts', 'src/instrumentation-node.ts']) {
-    rmSync(path.join(tempDir, file), { force: true });
-  }
-  rmSync(path.join(tempDir, 'src/app/login/layout.tsx'), { force: true });
-  // Static App assets have no request-time CSP response header; replace only the temporary export's provider.
-  writeFileSync(path.join(tempDir, 'src/lib/csp-nonce.tsx'), readFileSync(path.join(mobileDir, 'scripts/csp-nonce-static.tsx'), 'utf8'));
-
-  writeFileSync(path.join(tempDir, 'next.config.ts'), `import type { NextConfig } from 'next';\nconst nextConfig: NextConfig = { output: 'export', basePath: '/erp', trailingSlash: true, poweredByHeader: false, images: { unoptimized: true } };\nexport default nextConfig;\n`);
-  writeFileSync(path.join(tempDir, 'src/app/layout.tsx'), `import type { Metadata, Viewport } from 'next';\nimport './globals.css';\nimport { AppDialogHost } from '@/components/AppDialogHost';\nimport { NumericInputSafety } from '@/components/NumericInputSafety';\nimport { CspNonceProvider } from '@/lib/csp-nonce';\nexport const metadata: Metadata = { title: '嘉恒进销存', description: '自托管进销存移动客户端', appleWebApp: { capable: true, statusBarStyle: 'default', title: '嘉恒进销存' } };\nexport const viewport: Viewport = { themeColor: '#0d2247', width: 'device-width', initialScale: 1, viewportFit: 'cover' };\nexport default function RootLayout({ children }: { children: React.ReactNode }) { return <html lang="zh-CN"><body className="antialiased"><CspNonceProvider nonce=""><NumericInputSafety />{children}<AppDialogHost /></CspNonceProvider></body></html>; }\n`);
-  writeFileSync(path.join(tempDir, 'src/app/page.tsx'), `import { MobileBootstrap } from '@/components/MobileBootstrap';\nexport default function HomePage() { return <MobileBootstrap />; }\n`);
-
-  const nextBin = path.join(rootDir, 'node_modules/next/dist/bin/next');
-  const result = spawnSync(process.execPath, [nextBin, 'build', '--webpack'], {
-    cwd: tempDir,
-    stdio: 'inherit',
-    env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', NEXT_PUBLIC_MOBILE_APP: '1', NODE_ENV: 'production' },
-  });
-  if (result.status !== 0) process.exitCode = result.status ?? 1;
-  if (process.exitCode) throw new Error('Next.js 静态导出失败');
-
-  const outputDir = path.join(tempDir, 'out');
-  if (!existsSync(path.join(outputDir, 'index.html')) || !existsSync(path.join(outputDir, 'login/index.html'))) {
-    throw new Error('静态导出缺少首页或登录页');
-  }
-  const packageJson = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const destDir = path.join(mobileDir, 'www/erp');
-  rmSync(destDir, { recursive: true, force: true });
-  mkdirSync(path.dirname(destDir), { recursive: true });
-  cpSync(outputDir, destDir, { recursive: true });
-  console.log(`已生成 Capacitor 内置 UI：${path.relative(rootDir, destDir)}（JH-ERP ${packageJson.version}）`);
-} finally {
-  rmSync(tempDir, { recursive: true, force: true });
 }
+
+for (const [pkg, file] of [['typescript', 'bin/tsc'], ['vite', 'bin/vite.js']]) {
+  if (!existsSync(bin(pkg, file))) {
+    console.error(`缺少 mobile/node_modules/${pkg}，请先在 mobile/ 目录执行 npm ci`);
+    process.exit(1);
+  }
+}
+
+run('类型检查（mobile/app）', [bin('typescript', 'bin/tsc'), '-p', path.join(appDir, 'tsconfig.json')]);
+run('Vite 打包 → mobile/www/erp', [bin('vite', 'bin/vite.js'), 'build', '--config', path.join(appDir, 'vite.config.ts')]);
+
+const outputIndex = path.join(mobileDir, 'www/erp/index.html');
+if (!existsSync(outputIndex)) {
+  console.error('构建产物缺少 mobile/www/erp/index.html');
+  process.exit(1);
+}
+const html = readFileSync(outputIndex, 'utf8');
+if (!/src="\.\/assets\/[^"]+\.js"/.test(html)) {
+  console.error('构建产物的脚本必须使用相对路径 ./assets/*.js（Capacitor 从 erp/index.html 启动）');
+  process.exit(1);
+}
+const version = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).version;
+console.log(`\n已生成 App 内置移动端界面：mobile/www/erp（JH-ERP ${version}）`);
