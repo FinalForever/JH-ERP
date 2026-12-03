@@ -25,10 +25,11 @@ final class ServerStore: ObservableObject {
         savedServerURL == nil || showSetup
     }
 
-    /// 当前加载的仍是 App 内置 UI；服务器地址仅作为 API 目的地，不加载服务器网页。
-    var activeServerURL: String? {
+    /// 服务器地址仅作为 API 目的地。业务首页必须用带文件名的本地启动路径，避免 CapacitorRouter
+    /// 将无扩展名的 `/erp/` 解析回 App 根目录 `/index.html`（也就是服务器设置页）。
+    var activeAppStartPath: String? {
         guard !showSetup, savedServerURL != nil else { return nil }
-        return "capacitor://localhost/erp/"
+        return "erp/index.html"
     }
 
     func save(_ url: URL) {

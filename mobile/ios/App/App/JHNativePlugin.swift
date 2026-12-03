@@ -34,6 +34,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "printPdf", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "printHtml", returnType: CAPPluginReturnPromise)
     ]
+    private var isServerSettingsPageInstance = false
+
+    func setServerSettingsPageInstance(_ isSettingsPage: Bool) {
+        isServerSettingsPageInstance = isSettingsPage
+    }
 
     /// 单个分享/打印文件上限（单据 PDF/PNG 通常远小于此值）
     private static let maxFileBytes = 50 * 1024 * 1024
@@ -265,14 +270,19 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: - 工具
 
-    /// 仅在原生 App 当前处于设置流程、且调用来自 Capacitor 本地域名时允许修改服务器地址。
+    /// 仅允许由原生设置路由创建的 bridge 实例测试或修改服务器地址。
+    /// 不以 WKWebView.url 作第二次授权判断：SwiftUI 重建 Bridge 时该属性可能仍反映旧页面。
     private func requireLocalPage(_ call: CAPPluginCall, then action: @escaping () -> Void) {
         DispatchQueue.main.async { [weak self] in
-            guard let currentURL = self?.bridge?.webView?.url,
-                  currentURL.scheme?.lowercased() == InstanceDescriptorDefaults.scheme,
-                  currentURL.host?.lowercased() == InstanceDescriptorDefaults.hostname,
-                  ServerStore.shared.canConfigureServerAddress else {
-                call.resolve(["ok": false, "error": "只能在 App 内置的服务器设置页中修改服务器地址"])
+            let setupBridgeAllowed = self?.isServerSettingsPageInstance ?? false
+            let setupFlowStillActive = ServerStore.shared.canConfigureServerAddress
+            guard setupBridgeAllowed, setupFlowStillActive else {
+                CAPLog.print("JHNativePlugin: rejected server settings call (setupBridge=\(setupBridgeAllowed), setupFlow=\(setupFlowStillActive))")
+                call.resolve([
+                    "ok": false,
+                    "code": "SERVER_SETTINGS_PAGE_REQUIRED",
+                    "error": "服务器设置页状态已失效，请从 App 内重新打开设置页后再试"
+                ])
                 return
             }
             action()

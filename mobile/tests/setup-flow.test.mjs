@@ -9,7 +9,11 @@ const { parseServerUrl } = require('../www/server-url.js');
 const setupScript = readFileSync(new URL('../www/setup.js', import.meta.url), 'utf8');
 const serverStoreSource = readFileSync(new URL('../ios/App/App/ServerStore.swift', import.meta.url), 'utf8');
 const nativePluginSource = readFileSync(new URL('../ios/App/App/JHNativePlugin.swift', import.meta.url), 'utf8');
-const setupDeniedMessage = '只能在 App 内置的服务器设置页中修改服务器地址';
+const bridgeControllerSource = readFileSync(new URL('../ios/App/App/JHBridgeViewController.swift', import.meta.url), 'utf8');
+const capacitorRouterSource = readFileSync(new URL('../node_modules/@capacitor/ios/Sources/Capacitor/Router.swift', import.meta.url), 'utf8');
+const mobileBootstrapSource = readFileSync(new URL('../../src/components/MobileBootstrap.tsx', import.meta.url), 'utf8');
+const setupDeniedCode = 'SERVER_SETTINGS_PAGE_REQUIRED';
+const setupDeniedMessage = '服务器设置页状态已失效，请从 App 内重新打开设置页后再试';
 
 class MockElement {
   constructor(id) {
@@ -56,16 +60,16 @@ function createNativeSettingsBridge(initialUrl = null) {
   const state = {
     savedUrl: initialUrl,
     setupVisible: false,
-    // WebView 重建时可能仍报告先前的本地路由，而原生设置状态已更新。
+    appStartPath: initialUrl ? 'erp/index.html' : null,
+    // 原生 descriptor 选择 bundled setup 根页后授予本次 bridge 实例；WebView.url 可能仍是旧路由。
+    setupBridgeAllowed: initialUrl === null,
     currentURL: 'capacitor://localhost/',
   };
   const tested = [];
   const saved = [];
   function isAuthorized() {
-    const currentURL = new URL(state.currentURL);
-    const isLocalCapacitorPage = currentURL.protocol === 'capacitor:' && currentURL.hostname === 'localhost';
     const isNativeSetupActive = state.savedUrl === null || state.setupVisible;
-    return isLocalCapacitorPage && isNativeSetupActive;
+    return state.setupBridgeAllowed && isNativeSetupActive;
   }
   return {
     state,
@@ -74,24 +78,29 @@ function createNativeSettingsBridge(initialUrl = null) {
     isAuthorized,
     getServerUrl: async () => state.savedUrl,
     testServer: async (url) => {
-      if (!isAuthorized()) return { ok: false, error: setupDeniedMessage };
+      if (!isAuthorized()) return { ok: false, code: setupDeniedCode, error: setupDeniedMessage };
       tested.push(url);
       return { ok: true, version: '2.1.13' };
     },
     saveServerUrl: async (url) => {
-      if (!isAuthorized()) return { ok: false, error: setupDeniedMessage };
+      if (!isAuthorized()) return { ok: false, code: setupDeniedCode, error: setupDeniedMessage };
       const normalized = `${new URL(url).origin}/`;
       saved.push(normalized);
       state.savedUrl = normalized;
       state.setupVisible = false;
+      state.appStartPath = 'erp/index.html';
       return { ok: true, url: normalized };
     },
     openServerSettings: async () => {
       state.setupVisible = true;
+      state.appStartPath = null;
+      state.setupBridgeAllowed = true;
       return true;
     },
     returnToServer: async () => {
       state.setupVisible = false;
+      state.appStartPath = 'erp/index.html';
+      state.setupBridgeAllowed = false;
       return Boolean(state.savedUrl);
     },
   };
@@ -115,6 +124,7 @@ test('首次填写、测试、保存进入后再切换服务器并测试保存�
   await settle();
   assert.deepEqual(bridge.saved, ['https://first.example/']);
   assert.equal(bridge.state.setupVisible, false);
+  assert.equal(bridge.state.appStartPath, 'erp/index.html');
   assert.equal(first.elements.save.disabled, false);
 
   // 业务登录页的旧本地 URL 不应覆盖原生端重新打开设置页的授权状态。
@@ -144,15 +154,16 @@ test('首次填写、测试、保存进入后再切换服务器并测试保存�
   assert.equal(bridge.isAuthorized(), false);
 });
 
-test('原生设置状态未就绪时显示拒绝原因并恢复按钮，重开设置后可再次保存', async () => {
+test('非设置路由创建的 bridge 被拒绝时不伪报网络失败，重开原生设置后可保存', async () => {
   const bridge = createNativeSettingsBridge('https://current.example/');
-  bridge.state.currentURL = 'capacitor://localhost/erp/login';
+  bridge.state.currentURL = 'https://example.invalid/';
   const setup = mountSetup(bridge.state.savedUrl, bridge);
   await settle();
   setup.elements.url.value = 'https://next.example';
   setup.elements.save.click();
   await settle();
-  assert.match(setup.elements.msg.textContent, /连接失败.*只能在 App 内置的服务器设置页中修改服务器地址.*请检查地址/);
+  assert.match(setup.elements.msg.textContent, /设置页状态已失效/);
+  assert.doesNotMatch(setup.elements.msg.textContent, /连接失败|请检查地址/);
   assert.equal(setup.elements.save.disabled, false);
 
   await bridge.openServerSettings();
@@ -183,13 +194,28 @@ test('连接或保存异常会显示错误并重新启用操作按钮', async ()
   assert.equal(saving.elements.save.disabled, false);
 });
 
-test('原生保存授权依赖本地来源与 ServerStore 设置状态，不再依赖固定根路径', () => {
+test('首次保存后从显式 ERP 本地启动文件进入登录，不让 CapacitorRouter 回退到根设置页', () => {
+  assert.match(serverStoreSource, /var activeAppStartPath:\s*String\?\s*\{[\s\S]*?return "erp\/index\.html"/);
+  assert.match(bridgeControllerSource, /descriptor\.serverURL = nil/);
+  assert.match(bridgeControllerSource, /descriptor\.appStartPath = appStartPath/);
+  assert.match(bridgeControllerSource, /override func router\(\) -> Router\s*\{\s*JHStaticExportRouter\(\)/);
+  assert.match(bridgeControllerSource, /routePath\.hasPrefix\("\/erp\/"\)/);
+  assert.match(bridgeControllerSource, /return basePath \+ directoryPath \+ "index\.html"/);
+  assert.match(capacitorRouterSource, /if pathUrl\.pathExtension\.isEmpty\s*\{\s*return basePath \+ "\/index\.html"/);
+  assert.match(capacitorRouterSource, /return basePath \+ path/);
+  assert.match(mobileBootstrapSource, /window\.location\.replace\('\/erp\/login\/'\)/);
+});
+
+test('原生设置授权绑定到选定的设置路由实例，不再依赖 WKWebView 当前 URL', () => {
   assert.match(serverStoreSource, /var canConfigureServerAddress:\s*Bool\s*\{\s*savedServerURL == nil \|\| showSetup\s*\}/);
-  assert.match(nativePluginSource, /currentURL\.scheme\?\.lowercased\(\) == InstanceDescriptorDefaults\.scheme/);
-  assert.match(nativePluginSource, /currentURL\.host\?\.lowercased\(\) == InstanceDescriptorDefaults\.hostname/);
+  assert.match(bridgeControllerSource, /isServerSettingsPageInstance = appStartPath == nil/);
+  assert.match(bridgeControllerSource, /nativePlugin\.setServerSettingsPageInstance\(isServerSettingsPageInstance\)/);
+  assert.match(nativePluginSource, /setupBridgeAllowed = self\?\.isServerSettingsPageInstance \?\? false/);
   assert.match(nativePluginSource, /ServerStore\.shared\.canConfigureServerAddress/);
   const serverSettingsGuard = nativePluginSource.split('private func requireLocalPage')[1].split('private func requireBundledPage')[0];
+  assert.doesNotMatch(serverSettingsGuard, /webView\?\.url|InstanceDescriptorDefaults/);
   assert.doesNotMatch(serverSettingsGuard, /let path = currentURL\?\.path/);
+  assert.match(setupScript, /SERVER_SETTINGS_PAGE_REQUIRED/);
 });
 
 test('设置/错误页固定从站点根路径加载资源，登录页提供原生切换入口', () => {

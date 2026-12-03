@@ -24,6 +24,13 @@
     var text = error && (error.error || error.message);
     return typeof text === 'string' && text ? text : fallback;
   }
+  function showSettingsPageError(error) {
+    var text = error && (error.error || error.message);
+    if (!error || (error.code !== 'SERVER_SETTINGS_PAGE_REQUIRED' &&
+        text !== '只能在 App 内置的服务器设置页中修改服务器地址')) return false;
+    show('服务器设置页状态已失效，请从 App 内重新打开设置页后再试。', 'err');
+    return true;
+  }
   function validate() {
     var parsed = window.JHServerUrl.parseServerUrl(input.value);
     if (!parsed.ok) { warn.hidden = true; return parsed; }
@@ -62,9 +69,9 @@
     show('正在连接 ' + parsed.origin + ' …');
     Promise.resolve().then(function () { return bridge.testServer(parsed.url); }).then(function (result) {
       if (result && result.ok) show('连接成功：服务器运行正常' + (result.version ? '（版本 ' + result.version + '）' : ''), 'ok');
-      else show('连接失败：' + errorText(result, '无法访问服务器'), 'err');
+      else if (!showSettingsPageError(result)) show('连接失败：' + errorText(result, '无法访问服务器'), 'err');
     }).catch(function (error) {
-      show('连接失败：' + errorText(error, '原生桥暂不可用'), 'err');
+      if (!showSettingsPageError(error)) show('连接失败：' + errorText(error, '原生桥暂不可用'), 'err');
     }).finally(function () { busy(false); });
   });
 
@@ -75,17 +82,19 @@
     show('正在连接 ' + parsed.origin + ' …');
     Promise.resolve().then(function () { return bridge.testServer(parsed.url); }).then(function (result) {
       if (!result || !result.ok) {
-        show('连接失败：' + errorText(result, '无法访问服务器') + '。请检查地址、端口与网络后再保存。', 'err');
+        if (!showSettingsPageError(result)) {
+          show('连接失败：' + errorText(result, '无法访问服务器') + '。请检查地址、端口与网络后再保存。', 'err');
+        }
         return null;
       }
       show('连接成功，正在进入系统…', 'ok');
       return bridge.saveServerUrl(parsed.url).then(function (saved) {
         if (!saved || !saved.ok) {
-          show('保存失败：' + errorText(saved, '未知错误'), 'err');
+          if (!showSettingsPageError(saved)) show('保存失败：' + errorText(saved, '未知错误'), 'err');
         }
       });
     }).catch(function (error) {
-      show('连接或保存失败：' + errorText(error, '原生桥暂不可用'), 'err');
+      if (!showSettingsPageError(error)) show('连接或保存失败：' + errorText(error, '原生桥暂不可用'), 'err');
     }).finally(function () { busy(false); });
   });
 
