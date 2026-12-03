@@ -5,6 +5,7 @@ import { navigateWithFullReload } from '@/lib/full-page-navigation';
 import { ShieldCheck, Lock, User, Building2, KeyRound, Mail, Store, UserPlus, Shield } from 'lucide-react';
 import Image from 'next/image';
 import { loadSavedTenantLogin, saveTenantLogin } from '@/lib/login-credentials';
+import { MobileServerSwitchButton } from '@/components/MobileServerSwitchButton';
 
 const LAST_ACCOUNT_KEY = 'jh_erp_last_org_account';
 
@@ -280,6 +281,7 @@ export default function LoginPage() {
                 : '多主账号独立隔离 · 批发货品与赊销挂账系统'}
             </p>
           </div>
+          <MobileServerSwitchButton className="ml-auto shrink-0 inline-flex items-center gap-1 rounded-md border border-white/25 px-2 py-1.5 text-xs text-white hover:bg-white/10" />
         </div>
 
         {mode === 'login' && (
