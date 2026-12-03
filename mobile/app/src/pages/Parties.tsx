@@ -1,0 +1,308 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useApp } from '../lib/app-context.tsx';
+import { Page, SearchBar, Amount, ErrorBox, LoadMore, Loading, KV, Field, Sheet, usePagedList, ConfirmSheet } from '../components/ui.tsx';
+import { Icon } from '../components/Icon.tsx';
+import { PriceInput } from '../components/LineItems.tsx';
+import { describeError } from '../lib/api.ts';
+import { orderStatusText, shanghaiDate } from '../lib/format.ts';
+
+interface CustomerRow {
+  id: string; name: string; phone?: string | null; contact?: string | null; address?: string | null; creditLimit?: number; debtBalance?: number;
+  isDefaultWalkIn?: boolean; isDefaultWholesale?: boolean; paymentTerms?: string | null; remark?: string | null;
+}
+interface SupplierRow { id: string; name: string; phone?: string | null; contact?: string | null; address?: string | null; payableBalance?: number; remark?: string | null }
+
+/** 客户价格类型标签：系统以默认零售/批发客户区分价格口径，其余显示账期。 */
+function customerTag(row: CustomerRow) {
+  if (row.isDefaultWalkIn) return <span className="tag">零售价</span>;
+  if (row.isDefaultWholesale) return <span className="tag">批发价</span>;
+  if (row.paymentTerms) return <span className="tag gray">{row.paymentTerms}</span>;
+  return null;
+}
+
+export function CustomersPage() {
+  const { api, navigate, hideAmounts, can } = useApp();
+  const [draft, setDraft] = useState('');
+  const [q, setQ] = useState('');
+  const [onlyDebtors, setOnlyDebtors] = useState(false);
+  const [menuFor, setMenuFor] = useState<CustomerRow | null>(null);
+  const list = usePagedList<CustomerRow>(async (page) => {
+    const data = await api.get<{ items: CustomerRow[]; total: number; totalPages: number; totalDebt?: number }>('/api/customers', { q, page, pageSize: 50, onlyDebtors: onlyDebtors ? '1' : undefined });
+    return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.totalDebt };
+  }, [q, onlyDebtors]);
+  const totalDebt = list.extra as number | undefined;
+
+  return (
+    <Page title="客户" backFallback="/"
+      right={can('customers.create') ? <button type="button" className="icon-btn" aria-label="新增客户" onClick={() => navigate('/customers/new')}><Icon name="plus" /></button> : undefined}
+      header={(
+        <>
+          <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder="客户名称 / 简拼 / 电话 / 联系人" />
+          <div className="row" style={{ marginTop: 8 }}>
+            <button type="button" className={`chip ${onlyDebtors ? 'active' : ''}`} onClick={() => setOnlyDebtors((v) => !v)}>只看欠款客户</button>
+          </div>
+          <div className="summary">
+            <span>客户数量 <b>{list.total}</b></span><span className="sep" />
+            <span>客户欠款 <b className="danger">{totalDebt === undefined ? '—' : <Amount value={totalDebt} hide={hideAmounts} />}</b></span>
+          </div>
+        </>
+      )}>
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {list.items.map((row) => (
+        <div key={row.id} className="list-card row">
+          <button type="button" className="grow" style={{ textAlign: 'left' }} onClick={() => navigate(`/customers/${row.id}`)}>
+            <div className="row"><span className="title ellipsis">{row.name}</span>{customerTag(row)}</div>
+            <div className="row between meta">
+              <span>{row.phone || row.contact || ' '}</span>
+              {row.debtBalance !== undefined ? <span>应收欠款 <b className={Number(row.debtBalance) > 0 ? 'danger' : ''}><Amount value={row.debtBalance} hide={hideAmounts} /></b></span> : null}
+            </div>
+          </button>
+          <button type="button" className="icon-btn" aria-label="更多操作" onClick={() => setMenuFor(row)}><Icon name="more" /></button>
+        </div>
+      ))}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+      {menuFor ? (
+        <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
+          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/sales/new', { customerId: menuFor.id, customerName: menuFor.name }); }}>给该客户开单</button>
+          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: menuFor.id, partyName: menuFor.name }); }}>收款</button>
+          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/reconciliation/customer/${menuFor.id}`); }}>对账单</button>
+          {can('customers.edit') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/customers/${menuFor.id}/edit`); }}>编辑资料</button> : null}
+        </Sheet>
+      ) : null}
+    </Page>
+  );
+}
+
+export function CustomerDetailPage() {
+  const { api, route, navigate, can, hideAmounts } = useApp();
+  const id = route.params.id;
+  const [customer, setCustomer] = useState<CustomerRow | null>(null);
+  const [orders, setOrders] = useState<Array<{ id: string; orderNo: string; orderType: string; status: string; orderDate: string; receivableAmount: number; paymentStatus: string }> | null>(null);
+  const [error, setError] = useState<unknown>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const data = await api.get<{ customer: CustomerRow }>(`/api/customers/${id}`);
+      setCustomer(data.customer);
+      api.get<{ items: typeof orders }>('/api/sales', { customerId: id, page: 1, pageSize: 20 }).then((res) => setOrders(res.items || [])).catch(() => setOrders([]));
+    } catch (err) {
+      setError(err);
+    }
+  }, [api, id]);
+  useEffect(() => { void load(); }, [load]);
+
+  if (error) return <Page title="客户详情" backFallback="/customers"><ErrorBox error={error} onRetry={load} /></Page>;
+  if (!customer) return <Page title="客户详情" backFallback="/customers"><Loading /></Page>;
+
+  return (
+    <Page title="客户详情" backFallback="/customers"
+      right={can('customers.edit') ? <button type="button" className="sub accent" onClick={() => navigate(`/customers/${id}/edit`)}>编辑</button> : undefined}>
+      <div className="status-banner">
+        <div className="row between"><span style={{ fontSize: 18, fontWeight: 700 }}>{customer.name}</span>{customerTag(customer)}</div>
+        <div className="sub" style={{ color: 'rgba(255,255,255,.9)', marginTop: 6 }}>应收欠款</div>
+        <div className="big">{customer.debtBalance === undefined ? '—' : <Amount value={customer.debtBalance} hide={hideAmounts} />}</div>
+      </div>
+      <div className="btn-row" style={{ marginTop: 12 }}>
+        <button type="button" className="btn blue" onClick={() => navigate('/sales/new', { customerId: customer.id, customerName: customer.name })}>开单</button>
+        <button type="button" className="btn primary" onClick={() => navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: customer.id, partyName: customer.name })}>收款</button>
+        <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/customer/${customer.id}`)}>对账</button>
+      </div>
+      <section className="card">
+        <KV k="联系人" v={customer.contact || '—'} />
+        <KV k="电话" v={customer.phone ? <a className="accent" href={`tel:${customer.phone}`}>{customer.phone}</a> : '—'} />
+        <KV k="地址" v={customer.address || '—'} />
+        {customer.creditLimit !== undefined ? <KV k="信用额度" v={<Amount value={customer.creditLimit} hide={hideAmounts} />} /> : null}
+        <KV k="账期" v={customer.paymentTerms || '—'} />
+        {customer.remark ? <KV k="备注" v={customer.remark} /> : null}
+      </section>
+      <section className="card">
+        <div className="card-title">最近单据</div>
+        {orders === null ? <Loading /> : orders.length === 0 ? <div className="empty">暂无单据</div> : orders.map((order) => (
+          <button key={order.id} type="button" className="option" onClick={() => navigate(`/sales/${order.id}`)}>
+            <div className="grow"><div>{order.orderNo}</div><div className="sub">{shanghaiDate(order.orderDate)}</div></div>
+            <div style={{ textAlign: 'right' }}><div className="num"><Amount value={order.receivableAmount} hide={hideAmounts} /></div><div className="sub">{orderStatusText(order)}</div></div>
+          </button>
+        ))}
+      </section>
+      <div style={{ height: 24 }} />
+    </Page>
+  );
+}
+
+export function CustomerEditorPage() {
+  const { api, route, navigate, toast, user } = useApp();
+  const id = route.params.id || null;
+  const [form, setForm] = useState({ name: '', phone: '', contact: '', address: '', creditLimit: 0, debtBalance: 0, paymentTerms: '', remark: '' });
+  const [loaded, setLoaded] = useState(!id);
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
+
+  useEffect(() => {
+    if (!id) return;
+    void api.get<{ customer: CustomerRow }>(`/api/customers/${id}`).then(({ customer }) => {
+      setForm({ name: customer.name, phone: customer.phone || '', contact: customer.contact || '', address: customer.address || '', creditLimit: Number(customer.creditLimit ?? 0), debtBalance: 0, paymentTerms: customer.paymentTerms || '', remark: customer.remark || '' });
+      setLoaded(true);
+    }).catch((err) => toast(describeError(err)));
+  }, [api, id, toast]);
+
+  async function save() {
+    if (!form.name.trim()) { toast('请输入客户名称'); return; }
+    setSaving(true);
+    const body = { name: form.name.trim(), phone: form.phone || null, contact: form.contact || null, address: form.address || null, creditLimit: form.creditLimit, paymentTerms: form.paymentTerms || null, remark: form.remark || null };
+    try {
+      if (id) {
+        await api.patch(`/api/customers/${id}`, body);
+        toast('客户已保存');
+        navigate(`/customers/${id}`, undefined, { replace: true });
+      } else {
+        const data = await api.post<{ customer: { id: string } }>('/api/customers', { ...body, ...(form.debtBalance ? { debtBalance: form.debtBalance } : {}) });
+        toast('客户已新增');
+        navigate(`/customers/${data.customer.id}`, undefined, { replace: true });
+      }
+    } catch (err) {
+      toast(describeError(err, '保存失败'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    try {
+      await api.del(`/api/customers/${id}`);
+      toast('客户已删除');
+      navigate('/customers', undefined, { replace: true });
+    } catch (err) {
+      toast(describeError(err, '删除失败'));
+    }
+  }
+
+  if (!loaded) return <Page title="编辑客户"><Loading /></Page>;
+  return (
+    <Page title={id ? '编辑客户' : '新增客户'} plain backFallback="/customers"
+      footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
+      <div className="form">
+        <Field label="客户名称" required><input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="必填" /></Field>
+        <Field label="联系人"><input value={form.contact} onChange={(e) => set({ contact: e.target.value })} placeholder="选填" /></Field>
+        <Field label="电话"><input value={form.phone} onChange={(e) => set({ phone: e.target.value })} placeholder="选填" inputMode="tel" /></Field>
+        <Field label="地址"><input value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="选填" /></Field>
+      </div>
+      <div className="form">
+        <Field label="信用额度"><PriceInput value={form.creditLimit} onChange={(v) => set({ creditLimit: v })} /></Field>
+        {!id && user?.role === 'ADMIN' ? <Field label="期初欠款"><PriceInput value={form.debtBalance} onChange={(v) => set({ debtBalance: v })} /></Field> : null}
+        <Field label="账期"><input value={form.paymentTerms} onChange={(e) => set({ paymentTerms: e.target.value })} placeholder="如 月结" /></Field>
+        <Field label="备注"><input value={form.remark} onChange={(e) => set({ remark: e.target.value })} placeholder="选填" /></Field>
+      </div>
+      {id ? <button type="button" className="btn danger block" style={{ marginTop: 16 }} onClick={() => setConfirmDelete(true)}>删除客户</button> : null}
+      {confirmDelete ? <ConfirmSheet title="删除客户" danger confirmText="删除" message={`确定删除客户「${form.name}」吗？有欠款或单据的客户服务器会拒绝删除。`} onClose={() => setConfirmDelete(false)} onConfirm={remove} /> : null}
+    </Page>
+  );
+}
+
+export function SuppliersPage() {
+  const { api, navigate, hideAmounts, can } = useApp();
+  const [draft, setDraft] = useState('');
+  const [q, setQ] = useState('');
+  const list = usePagedList<SupplierRow>(async (page) => {
+    const data = await api.get<{ items: SupplierRow[]; total: number; totalPages: number; totalPayable?: number }>('/api/suppliers', { q, page, pageSize: 50 });
+    return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.totalPayable };
+  }, [q]);
+  const totalPayable = list.extra as number | undefined;
+  return (
+    <Page title="供应商" backFallback="/"
+      right={can('suppliers.manage') ? <button type="button" className="icon-btn" aria-label="新增供应商" onClick={() => navigate('/suppliers/new')}><Icon name="plus" /></button> : undefined}
+      header={(
+        <>
+          <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder="供应商名称 / 简拼 / 联系人" />
+          <div className="summary">
+            <span>供应商数量 <b>{list.total}</b></span><span className="sep" />
+            <span>应付欠款 <b className="danger">{totalPayable === undefined ? '—' : <Amount value={totalPayable} hide={hideAmounts} />}</b></span>
+          </div>
+        </>
+      )}>
+      <ErrorBox error={list.error} onRetry={list.reload} />
+      {list.items.map((row) => (
+        <button key={row.id} type="button" className="list-card" onClick={() => navigate(`/suppliers/${row.id}/edit`)}>
+          <div className="title ellipsis">{row.name}</div>
+          <div className="row between meta">
+            <span>{[row.contact, row.phone].filter(Boolean).join(' · ') || ' '}</span>
+            {row.payableBalance !== undefined ? <span>应付 <b className={Number(row.payableBalance) > 0 ? 'danger' : ''}><Amount value={row.payableBalance} hide={hideAmounts} /></b></span> : null}
+          </div>
+        </button>
+      ))}
+      <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
+    </Page>
+  );
+}
+
+export function SupplierEditorPage() {
+  const { api, route, navigate, toast, can } = useApp();
+  const id = route.params.id || null;
+  const [form, setForm] = useState({ name: '', phone: '', contact: '', address: '', payableBalance: 0, remark: '' });
+  const [loaded, setLoaded] = useState(!id);
+  const [saving, setSaving] = useState(false);
+  const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
+
+  useEffect(() => {
+    if (!id) return;
+    // 供应商接口没有单条查询，按列表检索后取匹配 ID
+    void (async () => {
+      try {
+        for (let page = 1; page <= 20; page += 1) {
+          const data = await api.get<{ items: SupplierRow[]; totalPages: number }>('/api/suppliers', { page, pageSize: 100 });
+          const found = data.items.find((item) => item.id === id);
+          if (found) {
+            setForm({ name: found.name, phone: found.phone || '', contact: found.contact || '', address: found.address || '', payableBalance: Number(found.payableBalance ?? 0), remark: found.remark || '' });
+            break;
+          }
+          if (page >= data.totalPages) break;
+        }
+      } catch (err) {
+        toast(describeError(err));
+      } finally {
+        setLoaded(true);
+      }
+    })();
+  }, [api, id, toast]);
+
+  async function save() {
+    if (!form.name.trim()) { toast('请输入供应商名称'); return; }
+    setSaving(true);
+    const body = { name: form.name.trim(), phone: form.phone || null, contact: form.contact || null, address: form.address || null, remark: form.remark || null };
+    try {
+      if (id) await api.patch('/api/suppliers', { id, ...body });
+      else await api.post('/api/suppliers', { ...body, payableBalance: form.payableBalance });
+      toast('供应商已保存');
+      navigate('/suppliers', undefined, { replace: true });
+    } catch (err) {
+      toast(describeError(err, '保存失败'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!loaded) return <Page title="供应商"><Loading /></Page>;
+  const readOnly = !can('suppliers.manage');
+  return (
+    <Page title={id ? '供应商资料' : '新增供应商'} plain backFallback="/suppliers"
+      footer={readOnly ? undefined : <button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
+      <div className="form">
+        <Field label="供应商名称" required><input value={form.name} readOnly={readOnly} onChange={(e) => set({ name: e.target.value })} placeholder="必填" /></Field>
+        <Field label="联系人"><input value={form.contact} readOnly={readOnly} onChange={(e) => set({ contact: e.target.value })} placeholder="选填" /></Field>
+        <Field label="电话"><input value={form.phone} readOnly={readOnly} onChange={(e) => set({ phone: e.target.value })} placeholder="选填" inputMode="tel" /></Field>
+        <Field label="地址"><input value={form.address} readOnly={readOnly} onChange={(e) => set({ address: e.target.value })} placeholder="选填" /></Field>
+        {id ? <Field label="应付欠款"><span className="value danger num">¥{form.payableBalance.toFixed(2)}</span></Field>
+          : <Field label="期初应付"><PriceInput value={form.payableBalance} onChange={(v) => set({ payableBalance: v })} /></Field>}
+        <Field label="备注"><input value={form.remark} readOnly={readOnly} onChange={(e) => set({ remark: e.target.value })} placeholder="选填" /></Field>
+      </div>
+      {id ? (
+        <div className="btn-row" style={{ marginTop: 14 }}>
+          <button type="button" className="btn blue" onClick={() => navigate('/purchases/new', { supplierId: id, supplierName: form.name })}>进货</button>
+          <button type="button" className="btn primary" onClick={() => navigate('/finance/orders/new', { kind: 'PAYMENT', partyId: id, partyName: form.name })}>付款</button>
+          <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/supplier/${id}`)}>对账</button>
+        </div>
+      ) : null}
+    </Page>
+  );
+}

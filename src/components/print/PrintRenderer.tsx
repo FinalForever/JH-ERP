@@ -9,10 +9,10 @@ import {
   PrintRenderContext,
   PrintTemplateRecord,
   ensureAllTableColumns,
-  calculateDynamicPrintFooterOffsetMm,
+  computeDynamicFooterLayout,
   paginatePrintTemplate,
   resolveVariables,
-  shouldMoveDynamicPrintFooterElement,
+  withExactPaperSize,
 } from '@/lib/print-template';
 import { fmtMoney, toChineseMoney } from '@/lib/types';
 
@@ -26,7 +26,9 @@ interface PrintRendererProps {
 }
 
 export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
-  function PrintRenderer({ template, context, showTractorHoles = false, scale = 1, mode = 'print' }, ref) {
+  function PrintRenderer({ template: rawTemplate, context, showTractorHoles = false, scale = 1, mode = 'print' }, ref) {
+    // 针式连续纸按精确页高渲染（旧模板的 140 / 280 / 93 校正为 139.7 / 279.4 / 93.1），避免多页连续打印累计错位
+    const template = withExactPaperSize(rawTemplate);
     const sheets = paginatePrintTemplate(template, context.items);
     const totalOrderAmount = context.items.reduce((s, i) => s + Number(i.amount || 0), 0);
     const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
@@ -192,13 +194,15 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
             const tableEl = sheet.tableElement;
             const visibleColsRaw = ensureAllTableColumns(tableEl?.columns).filter((c) => c.visible);
             const tableRect = tableEl ? mapRect(tableEl) : null;
-            const dynamicFooterOffset = tableEl
-              ? calculateDynamicPrintFooterOffsetMm(
-                  Boolean(tableEl.fixedRowsEnabled),
-                  tableEl.h,
-                  measuredTableHeights[sheet.pageNo]
-                )
-              : 0;
+            // 动态表格：先用行数×行高推算的高度定位，测量到真实 DOM 高度后再以实测为准
+            const dynamicFooterOffsets: Record<string, number> = tableEl && !tableEl.fixedRowsEnabled
+              ? computeDynamicFooterLayout(
+                  template,
+                  tableEl,
+                  sheet.footerElements,
+                  measuredTableHeights[sheet.pageNo] ?? sheet.expectedTableHeightMm
+                ).offsets
+              : {};
             const totalColW = visibleColsRaw.reduce((s, c) => s + (c.widthMm || 15), 0) || 1;
             const visibleCols = visibleColsRaw.map((c) => ({
               ...c,
@@ -423,11 +427,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                   </CspStyled>
                 )}
 
-                {sheet.footerElements.map((el) => renderElement(
-                  el,
-                  pageVars,
-                  shouldMoveDynamicPrintFooterElement(el, Boolean(tableEl?.fixedRowsEnabled)) ? dynamicFooterOffset : 0
-                ))}
+                {sheet.footerElements.map((el) => renderElement(el, pageVars, dynamicFooterOffsets[el.id] ?? 0))}
               </CspStyled>
             );
           })}

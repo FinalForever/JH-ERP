@@ -217,9 +217,22 @@ ipcMain.handle('save-printer-mappings', async (event, mappings) => {
 });
 
 /**
+ * 每页单据容器按毫米精确定尺寸（快照中为计算后的像素值），保证每个 .erp-print-sheet 恰好一页：
+ * 二等分 241×139.7mm（9.5in×5.5in）连续打印多页不累计误差。与服务器 src/lib/print-layout.ts printSheetSizeCss 一致。
+ */
+function cssMm(value) {
+  return `${Math.round(Number(value) * 1000) / 1000}mm`;
+}
+function printSheetSizeCss(widthMm, heightMm) {
+  const w = cssMm(widthMm);
+  const h = cssMm(heightMm);
+  return `.erp-print-sheet { width: ${w} !important; height: ${h} !important; min-height: ${h} !important; max-height: ${h} !important; transform: none !important; } #erp-print-area { transform: none !important; }`;
+}
+
+/**
  * 专用针式/A4 精确毫米打印引擎：
  * 使用隐藏离屏窗口加载纯单据 HTML，并以微米 (mm * 1000) + landscape:false 直发 Windows 打印驱动，
- * 彻底避免 Chromium 把 241mm × 140mm 自动旋转 90° 的问题！
+ * 彻底避免 Chromium 把 241mm × 139.7mm 自动旋转 90° 的问题！
  */
 ipcMain.handle('print-html', async (event, payload) => {
   assertTrusted(event);
@@ -229,7 +242,7 @@ ipcMain.handle('print-html', async (event, payload) => {
     deviceName = '',
     copies = 1,
     widthMm = 241,
-    heightMm = 140,
+    heightMm = 139.7,
     landscape = false,
     silent = true,
   } = payload || {};
@@ -237,7 +250,7 @@ ipcMain.handle('print-html', async (event, payload) => {
   safeHtml(html);
   const safeStyleCss = safeCss(styleCss);
   const safeWidth = boundedNumber(widthMm, 241, 50, 500);
-  const safeHeight = boundedNumber(heightMm, 140, 50, 1000);
+  const safeHeight = boundedNumber(heightMm, 139.7, 50, 1000);
   const safeCopies = boundedNumber(copies, 1, 1, 20);
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   if (!html) return { ok: false, error: '打印内容为空' };
@@ -268,6 +281,7 @@ ipcMain.handle('print-html', async (event, payload) => {
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
     .erp-print-sheet { position: relative !important; display: block !important; overflow: hidden !important; box-shadow: none !important; border: none !important; margin: 0 !important; page-break-after: auto !important; break-after: auto !important; page-break-inside: avoid !important; break-inside: avoid !important; }
     .erp-print-sheet:not(:last-child) { page-break-after: always !important; break-after: page !important; }
+    ${printSheetSizeCss(safeWidth, safeHeight)}
   </style>
 </head>
 <body>${html}</body>
@@ -348,6 +362,7 @@ ipcMain.handle('export-pdf', async (event, payload) => {
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
     .erp-print-sheet { position: relative !important; display: block !important; overflow: hidden !important; box-shadow: none !important; border: none !important; margin: 0 !important; page-break-after: auto !important; break-after: auto !important; page-break-inside: avoid !important; break-inside: avoid !important; }
     .erp-print-sheet:not(:last-child) { page-break-after: always !important; break-after: page !important; }
+    ${printSheetSizeCss(safeWidth, safeHeight)}
   </style>
 </head>
 <body>${html}</body>

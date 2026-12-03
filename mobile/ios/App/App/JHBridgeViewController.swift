@@ -2,8 +2,9 @@ import UIKit
 import WebKit
 import Capacitor
 
-/// Next.js 静态导出将每个 `/erp/.../` 路由放在对应目录的 `index.html`。
-/// CapacitorRouter 默认会把所有无扩展名路径映射到 App 根目录 index.html。
+/// App 内置移动端界面（mobile/app，Vite 构建）入口为 `/erp/index.html`，页面切换使用 hash 路由（#/sales），
+/// 资源均为带扩展名的 `/erp/assets/*` 文件。保留目录式路由兼容：无扩展名的 `/erp/...` 仍映射到该目录的 `index.html`，
+/// 避免 CapacitorRouter 默认把所有无扩展名路径映射到 App 根目录 index.html（服务器设置页）。
 private struct JHStaticExportRouter: Router {
     var basePath = ""
 

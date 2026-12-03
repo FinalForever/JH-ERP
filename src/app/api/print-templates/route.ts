@@ -4,7 +4,7 @@ import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client'
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
-import { getBuiltinDefaultTemplates } from '@/lib/print-template';
+import { getBuiltinDefaultTemplates, exactPaperHeightMm } from '@/lib/print-template';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
     items: items.map((t) => ({
       ...t,
       widthMm: Number(t.widthMm),
-      heightMm: Number(t.heightMm),
+      heightMm: exactPaperHeightMm(t.paperType, Number(t.heightMm)),
       marginTop: Number(t.marginTop),
       marginBottom: Number(t.marginBottom),
       marginLeft: Number(t.marginLeft),
@@ -65,7 +65,7 @@ const createTemplateSchema = z.object({
   repeatHeader: z.boolean().default(true),
   repeatFooter: z.boolean().default(true),
   footerHeightMm: z.coerce.number().min(0).max(150).default(8),
-  layoutJson: z.object({ elements: z.array(z.any()) }),
+  layoutJson: z.object({ elements: z.array(z.any()), guides: z.object({ v: z.array(z.number()).max(50).optional(), h: z.array(z.number()).max(50).optional() }).optional() }),
 });
 
 export async function POST(req: NextRequest) {

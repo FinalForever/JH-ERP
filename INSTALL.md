@@ -9,8 +9,8 @@
 1. **确认环境**：Linux (x86_64 / ARM64)，已安装 Docker 20.10+（推荐同时安装 Docker Compose v2）。
 2. **解压源码并创建挂载目录**：
    ```bash
-   unzip JH-ERP-v2.1.13.zip -d JH-ERP-v2.1.13
-   cd JH-ERP-v2.1.13
+   unzip JH-ERP-v2.1.14.zip -d JH-ERP-v2.1.14
+   cd JH-ERP-v2.1.14
 
    # 创建持久化数据目录
    mkdir -p data/pg18 uploads backups restore-uploads tenant-backups geoip
@@ -531,3 +531,10 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
 * GitHub Actions 工作流 `.github/workflows/ios.yml` 在 macOS runner 上先运行 `npm run build:mobile-ui`，再执行 `npx cap sync ios` 并构建未签名 IPA。只有推送格式为 `ios-v<版本>-<构建号>` 的标签才会触发；根包、移动端包和 Xcode marketing version 必须一致，标签末尾构建号写入 Xcode build number。当前 `ios-v2.1.13-1` 生成 App v2.1.13、build 1 并发布至GitHub Releases。未签名 IPA 不能直接安装或提交 TestFlight/App Store。
 * 服务器部署不需要新增环境变量、数据库 schema 或 Compose 参数；v2.1.13 起提供本版 App 所需的移动认证和跨域 API。未来 App marketing version 沿用服务端/电脑版版本，iOS build number 加在标签末尾（例如服务端 v2.1.14 的首个 iOS build 使用 `ios-v2.1.14-1`）。当前构建机是 Linux，无法运行 Xcode/iOS 真机验收；扫码、系统分享、AirPrint 仍需 GitHub macOS 构建后在 iPhone/iPad 上实测。
 * 详细功能和使用限制见 [`mobile/README-移动端.md`](mobile/README-移动端.md)。
+
+## 十九、v2.1.14 打印分页、纸张精确尺寸与 iOS App 2.1.14
+
+* 从 v2.1.13 升级：保留 `.env`、数据库、附件与备份，在项目目录执行 `docker compose up -d --build` 即可；无数据库 schema、环境变量或 Compose 参数变化。打印分页、纸张尺寸与模板编辑器改动均在服务器网页中，电脑浏览器与 Windows 客户端（1.2.4，旧客户端也可使用，新客户端的打印窗口同样按毫米定页高）刷新即生效。
+* iOS App v2.1.14（`ios-v2.1.14-1`）只接受 v2.1.14 服务器的客户端标识；请先升级服务器再安装新 App。
+* 二等分模板页高统一为 139.7mm（9.5×5.5 英寸连续纸）。已保存为 140/139mm 的二等分模板、280mm 一等分、93mm 三等分模板在读取时自动按精确页高渲染；在编辑器中重新保存即写入新值。针式打印机驱动中的自定义纸张也请设为 241×139.7mm（或 9.5×5.5 英寸），否则驱动端仍会累计误差。
+

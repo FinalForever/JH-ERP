@@ -1,0 +1,216 @@
+/**
+ * 单据打印 / 导出：复用电脑版打印模板（/api/print-templates + src/components/print/PrintRenderer），
+ * - 打印：序列化渲染结果 → 服务器 /api/export/pdf 生成矢量 PDF → erpMobile.printPdf（AirPrint）；
+ * - 分享 PDF：同一服务器矢量 PDF → erpMobile.sharePdf（存储到「文件」、微信、AirDrop）；
+ * - 分享图片：html-to-image 生成 2 倍高清 PNG → erpMobile.shareImage（存储到相册、微信）。
+ */
+import { toPng } from 'html-to-image';
+import type { ApiClient } from './api.ts';
+import { serializeElementWithComputedStyles } from '../../../../src/lib/export-html.ts';
+import {
+  createA4SalesLayout,
+  createHalfPaperSalesLayout,
+  type PrintRenderContext,
+  type PrintTemplateRecord,
+  withExactPaperSize,
+} from '../../../../src/lib/print-template.ts';
+import { fmtMoney, toChineseMoney, type SalesOrderRow } from '../../../../src/lib/types.ts';
+import { isImageReady } from './image-ready.ts';
+import { printPdfBlob, sharePdfBlob, shareImageDataUrl, describeMobileResult } from './bridge.ts';
+
+export type DocKind = 'SALES_ORDER' | 'QUOTE' | 'PURCHASE_ORDER';
+
+export const FALLBACK_TEMPLATES: PrintTemplateRecord[] = [
+  {
+    id: 'fallback_half', name: '二等分（默认）', docType: 'SALES_ORDER', isDefault: true, paperType: 'HALF', widthMm: 241, heightMm: 139.7,
+    marginTop: 5, marginBottom: 6, marginLeft: 5, marginRight: 5, repeatHeader: true, repeatFooter: true, footerHeightMm: 8, layoutJson: createHalfPaperSalesLayout(),
+  },
+  {
+    id: 'fallback_a4', name: 'A4 标准送货单', docType: 'SALES_ORDER', isDefault: false, paperType: 'A4', widthMm: 210, heightMm: 297,
+    marginTop: 10, marginBottom: 10, marginLeft: 10, marginRight: 10, repeatHeader: true, repeatFooter: true, footerHeightMm: 10, layoutJson: createA4SalesLayout(),
+  },
+];
+
+/** 与 PrintOrderModal 一致：进货单没有自定义模板时，把销售模板文字替换为进货口径。 */
+export function purchaseFallbackTemplates(): PrintTemplateRecord[] {
+  return FALLBACK_TEMPLATES.map((template) => ({
+    ...template,
+    docType: 'PURCHASE_ORDER' as const,
+    layoutJson: {
+      elements: template.layoutJson.elements.map((element) => (element.type === 'text' && element.text
+        ? {
+          ...element,
+          text: element.text
+            .replace('【销售单】', '【进货入库单】')
+            .replace('销 售 送 货 单', '进 货 入 库 单')
+            .replace('客户名称：', '供应商：')
+            .replace('本单应收:', '本单应付:')
+            .replace('本单实收:', '本单实付:')
+            .replace('本单欠款:', '挂应付:'),
+        }
+        : element)),
+    },
+  }));
+}
+
+export async function loadTemplates(api: ApiClient, kind: DocKind): Promise<PrintTemplateRecord[]> {
+  try {
+    const data = await api.get<{ items?: PrintTemplateRecord[] }>('/api/print-templates', { docType: kind });
+    // 旧服务器可能仍返回 140 / 280 / 93 等近似页高：本地按纸张类型校正为针式连续纸精确页高
+    if (data.items && data.items.length > 0) return data.items.map((item) => withExactPaperSize(item));
+  } catch {
+    // 使用内置默认模板
+  }
+  return kind === 'PURCHASE_ORDER' ? purchaseFallbackTemplates() : FALLBACK_TEMPLATES;
+}
+
+interface ShopInfo { shopName?: string; shopAddress?: string; shopPhone?: string; shopLogoUrl?: string | null; shopStampUrl?: string | null }
+
+/** 与 PrintOrderModal.renderContext 相同的变量映射。 */
+export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | null, customerDebt?: number): PrintRenderContext {
+  const prevDebt = Math.max(0, (customerDebt ?? order.unpaidAmount) - order.unpaidAmount);
+  const totalDebt = customerDebt ?? order.unpaidAmount;
+  const discountAmt = Math.max(0, order.goodsAmount - order.discountedAmount);
+  return {
+    shopLogoUrl: settings?.shopLogoUrl || null,
+    shopStampUrl: settings?.shopStampUrl || null,
+    variables: {
+      shop_name: settings?.shopName || '嘉恒进销存',
+      shop_address: settings?.shopAddress || '',
+      shop_phone: settings?.shopPhone || '',
+      shop_bank: '',
+      shop_bank_account: '',
+      customer_name: order.customerName,
+      customer_tax_no: '',
+      delivery_address: order.deliveryAddress || '',
+      receiver_phone: order.receiverPhone || '',
+      receiver_name: order.receiverName || '',
+      customer_remark: '',
+      order_no: order.orderNo,
+      order_date: String(order.orderDate).slice(0, 10),
+      salesperson_name: order.salespersonName || '',
+      creator_name: order.creatorName || '',
+      discount_percent: `${order.discountPercent}%`,
+      discount_amount: fmtMoney(discountAmt),
+      discounted_amount: fmtMoney(order.discountedAmount),
+      freight_amount: fmtMoney(order.freightAmount),
+      rounding_amount: '0.00',
+      receivable_amount: fmtMoney(order.receivableAmount),
+      account_name: '',
+      received_amount: fmtMoney(order.receivedAmount),
+      unpaid_amount: fmtMoney(order.unpaidAmount),
+      previous_debt: fmtMoney(prevDebt),
+      total_debt: fmtMoney(totalDebt),
+      amount_upper: toChineseMoney(order.receivableAmount),
+      order_remark: order.remark || '',
+    },
+    items: order.items.map((it) => ({
+      lineNo: it.lineNo,
+      productName: it.productName,
+      spec: it.spec || '',
+      skuCode: it.skuCode || '',
+      barcode: it.barcode || '',
+      brand: it.product?.brand || '',
+      category: it.product?.category || '',
+      supplierName: it.product?.supplierName || '',
+      weight: it.product?.weight || '',
+      origin: it.product?.origin || '',
+      taxCode: it.product?.taxCode || '',
+      imageUrl: it.product?.images?.[0] || '',
+      customAttrs: it.product?.customAttrs || {},
+      unit: it.unit,
+      qty: Number(it.qty),
+      unitPrice: Number(it.unitPrice),
+      discountPercent: Number(it.discountPercent ?? 100),
+      amount: Number(it.amount),
+      remark: it.remark || '',
+    })),
+  };
+}
+
+/** 进货单映射为打印用的单据结构（与 PurchasesView.toPrintableOrder 一致）。 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function purchaseToPrintable(po: any): SalesOrderRow {
+  return {
+    id: po.id, orderNo: po.orderNo, orderType: 'SALE', status: po.status, orderDate: po.orderDate,
+    customerId: po.supplierId, customerName: po.supplierName, salespersonId: null, salespersonName: po.creatorName || '', creatorName: po.creatorName || '',
+    totalQty: Number(po.totalQty), goodsAmount: Number(po.payableAmount), discountPercent: 100, discountedAmount: Number(po.payableAmount), freightAmount: 0,
+    receivableAmount: Number(po.payableAmount), receivedAmount: Number(po.paidAmount), unpaidAmount: Number(po.unpaidAmount), paymentStatus: po.paymentStatus,
+    invoiceStatus: 'UNINVOICED', printStatus: 'UNPRINTED', accountId: po.accountId, deliveryCompany: null, trackingNo: null, deliveryAddress: null,
+    receiverName: null, receiverPhone: null, remark: po.remark, attachments: [],
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    items: (po.items || []).map((it: any) => ({
+      id: it.id, lineNo: it.lineNo, productId: it.productId, productName: it.productName, spec: it.spec, skuCode: it.skuCode,
+      barcode: it.barcode || it.product?.barcode || null, unit: it.unit, unitRate: Number(it.unitRate || 1), qty: Number(it.qty), unitPrice: Number(it.unitPrice),
+      discountPercent: 100, amount: Number(it.amount), remark: it.remark, product: it.product || null,
+    })),
+  };
+}
+
+/** 原生桥会把受保护图片替换为 blob: 地址；服务器 PDF 渲染需要原始 /api/uploads 路径才能内联印章与商品图。 */
+export function restoreProtectedImageSources(html: string): string {
+  return html.replace(/<img\b[^>]*>/gi, (tag) => {
+    const source = /data-jh-mobile-image-source="([^"]+)"/i.exec(tag);
+    if (!source) return tag;
+    let path: string;
+    try {
+      const url = new URL(source[1].replace(/&amp;/g, '&'));
+      path = `${url.pathname}${url.search}`;
+    } catch {
+      return tag;
+    }
+    if (!/^\/api\/uploads\//.test(path)) return tag;
+    const safePath = path.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    return /\ssrc="[^"]*"/i.test(tag) ? tag.replace(/\ssrc="[^"]*"/i, ` src="${safePath}"`) : tag.replace(/<img\b/i, `<img src="${safePath}"`);
+  });
+}
+
+export function docLabel(kind: DocKind, order: { status?: string; orderType?: string }): string {
+  if (kind === 'PURCHASE_ORDER') return '进货单';
+  if (order.status === 'DRAFT') return '预订单';
+  if (order.orderType === 'QUOTE') return '报价单';
+  if (order.orderType === 'RETURN') return '销售退货单';
+  return '销售单';
+}
+
+export async function renderServerPdf(api: ApiClient, element: HTMLElement, template: PrintTemplateRecord, filename: string): Promise<Blob> {
+  await waitForImages(element);
+  const snapshot = serializeElementWithComputedStyles(element);
+  const { blob } = await api.blob('/api/export/pdf', {
+    method: 'POST',
+    body: { html: restoreProtectedImageSources(snapshot.html), styleCss: snapshot.styleCss, filename, widthMm: template.widthMm, heightMm: template.heightMm },
+  });
+  return blob;
+}
+
+export async function printDocument(api: ApiClient, element: HTMLElement, template: PrintTemplateRecord, jobName: string) {
+  const pdf = await renderServerPdf(api, element, template, `${jobName}.pdf`);
+  return describeMobileResult(await printPdfBlob(pdf, jobName), '已发送至打印机', '打印失败');
+}
+
+export async function shareDocumentPdf(api: ApiClient, element: HTMLElement, template: PrintTemplateRecord, filename: string) {
+  const pdf = await renderServerPdf(api, element, template, filename);
+  return describeMobileResult(await sharePdfBlob(pdf, filename), '已导出 PDF', '分享 PDF 失败');
+}
+
+/** 等待离屏模板中的图片（Logo、印章、商品图）加载完成，最多等待 timeoutMs，超时按现状导出。 */
+export async function waitForImages(element: HTMLElement, timeoutMs = 4000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const images = Array.from(element.querySelectorAll('img'));
+    if (images.every((image) => isImageReady(image))) return;
+    if (Date.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/** 生成单据图片（2 倍高清 PNG dataURL），供预览与分享共用同一张图。 */
+export async function renderDocumentImage(element: HTMLElement): Promise<string> {
+  await waitForImages(element);
+  return toPng(element, { pixelRatio: 2, backgroundColor: '#ffffff', cacheBust: false });
+}
+
+export async function shareDocumentImage(element: HTMLElement, filename: string) {
+  const dataUrl = await renderDocumentImage(element);
+  return describeMobileResult(await shareImageDataUrl(dataUrl, filename), '已导出图片', '分享图片失败');
+}
