@@ -1,11 +1,11 @@
-# 嘉恒进销存 iOS / iPadOS 客户端（App v2.1.13，Build 1；服务端 v2.1.13）
+# 嘉恒进销存 iOS / iPadOS 客户端（App v2.1.13，Build 3；服务端 v2.1.13）
 
 本客户端采用 **Capacitor 9 + WKWebView**。业务界面与静态资源构建后随 App 一起安装；自建服务器只提供登录、业务数据和文件等 API，不负责下发 App 页面。这样 Android 后续也可以复用同一套 UI。
 
 - Bundle ID：`com.jherp.mobile`；显示名称：嘉恒进销存。
 - 首次打开填写服务器地址，可测试连接并随时切换；服务器须部署在根路径，不支持反向代理子路径。
 - 当前交付目标为 iOS / iPadOS；仓库暂未加入 Android 原生工程。
-- iOS App marketing version 跟随服务端/电脑版版本；本次为 v2.1.13、Build 1，后续通过 iOS 专用标签末尾的数字递增（如 `ios-v2.1.14-1`）。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
+- iOS App marketing version 跟随服务端/电脑版版本；本次为 v2.1.13、Build 3，后续通过 iOS 专用标签末尾的数字递增（如 `ios-v2.1.14-1`）。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
 
 ## App 能力
 
@@ -34,7 +34,7 @@
 
 `.github/workflows/ios.yml` 在 GitHub macOS runner 上构建，无需本地 Mac：安装 Node.js 24 及依赖 → 运行 `npm run build:mobile-ui` 生成内置静态 UI → `npx cap sync ios` → 用 Xcode 构建 iOS App → 打包未签名 IPA。
 
-- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与根 `package.json`、`mobile/package.json` 和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。当前标签为 `ios-v2.1.13-1`，生成 App v2.1.13、Build 1 的 IPA 并发布到GitHub Releases；服务端/电脑版版本与 App marketing version 使用相同的 `2.1.13` 基础版本。
+- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与根 `package.json`、`mobile/package.json` 和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。本次标签为 `ios-v2.1.13-3`，生成 App v2.1.13、Build 3 的 IPA 并发布到GitHub Releases；服务端/电脑版版本与 App marketing version 使用相同的 `2.1.13` 基础版本。
 - 未签名 IPA **不能直接安装到 iPhone/iPad，也不能提交 TestFlight 或 App Store**；它用于核验编译和供后续使用有效 Apple 开发者证书签名。签名或上架不属于当前工作流。
 - Capacitor 9 构建要求使用受支持的 Node.js、Xcode 与 iOS SDK。当前任务环境没有 macOS/Xcode，因此不能在本地完成 iOS 编译、真机扫码、分享或 AirPrint 验收；最终以 GitHub Actions 构建结果及后续真机测试为准。
 

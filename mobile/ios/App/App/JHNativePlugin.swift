@@ -265,13 +265,13 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: - 工具
 
-    /// 设置相关方法只允许 App 内置根设置页（capacitor://localhost/）调用，业务 UI 不能改写服务器地址。
+    /// 仅在原生 App 当前处于设置流程、且调用来自 Capacitor 本地域名时允许修改服务器地址。
     private func requireLocalPage(_ call: CAPPluginCall, then action: @escaping () -> Void) {
         DispatchQueue.main.async { [weak self] in
-            let currentURL = self?.bridge?.webView?.url
-            let scheme = currentURL?.scheme?.lowercased()
-            let path = currentURL?.path ?? ""
-            guard scheme == InstanceDescriptorDefaults.scheme, path.isEmpty || path == "/" || path == "/index.html" else {
+            guard let currentURL = self?.bridge?.webView?.url,
+                  currentURL.scheme?.lowercased() == InstanceDescriptorDefaults.scheme,
+                  currentURL.host?.lowercased() == InstanceDescriptorDefaults.hostname,
+                  ServerStore.shared.canConfigureServerAddress else {
                 call.resolve(["ok": false, "error": "只能在 App 内置的服务器设置页中修改服务器地址"])
                 return
             }

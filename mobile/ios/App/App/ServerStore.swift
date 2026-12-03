@@ -20,6 +20,11 @@ final class ServerStore: ObservableObject {
         return value
     }
 
+    /// Server URL edits are allowed only before initial configuration or while the native app has explicitly opened setup.
+    var canConfigureServerAddress: Bool {
+        savedServerURL == nil || showSetup
+    }
+
     /// 当前加载的仍是 App 内置 UI；服务器地址仅作为 API 目的地，不加载服务器网页。
     var activeServerURL: String? {
         guard !showSetup, savedServerURL != nil else { return nil }
