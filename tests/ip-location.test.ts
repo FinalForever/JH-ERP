@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import {
   createIpLocationResolver,
+  formatGeoLiteCityRecord,
   formatIp2RegionResult,
+  GEOLITE2_CITY_FILENAME,
+  type GeoLiteCityRecord,
   normalizeIpForGeoLookup,
 } from '../src/lib/ip-location';
 
@@ -131,4 +136,128 @@ test('Compose mounts the administrator-managed GeoIP directory read-only and rel
   assert.match(ignore, /^\/geoip\/$/m);
   assert.match(dockerIgnore, /^\/geoip$/m);
   assert.match(packager, /"geoip"/);
+});
+
+const cityRecord = (country: [string, string, string], sub?: [string, string], city?: [string, string]): GeoLiteCityRecord => ({
+  country: { iso_code: country[0], names: { en: country[1], ...(country[2] ? { 'zh-CN': country[2] } : {}) } },
+  subdivisions: sub ? [{ names: { en: sub[0], ...(sub[1] ? { 'zh-CN': sub[1] } : {}) } }] : undefined,
+  city: city ? { names: { en: city[0], ...(city[1] ? { 'zh-CN': city[1] } : {}) } } : undefined,
+});
+
+test('formats GeoLite2-City records with zh-CN names first and English fallback', () => {
+  assert.equal(formatGeoLiteCityRecord(cityRecord(['US', 'United States', '美国'], ['New York', '纽约州'], ['Syracuse', '锡拉丘兹'])), '美国 纽约州 锡拉丘兹');
+  assert.equal(formatGeoLiteCityRecord(cityRecord(['BR', 'Brazil', '巴西'], ['Pernambuco', ''], ['Recife', ''])), '巴西 伯南布哥州 Recife');
+  assert.equal(formatGeoLiteCityRecord(cityRecord(['HK', 'Hong Kong', '香港'])), '中国香港');
+  assert.equal(formatGeoLiteCityRecord({ registered_country: { iso_code: 'JP', names: { en: 'Japan' } } }), '日本');
+  assert.equal(formatGeoLiteCityRecord(null), null);
+  assert.equal(formatGeoLiteCityRecord({}), null);
+});
+
+test('prefers GeoLite2-City.mmdb when present and caches the reader', async () => {
+  let readerCreations = 0;
+  let searcherCalls = 0;
+  const lookups: string[] = [];
+  const resolve = createIpLocationResolver({
+    databaseDirectory: '/geoip',
+    fileExists: () => true,
+    createMmdbReader: (databasePath) => {
+      readerCreations += 1;
+      assert.equal(databasePath, `/geoip/${GEOLITE2_CITY_FILENAME}`);
+      return { get: (ip) => { lookups.push(ip); return cityRecord(['US', 'United States', '美国'], ['California', '加利福尼亚州'], ['Mountain View', '山景城']); } };
+    },
+    createSearcher: () => ({ search: async () => { searcherCalls += 1; return '中国|广东省|深圳市|电信|CN'; } }),
+    warn: () => undefined,
+  });
+  assert.equal(await resolve('8.8.8.8'), '美国 加利福尼亚州 山景城');
+  assert.equal(await resolve('2606:4700:4700::1111'), '美国 加利福尼亚州 山景城');
+  assert.equal(await resolve('8.8.8.8'), '美国 加利福尼亚州 山景城');
+  assert.equal(readerCreations, 1);
+  assert.deepEqual(lookups, ['8.8.8.8', '2606:4700:4700::1111']);
+  assert.equal(searcherCalls, 0);
+});
+
+test('falls back to ip2region on GeoLite miss, country-only answers, and reader errors', async () => {
+  const files = new Set(['/geoip/GeoLite2-City.mmdb', '/geoip/ip2region_v4.xdb']);
+  const miss = createIpLocationResolver({
+    databaseDirectory: '/geoip',
+    fileExists: (p) => files.has(p),
+    createMmdbReader: () => ({ get: () => null }),
+    createSearcher: () => ({ search: async () => '中国|广东省|深圳市|电信|CN' }),
+    warn: () => undefined,
+  });
+  assert.equal(await miss('1.2.3.4'), '中国 广东省 深圳市');
+
+  const countryOnly = createIpLocationResolver({
+    databaseDirectory: '/geoip',
+    fileExists: (p) => files.has(p),
+    createMmdbReader: () => ({ get: () => cityRecord(['CN', 'China', '中国']) }),
+    createSearcher: () => ({ search: async () => '中国|江苏省|南京市|电信|CN' }),
+    warn: () => undefined,
+  });
+  assert.equal(await countryOnly('114.114.114.114'), '中国 江苏省 南京市');
+  // IPv6 has no xdb here: the GeoLite country-only answer is kept.
+  assert.equal(await countryOnly('240e::1'), '中国');
+
+  const warnings: string[] = [];
+  let mmdbOpens = 0;
+  const broken = createIpLocationResolver({
+    databaseDirectory: '/geoip',
+    fileExists: (p) => files.has(p),
+    createMmdbReader: () => { mmdbOpens += 1; throw new Error('synthetic mmdb error'); },
+    createSearcher: () => ({ search: async () => '中国|北京|北京市|联通|CN' }),
+    warn: (message) => warnings.push(message),
+  });
+  assert.equal(await broken('1.2.4.8'), '中国 北京 北京市');
+  assert.equal(await broken('1.2.4.9'), '中国 北京 北京市');
+  assert.equal(mmdbOpens, 1);
+  assert.equal(warnings.filter((m) => m.includes('synthetic mmdb error')).length, 1);
+});
+
+test('GeoLite only: works without ip2region and reports no match instead of a missing-library message', async () => {
+  const only = new Set(['/geoip/GeoLite2-City.mmdb']);
+  const resolve = createIpLocationResolver({
+    databaseDirectory: '/geoip',
+    fileExists: (p) => only.has(p),
+    createMmdbReader: () => ({ get: (ip) => (ip === '9.9.9.9' ? null : cityRecord(['DE', 'Germany', '德国'], ['Hesse', '黑森州'], ['Frankfurt', '法兰克福'])) }),
+    warn: () => undefined,
+  });
+  assert.equal(await resolve('5.6.7.8'), '德国 黑森州 法兰克福');
+  assert.equal(await resolve('9.9.9.9'), '未定位（数据库无匹配）');
+});
+
+test('honours an explicit mmdbPath and survives a corrupt GeoLite file with the real reader', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'jh-geoip-'));
+  const corrupt = path.join(dir, GEOLITE2_CITY_FILENAME);
+  writeFileSync(corrupt, 'not an mmdb file');
+  const warnings: string[] = [];
+  const resolve = createIpLocationResolver({ databaseDirectory: dir, warn: (m) => warnings.push(m) });
+  assert.equal(await resolve('8.8.8.8'), '未定位（未配置离线 IP 库）');
+  assert.ok(warnings.some((m) => m.includes(corrupt)));
+
+  let opened = '';
+  const custom = createIpLocationResolver({
+    databaseDirectory: '/geoip',
+    mmdbPath: '/data/custom-city.mmdb',
+    fileExists: (p) => p === '/data/custom-city.mmdb',
+    createMmdbReader: (p) => { opened = p; return { get: () => cityRecord(['JP', 'Japan', '日本'], ['Tokyo', '东京都'], ['Tokyo', '东京']) }; },
+    warn: () => undefined,
+  });
+  assert.equal(await custom('133.242.0.1'), '日本 东京都 东京');
+  assert.equal(opened, '/data/custom-city.mmdb');
+});
+
+test('real GeoLite2-City.mmdb (optional, set GEOLITE2_TEST_DB) resolves public IPs', { skip: !process.env.GEOLITE2_TEST_DB }, async () => {
+  const resolve = createIpLocationResolver({ databaseDirectory: '/nonexistent', mmdbPath: process.env.GEOLITE2_TEST_DB, warn: () => undefined });
+  assert.match(await resolve('81.2.69.142'), /^英国/);
+  assert.match(await resolve('8.8.8.8'), /^美国/);
+});
+
+test('documents GeoLite2-City.mmdb placement and ships a download script', () => {
+  const install = readFileSync('INSTALL.md', 'utf8');
+  const env = readFileSync('.env.example', 'utf8');
+  const script = readFileSync('scripts/download-geolite2.sh', 'utf8');
+  assert.match(install, /GeoLite2-City\.mmdb/);
+  assert.match(env, /GEOLITE2_CITY_DB/);
+  assert.match(script, /P3TERX\/GeoLite\.mmdb\/releases/);
+  assert.match(readFileSync('docker-compose.yml', 'utf8'), /GEOLITE2_CITY_DB/);
 });

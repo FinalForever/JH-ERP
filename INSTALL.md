@@ -27,13 +27,17 @@
    curl -fL https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb -o geoip/ip2region_v4.xdb
    curl -fL https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb -o geoip/ip2region_v6.xdb
    ```
+   **v2.1.15 起也支持 MaxMind GeoLite2-City.mmdb**（可与 ip2region 同时存在）：从 [P3TERX/GeoLite.mmdb Releases](https://github.com/P3TERX/GeoLite.mmdb/releases) 下载 `GeoLite2-City.mmdb`，同样放到项目根目录 `geoip/`（容器内 `/app/geoip/GeoLite2-City.mmdb`），或运行仓库自带脚本 `sh scripts/download-geolite2.sh`（默认下载到 `./geoip/`）。两种库都存在时优先使用 GeoLite2（地点名优先取简体中文 `zh-CN`，没有时用英文）；GeoLite2 无匹配、只有国家级结果（中国大陆 IP 常见）或文件损坏时，自动回退 ip2region。两者都缺失时只显示“未定位”，不影响登录。文件不在 `geoip/` 目录时，可用环境变量 `GEOLITE2_CITY_DB` 指定容器内完整路径（并自行挂载该文件）。替换数据库文件后需重启 app 容器（`docker compose restart app`）才会重新加载。
+   ```bash
+   curl -fL https://github.com/P3TERX/GeoLite.mmdb/releases/latest/download/GeoLite2-City.mmdb -o geoip/GeoLite2-City.mmdb
+   ```
    文件在应用容器内只读挂载为 `/app/geoip/`；安装包已排除此目录。若启用 GeoIP，请通过 NAS SSH 在项目根目录设置 UID/GID 1001 的最小读取权限（目录 `750`、xdb 文件 `640`），使应用容器用户可遍历目录并读取数据库；Compose 和纯 Docker 均不再运行权限 helper，禁止使用 `chmod 777`。如 NAS 使用 ACL，请确保 UID/GID 1001 有目录执行/遍历及文件读取权限。ip2region 数据不定期更新，定位结果只作参考；软件许可不自动代表原始 IP 数据可再分发，分发数据库前请另核对数据许可。
    ```bash
    # 通过 NAS SSH 登录后，在项目根目录运行
    sudo chown 1001:1001 ./geoip
-   sudo find ./geoip -maxdepth 1 -type f -name '*.xdb' -exec chown 1001:1001 {} +
+   sudo find ./geoip -maxdepth 1 -type f \( -name '*.xdb' -o -name '*.mmdb' \) -exec chown 1001:1001 {} +
    sudo chmod 750 ./geoip
-   sudo find ./geoip -maxdepth 1 -type f -name '*.xdb' -exec chmod 640 {} +
+   sudo find ./geoip -maxdepth 1 -type f \( -name '*.xdb' -o -name '*.mmdb' \) -exec chmod 640 {} +
    ```
 
 ---
@@ -55,7 +59,8 @@ cp .env.example .env
 | `TZ` | `app` / `backup` | 推荐 | `Asia/Shanghai` | 应用和备份容器时区，影响界面/审计日期和定时备份触发；PostgreSQL 会话独立固定为 UTC，以统一 Prisma `DateTime` 与 SQL `now()`。 |
 | `NODE_ENV` | `app` | 固定 | `production` | Next.js 生产运行模式，容器内默认配置，勿改。 |
 | `UPLOAD_DIR` | `app` | 固定 | `/app/uploads` | 容器内附件、电子印章与 30 天 Excel 导出记录的存储根路径，与宿主机 `./uploads` 绑定。 |
-| `IP2REGION_DB_DIR` | `app` | 可选 | `/app/geoip` | 离线登录地点数据库目录；Compose 将宿主机 `./geoip` 只读挂载到此路径，文件名固定为 `ip2region_v4.xdb` 和 `ip2region_v6.xdb`。 |
+| `IP2REGION_DB_DIR` | `app` | 可选 | `/app/geoip` | 离线登录地点数据库目录；Compose 将宿主机 `./geoip` 只读挂载到此路径，文件名固定为 `ip2region_v4.xdb`、`ip2region_v6.xdb`，v2.1.15 起可再放 `GeoLite2-City.mmdb`（优先使用）。 |
+| `GEOLITE2_CITY_DB` | `app` | 可选 | 留空 | v2.1.15：GeoLite2-City.mmdb 的容器内完整路径；留空时使用 `<IP2REGION_DB_DIR>/GeoLite2-City.mmdb`。 |
 
 ### 2. 数据库连接参数
 

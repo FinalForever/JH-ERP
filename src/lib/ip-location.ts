@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import {
@@ -9,17 +9,33 @@ import {
   versionFromHeader,
   type Searcher,
 } from 'ip2region.js';
+import { Reader as MmdbReader } from 'mmdb-lib';
 import { ipInCidrs, normalizeIp, parseCidrList } from './access-guard';
 
 type IpFamily = 4 | 6;
 type SearcherLike = { search: (ip: string) => string | Promise<string> };
 type SearcherFactory = (family: IpFamily, databasePath: string) => SearcherLike;
+/** Subset of a MaxMind GeoLite2-City / GeoIP2-City record used for display. */
+type MmdbNames = Partial<Record<string, string>>;
+export type GeoLiteCityRecord = {
+  country?: { iso_code?: string; names?: MmdbNames };
+  registered_country?: { iso_code?: string; names?: MmdbNames };
+  subdivisions?: Array<{ iso_code?: string; names?: MmdbNames }>;
+  city?: { names?: MmdbNames };
+};
+type MmdbReaderLike = { get: (ip: string) => GeoLiteCityRecord | null };
+type MmdbReaderFactory = (databasePath: string) => MmdbReaderLike;
 type IpLocationResolverOptions = {
   databaseDirectory?: string;
+  /** Full path of GeoLite2-City.mmdb; defaults to GEOLITE2_CITY_DB or <databaseDirectory>/GeoLite2-City.mmdb. */
+  mmdbPath?: string;
   fileExists?: (databasePath: string) => boolean;
   createSearcher?: SearcherFactory;
+  createMmdbReader?: MmdbReaderFactory;
   warn?: (message: string) => void;
 };
+
+export const GEOLITE2_CITY_FILENAME = 'GeoLite2-City.mmdb';
 const COUNTRY_NAME_ALIASES: Record<string, string> = {
   'united states': '美国', 'united states of america': '美国', usa: '美国', 'u.s.a.': '美国',
   brazil: '巴西', brasil: '巴西', 'united kingdom': '英国', 'great britain': '英国',
@@ -124,6 +140,33 @@ export function formatIp2RegionResult(region: string): string | null {
   return uniqueParts.length ? uniqueParts.join(' ') : null;
 }
 
+function pickName(names: MmdbNames | undefined): string {
+  if (!names) return '';
+  return (names['zh-CN'] || names.en || '').trim();
+}
+
+/** GeoLite2-City record → "国家 省/州 城市", preferring zh-CN names and falling back to English (translated where known). */
+export function formatGeoLiteCityRecord(record: GeoLiteCityRecord | null | undefined): string | null {
+  if (!record || typeof record !== 'object') return null;
+  const countrySource = record.country?.names ? record.country : record.registered_country;
+  const countryCode = countrySource?.iso_code || '';
+  const countryName = pickName(countrySource?.names);
+  const translatedCountry = countryName ? translateCountryName(countryName, countryCode) : '';
+  // Keep the same naming as the ip2region output (中国香港/中国台湾/中国澳门).
+  const country = ({ 香港: '中国香港', 台湾: '中国台湾', 澳门: '中国澳门' } as Record<string, string>)[translatedCountry] || translatedCountry;
+  const subdivision = translatePlaceName(pickName(record.subdivisions?.[0]?.names));
+  const city = translatePlaceName(pickName(record.city?.names));
+  const parts = [...new Set([country, subdivision, city].filter(Boolean))];
+  return parts.length ? parts.join(' ') : null;
+}
+
+function defaultCreateMmdbReader(databasePath: string): MmdbReaderLike {
+  const reader = new MmdbReader<GeoLiteCityRecord & Record<string, unknown>>(readFileSync(databasePath));
+  const type = String(reader.metadata?.databaseType || '');
+  if (!/city|country/i.test(type)) throw new Error(`不是 City/Country 类型的 MMDB（${type || '未知类型'}）`);
+  return { get: (ip) => reader.get(ip) as GeoLiteCityRecord | null };
+}
+
 function defaultCreateSearcher(family: IpFamily, databasePath: string): Searcher {
   const expectedVersion = family === 4 ? IPv4 : IPv6;
   const header = loadHeaderFromFile(databasePath);
@@ -135,15 +178,22 @@ function defaultCreateSearcher(family: IpFamily, databasePath: string): Searcher
 }
 
 /**
- * Creates a local-only resolver. Searchers are initialized lazily and reused per address family.
+ * Creates a local-only resolver. Lookup order: GeoLite2-City.mmdb (if present) → ip2region xdb.
+ * Readers/searchers are initialized lazily and reused per address family.
  * Failure to find/read a database never throws to callers and never blocks authentication.
  */
 export function createIpLocationResolver(options: IpLocationResolverOptions = {}): (ip: string) => Promise<string> {
   const databaseDirectory = options.databaseDirectory || process.env.IP2REGION_DB_DIR || path.join(process.cwd(), 'geoip');
+  const mmdbPath = options.mmdbPath
+    || (options.databaseDirectory ? '' : (process.env.GEOLITE2_CITY_DB || '').trim())
+    || path.join(databaseDirectory, GEOLITE2_CITY_FILENAME);
   const fileExists = options.fileExists || existsSync;
   const createSearcher = options.createSearcher || defaultCreateSearcher;
-  const warn = options.warn || ((message: string) => console.warn(`[IP2REGION] ${message}`));
+  const createMmdbReader = options.createMmdbReader || defaultCreateMmdbReader;
+  const warn = options.warn || ((message: string) => console.warn(`[GEOIP] ${message}`));
   const searchers = new Map<IpFamily, SearcherLike>();
+  let mmdbReader: MmdbReaderLike | null = null;
+  let mmdbBroken = false;
   const unavailablePaths = new Set<string>();
   const warned = new Set<string>();
   const locationCache = new Map<string, string>();
@@ -166,10 +216,40 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     if (cached) return cached;
     if (!parsed.isPublic) return rememberLocation(parsed.ip, '内网/保留 IP（无法定位）');
 
+    // 1) GeoLite2-City.mmdb (preferred when present). Miss or error falls through to ip2region.
+    let mmdbAvailable = false;
+    let mmdbCountryOnly = '';
+    if (!mmdbBroken && fileExists(mmdbPath)) {
+      mmdbAvailable = true;
+      try {
+        if (!mmdbReader) mmdbReader = createMmdbReader(mmdbPath);
+        const location = formatGeoLiteCityRecord(mmdbReader.get(parsed.ip));
+        if (location) {
+          // GeoLite often has only the country for mainland-China ranges. When it lacks a
+          // province/city, let ip2region (if installed) supply a more detailed answer.
+          if (location.includes(' ')) return rememberLocation(parsed.ip, location);
+          mmdbCountryOnly = location;
+        }
+      } catch (error) {
+        mmdbBroken = true;
+        mmdbReader = null;
+        mmdbAvailable = false;
+        const reason = error instanceof Error ? error.message : '未知错误';
+        warnOnce(`mmdb:${mmdbPath}`, `无法读取 GeoLite2 数据库 ${mmdbPath}：${reason}；改用 ip2region。`);
+      }
+    }
+
+    // 2) ip2region xdb (existing offline library).
     const databasePath = path.join(databaseDirectory, `ip2region_v${parsed.family}.xdb`);
-    if (unavailablePaths.has(databasePath)) return rememberLocation(parsed.ip, '未定位（离线 IP 数据库不可用）');
+    if (mmdbCountryOnly && (unavailablePaths.has(databasePath) || !fileExists(databasePath))) {
+      return rememberLocation(parsed.ip, mmdbCountryOnly);
+    }
+    if (unavailablePaths.has(databasePath)) {
+      return rememberLocation(parsed.ip, mmdbAvailable ? '未定位（数据库无匹配）' : '未定位（离线 IP 数据库不可用）');
+    }
     if (!fileExists(databasePath)) {
-      warnOnce(`missing:${databasePath}`, `缺少 IPv${parsed.family} 数据库：${databasePath}；登录通知将显示未定位。`);
+      if (mmdbAvailable) return rememberLocation(parsed.ip, '未定位（数据库无匹配）');
+      warnOnce(`missing:${databasePath}`, `缺少 GeoLite2-City.mmdb 与 IPv${parsed.family} ip2region 数据库（${mmdbPath}、${databasePath}）；登录通知将显示未定位。`);
       return rememberLocation(parsed.ip, '未定位（未配置离线 IP 库）');
     }
 
@@ -180,12 +260,15 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
         searchers.set(parsed.family, searcher);
       }
       const region = await searcher.search(parsed.ip);
-      return rememberLocation(parsed.ip, formatIp2RegionResult(region) || '未定位（数据库无匹配）');
+      const fallback = formatIp2RegionResult(region);
+      if (mmdbCountryOnly && (!fallback || fallback.split(' ').length <= 1)) return rememberLocation(parsed.ip, mmdbCountryOnly);
+      return rememberLocation(parsed.ip, fallback || '未定位（数据库无匹配）');
     } catch (error) {
       unavailablePaths.add(databasePath);
       const reason = error instanceof Error ? error.message : '未知错误';
       warnOnce(`unavailable:${databasePath}`, `无法读取 IPv${parsed.family} 数据库 ${databasePath}：${reason}`);
-      return rememberLocation(parsed.ip, '未定位（离线 IP 数据库不可用）');
+      if (mmdbCountryOnly) return rememberLocation(parsed.ip, mmdbCountryOnly);
+      return rememberLocation(parsed.ip, mmdbAvailable ? '未定位（数据库无匹配）' : '未定位（离线 IP 数据库不可用）');
     }
   };
 }
