@@ -3,17 +3,24 @@
   "appName": "嘉恒进销存",
   "webDir": "www",
   "loggingBehavior": "debug",
-  "appendUserAgent": "JHERPMobile/2.1.14",
+  "appendUserAgent": "JHERPMobile/2.1.15",
   "backgroundColor": "#0d2247",
   "server": {
-    "errorPath": "error.html"
+    "errorPath": "error.html",
+    "androidScheme": "https"
   },
   "ios": {
     "contentInset": "never",
     "scheme": "capacitor",
-    "appendUserAgent": "JHERPMobile/2.1.14 (iOS)",
+    "appendUserAgent": "JHERPMobile/2.1.15 (iOS)",
     "limitsNavigationsToAppBoundDomains": false,
     "preferredContentMode": "mobile",
+    "webContentsDebuggingEnabled": false
+  },
+  "android": {
+    "appendUserAgent": "JHERPMobile/2.1.15 (Android)",
+    "allowMixedContent": true,
+    "captureInput": false,
     "webContentsDebuggingEnabled": false
   },
   "plugins": {

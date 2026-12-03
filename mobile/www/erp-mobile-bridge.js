@@ -1,14 +1,15 @@
 /*
- * 嘉恒进销存 Capacitor 原生桥。
- * UI 与 Next.js 静态资源均内置于 App；只把 /api 请求发往用户保存的自建服务器。
- * 移动会话令牌由 iOS Keychain 保存，普通浏览器 / PWA / Windows 不加载此桥。
+ * 嘉恒进销存 Capacitor 原生桥（iOS / Android 共用）。
+ * UI 静态资源均内置于 App；只把 /api 请求发往用户保存的自建服务器。
+ * 移动会话令牌由 iOS Keychain / Android Keystore 加密存储保存，普通浏览器 / PWA / Windows 不加载此桥。
+ * iOS 由原生 WKUserScript 在文档开始时注入；Android 由页面 <script src="/erp-mobile-bridge.js"> 加载（在 Capacitor 原生桥之后）。
  */
 (function () {
   'use strict';
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.1.14';
+  var APP_VERSION = '2.1.15';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -219,7 +220,7 @@
   }
 
   // 下载：WKWebView 不支持 <a download>、也不能整页跳到 /api 附件地址（会落回 App 根设置页），
-  // 统一改为带 Bearer 令牌拉取文件，再交给 iOS 系统分享面板（存储到「文件」等）。
+  // 统一改为带 Bearer 令牌拉取文件，再交给系统分享面板（iOS 存储到「文件」、Android 分享/保存）。
   function isLocalApiUrl(raw) {
     var target;
     try { target = new URL(String(raw), window.location.href); } catch (e) { return null; }
@@ -311,6 +312,35 @@
     call(NATIVE, 'openExternalUrl', { url: target.href }).catch(function () {});
   }, true);
 
+  // Android 硬件返回键：先派发可取消的 jh-mobile-back 事件（打开的弹层/抽屉可拦截并自行关闭），
+  // 否则在 App 内置界面中按 hash 路由后退；位于首页 / 登录页 / 设置页时退出 App。
+  function isBackRoot() {
+    var path = window.location.pathname || '/';
+    if (path === '/' || path === '/index.html' || path === '/error.html') return true;
+    var hashPath = String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/';
+    return hashPath === '/' || hashPath === '/login';
+  }
+  function handleBackButton(info) {
+    var event;
+    try { event = new CustomEvent('jh-mobile-back', { cancelable: true }); } catch (e) { event = null; }
+    if (event && !window.dispatchEvent(event)) return 'handled';
+    var path = window.location.pathname || '/';
+    var hashPath = String(window.location.hash || '').replace(/^#/, '').split('?')[0] || '/';
+    if (path.indexOf('/erp/') === 0 && (hashPath === '/analytics' || hashPath === '/mine')) {
+      window.location.hash = '#/';
+      return 'home';
+    }
+    if (!isBackRoot() && info && info.canGoBack) {
+      window.history.back();
+      return 'back';
+    }
+    call('App', 'exitApp').catch(function () {});
+    return 'exit';
+  }
+  if (platform === 'android' && typeof cap.nativeCallback === 'function') {
+    try { cap.nativeCallback('App', 'addListener', { eventName: 'backButton' }, function (info) { handleBackButton(info || {}); }); } catch (e) {}
+  }
+
   var bridge = {
     isMobile: true,
     platform: platform,
@@ -354,7 +384,8 @@
     printPdf: function (payload) { return call(NATIVE, 'printPdf', { base64: payload.base64, jobName: payload.jobName || '嘉恒进销存' }).then(normalizeResult, fail); },
     printHtml: function (payload) { return call(NATIVE, 'printHtml', { html: payload.html, jobName: payload.jobName || '嘉恒进销存' }).then(normalizeResult, fail); },
     getAuthContext: getAuthContext,
-    clearAuthContext: clearAuthContext
+    clearAuthContext: clearAuthContext,
+    handleBackButton: handleBackButton
   };
   try { Object.defineProperty(window, 'erpMobile', { value: Object.freeze(bridge), writable: false, configurable: false, enumerable: false }); }
   catch (e) { window.erpMobile = bridge; }

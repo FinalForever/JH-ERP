@@ -4,8 +4,8 @@
 嘉恒进销存 iOS：CI 构建前只改「App」目标（不影响 Swift Package 依赖目标）的构建设置。
 
 用法：
-  python3 mobile/scripts/ci-ios-build-settings.py --version 2.1.14 --build 1
-  python3 mobile/scripts/ci-ios-build-settings.py --version 2.1.14 --build 1 \
+  python3 mobile/scripts/ci-ios-build-settings.py --version 2.1.15 --build 1
+  python3 mobile/scripts/ci-ios-build-settings.py --version 2.1.15 --build 1 \
       --team ABCDE12345 --profile-uuid <描述文件UUID> --identity <证书SHA1>
 
 为什么不用 xcodebuild 命令行覆盖：命令行上的 PROVISIONING_PROFILE_SPECIFIER 等会作用到所有目标（含 SPM 依赖），
