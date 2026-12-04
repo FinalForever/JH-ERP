@@ -17,7 +17,8 @@ export function PersistentTabPanes<T extends PersistentTabDescriptor>({
   renderPane,
 }: PersistentTabPanesProps<T>) {
   return (
-    <div className="flex-1 min-h-0 overflow-hidden bg-white">
+    // v2.1.16：手机上由 erp-tab-panes 整体滚动（globals.css），视图顶部工具栏与分页随内容滚动，不再固定占用视口
+    <div className="erp-tab-panes flex-1 min-h-0 overflow-hidden bg-white">
       {tabs.map((tab) => {
         const active = tab.key === activeKey;
         return (
@@ -25,7 +26,7 @@ export function PersistentTabPanes<T extends PersistentTabDescriptor>({
             key={tab.key}
             hidden={!active}
             aria-hidden={!active}
-            className="w-full h-full"
+            className="erp-tab-pane w-full h-full"
             data-tab-pane={tab.key}
           >
             {renderPane(tab)}

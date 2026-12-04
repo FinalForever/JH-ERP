@@ -11,11 +11,15 @@ import {
   PrintTemplateRecord,
   ensureAllTableColumns,
   computeDynamicFooterLayout,
+  formatPrintQty,
   isTableRowHeightFixed,
   isTableRowsFixed,
   normalizeTableElementFlags,
   paginatePrintTemplate,
   resolveVariables,
+  summaryRowCells,
+  tableRowHeightsMm,
+  tableShowsTotalRow,
   withExactPaperSize,
 } from '@/lib/print-template';
 import { fmtMoney, toChineseMoney } from '@/lib/types';
@@ -312,11 +316,11 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
             }));
 
             const cellBorder = tableEl?.showAllBorders === false ? 'none' : '1px solid #111';
-            const rowH = Math.max(4.5, Number(tableEl?.rowHeightMm) || 6.5);
+            // v2.1.16：表头 / 明细 / 本页小计 / 合计 四类行各自的行高
+            const rowHeights = tableRowHeightsMm(tableEl);
+            const rowH = rowHeights.body;
             const fixedRowHeight = isTableRowHeightFixed(tableEl);
-            const showTotalRow = tableEl
-              ? tableEl.showTotalRow !== false && (tableEl.showUpperTotal || tableEl.showTotalRow)
-              : false;
+            const showTotalRow = tableShowsTotalRow(tableEl);
 
             return (
               <CspStyled as="div"
@@ -374,7 +378,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                   >
                     <CspStyled as="table" cssStyle={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
                       <thead>
-                        <CspStyled as="tr" cssStyle={{ height: `${rowH}mm` }}>
+                        <CspStyled as="tr" cssStyle={{ height: `${rowHeights.header}mm` }}>
                           {visibleCols.map((col) => (
                             <CspStyled as="th"
                               key={col.key}
@@ -411,45 +415,50 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                         ))}
 
                         {(() => {
-                          const amtIdx = visibleCols.findIndex((c) => c.key === 'amount');
-                          const targetIdx = amtIdx >= 0 ? amtIdx : Math.max(0, visibleCols.length - 1);
-                          const leftSpan = Math.max(1, targetIdx);
-                          const rightSpan = Math.max(0, visibleCols.length - 1 - targetIdx);
+                          // v2.1.16：金额落在「金额」列下；勾选「打印合计和小计数量」时数量合计单独落在「数量」列下，标签合并左侧各列
+                          const layout = summaryRowCells(visibleCols, Boolean(tableEl.showSubtotalQty));
+                          const renderSummaryCells = (label: string, qtyText: string, amountText: string, labelSuffix: string) =>
+                            layout.cells.map((cell, ci) => {
+                              if (cell.kind === 'label') {
+                                return (
+                                  <CspStyled as="td" key={`l${ci}`} colSpan={cell.span}
+                                    cssStyle={{ border: cellBorder, padding: '0 1.2mm', textAlign: 'left', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}
+                                  >
+                                    {label}{layout.qtyInLabel ? labelSuffix : ''}{layout.amountInLabel ? `  ${amountText}` : ''}
+                                  </CspStyled>
+                                );
+                              }
+                              if (cell.kind === 'qty' || cell.kind === 'amount') {
+                                const align = visibleCols[layout.cells.slice(0, ci).reduce((sum, c) => sum + c.span, 0)]?.align || 'right';
+                                return (
+                                  <CspStyled as="td" key={`${cell.kind}${ci}`} data-summary-cell={cell.kind}
+                                    cssStyle={{ border: cellBorder, padding: '0 0.8mm', textAlign: cell.kind === 'amount' ? 'right' : align, whiteSpace: 'nowrap' }}
+                                  >
+                                    {cell.kind === 'qty' ? qtyText : amountText}
+                                  </CspStyled>
+                                );
+                              }
+                              return <CspStyled as="td" key={`b${ci}`} colSpan={cell.span} cssStyle={{ border: cellBorder, padding: '0 0.8mm' }} />;
+                            });
+                          const pageQty = formatPrintQty(sheet.pageQtySubtotal);
+                          const orderQty = formatPrintQty(totalOrderQty);
                           return (
                             <>
                               {tableEl.showPageSubtotal && (
-                                <CspStyled as="tr" cssStyle={{ height: `${rowH}mm`, fontWeight: 600 }}>
-                                  <CspStyled as="td"
-                                    colSpan={leftSpan}
-                                    cssStyle={{ border: cellBorder, padding: '0 1.2mm', textAlign: 'left' }}
-                                  >
-                                    本页小计{tableEl.showSubtotalQty ? `（数量：${sheet.pageQtySubtotal}）` : ''}
-                                  </CspStyled>
-                                  <CspStyled as="td" cssStyle={{ border: cellBorder, padding: '0 0.8mm', textAlign: 'right' }}>
-                                    ¥{fmtMoney(sheet.pageSubtotal)}
-                                  </CspStyled>
-                                  {rightSpan > 0 && (
-                                    <CspStyled as="td" colSpan={rightSpan} cssStyle={{ border: cellBorder, padding: '0 0.8mm' }} />
-                                  )}
+                                <CspStyled as="tr" data-summary-row="subtotal" cssStyle={{ height: `${rowHeights.subtotal}mm`, fontWeight: 600 }}>
+                                  {renderSummaryCells('本页小计', pageQty, `¥${fmtMoney(sheet.pageSubtotal)}`, `（数量：${pageQty}）`)}
                                 </CspStyled>
                               )}
 
                               {showTotalRow && (
-                                <CspStyled as="tr" cssStyle={{ height: `${rowH}mm`, fontWeight: 700 }}>
-                                  <CspStyled as="td"
-                                    colSpan={leftSpan}
-                                    cssStyle={{ border: cellBorder, padding: '0 1.2mm', textAlign: 'left' }}
-                                  >
-                                    {tableEl.showUpperTotal
+                                <CspStyled as="tr" data-summary-row="total" cssStyle={{ height: `${rowHeights.total}mm`, fontWeight: 700 }}>
+                                  {renderSummaryCells(
+                                    tableEl.showUpperTotal
                                       ? `合计（金额大写）：${pageVars.amount_upper || toChineseMoney(totalOrderAmount)}`
-                                      : '合计'}
-                                    {tableEl.showSubtotalQty ? `（总数量：${totalOrderQty}）` : ''}
-                                  </CspStyled>
-                                  <CspStyled as="td" cssStyle={{ border: cellBorder, padding: '0 0.8mm', textAlign: 'right' }}>
-                                    ¥{pageVars.receivable_amount || fmtMoney(totalOrderAmount)}
-                                  </CspStyled>
-                                  {rightSpan > 0 && (
-                                    <CspStyled as="td" colSpan={rightSpan} cssStyle={{ border: cellBorder, padding: '0 0.8mm' }} />
+                                      : '合计',
+                                    orderQty,
+                                    `¥${pageVars.receivable_amount || fmtMoney(totalOrderAmount)}`,
+                                    `（总数量：${orderQty}）`
                                   )}
                                 </CspStyled>
                               )}
@@ -473,7 +482,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
           const measureCols = cols.map((c) => ({ ...c, renderWidthPct: ((c.widthMm || 15) / totalW) * 100 }));
           const rect = mapRect(masterTableEl);
           const border = masterTableEl.showAllBorders === false ? 'none' : '1px solid #111';
-          const rowH = Math.max(4.5, Number(masterTableEl.rowHeightMm) || 6.5);
+          const rowH = tableRowHeightsMm(masterTableEl).body;
           return (
             <CspStyled as="div"
               aria-hidden="true"

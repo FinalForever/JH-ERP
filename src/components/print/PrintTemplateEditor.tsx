@@ -48,12 +48,17 @@ import {
   PrintTemplateRecord,
   SAMPLE_PRINT_CONTEXT,
   TableColumnConfig,
+  EDITOR_DYNAMIC_PREVIEW_ROWS,
+  MIN_TABLE_ROW_HEIGHT_MM,
   ensureAllTableColumns,
   expandTableForFixedRows,
   isTableRowHeightFixed,
   isTableRowsFixed,
   normalizeTableElementFlags,
+  summaryRowCells,
   syncDynamicTableLayout,
+  tableRowHeightsMm,
+  tableShowsTotalRow,
   withExactPaperSize,
 } from '@/lib/print-template';
 import { PrintRenderer } from './PrintRenderer';
@@ -431,6 +436,9 @@ export function PrintTemplateEditor({
       h: Math.max(36, tpl.heightMm * 0.45),
       fontSize: 8.5,
       rowHeightMm: 6.5,
+      headerRowHeightMm: 6.5,
+      subtotalRowHeightMm: 6.5,
+      totalRowHeightMm: 6.5,
       fixedRowsEnabled: true,
       fixedRows: 6,
       fixedRowHeight: true,
@@ -816,7 +824,7 @@ export function PrintTemplateEditor({
           ))}
         </div>
         {el.type === 'table' && !isTableRowsFixed(el) && (
-          <div className="text-[10px] text-brand-700 leading-4">未勾选「固定行数」：表格高度随商品行数自动伸缩，编辑器按 1 行示例 + 1 行空白显示实际高度。</div>
+          <div className="text-[10px] text-brand-700 leading-4">未勾选「固定行数」：表格高度随商品行数自动伸缩，编辑器按表头 + 1 行示例 + 小计 + 合计显示实际高度。</div>
         )}
         <div className="text-[10px] text-slate-500 leading-4">拖动四边控制点只改宽或高，四角自由缩放，按住 Shift 保持比例；按住 Alt 拖动临时关闭吸附。</div>
       </div>
@@ -1209,9 +1217,11 @@ export function PrintTemplateEditor({
               {elements.map((el) => {
                 const isSelected = selectedIds.includes(el.id);
                 const visibleCols = (el.columns || []).filter((c) => c.visible);
-                const previewRows = isTableRowsFixed(el) ? Math.min(8, Math.max(1, el.fixedRows || 6)) : 2;
+                // 动态表格只预览 1 行示例（v2.1.16 去掉多余空白行），与 editorTableHeightMm / 打印 1 行单据一致
+                const previewRows = isTableRowsFixed(el) ? Math.min(8, Math.max(1, el.fixedRows || 6)) : EDITOR_DYNAMIC_PREVIEW_ROWS;
                 const dynamicTable = el.type === 'table' && !isTableRowsFixed(el);
-                const rowHpx = mmToPx(Math.max(4.5, el.rowHeightMm || 6.5));
+                const tableRowsMm = tableRowHeightsMm(el);
+                const rowHpx = mmToPx(tableRowsMm.body);
 
                 return (
                   <CspStyled as="div"
@@ -1314,7 +1324,7 @@ export function PrintTemplateEditor({
                       >
                         <table className="w-full border-collapse table-fixed">
                           <thead>
-                            <CspStyled as="tr" cssStyle={{ height: `${rowHpx}px`, backgroundColor: 'rgba(248, 250, 252, 0.72)' }}>
+                            <CspStyled as="tr" cssStyle={{ height: `${mmToPx(tableRowsMm.header)}px`, backgroundColor: 'rgba(248, 250, 252, 0.72)' }}>
                               {visibleCols.map((col, colIdx) => {
                                 const totalColW = visibleCols.reduce((sum, c) => sum + (c.widthMm || 15), 0) || 1;
                                 const nextCol = visibleCols[colIdx + 1];
@@ -1358,33 +1368,37 @@ export function PrintTemplateEditor({
                               </CspStyled>
                             ))}
                             {(() => {
-                              const amtIdx = visibleCols.findIndex((c) => c.key === 'amount');
-                              const targetIdx = amtIdx >= 0 ? amtIdx : Math.max(0, visibleCols.length - 1);
-                              const leftSpan = Math.max(1, targetIdx);
-                              const rightSpan = Math.max(0, visibleCols.length - 1 - targetIdx);
                               const borderCls = el.showAllBorders === false ? '' : 'border border-slate-800';
+                              // 与打印一致：金额在「金额」列下，勾选「打印合计和小计数量」时数量单独落在「数量」列下
+                              const layout = summaryRowCells(visibleCols, Boolean(el.showSubtotalQty));
+                              const cellsFor = (label: string, qtyText: string, amountText: string, weight: string) =>
+                                layout.cells.map((cell, ci) => {
+                                  if (cell.kind === 'label') {
+                                    return (
+                                      <td key={`l${ci}`} colSpan={cell.span} className={`${borderCls} px-1.5 ${weight} text-slate-800 whitespace-nowrap overflow-hidden`}>
+                                        {label}{layout.qtyInLabel ? `（数量：${qtyText}）` : ''}{layout.amountInLabel ? ` ${amountText}` : ''}
+                                      </td>
+                                    );
+                                  }
+                                  if (cell.kind === 'qty' || cell.kind === 'amount') {
+                                    return (
+                                      <td key={`${cell.kind}${ci}`} data-summary-cell={cell.kind} className={`${borderCls} px-1 text-right font-mono ${weight} text-slate-700 whitespace-nowrap`}>
+                                        {cell.kind === 'qty' ? qtyText : amountText}
+                                      </td>
+                                    );
+                                  }
+                                  return <td key={`b${ci}`} colSpan={cell.span} className={borderCls} />;
+                                });
                               return (
                                 <>
                                   {el.showPageSubtotal && (
-                                    <CspStyled as="tr" cssStyle={{ height: `${rowHpx}px` }}>
-                                      <td colSpan={leftSpan} className={`${borderCls} px-1.5 text-slate-700 font-semibold`}>
-                                        本页小计
-                                      </td>
-                                      <td className={`${borderCls} px-1 text-right font-mono font-semibold text-slate-700`}>
-                                        ¥#本页小计
-                                      </td>
-                                      {rightSpan > 0 && <td colSpan={rightSpan} className={borderCls} />}
+                                    <CspStyled as="tr" cssStyle={{ height: `${mmToPx(tableRowsMm.subtotal)}px` }}>
+                                      {cellsFor('本页小计', '#数量小计', '¥#本页小计', 'font-semibold')}
                                     </CspStyled>
                                   )}
-                                  {el.showTotalRow !== false && (el.showUpperTotal || el.showTotalRow) && (
-                                    <CspStyled as="tr" cssStyle={{ height: `${rowHpx}px` }}>
-                                      <td colSpan={leftSpan} className={`${borderCls} px-1.5 font-bold text-slate-800`}>
-                                        {el.showUpperTotal ? '合计（金额大写）：人民币大写金额' : '合计'}
-                                      </td>
-                                      <td className={`${borderCls} px-1 text-right font-mono font-bold text-slate-800`}>
-                                        ¥#合计金额
-                                      </td>
-                                      {rightSpan > 0 && <td colSpan={rightSpan} className={borderCls} />}
+                                  {tableShowsTotalRow(el) && (
+                                    <CspStyled as="tr" cssStyle={{ height: `${mmToPx(tableRowsMm.total)}px` }}>
+                                      {cellsFor(el.showUpperTotal ? '合计（金额大写）：人民币大写金额' : '合计', '#总数量', '¥#合计金额', 'font-bold')}
                                     </CspStyled>
                                   )}
                                 </>
@@ -1715,17 +1729,37 @@ export function PrintTemplateEditor({
 
                   {/* 行高（不固定行数时同样可独立设置）与固定每页行数 */}
                   <div className="pt-1 space-y-2">
-                    <div className="flex items-center justify-between gap-2 bg-slate-50 p-2 rounded-sm border border-slate-200">
-                      <span className="text-[11px] text-slate-700 font-medium">表格行高 (mm)</span>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min={4.5}
-                        max={20}
-                        value={tableElement.rowHeightMm ?? 6.5}
-                        onChange={(e) => updateTable({ rowHeightMm: Math.max(4.5, Number(e.target.value) || 6.5) })}
-                        className="w-20 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono"
-                      />
+                    {/* v2.1.16：四类行高分别设置（明细行高 = 旧版「表格行高」；只有明细行需要放参考图片时调高） */}
+                    <div className="bg-slate-50 p-2 rounded-sm border border-slate-200 space-y-1.5" data-row-heights>
+                      {([
+                        { key: 'headerRowHeightMm', label: '表头行高 (mm)' },
+                        { key: 'rowHeightMm', label: '明细行高 (mm)' },
+                        { key: 'subtotalRowHeightMm', label: '本页小计行高 (mm)' },
+                        { key: 'totalRowHeightMm', label: '合计行高 (mm)' },
+                      ] as const).map(({ key, label }) => {
+                        const effective = tableRowHeightsMm(tableElement);
+                        const value = key === 'headerRowHeightMm' ? effective.header
+                          : key === 'rowHeightMm' ? effective.body
+                            : key === 'subtotalRowHeightMm' ? effective.subtotal : effective.total;
+                        const disabled = (key === 'subtotalRowHeightMm' && !tableElement.showPageSubtotal)
+                          || (key === 'totalRowHeightMm' && !tableShowsTotalRow(tableElement));
+                        return (
+                          <div key={key} className={`flex items-center justify-between gap-2 ${disabled ? 'opacity-50' : ''}`}>
+                            <span className="text-[11px] text-slate-700 font-medium">{label}</span>
+                            <input
+                              type="number"
+                              step="0.5"
+                              min={MIN_TABLE_ROW_HEIGHT_MM}
+                              max={60}
+                              disabled={disabled}
+                              value={value}
+                              onChange={(e) => updateTable({ [key]: Math.min(60, Math.max(MIN_TABLE_ROW_HEIGHT_MM, Number(e.target.value) || MIN_TABLE_ROW_HEIGHT_MM)) } as Partial<PrintElement>)}
+                              className="w-20 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono"
+                            />
+                          </div>
+                        );
+                      })}
+                      <p className="text-[11px] leading-relaxed text-slate-500">明细行可调高以放参考图片；表头、本页小计、合计保持正常高度。</p>
                     </div>
 
                     <label className="flex items-center gap-2 cursor-pointer font-medium text-brand-700">
@@ -1773,10 +1807,10 @@ export function PrintTemplateEditor({
                     </label>
                     <p className="pl-6 text-[11px] leading-relaxed text-slate-500">
                       {isTableRowHeightFixed(tableElement)
-                        ? '每行严格使用上方「表格行高」，内容过长不换行（超出部分省略）；不固定行数时每页行数 = 可用高度 ÷ 行高。'
+                        ? '明细行严格使用上方「明细行高」，内容过长不换行（超出部分省略）；不固定行数时每页行数 = 可用高度 ÷ 明细行高。'
                         : isTableRowsFixed(tableElement)
-                          ? '不勾选：内容过长自动换行撑高该行（最小为表格行高）；固定行数时换行可能使表格超出设计高度。'
-                          : '不勾选：内容过长自动换行撑高该行（最小为表格行高），按实际行高排版分页。'}
+                          ? '不勾选：内容过长自动换行撑高该行（最小为明细行高）；固定行数时换行可能使表格超出设计高度。'
+                          : '不勾选：内容过长自动换行撑高该行（最小为明细行高），按实际行高排版分页。'}
                     </p>
                   </div>
                 </div>

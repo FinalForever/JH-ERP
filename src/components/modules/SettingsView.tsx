@@ -430,13 +430,14 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   return (
     <div className="flex flex-col md:flex-row h-full bg-white">
       {/* 左侧 5 个设置子导航（严格对标截图1） */}
-      <div className="w-full md:w-44 border-b md:border-b-0 md:border-r border-slate-200 flex md:flex-col overflow-x-auto bg-white">
+      {/* v2.1.16：手机上为不换行、可横向滑动的标签条（按钮 shrink-0，修复文字互相重叠） */}
+      <div data-mobile-tabs className="w-full md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 flex md:flex-col overflow-x-auto bg-white">
         {navItems.map(([k, label]) => (
           <button
             key={k}
             type="button"
             onClick={() => setSub(k)}
-            className={`px-4 py-3 text-xs text-left whitespace-nowrap transition ${
+            className={`shrink-0 px-3.5 md:px-4 py-3 text-xs text-left whitespace-nowrap transition ${
               sub === k
                 ? 'text-brand-600 font-semibold bg-brand-50/50 md:border-r-2 md:border-brand-500'
                 : 'text-slate-600 hover:bg-slate-50'
@@ -448,7 +449,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       </div>
 
       {/* 右侧配置内容区 */}
-      <div className="flex-1 min-w-0 min-h-0 w-full overflow-auto p-6 space-y-6 text-xs">
+      <div className="flex-1 min-w-0 min-h-0 w-full overflow-auto p-3 sm:p-6 space-y-5 sm:space-y-6 text-xs">
         {!isAdmin && (
           <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm">
             当前为员工账号，仅支持查看系统配置，修改设置、员工权限及 2FA 安全项仅限管理员（老板）操作。

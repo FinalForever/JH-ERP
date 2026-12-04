@@ -1,6 +1,10 @@
 package com.jherp.mobile;
 
+import android.app.Activity;
+import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -20,7 +24,11 @@ import android.print.PrintManager;
 import android.util.Base64;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.fragment.app.FragmentActivity;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Logger;
 import com.getcapacitor.Plugin;
@@ -60,6 +68,8 @@ import org.json.JSONObject;
  * | printPdf / printHtml | Android 系统打印（PrintManager） |
  * | openExternalUrl | 系统浏览器打开外部链接 |
  * | getAppInfo | 版本号与构建号 |
+ * | biometricStatus / biometricAuthenticate | v2.1.16 生物识别解锁：BiometricPrompt 指纹 / 人脸（可回退设备 PIN / 图案 / 密码） |
+ * | getBiometricLock / setBiometricLock | v2.1.16 生物识别解锁开关与回到前台的宽限时间（SharedPreferences，本机） |
  */
 @CapacitorPlugin(name = "JHNative")
 public class JHNativePlugin extends Plugin {
@@ -236,6 +246,156 @@ public class JHNativePlugin extends Plugin {
         result.put("build", String.valueOf(appBuild(getContext())));
         result.put("platform", "android");
         call.resolve(result);
+    }
+
+    // ------------------------------------------------------------------ 生物识别解锁（v2.1.16）
+
+    private static final String PREFS = "jh_app_prefs";
+    private static final String KEY_BIOMETRIC_LOCK = "biometric_lock_enabled";
+    private static final String KEY_BIOMETRIC_GRACE = "biometric_lock_grace_seconds";
+    /** 回到前台时的默认宽限时间（秒）：后台不超过该时间回来不再验证 */
+    static final int DEFAULT_BIOMETRIC_GRACE_SECONDS = 30;
+    private static final int BIOMETRIC = BiometricManager.Authenticators.BIOMETRIC_WEAK;
+    private static final int DEVICE_CREDENTIAL = BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+
+    private SharedPreferences appPrefs() {
+        return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private boolean isDeviceSecure() {
+        KeyguardManager km = (KeyguardManager) getContext().getSystemService(Context.KEYGUARD_SERVICE);
+        return km != null && km.isDeviceSecure();
+    }
+
+    private JSObject biometricStatusPayload() {
+        Context ctx = getContext();
+        int code;
+        try {
+            code = BiometricManager.from(ctx).canAuthenticate(BIOMETRIC);
+        } catch (Exception e) {
+            code = BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE;
+        }
+        boolean available = code == BiometricManager.BIOMETRIC_SUCCESS;
+        String reason = "";
+        if (!available) {
+            if (code == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) reason = "设备尚未录入指纹或人脸，请先在系统「设置 → 安全」中录入";
+            else if (code == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE) reason = "设备没有指纹 / 人脸识别硬件";
+            else if (code == BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE) reason = "指纹 / 人脸识别暂时不可用，请稍后再试";
+            else if (code == BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED) reason = "系统需要安全更新后才能使用生物识别";
+            else reason = "当前设备无法使用指纹 / 人脸解锁";
+        }
+        PackageManager pm = ctx.getPackageManager();
+        boolean face = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm.hasSystemFeature(PackageManager.FEATURE_FACE);
+        boolean finger = pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT);
+        String type = finger && face ? "biometric" : finger ? "fingerprint" : face ? "face" : (available ? "biometric" : "none");
+        SharedPreferences prefs = appPrefs();
+        JSObject result = new JSObject();
+        result.put("available", available);
+        result.put("biometryType", type);
+        result.put("deviceCredential", isDeviceSecure());
+        result.put("reason", reason);
+        result.put("enabled", prefs.getBoolean(KEY_BIOMETRIC_LOCK, false));
+        result.put("graceSeconds", prefs.getInt(KEY_BIOMETRIC_GRACE, DEFAULT_BIOMETRIC_GRACE_SECONDS));
+        return result;
+    }
+
+    @PluginMethod
+    public void biometricStatus(PluginCall call) {
+        requireBundledPage(call, () -> call.resolve(biometricStatusPayload()));
+    }
+
+    @PluginMethod
+    public void getBiometricLock(PluginCall call) {
+        requireBundledPage(call, () -> {
+            SharedPreferences prefs = appPrefs();
+            JSObject result = new JSObject();
+            result.put("enabled", prefs.getBoolean(KEY_BIOMETRIC_LOCK, false));
+            result.put("graceSeconds", prefs.getInt(KEY_BIOMETRIC_GRACE, DEFAULT_BIOMETRIC_GRACE_SECONDS));
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void setBiometricLock(PluginCall call) {
+        requireBundledPage(call, () -> {
+            SharedPreferences.Editor editor = appPrefs().edit();
+            Integer grace = call.getInt("graceSeconds");
+            if (grace != null) editor.putInt(KEY_BIOMETRIC_GRACE, Math.max(0, Math.min(3600, grace)));
+            Boolean enabled = call.getBoolean("enabled");
+            if (enabled != null) {
+                if (enabled && !biometricStatusPayload().getBool("available")) {
+                    resolveError(call, "当前设备无法使用指纹 / 人脸解锁");
+                    return;
+                }
+                editor.putBoolean(KEY_BIOMETRIC_LOCK, enabled);
+            }
+            editor.apply();
+            JSObject status = biometricStatusPayload();
+            JSObject result = new JSObject();
+            result.put("ok", true);
+            result.put("enabled", status.getBool("enabled"));
+            result.put("graceSeconds", status.getInteger("graceSeconds"));
+            call.resolve(result);
+        });
+    }
+
+    /** BiometricPrompt 指纹 / 人脸验证；设备设置了锁屏时允许回退到 PIN / 图案 / 密码 */
+    @PluginMethod
+    public void biometricAuthenticate(PluginCall call) {
+        String reason = call.getString("reason", "解锁嘉恒进销存");
+        requireBundledPage(call, () -> {
+            Activity activity = getActivity();
+            if (!(activity instanceof FragmentActivity) || activity.isFinishing()) {
+                resolveError(call, "当前界面无法发起身份验证");
+                return;
+            }
+            boolean deviceSecure = isDeviceSecure();
+            int authenticators = deviceSecure ? (BIOMETRIC | DEVICE_CREDENTIAL) : BIOMETRIC;
+            int can;
+            try {
+                // 只检查生物识别本身：Android 10 及以下 canAuthenticate(… | DEVICE_CREDENTIAL) 可能返回不支持，但设备已设锁屏时 PromptInfo 仍可回退密码
+                can = BiometricManager.from(getContext()).canAuthenticate(BIOMETRIC);
+            } catch (Exception e) {
+                can = BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE;
+            }
+            if (can != BiometricManager.BIOMETRIC_SUCCESS && !deviceSecure) {
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("code", "UNAVAILABLE");
+                result.put("error", "设备未录入指纹 / 人脸且未设置锁屏密码，无法验证身份");
+                call.resolve(result);
+                return;
+            }
+            final AtomicBoolean settled = new AtomicBoolean(false);
+            BiometricPrompt prompt = new BiometricPrompt((FragmentActivity) activity, ContextCompat.getMainExecutor(getContext()),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                        if (settled.compareAndSet(false, true)) resolveOk(call);
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int errorCode, CharSequence errString) {
+                        if (!settled.compareAndSet(false, true)) return;
+                        boolean cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED
+                            || errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                            || errorCode == BiometricPrompt.ERROR_CANCELED;
+                        resolveError(call, cancelled ? "cancelled" : String.valueOf(errString));
+                    }
+                    // onAuthenticationFailed：单次未识别，系统对话框保持显示让用户重试，不结束调用
+                });
+            BiometricPrompt.PromptInfo.Builder info = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle("解锁嘉恒进销存")
+                .setSubtitle(reason)
+                .setAllowedAuthenticators(authenticators)
+                .setConfirmationRequired(false);
+            if (!deviceSecure) info.setNegativeButtonText("取消");
+            try {
+                prompt.authenticate(info.build());
+            } catch (Exception e) {
+                if (settled.compareAndSet(false, true)) resolveError(call, "无法发起身份验证：" + e.getMessage());
+            }
+        });
     }
 
     // ------------------------------------------------------------------ 分享

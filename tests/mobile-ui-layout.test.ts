@@ -62,3 +62,21 @@ test('超管页面继续使用可横向滚动的窄屏导航和表格容器', ()
   assert.match(superAdmin, /overflow-x-auto/);
   assert.match(superAdmin, /overflow-x-auto md:overflow-hidden flex md:flex-col/);
 });
+
+test('v2.1.16 手机网页：工作区整体滚动、设置标签条横向滑动、开单单行吸底、详情标题不重叠、客户工具栏横排', () => {
+  const panes = read('src/components/PersistentTabPanes.tsx');
+  const settings = read('src/components/modules/SettingsView.tsx');
+  const detail = read('src/components/modules/SalesOrderDetailView.tsx');
+  const customers = read('src/components/modules/CustomersView.tsx');
+  assert.match(panes, /erp-tab-panes/);
+  assert.match(panes, /erp-tab-pane w-full h-full/);
+  assert.match(globalCss, /\.erp-tab-panes \{\n\s+overflow-x: hidden !important;\n\s+overflow-y: auto !important;/);
+  assert.match(globalCss, /\[data-mobile-tabs\] > \* \{/);
+  assert.match(globalCss, /\.erp-mobile-actionbar \{\n\s+position: sticky;/);
+  assert.match(settings, /data-mobile-tabs/);
+  assert.match(salesEditor, /data-mobile-actionbar/);
+  assert.match(salesEditor, /flex-row flex-nowrap/);
+  assert.match(detail, /md:absolute md:right-0/);
+  assert.doesNotMatch(detail, /"absolute right-0 top-1/);
+  assert.match(customers, /data-mobile-toolbar/);
+});

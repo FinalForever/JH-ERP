@@ -6,6 +6,8 @@ def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
 def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+// v2.1.16 生物识别解锁（BiometricPrompt）：1.1.0 为纯 Java 稳定版，Google Maven 可用（CI 由 Gradle 下载）
+def androidxBiometricVersion = rootProject.ext.has('androidxBiometricVersion') ? rootProject.ext.androidxBiometricVersion : '1.1.0'
 
 android {
     namespace = "com.jherp.mobile"
@@ -15,8 +17,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // 版本与 iOS / 服务端 / Windows 客户端统一（见 mobile/package.json）；CI 以标签 android-v<版本>-<构建号> 覆盖 versionCode
-        versionCode((project.findProperty('jhVersionCode') ?: '2011501') as Integer)
-        versionName "2.1.15"
+        versionCode((project.findProperty('jhVersionCode') ?: '2011601') as Integer)
+        versionName "2.1.16"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -53,6 +55,7 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.biometric:biometric:$androidxBiometricVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

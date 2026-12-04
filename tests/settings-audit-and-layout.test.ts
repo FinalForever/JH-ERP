@@ -67,7 +67,7 @@ test('legacy English-key settings summaries are translated without changing unre
 test('settings scroll container fills the available workspace width and can shrink in the flex layout', () => {
   assert.match(
     settingsView,
-    /className="flex-1 min-w-0 min-h-0 w-full overflow-auto p-6 space-y-6 text-xs"/,
+    /className="flex-1 min-w-0 min-h-0 w-full overflow-auto p-3 sm:p-6 space-y-5 sm:space-y-6 text-xs"/,
   );
   assert.doesNotMatch(settingsView, /flex-1 overflow-auto p-6 space-y-6 max-w-5xl/);
 });

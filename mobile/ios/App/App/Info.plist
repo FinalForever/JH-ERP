@@ -26,6 +26,8 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>嘉恒进销存使用面容 ID 在打开 App 或从后台返回时验证身份（可在 App「设置 → 安全」中关闭），面容数据由系统处理，App 无法读取。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>嘉恒进销存需要使用相机扫描商品条码和二维码，用于开单、进货、盘点和商品查询。拍摄画面只在本机识别，不会上传或保存。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

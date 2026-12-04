@@ -110,22 +110,22 @@ test('固定行数 + 不固定行高：仍每页固定行数补空行', () => {
   assert.deepEqual(paginatePrintTemplate(t, items(7)).map((s) => [s.items.length, s.emptyPadCount]), [[5, 0], [2, 3]]);
 });
 
-test('编辑器：动态表格框收缩为 表头 + 示例行 + 空白行 + 本页小计 + 合计，下方内容按打印规则紧随', () => {
+test('编辑器：动态表格框收缩为 表头 + 1 行示例 + 本页小计 + 合计（v2.1.16 去掉空白行），下方内容按打印规则紧随', () => {
   const t = userTemplate();
   const synced = syncDynamicTableLayout(t, t.layoutJson.elements.map(normalizeTableElementFlags));
   const by = Object.fromEntries(synced.map((e) => [e.id, e]));
-  assert.equal(EDITOR_DYNAMIC_PREVIEW_ROWS, 2);
-  assert.equal(by.el_table.h, expectedPrintTableHeightMm(by.el_table, 2));
-  assert.equal(by.el_table.h, 30); // 6mm × (表头 + 2 + 小计 + 合计)
-  assert.equal(editorTableHeightMm(by.el_table), 30);
+  assert.equal(EDITOR_DYNAMIC_PREVIEW_ROWS, 1);
+  assert.equal(by.el_table.h, expectedPrintTableHeightMm(by.el_table, 1));
+  assert.equal(by.el_table.h, 24); // 6mm × (表头 + 1 + 小计 + 合计)
+  assert.equal(editorTableHeightMm(by.el_table), 24);
   // 结算行与表格的设计间距 3.5mm 保留
-  assert.equal(by.el_settle_1.y, 36.5 + 30 + 3.5);
+  assert.equal(by.el_settle_1.y, 36.5 + 24 + 3.5);
   assert.ok(by.el_sign.y >= by.el_settle_1.y + by.el_settle_1.h);
   assert.ok(by.el_remark.y > by.el_settle_1.y);
   // 页码不动
   assert.equal(by.el_page.y, t.layoutJson.elements.find((e) => e.id === 'el_page').y);
-  // 与打印一致：打印时 2 行表格的下方元素偏移为 0（编辑器位置即打印位置）
-  const layout = computeDynamicFooterLayout(t, by.el_table, synced.filter((e) => e.id !== 'el_table' && e.y >= by.el_table.y), expectedPrintTableHeightMm(by.el_table, 2));
+  // 与打印一致：打印 1 行单据时表格下方元素偏移为 0（编辑器位置即打印位置）
+  const layout = computeDynamicFooterLayout(t, by.el_table, synced.filter((e) => e.id !== 'el_table' && e.y >= by.el_table.y), expectedPrintTableHeightMm(by.el_table, 1));
   for (const [id, off] of Object.entries(layout.offsets)) assert.ok(Math.abs(off) < 0.01, `${id} ${off}`);
   // 不动点
   assert.deepEqual(syncDynamicTableLayout(t, synced), synced);

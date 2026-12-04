@@ -190,8 +190,8 @@ export function Sheet({ title, onClose, children, footer, full }: { title: React
   );
 }
 
-export function Switch({ on, onChange, label }: { on: boolean; onChange: (value: boolean) => void; label?: string }) {
-  return <button type="button" role="switch" aria-checked={on} aria-label={label} className={`switch ${on ? 'on' : ''}`} onClick={() => onChange(!on)} />;
+export function Switch({ on, onChange, label, disabled }: { on: boolean; onChange: (value: boolean) => void; label?: string; disabled?: boolean }) {
+  return <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} className={`switch ${on ? 'on' : ''}`} onClick={() => { if (!disabled) onChange(!on); }} />;
 }
 
 export function Field({ label, required, children, onClick }: { label: string; required?: boolean; children: ReactNode; onClick?: () => void }) {

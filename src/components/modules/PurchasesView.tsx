@@ -1841,7 +1841,7 @@ export function PurchasesView({
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div data-mobile-toolbar className="flex flex-row flex-wrap items-stretch sm:items-center gap-2">
               <button
                 type="button"
                 onClick={openCreateOrder}
