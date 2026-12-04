@@ -45,7 +45,9 @@ test('销售开单在手机显示独立商品卡片并放大商品、数量及�
   assert.match(salesEditor, /className="hidden md:block border border-slate-200 rounded-sm overflow-x-auto"/);
   assert.match(salesEditor, /className="md:hidden space-y-2\.5"/);
   assert.match(salesEditor, /className="flex-1 min-w-0 h-11 text-xs focus:outline-hidden"/);
-  assert.match(salesEditor, /className="w-full h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm font-mono"/);
+  // v2.1.17：明细卡字段统一 h-11 触控高度（规格 / 单位 / 数量 / 单价 / 金额）
+  assert.match(salesEditor, /const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm'/);
+  assert.match(salesEditor, /className=\{`\$\{fieldCls\} font-mono text-right`\}/);
   assert.match(salesEditor, /aria-label=\{`删除第 \$\{idx \+ 1\} 行商品`\}/);
   assert.match(salesEditor, /safe-area-inset-bottom/);
 });

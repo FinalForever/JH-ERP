@@ -6,6 +6,7 @@ import { ProductPicker, thumbUrl } from './pickers.tsx';
 import { Sheet, ScanButton, StickyBar, Thumb } from './ui.tsx';
 import { Icon } from './Icon.tsx';
 import { money, qty as fmtQty } from '../lib/format.ts';
+import { readOrderEntryStyle, type OrderEntryStyle } from '../lib/app-prefs.ts';
 
 /**
  * 扫码加商品：与扫码枪回车同一流程（resolveBarcode），多规格父条码弹出规格选择，未找到不建档。
@@ -49,7 +50,7 @@ export function useScanAdd(options: { source: ScanSource; mode: LineMode; custom
   return { handleCode, variantSheet, make };
 }
 
-export function LineItemsEditor({ lines, setLines, mode, source, customerId, showDiscount, priceLabel = '单价', extra }: {
+export function LineItemsEditor({ lines, setLines, mode, source, customerId, showDiscount, priceLabel = '单价', extra, entryStyle }: {
   lines: OrderLine[];
   setLines: (updater: (prev: OrderLine[]) => OrderLine[]) => void;
   mode: LineMode;
@@ -58,8 +59,12 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
   showDiscount?: boolean;
   priceLabel?: string;
   extra?: ReactNode;
+  /** 不传时读取本机「设置 → 开单界面样式」，默认经典 */
+  entryStyle?: OrderEntryStyle;
 }) {
   const { settings } = useApp();
+  const [savedStyle] = useState<OrderEntryStyle>(() => readOrderEntryStyle());
+  const style = entryStyle ?? savedStyle;
   const [picking, setPicking] = useState(false);
   const merge = Boolean(settings?.mergeSameProductOnScan);
   const add = (line: OrderLine, code: string | null) => setLines((prev) => addOrMergeLine(prev, line, code, merge));
@@ -72,7 +77,12 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
         <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
         <ScanButton className="btn primary" label="扫码添加" onScan={scan.handleCode} prompt="扫描商品条码" />
       </StickyBar>
-      {lines.map((line, index) => (
+      {style === 'compact' ? lines.map((line, index) => (
+        <CompactLineCard key={line.key} line={line} index={index} mode={mode} showDiscount={Boolean(showDiscount)} priceLabel={priceLabel}
+          update={(patch) => update(line.key, patch)}
+          changeUnit={(unit) => setLines((prev) => prev.map((item) => (item.key === line.key ? changeLineUnit(item, unit, mode) : item)))}
+          remove={() => setLines((prev) => prev.filter((item) => item.key !== line.key))} />
+      )) : lines.map((line, index) => (
         <div key={line.key} className="line-item">
           <div className="row">
             <Thumb src={thumbUrl(line.image, 96)} size={40} />
@@ -118,7 +128,10 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
           </div>
         </div>
       ))}
-      {lines.length === 0 ? <div className="empty">还没有商品，点「选择商品」或「扫码添加」</div> : null}
+      {lines.length === 0 && style !== 'compact' ? <div className="empty">还没有商品，点「选择商品」或「扫码添加」</div> : null}
+      {style === 'compact' ? (
+        <button type="button" className="cl-add" onClick={() => setPicking(true)}>+ 添加一行商品</button>
+      ) : null}
       {extra}
       {picking ? (
         <ProductPicker source={source} customerId={customerId} onClose={() => setPicking(false)}
@@ -143,5 +156,73 @@ export function PriceInput({ value, onChange, placeholder }: { value: number; on
         if (raw === '') onChange(0);
       }}
       onBlur={() => setText(null)} />
+  );
+}
+
+/**
+ * v2.1.17 紧凑明细卡（与服务器手机网页开单同款）：商品名称 / 规格 / 单位 / 数量 / 单价 / 金额，
+ * 启用行折扣时显示折扣%，并保留行备注。单位有多个时可切换（与经典样式同一 changeLineUnit 逻辑）。
+ */
+export function CompactLineCard({ line, index, mode, showDiscount, priceLabel, update, changeUnit, remove }: {
+  line: OrderLine;
+  index: number;
+  mode: LineMode;
+  showDiscount: boolean;
+  priceLabel: string;
+  update: (patch: Partial<OrderLine>) => void;
+  changeUnit: (unit: string) => void;
+  remove: () => void;
+}) {
+  return (
+    <div className="line-item cl-card" data-line-style="compact" data-mode={mode}>
+      <div className="cl-head">
+        <span className="cl-idx">{index + 1}</span>
+        <div className="cl-name ellipsis">{line.productName}</div>
+        <button type="button" className="icon-btn" aria-label="删除" onClick={remove}>
+          <Icon name="trash" size={18} className="muted" />
+        </button>
+      </div>
+      <div className="cl-grid cl-spec-unit">
+        <div className="cl-field">
+          <label>规格</label>
+          <input value={line.spec || '—'} readOnly aria-label="规格" className="cl-ro" />
+        </div>
+        <div className="cl-field">
+          <label>单位</label>
+          {line.unitOptions.length > 1 ? (
+            <select aria-label="单位" value={line.unit} onChange={(e) => changeUnit(e.target.value)}>
+              {line.unitOptions.map((option) => <option key={option.unit} value={option.unit}>{option.unit}{option.rate !== 1 ? `(×${option.rate})` : ''}</option>)}
+            </select>
+          ) : <input value={line.unit} readOnly aria-label="单位" className="cl-ro center" />}
+        </div>
+      </div>
+      <div className="cl-grid cl-qpa">
+        <div className="cl-field">
+          <label>数量</label>
+          <PriceInput value={line.qty} onChange={(value) => update({ qty: value })} />
+        </div>
+        <div className="cl-field">
+          <label>{priceLabel}</label>
+          <PriceInput value={line.unitPrice} onChange={(value) => update({ unitPrice: value })} />
+        </div>
+        <div className="cl-field">
+          <label>金额</label>
+          <div className="cl-amount num">¥{money(lineAmount(line, showDiscount))}</div>
+        </div>
+      </div>
+      <div className={`cl-grid ${showDiscount ? 'cl-disc-remark' : 'cl-remark'}`}>
+        {showDiscount ? (
+          <div className="cl-field">
+            <label>折扣%</label>
+            <PriceInput value={line.discountPercent} onChange={(value) => update({ discountPercent: Math.min(100, value) })} />
+          </div>
+        ) : null}
+        <div className="cl-field">
+          <label>备注</label>
+          <input placeholder="行备注" value={line.remark} onChange={(e) => update({ remark: e.target.value })} />
+        </div>
+      </div>
+      {line.stockQty !== null ? <div className="sub cl-stock">库存 {fmtQty(line.stockQty)}{line.barcode ? ` · ${line.barcode}` : ''}</div> : null}
+    </div>
   );
 }

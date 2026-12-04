@@ -4,7 +4,7 @@ import { Page, KV, Loading, ErrorBox, Amount, ConfirmSheet, Switch } from '../co
 import { Icon } from '../components/Icon.tsx';
 import { getAppInfo, getServerUrl, isNativeApp, openServerSettings } from '../lib/bridge.ts';
 import { describeError } from '../lib/api.ts';
-import { readBoolPref, writeBoolPref } from '../lib/app-prefs.ts';
+import { readBoolPref, writeBoolPref, readOrderEntryStyle, writeOrderEntryStyle, ORDER_ENTRY_STYLE_OPTIONS, type OrderEntryStyle } from '../lib/app-prefs.ts';
 import {
   BIOMETRIC_GRACE_OPTIONS,
   authenticateBiometric,
@@ -273,6 +273,8 @@ export function SettingsPage() {
   const isAdmin = user?.role === 'ADMIN';
   const [showStockLog, setShowStockLog] = useState(() => readBoolPref('showProductStockLog'));
   const toggleStockLog = (value: boolean) => { setShowStockLog(value); writeBoolPref('showProductStockLog', value); };
+  const [entryStyle, setEntryStyle] = useState<OrderEntryStyle>(() => readOrderEntryStyle());
+  const chooseEntryStyle = (value: OrderEntryStyle) => { setEntryStyle(value); writeOrderEntryStyle(value); };
   const [app, setApp] = useState<{ version: string; build: string; platform: string }>({ version: '', build: '', platform: '' });
   const [server, setServer] = useState('');
   useEffect(() => { void getAppInfo().then(setApp); void getServerUrl().then((url) => setServer(url || '')); }, []);
@@ -296,6 +298,17 @@ export function SettingsPage() {
         </div>
       </div>
       <p className="sub" style={{ margin: '4px 6px 0' }}>仅对本机生效，默认关闭；开启后商品详情底部显示最近 20 条库存流水。</p>
+      <div className="form" data-order-entry-style>
+        <div className="field">
+          <span className="label" style={{ width: 'auto' }}>开单界面样式</span><span className="grow" />
+          <div className="grace-options" role="radiogroup" aria-label="开单界面样式">
+            {ORDER_ENTRY_STYLE_OPTIONS.map((option) => (
+              <button type="button" key={option.value} role="radio" aria-checked={entryStyle === option.value} className={entryStyle === option.value ? 'on' : ''} onClick={() => chooseEntryStyle(option.value)}>{option.label}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <p className="sub" style={{ margin: '4px 6px 0' }}>开单、改单、进货的商品明细显示方式，仅对本机生效。经典：原有卡片（默认）；紧凑：与手机网页开单相同，逐行显示规格、单位、数量、单价、金额。</p>
       <BiometricSettings />
       <div className="form">
         <div className="field"><span className="label" style={{ width: 'auto' }}>隐藏金额</span><span className="grow" /><Switch on={hideAmounts} onChange={setHideAmounts} label="隐藏金额" /></div>
