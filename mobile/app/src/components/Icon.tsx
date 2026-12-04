@@ -42,6 +42,7 @@ const PATHS: Record<string, string> = {
   alert: 'M12 3 2 20h20zM12 10v4M12 17h.01',
   swap: 'M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7',
   check: 'M5 12l5 5 9-10',
+  lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3M12 15v2',
   receipt: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',
   layers: 'M12 3 2 8l10 5 10-5zM2 13l10 5 10-5',
   bank: 'M3 9 12 4l9 5M5 9v9M10 9v9M14 9v9M19 9v9M3 20h18',

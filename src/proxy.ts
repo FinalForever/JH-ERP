@@ -4,7 +4,7 @@ import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER } from
 import { buildContentSecurityPolicy, createCspNonce } from '@/lib/csp-policy';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed } from '@/lib/csrf';
-import { MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
+import { MOBILE_APP_MIN_VERSION, MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, mobileAppUpgradeMessage, outdatedMobileClient, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
 
 const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -104,6 +104,17 @@ export async function proxy(request: NextRequest) {
     preflight.headers.set('Access-Control-Allow-Headers', MOBILE_CORS_HEADERS.map((header) => header.replace(/(^|-)([a-z])/g, (_, sep: string, letter: string) => sep + letter.toUpperCase())).join(', '));
     preflight.headers.set('Access-Control-Max-Age', '600'); preflight.headers.set('Vary', 'Origin');
     return preflight;
+  }
+  // v2.1.16：低于最低兼容版本的 App 返回 426 与中文升级提示（带 CORS 头，App 能读到错误信息而不是 Load failed）
+  const outdatedClient = pathname.startsWith('/api/') && !mobileTrusted ? outdatedMobileClient(request.headers) : null;
+  if (outdatedClient) {
+    const upgrade = withCsp(NextResponse.json(
+      { error: mobileAppUpgradeMessage(outdatedClient.version), code: 'MOBILE_APP_TOO_OLD', minVersion: MOBILE_APP_MIN_VERSION },
+      { status: 426, headers: { 'Cache-Control': 'no-store' } }
+    ));
+    upgrade.headers.set('Access-Control-Allow-Origin', outdatedClient.origin);
+    upgrade.headers.set('Vary', 'Origin');
+    return upgrade;
   }
   const forwardedHeaders = new Headers(request.headers);
   forwardedHeaders.delete(MOBILE_MARKER);

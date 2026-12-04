@@ -5,6 +5,16 @@ import { Icon } from '../components/Icon.tsx';
 import { getAppInfo, getServerUrl, isNativeApp, openServerSettings } from '../lib/bridge.ts';
 import { describeError } from '../lib/api.ts';
 import { readBoolPref, writeBoolPref } from '../lib/app-prefs.ts';
+import {
+  BIOMETRIC_GRACE_OPTIONS,
+  authenticateBiometric,
+  biometricBridge,
+  biometricLabel,
+  graceLabel,
+  loadBiometricStatus,
+  saveBiometricLock,
+  type BiometricStatus,
+} from '../lib/biometric-lock.ts';
 import { shanghaiDate, shanghaiTime, qty } from '../lib/format.ts';
 
 function MenuItem({ icon, color, label, value, onClick }: { icon: string; color: string; label: string; value?: string; onClick: () => void }) {
@@ -194,6 +204,70 @@ export function MessagesPage() {
   );
 }
 
+/** v2.1.16「安全 → 生物识别解锁」：开启 / 关闭都需先验证一次；设备不支持时开关置灰并说明原因 */
+function BiometricSettings() {
+  const [status, setStatus] = useState<BiometricStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const native = biometricBridge() !== null;
+  const refresh = useCallback(() => { void loadBiometricStatus().then(setStatus); }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+  const label = biometricLabel(status?.biometryType);
+  const toggle = async (value: boolean) => {
+    if (!status || busy) return;
+    setBusy(true);
+    setMessage('');
+    const auth = await authenticateBiometric(value ? `验证以开启${label}解锁` : `验证以关闭${label}解锁`);
+    if (auth.ok) {
+      const saved = await saveBiometricLock({ enabled: value });
+      if (saved.ok === false) setMessage(saved.error || '保存失败');
+    } else if (auth.error && auth.error !== 'cancelled') {
+      setMessage(auth.error);
+    }
+    setBusy(false);
+    refresh();
+  };
+  const setGrace = async (seconds: number) => {
+    if (!status || busy) return;
+    const saved = await saveBiometricLock({ graceSeconds: seconds });
+    if (saved.ok === false) setMessage(saved.error || '保存失败');
+    refresh();
+  };
+  const available = Boolean(status?.available);
+  const enabled = Boolean(status?.enabled);
+  return (
+    <>
+      <div className="day-head">安全</div>
+      <div className="form" data-biometric-settings>
+        <div className="field">
+          <span className="label" style={{ width: 'auto' }}>{native ? `${label}解锁` : '生物识别解锁'}</span><span className="grow" />
+          <Switch on={enabled} disabled={!native || !status || busy || (!available && !enabled)} onChange={(v) => void toggle(v)} label="生物识别解锁" />
+        </div>
+        {enabled ? (
+          <div className="field" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <span className="label" style={{ width: 'auto' }}>离开后重新验证</span>
+            <div className="grace-options">
+              {BIOMETRIC_GRACE_OPTIONS.map((sec) => (
+                <button type="button" key={sec} className={status?.graceSeconds === sec ? 'on' : ''} onClick={() => void setGrace(sec)}>{graceLabel(sec)}</button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </div>
+      <p className="sub" style={{ margin: '4px 6px 0' }}>
+        {!native
+          ? '仅 iOS / Android App 内可用。'
+          : !status
+            ? '正在检测设备…'
+            : !available && !enabled
+              ? `不可用：${status.reason || '当前设备无法使用生物识别'}`
+              : `开启后，打开 App 或从后台返回（超过所选时间）时需验证${label}，失败可改用设备密码。仅对本机生效。`}
+      </p>
+      {message ? <p className="sub" style={{ margin: '4px 6px 0', color: '#d92d20' }}>{message}</p> : null}
+    </>
+  );
+}
+
 export function SettingsPage() {
   const { hideAmounts, setHideAmounts, user, settings, navigate } = useApp();
   const isAdmin = user?.role === 'ADMIN';
@@ -222,6 +296,7 @@ export function SettingsPage() {
         </div>
       </div>
       <p className="sub" style={{ margin: '4px 6px 0' }}>仅对本机生效，默认关闭；开启后商品详情底部显示最近 20 条库存流水。</p>
+      <BiometricSettings />
       <div className="form">
         <div className="field"><span className="label" style={{ width: 'auto' }}>隐藏金额</span><span className="grow" /><Switch on={hideAmounts} onChange={setHideAmounts} label="隐藏金额" /></div>
         <div className="field"><span className="label">服务器</span><span className="value sub ellipsis">{server || '—'}</span></div>

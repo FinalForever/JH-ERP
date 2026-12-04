@@ -330,8 +330,9 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
 
   return (
     <div className="flex flex-col h-full bg-white">
-      <div className="p-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-3 text-xs min-w-0">
-        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-3 min-w-0">
+      <div className="p-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2 sm:gap-3 text-xs min-w-0">
+        {/* v2.1.16：手机上工具按钮横向换行排列（短文字），不再每个按钮独占一整行 */}
+        <div data-mobile-toolbar className="flex flex-row flex-wrap items-center gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setShowNew(true)}
@@ -344,16 +345,16 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
             onClick={() => { setImportResult(null); setImportFile(null); setShowImport(true); }}
             className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 font-medium"
           >
-            <Upload className="w-3.5 h-3.5" /> 导入客户 (.xlsx)
+            <Upload className="w-3.5 h-3.5" /> 导入<span className="hidden sm:inline">客户 (.xlsx)</span>
           </button>
-          <a href={`/api/export/excel?type=customers&onlyDebtors=${appliedFilters.onlyDebtors ? "1" : "0"}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出 Excel (.xlsx)</a>
+          <a href={`/api/export/excel?type=customers&onlyDebtors=${appliedFilters.onlyDebtors ? "1" : "0"}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出<span className="hidden sm:inline"> Excel (.xlsx)</span></a>
           <button
             type="button"
             onClick={handleRecalcDebt}
             title="按数据库实际销售单据重新计算所有客户累计欠款"
             className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 font-medium"
           >
-            <RefreshCw className="w-3.5 h-3.5" /> 按单据校准欠款
+            <RefreshCw className="w-3.5 h-3.5" /> <span className="hidden sm:inline">按单据</span>校准欠款
           </button>
           <button
             type="button"
@@ -361,7 +362,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
             title="自定义客户列表显示列与顺序"
             className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600 hover:text-brand-600"
           >
-            <Settings className="w-3.5 h-3.5" /> 自定义列/顺序
+            <Settings className="w-3.5 h-3.5" /> <span className="sm:hidden">列设置</span><span className="hidden sm:inline">自定义列/顺序</span>
           </button>
           <label className="inline-flex min-h-11 sm:min-h-0 items-center gap-2 cursor-pointer text-slate-700">
             <input

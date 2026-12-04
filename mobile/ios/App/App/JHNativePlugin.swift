@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Capacitor
+import LocalAuthentication
 
 /// 嘉恒进销存 App 内置原生插件（JS 名 JHNative），供 window.erpMobile 调用。
 ///
@@ -13,6 +14,8 @@ import Capacitor
 /// | shareFile | 系统分享面板（存储到「文件」、存储图像、微信、AirDrop…） |
 /// | printPdf / printHtml | 系统打印（AirPrint） |
 /// | getAppInfo | 版本号与构建号 |
+/// | biometricStatus / biometricAuthenticate | v2.1.16 生物识别解锁：Face ID / Touch ID 可用性与验证（失败可回退设备密码） |
+/// | getBiometricLock / setBiometricLock | v2.1.16 生物识别解锁开关与回到前台的宽限时间（UserDefaults，本机） |
 ///
 /// Android 预留：Android 壳实现同名插件与同样的方法签名即可，Web 端与 erp-mobile-bridge.js 无需改动。
 @objc(JHNativePlugin)
@@ -32,7 +35,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getAppInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareFile", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "printPdf", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "printHtml", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "printHtml", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "biometricStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "biometricAuthenticate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getBiometricLock", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setBiometricLock", returnType: CAPPluginReturnPromise)
     ]
     private var isServerSettingsPageInstance = false
 
@@ -172,6 +179,112 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func getAppInfo(_ call: CAPPluginCall) {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         call.resolve(["version": Self.appVersion, "build": build, "platform": "ios"])
+    }
+
+    // MARK: - 生物识别解锁（v2.1.16）
+
+    private static let biometricLockKey = "jh.biometricLock.enabled"
+    private static let biometricGraceKey = "jh.biometricLock.graceSeconds"
+    /// 回到前台时的默认宽限时间（秒）：后台不超过该时间回来不再验证
+    static let defaultBiometricGraceSeconds = 30
+
+    static func biometricStatusPayload() -> [String: Any] {
+        let context = LAContext()
+        var error: NSError?
+        let canBiometric = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        let code: LAError.Code? = error.flatMap { LAError.Code(rawValue: $0.code) }
+        // 多次失败被锁定时 Face ID / Touch ID 暂不可用，但 deviceOwnerAuthentication 仍可用设备密码解锁
+        let lockedOut = code == .biometryLockout
+        var type = "none"
+        switch context.biometryType {
+        case .faceID: type = "faceId"
+        case .touchID: type = "touchId"
+        case .none: type = "none"
+        @unknown default: type = "biometric"
+        }
+        var reason = ""
+        if !canBiometric && !lockedOut {
+            switch code {
+            case .some(.biometryNotEnrolled): reason = "设备尚未录入面容或指纹，请先在系统「设置」中录入"
+            case .some(.passcodeNotSet): reason = "设备未设置锁屏密码，无法使用面容 / 指纹"
+            case .some(.biometryNotAvailable): reason = "设备不支持面容 / 指纹，或已在系统设置中禁止本 App 使用"
+            default: reason = "当前设备无法使用面容 / 指纹解锁"
+            }
+        }
+        let passcodeContext = LAContext()
+        let deviceCredential = passcodeContext.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        let defaults = UserDefaults.standard
+        let grace = defaults.object(forKey: biometricGraceKey) as? Int ?? defaultBiometricGraceSeconds
+        return [
+            "available": canBiometric || lockedOut,
+            "biometryType": type,
+            "deviceCredential": deviceCredential,
+            "reason": reason,
+            "enabled": defaults.bool(forKey: biometricLockKey),
+            "graceSeconds": grace
+        ]
+    }
+
+    @objc func biometricStatus(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            call.resolve(Self.biometricStatusPayload())
+        }
+    }
+
+    @objc func getBiometricLock(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            let status = Self.biometricStatusPayload()
+            call.resolve(["enabled": status["enabled"] ?? false, "graceSeconds": status["graceSeconds"] ?? Self.defaultBiometricGraceSeconds])
+        }
+    }
+
+    @objc func setBiometricLock(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            let defaults = UserDefaults.standard
+            if let grace = call.getInt("graceSeconds") {
+                defaults.set(max(0, min(3600, grace)), forKey: Self.biometricGraceKey)
+            }
+            if let enabled = call.getBool("enabled") {
+                if enabled && !(Self.biometricStatusPayload()["available"] as? Bool ?? false) {
+                    call.resolve(["ok": false, "error": "当前设备无法使用面容 / 指纹解锁"])
+                    return
+                }
+                defaults.set(enabled, forKey: Self.biometricLockKey)
+            }
+            let status = Self.biometricStatusPayload()
+            call.resolve(["ok": true, "enabled": status["enabled"] ?? false, "graceSeconds": status["graceSeconds"] ?? Self.defaultBiometricGraceSeconds])
+        }
+    }
+
+    /// 面容 / 指纹验证；多次失败或不可用时由系统回退到设备密码（deviceOwnerAuthentication）
+    @objc func biometricAuthenticate(_ call: CAPPluginCall) {
+        let reason = call.getString("reason") ?? "解锁嘉恒进销存"
+        requireBundledPage(call) {
+            let context = LAContext()
+            context.localizedCancelTitle = "取消"
+            context.localizedFallbackTitle = "输入密码"
+            guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+                call.resolve(["ok": false, "error": "设备未设置锁屏密码或不支持身份验证", "code": "UNAVAILABLE"])
+                return
+            }
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+                DispatchQueue.main.async {
+                    if success {
+                        call.resolve(["ok": true])
+                        return
+                    }
+                    let code: LAError.Code? = (error as NSError?).flatMap { LAError.Code(rawValue: $0.code) }
+                    switch code {
+                    case .some(.userCancel), .some(.systemCancel), .some(.appCancel):
+                        call.resolve(["ok": false, "error": "cancelled"])
+                    case .some(.passcodeNotSet):
+                        call.resolve(["ok": false, "error": "设备未设置锁屏密码", "code": "UNAVAILABLE"])
+                    default:
+                        call.resolve(["ok": false, "error": error?.localizedDescription ?? "验证失败"])
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - 分享 / 保存

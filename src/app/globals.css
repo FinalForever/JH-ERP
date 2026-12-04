@@ -171,6 +171,97 @@ body.jh-column-resize-cursor * {
   }
 }
 
+/*
+ * v2.1.16 手机网页（≤767px，含微信内置浏览器）布局修复：
+ * 1. 工作区整体滚动：原先每个视图是「固定工具栏 + 内部滚动列表 + 固定分页/操作条」，
+ *    在 390px 宽的手机上顶部工具栏、底部分页与底部 Tab 栏把列表挤得几乎没有空间。
+ *    手机上改为由 .erp-tab-panes 整页滚动，视图根节点与其 flex-1 内部滚动区高度自适应，
+ *    工具栏和分页随内容滚动（分页落在列表末尾）。宽表格仍由 div:has(> table) 规则在自身容器内横向滚动。
+ * 2. 开单底部操作条保留为单行紧凑吸底条（.erp-mobile-actionbar），顶部标题区随内容滚走。
+ * 3. 横向标签条（设置页等 [data-mobile-tabs]）不换行、可横向滑动，文字不重叠。
+ */
+@media screen and (max-width: 767px) {
+  .erp-tab-panes {
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .erp-tab-pane {
+    height: auto !important;
+    min-height: 100%;
+  }
+
+  .erp-tab-pane > :is(div, form, section).h-full {
+    height: auto !important;
+    min-height: 100%;
+  }
+
+  /* 视图内的主滚动区（flex-1 + overflow-auto）在手机上不再单独滚动 */
+  .erp-tab-pane > .h-full > :is(div, section, form).flex-1:is(.overflow-auto, .overflow-y-auto),
+  .erp-tab-pane > .h-full > .flex-1 > :is(div, section).h-full:is(.overflow-auto, .overflow-y-auto),
+  .erp-tab-pane > .h-full > .flex-1 > .h-full > :is(div, section).flex-1:is(.overflow-auto, .overflow-y-auto) {
+    flex: 0 0 auto !important;
+    min-height: 0;
+    overflow-y: visible;
+  }
+
+  .erp-tab-pane > .h-full > .flex-1.min-h-0.overflow-hidden,
+  .erp-tab-pane > .h-full > .flex-1 > .h-full {
+    flex: 0 0 auto !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  /* 非滚动容器里的吸顶表头 / 吸底合计行没有意义，回到文档流，避免压住内容 */
+  .erp-tab-pane > .h-full > .flex-1 > table > :is(thead, tfoot).sticky {
+    position: static;
+  }
+
+  /* 开单页底部操作条：单行紧凑吸底 */
+  .erp-mobile-actionbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 20;
+    box-shadow: 0 -2px 8px rgba(15, 23, 42, 0.06);
+  }
+
+  /* 工具按钮行：按钮按内容宽度横向换行排列，不再每个按钮独占一整行 */
+  [data-mobile-toolbar] {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: wrap !important;
+  }
+
+  [data-mobile-toolbar] > :is(button, a) {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
+  /* 横向标签条：不换行、可横向滑动 */
+  [data-mobile-tabs] {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  [data-mobile-tabs]::-webkit-scrollbar {
+    display: none;
+  }
+
+  [data-mobile-tabs] > * {
+    flex: 0 0 auto !important;
+    white-space: nowrap !important;
+    width: auto !important;
+    min-width: auto !important;
+  }
+}
+
 /* 打印样式：支持二等分 (241mm x 140mm) 与 A4 */
 @media print {
   body * {

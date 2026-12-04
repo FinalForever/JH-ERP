@@ -44,6 +44,9 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <!-- v2.1.16 生物识别解锁：BiometricPrompt（Android 9+）与指纹兼容（Android 8.x）；指纹 / 人脸数据由系统处理，App 无法读取 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
 
     <!-- Android 11+ 软件包可见性：分享面板、系统浏览器 -->
     <queries>

@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.1.15';
+  var APP_VERSION = '2.1.16';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -341,6 +341,21 @@
     try { cap.nativeCallback('App', 'addListener', { eventName: 'backButton' }, function (info) { handleBackButton(info || {}); }); } catch (e) {}
   }
 
+  // v2.1.16 App 前后台状态：@capacitor/app 的 appStateChange（iOS / Android）+ visibilitychange 兜底，
+  // 统一派发 jh-mobile-app-state 事件（detail.isActive），供生物识别解锁判断「从后台返回」。
+  function emitAppState(isActive, source) {
+    try { window.dispatchEvent(new CustomEvent('jh-mobile-app-state', { detail: { isActive: !!isActive, source: source } })); } catch (e) {}
+  }
+  if (typeof cap.nativeCallback === 'function') {
+    try { cap.nativeCallback('App', 'addListener', { eventName: 'appStateChange' }, function (state) { emitAppState(state && state.isActive, 'app'); }); } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', function () { emitAppState(document.visibilityState !== 'hidden', 'visibility'); });
+
+  function biometricResult(result) {
+    if (result && typeof result === 'object' && 'ok' in result) return result;
+    return { ok: true };
+  }
+
   var bridge = {
     isMobile: true,
     platform: platform,
@@ -385,6 +400,30 @@
     printHtml: function (payload) { return call(NATIVE, 'printHtml', { html: payload.html, jobName: payload.jobName || '嘉恒进销存' }).then(normalizeResult, fail); },
     getAuthContext: getAuthContext,
     clearAuthContext: clearAuthContext,
+    // v2.1.16 生物识别解锁（Face ID / Touch ID / Android BiometricPrompt）；偏好保存在原生本机存储
+    biometricStatus: function () {
+      return call(NATIVE, 'biometricStatus').then(function (result) {
+        return {
+          available: !!(result && result.available),
+          biometryType: result && result.biometryType || 'none',
+          deviceCredential: !!(result && result.deviceCredential),
+          reason: result && result.reason || '',
+          enabled: !!(result && result.enabled),
+          graceSeconds: result && typeof result.graceSeconds === 'number' ? result.graceSeconds : 30
+        };
+      }, function (error) {
+        return { available: false, biometryType: 'none', deviceCredential: false, reason: String(error && error.message || error || '当前 App 版本不支持生物识别'), enabled: false, graceSeconds: 30 };
+      });
+    },
+    biometricAuthenticate: function (options) {
+      return call(NATIVE, 'biometricAuthenticate', { reason: options && options.reason || '解锁嘉恒进销存' }).then(biometricResult, fail);
+    },
+    setBiometricLock: function (options) {
+      var payload = {};
+      if (options && typeof options.enabled === 'boolean') payload.enabled = options.enabled;
+      if (options && typeof options.graceSeconds === 'number') payload.graceSeconds = options.graceSeconds;
+      return call(NATIVE, 'setBiometricLock', payload).then(biometricResult, fail);
+    },
     handleBackButton: handleBackButton
   };
   try { Object.defineProperty(window, 'erpMobile', { value: Object.freeze(bridge), writable: false, configurable: false, enumerable: false }); }

@@ -51,7 +51,17 @@ export interface PrintElement {
    * v2.1.14 及更早模板只有合并选项「固定行数和行高」(fixedRowsEnabled)；缺省时按 fixedRowsEnabled 迁移（见 normalizeTableElementFlags）。
    */
   fixedRowHeight?: boolean;
+  /**
+   * 明细行高（mm）：商品明细行的高度。v2.1.15 及更早为全局「表格行高」，表头/小计/合计也用它；
+   * v2.1.16 起只作用于明细行（旧模板的全局行高即迁移为明细行高）。
+   */
   rowHeightMm?: number;
+  /** v2.1.16 表头行高（mm）；缺省时 = min(明细行高, 8)，见 tableRowHeightsMm */
+  headerRowHeightMm?: number;
+  /** v2.1.16 本页小计行高（mm）；缺省时 = min(明细行高, 8) */
+  subtotalRowHeightMm?: number;
+  /** v2.1.16 合计行高（mm）；缺省时 = min(明细行高, 8) */
+  totalRowHeightMm?: number;
 }
 
 export interface PrintLayoutJson {
@@ -129,10 +139,110 @@ export function isTableRowHeightFixed(el: Pick<PrintElement, 'fixedRowsEnabled' 
   return typeof el.fixedRowHeight === 'boolean' ? el.fixedRowHeight : Boolean(el.fixedRowsEnabled);
 }
 
-/** 旧模板迁移：v2.1.14 的合并选项「固定行数和行高」拆成「固定行数」+「固定行高」两个独立选项 */
+/** 行高下限（mm） */
+export const MIN_TABLE_ROW_HEIGHT_MM = 4.5;
+/** 明细行高缺省值（mm） */
+export const DEFAULT_BODY_ROW_HEIGHT_MM = 6.5;
+/**
+ * v2.1.16 旧模板迁移：表头/本页小计/合计行高缺省时取 min(旧全局行高, 8mm)。
+ * 旧行高 ≤ 8mm（内置模板 6 / 6.5 / 7.5mm）时外观完全不变；为放参考图片调成 20mm 的模板，表头/小计/合计恢复为 8mm 正常高度。
+ */
+export const LEGACY_SUMMARY_ROW_HEIGHT_CAP_MM = 8;
+
+export interface TableRowHeightsMm {
+  header: number;
+  body: number;
+  subtotal: number;
+  total: number;
+}
+
+function clampRowHeight(v: unknown): number | null {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.max(MIN_TABLE_ROW_HEIGHT_MM, Math.round(n * 100) / 100) : null;
+}
+
+/** 表格四类行的行高（mm）：表头 / 明细 / 本页小计 / 合计 */
+export function tableRowHeightsMm(
+  el: Pick<PrintElement, 'rowHeightMm' | 'headerRowHeightMm' | 'subtotalRowHeightMm' | 'totalRowHeightMm'> | null | undefined
+): TableRowHeightsMm {
+  const body = clampRowHeight(el?.rowHeightMm) ?? DEFAULT_BODY_ROW_HEIGHT_MM;
+  const fallback = Math.min(body, LEGACY_SUMMARY_ROW_HEIGHT_CAP_MM);
+  return {
+    header: clampRowHeight(el?.headerRowHeightMm) ?? fallback,
+    body,
+    subtotal: clampRowHeight(el?.subtotalRowHeightMm) ?? fallback,
+    total: clampRowHeight(el?.totalRowHeightMm) ?? fallback,
+  };
+}
+
+function tableNeedsMigration(el: PrintElement | null | undefined): boolean {
+  return Boolean(el && el.type === 'table' && (
+    typeof el.fixedRowHeight !== 'boolean'
+    || el.headerRowHeightMm == null || el.subtotalRowHeightMm == null || el.totalRowHeightMm == null
+  ));
+}
+
+/**
+ * 旧模板迁移：
+ * - v2.1.14 的合并选项「固定行数和行高」拆成「固定行数」+「固定行高」两个独立选项；
+ * - v2.1.16 全局「表格行高」→ 明细行高，表头/本页小计/合计行高缺省补为 min(旧行高, 8mm)。
+ */
 export function normalizeTableElementFlags(el: PrintElement): PrintElement {
-  if (el.type !== 'table' || typeof el.fixedRowHeight === 'boolean') return el;
-  return { ...el, fixedRowHeight: Boolean(el.fixedRowsEnabled) };
+  if (!tableNeedsMigration(el)) return el;
+  const h = tableRowHeightsMm(el);
+  return {
+    ...el,
+    fixedRowHeight: typeof el.fixedRowHeight === 'boolean' ? el.fixedRowHeight : Boolean(el.fixedRowsEnabled),
+    headerRowHeightMm: el.headerRowHeightMm == null ? h.header : el.headerRowHeightMm,
+    subtotalRowHeightMm: el.subtotalRowHeightMm == null ? h.subtotal : el.subtotalRowHeightMm,
+    totalRowHeightMm: el.totalRowHeightMm == null ? h.total : el.totalRowHeightMm,
+  };
+}
+
+/** 本页小计 / 合计行的单元格布局 */
+export interface SummaryRowCell {
+  kind: 'label' | 'qty' | 'amount' | 'blank';
+  /** 跨越的列数 */
+  span: number;
+}
+
+/**
+ * 本页小计 / 合计行的单元格切分（v2.1.16）：
+ * - 金额落在「金额」列下（金额列隐藏时落在最后一列）；
+ * - 勾选「打印合计和小计数量」且「数量」列可见时，数量合计单独落在「数量」列下；
+ * - 标签（本页小计 / 合计…）合并第一个数值列左侧的所有列，数值列之间、之后的其余列合并为空白格。
+ * 数量列隐藏、位于第一列（标签需要至少 1 列）或与金额落在同一列时，退回把数量写在标签文字中（qtyInLabel）。
+ */
+export function summaryRowCells(cols: Array<Pick<TableColumnConfig, 'key'>>, showQty: boolean): { cells: SummaryRowCell[]; qtyInLabel: boolean; amountInLabel: boolean } {
+  const n = cols.length;
+  if (n <= 1) return { cells: [{ kind: 'label', span: Math.max(1, n) }], qtyInLabel: showQty, amountInLabel: true };
+  let amt = cols.findIndex((c) => c.key === 'amount');
+  if (amt < 0) amt = n - 1;
+  if (amt === 0) amt = 1;
+  let qty = showQty ? cols.findIndex((c) => c.key === 'qty') : -1;
+  let qtyInLabel = false;
+  if (showQty && (qty <= 0 || qty === amt)) {
+    qty = -1;
+    qtyInLabel = true;
+  }
+  const first = qty >= 0 ? Math.min(qty, amt) : amt;
+  const cells: SummaryRowCell[] = [{ kind: 'label', span: first }];
+  for (let i = first; i < n; i++) {
+    if (i === amt) cells.push({ kind: 'amount', span: 1 });
+    else if (i === qty) cells.push({ kind: 'qty', span: 1 });
+    else {
+      const last = cells[cells.length - 1];
+      if (last.kind === 'blank') last.span += 1;
+      else cells.push({ kind: 'blank', span: 1 });
+    }
+  }
+  return { cells, qtyInLabel, amountInLabel: false };
+}
+
+/** 数量合计的显示文本（最多 2 位小数，去掉多余的 0） */
+export function formatPrintQty(v: number): string {
+  const n = Math.round((Number(v) || 0) * 100) / 100;
+  return String(n);
 }
 
 /**
@@ -144,7 +254,7 @@ export function withExactPaperSize<T extends { paperType?: string | null; height
   let next: T = heightMm === Number(tpl.heightMm) ? tpl : { ...tpl, heightMm };
   const layout = (tpl as { layoutJson?: PrintLayoutJson | null }).layoutJson;
   const elements = layout && Array.isArray(layout.elements) ? layout.elements : null;
-  if (elements && elements.some((el) => el && el.type === 'table' && typeof el.fixedRowHeight !== 'boolean')) {
+  if (elements && elements.some((el) => tableNeedsMigration(el))) {
     next = { ...next, layoutJson: { ...layout, elements: elements.map((el) => normalizeTableElementFlags(el)) } };
   }
   return next;
@@ -192,6 +302,9 @@ export function createHalfPaperSalesLayout(): PrintLayoutJson {
         h: 54,
         fontSize: 8.5,
         rowHeightMm: 6,
+        headerRowHeightMm: 6,
+        subtotalRowHeightMm: 6,
+        totalRowHeightMm: 6,
         fixedRowsEnabled: true,
         fixedRowHeight: true,
         fixedRows: 6,
@@ -230,6 +343,9 @@ export function createA4SalesLayout(): PrintLayoutJson {
         h: 185,
         fontSize: 9,
         rowHeightMm: 7.5,
+        headerRowHeightMm: 7.5,
+        subtotalRowHeightMm: 7.5,
+        totalRowHeightMm: 7.5,
         fixedRowsEnabled: false,
         fixedRowHeight: false,
         fixedRows: 12,
@@ -282,6 +398,9 @@ export function createHalfPaperQuoteLayout(): PrintLayoutJson {
         h: 54,
         fontSize: 8.5,
         rowHeightMm: 6,
+        headerRowHeightMm: 6,
+        subtotalRowHeightMm: 6,
+        totalRowHeightMm: 6,
         fixedRowsEnabled: true,
         fixedRowHeight: true,
         fixedRows: 6,
@@ -320,6 +439,9 @@ export function createA4QuoteLayout(): PrintLayoutJson {
         h: 185,
         fontSize: 9,
         rowHeightMm: 7.5,
+        headerRowHeightMm: 7.5,
+        subtotalRowHeightMm: 7.5,
+        totalRowHeightMm: 7.5,
         fixedRowsEnabled: false,
         fixedRowHeight: false,
         fixedRows: 12,
@@ -358,6 +480,9 @@ export function createHalfPaperPurchaseLayout(): PrintLayoutJson {
         h: 56,
         fontSize: 8.5,
         rowHeightMm: 6,
+        headerRowHeightMm: 6,
+        subtotalRowHeightMm: 6,
+        totalRowHeightMm: 6,
         fixedRowsEnabled: true,
         fixedRowHeight: true,
         fixedRows: 6,
@@ -420,6 +545,9 @@ export function createA4CustomerStatementLayout(): PrintLayoutJson {
         h: 185,
         fontSize: 9,
         rowHeightMm: 7.5,
+        headerRowHeightMm: 7.5,
+        subtotalRowHeightMm: 7.5,
+        totalRowHeightMm: 7.5,
         fixedRowsEnabled: false,
         fixedRowHeight: false,
         fixedRows: 12,
@@ -452,6 +580,9 @@ export function createProductLabelLayout(): PrintLayoutJson {
         h: 28,
         fontSize: 8,
         rowHeightMm: 6.5,
+        headerRowHeightMm: 6.5,
+        subtotalRowHeightMm: 6.5,
+        totalRowHeightMm: 6.5,
         fixedRowsEnabled: true,
         fixedRowHeight: true,
         fixedRows: 2,
@@ -719,12 +850,19 @@ export function isFixedPrintFooterElement(
   return footerH > 0 && element.y >= Number(template.heightMm) - footerH - 0.01;
 }
 
-/** 表格实际高度（mm）：表头 + 商品行 + 补空行 + 本页小计 + 合计 */
+/** 表格是否显示「合计」行 */
+export function tableShowsTotalRow(tableEl: Pick<PrintElement, 'showTotalRow' | 'showUpperTotal'> | null | undefined): boolean {
+  return Boolean(tableEl && tableEl.showTotalRow !== false && (tableEl.showUpperTotal || tableEl.showTotalRow));
+}
+
+/** 表格实际高度（mm）：表头行高 + 商品行（含补空行）× 明细行高 + 本页小计行高 + 合计行高 */
 export function expectedPrintTableHeightMm(tableEl: PrintElement, bodyRows: number): number {
-  const rowH = Math.max(4.5, Number(tableEl.rowHeightMm) || 6.5);
-  const showTotal = tableEl.showTotalRow !== false && Boolean(tableEl.showUpperTotal || tableEl.showTotalRow);
-  const extraRows = 1 + (tableEl.showPageSubtotal ? 1 : 0) + (showTotal ? 1 : 0);
-  return Math.round(rowH * (extraRows + Math.max(0, bodyRows)) * 100) / 100;
+  const h = tableRowHeightsMm(tableEl);
+  const total = h.header
+    + h.body * Math.max(0, bodyRows)
+    + (tableEl.showPageSubtotal ? h.subtotal : 0)
+    + (tableShowsTotalRow(tableEl) ? h.total : 0);
+  return Math.round(total * 100) / 100;
 }
 
 export interface DynamicFooterLayout {
@@ -820,7 +958,7 @@ export function dynamicRowsCapacity(
   tableEl: PrintElement,
   footerElements: PrintElement[]
 ): number {
-  const rowH = Math.max(4.5, Number(tableEl.rowHeightMm) || 6.5);
+  const rowH = tableRowHeightsMm(tableEl).body;
   const available = dynamicRowsAvailableMm(template, tableEl, footerElements);
   return Math.max(1, Math.floor((available + DYNAMIC_FIT_EPSILON_MM) / rowH));
 }
@@ -880,7 +1018,7 @@ export interface PaginateOptions {
 
 /** 每个商品行用于分页的高度（mm）：固定行高 = 行高；否则取实测值（不小于行高） */
 export function dynamicRowHeightsMm(tableEl: PrintElement, count: number, measured?: Array<number | null | undefined>): number[] {
-  const rowH = Math.max(4.5, Number(tableEl.rowHeightMm) || 6.5);
+  const rowH = tableRowHeightsMm(tableEl).body;
   const fixedHeight = isTableRowHeightFixed(tableEl);
   return Array.from({ length: count }, (_, i) => {
     const m = measured?.[i];
@@ -1043,10 +1181,10 @@ export function ensureAllTableColumns(
   return merged;
 }
 
-/** 模板编辑器中动态表格预览的商品行数：1 行示例 + 1 行空白 */
-export const EDITOR_DYNAMIC_PREVIEW_ROWS = 2;
+/** 模板编辑器中动态表格预览的商品行数：仅 1 行示例（v2.1.16 去掉多余的空白行；v2.1.15 为 1 行示例 + 1 行空白） */
+export const EDITOR_DYNAMIC_PREVIEW_ROWS = 1;
 
-/** 编辑器中表格元素应显示的高度（mm）：动态表格 = 表头 + 2 行预览 + 本页小计 + 合计（与实际渲染一致）；固定行数保持设计高度 */
+/** 编辑器中表格元素应显示的高度（mm）：动态表格 = 表头 + 1 行示例 + 本页小计 + 合计（与 1 行单据的实际渲染一致）；固定行数保持设计高度 */
 export function editorTableHeightMm(tableEl: PrintElement): number {
   if (isTableRowsFixed(tableEl)) return tableEl.h;
   return expectedPrintTableHeightMm(tableEl, EDITOR_DYNAMIC_PREVIEW_ROWS);
@@ -1054,7 +1192,7 @@ export function editorTableHeightMm(tableEl: PrintElement): number {
 
 /**
  * 模板编辑器「所见即所打」排版（不勾选「固定行数」时）：
- * 表格框收缩为实际渲染高度（表头 + 示例行 + 空白行 + 本页小计 + 合计），
+ * 表格框收缩为实际渲染高度（表头 + 示例行 + 本页小计 + 合计），
  * 表格下方的结算 / 备注 / 签收人等随动内容按与打印相同的动态贴附规则（computeDynamicFooterLayout）紧随表格；
  * 页码与页脚区元素不动。固定行数或没有表格时原样返回。结果是不动点：再次调用不再变化。
  */

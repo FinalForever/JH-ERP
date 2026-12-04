@@ -214,8 +214,8 @@ export function SalesOrderDetailView({
   return (
     <div className="flex flex-col h-full bg-white text-sm">
       {/* 顶部操作栏 */}
-      <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-white">
-        <div className="flex flex-wrap items-center gap-4 text-slate-700">
+      <div className="px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 sm:gap-3 bg-white">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-4 text-slate-700">
           {!isVoided && (
             <button type="button" onClick={() => onEdit(order)} className="flex items-center gap-1 hover:text-brand-600">
               <Edit2 className="w-4 h-4 text-brand-500" /> 修改
@@ -267,8 +267,9 @@ export function SalesOrderDetailView({
       </div>
 
       {/* 单据正文区域 */}
-      <div className="flex-1 overflow-auto p-6 space-y-5">
-        <div className="relative flex items-center justify-center">
+      <div className="flex-1 overflow-auto p-3 sm:p-6 space-y-4 sm:space-y-5">
+        {/* v2.1.16：手机上标题与单据编号上下排列（原单据编号绝对定位在右侧，窄屏会压住标题） */}
+        <div className="relative flex flex-col items-center gap-1.5 md:flex-row md:justify-center" data-detail-title>
           <div className="text-center">
             <h1 className="text-xl font-bold text-slate-800">{titleMap[order.orderType]}</h1>
             <div className="mt-1.5">
@@ -285,12 +286,12 @@ export function SalesOrderDetailView({
               )}
             </div>
           </div>
-          <div className="absolute right-0 top-1 text-sm text-slate-600 font-mono">
+          <div className="max-w-full break-all text-center text-xs sm:text-sm text-slate-600 font-mono md:absolute md:right-0 md:top-1 md:text-right">
             单据编号：{order.orderNo}
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm text-slate-700 pt-2">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-4 gap-x-3 gap-y-1.5 sm:gap-3 text-sm text-slate-700 pt-1 sm:pt-2">
           <div>客户名称：<span className="font-medium text-slate-900">{order.customerName}</span></div>
           <div>业务员：<span>{order.salespersonName || '-'}</span></div>
           <div>单据日期：<span className="font-mono">{order.orderDate.slice(0, 10)}</span></div>

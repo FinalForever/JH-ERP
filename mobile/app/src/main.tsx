@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { CspNonceProvider } from '../../../src/lib/csp-nonce.tsx';
 import { AppProvider } from './lib/app-context.tsx';
 import { App } from './App.tsx';
+import { BiometricGate } from './components/BiometricGate.tsx';
 import './styles.css';
 
 /** 打印模板渲染器（PrintRenderer）通过 CspNonceProvider 生成样式表；App 内置页面没有服务器 CSP nonce，使用本地随机值。 */
@@ -16,7 +17,10 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <CspNonceProvider nonce={localNonce()}>
       <AppProvider>
-        <App />
+        {/* v2.1.16 生物识别解锁：开启后启动 / 从后台返回时遮罩界面并要求验证 */}
+        <BiometricGate>
+          <App />
+        </BiometricGate>
       </AppProvider>
     </CspNonceProvider>
   </StrictMode>,

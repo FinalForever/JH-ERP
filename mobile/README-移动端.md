@@ -1,11 +1,11 @@
-# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.15；iOS Build 1 / Android Build 1；服务端 v2.1.15）
+# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.16；iOS Build 1 / Android Build 1；服务端 v2.1.16，最低兼容 App 2.1.15）
 
 本客户端采用 **Capacitor 9 + WKWebView**。自 Build 6 起，App 内置一套独立的**原生风格移动端界面**（`mobile/app`，Vite + React + TypeScript，hash 路由），不再打包电脑版 Next.js 静态导出；自建服务器只提供登录、业务数据和文件等 `/api` 接口，不负责下发 App 页面。界面只通过 `window.erpMobile` 调用原生能力；v2.1.15 起 Android 壳（`mobile/android`）实现了同名桥（`JHNative` 插件），与 iOS 共用同一套界面。
 
 - Bundle ID / Android 包名：`com.jherp.mobile`；显示名称：嘉恒进销存。
 - 首次打开填写服务器地址，可测试连接并随时切换；服务器须部署在根路径，不支持反向代理子路径。
 - 交付目标：iOS / iPadOS（未签名 IPA）与 Android 8.0 及以上（签名 APK，侧载安装）。
-- **统一版本号（v2.1.15 起）**：服务端、电脑版、Windows 客户端、iOS App、Android App 共用同一个版本号，本次均为 `2.1.15`。iOS 标签 `ios-v2.1.15-1`、Android 标签 `android-v2.1.15-1`；同一版本内重新构建只递增标签末尾的构建号（如 `ios-v2.1.15-2`、`android-v2.1.15-2`）。App 的客户端标识必须与服务器 `src/lib/mobile-client.ts` 一致，**升级 App 时必须同时重新部署同版本服务器**。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
+- **统一版本号（v2.1.15 起）**：服务端、电脑版、Windows 客户端、iOS App、Android App 共用同一个版本号，本次均为 `2.1.15`。iOS 标签 `ios-v2.1.15-1`、Android 标签 `android-v2.1.15-1`；同一版本内重新构建只递增标签末尾的构建号（如 `ios-v2.1.15-2`、`android-v2.1.15-2`）。v2.1.16 起服务器按**最低兼容版本**接受 App（`MOBILE_APP_MIN_VERSION`，当前 2.1.15）：App 版本 ≥ 最低版本即可连接，只升级服务器不必重装 App；App 升级前仍应先把服务器升级到不低于 App 的版本。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
 
 ## App 能力
 
@@ -22,6 +22,7 @@
 | 操作日志 | v2.1.14 起「设置 → 操作日志」（管理员入口）调用服务器 `GET /api/audit-logs`：日期范围（今日/近7天/本月/上月/自定义）、操作人、操作模块、关键词筛选，滚动到底自动加载；无权限时显示「权限不足」。 |
 | 库存流水开关 | 「设置 → 显示设置 → 商品详情显示库存流水」默认关闭，仅存本机（localStorage）；关闭时商品详情不请求也不显示流水。 |
 | 打印分页 | 与电脑版共用打印渲染器：v2.1.14 修复不固定行数模板每页只放 2 行的问题，二等分按 241×139.7mm 精确页高渲染与导出 PDF；v2.1.15 起「固定行数」「固定行高」为两个独立模板选项，不固定行数时按纸张剩余高度精确分页。 |
+| 生物识别解锁 | v2.1.16 起「设置 → 安全」：iOS 面容 ID / 触控 ID（LocalAuthentication，`deviceOwnerAuthentication` 失败可输入设备密码，Info.plist `NSFaceIDUsageDescription`）；Android 指纹 / 人脸（androidx.biometric 1.1.0 `BiometricPrompt`，`BIOMETRIC_WEAK`，设备已设锁屏时可回退 PIN/图案/密码，权限 `USE_BIOMETRIC`）。开启/关闭都需先验证；开启后 App 启动、从后台返回且离开 ≥ 宽限时间（默认 30 秒，可选立即 / 30 秒 / 1 分钟 / 5 分钟）时用遮罩锁住界面（页面保持挂载，未保存内容不丢失）。开关与宽限时间存在本机（iOS UserDefaults / Android SharedPreferences），不写服务器。设备未录入生物识别时开关置灰并显示原因；已开启后若设备删除了全部生物识别且无锁屏密码，则不再上锁以免锁死。原生桥：`biometricStatus` / `biometricAuthenticate` / `setBiometricLock`，前后台事件 `jh-mobile-app-state`。 |
 | AirPrint | 单据由服务器生成矢量 PDF，再交给 iOS 打印面板。只有用户确认打印成功后单据才标记为已打印；取消不会误标。 |
 
 扫码摄像头识别在设备本机完成，不会上传或保存相机画面。可用的系统分享目标取决于 iOS 版本和设备中安装的 App。
@@ -34,7 +35,7 @@
 2. 服务器须位于站点根路径，例如 `https://erp.example.com/`；暂不支持 `/erp` 等反代子路径作为服务器根路径。
 3. 首次访问局域网主机时允许 iOS 的「本地网络」权限。自签名 HTTPS 证书须先在设备安装并完全信任，否则连接会失败。
 4. 登录后 App 通过跨域 API 请求与服务器通信。服务器需使用本版本的可信移动客户端校验、CORS 预检和 Bearer 认证逻辑；较旧服务器可能无法接受 App 登录/API 请求。
-5. 服务端 `src/lib/mobile-client.ts` 中的 `jh-mobile-ios/<版本>`、`jh-mobile-android/<版本>` 与 `JHERPMobile/<版本> (iOS/Android)` 必须与 App 版本一致，否则登录前的 CORS 预检会被拒绝、App 显示「Load failed」；升级 App 版本时要同时部署服务端。
+5. 服务端 `src/lib/mobile-client.ts` 接受 `jh-mobile-ios/<版本>`、`jh-mobile-android/<版本>` 与同版本 `JHERPMobile/<版本> (iOS/Android)`，版本 ≥ `MOBILE_APP_MIN_VERSION`（v2.1.16 起，当前 2.1.15）；更旧的 App 会收到 HTTP 426「App 版本过旧，请升级」。v2.1.15 及更早的服务器仍要求版本完全一致（不一致时 App 显示「Load failed」）。
 
 ## 使用 GitHub Actions 构建未签名 IPA
 
