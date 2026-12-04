@@ -566,3 +566,14 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
 * **打印模板「表格设置」**：原「表格行高」拆为「表头行高 / 明细行高 / 本页小计行高 / 合计行高」。旧模板自动迁移：原表格行高 → 明细行高；表头 / 小计 / 合计行高 = min(原行高, 8mm)（原行高 ≤ 8mm 的模板外观不变；为放参考图片调成 20mm 的模板，表头/小计/合计恢复为 8mm）。打开模板编辑器保存一次即写入新字段，不保存也按同样规则打印。勾选「打印合计和小计数量」后，数量合计单独显示在「数量」列下、金额在「金额」列下（数量列隐藏时仍写在标签文字里）。
 * **App 生物识别解锁**：需安装 App v2.1.16（iOS 未签名 IPA 需自行签名；Android APK 使用仓库固定签名密钥，可直接覆盖安装 2.1.15-2）。在 App「我的 → 设置 → 安全」开启，仅对本机生效；服务器无需任何配置。
 * **手机网页**：设置页标签条横向滑动、开单页底部改为单行紧凑操作条、列表页工具栏横向排列且分页随列表滚动、销售单详情标题不再与单据编号重叠。刷新网页（微信内可下拉刷新或重新打开链接）即生效。
+
+## 二十二、v2.1.17 编辑器数字输入、手机开单明细卡、App 开单样式与 IP 归属地库网页上传
+
+* **升级**：`git pull` 后 `docker compose up -d --build`。无数据库 schema、环境变量变化。已安装的 2.1.15 / 2.1.16 App 可继续连接（最低兼容版本仍为 2.1.15）；App 新的「开单界面样式」需安装 App 2.1.17（Android APK 可直接覆盖安装 2.1.16；iOS IPA 未签名，需自行签名）。
+* **IP 归属地库（推荐改用网页上传）**：登录主账套管理员 →「设置 → IP 归属地库」：
+  * 点「上传 .mmdb 文件」选择 `GeoCN.mmdb` 或 `GeoLite2-City.mmdb`（自动识别类型，最大 200MB），或点「从网址下载」由服务器直接从 GitHub 下载（GeoCN：`https://github.com/ljxi/GeoCN/releases/latest/download/GeoCN.mmdb`；GeoLite2-City：`https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-City.mmdb`，只允许 GitHub https 地址）。
+  * 服务器把文件流式写入 `./uploads/.system/geoip/` 下的临时文件，用 mmdb-lib 读取元数据校验 `databaseType` 后原子改名为固定文件名 `GeoCN.mmdb` / `GeoLite2-City.mmdb`；无效文件会提示原因且不覆盖旧库。`./uploads` 已由容器入口脚本交给应用用户，**无需 chmod/chown**。可用环境变量 `GEOIP_UPLOAD_DIR` 改目录。
+  * 查询顺序可 ↑↓ 调整、可停用某个来源（默认 GeoCN → GeoLite2-City → ip2region），逐个查询，跳过未安装/停用的库，查不到或只有国家时继续下一个。顺序保存在同目录 `sources.json`（整台服务器共用）。上传、删除、改顺序都立即生效，无需重启；均记入操作日志。
+  * 旧方式仍可用：`./geoip/GeoLite2-City.mmdb`（或 `GEOLITE2_CITY_DB`）在没有网页上传的 GeoLite2 时作为后备；ip2region 仍读 `./geoip/ip2region_v4.xdb / v6.xdb`。
+  * 如服务器前有 Nginx / OpenResty 反向代理，网页上传大文件需把其 `client_max_body_size` 调到 `200m` 以上；或直接用「从网址下载」。
+  * 注意：`./uploads` 会被备份服务一起备份，IP 库文件（GeoCN 约 9MB、GeoLite2-City 约 60MB）会随附件备份。

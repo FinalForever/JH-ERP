@@ -9,6 +9,10 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  experimental: {
+    // v2.1.17：设置 → IP 归属地库上传 .mmdb（最大 200MB）。有 proxy 时请求体默认只放行 10MB，超出会被截断
+    proxyClientMaxBodySize: '210mb',
+  },
   async headers() {
     return [
       {

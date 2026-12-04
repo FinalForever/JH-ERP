@@ -1,4 +1,4 @@
-# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.16；iOS Build 1 / Android Build 1；服务端 v2.1.16，最低兼容 App 2.1.15）
+# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.17；iOS Build 1 / Android Build 1；服务端 v2.1.17，最低兼容 App 2.1.15）
 
 本客户端采用 **Capacitor 9 + WKWebView**。自 Build 6 起，App 内置一套独立的**原生风格移动端界面**（`mobile/app`，Vite + React + TypeScript，hash 路由），不再打包电脑版 Next.js 静态导出；自建服务器只提供登录、业务数据和文件等 `/api` 接口，不负责下发 App 页面。界面只通过 `window.erpMobile` 调用原生能力；v2.1.15 起 Android 壳（`mobile/android`）实现了同名桥（`JHNative` 插件），与 iOS 共用同一套界面。
 
@@ -68,3 +68,9 @@ mobile/
 - **构建**：`.github/workflows/android.yml` 在 Ubuntu runner 上由推送 `android-v<版本>-<构建号>` 标签触发（另支持手动运行与 PR 检查，只上传 Actions artifact）：校验根包 / mobile / desktop / Android `versionName` / 服务端移动标识 / UA 全部一致 → `npm run build:mobile-ui` → `npx cap sync android` → `assembleRelease` → `apksigner` 与包名/版本/应用名校验 → 发布 Release。`versionCode = 主×1000000 + 次×10000 + 修订×100 + 构建号`（2.1.15 build 1 → `2011501`），构建号 1–99。
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。
 - 本地构建：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync android` → `cd android && ./gradlew assembleDebug`（需 JDK 21 与 Android SDK 37），或用 Android Studio 打开 `mobile/android`。
+
+## v2.1.17：开单界面样式（经典 / 紧凑）
+
+- App 版本 2.1.17（iOS Build 1 / Android Build 1，标签 `ios-v2.1.17-1`、`android-v2.1.17-1`），服务端 2.1.17，最低兼容 App 仍为 2.1.15。
+- 「我的 → 设置 → 显示设置 → 开单界面样式」：**经典**（默认，与 2.1.16 相同：缩略图 + 数量步进器 + 单位 + 单价）/ **紧凑(网页同款)**（与服务器手机网页开单同款：商品名称、规格、单位（多单位可选）、数量、单价、金额、启用行折扣时的折扣%、行备注，末尾「+ 添加一行商品」）。只保存在本机 localStorage（`jh.mobile.pref.orderEntryStyle`），影响开单、改单、进货的明细显示；不需要新的服务器接口，连接 2.1.15/2.1.16 服务器同样可用。
+- Android APK 使用仓库固定签名密钥，可直接覆盖安装 2.1.16；iOS IPA 未签名。

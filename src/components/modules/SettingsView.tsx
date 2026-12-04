@@ -12,6 +12,7 @@ import { PaperPrinterSettings } from '@/components/print/PaperPrinterSettings';
 import { RolePermissionsManager } from '@/components/modules/RolePermissionsManager';
 import { AuditLogsView } from '@/components/modules/AuditLogsView';
 import { NotificationCenter } from '@/components/modules/NotificationCenter';
+import { IpDatabaseManager } from '@/components/modules/IpDatabaseManager';
 import { DeviceSessionsManager } from '@/components/modules/DeviceSessionsManager';
 import { DEFAULT_SALES_PRICE_HINT_FIELDS, SALES_PRICE_HINT_OPTIONS } from '@/lib/sales-price-hint';
 
@@ -22,7 +23,7 @@ interface SettingsViewProps {
   onCurrentUserUpdated?: (patch: Partial<CurrentUser>) => void;
 }
 
-type SubPage = 'basic' | 'users' | 'product' | 'partner' | 'order' | 'print' | 'general' | 'notifications' | 'devices' | 'audit' | 'init';
+type SubPage = 'basic' | 'users' | 'product' | 'partner' | 'order' | 'print' | 'general' | 'notifications' | 'devices' | 'ipdb' | 'audit' | 'init';
 
 export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserUpdated }: SettingsViewProps) {
   const [sub, setSub] = useState<SubPage>('order');
@@ -422,7 +423,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     ['order', '单据设置'],
     ['print', '打印设置'],
     ['general', '通用设置'],
-    ...(isAdmin ? ([['notifications', '通知中心'], ['devices', '设备会话']] as Array<[SubPage, string]>) : []),
+    ...(isAdmin ? ([['notifications', '通知中心'], ['devices', '设备会话'], ['ipdb', 'IP 归属地库']] as Array<[SubPage, string]>) : []),
     ...(canViewAuditLogs ? ([['audit', '操作日志']] as Array<[SubPage, string]>) : []),
     ['init', '系统初始化'],
   ];
@@ -976,6 +977,9 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
         {sub === 'notifications' && isAdmin && <NotificationCenter />}
         {sub === 'devices' && isAdmin && <DeviceSessionsManager />}
+
+        {/* v2.1.17：IP 归属地库（上传 / 从网址下载 / 删除 .mmdb，调整查询顺序） */}
+        {sub === 'ipdb' && isAdmin && <IpDatabaseManager />}
 
         {/* 子页面 7：系统初始化及全量备份恢复 */}
         {sub === 'init' && (
