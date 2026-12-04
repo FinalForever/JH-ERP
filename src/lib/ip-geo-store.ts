@@ -1,5 +1,7 @@
 /**
  * v2.1.17 IP 归属地库：网页上传 / 删除 / 从网址下载 MMDB，查询顺序可调，热更新（无需重启）。
+ * v2.1.18：改由「平台超级管理员」（超级管理台）独占管理；新增 ip2region .xdb（IPv4 / IPv6）上传/下载替换，
+ * 按文件头 + 试查询识别，固定文件名 ip2region_v4.xdb / ip2region_v6.xdb；未上传时仍用 ./geoip 目录里的 xdb。
  *
  * 存储目录：<UPLOAD_DIR>/.system/geoip（Docker 中为 /app/uploads/.system/geoip，宿主机 ./uploads/.system/geoip）。
  * ./uploads 卷已由容器入口脚本交给应用用户，不需要用户手动 chmod；可用 GEOIP_UPLOAD_DIR 覆盖。
@@ -7,34 +9,50 @@
  * 上传先写入同目录临时文件，用 mmdb-lib 打开并检查 metadata.databaseType 后再 rename 覆盖（原子替换）。
  * /api/uploads/[filename] 只放行 UUID 文件名，不会对外提供该目录中的文件。
  */
-import { createWriteStream, existsSync, promises as fsp, readFileSync } from 'node:fs';
+import { createWriteStream, existsSync, promises as fsp, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { Reader as MmdbReader } from 'mmdb-lib';
+import { loadHeaderFromFile, newWithFileOnly, versionFromHeader } from 'ip2region.js';
 
-export type IpDbKind = 'geocn' | 'geolite2-city';
+export type IpDbKind = 'geocn' | 'geolite2-city' | 'ip2region-v4' | 'ip2region-v6';
+export const IP_DB_KINDS: IpDbKind[] = ['geocn', 'geolite2-city', 'ip2region-v4', 'ip2region-v6'];
 export type IpSourceId = 'geocn' | 'geolite2' | 'ip2region';
 
 export const IP_DB_MAX_BYTES = 200 * 1024 * 1024;
 export const IP_DB_FILENAMES: Record<IpDbKind, string> = {
   geocn: 'GeoCN.mmdb',
   'geolite2-city': 'GeoLite2-City.mmdb',
+  'ip2region-v4': 'ip2region_v4.xdb',
+  'ip2region-v6': 'ip2region_v6.xdb',
+};
+/** 显示名（短） */
+export const IP_DB_NAMES: Record<IpDbKind, string> = {
+  geocn: 'GeoCN',
+  'geolite2-city': 'GeoLite2-City',
+  'ip2region-v4': 'ip2region（IPv4）',
+  'ip2region-v6': 'ip2region（IPv6）',
 };
 export const IP_DB_LABELS: Record<IpDbKind, string> = {
   geocn: 'GeoCN（中国大陆，精确到区 + 运营商）',
   'geolite2-city': 'GeoLite2-City（全球，国家/省州/城市）',
+  'ip2region-v4': 'ip2region IPv4（国内省市 + 运营商）',
+  'ip2region-v6': 'ip2region IPv6（国内省市 + 运营商）',
 };
 export const IP_SOURCE_LABELS: Record<IpSourceId, string> = {
   geocn: 'GeoCN',
   geolite2: 'GeoLite2-City',
-  ip2region: 'ip2region（内置离线库）',
+  ip2region: 'ip2region',
 };
 export const DEFAULT_IP_SOURCE_ORDER: IpSourceId[] = ['geocn', 'geolite2', 'ip2region'];
 /** 「从网址下载」预填地址 */
 export const IP_DB_PRESET_URLS: Record<IpDbKind, string> = {
   geocn: 'https://github.com/ljxi/GeoCN/releases/latest/download/GeoCN.mmdb',
   'geolite2-city': 'https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-City.mmdb',
+  // lionsoul2014/ip2region 官方仓库 data 目录（2026-12 核实：ip2region_v4.xdb ≈ 11MB，ip2region_v6.xdb ≈ 36MB）
+  'ip2region-v4': 'https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb',
+  'ip2region-v6': 'https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb',
 };
 /** 服务器端下载只允许 GitHub 相关域名（防 SSRF），含跳转后的最终地址 */
 export function isAllowedIpDbDownloadUrl(raw: string): boolean {
@@ -160,7 +178,59 @@ export function inspectMmdbBuffer(buffer: Buffer): { kind: IpDbKind; meta: MmdbM
   return { kind, meta };
 }
 
-export function describeIpDbFile(filePath: string, source: IpDbInfo['source']): IpDbInfo | null {
+/** MaxMind DB 文件末尾 128KB 内有元数据标记 \xAB\xCD\xEFMaxMind.com */
+const MMDB_MARKER = Buffer.from([0xab, 0xcd, 0xef, ...Buffer.from('MaxMind.com')]);
+export function looksLikeMmdb(buffer: Buffer): boolean {
+  return buffer.subarray(Math.max(0, buffer.length - 128 * 1024)).lastIndexOf(MMDB_MARKER) >= 0;
+}
+
+/**
+ * 用 ip2region 官方 searcher 校验 .xdb：文件头结构版本（2.0 仅 IPv4 / 3.0 带 ipVersion）+ 试查询。
+ * 返回 ip2region-v4 / ip2region-v6 与文件头里的生成时间；失败抛出中文错误。
+ */
+export async function inspectXdbFile(filePath: string): Promise<{ kind: IpDbKind; createdAt: string | null }> {
+  let version: ReturnType<typeof versionFromHeader> = null;
+  let createdAt: string | null = null;
+  try {
+    const header = loadHeaderFromFile(filePath);
+    version = versionFromHeader(header);
+    if (header.createdAt > 0) {
+      const date = new Date(header.createdAt * 1000);
+      if (Number.isFinite(date.getTime()) && date.getFullYear() >= 2015) createdAt = date.toISOString();
+    }
+  } catch {
+    version = null;
+  }
+  if (!version) throw new Error('文件既不是 MMDB，也不是有效的 ip2region .xdb 数据库（文件头不匹配）');
+  const kind: IpDbKind = version.id === 6 ? 'ip2region-v6' : 'ip2region-v4';
+  const probe = kind === 'ip2region-v6' ? '240e:3b7::1' : '114.114.114.114';
+  try {
+    const searcher = newWithFileOnly(version, filePath);
+    try {
+      const region = await searcher.search(probe);
+      if (typeof region !== 'string' || !region.includes('|')) throw new Error('bad region');
+    } finally {
+      try { searcher.close(); } catch { /* ignore */ }
+    }
+  } catch {
+    throw new Error('ip2region .xdb 文件已损坏或不完整：试查询失败');
+  }
+  return { kind, createdAt };
+}
+
+export async function describeIpDbFile(filePath: string, source: IpDbInfo['source']): Promise<IpDbInfo | null> {
+  if (/\.xdb$/i.test(filePath)) {
+    try {
+      const { kind, createdAt } = await inspectXdbFile(filePath);
+      const stat = statSync(filePath);
+      return {
+        kind, label: IP_DB_LABELS[kind], databaseType: kind === 'ip2region-v6' ? 'ip2region xdb (IPv6)' : 'ip2region xdb (IPv4)',
+        sizeBytes: stat.size, buildDate: createdAt || stat.mtime.toISOString(), ipVersion: kind === 'ip2region-v6' ? 6 : 4, source, path: filePath,
+      };
+    } catch {
+      return null;
+    }
+  }
   try {
     const buffer = readFileSync(filePath);
     const { kind, meta } = inspectMmdbBuffer(buffer);
@@ -185,20 +255,26 @@ export function legacyGeoLitePath(): string {
   return (process.env.GEOLITE2_CITY_DB || '').trim() || path.join(databaseDirectory, 'GeoLite2-City.mmdb');
 }
 
-export function listIpDatabases(dir = getIpDbStoreDir()): IpDbInfo[] {
+/** 旧方式 / 内置兜底的 ip2region 目录（IP2REGION_DB_DIR 或 ./geoip） */
+export function legacyIp2RegionPath(family: 4 | 6): string {
+  const databaseDirectory = process.env.IP2REGION_DB_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), 'geoip');
+  return path.join(databaseDirectory, `ip2region_v${family}.xdb`);
+}
+
+export async function listIpDatabases(dir = getIpDbStoreDir()): Promise<IpDbInfo[]> {
   const out: IpDbInfo[] = [];
-  for (const kind of Object.keys(IP_DB_FILENAMES) as IpDbKind[]) {
+  for (const kind of IP_DB_KINDS) {
     const file = ipDbPath(kind, dir);
     if (existsSync(file)) {
-      const info = describeIpDbFile(file, 'upload');
-      if (info) out.push(info);
+      const info = await describeIpDbFile(file, 'upload');
+      if (info && info.kind === kind) { out.push(info); continue; }
     }
-  }
-  if (!out.some((info) => info.kind === 'geolite2-city')) {
-    const legacy = legacyGeoLitePath();
-    if (existsSync(legacy)) {
-      const info = describeIpDbFile(legacy, 'legacy');
-      if (info) out.push(info);
+    const legacy = kind === 'geolite2-city' ? legacyGeoLitePath()
+      : kind === 'ip2region-v4' ? legacyIp2RegionPath(4)
+        : kind === 'ip2region-v6' ? legacyIp2RegionPath(6) : '';
+    if (legacy && existsSync(legacy)) {
+      const info = await describeIpDbFile(legacy, 'legacy');
+      if (info && info.kind === kind) out.push(info);
     }
   }
   return out;
@@ -230,11 +306,17 @@ export async function saveIpDatabaseFromStream(
     };
     await pipeline(Readable.from(limiter(source as AsyncIterable<Buffer>)), createWriteStream(tmp));
     if (received === 0) throw new Error('没有收到文件内容');
-    const { kind } = inspectMmdbBuffer(readFileSync(tmp));
+    const buffer = readFileSync(tmp);
+    let kind: IpDbKind;
+    if (looksLikeMmdb(buffer)) {
+      kind = inspectMmdbBuffer(buffer).kind;
+    } else {
+      kind = (await inspectXdbFile(tmp)).kind;
+    }
     const target = ipDbPath(kind, dir);
     await fsp.rename(tmp, target);
     bumpIpGeoGeneration();
-    const info = describeIpDbFile(target, 'upload');
+    const info = await describeIpDbFile(target, 'upload');
     if (!info) throw new Error('保存后无法读取数据库');
     return info;
   } catch (error) {
@@ -252,5 +334,5 @@ export async function deleteIpDatabase(kind: IpDbKind, dir = getIpDbStoreDir()):
 }
 
 export function isIpDbKind(value: unknown): value is IpDbKind {
-  return value === 'geocn' || value === 'geolite2-city';
+  return IP_DB_KINDS.includes(value as IpDbKind);
 }

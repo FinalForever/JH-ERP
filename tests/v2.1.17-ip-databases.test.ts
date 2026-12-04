@@ -106,15 +106,15 @@ test('v2.1.17 上传保存：流式写临时文件 → 校验 → 固定文件�
   assert.equal((await saveIpDatabaseFromStream(web, { dir })).kind, 'geolite2-city');
   assert.equal(path.basename(ipDbPath('geolite2-city', dir)), 'GeoLite2-City.mmdb');
 
-  await assert.rejects(saveIpDatabaseFromStream(Readable.from([Buffer.from('garbage')]), { dir }), /不是有效的 MMDB/);
+  await assert.rejects(saveIpDatabaseFromStream(Readable.from([Buffer.from('garbage')]), { dir }), /既不是 MMDB|不是有效的 MMDB/);
   await assert.rejects(saveIpDatabaseFromStream(Readable.from([Buffer.alloc(2048)]), { dir, maxBytes: 1024 }), /超过/);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
   // 无效上传不会覆盖已有的库
   assert.equal(inspectMmdbBuffer(readFileSync(ipDbPath('geocn', dir))).kind, 'geocn');
-  assert.deepEqual(listIpDatabases(dir).map((d) => d.kind).sort(), ['geocn', 'geolite2-city']);
+  assert.deepEqual((await listIpDatabases(dir)).map((d) => d.kind).sort(), ['geocn', 'geolite2-city']);
   assert.equal(await deleteIpDatabase('geocn', dir), true);
   assert.equal(await deleteIpDatabase('geocn', dir), false);
-  assert.deepEqual(listIpDatabases(dir).filter((d) => d.source === 'upload').map((d) => d.kind), ['geolite2-city']);
+  assert.deepEqual((await listIpDatabases(dir)).filter((d) => d.source === 'upload').map((d) => d.kind), ['geolite2-city']);
 });
 
 test('v2.1.17 查询顺序配置：默认 GeoCN → GeoLite2 → ip2region，去重补齐，停用项跳过', async () => {
@@ -184,16 +184,16 @@ test('v2.1.17 从网址下载只允许 GitHub https 地址；路由与设置页�
   assert.equal(isAllowedIpDbDownloadUrl('http://github.com/x'), false);
   assert.equal(isAllowedIpDbDownloadUrl('https://169.254.169.254/latest'), false);
   assert.equal(isAllowedIpDbDownloadUrl('https://github.com.evil.example/x'), false);
-  const route = readFileSync('src/app/api/settings/ip-databases/route.ts', 'utf8');
-  assert.match(route, /requireAdmin/);
-  assert.match(route, /仅主账套管理员可管理/);
-  for (const action of ['IP_DB_UPLOAD', 'IP_DB_DELETE', 'IP_DB_ORDER']) assert.match(route, new RegExp(`action: '${action}'`));
+  // v2.1.18：接口迁到超级管理台（仅平台超级管理员），账套设置页不再有该入口
+  const route = readFileSync('src/app/api/superadmin/ip-databases/route.ts', 'utf8');
+  assert.match(route, /requireSuperAdmin/);
+  for (const action of ['IP_DB_UPLOAD', 'IP_DB_DELETE', 'IP_DB_ORDER']) assert.match(route, new RegExp(`'${action}'`));
   assert.match(route, /saveIpDatabaseFromStream\(req\.body\)/);
+  assert.equal(existsSync('src/app/api/settings/ip-databases/route.ts'), false);
   const nextConfig = readFileSync('next.config.ts', 'utf8');
   assert.match(nextConfig, /proxyClientMaxBodySize: '210mb'/);
   const settings = readFileSync('src/components/modules/SettingsView.tsx', 'utf8');
-  assert.match(settings, /\['ipdb', 'IP 归属地库'\]/);
-  assert.match(settings, /sub === 'ipdb' && isAdmin && <IpDatabaseManager \/>/);
+  assert.doesNotMatch(settings, /IpDatabaseManager|'ipdb'/);
   const store = readFileSync('src/lib/ip-geo-store.ts', 'utf8');
   assert.match(store, /path\.join\(uploadDir, '\.system', 'geoip'\)/);
 });

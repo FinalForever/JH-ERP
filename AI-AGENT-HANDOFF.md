@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.17）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.18）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1267,3 +1267,12 @@
 * **IP 归属地库**：`src/lib/ip-geo-store.ts`（存储目录 `GEOIP_UPLOAD_DIR` 或 `<UPLOAD_DIR>/.system/geoip`；固定文件名 `GeoCN.mmdb` / `GeoLite2-City.mmdb`；`saveIpDatabaseFromStream` 流式写临时文件、200MB 上限、`inspectMmdbBuffer` 校验 `databaseType`（`GeoCN` → geocn，含 `City` → geolite2-city）后 rename；`sources.json` 查询顺序 `{order, disabled}`；`bumpIpGeoGeneration` 全局代号用于热更新；「从网址下载」仅允许 GitHub https 域名）。`src/lib/cn-divisions.ts` 内置 3631 条行政区划代码（取自 GeoCN `data/full.txt`）。`ip-location.ts` 解析器按配置顺序查询 GeoCN → GeoLite2（网页上传优先，否则 `GEOLITE2_CITY_DB`/`./geoip`）→ ip2region，详细结果直接返回，只有国家（或 GeoCN 区划码 0）时作为粗略结果继续查；代号变化时丢弃已打开的库与缓存。GeoCN 记录字段：`division_code`（uint，GB/T 2260 六位码，0 = 仅知中国）、`isp`（电信/联通/移动/鹏博士/教育网/广电/空）、IPv6 另有 `type`（宽带/基站/专线/IDC/空，不显示），格式「中国 省 市 区 运营商」。API `src/app/api/settings/ip-databases/route.ts`（GET/POST 二进制或 `{url}`/PUT 顺序/DELETE `?kind=`；仅主账套 `public` 管理员；操作日志 `IP_DB_UPLOAD/IP_DB_DELETE/IP_DB_ORDER`）。`next.config.ts` `experimental.proxyClientMaxBodySize: '210mb'`（有 proxy 时默认 10MB 会截断）。UI `src/components/modules/IpDatabaseManager.tsx`，设置页子导航「IP 归属地库」。
 * **验证**：见 PR 说明；截图 `work/webdemo/shots-2117/`（不入库）。
 * **部署**：服务器 `docker compose up -d --build`；反向代理需放行大请求体（或用「从网址下载」）。
+
+## v2.1.18 IP 归属地库改由平台超级管理员管理 + ip2region .xdb 替换 + App 开单样式修复（2026-12-04）
+
+* **基线与分支**：`release/2.1.18` 自 `main` `92f79ae`（v2.1.17）切出，PR 合并回 `main`（merge commit）。标签 `v2.1.18`、`ios-v2.1.18-1`、`android-v2.1.18-1`。全端版本 2.1.18（Android `versionCode` 2011801，Xcode `CURRENT_PROJECT_VERSION`=1）；`MOBILE_APP_MIN_VERSION` 仍为 2.1.15。
+* **权限模型（记住）**：「超级管理员」= `PlatformAdmin` 表中的独立平台账号（登录页 `mode=superadmin`，`loginType: 'superadmin'`；会话 JWT `isSuperAdmin: true`，`SessionUser.roleLabel='平台超级管理员'`，`tenantSchema='public'`），界面为 `SuperAdminWorkspace.tsx`；守卫 `requireSuperAdmin()`；`src/proxy.ts` 只允许超管访问 `/api/superadmin/*`、`/api/tenants*`、`/api/auth/me|logout`。「账套管理员」= 各账套 schema 内 `User.role=ADMIN`（主账套在 `public`，`Tenant.isOwner`；其他账套 `jh_t_<slug>_<hex6>`）。v2.1.17 用「public 账套 ADMIN」判断，用户的实际账套（恒昌）不在 public → GET 403，页面因依赖接口返回的 presetUrls/order 而缺下载区与顺序，上传 403 错误显示与加载错误相同 → 看似无反应。
+* **改动**：API 移到 `src/app/api/superadmin/ip-databases/route.ts`（`requireSuperAdmin`，旧 `/api/settings/ip-databases` 删除，404）；`SettingsView.tsx` 去掉「IP 归属地库」；`SuperAdminWorkspace.tsx` 新 tab `ipdb`（`data-superadmin-tab="ipdb"`）。`IpDatabaseManager.tsx` 自带默认（种类/显示名/预填地址/默认顺序），接口失败也完整渲染；XHR 上传进度（`<progress>`）、浮动提示（`data-ip-db-toast`）、`describeHttpError`（413/401/403/断开）。`ip-geo-store.ts`：`IpDbKind` 增 `ip2region-v4|ip2region-v6`（文件 `ip2region_v4.xdb` / `ip2region_v6.xdb`），`looksLikeMmdb`（末 128KB 找 `\xAB\xCD\xEFMaxMind.com`）否则 `inspectXdbFile`（`loadHeaderFromFile` + `versionFromHeader` + `newWithFileOnly` 试查询），`listIpDatabases`/`describeIpDbFile` 改为 async，legacy 回落 `IP2REGION_DB_DIR`。`ip-location.ts` ip2region 先用上传文件、否则 `./geoip`，searcher 按路径缓存、热更新时 close。
+* **App 开单样式**：`app-prefs.ts` 新增内存副本 + 订阅（`subscribeOrderEntryStyle` / `useOrderEntryStyle`，`useSyncExternalStore`），`writeOrderEntryStyle` 返回是否持久化；`LineItemsEditor` 与设置页都用该 hook。`app-context.tsx` 导出 `AppContext`（测试注入）。
+* **请求体**：Next 16.4.6 中 `experimental.proxyClientMaxBodySize` 是正确选项（`middlewareClientMaxBodySize` 已弃用）；Route Handler 本身不限制体积，`saveIpDatabaseFromStream(req.body)` 流式写盘。实测 `next build && next start`（standalone）下 9MB/11MB/36MB 上传完整（cmp 一致）。
+* **验证**：PGlite（`@electric-sql/pglite-socket`，PG17 兼容）+ `prisma db push` + seed + 超管 setup + 新建非 public 账套「恒昌」，curl 实测 GET/POST 上传/URL 下载/PUT/DELETE、账套会话 403、登录 IP 归属地随顺序/删除热更新；Playwright 打开超管台验证页面各区与 UI 上传；App SPA 构建产物中切换样式后开单显示紧凑卡。

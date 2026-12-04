@@ -35,7 +35,7 @@ export interface AppSettings {
   [key: string]: unknown;
 }
 
-interface AppContextValue {
+export interface AppContextValue {
   api: ApiClient;
   route: ResolvedRoute;
   user: SessionUser | null;
@@ -54,7 +54,8 @@ interface AppContextValue {
   setHideAmounts: (value: boolean) => void;
 }
 
-const AppContext = createContext<AppContextValue | null>(null);
+/** 导出仅供测试注入（v2.1.18 渲染开单路由测试） */
+export const AppContext = createContext<AppContextValue | null>(null);
 
 export function useApp(): AppContextValue {
   const value = useContext(AppContext);
