@@ -308,3 +308,15 @@ body.jh-column-resize-cursor * {
   .erp-print-sheet:not(:last-child) { page-break-after: always !important; break-after: page !important; }
   .tractor-holes-deco { display: none !important; }
 }
+
+/* v2.1.17：打印模板编辑器隐藏原生数字上下箭头（数字统一用 EditorNumberInput：草稿 + ✓ 确认） */
+[data-print-template-editor] input[type='number'] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+[data-print-template-editor] input[type='number']::-webkit-inner-spin-button,
+[data-print-template-editor] input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}

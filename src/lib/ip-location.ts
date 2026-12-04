@@ -11,6 +11,11 @@ import {
 } from 'ip2region.js';
 import { Reader as MmdbReader, type CityResponse } from 'mmdb-lib';
 import { ipInCidrs, normalizeIp, parseCidrList } from './access-guard';
+import { cnDivisionParts } from './cn-divisions';
+import {
+  activeIpSources, getIpDbStoreDir, ipDbPath, ipGeoGeneration, normalizeIpSourceConfig, readIpSourceConfig,
+  type IpSourceConfig, type IpSourceId,
+} from './ip-geo-store';
 
 type IpFamily = 4 | 6;
 type SearcherLike = { search: (ip: string) => string | Promise<string> };
@@ -32,6 +37,11 @@ type IpLocationResolverOptions = {
   fileExists?: (databasePath: string) => boolean;
   createSearcher?: SearcherFactory;
   createMmdbReader?: MmdbReaderFactory;
+  /** v2.1.17：网页上传库目录；null 表示不使用（测试） */
+  storeDir?: string | null;
+  createGeoCnReader?: (databasePath: string) => { get: (ip: string) => GeoCnRecord | null };
+  getSourceConfig?: () => IpSourceConfig;
+  generation?: () => number;
   warn?: (message: string) => void;
 };
 
@@ -177,26 +187,61 @@ function defaultCreateSearcher(family: IpFamily, databasePath: string): Searcher
   return newWithFileOnly(expectedVersion, databasePath);
 }
 
+/** GeoCN.mmdb record (https://github.com/ljxi/GeoCN): { division_code: 320102, isp: '电信', type?: '宽带' } */
+export type GeoCnRecord = { division_code?: number | bigint | string; isp?: string; type?: string };
+type GeoCnReaderLike = { get: (ip: string) => GeoCnRecord | null };
+
+/** GeoCN 记录 → { location: "中国 江苏省 南京市 玄武区 电信", detailed }；division_code 为 0 时只有「中国 + 运营商」（不算精确）。 */
+export function formatGeoCnRecord(record: GeoCnRecord | null | undefined): { location: string; detailed: boolean } | null {
+  if (!record || typeof record !== 'object') return null;
+  const parts = cnDivisionParts(record.division_code ?? null);
+  const isp = typeof record.isp === 'string' ? record.isp.trim() : '';
+  if (!parts.length && !isp && record.division_code === undefined) return null;
+  return { location: ['中国', ...parts, isp].filter(Boolean).join(' '), detailed: parts.length > 0 };
+}
+
+function defaultCreateGeoCnReader(databasePath: string): GeoCnReaderLike {
+  const reader = new MmdbReader<CityResponse>(readFileSync(databasePath));
+  const type = String(reader.metadata?.databaseType || '');
+  if (!/^geocn/i.test(type)) throw new Error(`不是 GeoCN 数据库（${type || '未知类型'}）`);
+  return { get: (ip) => reader.get(ip) as unknown as GeoCnRecord | null };
+}
+
+type SourceResult = { status: 'missing' | 'error' | 'nomatch' | 'hit'; location?: string; detailed?: boolean };
+
 /**
- * Creates a local-only resolver. Lookup order: GeoLite2-City.mmdb (if present) → ip2region xdb.
- * Readers/searchers are initialized lazily and reused per address family.
+ * Creates a local-only resolver. v2.1.17: sources are walked in the configured order
+ * (default GeoCN → GeoLite2-City → ip2region; adjustable in 设置 → IP 归属地库), skipping
+ * missing/disabled databases and falling through on a miss. A coarse answer (country only)
+ * is kept while later sources are tried for a more detailed one.
+ * Uploaded databases live in <UPLOAD_DIR>/.system/geoip; GEOLITE2_CITY_DB / ./geoip remain a fallback.
+ * Readers are opened lazily and dropped when the store generation changes (upload/delete/reorder → hot reload).
  * Failure to find/read a database never throws to callers and never blocks authentication.
  */
 export function createIpLocationResolver(options: IpLocationResolverOptions = {}): (ip: string) => Promise<string> {
   const databaseDirectory = options.databaseDirectory || process.env.IP2REGION_DB_DIR || path.join(process.cwd(), 'geoip');
-  const mmdbPath = options.mmdbPath
+  const legacyMmdbPath = options.mmdbPath
     || (options.databaseDirectory ? '' : (process.env.GEOLITE2_CITY_DB || '').trim())
     || path.join(databaseDirectory, GEOLITE2_CITY_FILENAME);
+  // 测试传入 databaseDirectory 时默认不读网页上传目录，避免受本机文件影响
+  const storeDir = options.storeDir !== undefined ? options.storeDir : (options.databaseDirectory ? null : getIpDbStoreDir());
+  const geoCnPath = storeDir ? ipDbPath('geocn', storeDir) : '';
+  const uploadedGeoLitePath = storeDir ? ipDbPath('geolite2-city', storeDir) : '';
   const fileExists = options.fileExists || existsSync;
   const createSearcher = options.createSearcher || defaultCreateSearcher;
   const createMmdbReader = options.createMmdbReader || defaultCreateMmdbReader;
+  const createGeoCnReader = options.createGeoCnReader || defaultCreateGeoCnReader;
+  const getConfig = options.getSourceConfig || (() => (storeDir ? readIpSourceConfig(storeDir) : normalizeIpSourceConfig(null)));
+  const generation = options.generation || ipGeoGeneration;
   const warn = options.warn || ((message: string) => console.warn(`[GEOIP] ${message}`));
   const searchers = new Map<IpFamily, SearcherLike>();
-  let mmdbReader: MmdbReaderLike | null = null;
-  let mmdbBroken = false;
+  const mmdbReaders = new Map<string, MmdbReaderLike | GeoCnReaderLike>();
+  const brokenPaths = new Set<string>();
   const unavailablePaths = new Set<string>();
   const warned = new Set<string>();
   const locationCache = new Map<string, string>();
+  let seenGeneration = generation();
+  let config = getConfig();
   const rememberLocation = (ip: string, location: string): string => {
     if (locationCache.size >= 2048) locationCache.delete(locationCache.keys().next().value as string);
     locationCache.set(ip, location);
@@ -209,67 +254,103 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     warn(message);
   };
 
+  const refreshIfChanged = () => {
+    const current = generation();
+    if (current === seenGeneration) return;
+    seenGeneration = current;
+    searchers.clear();
+    mmdbReaders.clear();
+    brokenPaths.clear();
+    unavailablePaths.clear();
+    warned.clear();
+    locationCache.clear();
+    config = getConfig();
+  };
+
+  function openReader<T>(file: string, open: (file: string) => T, label: string): T | null {
+    if (brokenPaths.has(file)) return null;
+    const existing = mmdbReaders.get(file);
+    if (existing) return existing as T;
+    try {
+      const reader = open(file);
+      mmdbReaders.set(file, reader as MmdbReaderLike);
+      return reader;
+    } catch (error) {
+      brokenPaths.add(file);
+      const reason = error instanceof Error ? error.message : '未知错误';
+      warnOnce(`mmdb:${file}`, `无法读取 ${label} 数据库 ${file}：${reason}；改用下一个来源。`);
+      return null;
+    }
+  }
+
+  async function lookupSource(source: IpSourceId, ip: string, family: IpFamily): Promise<SourceResult> {
+    if (source === 'geocn') {
+      if (!geoCnPath || !fileExists(geoCnPath)) return { status: 'missing' };
+      const reader = openReader(geoCnPath, createGeoCnReader, 'GeoCN');
+      if (!reader) return { status: 'missing' };
+      try {
+        const formatted = formatGeoCnRecord(reader.get(ip));
+        return formatted ? { status: 'hit', ...formatted } : { status: 'nomatch' };
+      } catch {
+        return { status: 'nomatch' };
+      }
+    }
+    if (source === 'geolite2') {
+      const file = uploadedGeoLitePath && fileExists(uploadedGeoLitePath) ? uploadedGeoLitePath : (fileExists(legacyMmdbPath) ? legacyMmdbPath : '');
+      if (!file) return { status: 'missing' };
+      const reader = openReader(file, createMmdbReader, 'GeoLite2');
+      if (!reader) return { status: 'missing' };
+      try {
+        const location = formatGeoLiteCityRecord(reader.get(ip));
+        // GeoLite often has only the country for mainland-China ranges: keep it as a coarse answer.
+        return location ? { status: 'hit', location, detailed: location.includes(' ') } : { status: 'nomatch' };
+      } catch {
+        return { status: 'nomatch' };
+      }
+    }
+    const databasePath = path.join(databaseDirectory, `ip2region_v${family}.xdb`);
+    if (unavailablePaths.has(databasePath)) return { status: 'error' };
+    if (!fileExists(databasePath)) return { status: 'missing' };
+    try {
+      let searcher = searchers.get(family);
+      if (!searcher) {
+        searcher = createSearcher(family, databasePath);
+        searchers.set(family, searcher);
+      }
+      const fallback = formatIp2RegionResult(await searcher.search(ip));
+      return fallback ? { status: 'hit', location: fallback, detailed: fallback.split(' ').length > 1 } : { status: 'nomatch' };
+    } catch (error) {
+      unavailablePaths.add(databasePath);
+      const reason = error instanceof Error ? error.message : '未知错误';
+      warnOnce(`unavailable:${databasePath}`, `无法读取 IPv${family} 数据库 ${databasePath}：${reason}`);
+      return { status: 'error' };
+    }
+  }
+
   return async (rawIp: string): Promise<string> => {
+    refreshIfChanged();
     const parsed = normalizeIpForGeoLookup(rawIp);
     if (!parsed) return '未定位';
     const cached = locationCache.get(parsed.ip);
     if (cached) return cached;
     if (!parsed.isPublic) return rememberLocation(parsed.ip, '内网/保留 IP（无法定位）');
 
-    // 1) GeoLite2-City.mmdb (preferred when present). Miss or error falls through to ip2region.
-    let mmdbAvailable = false;
-    let mmdbCountryOnly = '';
-    if (!mmdbBroken && fileExists(mmdbPath)) {
-      mmdbAvailable = true;
-      try {
-        if (!mmdbReader) mmdbReader = createMmdbReader(mmdbPath);
-        const location = formatGeoLiteCityRecord(mmdbReader.get(parsed.ip));
-        if (location) {
-          // GeoLite often has only the country for mainland-China ranges. When it lacks a
-          // province/city, let ip2region (if installed) supply a more detailed answer.
-          if (location.includes(' ')) return rememberLocation(parsed.ip, location);
-          mmdbCountryOnly = location;
-        }
-      } catch (error) {
-        mmdbBroken = true;
-        mmdbReader = null;
-        mmdbAvailable = false;
-        const reason = error instanceof Error ? error.message : '未知错误';
-        warnOnce(`mmdb:${mmdbPath}`, `无法读取 GeoLite2 数据库 ${mmdbPath}：${reason}；改用 ip2region。`);
-      }
+    let coarse = '';
+    let anyAvailable = false;
+    let anyError = false;
+    for (const source of activeIpSources(config)) {
+      const result = await lookupSource(source, parsed.ip, parsed.family);
+      if (result.status === 'hit' || result.status === 'nomatch') anyAvailable = true;
+      if (result.status === 'error') anyError = true;
+      if (result.status !== 'hit' || !result.location) continue;
+      if (result.detailed) return rememberLocation(parsed.ip, result.location);
+      if (!coarse) coarse = result.location;
     }
-
-    // 2) ip2region xdb (existing offline library).
-    const databasePath = path.join(databaseDirectory, `ip2region_v${parsed.family}.xdb`);
-    if (mmdbCountryOnly && (unavailablePaths.has(databasePath) || !fileExists(databasePath))) {
-      return rememberLocation(parsed.ip, mmdbCountryOnly);
-    }
-    if (unavailablePaths.has(databasePath)) {
-      return rememberLocation(parsed.ip, mmdbAvailable ? '未定位（数据库无匹配）' : '未定位（离线 IP 数据库不可用）');
-    }
-    if (!fileExists(databasePath)) {
-      if (mmdbAvailable) return rememberLocation(parsed.ip, '未定位（数据库无匹配）');
-      warnOnce(`missing:${databasePath}`, `缺少 GeoLite2-City.mmdb 与 IPv${parsed.family} ip2region 数据库（${mmdbPath}、${databasePath}）；登录通知将显示未定位。`);
-      return rememberLocation(parsed.ip, '未定位（未配置离线 IP 库）');
-    }
-
-    try {
-      let searcher = searchers.get(parsed.family);
-      if (!searcher) {
-        searcher = createSearcher(parsed.family, databasePath);
-        searchers.set(parsed.family, searcher);
-      }
-      const region = await searcher.search(parsed.ip);
-      const fallback = formatIp2RegionResult(region);
-      if (mmdbCountryOnly && (!fallback || fallback.split(' ').length <= 1)) return rememberLocation(parsed.ip, mmdbCountryOnly);
-      return rememberLocation(parsed.ip, fallback || '未定位（数据库无匹配）');
-    } catch (error) {
-      unavailablePaths.add(databasePath);
-      const reason = error instanceof Error ? error.message : '未知错误';
-      warnOnce(`unavailable:${databasePath}`, `无法读取 IPv${parsed.family} 数据库 ${databasePath}：${reason}`);
-      if (mmdbCountryOnly) return rememberLocation(parsed.ip, mmdbCountryOnly);
-      return rememberLocation(parsed.ip, mmdbAvailable ? '未定位（数据库无匹配）' : '未定位（离线 IP 数据库不可用）');
-    }
+    if (coarse) return rememberLocation(parsed.ip, coarse);
+    if (anyAvailable) return rememberLocation(parsed.ip, '未定位（数据库无匹配）');
+    if (anyError) return rememberLocation(parsed.ip, '未定位（离线 IP 数据库不可用）');
+    warnOnce(`missing:${parsed.family}`, `没有可用的离线 IP 库（GeoCN / GeoLite2-City / IPv${parsed.family} ip2region）；可在「设置 → IP 归属地库」上传。登录通知将显示未定位。`);
+    return rememberLocation(parsed.ip, '未定位（未配置离线 IP 库）');
   };
 }
 

@@ -2042,35 +2042,132 @@ export function SalesOrderEditor({
                       })}
                     </div>
                   )}
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <span className="text-[11px] text-slate-400">数量({row.unit})</span>
-                      <input
-                        type="number"
-                        data-sales-qty={idx}
-                        step="any"
-                        value={row.qty}
-                        onChange={(e) => updateRow(idx, { qty: e.target.value })}
-                        className="w-full h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm font-mono"
-                      />
-                    </div>
-                    <div>
-                      <span className="text-[11px] text-slate-400">单价</span>
-                      <input
-                        type="number"
-                        step="any"
-                        value={row.unitPrice}
-                        onChange={(e) => updateRow(idx, { unitPrice: e.target.value })}
-                        className="w-full h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm font-mono"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <span className="text-[11px] text-slate-400">小计</span>
-                      <div className="h-11 px-2 flex items-center justify-end font-mono font-semibold text-brand-600 bg-white border border-slate-200 rounded-sm">
-                        ¥{fmtMoney((Number(row.qty) || 0) * (Number(row.unitPrice) || 0))}
+                  {/* v2.1.17：紧凑明细卡 — 规格 / 单位 / 数量 / 单价 / 金额（+ 折扣% / 备注），360–430px 不重叠 */}
+                  {(() => {
+                    const q = Number(row.qty) || 0;
+                    const p = Number(row.unitPrice) || 0;
+                    const d = settings.enableLineDiscount ? Number(row.discountPercent || 100) / 100 : 1;
+                    const lineAmt = Math.round(q * p * d * 100) / 100;
+                    const belowPurchase = settings.warnBelowPurchasePrice && user.role === 'ADMIN' && row.purchasePrice != null && row.purchasePrice > 0 && p > 0 && p < row.purchasePrice;
+                    const showRemark = visibleColumns.some((c) => c.key === 'remark');
+                    const showDiscount = Boolean(settings.enableLineDiscount);
+                    const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
+                    return (
+                      <div data-mobile-line-fields className="space-y-1.5">
+                        <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-1.5">
+                          <label className="min-w-0 block">
+                            <span className="block text-[11px] leading-4 text-slate-400">规格</span>
+                            <input
+                              type="text"
+                              value={row.spec}
+                              aria-label={`第 ${idx + 1} 行规格`}
+                              placeholder={isNew ? '输入规格' : '—'}
+                              onChange={(e) => updateRow(idx, { spec: e.target.value })}
+                              className={`${fieldCls} truncate`}
+                            />
+                          </label>
+                          <label className="min-w-0 block">
+                            <span className="block text-[11px] leading-4 text-slate-400">单位</span>
+                            {row.productId && row.unitOptions.length > 1 ? (
+                              <select
+                                aria-label={`第 ${idx + 1} 行单位`}
+                                data-mobile-unit-select={idx}
+                                value={row.unit}
+                                onChange={(e) => {
+                                  const option = row.unitOptions.find((candidate) => candidate.unit === e.target.value);
+                                  if (!option) return;
+                                  updateRow(idx, {
+                                    unit: option.unit,
+                                    unitRate: option.rate,
+                                    unitPrice: String(row.priceFromCustomer ? Math.round(Number(row.baseUnitPrice) * option.rate * 100) / 100 : getSalesUnitPrice(option, row.baseUnitPrice)),
+                                    barcode: option.barcode || row.barcode,
+                                  });
+                                }}
+                                className={`${fieldCls.replace('px-2', 'px-1')} text-center`}
+                              >
+                                {row.unitOptions.map((option) => (
+                                  <option key={`${option.unit}:${option.rate}`} value={option.unit}>{option.unit}{option.rate !== 1 ? `(×${option.rate})` : ''}</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type="text"
+                                aria-label={`第 ${idx + 1} 行单位`}
+                                value={row.unit}
+                                readOnly={Boolean(row.productId)}
+                                placeholder="单位"
+                                onChange={(e) => updateRow(idx, { unit: e.target.value, unitRate: 1 })}
+                                className={`${fieldCls} text-center ${row.productId ? 'bg-slate-50 text-slate-600' : ''}`}
+                              />
+                            )}
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.15fr)] gap-1.5">
+                          <label className="min-w-0 block">
+                            <span className="block text-[11px] leading-4 text-slate-400">数量</span>
+                            <input
+                              type="number"
+                              data-sales-qty={idx}
+                              step="any"
+                              inputMode="decimal"
+                              aria-label={`第 ${idx + 1} 行数量`}
+                              value={row.qty}
+                              onChange={(e) => updateRow(idx, { qty: e.target.value })}
+                              className={`${fieldCls} font-mono text-right`}
+                            />
+                          </label>
+                          <label className="min-w-0 block">
+                            <span className="block text-[11px] leading-4 text-slate-400">单价</span>
+                            <input
+                              type="number"
+                              step="any"
+                              inputMode="decimal"
+                              aria-label={`第 ${idx + 1} 行单价`}
+                              value={row.unitPrice}
+                              onChange={(e) => updateRow(idx, { unitPrice: e.target.value })}
+                              className={`${fieldCls} font-mono text-right ${belowPurchase ? 'text-red-600 font-bold border-red-300' : ''}`}
+                            />
+                          </label>
+                          <div className="min-w-0">
+                            <span className="block text-[11px] leading-4 text-slate-400">金额</span>
+                            <div data-mobile-line-amount className="h-11 px-2 flex items-center justify-end font-mono font-semibold text-brand-600 bg-white border border-slate-200 rounded-sm text-sm overflow-hidden whitespace-nowrap">
+                              ¥{fmtMoney(lineAmt, settings.priceDecimals)}
+                            </div>
+                          </div>
+                        </div>
+                        {belowPurchase && <div className="text-[11px] text-red-500 flex items-center gap-1"><AlertCircle className="w-3 h-3" />低于进货价</div>}
+                        {(showDiscount || showRemark) && (
+                          <div className={`grid gap-1.5 ${showDiscount && showRemark ? 'grid-cols-[5.5rem_minmax(0,1fr)]' : 'grid-cols-1'}`}>
+                            {showDiscount && (
+                              <label className="min-w-0 block">
+                                <span className="block text-[11px] leading-4 text-slate-400">折扣%</span>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  aria-label={`第 ${idx + 1} 行折扣`}
+                                  value={row.discountPercent}
+                                  onChange={(e) => updateRow(idx, { discountPercent: e.target.value })}
+                                  className={`${fieldCls} font-mono text-right`}
+                                />
+                              </label>
+                            )}
+                            {showRemark && (
+                              <label className="min-w-0 block">
+                                <span className="block text-[11px] leading-4 text-slate-400">备注</span>
+                                <input
+                                  type="text"
+                                  aria-label={`第 ${idx + 1} 行备注`}
+                                  value={row.remark}
+                                  onChange={(e) => updateRow(idx, { remark: e.target.value })}
+                                  className={fieldCls}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
                 </div>
               );
             })}

@@ -381,6 +381,8 @@ export function PurchasesView({
   const [supplierId, setSupplierId] = useState('');
   const [orderDate, setOrderDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [rows, setRows] = useState<PurchaseGridRow[]>(() => makeDefaultRows());
+  /** v2.1.17 手机明细卡：显示的空行数（电脑表格预置多行空行，手机只露 1 行，点「添加一行商品」再加） */
+  const [mobileBlankRows, setMobileBlankRows] = useState(1);
   const [paidInput, setPaidInput] = useState('');
   const [accountId, setAccountId] = useState('');
   const [remark, setRemark] = useState('');
@@ -965,10 +967,10 @@ export function PurchasesView({
     return '--';
   }
 
-  function renderEditorCell(col: SalesGridColumnPref, row: PurchaseGridRow, idx: number, lineAmt: number) {
-    if (col.key === 'productName') {
-      return (
-        <td key={col.key} className="p-0 relative">
+  /** 商品名称搜索框 + 候选下拉（电脑表格单元格与 v2.1.17 手机明细卡共用） */
+  function renderPurchaseNameField(row: PurchaseGridRow, idx: number) {
+    return (
+      <>
           <input
             type="text"
             role="combobox"
@@ -1004,7 +1006,7 @@ export function PurchasesView({
           />
           <MobileScanButton compact label={`第 ${idx + 1} 行扫码选商品`} onScan={(code) => { searchProductsForRow(idx, code); }} />
           {activeRowIdx === idx && suggestions.length > 0 && (
-            <div id={`purchase-product-listbox-${idx}`} role="listbox" className="absolute left-0 top-9 z-40 w-[440px] max-h-60 overflow-auto bg-white border border-slate-200 rounded-sm shadow-xl divide-y divide-slate-100">
+            <div id={`purchase-product-listbox-${idx}`} role="listbox" className="absolute left-0 top-9 z-40 w-[440px] max-w-[calc(100vw-2rem)] max-h-60 overflow-auto bg-white border border-slate-200 rounded-sm shadow-xl divide-y divide-slate-100">
               {suggestions.map((prod, suggestionIdx) => {
                 const activeVariants = prod.hasMultiSpec && prod.variants ? prod.variants.filter((v) => !v.isDisabled) : [];
                 const isActiveSuggestion = activeSuggestionIdx === suggestionIdx;
@@ -1067,6 +1069,15 @@ export function PurchasesView({
               })}
             </div>
           )}
+      </>
+    );
+  }
+
+  function renderEditorCell(col: SalesGridColumnPref, row: PurchaseGridRow, idx: number, lineAmt: number) {
+    if (col.key === 'productName') {
+      return (
+        <td key={col.key} className="p-0 relative">
+          {renderPurchaseNameField(row, idx)}
         </td>
       );
     }
@@ -1519,7 +1530,113 @@ export function PurchasesView({
             </label>
           </div>
 
-          <div className="border border-slate-200 rounded-sm overflow-x-auto">
+          {/* v2.1.17 手机网页（<768px）进货开单紧凑明细卡：商品名称 / 规格 / 单位 / 数量 / 进货价 / 金额 / 备注 */}
+          <div className="md:hidden space-y-2.5" data-mobile-purchase-lines>
+            {rows.map((row, idx) => {
+              // 手机上只显示已填写的行 + 前 mobileBlankRows 个空行（电脑表格的预置空行不占屏）
+              if (!row.productName.trim() && rows.slice(0, idx).filter((r) => !r.productName.trim()).length >= mobileBlankRows) return null;
+              const lineAmt = Math.round((Number(row.qty) || 0) * (Number(row.unitPrice) || 0) * 100) / 100;
+              const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
+              const showRemark = visibleColumns.some((c) => c.key === 'remark');
+              return (
+                <div key={row.rowKey} className="min-w-0 border border-slate-200 rounded-lg p-3 bg-slate-50/50 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-400 font-mono shrink-0">{idx + 1}</span>
+                    <div className="relative min-w-0 flex-1 flex items-center bg-white border border-slate-300 rounded-sm">
+                      {renderPurchaseNameField(row, idx)}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]))}
+                      className="min-w-11 min-h-11 shrink-0 inline-flex items-center justify-center text-red-500"
+                      aria-label={`删除第 ${idx + 1} 行商品`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-1.5">
+                    <label className="min-w-0 block">
+                      <span className="block text-[11px] leading-4 text-slate-400">规格</span>
+                      {row.hasMultiSpec ? (
+                        <select
+                          aria-label={`第 ${idx + 1} 行规格`}
+                          value={row.variantId || ''}
+                          onChange={(e) => {
+                            const variant = row.variantOptions.find((v) => v.id === e.target.value);
+                            if (variant) applyVariantToRow(idx, variant);
+                            else updateRow(idx, { variantId: null, spec: '', skuCode: '', barcode: '', unitPrice: '0' });
+                          }}
+                          className={fieldCls}
+                        >
+                          <option value="">-- 选择规格 --</option>
+                          {row.variantOptions.map((variant) => (
+                            <option key={variant.id || variant.specName} value={variant.id || ''} disabled={Boolean(variant.isDisabled && variant.id !== row.variantId)}>
+                              {variant.specName}{variant.isDisabled ? '（已停用）' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input aria-label={`第 ${idx + 1} 行规格`} value={row.spec} placeholder="—" onChange={(e) => updateRow(idx, { spec: e.target.value })} className={`${fieldCls} truncate`} />
+                      )}
+                    </label>
+                    <label className="min-w-0 block">
+                      <span className="block text-[11px] leading-4 text-slate-400">单位</span>
+                      {row.productId && row.unitOptions.length > 1 ? (
+                        <select
+                          aria-label={`第 ${idx + 1} 行进货单位`}
+                          value={row.unit}
+                          onChange={(e) => {
+                            const option = row.unitOptions.find((item) => item.unit === e.target.value);
+                            if (!option) return;
+                            updateRow(idx, { unit: option.unit, unitRate: option.rate, unitPrice: String(getPurchaseUnitPrice(option, row.basePurchasePrice)) });
+                          }}
+                          className={`${fieldCls.replace('px-2', 'px-1')} text-center`}
+                        >
+                          {row.unitOptions.map((option) => <option key={`${option.unit}_${option.rate}`} value={option.unit}>{option.unit}{option.rate !== 1 ? `(×${option.rate})` : ''}</option>)}
+                        </select>
+                      ) : (
+                        <input aria-label={`第 ${idx + 1} 行进货单位`} value={row.unit} readOnly placeholder="—" className={`${fieldCls} text-center bg-slate-50 text-slate-600`} />
+                      )}
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.15fr)] gap-1.5">
+                    <label className="min-w-0 block">
+                      <span className="block text-[11px] leading-4 text-slate-400">数量</span>
+                      <input type="number" step="any" inputMode="decimal" aria-label={`第 ${idx + 1} 行数量`} value={row.qty} onChange={(e) => updateRow(idx, { qty: e.target.value })} className={`${fieldCls} font-mono text-right`} />
+                    </label>
+                    <label className="min-w-0 block">
+                      <span className="block text-[11px] leading-4 text-slate-400">进货价</span>
+                      <input type="number" step="any" inputMode="decimal" aria-label={`第 ${idx + 1} 行进货价`} value={row.unitPrice} onChange={(e) => updateRow(idx, { unitPrice: e.target.value })} className={`${fieldCls} font-mono text-right`} />
+                    </label>
+                    <div className="min-w-0">
+                      <span className="block text-[11px] leading-4 text-slate-400">金额</span>
+                      <div data-mobile-line-amount className="h-11 px-2 flex items-center justify-end font-mono font-semibold text-brand-600 bg-white border border-slate-200 rounded-sm text-sm overflow-hidden whitespace-nowrap">
+                        ¥{fmtMoney(lineAmt)}
+                      </div>
+                    </div>
+                  </div>
+                  {showRemark && (
+                    <label className="min-w-0 block">
+                      <span className="block text-[11px] leading-4 text-slate-400">备注</span>
+                      <input aria-label={`第 ${idx + 1} 行备注`} value={row.remark} onChange={(e) => updateRow(idx, { remark: e.target.value })} className={fieldCls} />
+                    </label>
+                  )}
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                if (rows.filter((r) => !r.productName.trim()).length <= mobileBlankRows) setRows((prev) => [...prev, makeBlankRow(prev.length)]);
+                setMobileBlankRows((n) => n + 1);
+              }}
+              className="w-full py-2 border border-dashed border-brand-500 text-brand-600 rounded-sm text-xs font-medium"
+            >
+              + 添加一行商品
+            </button>
+          </div>
+
+          <div className="hidden md:block border border-slate-200 rounded-sm overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs table-fixed">
               <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
                 <tr className="divide-x divide-slate-300/80">

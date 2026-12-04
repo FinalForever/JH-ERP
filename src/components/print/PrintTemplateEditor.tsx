@@ -1,5 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
+import { EditorNumberInput } from '@/components/print/EditorNumberInput';
 
 
 import { appAlert } from '@/lib/app-dialog';
@@ -808,17 +809,16 @@ export function PrintTemplateEditor({
           {fields.map(([key, label, enabled]) => (
             <label key={key} className="flex items-center gap-1.5 min-w-0">
               <span className="w-4 text-slate-500 shrink-0">{label}</span>
-              <input
-                type="number"
-                step="0.5"
+              <EditorNumberInput
+                key={`${el.id}:${key}`}
                 disabled={!enabled}
-                aria-label={`${label} (mm)`}
+                ariaLabel={`${label} (mm)`}
+                min={key === 'x' || key === 'y' ? 0 : 0.5}
+                max={key === 'x' || key === 'w' ? tpl.widthMm : tpl.heightMm}
                 value={Math.round(Number(el[key]) * 100) / 100}
-                onChange={(ev) => {
-                  const v = Number(ev.target.value);
-                  if (ev.target.value !== '' && Number.isFinite(v)) setSelectedGeometry({ [key]: v });
-                }}
-                className="w-full min-w-0 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono disabled:opacity-40"
+                onCommit={(v) => setSelectedGeometry({ [key]: v })}
+                className="flex-1"
+                inputClassName="w-full"
               />
             </label>
           ))}
@@ -832,7 +832,7 @@ export function PrintTemplateEditor({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#e8edf3] flex flex-col overflow-hidden select-none">
+    <div data-print-template-editor className="fixed inset-0 z-50 bg-[#e8edf3] flex flex-col overflow-hidden select-none">
       {/* 顶部轻量格式栏 */}
       <header className="h-12 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 text-xs shrink-0">
         <div className="flex items-center gap-2">
@@ -1470,20 +1470,28 @@ export function PrintTemplateEditor({
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <label className="space-y-1">
                       <span className="text-[11px] text-slate-500">宽 (mm)</span>
-                      <input
-                        type="number"
+                      <EditorNumberInput
+                        ariaLabel="纸张宽 (mm)"
+                        min={20}
+                        max={1000}
+                        decimals={1}
                         value={tpl.widthMm}
-                        onChange={(e) => setTpl({ ...tpl, widthMm: Number(e.target.value) || 210 })}
-                        className="w-full min-w-0 h-7 px-2 border border-slate-300 rounded-sm text-center font-mono"
+                        onCommit={(v) => setTpl({ ...tpl, widthMm: v })}
+                        className="w-full"
+                        inputClassName="w-full"
                       />
                     </label>
                     <label className="space-y-1">
                       <span className="text-[11px] text-slate-500">高 (mm)</span>
-                      <input
-                        type="number"
+                      <EditorNumberInput
+                        ariaLabel="纸张高 (mm)"
+                        min={20}
+                        max={2000}
+                        decimals={1}
                         value={tpl.heightMm}
-                        onChange={(e) => setTpl({ ...tpl, heightMm: Number(e.target.value) || 139 })}
-                        className="w-full min-w-0 h-7 px-2 border border-slate-300 rounded-sm text-center font-mono"
+                        onCommit={(v) => setTpl({ ...tpl, heightMm: v })}
+                        className="w-full"
+                        inputClassName="w-full"
                       />
                     </label>
                   </div>
@@ -1501,14 +1509,14 @@ export function PrintTemplateEditor({
                     ] as const).map(([key, lbl]) => (
                       <label key={key} className="flex items-center gap-1.5 min-w-0">
                         <span className="w-4 text-slate-500 shrink-0">{lbl}</span>
-                        <input
-                          type="number"
+                        <EditorNumberInput
+                          ariaLabel={`页边距${lbl} (mm)`}
                           min={0}
                           max={150}
-                          step="0.5"
                           value={tpl[key]}
-                          onChange={(e) => setTpl({ ...tpl, [key]: Number(e.target.value) || 0 })}
-                          className="w-full min-w-0 h-7 px-1.5 border border-slate-300 rounded-sm font-mono text-center"
+                          onCommit={(v) => setTpl({ ...tpl, [key]: v })}
+                          className="flex-1"
+                          inputClassName="w-full"
                         />
                       </label>
                     ))}
@@ -1523,40 +1531,40 @@ export function PrintTemplateEditor({
                       <div className="grid grid-cols-2 gap-2">
                         <label className="space-y-1">
                           <span className="text-[11px] text-slate-600">宽 (mm)</span>
-                          <input
-                            type="number"
-                            step="0.5"
+                          <EditorNumberInput
+                            key={`${primarySelected.id}:imgw`}
+                            ariaLabel="图片宽 (mm)"
                             min={4}
                             max={tpl.widthMm}
                             value={primarySelected.w}
-                            onChange={(ev) => {
-                              const nextW = Math.max(4, Number(ev.target.value) || 4);
+                            onCommit={(nextW) => {
                               commitElements(
                                 elements.map((item) =>
                                   item.id === primarySelected.id ? { ...item, w: nextW } : item
                                 )
                               );
                             }}
-                            className="w-full min-w-0 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono"
+                            className="w-full"
+                            inputClassName="w-full"
                           />
                         </label>
                         <label className="space-y-1">
                           <span className="text-[11px] text-slate-600">高 (mm)</span>
-                          <input
-                            type="number"
-                            step="0.5"
+                          <EditorNumberInput
+                            key={`${primarySelected.id}:imgh`}
+                            ariaLabel="图片高 (mm)"
                             min={4}
                             max={tpl.heightMm}
                             value={primarySelected.h}
-                            onChange={(ev) => {
-                              const nextH = Math.max(4, Number(ev.target.value) || 4);
+                            onCommit={(nextH) => {
                               commitElements(
                                 elements.map((item) =>
                                   item.id === primarySelected.id ? { ...item, h: nextH } : item
                                 )
                               );
                             }}
-                            className="w-full min-w-0 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono"
+                            className="w-full"
+                            inputClassName="w-full"
                           />
                         </label>
                       </div>
@@ -1655,20 +1663,18 @@ export function PrintTemplateEditor({
                     </div>
                     <div className="flex items-center justify-between gap-2 bg-slate-50 p-2 rounded-sm border border-slate-200">
                       <label className="text-slate-600 text-[11px] font-medium">选中列宽度 (mm)</label>
-                      <input
-                        type="number"
-                        step="0.5"
+                      <EditorNumberInput
+                        key={`${tableElement.id}:${selectedCol.key}:w`}
+                        ariaLabel="选中列宽度 (mm)"
                         min={6}
                         max={200}
                         value={Number(selectedCol.widthMm || 15)}
-                        onChange={(e) => {
-                          const nextW = Math.max(6, Math.min(200, Number(e.target.value) || 6));
+                        onCommit={(nextW) => {
                           const cols = (tableElement.columns || []).map((c) =>
                             c.key === selectedCol.key ? { ...c, widthMm: nextW } : c
                           );
                           updateTable({ columns: cols });
                         }}
-                        className="w-20 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono"
                       />
                     </div>
                   </div>
@@ -1692,11 +1698,21 @@ export function PrintTemplateEditor({
                             }}
                             className="accent-brand-500"
                           />
-                          <span onClick={() => setSelectedColKey(col.key)} className="truncate flex-1">{col.label}</span><span onClick={() => setSelectedColKey(col.key)} className="text-[10px] font-mono text-slate-400 mr-1">{col.widthMm}mm</span>
-                        </label>
+                          <span onClick={() => setSelectedColKey(col.key)} className="truncate flex-1">{col.label}</span></label>
+                        <EditorNumberInput
+                          key={`${tableElement.id}:${col.key}:listw`}
+                          ariaLabel={`${col.label}列宽 (mm)`}
+                          suffix="mm"
+                          min={6}
+                          max={200}
+                          value={Number(col.widthMm || 15)}
+                          onCommit={(nextW) => updateTable({ columns: (tableElement.columns || []).map((c) => (c.key === col.key ? { ...c, widthMm: nextW } : c)) })}
+                          className="mr-1"
+                          inputClassName="w-11"
+                        />
                         <div className="flex items-center gap-0.5 text-slate-400">
-                          <button type="button" onClick={() => moveColumn(idx, -1)} className="p-0.5 hover:text-brand-600"><ArrowUp className="w-3 h-3" /></button>
-                          <button type="button" onClick={() => moveColumn(idx, 1)} className="p-0.5 hover:text-brand-600"><ArrowDown className="w-3 h-3" /></button>
+                          <button type="button" onClick={() => moveColumn(idx, -1)} title="上移此列（调整列顺序）" aria-label={`${col.label}列上移`} className="p-0.5 hover:text-brand-600"><ArrowUp className="w-3 h-3" /></button>
+                          <button type="button" onClick={() => moveColumn(idx, 1)} title="下移此列（调整列顺序）" aria-label={`${col.label}列下移`} className="p-0.5 hover:text-brand-600"><ArrowDown className="w-3 h-3" /></button>
                         </div>
                       </div>
                     ))}
@@ -1746,15 +1762,14 @@ export function PrintTemplateEditor({
                         return (
                           <div key={key} className={`flex items-center justify-between gap-2 ${disabled ? 'opacity-50' : ''}`}>
                             <span className="text-[11px] text-slate-700 font-medium">{label}</span>
-                            <input
-                              type="number"
-                              step="0.5"
+                            <EditorNumberInput
+                              key={`${tableElement.id}:${key}`}
+                              ariaLabel={label}
                               min={MIN_TABLE_ROW_HEIGHT_MM}
                               max={60}
                               disabled={disabled}
                               value={value}
-                              onChange={(e) => updateTable({ [key]: Math.min(60, Math.max(MIN_TABLE_ROW_HEIGHT_MM, Number(e.target.value) || MIN_TABLE_ROW_HEIGHT_MM)) } as Partial<PrintElement>)}
-                              className="w-20 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono"
+                              onCommit={(v) => updateTable({ [key]: v } as Partial<PrintElement>)}
                             />
                           </div>
                         );
@@ -1785,13 +1800,14 @@ export function PrintTemplateEditor({
                     {isTableRowsFixed(tableElement) && (
                       <div className="flex items-center justify-between gap-2 pl-4 bg-brand-50/50 p-2 rounded-sm border border-brand-100">
                         <span className="text-[11px] text-slate-600">每页行数</span>
-                        <input
-                          type="number"
+                        <EditorNumberInput
+                          key={`${tableElement.id}:fixedRows`}
+                          ariaLabel="每页行数"
+                          integer
                           min={1}
                           max={40}
                           value={tableElement.fixedRows ?? 6}
-                          onChange={(e) => updateTable({ fixedRows: Math.max(1, Number(e.target.value) || 6) })}
-                          className="w-20 h-7 px-1.5 border border-slate-300 rounded-sm bg-white text-center font-mono"
+                          onCommit={(v) => updateTable({ fixedRows: v })}
                         />
                       </div>
                     )}
