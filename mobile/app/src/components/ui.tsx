@@ -118,13 +118,13 @@ export function Tabs<T extends string>({ value, options, onChange, variant = 'pi
 }
 
 /** 摄像头扫码按钮：只在 App 内显示；取消不提示，失败给出原因。 */
-export function ScanButton({ onScan, prompt, label = '扫码', className = 'icon-btn' }: { onScan: (code: string) => void | Promise<void>; prompt?: string; label?: string; className?: string }) {
+export function ScanButton({ onScan, prompt, label = '扫码', className = 'icon-btn', iconOnly, iconSize }: { onScan: (code: string) => void | Promise<void>; prompt?: string; label?: string; className?: string; iconOnly?: boolean; iconSize?: number }) {
   const { toast } = useApp();
   const [busy, setBusy] = useState(false);
   const available = bridge() !== null;
   if (!available) return null;
   return (
-    <button type="button" className={className} aria-label={label} disabled={busy}
+    <button type="button" className={className} aria-label={label} title={iconOnly ? label : undefined} disabled={busy}
       onClick={async () => {
         if (busy) return;
         setBusy(true);
@@ -136,8 +136,9 @@ export function ScanButton({ onScan, prompt, label = '扫码', className = 'icon
           setBusy(false);
         }
       }}>
-      <Icon name="scan" />
-      {className !== 'icon-btn' ? <span>{label}</span> : null}
+      <Icon name="scan" size={iconSize} />
+      {/* iconOnly：文字只作 aria-label / title，不显示（v2.1.20 每行「第 N 行扫码」文字会竖排溢出压住「单位」） */}
+      {className !== 'icon-btn' && !iconOnly ? <span>{label}</span> : null}
     </button>
   );
 }

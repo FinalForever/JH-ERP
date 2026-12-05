@@ -386,10 +386,12 @@ select.we-input { background-image: linear-gradient(45deg, transparent 50%, #647
 .we-name-box { flex: 1; min-width: 0; display: flex; align-items: center; background: #fff; border: 1px solid #cbd5e1; border-radius: 4px; padding-left: 8px; }
 .we-name-box:focus-within { border-color: #00b5c8; }
 .we-name-box input { flex: 1; min-width: 0; height: 44px; border: 0; outline: 0; background: transparent; font-size: 15px; }
-.we-name-box input { padding-right: 8px; }
-/* v2.1.21：明细上方唯一的扫码按钮（每行不再有扫码小图标） */
-.we-scan-main { width: 100%; height: 52px; border-radius: 10px; font-size: 17px; gap: 8px; background: linear-gradient(135deg, #00b5c8, #0095a8); color: #fff; }
-.we-scan-main svg { width: 24px; height: 24px; }
+.we-name-box input { padding-right: 4px; }
+/* v2.1.22：每行搜索框内右侧的扫码按钮（加大；只显示图标，不显示「第 N 行扫码」文字） */
+.we-scan { flex: none; width: 46px; height: 44px; min-width: 44px; margin: 0 2px 0 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-left: 1px solid #e2e8f0; border-radius: 0 4px 4px 0; background: transparent; color: #00a3b5; }
+.we-scan:active { background: rgba(0, 181, 200, .12); }
+.we-scan svg { width: 26px; height: 26px; flex: none; }
+.we-scan span { display: none; }
 .we-del { flex: none; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; color: #ef4444; }
 .we-suggest { background: #fff; border: 1px solid #e2e8f0; border-radius: 4px; max-height: 220px; overflow: auto; }
 .we-suggest-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; font-size: 13px; text-align: left; border-bottom: 1px solid #f1f5f9; }

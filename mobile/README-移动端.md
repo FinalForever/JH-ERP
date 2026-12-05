@@ -69,10 +69,17 @@ mobile/
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。
 - 本地构建：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync android` → `cd android && ./gradlew assembleDebug`（需 JDK 21 与 Android SDK 37），或用 Android Studio 打开 `mobile/android`。
 
+## v2.1.22：每行扫码按钮（加大）
+
+- App 版本 2.1.22（iOS Build 1 / Android Build 1，标签 `ios-v2.1.22-1`、`android-v2.1.22-1`），服务端 2.1.22，最低兼容 App 仍为 2.1.15。
+- 紧凑(网页同款)开单（`app/src/components/WebEntry.tsx` 的 `WebLineRows`，销售 / 改单 / 退货 / 报价 / 进货共用）：撤销 2.1.21 的顶部「扫码添加商品」大按钮，每行商品搜索框（`.we-name-box`）右侧恢复扫码按钮 `.we-scan`，加大为 46×44px 点击区、26px 图标、主题色 `#00a3b5`，左侧细分隔线。`ScanButton` 新增 `iconOnly` / `iconSize`：「第 N 行扫码」只作 `aria-label` / `title`，不显示文字（2.1.20 的可见文字会竖排溢出压住「单位」）。
+- 行为同 2.1.20：点第 N 行扫码 → `byBarcode(该行)` → 填入该行；该行已有商品则替换为扫到的商品并保留数量 / 备注；空行扫码等同在空行输入条码回车（按设置合并同商品）。
+- 已用 Playwright 在 375 / 390px 宽度检查：按钮在搜索框内、不与删除图标 / 「单位」重叠、页面无横向溢出、无可见「第 N 行扫码」文字。真机未测。
+
 ## v2.1.21：扫码按钮、状态栏
 
 - App 版本 2.1.21（iOS Build 1 / Android Build 1，标签 `ios-v2.1.21-1`、`android-v2.1.21-1`），服务端 2.1.21，最低兼容 App 仍为 2.1.15。
-- 紧凑(网页同款)开单：去掉每个商品行的扫码图标，商品区上方一个大「扫码添加商品」按钮（扫到的商品加到空行 / 新行）。
+- 紧凑(网页同款)开单：去掉每个商品行的扫码图标，商品区上方一个大「扫码添加商品」按钮（扫到的商品加到空行 / 新行）。**v2.1.22 已撤销**（用户要的是每行加大的扫码按钮）。
 - 状态栏：所有页面顶栏是浅色，2.1.20 及以前 `capacitor.config.json` 的 `StatusBar.style` 为 `DARK`（浅色文字）导致时间 / 电量看不清；改为 `LIGHT`（深色文字），并由 `app/src/lib/status-bar.ts` 在启动与回到前台（`resume` / `visibilitychange`）时重新设置。
 - 打印仍由服务器生成 PDF（内置清晰字体 JHPrint Sans SC）后交给 AirPrint / Android 打印。
 

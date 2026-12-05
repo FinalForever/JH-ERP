@@ -5,7 +5,7 @@
  * 经典 → 没有 .cl-card；紧凑 → 出现紧凑明细卡（data-line-style="compact"）；页面已挂载时切换偏好立即生效。
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -16,8 +16,8 @@ const root = path.resolve(import.meta.dirname, '..');
 const appSrc = path.join(root, 'mobile/app/src');
 
 type Node = { type: string; props: Record<string, any>; children: Array<Node | string> | null };
-type TestInstance = { props: Record<string, any>; children: Array<TestInstance | string> };
-type Renderer = { root: { findAllByProps: (props: Record<string, unknown>) => TestInstance[] }; toJSON: () => Node | Node[] | null; unmount: () => void };
+type TestInstance = { type: unknown; props: Record<string, any>; children: Array<TestInstance | string>; parent: TestInstance | null; findAll: (pred: (n: TestInstance) => boolean) => TestInstance[] };
+type Renderer = { root: { findAllByProps: (props: Record<string, unknown>) => TestInstance[]; findAll: (pred: (n: TestInstance) => boolean) => TestInstance[] }; toJSON: () => Node | Node[] | null; unmount: () => void };
 type Mod = {
   React: typeof import('react');
   TR: { act: (cb: () => unknown) => Promise<void> | void; create: (el: unknown) => Renderer };
@@ -97,9 +97,13 @@ const order = {
   items: [{ id: 'i1', lineNo: 1, productId: 'p1', productName: '可口可乐 330ml', spec: '330ml', barcode: '690', unit: '瓶', unitRate: 1, qty: 2, unitPrice: 3, discountPercent: 100, amount: 6, remark: null, product: { id: 'p1', name: '可口可乐 330ml', primaryUnit: '瓶', multiUnits: [], stockQty: 10, variants: [] } }],
 };
 
+const SCAN_CODE = '6901234567892';
+const scanProduct = { id: 'p9', name: '扫码测试商品', spec: '500g', barcode: SCAN_CODE, primaryUnit: '袋', multiUnits: [], retailPrice: 12, wholesalePrice: 9.5, purchasePrice: 8, stockQty: 5, hasMultiSpec: false, images: [], variants: [], customerPrice: null };
+
 function ctx(mod: Mod, hash: string) {
   const api = {
-    get: async (url: string) => (url.startsWith('/api/sales/') ? { order } : { items: [], total: 0, totalPages: 1 }),
+    get: async (url: string, query?: Record<string, unknown>) => (url.startsWith('/api/sales/') ? { order }
+      : (url.startsWith('/api/products') && query?.q === SCAN_CODE ? { items: [scanProduct] } : { items: [], total: 0, totalPages: 1 })),
     post: async () => ({}), put: async () => ({}), patch: async () => ({}), del: async () => ({}), delete: async () => ({}), request: async () => ({}),
   };
   return {
@@ -303,4 +307,62 @@ test('v2.1.20 紧凑 = 整页网页同款：空行就绪、行内搜索、网页
   assert.equal(count(c, (n) => n.props?.['data-entry-layout'] === 'web'), 0, '经典（默认）不受影响');
   assert.ok(textOf(c).includes('选择商品'));
   c.unmount();
+});
+
+
+test('v2.1.22 紧凑开单：每行商品搜索框内有加大的扫码按钮（不显示「第 N 行扫码」文字），无顶部大扫码按钮；扫码填入本行', async () => {
+  const mod = await load();
+  const ok = async () => ({ ok: true });
+  if (typeof g.document.querySelector !== 'function') g.document.querySelector = () => null; // place() 选中后聚焦数量框
+  g.erpMobile = { isMobile: true, platform: 'ios', scanBarcode: async () => ({ ok: true, text: SCAN_CODE }), shareFile: ok, printPdf: ok };
+  mod.writeOrderEntryStyle('compact');
+  try {
+    for (const [Page, hash] of [[mod.SalesEditorPage, '#/sales/new'], [mod.PurchaseEditorPage, '#/purchases/new']] as const) {
+      const r = await render(mod, Page, hash);
+      const rowScans = r.root.findAll((n) => typeof n.type === 'string' && n.type === 'button' && String(n.props.className || '').split(' ').includes('we-scan'));
+      const nameInputs = r.root.findAll((n) => n.type === 'input' && n.props['data-we-name'] !== undefined);
+      assert.ok(nameInputs.length >= 1);
+      assert.equal(rowScans.length, nameInputs.length, `${hash}：每行商品搜索框都应有扫码按钮`);
+      rowScans.forEach((btn, i) => {
+        assert.equal(btn.props['aria-label'], `第 ${i + 1} 行扫码`, '行号只作无障碍标签');
+        assert.equal(btn.props.title, `第 ${i + 1} 行扫码`);
+        // 按钮在搜索框容器（.we-name-box）内部
+        let host = btn.parent;
+        while (host && typeof host.type !== 'string') host = host.parent;
+        assert.ok(String(host?.props.className || '').includes('we-name-box'), '扫码按钮应位于商品搜索框内右侧');
+        const svg = btn.findAll((n) => n.type === 'svg');
+        assert.equal(svg.length, 1);
+        assert.ok(Number(svg[0].props.width) >= 26, '扫码图标应加大到 ≥26px');
+      });
+      const t = textOf(r);
+      assert.ok(!/第 ?\d+ ?行扫码/.test(t), `${hash}：不应显示可见的「第 N 行扫码」文字`);
+      assert.ok(!t.includes('扫码添加商品'), `${hash}：顶部大「扫码添加商品」按钮已移除`);
+      assert.equal(count(r, (n) => String(n.props?.className || '').includes('we-scan-main')), 0);
+
+      // 点第 1 行的扫码 → 本行填入扫到的商品
+      await TRact(mod, async () => { await rowScans[0].props.onClick(); });
+      await TRact(mod, async () => { await new Promise((res) => setTimeout(res, 30)); });
+      const first = r.root.findAll((n) => n.type === 'input' && n.props['data-we-name'] !== undefined)[0];
+      assert.equal(first.props.value, '扫码测试商品', `${hash}：扫码后本行应填入商品`);
+      r.unmount();
+    }
+  } finally {
+    delete g.erpMobile;
+    mod.writeOrderEntryStyle('classic');
+  }
+});
+
+async function TRact(mod: Mod, fn: () => Promise<void>) { await mod.TR.act(fn); }
+
+test('v2.1.22 样式：每行扫码按钮点击区 ≥44px、图标 26px、主题色；搜索框不与按钮重叠；无顶部大按钮样式', () => {
+  const css = readFileSync(path.join(root, 'mobile/app/src/styles.css'), 'utf8');
+  const rule = css.match(/\.we-scan \{([^}]*)\}/)?.[1] || '';
+  assert.match(rule, /width: 46px/);
+  assert.match(rule, /height: 44px/);
+  assert.match(rule, /min-width: 44px/);
+  assert.match(rule, /flex: none/, '按钮不被压缩，输入框 flex:1 占剩余宽度，占位文字不会压到按钮上');
+  assert.match(rule, /color: #00a3b5/);
+  assert.match(css, /\.we-scan svg \{[^}]*width: 26px; height: 26px/);
+  assert.match(css, /\.we-scan span \{ display: none; \}/, '即使渲染了文字也不可见');
+  assert.doesNotMatch(css, /we-scan-main/);
 });
