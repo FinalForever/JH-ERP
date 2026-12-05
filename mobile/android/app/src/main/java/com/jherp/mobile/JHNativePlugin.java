@@ -339,6 +339,50 @@ public class JHNativePlugin extends Plugin {
         });
     }
 
+    /** v2.1.19 界面偏好（开单界面样式）保存在 SharedPreferences（commit 同步写入），只接受白名单键与取值。 */
+    private static final String UI_PREF_ORDER_ENTRY_STYLE = "jh.mobile.pref.orderEntryStyle";
+
+    private static boolean isAllowedUiPref(String key, String value) {
+        if (!UI_PREF_ORDER_ENTRY_STYLE.equals(key)) return false;
+        return value == null || "classic".equals(value) || "compact".equals(value);
+    }
+
+    @PluginMethod
+    public void getUiPref(PluginCall call) {
+        requireBundledPage(call, () -> {
+            String key = call.getString("key", "");
+            JSObject result = new JSObject();
+            if (!isAllowedUiPref(key, null)) {
+                result.put("ok", false);
+                result.put("error", "不支持的界面偏好");
+                call.resolve(result);
+                return;
+            }
+            result.put("ok", true);
+            result.put("value", appPrefs().getString(key, ""));
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void setUiPref(PluginCall call) {
+        requireBundledPage(call, () -> {
+            String key = call.getString("key", "");
+            String value = call.getString("value", "");
+            JSObject result = new JSObject();
+            if (value == null || value.isEmpty() || !isAllowedUiPref(key, value)) {
+                result.put("ok", false);
+                result.put("error", "不支持的界面偏好");
+                call.resolve(result);
+                return;
+            }
+            boolean ok = appPrefs().edit().putString(key, value).commit();
+            result.put("ok", ok);
+            result.put("value", value);
+            call.resolve(result);
+        });
+    }
+
     /** BiometricPrompt 指纹 / 人脸验证；设备设置了锁屏时允许回退到 PIN / 图案 / 密码 */
     @PluginMethod
     public void biometricAuthenticate(PluginCall call) {

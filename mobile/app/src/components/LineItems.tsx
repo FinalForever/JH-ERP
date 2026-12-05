@@ -6,7 +6,7 @@ import { ProductPicker, thumbUrl } from './pickers.tsx';
 import { Sheet, ScanButton, StickyBar, Thumb } from './ui.tsx';
 import { Icon } from './Icon.tsx';
 import { money, qty as fmtQty } from '../lib/format.ts';
-import { useOrderEntryStyle, type OrderEntryStyle } from '../lib/app-prefs.ts';
+import { ORDER_ENTRY_STYLE_OPTIONS, useOrderEntryStyle, writeOrderEntryStyle, type OrderEntryStyle } from '../lib/app-prefs.ts';
 
 /**
  * 扫码加商品：与扫码枪回车同一流程（resolveBarcode），多规格父条码弹出规格选择，未找到不建档。
@@ -77,6 +77,18 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
         <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
         <ScanButton className="btn primary" label="扫码添加" onScan={scan.handleCode} prompt="扫描商品条码" />
       </StickyBar>
+      {/* v2.1.19：开单页直接显示并切换当前明细样式（与 设置 → 开单界面样式 同一偏好），一眼可见当前生效的样式 */}
+      {entryStyle ? null : (
+        <div className="entry-style-switch" data-entry-style-switch data-effective-style={style} role="radiogroup" aria-label="明细样式">
+          <span className="sub">明细样式</span>
+          {ORDER_ENTRY_STYLE_OPTIONS.map((option) => (
+            <button type="button" key={option.value} role="radio" aria-checked={style === option.value}
+              className={style === option.value ? 'on' : ''} onClick={() => writeOrderEntryStyle(option.value)}>
+              {option.value === 'compact' ? '紧凑' : option.label}
+            </button>
+          ))}
+        </div>
+      )}
       {style === 'compact' ? lines.map((line, index) => (
         <CompactLineCard key={line.key} line={line} index={index} mode={mode} showDiscount={Boolean(showDiscount)} priceLabel={priceLabel}
           update={(patch) => update(line.key, patch)}

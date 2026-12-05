@@ -46,4 +46,16 @@ if (!/src="\.\/assets\/[^"]+\.js"/.test(html)) {
   process.exit(1);
 }
 const version = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).version;
+// v2.1.19：构建标识必须与根版本一致（Gradle / CI 依此确认 App 内打包的是本次新构建的界面）
+const buildInfoPath = path.join(mobileDir, 'www/erp/build-info.json');
+if (!existsSync(buildInfoPath)) {
+  console.error('构建产物缺少 mobile/www/erp/build-info.json');
+  process.exit(1);
+}
+const buildInfo = JSON.parse(readFileSync(buildInfoPath, 'utf8'));
+if (buildInfo.version !== version) {
+  console.error(`build-info.json 版本 ${buildInfo.version} 与 package.json ${version} 不一致`);
+  process.exit(1);
+}
+console.log(`界面构建标识：${buildInfo.version} · ${buildInfo.commit} · ${buildInfo.builtAt}`);
 console.log(`\n已生成 App 内置移动端界面：mobile/www/erp（JH-ERP ${version}）`);

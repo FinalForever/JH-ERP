@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.18）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.19）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1279,3 +1279,14 @@
 * **验证**：PGlite（`@electric-sql/pglite-socket`，PG17 兼容）+ `prisma db push` + seed + 超管 setup + 新建非 public 账套「恒昌」，curl 实测 GET/POST 上传/URL 下载/PUT/DELETE、账套会话 403、登录 IP 归属地随顺序/删除热更新；Playwright 打开超管台验证页面各区与 UI 上传；App SPA 构建产物中切换样式后开单显示紧凑卡。
 
 * **App 开单样式与 iOS 图标补充修复（2026-12-05）**：`app-prefs.ts` 检测 localStorage 写入后读回仍为旧值的静默失败，当前运行以进程内新选择为准，并由 storage 事件同步跨标签变化；测试同时覆盖新开单、改单、进货路由和静默 no-op 存储。用户提供图标顶部文字去除后按 1024×1024 写入 `mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png`。定向回归 8/8 通过；本机全量移动测试因 Sandbox 未安装 `mobile/node_modules` 中的 Capacitor 依赖而 90/92（两项 ENOENT），由 iOS PR CI 在分别执行根目录与移动端 `npm ci` 后运行全量移动测试、路由测试和 macOS Xcode Archive/unsigned IPA artifact；未提交测试数据、测试报告或构建产物。
+
+## v2.1.19 针式打印清晰度修复 + 打印字体/加粗 + App 开单样式原生持久化与内置界面校验（2026-12-05）
+
+* **基线与分支**：`release/2.1.19` 自 `main` `52a1be4`（含用户 PR #7/#8/#9：iOS IPA artifact、构建号校验、存储静默失败回退、图标）切出，PR 合并回 `main`（merge commit）。标签 `v2.1.19`、`ios-v2.1.19-1`、`android-v2.1.19-1`（v2.1.18 未打标签，被本版取代）。全端 2.1.19（Android `versionCode` 2011901，Xcode `CURRENT_PROJECT_VERSION` 回到 1）；`MOBILE_APP_MIN_VERSION` 仍 2.1.15。
+* **打印掉点根因**：打印快照含半透明绘制——`PrintRenderer` 表头 `backgroundColor: rgba(248,250,252,0.72)`、印章 `opacity: 0.85`、预览卡片 `shadow-sm`（半透明阴影，PDF 路由里快照样式排在 `PRINT_LAYOUT_CSS` 之后会覆盖 `box-shadow:none`）——且 iframe / Electron / PDF 文档都设 `print-color-adjust: exact`、Electron `printBackground: true`。Windows Chrome/Electron 对 GDI 针式驱动输出时 PDFium 无法表达透明度，把含透明度区域（表格几乎覆盖整页）拍平成灰阶位图，驱动半色调抖动 → 字形掉点、像高速草稿、驱动按图形模式快速出纸。线条/边框默认 `#111827` / `#111` 也是非纯黑。证据：Linux headless Chromium 用 v2.1.18 代码生成的打印 PDF 含 ExtGState `/ca .7216`，修复后无透明度；两版均 0 张图片、字体嵌入、pdftotext 可提取（文字本身是矢量，问题在透明度触发的光栅化）。
+* **改动**：`src/lib/print-layout.ts` 新增 `PRINT_CRISP_CSS`（`#erp-print-area` 前缀覆盖快照逐元素 !important：纯黑文字/边框、opacity 1、无 filter/transform/阴影/背景、`print-color-adjust: economy`、`-webkit-font-smoothing: none`）、`PRINT_FONT_OPTIONS` / `resolvePrintFontFamily`（宋体 / 黑体 / 微软雅黑 / 模板）、`buildBrowserPrintDocument`。`PrintOrderModal` 用它生成 iframe 文档，底部「打印字体 / 字体加粗」（localStorage `jh-erp.print.font` / `jh-erp.print.bold`），通过 `PrintRenderer` 新 props `fontFamilyOverride` / `boldOverride` 渲染（测量行高同字体）。`PrintRenderer` 去掉 rgba 表头底色与印章透明度，默认线色 `#000`。`desktop/main.js` 内联同一 CSS 且 `printBackground: false`；`/api/export/pdf` 末尾追加 `PRINT_CRISP_CSS`；`globals.css` `@media print` 同步。测试 `tests/v2.1.19-print-crisp.test.ts`；`mobile/tests/v2.1.14-features.test.mjs` 断言改为 `buildBrowserPrintDocument`。
+* **App 开单样式（真机无效）调查**：下载 PR CI 的 Android v2.1.18-1 APK 与 iOS v2.1.18-2 IPA，二者内置 `public/erp/assets/index-ByR8Vs5b.js` 相同，含 `orderEntryStyle` / `cl-card` / `data-line-style`；用该 APK 资源在 Chromium 手机触控模拟（390×844、hasTouch）走 首页「销售开单」→ 我的 → 设置 → 点「紧凑」→ 开单 → 选商品，紧凑卡正常显示。即 CI 产物与 JS 逻辑无误；无法在沙盒复现真机行为。剩余真机差异点与对策：① 本地 Xcode / Gradle 构建不跑 `build:mobile-ui` 和 `cap sync`，`ios/App/App/public`、`android/app/src/main/assets/public` 不入库，极易打包旧界面 → 新增构建标识 + Gradle 校验 + 设置页版本比对；② iOS WKWebView localStorage 异步落盘，切换后很快退出 App 可能丢失 → 偏好写入原生 UserDefaults / SharedPreferences（`JHNative.getUiPref/setUiPref`，白名单），启动 `hydrateOrderEntryStyleFromNative()` 以原生为准；③ 用户难以确认当前样式 → 开单页明细上方「明细样式 经典/紧凑」当场切换（`data-entry-style-switch`），设置页「当前生效：… · 保存位置」。
+* **构建标识**：`mobile/app/vite.config.ts` 生成 `{version, commit(GITHUB_SHA 前 12 位或 git), builtAt, builtAtMs}`，写 `www/erp/build-info.json` 并 define `__JH_UI_BUILD__`（`mobile/app/src/lib/ui-build.ts`）；`build-mobile-ui.mjs` 校验版本；`mobile/android/app/build.gradle` `verifyBundledMobileUi`（`preBuild` 依赖，`-PjhSkipUiCheck=true` 可跳过）；`android.yml` / `ios.yml` 校验 APK / IPA 中 build-info 版本与提交、以及 `data-entry-style-switch` 标记。注意：沙盒里 `Date.prototype.toISOString` 被改写为本地格式，故 Gradle 用 `builtAtMs`。
+* **已知**：开单页跳到设置再返回会重新挂载编辑器，未保存的新单明细丢失（既有行为，未改）。
+* **验证**：根目录 tsx 测试 95 个文件 426/426 通过；`mobile/tests` 102/102；`npm run typecheck` 通过；改动文件 eslint 通过（全量 `npm run lint` 在沙盒 120s 内跑不完）；`build:mobile-ui` 通过；headless Chromium 生成 241×139.7mm 打印 PDF（修复前后对比见上）；APK/IPA 资源检查与手机触控模拟。真机打印与真机 App 需用户验收。
+

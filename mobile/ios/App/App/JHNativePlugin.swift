@@ -39,7 +39,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "biometricStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "biometricAuthenticate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getBiometricLock", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setBiometricLock", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "setBiometricLock", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getUiPref", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setUiPref", returnType: CAPPluginReturnPromise)
     ]
     private var isServerSettingsPageInstance = false
 
@@ -253,6 +255,35 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             let status = Self.biometricStatusPayload()
             call.resolve(["ok": true, "enabled": status["enabled"] ?? false, "graceSeconds": status["graceSeconds"] ?? Self.defaultBiometricGraceSeconds])
+        }
+    }
+
+    /// v2.1.19 界面偏好（开单界面样式）保存在 UserDefaults：WKWebView localStorage 异步落盘，
+    /// 切换后很快退出 App 可能丢失；UserDefaults 由原生同步保存。只接受白名单键与取值。
+    private static let uiPrefAllowed: [String: Set<String>] = [
+        "jh.mobile.pref.orderEntryStyle": ["classic", "compact"]
+    ]
+
+    @objc func getUiPref(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            guard let key = call.getString("key"), Self.uiPrefAllowed[key] != nil else {
+                call.resolve(["ok": false, "error": "不支持的界面偏好"])
+                return
+            }
+            let value = UserDefaults.standard.string(forKey: key) ?? ""
+            call.resolve(["ok": true, "value": value])
+        }
+    }
+
+    @objc func setUiPref(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            guard let key = call.getString("key"), let allowed = Self.uiPrefAllowed[key],
+                  let value = call.getString("value"), allowed.contains(value) else {
+                call.resolve(["ok": false, "error": "不支持的界面偏好"])
+                return
+            }
+            UserDefaults.standard.set(value, forKey: key)
+            call.resolve(["ok": UserDefaults.standard.string(forKey: key) == value, "value": value])
         }
     }
 

@@ -307,6 +307,22 @@ body.jh-column-resize-cursor * {
   }
   .erp-print-sheet:not(:last-child) { page-break-after: always !important; break-after: page !important; }
   .tractor-holes-deco { display: none !important; }
+  /* v2.1.19：针式打印纯黑矢量输出（与 src/lib/print-layout.ts PRINT_CRISP_CSS 一致） */
+  #erp-print-area, #erp-print-area * {
+    color: #000 !important;
+    opacity: 1 !important;
+    filter: none !important;
+    text-shadow: none !important;
+    box-shadow: none !important;
+    transform: none !important;
+    -webkit-print-color-adjust: economy !important;
+    print-color-adjust: economy !important;
+  }
+  #erp-print-area *:not(img) {
+    border-color: #000 !important;
+    background-color: transparent !important;
+    background-image: none !important;
+  }
 }
 
 /* v2.1.17：打印模板编辑器隐藏原生数字上下箭头（数字统一用 EditorNumberInput：草稿 + ✓ 确认） */

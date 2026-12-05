@@ -69,6 +69,14 @@ mobile/
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。
 - 本地构建：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync android` → `cd android && ./gradlew assembleDebug`（需 JDK 21 与 Android SDK 37），或用 Android Studio 打开 `mobile/android`。
 
+## v2.1.19：开单样式当场切换 + 原生持久化 + 内置界面构建校验
+
+- App 版本 2.1.19（iOS Build 1 / Android Build 1，`versionCode` 2011901，标签 `ios-v2.1.19-1`、`android-v2.1.19-1`），服务端 2.1.19，最低兼容 App 仍为 2.1.15。
+- 开单 / 改单 / 进货页明细上方新增「明细样式 经典 / 紧凑」切换（与设置里是同一个偏好），当前生效样式一目了然；「设置 → 开单界面样式」下显示「当前生效：… · 保存位置」。
+- 偏好同时写入原生本机存储（iOS UserDefaults / Android SharedPreferences，`JHNative.getUiPref / setUiPref`，仅白名单键 `jh.mobile.pref.orderEntryStyle` = classic / compact），App 启动时以原生值为准并回写 localStorage；老版本只存在 localStorage 的值会自动迁移。原因：iOS WKWebView 的 localStorage 由 WebKit 异步落盘，切换后很快划掉 App 可能丢失。
+- 内置界面构建标识：Vite 构建写入 `www/erp/build-info.json`（版本 / 提交 / 构建时间）并注入 JS；「设置」底部显示「界面构建」，与 App 版本不一致时红字提示打包了旧界面。Android `verifyBundledMobileUi`（`preBuild` 依赖）校验 `assets/public/erp/build-info.json` 的版本 = versionName 且晚于 `mobile/app/src` 所有文件（紧急可 `-PjhSkipUiCheck=true`）。`android.yml` / `ios.yml` 在 APK / IPA 中校验 build-info 的版本与提交（`GITHUB_SHA` 前 12 位）及开单样式切换标记。
+- **本地构建顺序（必须）**：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync ios|android` → Xcode / Gradle。`mobile/www/erp`、`ios/App/App/public`、`android/app/src/main/assets/public` 均不入库，跳过前两步会把上次同步的旧界面打进 App。
+
 ## v2.1.18：开单界面样式切换修复
 
 - App 版本 2.1.18（iOS Build 1 / Android Build 1，标签 `ios-v2.1.18-1`、`android-v2.1.18-1`），服务端 2.1.18，最低兼容 App 仍为 2.1.15。
