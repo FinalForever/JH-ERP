@@ -1,11 +1,33 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
 const mobileDir = path.resolve(appDir, '..');
 const rootDir = path.resolve(mobileDir, '..');
+
+/**
+ * v2.1.19 内置界面构建标识：版本 + 提交 + 构建时间。写入 JS（设置 → 关于 显示）与 www/erp/build-info.json
+ * （Gradle / CI 校验 App 内打包的界面是本次新构建的，而不是上次 cap sync 遗留的旧产物）。
+ */
+function gitCommit(): string {
+  const fromEnv = process.env.JH_UI_COMMIT || process.env.GITHUB_SHA || '';
+  if (fromEnv) return fromEnv.slice(0, 12);
+  try {
+    return execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: rootDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+const uiBuild = {
+  version: String(JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).version),
+  commit: gitCommit(),
+  builtAt: new Date().toISOString(),
+  builtAtMs: Date.now(),
+};
 
 /**
  * 嘉恒进销存 App 内置移动端界面（React SPA）。
@@ -16,7 +38,15 @@ const rootDir = path.resolve(mobileDir, '..');
 export default defineConfig({
   root: appDir,
   base: './',
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'jh-ui-build-info',
+      generateBundle() {
+        this.emitFile({ type: 'asset', fileName: 'build-info.json', source: `${JSON.stringify(uiBuild, null, 2)}\n` });
+      },
+    },
+  ],
   resolve: {
     alias: [
       { find: /^next\/image$/, replacement: path.join(appDir, 'src/shims/next-image.tsx') },
@@ -31,6 +61,7 @@ export default defineConfig({
   },
   define: {
     'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'production'),
+    __JH_UI_BUILD__: JSON.stringify(uiBuild),
   },
   // 不读取仓库根目录的 postcss.config.js（Tailwind 只用于电脑版）
   css: { postcss: { plugins: [] } },

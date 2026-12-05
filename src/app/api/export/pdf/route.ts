@@ -11,7 +11,7 @@ import { isSafeUploadFilename, readUploadedFile } from '@/lib/upload';
 import { requirePermission } from '@/lib/permissions';
 import { buildPdfCsp, sanitizePdfHtml, sanitizePdfStyleSheet } from '@/lib/pdf-sanitize';
 import { createCspNonce } from '@/lib/csp-policy';
-import { PRINT_LAYOUT_CSS, pdfPageCss, printSheetSizeCss } from '@/lib/print-layout';
+import { PRINT_CRISP_CSS, PRINT_LAYOUT_CSS, pdfPageCss, printSheetSizeCss } from '@/lib/print-layout';
 
 const execFileAsync = promisify(execFile);
 
@@ -136,6 +136,7 @@ export async function POST(req: NextRequest) {
     ${PRINT_LAYOUT_CSS}
     ${safeStyleCss}
     ${printSheetSizeCss(widthMm, heightMm)}
+    ${PRINT_CRISP_CSS}
   </style>
 </head>
 <body>${safeHtml}</body>

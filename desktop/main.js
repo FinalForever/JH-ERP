@@ -229,6 +229,16 @@ function printSheetSizeCss(widthMm, heightMm) {
   return `.erp-print-sheet { width: ${w} !important; height: ${h} !important; min-height: ${h} !important; max-height: ${h} !important; transform: none !important; } #erp-print-area { transform: none !important; }`;
 }
 
+// v2.1.19：针式打印清晰输出（与 src/lib/print-layout.ts PRINT_CRISP_CSS 保持一致）。
+// 半透明（表头 rgba 底色 / 印章 opacity / 阴影）会让 Windows 打印管线把整片区域拍平成灰阶位图，
+// 针式驱动再半色调抖动 → 字形掉点、像高速草稿；这里强制纯黑、无透明、无背景、无变换，文字保持矢量。
+const PRINT_CRISP_CSS = `
+html, body { background: #fff !important; color: #000 !important; }
+#erp-print-area, #erp-print-area * { color: #000 !important; opacity: 1 !important; filter: none !important; backdrop-filter: none !important; mix-blend-mode: normal !important; text-shadow: none !important; box-shadow: none !important; transform: none !important; will-change: auto !important; -webkit-print-color-adjust: economy !important; print-color-adjust: economy !important; -webkit-font-smoothing: none !important; font-smooth: never !important; text-rendering: geometricPrecision !important; }
+#erp-print-area *:not(img) { border-color: #000 !important; background-color: transparent !important; background-image: none !important; }
+#erp-print-area { background: transparent !important; }
+`;
+
 /**
  * 专用针式/A4 精确毫米打印引擎：
  * 使用隐藏离屏窗口加载纯单据 HTML，并以微米 (mm * 1000) + landscape:false 直发 Windows 打印驱动，
@@ -274,14 +284,15 @@ ipcMain.handle('print-html', async (event, payload) => {
   <meta charset="UTF-8" />
   <style>
     ${safeStyleCss}
-    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: "Microsoft YaHei", "SimSun", sans-serif; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: "SimSun", "Microsoft YaHei", sans-serif; }
     @page { margin: 0; }
     .tractor-holes-deco { display: none !important; }
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
     .erp-print-sheet { position: relative !important; display: block !important; overflow: hidden !important; box-shadow: none !important; border: none !important; margin: 0 !important; page-break-after: auto !important; break-after: auto !important; page-break-inside: avoid !important; break-inside: avoid !important; }
     .erp-print-sheet:not(:last-child) { page-break-after: always !important; break-after: page !important; }
     ${printSheetSizeCss(safeWidth, safeHeight)}
+    ${PRINT_CRISP_CSS}
   </style>
 </head>
 <body>${html}</body>
@@ -295,7 +306,8 @@ ipcMain.handle('print-html', async (event, payload) => {
       printWin.webContents.print(
         {
           silent: Boolean(silent),
-          printBackground: true,
+          // v2.1.19：不打印背景（背景/半透明填充会触发位图化），文字以矢量字形直发驱动
+          printBackground: false,
           deviceName: deviceName || undefined,
           copies: safeCopies,
           landscape: Boolean(landscape),

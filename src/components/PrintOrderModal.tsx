@@ -17,7 +17,15 @@ import { copyElementPngToClipboard, renderElementToHdPngDataUrl, saveElementPngT
 import { exportOrderSheetsToPdf } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
-import { PRINT_LAYOUT_CSS, printSheetSizeCss } from '@/lib/print-layout';
+import {
+  PRINT_BOLD_STORAGE_KEY,
+  buildBrowserPrintDocument,
+  PRINT_FONT_OPTIONS,
+  PRINT_FONT_STORAGE_KEY,
+  PrintFontKey,
+  normalizePrintFontKey,
+  resolvePrintFontFamily,
+} from '@/lib/print-layout';
 import { PaperPrinterMappings, resolvePrinterForTemplate } from '@/lib/printer-routing';
 import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
 
@@ -108,6 +116,22 @@ export function PrintOrderModal({
   const [copies, setCopies] = useState<number>(1);
   const [landscape, setLandscape] = useState<boolean>(false); // 针式二等分严格默认 false（不旋转 90°）
   const [printing, setPrinting] = useState(false);
+  // v2.1.19：针式打印字体 / 加粗（按本机浏览器保存；默认模板字体 + 不加粗，输出始终纯黑矢量文字）
+  const [printFont, setPrintFont] = useState<PrintFontKey>(() => {
+    try { return normalizePrintFontKey(typeof window !== 'undefined' ? window.localStorage.getItem(PRINT_FONT_STORAGE_KEY) : null); } catch { return 'template'; }
+  });
+  const [printBold, setPrintBold] = useState<boolean>(() => {
+    try { return typeof window !== 'undefined' && window.localStorage.getItem(PRINT_BOLD_STORAGE_KEY) === '1'; } catch { return false; }
+  });
+  const printFontFamily = resolvePrintFontFamily(printFont);
+  function changePrintFont(next: PrintFontKey) {
+    setPrintFont(next);
+    try { window.localStorage.setItem(PRINT_FONT_STORAGE_KEY, next); } catch { /* 存储不可用时仅本次生效 */ }
+  }
+  function changePrintBold(next: boolean) {
+    setPrintBold(next);
+    try { window.localStorage.setItem(PRINT_BOLD_STORAGE_KEY, next ? '1' : '0'); } catch { /* 存储不可用时仅本次生效 */ }
+  }
   const [copyingImg, setCopyingImg] = useState(false);
   const [savingImg, setSavingImg] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -310,15 +334,7 @@ export function PrintOrderModal({
       const doc = iframe.contentDocument || iframe.contentWindow?.document;
       if (doc) {
         doc.open();
-        doc.write(`<!DOCTYPE html><html><head><meta charset="utf-8" /><style${getDocumentCspNonceAttribute()}>
-          ${exportSnapshot.styleCss}
-          * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-          html, body { margin: 0; padding: 0; background: #fff; font-family: "Microsoft YaHei", "SimSun", sans-serif; }
-          @page { margin: 0; }
-          .tractor-holes-deco { display: none !important; }
-          ${PRINT_LAYOUT_CSS}
-          ${printSheetSizeCss(activeTemplate.widthMm, activeTemplate.heightMm)}
-        </style></head><body>${sheetHtml}</body></html>`);
+        doc.write(buildBrowserPrintDocument({ styleCss: exportSnapshot.styleCss, html: sheetHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute() }));
         doc.close();
         setTimeout(async () => {
           iframe.contentWindow?.focus();
@@ -509,6 +525,8 @@ export function PrintOrderModal({
               context={renderContext}
               showTractorHoles={!isShareMode}
               mode={isShareMode ? 'image' : 'print'}
+              fontFamilyOverride={isShareMode ? null : printFontFamily}
+              boldOverride={isShareMode ? false : printBold}
             />
           </div>
           {/* 物理打印专用离屏容器：针式连续纸自动套用 80 列物理边距补偿（左2/右42），A4 保持原值 */}
@@ -519,6 +537,8 @@ export function PrintOrderModal({
               context={renderContext}
               showTractorHoles={false}
               mode="hardware_print"
+              fontFamilyOverride={printFontFamily}
+              boldOverride={printBold}
             />
           </CspStyled>
           {/* 分享与导出 PDF 专用离屏居中容器：左右对称边距、无定位孔、白底居中 */}
@@ -571,6 +591,24 @@ export function PrintOrderModal({
                   浏览器打印（安装 Windows 客户端后可直选针式打印机静默打印）
                 </span>
               )}
+            </div>
+
+            <div className="flex items-center gap-2" data-print-font-settings>
+              <span className="text-slate-600">打印字体：</span>
+              <select
+                value={printFont}
+                onChange={(e) => changePrintFont(normalizePrintFontKey(e.target.value))}
+                data-print-font-select
+                className="h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+              >
+                {PRINT_FONT_OPTIONS.map((o) => (
+                  <option key={o.key} value={o.key}>{o.label}</option>
+                ))}
+              </select>
+              <label className="flex items-center gap-1 text-slate-600 cursor-pointer select-none">
+                <input type="checkbox" checked={printBold} onChange={(e) => changePrintBold(e.target.checked)} data-print-bold-toggle />
+                字体加粗
+              </label>
             </div>
 
             <div className="flex items-center gap-2">

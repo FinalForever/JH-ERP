@@ -17,8 +17,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // 版本与 iOS / 服务端 / Windows 客户端统一（见 mobile/package.json）；CI 以标签 android-v<版本>-<构建号> 覆盖 versionCode
-        versionCode((project.findProperty('jhVersionCode') ?: '2011801') as Integer)
-        versionName "2.1.18"
+        versionCode((project.findProperty('jhVersionCode') ?: '2011901') as Integer)
+        versionName "2.1.19"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -63,6 +63,44 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+
+// v2.1.19：保证 APK 内打包的是本次新构建的 App 内置界面（mobile/www/erp → cap sync → assets/public/erp）。
+// Gradle / Android Studio 本身不会运行 build:mobile-ui，也不会 cap sync；assets/public 被 gitignore，
+// 本地构建很容易把上次同步的旧界面打进 APK（例如设置有新选项、开单页却不生效）。
+// 校验：build-info.json 存在、版本等于 versionName、且构建时间晚于 mobile/app/src 下所有源码的修改时间。
+// 紧急情况下可用 -PjhSkipUiCheck=true 跳过。
+def jhBundledUiInfo = file('src/main/assets/public/erp/build-info.json')
+def jhMobileUiSrc = file('../../app/src')
+def jhExpectedUiVersion = android.defaultConfig.versionName
+def jhSkipUiCheck = project.findProperty('jhSkipUiCheck') == 'true'
+tasks.register('verifyBundledMobileUi') {
+    group = 'verification'
+    description = '校验 assets/public/erp 为本次新构建的 App 内置界面'
+    doLast {
+        if (jhSkipUiCheck) {
+            logger.warn('⚠️ 已跳过 App 内置界面校验（-PjhSkipUiCheck=true）')
+            return
+        }
+        def fix = '请在仓库根目录执行 npm run build:mobile-ui，然后 cd mobile && npx cap sync android 后再构建'
+        if (!jhBundledUiInfo.exists()) {
+            throw new GradleException("缺少 App 内置界面构建标识 ${jhBundledUiInfo}。${fix}")
+        }
+        def info = new groovy.json.JsonSlurper().parse(jhBundledUiInfo)
+        if (info.version != jhExpectedUiVersion) {
+            throw new GradleException("App 内置界面版本 ${info.version} 与 versionName ${jhExpectedUiVersion} 不一致（打包的是旧界面）。${fix}")
+        }
+        if (jhMobileUiSrc.isDirectory() && info.builtAtMs) {
+            def builtAt = (info.builtAtMs as Number).longValue()
+            def newer = []
+            jhMobileUiSrc.eachFileRecurse(groovy.io.FileType.FILES) { f -> if (f.lastModified() > builtAt + 2000) newer << f }
+            if (!newer.isEmpty()) {
+                throw new GradleException("mobile/app/src 有 ${newer.size()} 个文件比内置界面构建（${info.builtAt}）更新，例如 ${newer[0].name}。${fix}")
+            }
+        }
+        logger.lifecycle("App 内置界面：${info.version} · ${info.commit} · ${info.builtAt}")
+    }
+}
+tasks.named('preBuild') { dependsOn 'verifyBundledMobileUi' }
 
 try {
     def servicesJSON = file('google-services.json')

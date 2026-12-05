@@ -567,6 +567,14 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
 * **App 生物识别解锁**：需安装 App v2.1.16（iOS 未签名 IPA 需自行签名；Android APK 使用仓库固定签名密钥，可直接覆盖安装 2.1.15-2）。在 App「我的 → 设置 → 安全」开启，仅对本机生效；服务器无需任何配置。
 * **手机网页**：设置页标签条横向滑动、开单页底部改为单行紧凑操作条、列表页工具栏横向排列且分页随列表滚动、销售单详情标题不再与单据编号重叠。刷新网页（微信内可下拉刷新或重新打开链接）即生效。
 
+## 二十四、v2.1.19 针式打印清晰度修复、打印字体 / 加粗、App 开单样式持久化与内置界面校验
+
+* **升级**：`git pull` 后 `docker compose up -d --build`。无数据库 schema、环境变量变化。Windows 客户端建议同步升级到 2.1.19（直打路径同样修复）。App 最低兼容版本仍为 2.1.15，建议安装 App 2.1.19。
+* **针式打印（二等分 241×139.7mm）**：v2.1.19 起打印输出为纯黑矢量文字，无透明度 / 背景 / 阴影 / 缩放变换。打印窗口底部可选「打印字体」（默认模板字体 / 宋体 / 黑体 / 微软雅黑）与「字体加粗」，保存在本机浏览器。
+* **Chrome 打印对话框**：「更多设置」里「背景图形」不勾选；**不要**勾选「以图片形式打印」；缩放「默认」；页边距「无」或「默认」均可（单据自带边距）。
+* **Windows 打印机首选项（针式驱动）**：打印质量 / 模式选「高质量」或「正常速度」，不要选「草稿 / 高速」；分辨率选 360×180 或 360×360 dpi；若驱动有「图形模式 / 文本模式」，保持默认图形模式即可（文字已是矢量，驱动按设定分辨率光栅化）；纸张 241×140mm 纵向。
+* **App 本地构建**：Xcode / Gradle 不会自动打包新界面，必须先在仓库根目录 `npm run build:mobile-ui`，再 `cd mobile && npx cap sync ios`（或 `android`）。Android Gradle 会在 `preBuild` 校验内置界面版本与新鲜度，不通过则构建失败；iOS 可在 App「设置」底部「界面构建」核对版本，与 App 版本不一致会红字提示。
+
 ## 二十三、v2.1.18 IP 归属地库改由超级管理员管理（含 ip2region .xdb 替换）、App 开单样式修复
 
 * **升级**：`git pull` 后 `docker compose up -d --build`。无数据库 schema、环境变量变化；已上传到 `./uploads/.system/geoip/` 的库与查询顺序保留。App 最低兼容版本仍为 2.1.15；开单样式修复需安装 App 2.1.18（Android APK 可直接覆盖安装）。
@@ -577,6 +585,7 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
   * ip2region：`https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb`、`.../ip2region_v6.xdb`
 * **ip2region**：网页上传/下载的 `ip2region_v4.xdb` / `ip2region_v6.xdb` 优先，删除后回落到 `./geoip`（`IP2REGION_DB_DIR`）中的文件。
 * **反向代理**：应用本身已放行 210MB 请求体（`experimental.proxyClientMaxBodySize`，已实测 9MB / 11MB / 36MB 上传）；Nginx / OpenResty 默认 `client_max_body_size 1m`，网页上传前请在站点配置加 `client_max_body_size 200m;` 并重载，否则页面会提示 HTTP 413。也可直接用「从网址下载」（不经过反向代理）。
+
 
 ## 二十二、v2.1.17 编辑器数字输入、手机开单明细卡、App 开单样式与 IP 归属地库网页上传
 

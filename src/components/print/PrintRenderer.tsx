@@ -107,10 +107,14 @@ interface PrintRendererProps {
   scale?: number;
   /** print: 严格按针打硬件边距输出；image: 微信导图专用，自动左右对称居中且隐藏定位孔 */
   mode?: 'print' | 'hardware_print' | 'image';
+  /** v2.1.19：打印字体覆盖（null = 模板字体） */
+  fontFamilyOverride?: string | null;
+  /** v2.1.19：字体加粗（针式打印笔画更饱满） */
+  boldOverride?: boolean;
 }
 
 export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
-  function PrintRenderer({ template: rawTemplate, context, showTractorHoles = false, scale = 1, mode = 'print' }, ref) {
+  function PrintRenderer({ template: rawTemplate, context, showTractorHoles = false, scale = 1, mode = 'print', fontFamilyOverride = null, boldOverride = false }, ref) {
     // 针式连续纸按精确页高渲染（旧模板的 140 / 280 / 93 校正为 139.7 / 279.4 / 93.1），避免多页连续打印累计错位
     const template = withExactPaperSize(rawTemplate);
     const rawTableEl = (template.layoutJson?.elements || []).find((e) => e.type === 'table') || null;
@@ -232,13 +236,13 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
       };
 
       if (el.type === 'rect') {
-        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, border: `${el.borderWidth || 1}px solid ${el.color || '#111827'}` }} />;
+        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, border: `${el.borderWidth || 1}px solid ${el.color || '#000000'}` }} />;
       }
       if (el.type === 'line_h') {
-        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, borderTop: `${el.borderWidth || 1}px solid ${el.color || '#111827'}`, height: '1px' }} />;
+        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, borderTop: `${el.borderWidth || 1}px solid ${el.color || '#000000'}`, height: '1px' }} />;
       }
       if (el.type === 'line_v') {
-        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, borderLeft: `${el.borderWidth || 1}px solid ${el.color || '#111827'}`, width: '1px' }} />;
+        return <CspStyled as="div" key={el.id} cssStyle={{ ...baseStyle, borderLeft: `${el.borderWidth || 1}px solid ${el.color || '#000000'}`, width: '1px' }} />;
       }
       if (el.type === 'image') {
         let src = el.imageUrl || '';
@@ -253,7 +257,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
             width={Math.max(1, Math.round(rect.w * 96 / 25.4))}
             height={Math.max(1, Math.round(rect.h * 96 / 25.4))}
             unoptimized
-            cssStyle={{ ...baseStyle, objectFit: 'contain', opacity: el.imageUrl === '{{shop_stamp}}' ? 0.85 : 1 }}
+            cssStyle={{ ...baseStyle, objectFit: 'contain', opacity: 1 }}
           />
         );
       }
@@ -266,8 +270,8 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
             cssStyle={{
               ...baseStyle,
               fontSize: `${scaledFontPt}pt`,
-              fontFamily: el.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
-              fontWeight: el.bold ? 700 : 400,
+              fontFamily: fontFamilyOverride || el.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+              fontWeight: el.bold || boldOverride ? 700 : 400,
               textDecoration: el.underline ? 'underline' : 'none',
               textAlign: el.align || 'left',
               color: el.color || '#000000',
@@ -315,7 +319,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
               renderWidthPct: ((c.widthMm || 15) / totalColW) * 100,
             }));
 
-            const cellBorder = tableEl?.showAllBorders === false ? 'none' : '1px solid #111';
+            const cellBorder = tableEl?.showAllBorders === false ? 'none' : '1px solid #000';
             // v2.1.16：表头 / 明细 / 本页小计 / 合计 四类行各自的行高
             const rowHeights = tableRowHeightsMm(tableEl);
             const rowH = rowHeights.body;
@@ -373,7 +377,8 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                       zIndex: tableEl.zIndex ?? 10,
                       lineHeight: 1.2,
                       fontSize: `${Math.max(7, Math.round((tableEl.fontSize || 8.5) * Math.min(1, scaleX + 0.04) * 10) / 10)}pt`,
-                      fontFamily: tableEl.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+                      fontFamily: fontFamilyOverride || tableEl.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+                      ...(boldOverride ? { fontWeight: 700 } : {}),
                     }}
                   >
                     <CspStyled as="table" cssStyle={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
@@ -385,11 +390,10 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                               cssStyle={{
                                 width: `${col.renderWidthPct}%`,
                                 border: cellBorder,
-                                borderBottom: '1px solid #111',
+                                borderBottom: '1px solid #000',
                                 padding: '0 0.8mm',
                                 textAlign: col.align,
                                 fontWeight: 600,
-                                backgroundColor: 'rgba(248, 250, 252, 0.72)',
                               }}
                             >
                               {col.label}
@@ -481,7 +485,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
           const totalW = cols.reduce((sum, c) => sum + (c.widthMm || 15), 0) || 1;
           const measureCols = cols.map((c) => ({ ...c, renderWidthPct: ((c.widthMm || 15) / totalW) * 100 }));
           const rect = mapRect(masterTableEl);
-          const border = masterTableEl.showAllBorders === false ? 'none' : '1px solid #111';
+          const border = masterTableEl.showAllBorders === false ? 'none' : '1px solid #000';
           const rowH = tableRowHeightsMm(masterTableEl).body;
           return (
             <CspStyled as="div"
@@ -496,7 +500,8 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                 width: `${rect.w}mm`,
                 lineHeight: 1.2,
                 fontSize: `${Math.max(7, Math.round((masterTableEl.fontSize || 8.5) * Math.min(1, scaleX + 0.04) * 10) / 10)}pt`,
-                fontFamily: masterTableEl.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+                fontFamily: fontFamilyOverride || masterTableEl.fontFamily || '"Microsoft YaHei", "PingFang SC", sans-serif',
+                      ...(boldOverride ? { fontWeight: 700 } : {}),
               }}
             >
               <CspStyled as="table" cssStyle={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>

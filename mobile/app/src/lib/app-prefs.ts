@@ -64,6 +64,67 @@ let orderEntryStyleMemory: OrderEntryStyle | null = null;
 let orderEntryStyleVolatile = false;
 const orderEntryStyleListeners = new Set<() => void>();
 
+// v2.1.19：App 内同时保存到原生本机存储（iOS UserDefaults / Android SharedPreferences）。
+// iOS WKWebView 的 localStorage 由 WebKit 网络进程异步落盘，切换后很快划掉 / 被系统回收 App 时可能丢失，
+// 重新打开又回到「经典」；原生存储同步写入，启动时以原生值为准（hydrateOrderEntryStyleFromNative）。
+export type OrderEntryStylePersistence = 'native' | 'local' | 'memory' | 'default';
+let orderEntryStylePersistence: OrderEntryStylePersistence = 'default';
+let nativePrefsDisabled = false;
+
+interface NativeUiPrefs {
+  getUiPref?: (key: string) => Promise<string | null>;
+  setUiPref?: (key: string, value: string) => Promise<boolean>;
+}
+
+function nativeUiPrefs(): NativeUiPrefs | null {
+  if (nativePrefsDisabled || typeof window === 'undefined') return null;
+  const native = (window as unknown as { erpMobile?: NativeUiPrefs }).erpMobile;
+  return native && typeof native.getUiPref === 'function' && typeof native.setUiPref === 'function' ? native : null;
+}
+
+/** 仅测试：模拟 / 关闭原生偏好存储 */
+export function __setNativeUiPrefsForTest(disabled: boolean): void {
+  nativePrefsDisabled = disabled;
+}
+
+function notifyOrderEntryStyle(): void {
+  for (const listener of [...orderEntryStyleListeners]) listener();
+}
+
+/** 当前样式保存在哪里（设置页显示「当前生效」用） */
+export function getOrderEntryStylePersistence(store: StorageLike | null = storage()): OrderEntryStylePersistence {
+  if (orderEntryStylePersistence !== 'default') return orderEntryStylePersistence;
+  try {
+    const raw = store?.getItem(ORDER_ENTRY_STYLE_KEY);
+    if (raw === 'compact' || raw === 'classic') return 'local';
+  } catch { /* ignore */ }
+  return 'default';
+}
+
+/** App 启动时读取原生本机存储里的样式；有值则以它为准并回写 localStorage */
+export async function hydrateOrderEntryStyleFromNative(store: StorageLike | null = storage()): Promise<OrderEntryStyle | null> {
+  const native = nativeUiPrefs();
+  if (!native?.getUiPref) return null;
+  let raw: string | null = null;
+  try { raw = await native.getUiPref(ORDER_ENTRY_STYLE_KEY); } catch { raw = null; }
+  if (raw !== 'compact' && raw !== 'classic') {
+    // 原生里还没有（老版本只写了 localStorage）：把 localStorage 里的值迁移过去
+    try {
+      const local = store?.getItem(ORDER_ENTRY_STYLE_KEY);
+      if (local === 'compact' || local === 'classic') {
+        if (await native.setUiPref!(ORDER_ENTRY_STYLE_KEY, local)) orderEntryStylePersistence = 'native';
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+  orderEntryStyleMemory = raw;
+  orderEntryStyleVolatile = true;
+  orderEntryStylePersistence = 'native';
+  try { store?.setItem(ORDER_ENTRY_STYLE_KEY, raw); } catch { /* ignore */ }
+  notifyOrderEntryStyle();
+  return raw;
+}
+
 export function readOrderEntryStyle(store: StorageLike | null = storage()): OrderEntryStyle {
   if (orderEntryStyleVolatile && orderEntryStyleMemory !== null) return orderEntryStyleMemory;
   try {
@@ -88,7 +149,18 @@ export function writeOrderEntryStyle(value: OrderEntryStyle, store: StorageLike 
     persisted = false;
   }
   orderEntryStyleVolatile = !persisted;
-  for (const listener of [...orderEntryStyleListeners]) listener();
+  orderEntryStylePersistence = persisted ? 'local' : 'memory';
+  const native = nativeUiPrefs();
+  if (native?.setUiPref) {
+    // App 内：原生存储为准，本次运行始终使用内存值（不受 WebView localStorage 异步落盘影响）
+    orderEntryStyleVolatile = true;
+    void native.setUiPref(ORDER_ENTRY_STYLE_KEY, next).then((ok) => {
+      if (orderEntryStyleMemory !== next) return;
+      if (ok) orderEntryStylePersistence = 'native';
+      notifyOrderEntryStyle();
+    }, () => undefined);
+  }
+  notifyOrderEntryStyle();
   return persisted;
 }
 
@@ -112,3 +184,21 @@ export function subscribeOrderEntryStyle(listener: () => void): () => void {
 export function useOrderEntryStyle(): OrderEntryStyle {
   return useSyncExternalStore(subscribeOrderEntryStyle, () => readOrderEntryStyle(), () => ORDER_ENTRY_STYLE_DEFAULT);
 }
+
+/** React：样式 + 保存位置（设置页「当前生效」指示） */
+export function useOrderEntryStyleStatus(): { style: OrderEntryStyle; persistence: OrderEntryStylePersistence } {
+  const snapshot = useSyncExternalStore(
+    subscribeOrderEntryStyle,
+    () => `${readOrderEntryStyle()}|${getOrderEntryStylePersistence()}`,
+    () => `${ORDER_ENTRY_STYLE_DEFAULT}|default`,
+  );
+  const [style, persistence] = snapshot.split('|') as [OrderEntryStyle, OrderEntryStylePersistence];
+  return { style, persistence };
+}
+
+export const ORDER_ENTRY_STYLE_PERSISTENCE_LABELS: Record<OrderEntryStylePersistence, string> = {
+  native: '已保存到 App 本机存储',
+  local: '已保存到本机（WebView 存储）',
+  memory: '本机存储不可用，仅本次运行有效',
+  default: '默认',
+};
