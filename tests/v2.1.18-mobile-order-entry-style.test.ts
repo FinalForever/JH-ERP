@@ -186,11 +186,14 @@ test('真实设置页点击经典/紧凑后开单样式生效（销售、改单�
     assert.equal(mod.readOrderEntryStyle(), 'compact');
     assert.equal(settingOption(compactSettings, '紧凑(网页同款)').props['aria-checked'], true);
     compactSettings.unmount();
+    assert.equal(mod.readOrderEntryStyle(), 'compact', '离开设置页后样式偏好仍应保留');
 
     for (const [Page, hash] of routes) {
       const r = await render(mod, Page, hash);
-      assert.equal(inspect(r).compact, 1, `${hash} 应采用紧凑明细卡`);
-      assert.equal(inspect(r).classic, 0, `${hash} 不应残留经典明细卡`);
+      const shown = inspect(r);
+      assert.equal(shown.classic, 0, `${hash} 不应残留经典明细卡`);
+      if (hash === '#/sales/o1/edit') assert.equal(shown.compact, 1, `${hash} 应采用紧凑商品卡`);
+      else assert.equal(shown.addRow, 1, `${hash} 空单应显示紧凑样式的添加行`);
       r.unmount();
     }
 
@@ -215,7 +218,7 @@ test('真实设置页点击经典/紧凑后开单样式生效（销售、改单�
     assert.equal(settingOption(silentSettings, '紧凑(网页同款)').props['aria-checked'], true);
     silentSettings.unmount();
     const afterSilentWrite = await render(mod, mod.SalesEditorPage, '#/sales/new');
-    assert.equal(inspect(afterSilentWrite).compact, 1, '存储静默拒绝后，真实设置选择仍应作用到新开单');
+    assert.equal(inspect(afterSilentWrite).addRow, 1, '存储静默拒绝后，真实设置选择仍应作用到新开单');
     afterSilentWrite.unmount();
   } finally {
     g.localStorage = saved;

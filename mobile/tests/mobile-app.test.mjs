@@ -355,7 +355,9 @@ test('构建配置：输出 mobile/www/erp、相对资源路径、CI 脚本与 X
   const workflow = read('../../.github/workflows/ios.yml');
   assert.match(workflow, /npm run build:mobile-ui[\s\S]*npx cap sync ios/);
   const pbx = read('../ios/App/App.xcodeproj/project.pbxproj');
-  assert.equal((pbx.match(/CURRENT_PROJECT_VERSION = 1;/g) || []).length, 2);
+  const buildNumbers = [...pbx.matchAll(/CURRENT_PROJECT_VERSION = ([1-9][0-9]*);/g)].map((match) => match[1]);
+  assert.equal(buildNumbers.length, 2);
+  assert.equal(new Set(buildNumbers).size, 1);
   assert.equal((pbx.match(/MARKETING_VERSION = 2\.1\.18;/g) || []).length, 2);
   const store = read('../ios/App/App/ServerStore.swift');
   assert.match(store, /return "erp\/index\.html"/);
