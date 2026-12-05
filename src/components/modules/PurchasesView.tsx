@@ -1978,7 +1978,7 @@ export function PurchasesView({
 
           <div className="flex-1 min-w-0 overflow-auto">
             <div className="w-full overflow-x-auto overscroll-x-contain">
-            <table className="min-w-[900px] w-full text-left border-collapse text-xs">
+            <table className="erp-list-table min-w-[900px] w-full text-left border-collapse text-xs">
               <thead className="bg-[#f2f5f9] text-slate-600 sticky top-0 z-10 border-b border-slate-200">
                 <tr className="divide-x divide-slate-300/80">
                   <th className="py-2 px-2 text-center w-10">#</th>
@@ -2032,16 +2032,18 @@ export function PurchasesView({
                           )}
                         </td>
                         <td className="py-2 px-2 max-w-[160px] truncate text-slate-500">{r.remark || ''}</td>
-                        <td className="py-2 px-3 text-right whitespace-nowrap space-x-2 text-brand-600" onClick={(e) => e.stopPropagation()}>
-                          <button type="button" onClick={() => openViewOrder(r)} className="hover:underline">查看</button>
-                          {!isVoided && (
-                            <>
-                              <button type="button" onClick={() => openEditOrder(r)} className="hover:underline">修改</button>
-                              <button type="button" onClick={() => { setPrintMode('print'); setPrintTarget(r); }} className="hover:underline">打印</button>
-                              <button type="button" onClick={() => { setPrintMode('share'); setPrintTarget(r); }} className="hover:underline">分享</button>
-                              <button type="button" onClick={() => handleVoidOrder(r)} className="text-red-500 hover:underline">作废</button>
-                            </>
-                          )}
+                        <td className="py-2 px-2 text-right text-brand-600" onClick={(e) => e.stopPropagation()}>
+                          {/* v2.1.21：操作列固定右侧；「打印」移到查看详情里 */}
+                          <span className="erp-op-actions">
+                            <button type="button" onClick={() => openViewOrder(r)} className="hover:underline">查看</button>
+                            {!isVoided && (
+                              <>
+                                <button type="button" onClick={() => openEditOrder(r)} className="hover:underline">修改</button>
+                                <button type="button" onClick={() => { setPrintMode('share'); setPrintTarget(r); }} className="hover:underline">分享</button>
+                                <button type="button" onClick={() => handleVoidOrder(r)} className="text-red-500 hover:underline">作废</button>
+                              </>
+                            )}
+                          </span>
                         </td>
                       </tr>
                     );
@@ -2054,7 +2056,8 @@ export function PurchasesView({
                   <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.payableAmount)}</td>
                   <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.paidAmount)}</td>
                   <td className="py-2 px-2 text-right font-mono text-red-600">{fmtMoney(summary.unpaidAmount)}</td>
-                  <td colSpan={3} />
+                  <td colSpan={2} />
+                  <td />
                 </tr>
               </tfoot>
             </table>
@@ -2086,7 +2089,7 @@ export function PurchasesView({
                 {!selectedOrder ? (
                   <div className="text-center text-xs text-slate-400 py-4">请点击上方列表中的任意一行进货单预览商品明细</div>
                 ) : (
-                  <table className="min-w-[720px] w-full text-left border-collapse text-xs">
+                  <table className="erp-list-table min-w-[720px] w-full text-left border-collapse text-xs">
                     <thead className="bg-slate-100 text-slate-600">
                       <tr>
                         <th className="py-1.5 px-2">序号</th>
@@ -2184,7 +2187,7 @@ export function PurchasesView({
                         ¥{fmtMoney(s.payableBalance)}
                       </td>
                       <td className="py-2 px-2 text-slate-500">{s.remark || ''}</td>
-                      <td className="py-2 px-3 text-right space-x-3 whitespace-nowrap">
+                      <td className="py-2 px-2 text-right"><span className="erp-op-actions">
                         <button
                           type="button"
                           onClick={() =>
@@ -2209,7 +2212,7 @@ export function PurchasesView({
                         >
                           删除
                         </button>
-                      </td>
+                      </span></td>
                     </tr>
                   ))
                 )}

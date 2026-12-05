@@ -278,7 +278,6 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
               }
             }}
             onBlur={() => window.setTimeout(() => closeSearch(key), 180)} />
-          <ScanButton className="icon-btn we-scan" label={`第 ${index + 1} 行扫码`} prompt="扫描商品条码" onScan={(code) => byBarcode(key, code)} />
         </div>
         <button type="button" className="we-del" aria-label={`删除第 ${index + 1} 行商品`}
           onClick={() => {
@@ -295,6 +294,9 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
 
   return (
     <div className="we-lines" data-entry-layout="web" data-mode={mode}>
+      {/* v2.1.21：去掉每行的小扫码图标（会把「第 N 行扫码」竖排压在输入框上），改为明细上方一个醒目的扫码按钮；
+          扫到的商品填入第一个空行（即追加到已选商品之后），同商品按设置合并 */}
+      <ScanButton className="btn primary we-scan-main" label="扫码添加商品" prompt="扫描商品条码" onScan={scan.handleCode} />
       {lines.map((line, index) => (
         <div key={line.key} className="we-card" data-line-style="compact">
           {nameField(line.key, index, line)}

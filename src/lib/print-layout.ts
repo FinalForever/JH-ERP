@@ -62,25 +62,90 @@ export function pdfPageCss(widthMm: number, heightMm: number): string {
 // 修复：打印输出一律纯黑 #000、无透明度 / 阴影 / 滤镜 / 变换 / 背景色，让文字以矢量字形发送。
 // =========================================================================
 
-export type PrintFontKey = 'template' | 'simsun' | 'simhei' | 'yahei';
+// =========================================================================
+// v2.1.21：针式打印「除粗体/大字外的文字都缺点、像打印机内置草稿字」真正根因与修复
+// Chromium/Electron 在 Windows 上打印 = 生成 PDF → PDFium 转 EMF → GDI 驱动。PDFium 的
+// CGdiPrinterDriver::DrawDeviceText 恒为 false（不发 ExtTextOut），文字一律走
+// CFX_RenderDevice::DrawTextPath → GDI BeginPath/FillPath（字形轮廓填充），因此驱动的「字体替换表」
+// 根本拿不到文字、无法替换成打印机字体。真正问题是：驱动在 180/360dpi 光栅化 GDI 路径填充时没有
+// TrueType 的 hinting / dropout control，只填充「像素中心落在轮廓内」的点；系统宋体（SimSun）横笔
+// 极细（约 0.03em，8.5pt 时 ≈0.25pt ≈ 0.6 个 180dpi 点），横笔整段丢失、竖笔保留（扫描件里「日」变成
+// 「| |」、「本」变成「木」、「真」缺横），看起来就像打印机内置草稿字。加粗元素（店名、【销售单】、
+// 合计行）是 SimSun 无粗体字面 → Skia 合成粗体，字形轮廓被外扩约 0.3–0.4pt，所以清晰；页脚「第1页/共1页」
+// 未设字体 → 微软雅黑（笔画粗）也清晰。
+// 修复：① 内置笔画较粗、开源可再分发的 CJK 字体（JHPrint Sans SC，源自 Noto Sans SC 500 字重，
+// SIL OFL 1.1，GBK 全字符子集 woff2 ≈3MB），默认用于全部打印文字，并在所有打印路径等待字体加载；
+// ② 可选「笔画补强」（默认关闭）：-webkit-text-stroke 让 Chromium 把字形外扩后再输出（PDF 中为外扩后的
+// 填充轮廓），个别驱动仍缺点时再调高。内置字体 500 字重「一」横笔 0.104em，8.5pt 时 ≈2.2 个 180dpi 点。
+// =========================================================================
+
+export const PRINT_BUNDLED_FONT_FAMILY = 'JHPrint Sans SC';
+/** 服务器 public 目录下的字体路径（网页 / 服务器 PDF 共用；Windows 客户端随安装包另带一份 desktop/fonts） */
+export const PRINT_BUNDLED_FONT_URL = '/fonts/jh-print-sans.woff2';
+export const PRINT_BUNDLED_FONT_STACK = `"${PRINT_BUNDLED_FONT_FAMILY}", "Microsoft YaHei", "微软雅黑", "SimHei", "Noto Sans CJK SC", "Noto Sans SC", sans-serif`;
+
+/** @font-face：只声明 400 字重，粗体由浏览器合成（合成粗体会外扩字形，对针式更有利） */
+export function printBundledFontFaceCss(src: string = PRINT_BUNDLED_FONT_URL): string {
+  return `@font-face { font-family: "${PRINT_BUNDLED_FONT_FAMILY}"; src: url("${src}") format("woff2"); font-weight: 400; font-style: normal; font-display: block; }`;
+}
+
+export type PrintFontKey = 'bundled' | 'template' | 'simsun' | 'simhei' | 'yahei';
 
 export const PRINT_FONT_OPTIONS: Array<{ key: PrintFontKey; label: string; family: string | null }> = [
-  { key: 'template', label: '默认（模板字体）', family: null },
-  { key: 'simsun', label: '宋体', family: '"SimSun", "宋体", "NSimSun", "Songti SC", "Noto Serif CJK SC", "Noto Serif SC", serif' },
-  { key: 'simhei', label: '黑体', family: '"SimHei", "黑体", "Heiti SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif' },
-  { key: 'yahei', label: '微软雅黑', family: '"Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif' },
+  { key: 'bundled', label: '内置清晰字体（推荐针式）', family: PRINT_BUNDLED_FONT_STACK },
+  { key: 'template', label: '模板字体（每个元素按模板设置）', family: null },
+  { key: 'simsun', label: '系统宋体（横笔细，针式易缺点）', family: '"SimSun", "宋体", "NSimSun", "Songti SC", "Noto Serif CJK SC", "Noto Serif SC", serif' },
+  { key: 'simhei', label: '系统黑体', family: '"SimHei", "黑体", "Heiti SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif' },
+  { key: 'yahei', label: '系统微软雅黑', family: '"Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif' },
 ];
 
-export const PRINT_FONT_STORAGE_KEY = 'jh-erp.print.font';
+/** v2.1.21 起换新键名：默认改为内置字体，旧版本保存的「模板/宋体」选择不再沿用 */
+export const PRINT_FONT_STORAGE_KEY = 'jh-erp.print.font.v2121';
 export const PRINT_BOLD_STORAGE_KEY = 'jh-erp.print.bold';
+export const PRINT_STROKE_STORAGE_KEY = 'jh-erp.print.stroke';
 
 export function normalizePrintFontKey(raw: unknown): PrintFontKey {
-  return PRINT_FONT_OPTIONS.some((o) => o.key === raw) ? (raw as PrintFontKey) : 'template';
+  return PRINT_FONT_OPTIONS.some((o) => o.key === raw) ? (raw as PrintFontKey) : 'bundled';
 }
 
 /** 打印字体覆盖：'template' 返回 null（保持模板中每个元素自己的字体） */
 export function resolvePrintFontFamily(key: PrintFontKey | null | undefined): string | null {
   return PRINT_FONT_OPTIONS.find((o) => o.key === key)?.family ?? null;
+}
+
+/** 模板元素字体：编辑器里的「JHPrint Sans SC / 内置清晰字体」展开成带回退的完整字体栈 */
+export function resolveTemplateFontFamily(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  return raw.replace(/["']/g, '').trim() === PRINT_BUNDLED_FONT_FAMILY ? PRINT_BUNDLED_FONT_STACK : raw;
+}
+
+export type PrintStrokeKey = 'off' | 'light' | 'medium' | 'strong';
+export const PRINT_STROKE_OPTIONS: Array<{ key: PrintStrokeKey; label: string; widthPt: number }> = [
+  { key: 'off', label: '关闭（默认）', widthPt: 0 },
+  { key: 'light', label: '轻', widthPt: 0.1 },
+  { key: 'medium', label: '中', widthPt: 0.2 },
+  { key: 'strong', label: '强', widthPt: 0.3 },
+];
+export function normalizePrintStrokeKey(raw: unknown): PrintStrokeKey {
+  return PRINT_STROKE_OPTIONS.some((o) => o.key === raw) ? (raw as PrintStrokeKey) : 'off';
+}
+
+/** 笔画补强 CSS：按 #erp-print-area[data-print-stroke] 生效（属性随快照 HTML 一起传给 iframe / 客户端 / 服务器 PDF） */
+export const PRINT_STROKE_CSS = PRINT_STROKE_OPTIONS.filter((o) => o.widthPt > 0)
+  .map((o) => `#erp-print-area[data-print-stroke="${o.key}"], #erp-print-area[data-print-stroke="${o.key}"] * { -webkit-text-stroke: ${o.widthPt}pt #000 !important; }`)
+  .join('\n');
+
+/** 打印前等待内置字体真正可用（document.fonts.ready 之外再显式 load 一次，避免懒加载导致回退字体） */
+export async function waitForPrintFonts(doc: Document | null | undefined, timeoutMs = 8000): Promise<boolean> {
+  const fonts = (doc as (Document & { fonts?: FontFaceSet }) | null | undefined)?.fonts;
+  if (!fonts) return false;
+  const work = (async () => {
+    try { await fonts.load(`16px "${PRINT_BUNDLED_FONT_FAMILY}"`, '销售单据日期0123456789'); } catch { /* 忽略，回退字体照常打印 */ }
+    try { await fonts.ready; } catch { /* ignore */ }
+    return fonts.check(`16px "${PRINT_BUNDLED_FONT_FAMILY}"`, '销售单');
+  })();
+  const timer = new Promise<boolean>((r) => setTimeout(() => r(false), timeoutMs));
+  return Promise.race([work, timer]);
 }
 
 /**
@@ -111,14 +176,16 @@ html, body { background: #fff !important; color: #000 !important; }
   background-image: none !important;
 }
 #erp-print-area { background: transparent !important; }
+${PRINT_STROKE_CSS}
 `;
 
 /** 浏览器隔离 iframe 打印文档（PrintOrderModal 使用；测试可直接渲染校验输出为纯黑矢量文字） */
-export function buildBrowserPrintDocument(opts: { styleCss: string; html: string; widthMm: number; heightMm: number; nonceAttr?: string }): string {
+export function buildBrowserPrintDocument(opts: { styleCss: string; html: string; widthMm: number; heightMm: number; nonceAttr?: string; fontUrl?: string }): string {
   return `<!DOCTYPE html><html><head><meta charset="utf-8" /><style${opts.nonceAttr || ''}>
+          ${printBundledFontFaceCss(opts.fontUrl || PRINT_BUNDLED_FONT_URL)}
           ${opts.styleCss}
           * { box-sizing: border-box; }
-          html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: "SimSun", "Microsoft YaHei", sans-serif; }
+          html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${PRINT_BUNDLED_FONT_STACK}; }
           @page { margin: 0; }
           .tractor-holes-deco { display: none !important; }
           ${PRINT_LAYOUT_CSS}

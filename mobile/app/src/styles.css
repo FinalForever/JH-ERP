@@ -386,7 +386,10 @@ select.we-input { background-image: linear-gradient(45deg, transparent 50%, #647
 .we-name-box { flex: 1; min-width: 0; display: flex; align-items: center; background: #fff; border: 1px solid #cbd5e1; border-radius: 4px; padding-left: 8px; }
 .we-name-box:focus-within { border-color: #00b5c8; }
 .we-name-box input { flex: 1; min-width: 0; height: 44px; border: 0; outline: 0; background: transparent; font-size: 15px; }
-.we-scan { width: 36px; height: 36px; color: #009eb0; flex: none; }
+.we-name-box input { padding-right: 8px; }
+/* v2.1.21：明细上方唯一的扫码按钮（每行不再有扫码小图标） */
+.we-scan-main { width: 100%; height: 52px; border-radius: 10px; font-size: 17px; gap: 8px; background: linear-gradient(135deg, #00b5c8, #0095a8); color: #fff; }
+.we-scan-main svg { width: 24px; height: 24px; }
 .we-del { flex: none; min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; color: #ef4444; }
 .we-suggest { background: #fff; border: 1px solid #e2e8f0; border-radius: 4px; max-height: 220px; overflow: auto; }
 .we-suggest-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; font-size: 13px; text-align: left; border-bottom: 1px solid #f1f5f9; }

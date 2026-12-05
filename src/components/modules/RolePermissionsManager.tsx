@@ -524,7 +524,7 @@ export function RolePermissionsManager({
           </div>
 
           <div className="border border-slate-200 rounded-sm overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="erp-list-table w-full text-left border-collapse text-xs">
               <thead className="bg-[#f2f5f9] text-slate-600 border-b">
                 <tr>
                   <th className="py-2.5 px-3">姓名</th>
@@ -561,7 +561,7 @@ export function RolePermissionsManager({
                           <span className="text-slate-400">已停用</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-right space-x-3 whitespace-nowrap">
+                      <td className="py-2.5 px-2 text-right"><span className="erp-op-actions">
                         <button type="button" onClick={() => openEditUser(u)} className="text-brand-600 hover:underline">
                           修改
                         </button>
@@ -583,7 +583,7 @@ export function RolePermissionsManager({
                             </button>
                           </>
                         )}
-                      </td>
+                      </span></td>
                     </tr>
                   );
                 })}
@@ -618,7 +618,7 @@ export function RolePermissionsManager({
           </div>
 
           <div className="border border-slate-200 rounded-sm overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="erp-list-table w-full text-left border-collapse text-xs">
               <thead className="bg-[#f2f5f9] text-slate-600 border-b">
                 <tr>
                   <th className="py-2.5 px-3 w-32">角色名称</th>
@@ -640,7 +640,7 @@ export function RolePermissionsManager({
                     </td>
                     <td className="py-2.5 px-3 text-slate-600">{r.description || '-'}</td>
                     <td className="py-2.5 px-3 text-center font-mono">{r.userCount}</td>
-                    <td className="py-2.5 px-3 text-right space-x-3 whitespace-nowrap">
+                    <td className="py-2.5 px-2 text-right"><span className="erp-op-actions">
                       <button
                         type="button"
                         onClick={() =>
@@ -666,7 +666,7 @@ export function RolePermissionsManager({
                           删除
                         </button>
                       )}
-                    </td>
+                    </span></td>
                   </tr>
                 ))}
               </tbody>

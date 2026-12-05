@@ -567,6 +567,15 @@ v1.51.7 覆盖应用为新空 schema 建立指纹绑定、正确密钥通过、�
 * **App 生物识别解锁**：需安装 App v2.1.16（iOS 未签名 IPA 需自行签名；Android APK 使用仓库固定签名密钥，可直接覆盖安装 2.1.15-2）。在 App「我的 → 设置 → 安全」开启，仅对本机生效；服务器无需任何配置。
 * **手机网页**：设置页标签条横向滑动、开单页底部改为单行紧凑操作条、列表页工具栏横向排列且分页随列表滚动、销售单详情标题不再与单据编号重叠。刷新网页（微信内可下拉刷新或重新打开链接）即生效。
 
+## 二十六、v2.1.21 打印内置清晰字体、Windows 原生 GDI 打印、App 扫码 / 状态栏、列表操作列固定
+
+* **升级**：`git pull` 后 `docker compose up -d --build`。无数据库 schema、环境变量变化。服务器镜像多了 `public/fonts/jh-print-sans.woff2`（约 3.1MB，浏览器打印 / 服务器 PDF 用）。App 最低兼容版本仍为 2.1.15。
+* **Windows 客户端（必须重装 2.1.21）**：GitHub Releases 的 `desktop-v2.1.21-1` 提供 `JH-ERP-Windows-Setup-v2.1.21.exe`（安装版）与 `JH-ERP-Windows-Portable-v2.1.21.exe`（绿色版），由 `.github/workflows/desktop.yml` 在 windows-latest 上构建（未代码签名，SmartScreen 提示时选「更多信息 → 仍要运行」）；也可以继续在 Windows 上运行 `desktop\打包Windows安装包.bat` 自行打包。覆盖安装后服务器地址、打印机分配保留。
+* **打印引擎**：设置 → 打印机 → 打印引擎，默认「Windows 原生（GDI，推荐针式）」：客户端用 Windows 自带的 PowerShell 5.1 编译 `desktop/native/JhGdiPrint.cs`（缓存在 `%APPDATA%\嘉恒进销存\native-print\`），在打印机设备上用 GDI `ExtTextOutW` 输出宋体文字，由驱动按打印机 dpi 带 hinting 光栅化（与其它 Windows 软件一样）。若公司策略禁用了 PowerShell，原生打印会失败并自动回退「浏览器（Chromium）」，打印窗口会显示原因；也可手动切换为浏览器引擎。点「测试打印（原生）」可检查原生打印是否可用、实际 dpi 与字体。
+* **为什么浏览器打印宋体会缺点**：Chromium（PDFium）在 Windows 打印时把文字画成填充的字形轮廓、没有 hinting；宋体极细的横笔在 180/360dpi 针式上被填充掉。浏览器 / 服务器 PDF 路径因此改用内置的笔画较粗的「JHPrint Sans SC」（Noto Sans SC 500，OFL 1.1，许可证见 `public/fonts/OFL.txt`）。
+* **针式驱动设置**：打印质量选「信函质量 / LQ / 高质量」，不要选「草稿 / 高速」；需要时打印精度选 360 dpi。
+* **App**：紧凑开单只保留一个「扫码添加商品」大按钮；状态栏为深色文字。iOS / Android 需安装 2.1.21（Android APK 可直接覆盖安装）。
+
 ## 二十五、v2.1.20 App 紧凑开单整页网页同款、Windows 客户端打印模式
 
 * **升级**：`git pull` 后 `docker compose up -d --build`。无数据库 schema、环境变量变化。App 最低兼容版本仍为 2.1.15；紧凑整页开单需安装 App 2.1.20。

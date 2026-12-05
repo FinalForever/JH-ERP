@@ -50,7 +50,7 @@ test('v2.1.19 打印渲染器：无半透明表头底色、无印章透明度、
   assert.doesNotMatch(renderer, /opacity: el\.imageUrl === '\{\{shop_stamp\}\}' \? 0\.85/);
   assert.doesNotMatch(renderer, /#111827/);
   assert.doesNotMatch(renderer, /'1px solid #111'/);
-  assert.match(renderer, /fontFamilyOverride \|\| el\.fontFamily/);
+  assert.match(renderer, /fontFamilyOverride \|\| resolveTemplateFontFamily\(el\.fontFamily\)/);
   assert.match(renderer, /fontWeight: el\.bold \|\| boldOverride \? 700 : 400/);
 });
 
@@ -64,12 +64,12 @@ test('v2.1.19 Windows 客户端与服务器 PDF 同样使用清晰输出', () =>
 });
 
 test('v2.1.19 打印字体 / 加粗设置', () => {
-  assert.deepEqual(PRINT_FONT_OPTIONS.map((o) => o.key), ['template', 'simsun', 'simhei', 'yahei']);
+  assert.deepEqual(PRINT_FONT_OPTIONS.map((o) => o.key), ['bundled', 'template', 'simsun', 'simhei', 'yahei']);
   assert.equal(resolvePrintFontFamily('template'), null);
   assert.match(resolvePrintFontFamily('simsun') || '', /^"SimSun", "宋体"/);
   assert.match(resolvePrintFontFamily('simhei') || '', /^"SimHei", "黑体"/);
   assert.match(resolvePrintFontFamily('yahei') || '', /^"Microsoft YaHei"/);
-  assert.equal(normalizePrintFontKey('bogus'), 'template');
+  assert.equal(normalizePrintFontKey('bogus'), 'bundled'); // v2.1.21 起默认内置字体
   assert.match(modal, /data-print-font-select/);
   assert.match(modal, /data-print-bold-toggle/);
   assert.match(modal, /fontFamilyOverride=\{printFontFamily\}/);

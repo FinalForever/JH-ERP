@@ -11,9 +11,23 @@ import { isSafeUploadFilename, readUploadedFile } from '@/lib/upload';
 import { requirePermission } from '@/lib/permissions';
 import { buildPdfCsp, sanitizePdfHtml, sanitizePdfStyleSheet } from '@/lib/pdf-sanitize';
 import { createCspNonce } from '@/lib/csp-policy';
-import { PRINT_CRISP_CSS, PRINT_LAYOUT_CSS, pdfPageCss, printSheetSizeCss } from '@/lib/print-layout';
+import { PRINT_BUNDLED_FONT_STACK, PRINT_CRISP_CSS, PRINT_LAYOUT_CSS, pdfPageCss, printBundledFontFaceCss, printSheetSizeCss } from '@/lib/print-layout';
 
 const execFileAsync = promisify(execFile);
+
+// v2.1.21：内置打印字体以 data: URL 内联（PDF 文档 CSP 只允许 font-src data:），服务器进程内缓存
+let bundledFontCssCache: string | null = null;
+async function getBundledFontFaceCss(): Promise<string> {
+  if (bundledFontCssCache !== null) return bundledFontCssCache;
+  try {
+    const buf = await fs.readFile(path.join(process.cwd(), 'public', 'fonts', 'jh-print-sans.woff2'));
+    bundledFontCssCache = printBundledFontFaceCss(`data:font/woff2;base64,${buf.toString('base64')}`);
+  } catch (err) {
+    console.warn('内置打印字体缺失，PDF 将使用系统字体:', err);
+    bundledFontCssCache = '';
+  }
+  return bundledFontCssCache;
+}
 
 
 const CHROMIUM_CANDIDATES = [
@@ -117,6 +131,7 @@ export async function POST(req: NextRequest) {
   <meta http-equiv="Content-Security-Policy" content="${pdfCsp}" />
   <meta charset="UTF-8" />
   <style nonce="${pdfNonce}">
+    ${await getBundledFontFaceCss()}
     ${pdfPageCss(widthMm, heightMm)}
     * {
       box-sizing: border-box;
@@ -128,7 +143,7 @@ export async function POST(req: NextRequest) {
       padding: 0;
       background: #ffffff;
       color: #000000;
-      font-family: "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+      font-family: ${PRINT_BUNDLED_FONT_STACK};
     }
     .tractor-holes-deco {
       display: none !important;
@@ -155,6 +170,8 @@ export async function POST(req: NextRequest) {
 	      '--disable-software-rasterizer',
 	      '--no-pdf-header-footer',
 	      '--no-proxy-server',
+	      // v2.1.21：等内联字体解码 / 布局完成再出 PDF
+	      '--virtual-time-budget=5000',
 	      `--print-to-pdf=${pdfPath}`,
 	      `file://${htmlPath}`,
       ],

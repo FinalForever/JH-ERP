@@ -883,8 +883,9 @@ export function PrintTemplateEditor({
             onChange={(e) => updateSelectedProps({ fontFamily: e.target.value })}
             className="h-7 px-1.5 border border-slate-200 rounded-sm bg-white disabled:opacity-40"
           >
+            <option value="JHPrint Sans SC">内置清晰字体 (针打推荐)</option>
             <option value="Microsoft YaHei">微软雅黑</option>
-            <option value="SimSun">宋体 (针打推荐)</option>
+            <option value="SimSun">宋体 (横笔细，针打易缺点)</option>
             <option value="SimHei">黑体</option>
           </select>
 

@@ -476,7 +476,7 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
 
         {/* 汇总表格 */}
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="erp-list-table w-full text-left border-collapse">
             <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200 sticky top-0 z-10">
               <tr>
                 <th className="py-2.5 px-3 w-14 text-center">序号</th>
@@ -522,7 +522,7 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
                     <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                       {fmtMoney(row.cumulativeDebt)}
                     </td>
-                    <td className="py-2.5 px-4 text-center">
+                    <td className="py-2.5 px-3 text-center"><span className="erp-op-actions">
                       <button
                         type="button"
                         onClick={() => {
@@ -534,7 +534,7 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
                       >
                         对账
                       </button>
-                    </td>
+                    </span></td>
                   </tr>
                 ))
               )}

@@ -857,7 +857,7 @@ export function FinanceOrderManager({
 
         {/* 表格 */}
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="erp-list-table w-full text-left border-collapse text-xs">
             <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200 sticky top-0 z-10">
               <tr>
                 <th className="py-2 px-3 w-12 text-center">#</th>
@@ -948,7 +948,7 @@ export function FinanceOrderManager({
                       <td className="py-2 px-2 max-w-[140px] truncate text-slate-500" title={item.remark || ''}>
                         {item.remark || ''}
                       </td>
-                      <td className="py-2 px-3 text-right whitespace-nowrap space-x-2">
+                      <td className="py-2 px-2 text-right"><span className="erp-op-actions">
                         <button type="button" onClick={() => openDetail(item.id)} className="text-brand-600 hover:underline">
                           查看
                         </button>
@@ -973,7 +973,7 @@ export function FinanceOrderManager({
                             </button>
                           </>
                         )}
-                      </td>
+                      </span></td>
                     </tr>
                   );
                 })
@@ -986,7 +986,8 @@ export function FinanceOrderManager({
                 <td />
                 <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalDiscount)}</td>
                 <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalPrepay)}</td>
-                <td colSpan={2} />
+                <td />
+                <td />
               </tr>
             </tfoot>
           </table>

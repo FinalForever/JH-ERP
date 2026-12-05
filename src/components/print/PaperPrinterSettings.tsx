@@ -8,6 +8,7 @@ import {
   PaperPrinterCategory,
   PaperPrinterMappings,
 } from '@/lib/printer-routing';
+import { type NativePrintBridge, nativeTestPrintLayout } from '@/lib/print-native-bridge';
 
 interface DesktopPrinter {
   name: string;
@@ -28,14 +29,23 @@ interface DesktopPrinterBridge {
     error?: string;
   }>;
   /** v2.1.20 Windows 客户端打印模式（旧版客户端没有这两个方法） */
-  getPrintOptions?: () => Promise<{ ok: boolean; appVersion?: string; printOptions?: DesktopPrintOptions }>;
+  getPrintOptions?: () => Promise<{ ok: boolean; appVersion?: string; printOptions?: DesktopPrintOptions; nativeAvailable?: boolean }>;
   savePrintOptions?: (options: DesktopPrintOptions) => Promise<{ ok: boolean; printOptions?: DesktopPrintOptions; error?: string }>;
+  /** v2.1.21 Windows 原生（GDI）打印（旧版客户端没有） */
+  printNative?: NativePrintBridge['printNative'];
 }
 
 export interface DesktopPrintOptions {
   colorMode: 'mono' | 'color';
   dpi: 0 | 180 | 360;
+  /** v2.1.21：打印引擎（旧客户端没有此字段 = 浏览器） */
+  engine?: 'native' | 'chromium';
 }
+
+export const DESKTOP_PRINT_ENGINE_OPTIONS: ReadonlyArray<{ value: NonNullable<DesktopPrintOptions['engine']>; label: string }> = [
+  { value: 'native', label: 'Windows 原生（GDI，推荐针式）' },
+  { value: 'chromium', label: '浏览器（Chromium）' },
+];
 
 export const DESKTOP_PRINT_COLOR_OPTIONS: ReadonlyArray<{ value: DesktopPrintOptions['colorMode']; label: string }> = [
   { value: 'mono', label: '黑白（推荐，针式打印机）' },
@@ -54,6 +64,14 @@ const EMPTY_MAPPINGS: Record<PaperPrinterCategory, string> = {
   LABEL: '',
 };
 
+/** 比较 x.y.z 版本：a < b 返回 true */
+export function desktopClientBefore(a: string, b: string): boolean {
+  const pa = a.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0); }
+  return false;
+}
+
 export function PaperPrinterSettings() {
   const [ready, setReady] = useState(false);
   const [supported, setSupported] = useState(false);
@@ -67,6 +85,9 @@ export function PaperPrinterSettings() {
   const [printOptions, setPrintOptions] = useState<DesktopPrintOptions | null>(null);
   const [appVersion, setAppVersion] = useState('');
   const [optionMessage, setOptionMessage] = useState('');
+  const [nativeAvailable, setNativeAvailable] = useState(false);
+  const [testingNative, setTestingNative] = useState(false);
+  const [nativeTestMessage, setNativeTestMessage] = useState('');
 
   const refresh = useCallback(async (activeBridge: DesktopPrinterBridge) => {
     if (!activeBridge.getPrinters) return;
@@ -94,6 +115,7 @@ export function PaperPrinterSettings() {
       void candidate.getPrintOptions().then((result) => {
         if (result?.printOptions) setPrintOptions(result.printOptions);
         setAppVersion(result?.appVersion || '');
+        setNativeAvailable(Boolean(result?.nativeAvailable && candidate.printNative));
       }).catch(() => undefined);
     }
   }, [refresh]);
@@ -109,6 +131,24 @@ export function PaperPrinterSettings() {
       setOptionMessage('打印模式已保存在本机，下次打印生效。');
     } catch (err) {
       setOptionMessage(err instanceof Error ? err.message : '保存打印模式失败');
+    }
+  }
+
+  /** 「测试打印（原生）」：内置二等分销售单示例，发到针式纸型分配的打印机（未分配则 Windows 默认打印机） */
+  async function testNativePrint() {
+    if (!bridge?.printNative) return;
+    setTestingNative(true);
+    setNativeTestMessage('');
+    const deviceName = mappings.NEEDLE || mappings.A4 || '';
+    try {
+      const result = await bridge.printNative({ layout: nativeTestPrintLayout(), deviceName, copies: 1, docName: '嘉恒进销存 原生打印测试页' });
+      if (!result.ok) throw new Error(result.error || '原生打印失败');
+      const faces = result.faces ? Object.entries(result.faces).map(([want, got]) => (want === got ? got : `${want}→${got}`)).join('、') : '';
+      setNativeTestMessage(`已用 Windows 原生（GDI）打印测试页到「${result.printer || deviceName || '默认打印机'}」：${result.dpiX || '?'}×${result.dpiY || '?'} dpi${faces ? `，字体 ${faces}` : ''}。`);
+    } catch (err) {
+      setNativeTestMessage(`原生测试打印失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTestingNative(false);
     }
   }
 
@@ -212,6 +252,27 @@ export function PaperPrinterSettings() {
             <div className="text-xs font-semibold text-slate-700">打印模式（针式打印清晰度）</div>
             {printOptions ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 max-w-4xl text-xs">
+                {nativeAvailable && (
+                  <>
+                    <label className="grid grid-cols-1 sm:grid-cols-[120px_minmax(0,1fr)] items-center gap-2" data-desktop-print-engine>
+                      <span className="text-slate-600">打印引擎</span>
+                      <select value={printOptions.engine || 'native'} onChange={(e) => void savePrintOptions({ ...printOptions, engine: e.target.value as DesktopPrintOptions['engine'] })}
+                        className="h-8 w-full min-w-0 px-2 border border-slate-300 rounded-sm bg-white">
+                        {DESKTOP_PRINT_ENGINE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" disabled={testingNative} onClick={() => void testNativePrint()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 rounded-sm text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50" data-native-test-print>
+                        <Printer className="w-3.5 h-3.5" /> {testingNative ? '正在打印…' : '测试打印（原生）'}
+                      </button>
+                      {nativeTestMessage && <span role="status" className="text-[11px] text-slate-600">{nativeTestMessage}</span>}
+                    </div>
+                    <p className="md:col-span-2 text-[11px] text-slate-500">
+                      Windows 原生：像其它 Windows 软件一样用 GDI 把文字（默认宋体）直接交给打印驱动，由驱动按打印机精度带 hinting 光栅化，宋体细横笔不再缺点；表格、行高、分页、本页小计 / 合计、页码与网页打印同一套排版。原生打印失败时自动改用浏览器（Chromium）打印并提示。
+                    </p>
+                  </>
+                )}
                 <label className="grid grid-cols-1 sm:grid-cols-[120px_minmax(0,1fr)] items-center gap-2">
                   <span className="text-slate-600">颜色模式</span>
                   <select value={printOptions.colorMode} onChange={(e) => void savePrintOptions({ ...printOptions, colorMode: e.target.value as DesktopPrintOptions['colorMode'] })}
@@ -230,6 +291,11 @@ export function PaperPrinterSettings() {
                   客户端始终以矢量文字直发驱动（不打印背景、缩放 100%、页边距 0），只有含透明度的区域才会转成图片。若仍掉点：先试「打印精度 360 dpi」，并在 Windows 打印机首选项中把打印质量设为「高质量 / 信函质量（LQ）」而不是「草稿」。
                   {appVersion ? ` 当前 Windows 客户端版本：${appVersion}。` : ''}
                 </p>
+                {appVersion && desktopClientBefore(appVersion, '2.1.21') && (
+                  <p className="md:col-span-2 p-2 bg-amber-50 border border-amber-200 rounded-sm text-[11px] text-amber-800" data-desktop-font-upgrade>
+                    v2.1.21 起 Windows 客户端随安装包内置「JHPrint Sans SC」清晰打印字体（针式打印默认使用）。当前客户端 {appVersion} 没有内置字体，会回退到系统微软雅黑；请下载 / 重新打包 v2.1.21 客户端。
+                  </p>
+                )}
                 {optionMessage && <span role="status" className="text-xs text-emerald-700">{optionMessage}</span>}
               </div>
             ) : (

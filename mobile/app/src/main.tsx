@@ -6,9 +6,12 @@ import { App } from './App.tsx';
 import { BiometricGate } from './components/BiometricGate.tsx';
 import './styles.css';
 import { hydrateOrderEntryStyleFromNative } from './lib/app-prefs.ts';
+import { installStatusBarStyle } from './lib/status-bar.ts';
 
 // v2.1.19：开单界面样式以原生本机存储为准（WKWebView localStorage 异步落盘可能丢失）
 void hydrateOrderEntryStyleFromNative();
+// v2.1.21：浅色顶栏配深色状态栏文字（iPhone 时间 / 电量可见）
+installStatusBarStyle();
 
 /** 打印模板渲染器（PrintRenderer）通过 CspNonceProvider 生成样式表；App 内置页面没有服务器 CSP nonce，使用本地随机值。 */
 function localNonce(): string {
