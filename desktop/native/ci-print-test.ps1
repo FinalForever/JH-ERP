@@ -79,6 +79,8 @@ if ($ext -eq 'pdf') {
   $latin = [System.Text.Encoding]::GetEncoding(28591).GetString($bytes)
   $fonts = [regex]::Matches($latin, '/BaseFont\s*/([A-Za-z0-9+#_-]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
   Write-Host "PDF /BaseFont entries: $($fonts -join ', ')"
-  if (-not ($fonts | Where-Object { $_ -match 'SimSun' })) { Write-Host '::warning::SimSun not found in uncompressed /BaseFont entries (fonts may be in object streams); check the artifact with pdffonts' }
+  # Microsoft Print to PDF renames embedded fonts (CIDFont+F1); the helper result 'faces' proves GDI used SimSun.
+  if (-not $r.faces.SimSun) { throw 'helper did not report the SimSun face' }
+  Write-Host "GDI face for SimSun: $($r.faces.SimSun)"
 }
 Write-Host 'native GDI print smoke test passed'

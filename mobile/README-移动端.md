@@ -69,6 +69,13 @@ mobile/
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。
 - 本地构建：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync android` → `cd android && ./gradlew assembleDebug`（需 JDK 21 与 Android SDK 37），或用 Android Studio 打开 `mobile/android`。
 
+## v2.1.21：扫码按钮、状态栏
+
+- App 版本 2.1.21（iOS Build 1 / Android Build 1，标签 `ios-v2.1.21-1`、`android-v2.1.21-1`），服务端 2.1.21，最低兼容 App 仍为 2.1.15。
+- 紧凑(网页同款)开单：去掉每个商品行的扫码图标，商品区上方一个大「扫码添加商品」按钮（扫到的商品加到空行 / 新行）。
+- 状态栏：所有页面顶栏是浅色，2.1.20 及以前 `capacitor.config.json` 的 `StatusBar.style` 为 `DARK`（浅色文字）导致时间 / 电量看不清；改为 `LIGHT`（深色文字），并由 `app/src/lib/status-bar.ts` 在启动与回到前台（`resume` / `visibilitychange`）时重新设置。
+- 打印仍由服务器生成 PDF（内置清晰字体 JHPrint Sans SC）后交给 AirPrint / Android 打印。
+
 ## v2.1.20：「紧凑(网页同款)」= 整页手机网页开单
 
 - App 版本 2.1.20（iOS Build 1 / Android Build 1，`versionCode` 2012001，标签 `ios-v2.1.20-1`、`android-v2.1.20-1`），服务端 2.1.20，最低兼容 App 仍为 2.1.15。
