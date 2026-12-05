@@ -2,6 +2,16 @@
 /* v2.0：Tailwind 4 继续沿用 tailwind.config.mjs 里的品牌色与字号设置 */
 @config "../../tailwind.config.mjs";
 
+/* v2.1.21：内置针式打印字体（源自 Noto Sans SC 500，SIL OFL 1.1，见 public/fonts/OFL.txt）。
+   只在打印预览/打印文档使用到时才下载；只声明 400，粗体由浏览器合成（合成粗体外扩字形，针式更清晰）。 */
+@font-face {
+  font-family: "JHPrint Sans SC";
+  src: url("/fonts/jh-print-sans.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
 /*
  * Tailwind 4 兼容层：v4 把默认边框色、占位符颜色、按钮鼠标样式改了，
  * 这里恢复成 v3 的表现，保证界面与升级前一致。
@@ -336,3 +346,41 @@ body.jh-column-resize-cursor * {
   appearance: none;
   margin: 0;
 }
+
+/* =========================================================================
+   v2.1.21：列表表格「操作」列固定在右侧（窗口变窄出现横向滚动时不被挤出可视区）。
+   用法：<table className="erp-list-table ..."> 且「操作」为每行最后一列。
+   - 表头 / 明细 / 合计行最后一个单元格 position: sticky; right: 0，实色背景 + 左侧分隔阴影；
+   - 跨列单元格（加载中 / 暂无数据 / 合计标签）不固定（:not([colspan])）；
+   - 行悬停、勾选（bg-brand-50*）时固定列同步换成对应实色，避免下面的列透出来；
+   - 表头底色可用 --erp-op-head-bg 覆盖（默认与列表表头 #f2f5f9 一致）。
+   ========================================================================= */
+.erp-list-table > thead > tr > th:last-child,
+.erp-list-table > tbody > tr > td:last-child:not([colspan]),
+.erp-list-table > tfoot > tr > td:last-child:not([colspan]) {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background-color: #fff;
+  white-space: nowrap;
+  box-shadow: inset 1px 0 0 #e2e8f0, -6px 0 8px -6px rgba(15, 23, 42, 0.22);
+}
+/* 自动布局表格：操作列宽度刚好容纳按钮；固定布局（table-fixed，可拖列宽）表格沿用 th 上的宽度 */
+.erp-list-table:not(.table-fixed) > thead > tr > th:last-child { width: 1%; }
+.erp-list-table > thead > tr > th:last-child {
+  z-index: 12;
+  background-color: var(--erp-op-head-bg, #f2f5f9);
+}
+.erp-list-table > tfoot > tr > td:last-child:not([colspan]) {
+  z-index: 3;
+  background-color: var(--erp-op-foot-bg, #f8fafc);
+}
+.erp-list-table > tbody > tr:hover > td:last-child:not([colspan]) { background-color: #f8fafc; }
+/* 只匹配行本身的选中底色类（bg-brand-50…），不匹配 hover:bg-brand-50… */
+.erp-list-table > tbody > tr[class^="bg-brand-50"] > td:last-child:not([colspan]),
+.erp-list-table > tbody > tr[class*=" bg-brand-50"] > td:last-child:not([colspan]) { background-color: #e6fafc; }
+.erp-list-table > tbody > tr[class^="bg-amber-50"] > td:last-child:not([colspan]),
+.erp-list-table > tbody > tr[class*=" bg-amber-50"] > td:last-child:not([colspan]) { background-color: #fffbeb; }
+/* 操作按钮：紧凑间距、不换行 */
+.erp-op-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+.erp-op-actions > * { white-space: nowrap; }

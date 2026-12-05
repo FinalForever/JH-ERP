@@ -5,7 +5,11 @@ const Store = require('electron-store');
 const { normalizePrinterMappings, validatePrinterMappings } = require('./printer-profiles');
 const { isTrustedSender: isTrustedWebContentsSender } = require('./trusted-sender');
 const { loadUrlWithSetupFallback } = require('./navigation');
-const { PRINT_CHROMIUM_SWITCHES, DEFAULT_PRINT_OPTIONS, normalizePrintOptions, validatePrintOptions, buildWebContentsPrintOptions } = require('./print-options');
+const { PRINT_CHROMIUM_SWITCHES, DEFAULT_PRINT_OPTIONS, normalizePrintOptions, validatePrintOptions, buildWebContentsPrintOptions, PRINT_BUNDLED_FONT_STACK, PRINT_STROKE_CSS, WAIT_FONTS_SCRIPT, bundledFontFaceCss } = require('./print-options');
+const { validateNativeLayout, buildNativeJob, runNativePrint } = require('./native-print');
+const childProcess = require('child_process');
+const os = require('os');
+const crypto = require('crypto');
 
 // v2.1.20：打印始终走 GDI/EMF 矢量路径，仅含透明度的区域才光栅化（见 print-options.js）
 for (const [name, value] of Object.entries(PRINT_CHROMIUM_SWITCHES)) app.commandLine.appendSwitch(name, value);
@@ -213,7 +217,7 @@ ipcMain.handle('get-printers', async (event) => {
 
 ipcMain.handle('get-print-options', async (event) => {
   assertTrusted(event);
-  return { ok: true, appVersion: app.getVersion(), printOptions: normalizePrintOptions(store.get('printOptions')) };
+  return { ok: true, appVersion: app.getVersion(), printOptions: normalizePrintOptions(store.get('printOptions')), nativeAvailable: process.platform === 'win32' };
 });
 
 ipcMain.handle('save-print-options', async (event, options) => {
@@ -254,7 +258,36 @@ html, body { background: #fff !important; color: #000 !important; }
 #erp-print-area, #erp-print-area * { color: #000 !important; opacity: 1 !important; filter: none !important; backdrop-filter: none !important; mix-blend-mode: normal !important; text-shadow: none !important; box-shadow: none !important; transform: none !important; will-change: auto !important; -webkit-print-color-adjust: economy !important; print-color-adjust: economy !important; -webkit-font-smoothing: none !important; font-smooth: never !important; text-rendering: geometricPrecision !important; }
 #erp-print-area *:not(img) { border-color: #000 !important; background-color: transparent !important; background-image: none !important; }
 #erp-print-area { background: transparent !important; }
+${PRINT_STROKE_CSS}
 `;
+
+const BUNDLED_FONT_PATH = path.join(__dirname, 'fonts', 'jh-print-sans.woff2');
+
+/**
+ * v2.1.21：打印文档写入临时 HTML 文件再 loadFile（内联 3MB 字体后 data: URL 会超过 Chromium 2MB URL 上限），
+ * 等字体真正就绪后才调用 print / printToPDF。返回 { fontReady, cleanup }。
+ */
+async function loadPrintDocument(win, fullDoc) {
+  const tmpPath = path.join(os.tmpdir(), `jh-erp-print-${crypto.randomUUID()}.html`);
+  fs.writeFileSync(tmpPath, fullDoc, 'utf8');
+  const cleanup = () => { try { fs.unlinkSync(tmpPath); } catch { /* ignore */ } };
+  try {
+    await win.loadFile(tmpPath);
+    let fontReady = false;
+    try {
+      fontReady = Boolean(await Promise.race([
+        win.webContents.executeJavaScript(WAIT_FONTS_SCRIPT, true),
+        new Promise((r) => setTimeout(() => r(false), 8000)),
+      ]));
+    } catch { fontReady = false; }
+    // 图片解码 / 合成留一点余量
+    await new Promise((r) => setTimeout(r, 150));
+    return { fontReady, cleanup };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
 
 /**
  * 专用针式/A4 精确毫米打印引擎：
@@ -294,15 +327,17 @@ ipcMain.handle('print-html', async (event, payload) => {
     },
   });
 
+  let cleanupDoc = null;
   try {
     const fullDoc = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <style>
+    ${bundledFontFaceCss(fs, BUNDLED_FONT_PATH)}
     ${safeStyleCss}
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: "SimSun", "Microsoft YaHei", sans-serif; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${PRINT_BUNDLED_FONT_STACK}; }
     @page { margin: 0; }
     .tractor-holes-deco { display: none !important; }
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
@@ -315,9 +350,9 @@ ipcMain.handle('print-html', async (event, payload) => {
 <body>${html}</body>
 </html>`;
 
-    await printWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fullDoc)}`);
-    // 等待图片/字体渲染就绪
-    await new Promise((r) => setTimeout(r, 250));
+    // v2.1.21：临时文件 + 等待内置字体就绪（document.fonts）后再打印
+    const loaded = await loadPrintDocument(printWin, fullDoc);
+    cleanupDoc = loaded.cleanup;
 
     const result = await new Promise((resolve) => {
       printWin.webContents.print(
@@ -330,14 +365,42 @@ ipcMain.handle('print-html', async (event, payload) => {
           if (!success && failureReason && failureReason !== 'cancelled') {
             dialog.showErrorBox('打印失败', failureReason);
           }
-          resolve({ ok: success, error: failureReason || null });
+          resolve({ ok: success, error: failureReason || null, fontReady: loaded.fontReady });
         }
       );
     });
 
     return result;
   } finally {
+    if (cleanupDoc) cleanupDoc();
     if (!printWin.isDestroyed()) printWin.close();
+  }
+});
+
+/**
+ * v2.1.21 Windows 原生（GDI）打印：网页传来按模板展开的毫米坐标绘制指令（src/lib/print-native-layout.ts），
+ * 由 native/JhGdiPrint.cs 在打印机 DC 上用 ExtTextOutW 输出真实文字。失败时返回错误，网页提示后改走 Chromium（print-html）。
+ */
+ipcMain.handle('print-native', async (event, payload) => {
+  assertTrusted(event);
+  const { layout, deviceName = '', copies = 1, docName = '' } = payload || {};
+  if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
+  const safeLayout = validateNativeLayout(layout);
+  const safeCopies = boundedNumber(copies, 1, 1, 20);
+  if (deviceName) store.set('lastPrinter', deviceName);
+  const job = buildNativeJob({
+    layout: safeLayout,
+    deviceName,
+    copies: safeCopies,
+    widthMm: safeLayout.widthMm,
+    heightMm: safeLayout.heightMm,
+    printOptions: normalizePrintOptions(store.get('printOptions')),
+    docName: typeof docName === 'string' ? docName.slice(0, 120) : '',
+  });
+  try {
+    return await runNativePrint(job, { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print') });
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
   }
 });
 
@@ -368,15 +431,17 @@ ipcMain.handle('export-pdf', async (event, payload) => {
     webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true },
   });
 
+  let cleanupPdfDoc = null;
   try {
     const fullDoc = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <style>
+    ${bundledFontFaceCss(fs, BUNDLED_FONT_PATH)}
     ${safeStyleCss}
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: "Microsoft YaHei", "SimSun", sans-serif; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${PRINT_BUNDLED_FONT_STACK}; }
     @page { margin: 0; }
     .tractor-holes-deco { display: none !important; }
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
@@ -387,8 +452,8 @@ ipcMain.handle('export-pdf', async (event, payload) => {
 </head>
 <body>${html}</body>
 </html>`;
-    await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(fullDoc)}`);
-    await new Promise((r) => setTimeout(r, 250));
+    const loaded = await loadPrintDocument(pdfWin, fullDoc);
+    cleanupPdfDoc = loaded.cleanup;
     const pdfBuf = await pdfWin.webContents.printToPDF({
       printBackground: true,
       margins: { marginType: 'none' },
@@ -402,6 +467,7 @@ ipcMain.handle('export-pdf', async (event, payload) => {
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   } finally {
+    if (cleanupPdfDoc) cleanupPdfDoc();
     if (!pdfWin.isDestroyed()) pdfWin.close();
   }
 });

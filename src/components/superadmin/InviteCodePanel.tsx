@@ -205,7 +205,7 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
       </form>
 
       <div className="border border-slate-200 rounded-lg overflow-x-auto bg-white">
-        <table className="w-full text-left text-xs">
+        <table className="erp-list-table w-full text-left text-xs">
           <thead className="bg-[#f2f5f9] text-slate-600 border-b">
             <tr>
               <th className="py-2 px-3">邀请码</th>
@@ -244,14 +244,14 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
                     </td>
                     <td className="py-2 px-3 font-mono whitespace-nowrap">{formatTime(row.expiresAt)}</td>
                     <td className="py-2 px-3">{row.note || '-'}</td>
-                    <td className="py-2 px-3 text-right space-x-3 whitespace-nowrap">
+                    <td className="py-2 px-2 text-right"><span className="erp-op-actions">
                       <button type="button" onClick={() => patch(row, { isActive: !row.isActive })} className="text-amber-600 hover:underline">
                         {row.isActive ? '停用' : '启用'}
                       </button>
                       <button type="button" onClick={() => remove(row)} className="text-red-600 hover:underline">
                         删除
                       </button>
-                    </td>
+                    </span></td>
                   </tr>
                 );
               })

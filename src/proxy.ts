@@ -6,7 +6,7 @@ import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed } from '@/lib/csrf';
 import { MOBILE_APP_MIN_VERSION, MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, mobileAppUpgradeMessage, outdatedMobileClient, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
 
-const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg'];
+const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg', '/fonts'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MOBILE_MARKER = 'x-jh-trusted-mobile';
 
@@ -158,6 +158,9 @@ export async function proxy(request: NextRequest) {
       res.headers.set('Cache-Control', 'no-store');
     } else if (pathname === '/login') {
       res.headers.set('Cache-Control', 'private, no-store, max-age=0');
+    } else if (pathname.startsWith('/fonts/')) {
+      // v2.1.21：内置打印字体（开源 OFL 字体，无敏感信息），浏览器长期缓存，首次打印后不再下载
+      res.headers.set('Cache-Control', 'public, max-age=2592000');
     }
     return res;
   }

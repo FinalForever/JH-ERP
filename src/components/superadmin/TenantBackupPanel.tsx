@@ -215,7 +215,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
         </div>
 
         <div className="border border-slate-200 rounded-lg overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="erp-list-table w-full text-left text-xs">
             <thead className="bg-[#f2f5f9] text-slate-600 border-b">
               <tr>
                 <th className="py-2.5 px-3">账套</th>
@@ -302,7 +302,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         {t.backupCount} 份 · {fmtSize(t.totalBytes)}
                       </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-3">
+                      <td className="py-2.5 px-2 text-right"><span className="erp-op-actions">
                         <button
                           type="button"
                           disabled={busyTenant === t.id}
@@ -322,7 +322,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
                         <button type="button" onClick={() => setFilter(t.schemaName)} className="text-slate-600 hover:underline">
                           查看备份
                         </button>
-                      </td>
+                      </span></td>
                     </tr>
                   );
                 })
@@ -346,7 +346,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
           </select>
         </div>
         <div className="border border-slate-200 rounded-lg overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="erp-list-table w-full text-left text-xs">
             <thead className="bg-[#f2f5f9] text-slate-600 border-b">
               <tr>
                 <th className="py-2.5 px-3">备份时间</th>
@@ -381,14 +381,14 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
                       {b.note && <div className="text-[11px] text-slate-400">{b.note}</div>}
                     </td>
                     <td className="py-2.5 px-3 font-mono whitespace-nowrap">{fmtSize(b.sizeBytes)}</td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-3">
+                    <td className="py-2.5 px-2 text-right"><span className="erp-op-actions">
                       <button type="button" onClick={() => openRestore(b)} className="text-brand-600 hover:underline inline-flex items-center gap-1">
                         <RotateCcw className="w-3.5 h-3.5" /> 恢复
                       </button>
                       <button type="button" onClick={() => setDeleteTarget(b)} className="text-red-600 hover:underline inline-flex items-center gap-1">
                         <Trash2 className="w-3.5 h-3.5" /> 删除
                       </button>
-                    </td>
+                    </span></td>
                   </tr>
                 ))
               )}

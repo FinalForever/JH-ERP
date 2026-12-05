@@ -842,7 +842,7 @@ export function SalesOrderListView({
 
       {/* 列表主表格（含左侧复选框多选，对标图 26/27） */}
       <div className="flex-1 min-w-0 max-w-full overflow-auto overscroll-x-contain">
-        <table className="w-full min-w-[1050px] sm:min-w-0 text-left border-collapse text-xs">
+        <table className="erp-list-table w-full min-w-[1050px] sm:min-w-0 text-left border-collapse text-xs">
           <thead className="bg-[#f2f5f9] text-slate-600 sticky top-0 z-10 border-b border-slate-200">
             <tr className="divide-x divide-slate-300/80">
               <th className="py-2 px-2 text-center w-9">
@@ -936,16 +936,18 @@ export function SalesOrderListView({
                         {o.printStatus === 'PRINTED' ? '已打印' : '未打印'}
                       </span>
                     </td>
-                    <td className="py-2 px-2 text-right whitespace-nowrap space-x-2 text-brand-600" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" onClick={() => onViewOrder(o)} className="hover:underline">查看</button>
-                      {!isVoided && (
-                        <>
-                          <button type="button" onClick={() => onEditOrder(o)} className="hover:underline">修改</button>
-                          <button type="button" onClick={() => { setPrintModalMode('print'); setPrintOrder(o); }} className="hover:underline">打印</button>
-                          <button type="button" onClick={() => { setPrintModalMode('share'); setPrintOrder(o); }} className="hover:underline">分享</button>
-                          <button type="button" onClick={() => handleVoid(o)} className="text-red-500 hover:underline">作废</button>
-                        </>
-                      )}
+                    <td className="py-2 px-2 text-right text-brand-600" onClick={(e) => e.stopPropagation()}>
+                      {/* v2.1.21：操作列固定在右侧（erp-list-table），去掉「打印」（在详情页打印），按钮间距收紧 */}
+                      <span className="erp-op-actions">
+                        <button type="button" onClick={() => onViewOrder(o)} className="hover:underline">查看</button>
+                        {!isVoided && (
+                          <>
+                            <button type="button" onClick={() => onEditOrder(o)} className="hover:underline">修改</button>
+                            <button type="button" onClick={() => { setPrintModalMode('share'); setPrintOrder(o); }} className="hover:underline">分享</button>
+                            <button type="button" onClick={() => handleVoid(o)} className="text-red-500 hover:underline">作废</button>
+                          </>
+                        )}
+                      </span>
                     </td>
                   </tr>
                 );
@@ -958,7 +960,8 @@ export function SalesOrderListView({
               <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.receivableAmount)}</td>
               <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.receivedAmount)}</td>
               <td className="py-2 px-2 text-right font-mono text-red-600">{fmtMoney(summary.unpaidAmount)}</td>
-              <td colSpan={5} />
+              <td colSpan={4} />
+              <td />
             </tr>
           </tfoot>
         </table>

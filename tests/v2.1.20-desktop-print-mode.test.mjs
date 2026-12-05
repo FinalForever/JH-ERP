@@ -26,8 +26,8 @@ test('v2.1.20 打印模式：彩色 / 360dpi / 180dpi；非法值回落默认、
   const color = po.buildWebContentsPrintOptions({ widthMm: 210, heightMm: 297 }, { colorMode: 'color', dpi: 360 });
   assert.equal(color.color, true);
   assert.deepEqual(color.dpi, { horizontal: 360, vertical: 360 });
-  assert.deepEqual(po.normalizePrintOptions({ colorMode: 'x', dpi: 999 }), { colorMode: 'mono', dpi: 0 });
-  assert.deepEqual(po.validatePrintOptions({ colorMode: 'mono', dpi: 180 }), { colorMode: 'mono', dpi: 180 });
+  assert.deepEqual(po.normalizePrintOptions({ colorMode: 'x', dpi: 999 }), { colorMode: 'mono', dpi: 0, engine: 'native' });
+  assert.deepEqual(po.validatePrintOptions({ colorMode: 'mono', dpi: 180 }), { colorMode: 'mono', dpi: 180, engine: 'native' });
   assert.throws(() => po.validatePrintOptions({ dpi: 300 }));
   assert.throws(() => po.validatePrintOptions(null));
 });

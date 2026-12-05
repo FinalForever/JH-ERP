@@ -448,7 +448,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
           ))}
         </div>
         <div className="hidden sm:block overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs table-fixed min-w-full">
+        <table className="erp-list-table w-full text-left border-collapse text-xs table-fixed min-w-full">
           <thead className="bg-[#f2f5f9] text-slate-600 sticky top-0 z-10 border-b border-slate-200">
             <tr className="divide-x divide-slate-300/80">
               <th className="py-2 px-1 w-16 text-center">
@@ -491,7 +491,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                   </CspStyled>
                 );
               })}
-              <th className="py-2 px-3 w-[250px] text-right">操作</th>
+              <th className="py-2 px-2 w-[336px] text-right">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -598,7 +598,8 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                         );
                     }
                   })}
-                  <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-2.5">
+                  <td className="py-2.5 px-2 text-right">
+                    <span className="erp-op-actions">
                     <button
                       type="button"
                       onClick={() => openCustomerView(c)}
@@ -648,6 +649,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                         <Trash2 className="w-3.5 h-3.5" /> 删除
                       </button>
                     )}
+                    </span>
                   </td>
                 </tr>
               ))

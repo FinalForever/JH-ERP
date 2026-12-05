@@ -25,9 +25,16 @@ import {
   PrintFontKey,
   normalizePrintFontKey,
   resolvePrintFontFamily,
+  PRINT_STROKE_OPTIONS,
+  PRINT_STROKE_STORAGE_KEY,
+  PrintStrokeKey,
+  normalizePrintStrokeKey,
+  waitForPrintFonts,
 } from '@/lib/print-layout';
 import { PaperPrinterMappings, resolvePrinterForTemplate } from '@/lib/printer-routing';
 import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
+import { buildNativePrintLayout } from '@/lib/print-native-layout';
+import { type DesktopPrintEngine, type NativePrintBridge, inlineNativeLayoutImages } from '@/lib/print-native-bridge';
 
 interface DesktopBridge {
   isDesktop?: boolean;
@@ -45,7 +52,12 @@ interface DesktopBridge {
     heightMm: number;
     landscape?: boolean;
     silent?: boolean;
-  }) => Promise<{ ok: boolean; error?: string | null }>;
+    /** v2.1.21：旧客户端忽略此字段；新客户端用随安装包内置的字体 + 笔画补强 */
+    printFont?: string;
+  }) => Promise<{ ok: boolean; error?: string | null; fontReady?: boolean }>;
+  /** v2.1.21 Windows 原生（GDI）打印 */
+  printNative?: NativePrintBridge['printNative'];
+  getPrintOptions?: () => Promise<{ ok: boolean; printOptions?: { engine?: DesktopPrintEngine }; nativeAvailable?: boolean }>;
   exportPdf?: (payload: { html: string; styleCss: string; filename: string; widthMm: number; heightMm: number }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
   copyImagePng?: (dataUrl: string) => Promise<{ ok: boolean; error?: string | null }>;
   saveImagePng?: (payload: { dataUrl: string; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
@@ -123,6 +135,14 @@ export function PrintOrderModal({
   const [printBold, setPrintBold] = useState<boolean>(() => {
     try { return typeof window !== 'undefined' && window.localStorage.getItem(PRINT_BOLD_STORAGE_KEY) === '1'; } catch { return false; }
   });
+  // v2.1.21：笔画补强（默认关闭；内置字体仍缺点时再调高）
+  const [printStroke, setPrintStroke] = useState<PrintStrokeKey>(() => {
+    try { return normalizePrintStrokeKey(typeof window !== 'undefined' ? window.localStorage.getItem(PRINT_STROKE_STORAGE_KEY) : null); } catch { return 'off'; }
+  });
+  function changePrintStroke(next: PrintStrokeKey) {
+    setPrintStroke(next);
+    try { window.localStorage.setItem(PRINT_STROKE_STORAGE_KEY, next); } catch { /* 存储不可用时仅本次生效 */ }
+  }
   const printFontFamily = resolvePrintFontFamily(printFont);
   function changePrintFont(next: PrintFontKey) {
     setPrintFont(next);
@@ -132,6 +152,8 @@ export function PrintOrderModal({
     setPrintBold(next);
     try { window.localStorage.setItem(PRINT_BOLD_STORAGE_KEY, next ? '1' : '0'); } catch { /* 存储不可用时仅本次生效 */ }
   }
+  // v2.1.21：Windows 客户端打印引擎（设置 → 打印机 → 打印引擎；旧客户端 / 非 Windows = chromium）
+  const [desktopEngine, setDesktopEngine] = useState<DesktopPrintEngine>('chromium');
   const [copyingImg, setCopyingImg] = useState(false);
   const [savingImg, setSavingImg] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -186,6 +208,11 @@ export function PrintOrderModal({
       })
       .catch(() => setTemplates(FALLBACK_TEMPLATES));
 
+    if (desktopBridge?.getPrintOptions && desktopBridge.printNative) {
+      desktopBridge.getPrintOptions().then((res) => {
+        setDesktopEngine(res?.nativeAvailable ? (res.printOptions?.engine || 'native') : 'chromium');
+      }).catch(() => setDesktopEngine('chromium'));
+    }
     if (desktopBridge?.getPrinters) {
       desktopBridge.getPrinters().then((res) => {
         setPrinters(res.printers || []);
@@ -296,6 +323,8 @@ export function PrintOrderModal({
     setPrinting(true);
     setTip('');
     try {
+      // v2.1.21：先确保内置打印字体已加载，快照/行高测量与最终输出用同一字体
+      await waitForPrintFonts(document);
       const exportSnapshot = serializeElementWithComputedStyles(printNode);
       const sheetHtml = exportSnapshot.html;
       if (mobileBridge) {
@@ -307,6 +336,23 @@ export function PrintOrderModal({
         else if (result.error && result.error !== 'cancelled') setTip(`打印失败：${result.error}`);
         return;
       }
+      let nativeFallbackNote = '';
+      if (isElectron && desktopEngine === 'native' && desktopBridge?.printNative) {
+        // v2.1.21 Windows 原生（GDI）打印：由模板 + 单据数据直接排版（不截图 HTML），失败时提示并改走 Chromium
+        try {
+          const layout = await inlineNativeLayoutImages(buildNativePrintLayout(activeTemplate, renderContext!, { mode: 'hardware_print', printFont, bold: printBold }));
+          const res = await desktopBridge.printNative({ layout, deviceName: selectedPrinter, copies, docName: `${getOrderDocLabel()}_${order!.orderNo}` });
+          if (res.ok) {
+            await markPrinted();
+            setTip(`已用 Windows 原生打印发送至「${res.printer || selectedPrinter || '默认打印机'}」（${copies} 份）`);
+            return;
+          }
+          nativeFallbackNote = `Windows 原生打印失败（${res.error || '未知错误'}），已改用浏览器（Chromium）打印。`;
+        } catch (err) {
+          nativeFallbackNote = `Windows 原生打印失败（${err instanceof Error ? err.message : String(err)}），已改用浏览器（Chromium）打印。`;
+        }
+        setTip(nativeFallbackNote);
+      }
       if (isElectron && desktopBridge?.printHtml) {
         const res = await desktopBridge.printHtml({
           html: sheetHtml,
@@ -317,12 +363,13 @@ export function PrintOrderModal({
           heightMm: activeTemplate.heightMm,
           landscape,
           silent: Boolean(selectedPrinter),
+          printFont,
         });
         if (res.ok) {
           await markPrinted();
-          setTip(`已发送至打印机「${selectedPrinter || '默认打印机'}」（${copies} 份）`);
+          setTip(`${nativeFallbackNote}已发送至打印机「${selectedPrinter || '默认打印机'}」（${copies} 份）`);
         } else if (res.error && res.error !== 'cancelled') {
-          setTip(`打印失败：${res.error}`);
+          setTip(`${nativeFallbackNote}打印失败：${res.error}`);
         }
         return;
       }
@@ -336,12 +383,13 @@ export function PrintOrderModal({
         doc.open();
         doc.write(buildBrowserPrintDocument({ styleCss: exportSnapshot.styleCss, html: sheetHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute() }));
         doc.close();
-        setTimeout(async () => {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-          await markPrinted();
-          setTimeout(() => document.body.removeChild(iframe), 1000);
-        }, 250);
+        // v2.1.21：等 iframe 内的内置字体真正就绪后再打印（否则首次打印可能用回退字体）
+        await waitForPrintFonts(doc);
+        await new Promise((r) => setTimeout(r, 120));
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        await markPrinted();
+        setTimeout(() => { if (iframe.parentNode) document.body.removeChild(iframe); }, 1000);
       }
     } finally {
       setPrinting(false);
@@ -527,6 +575,7 @@ export function PrintOrderModal({
               mode={isShareMode ? 'image' : 'print'}
               fontFamilyOverride={isShareMode ? null : printFontFamily}
               boldOverride={isShareMode ? false : printBold}
+              strokeKey={isShareMode ? null : printStroke}
             />
           </div>
           {/* 物理打印专用离屏容器：针式连续纸自动套用 80 列物理边距补偿（左2/右42），A4 保持原值 */}
@@ -539,6 +588,7 @@ export function PrintOrderModal({
               mode="hardware_print"
               fontFamilyOverride={printFontFamily}
               boldOverride={printBold}
+              strokeKey={printStroke}
             />
           </CspStyled>
           {/* 分享与导出 PDF 专用离屏居中容器：左右对称边距、无定位孔、白底居中 */}
@@ -609,7 +659,24 @@ export function PrintOrderModal({
                 <input type="checkbox" checked={printBold} onChange={(e) => changePrintBold(e.target.checked)} data-print-bold-toggle />
                 字体加粗
               </label>
+              <span className="text-slate-600 ml-2">笔画补强：</span>
+              <select
+                value={printStroke}
+                onChange={(e) => changePrintStroke(normalizePrintStrokeKey(e.target.value))}
+                data-print-stroke-select
+                title="内置字体仍有缺点时再调高（会让字变粗）"
+                className="h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+              >
+                {PRINT_STROKE_OPTIONS.map((o) => (
+                  <option key={o.key} value={o.key}>{o.label}</option>
+                ))}
+              </select>
             </div>
+            {printFont === 'simsun' && (
+              <div className="text-xs text-amber-700" data-print-font-warning>
+                系统宋体横笔很细，针式打印机（180/360dpi）上容易整段缺点、像草稿字；建议改用「内置清晰字体」。
+              </div>
+            )}
 
             <div className="flex items-center gap-2">
               <span className="text-slate-600">打印份数：</span>

@@ -228,7 +228,7 @@ export function TenantManager() {
         </div>
 
         <div className="border border-slate-200 rounded-sm overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="erp-list-table w-full text-left border-collapse text-xs">
             <thead className="bg-[#f2f5f9] text-slate-600 border-b">
               <tr>
                 <th className="py-2.5 px-3">主账号标识</th>
@@ -269,7 +269,7 @@ export function TenantManager() {
                     <td className="py-2.5 px-3 text-slate-500 whitespace-nowrap">
                       {t.createdAt.slice(0, 16).replace('T', ' ')}
                     </td>
-                    <td className="py-2.5 px-3 text-right space-x-3 whitespace-nowrap">
+                    <td className="py-2.5 px-2 text-right"><span className="erp-op-actions">
                       {t.isOwner ? (
                         <span className="text-slate-400">超级管理员</span>
                       ) : (
@@ -290,7 +290,7 @@ export function TenantManager() {
                           </button>
                         </>
                       )}
-                    </td>
+                    </span></td>
                   </tr>
                 ))
               )}
