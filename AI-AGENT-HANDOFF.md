@@ -1276,3 +1276,5 @@
 * **App 开单样式**：`app-prefs.ts` 新增内存副本 + 订阅（`subscribeOrderEntryStyle` / `useOrderEntryStyle`，`useSyncExternalStore`），`writeOrderEntryStyle` 返回是否持久化；`LineItemsEditor` 与设置页都用该 hook。`app-context.tsx` 导出 `AppContext`（测试注入）。
 * **请求体**：Next 16.4.6 中 `experimental.proxyClientMaxBodySize` 是正确选项（`middlewareClientMaxBodySize` 已弃用）；Route Handler 本身不限制体积，`saveIpDatabaseFromStream(req.body)` 流式写盘。实测 `next build && next start`（standalone）下 9MB/11MB/36MB 上传完整（cmp 一致）。
 * **验证**：PGlite（`@electric-sql/pglite-socket`，PG17 兼容）+ `prisma db push` + seed + 超管 setup + 新建非 public 账套「恒昌」，curl 实测 GET/POST 上传/URL 下载/PUT/DELETE、账套会话 403、登录 IP 归属地随顺序/删除热更新；Playwright 打开超管台验证页面各区与 UI 上传；App SPA 构建产物中切换样式后开单显示紧凑卡。
+
+* **App 开单样式与 iOS 图标补充修复（2026-12-05）**：`app-prefs.ts` 检测 localStorage 写入后读回仍为旧值的静默失败，当前运行以进程内新选择为准，并由 storage 事件同步跨标签变化；测试同时覆盖新开单、改单、进货路由和静默 no-op 存储。用户提供图标顶部文字去除后按 1024×1024 写入 `mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png`。定向回归 8/8 通过；本机全量移动测试因 Sandbox 未安装 `mobile/node_modules` 中的 Capacitor 依赖而 90/92（两项 ENOENT），由 iOS PR CI 在分别执行根目录与移动端 `npm ci` 后运行全量移动测试、路由测试和 macOS Xcode Archive/unsigned IPA artifact；未提交测试数据、测试报告或构建产物。

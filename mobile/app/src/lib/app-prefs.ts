@@ -58,12 +58,14 @@ export function normalizeOrderEntryStyle(raw: unknown): OrderEntryStyle {
 }
 
 // v2.1.18：进程内副本 + 订阅。v2.1.17 只在明细组件挂载时读一次 localStorage，写入失败（WebView 存储不可用 /
-// 配额 / 隐私模式）时被静默吞掉、读回默认「经典」，表现为切换无效。现在写入先更新内存副本并通知所有订阅者，
-// 开单 / 改单 / 进货页面立即重渲染；localStorage 可用时同时持久化（重启 App 后仍生效）。
+// 配额 / 隐私模式）时被静默吞掉、读回默认「经典」，表现为切换无效。若写入失败或读回仍是旧值，本次运行以内存值为准；
+// localStorage 可用时同时持久化（重启 App 后仍生效），并通知已挂载的开单 / 改单 / 进货页面立即重渲染。
 let orderEntryStyleMemory: OrderEntryStyle | null = null;
+let orderEntryStyleVolatile = false;
 const orderEntryStyleListeners = new Set<() => void>();
 
 export function readOrderEntryStyle(store: StorageLike | null = storage()): OrderEntryStyle {
+  if (orderEntryStyleVolatile && orderEntryStyleMemory !== null) return orderEntryStyleMemory;
   try {
     const raw = store?.getItem(ORDER_ENTRY_STYLE_KEY);
     if (raw === 'compact' || raw === 'classic') return raw;
@@ -85,13 +87,20 @@ export function writeOrderEntryStyle(value: OrderEntryStyle, store: StorageLike 
   } catch {
     persisted = false;
   }
+  orderEntryStyleVolatile = !persisted;
   for (const listener of [...orderEntryStyleListeners]) listener();
   return persisted;
 }
 
 export function subscribeOrderEntryStyle(listener: () => void): () => void {
   orderEntryStyleListeners.add(listener);
-  const onStorage = (event: StorageEvent) => { if (!event.key || event.key === ORDER_ENTRY_STYLE_KEY) listener(); };
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === ORDER_ENTRY_STYLE_KEY) {
+      orderEntryStyleVolatile = false;
+      orderEntryStyleMemory = event.key ? normalizeOrderEntryStyle(event.newValue) : null;
+      listener();
+    }
+  };
   if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
   return () => {
     orderEntryStyleListeners.delete(listener);

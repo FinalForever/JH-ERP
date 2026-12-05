@@ -62,7 +62,7 @@ async function load(): Promise<Mod> {
     writeFileSync(script, `import { createRequire } from 'node:module';
 import path from 'node:path';
 const [entry, out, root, appSrc] = process.argv.slice(2);
-const require = createRequire(path.join(root, 'package.json'));
+const require = createRequire(path.join(root, 'mobile/package.json'));
 const esbuild = require('esbuild');
 const nm = (p) => path.join(root, 'node_modules', p);
 await esbuild.build({
@@ -179,6 +179,11 @@ test('v2.1.18 开单界面样式：新开单（/sales/new）与进货（/purchas
     const r2 = await render(mod, mod.SalesEditorPage, '#/sales/o1/edit');
     assert.equal(inspect(r2).compact, 1);
     r2.unmount();
+    g.localStorage = { getItem: () => 'classic', setItem: () => undefined };
+    assert.equal(mod.writeOrderEntryStyle('compact'), false);
+    const r3 = await render(mod, mod.SalesEditorPage, '#/sales/new');
+    assert.equal(inspect(r3).addRow, 1, '存储静默拒绝时新开单仍应显示紧凑样式的添加行按钮');
+    r3.unmount();
   } finally {
     g.localStorage = saved;
     mod.writeOrderEntryStyle('classic');
