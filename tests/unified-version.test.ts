@@ -5,9 +5,9 @@ import { MOBILE_ANDROID_CLIENT_ID, MOBILE_APP_VERSION, MOBILE_IOS_CLIENT_ID } fr
 
 const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
-test('v2.1.19 统一版本：服务端、Windows 客户端、iOS、Android、移动端 UI 与服务端移动标识使用同一版本号', () => {
+test('v2.1.20 统一版本：服务端、Windows 客户端、iOS、Android、移动端 UI 与服务端移动标识使用同一版本号', () => {
   const version = json('package.json').version as string;
-  assert.equal(version, '2.1.19');
+  assert.equal(version, '2.1.20');
   assert.equal(json('package-lock.json').version, version);
   assert.equal(json('package-lock.json').packages[''].version, version);
   assert.equal(json('desktop/package.json').version, version, 'Windows 客户端不再使用独立的 1.2.x 版本');

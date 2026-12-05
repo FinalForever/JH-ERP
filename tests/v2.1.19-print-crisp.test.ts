@@ -57,7 +57,8 @@ test('v2.1.19 打印渲染器：无半透明表头底色、无印章透明度、
 test('v2.1.19 Windows 客户端与服务器 PDF 同样使用清晰输出', () => {
   assert.match(desktopMain, /const PRINT_CRISP_CSS = `/);
   assert.match(desktopMain, /\$\{printSheetSizeCss\(safeWidth, safeHeight\)\}\n    \$\{PRINT_CRISP_CSS\}/);
-  assert.match(desktopMain, /printBackground: false,\n          deviceName/);
+  // v2.1.20：print 选项集中到 desktop/print-options.js（printBackground:false 由 buildWebContentsPrintOptions 保证）
+  assert.match(desktopMain, /buildWebContentsPrintOptions\(/);
   assert.match(pdfRoute, /\$\{PRINT_CRISP_CSS\}/);
   assert.match(globals, /@media print[\s\S]*#erp-print-area \*:not\(img\)[\s\S]*background-color: transparent !important/);
 });

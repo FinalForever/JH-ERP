@@ -10,7 +10,8 @@ import {
 } from '../src/lib/print-template';
 
 const renderer = readFileSync('src/components/print/PrintRenderer.tsx', 'utf8');
-const electronPrinter = readFileSync('desktop/main.js', 'utf8');
+// v2.1.20：webContents.print 选项集中在 desktop/print-options.js
+const electronPrinter = readFileSync('desktop/main.js', 'utf8') + readFileSync('desktop/print-options.js', 'utf8');
 
 function textElement(text: string): PrintElement {
   return { id: text, type: 'text', x: 10, y: 40, w: 100, h: 5, text };
@@ -39,7 +40,8 @@ test('二等分纸预设为 139.7mm（5.5 英寸），渲染器测量表格并�
   assert.match(electronPrinter, /boundedNumber\(heightMm, 139\.7/);
   assert.match(electronPrinter, /printSheetSizeCss\(safeWidth, safeHeight\)/);
   assert.match(electronPrinter, /landscape: Boolean\(landscape\)/);
-  assert.match(electronPrinter, /width: Math\.round\(safeWidth \* 1000\),[\s\S]*?height: Math\.round\(safeHeight \* 1000\)/);
+  assert.match(electronPrinter, /widthMm: safeWidth, heightMm: safeHeight/);
+  assert.match(electronPrinter, /width: Math\.round\(widthMm \* 1000\), height: Math\.round\(heightMm \* 1000\)/);
   assert.doesNotMatch(electronPrinter, /@page\s*\{[^}]*size\s*:/i);
 });
 

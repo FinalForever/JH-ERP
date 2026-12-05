@@ -153,7 +153,9 @@ test('打印 / PDF：@page 精确尺寸零边距，每页容器以毫米定高�
   assert.match(layout, /\$\{printSheetSizeCss\(opts\.widthMm, opts\.heightMm\)\}/);
   const electron = read('../../desktop/main.js');
   assert.match(electron, /width: safeWidth \/ 25\.4,\s*height: safeHeight \/ 25\.4/);
-  assert.match(electron, /height: Math\.round\(safeHeight \* 1000\)/);
+  // v2.1.20：微米纸张尺寸在 desktop/print-options.js 生成（main.js 传 heightMm: safeHeight）
+  assert.match(electron, /heightMm: safeHeight/);
+  assert.match(read('../../desktop/print-options.js'), /height: Math\.round\(heightMm \* 1000\)/);
   const renderer = read('../../src/components/print/PrintRenderer.tsx');
   assert.match(renderer, /height: `\$\{template\.heightMm\}mm`/);
   assert.match(renderer, /withExactPaperSize\(rawTemplate\)/);

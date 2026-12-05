@@ -27,7 +27,25 @@ interface DesktopPrinterBridge {
     printerMappings?: PaperPrinterMappings;
     error?: string;
   }>;
+  /** v2.1.20 Windows 客户端打印模式（旧版客户端没有这两个方法） */
+  getPrintOptions?: () => Promise<{ ok: boolean; appVersion?: string; printOptions?: DesktopPrintOptions }>;
+  savePrintOptions?: (options: DesktopPrintOptions) => Promise<{ ok: boolean; printOptions?: DesktopPrintOptions; error?: string }>;
 }
+
+export interface DesktopPrintOptions {
+  colorMode: 'mono' | 'color';
+  dpi: 0 | 180 | 360;
+}
+
+export const DESKTOP_PRINT_COLOR_OPTIONS: ReadonlyArray<{ value: DesktopPrintOptions['colorMode']; label: string }> = [
+  { value: 'mono', label: '黑白（推荐，针式打印机）' },
+  { value: 'color', label: '彩色（v2.1.19 及之前的方式）' },
+];
+export const DESKTOP_PRINT_DPI_OPTIONS: ReadonlyArray<{ value: DesktopPrintOptions['dpi']; label: string }> = [
+  { value: 0, label: '驱动默认' },
+  { value: 360, label: '360 dpi（高质量 / 信函质量）' },
+  { value: 180, label: '180 dpi' },
+];
 
 const EMPTY_MAPPINGS: Record<PaperPrinterCategory, string> = {
   A4: '',
@@ -46,6 +64,9 @@ export function PaperPrinterSettings() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [printOptions, setPrintOptions] = useState<DesktopPrintOptions | null>(null);
+  const [appVersion, setAppVersion] = useState('');
+  const [optionMessage, setOptionMessage] = useState('');
 
   const refresh = useCallback(async (activeBridge: DesktopPrinterBridge) => {
     if (!activeBridge.getPrinters) return;
@@ -69,7 +90,27 @@ export function PaperPrinterSettings() {
     setSupported(isSupported);
     setReady(true);
     if (isSupported && candidate) void refresh(candidate);
+    if (candidate?.isDesktop && candidate.getPrintOptions) {
+      void candidate.getPrintOptions().then((result) => {
+        if (result?.printOptions) setPrintOptions(result.printOptions);
+        setAppVersion(result?.appVersion || '');
+      }).catch(() => undefined);
+    }
   }, [refresh]);
+
+  async function savePrintOptions(next: DesktopPrintOptions) {
+    if (!bridge?.savePrintOptions) return;
+    setPrintOptions(next);
+    setOptionMessage('');
+    try {
+      const result = await bridge.savePrintOptions(next);
+      if (!result.ok) throw new Error(result.error || '保存打印模式失败');
+      if (result.printOptions) setPrintOptions(result.printOptions);
+      setOptionMessage('打印模式已保存在本机，下次打印生效。');
+    } catch (err) {
+      setOptionMessage(err instanceof Error ? err.message : '保存打印模式失败');
+    }
+  }
 
   function updateMapping(category: PaperPrinterCategory, printerName: string) {
     setMappings((current) => ({ ...current, [category]: printerName }));
@@ -166,6 +207,36 @@ export function PaperPrinterSettings() {
             </button>
             {message && <span role="status" className="text-xs text-emerald-700">{message}</span>}
             {error && <span role="alert" className="text-xs text-red-600">{error}</span>}
+          </div>
+          <div className="pt-3 mt-1 border-t border-slate-100 space-y-2" data-desktop-print-mode>
+            <div className="text-xs font-semibold text-slate-700">打印模式（针式打印清晰度）</div>
+            {printOptions ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 max-w-4xl text-xs">
+                <label className="grid grid-cols-1 sm:grid-cols-[120px_minmax(0,1fr)] items-center gap-2">
+                  <span className="text-slate-600">颜色模式</span>
+                  <select value={printOptions.colorMode} onChange={(e) => void savePrintOptions({ ...printOptions, colorMode: e.target.value as DesktopPrintOptions['colorMode'] })}
+                    className="h-8 w-full min-w-0 px-2 border border-slate-300 rounded-sm bg-white">
+                    {DESKTOP_PRINT_COLOR_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                </label>
+                <label className="grid grid-cols-1 sm:grid-cols-[120px_minmax(0,1fr)] items-center gap-2">
+                  <span className="text-slate-600">打印精度</span>
+                  <select value={printOptions.dpi} onChange={(e) => void savePrintOptions({ ...printOptions, dpi: Number(e.target.value) as DesktopPrintOptions['dpi'] })}
+                    className="h-8 w-full min-w-0 px-2 border border-slate-300 rounded-sm bg-white">
+                    {DESKTOP_PRINT_DPI_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                </label>
+                <p className="md:col-span-2 text-[11px] text-slate-500">
+                  客户端始终以矢量文字直发驱动（不打印背景、缩放 100%、页边距 0），只有含透明度的区域才会转成图片。若仍掉点：先试「打印精度 360 dpi」，并在 Windows 打印机首选项中把打印质量设为「高质量 / 信函质量（LQ）」而不是「草稿」。
+                  {appVersion ? ` 当前 Windows 客户端版本：${appVersion}。` : ''}
+                </p>
+                {optionMessage && <span role="status" className="text-xs text-emerald-700">{optionMessage}</span>}
+              </div>
+            ) : (
+              <div className="p-2 bg-amber-50 border border-amber-200 rounded-sm text-[11px] text-amber-800">
+                当前 Windows 客户端版本较旧，没有打印模式设置。请安装 v2.1.20 或更新的 Windows 客户端（重新运行 desktop\打包Windows安装包.bat 生成安装包）。
+              </div>
+            )}
           </div>
         </>
       )}

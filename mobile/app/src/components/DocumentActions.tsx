@@ -32,15 +32,18 @@ interface PreviewState {
  * 分享面板：单据（文字）/ 图片 / PDF 三个页签，显示当前模板并可更换，先预览后分享；点预览可全屏捏合放大。
  * 离屏渲染与电脑版相同的打印模板，图片与 PDF 预览即为实际分享的文件。
  */
-export function DocumentActions({ order, kind, customerDebt, canPrint = true, canPdf = true, onPrinted }: {
+export function DocumentActions({ order, kind, customerDebt, canPrint = true, canPdf = true, onPrinted, autoPrint = false }: {
   order: SalesOrderRow;
   kind: DocKind;
   customerDebt?: number;
   canPrint?: boolean;
   canPdf?: boolean;
   onPrinted?: () => void;
+  /** v2.1.20：紧凑开单「存并打印」保存后进入详情即自动打印一次 */
+  autoPrint?: boolean;
 }) {
   const { api, settings, toast } = useApp();
+  const autoPrinted = useRef(false);
   const [templates, setTemplates] = useState<PrintTemplateRecord[]>([]);
   const [templateId, setTemplateId] = useState('');
   const [printing, setPrinting] = useState(false);
@@ -114,6 +117,14 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
     if (!open || !template || tab === 'text') return;
     if (!previews[`${tab}:${template.id}`]) void generate(tab, template);
   }, [open, tab, template, previews, generate]);
+
+  useEffect(() => {
+    if (!autoPrint || autoPrinted.current || !canPrint || !template) return undefined;
+    autoPrinted.current = true;
+    const timer = window.setTimeout(() => { void print(); }, 800);
+    return () => window.clearTimeout(timer);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPrint, canPrint, template]);
 
   async function print() {
     if (!template || printing) return;
