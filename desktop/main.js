@@ -5,6 +5,10 @@ const Store = require('electron-store');
 const { normalizePrinterMappings, validatePrinterMappings } = require('./printer-profiles');
 const { isTrustedSender: isTrustedWebContentsSender } = require('./trusted-sender');
 const { loadUrlWithSetupFallback } = require('./navigation');
+const { PRINT_CHROMIUM_SWITCHES, DEFAULT_PRINT_OPTIONS, normalizePrintOptions, validatePrintOptions, buildWebContentsPrintOptions } = require('./print-options');
+
+// v2.1.20：打印始终走 GDI/EMF 矢量路径，仅含透明度的区域才光栅化（见 print-options.js）
+for (const [name, value] of Object.entries(PRINT_CHROMIUM_SWITCHES)) app.commandLine.appendSwitch(name, value);
 
 const store = new Store({
   defaults: {
@@ -12,6 +16,7 @@ const store = new Store({
     lastPrinter: '',
     printerMappings: { A4: '', NEEDLE: '', RECEIPT: '', LABEL: '' },
     windowBounds: { width: 1366, height: 840 },
+    printOptions: { ...DEFAULT_PRINT_OPTIONS },
   },
 });
 
@@ -206,6 +211,18 @@ ipcMain.handle('get-printers', async (event) => {
   };
 });
 
+ipcMain.handle('get-print-options', async (event) => {
+  assertTrusted(event);
+  return { ok: true, appVersion: app.getVersion(), printOptions: normalizePrintOptions(store.get('printOptions')) };
+});
+
+ipcMain.handle('save-print-options', async (event, options) => {
+  assertTrusted(event);
+  const normalized = validatePrintOptions(options);
+  store.set('printOptions', normalized);
+  return { ok: true, printOptions: normalized };
+});
+
 ipcMain.handle('save-printer-mappings', async (event, mappings) => {
   assertTrusted(event);
   if (!mainWindow || mainWindow.isDestroyed()) throw new Error('打印机列表暂不可用，请稍后重试');
@@ -304,20 +321,11 @@ ipcMain.handle('print-html', async (event, payload) => {
 
     const result = await new Promise((resolve) => {
       printWin.webContents.print(
-        {
-          silent: Boolean(silent),
-          // v2.1.19：不打印背景（背景/半透明填充会触发位图化），文字以矢量字形直发驱动
-          printBackground: false,
-          deviceName: deviceName || undefined,
-          copies: safeCopies,
-          landscape: Boolean(landscape),
-          margins: { marginType: 'none' },
-          // Electron pageSize 单位为微米 (1mm = 1000 microns)，严禁让 CSS @page size 触发自动 90 度旋转
-          pageSize: {
-            width: Math.round(safeWidth * 1000),
-            height: Math.round(safeHeight * 1000),
-          },
-        },
+        // v2.1.20：printBackground:false、color 按 打印模式（默认黑白）、scaleFactor 100、微米纸张、可选 dpi
+        buildWebContentsPrintOptions(
+          { silent, deviceName, copies: safeCopies, landscape, widthMm: safeWidth, heightMm: safeHeight },
+          store.get('printOptions'),
+        ),
         (success, failureReason) => {
           if (!success && failureReason && failureReason !== 'cancelled') {
             dialog.showErrorBox('打印失败', failureReason);

@@ -122,7 +122,7 @@ function inspect(r: Renderer) {
     const cls = String(n.props?.className || '');
     if (n.props?.['data-line-style'] === 'compact') compact += 1;
     else if (cls.split(' ').includes('line-item')) classic += 1;
-    if (cls.split(' ').includes('cl-add')) addRow += 1;
+    if (cls.split(' ').includes('cl-add') || cls.split(' ').includes('we-add')) addRow += 1; // v2.1.20 紧凑=网页同款整页，添加行为 .we-add
   });
   return { compact, classic, addRow };
 }
@@ -256,4 +256,51 @@ test('v2.1.18 开单界面样式：新开单（/sales/new）与进货（/purchas
     g.localStorage = saved;
     mod.writeOrderEntryStyle('classic');
   }
+});
+
+function textOf(r: Renderer): string {
+  const parts: string[] = [];
+  const visit = (node: unknown) => {
+    if (node === null || node === undefined) return;
+    if (typeof node === 'string') { parts.push(node); return; }
+    if (Array.isArray(node)) { node.forEach(visit); return; }
+    const n = node as Node;
+    if (n.props?.placeholder) parts.push(String(n.props.placeholder));
+    (n.children || []).forEach(visit);
+  };
+  visit(r.toJSON());
+  return parts.join('|');
+}
+function count(r: Renderer, pred: (n: Node) => boolean): number {
+  let c = 0; walk(r.toJSON(), (n) => { if (pred(n)) c += 1; }); return c;
+}
+
+test('v2.1.20 紧凑 = 整页网页同款：空行就绪、行内搜索、网页同款头部/结算/底栏文案；经典不变', async () => {
+  const mod = await load();
+  mod.writeOrderEntryStyle('compact');
+  try {
+    const r = await render(mod, mod.SalesEditorPage, '#/sales/new');
+    assert.equal(count(r, (n) => n.props?.['data-entry-layout'] === 'web'), 1, '紧凑新开单应渲染网页同款整页明细');
+    assert.equal(count(r, (n) => n.props?.['data-blank-row'] !== undefined), 1, '新开单一开始就应有一个空行（网页同款）');
+    assert.equal(count(r, (n) => n.type === 'input' && n.props?.role === 'combobox' && n.props?.['data-we-name'] !== undefined), 1, '空行商品名称框可直接输入搜索');
+    const t = textOf(r);
+    for (const word of ['销售单', '销售退货单', '报价单', '客户', '业务员', '单据日期', '规格', '单位', '数量', '单价', '金额', '折扣%', '备注', '+ 添加一行商品',
+      '整单折扣', '折后金额', '运费', '本单应收', '本次实收', '连续开单', '清空', '挂单', '存并打印', '保存', '搜索商品名称 / 拼音 / 条码...', '请输入单据备注（如账期约定、装车要求等）']) {
+      assert.ok(t.includes(word), `紧凑开单页应包含网页同款文案「${word}」`);
+    }
+    assert.ok(!t.includes('选择商品') && !t.includes('扫码添加'), '紧凑页不再显示经典的大按钮');
+    r.unmount();
+
+    const p = await render(mod, mod.PurchaseEditorPage, '#/purchases/new');
+    const pt = textOf(p);
+    for (const word of ['新增进货入库单', '供应商', '进货价', '本单应付', '本次实付', '填入全额', '确认入库', '留空即 0（全额挂应付账款）']) assert.ok(pt.includes(word), `进货紧凑页应包含「${word}」`);
+    assert.equal(count(p, (n) => n.props?.['data-blank-row'] !== undefined), 1);
+    p.unmount();
+  } finally {
+    mod.writeOrderEntryStyle('classic');
+  }
+  const c = await render(mod, mod.SalesEditorPage, '#/sales/new');
+  assert.equal(count(c, (n) => n.props?.['data-entry-layout'] === 'web'), 0, '经典（默认）不受影响');
+  assert.ok(textOf(c).includes('选择商品'));
+  c.unmount();
 });

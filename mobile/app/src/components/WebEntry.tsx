@@ -1,0 +1,364 @@
+/**
+ * v2.1.20「紧凑（网页同款）」开单界面：整页复刻服务器手机网页（SalesOrderEditor / PurchasesView 在 ≤767px 的布局）。
+ *  - 头部：客户（输入即搜索的下拉，显示累计欠款）/ 业务员 / 单据日期，标签在左、输入框在右
+ *  - 明细：从一开始就有一个空行；每行在「商品名称」框里直接输入名称 / 拼音 / 条码搜索（回车按条码精确匹配），
+ *    下方弹出联想，多规格商品先列「选择型号 ›」再列各型号；行卡：规格 / 单位 / 数量 / 单价 / 金额 / 折扣% / 备注
+ *  - 「+ 添加一行商品」再加一个空行
+ *  - 结算区：整单折扣 % / 折后金额 / 运费 / 本单应收 / 本次实收 + 结算账户 + 填入全额 / 备注
+ * 只使用现有接口（/api/products/quick-price、/api/customers、/api/suppliers），保存逻辑与经典样式完全相同。
+ */
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useApp } from '../lib/app-context.tsx';
+import { looksLikeBarcode, resolveBarcode, type ScanSource } from '../lib/scan.ts';
+import { addOrMergeLine, changeLineUnit, lineAmount, type LineMode, type LineProduct, type LineVariant, type OrderLine } from '../lib/order-lines.ts';
+import { useScanAdd } from './LineItems.tsx';
+import { ScanButton } from './ui.tsx';
+import { Icon } from './Icon.tsx';
+import { money } from '../lib/format.ts';
+import type { PartyOption } from './pickers.tsx';
+
+/** 数字输入（允许留空）：保留正在输入的文本，空 = null。 */
+export function WebNumberInput({ value, onChange, placeholder, className, readOnly, ariaLabel, qtyKey }: {
+  value: number | null;
+  onChange: (value: number | null) => void;
+  placeholder?: string;
+  className?: string;
+  readOnly?: boolean;
+  ariaLabel?: string;
+  /** 选中商品后自动聚焦数量框（网页同款） */
+  qtyKey?: string;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const shown = text ?? (value === null || !Number.isFinite(value) ? '' : String(value));
+  return (
+    <input inputMode="decimal" aria-label={ariaLabel} data-we-qty={qtyKey} className={className} placeholder={placeholder} readOnly={readOnly} value={shown}
+      onFocus={(e) => { if (!readOnly) { setText(shown); e.target.select(); } }}
+      onChange={(e) => {
+        if (readOnly) return;
+        const raw = e.target.value.replace(/[^\d.]/g, '');
+        setText(raw);
+        if (raw === '') onChange(null);
+        else if (Number.isFinite(Number(raw))) onChange(Number(raw));
+      }}
+      onBlur={() => setText(null)} />
+  );
+}
+
+/** 头部「标签 + 控件」一行（手机网页 grid-cols-[5rem_1fr]）。 */
+export function WebHeadRow({ label, children, required, stack }: { label: string; children: ReactNode; required?: boolean; stack?: boolean }) {
+  return (
+    <div className={`we-head-row ${stack ? 'stack' : ''}`}>
+      <span className="we-head-label">{required ? <i className="we-req">*</i> : null}{label}</span>
+      <div className="we-head-ctl">{children}</div>
+    </div>
+  );
+}
+
+/** 客户 / 供应商：输入即搜索的下拉（网页同款 combobox），不弹出整页选择器。 */
+export function WebPartyCombo({ kind, value, onPick, placeholder }: {
+  kind: 'customer' | 'supplier';
+  value: PartyOption | null;
+  onPick: (party: PartyOption) => void;
+  placeholder: string;
+}) {
+  const { api } = useApp();
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const [items, setItems] = useState<PartyOption[]>([]);
+  const [loading, setLoading] = useState(false);
+  const seq = useRef(0);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const id = ++seq.current;
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      try {
+        const path = kind === 'customer' ? '/api/customers' : '/api/suppliers';
+        const query = kind === 'customer' ? { q, page: 1, pageSize: 30, sort: 'picker' } : { q, page: 1, pageSize: 30 };
+        const data = await api.get<{ items: PartyOption[] }>(path, query);
+        if (id === seq.current) setItems(data.items || []);
+      } catch {
+        if (id === seq.current) setItems([]);
+      } finally {
+        if (id === seq.current) setLoading(false);
+      }
+    }, q ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [api, kind, q, open]);
+
+  return (
+    <div className="we-combo">
+      <input type="text" role="combobox" aria-expanded={open} aria-controls={`we-${kind}-listbox`} aria-label={kind === 'customer' ? '客户' : '供应商'} autoComplete="off"
+        className="we-input" placeholder={placeholder}
+        value={open ? q : value?.name || ''}
+        onFocus={() => { setQ(''); setOpen(true); }}
+        onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+        onBlur={() => window.setTimeout(() => setOpen(false), 150)} />
+      {open ? (
+        <div className="we-pop" role="listbox" id={`we-${kind}-listbox`}>
+          {loading && items.length === 0 ? <div className="we-pop-hint">正在搜索…</div> : null}
+          {!loading && items.length === 0 ? <div className="we-pop-hint">{kind === 'customer' ? '没有匹配客户' : '没有匹配供应商'}</div> : null}
+          {items.map((item) => {
+            const debt = Number(kind === 'customer' ? item.debtBalance : item.payableBalance) || 0;
+            return (
+              <button type="button" role="option" aria-selected={value?.id === item.id} key={item.id} className={`we-pop-item ${value?.id === item.id ? 'on' : ''}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { onPick(item); setOpen(false); setQ(''); }}>
+                <span className="ellipsis">{item.name}</span>
+                {debt > 0 ? <span className="we-debt">{kind === 'customer' ? '欠' : '应付'} ¥{money(debt)}</span> : null}
+              </button>
+            );
+          })}
+          <div className="we-pop-foot">{q.trim() ? `匹配 ${items.length} 位` : kind === 'customer' ? '输入名称、拼音或电话搜索全部客户' : '输入名称、拼音或联系人搜索全部供应商'}</div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const BLANK_PREFIX = 'blank-';
+
+/**
+ * 网页同款明细行：已选商品行 + 空行（从一开始就有一个）。
+ * 在任意行的商品名称框里输入即可搜索并选中商品；空行选中后追加为新行，已选行选中后替换该行商品。
+ */
+export function WebLineRows({ lines, setLines, mode, source, customerId, showDiscount, priceLabel = '单价', showIndex = false }: {
+  lines: OrderLine[];
+  setLines: (updater: (prev: OrderLine[]) => OrderLine[]) => void;
+  mode: LineMode;
+  source: ScanSource;
+  customerId?: string | null;
+  showDiscount?: boolean;
+  priceLabel?: string;
+  /** 进货单网页卡片左侧显示行号 */
+  showIndex?: boolean;
+}) {
+  const { api, settings, toast } = useApp();
+  const [visibleRows, setVisibleRows] = useState(1);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [queries, setQueries] = useState<Record<string, string>>({});
+  const [suggestions, setSuggestions] = useState<LineProduct[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [variantOf, setVariantOf] = useState<string | null>(null);
+  const seq = useRef(0);
+  const timer = useRef<number | null>(null);
+  const merge = Boolean(settings?.mergeSameProductOnScan);
+  const scan = useScanAdd({ source, mode, customerId, onAdd: (line, code) => setLines((prev) => addOrMergeLine(prev, line, code, merge)) });
+
+  // 销售（网页 SalesOrderEditor）：共显示 visibleRows 行，填满后空行消失；
+  // 进货（网页 PurchasesView）：已填写的行之后始终保留 mobileBlankRows 个空行（默认 1）。
+  const blankCount = mode === 'purchase' ? visibleRows : Math.max(0, visibleRows - lines.length);
+  const blankKeys = Array.from({ length: blankCount }, (_, i) => `${BLANK_PREFIX}${i}`);
+
+  function search(key: string, text: string) {
+    if (timer.current) window.clearTimeout(timer.current);
+    const id = ++seq.current;
+    setActiveKey(key);
+    setVariantOf(null);
+    timer.current = window.setTimeout(async () => {
+      setSearching(true);
+      try {
+        const data = source === 'purchase'
+          ? await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { for: 'purchase', q: text, limit: 20 })
+          : await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { q: text, limit: 20, mode: 'suggest', customerId: customerId || undefined });
+        if (id === seq.current) setSuggestions(data.items || []);
+      } catch {
+        if (id === seq.current) setSuggestions([]);
+      } finally {
+        if (id === seq.current) setSearching(false);
+      }
+    }, text ? 220 : 0);
+  }
+
+  function closeSearch(key: string) {
+    setActiveKey((current) => (current === key ? null : current));
+    setQueries((prev) => { const next = { ...prev }; delete next[key]; return next; });
+    setVariantOf(null);
+  }
+
+  function place(key: string, line: OrderLine, code: string | null) {
+    if (key.startsWith(BLANK_PREFIX)) {
+      setLines((prev) => addOrMergeLine(prev, line, code, merge));
+    } else {
+      setLines((prev) => prev.map((item) => (item.key === key ? { ...line, key, qty: item.qty > 0 ? item.qty : line.qty, remark: item.remark } : item)));
+    }
+    closeSearch(key);
+    window.setTimeout(() => {
+      const target = document.querySelector<HTMLInputElement>(`[data-we-qty="${key.startsWith(BLANK_PREFIX) ? line.key : key}"]`);
+      target?.focus();
+    }, 50);
+  }
+
+  function choose(key: string, product: LineProduct, variant: LineVariant | null, code: string | null = null, unit?: { unit: string; rate: number } | null) {
+    place(key, scan.make(product, variant, unit || null), code);
+  }
+
+  async function byBarcode(key: string, code: string) {
+    try {
+      const result = await resolveBarcode<LineProduct & { id: string; name: string }>(api, code, { source, customerId });
+      if (result.kind === 'variant') choose(key, result.product, result.variant as LineVariant, code, result.unit);
+      else if (result.kind === 'product') choose(key, result.product, null, code, result.unit);
+      else if (result.kind === 'multi-spec-parent') { setActiveKey(key); setSuggestions([result.product]); setVariantOf(result.product.id); }
+      else toast(`未找到条码「${result.code}」，未创建商品`);
+    } catch (err) {
+      toast(`条码「${code}」查询失败：${err instanceof Error ? err.message : '网络错误'}`);
+    }
+  }
+
+  const priceOf = (product: LineProduct) => Number(source === 'purchase' ? product.purchasePrice ?? 0 : product.customerPrice?.lastSalePrice ?? product.wholesalePrice ?? product.retailPrice ?? 0);
+  const variantPrice = (variant: LineVariant) => Number(source === 'purchase' ? variant.purchasePrice ?? 0 : variant.wholesalePrice || variant.retailPrice || 0);
+
+  function renderSuggestions(key: string) {
+    if (activeKey !== key) return null;
+    const text = (queries[key] || '').trim();
+    if (!searching && suggestions.length === 0 && !text) return null;
+    return (
+      <div className="we-suggest" role="listbox" id={`we-suggest-${key}`}>
+        {searching && suggestions.length === 0 ? <div className="we-pop-hint">正在搜索商品…</div> : null}
+        {!searching && suggestions.length === 0 && text ? <div className="we-pop-hint">没有匹配的商品</div> : null}
+        {suggestions.map((product) => {
+          const active = (product.variants || []).filter((variant) => !variant.isDisabled);
+          if (product.hasMultiSpec && active.length > 0) {
+            if (variantOf === product.id) {
+              return (
+                <div key={`${product.id}_variants`}>
+                  <div className="we-suggest-group"><span className="ellipsis">{product.name} · 规格</span>
+                    <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setVariantOf(null)}>返回商品</button></div>
+                  {active.map((variant) => (
+                    <button type="button" role="option" aria-selected={false} key={variant.id || variant.specName} className="we-suggest-item"
+                      onMouseDown={(e) => e.preventDefault()} onClick={() => choose(key, product, variant)}>
+                      <span><b>{variant.specName}</b><small>型号:{variant.skuCode || '-'} · 库存:{variant.stockQty ?? 0}{product.primaryUnit || ''}</small></span>
+                      <span className="we-price">¥{money(variantPrice(variant))}</span>
+                    </button>
+                  ))}
+                </div>
+              );
+            }
+            return (
+              <button type="button" role="option" aria-selected={false} key={product.id} className="we-suggest-item"
+                onMouseDown={(e) => e.preventDefault()} onClick={() => setVariantOf(product.id)}>
+                <span><b>{product.name}</b><small>规格名称：规格</small></span>
+                <span className="we-price">选择型号 ›</span>
+              </button>
+            );
+          }
+          return (
+            <button type="button" role="option" aria-selected={false} key={product.id} className="we-suggest-item"
+              onMouseDown={(e) => e.preventDefault()} onClick={() => choose(key, product, null)}>
+              <span>{product.name} ({product.spec || product.primaryUnit || '件'})</span>
+              <span className="we-price">¥{money(priceOf(product))}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  function nameField(key: string, index: number, line: OrderLine | null) {
+    const value = queries[key] ?? line?.productName ?? '';
+    return (
+      <div className="we-line-head">
+        {showIndex ? <span className="we-idx">{index + 1}</span> : null}
+        <div className="we-name-box">
+          <input type="text" role="combobox" aria-expanded={activeKey === key} aria-controls={`we-suggest-${key}`} aria-label={`第 ${index + 1} 行商品名称`} autoComplete="off"
+            data-we-name={key} value={value} placeholder={mode === 'purchase' ? (index === 0 ? '输入商品名 / 简拼 / 条码搜索...' : '') : '搜索商品名称 / 拼音 / 条码...'}
+            onFocus={() => search(key, queries[key] ?? '')}
+            onChange={(e) => { const text = e.target.value; setQueries((prev) => ({ ...prev, [key]: text })); search(key, text); }}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return;
+              e.preventDefault();
+              const text = (queries[key] || '').trim();
+              if (text && looksLikeBarcode(text)) { void byBarcode(key, text); return; }
+              const first = suggestions[0];
+              if (first) {
+                const active = (first.variants || []).filter((variant) => !variant.isDisabled);
+                if (first.hasMultiSpec && active.length > 0) setVariantOf(first.id);
+                else choose(key, first, null);
+              }
+            }}
+            onBlur={() => window.setTimeout(() => closeSearch(key), 180)} />
+          <ScanButton className="icon-btn we-scan" label={`第 ${index + 1} 行扫码`} prompt="扫描商品条码" onScan={(code) => byBarcode(key, code)} />
+        </div>
+        <button type="button" className="we-del" aria-label={`删除第 ${index + 1} 行商品`}
+          onClick={() => {
+            if (line) setLines((prev) => prev.filter((item) => item.key !== line.key));
+            else if (mode === 'purchase') setVisibleRows((n) => Math.max(1, n - 1));
+            else setVisibleRows((n) => Math.max(1, Math.min(n, lines.length + blankCount) - 1));
+            closeSearch(key);
+          }}>
+          <Icon name="trash" size={18} />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="we-lines" data-entry-layout="web" data-mode={mode}>
+      {lines.map((line, index) => (
+        <div key={line.key} className="we-card" data-line-style="compact">
+          {nameField(line.key, index, line)}
+          {renderSuggestions(line.key)}
+          <div className="we-grid we-spec-unit">
+            <label className="we-field"><span>规格</span>
+              <input value={line.spec} placeholder="—" onChange={(e) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, spec: e.target.value } : item)))} />
+            </label>
+            <label className="we-field"><span>单位</span>
+              {line.unitOptions.length > 1 ? (
+                <select value={line.unit} onChange={(e) => setLines((prev) => prev.map((item) => (item.key === line.key ? changeLineUnit(item, e.target.value, mode) : item)))}>
+                  {line.unitOptions.map((option) => <option key={`${option.unit}:${option.rate}`} value={option.unit}>{option.unit}{option.rate !== 1 ? `(×${option.rate})` : ''}</option>)}
+                </select>
+              ) : <input value={line.unit} readOnly className="ro center" />}
+            </label>
+          </div>
+          <div className="we-grid we-qpa">
+            <label className="we-field"><span>数量</span>
+              <WebNumberInput className="num right" value={line.qty} ariaLabel="数量" qtyKey={line.key}
+                onChange={(v) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, qty: v ?? 0 } : item)))} />
+            </label>
+            <label className="we-field"><span>{priceLabel}</span>
+              <WebNumberInput className="num right" value={line.unitPrice} ariaLabel={priceLabel}
+                onChange={(v) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, unitPrice: v ?? 0 } : item)))} />
+            </label>
+            <div className="we-field"><span>金额</span><div className="we-amount num">¥{money(lineAmount(line, Boolean(showDiscount)))}</div></div>
+          </div>
+          <div className={`we-grid ${showDiscount ? 'we-disc-remark' : 'we-one'}`}>
+            {showDiscount ? (
+              <label className="we-field"><span>折扣%</span>
+                <WebNumberInput className="num right" value={line.discountPercent} ariaLabel="折扣%"
+                  onChange={(v) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, discountPercent: Math.min(100, v ?? 100) } : item)))} />
+              </label>
+            ) : null}
+            <label className="we-field"><span>备注</span>
+              <input value={line.remark} onChange={(e) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, remark: e.target.value } : item)))} />
+            </label>
+          </div>
+        </div>
+      ))}
+      {blankKeys.map((key, i) => {
+        const index = lines.length + i;
+        return (
+          <div key={key} className="we-card" data-blank-row>
+            {nameField(key, index, null)}
+            {renderSuggestions(key)}
+            <div className="we-grid we-spec-unit">
+              <label className="we-field"><span>规格</span><input readOnly placeholder="—" value="" /></label>
+              <label className="we-field"><span>单位</span><input readOnly placeholder="—" value="" className="center" /></label>
+            </div>
+            <div className="we-grid we-qpa">
+              <label className="we-field"><span>数量</span><input readOnly value="" className="num right" /></label>
+              <label className="we-field"><span>{priceLabel}</span><input readOnly value="" className="num right" /></label>
+              <div className="we-field"><span>金额</span><div className="we-amount num">¥0.00</div></div>
+            </div>
+            <div className={`we-grid ${showDiscount ? 'we-disc-remark' : 'we-one'}`}>
+              {showDiscount ? <label className="we-field"><span>折扣%</span><input readOnly value="" className="num right" /></label> : null}
+              <label className="we-field"><span>备注</span><input readOnly value="" /></label>
+            </div>
+          </div>
+        );
+      })}
+      <button type="button" className="we-add" onClick={() => setVisibleRows((n) => (mode === 'purchase' ? n + 1 : Math.max(n, lines.length) + 1))}>+ 添加一行商品</button>
+      {scan.variantSheet}
+    </div>
+  );
+}

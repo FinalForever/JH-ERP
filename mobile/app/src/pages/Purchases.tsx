@@ -4,10 +4,13 @@ import { Page, SearchBar, Amount, ErrorBox, LoadMore, Loading, KV, Field, Fab, C
 import { LineItemsEditor, PriceInput } from '../components/LineItems.tsx';
 import { OptionSheet, PartyPicker, loadAccounts, type AccountOption, type PartyOption } from '../components/pickers.tsx';
 import { DocumentActions } from '../components/DocumentActions.tsx';
+import { Icon } from '../components/Icon.tsx';
 import { purchaseToPrintable } from '../lib/documents.ts';
 import { toPurchaseItemPayload, validateLines, type OrderLine } from '../lib/order-lines.ts';
 import { describeError } from '../lib/api.ts';
 import { PAYMENT_STATUS_LABELS, dayHeading, groupByDay, money, qty, quickRange, shanghaiDate } from '../lib/format.ts';
+import { useOrderEntryStyle, writeOrderEntryStyle } from '../lib/app-prefs.ts';
+import { WebHeadRow, WebLineRows, WebNumberInput, WebPartyCombo } from '../components/WebEntry.tsx';
 
 interface PurchaseRow {
   id: string; orderNo: string; status: string; orderDate: string; supplierId: string; supplierName: string; payableAmount: number; paidAmount: number;
@@ -144,6 +147,8 @@ export function PurchaseEditorPage() {
   const [remark, setRemark] = useState('');
   const [sheet, setSheet] = useState<'' | 'supplier' | 'account'>('');
   const [saving, setSaving] = useState(false);
+  const [formSeq, setFormSeq] = useState(0);
+  const entryStyle = useOrderEntryStyle();
   const total = useMemo(() => Math.round(lines.reduce((sum, line) => sum + Number(line.qty || 0) * Number(line.unitPrice || 0), 0) * 100) / 100, [lines]);
 
   useEffect(() => {
@@ -169,6 +174,57 @@ export function PurchaseEditorPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (entryStyle === 'compact') {
+    // v2.1.20：紧凑 = 整页复刻服务器手机网页「新增进货入库单」（PurchasesView ≤767px）
+    return (
+      <Page title="新增进货入库单" plain backFallback="/purchases" className="web-entry"
+        footer={(
+          <div className="we-actionbar" data-mobile-actionbar>
+            <div className="we-actions two">
+              <button type="button" className="we-btn" onClick={() => { setLines(() => []); setPaid(0); setRemark(''); setFormSeq((n) => n + 1); }}>清空</button>
+              <button type="button" className="we-btn solid" disabled={saving} onClick={save}>{saving ? '保存中...' : '确认入库'}</button>
+            </div>
+          </div>
+        )}>
+        <div className="we-top">
+          <div className="we-hint">单价自动带出商品「进货价」，保存后自动更新库存、最新进货价与移动加权成本</div>
+          <div className="we-links">
+            <button type="button" onClick={() => navigate('/purchases')}><Icon name="doc" size={14} />返回列表</button>
+            <button type="button" onClick={() => writeOrderEntryStyle('classic')}>切换经典样式</button>
+          </div>
+        </div>
+        <div className="we-head">
+          <WebHeadRow label="供应商" required stack>
+            <WebPartyCombo kind="supplier" value={supplier} placeholder="搜索全部供应商..." onPick={setSupplier} />
+          </WebHeadRow>
+          {supplier && supplier.payableBalance !== undefined ? (
+            <div className="we-head-tag"><span className="we-tag">当前应付欠款：¥{money(supplier.payableBalance)}</span></div>
+          ) : null}
+          <WebHeadRow label="单据日期">
+            <input type="date" className="we-input" aria-label="单据日期" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
+          </WebHeadRow>
+        </div>
+        <WebLineRows key={formSeq} lines={lines} setLines={setLines} mode="purchase" source="purchase" priceLabel="进货价" showIndex />
+        <div className="we-settle">
+          <div className="we-receivable"><span>本单应付</span><b className="num">{money(total)}</b></div>
+          <div className="we-pay">
+            <span className="we-pay-label">本次实付</span>
+            <WebNumberInput className="we-input num" ariaLabel="本次实付" placeholder="留空即 0（全额挂应付账款）" value={paid || null} onChange={(v) => setPaid(v ?? 0)} />
+            <select className="we-input" aria-label="结算账户" value={accountId || ''} onChange={(e) => setAccountId(e.target.value || null)}>
+              {accounts.length === 0 ? <option value="">无结算账户</option> : null}
+              {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+            <button type="button" className="we-link" onClick={() => setPaid(total)}>填入全额</button>
+          </div>
+          <div className="we-remark"><span>备注</span>
+            <input className="we-input" value={remark} placeholder="请输入进货备注（如批次号、物流信息等）" onChange={(e) => setRemark(e.target.value)} />
+          </div>
+        </div>
+        <div style={{ height: 12 }} />
+      </Page>
+    );
   }
 
   return (

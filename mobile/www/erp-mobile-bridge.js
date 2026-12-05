@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.1.19';
+  var APP_VERSION = '2.1.20';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -424,7 +424,7 @@
       if (options && typeof options.graceSeconds === 'number') payload.graceSeconds = options.graceSeconds;
       return call(NATIVE, 'setBiometricLock', payload).then(biometricResult, fail);
     },
-    // v2.1.19 界面偏好（开单界面样式）：原生本机存储（iOS UserDefaults / Android SharedPreferences）
+    // v2.1.20 界面偏好（开单界面样式）：原生本机存储（iOS UserDefaults / Android SharedPreferences）
     getUiPref: function (key) {
       return call(NATIVE, 'getUiPref', { key: String(key || '') }).then(function (result) {
         return result && result.ok !== false && typeof result.value === 'string' && result.value ? result.value : null;

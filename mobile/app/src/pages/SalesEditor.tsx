@@ -7,6 +7,8 @@ import { OptionSheet, PartyPicker, loadAccounts, loadUsers, type AccountOption, 
 import { getUnitOptions, newLineKey, salesTotals, toSalesItemPayload, validateLines, type OrderLine, type UnitOption } from '../lib/order-lines.ts';
 import { describeError } from '../lib/api.ts';
 import { money, shanghaiDate } from '../lib/format.ts';
+import { useOrderEntryStyle, writeOrderEntryStyle } from '../lib/app-prefs.ts';
+import { WebHeadRow, WebLineRows, WebNumberInput, WebPartyCombo } from '../components/WebEntry.tsx';
 
 type OrderType = 'SALE' | 'RETURN' | 'QUOTE';
 const TYPE_TITLES: Record<OrderType, string> = { SALE: '销售单', RETURN: '销售退货单', QUOTE: '报价单' };
@@ -58,6 +60,9 @@ export function SalesEditorPage() {
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
   const [dirty, setDirty] = useState(false);
+  const [continueAfterSave, setContinueAfterSave] = useState(false);
+  const [formSeq, setFormSeq] = useState(0);
+  const entryStyle = useOrderEntryStyle();
   const setLines = (updater: (prev: OrderLine[]) => OrderLine[]) => { setDirty(true); setLinesState(updater); };
 
   useEffect(() => {
@@ -119,7 +124,18 @@ export function SalesEditorPage() {
   const receivedAmount = orderType === 'QUOTE' ? 0 : walkInSale ? totals.receivable : received ?? autoReceived;
   const receivedLabel = orderType === 'RETURN' ? '本单退款' : '本单实收';
 
-  async function save(status: 'COMPLETED' | 'DRAFT') {
+  /** 网页同款「清空」/ 连续开单：保留客户与业务员，清空明细与结算。 */
+  function resetForm() {
+    setLinesState([]);
+    setDiscountPercent(100);
+    setFreight(0);
+    setReceived(null);
+    setRemark('');
+    setDirty(false);
+    setFormSeq((n) => n + 1);
+  }
+
+  async function save(status: 'COMPLETED' | 'DRAFT', print = false) {
     if (saving) return;
     if (!customer) { toast('请选择客户'); return; }
     const invalid = validateLines(lines);
@@ -140,7 +156,8 @@ export function SalesEditorPage() {
         : await api.post<{ order: { id: string } }>('/api/sales', payload);
       setDirty(false);
       toast(editId ? '单据已保存' : status === 'DRAFT' ? '已存为草稿' : '开单成功');
-      navigate(`/sales/${data.order.id}`, undefined, { replace: true });
+      if (!editId && continueAfterSave && !print && status === 'COMPLETED') { resetForm(); return; }
+      navigate(`/sales/${data.order.id}`, print && status === 'COMPLETED' ? { print: 1 } : undefined, { replace: true });
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
@@ -156,6 +173,99 @@ export function SalesEditorPage() {
 
   if (loading) return <Page title="编辑单据"><Loading /></Page>;
   if (loadError) return <Page title="编辑单据"><ErrorBox error={loadError} /></Page>;
+
+  if (entryStyle === 'compact') {
+    // v2.1.20：紧凑 = 整页复刻服务器手机网页开单（SalesOrderEditor ≤767px）
+    const isQuote = orderType === 'QUOTE';
+    const pageTitle = editId ? `修改单据 (${existing?.orderNo || ''})` : orderType === 'SALE' ? '新增销售单' : orderType === 'RETURN' ? '新增销售退货单' : '新增报价单';
+    return (
+      <Page title={pageTitle} plain className="web-entry"
+        right={dirty ? <button type="button" className="sub" onClick={() => setSheet('leave')}>放弃</button> : undefined}
+        footer={(
+          <div className="we-actionbar" data-mobile-actionbar>
+            {!editId ? (
+              <label className="we-continue"><input type="checkbox" checked={continueAfterSave} onChange={(e) => setContinueAfterSave(e.target.checked)} /><span>连续开单</span></label>
+            ) : null}
+            <div className="we-actions">
+              <button type="button" className="we-btn" onClick={resetForm} disabled={Boolean(editId)}>清空</button>
+              {!editId || existing?.status === 'DRAFT' ? <button type="button" className="we-btn" disabled={saving} onClick={() => save('DRAFT')}>挂单</button> : null}
+              <button type="button" className="we-btn outline" disabled={saving} onClick={() => save('COMPLETED', true)}>存并打印</button>
+              <button type="button" className="we-btn solid" disabled={saving} onClick={() => save('COMPLETED')}>{saving ? '保存中...' : '保存'}</button>
+            </div>
+          </div>
+        )}>
+        <div className="we-top">
+          <div className="we-types">
+            {(['SALE', 'RETURN', 'QUOTE'] as const).map((t) => (
+              <button key={t} type="button" disabled={Boolean(editId)} className={orderType === t ? 'on' : ''} onClick={() => setOrderType(t)}>{TYPE_TITLES[t]}</button>
+            ))}
+          </div>
+          <div className="we-links">
+            <button type="button" onClick={() => navigate('/sales')}><Icon name="doc" size={14} />查看历史单据</button>
+            <button type="button" onClick={() => writeOrderEntryStyle('classic')}>切换经典样式</button>
+          </div>
+        </div>
+        <div className="we-head">
+          <WebHeadRow label="客户" required stack>
+            <WebPartyCombo kind="customer" value={customer} placeholder="搜索名称或拼音首字母"
+              onPick={(party) => { setCustomer(party); setReceived(null); setDirty(true); }} />
+          </WebHeadRow>
+          {customer && customer.debtBalance !== undefined ? (
+            <div className="we-head-tag"><span className={Number(customer.debtBalance) > 0 ? 'we-tag red' : 'we-tag'}>累计欠款：¥{money(customer.debtBalance)}</span></div>
+          ) : null}
+          <WebHeadRow label="业务员">
+            <select className="we-input" aria-label="业务员" value={salesperson?.id || ''} onChange={(e) => { const found = users.find((item) => item.id === e.target.value); if (found) { setSalesperson({ id: found.id, name: found.name }); setDirty(true); } }}>
+              {salesperson && !users.some((item) => item.id === salesperson.id) ? <option value={salesperson.id}>{salesperson.name}</option> : null}
+              {!salesperson ? <option value="">默认为制单人</option> : null}
+              {users.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </WebHeadRow>
+          <WebHeadRow label="单据日期">
+            <input type="date" className="we-input" aria-label="单据日期" value={orderDate} onChange={(e) => { setOrderDate(e.target.value); setDirty(true); }} />
+          </WebHeadRow>
+        </div>
+
+        <WebLineRows key={formSeq} lines={lines} setLines={setLines} mode="sale" source="sale" customerId={customer?.id} showDiscount={showDiscount} />
+
+        <div className="we-settle">
+          <label className="we-settle-row"><span className="we-settle-label">整单折扣</span>
+            <span className="we-suffix"><WebNumberInput className="we-input num" ariaLabel="整单折扣" value={discountPercent} onChange={(v) => { setDiscountPercent(Math.min(100, v ?? 100)); setDirty(true); }} /><i>%</i></span>
+          </label>
+          <div className="we-settle-row"><span className="we-settle-label">折后金额</span><input className="we-input num ro" readOnly value={money(totals.discountedAmount)} aria-label="折后金额" /></div>
+          <label className="we-settle-row"><span className="we-settle-label">运费</span>
+            <WebNumberInput className="we-input num" ariaLabel="运费" placeholder="0.00" value={freight || null} onChange={(v) => { setFreight(v ?? 0); setDirty(true); }} />
+          </label>
+          <div className="we-receivable"><span>本单应收</span><b className="num">{money(totals.receivable)}</b>
+            {settings?.roundingRule && settings.roundingRule !== 'NONE' ? <small>(已应用抹零规则)</small> : null}</div>
+          <div className="we-pay">
+            <span className="we-pay-label">{isQuote ? '报价结算' : '本次实收'}</span>
+            <WebNumberInput ariaLabel={isQuote ? '报价结算' : '本次实收'} readOnly={isQuote || walkInSale}
+              className={`we-input num ${isQuote ? 'ro' : walkInSale ? 'paid' : ''}`}
+              placeholder={isQuote ? '报价单不收款' : walkInSale ? '零售客户货款全收' : '留空即 0 (全额赊销挂账)'}
+              value={isQuote ? 0 : walkInSale ? totals.receivable : received ?? (autoReceived || null)}
+              onChange={(v) => { setReceived(v); setDirty(true); }} />
+            {!isQuote ? (
+              <select className="we-input" aria-label="结算账户" value={accountId || ''} onChange={(e) => setAccountId(e.target.value || null)}>
+                {accounts.length === 0 ? <option value="">无结算账户</option> : null}
+                {accounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            ) : null}
+            {isQuote ? <span className="we-note">报价单不产生收款、欠款或资金流水</span>
+              : walkInSale ? <span className="we-note ok">零售客户默认货款全收（不可欠账）</span>
+              : <button type="button" className="we-link" onClick={() => { setReceived(totals.receivable); setDirty(true); }}>填入全额</button>}
+          </div>
+          <div className="we-remark"><span>备注</span>
+            <textarea rows={2} value={remark} placeholder="请输入单据备注（如账期约定、装车要求等）" onChange={(e) => { setRemark(e.target.value); setDirty(true); }} />
+          </div>
+        </div>
+        <div style={{ height: 12 }} />
+        {sheet === 'leave' ? (
+          <ConfirmSheet title="放弃编辑" message="当前单据尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
+            onConfirm={() => { setSheet(''); back('/sales'); }} />
+        ) : null}
+      </Page>
+    );
+  }
 
   return (
     <Page title={title} plain

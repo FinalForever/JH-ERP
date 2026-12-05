@@ -69,6 +69,12 @@ mobile/
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。
 - 本地构建：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync android` → `cd android && ./gradlew assembleDebug`（需 JDK 21 与 Android SDK 37），或用 Android Studio 打开 `mobile/android`。
 
+## v2.1.20：「紧凑(网页同款)」= 整页手机网页开单
+
+- App 版本 2.1.20（iOS Build 1 / Android Build 1，`versionCode` 2012001，标签 `ios-v2.1.20-1`、`android-v2.1.20-1`），服务端 2.1.20，最低兼容 App 仍为 2.1.15。
+- 选「紧凑」后 `SalesEditorPage`（新单 / 改单，销售单 / 退货单 / 报价单）与 `PurchaseEditorPage` 整页改为 `components/WebEntry.tsx` 的网页同款布局（对照 `src/components/modules/SalesOrderEditor.tsx` 与 `PurchasesView.tsx` 的 ≤767px 部分）：单据类型按钮、`WebPartyCombo`（客户 / 供应商输入即搜索）、业务员 / 单据日期行、`WebLineRows`（空行就绪；名称框行内搜索 `/api/products/quick-price`，回车条码走 `resolveBarcode`，多规格行内「选择型号 ›」；规格 / 单位 / 数量 / 单价 / 金额 / 折扣% / 备注；销售填满后空行消失、进货始终保留一个空行，同网页）、网页同款结算区与底栏（连续开单 / 清空 / 挂单 / 存并打印 / 保存；「存并打印」保存后进入详情 `?print=1` 自动打印一次）。保存逻辑、接口与经典完全相同。经典默认不变。
+- 根级 DOM 标记 `data-entry-layout="web"`；`android.yml` / `ios.yml` 校验 APK / IPA 内置 JS 含该标记。对照截图：工作区 `e2e/shots-2120/sbs-*.png`。
+
 ## v2.1.19：开单样式当场切换 + 原生持久化 + 内置界面构建校验
 
 - App 版本 2.1.19（iOS Build 1 / Android Build 1，`versionCode` 2011901，标签 `ios-v2.1.19-1`、`android-v2.1.19-1`），服务端 2.1.19，最低兼容 App 仍为 2.1.15。
