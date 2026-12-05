@@ -23,10 +23,12 @@ import {
   X,
   FileText,
   DatabaseBackup,
+  Globe2,
 } from 'lucide-react';
 import { InviteCodePanel } from '@/components/superadmin/InviteCodePanel';
 import { SuperAdminReauthDialog } from '@/components/superadmin/SuperAdminReauthDialog';
 import { TenantBackupPanel } from '@/components/superadmin/TenantBackupPanel';
+import { IpDatabaseManager } from '@/components/modules/IpDatabaseManager';
 import { PlatformNotificationCenter } from '@/components/superadmin/PlatformNotificationCenter';
 
 import { getAuditActionLabel } from '@/lib/audit-action-labels';
@@ -85,7 +87,7 @@ function generateStrongTempPassword(): string {
 
 export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) {
   useSessionGuard({ logoutOnPageHide: true });
-  const [tab, setTab] = useState<'tenants' | 'backups' | 'notifications' | 'security' | 'audit'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'backups' | 'notifications' | 'ipdb' | 'security' | 'audit'>('tenants');
   const [adminName, setAdminName] = useState(initialAdmin.name);
   const [notice, setNotice] = useState('');
 
@@ -491,6 +493,19 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
             </button>
             <button
               type="button"
+              onClick={() => setTab('ipdb')}
+              data-superadmin-tab="ipdb"
+              className={`flex shrink-0 items-center gap-2.5 px-3 sm:px-4 py-3 text-xs font-medium text-left whitespace-nowrap transition ${
+                tab === 'ipdb'
+                  ? 'bg-brand-50 text-brand-700 md:border-r-2 md:border-brand-500 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Globe2 className="w-4 h-4 shrink-0" />
+              <span>IP 归属地库</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('security')}
               className={`flex shrink-0 items-center gap-2.5 px-3 sm:px-4 py-3 text-xs font-medium text-left whitespace-nowrap transition ${
                 tab === 'security'
@@ -719,6 +734,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
 
           {tab === 'backups' && <TenantBackupPanel totpEnabled={totpEnabled} onChanged={loadSecurity} />}
           {tab === 'notifications' && <PlatformNotificationCenter />}
+          {/* v2.1.18：IP 归属地库（整台服务器共用，仅平台超级管理员） */}
+          {tab === 'ipdb' && <IpDatabaseManager />}
 
           {/* Tab 2: 超级管理员自身密码与 2FA */}
           {tab === 'security' && (

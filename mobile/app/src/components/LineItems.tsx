@@ -6,7 +6,7 @@ import { ProductPicker, thumbUrl } from './pickers.tsx';
 import { Sheet, ScanButton, StickyBar, Thumb } from './ui.tsx';
 import { Icon } from './Icon.tsx';
 import { money, qty as fmtQty } from '../lib/format.ts';
-import { readOrderEntryStyle, type OrderEntryStyle } from '../lib/app-prefs.ts';
+import { useOrderEntryStyle, type OrderEntryStyle } from '../lib/app-prefs.ts';
 
 /**
  * 扫码加商品：与扫码枪回车同一流程（resolveBarcode），多规格父条码弹出规格选择，未找到不建档。
@@ -63,7 +63,7 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
   entryStyle?: OrderEntryStyle;
 }) {
   const { settings } = useApp();
-  const [savedStyle] = useState<OrderEntryStyle>(() => readOrderEntryStyle());
+  const savedStyle = useOrderEntryStyle();
   const style = entryStyle ?? savedStyle;
   const [picking, setPicking] = useState(false);
   const merge = Boolean(settings?.mergeSameProductOnScan);

@@ -18,7 +18,7 @@ import {
 } from './ip-geo-store';
 
 type IpFamily = 4 | 6;
-type SearcherLike = { search: (ip: string) => string | Promise<string> };
+type SearcherLike = { search: (ip: string) => string | Promise<string>; close?: () => void };
 type SearcherFactory = (family: IpFamily, databasePath: string) => SearcherLike;
 /** Subset of a MaxMind GeoLite2-City / GeoIP2-City record used for display. */
 type MmdbNames = Partial<Record<string, string>>;
@@ -211,7 +211,7 @@ type SourceResult = { status: 'missing' | 'error' | 'nomatch' | 'hit'; location?
 
 /**
  * Creates a local-only resolver. v2.1.17: sources are walked in the configured order
- * (default GeoCN → GeoLite2-City → ip2region; adjustable in 设置 → IP 归属地库), skipping
+ * (default GeoCN → GeoLite2-City → ip2region; adjustable by the platform super admin in 超级管理台 → IP 归属地库), skipping
  * missing/disabled databases and falling through on a miss. A coarse answer (country only)
  * is kept while later sources are tried for a more detailed one.
  * Uploaded databases live in <UPLOAD_DIR>/.system/geoip; GEOLITE2_CITY_DB / ./geoip remain a fallback.
@@ -234,7 +234,7 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
   const getConfig = options.getSourceConfig || (() => (storeDir ? readIpSourceConfig(storeDir) : normalizeIpSourceConfig(null)));
   const generation = options.generation || ipGeoGeneration;
   const warn = options.warn || ((message: string) => console.warn(`[GEOIP] ${message}`));
-  const searchers = new Map<IpFamily, SearcherLike>();
+  const xdbSearchers = new Map<string, SearcherLike>();
   const mmdbReaders = new Map<string, MmdbReaderLike | GeoCnReaderLike>();
   const brokenPaths = new Set<string>();
   const unavailablePaths = new Set<string>();
@@ -258,7 +258,8 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     const current = generation();
     if (current === seenGeneration) return;
     seenGeneration = current;
-    searchers.clear();
+    for (const searcher of xdbSearchers.values()) { try { searcher.close?.(); } catch { /* ignore */ } }
+    xdbSearchers.clear();
     mmdbReaders.clear();
     brokenPaths.clear();
     unavailablePaths.clear();
@@ -308,14 +309,18 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
         return { status: 'nomatch' };
       }
     }
-    const databasePath = path.join(databaseDirectory, `ip2region_v${family}.xdb`);
+    // v2.1.18：超级管理台上传/下载的 ip2region_v4/v6.xdb 优先，未上传时用 ./geoip（IP2REGION_DB_DIR）兜底
+    const uploadedXdb = storeDir ? ipDbPath(family === 6 ? 'ip2region-v6' : 'ip2region-v4', storeDir) : '';
+    const builtinXdb = path.join(databaseDirectory, `ip2region_v${family}.xdb`);
+    const databasePath = uploadedXdb && !unavailablePaths.has(uploadedXdb) && fileExists(uploadedXdb) ? uploadedXdb : builtinXdb;
     if (unavailablePaths.has(databasePath)) return { status: 'error' };
     if (!fileExists(databasePath)) return { status: 'missing' };
     try {
-      let searcher = searchers.get(family);
+      const searcherKey = `${family}:${databasePath}`;
+      let searcher = xdbSearchers.get(searcherKey);
       if (!searcher) {
         searcher = createSearcher(family, databasePath);
-        searchers.set(family, searcher);
+        xdbSearchers.set(searcherKey, searcher);
       }
       const fallback = formatIp2RegionResult(await searcher.search(ip));
       return fallback ? { status: 'hit', location: fallback, detailed: fallback.split(' ').length > 1 } : { status: 'nomatch' };
@@ -349,7 +354,7 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     if (coarse) return rememberLocation(parsed.ip, coarse);
     if (anyAvailable) return rememberLocation(parsed.ip, '未定位（数据库无匹配）');
     if (anyError) return rememberLocation(parsed.ip, '未定位（离线 IP 数据库不可用）');
-    warnOnce(`missing:${parsed.family}`, `没有可用的离线 IP 库（GeoCN / GeoLite2-City / IPv${parsed.family} ip2region）；可在「设置 → IP 归属地库」上传。登录通知将显示未定位。`);
+    warnOnce(`missing:${parsed.family}`, `没有可用的离线 IP 库（GeoCN / GeoLite2-City / IPv${parsed.family} ip2region）；可由超级管理员在「超级管理台 → IP 归属地库」上传。登录通知将显示未定位。`);
     return rememberLocation(parsed.ip, '未定位（未配置离线 IP 库）');
   };
 }

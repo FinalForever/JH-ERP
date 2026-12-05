@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 /**
  * App 本机显示偏好（localStorage，仅当前设备生效，与平台无关：iOS / Android / 浏览器通用）。
  * 不写服务器，不影响电脑版。
@@ -56,18 +57,58 @@ export function normalizeOrderEntryStyle(raw: unknown): OrderEntryStyle {
   return raw === 'compact' || raw === 'classic' ? raw : ORDER_ENTRY_STYLE_DEFAULT;
 }
 
+// v2.1.18：进程内副本 + 订阅。v2.1.17 只在明细组件挂载时读一次 localStorage，写入失败（WebView 存储不可用 /
+// 配额 / 隐私模式）时被静默吞掉、读回默认「经典」，表现为切换无效。若写入失败或读回仍是旧值，本次运行以内存值为准；
+// localStorage 可用时同时持久化（重启 App 后仍生效），并通知已挂载的开单 / 改单 / 进货页面立即重渲染。
+let orderEntryStyleMemory: OrderEntryStyle | null = null;
+let orderEntryStyleVolatile = false;
+const orderEntryStyleListeners = new Set<() => void>();
+
 export function readOrderEntryStyle(store: StorageLike | null = storage()): OrderEntryStyle {
+  if (orderEntryStyleVolatile && orderEntryStyleMemory !== null) return orderEntryStyleMemory;
   try {
-    return normalizeOrderEntryStyle(store?.getItem(ORDER_ENTRY_STYLE_KEY));
+    const raw = store?.getItem(ORDER_ENTRY_STYLE_KEY);
+    if (raw === 'compact' || raw === 'classic') return raw;
+    if (raw != null) return ORDER_ENTRY_STYLE_DEFAULT;
   } catch {
-    return ORDER_ENTRY_STYLE_DEFAULT;
+    // 读取失败时用内存副本
   }
+  return orderEntryStyleMemory ?? ORDER_ENTRY_STYLE_DEFAULT;
 }
 
-export function writeOrderEntryStyle(value: OrderEntryStyle, store: StorageLike | null = storage()): void {
+/** 写入并通知；返回是否已持久化到 localStorage（false 时仅本次运行有效） */
+export function writeOrderEntryStyle(value: OrderEntryStyle, store: StorageLike | null = storage()): boolean {
+  const next = normalizeOrderEntryStyle(value);
+  orderEntryStyleMemory = next;
+  let persisted = false;
   try {
-    store?.setItem(ORDER_ENTRY_STYLE_KEY, normalizeOrderEntryStyle(value));
+    store?.setItem(ORDER_ENTRY_STYLE_KEY, next);
+    persisted = store?.getItem(ORDER_ENTRY_STYLE_KEY) === next;
   } catch {
-    // 写入失败时仅本次会话生效
+    persisted = false;
   }
+  orderEntryStyleVolatile = !persisted;
+  for (const listener of [...orderEntryStyleListeners]) listener();
+  return persisted;
+}
+
+export function subscribeOrderEntryStyle(listener: () => void): () => void {
+  orderEntryStyleListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === ORDER_ENTRY_STYLE_KEY) {
+      orderEntryStyleVolatile = false;
+      orderEntryStyleMemory = event.key ? normalizeOrderEntryStyle(event.newValue) : null;
+      listener();
+    }
+  };
+  if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
+  return () => {
+    orderEntryStyleListeners.delete(listener);
+    if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage);
+  };
+}
+
+/** React：当前开单界面样式（设置里切换后所有已挂载的明细编辑器立即更新） */
+export function useOrderEntryStyle(): OrderEntryStyle {
+  return useSyncExternalStore(subscribeOrderEntryStyle, () => readOrderEntryStyle(), () => ORDER_ENTRY_STYLE_DEFAULT);
 }

@@ -4,7 +4,7 @@ import { Page, KV, Loading, ErrorBox, Amount, ConfirmSheet, Switch } from '../co
 import { Icon } from '../components/Icon.tsx';
 import { getAppInfo, getServerUrl, isNativeApp, openServerSettings } from '../lib/bridge.ts';
 import { describeError } from '../lib/api.ts';
-import { readBoolPref, writeBoolPref, readOrderEntryStyle, writeOrderEntryStyle, ORDER_ENTRY_STYLE_OPTIONS, type OrderEntryStyle } from '../lib/app-prefs.ts';
+import { readBoolPref, writeBoolPref, useOrderEntryStyle, writeOrderEntryStyle, ORDER_ENTRY_STYLE_OPTIONS, type OrderEntryStyle } from '../lib/app-prefs.ts';
 import {
   BIOMETRIC_GRACE_OPTIONS,
   authenticateBiometric,
@@ -273,8 +273,12 @@ export function SettingsPage() {
   const isAdmin = user?.role === 'ADMIN';
   const [showStockLog, setShowStockLog] = useState(() => readBoolPref('showProductStockLog'));
   const toggleStockLog = (value: boolean) => { setShowStockLog(value); writeBoolPref('showProductStockLog', value); };
-  const [entryStyle, setEntryStyle] = useState<OrderEntryStyle>(() => readOrderEntryStyle());
-  const chooseEntryStyle = (value: OrderEntryStyle) => { setEntryStyle(value); writeOrderEntryStyle(value); };
+  const entryStyle = useOrderEntryStyle();
+  const [entryStyleNote, setEntryStyleNote] = useState('');
+  const chooseEntryStyle = (value: OrderEntryStyle) => {
+    const persisted = writeOrderEntryStyle(value);
+    setEntryStyleNote(persisted ? '' : '本机存储不可用：本次运行有效，重启 App 后恢复默认');
+  };
   const [app, setApp] = useState<{ version: string; build: string; platform: string }>({ version: '', build: '', platform: '' });
   const [server, setServer] = useState('');
   useEffect(() => { void getAppInfo().then(setApp); void getServerUrl().then((url) => setServer(url || '')); }, []);
@@ -308,6 +312,7 @@ export function SettingsPage() {
           </div>
         </div>
       </div>
+      {entryStyleNote ? <p className="sub" style={{ margin: '4px 6px 0', color: '#d92d20' }}>{entryStyleNote}</p> : null}
       <p className="sub" style={{ margin: '4px 6px 0' }}>开单、改单、进货的商品明细显示方式，仅对本机生效。经典：原有卡片（默认）；紧凑：与手机网页开单相同，逐行显示规格、单位、数量、单价、金额。</p>
       <BiometricSettings />
       <div className="form">

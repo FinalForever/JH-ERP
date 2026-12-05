@@ -24,16 +24,21 @@ test('开单界面样式：默认经典，老用户（无存储）不变；只�
   store.setItem(ORDER_ENTRY_STYLE_KEY, 'weird');
   assert.equal(readOrderEntryStyle(store), 'classic');
   assert.equal(normalizeOrderEntryStyle(undefined), 'classic');
-  assert.equal(readOrderEntryStyle(null), 'classic');
+  assert.equal(readOrderEntryStyle(null), 'compact', '无存储时用本次运行最后写入的值');
   const throwing = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+  // v2.1.18：存储不可用时退回本次运行的内存副本（最后一次写入），写入返回 false
+  assert.equal(readOrderEntryStyle(throwing), 'compact');
+  assert.equal(writeOrderEntryStyle('classic', throwing), false);
   assert.equal(readOrderEntryStyle(throwing), 'classic');
-  assert.doesNotThrow(() => writeOrderEntryStyle('compact', throwing));
+  const silentNoop = { getItem: () => 'classic', setItem: () => undefined };
+  assert.equal(writeOrderEntryStyle('compact', silentNoop), false);
+  assert.equal(readOrderEntryStyle(silentNoop), 'compact', '存储静默返回旧值时仍应立即应用本次选择');
 });
 
 test('App 紧凑明细卡：规格 / 单位（多单位可选）/ 数量 / 单价 / 金额 / 折扣% / 备注，沿用原有行逻辑', () => {
   const src = read('../app/src/components/LineItems.tsx');
   assert.match(src, /export function CompactLineCard/);
-  assert.match(src, /readOrderEntryStyle\(\)/);
+  assert.match(src, /useOrderEntryStyle\(\)/);
   for (const label of ['规格', '单位', '数量', '金额', '折扣%', '备注']) assert.match(src, new RegExp(`<label>${label}</label>`));
   assert.match(src, /<label>\{priceLabel\}<\/label>/);
   assert.match(src, /changeLineUnit\(item, unit, mode\)/);
