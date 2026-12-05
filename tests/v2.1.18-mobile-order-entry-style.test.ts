@@ -16,14 +16,17 @@ const root = path.resolve(import.meta.dirname, '..');
 const appSrc = path.join(root, 'mobile/app/src');
 
 type Node = { type: string; props: Record<string, any>; children: Array<Node | string> | null };
-type Renderer = { toJSON: () => Node | Node[] | null; unmount: () => void };
+type TestInstance = { props: Record<string, any>; children: Array<TestInstance | string> };
+type Renderer = { root: { findAllByProps: (props: Record<string, unknown>) => TestInstance[] }; toJSON: () => Node | Node[] | null; unmount: () => void };
 type Mod = {
   React: typeof import('react');
   TR: { act: (cb: () => unknown) => Promise<void> | void; create: (el: unknown) => Renderer };
   AppContext: import('react').Context<unknown>;
   SalesEditorPage: () => unknown;
   PurchaseEditorPage: () => unknown;
+  SettingsPage: () => unknown;
   writeOrderEntryStyle: (v: 'classic' | 'compact') => boolean;
+  readOrderEntryStyle: () => 'classic' | 'compact';
   resolveRoute: (hash: string) => unknown;
 };
 
@@ -37,7 +40,7 @@ g.MessageChannel = class {
 };
 g.localStorage = { getItem: (k: string) => (memory.has(k) ? memory.get(k)! : null), setItem: (k: string, v: string) => memory.set(k, String(v)), removeItem: (k: string) => memory.delete(k) };
 if (!g.window) {
-  g.window = Object.assign(g, { addEventListener() {}, removeEventListener() {}, scrollTo() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
+  g.window = Object.assign(g, { location: { origin: 'https://test.local' }, addEventListener() {}, removeEventListener() {}, scrollTo() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
 }
 if (!g.document) g.document = { addEventListener() {}, removeEventListener() {}, body: {}, documentElement: { style: {} }, createElement: () => ({ style: {} }) };
 
@@ -53,7 +56,9 @@ async function load(): Promise<Mod> {
       `export { AppContext } from ${JSON.stringify(path.join(appSrc, 'lib/app-context.tsx'))};`,
       `export { SalesEditorPage } from ${JSON.stringify(path.join(appSrc, 'pages/SalesEditor.tsx'))};`,
       `export { PurchaseEditorPage } from ${JSON.stringify(path.join(appSrc, 'pages/Purchases.tsx'))};`,
+      `export { SettingsPage } from ${JSON.stringify(path.join(appSrc, 'pages/Mine.tsx'))};`,
       `export { writeOrderEntryStyle } from ${JSON.stringify(path.join(appSrc, 'lib/app-prefs.ts'))};`,
+      `export { readOrderEntryStyle } from ${JSON.stringify(path.join(appSrc, 'lib/app-prefs.ts'))};`,
       `export { resolveRoute } from ${JSON.stringify(path.join(appSrc, 'lib/router.ts'))};`,
     ].join('\n'));
     const out = path.join(dir, 'bundle.mjs');
@@ -132,6 +137,13 @@ async function render(mod: Mod, Page: () => unknown, hash: string) {
   return r;
 }
 
+function settingOption(r: Renderer, label: string): TestInstance {
+  const option = r.root.findAllByProps({ role: 'radio' }).find((item) => item.children.includes(label));
+  assert.ok(option, `设置页应显示「${label}」选项`);
+  assert.equal(typeof option.props.onClick, 'function', `「${label}」选项应有真实点击处理器`);
+  return option;
+}
+
 test('v2.1.18 开单界面样式：改单路由（/sales/:id/edit）经典 vs 紧凑', async () => {
   const mod = await load();
   mod.writeOrderEntryStyle('classic');
@@ -156,6 +168,59 @@ test('v2.1.18 开单界面样式：已打开的开单页在设置里切换后立
   await mod.TR.act(async () => { mod.writeOrderEntryStyle('classic'); });
   assert.deepEqual(inspect(r), { compact: 0, classic: 1, addRow: 0 });
   r.unmount();
+});
+
+test('真实设置页点击经典/紧凑后开单样式生效（销售、改单、进货及存储静默拒绝）', async () => {
+  const mod = await load();
+  const saved = g.localStorage;
+  const routes = [
+    [mod.SalesEditorPage, '#/sales/new'],
+    [mod.SalesEditorPage, '#/sales/o1/edit'],
+    [mod.PurchaseEditorPage, '#/purchases/new'],
+  ] as const;
+  try {
+    mod.writeOrderEntryStyle('classic');
+    const compactSettings = await render(mod, mod.SettingsPage, '#/settings');
+    assert.equal(settingOption(compactSettings, '经典').props['aria-checked'], true);
+    await mod.TR.act(async () => { settingOption(compactSettings, '紧凑(网页同款)').props.onClick(); });
+    assert.equal(mod.readOrderEntryStyle(), 'compact');
+    assert.equal(settingOption(compactSettings, '紧凑(网页同款)').props['aria-checked'], true);
+    compactSettings.unmount();
+
+    for (const [Page, hash] of routes) {
+      const r = await render(mod, Page, hash);
+      assert.equal(inspect(r).compact, 1, `${hash} 应采用紧凑明细卡`);
+      assert.equal(inspect(r).classic, 0, `${hash} 不应残留经典明细卡`);
+      r.unmount();
+    }
+
+    const classicSettings = await render(mod, mod.SettingsPage, '#/settings');
+    await mod.TR.act(async () => { settingOption(classicSettings, '经典').props.onClick(); });
+    assert.equal(mod.readOrderEntryStyle(), 'classic');
+    assert.equal(settingOption(classicSettings, '经典').props['aria-checked'], true);
+    classicSettings.unmount();
+    for (const [Page, hash] of routes) {
+      const r = await render(mod, Page, hash);
+      assert.equal(inspect(r).compact, 0, `${hash} 选经典后不应显示紧凑明细卡`);
+      assert.equal(inspect(r).addRow, 0, `${hash} 选经典后不应显示紧凑添加行`);
+      r.unmount();
+    }
+
+    // WebView setItem 静默无效：真实设置按钮仍须更新内存状态并作用到后续开单页。
+    g.localStorage = { getItem: () => 'classic', setItem: () => undefined };
+    mod.writeOrderEntryStyle('classic');
+    const silentSettings = await render(mod, mod.SettingsPage, '#/settings');
+    await mod.TR.act(async () => { settingOption(silentSettings, '紧凑(网页同款)').props.onClick(); });
+    assert.equal(mod.readOrderEntryStyle(), 'compact');
+    assert.equal(settingOption(silentSettings, '紧凑(网页同款)').props['aria-checked'], true);
+    silentSettings.unmount();
+    const afterSilentWrite = await render(mod, mod.SalesEditorPage, '#/sales/new');
+    assert.equal(inspect(afterSilentWrite).compact, 1, '存储静默拒绝后，真实设置选择仍应作用到新开单');
+    afterSilentWrite.unmount();
+  } finally {
+    g.localStorage = saved;
+    mod.writeOrderEntryStyle('classic');
+  }
 });
 
 test('v2.1.18 开单界面样式：新开单（/sales/new）与进货（/purchases/new）也按偏好显示；存储不可用时本次运行仍生效', async () => {
