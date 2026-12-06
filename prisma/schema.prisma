@@ -137,6 +137,8 @@ model LoginAttempt {
   key         String    @unique
   failCount   Int       @default(0) @map("fail_count")
   lockedUntil DateTime? @map("locked_until")
+  /// v2.1.23：失败计数窗口起点（固定 15 分钟窗口；为空 = 旧数据，下一次失败时重新开窗）
+  windowStart DateTime? @map("window_start")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
   @@index([lockedUntil])
@@ -360,7 +362,10 @@ model Customer {
   isDefaultWholesale Boolean  @default(false) @map("is_default_wholesale")
   paymentTerms       String?  @map("payment_terms")
   remark             String?
+  /// 软删除标记：false = 已删除（列表与搜索均不再出现）
   isActive           Boolean  @default(true) @map("is_active")
+  /// v2.1.23：停用 / 启用（false = 已停用：仍在客户列表显示「已停用」，但不能在开单时选择）
+  isEnabled          Boolean  @default(true) @map("is_enabled")
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @updatedAt @map("updated_at")
 
@@ -805,6 +810,18 @@ model PlatformSetting {
   updatedAt                   DateTime @updatedAt @map("updated_at")
 
   @@map("platform_settings")
+}
+
+/// v2.1.23：跨进程共享限流计数（登录 / 注册 / 超管初始化按 IP，固定窗口）。只读写 public schema；
+/// 原子 INSERT ... ON CONFLICT DO UPDATE ... RETURNING（src/lib/rate-limit.ts），过期行定期清理。
+model RateLimit {
+  key         String   @id
+  count       Int      @default(0)
+  windowStart DateTime @default(now()) @map("window_start")
+  expiresAt   DateTime @map("expires_at")
+
+  @@index([expiresAt])
+  @@map("rate_limits")
 }
 
 /// 平台备份失败告警的短时 HMAC nonce；跨 app 实例唯一去重，定期清理过期项。

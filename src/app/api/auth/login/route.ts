@@ -1,3 +1,4 @@
+import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -10,6 +11,7 @@ import {
   createPlatformAdminSession,
   getClientIp,
   recordLoginFailure,
+  loginLockedMessage,
   setElevatedCookie,
   setSessionCookie,
   signElevatedToken,
@@ -66,6 +68,9 @@ function notifyLoginFailureAtLockout(input: {
 
 export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
+  // v2.1.23：按 IP 的全局（跨 worker / 实例共享）限流，PostgreSQL 原子计数
+  const limited = await enforceAuthRateLimit(ip);
+  if (limited) return limited;
   try {
     const body = await req.json();
     const parsed = loginSchema.safeParse(body);
@@ -103,7 +108,7 @@ export async function POST(req: NextRequest) {
         const fail = await recordLoginFailure(ip, lockKey);
         notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username, ip, req, reason: '账号不存在或已停用', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
         return NextResponse.json(
-          { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '超级管理员账号或密码错误' },
+          { error: fail.lockedNow ? loginLockedMessage(fail) : '超级管理员账号或密码错误' },
           { status: 401 }
         );
       }
@@ -121,7 +126,7 @@ export async function POST(req: NextRequest) {
           summary: `超级管理员密码错误，累计失败 ${fail.failCount} 次`,
         });
         return NextResponse.json(
-          { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '超级管理员账号或密码错误' },
+          { error: fail.lockedNow ? loginLockedMessage(fail) : '超级管理员账号或密码错误' },
           { status: 401 }
         );
       }
@@ -140,7 +145,7 @@ export async function POST(req: NextRequest) {
           const fail = await recordLoginFailure(ip, lockKey);
           notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username: sa.username, ip, req, reason: 'TOTP 动态口令错误', loginMethod: '密码 + TOTP 双重验证' });
           return NextResponse.json(
-            { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '双重验证动态口令错误', requireTotp: true },
+            { error: fail.lockedNow ? loginLockedMessage(fail) : '双重验证动态口令错误', requireTotp: true },
             { status: 401 }
           );
         }
@@ -209,7 +214,7 @@ export async function POST(req: NextRequest) {
       const fail = await recordLoginFailure(ip, lockKey);
       notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account, username, ip, req, reason: '主账号/邮箱或用户名错误', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
       return NextResponse.json(
-        { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '主账号/邮箱、用户名或密码错误' },
+        { error: fail.lockedNow ? loginLockedMessage(fail) : '主账号/邮箱、用户名或密码错误' },
         { status: 401 }
       );
     }
@@ -236,7 +241,7 @@ export async function POST(req: NextRequest) {
         summary: `登录失败（账号不存在或已停用），累计失败 ${fail.failCount} 次`,
       });
       return NextResponse.json(
-        { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '主账号/邮箱、用户名或密码错误' },
+        { error: fail.lockedNow ? loginLockedMessage(fail) : '主账号/邮箱、用户名或密码错误' },
         { status: 401 }
       );
     }
@@ -255,7 +260,7 @@ export async function POST(req: NextRequest) {
         summary: `密码错误，累计失败 ${fail.failCount} 次`,
       });
       return NextResponse.json(
-        { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '主账号/邮箱、用户名或密码错误' },
+        { error: fail.lockedNow ? loginLockedMessage(fail) : '主账号/邮箱、用户名或密码错误' },
         { status: 401 }
       );
     }
@@ -284,7 +289,7 @@ export async function POST(req: NextRequest) {
           summary: `2FA 动态口令验证失败，累计失败 ${fail.failCount} 次`,
         });
         return NextResponse.json(
-          { error: fail.lockedNow ? '连续失败 5 次，已锁定 15 分钟' : '双重验证动态口令错误', requireTotp: true },
+          { error: fail.lockedNow ? loginLockedMessage(fail) : '双重验证动态口令错误', requireTotp: true },
           { status: 401 }
         );
       }

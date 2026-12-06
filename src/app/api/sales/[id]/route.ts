@@ -391,6 +391,10 @@ export async function PUT(
 
       const newCust = await tx.customer.findUnique({ where: { id: newCustomerId } });
       if (!newCust) throw new Error('目标客户不存在');
+      // v2.1.23：改单时不能把客户换成已停用客户（客户不变时允许继续编辑历史单据）
+      if (newCustomerId !== oldOrder.customerId && (newCust.isEnabled === false || newCust.isActive === false) && oldOrder.orderType !== 'RETURN') {
+        throw new Error('所选客户已停用，不能改为该客户');
+      }
 
       const allProdIds = [
         ...new Set([

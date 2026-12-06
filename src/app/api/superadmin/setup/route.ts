@@ -1,3 +1,4 @@
+import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -59,6 +60,9 @@ const setupSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
+  // v2.1.23：与登录 / 注册共用按 IP 的全局限流（PostgreSQL 共享计数）
+  const limited = await enforceAuthRateLimit(getClientIp(req));
+  if (limited) return limited;
   // 严格检查：仅当尚无超级管理员时允许一次性初始化
   const existingCount = await publicPrisma.platformAdmin.count();
   if (existingCount > 0) {

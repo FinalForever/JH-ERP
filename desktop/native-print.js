@@ -55,7 +55,8 @@ function validateNativeLayout(layout) {
         if (typeof op.src !== 'string' || !/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(op.src)) throw new Error('原生打印图片只接受 PNG / JPEG data URL');
         imageBytes += op.src.length;
         if (imageBytes > MAX_IMAGE_DATA * 2) throw new Error('原生打印图片过大');
-        return { k: 'image', ...box, src: op.src };
+        // v2.1.23：图片垂直位置（缺省居中）
+        return { k: 'image', ...box, src: op.src, valign: op.valign === undefined ? 'middle' : oneOf(op.valign, ['top', 'middle', 'bottom'], 'valign') };
       }
       if (op.k === 'text') {
         if (typeof op.text !== 'string' || op.text.length > MAX_TEXT) throw new Error('原生打印文字过长');
@@ -68,7 +69,8 @@ function validateNativeLayout(layout) {
           bold: Boolean(op.bold),
           underline: Boolean(op.underline),
           align: oneOf(op.align, ['left', 'center', 'right'], 'align'),
-          valign: oneOf(op.valign, ['top', 'middle'], 'valign'),
+          valign: oneOf(op.valign, ['top', 'middle', 'bottom'], 'valign'),
+          padY: op.padY === undefined ? 0 : finite(op.padY, 0, 20, 'padY'),
           wrap: Boolean(op.wrap),
           lineHeight: finite(op.lineHeight, 0.8, 3, 'lineHeight'),
           padX: finite(op.padX, 0, 20, 'padX'),

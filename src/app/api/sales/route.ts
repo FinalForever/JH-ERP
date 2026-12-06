@@ -362,11 +362,13 @@ export async function POST(req: NextRequest) {
       const roundingRule = settings?.roundingRule ?? 'NONE';
 
       // 锁定客户行防并发欠款覆盖
-      const lockedCustomers = await tx.$queryRaw<Array<{ id: string; name: string; is_default_walk_in: boolean; is_active: boolean }>>`
-        SELECT id, name, is_default_walk_in, is_active FROM customers WHERE id = ${d.customerId} FOR UPDATE
+      const lockedCustomers = await tx.$queryRaw<Array<{ id: string; name: string; is_default_walk_in: boolean; is_active: boolean; is_enabled: boolean }>>`
+        SELECT id, name, is_default_walk_in, is_active, is_enabled FROM customers WHERE id = ${d.customerId} FOR UPDATE
       `;
       if (lockedCustomers.length === 0) throw new Error('所选客户不存在');
-      if (d.orderType !== 'RETURN' && !lockedCustomers[0].is_active) throw new Error('所选客户已停用，不能新建销售单');
+      if (d.orderType !== 'RETURN' && !lockedCustomers[0].is_active) throw new Error('所选客户已删除，不能新建销售单');
+      // v2.1.23：已停用客户不能新开销售单 / 报价单（退货仍允许，便于处理历史单据）
+      if (d.orderType !== 'RETURN' && lockedCustomers[0].is_enabled === false) throw new Error('所选客户已停用，不能新建销售单');
       const customer = decryptResultDeep(lockedCustomers)[0];
 
       // 确定商品列表（若开启自动新增商品，自动入库）

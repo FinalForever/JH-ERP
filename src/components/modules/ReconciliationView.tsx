@@ -231,7 +231,7 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
 
   useEffect(() => {
     if (selectedPartyId) {
-      const endpoint = isCustomer ? '/api/customers?pageSize=200' : '/api/suppliers?pageSize=200';
+      const endpoint = isCustomer ? '/api/customers?pageSize=200&includeDisabled=1' : '/api/suppliers?pageSize=200';
       fetch(endpoint)
         .then((r) => r.json())
         .then((d) => setAllParties((d.items || []).map((x: { id: string; name: string }) => ({ id: x.id, name: x.name }))))

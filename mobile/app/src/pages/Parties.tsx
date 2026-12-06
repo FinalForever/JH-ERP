@@ -9,11 +9,14 @@ import { orderStatusText, shanghaiDate } from '../lib/format.ts';
 interface CustomerRow {
   id: string; name: string; phone?: string | null; contact?: string | null; address?: string | null; creditLimit?: number; debtBalance?: number;
   isDefaultWalkIn?: boolean; isDefaultWholesale?: boolean; paymentTerms?: string | null; remark?: string | null;
+  /** v2.1.23：false = 已停用（开单不可选） */
+  isEnabled?: boolean;
 }
 interface SupplierRow { id: string; name: string; phone?: string | null; contact?: string | null; address?: string | null; payableBalance?: number; remark?: string | null }
 
 /** 客户价格类型标签：系统以默认零售/批发客户区分价格口径，其余显示账期。 */
 function customerTag(row: CustomerRow) {
+  if (row.isEnabled === false) return <span className="tag gray" data-customer-disabled>已停用</span>;
   if (row.isDefaultWalkIn) return <span className="tag">零售价</span>;
   if (row.isDefaultWholesale) return <span className="tag">批发价</span>;
   if (row.paymentTerms) return <span className="tag gray">{row.paymentTerms}</span>;
@@ -27,7 +30,7 @@ export function CustomersPage() {
   const [onlyDebtors, setOnlyDebtors] = useState(false);
   const [menuFor, setMenuFor] = useState<CustomerRow | null>(null);
   const list = usePagedList<CustomerRow>(async (page) => {
-    const data = await api.get<{ items: CustomerRow[]; total: number; totalPages: number; totalDebt?: number }>('/api/customers', { q, page, pageSize: 50, onlyDebtors: onlyDebtors ? '1' : undefined });
+    const data = await api.get<{ items: CustomerRow[]; total: number; totalPages: number; totalDebt?: number }>('/api/customers', { q, page, pageSize: 50, includeDisabled: '1', onlyDebtors: onlyDebtors ? '1' : undefined });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.totalDebt };
   }, [q, onlyDebtors]);
   const totalDebt = list.extra as number | undefined;
@@ -63,10 +66,17 @@ export function CustomersPage() {
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       {menuFor ? (
         <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
-          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/sales/new', { customerId: menuFor.id, customerName: menuFor.name }); }}>给该客户开单</button>
+          {menuFor.isEnabled !== false ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/sales/new', { customerId: menuFor.id, customerName: menuFor.name }); }}>给该客户开单</button> : null}
           <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: menuFor.id, partyName: menuFor.name }); }}>收款</button>
           <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/reconciliation/customer/${menuFor.id}`); }}>对账单</button>
           {can('customers.edit') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/customers/${menuFor.id}/edit`); }}>编辑资料</button> : null}
+          {can('customers.edit') && !menuFor.isDefaultWalkIn && !menuFor.isDefaultWholesale ? (
+            <button type="button" className="option" data-customer-toggle onClick={() => {
+              const target = menuFor;
+              setMenuFor(null);
+              void api.patch(`/api/customers/${target.id}`, { isEnabled: target.isEnabled === false }).then(list.reload).catch(() => list.reload());
+            }}>{menuFor.isEnabled === false ? '启用客户' : '停用客户'}</button>
+          ) : null}
         </Sheet>
       ) : null}
     </Page>

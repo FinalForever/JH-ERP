@@ -111,6 +111,13 @@ export async function PATCH(
     if (body.paymentTerms !== undefined) data.paymentTerms = body.paymentTerms ? String(body.paymentTerms).trim() : null;
     if (body.remark !== undefined) data.remark = body.remark ? String(body.remark).trim() : null;
     if (typeof body.isActive === 'boolean') data.isActive = body.isActive;
+    // v2.1.23：停用 / 启用。系统默认零售客户 / 批发客户不能停用
+    if (typeof body.isEnabled === 'boolean') {
+      if (!body.isEnabled && (existing.isDefaultWalkIn || existing.isDefaultWholesale)) {
+        return NextResponse.json({ error: '系统默认零售客户/批发客户不能停用' }, { status: 400 });
+      }
+      data.isEnabled = body.isEnabled;
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       if (typeof data.name === 'string' && normalizeUniqueName(data.name) !== normalizeUniqueName(existing.name)) {
@@ -136,7 +143,9 @@ export async function PATCH(
       entityType: 'Customer',
       entityId: id,
       ipAddress: getClientIp(req),
-      summary: `更新客户档案：${updated.name}`,
+      summary: typeof data.isEnabled === 'boolean' && Object.keys(data).length === 1
+        ? `${data.isEnabled ? '启用' : '停用'}客户：${updated.name}`
+        : `更新客户档案：${updated.name}`,
     });
 
     return NextResponse.json(serializeForRole({ customer: updated }, auth.user.role, auth.user.permissions));

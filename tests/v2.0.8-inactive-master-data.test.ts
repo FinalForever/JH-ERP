@@ -8,7 +8,7 @@ const users = readFileSync('src/app/api/users/route.ts', 'utf8');
 const roleManager = readFileSync('src/components/modules/RolePermissionsManager.tsx', 'utf8');
 
 test('v2.0.8 inactive master data: 新销售单拒绝停用客户/商品/规格，历史退货分支维持兼容', () => {
-  assert.match(sales, /SELECT id, name, is_default_walk_in, is_active FROM customers/);
+  assert.match(sales, /SELECT id, name, is_default_walk_in, is_active, is_enabled FROM customers/);
   assert.match(sales, /d\.orderType !== 'RETURN' && !lockedCustomers\[0\]\.is_active/);
   assert.match(sales, /d\.orderType !== 'RETURN' && !prod\.isActive/);
   assert.match(sales, /isDisabled: true/);

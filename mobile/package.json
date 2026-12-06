@@ -1,6 +1,6 @@
 {
   "name": "jh-erp-mobile",
-  "version": "2.1.22",
+  "version": "2.1.23",
   "private": true,
   "description": "嘉恒进销存 移动客户端（Capacitor 壳，连接自建服务器；iOS / iPadOS 与 Android）",
   "scripts": {
@@ -33,5 +33,8 @@
     "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "vite": "^7.3.8"
+  },
+  "overrides": {
+    "tar": "8.1.3"
   }
 }

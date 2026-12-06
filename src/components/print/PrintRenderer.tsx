@@ -11,7 +11,12 @@ import {
   PrintTemplateRecord,
   ensureAllTableColumns,
   computeDynamicFooterLayout,
+  cssFlexJustify,
+  cssObjectPosition,
+  elementVAlign,
   formatPrintQty,
+  type PrintVAlign,
+  tableRowVAlign,
   isTableRowHeightFixed,
   isTableRowsFixed,
   normalizeTableElementFlags,
@@ -30,13 +35,13 @@ type RenderCol = TableColumnConfig & { renderWidthPct: number };
 type RenderRow = PrintRenderContext['items'][number];
 
 /** 商品行单元格样式：固定行高时不换行（超出省略），不固定行高时自动换行撑高 */
-function bodyCellStyle(cellBorder: string, align: TableColumnConfig['align'], fixedRowHeight: boolean): React.CSSProperties {
+function bodyCellStyle(cellBorder: string, align: TableColumnConfig['align'], fixedRowHeight: boolean, vAlign: PrintVAlign = 'middle'): React.CSSProperties {
   return fixedRowHeight
-    ? { border: cellBorder, padding: '0 0.8mm', textAlign: align, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
-    : { border: cellBorder, padding: '0.4mm 0.8mm', textAlign: align, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-all' };
+    ? { border: cellBorder, padding: '0 0.8mm', textAlign: align, verticalAlign: vAlign, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+    : { border: cellBorder, padding: '0.4mm 0.8mm', textAlign: align, verticalAlign: vAlign, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-all' };
 }
 
-function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: string, rowH: number, fixedRowHeight: boolean) {
+function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: string, rowH: number, fixedRowHeight: boolean, vAlign: PrintVAlign = 'middle') {
   return visibleCols.map((col) => {
     if (col.key === 'image') {
       return (
@@ -46,7 +51,7 @@ function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: s
             border: cellBorder,
             padding: '0.3mm',
             textAlign: 'center',
-            verticalAlign: 'middle',
+            verticalAlign: vAlign,
           }}
         >
           {row.imageUrl ? (
@@ -63,7 +68,7 @@ function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: s
                 maxWidth: '100%',
                 objectFit: 'contain',
                 display: 'inline-block',
-                verticalAlign: 'middle',
+                verticalAlign: vAlign,
               }}
             />
           ) : null}
@@ -76,7 +81,7 @@ function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: s
     return (
       <CspStyled as="td"
         key={col.key}
-        cssStyle={bodyCellStyle(cellBorder, col.align, fixedRowHeight)}
+        cssStyle={bodyCellStyle(cellBorder, col.align, fixedRowHeight, vAlign)}
       >
         {val}
       </CspStyled>
@@ -191,17 +196,21 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
             width={Math.max(1, Math.round(rect.w * 96 / 25.4))}
             height={Math.max(1, Math.round(rect.h * 96 / 25.4))}
             unoptimized
-            cssStyle={{ ...baseStyle, objectFit: 'contain', opacity: 1 }}
+            cssStyle={{ ...baseStyle, objectFit: 'contain', objectPosition: cssObjectPosition(elementVAlign(el)), opacity: 1 }}
           />
         );
       }
       if (el.type === 'text') {
         const text = resolveVariables(el.text || '', vars);
         const scaledFontPt = scaledPrintFontPt(el.fontSize, 9, scaleX);
+        // v2.1.23：框内垂直对齐。上对齐保持旧版块级排版；垂直居中 / 下对齐用纵向 flex（框不动，只移动文字）
+        const vAlign = elementVAlign(el);
         return (
           <CspStyled as="div"
             key={el.id}
+            data-valign={vAlign}
             cssStyle={{
+              ...(vAlign === 'top' ? {} : { display: 'flex', flexDirection: 'column', justifyContent: cssFlexJustify(vAlign) }),
               ...baseStyle,
               fontSize: `${scaledFontPt}pt`,
               fontFamily: fontFamilyOverride || resolveTemplateFontFamily(el.fontFamily) || '"Microsoft YaHei", "PingFang SC", sans-serif',
@@ -214,7 +223,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
               overflow: 'hidden',
             }}
           >
-            {text}
+            {vAlign === 'top' ? text : <div>{text}</div>}
           </CspStyled>
         );
       }
@@ -328,6 +337,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                                 borderBottom: '1px solid #000',
                                 padding: '0 0.8mm',
                                 textAlign: col.align,
+                                verticalAlign: tableRowVAlign(tableEl, 'header'),
                                 fontWeight: 600,
                               }}
                             >
@@ -339,7 +349,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                       <tbody>
                         {sheet.items.map((row) => (
                           <CspStyled as="tr" key={row.lineNo} cssStyle={{ height: `${rowH}mm` }}>
-                            {renderBodyCells(row, visibleCols, cellBorder, rowH, fixedRowHeight)}
+                            {renderBodyCells(row, visibleCols, cellBorder, rowH, fixedRowHeight, tableRowVAlign(tableEl, 'body'))}
                           </CspStyled>
                         ))}
 
@@ -356,12 +366,12 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                         {(() => {
                           // v2.1.16：金额落在「金额」列下；勾选「打印合计和小计数量」时数量合计单独落在「数量」列下，标签合并左侧各列
                           const layout = summaryRowCells(visibleCols, Boolean(tableEl.showSubtotalQty));
-                          const renderSummaryCells = (label: string, qtyText: string, amountText: string, labelSuffix: string) =>
+                          const renderSummaryCells = (label: string, qtyText: string, amountText: string, labelSuffix: string, vAlign: PrintVAlign) =>
                             layout.cells.map((cell, ci) => {
                               if (cell.kind === 'label') {
                                 return (
                                   <CspStyled as="td" key={`l${ci}`} colSpan={cell.span}
-                                    cssStyle={{ border: cellBorder, padding: '0 1.2mm', textAlign: 'left', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}
+                                    cssStyle={{ border: cellBorder, padding: '0 1.2mm', textAlign: 'left', verticalAlign: vAlign, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}
                                   >
                                     {label}{layout.qtyInLabel ? labelSuffix : ''}{layout.amountInLabel ? `  ${amountText}` : ''}
                                   </CspStyled>
@@ -371,7 +381,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                                 const align = visibleCols[layout.cells.slice(0, ci).reduce((sum, c) => sum + c.span, 0)]?.align || 'right';
                                 return (
                                   <CspStyled as="td" key={`${cell.kind}${ci}`} data-summary-cell={cell.kind}
-                                    cssStyle={{ border: cellBorder, padding: '0 0.8mm', textAlign: cell.kind === 'amount' ? 'right' : align, whiteSpace: 'nowrap' }}
+                                    cssStyle={{ border: cellBorder, padding: '0 0.8mm', textAlign: cell.kind === 'amount' ? 'right' : align, verticalAlign: vAlign, whiteSpace: 'nowrap' }}
                                   >
                                     {cell.kind === 'qty' ? qtyText : amountText}
                                   </CspStyled>
@@ -385,7 +395,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                             <>
                               {tableEl.showPageSubtotal && (
                                 <CspStyled as="tr" data-summary-row="subtotal" cssStyle={{ height: `${rowHeights.subtotal}mm`, fontWeight: 600 }}>
-                                  {renderSummaryCells('本页小计', pageQty, `¥${fmtMoney(sheet.pageSubtotal)}`, `（数量：${pageQty}）`)}
+                                  {renderSummaryCells('本页小计', pageQty, `¥${fmtMoney(sheet.pageSubtotal)}`, `（数量：${pageQty}）`, tableRowVAlign(tableEl, 'subtotal'))}
                                 </CspStyled>
                               )}
 
@@ -397,7 +407,8 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                                       : '合计',
                                     orderQty,
                                     `¥${pageVars.receivable_amount || fmtMoney(totalOrderAmount)}`,
-                                    `（总数量：${orderQty}）`
+                                    `（总数量：${orderQty}）`,
+                                    tableRowVAlign(tableEl, 'total')
                                   )}
                                 </CspStyled>
                               )}

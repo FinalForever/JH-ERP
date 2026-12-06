@@ -4,31 +4,18 @@ import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER } from
 import { buildContentSecurityPolicy, createCspNonce } from '@/lib/csp-policy';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed } from '@/lib/csrf';
+import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimiter, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
 import { MOBILE_APP_MIN_VERSION, MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, mobileAppUpgradeMessage, outdatedMobileClient, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
 
 const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg', '/fonts'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MOBILE_MARKER = 'x-jh-trusted-mobile';
 
-// 轻量级内存滑动窗口限流（零数据库开销，防暴力扫描与撞库洪峰）
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-
-function checkRateLimit(key: string, limit: number, windowMs: number): boolean {
-  const now = Date.now();
-  if (rateBuckets.size > 5000) {
-    for (const [k, v] of rateBuckets.entries()) {
-      if (v.resetAt <= now) rateBuckets.delete(k);
-    }
-  }
-  const entry = rateBuckets.get(key);
-  if (!entry || entry.resetAt <= now) {
-    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  if (entry.count >= limit) return false;
-  entry.count += 1;
-  return true;
-}
+// v2.1.23：进程内固定窗口限流（零数据库开销）。注意只在本进程内计数——多 worker / 多实例时额度按进程数放大：
+// - 普通 API 600 次/分钟（按会话，未登录按 IP）仍是进程内计数，只作粗粒度防洪；
+// - 认证接口 20 次/分钟在这里只做「快速拒绝」（本进程计数 ≤ 全局计数，安全），全局额度由路由里的
+//   enforceAuthRateLimit()（src/lib/rate-limit.ts，PostgreSQL 共享计数）执行。
+const memoryLimiter = createMemoryRateLimiter();
 
 function sessionBucket(request: NextRequest): string | null {
   // 已登录请求按会话分桶（令牌签名段末 24 位足以区分会话，且不在内存中保存完整令牌）
@@ -139,14 +126,15 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // 2. 高危认证/注册接口速率限制（单 IP 每分钟最多 20 次），普通 API 每分钟最多 300 次
+  // 2. 速率限制：认证/注册/超管初始化接口每 IP 每分钟 20 次（此处为进程内快速拒绝，全局额度在路由里用数据库共享计数）；
+  //    普通 API 每会话（未登录按 IP）每分钟 600 次，进程内计数（多 worker 时按进程数放大，见 src/lib/rate-limit-memory.ts）
   if (pathname.startsWith('/api/')) {
     const ip = access.clientIp;
-    const isAuthEndpoint = pathname === '/api/auth/login' || pathname === '/api/tenants/register' || pathname === '/api/superadmin/setup';
+    const isAuthEndpoint = isAuthRateLimitedPath(pathname);
     const bucket = sessionBucket(request);
     const allowed = isAuthEndpoint
-      ? checkRateLimit(`auth:${ip}`, 20, 60_000)
-      : checkRateLimit(bucket ? `api:s:${bucket}` : `api:${ip}`, 600, 60_000);
+      ? memoryLimiter.hit(`auth:${ip}`, AUTH_RATE_LIMIT.limit, AUTH_RATE_LIMIT.windowMs)
+      : memoryLimiter.hit(bucket ? `api:s:${bucket}` : `api:${ip}`, API_RATE_LIMIT.limit, API_RATE_LIMIT.windowMs);
     if (!allowed) {
       return withCsp(NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429, headers: { 'Cache-Control': 'no-store' } }));
     }

@@ -3,6 +3,8 @@ import { publicPrisma } from '@/lib/prisma';
 export interface LoginAttemptFailureState {
   failCount: number;
   lockedUntil: Date | null;
+  /** v2.1.23：计数窗口起点 */
+  windowStart: Date | null;
   locked: boolean;
   changed: boolean;
 }
@@ -10,28 +12,39 @@ export interface LoginAttemptFailureState {
 /**
  * 计算一次失败应产生的状态。锁期内已开始的并发请求不能清空/缩短现有锁；
  * 锁期过后，新的失败从 1 重新开始一个计数窗口。
+ *
+ * v2.1.23：可选固定计数窗口 windowMinutes —— 距窗口起点超过 windowMinutes 的旧失败不再累计
+ * （「N 次 / 15 分钟」），避免共享出口 IP（NAT）下零散的输错长期累加到阈值。未传 windowMinutes 时与旧行为一致。
  */
 export function nextLoginAttemptFailureState(
-  existing: { failCount: number; lockedUntil: Date | null },
+  existing: { failCount: number; lockedUntil: Date | null; windowStart?: Date | null },
   now: Date,
   threshold: number,
   lockMinutes: number,
+  windowMinutes?: number,
 ): LoginAttemptFailureState {
   if (existing.lockedUntil && existing.lockedUntil.getTime() > now.getTime()) {
     return {
       failCount: existing.failCount,
       lockedUntil: new Date(existing.lockedUntil),
+      windowStart: existing.windowStart ? new Date(existing.windowStart) : null,
       locked: true,
       changed: false,
     };
   }
 
   const expiredLock = Boolean(existing.lockedUntil && existing.lockedUntil.getTime() <= now.getTime());
-  const failCount = expiredLock ? 1 : existing.failCount + 1;
+  const windowed = typeof windowMinutes === 'number' && windowMinutes > 0;
+  const windowExpired = windowed && (
+    !existing.windowStart || now.getTime() - existing.windowStart.getTime() >= windowMinutes * 60_000
+  );
+  const restart = expiredLock || windowExpired || existing.failCount <= 0;
+  const failCount = restart ? 1 : existing.failCount + 1;
+  const windowStart = restart ? new Date(now) : (existing.windowStart ? new Date(existing.windowStart) : new Date(now));
   const lockedUntil = failCount >= threshold
     ? new Date(now.getTime() + lockMinutes * 60_000)
     : null;
-  return { failCount, lockedUntil, locked: lockedUntil !== null, changed: true };
+  return { failCount, lockedUntil, windowStart, locked: lockedUntil !== null, changed: true };
 }
 
 /**
@@ -43,6 +56,7 @@ export async function recordLoginAttemptFailure(
   key: string,
   threshold: number,
   lockMinutes: number,
+  windowMinutes?: number,
 ): Promise<{ lockedNow: boolean; failCount: number }> {
   return publicPrisma.$transaction(async (tx) => {
     // 尚无计数行时，FOR UPDATE 锁不到任何东西；先按 key 串行化建行及后续更新。
@@ -56,8 +70,8 @@ export async function recordLoginAttemptFailure(
       create: { key, failCount: 0 },
     });
 
-    const rows = await tx.$queryRaw<Array<{ fail_count: number; locked_until: Date | null }>>`
-      SELECT "fail_count", "locked_until"
+    const rows = await tx.$queryRaw<Array<{ fail_count: number; locked_until: Date | null; window_start: Date | null }>>`
+      SELECT "fail_count", "locked_until", "window_start"
       FROM "public"."login_attempts"
       WHERE "key" = ${key}
       FOR UPDATE
@@ -67,15 +81,16 @@ export async function recordLoginAttemptFailure(
 
     const now = new Date();
     const next = nextLoginAttemptFailureState(
-      { failCount: Number(row.fail_count), lockedUntil: row.locked_until },
+      { failCount: Number(row.fail_count), lockedUntil: row.locked_until, windowStart: row.window_start },
       now,
       threshold,
       lockMinutes,
+      windowMinutes,
     );
     if (next.changed) {
       await tx.loginAttempt.update({
         where: { key },
-        data: { failCount: next.failCount, lockedUntil: next.lockedUntil },
+        data: { failCount: next.failCount, lockedUntil: next.lockedUntil, windowStart: next.windowStart },
       });
     }
     return { lockedNow: next.locked, failCount: next.failCount };

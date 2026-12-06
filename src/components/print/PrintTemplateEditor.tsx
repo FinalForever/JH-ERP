@@ -39,6 +39,9 @@ import {
   ArrowUp,
   ArrowDown,
   Download,
+  ArrowUpToLine,
+  FoldVertical,
+  ArrowDownToLine,
 } from 'lucide-react';
 import {
   DEFAULT_TABLE_COLUMNS,
@@ -61,6 +64,13 @@ import {
   tableRowHeightsMm,
   tableShowsTotalRow,
   withExactPaperSize,
+  cssFlexJustify,
+  cssObjectPosition,
+  elementVAlign,
+  supportsContentVAlign,
+  tableRowVAlign,
+  type PrintVAlign,
+  type TableRowKind,
 } from '@/lib/print-template';
 import { PrintRenderer } from './PrintRenderer';
 import {
@@ -324,6 +334,8 @@ export function PrintTemplateEditor({
     [selectedIds, elements]
   );
 
+  const selectedElements = useMemo(() => elements.filter((e) => selectedIds.includes(e.id)), [selectedIds, elements]);
+
   const tableElement = useMemo(() => elements.find((e) => e.type === 'table') || null, [elements]);
 
   // 选中表格时右侧自动切换为“表格设置”（对标图7）
@@ -349,6 +361,19 @@ export function PrintTemplateEditor({
       commitElements(elements.map((el) => (el.id === tableElement.id ? { ...el, ...patch } : el)));
     },
     [tableElement, elements, commitElements]
+  );
+
+  // v2.1.23：框内内容垂直对齐（只改内容位置，不移动框）。文字 / 图片写 vAlign；商品明细表四类行一起设置
+  const applyContentVAlign = useCallback(
+    (vAlign: PrintVAlign) => {
+      if (selectedIds.length === 0) return;
+      commitElements(elements.map((el) => {
+        if (!selectedIds.includes(el.id) || !supportsContentVAlign(el.type)) return el;
+        if (el.type === 'table') return { ...el, headerVAlign: vAlign, bodyVAlign: vAlign, subtotalVAlign: vAlign, totalVAlign: vAlign };
+        return { ...el, vAlign };
+      }));
+    },
+    [selectedIds, elements, commitElements]
   );
 
   const deleteSelected = useCallback(() => {
@@ -907,14 +932,39 @@ export function PrintTemplateEditor({
           })}
 
           <span className="w-px h-4 bg-slate-200 mx-1" />
+          {/* v2.1.23：框内内容垂直对齐（文字 / 图片 / 表格单元格），不移动框本身 */}
+          {(() => {
+            const canVAlign = selectedElements.some((el) => supportsContentVAlign(el.type));
+            const current: PrintVAlign | null = primarySelected && supportsContentVAlign(primarySelected.type)
+              ? primarySelected.type === 'table'
+                ? (() => {
+                    const kinds: TableRowKind[] = ['header', 'body', 'subtotal', 'total'];
+                    const values = kinds.map((k) => tableRowVAlign(primarySelected, k));
+                    return values.every((v) => v === values[0]) ? values[0] : null;
+                  })()
+                : elementVAlign(primarySelected)
+              : null;
+            return ([
+              ['top', ArrowUpToLine, '内容上对齐（框内文字 / 图片靠上，框不动）'],
+              ['middle', FoldVertical, '内容垂直居中（框内文字 / 图片上下居中，框不动）'],
+              ['bottom', ArrowDownToLine, '内容下对齐（框内文字 / 图片靠下，框不动）'],
+            ] as const).map(([v, Icon, title]) => (
+              <button key={v} type="button" data-content-valign={v} disabled={!canVAlign} onClick={() => applyContentVAlign(v)} title={title} aria-label={title} aria-pressed={current === v}
+                className={`p-1.5 rounded-sm disabled:opacity-30 ${current === v ? 'bg-brand-50 text-brand-600' : 'hover:bg-slate-100'}`}>
+                <Icon className="w-4 h-4" />
+              </button>
+            ));
+          })()}
+
+          <span className="w-px h-4 bg-slate-200 mx-1" />
           {/* 排列：单选相对页面（内容区）对齐 / 居中；多选相对所选整体对齐；3 个以上可等距分布 */}
           {([
-            ['left', AlignHorizontalJustifyStart, '左对齐（单选时对齐页面内容区左边）'],
-            ['hcenter', AlignHorizontalJustifyCenter, '水平居中（单选时在页面内水平居中）'],
-            ['right', AlignHorizontalJustifyEnd, '右对齐（单选时对齐页面内容区右边）'],
-            ['top', AlignVerticalJustifyStart, '顶对齐'],
-            ['vmiddle', AlignVerticalJustifyCenter, '垂直居中（单选时在页面内垂直居中）'],
-            ['bottom', AlignVerticalJustifyEnd, '底对齐'],
+            ['left', AlignHorizontalJustifyStart, '元素左对齐（移动元素框；单选时对齐页面内容区左边）'],
+            ['hcenter', AlignHorizontalJustifyCenter, '元素水平居中（移动元素框；单选时在页面内水平居中）'],
+            ['right', AlignHorizontalJustifyEnd, '元素右对齐（移动元素框；单选时对齐页面内容区右边）'],
+            ['top', AlignVerticalJustifyStart, '元素顶对齐（移动元素框；单选时对齐页面内容区上边）'],
+            ['vmiddle', AlignVerticalJustifyCenter, '元素垂直居中（移动元素框；单选时在页面内垂直居中）'],
+            ['bottom', AlignVerticalJustifyEnd, '元素底对齐（移动元素框）'],
           ] as const).map(([mode, Icon, title]) => (
             <button key={mode} type="button" disabled={selectedIds.length === 0} onClick={() => arrangeSelected(mode)} title={title} aria-label={title} className="p-1.5 rounded-sm hover:bg-slate-100 disabled:opacity-30">
               <Icon className="w-4 h-4" />
@@ -1280,6 +1330,7 @@ export function PrintTemplateEditor({
                         />
                       ) : (
                         <CspStyled as="div"
+                          data-valign={elementVAlign(el)}
                           cssStyle={{
                             fontSize: `${el.fontSize || 9}pt`,
                             fontFamily: el.fontFamily || 'Microsoft YaHei',
@@ -1287,10 +1338,11 @@ export function PrintTemplateEditor({
                             textDecoration: el.underline ? 'underline' : 'none',
                             textAlign: el.align || 'left',
                             lineHeight: 1.25,
+                            ...(elementVAlign(el) === 'top' ? {} : { display: 'flex', flexDirection: 'column', justifyContent: cssFlexJustify(elementVAlign(el)) }),
                           }}
                           className="w-full h-full overflow-hidden whitespace-pre-wrap text-slate-900"
                         >
-                          {el.text}
+                          {elementVAlign(el) === 'top' ? el.text : <div>{el.text}</div>}
                         </CspStyled>
                       )
                     )}
@@ -1298,11 +1350,11 @@ export function PrintTemplateEditor({
                     {el.type === 'image' && (
                       <div className="w-full h-full border border-dashed border-slate-400/70 bg-transparent flex items-center justify-center text-[10px] text-slate-500">
                         {el.imageUrl && !el.imageUrl.startsWith('{{') ? (
-                          <Image src={el.imageUrl} alt="图片" width={Math.max(1, Math.round(mmToPx(el.w)))} height={Math.max(1, Math.round(mmToPx(el.h)))} unoptimized className="w-full h-full object-contain" />
+                          <CspStyled as={Image} src={el.imageUrl} alt="图片" width={Math.max(1, Math.round(mmToPx(el.w)))} height={Math.max(1, Math.round(mmToPx(el.h)))} unoptimized className="w-full h-full object-contain" cssStyle={{ objectPosition: cssObjectPosition(elementVAlign(el)) }} />
                         ) : el.imageUrl === '{{shop_logo}}' && shopLogoUrl ? (
-                          <Image src={shopLogoUrl} alt="店铺Logo" width={Math.max(1, Math.round(mmToPx(el.w)))} height={Math.max(1, Math.round(mmToPx(el.h)))} unoptimized className="w-full h-full object-contain" />
+                          <CspStyled as={Image} src={shopLogoUrl} alt="店铺Logo" width={Math.max(1, Math.round(mmToPx(el.w)))} height={Math.max(1, Math.round(mmToPx(el.h)))} unoptimized className="w-full h-full object-contain" cssStyle={{ objectPosition: cssObjectPosition(elementVAlign(el)) }} />
                         ) : el.imageUrl === '{{shop_stamp}}' && shopStampUrl ? (
-                          <Image src={shopStampUrl} alt="印章" width={Math.max(1, Math.round(mmToPx(el.w)))} height={Math.max(1, Math.round(mmToPx(el.h)))} unoptimized className="w-full h-full object-contain opacity-85" />
+                          <CspStyled as={Image} src={shopStampUrl} alt="印章" width={Math.max(1, Math.round(mmToPx(el.w)))} height={Math.max(1, Math.round(mmToPx(el.h)))} unoptimized className="w-full h-full object-contain opacity-85" cssStyle={{ objectPosition: cssObjectPosition(elementVAlign(el)) }} />
                         ) : (
                           <span className="bg-slate-50/90 px-1.5 py-0.5 rounded-sm">{el.imageUrl === '{{shop_logo}}' ? '店铺Logo' : '右键可置顶/置底 · 右侧上传图片'}</span>
                         )}
@@ -1333,7 +1385,7 @@ export function PrintTemplateEditor({
                                   <CspStyled as="th"
                                     key={col.key}
                                     onClick={() => setSelectedColKey(col.key)}
-                                    cssStyle={{ width: `${((col.widthMm || 15) / totalColW) * 100}%` }}
+                                    cssStyle={{ width: `${((col.widthMm || 15) / totalColW) * 100}%`, verticalAlign: tableRowVAlign(el, 'header') }}
                                     className={`border border-slate-800 px-1 relative font-semibold text-center ${
                                       selectedColKey === col.key ? 'bg-brand-100 text-brand-800' : ''
                                     }`}
@@ -1359,12 +1411,14 @@ export function PrintTemplateEditor({
                             {Array.from({ length: previewRows }).map((_, rIdx) => (
                               <CspStyled as="tr" key={rIdx} cssStyle={{ height: `${rowHpx}px` }}>
                                 {visibleCols.map((col) => (
-                                  <td
+                                  <CspStyled as="td"
                                     key={col.key}
+                                    data-valign={tableRowVAlign(el, 'body')}
+                                    cssStyle={{ verticalAlign: tableRowVAlign(el, 'body') }}
                                     className={`${el.showAllBorders === false ? '' : 'border border-slate-800'} px-1 text-center text-slate-400`}
                                   >
                                     {rIdx === 0 ? `#${col.label}` : ''}
-                                  </td>
+                                  </CspStyled>
                                 ))}
                               </CspStyled>
                             ))}
@@ -1372,20 +1426,20 @@ export function PrintTemplateEditor({
                               const borderCls = el.showAllBorders === false ? '' : 'border border-slate-800';
                               // 与打印一致：金额在「金额」列下，勾选「打印合计和小计数量」时数量单独落在「数量」列下
                               const layout = summaryRowCells(visibleCols, Boolean(el.showSubtotalQty));
-                              const cellsFor = (label: string, qtyText: string, amountText: string, weight: string) =>
+                              const cellsFor = (label: string, qtyText: string, amountText: string, weight: string, vAlign: PrintVAlign) =>
                                 layout.cells.map((cell, ci) => {
                                   if (cell.kind === 'label') {
                                     return (
-                                      <td key={`l${ci}`} colSpan={cell.span} className={`${borderCls} px-1.5 ${weight} text-slate-800 whitespace-nowrap overflow-hidden`}>
+                                      <CspStyled as="td" key={`l${ci}`} colSpan={cell.span} cssStyle={{ verticalAlign: vAlign }} className={`${borderCls} px-1.5 ${weight} text-slate-800 whitespace-nowrap overflow-hidden`}>
                                         {label}{layout.qtyInLabel ? `（数量：${qtyText}）` : ''}{layout.amountInLabel ? ` ${amountText}` : ''}
-                                      </td>
+                                      </CspStyled>
                                     );
                                   }
                                   if (cell.kind === 'qty' || cell.kind === 'amount') {
                                     return (
-                                      <td key={`${cell.kind}${ci}`} data-summary-cell={cell.kind} className={`${borderCls} px-1 text-right font-mono ${weight} text-slate-700 whitespace-nowrap`}>
+                                      <CspStyled as="td" key={`${cell.kind}${ci}`} data-summary-cell={cell.kind} cssStyle={{ verticalAlign: vAlign }} className={`${borderCls} px-1 text-right font-mono ${weight} text-slate-700 whitespace-nowrap`}>
                                         {cell.kind === 'qty' ? qtyText : amountText}
-                                      </td>
+                                      </CspStyled>
                                     );
                                   }
                                   return <td key={`b${ci}`} colSpan={cell.span} className={borderCls} />;
@@ -1394,12 +1448,12 @@ export function PrintTemplateEditor({
                                 <>
                                   {el.showPageSubtotal && (
                                     <CspStyled as="tr" cssStyle={{ height: `${mmToPx(tableRowsMm.subtotal)}px` }}>
-                                      {cellsFor('本页小计', '#数量小计', '¥#本页小计', 'font-semibold')}
+                                      {cellsFor('本页小计', '#数量小计', '¥#本页小计', 'font-semibold', tableRowVAlign(el, 'subtotal'))}
                                     </CspStyled>
                                   )}
                                   {tableShowsTotalRow(el) && (
                                     <CspStyled as="tr" cssStyle={{ height: `${mmToPx(tableRowsMm.total)}px` }}>
-                                      {cellsFor(el.showUpperTotal ? '合计（金额大写）：人民币大写金额' : '合计', '#总数量', '¥#合计金额', 'font-bold')}
+                                      {cellsFor(el.showUpperTotal ? '合计（金额大写）：人民币大写金额' : '合计', '#总数量', '¥#合计金额', 'font-bold', tableRowVAlign(el, 'total'))}
                                     </CspStyled>
                                   )}
                                 </>
@@ -1776,6 +1830,33 @@ export function PrintTemplateEditor({
                         );
                       })}
                       <p className="text-[11px] leading-relaxed text-slate-500">明细行可调高以放参考图片；表头、本页小计、合计保持正常高度。</p>
+                    </div>
+
+                    {/* v2.1.23：四类行单元格内容垂直对齐（缺省垂直居中 = 旧版效果） */}
+                    <div className="bg-slate-50 p-2 rounded-sm border border-slate-200 space-y-1.5" data-row-valign>
+                      <p className="text-[11px] text-slate-700 font-semibold">单元格垂直对齐</p>
+                      {([
+                        { kind: 'header', key: 'headerVAlign', label: '表头' },
+                        { kind: 'body', key: 'bodyVAlign', label: '明细' },
+                        { kind: 'subtotal', key: 'subtotalVAlign', label: '本页小计' },
+                        { kind: 'total', key: 'totalVAlign', label: '合计' },
+                      ] as const).map(({ kind, key, label }) => {
+                        const value = tableRowVAlign(tableElement, kind);
+                        return (
+                          <div key={key} className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-700 font-medium">{label}</span>
+                            <div className="inline-flex rounded-sm border border-slate-300 overflow-hidden" role="group" aria-label={`${label}垂直对齐`}>
+                              {([['top', '上'], ['middle', '中'], ['bottom', '下']] as const).map(([v, text]) => (
+                                <button key={v} type="button" data-valign-option={`${kind}:${v}`} aria-pressed={value === v}
+                                  onClick={() => updateTable({ [key]: v } as Partial<PrintElement>)}
+                                  className={`px-2 h-6 text-[11px] border-l first:border-l-0 border-slate-300 ${value === v ? 'bg-brand-500 text-white' : 'bg-white text-slate-600 hover:bg-slate-100'}`}>
+                                  {text}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
 
                     <label className="flex items-center gap-2 cursor-pointer font-medium text-brand-700">

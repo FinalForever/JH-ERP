@@ -294,7 +294,7 @@ public static class JhGdiPrint
         string text = Str(op, "text", "");
         if (text.Length == 0) return;
         double x = Num(op, "x", 0), y = Num(op, "y", 0), w = Num(op, "w", 0), h = Num(op, "h", 0);
-        double padX = Num(op, "padX", 0), sizePt = Num(op, "sizePt", 9), lineHeight = Num(op, "lineHeight", 1.2);
+        double padX = Num(op, "padX", 0), padY = Num(op, "padY", 0), sizePt = Num(op, "sizePt", 9), lineHeight = Num(op, "lineHeight", 1.2);
         string align = Str(op, "align", "left"), valign = Str(op, "valign", "top");
         bool wrap = Bool(op, "wrap", false);
         IntPtr font = FontFor(c, Str(op, "font", "SimSun"), sizePt, Bool(op, "bold", false), Bool(op, "underline", false));
@@ -312,7 +312,11 @@ public static class JhGdiPrint
             SIZE em; GetTextExtentPoint32W(c.Hdc, "国", 1, out em);
             int glyphH = em.cy;
             int blockH = lineH * lines.Count;
-            int top = valign == "middle" ? clip.top + (clip.bottom - clip.top - blockH) / 2 : clip.top;
+            // v2.1.23：垂直对齐 = 按文字块高度（行数 × 行高）计算 y 偏移；上 / 下对齐留出 padY（与 HTML 单元格上下 padding 一致）
+            int padYpx = c.Y(y + padY) - c.Y(y);
+            int top = valign == "middle" ? clip.top + (clip.bottom - clip.top - blockH) / 2
+                : valign == "bottom" ? clip.bottom - padYpx - blockH
+                : clip.top + padYpx;
             for (int i = 0; i < lines.Count; i++)
             {
                 string line = lines[i];
@@ -344,7 +348,10 @@ public static class JhGdiPrint
             if (bw <= 0 || bh <= 0 || img.Width <= 0 || img.Height <= 0) return;
             double s = Math.Min((double)bw / img.Width, (double)bh / img.Height);
             int dw = (int)Math.Round(img.Width * s), dh = (int)Math.Round(img.Height * s);
-            g.DrawImage(img, new Rectangle(bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh));
+            // v2.1.23：图片在框内的垂直位置（top / middle / bottom，缺省居中）
+            string valign = Str(op, "valign", "middle");
+            int dy = valign == "top" ? 0 : valign == "bottom" ? bh - dh : (bh - dh) / 2;
+            g.DrawImage(img, new Rectangle(bx + (bw - dw) / 2, by + dy, dw, dh));
         }
     }
 

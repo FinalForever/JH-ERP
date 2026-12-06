@@ -34,7 +34,7 @@ test('v2.1.21 所有带「操作」列的列表都使用 erp-list-table + erp-op
   for (const p of LIST_FILES) {
     const src = read(p);
     assert.match(src, /<table className="erp-list-table /, `${p} 缺少 erp-list-table`);
-    assert.match(src, /className="erp-op-actions"/, `${p} 缺少 erp-op-actions`);
+    assert.match(src, /className="erp-op-actions[" ]/, `${p} 缺少 erp-op-actions`);
   }
 });
 

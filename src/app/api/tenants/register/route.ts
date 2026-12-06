@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getClientIp } from '@/lib/auth';
+import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { checkInviteLockout, consumeInviteCode, recordInviteFailure, releaseInviteCode } from '@/lib/registration-invite';
 import { ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
 import { publicPrisma } from '@/lib/prisma';
@@ -33,6 +34,9 @@ const registerSchema = z.object({
  * 公开接口：当且仅当超级管理员开启「允许自主注册」时，允许注册新主账号并分配独立隔离数据库
  */
 export async function POST(req: NextRequest) {
+  // v2.1.23：与登录 / 超管初始化共用按 IP 的全局限流（PostgreSQL 共享计数）
+  const limited = await enforceAuthRateLimit(getClientIp(req));
+  if (limited) return limited;
   const setting = await ensurePlatformBootstrap();
   if (!setting.allowPublicRegistration) {
     return NextResponse.json(

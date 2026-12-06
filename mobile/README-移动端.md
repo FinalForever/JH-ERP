@@ -69,6 +69,13 @@ mobile/
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。
 - 本地构建：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync android` → `cd android && ./gradlew assembleDebug`（需 JDK 21 与 Android SDK 37），或用 Android Studio 打开 `mobile/android`。
 
+## v2.1.23：版本统一、构建依赖安全更新
+
+- App 版本 2.1.23（iOS Build 1 / Android Build 1，标签 `ios-v2.1.23-1`、`android-v2.1.23-1`，Android `versionCode` 2012301），服务端 2.1.23，最低兼容 App 仍为 2.1.15。
+- App 内置移动端界面与服务端共用的客户列表改动（「查看 / 收款 / 对账 / 更多」、客户停用 / 「已停用」标签）、打印模板内容垂直对齐随本版一起打包；需服务器 2.1.23 才有客户停用字段（旧服务器上客户一律视为启用）。
+- `mobile/package.json` 增加 `overrides.tar = 8.1.3`（修复 `npm audit` 的 tar high 漏洞；只影响构建工具链，不进入 App 包）。
+- 真机未测。
+
 ## v2.1.22：每行扫码按钮（加大）
 
 - App 版本 2.1.22（iOS Build 1 / Android Build 1，标签 `ios-v2.1.22-1`、`android-v2.1.22-1`），服务端 2.1.22，最低兼容 App 仍为 2.1.15。

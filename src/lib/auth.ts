@@ -20,8 +20,16 @@ import {
 export const SESSION_COOKIE_NAME = 'erp_session';
 export const ELEVATED_COOKIE_NAME = 'erp_elevated';
 export { SYSTEM_INIT_COOKIE_NAME } from './system-init-access';
-const LOCK_THRESHOLD = 5;
-const LOCK_MINUTES = 15;
+/**
+ * v2.1.23 登录锁定阈值（固定 15 分钟计数窗口，锁 15 分钟）：
+ * - 按账号：15 分钟内失败 5 次锁定该账号；
+ * - 按 IP：15 分钟内失败 20 次锁定该 IP（阈值高于按账号，避免公司 / 门店共用出口 IP 时一人输错连累所有人）。
+ * 登录成功只清除该账号的计数，IP 计数随 15 分钟窗口自然过期（防止用一个有效账号反复清零 IP 计数绕过）。
+ */
+export const LOCK_THRESHOLD = 5;
+export const IP_LOCK_THRESHOLD = 20;
+export const LOCK_MINUTES = 15;
+export const LOCK_WINDOW_MINUTES = 15;
 const UNTRUSTED_PEER = 'untrusted-peer';
 
 /**
@@ -31,6 +39,11 @@ const UNTRUSTED_PEER = 'untrusted-peer';
 function lockoutKeys(ip: string, username: string): string[] {
   const userKey = `user:${username.toLowerCase()}`;
   return ip === UNTRUSTED_PEER ? [userKey] : [`ip:${ip}`, userKey];
+}
+
+/** v2.1.23：按 key 类型取锁定阈值（ip:* 为 IP 级，其余为账号级） */
+export function lockThresholdForKey(key: string): number {
+  return key.startsWith('ip:') ? IP_LOCK_THRESHOLD : LOCK_THRESHOLD;
 }
 
 export interface SessionUser {
@@ -464,22 +477,35 @@ export async function checkLoginLockout(ip: string, username: string): Promise<{
   return { locked: false, remainingMin: 0 };
 }
 
-export async function recordLoginFailure(ip: string, username: string): Promise<{ lockedNow: boolean; failCount: number }> {
+export async function recordLoginFailure(ip: string, username: string): Promise<{ lockedNow: boolean; failCount: number; lockScope: 'user' | 'ip' | null }> {
   const keys = lockoutKeys(ip, username);
   let maxFail = 0;
   let lockedNow = false;
+  let lockScope: 'user' | 'ip' | null = null;
 
   for (const key of keys) {
-    const result = await recordLoginAttemptFailure(key, LOCK_THRESHOLD, LOCK_MINUTES);
+    const result = await recordLoginAttemptFailure(key, lockThresholdForKey(key), LOCK_MINUTES, LOCK_WINDOW_MINUTES);
     if (result.failCount > maxFail) maxFail = result.failCount;
-    if (result.lockedNow) lockedNow = true;
+    if (result.lockedNow) {
+      lockedNow = true;
+      if (lockScope !== 'user') lockScope = key.startsWith('ip:') ? 'ip' : 'user';
+    }
   }
 
-  return { lockedNow, failCount: maxFail };
+  return { lockedNow, failCount: maxFail, lockScope };
+}
+
+/** v2.1.23：本次失败触发锁定时的提示（账号级 5 次 / IP 级 20 次，均为 15 分钟窗口、锁 15 分钟） */
+export function loginLockedMessage(fail: { lockScope?: 'user' | 'ip' | null }): string {
+  return fail.lockScope === 'ip'
+    ? `当前 IP 在 ${LOCK_WINDOW_MINUTES} 分钟内登录失败 ${IP_LOCK_THRESHOLD} 次，已锁定 ${LOCK_MINUTES} 分钟`
+    : `${LOCK_WINDOW_MINUTES} 分钟内连续失败 ${LOCK_THRESHOLD} 次，已锁定 ${LOCK_MINUTES} 分钟`;
 }
 
 export async function clearLoginFailures(ip: string, username: string): Promise<void> {
-  const keys = lockoutKeys(ip, username);
+  // v2.1.23：只清除账号计数；IP 计数不随登录成功清零（随 15 分钟窗口过期），见 IP_LOCK_THRESHOLD 注释
+  void ip;
+  const keys = lockoutKeys(UNTRUSTED_PEER, username);
   await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: keys } } });
 }
 
