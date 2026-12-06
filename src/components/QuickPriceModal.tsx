@@ -20,7 +20,7 @@ export function QuickPriceModal({ open, onClose, role }: QuickPriceModalProps) {
 
   useEffect(() => {
     if (!open) return;
-    fetch('/api/customers?page=1&pageSize=50')
+    fetch('/api/customers?page=1&pageSize=50&includeDisabled=1')
       .then((r) => r.json())
       .then((d) => setCustomers(d.items || []))
       .catch(() => {});

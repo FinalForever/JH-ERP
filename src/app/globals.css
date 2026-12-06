@@ -384,3 +384,6 @@ body.jh-column-resize-cursor * {
 /* 操作按钮：紧凑间距、不换行 */
 .erp-op-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; white-space: nowrap; }
 .erp-op-actions > * { white-space: nowrap; }
+
+/* v2.1.23：列表操作列纯文字链接（查看 收款 对账 更多），间距 10px，固定列宽度刚好容纳四个链接 */
+.erp-op-actions.erp-op-links { gap: 10px; }

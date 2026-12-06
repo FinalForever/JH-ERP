@@ -1,6 +1,6 @@
 {
   "name": "jh-erp",
-  "version": "2.1.22",
+  "version": "2.1.23",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -56,9 +56,18 @@
   "overrides": {
     "deepmerge-ts": "8.0.2",
     "effect": "3.22.1",
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.2",
     "postcss": "8.5.34",
-    "uuid": "11.1.1"
+    "uuid": "11.1.1",
+    "eslint": {
+      "minimatch": "11.0.10"
+    },
+    "@eslint/config-array": {
+      "minimatch": "11.0.10"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.10"
+    }
   },
   "allowScripts": {
     "esbuild@0.28.2": true,

@@ -227,7 +227,7 @@ export function SalesOrderListView({
         if (Array.isArray(d.creators)) setCreatorOptions(d.creators);
       })
       .catch(() => {});
-    fetch('/api/customers?page=1&pageSize=100')
+    fetch('/api/customers?page=1&pageSize=100&includeDisabled=1')
       .then((r) => r.json())
       .then((d) => {
         if (Array.isArray(d.items)) {

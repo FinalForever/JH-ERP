@@ -10,6 +10,11 @@ export type PrintPaperType = 'HALF' | 'A4' | 'FULL' | 'THIRD' | 'RECEIPT_80' | '
 
 export type PrintElementType = 'text' | 'image' | 'rect' | 'line_h' | 'line_v' | 'table';
 
+/** v2.1.23：框内内容的垂直对齐（不移动框本身） */
+export type PrintVAlign = 'top' | 'middle' | 'bottom';
+export const PRINT_VALIGNS: readonly PrintVAlign[] = ['top', 'middle', 'bottom'];
+export type TableRowKind = 'header' | 'body' | 'subtotal' | 'total';
+
 export interface TableColumnConfig {
   key: string;
   label: string;
@@ -33,6 +38,11 @@ export interface PrintElement {
   bold?: boolean;
   underline?: boolean;
   align?: 'left' | 'center' | 'right';
+  /**
+   * v2.1.23：框内内容垂直对齐（文字 / 图片元素）。缺省 = 旧行为：文字上对齐、图片垂直居中。
+   * 商品明细表按行类型分别设置（headerVAlign / bodyVAlign / subtotalVAlign / totalVAlign，缺省垂直居中）。
+   */
+  vAlign?: PrintVAlign;
   color?: string;
   borderWidth?: number;
   zIndex?: number;
@@ -62,6 +72,51 @@ export interface PrintElement {
   subtotalRowHeightMm?: number;
   /** v2.1.16 合计行高（mm）；缺省时 = min(明细行高, 8) */
   totalRowHeightMm?: number;
+  /** v2.1.23 表头 / 明细 / 本页小计 / 合计 单元格内容垂直对齐；缺省垂直居中（旧行为） */
+  headerVAlign?: PrintVAlign;
+  bodyVAlign?: PrintVAlign;
+  subtotalVAlign?: PrintVAlign;
+  totalVAlign?: PrintVAlign;
+}
+
+function asVAlign(v: unknown): PrintVAlign | null {
+  return v === 'top' || v === 'middle' || v === 'bottom' ? v : null;
+}
+
+/**
+ * v2.1.23：元素内容的有效垂直对齐。缺省值保持旧版行为：
+ * 文字元素上对齐（旧版文字框为普通块级排版，从框顶开始）；图片在框内垂直居中（object-fit: contain 默认居中）；
+ * 其它元素（矩形框、线段）没有内容，返回 top 仅作占位。
+ */
+export function elementVAlign(el: Pick<PrintElement, 'type' | 'vAlign'> | null | undefined): PrintVAlign {
+  const explicit = asVAlign(el?.vAlign);
+  if (explicit) return explicit;
+  return el?.type === 'image' ? 'middle' : 'top';
+}
+
+/** v2.1.23：商品明细表某类行的单元格垂直对齐，缺省垂直居中（旧版表格单元格默认 vertical-align: middle） */
+export function tableRowVAlign(
+  el: Pick<PrintElement, 'headerVAlign' | 'bodyVAlign' | 'subtotalVAlign' | 'totalVAlign'> | null | undefined,
+  kind: TableRowKind,
+): PrintVAlign {
+  const key = kind === 'header' ? 'headerVAlign' : kind === 'body' ? 'bodyVAlign' : kind === 'subtotal' ? 'subtotalVAlign' : 'totalVAlign';
+  return asVAlign(el?.[key]) ?? 'middle';
+}
+
+/** 能设置内容垂直对齐的元素（有内容的框）：文字、图片、商品明细表 */
+export function supportsContentVAlign(type: PrintElementType): boolean {
+  return type === 'text' || type === 'image' || type === 'table';
+}
+
+/** CSS 映射：表格单元格 vertical-align / flex justify-content / 图片 object-position */
+export function cssVerticalAlign(v: PrintVAlign): 'top' | 'middle' | 'bottom' {
+  return v;
+}
+export function cssFlexJustify(v: PrintVAlign): 'flex-start' | 'center' | 'flex-end' {
+  return v === 'top' ? 'flex-start' : v === 'bottom' ? 'flex-end' : 'center';
+}
+export function cssObjectPosition(v: PrintVAlign): string {
+  return v === 'top' ? '50% 0%' : v === 'bottom' ? '50% 100%' : '50% 50%';
 }
 
 export interface PrintLayoutJson {

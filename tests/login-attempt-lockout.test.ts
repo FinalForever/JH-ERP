@@ -26,7 +26,7 @@ test('a request already in flight cannot clear or shorten a live lock', () => {
   const now = new Date('2026-12-01T12:05:00.000Z');
   const lockedUntil = new Date('2026-12-01T12:15:00.000Z');
   const next = nextLoginAttemptFailureState({ failCount: 5, lockedUntil }, now, 5, 15);
-  assert.deepEqual(next, { failCount: 5, lockedUntil, locked: true, changed: false });
+  assert.deepEqual(next, { failCount: 5, lockedUntil, windowStart: null, locked: true, changed: false });
 });
 
 test('the first failure after a lock expires starts a fresh window', () => {
@@ -48,7 +48,7 @@ test('login and invitation failures share one PostgreSQL row-lock transaction', 
   assert.match(helper, /pg_advisory_xact_lock\(hashtextextended\(\$\{key\}, 0\)\)/);
   assert.ok(helper.indexOf('pg_advisory_xact_lock') < helper.indexOf('tx.loginAttempt.upsert'));
   assert.match(helper, /SELECT "fail_count", "locked_until"[\s\S]*FOR UPDATE/);
-  assert.match(read('src/lib/auth.ts'), /recordLoginAttemptFailure\(key, LOCK_THRESHOLD, LOCK_MINUTES\)/);
+  assert.match(read('src/lib/auth.ts'), /recordLoginAttemptFailure\(key, lockThresholdForKey\(key\), LOCK_MINUTES, LOCK_WINDOW_MINUTES\)/);
   assert.match(read('src/lib/registration-invite.ts'), /recordLoginAttemptFailure\(key, INVITE_FAIL_LIMIT, INVITE_LOCK_MINUTES\)/);
   assert.doesNotMatch(read('src/lib/auth.ts'), /existing\.failCount \+ 1/);
   assert.doesNotMatch(read('src/lib/registration-invite.ts'), /existing\.failCount \+ 1/);

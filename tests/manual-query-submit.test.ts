@@ -16,7 +16,7 @@ const salesEditor = source('src/components/modules/SalesOrderEditor.tsx');
 
 test('customer and sales list requests use submitted criteria, not draft input events', () => {
   assert.match(customers, /appliedFilters\.q\.trim\(\)/);
-  assert.match(customers, /setAppliedFilters\(\{ q, onlyDebtors \}\)/);
+  assert.match(customers, /setAppliedFilters\(\{ q, onlyDebtors, hideDisabled \}\)/);
   assert.doesNotMatch(customers, /onKeyDown=.*loadCustomers/);
 
   assert.match(sales, /buildSalesOrderFilterParams\(appliedFilters\)/);

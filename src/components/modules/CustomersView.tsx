@@ -4,10 +4,11 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, Wallet, FileSpreadsheet, Printer, Share2, Download, Upload, Edit2, Trash2, RefreshCw, X, Settings, Eye } from 'lucide-react';
+import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
 import { CustomerItem, SystemSettings, fmtMoney } from '@/lib/types';
 import { PaginationBar } from '@/components/PaginationBar';
+import { RowMoreMenu, type RowMoreMenuItem } from '@/components/RowMoreMenu';
 
 import { SortableColumnHeader } from '@/components/SortableColumnHeader';
 import { SortDirection } from '@/lib/list-sorting';
@@ -68,7 +69,9 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
   const [totalPages, setTotalPages] = useState(1);
   const [q, setQ] = useState('');
   const [onlyDebtors, setOnlyDebtors] = useState(false);
-  const [appliedFilters, setAppliedFilters] = useState({ q: '', onlyDebtors: false });
+  // v2.1.23：隐藏停用客户（默认显示，已停用客户带「已停用」标签）
+  const [hideDisabled, setHideDisabled] = useState(false);
+  const [appliedFilters, setAppliedFilters] = useState({ q: '', onlyDebtors: false, hideDisabled: false });
   const [loading, setLoading] = useState(false);
   const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'debtBalance', direction: 'desc' });
   const currentPageIds = items.map((item) => item.id);
@@ -146,6 +149,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
         sortBy: sort.key,
         sortDir: sort.direction,
         ...(appliedFilters.onlyDebtors ? { onlyDebtors: '1' } : {}),
+        ...(appliedFilters.hideDisabled ? {} : { includeDisabled: '1' }),
         ...(appliedFilters.q.trim() ? { q: appliedFilters.q.trim() } : {}),
       });
       const res = await fetch(`/api/customers?${params}`);
@@ -282,6 +286,38 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
     loadCustomers();
   }
 
+  // v2.1.23：停用 / 启用（停用后客户仍在列表显示，但开单时不能选择）
+  async function handleToggleCustomerEnabled(c: CustomerItem) {
+    const enabling = c.isEnabled === false;
+    if (!enabling && !(await appConfirm(`确定要停用客户「${c.name}」吗？停用后开单时不能再选择该客户，历史单据、欠款与收款不受影响，可随时启用。`))) return;
+    const res = await fetch(`/api/customers/${c.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isEnabled: enabling }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      appAlert(d.error || (enabling ? '启用客户失败' : '停用客户失败'));
+      return;
+    }
+    loadCustomers();
+  }
+
+  function openEditCustomer(c: CustomerItem) {
+    setEditCustomer({ id: c.id, name: c.name, contact: c.contact || '', phone: c.phone || '', address: c.address || '', creditLimit: String(c.creditLimit ?? 0), paymentTerms: c.paymentTerms || '', remark: c.remark || '' });
+  }
+
+  /** 「更多」菜单：修改 / 删除 / 停用（启用）；系统默认零售客户、批发客户不能删除或停用 */
+  function moreMenuItems(c: CustomerItem): RowMoreMenuItem[] {
+    const isSystemDefault = Boolean(c.isDefaultWalkIn || c.isDefaultWholesale);
+    const reason = '系统默认零售客户 / 批发客户不能删除或停用';
+    return [
+      { key: 'edit', label: '修改', onSelect: () => openEditCustomer(c) },
+      { key: 'delete', label: '删除', danger: true, disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleDeleteCustomer(c) },
+      { key: 'toggle', label: c.isEnabled === false ? '启用' : '停用', disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleToggleCustomerEnabled(c) },
+    ];
+  }
+
   async function handleRecalcDebt() {
     // v1.37：先预览会被改动的客户，再确认执行
     const preview = await fetch('/api/customers/recalc-debt?dryRun=1', { method: 'POST' });
@@ -373,6 +409,22 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
             />
             <span>仅看欠款客户</span>
           </label>
+          <label className="inline-flex min-h-11 sm:min-h-0 items-center gap-2 cursor-pointer text-slate-700">
+            <input
+              type="checkbox"
+              checked={hideDisabled}
+              data-filter="hide-disabled"
+              onChange={(e) => {
+                // 勾选即生效（与搜索框分开，不需要再点搜索）
+                setHideDisabled(e.target.checked);
+                setCheckedIds([]);
+                setPage(1);
+                setAppliedFilters((prev) => ({ ...prev, hideDisabled: e.target.checked }));
+              }}
+              className="w-5 h-5 accent-brand-500"
+            />
+            <span>隐藏停用客户</span>
+          </label>
           <span className="px-2.5 py-1 rounded-sm bg-red-50 text-red-600 font-semibold">
             当前筛选累计应收欠款：¥{fmtMoney(totalDebt)}
           </span>
@@ -398,7 +450,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
               const filtersChanged = q.trim() !== appliedFilters.q.trim() || onlyDebtors !== appliedFilters.onlyDebtors;
               if (filtersChanged) setCheckedIds([]);
               setPage(1);
-              setAppliedFilters({ q, onlyDebtors });
+              setAppliedFilters({ q, onlyDebtors, hideDisabled });
             }}
             aria-label="搜索客户"
             className="min-w-12 h-11 sm:h-8 px-3 bg-brand-500 text-white rounded-r"
@@ -420,7 +472,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                 <input type="checkbox" checked={checkedIds.includes(c.id)} onChange={() => setCheckedIds((previous) => toggleRowSelection(previous, c.id))} aria-label={`选择客户 ${c.name}`} className="mt-1 w-5 h-5 shrink-0 accent-brand-500" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-semibold text-sm text-slate-800 break-words">{c.name}{c.isDefaultWalkIn && <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-500">默认散客</span>}</h3>
+                    <h3 className={`font-semibold text-sm break-words ${c.isEnabled === false ? 'text-slate-400' : 'text-slate-800'}`}>{c.name}{c.isDefaultWalkIn && <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-500">默认散客</span>}{c.isEnabled === false && <span data-customer-disabled className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-sm bg-amber-50 text-amber-700 border border-amber-200">已停用</span>}</h3>
                     <span className="shrink-0 text-xs text-slate-400">{(page - 1) * pageSize + rowIdx + 1}</span>
                   </div>
                   <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
@@ -435,12 +487,11 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                       return <div key={col.key} className="min-w-0"><dt className="text-slate-500">{col.label}</dt><dd className="mt-0.5 text-slate-800 break-words">{values[col.key] ?? '-'}</dd></div>;
                     })}
                   </div>
-                  <div className="mt-3 pt-2 border-t border-slate-100 grid grid-cols-2 gap-1">
-                    <button type="button" onClick={() => openCustomerView(c)} className="min-h-11 px-2 text-slate-700 hover:text-brand-600 inline-flex items-center justify-center gap-1"><Eye className="w-4 h-4" />查看</button>
-                    <button type="button" onClick={() => openCollect(c)} className="min-h-11 px-2 text-brand-600 inline-flex items-center justify-center gap-1"><Wallet className="w-4 h-4" />收款核销</button>
-                    <button type="button" onClick={() => loadStatement(c)} className="min-h-11 px-2 text-slate-700 inline-flex items-center justify-center gap-1"><FileSpreadsheet className="w-4 h-4" />欠款对账单</button>
-                    <button type="button" onClick={() => setEditCustomer({ id: c.id, name: c.name, contact: c.contact || '', phone: c.phone || '', address: c.address || '', creditLimit: String(c.creditLimit ?? 0), paymentTerms: c.paymentTerms || '', remark: c.remark || '' })} className="min-h-11 px-2 text-brand-600 inline-flex items-center justify-center gap-1"><Edit2 className="w-4 h-4" />编辑</button>
-                    {!c.isDefaultWalkIn && !c.isDefaultWholesale && <button type="button" onClick={() => handleDeleteCustomer(c)} className="min-h-11 px-2 text-red-500 inline-flex items-center justify-center gap-1"><Trash2 className="w-4 h-4" />删除</button>}
+                  <div className="mt-3 pt-2 border-t border-slate-100 grid grid-cols-4 gap-1 text-sm" data-customer-card-ops>
+                    <button type="button" onClick={() => openCustomerView(c)} className="min-h-11 px-1 text-brand-600">查看</button>
+                    <button type="button" onClick={() => openCollect(c)} className="min-h-11 px-1 text-brand-600">收款</button>
+                    <button type="button" onClick={() => loadStatement(c)} className="min-h-11 px-1 text-brand-600">对账</button>
+                    <RowMoreMenu items={moreMenuItems(c)} ariaLabel={`客户 ${c.name} 更多操作`} buttonClassName="min-h-11 px-1 text-brand-600" />
                   </div>
                 </div>
               </div>
@@ -491,7 +542,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                   </CspStyled>
                 );
               })}
-              <th className="py-2 px-2 w-[336px] text-right">操作</th>
+              <th className="py-2 px-2 w-[168px] text-right" data-op-col>操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -526,11 +577,16 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                     switch (col.key) {
                       case 'name':
                         return (
-                          <td key={col.key} className="py-2.5 px-2.5 font-medium text-slate-800 truncate" title={c.name}>
+                          <td key={col.key} className={`py-2.5 px-2.5 font-medium truncate ${c.isEnabled === false ? 'text-slate-400' : 'text-slate-800'}`} title={c.name}>
                             <span>{c.name}</span>
                             {c.isDefaultWalkIn && (
                               <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-500">
                                 默认散客
+                              </span>
+                            )}
+                            {c.isEnabled === false && (
+                              <span data-customer-disabled className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-sm bg-amber-50 text-amber-700 border border-amber-200">
+                                已停用
                               </span>
                             )}
                           </td>
@@ -599,56 +655,11 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                     }
                   })}
                   <td className="py-2.5 px-2 text-right">
-                    <span className="erp-op-actions">
-                    <button
-                      type="button"
-                      onClick={() => openCustomerView(c)}
-                      className="text-slate-700 hover:text-brand-600 hover:underline inline-flex items-center gap-0.5"
-                      aria-label={`查看客户 ${c.name} 详情`}
-                    >
-                      <Eye className="w-3.5 h-3.5" /> 查看
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openCollect(c)}
-                      className="text-brand-600 hover:underline inline-flex items-center gap-0.5"
-                    >
-                      <Wallet className="w-3.5 h-3.5" /> 收款核销
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => loadStatement(c)}
-                      className="text-slate-700 hover:text-brand-600 hover:underline inline-flex items-center gap-0.5"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" /> 欠款对账单
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditCustomer({
-                          id: c.id,
-                          name: c.name,
-                          contact: c.contact || '',
-                          phone: c.phone || '',
-                          address: c.address || '',
-                          creditLimit: String(c.creditLimit ?? 0),
-                          paymentTerms: c.paymentTerms || '',
-                          remark: c.remark || '',
-                        })
-                      }
-                      className="text-brand-600 hover:underline inline-flex items-center gap-0.5"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" /> 编辑
-                    </button>
-                    {!c.isDefaultWalkIn && !c.isDefaultWholesale && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteCustomer(c)}
-                        className="text-red-500 hover:underline inline-flex items-center gap-0.5"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> 删除
-                      </button>
-                    )}
+                    <span className="erp-op-actions erp-op-links" data-customer-ops>
+                      <button type="button" onClick={() => openCustomerView(c)} className="text-brand-600 hover:underline" aria-label={`查看客户 ${c.name} 详情`}>查看</button>
+                      <button type="button" onClick={() => openCollect(c)} className="text-brand-600 hover:underline" title="收款核销">收款</button>
+                      <button type="button" onClick={() => loadStatement(c)} className="text-brand-600 hover:underline" title="欠款对账单">对账</button>
+                      <RowMoreMenu items={moreMenuItems(c)} ariaLabel={`客户 ${c.name} 更多操作`} />
                     </span>
                   </td>
                 </tr>
@@ -924,7 +935,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                     {([
                       ['客户名称', viewCustomer.name], ['联系人', viewCustomer.contact], ['联系电话', viewCustomer.phone], ['收货地址', viewCustomer.address],
                       ['账期', viewCustomer.paymentTerms], ['授信额度', Number(viewCustomer.creditLimit) > 0 ? `¥${fmtMoney(viewCustomer.creditLimit)}` : '未设置（不限）'],
-                      ['当前累计欠款', `¥${fmtMoney(viewCustomer.debtBalance)}`], ['客户状态', viewCustomer.isActive === false ? '停用' : '正常'],
+                      ['当前累计欠款', `¥${fmtMoney(viewCustomer.debtBalance)}`], ['客户状态', viewCustomer.isActive === false ? '已删除' : viewCustomer.isEnabled === false ? '已停用' : '正常'],
                       ['客户类型', viewCustomer.isDefaultWalkIn ? '默认散客' : viewCustomer.isDefaultWholesale ? '默认批发客户' : '普通客户'], ['备注', viewCustomer.remark],
                     ] as Array<[string, unknown]>).map(([label, value]) => <div key={label} className="rounded-sm bg-slate-50 px-3 py-2"><dt className="text-slate-500 mb-1">{label}</dt><dd className="text-slate-800 whitespace-pre-wrap break-words">{value == null || value === '' ? '—' : String(value)}</dd></div>)}
                   </dl>

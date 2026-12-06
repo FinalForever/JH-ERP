@@ -26,6 +26,8 @@ export async function GET(req: NextRequest) {
   const q = (sp.get('q') || '').trim();
   const sort = sp.get('sort') || (loadAll ? 'picker' : 'debt'); // debt | updated | picker
   const onlyDebtors = sp.get('onlyDebtors') === '1';
+  // v2.1.23：默认只返回启用中的客户（开单 / 选择客户场景）；客户管理、对账、筛选等传 includeDisabled=1 同时返回已停用客户
+  const includeDisabled = sp.get('includeDisabled') === '1';
   const requestedSortBy = sp.get('sortBy') || '';
   const sortDirection = sp.get('sortDir') === 'asc' ? 'asc' : 'desc';
   const sortableFields = new Set(['name', 'contact', 'phone', 'address', 'paymentTerms', 'creditLimit', 'debtBalance', 'remark', 'updatedAt']);
@@ -49,6 +51,9 @@ export async function GET(req: NextRequest) {
   }
   if (onlyDebtors) {
     where.debtBalance = { gt: 0 };
+  }
+  if (!includeDisabled) {
+    where.isEnabled = true;
   }
 
   const orderBy: Prisma.CustomerOrderByWithRelationInput[] =

@@ -14,7 +14,10 @@ import {
   type PrintRenderContext,
   type PrintTemplateRecord,
   computeDynamicFooterLayout,
+  elementVAlign,
   ensureAllTableColumns,
+  type PrintVAlign,
+  tableRowVAlign,
   formatPrintQty,
   isTableRowHeightFixed,
   isTableRowsFixed,
@@ -47,7 +50,10 @@ export interface NativeTextOp {
   bold: boolean;
   underline: boolean;
   align: NativeAlign;
-  valign: 'top' | 'middle';
+  /** v2.1.23 起支持 bottom（v2.1.21/22 客户端只认 top / middle，收到 bottom 会校验失败并自动改用 Chromium 打印） */
+  valign: PrintVAlign;
+  /** v2.1.23：上 / 下对齐时距框边的垂直内边距（mm），对应 HTML 单元格的上下 padding；缺省 0 */
+  padY?: number;
   /** true：按宽度自动换行（并识别 \n）；false：单行，超出以「…」截断 */
   wrap: boolean;
   /** 行高倍数（相对字号） */
@@ -58,7 +64,11 @@ export interface NativeTextOp {
 /** 实心黑色矩形（表格边框、线条、矩形框的四条边） */
 export interface NativeBoxOp { k: 'box'; x: number; y: number; w: number; h: number }
 /** 图片（等比缩放居中放入框内）；src 由网页在发送前转成 data:image/png|jpeg;base64 */
-export interface NativeImageOp { k: 'image'; x: number; y: number; w: number; h: number; src: string }
+export interface NativeImageOp {
+  k: 'image'; x: number; y: number; w: number; h: number; src: string;
+  /** v2.1.23：图片在框内的垂直位置（缺省 middle，旧客户端忽略该字段 = 居中） */
+  valign?: PrintVAlign;
+}
 export type NativeOp = NativeTextOp | NativeBoxOp | NativeImageOp;
 
 export interface NativePrintPage { pageNo: number; ops: NativeOp[] }
@@ -206,7 +216,9 @@ export function buildNativePrintLayout(
       let src = el.imageUrl || '';
       if (src === '{{shop_logo}}') src = context.shopLogoUrl || '';
       if (src === '{{shop_stamp}}') src = context.shopStampUrl || '';
-      return src ? [{ k: 'image', x: r3(x), y: r3(y), w: r3(rect.w), h: r3(rect.h), src }] : [];
+      if (!src) return [];
+      const valign = elementVAlign(el);
+      return [{ k: 'image', x: r3(x), y: r3(y), w: r3(rect.w), h: r3(rect.h), src, ...(valign !== 'middle' ? { valign } : {}) }];
     }
     if (el.type === 'text') {
       return [{
@@ -217,7 +229,7 @@ export function buildNativePrintLayout(
         bold: Boolean(el.bold || bold),
         underline: Boolean(el.underline),
         align: el.align || 'left',
-        valign: 'top', wrap: true, lineHeight: 1.3, padX: 0,
+        valign: elementVAlign(el), wrap: true, lineHeight: 1.3, padX: 0,
       }];
     }
     return [];
@@ -242,19 +254,23 @@ export function buildNativePrintLayout(
       const borders = tableEl.showAllBorders !== false;
       const t = NATIVE_BORDER_MM;
       let cy = rect.y;
-      const baseText = { font: tableFace, sizePt: tableFontPt, underline: false, valign: 'middle' as const, lineHeight: 1.2 };
+      const baseText = { font: tableFace, sizePt: tableFontPt, underline: false, lineHeight: 1.2 };
 
-      /** 一行：cells 为 [起始列, 跨列数, 文字, 对齐, 内边距, 加粗, 可换行]；纵线按单元格边界画 */
-      const pushRow = (h: number, cells: Array<{ start: number; span: number; text: string; align: NativeAlign; padX: number; bold: boolean; wrap: boolean; image?: string }>, forceBottom = false) => {
+      /**
+       * 一行：cells 为 [起始列, 跨列数, 文字, 对齐, 内边距, 加粗, 可换行]；纵线按单元格边界画。
+       * v2.1.23：valign = 该类行的单元格垂直对齐；padY = HTML 单元格上下 padding（不固定行高的明细行 0.4mm）
+       */
+      const pushRow = (h: number, cells: Array<{ start: number; span: number; text: string; align: NativeAlign; padX: number; bold: boolean; wrap: boolean; image?: string }>, forceBottom = false, valign: PrintVAlign = 'middle', padY = 0) => {
         for (const c of cells) {
           const x = colX[c.start];
           const w = colW.slice(c.start, c.start + c.span).reduce((a, b) => a + b, 0);
           if (c.image) {
             const pad = 0.3;
             const ih = Math.min(Math.max(4, h - 1), h - 2 * pad);
-            ops.push({ k: 'image', x: r3(x + pad), y: r3(cy + (h - ih) / 2), w: r3(w - 2 * pad), h: r3(ih), src: c.image });
+            const iy = valign === 'top' ? cy + pad : valign === 'bottom' ? cy + h - pad - ih : cy + (h - ih) / 2;
+            ops.push({ k: 'image', x: r3(x + pad), y: r3(iy), w: r3(w - 2 * pad), h: r3(ih), src: c.image, ...(valign !== 'middle' ? { valign } : {}) });
           } else if (c.text !== '') {
-            ops.push({ k: 'text', x: r3(x), y: r3(cy), w: r3(w), h: r3(h), text: c.text, align: c.align, padX: c.padX, bold: c.bold || bold, wrap: c.wrap, ...baseText });
+            ops.push({ k: 'text', x: r3(x), y: r3(cy), w: r3(w), h: r3(h), text: c.text, align: c.align, padX: c.padX, bold: c.bold || bold, wrap: c.wrap, valign, ...(padY > 0 && valign !== 'middle' ? { padY } : {}), ...baseText });
           }
           if (borders) ops.push({ k: 'box', x: r3(x), y: r3(cy), w: r3(t), h: r3(h) });
         }
@@ -268,14 +284,15 @@ export function buildNativePrintLayout(
       };
 
       // 表头（底边始终画线，与 HTML 的 borderBottom 一致）
-      pushRow(heights.header, cols.map((c, i) => ({ start: i, span: 1, text: c.label, align: c.align, padX: 0.8, bold: true, wrap: false })), true);
+      pushRow(heights.header, cols.map((c, i) => ({ start: i, span: 1, text: c.label, align: c.align, padX: 0.8, bold: true, wrap: false })), true, tableRowVAlign(tableEl, 'header'));
       // 商品行
       for (const row of sheet.items) {
         const idx = itemIndex.get(row);
         const h = fixedRowHeight ? heights.body : (measured && idx !== undefined ? measured[idx] : heights.body);
         pushRow(h, cols.map((c, i) => c.key === 'image'
           ? { start: i, span: 1, text: '', align: c.align, padX: 0, bold: false, wrap: false, image: row.imageUrl || undefined }
-          : { start: i, span: 1, text: String(printCellText(row, c.key) ?? ''), align: c.align, padX: 0.8, bold: false, wrap: !fixedRowHeight }));
+          : { start: i, span: 1, text: String(printCellText(row, c.key) ?? ''), align: c.align, padX: 0.8, bold: false, wrap: !fixedRowHeight }),
+        false, tableRowVAlign(tableEl, 'body'), fixedRowHeight ? 0 : 0.4);
       }
       // 补空行
       for (let i = 0; i < sheet.emptyPadCount; i += 1) {
@@ -300,14 +317,14 @@ export function buildNativePrintLayout(
       };
       if (tableEl.showPageSubtotal) {
         const q = formatPrintQty(sheet.pageQtySubtotal);
-        pushRow(heights.subtotal, summaryCells('本页小计', q, `¥${fmtMoney(sheet.pageSubtotal)}`, `（数量：${q}）`, true));
+        pushRow(heights.subtotal, summaryCells('本页小计', q, `¥${fmtMoney(sheet.pageSubtotal)}`, `（数量：${q}）`, true), false, tableRowVAlign(tableEl, 'subtotal'));
       }
       if (tableShowsTotalRow(tableEl)) {
         const q = formatPrintQty(totalOrderQty);
         pushRow(heights.total, summaryCells(
           tableEl.showUpperTotal ? `合计（金额大写）：${vars.amount_upper || toChineseMoney(totalOrderAmount)}` : '合计',
           q, `¥${vars.receivable_amount || fmtMoney(totalOrderAmount)}`, `（总数量：${q}）`, true,
-        ));
+        ), false, tableRowVAlign(tableEl, 'total'));
       }
       const tableHeight = r2(cy - rect.y);
       if (!isTableRowsFixed(tableEl)) {
@@ -341,4 +358,17 @@ export function withNativeImageData(layout: NativePrintLayout, dataUrls: Map<str
       }),
     })),
   };
+}
+
+/**
+ * v2.1.23：原生文字块的 y 起点（mm），与 desktop/native/JhGdiPrint.cs DrawText 的计算一致：
+ * 块高 = 行数 × 字号 × 行高倍数；middle 居中，bottom 贴底（留 padY），top 贴顶（留 padY）。
+ */
+export function nativeTextBlockTopMm(op: Pick<NativeTextOp, 'y' | 'h' | 'sizePt' | 'lineHeight' | 'valign' | 'padY'>, lines: number): number {
+  const lineMm = (op.sizePt * op.lineHeight * 25.4) / 72;
+  const blockH = lineMm * Math.max(1, lines);
+  const padY = op.padY || 0;
+  if (op.valign === 'middle') return op.y + (op.h - blockH) / 2;
+  if (op.valign === 'bottom') return op.y + op.h - padY - blockH;
+  return op.y + padY;
 }

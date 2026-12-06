@@ -261,7 +261,7 @@ export function FinanceOrderManager({
   // 加载客户/供应商列表
   const loadParties = useCallback(async (search = '') => {
     const endpoint = isReceipt
-      ? `/api/customers?pageSize=100&q=${encodeURIComponent(search)}`
+      ? `/api/customers?pageSize=100&includeDisabled=1&q=${encodeURIComponent(search)}`
       : `/api/suppliers?pageSize=100&q=${encodeURIComponent(search)}`;
     const res = await fetch(endpoint);
     const d = await res.json();

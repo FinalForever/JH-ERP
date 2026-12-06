@@ -179,6 +179,8 @@ export interface CustomerItem {
   isDefaultWholesale?: boolean;
   paymentTerms?: string | null;
   remark: string | null;
+  /** v2.1.23：false = 已停用（开单不可选） */
+  isEnabled?: boolean;
 }
 
 export interface SalesOrderRow {
