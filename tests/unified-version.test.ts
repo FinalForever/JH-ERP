@@ -4,6 +4,8 @@ import test from 'node:test';
 import { MOBILE_ANDROID_CLIENT_ID, MOBILE_APP_MIN_VERSION, MOBILE_APP_VERSION, MOBILE_IOS_CLIENT_ID } from '../src/lib/mobile-client';
 
 const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
+const iosWorkflow = readFileSync('.github/workflows/ios.yml', 'utf8');
+const androidWorkflow = readFileSync('.github/workflows/android.yml', 'utf8');
 
 test('v2.1.26 服务端与电脑版递增，已发布 v2.1.25 移动 App 无需重发且仍兼容', () => {
   const serverVersion = json('package.json').version as string;
@@ -26,8 +28,27 @@ test('v2.1.26 服务端与电脑版递增，已发布 v2.1.25 移动 App 无需�
   const androidGradle = readFileSync('mobile/android/app/build.gradle', 'utf8');
   assert.match(androidGradle, /versionName "2\.1\.25"/);
   assert.match(androidGradle, /versionCode\(\(project\.findProperty\('jhVersionCode'\) \?: '2012501'\) as Integer\)/);
+  assert.match(androidGradle, /parse\(file\('\.\.\/\.\.\/\.\.\/package\.json'\)\)\.version/);
+  assert.match(androidGradle, /info\.appVersion != jhExpectedAppVersion/);
+  assert.match(androidGradle, /if \(info\.version != jhExpectedUiVersion\)/);
+  assert.doesNotMatch(androidGradle, /jhExpectedUiVersion = android\.defaultConfig\.versionName/);
   assert.equal(MOBILE_APP_VERSION, appVersion);
   assert.equal(MOBILE_APP_MIN_VERSION, '2.1.15');
+  assert.ok(MOBILE_APP_MIN_VERSION <= appVersion, '最低兼容版本不得高于现有 App');
   assert.equal(MOBILE_IOS_CLIENT_ID, `jh-mobile-ios/${appVersion}`);
   assert.equal(MOBILE_ANDROID_CLIENT_ID, `jh-mobile-android/${appVersion}`);
+  assert.match(iosWorkflow, /node -e/);
+  assert.doesNotMatch(iosWorkflow, /sort -V/);
+  assert.match(iosWorkflow, /IOS_VERSION.*SERVER_APP_VERSION/);
+  assert.match(iosWorkflow, /SERVER_APP_VERSION.*IOS_VERSION/);
+  assert.match(iosWorkflow, /server_version=\$\{ROOT_VERSION\}/);
+  assert.match(iosWorkflow, /steps\.version\.outputs\.server_version/);
+  assert.match(iosWorkflow, /appVersion.*steps\.version\.outputs\.version/);
+  assert.match(androidWorkflow, /SERVER_VERSION.*MOBILE_VERSION/);
+  assert.match(androidWorkflow, /MOBILE_VERSION.*SERVER_VERSION/);
+  assert.match(androidWorkflow, /UA_MARKER.*MOBILE_VERSION/);
+  assert.match(androidWorkflow, /TAG_PREFIX="android-v\$\{MOBILE_VERSION\}-"/);
+  assert.match(androidWorkflow, /VERSION_CODE=\$\(\( MAJOR \* 1000000 \+ MINOR \* 10000 \+ PATCH \* 100 \+ BUILD \)\)/);
+  assert.match(androidWorkflow, /server_version=\$\{ROOT_VERSION\}/);
+  assert.match(androidWorkflow, /appVersion.*\$\{VERSION\}/);
 });

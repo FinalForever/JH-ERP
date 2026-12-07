@@ -333,7 +333,7 @@ export function SettingsPage() {
       </div>
       {uiBuildMatchesApp(app.version) ? null : (
         <p className="sub ui-build-warn" style={{ margin: '4px 6px 0' }} data-ui-build-mismatch>
-          内置界面版本（{UI_BUILD.version}）与 App 版本（{app.version}）不一致：App 打包的是旧界面。本地构建请先在仓库根目录执行 npm run build:mobile-ui，再 cd mobile &amp;&amp; npx cap sync，然后重新编译安装。
+          内置界面目标 App 版本（{UI_BUILD.appVersion || UI_BUILD.version}）与当前 App 版本（{app.version}）不一致：App 内置界面可能不是为此 App 构建。本地构建请先在仓库根目录执行 npm run build:mobile-ui，再 cd mobile &amp;&amp; npx cap sync，然后重新编译安装。
         </p>
       )}
       <p className="sub center" style={{ marginTop: 12 }}>修改密码、开启双重验证请在电脑版「设置 → 账号安全」中操作</p>

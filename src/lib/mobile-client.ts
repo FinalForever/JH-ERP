@@ -1,7 +1,7 @@
 /**
  * 嘉恒进销存 移动 App（iOS / Android，Capacitor 9）客户端识别。
  *
- * 所有客户端（服务端、Windows、iOS、Android）统一使用同一版本号（v2.1.15 起）；App 发送：
+ * 服务端/Windows 与 iOS/Android App 版本独立管理；App 发送：
  * - iOS：Origin `capacitor://localhost`，`X-JH-Client: jh-mobile-ios/<版本>`，UA 含 `JHERPMobile/<版本> (iOS)`
  * - Android：Origin `https://localhost`（Capacitor Android 默认），`X-JH-Client: jh-mobile-android/<版本>`，
  *   UA 含 `JHERPMobile/<版本> (Android)`
@@ -10,7 +10,8 @@
  * App 版本 >= MOBILE_APP_MIN_VERSION 即接受（同一请求中 X-JH-Client 与 UA 标记的版本必须相同）。
  * 只升级服务端时无需重新发布 App；新增 API 必须对旧 App 保持可选。
  * 低于最低版本的 App 仍可通过 CORS 预检，但实际 API 请求返回 426 与中文升级提示（见 src/proxy.ts）。
- * MOBILE_APP_VERSION 是本次发布的 App 版本（CI 校验各端版本号一致用），不再是服务端接受的唯一版本。
+ * MOBILE_APP_VERSION 是当前移动 App 版本，必须与移动工程及请求标记一致，但不要求与服务端/Windows 版本同号。
+ * 服务端升级只要保持向后兼容，即无需重新发布 App；移动端构建时，其内嵌 Web UI 可来自更新的服务端代码。
  *
  * Origin / X-JH-Client / UA 只是跨域接入与「手机/平板」类别识别信号，不是不可伪造的设备证明；
  * 所有业务请求仍须通过账号会话令牌与服务端权限校验。

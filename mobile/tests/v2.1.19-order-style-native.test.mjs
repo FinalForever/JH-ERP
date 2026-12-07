@@ -79,28 +79,35 @@ test('开单页显示并可切换当前明细样式；设置页显示当前生�
   assert.match(mine, /data-ui-build-mismatch/);
 });
 
-test('界面构建标识：版本比对（不一致 = App 打包了旧界面）', async () => {
+test('界面构建标识：UI 代码版本可独立于 App，目标 App 不匹配才提示旧产物', async () => {
   const { uiBuildMatchesApp, describeUiBuild } = await import('../app/src/lib/ui-build.ts');
-  const ui = { version: '2.1.19', commit: 'abcdef123456', builtAt: '2026-12-05T08:00:00.000Z', builtAtMs: Date.UTC(2026, 11, 5, 8) };
-  assert.equal(uiBuildMatchesApp('2.1.19', ui), true);
-  assert.equal(uiBuildMatchesApp('2.1.19', { ...ui, version: '2.1.17' }), false);
+  const ui = { version: '2.1.26', appVersion: '2.1.25', commit: 'abcdef123456', builtAt: '2026-12-05T08:00:00.000Z', builtAtMs: Date.UTC(2026, 11, 5, 8) };
+  assert.equal(uiBuildMatchesApp('2.1.25', ui), true);
+  assert.equal(uiBuildMatchesApp('2.1.25', ui), true, '服务器 UI 可高于仍兼容的 App');
+  assert.equal(uiBuildMatchesApp('2.1.24', ui), false, '目标 App 版本不同应提示重新构建');
   assert.equal(uiBuildMatchesApp('', ui), true, '浏览器预览无 App 版本时不误报');
-  assert.match(describeUiBuild(ui), /^2\.1\.19 · abcdef1 · /);
+  assert.match(describeUiBuild(ui), /^2\.1\.26 · abcdef1 · /);
 });
 
 test('构建流水线保证 App 内置界面为本次新构建：vite 写 build-info.json、Gradle preBuild 校验、CI 校验 APK / IPA', () => {
   const vite = read('../app/vite.config.ts');
   assert.match(vite, /fileName: 'build-info\.json'/);
+  assert.match(vite, /appVersion: String\(JSON\.parse\(readFileSync\(path\.join\(mobileDir, 'package\.json'\)/);
   assert.match(vite, /__JH_UI_BUILD__: JSON\.stringify\(uiBuild\)/);
-  assert.match(read('../scripts/build-mobile-ui.mjs'), /build-info\.json 版本/);
+  const mobileBuilder = read('../scripts/build-mobile-ui.mjs');
+  assert.match(mobileBuilder, /build-info\.json 版本/);
+  assert.match(mobileBuilder, /buildInfo\.appVersion !== appVersion/);
   const gradle = read('../android/app/build.gradle');
   assert.match(gradle, /tasks\.register\('verifyBundledMobileUi'\)/);
   assert.match(gradle, /tasks\.named\('preBuild'\) \{ dependsOn 'verifyBundledMobileUi' \}/);
   assert.match(gradle, /src\/main\/assets\/public\/erp\/build-info\.json/);
+  assert.match(gradle, /info\.appVersion != jhExpectedAppVersion/);
   const android = read('../../.github/workflows/android.yml');
   assert.match(android, /unzip -p "\$\{SRC\}" assets\/public\/erp\/build-info\.json/);
+  assert.match(android, /appVersion.*\$\{VERSION\}/);
   assert.ok(android.indexOf('npm run build:mobile-ui') < android.indexOf('npx cap sync android'));
   const ios = read('../../.github/workflows/ios.yml');
   assert.match(ios, /Payload\/App\.app\/public\/erp\/build-info\.json/);
+  assert.match(ios, /appVersion.*steps\.version\.outputs\.version/);
   assert.ok(ios.indexOf('npm run build:mobile-ui') < ios.indexOf('npx cap sync ios'));
 });

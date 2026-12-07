@@ -10,8 +10,8 @@ const mobileDir = path.resolve(appDir, '..');
 const rootDir = path.resolve(mobileDir, '..');
 
 /**
- * v2.1.19 内置界面构建标识：版本 + 提交 + 构建时间。写入 JS（设置 → 关于 显示）与 www/erp/build-info.json
- * （Gradle / CI 校验 App 内打包的界面是本次新构建的，而不是上次 cap sync 遗留的旧产物）。
+ * 内置界面构建标识：服务器/UI 代码版本、目标原生 App 版本、提交和构建时间。写入 JS 与 build-info.json，
+ * 分别校验内嵌 UI 是否为本次服务端代码构建，以及它是否面向当前移动 App 版本。
  */
 function gitCommit(): string {
   const fromEnv = process.env.JH_UI_COMMIT || process.env.GITHUB_SHA || '';
@@ -24,6 +24,7 @@ function gitCommit(): string {
 }
 const uiBuild = {
   version: String(JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')).version),
+  appVersion: String(JSON.parse(readFileSync(path.join(mobileDir, 'package.json'), 'utf8')).version),
   commit: gitCommit(),
   builtAt: new Date().toISOString(),
   builtAtMs: Date.now(),

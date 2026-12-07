@@ -112,7 +112,7 @@ mobile/
 - App 版本 2.1.19（iOS Build 1 / Android Build 1，`versionCode` 2011901，标签 `ios-v2.1.19-1`、`android-v2.1.19-1`），服务端 2.1.19，最低兼容 App 仍为 2.1.15。
 - 开单 / 改单 / 进货页明细上方新增「明细样式 经典 / 紧凑」切换（与设置里是同一个偏好），当前生效样式一目了然；「设置 → 开单界面样式」下显示「当前生效：… · 保存位置」。
 - 偏好同时写入原生本机存储（iOS UserDefaults / Android SharedPreferences，`JHNative.getUiPref / setUiPref`，仅白名单键 `jh.mobile.pref.orderEntryStyle` = classic / compact），App 启动时以原生值为准并回写 localStorage；老版本只存在 localStorage 的值会自动迁移。原因：iOS WKWebView 的 localStorage 由 WebKit 异步落盘，切换后很快划掉 App 可能丢失。
-- 内置界面构建标识：Vite 构建写入 `www/erp/build-info.json`（版本 / 提交 / 构建时间）并注入 JS；「设置」底部显示「界面构建」，与 App 版本不一致时红字提示打包了旧界面。Android `verifyBundledMobileUi`（`preBuild` 依赖）校验 `assets/public/erp/build-info.json` 的版本 = versionName 且晚于 `mobile/app/src` 所有文件（紧急可 `-PjhSkipUiCheck=true`）。`android.yml` / `ios.yml` 在 APK / IPA 中校验 build-info 的版本与提交（`GITHUB_SHA` 前 12 位）及开单样式切换标记。
+- 内置界面构建标识：Vite 构建写入 `www/erp/build-info.json`（服务器/UI 代码版本、目标移动 App 版本、提交、构建时间）并注入 JS；「设置」底部显示「界面构建」，仅当目标 App 版本与原生 App 不一致时红字提示，服务器 UI 版本可独立高于 App 版本。Android `verifyBundledMobileUi`（`preBuild` 依赖）分别校验 build-info 的 `version` = 根 `package.json`、`appVersion` = Android `versionName`，且构建时间晚于 `mobile/app/src` 所有文件（紧急可 `-PjhSkipUiCheck=true`）。`android.yml` / `ios.yml` 在 APK / IPA 中校验 UI 版本、App 版本、提交（`GITHUB_SHA` 前 12 位）及开单样式切换标记。
 - **本地构建顺序（必须）**：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync ios|android` → Xcode / Gradle。`mobile/www/erp`、`ios/App/App/public`、`android/app/src/main/assets/public` 均不入库，跳过前两步会把上次同步的旧界面打进 App。
 
 ## v2.1.18：开单界面样式切换修复
