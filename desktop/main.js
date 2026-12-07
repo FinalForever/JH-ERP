@@ -1,15 +1,16 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, nativeImage } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const Store = require('electron-store');
 const { normalizePrinterMappings, validatePrinterMappings } = require('./printer-profiles');
-const { isTrustedSender: isTrustedWebContentsSender } = require('./trusted-sender');
+const { isSetupFileUrl, isTrustedSender: isTrustedWebContentsSender } = require('./trusted-sender');
 const { loadUrlWithSetupFallback } = require('./navigation');
 const { PRINT_CHROMIUM_SWITCHES, DEFAULT_PRINT_OPTIONS, normalizePrintOptions, validatePrintOptions, buildWebContentsPrintOptions, PRINT_BUNDLED_FONT_STACK, PRINT_STROKE_CSS, WAIT_FONTS_SCRIPT, bundledFontFaceCss } = require('./print-options');
 const { validateNativeLayout, buildNativeJob, runNativePrint } = require('./native-print');
 const childProcess = require('child_process');
 const os = require('os');
 const crypto = require('crypto');
+const { normalizeIdleLockConfig, normalizeIdleMinutes, hashPin, verifyPin, verifyHelloRegistration, verifyHelloAssertion, accountKey } = require('./idle-lock');
 
 // v2.1.20：打印始终走 GDI/EMF 矢量路径，仅含透明度的区域才光栅化（见 print-options.js）
 for (const [name, value] of Object.entries(PRINT_CHROMIUM_SWITCHES)) app.commandLine.appendSwitch(name, value);
@@ -21,6 +22,11 @@ const store = new Store({
     printerMappings: { A4: '', NEEDLE: '', RECEIPT: '', LABEL: '' },
     windowBounds: { width: 1366, height: 840 },
     printOptions: { ...DEFAULT_PRINT_OPTIONS },
+    idleLockConfigEncrypted: '',
+    idleLockEnabled: false,
+    idleLockLocked: false,
+    idleLockPinFailures: 0,
+    idleLockPinLockUntil: 0,
   },
 });
 
@@ -29,6 +35,16 @@ let trustedOrigin = null;
 let navigationGeneration = 0;
 const SERVER_NAVIGATION_TIMEOUT_MS = 15_000;
 const setupFilePath = path.join(__dirname, 'setup.html');
+const IDLE_LOCK_TICK_MS = 1000;
+const HELLO_CHALLENGE_TTL_MS = 60_000;
+let idleLockConfig = normalizeIdleLockConfig(null);
+let idleLockStorageCorrupt = false;
+let idleLockEnabled = false;
+let isIdleLocked = false;
+let idleLockUiReady = false;
+let lastIdleActivityAt = Date.now();
+let helloChallenge = null;
+let idleLockTimer = null;
 
 function parseServerUrl(value) {
   if (typeof value !== 'string' || value.length > 2048) throw new Error('服务器地址无效');
@@ -42,6 +58,137 @@ function parseServerUrl(value) {
 }
 function isTrustedSender(event) { return isTrustedWebContentsSender(event, trustedOrigin, setupFilePath); }
 function assertTrusted(event) { if (!isTrustedSender(event)) throw new Error('拒绝来自不可信页面的调用'); }
+function readIdleLockConfig() {
+  idleLockEnabled = Boolean(store.get('idleLockEnabled'));
+  const encrypted = store.get('idleLockConfigEncrypted');
+  if (!encrypted) {
+    idleLockStorageCorrupt = false;
+    idleLockConfig = normalizeIdleLockConfig({ enabled: idleLockEnabled });
+    return idleLockConfig;
+  }
+  try {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 安全存储不可用');
+    idleLockConfig = normalizeIdleLockConfig(JSON.parse(safeStorage.decryptString(Buffer.from(encrypted, 'base64'))));
+    idleLockEnabled = idleLockConfig.enabled;
+    idleLockStorageCorrupt = false;
+  } catch {
+    idleLockStorageCorrupt = true;
+    idleLockConfig = normalizeIdleLockConfig({ enabled: idleLockEnabled });
+  }
+  return idleLockConfig;
+}
+function persistIdleLockConfig(next) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 系统安全存储不可用，未保存安全设置');
+  const config = normalizeIdleLockConfig(next);
+  store.set('idleLockConfigEncrypted', safeStorage.encryptString(JSON.stringify(config)).toString('base64'));
+  store.set('idleLockEnabled', config.enabled);
+  idleLockConfig = config;
+  idleLockEnabled = config.enabled;
+  idleLockStorageCorrupt = false;
+  return config;
+}
+function trustedServerDetails(event) {
+  assertTrusted(event);
+  const url = new URL(event.senderFrame.url);
+  if (!trustedOrigin || url.origin !== trustedOrigin) throw new Error('该操作仅允许在当前账套服务器页面使用');
+  const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname.toLowerCase());
+  const secure = url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback);
+  return { url, origin: url.origin, rpId: url.hostname.toLowerCase(), secure };
+}
+function idleLockStatus(event) {
+  const config = readIdleLockConfig();
+  let details = null;
+  try { details = trustedServerDetails(event); } catch { /* Setup screen has no WebAuthn origin. */ }
+  const credential = config.helloCredential;
+  const hasHello = Boolean(credential && details?.secure && credential.origin === details.origin && credential.rpId === details.rpId
+    && credential.accountKey === accountKey(config.account, config.username));
+  return {
+    supported: process.platform === 'win32',
+    platform: process.platform,
+    enabled: idleLockEnabled,
+    idleMinutes: config.idleMinutes,
+    hasPin: Boolean(config.pin),
+    hasHello,
+    helloSupported: process.platform === 'win32' && Boolean(details?.secure),
+    locked: isIdleLocked,
+    storageNeedsRepair: idleLockStorageCorrupt,
+  };
+}
+function setIdleLockLocked(locked) {
+  isIdleLocked = Boolean(locked);
+  idleLockUiReady = false;
+  store.set('idleLockLocked', isIdleLocked);
+  lastIdleActivityAt = Date.now();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (isIdleLocked) {
+    mainWindow.hide();
+    if (!mainWindow.webContents.isLoading()) mainWindow.webContents.send('desktop-idle-lock-state', { locked: true });
+    return;
+  }
+  mainWindow.webContents.send('desktop-idle-lock-state', { locked: false });
+  mainWindow.show();
+  mainWindow.focus();
+}
+function completeIdleUnlock() {
+  store.set('idleLockPinFailures', 0);
+  store.set('idleLockPinLockUntil', 0);
+  setIdleLockLocked(false);
+}
+function currentHelloChallenge(event, purpose) {
+  if (process.platform !== 'win32') throw new Error('Windows Hello 仅支持 Windows 客户端');
+  const details = trustedServerDetails(event);
+  if (!details.secure) throw new Error('Windows Hello 需要 HTTPS 服务器地址（或本机 localhost）');
+  const config = readIdleLockConfig();
+  if (!config.account || !config.username) throw new Error('请先登录账套后再设置 Windows Hello');
+  const challenge = crypto.randomBytes(32).toString('base64url');
+  helloChallenge = { purpose, challenge, origin: details.origin, rpId: details.rpId, expiresAt: Date.now() + HELLO_CHALLENGE_TTL_MS };
+  return { challenge, origin: details.origin, rpId: details.rpId };
+}
+function assertPendingHelloChallenge(purpose, details) {
+  const pending = helloChallenge;
+  if (!pending || pending.purpose !== purpose || pending.expiresAt < Date.now()
+    || pending.origin !== details.origin || pending.rpId !== details.rpId) throw new Error('Windows Hello 挑战已过期或服务器地址已变化，请重试');
+  return pending;
+}
+async function verifyDesktopAccountPassword(password) {
+  if (typeof password !== 'string' || password.length < 1 || password.length > 128) return { ok: false, error: '请输入有效的账套登录密码' };
+  const config = readIdleLockConfig();
+  if (!config.account || !config.username) return { ok: false, error: '无法确定当前账套账号，请重新登录后再试' };
+  let server;
+  try { server = parseServerUrl(store.get('serverUrl')); }
+  catch { return { ok: false, error: '服务器地址无效，无法验证密码' }; }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(new URL('/api/auth/desktop-unlock', server), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-JH-Desktop-Client': 'windows-idle-lock' },
+      body: JSON.stringify({ account: config.account, username: config.username, password }),
+      signal: controller.signal,
+    });
+    const result = await response.json().catch(() => ({}));
+    return response.ok && result.verified === true
+      ? { ok: true }
+      : { ok: false, error: typeof result.error === 'string' ? result.error.slice(0, 180) : '账号或密码错误' };
+  } catch {
+    return { ok: false, error: '无法连接账套服务器；请使用已设置的本机 PIN/Windows Hello，或恢复网络后重试' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+function startIdleLockTimer() {
+  if (idleLockTimer) clearInterval(idleLockTimer);
+  idleLockTimer = setInterval(() => {
+    if (!idleLockEnabled || isIdleLocked || process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      const url = new URL(mainWindow.webContents.getURL());
+      if (!trustedOrigin || url.origin !== trustedOrigin) return;
+    } catch { return; }
+    const threshold = normalizeIdleMinutes(idleLockConfig.idleMinutes, 5) * 60_000;
+    if (Date.now() - lastIdleActivityAt >= threshold) setIdleLockLocked(true);
+  }, IDLE_LOCK_TICK_MS);
+  idleLockTimer.unref?.();
+}
 function loadSetupPage() {
   if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve();
   navigationGeneration += 1;
@@ -106,6 +253,7 @@ function safePng(dataUrl) {
 function createWindow() {
   const bounds = store.get('windowBounds');
   mainWindow = new BrowserWindow({
+    show: !isIdleLocked,
     width: bounds.width || 1366,
     height: bounds.height || 840,
     minWidth: 1024,
@@ -132,9 +280,9 @@ function createWindow() {
       submenu: [
         {
           label: '切换服务器地址',
-          click: () => loadSetupPage(),
+          click: () => { if (!isIdleLocked) loadSetupPage(); },
         },
-        { label: '刷新页面', accelerator: 'F5', click: () => mainWindow.webContents.reload() },
+        { label: '刷新页面', accelerator: 'F5', click: () => { if (!isIdleLocked) mainWindow.webContents.reload(); } },
         { type: 'separator' },
         { label: '退出', accelerator: 'Alt+F4', role: 'quit' },
       ],
@@ -151,11 +299,48 @@ function createWindow() {
   Menu.setApplicationMenu(menu);
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('did-start-loading', () => {
+    if (isIdleLocked && mainWindow && !mainWindow.isDestroyed()) {
+      idleLockUiReady = false;
+      mainWindow.hide();
+    }
+  });
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (isIdleLocked) {
+      try {
+        const loadedUrl = new URL(mainWindow.webContents.getURL());
+        if (loadedUrl.origin === trustedOrigin) {
+          mainWindow.webContents.send('desktop-idle-lock-state', { locked: true });
+        } else if (!isSetupFileUrl(loadedUrl, setupFilePath)) mainWindow.hide();
+      } catch { mainWindow.hide(); }
+    }
+  });
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (!isIdleLocked || input.type !== 'keyDown') return;
+    const key = String(input.key || '').toLowerCase();
+    const modifier = Boolean(input.control || input.meta);
+    if (key === 'f5' || key === 'f12' || (modifier && key === 'r')
+      || (modifier && input.shift && ['i', 'j', 'c'].includes(key))) event.preventDefault();
+  });
   mainWindow.webContents.on('will-navigate', (event, target) => {
     let allowed = false;
     try { const u = new URL(target); allowed = (u.protocol === 'file:' && path.resolve(decodeURIComponent(u.pathname)) === path.resolve(path.join(__dirname, 'setup.html')))
       || (!!trustedOrigin && u.origin === trustedOrigin); } catch {}
     if (!allowed) event.preventDefault();
+    if (isIdleLocked && target !== mainWindow.webContents.getURL()) {
+      let currentUrl = '';
+      try { currentUrl = mainWindow.webContents.getURL(); } catch {}
+      const initialServerLoad = currentUrl === 'about:blank' && (() => { try { return new URL(target).origin === trustedOrigin; } catch { return false; } })();
+      const setupRetry = (() => { try { return isSetupFileUrl(currentUrl, setupFilePath) && new URL(target).origin === trustedOrigin; } catch { return false; } })();
+      if (!initialServerLoad && !setupRetry) event.preventDefault();
+    }
+  });
+  mainWindow.webContents.on('will-redirect', (event, target) => {
+    if (!isIdleLocked) return;
+    try {
+      if (new URL(target).origin !== trustedOrigin) event.preventDefault();
+    } catch { event.preventDefault(); }
   });
 
   const savedUrl = store.get('serverUrl');
@@ -181,14 +366,173 @@ ipcMain.handle('return-to-server', async (event) => {
 
 ipcMain.handle('save-server-url', async (event, url) => {
   assertTrusted(event);
+  if (isIdleLocked) throw new Error('请先解锁后再切换服务器地址');
   const parsed = parseServerUrl(url);
   const cleaned = parsed.origin;
   trustedOrigin = parsed.origin;
   store.set('serverUrl', cleaned);
+  lastIdleActivityAt = Date.now();
   if (mainWindow) {
     await loadServerPage(cleaned);
   }
   return cleaned;
+});
+
+ipcMain.handle('desktop-idle-lock-status', (event) => {
+  assertTrusted(event);
+  return idleLockStatus(event);
+});
+ipcMain.on('desktop-idle-activity', (event) => {
+  if (!isTrustedSender(event) || isIdleLocked) return;
+  try {
+    if (new URL(event.senderFrame.url).origin === trustedOrigin) lastIdleActivityAt = Date.now();
+  } catch { /* Ignore non-server frames. */ }
+});
+ipcMain.on('desktop-idle-lock-ui-ready', (event) => {
+  if (!isTrustedSender(event) || !isIdleLocked || !mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const url = new URL(event.senderFrame.url);
+    if (url.origin !== trustedOrigin && !isSetupFileUrl(url, setupFilePath)) return;
+    idleLockUiReady = true;
+    mainWindow.show();
+    mainWindow.focus();
+  } catch { /* Keep the window hidden until a trusted lock screen is ready. */ }
+});
+ipcMain.handle('desktop-idle-auth-context', (event, input) => {
+  assertTrusted(event);
+  if (!input || typeof input !== 'object') throw new Error('账套登录信息无效');
+  const account = typeof input.account === 'string' ? input.account.trim().slice(0, 80) : '';
+  const username = typeof input.username === 'string' ? input.username.trim().slice(0, 50) : '';
+  if (!account || !username) throw new Error('账套账号信息不完整');
+  const config = readIdleLockConfig();
+  config.account = account;
+  config.username = username;
+  persistIdleLockConfig(config);
+  return { ok: true };
+});
+ipcMain.handle('desktop-idle-lock-save-settings', (event, input) => {
+  assertTrusted(event);
+  if (process.platform !== 'win32') throw new Error('闲置自动锁定仅支持 Windows 客户端');
+  if (isIdleLocked) throw new Error('请先解锁后再修改闲置锁设置');
+  if (!input || typeof input.enabled !== 'boolean') throw new Error('锁定开关无效');
+  const idleMinutes = Number(input.idleMinutes);
+  if (!Number.isInteger(idleMinutes) || idleMinutes < 1 || idleMinutes > 120) throw new Error('闲置时间须为 1–120 分钟');
+  const config = readIdleLockConfig();
+  config.enabled = input.enabled;
+  config.idleMinutes = normalizeIdleMinutes(idleMinutes, 5);
+  persistIdleLockConfig(config);
+  lastIdleActivityAt = Date.now();
+  if (!config.enabled) store.set('idleLockLocked', false);
+  startIdleLockTimer();
+  return idleLockStatus(event);
+});
+ipcMain.handle('desktop-idle-lock-verify-password', async (event, password) => {
+  assertTrusted(event);
+  return verifyDesktopAccountPassword(typeof password === 'string' ? password : '');
+});
+ipcMain.handle('desktop-idle-lock-set-pin', async (event, input) => {
+  assertTrusted(event);
+  if (process.platform !== 'win32') return { ok: false, error: '闲置自动锁定仅支持 Windows 客户端' };
+  if (isIdleLocked) return { ok: false, error: '请先解锁后再设置 PIN' };
+  const password = typeof input?.password === 'string' ? input.password : '';
+  const pin = typeof input?.pin === 'string' ? input.pin : '';
+  let material;
+  try { material = hashPin(pin); }
+  catch (error) { return { ok: false, error: String(error?.message || 'PIN 格式无效') }; }
+  const checked = await verifyDesktopAccountPassword(password);
+  if (!checked.ok) return checked;
+  const config = readIdleLockConfig();
+  config.pin = material;
+  persistIdleLockConfig(config);
+  store.set('idleLockPinFailures', 0);
+  store.set('idleLockPinLockUntil', 0);
+  return { ok: true, status: idleLockStatus(event) };
+});
+ipcMain.handle('desktop-idle-lock-register-hello-options', (event) => {
+  assertTrusted(event);
+  if (isIdleLocked) throw new Error('请先解锁后再设置 Windows Hello');
+  const details = currentHelloChallenge(event, 'create');
+  const config = readIdleLockConfig();
+  return {
+    ...details,
+    userId: crypto.randomBytes(16).toString('base64url'),
+    username: config.username,
+  };
+});
+ipcMain.handle('desktop-idle-lock-register-hello', async (event, input) => {
+  const details = trustedServerDetails(event);
+  if (isIdleLocked) throw new Error('请先解锁后再设置 Windows Hello');
+  const checked = await verifyDesktopAccountPassword(typeof input?.password === 'string' ? input.password : '');
+  if (!checked.ok) throw new Error(checked.error || '账套密码验证失败');
+  const pending = assertPendingHelloChallenge('create', details);
+  const config = readIdleLockConfig();
+  const credential = verifyHelloRegistration(input?.response, pending);
+  config.helloCredential = { ...credential, accountKey: accountKey(config.account, config.username) };
+  persistIdleLockConfig(config);
+  helloChallenge = null;
+  return idleLockStatus(event);
+});
+ipcMain.handle('desktop-idle-lock-clear-hello', async (event, password) => {
+  assertTrusted(event);
+  if (isIdleLocked) return { ok: false, error: '请先解锁后再移除 Windows Hello' };
+  const checked = await verifyDesktopAccountPassword(typeof password === 'string' ? password : '');
+  if (!checked.ok) return checked;
+  const config = readIdleLockConfig();
+  config.helloCredential = null;
+  persistIdleLockConfig(config);
+  return { ok: true, status: idleLockStatus(event) };
+});
+ipcMain.handle('desktop-idle-lock-hello-options', (event) => {
+  assertTrusted(event);
+  if (!isIdleLocked) throw new Error('当前没有锁定');
+  const details = currentHelloChallenge(event, 'get');
+  const config = readIdleLockConfig();
+  const credential = config.helloCredential;
+  if (!credential || credential.accountKey !== accountKey(config.account, config.username)
+    || credential.origin !== details.origin || credential.rpId !== details.rpId) throw new Error('当前服务器或账号未设置 Windows Hello');
+  return { ...details, credentialId: credential.credentialId };
+});
+ipcMain.handle('desktop-idle-lock-unlock-pin', (event, pin) => {
+  assertTrusted(event);
+  if (!isIdleLocked) return { ok: true };
+  const lockUntil = Number(store.get('idleLockPinLockUntil') || 0);
+  if (lockUntil > Date.now()) return { ok: false, error: `尝试次数过多，请 ${Math.ceil((lockUntil - Date.now()) / 1000)} 秒后重试` };
+  const config = readIdleLockConfig();
+  if (!config.pin) return { ok: false, error: '尚未设置本机 PIN，请使用账套密码或 Windows Hello' };
+  if (!verifyPin(pin, config.pin)) {
+    const failures = Number(store.get('idleLockPinFailures') || 0) + 1;
+    if (failures >= 5) {
+      store.set('idleLockPinFailures', 0);
+      store.set('idleLockPinLockUntil', Date.now() + 30_000);
+      return { ok: false, error: 'PIN 连续错误 5 次，请 30 秒后重试' };
+    }
+    store.set('idleLockPinFailures', failures);
+    return { ok: false, error: `PIN 错误（还可尝试 ${5 - failures} 次）` };
+  }
+  completeIdleUnlock();
+  return { ok: true };
+});
+ipcMain.handle('desktop-idle-lock-unlock-password', async (event, password) => {
+  assertTrusted(event);
+  if (!isIdleLocked) return { ok: true };
+  const checked = await verifyDesktopAccountPassword(typeof password === 'string' ? password : '');
+  if (!checked.ok) return checked;
+  completeIdleUnlock();
+  return { ok: true };
+});
+ipcMain.handle('desktop-idle-lock-unlock-hello', (event, input) => {
+  const details = trustedServerDetails(event);
+  if (!isIdleLocked) return { ok: true };
+  const pending = assertPendingHelloChallenge('get', details);
+  const config = readIdleLockConfig();
+  const credential = config.helloCredential;
+  if (!credential || credential.accountKey !== accountKey(config.account, config.username)) throw new Error('Windows Hello 凭据不可用');
+  const result = verifyHelloAssertion(input, credential, pending);
+  credential.signCount = result.signCount;
+  persistIdleLockConfig(config);
+  helloChallenge = null;
+  completeIdleUnlock();
+  return { ok: true };
 });
 
 ipcMain.handle('quit-app', (event) => {
@@ -512,6 +856,13 @@ ipcMain.handle('save-image-png', async (event, payload) => {
 });
 
 app.whenReady().then(() => {
+  readIdleLockConfig();
+  let hasValidServer = false;
+  try { hasValidServer = Boolean(store.get('serverUrl')) && Boolean(parseServerUrl(store.get('serverUrl'))); } catch { hasValidServer = false; }
+  isIdleLocked = process.platform === 'win32' && idleLockEnabled && hasValidServer && Boolean(store.get('idleLockLocked'));
+  store.set('idleLockLocked', isIdleLocked);
+  lastIdleActivityAt = Date.now();
+  startIdleLockTimer();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

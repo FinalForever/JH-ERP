@@ -312,7 +312,7 @@
 						"$(inherited)",
 						"@executable_path/Frameworks",
 					);
-					MARKETING_VERSION = 2.1.25;
+					MARKETING_VERSION = 2.1.27;
 					OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 					PRODUCT_BUNDLE_IDENTIFIER = com.jherp.mobile;
 					PRODUCT_NAME = "$(TARGET_NAME)";
@@ -334,7 +334,7 @@
 						"$(inherited)",
 						"@executable_path/Frameworks",
 					);
-					MARKETING_VERSION = 2.1.25;
+					MARKETING_VERSION = 2.1.27;
 					PRODUCT_BUNDLE_IDENTIFIER = com.jherp.mobile;
 					PRODUCT_NAME = "$(TARGET_NAME)";
 					SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";

@@ -24,5 +24,5 @@ export function describeUiBuild(ui: UiBuildInfo = UI_BUILD): string {
     const date = new Date(ui.builtAtMs || ui.builtAt);
     at = Number.isNaN(date.getTime()) ? ui.builtAt : date.toLocaleString('zh-CN', { hour12: false });
   }
-  return [ui.version, ui.commit.slice(0, 7), at].filter(Boolean).join(' · ');
+  return [ui.commit.slice(0, 7), at].filter(Boolean).join(' · ');
 }

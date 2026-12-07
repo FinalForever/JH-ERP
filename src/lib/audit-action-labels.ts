@@ -62,6 +62,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   LOGOUT: '退出登录',
   SECURITY_REAUTH: '管理员二次身份验证',
   PERMISSION_CHANGE: '变更权限或双重验证',
+  PASSWORD_CHANGE: '修改本人登录密码',
   USER_CREATE: '新增员工账号',
   USER_UPDATE: '修改员工账号',
   USER_DELETE: '删除员工账号',

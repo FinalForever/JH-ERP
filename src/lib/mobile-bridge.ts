@@ -51,6 +51,11 @@ export interface ErpMobileBridge {
   printHtml: (payload: { html: string; jobName: string }) => Promise<MobileResult>;
   /** 带登录令牌下载服务器 /api 附件并交给系统分享面板（App Build 5+） */
   downloadFile?: (url: string, fallbackName?: string) => Promise<MobileResult>;
+  /** 直接登录凭据仅经原生 Keychain / Keystore 生物识别保护；不可写入 Web 存储。 */
+  biometricLoginStatus?: () => Promise<{ available: boolean; enabled: boolean; biometryType: string; reason: string }>;
+  saveBiometricLoginCredential?: (payload: { serverUrl: string; account: string; username: string; password: string }) => Promise<MobileResult>;
+  getBiometricLoginCredential?: (payload: { serverUrl: string; reason?: string }) => Promise<MobileResult & { credential?: { serverUrl: string; account: string; username: string; password: string } }>;
+  clearBiometricLoginCredential?: () => Promise<MobileResult>;
 }
 
 type BridgeWindow = Window & { erpMobile?: Partial<ErpMobileBridge> };

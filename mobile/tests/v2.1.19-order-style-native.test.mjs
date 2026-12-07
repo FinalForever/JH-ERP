@@ -77,16 +77,22 @@ test('开单页显示并可切换当前明细样式；设置页显示当前生�
   assert.match(mine, /当前生效：/);
   assert.match(mine, /data-ui-build=\{UI_BUILD\.version\}/);
   assert.match(mine, /data-ui-build-mismatch/);
+  assert.match(mine, /App 版本/);
+  assert.match(mine, /api\.get<\{ version: string \}>\('\/api\/version'\)/);
+  assert.match(mine, /服务端版本/);
+  assert.match(mine, /内置界面构建/);
+  assert.match(mine, /电脑版「设置 → 账号与安全」/);
 });
 
 test('界面构建标识：UI 代码版本可独立于 App，目标 App 不匹配才提示旧产物', async () => {
   const { uiBuildMatchesApp, describeUiBuild } = await import('../app/src/lib/ui-build.ts');
-  const ui = { version: '2.1.26', appVersion: '2.1.25', commit: 'abcdef123456', builtAt: '2026-12-05T08:00:00.000Z', builtAtMs: Date.UTC(2026, 11, 5, 8) };
-  assert.equal(uiBuildMatchesApp('2.1.25', ui), true);
-  assert.equal(uiBuildMatchesApp('2.1.25', ui), true, '服务器 UI 可高于仍兼容的 App');
-  assert.equal(uiBuildMatchesApp('2.1.24', ui), false, '目标 App 版本不同应提示重新构建');
+  const ui = { version: '2.1.27', appVersion: '2.1.27', commit: 'abcdef123456', builtAt: '2026-12-05T08:00:00.000Z', builtAtMs: Date.UTC(2026, 11, 5, 8) };
+  assert.equal(uiBuildMatchesApp('2.1.27', ui), true);
+  assert.equal(uiBuildMatchesApp('2.1.27', ui), true, '内嵌 UI 目标 App 版本正确');
+  assert.equal(uiBuildMatchesApp('2.1.26', ui), false, '目标 App 版本不同应提示重新构建');
   assert.equal(uiBuildMatchesApp('', ui), true, '浏览器预览无 App 版本时不误报');
-  assert.match(describeUiBuild(ui), /^2\.1\.26 · abcdef1 · /);
+  assert.match(describeUiBuild(ui), /^abcdef1 · /);
+  assert.doesNotMatch(describeUiBuild(ui), /2\.1\.27/, '界面构建行不重复显示第三个版本号');
 });
 
 test('构建流水线保证 App 内置界面为本次新构建：vite 写 build-info.json、Gradle preBuild 校验、CI 校验 APK / IPA', () => {

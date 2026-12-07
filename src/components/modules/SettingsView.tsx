@@ -1,6 +1,5 @@
 'use client';
 
-import { appAlert } from '@/lib/app-dialog';
 import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { getImageVariantUrl } from '@/lib/image-variant-url';
@@ -10,6 +9,8 @@ import { AttachmentUploader } from '@/components/AttachmentUploader';
 import { PrintTemplatesManager } from '@/components/print/PrintTemplatesManager';
 import { PaperPrinterSettings } from '@/components/print/PaperPrinterSettings';
 import { RolePermissionsManager } from '@/components/modules/RolePermissionsManager';
+import { EmployeeAccountSecurityManager } from '@/components/modules/EmployeeAccountSecurityManager';
+import { DesktopIdleLockSettings } from '@/components/modules/DesktopIdleLockSettings';
 import { AuditLogsView } from '@/components/modules/AuditLogsView';
 import { NotificationCenter } from '@/components/modules/NotificationCenter';
 import { DeviceSessionsManager } from '@/components/modules/DeviceSessionsManager';
@@ -22,13 +23,15 @@ interface SettingsViewProps {
   onCurrentUserUpdated?: (patch: Partial<CurrentUser>) => void;
 }
 
-type SubPage = 'basic' | 'users' | 'product' | 'partner' | 'order' | 'print' | 'general' | 'notifications' | 'devices' | 'audit' | 'init';
+type SubPage = 'basic' | 'users' | 'product' | 'partner' | 'order' | 'print' | 'general' | 'security' | 'notifications' | 'devices' | 'audit' | 'init';
 
 export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserUpdated }: SettingsViewProps) {
   const [sub, setSub] = useState<SubPage>('order');
   const [form, setForm] = useState<SystemSettings>(settings);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
+  const [serverVersion, setServerVersion] = useState('');
+  const [serverVersionLoading, setServerVersionLoading] = useState(true);
   const [uiFontPx, setUiFontPx] = useState<number>(() => {
     if (typeof window === 'undefined') return 16;
     const saved = Number(localStorage.getItem('erp_ui_font_px') || '16');
@@ -46,6 +49,15 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   // 2FA + 审计日志
   const [totpInfo, setTotpInfo] = useState<{ totpEnabled: boolean; secret?: string; qrCodeDataUrl?: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  const [totpPassword, setTotpPassword] = useState('');
+  const [totpLoading, setTotpLoading] = useState(false);
+  const [totpSaving, setTotpSaving] = useState(false);
+  const [totpError, setTotpError] = useState('');
+  const [totpMessage, setTotpMessage] = useState('');
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordMessage, setPasswordMessage] = useState('');
 
   // 系统初始化状态
   const [initGateChecking, setInitGateChecking] = useState(false);
@@ -73,6 +85,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
   // 敏感设置区（员工与角色权限 / 主账号与注册管理）二次密码 + 2FA 验证状态
   const [reauthChecking, setReauthChecking] = useState(false);
+  const [reauthCheckedSub, setReauthCheckedSub] = useState<SubPage | null>(null);
   const [reauthElevated, setReauthElevated] = useState(false);
   const [reauthHasTotp, setReauthHasTotp] = useState(false);
   const [reauthPassword, setReauthPassword] = useState('');
@@ -88,9 +101,48 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   }, [settings]);
 
   useEffect(() => {
-    if (!isAdmin || sub !== 'basic') return;
-    fetch('/api/auth/2fa').then((r) => r.json()).then((d) => setTotpInfo(d));
-  }, [isAdmin, sub]);
+    let active = true;
+    fetch('/api/version', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('版本接口不可用');
+        const data: unknown = await response.json();
+        if (!data || typeof data !== 'object' || !('version' in data) || typeof data.version !== 'string' || !data.version.trim()) {
+          throw new Error('版本接口响应无效');
+        }
+        return data.version.trim();
+      })
+      .then((version) => { if (active) setServerVersion(version); })
+      .catch(() => { if (active) setServerVersion(''); })
+      .finally(() => { if (active) setServerVersionLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (sub !== 'security') return;
+    if (isAdmin && (reauthCheckedSub !== 'security' || !reauthElevated)) {
+      setTotpInfo(null);
+      setTotpLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setTotpLoading(true);
+    setTotpError('');
+    fetch('/api/auth/2fa', { cache: 'no-store' })
+      .then(async (response) => ({ ok: response.ok, data: await response.json().catch(() => ({})) }))
+      .then(({ ok, data }) => {
+        if (cancelled) return;
+        if (!ok) throw new Error(data.error || '无法读取双重验证状态');
+        setTotpInfo(data);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setTotpInfo(null);
+          setTotpError(error instanceof Error ? error.message : '无法读取双重验证状态');
+        }
+      })
+      .finally(() => { if (!cancelled) setTotpLoading(false); });
+    return () => { cancelled = true; };
+  }, [sub, isAdmin, reauthCheckedSub, reauthElevated]);
 
   useEffect(() => {
     if (!isAdmin || sub !== 'init') return;
@@ -196,17 +248,32 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
   // 进入「员工与角色权限」或「主账号与注册管理」时强制检查二次身份验证状态
   useEffect(() => {
-    if (!isAdmin || sub !== 'users') return;
+    if (!isAdmin || (sub !== 'users' && sub !== 'security')) {
+      setReauthCheckedSub(null);
+      return;
+    }
+    let cancelled = false;
+    const checkedSub = sub;
     setReauthChecking(true);
+    setReauthCheckedSub(null);
     setReauthError('');
     fetch('/api/auth/reauth', { cache: 'no-store' })
       .then((r) => r.json())
       .then((d) => {
+        if (cancelled) return;
         setReauthElevated(Boolean(d.elevated));
         setReauthHasTotp(Boolean(d.totpEnabled));
+        setReauthCheckedSub(checkedSub);
       })
-      .catch(() => setReauthElevated(false))
-      .finally(() => setReauthChecking(false));
+      .catch(() => {
+        if (cancelled) return;
+        setReauthElevated(false);
+        setReauthCheckedSub(checkedSub);
+      })
+      .finally(() => {
+        if (!cancelled) setReauthChecking(false);
+      });
+    return () => { cancelled = true; };
   }, [isAdmin, sub]);
 
   async function handleReauthSubmit(e: React.FormEvent) {
@@ -293,18 +360,64 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   }
 
   async function handleToggle2fa(action: 'enable' | 'disable') {
-    const res = await fetch('/api/auth/2fa', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, secret: totpInfo?.secret, code: totpCode }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '验证码错误');
+    setTotpSaving(true);
+    setTotpError('');
+    setTotpMessage('');
+    try {
+      const res = await fetch('/api/auth/2fa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, password: totpPassword, secret: totpInfo?.secret, code: totpCode }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setTotpError(d.error || '双重验证操作失败');
+        return;
+      }
+      setTotpCode('');
+      setTotpPassword('');
+      setTotpInfo({ totpEnabled: action === 'enable' });
+      if (action === 'disable') {
+        setTotpMessage('已关闭双重验证；所有登录设备已退出，请使用密码重新登录。');
+        window.setTimeout(() => window.location.assign('/login'), 1200);
+      } else {
+        setTotpMessage('双重验证已开启。下次登录时需要输入验证器动态口令。');
+      }
+    } catch {
+      setTotpError('无法连接服务器，安全设置未完成');
+    } finally {
+      setTotpSaving(false);
+    }
+  }
+
+  async function handlePasswordChange(e: React.FormEvent) {
+    e.preventDefault();
+    setPasswordError('');
+    setPasswordMessage('');
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      setPasswordError('两次输入的新密码不一致');
       return;
     }
-    setTotpCode('');
-    fetch('/api/auth/2fa').then((r) => r.json()).then((x) => setTotpInfo(x));
+    setPasswordSaving(true);
+    try {
+      const res = await fetch('/api/auth/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(passwordForm),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPasswordError(data.error || '修改密码失败');
+        return;
+      }
+      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setPasswordMessage('密码已修改，所有登录设备已退出；即将返回登录页，请使用新密码登录。');
+      window.setTimeout(() => window.location.assign('/login'), 1200);
+    } catch {
+      setPasswordError('无法连接服务器，密码未能修改');
+    } finally {
+      setPasswordSaving(false);
+    }
   }
 
   async function downloadSystemBackup(): Promise<boolean> {
@@ -416,12 +529,13 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
   const navItems: Array<[SubPage, string]> = [
     ['basic', '基础设置'],
-    ['users', '员工与角色权限'],
+    ...(isAdmin ? ([['users', '员工与角色权限']] as Array<[SubPage, string]>) : []),
     ['product', '商品设置'],
     ['partner', '客户/供应商设置'],
     ['order', '单据设置'],
     ['print', '打印设置'],
     ['general', '通用设置'],
+    ['security', '账号与安全'],
     ...(isAdmin ? ([['notifications', '通知中心'], ['devices', '设备会话']] as Array<[SubPage, string]>) : []),
     ...(canViewAuditLogs ? ([['audit', '操作日志']] as Array<[SubPage, string]>) : []),
     ['init', '系统初始化'],
@@ -452,13 +566,107 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       <div className="flex-1 min-w-0 min-h-0 w-full overflow-auto p-3 sm:p-6 space-y-5 sm:space-y-6 text-xs">
         {!isAdmin && (
           <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm">
-            当前为员工账号，仅支持查看系统配置，修改设置、员工权限及 2FA 安全项仅限管理员（老板）操作。
+            当前为员工账号；店铺设置、系统设置和员工权限仅限管理员（老板）操作，个人密码与安全验证可在「账号与安全」中自行管理。
           </div>
         )}
 
         {msg && (
           <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-sm flex items-center gap-1.5">
             <CheckCircle2 className="w-4 h-4" /> {msg}
+          </div>
+        )}
+
+        {sub === 'security' && isAdmin && (reauthChecking || reauthCheckedSub !== 'security') && (
+          <div className="py-12 text-center text-slate-400">正在检查「账号与安全」的管理员验证状态…</div>
+        )}
+
+        {sub === 'security' && isAdmin && !reauthChecking && reauthCheckedSub === 'security' && !reauthElevated && (
+          <form onSubmit={handleReauthSubmit} className="max-w-md mx-auto mt-6 p-6 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4">
+            <div className="flex items-center gap-2.5 text-slate-800">
+              <div className="w-9 h-9 rounded-lg bg-brand-50 text-brand-600 flex items-center justify-center shrink-0"><Lock className="w-5 h-5" /></div>
+              <div>
+                <div className="font-bold text-sm">管理员二次安全验证</div>
+                <div className="text-[11px] text-slate-500">进入「账号与安全」需验证登录密码{reauthHasTotp ? '及 2FA 动态口令' : ''}；验证后 15 分钟内进入「员工与角色权限」免重复验证。</div>
+              </div>
+            </div>
+            {reauthError && <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-sm text-xs">{reauthError}</div>}
+            <label className="block space-y-1">
+              <span className="text-slate-600 font-medium">管理员登录密码 *</span>
+              <input type="password" required autoFocus value={reauthPassword} onChange={(e) => setReauthPassword(e.target.value)} placeholder="请输入当前账号登录密码" className="w-full h-9 px-3 border border-slate-300 rounded-sm focus:border-brand-500 focus:outline-hidden" />
+            </label>
+            {reauthHasTotp && (
+              <label className="block space-y-1">
+                <span className="text-brand-700 font-medium flex items-center gap-1"><KeyRound className="w-3.5 h-3.5" />2FA 双重验证 6 位动态口令 *</span>
+                <input type="text" inputMode="numeric" maxLength={6} required value={reauthTotp} onChange={(e) => setReauthTotp(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="请输入验证器 6 位数字" className="w-full h-9 px-3 border border-brand-300 rounded-sm font-mono tracking-[0.35em] text-center focus:border-brand-500 focus:outline-hidden" />
+              </label>
+            )}
+            <button type="submit" disabled={reauthSubmitting} className="w-full py-2 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50">{reauthSubmitting ? '正在验证身份…' : '验证并进入'}</button>
+          </form>
+        )}
+
+        {sub === 'security' && (!isAdmin || (reauthCheckedSub === 'security' && reauthElevated)) && (
+          <div className="max-w-2xl space-y-5">
+            <h2 className="text-base font-bold text-slate-800">账号与安全</h2>
+            <section className="space-y-3 rounded-sm border border-slate-200 p-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><Lock className="w-4 h-4 text-brand-500" />修改登录密码</h3>
+                <p className="mt-1 text-[11px] text-slate-500">新密码需为 8–64 位，并至少包含一个英文字母和一个数字。修改后所有设备都会退出登录。</p>
+              </div>
+              {passwordError && <p role="alert" className="text-red-600">{passwordError}</p>}
+              {passwordMessage && <p role="status" className="text-emerald-700">{passwordMessage}</p>}
+              <form onSubmit={handlePasswordChange} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1 sm:col-span-2">当前密码
+                  <input required type="password" autoComplete="current-password" value={passwordForm.currentPassword} onChange={(e) => setPasswordForm({ ...passwordForm, currentPassword: e.target.value })} className="w-full h-9 px-2 border rounded-sm bg-white" />
+                </label>
+                <label className="space-y-1">新密码
+                  <input required minLength={8} maxLength={64} type="password" autoComplete="new-password" value={passwordForm.newPassword} onChange={(e) => setPasswordForm({ ...passwordForm, newPassword: e.target.value })} className="w-full h-9 px-2 border rounded-sm bg-white" />
+                </label>
+                <label className="space-y-1">确认新密码
+                  <input required minLength={8} maxLength={64} type="password" autoComplete="new-password" value={passwordForm.confirmPassword} onChange={(e) => setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })} className="w-full h-9 px-2 border rounded-sm bg-white" />
+                </label>
+                <div className="sm:col-span-2">
+                  <button type="submit" disabled={passwordSaving} className="px-4 py-2 bg-brand-500 text-white rounded-sm disabled:opacity-50">{passwordSaving ? '正在修改…' : '修改密码并退出所有设备'}</button>
+                </div>
+              </form>
+            </section>
+
+            <section className="space-y-3 rounded-sm border border-slate-200 p-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><Shield className="w-4 h-4 text-brand-500" />TOTP 双重验证（2FA）</h3>
+                <p className="mt-1 text-[11px] text-slate-500">可使用 Google Authenticator、微软验证器或 1Password。启用或关闭时都需验证当前密码；关闭后所有设备需要重新登录。</p>
+              </div>
+              {totpError && <p role="alert" className="text-red-600">{totpError}</p>}
+              {totpMessage && <p role="status" className="text-emerald-700">{totpMessage}</p>}
+              {totpLoading ? <p className="text-slate-500">正在读取安全状态…</p> : totpInfo?.totpEnabled ? (
+                <div className="space-y-3 rounded-sm border border-emerald-200 bg-emerald-50 p-3">
+                  <p className="font-medium text-emerald-700">已开启；登录时需要输入 6 位验证器动态口令。</p>
+                  <label className="block space-y-1">当前登录密码
+                    <input type="password" autoComplete="current-password" value={totpPassword} onChange={(e) => setTotpPassword(e.target.value)} className="w-full max-w-sm h-9 px-2 border rounded-sm bg-white" />
+                  </label>
+                  <label className="block space-y-1">验证器 6 位动态口令
+                    <input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} className="w-full max-w-sm h-9 px-2 border rounded-sm bg-white font-mono" />
+                  </label>
+                  <button type="button" disabled={totpSaving || !totpPassword || totpCode.length !== 6} onClick={() => void handleToggle2fa('disable')} className="px-4 py-2 bg-red-600 text-white rounded-sm disabled:opacity-50">{totpSaving ? '正在处理…' : '关闭双重验证并退出所有设备'}</button>
+                </div>
+              ) : totpInfo?.qrCodeDataUrl ? (
+                <div className="flex flex-wrap items-start gap-4 rounded-sm border bg-slate-50 p-3">
+                  <Image src={totpInfo.qrCodeDataUrl} alt="TOTP 双重验证二维码" width={160} height={160} unoptimized className="w-40 h-40 border bg-white p-1 rounded-sm" />
+                  <div className="min-w-[240px] flex-1 space-y-3">
+                    <p className="text-slate-700">使用验证器扫描二维码，或手动添加下方密钥；输入验证器生成的 6 位口令完成绑定。</p>
+                    <p className="break-all font-mono text-[11px] text-slate-500">密钥：{totpInfo.secret}</p>
+                    <label className="block space-y-1">当前登录密码
+                      <input type="password" autoComplete="current-password" value={totpPassword} onChange={(e) => setTotpPassword(e.target.value)} className="w-full h-9 px-2 border rounded-sm bg-white" />
+                    </label>
+                    <label className="block space-y-1">验证器 6 位动态口令
+                      <input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))} className="w-full h-9 px-2 border rounded-sm bg-white font-mono" />
+                    </label>
+                    <button type="button" disabled={totpSaving || !totpPassword || totpCode.length !== 6} onClick={() => void handleToggle2fa('enable')} className="px-4 py-2 bg-brand-500 text-white rounded-sm disabled:opacity-50">{totpSaving ? '正在处理…' : '验证并开启 2FA'}</button>
+                  </div>
+                </div>
+              ) : <p className="text-slate-500">无法读取双重验证状态；请刷新页面后重试。</p>}
+            </section>
+            <DesktopIdleLockSettings />
+            {isAdmin && <EmployeeAccountSecurityManager />}
           </div>
         )}
 
@@ -517,64 +725,16 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
             </section>
 
             {isAdmin && (
-              <>
-
-                {/* 管理员 TOTP 2FA 一键绑定 */}
-                <section className="pt-4 border-t space-y-3">
-                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                    <Shield className="w-4 h-4 text-brand-500" /> 管理员 TOTP 双重验证（2FA）
-                  </h3>
-                  {totpInfo?.totpEnabled ? (
-                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-sm space-y-2">
-                      <div className="text-emerald-700 font-medium">已开启 2FA 双重验证，公网登录需输入 6 位动态口令。</div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          placeholder="输入当前 6 位动态口令以关闭"
-                          value={totpCode}
-                          onChange={(e) => setTotpCode(e.target.value)}
-                          className="h-8 px-2 border rounded-sm bg-white font-mono"
-                        />
-                        <button type="button" onClick={() => handleToggle2fa('disable')} className="px-3 py-1.5 bg-red-600 text-white rounded-sm">
-                          关闭 2FA
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="p-3 bg-slate-50 border rounded-sm flex flex-wrap items-center gap-4">
-                      {totpInfo?.qrCodeDataUrl && (
-                        <Image src={totpInfo.qrCodeDataUrl} alt="2FA二维码" width={128} height={128} unoptimized className="w-32 h-32 border bg-white p-1 rounded-sm" />
-                      )}
-                      <div className="space-y-2 flex-1 min-w-[220px]">
-                        <div className="text-slate-700">请使用 Google Authenticator / 微软验证器 / 1Password 扫描左侧二维码：</div>
-                        <div className="text-[11px] font-mono text-slate-500">密钥：{totpInfo?.secret}</div>
-                        <div className="flex items-center gap-2">
-                          <input
-                            placeholder="输入 6 位验证码确认开启"
-                            value={totpCode}
-                            onChange={(e) => setTotpCode(e.target.value)}
-                            className="h-8 px-2 border rounded-sm bg-white font-mono"
-                          />
-                          <button type="button" onClick={() => handleToggle2fa('enable')} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm">
-                            一键开启 2FA
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </section>
-
-                {/* 快捷跳转操作日志 */}
-                <section className="pt-4 border-t flex items-center justify-between">
-                  <span className="text-slate-600">查看全员单据、商品、资金及敏感设置操作记录</span>
-                  <button
-                    type="button"
-                    onClick={() => setSub('audit')}
-                    className="text-brand-600 hover:underline font-medium"
-                  >
-                    前往「操作日志」→
-                  </button>
-                </section>
-              </>
+              <section className="pt-4 border-t flex items-center justify-between">
+                <span className="text-slate-600">查看全员单据、商品、资金及敏感设置操作记录</span>
+                <button
+                  type="button"
+                  onClick={() => setSub('audit')}
+                  className="text-brand-600 hover:underline font-medium"
+                >
+                  前往「操作日志」→
+                </button>
+              </section>
             )}
           </div>
         )}
@@ -901,6 +1061,13 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
         {sub === 'general' && (
           <div className="space-y-5">
             <h2 className="text-base font-bold text-slate-800">通用设置</h2>
+            <section className="max-w-lg rounded-sm border border-slate-200 bg-slate-50 p-3" data-current-version={serverVersion || undefined}>
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-semibold text-slate-700">当前版本</span>
+                <span className="font-mono text-slate-800">{serverVersionLoading ? '读取中…' : serverVersion ? `v${serverVersion}` : '暂不可用'}</span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">显示当前连接的服务端版本；Windows 客户端与服务器使用同一版本号。</p>
+            </section>
             {/* 界面字体大小自定义调节（所有角色均可按个人屏幕习惯调节，等比缩放不越界，不影响打印尺寸） */}
             <div className="space-y-2 pb-4 border-b border-slate-200 max-w-lg">
               <div className="font-semibold text-slate-800">界面字体大小（本机实时生效）</div>

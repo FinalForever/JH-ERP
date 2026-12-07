@@ -2,7 +2,7 @@
  * v2.1.23：跨进程共享限流（PostgreSQL public.rate_limits，固定窗口）。
  *
  * 旧版只在 src/proxy.ts 里用进程内 Map 计数，多个 app 实例 / worker 时额度按进程数放大。
- * 认证类接口（/api/auth/login、/api/tenants/register、/api/superadmin/setup）改为在路由处理函数里
+ * 认证类接口（/api/auth/login、/api/auth/verify-biometric-login、/api/tenants/register、/api/superadmin/setup）改为在路由处理函数里
  * 调用 enforceAuthRateLimit()：一条 INSERT ... ON CONFLICT DO UPDATE ... RETURNING 原子地
  * 「过期则重置窗口、否则 +1」并返回本窗口计数，所有进程共享同一行，不会放大。
  *
@@ -89,7 +89,7 @@ export function setDefaultRateLimitStoreForTests(store: RateLimitStore | null) {
 }
 
 /**
- * 认证类接口的全局按 IP 限流（默认 20 次 / 分钟，三个接口共用 `auth:<ip>` 额度）。
+ * 认证类接口的全局按 IP 限流（默认 20 次 / 分钟，认证接口共用 `auth:<ip>` 额度）。
  * 返回 429 响应表示应拒绝；返回 null 表示放行。数据库异常时放行（fail-open）并告警——
  * 此时 proxy.ts 的进程内快速拒绝仍在生效，且数据库不可用时登录本身也无法成功。
  */

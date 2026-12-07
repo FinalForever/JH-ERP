@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
+import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { generateTotpSetup, getClientIp, requireAdmin, verifyTotpCode } from '@/lib/auth';
+import { generateTotpSetup, getClientIp, requireAuth, verifyTotpCode, clearSessionCookie } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
 
 export async function GET() {
-  const auth = await requireAdmin();
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+  if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema || 'public');
 
   const user = await prisma.user.findUnique({
@@ -16,9 +18,8 @@ export async function GET() {
   const settings = await prisma.systemSetting.findUnique({ where: { id: 1 } });
 
   if (!user) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
-
   if (user.totpEnabled) {
-    return NextResponse.json({ totpEnabled: true });
+    return NextResponse.json({ totpEnabled: true }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
   const setup = await generateTotpSetup(user.username, settings?.shopName || '嘉恒进销存');
@@ -26,57 +27,68 @@ export async function GET() {
     totpEnabled: false,
     secret: setup.secret,
     qrCodeDataUrl: setup.qrCodeDataUrl,
-  });
+  }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 const toggleSchema = z.object({
   action: z.enum(['enable', 'disable']),
-  secret: z.string().optional(),
-  code: z.string().min(6).max(10),
+  password: z.string().min(1).max(128),
+  secret: z.string().max(128).optional(),
+  code: z.string().trim().regex(/^\d{6}$/, '请输入有效的 6 位动态验证码'),
 });
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAdmin();
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+  if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema || 'public');
 
-  const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const body = await req.json().catch(() => ({}));
   const parsed = toggleSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: '请输入有效的 6 位动态验证码' }, { status: 400 });
+    return NextResponse.json({ error: parsed.error.issues[0]?.message || '请输入当前密码和有效的 6 位动态验证码' }, { status: 400 });
   }
 
-  const ip = getClientIp(req);
-  const { action, secret, code } = parsed.data;
+  const dbUser = await prisma.user.findUnique({
+    where: { id: auth.user.userId },
+    select: { id: true, username: true, passwordHash: true, isActive: true, totpEnabled: true, totpSecret: true },
+  });
+  if (!dbUser || !dbUser.isActive) return NextResponse.json({ error: '用户不存在或已停用' }, { status: 403 });
+  if (!(await bcrypt.compare(parsed.data.password, dbUser.passwordHash))) {
+    return NextResponse.json({ error: '当前登录密码不正确' }, { status: 401 });
+  }
 
+  const { action, secret, code } = parsed.data;
+  const ip = getClientIp(req);
   if (action === 'enable') {
+    if (dbUser.totpEnabled) return NextResponse.json({ error: '双重验证已经开启' }, { status: 409 });
     if (!secret || !verifyTotpCode(code, secret)) {
-      return NextResponse.json({ error: '动态验证码校验失败，请确认手机时间已同步后重试' }, { status: 400 });
+      return NextResponse.json({ error: '动态验证码校验失败，请确认验证器已正确添加且手机时间已同步' }, { status: 400 });
     }
-    await prisma.user.update({
-      where: { id: auth.user.userId },
-      data: { totpEnabled: true, totpSecret: secret },
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: dbUser.id }, data: { totpEnabled: true, totpSecret: secret } });
+      await writeAuditLog({
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'PERMISSION_CHANGE',
+        entityType: 'User',
+        entityId: auth.user.userId,
+        ipAddress: ip,
+        summary: '用户为自己的账套账号开启了 TOTP 双重验证（2FA）',
+      }, tx);
     });
-    await writeAuditLog({
-      userId: auth.user.userId,
-      username: auth.user.username,
-      action: 'PERMISSION_CHANGE',
-      entityType: 'User',
-      entityId: auth.user.userId,
-      ipAddress: ip,
-      summary: '管理员开启了 TOTP 双重验证（2FA）',
-    });
-    return NextResponse.json({ totpEnabled: true });
-  } else {
-    const dbUser = await prisma.user.findUnique({ where: { id: auth.user.userId } });
-    if (!dbUser?.totpSecret || !verifyTotpCode(code, dbUser.totpSecret)) {
-      return NextResponse.json({ error: '动态验证码错误，无法关闭双重验证' }, { status: 400 });
-    }
-    await prisma.user.update({
-      where: { id: auth.user.userId },
+    return NextResponse.json({ totpEnabled: true }, { headers: { 'Cache-Control': 'no-store' } });
+  }
+
+  if (!dbUser.totpEnabled || !dbUser.totpSecret || !verifyTotpCode(code, dbUser.totpSecret)) {
+    return NextResponse.json({ error: '动态验证码错误，无法关闭双重验证' }, { status: 400 });
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: dbUser.id },
       data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
     });
+    await tx.deviceSession.updateMany({ where: { userId: dbUser.id, revokedAt: null }, data: { revokedAt: new Date() } });
     await writeAuditLog({
       userId: auth.user.userId,
       username: auth.user.username,
@@ -84,8 +96,10 @@ export async function POST(req: NextRequest) {
       entityType: 'User',
       entityId: auth.user.userId,
       ipAddress: ip,
-      summary: '管理员关闭了 TOTP 双重验证（2FA）',
-    });
-    return NextResponse.json({ totpEnabled: false });
-  }
+      summary: '用户为自己的账套账号关闭了 TOTP 双重验证，全部设备会话已撤销',
+    }, tx);
+  });
+  const response = NextResponse.json({ totpEnabled: false, requireRelogin: true }, { headers: { 'Cache-Control': 'no-store' } });
+  await clearSessionCookie(response);
+  return response;
 }

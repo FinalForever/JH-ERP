@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
-import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { enterTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
 import { getClientIp, requireAuth, requireElevatedAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { dispatchTenantNotification } from '@/lib/notifications';
@@ -144,6 +144,30 @@ export async function PATCH(req: NextRequest) {
   }
 
   const { id, isActive, role, name, phone, email, roleLabel, customRoleId, newPassword } = parsed.data;
+  const targetUser = await prisma.user.findUnique({
+    where: { id },
+    select: { id: true, username: true, role: true },
+  });
+  if (!targetUser) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+
+  let customRoleDefinition: { id: string; baseRole: UserRole; name: string } | null = null;
+  if (customRoleId) {
+    customRoleDefinition = await prisma.roleDefinition.findUnique({
+      where: { id: customRoleId },
+      select: { id: true, baseRole: true, name: true },
+    });
+    if (!customRoleDefinition) return NextResponse.json({ error: '指定的角色不存在' }, { status: 400 });
+  }
+  const resultingRole = customRoleDefinition?.baseRole || role || targetUser.role;
+  if (id !== auth.user.userId && targetUser.role === 'ADMIN') {
+    return NextResponse.json({ error: '账套管理员不能管理其他管理员账号' }, { status: 403 });
+  }
+  if (newPassword && (id === auth.user.userId || targetUser.role !== 'STAFF' || resultingRole !== 'STAFF')) {
+    return NextResponse.json({ error: '强制重设密码仅适用于当前账套内的员工账号；本人请使用「密码与安全」' }, { status: 403 });
+  }
+  if (isActive !== undefined && id !== auth.user.userId && (targetUser.role !== 'STAFF' || resultingRole !== 'STAFF')) {
+    return NextResponse.json({ error: '停用或启用操作仅适用于当前账套内的员工账号' }, { status: 403 });
+  }
   if (id === auth.user.userId && isActive === false) {
     return NextResponse.json({ error: '不能停用当前正在使用的管理员账号' }, { status: 400 });
   }
@@ -158,12 +182,9 @@ export async function PATCH(req: NextRequest) {
   if (roleLabel !== undefined) data.roleLabel = roleLabel || null;
   if (customRoleId !== undefined) {
     if (customRoleId) {
-      const roleDef = await prisma.roleDefinition.findUnique({ where: { id: customRoleId } });
-      if (roleDef) {
-        data.customRoleId = roleDef.id;
-        data.role = roleDef.baseRole;
-        data.roleLabel = roleDef.name;
-      }
+      data.customRoleId = customRoleDefinition!.id;
+      data.role = customRoleDefinition!.baseRole;
+      data.roleLabel = customRoleDefinition!.name;
     } else {
       data.customRoleId = null;
     }
@@ -177,7 +198,7 @@ export async function PATCH(req: NextRequest) {
       data,
       select: { id: true, username: true, name: true, phone: true, email: true, role: true, roleLabel: true, customRoleId: true, isActive: true, totpEnabled: true },
     });
-    if (typeof name === 'string' && name.trim()) {
+      if (typeof name === 'string' && name.trim()) {
       const cleanName = name.trim();
       await Promise.all([
         tx.salesOrder.updateMany({ where: { salespersonId: id }, data: { salespersonName: cleanName } }),
@@ -189,8 +210,32 @@ export async function PATCH(req: NextRequest) {
         tx.stocktakeOrder.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } }),
       ]);
     }
+    if (newPassword || accessChanged) {
+      await tx.deviceSession.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
     return saved;
   });
+
+  if (newPassword && auth.user.tenantId) {
+    try {
+      const tenant = await publicPrisma.tenant.findUnique({
+        where: { id: auth.user.tenantId },
+        select: { accountCode: true, email: true },
+      });
+      if (tenant) {
+        const lockKeys = [
+          `user:${tenant.accountCode.toLowerCase()}:${targetUser.username.toLowerCase()}`,
+          ...(tenant.email ? [`user:${tenant.email.toLowerCase()}:${targetUser.username.toLowerCase()}`] : []),
+        ];
+        await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: lockKeys } } }).catch(() => {});
+      }
+    } catch {
+      // Password/session changes have already committed; a public lockout cleanup failure must not undo them.
+    }
+  }
 
   await writeAuditLog({
     userId: auth.user.userId,
@@ -221,9 +266,12 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: '不能删除当前正在登录的管理员账号' }, { status: 400 });
   }
 
-  const target = await prisma.user.findUnique({ where: { id } });
+  const target = await prisma.user.findUnique({ where: { id }, select: { id: true, username: true, name: true, role: true } });
   if (!target) {
     return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+  }
+  if (target.role !== 'STAFF') {
+    return NextResponse.json({ error: '账套管理员只能删除本账套员工账号，不能管理其他管理员账号' }, { status: 403 });
   }
 
   await prisma.user.delete({ where: { id } });

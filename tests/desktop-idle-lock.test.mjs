@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  accountKey,
+  hashPin,
+  isValidPin,
+  normalizeIdleMinutes,
+  normalizeIdleLockConfig,
+  verifyHelloAssertion,
+  verifyHelloRegistration,
+  verifyPin,
+} from '../desktop/idle-lock.js';
+
+const origin = 'https://erp.example.test';
+const rpId = 'erp.example.test';
+const challenge = crypto.randomBytes(32).toString('base64url');
+const credentialId = crypto.randomBytes(24);
+const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const publicKey = pair.publicKey.export({ type: 'spki', format: 'der' });
+const publicKeyB64 = publicKey.toString('base64url');
+const hash = (value) => crypto.createHash('sha256').update(value).digest();
+
+function clientData(type, challengeValue = challenge, originValue = origin) {
+  return Buffer.from(JSON.stringify({ type, challenge: challengeValue, origin: originValue, crossOrigin: false })).toString('base64url');
+}
+function registrationAuthenticatorData() {
+  const auth = Buffer.alloc(55 + credentialId.length);
+  hash(rpId).copy(auth, 0);
+  auth[32] = 0x45; // UP + UV + AT
+  auth.writeUInt32BE(0, 33);
+  auth.writeUInt16BE(credentialId.length, 53);
+  credentialId.copy(auth, 55);
+  return auth.toString('base64url');
+}
+function assertionFor(nextCount = 1, overrides = {}) {
+  const auth = Buffer.alloc(37);
+  hash(rpId).copy(auth, 0);
+  auth[32] = 0x05; // UP + UV
+  auth.writeUInt32BE(nextCount, 33);
+  const client = Buffer.from(JSON.stringify({
+    type: 'webauthn.get',
+    challenge: overrides.challenge || challenge,
+    origin: overrides.origin || origin,
+    crossOrigin: overrides.crossOrigin === true,
+  }));
+  const signedData = Buffer.concat([auth, hash(client)]);
+  const signature = crypto.sign('sha256', signedData, pair.privateKey);
+  return {
+    rawId: credentialId.toString('base64url'),
+    clientDataJSON: client.toString('base64url'),
+    authenticatorData: auth.toString('base64url'),
+    signature: signature.toString('base64url'),
+  };
+}
+
+const registered = verifyHelloRegistration({
+  rawId: credentialId.toString('base64url'),
+  clientDataJSON: clientData('webauthn.create'),
+  authenticatorData: registrationAuthenticatorData(),
+  publicKey: publicKeyB64,
+}, { challenge, origin, rpId });
+
+
+test('idle-lock config bounds minutes and preserves no plaintext PIN', () => {
+  assert.equal(normalizeIdleMinutes(1), 1);
+  assert.equal(normalizeIdleMinutes(120), 120);
+  assert.equal(normalizeIdleMinutes(0), 5);
+  assert.equal(normalizeIdleMinutes(121), 5);
+  assert.equal(isValidPin('1234'), true);
+  assert.equal(isValidPin('123456789012'), true);
+  assert.equal(isValidPin('123'), false);
+  assert.equal(isValidPin('12a4'), false);
+  const pin = hashPin('123456');
+  assert.equal(verifyPin('123456', pin), true);
+  assert.equal(verifyPin('000000', pin), false);
+  assert.equal(verifyPin('123456', { ...pin, salt: 'broken' }), false);
+  const config = normalizeIdleLockConfig({ enabled: true, idleMinutes: 10, pin, account: ' ACCT ', username: ' Alice ' });
+  assert.equal(config.enabled, true);
+  assert.equal(config.idleMinutes, 10);
+  assert.equal(config.pin.hash, pin.hash);
+  assert.equal('plaintext' in config.pin, false);
+  assert.equal(config.account, 'ACCT');
+  assert.equal(accountKey(' ACCT ', 'Alice'), 'acct:alice');
+});
+
+test('Windows Hello registration requires the expected origin, RP ID, UV and matching credential ID', () => {
+  assert.equal(registered.credentialId, credentialId.toString('base64url'));
+  assert.equal(registered.rpId, rpId);
+  assert.equal(registered.origin, origin);
+  assert.throws(() => verifyHelloRegistration({
+    rawId: credentialId.toString('base64url'),
+    clientDataJSON: clientData('webauthn.create', challenge, 'https://attacker.example'),
+    authenticatorData: registrationAuthenticatorData(),
+    publicKey: publicKeyB64,
+  }, { challenge, origin, rpId }), /来源或挑战/);
+  assert.throws(() => verifyHelloRegistration({
+    rawId: crypto.randomBytes(24).toString('base64url'),
+    clientDataJSON: clientData('webauthn.create'),
+    authenticatorData: registrationAuthenticatorData(),
+    publicKey: publicKeyB64,
+  }, { challenge, origin, rpId }), /凭据 ID 不匹配/);
+});
+
+test('Windows Hello assertion verifies signature, one-time challenge, origin, RP ID and counter', () => {
+  const assertion = assertionFor(1);
+  assert.deepEqual(verifyHelloAssertion(assertion, registered, { challenge, origin, rpId }), { signCount: 1 });
+  assert.throws(() => verifyHelloAssertion(assertionFor(1, { origin: 'https://attacker.example' }), registered, { challenge, origin, rpId }), /来源或挑战/);
+  assert.throws(() => verifyHelloAssertion(assertionFor(1, { challenge: crypto.randomBytes(32).toString('base64url') }), registered, { challenge, origin, rpId }), /来源或挑战/);
+  assert.throws(() => verifyHelloAssertion(assertionFor(1), registered, { challenge, origin, rpId: 'other.example' }), /RP ID 不匹配|绑定到其他服务器/);
+  const stale = { ...registered, signCount: 4 };
+  assert.throws(() => verifyHelloAssertion(assertionFor(2), stale, { challenge, origin, rpId }), /计数异常/);
+  const changedSignature = assertionFor(1);
+  changedSignature.signature = crypto.randomBytes(64).toString('base64url');
+  assert.throws(() => verifyHelloAssertion(changedSignature, registered, { challenge, origin, rpId }), /签名验证失败/);
+});
+
+test('Windows idle-lock IPC stays behind trusted sender checks and DPAPI-encrypted storage', () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const main = readFileSync(path.join(root, 'desktop/main.js'), 'utf8');
+  const preload = readFileSync(path.join(root, 'desktop/preload.js'), 'utf8');
+  const packageJson = readFileSync(path.join(root, 'desktop/package.json'), 'utf8');
+  assert.match(main, /function persistIdleLockConfig\(next\)[\s\S]{0,500}safeStorage\.encryptString/);
+  assert.match(main, /function verifyDesktopAccountPassword\(password\)[\s\S]{0,700}\/api\/auth\/desktop-unlock/);
+  assert.match(main, /ipcMain\.handle\('desktop-idle-lock-unlock-password', async \(event, password\) => \{\s*assertTrusted\(event\)/);
+  assert.match(main, /ipcMain\.handle\('desktop-idle-lock-unlock-pin', \(event, pin\) => \{\s*assertTrusted\(event\)/);
+  assert.match(main, /ipcMain\.handle\('desktop-idle-lock-unlock-hello', \(event, input\) => \{\s*const details = trustedServerDetails\(event\)/);
+  assert.match(main, /ipcMain\.handle\('desktop-idle-lock-register-hello', async \(event, input\) => \{\s*const details = trustedServerDetails\(event\)/);
+  assert.match(preload, /desktop-idle-activity/);
+  assert.match(packageJson, /"idle-lock\.js"/);
+});
+
+test('desktop unlock endpoint verifies a tenant account password without creating a login session', () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const route = readFileSync(path.join(root, 'src/app/api/auth/desktop-unlock/route.ts'), 'utf8');
+  assert.match(route, /findTenantByAccount\(account\)/);
+  assert.match(route, /user\.isActive\s*\|\|\s*!\(await bcrypt\.compare\(password, user\.passwordHash\)\)/);
+  assert.match(route, /return NextResponse\.json\(\{ verified: true \}\)/);
+  assert.doesNotMatch(route, /NextResponse\.cookies|deviceSession\.create|new SignJWT/);
+});

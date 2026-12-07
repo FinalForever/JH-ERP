@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Capacitor
 import LocalAuthentication
+import Security
 
 /// 嘉恒进销存 App 内置原生插件（JS 名 JHNative），供 window.erpMobile 调用。
 ///
@@ -40,6 +41,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "biometricAuthenticate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getBiometricLock", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setBiometricLock", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "biometricLoginStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveBiometricLoginCredential", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getBiometricLoginCredential", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearBiometricLoginCredential", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getUiPref", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setUiPref", returnType: CAPPluginReturnPromise)
     ]
@@ -181,6 +186,148 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func getAppInfo(_ call: CAPPluginCall) {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         call.resolve(["version": Self.appVersion, "build": build, "platform": "ios"])
+    }
+
+    // MARK: - 生物识别直接登录（v2.1.27）
+
+    private static let biometricLoginService = (Bundle.main.bundleIdentifier ?? "com.jherp.mobile") + ".biometric-login"
+    private static let biometricLoginAccount = "credential"
+    private static let biometricLoginEnabledKey = "jh.biometricLogin.enabled"
+
+    private static func biometricLoginQuery() -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: biometricLoginService,
+            kSecAttrAccount as String: biometricLoginAccount
+        ]
+    }
+
+    private static func clearBiometricLoginCredential() -> OSStatus {
+        let status = SecItemDelete(biometricLoginQuery() as CFDictionary)
+        UserDefaults.standard.set(false, forKey: biometricLoginEnabledKey)
+        return status == errSecItemNotFound ? errSecSuccess : status
+    }
+
+    @objc func biometricLoginStatus(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            let context = LAContext()
+            var error: NSError?
+            let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+            let type: String
+            switch context.biometryType {
+            case .faceID: type = "faceId"
+            case .touchID: type = "touchId"
+            case .none: type = "none"
+            @unknown default: type = "biometric"
+            }
+            let reason: String
+            if available {
+                reason = ""
+            } else {
+                switch error.flatMap({ LAError.Code(rawValue: $0.code) }) {
+                case .some(.biometryNotEnrolled): reason = "设备尚未录入面容或指纹，请先在系统设置中录入"
+                case .some(.passcodeNotSet): reason = "设备未设置锁屏密码，无法保护登录凭据"
+                case .some(.biometryNotAvailable): reason = "设备不支持面容或指纹，或系统暂不允许使用"
+                case .some(.biometryLockout): reason = "生物识别已锁定，请先在系统设置中解锁"
+                default: reason = "当前设备无法使用生物识别直接登录"
+                }
+            }
+            call.resolve(["available": available, "enabled": UserDefaults.standard.bool(forKey: Self.biometricLoginEnabledKey), "biometryType": type, "reason": reason])
+        }
+    }
+
+    @objc func saveBiometricLoginCredential(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            guard let rawServer = call.getString("serverUrl"),
+                  let server = ServerStore.normalize(rawServer)?.absoluteString,
+                  server == ServerStore.shared.savedServerURL,
+                  let account = call.getString("account")?.trimmingCharacters(in: .whitespacesAndNewlines), !account.isEmpty, account.count <= 254,
+                  let username = call.getString("username")?.trimmingCharacters(in: .whitespacesAndNewlines), !username.isEmpty, username.count <= 128,
+                  let password = call.getString("password"), !password.isEmpty, password.count <= 128 else {
+                call.resolve(["ok": false, "error": "登录信息无效，或服务器地址已变更"])
+                return
+            }
+            let context = LAContext()
+            context.localizedCancelTitle = "取消"
+            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
+                call.resolve(["ok": false, "error": "当前设备没有可用的面容或指纹", "code": "UNAVAILABLE"])
+                return
+            }
+            context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "验证以开启生物识别直接登录") { success, error in
+                DispatchQueue.main.async {
+                    guard success else {
+                        let code = (error as NSError?)?.code
+                        let cancelled = code == LAError.userCancel.rawValue || code == LAError.systemCancel.rawValue || code == LAError.appCancel.rawValue
+                        call.resolve(["ok": false, "error": cancelled ? "cancelled" : (error?.localizedDescription ?? "生物识别验证失败"), "code": cancelled ? "CANCELLED" : "AUTH_FAILED"])
+                        return
+                    }
+                    let payload: [String: String] = ["serverUrl": server, "account": account, "username": username, "password": password]
+                    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                          let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet, nil) else {
+                        call.resolve(["ok": false, "error": "无法创建受生物识别保护的凭据"])
+                        return
+                    }
+                    let query = Self.biometricLoginQuery()
+                    let deleteStatus = SecItemDelete(query as CFDictionary)
+                    guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+                        call.resolve(["ok": false, "error": "无法更新本机登录凭据"])
+                        return
+                    }
+                    var item = query
+                    item[kSecValueData as String] = data
+                    item[kSecAttrAccessControl as String] = access
+                    item[kSecAttrSynchronizable as String] = false
+                    let status = SecItemAdd(item as CFDictionary, nil)
+                    guard status == errSecSuccess else {
+                        call.resolve(["ok": false, "error": "Keychain 保存失败（\(status)）"])
+                        return
+                    }
+                    UserDefaults.standard.set(true, forKey: Self.biometricLoginEnabledKey)
+                    call.resolve(["ok": true])
+                }
+            }
+        }
+    }
+
+    @objc func getBiometricLoginCredential(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            guard let rawServer = call.getString("serverUrl"),
+                  let expectedServer = ServerStore.normalize(rawServer)?.absoluteString,
+                  expectedServer == ServerStore.shared.savedServerURL else {
+                call.resolve(["ok": false, "error": "服务器地址已变更，请使用密码登录并重新开启生物识别直登", "code": "SERVER_MISMATCH"])
+                return
+            }
+            let context = LAContext()
+            context.localizedCancelTitle = "取消"
+            context.localizedFallbackTitle = ""
+            var query = Self.biometricLoginQuery()
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            query[kSecUseAuthenticationContext as String] = context
+            query[kSecUseOperationPrompt as String] = call.getString("reason") ?? "验证后直接登录嘉恒进销存"
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            guard status == errSecSuccess, let data = result as? Data,
+                  let value = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+                  value["serverUrl"] == expectedServer,
+                  let account = value["account"], let username = value["username"], let password = value["password"] else {
+                if status == errSecItemNotFound || status == errSecDecode {
+                    _ = Self.clearBiometricLoginCredential()
+                }
+                let cancelled = status == errSecUserCanceled
+                let missing = status == errSecItemNotFound
+                call.resolve(["ok": false, "error": cancelled ? "cancelled" : (missing ? "没有可用的生物识别登录凭据" : "生物识别验证失败或凭据已失效，请使用密码登录"), "code": cancelled ? "CANCELLED" : (missing ? "NO_CREDENTIAL" : "CREDENTIAL_INVALID")])
+                return
+            }
+            call.resolve(["ok": true, "credential": ["serverUrl": expectedServer, "account": account, "username": username, "password": password]])
+        }
+    }
+
+    @objc func clearBiometricLoginCredential(_ call: CAPPluginCall) {
+        requireBundledPage(call) {
+            let status = Self.clearBiometricLoginCredential()
+            call.resolve(["ok": status == errSecSuccess, "error": status == errSecSuccess ? "" : "无法清除本机登录凭据"])
+        }
     }
 
     // MARK: - 生物识别解锁（v2.1.16）

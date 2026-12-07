@@ -59,6 +59,9 @@ export function RolePermissionsManager({
     customRoleId: string;
     role: 'ADMIN' | 'STAFF';
   } | null>(null);
+  const [passwordResetTarget, setPasswordResetTarget] = useState<ManagedUser | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [confirmResetPassword, setConfirmResetPassword] = useState('');
 
   // 编辑/新增角色权限矩阵状态（对标图 35 & 36）
   const [editingRole, setEditingRole] = useState<{
@@ -155,9 +158,6 @@ export function RolePermissionsManager({
           role: selectedRole?.baseRole || userModal.role,
           roleLabel: selectedRole?.name || null,
         };
-        if (userModal.password.trim()) {
-          payload.newPassword = userModal.password.trim();
-        }
         const res = await fetch('/api/users', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -181,6 +181,7 @@ export function RolePermissionsManager({
   }
 
   async function toggleUserActive(u: ManagedUser) {
+    if (u.isActive && !(await appConfirm(`确定停用员工「${u.name}（${u.username}）」吗？停用后将立即拒绝登录并撤销其现有设备会话。`))) return;
     const res = await fetch('/api/users', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -192,6 +193,41 @@ export function RolePermissionsManager({
       return;
     }
     await loadAll();
+  }
+
+  function openPasswordReset(u: ManagedUser) {
+    setPasswordResetTarget(u);
+    setResetPassword('');
+    setConfirmResetPassword('');
+  }
+
+  async function handlePasswordReset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!passwordResetTarget) return;
+    if (resetPassword !== confirmResetPassword) {
+      appAlert('两次输入的新密码不一致');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch('/api/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: passwordResetTarget.id, newPassword: resetPassword }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '重设密码失败');
+        return;
+      }
+      flash(`已重设员工 ${passwordResetTarget.username} 的密码`);
+      setPasswordResetTarget(null);
+      setResetPassword('');
+      setConfirmResetPassword('');
+      await loadAll();
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function deleteUser(u: ManagedUser) {
@@ -562,11 +598,18 @@ export function RolePermissionsManager({
                         )}
                       </td>
                       <td className="py-2.5 px-2 text-right"><span className="erp-op-actions">
-                        <button type="button" onClick={() => openEditUser(u)} className="text-brand-600 hover:underline">
-                          修改
-                        </button>
-                        {!isSelf && (
+                        {isSelf ? (
+                          <button type="button" onClick={() => openEditUser(u)} className="text-brand-600 hover:underline">
+                            修改资料
+                          </button>
+                        ) : u.role === 'STAFF' ? (
                           <>
+                            <button type="button" onClick={() => openEditUser(u)} className="text-brand-600 hover:underline">
+                              修改资料
+                            </button>
+                            <button type="button" onClick={() => openPasswordReset(u)} className="text-brand-600 hover:underline">
+                              重设密码
+                            </button>
                             <button
                               type="button"
                               onClick={() => toggleUserActive(u)}
@@ -582,6 +625,8 @@ export function RolePermissionsManager({
                               删除
                             </button>
                           </>
+                        ) : (
+                          <span className="text-slate-400">其他管理员仅可查看</span>
                         )}
                       </span></td>
                     </tr>
@@ -758,20 +803,20 @@ export function RolePermissionsManager({
                 </select>
               </label>
 
-              <label className="block space-y-1">
-                <span className="text-slate-600">
-                  {userModal.mode === 'create' ? '登录密码（至少 8 位）*' : '重置密码（不改请留空，至少 8 位）'}
-                </span>
-                <input
-                  type="password"
-                  required={userModal.mode === 'create'}
-                  minLength={userModal.mode === 'create' ? 8 : undefined}
-                  value={userModal.password}
-                  onChange={(e) => setUserModal({ ...userModal, password: e.target.value })}
-                  placeholder={userModal.mode === 'create' ? '请输入初始密码' : '留空则保持原密码不变'}
-                  className="w-full h-8 px-2.5 border rounded-sm"
-                />
-              </label>
+              {userModal.mode === 'create' && (
+                <label className="block space-y-1">
+                  <span className="text-slate-600">登录密码（至少 8 位）*</span>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={userModal.password}
+                    onChange={(e) => setUserModal({ ...userModal, password: e.target.value })}
+                    placeholder="请输入初始密码"
+                    className="w-full h-8 px-2.5 border rounded-sm"
+                  />
+                </label>
+              )}
 
               <div className="flex justify-end gap-2 pt-3 border-t">
                 <button type="button" onClick={() => setUserModal(null)} className="px-4 py-1.5 border rounded-sm">
@@ -783,6 +828,35 @@ export function RolePermissionsManager({
                   className="px-5 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50"
                 >
                   {saving ? '保存中...' : '确认保存'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+      {passwordResetTarget && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
+          <form onSubmit={handlePasswordReset} className="bg-white rounded-lg shadow-2xl w-full max-w-md overflow-hidden text-xs">
+            <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
+              <span className="font-semibold text-sm">重设员工密码：{passwordResetTarget.username}</span>
+              <button type="button" onClick={() => setPasswordResetTarget(null)} aria-label="关闭">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-slate-600">为员工设置新密码；系统不会读取或显示当前密码。新密码至少 8 位，并须包含英文字母和数字。</p>
+              <label className="block space-y-1">
+                <span className="text-slate-600">新密码</span>
+                <input type="password" required minLength={8} maxLength={64} autoComplete="new-password" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">再次输入新密码</span>
+                <input type="password" required minLength={8} maxLength={64} autoComplete="new-password" value={confirmResetPassword} onChange={(e) => setConfirmResetPassword(e.target.value)} className="w-full h-8 px-2.5 border rounded-sm" />
+              </label>
+              <div className="flex justify-end gap-2 pt-3 border-t">
+                <button type="button" onClick={() => setPasswordResetTarget(null)} className="px-4 py-1.5 border rounded-sm">取消</button>
+                <button type="submit" disabled={saving} className="px-5 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50">
+                  {saving ? '正在重设...' : '确认重设'}
                 </button>
               </div>
             </div>
