@@ -63,13 +63,18 @@ test('schema: customers.is_enabled default true (db push); is_active stays the s
   assert.match(schema, /isEnabled\s+Boolean\s+@default\(true\) @map\("is_enabled"\)/);
 });
 
-test('API: list excludes disabled customers unless includeDisabled=1; PATCH isEnabled guards defaults', () => {
+test('API: list excludes disabled customers unless includeDisabled=1; PATCH guards defaults against both disable flags', () => {
   const list = read('src/app/api/customers/route.ts');
   assert.match(list, /const includeDisabled = sp\.get\('includeDisabled'\) === '1';/);
   assert.match(list, /if \(!includeDisabled\) \{\s*where\.isEnabled = true;/);
   const item = read('src/app/api/customers/[id]/route.ts');
   assert.match(item, /if \(!body\.isEnabled && \(existing\.isDefaultWalkIn \|\| existing\.isDefaultWholesale\)\)/);
   assert.match(item, /data\.isEnabled = body\.isEnabled;/);
+  assert.match(item, /if \(body\.isActive === false && \(existing\.isDefaultWalkIn \|\| existing\.isDefaultWholesale\)\)/);
+  assert.match(item, /系统默认零售客户\/批发客户不能停用或删除/);
+  // v2.1.25（N3）：PATCH 改 isActive（软删除标记）必须具备 customers.delete 权限并通过与 DELETE 相同的校验
+  assert.match(item, /if \(typeof body\.isActive === 'boolean' && body\.isActive !== existing\.isActive\) \{\s*const deletePermissionError = requirePermission\(auth\.user, 'customers\.delete'\);/);
+  assert.match(item, /customerSoftDeleteBlockReason\(existing\)/);
 });
 
 test('开单 cannot pick disabled customers: web editor + mobile pickers use the default (enabled-only) list; server rejects', () => {

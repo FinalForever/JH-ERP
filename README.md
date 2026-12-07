@@ -1,5 +1,28 @@
-# 嘉恒进销存 v2.1.23 · 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
+# 嘉恒进销存 v2.1.25 · 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
 专为批发货品与赊销挂账业务优化的自托管中文进销存系统，界面风格与操作逻辑深度对标主流桌面端进销存，纯净无商城、无云店、无门店收银、无应用中心、无 AI 功能，无重型 ERP 审批流与 BOM。
+
+## v2.1.25 安全修复与部署修正（服务端 / 电脑版 / Windows 客户端 / iOS App / Android App 统一 v2.1.25）
+
+- **PDF 导出防滥用（N1）**：单据 HTML 净化改为纯 JS 实现并放进独立 worker 线程（默认 5 秒超时返回 422）；请求体默认上限 5MB（413）；预扫描元素数（6 万）与嵌套深度（256 层，超出返回 400）；渲染并发闸门默认同时 2 个、排队 8 个、每用户 2 个（超出 429）。深层嵌套、超大正文、并发洪泛都不再拖慢整站（健康检查延迟保持在 0.1 秒内）。
+- **全新安装一次成功（N2）**：数据库容器用 `database/db-entrypoint.sh` 以 root 按固定权限复制角色脚本，不再受解压后文件权限影响；角色 SQL 移到 `database/roles/`，只执行一次。
+- **客户 / 商品软删除（N3、N11）**：`PATCH isActive` 与 `DELETE` 同权限（`customers.delete` / `products.delete`）、同校验（默认客户、未结清欠款）；`isActive` / `isEnabled` 非布尔值返回 400。
+- **JWT_SECRET（N4、N5）**：入口在同步数据库前校验，不合规直接退出码 1 并以 `[ERP][FATAL]` 说明原因（含 `DATA_ENCRYPTION_KEY` 为空时的迁移顺序提示）；拒绝占位词、低熵与重复 / 顺序串；app 增加 Compose 健康检查。
+- **超管并发初始化（N6）**：改用 `pg_try_advisory_xact_lock`，并发请求返回 409，不再 500。
+- **恢复后自动授权（N7）**：`restore.sh` 恢复数据库后自动重跑角色授权，恢复完成即可启动 app。
+- **CSS 净化（N8）**：拒绝 `image-set()`、`-webkit-image-set()`、`cross-fade()`、`element()` 等资源函数。
+- **代理告警（MEDIUM-2）**：收到转发头但未配置 `PROXY_SHARED_SECRET` 时每 10 分钟输出 `[ERP][WARN]`。
+- **客户导入（I5，本版真机验收中发现）**：把客户导出表原样导入时，末尾「合计」行不再被当成新客户（以前会多出一个带全部欠款合计的假客户，欠款总额翻倍）。
+- **其他**：删除未同步的 pnpm 锁文件（只用 `npm ci`）；补回 `prisma/seed.ts`；PDF 内嵌图片只替换 `<img src>`。
+- **升级必读**：见 INSTALL.md「v2.1.25 升级前必读」——尤其是从 v2.1.23 及更早升级、`DATA_ENCRYPTION_KEY` 为空且 `JWT_SECRET` 为弱值时，必须先把旧 `JWT_SECRET` 原样写入 `DATA_ENCRYPTION_KEY` 再换新 `JWT_SECRET`。无数据库表结构变更，App 最低兼容版本仍为 2.1.15。
+
+## v2.1.24 安全修复（服务端 / 电脑版 / Windows 客户端 / iOS App / Android App 统一 v2.1.24）
+
+- **PDF 导出净化**：改用 HTML5 解析与标签/属性白名单，阻断畸形标签拼接绕过；保留合法打印结构与受限本地图片，禁止脚本、事件属性、危险 URL 与活动内容。
+- **默认客户保护**：服务器拒绝通过客户 PATCH 将默认零售 / 批发客户设为停用，避免绕过界面禁用状态。
+- **JWT 密钥**：生产启动要求唯一随机 `JWT_SECRET` 至少 32 字符，并拒绝已知示例占位值；新部署请用 `openssl rand -hex 32` 生成。有效强随机密钥不必因升级而轮换；更换会使旧会话失效。若旧部署的 `DATA_ENCRYPTION_KEY` 留空、敏感字段加密由旧 `JWT_SECRET` 派生，轮换前必须先把旧 `JWT_SECRET` 原样固定为 `DATA_ENCRYPTION_KEY`，否则数据库密钥绑定会拒绝启动；该做法只保留旧密文可读性，不替代后续审计的数据重加密迁移。
+- **可信代理来源**：仅在已认证代理转发时读取 `X-Forwarded-For` 最右侧地址；不再信任 `X-Real-IP`。代理需剥除用户自带的转发头并正确设置/追加可信来源链。
+- **部署与兼容**：执行 `docker compose up -d --build`；无数据库 schema 变更，App 最低兼容版本仍为 2.1.15。首次部署请填写随机 `JWT_SECRET`；`.env.example` 中两个密钥项均留空，避免复制固定示例密钥。
+- **未据报告描述直接改动的事项**：首次平台超管初始化竞争、PostgreSQL 角色权限范围及只读根文件系统等，需要结合部署架构和可复现证据进一步确认，未作猜测性修改。
 
 ## v2.1.23 更新（服务端 / 电脑版 / Windows 客户端 / iOS App / Android App 统一 v2.1.23）
 
@@ -152,7 +175,7 @@
    ```bash
    cd /srv/JH-ERP
    cp .env.example .env
-   # 编辑 .env，务必修改 POSTGRES_PASSWORD、JWT_SECRET、BACKUP_ENCRYPTION_KEY、BACKUP_ALERT_SECRET
+   # 编辑 .env，务必生成独立的 POSTGRES、ERP_RUNTIME、ERP_MIGRATOR 密码，以及 JWT、备份密钥
    ```
 3. （可选）配置 S3 或 WebDAV 异地加密备份：
    ```bash
@@ -164,7 +187,7 @@
    mkdir -p uploads data/pg18 backups tenant-backups geoip
    docker compose up -d --build
    ```
-5. 首次启动只同步数据库结构，**不会自动播种业务账号、初始密码或演示数据**。首次初始化超级管理员请按登录页/安装文档的引导完成；业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。此前 v2.1.x 的数据库兼容链见 `INSTALL.md`；1.x 数据目录仍不支持原地升级或迁移。
+5. Compose 会先运行一次性 `db-roles` 服务配置 runtime/migrator 账号，再启动 app 同步数据库结构；**不会自动播种业务账号、初始密码或演示数据**。现有数据库首次升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使角色迁移停止。首次初始化超级管理员请按登录页/安装文档的引导完成；业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。此前 v2.1.x 的数据库兼容链见 `INSTALL.md`；1.x 数据目录仍不支持原地升级或迁移。
 6. **公网 HTTPS（v1.37）**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。公网请按 `INSTALL.md` 第六节配置受信任的 HTTPS 反向代理及 `PROXY_SHARED_SECRET`；证书应放在实际终止 TLS 的服务器上。局域网 HTTP 访问时，来源网段须在 `.env` 的 `HTTP_ALLOWED_CIDRS` 白名单内；`COOKIE_SECURE` 保持默认 `auto` 即可，内网和公网都能正常登录。首次登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
 
 ## 备份验证与一键恢复

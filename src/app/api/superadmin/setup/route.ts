@@ -15,6 +15,7 @@ import {
   verifyTotpCode,
 } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
+import { isBootstrapContention } from '@/lib/superadmin-bootstrap';
 
 /**
  * 独立平台超级管理员一次性首次引导初始化接口：
@@ -95,28 +96,36 @@ export async function POST(req: NextRequest) {
 
   const passwordHash = await bcrypt.hash(password, 12);
 
-  // 确保平台注册开关默认关闭
-  await publicPrisma.platformSetting.upsert({
-    where: { id: 1 },
-    update: {},
-    create: { id: 1, allowPublicRegistration: false, registrationInviteCode: '' },
-  });
-
   // Transaction-scoped advisory lock makes the one-time bootstrap atomic across workers.
   let created;
   try {
     created = await publicPrisma.$transaction(async (tx) => {
       // The PostgreSQL lock function returns void; expose a boolean so Prisma can deserialize the result.
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(7812345601) IS NULL AS locked`;
+      // v2.1.25（N6）：改用 try-lock。并发初始化时只有拿到锁的请求继续，其余立即返回 409，
+      // 不再排队等锁直到 Prisma 交互式事务超时（P2028 → 500）。
+      const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(7812345601) AS locked`;
+      if (!lock?.locked) throw new Error('BOOTSTRAP_IN_PROGRESS');
       const count = await tx.platformAdmin.count();
       if (count > 0) throw new Error('BOOTSTRAP_ALREADY_DONE');
+      // Keep this first-deployment default under the same lock to avoid concurrent upsert races.
+      await tx.platformSetting.upsert({
+        where: { id: 1 },
+        update: {},
+        create: { id: 1, allowPublicRegistration: false, registrationInviteCode: '' },
+      });
       return tx.platformAdmin.create({
         data: { username, passwordHash, name, isActive: true, totpEnabled: finalTotpEnabled, totpSecret: finalTotpSecret, sessionVersion: 0 },
       });
-    }, { isolationLevel: 'Serializable' });
+    }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 15_000 });
   } catch (error) {
     if (error instanceof Error && error.message === 'BOOTSTRAP_ALREADY_DONE') {
       return NextResponse.json({ error: '平台超级管理员已完成初始化，禁止重复创建' }, { status: 403 });
+    }
+    if (isBootstrapContention(error)) {
+      return NextResponse.json(
+        { error: '另一个超级管理员初始化请求正在处理，请稍后刷新页面查看结果' },
+        { status: 409, headers: { 'Retry-After': '3' } },
+      );
     }
     throw error;
   }

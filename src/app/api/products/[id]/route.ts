@@ -69,6 +69,14 @@ export async function PATCH(
     if (!existing) {
       return NextResponse.json({ error: '商品不存在' }, { status: 404 });
     }
+    // v2.1.25（同 N3）：isActive 是商品软删除标记，PATCH 改它必须与 DELETE 一样具备 products.delete 权限；类型错误返回 400
+    if (body.isActive !== undefined && typeof body.isActive !== 'boolean') {
+      return NextResponse.json({ error: 'isActive 必须是布尔值 true 或 false' }, { status: 400 });
+    }
+    if (typeof body.isActive === 'boolean' && body.isActive !== existing.isActive) {
+      const deletePermissionError = requirePermission(auth.user, 'products.delete');
+      if (deletePermissionError) return deletePermissionError;
+    }
 
     const nextBarcode =
       body.barcode !== undefined ? (body.barcode ? String(body.barcode).trim() : null) : undefined;
@@ -169,6 +177,8 @@ export async function PATCH(
     if (typeof body.stockAlertEnabled === 'boolean') updateData.stockAlertEnabled = body.stockAlertEnabled;
     if (typeof body.minStock === 'number' && Number.isFinite(body.minStock)) updateData.minStock = body.minStock;
     if (typeof body.isActive === 'boolean') updateData.isActive = body.isActive;
+    // 与 DELETE 一致：软删除时释放主条码，允许后续复用
+    if (body.isActive === false && existing.isActive) updateData.barcode = null;
 
     if (isAdmin) {
       if (typeof body.purchasePrice === 'number' && Number.isFinite(body.purchasePrice)) updateData.purchasePrice = body.purchasePrice;

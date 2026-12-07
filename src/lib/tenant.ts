@@ -13,6 +13,11 @@ import {
   isValidTenantSchema,
   publicPrisma,
 } from './prisma';
+import {
+  buildTenantMigratorDatabaseUrl,
+  createTenantSchemaForRuntime,
+  dropTenantSchemaAsMigrator,
+} from './prisma-migrator';
 import { PRESET_ROLES } from './permissions';
 import { resolvePrismaRuntimePaths } from './prisma-cli-path';
 import { getBuiltinDefaultTemplates } from './print-template';
@@ -151,10 +156,11 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
     throw new Error('生成独立数据库空间名失败');
   }
 
-  // 1. 创建独立 PostgreSQL Schema
-  await publicPrisma.$executeRawUnsafe(`CREATE SCHEMA IF NOT EXISTS "${schemaName}"`);
-
+  // 1. 由迁移账号创建 Schema，并为迁移后创建的对象配置运行账号默认权限。
+  let schemaCreated = false;
   try {
+    await createTenantSchemaForRuntime(schemaName);
+    schemaCreated = true;
     // 2. 将 Prisma Schema 全部表结构同步到该主账号专属 Schema 中
     const prismaPaths = resolvePrismaRuntimePaths(/*turbopackIgnore: true*/ process.cwd(), existsSync);
     if (!prismaPaths) throw new Error('Prisma CLI or schema was not found in the application directory or its parents');
@@ -166,6 +172,7 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
         env: {
           ...process.env,
           DATABASE_URL: buildTenantDatabaseUrl(schemaName),
+          DATABASE_MIGRATOR_URL: buildTenantMigratorDatabaseUrl(schemaName),
         },
         timeout: 60000,
       }
@@ -261,7 +268,18 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
   } catch (err) {
     // 若建表或初始化失败，回滚并清理残留 Schema
     await disconnectTenantPrisma(schemaName);
-    await publicPrisma.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => {});
+    let cleanupFailed = false;
+    if (schemaCreated) {
+      try {
+        await dropTenantSchemaAsMigrator(schemaName);
+      } catch (cleanupError) {
+        cleanupFailed = true;
+        console.error(`[ERP][ERROR] 租户创建失败后清理 Schema ${schemaName} 也失败：`, cleanupError);
+      }
+    }
+    if (cleanupFailed) {
+      throw new Error('租户创建失败且自动清理未完成；请检查是否残留租户 Schema。', { cause: err });
+    }
     if (err instanceof TenantInputError) throw err;
     // 唯一约束冲突（并发注册同名账号）给出可读提示，其余细节只进日志
     if (err && typeof err === 'object' && (err as { code?: string }).code === 'P2002') throw new TenantInputError('主账号或邮箱已被占用');
@@ -274,5 +292,5 @@ export async function dropTenantSchema(schemaName: string): Promise<void> {
     throw new Error('禁止删除主数据库空间');
   }
   await disconnectTenantPrisma(schemaName);
-  await publicPrisma.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+  await dropTenantSchemaAsMigrator(schemaName);
 }

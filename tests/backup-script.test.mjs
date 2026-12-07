@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
-const script = readFileSync(new URL('../backup/backup.sh', import.meta.url), 'utf8');
+const scriptPath = new URL('../backup/backup.sh', import.meta.url).pathname;
+const restoreScriptPath = new URL('../backup/restore.sh', import.meta.url).pathname;
+const script = readFileSync(scriptPath, 'utf8');
+const restoreScript = readFileSync(restoreScriptPath, 'utf8');
 
 test('备份脚本语法有效且启用严格错误处理', () => {
-  const result = spawnSync('bash', ['-n', new URL('../backup/backup.sh', import.meta.url).pathname], { encoding: 'utf8' });
+  const result = spawnSync('bash', ['-n', scriptPath], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(script, /^set -Eeuo pipefail/m);
   assert.match(script, /trap on_error ERR/);
@@ -55,4 +60,65 @@ test('低磁盘预警使用可配置 df 阈值并且告警失败不会中断备�
   assert.match(script, /if ! send_backup_alert_body "\$body"; then[\s\S]*?低磁盘告警未送达[\s\S]*?fi/);
   assert.match(script, /check_backup_disk_space\nMAC_KEY=/);
   assert.match(script, /return 0\b/);
+});
+
+test('恢复脚本语法有效且附件解包预检先于数据库恢复', () => {
+  const syntax = spawnSync('bash', ['-n', restoreScriptPath], { encoding: 'utf8' });
+  assert.equal(syntax.status, 0, syntax.stderr);
+  assert.match(restoreScript, /^set -euo pipefail/m);
+  const attachmentPreflight = restoreScript.indexOf('tar -C "$UPLOADS_STAGE"');
+  const databaseRestore = restoreScript.indexOf('psql --no-psqlrc -X -v ON_ERROR_STOP=1 --single-transaction');
+  assert.ok(attachmentPreflight > 0 && databaseRestore > attachmentPreflight);
+  assert.match(restoreScript, /附件备份解密或解包失败；数据库尚未修改/);
+  assert.match(restoreScript, /DB_RESTORED=1/);
+});
+
+test('无效附件归档在恢复数据库前失败，临时附件暂存被清理', () => {
+  const root = mkdtempSync(join(tmpdir(), 'jh-erp-restore-test-'));
+  try {
+    const bin = join(root, 'bin');
+    const backups = join(root, 'backups');
+    const uploads = join(root, 'uploads');
+    mkdirSync(bin);
+    mkdirSync(backups);
+    mkdirSync(uploads);
+    const dbBackup = join(backups, 'test.sql.gz.enc');
+    const uploadsBackup = join(backups, 'test.uploads.tar.gz.enc');
+    const mac = `${'0'.repeat(64)}\n`;
+    writeFileSync(dbBackup, 'synthetic-db-ciphertext');
+    writeFileSync(`${dbBackup}.mac`, mac);
+    writeFileSync(uploadsBackup, 'synthetic-uploads-ciphertext');
+    writeFileSync(`${uploadsBackup}.mac`, mac);
+
+    const restoreMarker = join(root, 'database-restore-attempted');
+    const tarMarker = join(root, 'tar-validation-called');
+    const writeStub = (name, body) => {
+      const file = join(bin, name);
+      writeFileSync(file, `#!/bin/sh\n${body}\n`);
+      chmodSync(file, 0o755);
+    };
+    writeStub('openssl', `if [ "\${1:-}" = "dgst" ]; then printf '%s\\n' 'SHA2-256(fake)= ${'0'.repeat(64)}'; exit 0; fi\nif [ "\${1:-}" = "enc" ]; then printf 'not a valid gzip stream'; exit 0; fi\nexit 2`);
+    writeStub('tar', 'printf called > "$RESTORE_TEST_TAR_MARKER"\ncat >/dev/null\nexit 2');
+    writeStub('psql', `for arg in "$@"; do\n  if [ "$arg" = "--single-transaction" ]; then printf called > "$RESTORE_TEST_DB_MARKER"; cat >/dev/null; exit 0; fi\ndone\nprintf '0\\n'`);
+
+    const result = spawnSync('bash', [restoreScriptPath, dbBackup, uploads], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        BACKUP_ENCRYPTION_KEY: 'synthetic-test-key',
+        PGDATABASE: 'synthetic_test_db',
+        RESTORE_TEST_DB_MARKER: restoreMarker,
+        RESTORE_TEST_TAR_MARKER: tarMarker,
+      },
+    });
+
+    assert.notEqual(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(`${result.stdout}\n${result.stderr}`, /附件备份解密或解包失败；数据库尚未修改/);
+    assert.equal(existsSync(tarMarker), true, '附件解包预检应已运行');
+    assert.equal(existsSync(restoreMarker), false, '数据库恢复命令不得运行');
+    assert.deepEqual(readdirSync(uploads), [], '失败后清理临时附件暂存');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

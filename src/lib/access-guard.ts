@@ -6,8 +6,8 @@
  *  2. 其余请求都是明文 http，只有 TCP 来源 IP 命中 HTTP_ALLOWED_CIDRS 白名单才放行；
  *  3. 白名单外的明文 http 一律拒绝（不止登录，整个站点），提示改用 HTTPS。
  *
- * 来源 IP 取自 scripts/peer-stamp.cjs 在 Node HTTP 层写入的 x-jh-peer（取 socket.remoteAddress，并先删除客户端自带的同名头），
- * 不信任任何客户端可伪造的 X-Forwarded-For / X-Real-IP。
+ * 来源 IP 取自 scripts/peer-stamp.cjs 在 Node HTTP 层写入的 x-jh-peer（取 socket.remoteAddress，并先删除客户端自带的同名头）；
+ * 仅在共享密钥认证的代理模式下，采纳代理链 X-Forwarded-For 最右侧地址；不采纳 X-Real-IP 或未认证代理头。
  */
 
 export const PEER_HEADER = 'x-jh-peer';
@@ -143,8 +143,6 @@ function cachedCidrs(raw: string | undefined): Cidr[] {
 }
 
 function lastForwardedIp(h: Headers): string {
-  const realIp = normalizeIp(h.get('x-real-ip'));
-  if (realIp && /^[0-9a-f:.]+$/i.test(realIp)) return realIp;
   const xff = normalizeIp(h.get('x-forwarded-for')?.split(',').at(-1));
   if (xff && /^[0-9a-f:.]+$/i.test(xff)) return xff;
   return '';
@@ -160,8 +158,9 @@ export function evaluateAccess(h: Headers, env: AccessEnv): AccessDecision {
     return { allowed: true, https: true, peer, clientIp: lastForwardedIp(h) || 'untrusted-peer', reason: 'proxy-https' };
   }
 
-  const legacyIp = env.TRUST_PROXY_HEADERS === 'true' ? lastForwardedIp(h) : '';
-  const clientIp = legacyIp || peer || 'untrusted-peer';
+  // TRUST_PROXY_HEADERS is retained in the environment shape for old Compose files, but it cannot
+  // authenticate a proxy. Never use its unsigned X-Forwarded-For value for rate limits or lockouts.
+  const clientIp = peer || 'untrusted-peer';
 
   if ((env.HTTP_ACCESS_GUARD || '').toLowerCase() === 'off') {
     return { allowed: true, https: false, peer, clientIp, reason: 'guard-off' };
@@ -175,6 +174,25 @@ export function evaluateAccess(h: Headers, env: AccessEnv): AccessDecision {
     return { allowed: true, https: false, peer, clientIp, reason: 'allowed-cidr' };
   }
   return { allowed: false, https: false, peer, clientIp, reason: 'not-whitelisted' };
+}
+
+/**
+ * v2.1.25（MEDIUM-2）：请求带有反向代理转发头（X-Forwarded-For / Forwarded / X-Real-IP），却没有通过
+ * PROXY_SHARED_SECRET 认证时，说明应用很可能部署在代理之后但没有配置共享密钥——此时限流、登录锁定只能按
+ * 代理的 TCP 地址计数，所有经该代理的用户共用一个桶。返回给运维看的告警文本；无需告警时返回 null。
+ * 转发头本身仍然一律不被采信。
+ */
+export function sharedProxyBucketWarning(h: Headers, env: AccessEnv, decision: AccessDecision): string | null {
+  if (decision.reason === 'proxy-https') return null;
+  const forwarded = h.get('x-forwarded-for') || h.get('forwarded') || h.get('x-real-ip');
+  if (!forwarded) return null;
+  const secret = (env.PROXY_SHARED_SECRET || '').trim();
+  const cause = !secret
+    ? '未配置 PROXY_SHARED_SECRET'
+    : secret.length < 24
+      ? 'PROXY_SHARED_SECRET 少于 24 个字符（不会被采信）'
+      : '请求未携带正确的 X-JH-Proxy-Secret';
+  return `[ERP][WARN] 收到来自 ${decision.peer || '(未知)'} 的反向代理转发头，但${cause}：转发头不会被采信，经该代理的所有用户将共用同一个限流 / 登录锁定计数桶。请设置 PROXY_SHARED_SECRET 并让代理附带 X-JH-Proxy-Secret 头（见 INSTALL「公网 HTTPS 访问配置」）。`;
 }
 
 /** COOKIE_SECURE：true/false 强制；auto（默认）跟随本次请求是否为 HTTPS */

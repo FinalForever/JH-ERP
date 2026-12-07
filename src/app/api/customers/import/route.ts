@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isExportSummaryRow } from '@/lib/import-summary-row';
 import { addRangeValidation } from '@/lib/import-helpers';
 import { safeErrorMessage } from '@/lib/api-error';
 import { getCustomerSearchRows, listCustomerNames } from '@/lib/search-cache';
@@ -205,6 +206,8 @@ export async function POST(req: NextRequest) {
         paymentTerms: pick('paymentTerms'),
         remark: pick('remark'),
       };
+      // v2.1.25（I5）：跳过客户导出表末尾的「合计」汇总行，避免回灌导出表时多出一个带全部欠款合计的假客户
+      if (isExportSummaryRow(name, [values.contact, values.phone, values.address, values.paymentTerms, values.remark])) continue;
       for (const [key, [label, max]] of Object.entries(LIMITS)) {
         if (values[key].length > max) rowErrors.push(`第 ${r} 行「${label}」超过 ${max} 个字`);
       }

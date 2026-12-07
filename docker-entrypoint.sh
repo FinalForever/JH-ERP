@@ -22,30 +22,137 @@ fi
 UPLOAD_PATH="${UPLOAD_DIR:-/app/uploads}"
 if ! ( mkdir -p "$UPLOAD_PATH" && touch "$UPLOAD_PATH/.write-test" && rm -f "$UPLOAD_PATH/.write-test" ) 2>/dev/null; then
   echo "[ERP][ERROR] 附件目录 ${UPLOAD_PATH} 不可写：图片、印章、PDF 附件都无法上传。请在宿主机执行：chown -R 1001:1001 ./uploads"
+  exit 1
 fi
 
 TENANT_BACKUP_PATH="${TENANT_BACKUP_DIR:-/app/tenant-backups}"
 if ! ( mkdir -p "$TENANT_BACKUP_PATH" && touch "$TENANT_BACKUP_PATH/.write-test" && rm -f "$TENANT_BACKUP_PATH/.write-test" ) 2>/dev/null; then
   echo "[ERP][ERROR] 账套备份目录 ${TENANT_BACKUP_PATH} 不可写：账套定时备份、初始化前自动备份都会失败（初始化会被拒绝）。请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
+  exit 1
 fi
 
-# Compose 传入原始凭证，由 URL API 负责编码 userinfo，避免特殊字符破坏 Prisma 连接串。
-# 纯 Docker 部署若已显式传 DATABASE_URL，则保留用户提供的连接字符串。
-if [ -z "${DATABASE_URL:-}" ]; then
-  : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 必须设置，或显式提供 DATABASE_URL}"
-  DATABASE_URL="$(node - <<'NODE'
+# v2.1.25（N4/N5）：生产环境在任何数据库操作之前校验 JWT_SECRET；不合规直接以 1 退出（容器显示 Exited(1)），
+# 不再出现“进程在跑、所有请求 500”。规则与应用内 src/lib/jwt-secret-config.ts 一致。
+if [ "${NODE_ENV:-production}" = "production" ]; then
+  if ! node ./check-jwt-secret.mjs; then
+    exit 1
+  fi
+fi
+
+# v2.1.25（MEDIUM-2）：未配置 PROXY_SHARED_SECRET 时，限流 / 登录锁定只能按 TCP 上一跳计数。
+# 若前面还有反向代理（或仍设置了已弃用的 TRUST_PROXY_HEADERS），所有用户会共用代理的 IP 桶，给出明显警告。
+case "$(printf '%s' "${TRUST_PROXY_HEADERS:-false}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on)
+    if [ -z "${PROXY_SHARED_SECRET:-}" ]; then
+      echo '[ERP][WARN] ================================================================'
+      echo '[ERP][WARN] 设置了 TRUST_PROXY_HEADERS 但未配置 PROXY_SHARED_SECRET：该开关已弃用且被忽略，'
+      echo '[ERP][WARN] X-Forwarded-For 不会被采信。若应用前面有反向代理 / frpc，所有用户的登录限流与锁定'
+      echo '[ERP][WARN] 会共用代理的同一个 IP 计数桶（一个人输错密码可能把所有人锁在外面）。'
+      echo '[ERP][WARN] 请在 .env 设置 PROXY_SHARED_SECRET（openssl rand -hex 24），并让代理附带 X-JH-Proxy-Secret 头。'
+      echo '[ERP][WARN] ================================================================'
+    fi
+    ;;
+esac
+if [ -n "${PROXY_SHARED_SECRET:-}" ] && [ "${#PROXY_SHARED_SECRET}" -lt 24 ]; then
+  echo '[ERP][WARN] PROXY_SHARED_SECRET 少于 24 个字符，应用不会采信它；经代理的请求将共用代理 IP 的限流计数桶。'
+fi
+
+# Prefer distinct runtime and migrator credentials; URL objects encode userinfo without placing secrets in arguments or logs.
+make_database_url() {
+  DB_URL_USER="$1" DB_URL_PASSWORD="$2" DB_URL_HOST="${POSTGRES_HOST:-db}" \
+  DB_URL_PORT="${POSTGRES_PORT:-5432}" DB_URL_NAME="${POSTGRES_DB:-jh_erp}" node - <<'NODE'
 const url = new URL('postgresql://localhost:5432/jh_erp');
-url.username = process.env.POSTGRES_USER || 'erp_user';
-url.password = process.env.POSTGRES_PASSWORD || '';
-url.hostname = process.env.POSTGRES_HOST || 'db';
-url.port = process.env.POSTGRES_PORT || '5432';
-url.pathname = `/${process.env.POSTGRES_DB || 'jh_erp'}`;
+url.username = process.env.DB_URL_USER || '';
+url.password = process.env.DB_URL_PASSWORD || '';
+url.hostname = process.env.DB_URL_HOST || 'db';
+url.port = process.env.DB_URL_PORT || '5432';
+url.pathname = `/${process.env.DB_URL_NAME || 'jh_erp'}`;
 url.searchParams.set('schema', 'public');
 process.stdout.write(url.toString());
 NODE
-)"
-  export DATABASE_URL
+}
+
+database_url_user() {
+  DATABASE_URL_TO_CHECK="$1" node - <<'NODE'
+try {
+  const url = new URL(process.env.DATABASE_URL_TO_CHECK || '');
+  if (url.protocol !== 'postgresql:' && url.protocol !== 'postgres:') process.exit(2);
+  process.stdout.write(decodeURIComponent(url.username));
+} catch {
+  process.exit(2);
+}
+NODE
+}
+
+validate_database_url_user() {
+  expected_user="$1"
+  connection_url="$2"
+  variable_name="$3"
+  actual_user="$(database_url_user "$connection_url")" || {
+    echo "[ERP][ERROR] ${variable_name} 必须是有效的 PostgreSQL 连接 URL；凭据已隐藏。" >&2
+    return 1
+  }
+  if [ "$actual_user" != "$expected_user" ]; then
+    echo "[ERP][ERROR] ${variable_name} 的用户名必须与 ${variable_name} 对应的数据库角色配置一致；连接凭据已隐藏。" >&2
+    return 1
+  fi
+}
+
+database_url_target_is_expected() {
+  DATABASE_URL_TO_CHECK="$1" \
+  EXPECTED_DB_HOST="${POSTGRES_HOST:-db}" \
+  EXPECTED_DB_PORT="${POSTGRES_PORT:-5432}" \
+  EXPECTED_DB_NAME="${POSTGRES_DB:-jh_erp}" node - <<'NODE'
+try {
+  const url = new URL(process.env.DATABASE_URL_TO_CHECK || '');
+  const expectedHost = (process.env.EXPECTED_DB_HOST || 'db').toLowerCase();
+  const expectedPort = process.env.EXPECTED_DB_PORT || '5432';
+  const expectedDatabase = process.env.EXPECTED_DB_NAME || 'jh_erp';
+  const actualDatabase = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+  if (!['postgresql:', 'postgres:'].includes(url.protocol)
+      || url.hostname.toLowerCase() !== expectedHost
+      || (url.port || '5432') !== expectedPort
+      || actualDatabase !== expectedDatabase) process.exit(2);
+} catch {
+  process.exit(2);
+}
+NODE
+}
+
+ROLE_CONFIGURED="${ERP_RUNTIME_USER:-}${ERP_RUNTIME_PASSWORD:-}${ERP_MIGRATOR_USER:-}${ERP_MIGRATOR_PASSWORD:-}"
+if [ -n "$ROLE_CONFIGURED" ]; then
+  : "${ERP_RUNTIME_USER:?ERP_RUNTIME_USER 必须设置}"
+  : "${ERP_RUNTIME_PASSWORD:?ERP_RUNTIME_PASSWORD 必须设置}"
+  : "${ERP_MIGRATOR_USER:?ERP_MIGRATOR_USER 必须设置}"
+  : "${ERP_MIGRATOR_PASSWORD:?ERP_MIGRATOR_PASSWORD 必须设置}"
+  if [ -z "${DATABASE_URL:-}" ]; then
+    DATABASE_URL="$(make_database_url "$ERP_RUNTIME_USER" "$ERP_RUNTIME_PASSWORD")"
+  fi
+  if [ -z "${DATABASE_MIGRATOR_URL:-}" ]; then
+    DATABASE_MIGRATOR_URL="$(make_database_url "$ERP_MIGRATOR_USER" "$ERP_MIGRATOR_PASSWORD")"
+  fi
+  validate_database_url_user "$ERP_RUNTIME_USER" "$DATABASE_URL" 'DATABASE_URL'
+  validate_database_url_user "$ERP_MIGRATOR_USER" "$DATABASE_MIGRATOR_URL" 'DATABASE_MIGRATOR_URL'
+else
+  # Backward-compatible single-URL mode for non-Compose installations; Compose requires separate credentials.
+  if [ -z "${DATABASE_URL:-}" ]; then
+    : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 必须设置，或显式提供 DATABASE_URL}"
+    DATABASE_URL="$(make_database_url "${POSTGRES_USER:-erp_user}" "$POSTGRES_PASSWORD")"
+  fi
+  if [ -z "${DATABASE_MIGRATOR_URL:-}" ]; then
+    DATABASE_MIGRATOR_URL="$DATABASE_URL"
+    echo '[ERP][WARN] 未配置迁移账号，当前使用单账号兼容模式。'
+  fi
 fi
+if ! database_url_target_is_expected "$DATABASE_URL"; then
+  echo '[ERP][ERROR] DATABASE_URL 必须指向配置的 PostgreSQL 主机、端口和数据库；连接凭据已隐藏。' >&2
+  exit 1
+fi
+if ! database_url_target_is_expected "$DATABASE_MIGRATOR_URL"; then
+  echo '[ERP][ERROR] DATABASE_MIGRATOR_URL 必须指向与 DATABASE_URL 相同的 PostgreSQL 数据库；连接凭据已隐藏。' >&2
+  exit 1
+fi
+export DATABASE_URL DATABASE_MIGRATOR_URL
 
 echo "[ERP] 等待数据库就绪并同步表结构..."
 node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts

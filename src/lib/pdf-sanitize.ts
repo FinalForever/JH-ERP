@@ -1,17 +1,95 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { sanitizeCspCssValue } from '@/lib/csp-style-sheet';
+import {
+  PDF_HTML_DEFAULT_LIMITS,
+  PdfHtmlLimitError,
+  prescanPdfHtml,
+  replaceImgUploadSources,
+  sanitizePdfHtmlDetailed,
+} from '@/lib/pdf-html-sanitizer.mjs';
+
+export { PDF_HTML_DEFAULT_LIMITS, PdfHtmlLimitError, prescanPdfHtml, replaceImgUploadSources, sanitizePdfHtmlDetailed };
+
+export type PdfHtmlLimits = {
+  maxHtmlChars: number;
+  maxElements: number;
+  maxDepth: number;
+};
+
+export type SanitizedPdfHtml = { html: string; uploadRefs: string[] };
 
 /**
- * Untrusted markup is reduced to inert document content. Export styles are supplied
- * separately and revalidated by sanitizePdfStyleSheet before receiving a nonce.
+ * Parse untrusted markup using the HTML5 parser, then build a fresh inert tree from
+ * an explicit allowlist. This avoids regex-repair bypasses where malformed input
+ * can be reassembled by a browser into active elements such as meta refresh.
+ * v2.1.25：解析前先做线性预扫描（字符数 / 元素数 / 嵌套深度），序列化为非递归实现。
+ * Export styles are supplied separately and revalidated before receiving a nonce.
  */
-export function sanitizePdfHtml(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?(<\/script\s*>|$)/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?(<\/style\s*>|$)/gi, '')
-    .replace(/<\/?(iframe|frame|frameset|object|embed|applet|link|meta|base|form|portal)\b[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\sstyle\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src|xlink:href|action|formaction|data)\s*=\s*("|')?\s*(javascript|file|vbscript):/gi, '$1=$2about:blank#');
+export function sanitizePdfHtml(html: string, limits: Partial<PdfHtmlLimits> = {}): string {
+  return (sanitizePdfHtmlDetailed(String(html || ''), limits) as SanitizedPdfHtml).html;
+}
+
+/** 超时或 worker 异常终止；路由按 422 / 500 处理。 */
+export class PdfSanitizeTimeoutError extends Error {
+  constructor(message = 'PDF HTML sanitization timed out') {
+    super(message);
+    this.name = 'PdfSanitizeTimeoutError';
+  }
+}
+
+function sanitizerWorkerPath(): string | null {
+  // 生产镜像把 src/lib/pdf-sanitize-worker.mjs 与 pdf-html-sanitizer.mjs 原样复制到 /app/src/lib；
+  // 开发 / 单测在源码根目录运行，路径相同。找不到时回退到同线程净化（仍受预扫描上限约束）。
+  const candidate = path.join(/*turbopackIgnore: true*/ process.cwd(), 'src', 'lib', 'pdf-sanitize-worker.mjs');
+  return fs.existsSync(candidate) ? candidate : null;
+}
+
+/**
+ * 在独立 worker 线程中净化，主线程只等待结果；超过 timeoutMs 立即 terminate() 并抛 PdfSanitizeTimeoutError。
+ * 超出预扫描上限抛 PdfHtmlLimitError（code: too_large / too_many_elements / too_deep）。
+ */
+export async function sanitizePdfHtmlIsolated(
+  html: string,
+  options: { timeoutMs?: number; limits?: Partial<PdfHtmlLimits>; workerPath?: string | null } = {},
+): Promise<SanitizedPdfHtml> {
+  const limits = { ...PDF_HTML_DEFAULT_LIMITS, ...(options.limits || {}) };
+  const source = String(html || '');
+  // 主线程先做 O(n) 预扫描：明显超限的输入不必启动 worker
+  prescanPdfHtml(source, limits);
+  const workerPath = options.workerPath === undefined ? sanitizerWorkerPath() : options.workerPath;
+  if (!workerPath) return sanitizePdfHtmlDetailed(source, limits) as SanitizedPdfHtml;
+  const timeoutMs = Math.max(100, Math.min(60_000, options.timeoutMs ?? 5_000));
+
+  return new Promise<SanitizedPdfHtml>((resolve, reject) => {
+    let settled = false;
+    const worker = new Worker(workerPath, {
+      workerData: { html: source, limits },
+      resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 64, stackSizeMb: 4 },
+    });
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+      void worker.terminate().catch(() => {});
+    };
+    const timer = setTimeout(() => finish(() => reject(new PdfSanitizeTimeoutError())), timeoutMs);
+    worker.once('message', (message: { ok: boolean; html?: string; uploadRefs?: string[]; code?: string; message?: string }) => {
+      finish(() => {
+        if (message && message.ok) {
+          resolve({ html: String(message.html || ''), uploadRefs: Array.isArray(message.uploadRefs) ? message.uploadRefs : [] });
+        } else if (message && (message.code === 'too_large' || message.code === 'too_many_elements' || message.code === 'too_deep')) {
+          reject(new PdfHtmlLimitError(message.code, message.message || 'PDF HTML limit exceeded'));
+        } else {
+          reject(new Error(message?.message || 'PDF HTML sanitizer failed'));
+        }
+      });
+    });
+    worker.once('error', (error) => finish(() => reject(error)));
+    worker.once('exit', (code) => finish(() => reject(new PdfSanitizeTimeoutError(`PDF HTML sanitizer worker exited (${code})`))));
+  });
 }
 
 /** Accept only generated `.jh-pdf-N` rules with CSS properties/values from the shared allowlist. */
@@ -50,10 +128,10 @@ export function sanitizePdfStyleSheet(cssText: string): string {
 
 export function buildPdfCsp(nonce: string): string {
   if (!/^[A-Za-z0-9+/]{16,128}={0,2}$/.test(nonce)) throw new Error('Invalid PDF CSP nonce');
-	  return [
-	    "default-src 'none'",
-	    "script-src 'none'",
-	    'img-src data:',
+  return [
+    "default-src 'none'",
+    "script-src 'none'",
+    'img-src data:',
     'font-src data:',
     `style-src 'nonce-${nonce}'`,
     "style-src-attr 'none'",

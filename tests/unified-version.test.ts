@@ -5,9 +5,9 @@ import { MOBILE_ANDROID_CLIENT_ID, MOBILE_APP_VERSION, MOBILE_IOS_CLIENT_ID } fr
 
 const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
-test('v2.1.20 统一版本：服务端、Windows 客户端、iOS、Android、移动端 UI 与服务端移动标识使用同一版本号', () => {
+test('v2.1.25 统一版本：服务端、Windows 客户端、iOS、Android、移动端 UI 与服务端移动标识使用同一版本号', () => {
   const version = json('package.json').version as string;
-  assert.equal(version, '2.1.23');
+  assert.equal(version, '2.1.25');
   assert.equal(json('package-lock.json').version, version);
   assert.equal(json('package-lock.json').packages[''].version, version);
   assert.equal(json('desktop/package.json').version, version, 'Windows 客户端不再使用独立的 1.2.x 版本');
@@ -21,7 +21,9 @@ test('v2.1.20 统一版本：服务端、Windows 客户端、iOS、Android、移
   const pbx = readFileSync('mobile/ios/App/App.xcodeproj/project.pbxproj', 'utf8');
   assert.deepEqual([...new Set([...pbx.matchAll(/MARKETING_VERSION = ([^;]+);/g)].map((m) => m[1]))], [version]);
   assert.deepEqual([...new Set([...pbx.matchAll(/CURRENT_PROJECT_VERSION = ([^;]+);/g)].map((m) => m[1]))], ['1']);
-  assert.match(readFileSync('mobile/android/app/build.gradle', 'utf8'), new RegExp(`versionName "${version.replace(/\./g, '\\.')}"`));
+  const androidGradle = readFileSync('mobile/android/app/build.gradle', 'utf8');
+  assert.match(androidGradle, new RegExp(`versionName "${version.replace(/\./g, '\\.') }"`));
+  assert.match(androidGradle, /versionCode\(\(project\.findProperty\('jhVersionCode'\) \?: '2012501'\) as Integer\)/);
   assert.equal(MOBILE_APP_VERSION, version);
   assert.equal(MOBILE_IOS_CLIENT_ID, `jh-mobile-ios/${version}`);
   assert.equal(MOBILE_ANDROID_CLIENT_ID, `jh-mobile-android/${version}`);

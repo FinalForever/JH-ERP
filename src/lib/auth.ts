@@ -16,6 +16,7 @@ import {
   signSystemInitAccessToken,
   verifySystemInitAccessToken,
 } from './system-init-access';
+import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from './jwt-secret-config';
 
 export const SESSION_COOKIE_NAME = 'erp_session';
 export const ELEVATED_COOKIE_NAME = 'erp_elevated';
@@ -63,13 +64,13 @@ export interface SessionUser {
 
 function getJwtSecret(): Uint8Array {
   const secret = process.env.JWT_SECRET;
-  if (!secret || secret.length < 16) {
+  if (!isConfiguredJwtSecret(secret)) {
     if (process.env.NODE_ENV === 'production') {
-      throw new Error('JWT_SECRET 环境变量未正确配置（至少 16 位）');
+      throw new Error('JWT_SECRET must be a unique random secret of at least 32 characters; example placeholders are not accepted');
     }
-    return new TextEncoder().encode('dev-only-insecure-secret-change-me');
+    return new TextEncoder().encode(DEVELOPMENT_JWT_SECRET);
   }
-  return new TextEncoder().encode(secret);
+  return new TextEncoder().encode(secret.trim());
 }
 
 export async function signSessionToken(payload: SessionUser): Promise<string> {

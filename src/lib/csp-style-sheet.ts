@@ -29,6 +29,12 @@ const UNITLESS_PROPERTIES = new Set([
 
 const SAFE_CSS_VALUE = /^[\p{L}\p{N}\s"'#(),.%/+_-]+$/u;
 const FORBIDDEN_CSS_FUNCTION = /\b(?:url|expression|javascript|var|env)\s*\(/i;
+// v2.1.25（N8）：能引用外部 / 本地资源的图像函数一律拒绝（image-set、-webkit-image-set、cross-fade、
+// -webkit-cross-fade、element、-moz-element、image、paint、src、attr 等）。值白名单不含冒号，data: 也无法写入，
+// 因此背景图实际只剩渐变；不再依赖 PDF 文档 CSP 作为唯一屏障。
+const FORBIDDEN_IMAGE_FUNCTION = /(?:^|[^a-z0-9_-])(?:-webkit-|-moz-|-o-|-ms-)?(?:image-set|cross-fade|element|image|paint|src|attr|canvas)\s*\(/i;
+// 背景图 / 光标里不允许出现引号字符串（字符串形式的图片引用只可能指向资源）
+const QUOTE_FORBIDDEN_PROPERTIES = new Set(['background-image', 'cursor']);
 
 type StyleValue = string | number | undefined | null;
 
@@ -43,6 +49,8 @@ export function sanitizeCspCssValue(property: string, value: string): string | n
     return null;
   }
   if (!SAFE_CSS_VALUE.test(normalizedValue) || FORBIDDEN_CSS_FUNCTION.test(normalizedValue)) return null;
+  if (FORBIDDEN_IMAGE_FUNCTION.test(normalizedValue)) return null;
+  if (QUOTE_FORBIDDEN_PROPERTIES.has(normalizedProperty) && /["']/.test(normalizedValue)) return null;
   return normalizedValue;
 }
 

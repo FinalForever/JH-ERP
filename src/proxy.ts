@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { jwtVerify } from 'jose';
-import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER } from '@/lib/access-guard';
+import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER, sharedProxyBucketWarning } from '@/lib/access-guard';
+import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from '@/lib/jwt-secret-config';
 import { buildContentSecurityPolicy, createCspNonce } from '@/lib/csp-policy';
+import { declaredLengthExceeds, pdfExportMaxBodyBytes } from '@/lib/request-body-limit';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed } from '@/lib/csrf';
 import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimiter, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
@@ -32,6 +34,18 @@ function logRejected(peer: string, reason: string) {
   console.warn(`[ERP][ACCESS] 拒绝明文 http 访问：来源 ${peer || '(未知)'}，原因 ${reason}。如为内网/组网设备，请把其网段加入 HTTP_ALLOWED_CIDRS；公网请走 HTTPS。`);
 }
 
+// v2.1.25（MEDIUM-2）：经代理却未配置 / 未通过共享密钥时，每 10 分钟最多告警一次（按来源地址）
+const sharedProxyWarnAt = new Map<string, number>();
+function warnSharedProxyBucket(headers: Headers, access: ReturnType<typeof evaluateAccess>) {
+  const message = sharedProxyBucketWarning(headers, process.env, access);
+  if (!message) return;
+  const now = Date.now();
+  if ((sharedProxyWarnAt.get(access.peer) || 0) > now - 600_000) return;
+  if (sharedProxyWarnAt.size > 100) sharedProxyWarnAt.clear();
+  sharedProxyWarnAt.set(access.peer, now);
+  console.warn(message);
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const mobileClient = trustedMobileClient(request.headers);
@@ -56,6 +70,7 @@ export async function proxy(request: NextRequest) {
 
   // v1.37：来源守卫。经 frpc 终止 TLS 并带共享密钥的请求视为 HTTPS；其余明文 http 仅放行 HTTP_ALLOWED_CIDRS 白名单网段
   const access = evaluateAccess(request.headers, process.env);
+  warnSharedProxyBucket(request.headers, access);
   let validBackupAlertSignature = false;
   if (pathname === '/api/internal/backup-alert' && request.method === 'POST') {
     const declaredLength = Number(request.headers.get('content-length'));
@@ -126,6 +141,12 @@ export async function proxy(request: NextRequest) {
     }
   }
 
+  // v2.1.25（N1）：PDF 导出接口单独的请求体上限。全站 proxyClientMaxBodySize 为 210MB（IP 库上传需要），
+  // 这里按 Content-Length 在读取正文前快速拒绝；分块传输等未声明长度的请求由路由流式读取时同样限制。
+  if (pathname === '/api/export/pdf' && request.method === 'POST' && declaredLengthExceeds(request.headers, pdfExportMaxBodyBytes())) {
+    return withCsp(NextResponse.json({ error: '导出内容过大，请减少单次导出的页数或图片' }, { status: 413, headers: { 'Cache-Control': 'no-store', Connection: 'close' } }));
+  }
+
   // 2. 速率限制：认证/注册/超管初始化接口每 IP 每分钟 20 次（此处为进程内快速拒绝，全局额度在路由里用数据库共享计数）；
   //    普通 API 每会话（未登录按 IP）每分钟 600 次，进程内计数（多 worker 时按进程数放大，见 src/lib/rate-limit-memory.ts）
   if (pathname.startsWith('/api/')) {
@@ -165,10 +186,10 @@ export async function proxy(request: NextRequest) {
   }
 
   try {
-    // v1.37：生产环境缺少 JWT_SECRET 时不再回退到公开的开发密钥（否则中间件会放行伪造令牌）
+    // v2.1.24：生产环境拒绝短密钥与示例占位值，不回退到公开开发密钥
     const configured = process.env.JWT_SECRET;
-    if ((!configured || configured.length < 16) && process.env.NODE_ENV === 'production') throw new Error('JWT_SECRET missing');
-    const secret = configured && configured.length >= 16 ? configured : 'dev-only-insecure-secret-change-me';
+    if (!isConfiguredJwtSecret(configured) && process.env.NODE_ENV === 'production') throw new Error('JWT_SECRET invalid');
+    const secret = isConfiguredJwtSecret(configured) ? configured.trim() : DEVELOPMENT_JWT_SECRET;
     const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
     const isSuperAdminApiRoute =
       pathname.startsWith('/api/superadmin/') ||
