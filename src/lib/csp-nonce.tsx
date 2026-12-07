@@ -5,13 +5,18 @@ import { CspStyleSheetBuilder } from '@/lib/csp-style-sheet';
 
 class CspStyleRegistry {
   private readonly builder = new CspStyleSheetBuilder();
+  private readonly registeredClasses = new Set<string>();
   private cssText = '';
   private readonly listeners = new Set<() => void>();
   private notificationPending = false;
 
   register(style: CSSProperties | null | undefined): string {
     const className = this.builder.className(style);
-    this.cssText = this.builder.toCss();
+    // 大单有数万次重复样式注册；只有出现新规则时才重建样式表。
+    if (className && !this.registeredClasses.has(className)) {
+      this.registeredClasses.add(className);
+      this.cssText = this.builder.toCss();
+    }
     return className;
   }
 

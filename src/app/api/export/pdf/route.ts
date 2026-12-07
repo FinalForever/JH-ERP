@@ -1,10 +1,9 @@
 import { enterTenantSchema } from '@/lib/prisma';
-import { execFile } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { promisify } from 'util';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, type SessionUser } from '@/lib/auth';
 import { isSafeUploadFilename, readUploadedFile } from '@/lib/upload';
@@ -18,12 +17,10 @@ import {
   sanitizePdfHtmlIsolated,
   sanitizePdfStyleSheet,
 } from '@/lib/pdf-sanitize';
-import { getPdfRenderLimiter, PdfRenderBusyError } from '@/lib/pdf-render-limiter';
+import { getPdfRenderScheduler, PdfRenderAbortedError, PdfRenderBusyError, type PdfRenderLease } from '@/lib/pdf-render-limiter';
 import { pdfExportMaxBodyBytes, readBodyTextWithLimit, RequestBodyTooLargeError } from '@/lib/request-body-limit';
 import { createCspNonce } from '@/lib/csp-policy';
 import { PRINT_BUNDLED_FONT_STACK, PRINT_CRISP_CSS, PRINT_LAYOUT_CSS, pdfPageCss, printBundledFontFaceCss, printSheetSizeCss } from '@/lib/print-layout';
-
-const execFileAsync = promisify(execFile);
 
 // v2.1.21：内置打印字体以 data: URL 内联（PDF 文档 CSP 只允许 font-src data:），服务器进程内缓存
 let bundledFontCssCache: string | null = null;
@@ -65,18 +62,20 @@ async function findChromiumBin(): Promise<string | null> {
  * v2.1.25：只替换净化后真实 <img> 标签的 src 属性；正文文字与 alt/title 中出现的同样路径保持原样（修复旧 I1）。
  * 每个文件先做文件名与按会话 schema 的读取授权检查（v2.1.24 起）。
  */
-async function inlineLocalUploadImages(html: string, uploadRefs: string[], user: SessionUser, tenantSchema: string): Promise<string> {
+async function inlineLocalUploadImages(html: string, uploadRefs: string[], user: SessionUser, tenantSchema: string, signal: AbortSignal): Promise<string> {
   if (uploadRefs.length === 0) return html;
   const replacements = new Map<string, string>();
   for (const fname of Array.from(new Set(uploadRefs))) {
+    if (signal.aborted) throw new PdfRenderAbortedError();
     if (!isSafeUploadFilename(fname)) continue;
-    if (!(await canReadUploadedFile(user, tenantSchema, fname))) continue;
+    if (!(await awaitWithAbort(canReadUploadedFile(user, tenantSchema, fname), signal))) continue;
     try {
-      const buf = await readUploadedFile(fname, tenantSchema);
+      const buf = await awaitWithAbort(readUploadedFile(fname, tenantSchema), signal);
       const ext = fname.split('.').pop()?.toLowerCase();
       const mime = ext === 'jpg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
       replacements.set(fname, `data:${mime};base64,${buf.toString('base64')}`);
     } catch {
+      if (signal.aborted) throw new PdfRenderAbortedError();
       // ignore missing file
     }
   }
@@ -88,11 +87,125 @@ function pdfSanitizeTimeoutMs(): number {
   return Number.isFinite(value) ? Math.max(500, Math.min(30_000, value)) : 5_000;
 }
 
+function pdfRenderTimeoutMs(): number {
+  const value = Number.parseInt(String(process.env.PDF_RENDER_TIMEOUT_MS ?? ''), 10);
+  return Number.isFinite(value) ? Math.max(1_000, Math.min(120_000, value)) : 40_000;
+}
+function createRenderDeadline(parentSignal: AbortSignal, timeoutMs: number) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => controller.abort(parentSignal.reason);
+  if (parentSignal.aborted) onParentAbort();
+  else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new DOMException('PDF rendering timed out', 'TimeoutError'));
+  }, timeoutMs);
+  timer.unref?.();
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    dispose: () => {
+      clearTimeout(timer);
+      parentSignal.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+function throwIfAborted(signal: AbortSignal) {
+  if (signal.aborted) throw new PdfRenderAbortedError();
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new PdfRenderAbortedError());
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new PdfRenderAbortedError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+/** Chromium 以独立 CLI 进程渲染（当前没有共享 Playwright browser/page）；中断时杀进程组。 */
+function runChromiumProcess(chromiumBin: string, args: string[], signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+    const signalProcessGroup = (signalName: 'SIGTERM' | 'SIGKILL') => {
+      try {
+        if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signalName);
+        else child.kill(signalName);
+      } catch {
+        try { child.kill(signalName); } catch { /* process group already exited */ }
+      }
+    };
+    const cleanup = () => {
+      signal.removeEventListener('abort', terminate);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+    };
+    const terminate = () => {
+      if (settled) return;
+      signalProcessGroup('SIGTERM');
+      forceKillTimer = setTimeout(() => {
+        if (settled) return;
+        signalProcessGroup('SIGKILL');
+      }, 1_000);
+      forceKillTimer.unref?.();
+    };
+    const finish = (error?: Error) => {
+      if (settled) return;
+      // 主进程先退出时，Chromium renderer/GPU 等子进程仍可能留在同一进程组；Abort 后兜底清理整组。
+      if (signal.aborted) signalProcessGroup('SIGKILL');
+      settled = true;
+      cleanup();
+      if (signal.aborted) reject(new PdfRenderAbortedError());
+      else if (error) reject(error);
+      else resolve();
+    };
+    const child: ChildProcess = spawn(chromiumBin, args, {
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    child.once('error', finish);
+    child.once('close', (code, signalName) => {
+      if (code === 0 && !signal.aborted) finish();
+      else finish(new Error(`Chromium exited with code ${code ?? 'null'}${signalName ? ` (${signalName})` : ''}`));
+    });
+    signal.addEventListener('abort', terminate, { once: true });
+    if (signal.aborted) terminate();
+  });
+}
+
 /**
  * 服务端真实矢量 PDF 生成接口：
  * 使用无头 Chromium + Noto CJK 中文字体将单据 HTML 渲染为真正的矢量 PDF（文字可选可复制、线条锐利、精确毫米纸张尺寸）
  */
 export async function POST(req: NextRequest) {
+  if (req.signal.aborted) return new NextResponse(null, { status: 499 });
   const auth = await requireAuth();
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'sales.pdf');
@@ -107,11 +220,13 @@ export async function POST(req: NextRequest) {
     const parsed: unknown = text ? JSON.parse(text) : {};
     body = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
   } catch (err) {
+    if (req.signal.aborted) return new NextResponse(null, { status: 499 });
     if (err instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: `导出内容过大（超过 ${Math.round(err.limitBytes / 1024 / 1024)}MB），请减少单次导出的页数或图片` }, { status: 413 });
     }
     body = {};
   }
+  if (req.signal.aborted) return new NextResponse(null, { status: 499 });
   enterTenantSchema(tenantSchema);
   const rawHtml = typeof body.html === 'string' ? body.html : '';
   let safeStyleCss = '';
@@ -137,24 +252,39 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // v2.1.25（N1）：限制同时运行的导出数；排队已满、等待超时或同一用户并发过多时返回 429
-  let releaseSlot: (() => void) | null = null;
+  // v2.1.26：两层公平轮转；按租户 ID:用户 ID 限额，每用户最多 1 个运行 + 1 个排队任务。
+  let lease: PdfRenderLease | null = null;
   try {
-    releaseSlot = await getPdfRenderLimiter().acquire(`${tenantSchema}:${auth.user.userId}`);
+    lease = await getPdfRenderScheduler().acquire({ tenantId: auth.user.tenantId || 'public', userId: String(auth.user.userId) }, req.signal);
   } catch (err) {
     if (err instanceof PdfRenderBusyError) {
+      const message = err.reason === 'user_busy'
+        ? '您已有 PDF 正在生成或排队，请稍后重试'
+        : err.reason === 'queue_timeout'
+          ? 'PDF 导出等待超时，请稍后重试'
+          : '当前 PDF 导出任务较多，请稍后重试';
       return NextResponse.json(
-        { error: err.reason === 'user_busy' ? '您已有 PDF 正在生成，请等待完成后再导出' : '当前 PDF 导出任务较多，请稍后重试' },
-        { status: 429, headers: { 'Retry-After': '5' } },
+        { error: message, code: err.reason },
+        { status: 429, headers: { 'Retry-After': String(err.retryAfterSeconds), 'Cache-Control': 'no-store' } },
       );
     }
+    if (err instanceof PdfRenderAbortedError || req.signal.aborted) return new NextResponse(null, { status: 499 });
     throw err;
   }
 
+  const deadline = createRenderDeadline(req.signal, pdfRenderTimeoutMs());
   try {
-    return await sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user: auth.user, tenantSchema });
+    throwIfAborted(req.signal);
+    return await sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user: auth.user, tenantSchema, signal: deadline.signal });
+  } catch (err) {
+    if (deadline.didTimeout()) {
+      return NextResponse.json({ error: 'PDF 渲染超时，请减少单次导出的页数或图片后分批导出', code: 'PDF_RENDER_TIMEOUT' }, { status: 504, headers: { 'Cache-Control': 'no-store' } });
+    }
+    if (err instanceof PdfRenderAbortedError || req.signal.aborted) return new NextResponse(null, { status: 499 });
+    throw err;
   } finally {
-    releaseSlot?.();
+    deadline.dispose();
+    lease?.release();
   }
 }
 
@@ -167,14 +297,16 @@ type RenderPdfInput = {
   chromiumBin: string;
   user: SessionUser;
   tenantSchema: string;
+  signal: AbortSignal;
 };
 
-async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user, tenantSchema }: RenderPdfInput): Promise<NextResponse> {
+async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user, tenantSchema, signal }: RenderPdfInput): Promise<NextResponse> {
   // 安全过滤：独立 worker 线程按白名单重建 HTML（带体积 / 元素数 / 深度上限与超时），再内联本地印章与商品图片
   let sanitized: { html: string; uploadRefs: string[] };
   try {
-    sanitized = await sanitizePdfHtmlIsolated(rawHtml, { timeoutMs: pdfSanitizeTimeoutMs() });
+    sanitized = await sanitizePdfHtmlIsolated(rawHtml, { timeoutMs: pdfSanitizeTimeoutMs(), signal });
   } catch (err) {
+    if (signal.aborted) throw new PdfRenderAbortedError();
     if (err instanceof PdfHtmlLimitError) {
       const message = err.code === 'too_deep'
         ? '单据内容嵌套层级过深，无法导出 PDF'
@@ -184,12 +316,14 @@ async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, 
       return NextResponse.json({ error: message }, { status: err.code === 'too_large' ? 413 : 400 });
     }
     if (err instanceof PdfSanitizeTimeoutError) {
-      return NextResponse.json({ error: '单据内容过于复杂，处理超时，无法导出 PDF' }, { status: 422 });
+      return NextResponse.json({ error: '单据内容处理超时，请减少单次导出的页数或图片后分批导出', code: 'PDF_RENDER_TIMEOUT' }, { status: 504, headers: { 'Cache-Control': 'no-store' } });
     }
     console.error('PDF HTML sanitize failed:', err);
     return NextResponse.json({ error: '服务端矢量 PDF 生成失败，请稍后重试' }, { status: 500 });
   }
-  const safeHtml = await inlineLocalUploadImages(sanitized.html, sanitized.uploadRefs, user, tenantSchema);
+  throwIfAborted(signal);
+  const safeHtml = await inlineLocalUploadImages(sanitized.html, sanitized.uploadRefs, user, tenantSchema, signal);
+  throwIfAborted(signal);
   const pdfNonce = createCspNonce();
   const pdfCsp = buildPdfCsp(pdfNonce);
 
@@ -198,13 +332,15 @@ async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, 
   const htmlPath = path.join(tmpDir, `jh-erp-pdf-${tmpId}.html`);
   const pdfPath = path.join(tmpDir, `jh-erp-pdf-${tmpId}.pdf`);
 
+  const bundledFontFaceCss = await awaitWithAbort(getBundledFontFaceCss(), signal);
+  throwIfAborted(signal);
   const fullDoc = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta http-equiv="Content-Security-Policy" content="${pdfCsp}" />
   <meta charset="UTF-8" />
   <style nonce="${pdfNonce}">
-    ${await getBundledFontFaceCss()}
+    ${bundledFontFaceCss}
     ${pdfPageCss(widthMm, heightMm)}
     * {
       box-sizing: border-box;
@@ -231,27 +367,25 @@ async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, 
 </html>`;
 
   try {
-    await fs.writeFile(htmlPath, fullDoc, 'utf-8');
-    await execFileAsync(
-      chromiumBin,
-      [
-	      '--headless=new',
-	      '--no-sandbox',
-	      '--disable-setuid-sandbox',
-	      '--disable-gpu',
-	      '--disable-dev-shm-usage',
-	      '--disable-software-rasterizer',
-	      '--no-pdf-header-footer',
-	      '--no-proxy-server',
-	      // v2.1.21：等内联字体解码 / 布局完成再出 PDF
-	      '--virtual-time-budget=5000',
-	      `--print-to-pdf=${pdfPath}`,
-	      `file://${htmlPath}`,
-      ],
-      { timeout: 30000 }
-    );
-
-    const pdfBuf = await fs.readFile(pdfPath);
+    await fs.writeFile(htmlPath, fullDoc, { encoding: 'utf-8', signal });
+    throwIfAborted(signal);
+    // 当前实现以每任务独立 Chromium CLI 生成 PDF；此处等效于 page.pdf() 的实际渲染起点。
+    await runChromiumProcess(chromiumBin, [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--disable-software-rasterizer',
+      '--no-pdf-header-footer',
+      '--no-proxy-server',
+      '--virtual-time-budget=5000',
+      `--print-to-pdf=${pdfPath}`,
+      `file://${htmlPath}`,
+    ], signal);
+    throwIfAborted(signal);
+    const pdfBuf = await fs.readFile(pdfPath, { signal });
+    throwIfAborted(signal);
     return new NextResponse(pdfBuf, {
       status: 200,
       headers: {
@@ -262,6 +396,7 @@ async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, 
       },
     });
   } catch (err) {
+    if (signal.aborted) throw new PdfRenderAbortedError();
     console.error('Vector PDF export failed:', err);
     return NextResponse.json(
       { error: '服务端矢量 PDF 生成失败，请稍后重试' },

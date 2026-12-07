@@ -495,17 +495,20 @@ export function SalesOrderDetailView({
         </div>
       )}
 
-      <PrintOrderModal
-        order={printOpen ? order : null}
-        settings={settings}
-        initialMode={printMode}
-        onClose={() => setPrintOpen(false)}
-        onPrinted={() => {
-          const updated = { ...order, printStatus: 'PRINTED' as const };
-          setOrder(updated);
-          onOrderChanged(updated);
-        }}
-      />
+      {printOpen && (
+        <PrintOrderModal
+          key={order.id}
+          order={order}
+          settings={settings}
+          initialMode={printMode}
+          onClose={() => setPrintOpen(false)}
+          onPrinted={() => {
+            const updated = { ...order, printStatus: 'PRINTED' as const };
+            setOrder(updated);
+            onOrderChanged(updated);
+          }}
+        />
+      )}
     </div>
   );
 }

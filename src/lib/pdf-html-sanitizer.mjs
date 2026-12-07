@@ -40,7 +40,7 @@ const DROP_SUBTREE_TAGS = new Set([
 const VOID_TAGS = new Set(['br', 'col', 'hr', 'img']);
 const SAFE_UPLOAD_SRC = /^\/api\/uploads\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:jpg|png|webp))$/i;
 const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/]+={0,2}$/i;
-const SAFE_ATTRIBUTES = new Set(['alt', 'class', 'colspan', 'dir', 'height', 'lang', 'rowspan', 'scope', 'src', 'title', 'width']);
+const SAFE_ATTRIBUTES = new Set(['alt', 'class', 'colspan', 'dir', 'height', 'id', 'lang', 'rowspan', 'scope', 'src', 'title', 'width']);
 
 // 预扫描只用于“快速拒绝”，必须对 HTML5 解析器的真实深度偏保守（宁可高估）。
 const PRESCAN_VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
@@ -149,6 +149,8 @@ function escapeAttribute(value) {
 
 function safeAttribute(tag, name, value) {
   if (!SAFE_ATTRIBUTES.has(name)) return null;
+  // 分页 CSS 依赖这个唯一根标识取消预览 flex/gap；其他 id 一律不进入导出文档。
+  if (name === 'id') return tag === 'div' && value === 'erp-print-area' ? value : null;
   if (name === 'src') {
     if (tag !== 'img' || (!SAFE_UPLOAD_SRC.test(value) && !SAFE_DATA_IMAGE.test(value))) return null;
     return value;

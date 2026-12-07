@@ -15,7 +15,7 @@ import {
 import { SystemSettings, fmtMoney } from '@/lib/types';
 import { PaginationBar } from '@/components/PaginationBar';
 import { copyElementPngToClipboard, saveElementPngToFile } from '@/lib/share-image';
-import { exportOrderSheetsToPdf } from '@/lib/export-pdf';
+import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { getMobileBridge } from '@/lib/mobile-bridge';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
@@ -173,7 +173,7 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
   // 分享/打印弹窗
   const [shareOpen, setShareOpen] = useState(false);
   const [shareTip, setShareTip] = useState('');
-  const [busy, setBusy] = useState<'pdf' | 'copy' | 'save' | null>(null);
+  const [busy, setBusy] = useState<'print' | 'pdf' | 'copy' | 'save' | null>(null);
   const printSheetRef = useRef<HTMLDivElement>(null);
 
   const loadSummary = useCallback(async () => {
@@ -283,39 +283,47 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
     window.open(`/api/finance/reconciliation/export?${sp}`, '_blank');
   }
 
-  function handlePrintStatement() {
+  async function handlePrintStatement() {
     if (!printSheetRef.current || !detail) return;
-    const bridge = getMobileBridge();
-    if (bridge) {
-      const snapshot = serializeElementWithComputedStyles(printSheetRef.current);
-      void fetch('/api/export/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: snapshot.html, styleCss: snapshot.styleCss, filename: `${docTitle}-${detail.party.name}.pdf`, widthMm: 297, heightMm: 210 }) }).then(async (response) => {
-        if (!response.ok) throw new Error('服务器生成打印 PDF 失败');
+    setBusy('print');
+    setShareTip('');
+    try {
+      const bridge = getMobileBridge();
+      if (bridge) {
+        const snapshot = serializeElementWithComputedStyles(printSheetRef.current);
+        const pdf = await requestPdfExport({ html: snapshot.html, styleCss: snapshot.styleCss, filename: `${docTitle}-${detail.party.name}.pdf`, widthMm: 297, heightMm: 210 }, undefined, (delayMs) => setShareTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`));
         const { blobToBase64 } = await import('@/lib/mobile-bridge');
-        const result = await bridge.printPdf({ base64: await blobToBase64(await response.blob()), jobName: `${docTitle}-${detail.party.name}` });
-        if (!result.ok && result.error !== 'cancelled') setShareTip(`打印失败：${result.error || '未知错误'}`);
-      }).catch((error) => setShareTip(error instanceof Error ? error.message : '打印失败'));
-      return;
-    }
-    const iframe = document.createElement('iframe');
-    iframe.className = 'jh-print-iframe';
-    document.body.appendChild(iframe);
-    const doc = iframe.contentDocument;
-    if (doc) {
-      doc.open();
-      doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${docTitle}-${detail.party.name}</title><style${getDocumentCspNonceAttribute()}>
+        const result = await bridge.printPdf({ base64: await blobToBase64(pdf), jobName: `${docTitle}-${detail.party.name}` });
+        if (result.ok) setShareTip('已发送至 AirPrint');
+        else if (result.error === 'cancelled') setShareTip('');
+        else if (!result.ok) setShareTip(`打印失败：${result.error || '未知错误'}`);
+        return;
+      }
+      const iframe = document.createElement('iframe');
+      iframe.className = 'jh-print-iframe';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${docTitle}-${detail.party.name}</title><style${getDocumentCspNonceAttribute()}>
         *{box-sizing:border-box;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
         body{background:#fff;color:#111;padding:10mm;font-size:11px;}
         table{width:100%;border-collapse:collapse;font-size:10px;margin-top:8px;}
         th,td{border:1px solid #333;padding:4px 5px;}
         th{background:#f2f5f9;font-weight:600;}
       </style></head><body>${printSheetRef.current.innerHTML}</body></html>`);
-      doc.close();
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
+        doc.close();
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      }
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 1500);
+    } catch (error) {
+      setShareTip(error instanceof Error && error.name === 'AbortError' ? '' : error instanceof Error ? error.message : '打印失败');
+    } finally {
+      setBusy(null);
     }
-    setTimeout(() => {
-      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-    }, 1500);
   }
 
   async function handleCopyShareImage() {
@@ -358,11 +366,13 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
         printSheetRef.current,
         `${docTitle}-${detail.party.name}-${dateFrom}_${dateTo}.pdf`,
         297,
-        210
+        210,
+        (delayMs) => setShareTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`)
       );
       if (res.saved) setShareTip('矢量 PDF 对账单已导出');
+      else if (res.cancelled) setShareTip('');
     } catch (e) {
-      setShareTip(e instanceof Error ? e.message : '导出 PDF 失败');
+      setShareTip(e instanceof Error && e.name === 'AbortError' ? '' : e instanceof Error ? e.message : '导出 PDF 失败');
     } finally {
       setBusy(null);
     }
@@ -710,10 +720,11 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
           )}
           <button
             type="button"
+            disabled={busy !== null}
             onClick={handlePrintStatement}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
           >
-            <Printer className="w-3.5 h-3.5" /> 打印
+            <Printer className="w-3.5 h-3.5" /> {busy === 'print' ? '正在生成…' : '打印'}
           </button>
           <button
             type="button"

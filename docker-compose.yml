@@ -5,6 +5,8 @@ services:
       dockerfile: Dockerfile
     container_name: jh-erp-app
     restart: unless-stopped
+    # Chromium 的孤儿子进程由 Docker init 回收，避免 Next.js 作为 PID 1 时累积僵尸进程。
+    init: true
     depends_on:
       db:
         condition: service_healthy
@@ -40,12 +42,12 @@ services:
       TENANT_BACKUP_DIR: /app/tenant-backups
       # 账套定时备份检查间隔（毫秒，最小 30000，留空为 300000）；仅测试/排障时调小
       TENANT_BACKUP_CHECK_INTERVAL_MS: ${TENANT_BACKUP_CHECK_INTERVAL_MS:-}
-      # v2.1.25：PDF 导出防滥用参数（留空用默认值：请求体 5MB、同时渲染 2 个、排队 8 个/20 秒、每用户 2 个、净化超时 5 秒）
+      # v2.1.26：PDF 导出调度（请求体 5MB、同时渲染 2 个、排队 8 个/20 秒、每用户 1 跑 1 排、渲染超时 40 秒、净化超时 5 秒）
       PDF_EXPORT_MAX_BODY_BYTES: ${PDF_EXPORT_MAX_BODY_BYTES:-}
       PDF_RENDER_CONCURRENCY: ${PDF_RENDER_CONCURRENCY:-}
       PDF_RENDER_QUEUE_MAX: ${PDF_RENDER_QUEUE_MAX:-}
       PDF_RENDER_QUEUE_TIMEOUT_MS: ${PDF_RENDER_QUEUE_TIMEOUT_MS:-}
-      PDF_RENDER_MAX_PER_USER: ${PDF_RENDER_MAX_PER_USER:-}
+      PDF_RENDER_TIMEOUT_MS: ${PDF_RENDER_TIMEOUT_MS:-}
       PDF_SANITIZE_TIMEOUT_MS: ${PDF_SANITIZE_TIMEOUT_MS:-}
     # v1.37：此端口只给局域网/组网用，路由器严禁把它端口转发到公网；公网只经 frp 的 HTTPS 访问
     ports:

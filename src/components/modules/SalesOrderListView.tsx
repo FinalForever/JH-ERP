@@ -1318,15 +1318,18 @@ export function SalesOrderListView({
         </div>
       )}
 
-      <PrintOrderModal
-        order={printOrder}
-        initialMode={printModalMode}
-        settings={settings}
-        onClose={() => setPrintOrder(null)}
-        onPrinted={(id) =>
-          setItems((prev) => prev.map((o) => (o.id === id ? { ...o, printStatus: 'PRINTED' } : o)))
-        }
-      />
+      {printOrder && (
+        <PrintOrderModal
+          key={printOrder.id}
+          order={printOrder}
+          initialMode={printModalMode}
+          settings={settings}
+          onClose={() => setPrintOrder(null)}
+          onPrinted={(id) =>
+            setItems((prev) => prev.map((o) => (o.id === id ? { ...o, printStatus: 'PRINTED' } : o)))
+          }
+        />
+      )}
     </div>
   );
 }
