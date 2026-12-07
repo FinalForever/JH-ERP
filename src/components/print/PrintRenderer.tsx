@@ -2,7 +2,7 @@
 import { CspStyled } from '@/lib/csp-nonce';
 
 
-import React, { forwardRef, useLayoutEffect, useRef, useState } from 'react';
+import React, { forwardRef, memo, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import {
   PrintElement,
@@ -41,7 +41,7 @@ function bodyCellStyle(cellBorder: string, align: TableColumnConfig['align'], fi
     : { border: cellBorder, padding: '0.4mm 0.8mm', textAlign: align, verticalAlign: vAlign, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-all' };
 }
 
-function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: string, rowH: number, fixedRowHeight: boolean, vAlign: PrintVAlign = 'middle') {
+function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: string, rowH: number, fixedRowHeight: boolean, vAlign: PrintVAlign = 'middle', includeImages = true) {
   return visibleCols.map((col) => {
     if (col.key === 'image') {
       return (
@@ -54,7 +54,7 @@ function renderBodyCells(row: RenderRow, visibleCols: RenderCol[], cellBorder: s
             verticalAlign: vAlign,
           }}
         >
-          {row.imageUrl ? (
+          {row.imageUrl && includeImages ? (
             <CspStyled as={Image}
               src={row.imageUrl}
               alt=""
@@ -104,52 +104,89 @@ interface PrintRendererProps {
   strokeKey?: PrintStrokeKey | null;
 }
 
-export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
+export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>(
   function PrintRenderer({ template: rawTemplate, context, showTractorHoles = false, scale = 1, mode = 'print', fontFamilyOverride = null, boldOverride = false, strokeKey = null }, ref) {
     // 针式连续纸按精确页高渲染（旧模板的 140 / 280 / 93 校正为 139.7 / 279.4 / 93.1），避免多页连续打印累计错位
-    const template = withExactPaperSize(rawTemplate);
+    const template = useMemo(() => withExactPaperSize(rawTemplate), [rawTemplate]);
     const rawTableEl = (template.layoutJson?.elements || []).find((e) => e.type === 'table') || null;
     const masterTableEl = rawTableEl ? normalizeTableElementFlags(rawTableEl) : null;
     // 不固定行高：文字可换行撑高，先在隐藏测量表里量出每行实际高度，再按实测高度分页
     const measureRowHeights = Boolean(masterTableEl && !isTableRowHeightFixed(masterTableEl) && context.items.length > 0);
+    const measureTableHeights = Boolean(masterTableEl && !isTableRowsFixed(masterTableEl));
     const rowMeasureRef = useRef<HTMLTableSectionElement | null>(null);
     const [measuredRowHeightsMm, setMeasuredRowHeightsMm] = useState<number[] | null>(null);
-    const sheets = paginatePrintTemplate(template, context.items, {
-      measuredRowHeightsMm: measureRowHeights ? measuredRowHeightsMm || undefined : undefined,
-    });
-    useLayoutEffect(() => {
-      if (!measureRowHeights) return;
-      const body = rowMeasureRef.current;
-      if (!body) return;
-      // 祖先可能有 CSS transform 缩放：用 getBoundingClientRect 与布局宽度之比还原为未缩放的 CSS 像素
-      const table = body.parentElement as HTMLElement | null;
-      const box = table?.getBoundingClientRect();
-      const ratio = table && box && table.offsetWidth > 0 && box.width > 0 ? box.width / table.offsetWidth : 1;
-      const next = Array.from(body.rows).map((row) => Math.round((row.getBoundingClientRect().height / ratio) * 25.4 / 96 * 1000) / 1000);
-      setMeasuredRowHeightsMm((previous) => {
-        if (previous && previous.length === next.length && previous.every((v, i) => Math.abs(v - next[i]) < 0.01)) return previous;
-        return next;
-      });
-    }, [measureRowHeights, context.items, rawTemplate]);
+    const [rowMeasurementReady, setRowMeasurementReady] = useState(!measureRowHeights);
+    const sheets = useMemo(
+      () => paginatePrintTemplate(template, context.items, {
+        measuredRowHeightsMm: measureRowHeights ? measuredRowHeightsMm || undefined : undefined,
+      }),
+      [template, context.items, measureRowHeights, measuredRowHeightsMm]
+    );
     const totalOrderAmount = context.items.reduce((s, i) => s + Number(i.amount || 0), 0);
     const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
     const tableMeasureRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const [measuredTableHeights, setMeasuredTableHeights] = useState<Record<number, number>>({});
-    useLayoutEffect(() => {
-      const next: Record<number, number> = {};
-      for (const sheet of sheets) {
-        const node = tableMeasureRefs.current.get(sheet.pageNo);
-        if (node && node.offsetHeight > 0) {
-          next[sheet.pageNo] = Math.round((node.offsetHeight * 25.4 / 96) * 100) / 100;
-        }
+    // CspStyled 把样式 class 在 passive effect 中注册，且样式表稍后经 microtask 更新；
+    // 故布局 effect 会读到无样式的默认行高。待样式/字体/图片布局稳定后再测，并在尺寸变化时重测。
+    useEffect(() => {
+      if (!measureRowHeights && !measureTableHeights) {
+        setRowMeasurementReady(true);
+        return;
       }
-      setMeasuredTableHeights((previous) => {
-        const keys = Object.keys(next);
-        if (keys.length === Object.keys(previous).length
-          && keys.every((key) => Math.abs((previous[Number(key)] || 0) - next[Number(key)]) < 0.01)) return previous;
-        return next;
+      setRowMeasurementReady(false);
+      let cancelled = false;
+      let frame = 0;
+      let queued = false;
+      const schedule = () => {
+        if (queued || cancelled) return;
+        queued = true;
+        setRowMeasurementReady(false);
+        frame = window.requestAnimationFrame(() => {
+          queued = false;
+          if (cancelled) return;
+          const body = rowMeasureRef.current;
+          if (measureRowHeights && body) {
+            const table = body.parentElement as HTMLElement | null;
+            const box = table?.getBoundingClientRect();
+            const ratio = table && box && table.offsetWidth > 0 && box.width > 0 ? box.width / table.offsetWidth : 1;
+            const next = Array.from(body.rows).map((row) => Math.round((row.getBoundingClientRect().height / ratio) * 25.4 / 96 * 1000) / 1000);
+            setMeasuredRowHeightsMm((previous) => previous && previous.length === next.length && previous.every((v, i) => Math.abs(v - next[i]) < 0.01) ? previous : next);
+          }
+          if (measureTableHeights) {
+            const next: Record<number, number> = {};
+            for (const sheet of sheets) {
+              const node = tableMeasureRefs.current.get(sheet.pageNo);
+              if (node && node.offsetHeight > 0) next[sheet.pageNo] = Math.round((node.offsetHeight * 25.4 / 96) * 100) / 100;
+            }
+            setMeasuredTableHeights((previous) => {
+              const keys = Object.keys(next);
+              return keys.length === Object.keys(previous).length && keys.every((key) => Math.abs((previous[Number(key)] || 0) - next[Number(key)]) < 0.01) ? previous : next;
+            });
+          }
+          setRowMeasurementReady(true);
+        });
+      };
+      const fontsReady = typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready : Promise.resolve();
+      void fontsReady.then(() => {
+        if (cancelled) return;
+        // CSP 注册发生在 passive effects，先让队列及一次浏览器样式/布局提交完成。
+        schedule();
       });
-    }, [sheets, template.widthMm, template.heightMm, scale]);
+      const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+      if (rowMeasureRef.current) observer?.observe(rowMeasureRef.current);
+      for (const node of tableMeasureRefs.current.values()) observer?.observe(node);
+      const root = tableMeasureRefs.current.values().next().value?.closest('#erp-print-area') as HTMLElement | undefined;
+      root?.querySelectorAll('img').forEach((image) => {
+        if (!image.complete) image.addEventListener('load', schedule, { once: true });
+      });
+      // font ready 后一定做首次测量；后续图片加载/尺寸变化由事件及 ResizeObserver 触发。
+      return () => {
+        cancelled = true;
+        if (frame) window.cancelAnimationFrame(frame);
+        observer?.disconnect();
+        root?.querySelectorAll('img').forEach((image) => image.removeEventListener('load', schedule));
+      };
+    }, [measureRowHeights, measureTableHeights, context.items, rawTemplate, sheets, template.widthMm, template.heightMm, scale, fontFamilyOverride, boldOverride]);
 
     // =========================================================================
     // 真正生效的页边距坐标映射引擎：
@@ -235,6 +272,7 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
         <CspStyled as="div"
           ref={ref}
           id="erp-print-area"
+          data-print-measurement-ready={rowMeasurementReady ? 'true' : 'false'}
           data-print-stroke={strokeKey && strokeKey !== 'off' ? strokeKey : undefined}
           className="inline-flex flex-col gap-4 bg-white"
           cssStyle={scale !== 1 ? { transform: `scale(${scale})`, transformOrigin: 'top center' } : undefined}
@@ -457,7 +495,8 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
                 <tbody ref={rowMeasureRef}>
                   {context.items.map((row, i) => (
                     <CspStyled as="tr" key={`${row.lineNo}_${i}`} cssStyle={{ height: `${rowH}mm` }}>
-                      {renderBodyCells(row, measureCols, border, rowH, false)}
+                      {/* 行高受商品图单元格的下限约束；常规行高下测量文本即可，避免隐藏表重复解码图片。极矮自定义行仍保留图片以保证测量一致。 */}
+                      {renderBodyCells(row, measureCols, border, rowH, false, 'middle', rowH < 5)}
                     </CspStyled>
                   ))}
                 </tbody>
@@ -468,4 +507,4 @@ export const PrintRenderer = forwardRef<HTMLDivElement, PrintRendererProps>(
       </>
     );
   }
-);
+));

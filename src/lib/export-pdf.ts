@@ -15,6 +15,74 @@ interface SaveFilePickerWindow extends Window {
   }>;
 }
 
+export type PdfExportPayload = {
+  html: string;
+  styleCss: string;
+  filename: string;
+  widthMm: number;
+  heightMm: number;
+};
+
+function retryDelayMs(retryAfter: string | null): number {
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds)) return Math.max(1_000, Math.min(120_000, seconds * 1_000));
+    const dateMs = Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(dateMs)) return Math.max(1_000, Math.min(120_000, dateMs));
+  }
+  return 1_000;
+}
+
+function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new DOMException('PDF export aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason || new DOMException('PDF export aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 429 按 Retry-After 自动重试一次；504 直接按状态码提示分批，不读取错误正文。 */
+export async function requestPdfExport(payload: PdfExportPayload, signal?: AbortSignal, onRateLimited?: (delayMs: number) => void): Promise<Blob> {
+  const body = JSON.stringify(payload);
+  const send = () => fetch('/api/export/pdf', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    ...(signal ? { signal } : {}),
+  });
+  let response = await send();
+  if (response.status === 429) {
+    const delay = retryDelayMs(response.headers.get('Retry-After'));
+    onRateLimited?.(delay);
+    await response.body?.cancel().catch(() => {});
+    await waitForRetry(delay, signal);
+    response = await send();
+  }
+  if (response.status === 504) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('PDF 渲染超时，请减少单次导出的页数或图片后分批导出。');
+  }
+  if (!response.ok) {
+    if (response.status === 429) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error('当前 PDF 导出任务较多，请稍后重试。');
+    }
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData.error || '导出矢量 PDF 失败');
+  }
+  return response.blob();
+}
+
 /**
  * 通过服务端 Chromium 渲染引擎导出真正的矢量 PDF（文字可选、无锯齿、精确毫米尺寸），
  * 在支持的浏览器中弹出目录选择保存对话框，其余浏览器直接下载。
@@ -23,29 +91,19 @@ export async function exportOrderSheetsToPdf(
   containerNode: HTMLElement,
   filename: string,
   widthMm: number,
-  heightMm: number
+  heightMm: number,
+  onRateLimited?: (delayMs: number) => void
 ): Promise<{ saved: boolean; cancelled?: boolean }> {
   const cleanName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
   const exportSnapshot = serializeElementWithComputedStyles(containerNode);
 
-  const res = await fetch('/api/export/pdf', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const blob = await requestPdfExport({
       html: exportSnapshot.html,
       styleCss: exportSnapshot.styleCss,
       filename: cleanName,
       widthMm,
       heightMm,
-    }),
-  });
-
-  if (!res.ok) {
-    const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.error || '导出矢量 PDF 失败');
-  }
-
-  const blob = await res.blob();
+  }, undefined, onRateLimited);
   const bridge = getMobileBridge();
   if (bridge) {
     const result = await bridge.sharePdf({ base64: await blobToBase64(blob), filename: safeMobileFilename(cleanName, 'pdf'), title: cleanName });

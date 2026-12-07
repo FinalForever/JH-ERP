@@ -52,14 +52,19 @@ function sanitizerWorkerPath(): string | null {
  */
 export async function sanitizePdfHtmlIsolated(
   html: string,
-  options: { timeoutMs?: number; limits?: Partial<PdfHtmlLimits>; workerPath?: string | null } = {},
+  options: { timeoutMs?: number; limits?: Partial<PdfHtmlLimits>; workerPath?: string | null; signal?: AbortSignal } = {},
 ): Promise<SanitizedPdfHtml> {
   const limits = { ...PDF_HTML_DEFAULT_LIMITS, ...(options.limits || {}) };
   const source = String(html || '');
+  if (options.signal?.aborted) throw new DOMException('PDF HTML sanitization aborted', 'AbortError');
   // 主线程先做 O(n) 预扫描：明显超限的输入不必启动 worker
   prescanPdfHtml(source, limits);
   const workerPath = options.workerPath === undefined ? sanitizerWorkerPath() : options.workerPath;
-  if (!workerPath) return sanitizePdfHtmlDetailed(source, limits) as SanitizedPdfHtml;
+  if (!workerPath) {
+    const result = sanitizePdfHtmlDetailed(source, limits) as SanitizedPdfHtml;
+    if (options.signal?.aborted) throw new DOMException('PDF HTML sanitization aborted', 'AbortError');
+    return result;
+  }
   const timeoutMs = Math.max(100, Math.min(60_000, options.timeoutMs ?? 5_000));
 
   return new Promise<SanitizedPdfHtml>((resolve, reject) => {
@@ -72,10 +77,17 @@ export async function sanitizePdfHtmlIsolated(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (options.signal && abortHandler) options.signal.removeEventListener('abort', abortHandler);
       fn();
       void worker.terminate().catch(() => {});
     };
     const timer = setTimeout(() => finish(() => reject(new PdfSanitizeTimeoutError())), timeoutMs);
+    const abortHandler = () => finish(() => reject(new DOMException('PDF HTML sanitization aborted', 'AbortError')));
+    options.signal?.addEventListener('abort', abortHandler, { once: true });
+    if (options.signal?.aborted) {
+      abortHandler();
+      return;
+    }
     worker.once('message', (message: { ok: boolean; html?: string; uploadRefs?: string[]; code?: string; message?: string }) => {
       finish(() => {
         if (message && message.ok) {

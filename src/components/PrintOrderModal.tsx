@@ -14,9 +14,10 @@ import {
 } from '@/lib/print-template';
 import { PrintRenderer } from '@/components/print/PrintRenderer';
 import { copyElementPngToClipboard, renderElementToHdPngDataUrl, saveElementPngToFile } from '@/lib/share-image';
-import { exportOrderSheetsToPdf } from '@/lib/export-pdf';
+import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
+import { waitForPrintRenderReady } from '@/lib/print-render-ready';
 import {
   PRINT_BOLD_STORAGE_KEY,
   buildBrowserPrintDocument,
@@ -121,6 +122,7 @@ export function PrintOrderModal({
 }: PrintOrderModalProps) {
   const [templates, setTemplates] = useState<PrintTemplateRecord[]>(FALLBACK_TEMPLATES);
   const [selectedTplId, setSelectedTplId] = useState<string>('fallback_half');
+  const [templatesForOrderKey, setTemplatesForOrderKey] = useState<string | null>(null);
   const [printers, setPrinters] = useState<Array<{ name: string; displayName: string; isDefault: boolean }>>([]);
   const [printerMappings, setPrinterMappings] = useState<PaperPrinterMappings>({});
   const [fallbackPrinter, setFallbackPrinter] = useState('');
@@ -169,45 +171,67 @@ export function PrintOrderModal({
   const isElectron = Boolean(desktopBridge?.isDesktop && desktopBridge?.printHtml);
   const mobileBridge = typeof window !== 'undefined' ? getMobileBridge() : null;
   const isShareMode = initialMode === 'share' || initialMode === 'pdf';
+  const orderId = order?.id ?? null;
+  const docType = docTypeOverride || (order?.orderType === 'QUOTE' ? 'QUOTE' : 'SALES_ORDER');
+  const templateKey = orderId ? `${docType}:${orderId}` : null;
+  const fallbackTemplates = useMemo<PrintTemplateRecord[]>(() => {
+    if (docTypeOverride !== 'PURCHASE_ORDER') return FALLBACK_TEMPLATES;
+    return FALLBACK_TEMPLATES.map((t) => ({
+      ...t,
+      docType: 'PURCHASE_ORDER' as const,
+      layoutJson: {
+        elements: t.layoutJson.elements.map((el) =>
+          el.type === 'text' && el.text
+            ? {
+                ...el,
+                text: el.text
+                  .replace('【销售单】', '【进货入库单】')
+                  .replace('销 售 送 货 单', '进 货 入 库 单')
+                  .replace('客户名称：', '供应商：')
+                  .replace('本单应收:', '本单应付:')
+                  .replace('本单实收:', '本单实付:')
+                  .replace('本单欠款:', '挂应付:'),
+              }
+            : el
+        ),
+      },
+    }));
+  }, [docTypeOverride]);
 
   useEffect(() => {
-    if (!order) return;
-    const docType = docTypeOverride || (order.orderType === 'QUOTE' ? 'QUOTE' : 'SALES_ORDER');
-    fetch(`/api/print-templates?docType=${docType}`)
+    if (!orderId) {
+      setTemplates(fallbackTemplates);
+      setSelectedTplId(fallbackTemplates.find((t) => t.isDefault)?.id || fallbackTemplates[0]?.id || '');
+      setTemplatesForOrderKey(null);
+      return;
+    }
+    const controller = new AbortController();
+    setTemplatesForOrderKey(null);
+    fetch(`/api/print-templates?docType=${docType}`, { signal: controller.signal })
       .then((r) => r.json())
       .then((d) => {
-        const fallbackList =
-          docTypeOverride === 'PURCHASE_ORDER'
-            ? FALLBACK_TEMPLATES.map((t) => ({
-                ...t,
-                docType: 'PURCHASE_ORDER' as const,
-                layoutJson: {
-                  elements: t.layoutJson.elements.map((el) =>
-                    el.type === 'text' && el.text
-                      ? {
-                          ...el,
-                          text: el.text
-                            .replace('【销售单】', '【进货入库单】')
-                            .replace('销 售 送 货 单', '进 货 入 库 单')
-                            .replace('客户名称：', '供应商：')
-                            .replace('本单应收:', '本单应付:')
-                            .replace('本单实收:', '本单实付:')
-                            .replace('本单欠款:', '挂应付:'),
-                        }
-                      : el
-                  ),
-                },
-              }))
-            : FALLBACK_TEMPLATES;
         const list: PrintTemplateRecord[] = d.items && d.items.length > 0
           ? d.items.map((t: PrintTemplateRecord) => withExactPaperSize(t))
-          : fallbackList;
+          : fallbackTemplates;
+        if (controller.signal.aborted) return;
         setTemplates(list);
         const def = list.find((t) => t.isDefault) || list[0];
-        if (def) setSelectedTplId(def.id);
+        setSelectedTplId(def?.id || '');
+        setTemplatesForOrderKey(templateKey);
       })
-      .catch(() => setTemplates(FALLBACK_TEMPLATES));
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setTemplates(fallbackTemplates);
+        const def = fallbackTemplates.find((t) => t.isDefault) || fallbackTemplates[0];
+        setSelectedTplId(def?.id || '');
+        setTemplatesForOrderKey(templateKey);
+      });
 
+    return () => controller.abort();
+  }, [orderId, templateKey, docType, fallbackTemplates]);
+
+  useEffect(() => {
+    if (!orderId) return;
     if (desktopBridge?.getPrintOptions && desktopBridge.printNative) {
       desktopBridge.getPrintOptions().then((res) => {
         setDesktopEngine(res?.nativeAvailable ? (res.printOptions?.engine || 'native') : 'chromium');
@@ -225,7 +249,7 @@ export function PrintOrderModal({
         setFallbackPrinter(pick);
       });
     }
-  }, [order, desktopBridge, docTypeOverride]);
+  }, [orderId, desktopBridge]);
 
   const activeTemplate = useMemo(
     () => templates.find((t) => t.id === selectedTplId) || templates[0],
@@ -301,6 +325,7 @@ export function PrintOrderModal({
   }, [order, settings, customerDebt]);
 
   if (!order || !activeTemplate || !renderContext) return null;
+  const templatesReady = templatesForOrderKey === templateKey;
 
   async function markPrinted() {
     if (!order || docTypeOverride === 'PURCHASE_ORDER') return;
@@ -325,15 +350,15 @@ export function PrintOrderModal({
     try {
       // v2.1.21：先确保内置打印字体已加载，快照/行高测量与最终输出用同一字体
       await waitForPrintFonts(document);
+      await waitForPrintRenderReady(printNode);
       const exportSnapshot = serializeElementWithComputedStyles(printNode);
       const sheetHtml = exportSnapshot.html;
       if (mobileBridge) {
-        const pdfResponse = await fetch('/api/export/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: exportSnapshot.html, styleCss: exportSnapshot.styleCss, filename: `${getOrderDocLabel()}_${order!.orderNo}.pdf`, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm }) });
-        if (!pdfResponse.ok) throw new Error('服务器生成打印 PDF 失败');
-        const pdf = await pdfResponse.blob();
+        const pdf = await requestPdfExport({ html: exportSnapshot.html, styleCss: exportSnapshot.styleCss, filename: `${getOrderDocLabel()}_${order!.orderNo}.pdf`, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm }, undefined, (delayMs) => setTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`));
         const result = await mobileBridge.printPdf({ base64: await blobToBase64(pdf), jobName: `${getOrderDocLabel()}_${order!.orderNo}` });
         if (result.ok) { await markPrinted(); setTip('已发送至 AirPrint'); }
-        else if (result.error && result.error !== 'cancelled') setTip(`打印失败：${result.error}`);
+        else if (result.error === 'cancelled') setTip('');
+        else if (result.error) setTip(`打印失败：${result.error}`);
         return;
       }
       let nativeFallbackNote = '';
@@ -391,6 +416,8 @@ export function PrintOrderModal({
         await markPrinted();
         setTimeout(() => { if (iframe.parentNode) document.body.removeChild(iframe); }, 1000);
       }
+    } catch (err) {
+      setTip(err instanceof Error ? err.message : '打印预览未就绪，请重试');
     } finally {
       setPrinting(false);
     }
@@ -411,6 +438,7 @@ export function PrintOrderModal({
     setCopyingImg(true);
     setTip('');
     try {
+      await waitForPrintRenderReady(targetNode);
       if (isElectron && desktopBridge?.copyImagePng) {
         const dataUrl = await renderElementToHdPngDataUrl(targetNode);
         const res = await desktopBridge.copyImagePng(dataUrl);
@@ -438,6 +466,7 @@ export function PrintOrderModal({
     const docLabel = getOrderDocLabel();
     const filename = `${docLabel}_${order.orderNo}_${order.customerName}.png`;
     try {
+      await waitForPrintRenderReady(targetNode);
       if (isElectron && desktopBridge?.saveImagePng) {
         const dataUrl = await renderElementToHdPngDataUrl(targetNode);
         const res = await desktopBridge.saveImagePng({ dataUrl, filename });
@@ -467,6 +496,7 @@ export function PrintOrderModal({
     const docLabel = getOrderDocLabel();
     const filename = `${docLabel}_${order.orderNo}_${order.customerName}.pdf`;
     try {
+      await waitForPrintRenderReady(targetNode);
       if (isElectron && desktopBridge?.exportPdf) {
         const exportSnapshot = serializeElementWithComputedStyles(targetNode);
         const res = await desktopBridge.exportPdf({
@@ -484,12 +514,14 @@ export function PrintOrderModal({
         return;
       }
 
-      const res = await exportOrderSheetsToPdf(targetNode, filename, activeTemplate.widthMm, activeTemplate.heightMm);
+      const res = await exportOrderSheetsToPdf(targetNode, filename, activeTemplate.widthMm, activeTemplate.heightMm, (delayMs) => setTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`));
       if (res.saved) {
         setTip(`已成功导出矢量 PDF：${filename}`);
+      } else if (res.cancelled) {
+        setTip('');
       }
     } catch (err) {
-      setTip(err instanceof Error ? err.message : '导出矢量 PDF 失败，请重试');
+      setTip(err instanceof Error && err.name === 'AbortError' ? '' : err instanceof Error ? err.message : '导出矢量 PDF 失败，请重试');
     } finally {
       setExportingPdf(false);
     }
@@ -513,23 +545,27 @@ export function PrintOrderModal({
         <div className="px-5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white text-sm shrink-0">
           <div className="flex items-center gap-2">
             <span className="text-slate-600">{isShareMode ? '模板：' : '打印模板：'}</span>
-            <select
-              value={selectedTplId}
-              onChange={(e) => setSelectedTplId(e.target.value)}
-              className="h-8 px-2.5 rounded-sm border border-slate-300 bg-white text-slate-800 focus:border-brand-500 focus:outline-hidden"
-            >
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.widthMm}×{t.heightMm}mm)
-                </option>
-              ))}
-            </select>
+            {templatesReady ? (
+              <select
+                value={selectedTplId}
+                onChange={(e) => setSelectedTplId(e.target.value)}
+                className="h-8 px-2.5 rounded-sm border border-slate-300 bg-white text-slate-800 focus:border-brand-500 focus:outline-hidden"
+              >
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.widthMm}×{t.heightMm}mm)
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span role="status" className="text-xs text-slate-500">正在加载默认模板…</span>
+            )}
           </div>
           {isShareMode && (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={exportingPdf}
+                disabled={!templatesReady || exportingPdf}
                 onClick={handleExportPdf}
                 className="flex items-center gap-1.5 px-3 py-1 rounded-sm border border-red-500 text-red-600 hover:bg-red-50 text-xs font-medium disabled:opacity-50"
               >
@@ -538,7 +574,7 @@ export function PrintOrderModal({
               </button>
               <button
                 type="button"
-                disabled={copyingImg}
+                disabled={!templatesReady || copyingImg}
                 onClick={handleCopyImage}
                 className="flex items-center gap-1.5 px-3 py-1 rounded-sm border border-brand-500 text-brand-700 hover:bg-brand-50 text-xs font-medium disabled:opacity-50"
               >
@@ -547,7 +583,7 @@ export function PrintOrderModal({
               </button>
               <button
                 type="button"
-                disabled={savingImg}
+                disabled={!templatesReady || savingImg}
                 onClick={handleExportImage}
                 className="flex items-center gap-1.5 px-3 py-1 rounded-sm border border-emerald-500 text-emerald-700 hover:bg-emerald-50 text-xs font-medium disabled:opacity-50"
               >
@@ -566,41 +602,41 @@ export function PrintOrderModal({
 
         {/* 中部 1:1 真实二等分纸张预览（带定位孔装饰，绝不裁剪） */}
         <div className="p-5 bg-[#dcdfe6] overflow-auto flex-1">
-          <div className="mx-auto w-fit">
-            <PrintRenderer
-              ref={renderRef}
-              template={activeTemplate}
-              context={renderContext}
-              showTractorHoles={!isShareMode}
-              mode={isShareMode ? 'image' : 'print'}
-              fontFamilyOverride={isShareMode ? null : printFontFamily}
-              boldOverride={isShareMode ? false : printBold}
-              strokeKey={isShareMode ? null : printStroke}
-            />
-          </div>
-          {/* 物理打印专用离屏容器：针式连续纸自动套用 80 列物理边距补偿（左2/右42），A4 保持原值 */}
-          <CspStyled as="div" cssStyle={{ position: 'fixed', left: '-99999px', top: 0, pointerEvents: 'none' }} aria-hidden="true">
-            <PrintRenderer
-              ref={hardwarePrintRef}
-              template={activeTemplate}
-              context={renderContext}
-              showTractorHoles={false}
-              mode="hardware_print"
-              fontFamilyOverride={printFontFamily}
-              boldOverride={printBold}
-              strokeKey={printStroke}
-            />
-          </CspStyled>
-          {/* 分享与导出 PDF 专用离屏居中容器：左右对称边距、无定位孔、白底居中 */}
-          <CspStyled as="div" cssStyle={{ position: 'fixed', left: '-99999px', top: 0, pointerEvents: 'none' }} aria-hidden="true">
-            <PrintRenderer
-              ref={shareImageRef}
-              template={activeTemplate}
-              context={renderContext}
-              showTractorHoles={false}
-              mode="image"
-            />
-          </CspStyled>
+          {templatesReady ? (
+            <>
+              <div className="mx-auto w-fit">
+                <PrintRenderer
+                  ref={isShareMode ? shareImageRef : renderRef}
+                  template={activeTemplate}
+                  context={renderContext}
+                  showTractorHoles={!isShareMode}
+                  mode={isShareMode ? 'image' : 'print'}
+                  fontFamilyOverride={isShareMode ? null : printFontFamily}
+                  boldOverride={isShareMode ? false : printBold}
+                  strokeKey={isShareMode ? null : printStroke}
+                />
+              </div>
+              {/* 硬件打印需要独立物理边距映射；分享模式直接复用可见的 image 渲染结果 */}
+              {!isShareMode && (
+                <CspStyled as="div" cssStyle={{ position: 'fixed', left: '-99999px', top: 0, pointerEvents: 'none' }} aria-hidden="true">
+                  <PrintRenderer
+                    ref={hardwarePrintRef}
+                    template={activeTemplate}
+                    context={renderContext}
+                    showTractorHoles={false}
+                    mode="hardware_print"
+                    fontFamilyOverride={printFontFamily}
+                    boldOverride={printBold}
+                    strokeKey={printStroke}
+                  />
+                </CspStyled>
+              )}
+            </>
+          ) : (
+            <div role="status" className="min-h-48 flex items-center justify-center text-sm text-slate-600">
+              正在加载默认打印模板…
+            </div>
+          )}
           {!isShareMode && (
             <div className="text-center text-[11px] text-slate-500 mt-3">
               不同打印机边距可能略有差异，请以实际出纸效果为准（针式二等分纸请在 Windows 打印机首选项中设置纸张为「241×140mm 纵向」）
@@ -727,7 +763,7 @@ export function PrintOrderModal({
             </button>
             <button
               type="button"
-              disabled={printing}
+              disabled={!templatesReady || printing}
               onClick={handlePrint}
               className="px-8 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1.5 disabled:opacity-60"
             >

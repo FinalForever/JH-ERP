@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { Printer, Copy, ImageDown, FileDown, X } from 'lucide-react';
 import { SystemSettings, fmtMoney, toChineseMoney } from '@/lib/types';
 import { copyElementPngToClipboard, saveElementPngToFile } from '@/lib/share-image';
-import { exportOrderSheetsToPdf } from '@/lib/export-pdf';
+import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
@@ -90,12 +90,11 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       const bridge = getMobileBridge();
       if (bridge) {
         const snapshot = serializeElementWithComputedStyles(sheetRef.current);
-        const response = await fetch('/api/export/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: snapshot.html, styleCss: snapshot.styleCss, filename: `${titleText}_${order.flowNo}.pdf`, widthMm: 210, heightMm: 148 }) });
-        if (!response.ok) throw new Error('服务器生成打印 PDF 失败');
-        const pdf = await response.blob();
+        const pdf = await requestPdfExport({ html: snapshot.html, styleCss: snapshot.styleCss, filename: `${titleText}_${order.flowNo}.pdf`, widthMm: 210, heightMm: 148 }, undefined, (delayMs) => setTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`));
         const result = await bridge.printPdf({ base64: await blobToBase64(pdf), jobName: `${titleText}_${order.flowNo}` });
         if (result.ok) setTip('已发送至 AirPrint');
-        else if (result.error && result.error !== 'cancelled') setTip(`打印失败：${result.error}`);
+        else if (result.error === 'cancelled') setTip('');
+        else if (result.error) setTip(`打印失败：${result.error}`);
         return;
       }
       const iframe = document.createElement('iframe');
@@ -132,11 +131,13 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
         sheetRef.current,
         `${isReceipt ? '收款单' : '付款单'}_${order.flowNo}_${partyName}.pdf`,
         210,
-        148
+        148,
+        (delayMs) => setTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`)
       );
       if (res.saved) setTip('矢量 PDF 已导出成功');
+      else if (res.cancelled) setTip('');
     } catch (e) {
-      setTip(e instanceof Error ? e.message : 'PDF 导出失败');
+      setTip(e instanceof Error && e.name === 'AbortError' ? '' : e instanceof Error ? e.message : 'PDF 导出失败');
     } finally {
       setBusy(null);
     }

@@ -42,6 +42,13 @@ test('PDF sanitizer preserves safe print markup, local uploads and raster data i
   assert.equal(sanitizePdfHtml('<a href="https://example.test">print</a>'), 'print');
 });
 
+test('PDF sanitizer preserves only the print root id required to suppress accumulated flex gaps', () => {
+  const html = '<div id="erp-print-area" class="inline-flex"><div class="erp-print-sheet">one</div><div class="erp-print-sheet">two</div></div>';
+  assert.equal(sanitizePdfHtml(html), html);
+  assert.equal(sanitizePdfHtml('<div id="anything-else">safe</div><span id="erp-print-area">safe</span>'), '<div>safe</div><span>safe</span>');
+  assert.match(PRINT_LAYOUT_CSS, /#erp-print-area\s*\{[^}]*display:\s*block\s*!important;[^}]*gap:\s*0\s*!important;/s);
+});
+
 test('PDF CSP only permits the nonce stylesheet and inert image/font data', () => {
   const nonce = 'Y3VlLXNlY3VyZS1ub25jZS0xMjM0';
   const csp = buildPdfCsp(nonce);

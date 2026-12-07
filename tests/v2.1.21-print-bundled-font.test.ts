@@ -74,7 +74,7 @@ test('v2.1.21 每条打印路径都带 @font-face 并等待字体', () => {
   assert.match(printBundledFontFaceCss(), /font-weight: 400;/);
   // 网页（浏览器 iframe）
   assert.match(globals, /@font-face \{\s*font-family: "JHPrint Sans SC";\s*src: url\("\/fonts\/jh-print-sans\.woff2"\)/);
-  assert.match(modal, /await waitForPrintFonts\(document\);\s*const exportSnapshot/);
+  assert.match(modal, /await waitForPrintFonts\(document\);\s*await waitForPrintRenderReady\(printNode\);\s*const exportSnapshot/);
   assert.match(modal, /await waitForPrintFonts\(doc\);[\s\S]{0,200}iframe\.contentWindow\?\.print\(\)/);
   // Windows 客户端
   assert.match(desktopMain, /\$\{bundledFontFaceCss\(fs, BUNDLED_FONT_PATH\)\}/);
@@ -86,7 +86,8 @@ test('v2.1.21 每条打印路径都带 @font-face 并等待字体', () => {
   const faceCss = desktopPo.bundledFontFaceCss(require('node:fs'), 'desktop/fonts/jh-print-sans.woff2');
   assert.match(faceCss, /^@font-face \{ font-family: "JHPrint Sans SC"; src: url\("data:font\/woff2;base64,d09GMg/);
   // 服务器 PDF
-  assert.match(pdfRoute, /\$\{await getBundledFontFaceCss\(\)\}/);
+  assert.match(pdfRoute, /awaitWithAbort\(getBundledFontFaceCss\(\), signal\);\s*throwIfAborted\(signal\);/);
+  assert.match(pdfRoute, /\$\{bundledFontFaceCss\}/);
   assert.match(pdfRoute, /font-family: \$\{PRINT_BUNDLED_FONT_STACK\}/);
   assert.match(pdfRoute, /--virtual-time-budget=/);
   // 字体路径不需要登录（打印窗口/首次加载都能取到），并长缓存

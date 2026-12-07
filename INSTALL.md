@@ -2,12 +2,12 @@
 
 > 本指南适用于任意 Linux 服务器、VPS 或支持 Docker 的 NAS 环境，同时提供 **Docker Compose 一键编排部署** 与 **纯 Docker 命令行分步部署** 两种完整方案，并逐一详解系统涉及的全部环境变量、挂载卷与网络参数。
 
-## v2.1.25 升级前必读
+## v2.1.26 升级前必读（服务端/电脑版更新；移动端 App 保持 v2.1.25，本轮不构建或发布 App）
 
 **升级步骤（Docker Compose，已有数据）**：
 
 1. 先用旧版本做一次可恢复的加密备份：`docker exec jh-erp-backup /scripts/backup.sh`，确认 `./backups` 里生成了 `.sql.gz.enc`、`.uploads.tar.gz.enc` 及各自的 `.mac`。
-2. `docker compose stop app`，用 v2.1.25 源码覆盖程序文件（**保留** `.env`、`data/`、`uploads/`、`tenant-backups/`、`backups/`、`geoip/`、`backup/rclone.conf`）。从 v2.1.23 或更早升级时，还要按下方「v2.1.24 升级前必读」在 `.env` 补齐 `ERP_RUNTIME_USER/PASSWORD`、`ERP_MIGRATOR_USER/PASSWORD`（各用 `openssl rand -hex 32` 生成口令）和 `LEGACY_DATABASE_USER`（通常是 `erp_user`）。
+2. `docker compose stop app`，用 v2.1.26 源码覆盖程序文件（**保留** `.env`、`data/`、`uploads/`、`tenant-backups/`、`backups/`、`geoip/`、`backup/rclone.conf`）。从 v2.1.23 或更早升级时，还要按下方「v2.1.24 升级前必读」在 `.env` 补齐 `ERP_RUNTIME_USER/PASSWORD`、`ERP_MIGRATOR_USER/PASSWORD`（各用 `openssl rand -hex 32` 生成口令）和 `LEGACY_DATABASE_USER`（通常是 `erp_user`）。本次没有数据库 schema 变更；现有 v2.1.25 App 继续兼容，本次不构建或发布 App。
 3. **检查 JWT_SECRET（本版新增的启动前校验）**：`docker compose build app && docker compose run --rm --no-deps --entrypoint node app ./check-jwt-secret.mjs`。输出“校验通过”即可；否则按下面「JWT_SECRET 不合规时」处理。
 4. `docker compose up -d --build`。db 容器会因入口包装脚本变化被重建（数据目录不动，已有库不会重新执行初始化脚本），`db-roles` 再幂等核对一次权限，然后启动 app 与 backup。
 5. `docker compose ps` 中 app 显示 `(healthy)`（本版新增健康检查，启动约需 1–3 分钟）后完成。
@@ -20,9 +20,15 @@
 - 旧部署若 `JWT_SECRET` 只有 16–31 位：v2.1.23 起字段加密密钥本就要求至少 32 位，因此这类部署必然已配置独立的 `DATA_ENCRYPTION_KEY`，直接换新 `JWT_SECRET` 即可。
 - 用 `openssl rand -hex 32` / `openssl rand -base64 32` 生成的值几乎总能通过（实测随机值误拒率约十万分之一，误拒时重新生成即可）。
 
-**本版其他行为变化**：
+**v2.1.26 PDF 并发与超时行为**：
 
-- **PDF 导出**：`/api/export/pdf` 单独限制请求体（默认 5MB，`PDF_EXPORT_MAX_BODY_BYTES` 可调到 1–20MB，超过返回 413），单据 HTML 预扫描元素数（6 万）与嵌套深度（256 层）并在独立 worker 线程中净化（默认 5 秒超时，返回 422）；同时渲染默认 2 个、排队 8 个，排满或同一用户同时导出超过 2 个返回 429。正常单据（含内嵌图片的多页对账单）不受影响。参数见 `.env.example` 末尾。
+- 全局默认同时渲染 2 个、排队 8 个、队列等待上限 20 秒；按租户再按用户公平轮转。每个“租户 ID + 用户 ID”最多 1 个运行任务和 1 个排队任务。队列满、用户名额满或排队超时都返回 429，并附至少 1 秒的 `Retry-After`；队列超时提示与渲染超时不同。请求断开会移除排队项，运行任务释放调度槽并清理临时文件与 Chromium 进程组。
+- 已开始的渲染默认硬超时 40 秒，可通过 `.env` 的 `PDF_RENDER_TIMEOUT_MS` 调整（代码范围 1–120 秒）；渲染超时返回 504。前端按 HTTP 状态码显示“分批导出”提示，不读取可能被 OpenResty/frp 替换的错误正文；收到 429 时按 `Retry-After` 自动重试一次，导出期间禁用重复点击。
+- 原有请求体上限仍为默认 5MB（`PDF_EXPORT_MAX_BODY_BYTES` 可调至 1–20MB，超过返回 413）；HTML 预扫描仍限制元素数 6 万与嵌套深度 256。净化 worker 默认 5 秒；超时现在也返回 504。其余参数见 `.env.example` 末尾与 `docker-compose.yml`。
+
+**v2.1.25 行为变化（历史）**：
+
+- **PDF 导出**：`/api/export/pdf` 单独限制请求体（默认 5MB，`PDF_EXPORT_MAX_BODY_BYTES` 可调到 1–20MB，超过返回 413），单据 HTML 预扫描元素数（6 万）与嵌套深度（256 层）并在独立 worker 线程中净化（默认 5 秒超时，返回 504）；同时渲染默认 2 个、排队 8 个，排满或同一用户同时导出超过 2 个返回 429。参数见 `.env.example` 末尾。
 - **客户接口**：`PATCH /api/customers/:id` 修改 `isActive`（软删除标记）现在与 `DELETE` 相同，需要 `customers.delete` 权限，并校验默认客户与未结清欠款；停用 / 启用请用 `isEnabled`（语义不变）。`isActive`、`isEnabled` 只接受 JSON 布尔值，`"false"`、`0` 等返回 400（以前静默忽略并返回 200）。商品 `PATCH isActive` 同样需要 `products.delete`。
 - **全新安装**：`docker compose up -d --build` 一次即可完成（v2.1.24 因 `database/init` 文件权限 0600 首次启动失败的问题已修正）。数据库容器改用 `database/db-entrypoint.sh` 包装官方入口，以 root 把角色脚本按固定权限复制进容器，不再依赖解压后的文件权限；角色 SQL 移到 `database/roles/application-roles.sql`，只由 `.sh` 读取一次。
 - **备份恢复**：`restore.sh` 恢复数据库后会自动对恢复库重跑角色授权（与 `db-roles` 同一脚本），恢复完成即可启动 app。Compose 的 backup 服务因此新增 `ERP_RUNTIME_*`、`ERP_MIGRATOR_*`、`LEGACY_DATABASE_USER` 环境变量和 `./database` 只读挂载；纯 Docker 部署请按第五节第 6 步补上。
@@ -293,9 +299,12 @@ docker run --rm \
 
 以下 URL 使用 `.env` 中以 `openssl rand -hex 32` 生成的角色口令（仅含 URL 安全的十六进制字符）。app 启动时会校验 URL 用户名必须分别等于 `ERP_RUNTIME_USER` 与 `ERP_MIGRATOR_USER`；若使用手工 URL，必须保持此身份对应关系。
 
+应用容器必须启用 Docker 的 init（Compose 已设置 `init: true`，手动运行使用 `--init`），以回收 PDF 渲染的 Chromium 孤儿子进程。
+
 ```bash
 docker run -d \
   --name jh-erp-app \
+  --init \
   --restart unless-stopped \
   --network jh_erp_internal \
   --security-opt no-new-privileges:true \

@@ -12,7 +12,8 @@ import {
   sanitizePdfHtmlDetailed,
   sanitizePdfHtmlIsolated,
 } from '../src/lib/pdf-sanitize';
-import { PdfRenderBusyError, PdfRenderLimiter, pdfRenderLimiterOptionsFromEnv } from '../src/lib/pdf-render-limiter';
+import { InMemoryPdfRenderScheduler, PdfRenderAbortedError, PdfRenderBusyError, pdfRenderLimiterOptionsFromEnv } from '../src/lib/pdf-render-limiter';
+import { requestPdfExport } from '../src/lib/export-pdf';
 import {
   declaredLengthExceeds,
   DEFAULT_PDF_EXPORT_MAX_BODY_BYTES,
@@ -131,43 +132,240 @@ test('N1: per-route body limit — declared length and streamed (chunked) bodies
   assert.ok(pulled < 10, 'reading stops as soon as the cap is crossed');
 });
 
-test('N1: render limiter bounds concurrency, queues briefly, then rejects with a reason', async () => {
-  const limiter = new PdfRenderLimiter({ maxConcurrent: 1, maxQueue: 1, queueTimeoutMs: 200, maxPerUser: 2 });
-  const releaseA = await limiter.acquire('u1');
-  const queued = limiter.acquire('u2');
-  await assert.rejects(limiter.acquire('u3'), (error: unknown) => error instanceof PdfRenderBusyError && error.reason === 'queue_full');
-  assert.deepEqual(limiter.stats, { running: 1, queued: 1 });
-  releaseA();
+test('PDF scheduler bounds slots, enforces one running + one queued per user, and releases idempotently', async () => {
+  const options = { maxConcurrent: 1, maxQueue: 1, queueTimeoutMs: 200, maxActivePerUser: 1, maxQueuedPerUser: 1 } as const;
+  const scheduler = new InMemoryPdfRenderScheduler(options);
+  const owner = { tenantId: 'tenant-a', userId: 'u1' };
+  const releaseA = await scheduler.acquire(owner);
+  const queued = scheduler.acquire({ tenantId: 'tenant-a', userId: 'u2' });
+  await assert.rejects(scheduler.acquire({ tenantId: 'tenant-b', userId: 'u3' }), (error: unknown) => error instanceof PdfRenderBusyError && error.reason === 'queue_full' && error.retryAfterSeconds >= 1);
+  assert.deepEqual(scheduler.stats, { running: 1, queued: 1 });
+  releaseA.release();
   const releaseB = await queued;
-  releaseB();
-  releaseB(); // idempotent
-  assert.deepEqual(limiter.stats, { running: 0, queued: 0 });
+  releaseB.release();
+  releaseB.release(); // idempotent
+  assert.deepEqual(scheduler.stats, { running: 0, queued: 0 });
 
-  const blocker = await limiter.acquire('u1');
-  await assert.rejects(limiter.acquire('u2'), (error: unknown) => error instanceof PdfRenderBusyError && error.reason === 'queue_timeout');
-  blocker();
-
-  const perUser = new PdfRenderLimiter({ maxConcurrent: 4, maxQueue: 4, queueTimeoutMs: 200, maxPerUser: 1 });
-  const held = await perUser.acquire('same');
-  await assert.rejects(perUser.acquire('same'), (error: unknown) => error instanceof PdfRenderBusyError && error.reason === 'user_busy');
-  held();
-  assert.deepEqual(pdfRenderLimiterOptionsFromEnv({}), { maxConcurrent: 2, maxQueue: 8, queueTimeoutMs: 20_000, maxPerUser: 2 });
+  const perUser = new InMemoryPdfRenderScheduler({ ...options, maxConcurrent: 2, maxQueue: 4 });
+  const active = await perUser.acquire(owner);
+  const pending = perUser.acquire(owner);
+  await assert.rejects(perUser.acquire(owner), (error: unknown) => error instanceof PdfRenderBusyError && error.reason === 'user_busy');
+  active.release();
+  const queuedLease = await pending;
+  const nextPending = perUser.acquire(owner);
+  queuedLease.release();
+  const nextLease = await nextPending;
+  nextLease.release();
+  assert.deepEqual(perUser.stats, { running: 0, queued: 0 });
+  assert.deepEqual(pdfRenderLimiterOptionsFromEnv({}), { maxConcurrent: 2, maxQueue: 8, queueTimeoutMs: 20_000, maxActivePerUser: 1, maxQueuedPerUser: 1 });
 });
 
+test('PDF scheduler rotates tenants before users, while idle capacity is immediately filled', async () => {
+  const scheduler = new InMemoryPdfRenderScheduler({ maxConcurrent: 1, maxQueue: 8, queueTimeoutMs: 1_000, maxActivePerUser: 1, maxQueuedPerUser: 1 });
+  const first = await scheduler.acquire({ tenantId: 'tenant-a', userId: 'u1' });
+  const sameUserQueued = scheduler.acquire({ tenantId: 'tenant-a', userId: 'u1' });
+  const sameTenantOtherUser = scheduler.acquire({ tenantId: 'tenant-a', userId: 'u2' });
+  const otherTenant = scheduler.acquire({ tenantId: 'tenant-b', userId: 'u1' });
+  first.release();
+  const a1 = await sameUserQueued;
+  a1.release();
+  const b1 = await otherTenant;
+  b1.release();
+  const a2 = await sameTenantOtherUser;
+  a2.release();
+  assert.deepEqual(scheduler.stats, { running: 0, queued: 0 });
+});
+
+test('PDF scheduler does not strand an idle slot behind a queued task from an already-running user', async () => {
+  const scheduler = new InMemoryPdfRenderScheduler({ maxConcurrent: 2, maxQueue: 4, queueTimeoutMs: 1_000, maxActivePerUser: 1, maxQueuedPerUser: 1 });
+  const activeA = await scheduler.acquire({ tenantId: 'tenant-a', userId: 'same-user' });
+  const queuedA = scheduler.acquire({ tenantId: 'tenant-a', userId: 'same-user' });
+  const activeB = await scheduler.acquire({ tenantId: 'tenant-b', userId: 'other-user' });
+  assert.deepEqual(scheduler.stats, { running: 2, queued: 1 });
+  activeB.release();
+  activeA.release();
+  const queuedLease = await queuedA;
+  queuedLease.release();
+  assert.deepEqual(scheduler.stats, { running: 0, queued: 0 });
+});
+
+test('PDF scheduler removes an aborted waiter and frees its per-user queue allowance', async () => {
+  const scheduler = new InMemoryPdfRenderScheduler({ maxConcurrent: 1, maxQueue: 4, queueTimeoutMs: 1_000, maxActivePerUser: 1, maxQueuedPerUser: 1 });
+  const running = await scheduler.acquire({ tenantId: 'tenant-a', userId: 'owner' });
+  const controller = new AbortController();
+  const abandoned = scheduler.acquire({ tenantId: 'tenant-b', userId: 'cancelled' }, controller.signal);
+  assert.deepEqual(scheduler.stats, { running: 1, queued: 1 });
+  controller.abort();
+  await assert.rejects(abandoned, PdfRenderAbortedError);
+  assert.deepEqual(scheduler.stats, { running: 1, queued: 0 });
+  const replacement = scheduler.acquire({ tenantId: 'tenant-b', userId: 'cancelled' });
+  running.release();
+  const replacementLease = await replacement;
+  replacementLease.release();
+  assert.deepEqual(scheduler.stats, { running: 0, queued: 0 });
+});
+
+test('PDF scheduler expires a waiter with a retry hint instead of retaining its queue slot', async () => {
+  const scheduler = new InMemoryPdfRenderScheduler({ maxConcurrent: 1, maxQueue: 2, queueTimeoutMs: 30, maxActivePerUser: 1, maxQueuedPerUser: 1 });
+  const running = await scheduler.acquire({ tenantId: 'tenant-a', userId: 'owner' });
+  await assert.rejects(
+    scheduler.acquire({ tenantId: 'tenant-b', userId: 'waiter' }),
+    (error: unknown) => error instanceof PdfRenderBusyError && error.reason === 'queue_timeout' && error.retryAfterSeconds >= 1,
+  );
+  assert.deepEqual(scheduler.stats, { running: 1, queued: 0 });
+  running.release();
+  assert.deepEqual(scheduler.stats, { running: 0, queued: 0 });
+});
+
+test('PDF client retry succeeds after cancellation frees the saturated render slot', async () => {
+  const originalFetch = globalThis.fetch;
+  const payload = { html: '<p>x</p>', styleCss: '', filename: 'x.pdf', widthMm: 210, heightMm: 297 };
+  const scheduler = new InMemoryPdfRenderScheduler({ maxConcurrent: 1, maxQueue: 0, queueTimeoutMs: 1_000, maxActivePerUser: 1, maxQueuedPerUser: 1 });
+  const activeController = new AbortController();
+  let markActiveReady!: () => void;
+  const activeReady = new Promise<void>((resolve) => { markActiveReady = resolve; });
+  const activeRender = (async () => {
+    const lease = await scheduler.acquire({ tenantId: 'tenant-a', userId: 'owner' }, activeController.signal);
+    try {
+      markActiveReady();
+      await new Promise<void>((resolve) => activeController.signal.addEventListener('abort', () => resolve(), { once: true }));
+    } finally {
+      lease.release();
+    }
+  })();
+  await activeReady;
+  try {
+    let calls = 0;
+    let notified = 0;
+    let markRateLimited!: () => void;
+    const rateLimited = new Promise<void>((resolve) => { markRateLimited = resolve; });
+    globalThis.fetch = (async () => {
+      calls += 1;
+      try {
+        const lease = await scheduler.acquire({ tenantId: 'tenant-a', userId: 'retry-user' });
+        lease.release();
+        return new Response('PDF bytes', { status: 200 });
+      } catch (error) {
+        if (error instanceof PdfRenderBusyError) return new Response('busy', { status: 429, headers: { 'Retry-After': '0' } });
+        throw error;
+      }
+    }) as typeof fetch;
+    const pending = requestPdfExport(payload, undefined, () => {
+      notified += 1;
+      markRateLimited();
+    });
+    await rateLimited;
+    activeController.abort();
+    const pdf = await pending;
+    await activeRender;
+    assert.equal(await pdf.text(), 'PDF bytes');
+    assert.equal(calls, 2, 'one 429 should cause exactly one successful retry');
+    assert.equal(notified, 1);
+    assert.deepEqual(scheduler.stats, { running: 0, queued: 0 });
+  } finally {
+    if (!activeController.signal.aborted) activeController.abort();
+    await activeRender;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PDF client retries 429 once and handles 504 by status without parsing proxy error text', async () => {
+  const originalFetch = globalThis.fetch;
+  const payload = { html: '<p>synthetic</p>', styleCss: '', filename: 'synthetic.pdf', widthMm: 210, heightMm: 297 };
+  try {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response('busy', { status: 429, headers: { 'Retry-After': '0' } })
+        : new Response('pdf bytes', { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+    }) as typeof fetch;
+    const pdf = await requestPdfExport(payload);
+    assert.equal(calls, 2, 'a busy response should cause exactly one retry');
+    assert.equal(await pdf.text(), 'pdf bytes');
+
+    globalThis.fetch = (async () => new Response('OpenResty gateway page, not JSON', { status: 504 })) as typeof fetch;
+    await assert.rejects(requestPdfExport(payload), /分批导出/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PDF client notifies immediately on first 429, retries exactly once, and succeeds', async () => {
+  const originalFetch = globalThis.fetch;
+  const payload = { html: '<p>x</p>', styleCss: '', filename: 'x.pdf', widthMm: 210, heightMm: 297 };
+  try {
+    let calls = 0;
+    let notified = 0;
+    let delayMs = 0;
+    globalThis.fetch = (async () => ++calls === 1
+      ? new Response('busy', { status: 429, headers: { 'Retry-After': '0' } })
+      : new Response('success', { status: 200 })) as typeof fetch;
+    const pending = requestPdfExport(payload, undefined, (delay) => {
+      assert.equal(calls, 1, 'callback fires before the retry request');
+      notified += 1;
+      delayMs = delay;
+    });
+    assert.equal(await (await pending).text(), 'success');
+    assert.equal(calls, 2);
+    assert.equal(notified, 1);
+    assert.equal(delayMs, 1_000);
+  } finally { globalThis.fetch = originalFetch; }
+});
+test('PDF client reports a second 429 without retrying again or notifying twice', async () => {
+  const originalFetch = globalThis.fetch;
+  const payload = { html: '<p>x</p>', styleCss: '', filename: 'x.pdf', widthMm: 210, heightMm: 297 };
+  try {
+    let calls = 0; let notified = 0;
+    globalThis.fetch = (async () => { calls += 1; return new Response('busy', { status: 429, headers: { 'Retry-After': '0' } }); }) as typeof fetch;
+    await assert.rejects(requestPdfExport(payload, undefined, () => { notified += 1; }), /稍后重试/);
+    assert.equal(calls, 2); assert.equal(notified, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+test('PDF client aborts during the first 429 wait without sending a retry', async () => {
+  const originalFetch = globalThis.fetch;
+  const payload = { html: '<p>x</p>', styleCss: '', filename: 'x.pdf', widthMm: 210, heightMm: 297 };
+  const controller = new AbortController();
+  try {
+    let calls = 0; let notified = 0;
+    globalThis.fetch = (async () => { calls += 1; return new Response('busy', { status: 429, headers: { 'Retry-After': '30' } }); }) as typeof fetch;
+    const pending = requestPdfExport(payload, controller.signal, () => { notified += 1; });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    assert.equal(notified, 1);
+    controller.abort();
+    await assert.rejects(pending, (error: unknown) => error instanceof DOMException && error.name === 'AbortError');
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
 test('N1: route wiring — body cap, isolated sanitize, render slot, early 413 in proxy, worker files shipped in image', () => {
   const route = read('src/app/api/export/pdf/route.ts');
   assert.match(route, /readBodyTextWithLimit\(req, pdfExportMaxBodyBytes\(\)\)/);
   assert.match(route, /status: 413/);
-  assert.match(route, /getPdfRenderLimiter\(\)\.acquire\(/);
-  assert.match(route, /status: 429, headers: \{ 'Retry-After': '5' \}/);
+  assert.match(route, /getPdfRenderScheduler\(\)\.acquire\(/);
+  assert.match(route, /status: 429, headers: \{ 'Retry-After': String\(err\.retryAfterSeconds\)/);
+  assert.match(route, /req\.signal/);
+  assert.match(route, /PDF_RENDER_TIMEOUT_MS/);
+  assert.match(route, /Number\.isFinite\(value\) \? Math\.max\(1_000, Math\.min\(120_000, value\)\) : 40_000/);
+  assert.match(route, /status: 504/);
+  assert.match(route, /runChromiumProcess\(/);
+  assert.match(route, /awaitWithAbort\(canReadUploadedFile/);
+  assert.match(route, /const pdfBuf = await fs\.readFile\(pdfPath, \{ signal \}\);\s*throwIfAborted\(signal\);/);
   assert.match(route, /sanitizePdfHtmlIsolated\(rawHtml/);
   assert.match(route, /replaceImgUploadSources\(html, replacements\)/);
   assert.doesNotMatch(route, /out\.split\(/);
   assert.doesNotMatch(route, /req\.json\(\)/);
-  assert.ok(route.indexOf('getPdfRenderLimiter().acquire(') < route.indexOf('sanitizeAndRenderPdf({'));
+  assert.ok(route.indexOf('getPdfRenderScheduler().acquire(') < route.indexOf('sanitizeAndRenderPdf({'));
   const proxy = read('src/proxy.ts');
   assert.match(proxy, /pathname === '\/api\/export\/pdf' && request\.method === 'POST' && declaredLengthExceeds\(request\.headers, pdfExportMaxBodyBytes\(\)\)/);
   const dockerfile = read('Dockerfile');
   assert.match(dockerfile, /COPY --from=builder \/app\/src\/lib\/pdf-html-sanitizer\.mjs \/app\/src\/lib\/pdf-sanitize-worker\.mjs \.\/src\/lib\//);
+  assert.match(dockerfile, /chmod 644 \.\/package\.json/);
+  assert.match(read('docker-compose.yml'), /services:\s*\n\s*app:[\s\S]*?\n\s+init: true\s*\n\s+depends_on:/);
+  assert.match(read('INSTALL.md'), /--name jh-erp-app\s*\\\s*\n\s*--init\s*\\/);
   assert.match(read('src/lib/pdf-sanitize-worker.mjs'), /from '\.\/pdf-html-sanitizer\.mjs'/);
+  const frontend = read('src/lib/export-pdf.ts');
+  assert.match(frontend, /response\.status === 429/);
+  assert.match(frontend, /await waitForRetry\(delay, signal\)/);
+  assert.match(frontend, /response\.status === 504/);
+  assert.match(frontend, /分批导出/);
 });
