@@ -8,18 +8,24 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      db-roles:
+        condition: service_completed_successfully
     environment:
       TZ: Asia/Shanghai
       NODE_ENV: production
       POSTGRES_HOST: db
       POSTGRES_PORT: 5432
-      POSTGRES_USER: ${POSTGRES_USER:-erp_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_MIGRATOR_URL: ${DATABASE_MIGRATOR_URL:-}
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
       BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
       PG_CONNECTION_BUDGET: ${PG_CONNECTION_BUDGET:-40}
       PG_CONNECTION_WAIT_TIMEOUT_MS: ${PG_CONNECTION_WAIT_TIMEOUT_MS:-15000}
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
@@ -34,6 +40,13 @@ services:
       TENANT_BACKUP_DIR: /app/tenant-backups
       # 账套定时备份检查间隔（毫秒，最小 30000，留空为 300000）；仅测试/排障时调小
       TENANT_BACKUP_CHECK_INTERVAL_MS: ${TENANT_BACKUP_CHECK_INTERVAL_MS:-}
+      # v2.1.25：PDF 导出防滥用参数（留空用默认值：请求体 5MB、同时渲染 2 个、排队 8 个/20 秒、每用户 2 个、净化超时 5 秒）
+      PDF_EXPORT_MAX_BODY_BYTES: ${PDF_EXPORT_MAX_BODY_BYTES:-}
+      PDF_RENDER_CONCURRENCY: ${PDF_RENDER_CONCURRENCY:-}
+      PDF_RENDER_QUEUE_MAX: ${PDF_RENDER_QUEUE_MAX:-}
+      PDF_RENDER_QUEUE_TIMEOUT_MS: ${PDF_RENDER_QUEUE_TIMEOUT_MS:-}
+      PDF_RENDER_MAX_PER_USER: ${PDF_RENDER_MAX_PER_USER:-}
+      PDF_SANITIZE_TIMEOUT_MS: ${PDF_SANITIZE_TIMEOUT_MS:-}
     # v1.37：此端口只给局域网/组网用，路由器严禁把它端口转发到公网；公网只经 frp 的 HTTPS 访问
     ports:
       - "${APP_PORT:-3000}:3000"
@@ -48,11 +61,22 @@ services:
       - erp_internal
     security_opt:
       - no-new-privileges:true
+    # v2.1.25（N4）：应用健康检查。/api/health 不受 HTTP 白名单限制；JWT_SECRET 不合规时入口脚本直接退出（Exited/Restarting），
+    # 其他异常（如数据库不可用）会让本检查变为 unhealthy，便于监控和编排发现。
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
 
   db:
     # v2.0：固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像（支持到 2030-11）。18 起官方镜像的数据目录改为 /var/lib/postgresql/18/docker，
     # 必须把卷挂在 /var/lib/postgresql；用新的 ./data/pg18 目录，不与旧版 16 的 ./data/postgres 混用
     image: postgres:18.7-alpine3.24
+    # v2.1.25（N2）：入口包装脚本以 root 身份把角色初始化脚本按固定权限（.sh 0755 / .sql 0644）复制进容器，
+    # 不再依赖宿主机解压后的文件权限；initdb.d 只放 .sh，.sql 由 .sh 显式读取，不会被执行两次。
+    entrypoint: ["/bin/sh", "/jh-erp-db/db-entrypoint.sh"]
     command: ["postgres", "-c", "timezone=UTC"]
     container_name: jh-erp-db
     restart: unless-stopped
@@ -61,11 +85,17 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-erp_user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
     # 严禁将 5432 端口映射到宿主机外部，仅允许 Docker 内部网络访问
     expose:
       - "5432"
     volumes:
       - ./data/pg18:/var/lib/postgresql
+      - ./database:/jh-erp-db:ro
     networks:
       - erp_internal
     healthcheck:
@@ -76,6 +106,33 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  db-roles:
+    image: postgres:18.7-alpine3.24
+    container_name: jh-erp-db-roles
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/jh-erp-db/init/10-application-roles.sh"]
+    environment:
+      PGHOST: db
+      PGPORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-erp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
+      ERP_ROLE_SCHEMA_VERSION: "2"
+      JH_ERP_ROLES_SQL: /jh-erp-db/roles/application-roles.sql
+    volumes:
+      - ./database:/jh-erp-db:ro
+    networks:
+      - erp_internal
+    security_opt:
+      - no-new-privileges:true
   backup:
     build:
       context: ./backup
@@ -100,8 +157,16 @@ services:
       BACKUP_DISK_LOW_USED_PERCENT: ${BACKUP_DISK_LOW_USED_PERCENT:-85}
       BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
       RCLONE_REMOTE: ${RCLONE_REMOTE:-}
+      # v2.1.25（N7）：restore.sh 恢复数据库后自动重跑角色授权（与 db-roles 相同的幂等脚本），无需手工步骤
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
     volumes:
       - ./backups:/backups
+      # v2.1.25（N7）：角色授权脚本（只读）
+      - ./database:/jh-erp-db:ro
       # v1.50：附件随数据库一起加密备份（只读挂载）
       - ./uploads:/uploads:ro
       # 恢复附件时的空白目标目录（恢复后再整体替换 ./uploads）

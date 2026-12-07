@@ -5,11 +5,10 @@ import { buildSchemaDatabaseUrl, isTenantSchema } from './tenant-schema-sync-uti
 
 
 async function main() {
-  const baseUrl = process.env.DATABASE_URL;
-  if (!baseUrl) throw new Error('DATABASE_URL 未设置，无法同步租户 Schema');
-
+  const baseUrl = process.env.DATABASE_MIGRATOR_URL || process.env.DATABASE_URL;
+  if (!baseUrl) throw new Error('DATABASE_MIGRATOR_URL 未设置，无法同步租户 Schema');
   // 只取平台注册表中的租户，不能按 information_schema 模糊匹配无关 Schema。
-  const client = createPgClient();
+  const client = createPgClient({ useMigrator: true });
   await client.connect();
   let rows;
   try {
@@ -35,6 +34,7 @@ async function main() {
           ...process.env,
           CI: process.env.CI || 'true',
           DATABASE_URL: buildSchemaDatabaseUrl(baseUrl, schemaName),
+          DATABASE_MIGRATOR_URL: buildSchemaDatabaseUrl(baseUrl, schemaName),
         },
         stdio: 'inherit',
         timeout: 120000,

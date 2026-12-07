@@ -6,6 +6,7 @@ import { serializeForRole } from '@/lib/security';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
+import { customerSoftDeleteBlockReason, validateCustomerPatchBody } from '@/lib/customer-patch';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 
 export async function GET(
@@ -73,6 +74,9 @@ export async function PATCH(
   try {
     const body = await req.json();
     enterTenantSchema(auth.user.tenantSchema || 'public');
+    // v2.1.25（N11）：布尔开关等字段做类型校验，错误类型返回 400，不再静默忽略
+    const validation = validateCustomerPatchBody(body);
+    if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
 
     if (body.upsertPrice && body.productId) {
       // v1.37：可按规格设置专属价（variantId 为空表示单规格商品）
@@ -110,7 +114,23 @@ export async function PATCH(
     }
     if (body.paymentTerms !== undefined) data.paymentTerms = body.paymentTerms ? String(body.paymentTerms).trim() : null;
     if (body.remark !== undefined) data.remark = body.remark ? String(body.remark).trim() : null;
-    if (typeof body.isActive === 'boolean') data.isActive = body.isActive;
+    // v2.1.25（N3）：isActive 是软删除标记。PATCH 改它等同于删除 / 恢复删除，必须与 DELETE 相同：
+    // 需要 customers.delete 权限；删除时还要通过默认客户与欠款校验。停用 / 启用请用 isEnabled。
+    let softDeleteChange: 'delete' | 'restore' | null = null;
+    if (typeof body.isActive === 'boolean' && body.isActive !== existing.isActive) {
+      const deletePermissionError = requirePermission(auth.user, 'customers.delete');
+      if (deletePermissionError) return deletePermissionError;
+      if (body.isActive === false) {
+        const blockReason = customerSoftDeleteBlockReason(existing);
+        if (blockReason) return NextResponse.json({ error: blockReason }, { status: 400 });
+        softDeleteChange = 'delete';
+      } else {
+        softDeleteChange = 'restore';
+      }
+      data.isActive = body.isActive;
+    } else if (body.isActive === false && (existing.isDefaultWalkIn || existing.isDefaultWholesale)) {
+      return NextResponse.json({ error: '系统默认零售客户/批发客户不能停用或删除' }, { status: 400 });
+    }
     // v2.1.23：停用 / 启用。系统默认零售客户 / 批发客户不能停用
     if (typeof body.isEnabled === 'boolean') {
       if (!body.isEnabled && (existing.isDefaultWalkIn || existing.isDefaultWholesale)) {
@@ -139,13 +159,17 @@ export async function PATCH(
     await writeAuditLog({
       userId: auth.user.userId,
       username: auth.user.username,
-      action: 'CUSTOMER_UPDATE',
+      action: softDeleteChange === 'delete' ? 'CUSTOMER_DELETE' : 'CUSTOMER_UPDATE',
       entityType: 'Customer',
       entityId: id,
       ipAddress: getClientIp(req),
-      summary: typeof data.isEnabled === 'boolean' && Object.keys(data).length === 1
-        ? `${data.isEnabled ? '启用' : '停用'}客户：${updated.name}`
-        : `更新客户档案：${updated.name}`,
+      summary: softDeleteChange === 'delete'
+        ? `删除客户档案：${updated.name}`
+        : softDeleteChange === 'restore'
+          ? `恢复已删除客户档案：${updated.name}`
+          : typeof data.isEnabled === 'boolean' && Object.keys(data).length === 1
+            ? `${data.isEnabled ? '启用' : '停用'}客户：${updated.name}`
+            : `更新客户档案：${updated.name}`,
     });
 
     return NextResponse.json(serializeForRole({ customer: updated }, auth.user.role, auth.user.permissions));
@@ -176,14 +200,10 @@ export async function DELETE(
   if (!existing) {
     return NextResponse.json({ error: '客户不存在' }, { status: 404 });
   }
-  if (existing.isDefaultWalkIn || existing.isDefaultWholesale) {
-    return NextResponse.json({ error: '系统默认零售客户/批发客户不可删除，可在设置中改名' }, { status: 400 });
-  }
-  if (Number(existing.debtBalance) !== 0) {
-    return NextResponse.json(
-      { error: `该客户尚有未结清欠款 ¥${Number(existing.debtBalance).toFixed(2)}，请先核销结清后再删除` },
-      { status: 400 }
-    );
+  // v2.1.25：DELETE 与 PATCH {isActive:false} 共用同一组业务校验（默认客户、未结欠款）
+  const blockReason = customerSoftDeleteBlockReason(existing);
+  if (blockReason) {
+    return NextResponse.json({ error: blockReason }, { status: 400 });
   }
 
   await prisma.customer.update({

@@ -1,6 +1,6 @@
 {
   "name": "jh-erp",
-  "version": "2.1.23",
+  "version": "2.1.25",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -27,6 +27,7 @@
     "next": "^16.4.6",
     "nodemailer": "^10.6.2",
     "otplib": "^13.6.0",
+    "parse5": "7.3.0",
     "pg": "^8.23.1",
     "pinyin-pro": "^3.26.0",
     "qrcode": "^1.5.4",

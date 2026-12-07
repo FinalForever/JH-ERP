@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.19）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.25）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -23,8 +23,8 @@
 | 多主账号隔离 | **PostgreSQL Schema-per-Tenant** + Node.js `AsyncLocalStorage` + 每 schema 一个 Prisma 连接池 | 初始主账套在 `public` Schema；每个新主账号自动建独立 Schema `jh_t_<slug>_<hex6>`；池 max 随单进程预算动态收缩：public `min(10,max(1,floor(budget/2)))`，每租户 `min(5,max(1,budget-publicMax))`；默认预算 40 时池上限仍为 10/5；预算 2 时两池各 max 1，租户并行列表查询在池内排队；所有池共用 FIFO 许可闸门，空闲连接 1 秒回收；获准后 socket 建连超时 20 秒；许可等待 deadline 默认 15 秒（`PG_CONNECTION_WAIT_TIMEOUT_MS`，可配置 100–19999ms），超时/取消从 FIFO 队列移除；多 app 实例须将预算相加并为备份/运维连接留余量 | 
 | 认证与会话 | `bcryptjs` (12 轮) + `jose` (HS256 JWT HttpOnly Cookie) + `otplib` + `qrcode` | 账套登录 Cookie `erp_session`（12h）；平台超管使用浏览器会话 Cookie，页面离开时 best-effort 撤销对应服务端会话；连续失败 5 次锁 15 分钟 | 
 | 应用层加密 | Node.js 原生 `crypto` **AES-256-GCM**（Prisma `$extends` 拦截器） | 密文前缀 `enc:v1:<iv>:<tag>:<cipher>`；加密密钥以不可逆指纹绑定并在 app/seed 启动校验，错钥 fail-closed；透明加密用户 TOTP/电话、客户/供应商隐私字段及销售收货信息 | 
-| Web 安全防护 | `src/proxy.ts` + `src/lib/csp-policy.ts` + `next.config.ts` | 请求级随机 nonce CSP；`script-src` 不含 `'unsafe-inline'`；主策略与 PDF 策略均设 `style-src-attr 'none'`，动态样式经白名单转 nonce stylesheet class；另含 CSRF、限流、`no-store`、HSTS 与安全响应头 | 
-| 真实矢量 PDF | 服务端 Alpine `chromium` + `font-noto-cjk`；Windows 端 Electron `printToPDF` | 真正可选/可复制中文矢量 PDF，精确 `@page { size: Wmm Hmm; margin: 0; }`，自动内联 `/api/uploads/` 本地图片 | 
+| Web 安全防护 | `src/proxy.ts` + `src/lib/csp-policy.ts` + `next.config.ts` | 请求级随机 nonce CSP；`script-src` 不含 `'unsafe-inline'`；主策略与 PDF 策略均设 `style-src-attr 'none'`，动态样式经白名单转 nonce stylesheet class；可信代理来源只读取 `X-Forwarded-For` 最右侧地址并忽略 `X-Real-IP`；另含 CSRF、限流、`no-store`、HSTS 与安全响应头 |
+| 真实矢量 PDF | 服务端 Alpine `chromium` + `font-noto-cjk`；Windows 端 Electron `printToPDF` | 服务端先以 `parse5` HTML5 解析及标签/属性白名单净化，再内联受控本地上传图片；CSP 限定 `img-src data:`，禁止活动内容；保持中文矢量文字与精确纸张尺寸 |
 | 打印与导图 | Pointer Events + `PrintRenderer` + `html-to-image` | 1:1 mm 毫米级画布、2mm 磁吸网格、固定行数/行高分页；编辑器拖动/缩放由 pointer events 驱动，打印与导图样式走 nonce stylesheet/class | 
 | Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
 | Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与目录选择保存 PNG | 
@@ -40,13 +40,17 @@
 | `POSTGRES_USER` | `erp_user` | PostgreSQL 用户名 | 
 | `POSTGRES_PASSWORD` | 32 位以上强随机口令 | PostgreSQL 密码；Compose 入口使用 URL API 编码，可用特殊字符（`.env` 中含 `$`、`#` 或空格时用单引号包围） | 
 | `POSTGRES_DB` | `jh_erp` | 数据库名（内含各主账号独立 Schema） | 
-| `DATABASE_URL` | Compose 启动入口从 `POSTGRES_*` 构造；纯 Docker 手动提供 | Prisma 连接字符串；纯 Docker 方式的用户名/密码需先做 URL 百分号编码 | 
+| `LEGACY_DATABASE_USER` | 默认与 `POSTGRES_USER` 相同 | 仅用于识别旧版数据库中待迁移对象的 owner；必须与 runtime/migrator 角色不同 |
+| `ERP_RUNTIME_USER` / `ERP_RUNTIME_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | app 运行时 ORM 读写使用；不可为 superuser、不得继承其他角色 |
+| `ERP_MIGRATOR_USER` / `ERP_MIGRATOR_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | 仅用于 Prisma DDL/schema 同步与租户 schema 创建/删除；必须与 runtime、bootstrap、legacy 角色及口令区分 |
+| `DATABASE_URL` | Compose 入口可由 runtime 凭据构造；纯 Docker 手动提供 | app 运行时 Prisma 连接 URL；用户名必须匹配 runtime 角色 |
+| `DATABASE_MIGRATOR_URL` | Compose 入口可由 migrator 凭据构造；纯 Docker 可手动提供 | 数据库结构变更连接 URL；用户名必须匹配 migrator 角色，并与 `DATABASE_URL` 指向同一 host/port/database |
 | `PG_CONNECTION_BUDGET` | `40`（1–90） | 单个 app 进程中所有 Schema 池共享的 PostgreSQL 物理连接上限；多 app 实例预算相加不得挤占数据库运维余量 |
-| `PG_CONNECTION_WAIT_TIMEOUT_MS` | `15000`（100–19999ms） | FIFO 连接许可最大排队时间；超时/取消均退出队列并返回明确错误码 | 
-| `JWT_SECRET` | `openssl rand -hex 32` | JWT 会话与提权 Cookie 签名密钥 | 
-| `DATA_ENCRYPTION_KEY` | `openssl rand -hex 32` | **AES-256-GCM 敏感字段独立加密密钥**；上线前定好并离线备份，切勿随意更换，勿含空格或 `$`；留空时自动从 `JWT_SECRET` 派生 | 
-| `COOKIE_SECURE` | `auto`（默认）/ `true` / `false` | v1.37：`auto` 跟随本次请求是否 HTTPS 决定 Secure | 
-| `HTTP_ALLOWED_CIDRS` | `192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8` | v1.37：允许明文 http 的来源网段白名单，其余 http 整站 403 | 
+| `PG_CONNECTION_WAIT_TIMEOUT_MS` | `15000`（100–19999ms） | FIFO 连接许可最大排队时间；超时/取消均退出队列并返回明确错误码 |
+| `JWT_SECRET` | 唯一随机 `openssl rand -hex 32`（≥32字符） | JWT 会话与提权 Cookie 签名密钥；生产拒绝已知示例占位值。轮换会使会话失效；当 `DATA_ENCRYPTION_KEY` 留空时，此值同时派生字段加密密钥，既有部署必须保留其加密密钥兼容性 |
+| `DATA_ENCRYPTION_KEY` | `openssl rand -hex 32` | **AES-256-GCM 敏感字段独立加密密钥**；上线前定好并离线备份，切勿随意更换，勿含空格或 `$`；留空时自动从 `JWT_SECRET` 派生 |
+| `COOKIE_SECURE` | `auto`（默认）/ `true` / `false` | v1.37：`auto` 跟随本次请求是否 HTTPS 决定 Secure |
+| `HTTP_ALLOWED_CIDRS` | `192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8` | v1.37：允许明文 http 的来源网段白名单，其余 http 整站 403 |
 | `PROXY_SHARED_SECRET` | `openssl rand -hex 24` | v1.37：frpc https2http / NAS 本机反代附带的 `X-JH-Proxy-Secret`，匹配才视为 HTTPS | 
 | `HTTP_ACCESS_GUARD` | `on` | v1.37：访问守卫总开关，仅排障时 `off` | 
 | `BACKUP_ENCRYPTION_KEY` | `openssl rand -hex 32` | 定时备份文件加密与 HMAC 完整性校验口令；必须与密文及 `.mac` sidecar 一起保管 | 
@@ -94,8 +98,8 @@
 | `tailwind.config.ts` | Tailwind CSS 主题配置（定义 `brand` 品牌青蓝色系与扫描路径）。 | 
 | `postcss.config.js` | PostCSS 插件配置（`tailwindcss` + `autoprefixer`）。 | 
 | `Dockerfile` | 三阶段构建：Node `24-alpine`，固定 npm `11.19.1` 并复制 `.npmrc`；`deps` 执行受严格授权控制的 `npm ci`，`builder` 执行 Prisma/Next 构建，`runner` 安装 `openssl tzdata chromium font-noto-cjk` 并以非 root `nextjs(1001)` 运行。 | 
-| `docker-entrypoint.sh` | 容器启动入口脚本：用 `node ./node_modules/prisma/build/index.js db push` 同步表结构，按 `RUN_SEED_ON_BOOT` 幂等运行 `seed.cjs`，最后启动 `node server.js`。 | 
-| `docker-compose.yml` | 编排 `jh-erp-app`、`jh-erp-db`（内网隔离，不映射 5432）、`jh-erp-backup` 三容器，注入 `DATA_ENCRYPTION_KEY`、`TZ=Asia/Shanghai`、`no-new-privileges:true`。 | 
+| `docker-entrypoint.sh` | 容器启动入口脚本：由 `DATABASE_URL` 供运行时连接、由 `DATABASE_MIGRATOR_URL` 执行 Prisma 结构同步及租户 schema 同步；校验两个 URL 指向配置的同一主机/端口/数据库，失败即停止；最后启动 `node server.js`。 |
+| `docker-compose.yml` | 编排 `app`、`db`、一次性 `db-roles` 与 `backup`；`db-roles` 完成角色/对象权限迁移后 app 才启动，PostgreSQL 仅在内部网络暴露 5432；配置 `no-new-privileges:true`。 |
 | `.env.example` | 全部环境变量配置模板与安全填写说明。 | 
 | `.gitattributes` | 强制锁定 `*.bat` 为 CRLF、`*.sh`/`*.ts` 为 LF，防止 Windows 批处理乱码。 | 
 | `启动嘉恒进销存-Windows客户端.bat` | 免编译 Windows 快捷启动器（纯 CRLF），调用本机 Edge/Chrome `--app` 模式无地址栏运行系统。 | 
@@ -135,7 +139,8 @@
 | `src/lib/prisma.ts` | **多租户核心路由层**：基于 `AsyncLocalStorage` 维护当前请求的 `tenantSchema`，维护 `Map<schema, PrismaClient>` 连接池；每池使用固定 `search_path`，并把外部 `pg.Pool` 生命周期交给 Prisma adapter；暴露 `publicPrisma`（固定查 `public` 平台表）和 `prisma` Proxy（自动路由到当前主账号专属 Schema），并在 `$extends` 中挂载 AES-256-GCM 透明加解密拦截器。 | 
 | `src/lib/pg-connection-budget.ts` | 单 Node 进程级 FIFO 连接许可闸门；自定义 `pg.Client` 在打开 PostgreSQL socket 前取得许可、socket 关闭时归还；预算默认 40、允许 1–90；等待 deadline 默认 15000ms、允许 100–19999ms，超时/取消分别以 `PG_CONNECTION_BUDGET_TIMEOUT` / `PG_CONNECTION_BUDGET_CANCELLED` 结束并移除排队项；`getPgPoolMax()` 按预算分配 public/租户池上限。 | 
 | `src/lib/crypto-field.ts` | **AES-256-GCM 敏感字段加解密引擎**：从 `DATA_ENCRYPTION_KEY`（降级 `JWT_SECRET`）派生并缓存 32 字节密钥，提供 `encryptWriteData()`（按模型白名单加密写入）与 `decryptResultDeep()`（递归解密所有 `enc:v1:` 字符串，自动跳过 Date/Buffer/Decimal，兼容明文老数据）。 | 
-| `src/lib/tenant.ts` | **多主账号自动化建库引擎**：`ensurePlatformBootstrap()` 同步平台主账套与注册开关；`findTenantByAccount()` 按主账号/邮箱定位 Schema；`provisionTenantAccount()` 执行 `CREATE SCHEMA` + `prisma db push` + 种子初始化（角色/管理员/账户/零售客户/打印模板），失败自动 `DROP SCHEMA CASCADE` 回滚；`dropTenantSchema()` 彻底销毁子账套。 | 
+| `src/lib/tenant.ts` | **多主账号自动化建库引擎**：`provisionTenantAccount()` / `dropTenantSchema()` 通过独立 migrator helper 执行 schema DDL 与 `prisma db push`，业务数据仍由 runtime Prisma 客户端读写；创建失败会尝试删除残留 schema，清理失败明确报错并记录日志。 |
+| `src/lib/prisma-migrator.ts` | 私有 migrator SQL 客户端及受限租户 schema 创建/删除辅助器；校验 `jh_t_*` 名称并用事务创建 schema、设置 runtime 默认数据权限；不导出通用任意 SQL 回调。 |
 | `src/lib/auth.ts` | JWT 签发与校验（`erp_session` 12h、`erp_elevated` 15m、系统初始化专用 HttpOnly Cookie 60s）；防爆破锁定、TOTP、会话版本校验，以及页面授权刷新时的实时管理员复核；提供 `requireSystemInitAccess()` 等鉴权入口。 | 
 | `src/lib/ip-location.ts` | 使用 `ip2region.js` 本地文件版 Searcher，按可信 IP 规范化/识别 v4/v6 并过滤私网、保留网段；验证数据库族别后缓存 searcher。缺库、错库或查询异常均回退“未定位”，不信任客户端地点头，也不把查询故障转成认证失败。 | 
 | `src/lib/permissions.ts` | 8 大功能模块三级联动权限树 (`PERMISSION_MODULES`)、3 组敏感数据权限 (`SENSITIVE_PERMISSIONS`)、4 个内置预设角色（管理员/销售/仓管/财务）及菜单可见性判断 `hasModuleAccess()`。 | 
@@ -200,7 +205,7 @@
 | **打印与导出** | `print-templates/route.ts` | 按单据类型查询打印模板（为空自动补建二等分/A4 默认模板）与新建模板。 | 
 |  | `print-templates/[id]/route.ts` | 编辑打印模板、切换默认模板与删除模板。 | 
 |  | `export/excel/route.ts` | 销售单（**单据主信息列自动纵向合并单元格** + 自定义列顺序 + 全套高级筛选条件）、商品列表、客户欠款表 `.xlsx` 导出；内置按租户 Schema 隔离的近 30 天导出记录（`?history=1` / `?download=`）与权限受限自动降级目录容错。 | 
-|  | `export/pdf/route.ts` | **服务端真实矢量 PDF 生成接口**：内联本地 `/api/uploads/` 图片、过滤危险标签、调用无头 Chromium + Noto CJK 按精确毫米纸张尺寸输出矢量 PDF。 | 
+|  | `export/pdf/route.ts` | **服务端真实矢量 PDF 生成接口**：用 `parse5` HTML5 解析后按标签/属性白名单重建文档（危险子树整体丢弃），受限图片来源、CSS 与 CSP，再调用无头 Chromium + Noto CJK 按精确毫米纸张尺寸输出矢量 PDF。 |
 | **系统设置与运维** | `settings/route.ts` | 读写 `SystemSetting`；修改 `orgAccount`/`orgEmail`/`shopName` 时同步更新全局 `public.tenants`；修改默认零售/批发客户名称时立即同步 `customers` 表。 | 
 |  | `settings/system-init/access/route.ts` | `GET` 查询初始化专用授权状态；`POST` 仅管理员校验密码及按需 TOTP，签发仅限 `/api/settings` 的 HttpOnly Cookie。 | 
 |  | `settings/system-init/access/activity/route.ts` | 对页面活动进行授权续期；每次续期重新核对当前管理员、账套与会话版本，撤权或登出后拒绝。 | 
@@ -244,9 +249,26 @@
 
 1. **新增或修改 API 路由时**：确认调用了对应级别的鉴权（`requireAuth` / `requireAdmin` / `requireElevatedAdmin` / `requireElevatedSuperAdmin`），并用 `serializeForRole()` 脱敏员工响应。
 
-2. **新增数据库字段或表时**：修改 `prisma/schema.prisma` 后，启动入口先同步 `public`，再由 `prisma/sync-tenant-columns.mjs` 遍历 `public.tenants` 对每个合法 `jh_t_*` 执行 Prisma 7 CLI `prisma db push`（不要使用已移除的 `--skip-generate`）；任一租户同步失败会阻止应用启动。该路径不自动播种账号、不使用 `--accept-data-loss`；遇到数据丢失风险应先人工审查与备份，不能为了启动而强制接受。
+2. **新增数据库字段或表时**：修改 `prisma/schema.prisma` 后，启动入口先用 `DATABASE_MIGRATOR_URL` 同步 `public`，再由 `prisma/sync-tenant-columns.mjs` 遍历 `public.tenants` 对每个合法 `jh_t_*` 执行 Prisma 7 CLI `prisma db push`（不要使用已移除的 `--skip-generate`）；任一租户同步失败会阻止应用启动。该启动路径不自动播种账号、不使用 `--accept-data-loss`；遇到数据丢失风险应先人工审查与备份，不能为了启动而强制接受。
 
 3. **新增敏感隐私字段时**：若该字段不需要模糊检索或 `SUM` 聚合，可直接加入 `src/lib/crypto-field.ts` 的 `ENCRYPTED_MODEL_FIELDS` 白名单，即可自动获得透明 AES-256-GCM 加密保护。
+
+### PostgreSQL runtime/migrator 角色隔离（v2.1.24）
+
+* Compose 的 `db-roles` 一次性服务会在 app 启动前执行 `database/init/10-application-roles.sh`；首次初始化目录时 PostgreSQL 官方 entrypoint 也会运行同目录脚本。`DATABASE_URL` 必须使用 runtime 账号，`DATABASE_MIGRATOR_URL` 必须使用 migrator 账号；两者都必须指向 Compose 配置的同一数据库。缺少新 URL 时入口可由 `ERP_RUNTIME_*` / `ERP_MIGRATOR_*` 生成，但 Compose 仍要求两组凭据与 bootstrap/legacy 角色彼此不同。
+* 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。对象 owner、grant 与默认权限调整只作用于 `public` 和登记的租户 schema；角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
+* migrator 凭据只供 schema 变更、启动 `db push` 及租户创建/删除使用，不供运行时业务查询；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
+
+### v2.1.25 变更记录（安全修复 N1–N11、部署修正、真机验收）
+
+* **PDF 导出**：`src/lib/pdf-html-sanitizer.mjs`（纯 JS 净化器，迭代实现，无 parse5）+ `src/lib/pdf-sanitize-worker.mjs`（worker_threads，超时 `PDF_SANITIZE_TIMEOUT_MS`，默认 5000，范围 500–30000，超时 422）；`src/lib/pdf-render-limiter.ts`（`PDF_RENDER_CONCURRENCY`/`PDF_RENDER_QUEUE_MAX`/`PDF_RENDER_QUEUE_TIMEOUT_MS`/`PDF_RENDER_MAX_PER_USER`，排满 429）；路由单独限制请求体 `PDF_EXPORT_MAX_BODY_BYTES`（默认 5MB，413），预扫描元素数 6 万 / 深度 256（400）。内联 `style` 属性会被剥离，版式必须走 `styleCss` 的 `.jh-pdf-N` 类（打印模板已如此）。
+* **数据库角色**：`database/db-entrypoint.sh` 包装官方入口（以 root 复制脚本、固定权限）；`database/init/10-application-roles.sh` 只读 `database/roles/application-roles.sql`。`db-roles` 与 `backup/restore.sh` 共用同一脚本（restore 授权失败退出码 3）。
+* **客户 / 商品 PATCH**：`src/lib/customer-patch.ts` 校验布尔类型并复用 DELETE 的软删除阻断原因；`isActive` 需 delete 权限。
+* **JWT**：`scripts/check-jwt-secret.mjs`（镜像内 `./check-jwt-secret.mjs`）与 `src/lib/jwt-secret-config.ts` 规则一致；`docker-entrypoint.sh` 在 db push 前调用，失败 `exit 1`。
+* **超管初始化**：`src/lib/superadmin-bootstrap.ts`，`pg_try_advisory_xact_lock` 争用 → 409。
+* **客户导入 I5**：`src/lib/import-summary-row.ts`，`customers/import` 跳过导出表的「合计」汇总行（名称为「合计」且其他文字列全空）。
+* **验收**：v2.1.23 → v2.1.25 升级（弱 JWT + 空 DATA_ENCRYPTION_KEY）全表计数与 md5、附件哈希一致；全新安装一次 `up -d --build` 成功；单测 TS 475 过 / 0 失败 / 2 跳过，Node 39/39。详见交付包外的《修复与验收报告》。
+* **仍需注意**：migrator 拥有全部业务对象且凭据在 app 环境中、backup 容器持有超级用户凭据（I2，未改）；runtime 对 `public.platform_admins` 有 DELETE 权限（业务需要，未收紧）。
 
 ## 历史版本记录（v1.x；仅用于追溯）
 
@@ -1333,3 +1355,39 @@
   * **`RowMoreMenu` 坑（已修复，记住）**：`CspStyled` 的 `cssStyle` 只接受 `src/lib/csp-style-sheet.ts` 白名单里的属性，遇到不认识的属性（例如 `visibility`）会**抛错并让整个 React 树崩溃**（页面空白，`[data-row-more-menu]` 找不到）。定位前改用 `opacity` + `pointer-events` 隐藏。另一个坑：菜单第一次挂载时 CSP 样式规则可能还没生效，`div` 会撑满 body，测出的宽度不可信，菜单被夹到视口左边或溢出右边。因此加了 Tailwind `fixed w-max min-w-24`，并且 `width = max(实测, 96)`（实测 > 240 时用 96）。测试 `tests/v2.1.23-customer-ops-and-disable.test.ts` 会检查 cssStyle 键都在白名单内。
 * **C 打印垂直对齐**：`print-template.ts` 增加 `vAlign`（文字 / 图片；缺省：文字 top、图片 middle）以及表格的 `headerVAlign` / `bodyVAlign` / `subtotalVAlign` / `totalVAlign`（缺省 middle）。改动涉及 `PrintTemplateEditor`（工具栏 `data-content-valign` 上 / 中 / 下 + 表格设置四类行）、`PrintRenderer`、`print-native-layout.ts`（导出 `valign`）、`desktop/native-print.js`（校验）、`JhGdiPrint.cs`（GDI 垂直定位）。**旧客户端**：v2.1.21/22 的 native-print 不认识 `valign`，校验失败后回退 Chromium 打印。
 * **验证**：typecheck、typecheck:ui、eslint（改动文件）通过；根 TS 测试分 4 批（95 个文件）全部通过，.mjs 30/30，mobile 102/102，build:mobile-ui 通过。Playwright 脚本 `work/pwtest/cust2123.mjs`（webdemo harness，需先 `. work/pwtest/env.sh`）测了 1280 / 1024 / 390：菜单在 body portal 中、position fixed、在视口内且没被遮挡，Esc 和点击外部都能关闭，最后一行的菜单不被裁切，默认客户的删除 / 停用置灰，停用客户显示「启用」，勾选隐藏后请求不带 includeDisabled，页面没有横向溢出。编辑器脚本 `work/pwtest/ed2123.mjs` 测了垂直对齐：居中上下间距各 23px，下对齐底部间距 0，工具栏 aria-pressed 正确。截图在 `work/e2e/shots-2123/`。真机、真打印机都未测。
+
+## v2.1.24 PDF HTML5 白名单净化与安全评估修复（2026-12-06）
+
+* **基线与状态**：基于 v2.1.23 commit `2cf040e`，工作分支 `release/2.1.24`；本轮未提交、未发布。根目录、桌面端、移动端版本统一为 `2.1.24`；Android 默认 `versionCode=2012401`，iOS `CURRENT_PROJECT_VERSION=1`。
+* **已证实并修复**：PDF 导出旧的单遍正则净化可被畸形嵌套标签绕过，重新拼出指向 `file://` 的活动 meta refresh；在隔离 ARM 实例用合成 canary 文件复现 Chromium PDF 包含 canary 内容。现改为 `parse5`（`7.3.0`）解析 HTML5 树后按标签/属性白名单重新构造文档，危险子树整体丢弃；图片来源、CSS 与 PDF CSP 分别受限。新增回归覆盖畸形嵌套标签、危险标签/属性与正常打印内容。
+* **已修复的其他代码问题**：客户 PATCH `isActive:false` 曾绕过默认零售/批发客户保护，现与 `isEnabled:false` 一样拒绝停用；生产 `JWT_SECRET` 现在拒绝短于 32 字符及已知占位/弱值；可信代理模式忽略 `X-Real-IP`，只从 `X-Forwarded-For` 最右侧地址取来源。报告中 X-Real-IP 项为代码审阅结论，本轮以单元测试验证解析逻辑，未完成真实反代链路测试。
+* **报告定性与遗留**：报告另称该 PDF 路径可跨租户读取上传附件、枚举备份目录；本轮只用容器内合成 canary 证实 LFI，未读取真实租户附件/备份，尚未单独确认这两项影响范围。报告所称读取 `/proc/self/environ`、取得密钥后解密全部租户备份是推断，未证实；本轮未读取密钥、系统敏感文件或真实业务数据。缺少 `PROXY_SHARED_SECRET` 时反代客户端可能共用来源 IP 限流桶，仍需检查实际生产代理配置。首次超管初始化在尚无超管且服务公开时存在抢占风险，须在公网开放前完成初始化。测试数据库角色为超级用户和运行时代码目录可写属于纵深防御待办；报告未证明可利用写入原语或 SQL 注入，本轮未更改这些部署策略。当前没有依据将上述未确认项直接判为误报。
+* **自动化回归**：根 TS 测试 456 项（454 通过、2 项因未配置真实数据库跳过、0 失败）；Node 测试 30/30；移动端测试 102/102。`typecheck`、`lint`、生产构建和 `build:mobile-ui` 均通过。`npm audit`：根仍有 6 项 moderate、0 high/critical，均在 ExcelJS → archiver/glob 传递依赖链；移动端 0 项。
+* **ARM 合成真实流程**：以随机测试密钥和合成账号在 ARM VPS 隔离 Compose 部署，健康检查 HTTP 200；应用只绑定 `127.0.0.1:3124`，数据库无宿主机发布端口，挂载仅在临时目录。真实 API 流程覆盖超管首次初始化、平台登录、创建租户、租户登录、读取客户、零售/批发默认客户 PATCH 停用拒绝（`isActive` 与 `isEnabled` 均 HTTP 400）、普通客户 PATCH/DELETE 软删除及状态回读、合法 PNG 上传、PDF 导出。PDF 文本提取确认正常打印文字保留，`pdfimages` 确认上传图片仍内嵌；畸形 canary 导出 PDF 的文本与原始字节均未包含 canary 字符串。
+* **环境覆盖与清理**：ARM 临时 Compose 容器、网络、本地构建镜像及临时部署目录已按项目名定点移除，未运行全局 Docker 清理；SSH 测试密钥保留，未更改/重启 EasyTier。x86 `192.0.2.6:22` 多次连接超时，未能完成该机验收。未覆盖真实反向代理、Windows GDI/实物打印机或真实 iOS 设备；这些不能由本轮 API/沙盒测试代替。
+
+
+### v2.1.24 遗留安全主张隔离复核（2026-12-06）
+
+* **边界**：仅在 ARM VPS 的临时 Compose 项目 `jhv2124review20261206` 使用合成账号、合成租户与 canary；未触碰生产数据/服务，未提交、推送或发布。全程未输出密钥或真实业务内容。已删除本轮临时容器、网络、镜像及远端测试目录；保留 ARM SSH 测试密钥，未更改 EasyTier。沙盒到 x86 `192.0.2.6:22` 不可达，未能在 x86 覆盖。
+* **确认并修复的应用缺陷：同租户未关联附件可经 PDF 内联**。修复前已复现：销售员不能 GET 同租户未关联图片（404），但把该 URL 放进销售单 PDF 可令 12×12 图片被内嵌。`src/app/api/export/pdf/route.ts` 现于内联每个本地上传文件前调用 `canReadUploadedFile(user, tenantSchema, filename)`；无对象级读取权限时不读文件。补丁已在隔离 ARM 镜像重建。修复后真实 API 流程保存并回读合成销售单：授权商品图片 GET 200；未关联图片 GET 404；销售 PDF 200。PDF 检查仅见授权 12×12 商品图及 14×16 浏览器缺图占位图，未关联原图不再内嵌。CSS `file://` 探针被拒绝（400）；危险 HTML 的 PDF 请求成功返回，但攻击内容未进入 PDF。
+* **跨租户附件读取：未复现**。账套 B 对账套 A 文件 GET 404；账套 B 的对照 PDF 只出现 14×16 缺图占位图，无账套 A 文件内容。修复后同样流程重测仍为 404。
+* **备份目录枚举：直接浏览器正控可读，但经产品 PDF 路由未复现**。以真实运行 UID 1001 生成的 Chromium 正控 PDF 能提取合成备份文件 canary 和目录文件名，证明这些测试路径若被不受控 HTML 访问可读；通过应用 `/api/export/pdf` 的攻击 PDF 未含文件 canary 或目录名。此结果支持 PDF 净化边界有效，不代表所有应用接口或容器内目录权限都已审计。
+* **`/proc/self/environ` 与备份解密链：未证实**。Node UID 1001 进程可从自己的 `/proc/self/environ` 读到合成环境 canary；但同 UID Chromium 对 `file:///proc/self/environ`、`/proc/1/environ` 和 `/proc/version` 的直读正控均未渲染出 canary/版本文本，应用攻击 PDF 也未含环境 canary。由于 Chromium 直读正控本身未成功，不能据此断言所有 `/proc` 访问均不可能；本轮没有读取真实密钥或解密备份。生产 Compose 静态配置显示 `BACKUP_ENCRYPTION_KEY` 仅注入 `backup` 容器，不注入 app；因此从 app 的 PDF 路径推导出备份加密密钥并解密正式备份的链条没有证据支持。
+* **缺少 `PROXY_SHARED_SECRET`：默认配置安全，旧兼容开关存在可复现风险**。隔离默认服务 `TRUST_PROXY_HEADERS=false`、无共享密钥时，两组不同合成 XFF 地址共用真实来源限流桶：第一组 20 次 403 后第 21 次 429，第二组一开始即 429，说明默认不信任客户端伪造 XFF。显式 `TRUST_PROXY_HEADERS=true` 且无共享密钥时，两组 RFC 5737 合成 XFF 各自均可获得 20 次额度后才 429，说明旧模式可被伪造头拆分按 IP 限流。生产安装文档要求公网 HTTPS 使用 `PROXY_SHARED_SECRET`；这是代理部署配置风险而非默认应用缺陷，勿在未认证代理时启用旧信任模式，并要求边缘代理剥除客户端伪造的转发头。本轮未检查生产代理配置。
+* **首次超管初始化暴露：一次性引导窗口确实公开，初始化后无绕过**。空测试库上匿名 GET 可查询未初始化状态，匿名 POST 可创建首位合成超管；隔离库最终只有 1 位超管，路由使用 PostgreSQL advisory lock 防止并发重复创建。初始化后匿名 GET 为 `initialized=true` 且不再返回 TOTP setup；匿名重复 POST 为 403。属于首次部署时的抢占窗口，而非初始化后的越权；当前引导流程是产品设计，建议在创建首位超管前仅通过可信内网/隧道访问、完成初始化后再开放公网。未擅自改变初始化契约；若要彻底消除此窗口，需要另行设计并测试带外 bootstrap token/本机初始化方案。
+* **数据库超级用户、运行时代码目录可写：已确认的部署加固项，未发现相应应用利用链**。隔离 PostgreSQL 返回 `current_user=erp_user, rolsuper=true`；容器 UID 1001 对 `/app/.next` 与 `/app/node_modules` 写入/删除探针均成功。两者扩大数据库或容器被攻陷后的影响面，但本轮未发现 SQL 注入或代码目录写入原语；应另行评估最小权限数据库角色与只读根文件系统/挂载策略，未在本轮改 Compose/生产部署。
+* **回归注意**：首轮修复后真实销售回归通过；重复复跑时，旧合成 `sales01` 设备会话达到其登录上限并返回 409，之后使用新的合成租户/销售员完成独立 PDF 攻击探针，没有把测试账号会话上限误判为业务缺陷。PDF 探针扫描仅输出 canary 布尔值与图片尺寸/计数。
+
+
+### v2.1.24 安全遗留项最终 ARM 复测（2026-12-06）
+
+* **源码修复**：保留并验证先前的代理头修复——即使旧 `TRUST_PROXY_HEADERS=true`，未通过共享密钥认证的客户端 XFF 也不参与来源识别；超管初始化默认 `PlatformSetting` upsert 已移动到 PostgreSQL advisory-lock 事务内、管理员计数之后，事务使用 `ReadCommitted`，竞争失败方在锁后返回 403；Dockerfile 使 UID 1001 无法写 `/app/.next` 与 `/app/node_modules`，但保留缓存和业务写目录。`.env.example`、`INSTALL.md` 补充了代理与首次引导部署注意事项。
+* **构建与自动检查**：ARM 镜像构建成功（Next.js 16.4.6，TypeScript 编译通过、55/55 静态页）；专用测试镜像 `npm run test:unit`：TypeScript 455 通过、0 失败、2 跳过，Node 30/30 通过；typecheck、lint 均退出 0。隔离 app `/api/health` 返回 200。
+* **真实限流 API 回归**：向登录 API 连续发送 21 个无效合成请求，XFF 从 `198.51.100.10` 到 `.30` 每次变化；前 20 个返回 400，第 21 个返回 429。合成 PostgreSQL 只有一个实际来源桶 `auth:172.24.0.1`、计数 20，没有按伪造 XFF 分桶。
+* **真实首次初始化并发回归**：清空合成管理员、默认设置和当前限流桶后，GET `/api/superadmin/setup` 返回 `initialized=false`。两份不同合成账号同时 POST：一份 201，另一份明确 403（不再出现首轮的 P2002/500）。库内恰有 1 位管理员、1 条默认平台设置（`allow_public_registration=false`）、该管理员 1 个会话及 1 条关联 `SUPERADMIN_INIT` 审计。审计表当时另有一条关联早前合成尝试的历史记录，不属于本次并发败方；全库是测试库，之后随本轮目录一并清除。应用日志未见 P2002/P2034 并发错误。
+* **容器目录权限真实探针**：以 UID 1001 写入探针验证 `/app/.next`、`/app/node_modules` 均不可写，`/app/.next/cache`、`/app/uploads`、`/app/tenant-backups` 可写。
+* **仍属部署加固而非本轮源码修复**：合成库确认应用 DB 角色 `erp_user` 仍为 PostgreSQL superuser；本轮未改角色权限或生产 Compose，建议另行迁移到最小权限角色。首位超管仍是匿名的一次性 bootstrap 产品流程，锁只解决并发原子性、不能消除首次上线的抢占窗口；部署前后应确保初始化只经可信内网/隧道访问，若需关闭窗口应另行设计带外 bootstrap 机制。
+* **边界与清理**：只用合成数据和 ARM 隔离 Compose 项目；未触碰生产、未提交/推送/发布。已移除该项目容器、网络、三张专用构建镜像、远端测试目录及本轮临时 API/日志文件；ARM SSH 测试密钥保留，EasyTier 未改。x86 `192.0.2.6:22` 探测超时，未能在 x86 复测。
+* **仓库与资源最终检查**：`git diff --check` 无输出、通过；保留原有未提交工作树，不含报告或本轮测试临时文件。检查时 `工作区` 可用空间 181,297,152 字节，inode 可用 137,589（总 inode 1,868,096）；空间仍接近满载，未在本机重试安装依赖。
+* **最新资源余量（2026-12-06 22:29:42）**：`工作区` 可用 181,276,672 字节，inode 可用 137,590；上一条是稍早一次读取。

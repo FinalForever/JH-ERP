@@ -3,34 +3,52 @@ import assert from 'node:assert/strict';
 import { buildPdfCsp, sanitizePdfHtml, sanitizePdfStyleSheet } from '../src/lib/pdf-sanitize';
 import { PRINT_LAYOUT_CSS } from '../src/lib/print-layout';
 
-test('pdf sanitizer strips unclosed frames, embeds, meta refresh and unquoted handlers', () => {
+test('PDF HTML5 allowlist removes active content, malformed tag reconstruction and unsafe attributes', () => {
   const payloads = [
-    '<iframe src="file:///etc/hostname">',
-    '<IFRAME SRC=file:///etc/hostname>',
-    '<object data="file:///etc/hostname"></object>',
+    '<iframe src="file:///etc/hostname">SECRET</iframe>',
+    '<IFRAME SRC=file:///etc/hostname>SECRET',
+    '<object data="file:///etc/hostname">SECRET</object>',
     '<embed src="http://169.254.169.254/">',
     '<meta http-equiv="refresh" content="0;url=file:///etc/hostname">',
     '<link rel="stylesheet" href="http://internal/">',
     '<base href="file:///">',
-    '<script>alert(1)',
+    '<script>alert(1)</script>',
+    '<style>@import url(file:///etc/passwd)</style>',
+    '<svg><image href="file:///etc/passwd" /></svg>',
+    '<img src="file:///etc/passwd" onerror="alert(1)">',
+    '<img src="data:text/html;base64,PHNjcmlwdD4=" onerror=alert(1)>',
+    '<a href="javascript:alert(1)">navigate</a>',
+    '<div style="background:url(file:///etc/passwd)" onclick="alert(1)">safe text</div>',
   ];
-  for (const p of payloads) {
-    const out = sanitizePdfHtml(p).toLowerCase();
-    assert.ok(!/<(iframe|object|embed|meta|link|base|script)/.test(out), `${p} => ${out}`);
+  for (const payload of payloads) {
+    const out = sanitizePdfHtml(payload).toLowerCase();
+    assert.doesNotMatch(out, /<(?:iframe|object|embed|meta|link|base|script|style|svg)\b/);
+    assert.doesNotMatch(out, /onerror|onclick|javascript:|file:|data:text\/html/);
   }
-  assert.ok(!/onerror/i.test(sanitizePdfHtml('<img src=x onerror=fetch("http://x")>')));
-  assert.ok(!/javascript:/i.test(sanitizePdfHtml('<a href="javascript:alert(1)">x</a>')));
+
+  // Confirm the previously observed regex-reassembly shape does not become a live meta refresh.
+  const malformed = '<met<iframe src="file:///tmp/canary.txt">discard</iframe> http-equiv="refresh" content="0;url=file:///tmp/canary.txt">';
+  const safeMalformed = sanitizePdfHtml(malformed);
+  assert.doesNotMatch(safeMalformed, /<meta\b|<iframe\b/i);
+  assert.doesNotMatch(safeMalformed, /src\s*=\s*["']?file:/i);
+  assert.doesNotMatch(safeMalformed, /<[^>]*\bcanary\.txt\b/i);
 });
 
-test('pdf sanitizer keeps normal print markup and data images', () => {
-  const html = '<div class="erp-print-sheet" style="width:241mm"><table><tr><td>正常内容</td></tr></table><img src="data:image/png;base64,AAAA"></div>';
-  assert.equal(sanitizePdfHtml(html), '<div class="erp-print-sheet"><table><tr><td>正常内容</td></tr></table><img src="data:image/png;base64,AAAA"></div>');
+test('PDF sanitizer preserves safe print markup, local uploads and raster data images only', () => {
+  const html = '<div class="erp-print-sheet" style="width:241mm"><table><tr><td>正常内容</td></tr></table><img alt="盖章" src="data:image/png;base64,AAAA"></div>';
+  assert.equal(sanitizePdfHtml(html), '<div class="erp-print-sheet"><table><tbody><tr><td>正常内容</td></tr></tbody></table><img alt="盖章" src="data:image/png;base64,AAAA"></div>');
+  assert.equal(sanitizePdfHtml('<img src="/api/uploads/123e4567-e89b-12d3-a456-426614174000.png">'), '<img src="/api/uploads/123e4567-e89b-12d3-a456-426614174000.png">');
   assert.equal(sanitizePdfHtml('<style>.x{color:red}</style><p style="color:red">x</p>'), '<p>x</p>');
+  assert.equal(sanitizePdfHtml('<a href="https://example.test">print</a>'), 'print');
+});
+
+test('PDF CSP only permits the nonce stylesheet and inert image/font data', () => {
   const nonce = 'Y3VlLXNlY3VyZS1ub25jZS0xMjM0';
-	  const csp = buildPdfCsp(nonce);
-	  assert.match(csp, /default-src 'none'/);
-	  assert.match(csp, /script-src 'none'/);
-	  assert.match(csp, new RegExp(`style-src 'nonce-${nonce}'`));
+  const csp = buildPdfCsp(nonce);
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /script-src 'none'/);
+  assert.match(csp, /img-src data:/);
+  assert.match(csp, new RegExp(`style-src 'nonce-${nonce}'`));
   assert.doesNotMatch(csp, /style-src 'unsafe-inline'/);
   assert.match(csp, /style-src-attr 'none'/);
   assert.throws(() => buildPdfCsp('bad; default-src *'));

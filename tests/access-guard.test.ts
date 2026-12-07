@@ -36,8 +36,31 @@ test('v1.37 来源守卫：白名单内网 http 放行，公网 http 拒绝，�
 test('v1.37 来源守卫：携带正确共享密钥的 frpc 转发视为 HTTPS；错误或过短密钥无效', () => {
   const ok = evaluateAccess(h({ 'x-jh-peer': '172.17.0.1', 'x-jh-proxy-secret': SECRET, 'x-forwarded-for': '1.2.3.4, 198.51.100.7' }), env);
   assert.deepEqual([ok.allowed, ok.https, ok.clientIp], [true, true, '198.51.100.7']);
+  const spoofedRealIp = evaluateAccess(h({
+    'x-jh-peer': '172.17.0.1',
+    'x-jh-proxy-secret': SECRET,
+    'x-forwarded-for': '192.168.1.8, 198.51.100.7',
+    'x-real-ip': '192.168.1.8',
+  }), env);
+  assert.equal(spoofedRealIp.clientIp, '198.51.100.7', '只取可信代理链最右侧地址');
+  const onlyRealIp = evaluateAccess(h({ 'x-jh-peer': '172.17.0.1', 'x-jh-proxy-secret': SECRET, 'x-real-ip': '192.168.1.8' }), env);
+  assert.equal(onlyRealIp.clientIp, 'untrusted-peer', '不能在没有X-Forwarded-For时回退到X-Real-IP');
   assert.equal(evaluateAccess(h({ 'x-jh-peer': '172.17.0.1', 'x-jh-proxy-secret': SECRET + 'y' }), env).allowed, false);
   assert.equal(evaluateAccess(h({ 'x-jh-peer': '172.17.0.1', 'x-jh-proxy-secret': 'short' }), { ...env, PROXY_SHARED_SECRET: 'short' }).allowed, false);
+});
+
+test('旧 TRUST_PROXY_HEADERS 开关不能在缺少有效代理密钥时信任 XFF 或拆分限流桶', () => {
+  const noSecret = { ...env, PROXY_SHARED_SECRET: '', TRUST_PROXY_HEADERS: 'true' };
+  const first = evaluateAccess(h({ 'x-jh-peer': '172.17.0.1', 'x-forwarded-for': '198.51.100.10' }), noSecret);
+  const second = evaluateAccess(h({ 'x-jh-peer': '172.17.0.1', 'x-forwarded-for': '198.51.100.11', 'x-real-ip': '203.0.113.11' }), noSecret);
+  assert.equal(first.clientIp, '172.17.0.1');
+  assert.equal(second.clientIp, first.clientIp, '伪造 XFF/X-Real-IP 必须落到同一个真实 peer 桶');
+
+  const configuredSecretButMissingHeader = evaluateAccess(
+    h({ 'x-jh-peer': '172.17.0.1', 'x-forwarded-for': '198.51.100.12' }),
+    { ...env, TRUST_PROXY_HEADERS: 'true' }
+  );
+  assert.equal(configuredSecretButMissingHeader.clientIp, '172.17.0.1', '只配置 secret 但请求未通过认证时不能信任 XFF');
 });
 
 test('v1.37 COOKIE_SECURE：auto 跟随 HTTPS，true/false 强制', () => {

@@ -44,21 +44,32 @@ RUN addgroup --system --gid 1001 nodejs && \
 
 # 拷贝构建产物、静态资源与完整 node_modules（确保 Prisma 7 CLI 全部传递依赖齐全）
 COPY --from=builder /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
-COPY --from=builder --chown=nextjs:nodejs /app/node_modules ./node_modules
-COPY --from=builder --chown=nextjs:nodejs /app/prisma/schema.prisma ./prisma/schema.prisma
-COPY --from=builder --chown=nextjs:nodejs /app/prisma/sync-tenant-columns.mjs ./prisma/sync-tenant-columns.mjs
-COPY --from=builder --chown=nextjs:nodejs /app/prisma/tenant-schema-sync-utils.mjs ./prisma/tenant-schema-sync-utils.mjs
-COPY --from=builder --chown=nextjs:nodejs /app/prisma/pg-client.mjs ./prisma/pg-client.mjs
-COPY --from=builder --chown=nextjs:nodejs /app/prisma/reset-superadmin.mjs ./prisma/reset-superadmin.mjs
-COPY --from=builder --chown=nextjs:nodejs /app/prisma.config.ts ./prisma.config.ts
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/prisma/schema.prisma ./prisma/schema.prisma
+COPY --from=builder /app/prisma/sync-tenant-columns.mjs ./prisma/sync-tenant-columns.mjs
+COPY --from=builder /app/prisma/tenant-schema-sync-utils.mjs ./prisma/tenant-schema-sync-utils.mjs
+COPY --from=builder /app/prisma/pg-client.mjs ./prisma/pg-client.mjs
+COPY --from=builder /app/prisma/reset-superadmin.mjs ./prisma/reset-superadmin.mjs
+COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
 
-COPY --chown=nextjs:nodejs scripts/peer-stamp.cjs ./peer-stamp.cjs
-COPY --chown=nextjs:nodejs docker-entrypoint.sh ./docker-entrypoint.sh
-RUN chmod +x ./docker-entrypoint.sh && \
-    mkdir -p /app/uploads /app/tenant-backups && \
-    chown -R nextjs:nodejs /app/uploads /app/tenant-backups
+# v2.1.25（N1）：PDF HTML 净化 worker 线程脚本（纯 JS，运行时由 /app/src/lib/pdf-sanitize-worker.mjs 加载，依赖 node_modules/parse5）
+COPY --from=builder /app/src/lib/pdf-html-sanitizer.mjs /app/src/lib/pdf-sanitize-worker.mjs ./src/lib/
+
+COPY scripts/peer-stamp.cjs ./peer-stamp.cjs
+# v2.1.25（N4/N5）：入口脚本在启动前用它校验 JWT_SECRET
+COPY scripts/check-jwt-secret.mjs ./check-jwt-secret.mjs
+COPY docker-entrypoint.sh ./docker-entrypoint.sh
+# Keep application code immutable to UID 1001; only Next's cache and persistent state directories are writable.
+# v2.1.25：显式设定运行期脚本的权限，不依赖源码包解压后的文件模式（0600 的文件 UID 1001 读不到）。
+RUN chmod 755 ./docker-entrypoint.sh && \
+    chmod 644 ./peer-stamp.cjs ./check-jwt-secret.mjs ./src/lib/pdf-html-sanitizer.mjs ./src/lib/pdf-sanitize-worker.mjs \
+      ./prisma/schema.prisma ./prisma/*.mjs ./prisma.config.ts && \
+    chmod 755 ./src ./src/lib ./prisma && \
+    mkdir -p /app/.next/cache /app/uploads /app/tenant-backups && \
+    chmod -R go-w /app && \
+    chown -R nextjs:nodejs /app/.next/cache /app/uploads /app/tenant-backups
 
 # v1.51.2：以 root 启动入口脚本，只做一件事——把挂载进来的 ./uploads 交给 nextjs 用户，随后立刻降权为 nextjs 运行应用。
 # 原先直接 USER nextjs：宿主机 ./uploads 归 root，所有附件写入失败（被静默写到容器临时目录，重建即丢）。
