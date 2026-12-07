@@ -285,11 +285,11 @@ test('原生桥：App 内每个 /api 请求都附带 X-JH-Client 与 Bearer 令�
   await window.fetch('/api/sales?orderType=SALE', { method: 'GET', cache: 'no-store' });
   await window.fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal(seen[0].url, 'https://example.invalid/api/sales?orderType=SALE');
-  assert.equal(seen[0].init.headers.get('X-JH-Client'), 'jh-mobile-ios/2.1.25');
+  assert.equal(seen[0].init.headers.get('X-JH-Client'), 'jh-mobile-ios/2.1.27');
   assert.equal(seen[0].init.headers.get('Authorization'), 'Bearer tok');
   assert.equal(seen[0].init.credentials, 'omit');
   assert.equal(seen[1].init.headers.get('Content-Type'), 'application/json');
-  assert.equal(seen[1].init.headers.get('X-JH-Client'), 'jh-mobile-ios/2.1.25');
+  assert.equal(seen[1].init.headers.get('X-JH-Client'), 'jh-mobile-ios/2.1.27');
 });
 
 test('手机/平板计数：App 的 UA 标记（含 iPad 移动/桌面两种内容模式）被服务端归为 MOBILE，浏览器与 Windows 不变', () => {
@@ -298,7 +298,7 @@ test('手机/平板计数：App 的 UA 标记（含 iPad 移动/桌面两种内�
   assert.ok(match, '未找到 classifyDevice 正则');
   const regex = vm.runInNewContext(match[1]);
   const classify = (ua) => (regex.test(ua) ? 'MOBILE' : 'PC');
-  const marker = 'JHERPMobile/2.1.25 (iOS)';
+  const marker = 'JHERPMobile/2.1.27 (iOS)';
   assert.equal(classify(`Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ${marker}`), 'MOBILE');
   assert.equal(classify(`Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ${marker}`), 'MOBILE');
   assert.equal(classify(`Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) ${marker}`), 'MOBILE', 'iPad 桌面内容模式（Macintosh UA）仍凭 App 标记计入手机/平板');
@@ -309,13 +309,13 @@ test('手机/平板计数：App 的 UA 标记（含 iPad 移动/桌面两种内�
   assert.equal(capConfig.ios.appendUserAgent, marker);
   assert.equal(capConfig.ios.preferredContentMode, 'mobile');
   const mobileClient = read('../../src/lib/mobile-client.ts');
-  assert.match(mobileClient, /MOBILE_APP_VERSION = '2\.1\.25'/);
+  assert.match(mobileClient, /MOBILE_APP_VERSION = '2\.1\.27'/);
   assert.match(mobileClient, /MOBILE_IOS_USER_AGENT_MARKER = `JHERPMobile\/\$\{MOBILE_APP_VERSION\} \(iOS\)`/);
   assert.match(mobileClient, /MOBILE_IOS_CLIENT_ID = `jh-mobile-ios\/\$\{MOBILE_APP_VERSION\}`/);
   // Android：WebView UA 自带 Android，App 标记同样命中
-  assert.equal(capConfig.android.appendUserAgent, 'JHERPMobile/2.1.25 (Android)');
-  assert.equal(classify('Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0 Mobile Safari/537.36 JHERPMobile/2.1.25 (Android)'), 'MOBILE');
-  assert.equal(classify('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 JHERPMobile/2.1.25 (Android)'), 'MOBILE', 'Android 平板桌面模式仍凭 App 标记计入手机/平板');
+  assert.equal(capConfig.android.appendUserAgent, 'JHERPMobile/2.1.27 (Android)');
+  assert.equal(classify('Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0 Mobile Safari/537.36 JHERPMobile/2.1.27 (Android)'), 'MOBILE');
+  assert.equal(classify('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 JHERPMobile/2.1.27 (Android)'), 'MOBILE', 'Android 平板桌面模式仍凭 App 标记计入手机/平板');
 });
 
 test('打印走服务器矢量 PDF + AirPrint，分享走系统面板；受保护图片还原为 /api/uploads 供服务器内联', async () => {
@@ -358,7 +358,7 @@ test('构建配置：输出 mobile/www/erp、相对资源路径、CI 脚本与 X
   const buildNumbers = [...pbx.matchAll(/CURRENT_PROJECT_VERSION = ([1-9][0-9]*);/g)].map((match) => match[1]);
   assert.equal(buildNumbers.length, 2);
   assert.equal(new Set(buildNumbers).size, 1);
-  assert.equal((pbx.match(/MARKETING_VERSION = 2\.1\.25;/g) || []).length, 2);
+  assert.equal((pbx.match(/MARKETING_VERSION = 2\.1\.27;/g) || []).length, 2);
   const store = read('../ios/App/App/ServerStore.swift');
   assert.match(store, /return "erp\/index\.html"/);
   const builtIndex = new URL('../www/erp/index.html', import.meta.url);

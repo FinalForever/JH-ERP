@@ -35,10 +35,14 @@
     }
     button.secondary:hover { background: #f8fafc; }
     .err { color: #dc2626; font-size: 12px; margin-top: 8px; min-height: 18px; }
+    [hidden] { display: none !important; }
+    .lock-note { font-size: 12px; color: #64748b; line-height: 1.6; margin: 0 0 14px; }
+    .lock-input { margin: 0 0 10px; }
+    .secondary { margin-top: 10px; background: transparent; color: #475569; border: 1px solid #cbd5e1; }
   </style>
 </head>
 <body>
-  <div class="card">
+  <div class="card" id="setupCard">
     <div class="head">
       <h1>嘉恒进销存 · Windows 客户端</h1>
       <p>请输入您的服务器访问地址</p>
@@ -55,12 +59,47 @@
       <button id="quit" class="secondary" type="button">退出客户端</button>
     </div>
   </div>
+  <div class="card" id="lockCard" hidden>
+    <div class="head">
+      <h1>嘉恒进销存 · 客户端已锁定</h1>
+      <p>闲置自动锁定 · 本机隐私保护</p>
+    </div>
+    <div class="body">
+      <p class="lock-note">当前服务器暂不可用或正在连接中。可用已设置的本机 PIN 离线解锁；账套密码验证需要服务器连接，Windows Hello 请先重新连接服务器。</p>
+      <form id="offlinePinForm" hidden>
+        <label for="offlinePin">本机 PIN</label>
+        <input id="offlinePin" class="lock-input" type="password" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,12}" minlength="4" maxlength="12" />
+        <button id="offlinePinButton" type="submit">使用 PIN 解锁</button>
+      </form>
+      <form id="offlinePasswordForm">
+        <label for="offlinePassword">账套登录密码</label>
+        <input id="offlinePassword" class="lock-input" type="password" autocomplete="current-password" />
+        <button id="offlinePasswordButton" type="submit">验证并解锁</button>
+      </form>
+      <div id="lockErr" class="err" role="alert"></div>
+      <button id="retryServer" class="secondary" type="button">重新连接服务器</button>
+      <button id="lockQuit" class="secondary" type="button">退出客户端</button>
+    </div>
+  </div>
   <script>
     const input = document.getElementById('url');
     const err = document.getElementById('err');
     const btn = document.getElementById('btn');
     const returnBtn = document.getElementById('return');
     const quit = document.getElementById('quit');
+    const setupCard = document.getElementById('setupCard');
+    const lockCard = document.getElementById('lockCard');
+    const lockErr = document.getElementById('lockErr');
+    const offlinePinForm = document.getElementById('offlinePinForm');
+    const offlinePasswordForm = document.getElementById('offlinePasswordForm');
+
+    window.erpDesktop.getIdleLockStatus().then((status) => {
+      if (!status.locked) return;
+      setupCard.hidden = true;
+      lockCard.hidden = false;
+      offlinePinForm.hidden = !status.hasPin;
+      window.erpDesktop.notifyIdleLockUiReady();
+    }).catch(() => {});
 
     window.erpDesktop.getServerUrl().then((u) => {
       if (u) {
@@ -88,6 +127,40 @@
     });
 
     quit.addEventListener('click', () => window.erpDesktop.quitApp());
+    document.getElementById('offlinePinForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      lockErr.textContent = '';
+      const button = document.getElementById('offlinePinButton');
+      button.disabled = true;
+      try {
+        const result = await window.erpDesktop.unlockWithPin(document.getElementById('offlinePin').value);
+        if (!result.ok) throw new Error(result.error || 'PIN 解锁失败');
+        lockCard.hidden = true;
+        setupCard.hidden = false;
+      } catch (error) {
+        lockErr.textContent = error.message || 'PIN 解锁失败';
+      } finally { button.disabled = false; document.getElementById('offlinePin').value = ''; }
+    });
+    document.getElementById('offlinePasswordForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      lockErr.textContent = '';
+      const button = document.getElementById('offlinePasswordButton');
+      button.disabled = true;
+      try {
+        const result = await window.erpDesktop.unlockWithPassword(document.getElementById('offlinePassword').value);
+        if (!result.ok) throw new Error(result.error || '账套密码验证失败');
+        lockCard.hidden = true;
+        setupCard.hidden = false;
+      } catch (error) {
+        lockErr.textContent = error.message || '账套密码验证失败';
+      } finally { button.disabled = false; document.getElementById('offlinePassword').value = ''; }
+    });
+    document.getElementById('retryServer').addEventListener('click', async () => {
+      lockErr.textContent = '';
+      try { await window.erpDesktop.returnToServer(); }
+      catch (error) { lockErr.textContent = error.message || '无法连接账套服务器'; }
+    });
+    document.getElementById('lockQuit').addEventListener('click', () => window.erpDesktop.quitApp());
   </script>
 </body>
 </html>

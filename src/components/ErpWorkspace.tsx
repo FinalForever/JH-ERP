@@ -113,6 +113,14 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     document.documentElement.dataset.erpUiFont = String(clamped);
   }, []);
 
+  useEffect(() => {
+    const bridge = window.erpDesktop;
+    const account = String(settings.orgAccount || '').trim();
+    const username = String(currentUser.username || '').trim();
+    if (!bridge?.isDesktop || !account || !username) return;
+    void bridge.updateIdleLockAuthContext({ account, username }).catch(() => {});
+  }, [settings.orgAccount, currentUser.username]);
+
   function openTab(key: string, customTitle?: string, editingOrder?: SalesOrderRow | null, parentKey?: string) {
     setTabs((prev) => {
       const exists = prev.find((t) => t.key === key);

@@ -1430,3 +1430,24 @@
 * **GitHub PR 后续状态（2026-12-07）**：上述验收代码提交 `885e39d679a54b7e55acd4a0ba5f88089dabd607`，已推送 `feat/pdf-export-fair-scheduler` 并创建 PR #17，尚未合入 main、打标签或发布。Windows GDI 打印检查成功，PR 场景的 Windows 安装包构建被跳过。iOS PR 工作流因为根 `package.json` 改动而自动触发，实际日志显示根版本 2.1.26、移动和 Xcode 版本 2.1.25 被现有“必须一致”规则拒绝，失败于编译和 IPA 打包之前；不能声称 GitHub 全部检查通过。Android 工作流亦要求根、桌面和移动端版本一致，移动 UI 构建标识仍以根版本生成。后续应先设计并验证独立移动版本的 CI / 构建标识策略，不要为了对齐版本而直接升级或重发移动 App，也不要绕过失败检查合并；本次没有改移动端或移动工作流。该条是 PR 创建后新发现，尚留在本地未提交的交接文档中。
 
 * **移动端 CI 独立版本策略（2026-12-07，提交前本地验证）**：iOS / Android workflow 分别以 `mobile/package.json`、原生工程版本、服务端移动 App 标识和平台 UA 核对 App `2.1.25`；最低兼容版本不得高于 App。服务器/电脑版 `2.1.26` 是内嵌 UI `version`，UI 另写目标 `appVersion=2.1.25`；CI 和 Android Gradle 分别核对两个值、提交和源码构建时间。移动端「界面构建」提示改为比较目标 App 版本，合法的 UI 2.1.26 不会因 App 2.1.25 而误报旧产物。新增 `unified-version.test.ts`、移动端 UI 版本测试覆盖独立版本、兼容下限、标签、versionCode 和双版本元数据。两份 workflow YAML、版本步骤 `bash -n`、模拟 PR 版本检查通过；`npm run test:unit` TypeScript 495 通过、2 跳过、0 失败，Node 39/39；移动端测试 102/102，`npm run build:mobile-ui` 实际产物校验 UI 2.1.26 / App 2.1.25；根 `npm run typecheck`、`npm run lint`、`git diff --check` 通过。工作树改动尚未提交/推送，GitHub Actions 尚未重跑；合并与发布仍须等 PR 全部检查成功，不发布移动 App。
+
+
+## PR #17 最终状态（2026-12-07）
+
+> 本节覆盖本文件前文中“待推送、CI 待重跑、尚未合并”等进度快照；它们描述的是当时状态，后续完成情况以本节为准。
+
+* PR [#17](https://github.com/FinalForever/ERP/pull/17) 已通过普通合并进入 `main`，未绕过分支保护。功能提交 `c1f587f75d095c51599b0c4bf828ca971dcd2195`，合并提交 `c522af0c39708c21b9f7f98671aeb2048a770869`；GitHub 记录合并时间为 2026-12-07 13:37:32 UTC，`main` 已指向该合并提交。
+* Android APK、iOS 未签名 IPA、Windows Desktop 三项 Actions 全部成功：[Android #47832310991](https://github.com/FinalForever/ERP/actions/runs/47832310991)、[iOS #47832310794](https://github.com/FinalForever/ERP/actions/runs/47832310794)、[Windows #47832310732](https://github.com/FinalForever/ERP/actions/runs/47832310732)。这些移动端工作流结果仅用于 CI 验证，不是移动 App 发布。
+* `main` 上 `package.json` 为 2.1.26、`mobile/package.json` 为 2.1.25；移动 UI 构建元数据分别写入服务器/UI `version=2.1.26` 与 App `appVersion=2.1.25`。未升级或发布移动 App。
+* 按用户最新指示，本轮仅合并 PR；没有创建 `v2.1.26`、`desktop-v2.1.26-1` 标签或正式 GitHub Release，也没有额外部署服务器或发布电脑版安装包。NAS `db-roles` 问题仍暂缓。
+* 此最终状态记录是本机工作区中的交接补记，没有另行提交或推送，以遵守“只合并 PR”的范围。
+
+
+### v2.1.27 同轮开发与本机验收（2026-12-07）
+
+* **功能范围**：根项目、服务端移动版本标识、移动 App、iOS marketing version、Android versionName 均为 2.1.27；iOS build 为 1，Android versionCode 为 2012701。新增移动端显示服务端版本、个人密码/TOTP 管理及账套员工账号安全；Windows 桌面端可配置闲置锁并以 PIN、账套密码或 Windows Hello 解锁；保留既有 PDF 分享预览/分页修复，不更改无关 A4 空白页格式。
+* **移动生物识别直登**：仅由用户在设置中主动启用，凭据与所选服务器绑定，切换服务器即清除；iOS 使用 Keychain 当前生物识别集保护与设备本机不可迁移属性，Android 使用 Keystore AES-GCM 并要求强生物识别 CryptoObject 授权。服务端仅验证当前登录账套身份的密码/TOTP，不签发会话并共享认证 IP 限流；不保存 TOTP 动态码。启用 TOTP 时直登后仍需完成 TOTP 登录。
+* **测试结果**：`npm run test:unit` 的 TypeScript 单测 502 通过、2 跳过、0 失败；Node 单测 44/44 通过。移动端 Node 回归 107/107 通过，其中直登专项 5/5。跳过项为可选 GeoLite 数据和未配置 `JH_TEST_DATABASE_URL` 的 PostgreSQL 双池并发测试；未连接真实数据库或账套。
+* **检查与静态构建**：根 `npm run typecheck`、`npm run lint`、移动 UI 类型检查、`git diff --check` 均通过；ESLint 0 错误、2 条 `SettingsView.tsx` 的 `window.location.assign()` 警告。`npm run build:mobile-ui` 成功，产物位于 Git 忽略的 `mobile/www/erp`（约 2.3 MB），不包含测试数据。版本配置与构建元数据核对一致。
+* **验收限制**：本机没有 Xcode/Swift、Android Gradle/SDK/adb，因此未生成本机 IPA/APK；无隔离 PostgreSQL、合成账套账号或 iOS/Android/Windows 实机，真实数据库流程、系统生物识别硬件和 Windows Hello 设备验收未完成。单测/静态测试不等同于真实账套或设备端到端验收。下一步通过不发布的草稿 PR 触发 GitHub iOS/Android Actions，仅下载 CI 产物；不合并、不打标签、不创建 Release。
+* **发布边界**：测试报告存放于 `测试报告-JH-ERP-v2.1.27.md`，不纳入源码包和 Git。用户授权将本轮源码推送到 `feat/v2.1.27-server-version-display` 并创建指向 `main` 的草稿 PR 仅用于构建；不合并或正式发布。

@@ -120,7 +120,7 @@ test('schema, routes and proxy are wired (table created by prisma db push; no ma
   const schema = read('prisma/schema.prisma');
   assert.match(schema, /model RateLimit \{[\s\S]*key\s+String\s+@id[\s\S]*@@map\("rate_limits"\)/);
   assert.match(schema, /windowStart DateTime\? @map\("window_start"\)/);
-  for (const route of ['src/app/api/auth/login/route.ts', 'src/app/api/tenants/register/route.ts', 'src/app/api/superadmin/setup/route.ts']) {
+  for (const route of ['src/app/api/auth/login/route.ts', 'src/app/api/auth/verify-biometric-login/route.ts', 'src/app/api/tenants/register/route.ts', 'src/app/api/superadmin/setup/route.ts']) {
     assert.match(read(route), /await enforceAuthRateLimit\(/, route);
   }
   const proxy = read('src/proxy.ts');

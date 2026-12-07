@@ -47,7 +47,10 @@ final class ServerStore {
 
     static void save(Context context, String normalizedUrl) {
         String previous = savedServerUrl(context);
-        if (previous == null || !previous.equals(normalizedUrl)) TokenStore.clear(context);
+        if (previous == null || !previous.equals(normalizedUrl)) {
+            TokenStore.clear(context);
+            BiometricCredentialStore.clear(context);
+        }
         prefs(context).edit().putString(KEY_SERVER, normalizedUrl).apply();
         showSetup = false;
     }

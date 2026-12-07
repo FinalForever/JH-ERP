@@ -71,7 +71,7 @@ export interface RequestOptions {
 export interface UploadedFile { filename: string; url: string; mime?: string; size?: number }
 
 /** 这些接口的 401 表示「账号密码错误 / 需要二次验证」，不能当成会话失效处理。 */
-const AUTH_PATHS = new Set(['/api/auth/login', '/api/auth/reauth', '/api/auth/me', '/api/auth/logout']);
+const AUTH_PATHS = new Set(['/api/auth/login', '/api/auth/reauth', '/api/auth/me', '/api/auth/logout', '/api/auth/verify-biometric-login']);
 
 export function createApiClient(options: ApiClientOptions = {}) {
   const getFetch = () => options.fetchImpl ?? globalThis.fetch.bind(globalThis);

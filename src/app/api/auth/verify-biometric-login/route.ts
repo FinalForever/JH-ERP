@@ -1,0 +1,55 @@
+import { NextRequest, NextResponse } from 'next/server';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { getClientIp, requireAuth, verifyTotpCode } from '@/lib/auth';
+import { enterTenantSchema, prisma } from '@/lib/prisma';
+import { isDecryptionErrorValue } from '@/lib/crypto-field';
+import { enforceAuthRateLimit } from '@/lib/rate-limit';
+
+export const runtime = 'nodejs';
+
+const schema = z.object({
+  password: z.string().min(1, '请输入当前密码').max(128),
+  totpCode: z.string().max(6).optional().default(''),
+});
+
+function json(body: Record<string, unknown>, status = 200) {
+  return NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+/** 验证是否可把当前账号的登录凭据交给原生 Keychain / Keystore 保护；不创建或延长任何会话。 */
+export async function POST(req: NextRequest) {
+  const limited = await enforceAuthRateLimit(getClientIp(req));
+  if (limited) return limited;
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+  if (auth.user.isSuperAdmin) return json({ error: '平台管理员不支持移动端生物识别直登' }, 403);
+
+  const body = await req.json().catch(() => ({}));
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) return json({ error: parsed.error.issues[0]?.message || '凭据格式无效' }, 400);
+
+  enterTenantSchema(auth.user.tenantSchema || 'public');
+  const user = await prisma.user.findUnique({
+    where: { id: auth.user.userId },
+    select: { id: true, isActive: true, passwordHash: true, totpEnabled: true, totpSecret: true },
+  });
+  if (!user || !user.isActive) return json({ error: '用户不存在或已停用' }, 403);
+  if (!(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
+    return json({ error: '当前登录密码不正确' }, 401);
+  }
+
+  if (user.totpEnabled) {
+    if (!user.totpSecret || isDecryptionErrorValue(user.totpSecret)) {
+      return json({ error: '双重验证密钥数据损坏，无法启用生物识别直登' }, 403);
+    }
+    if (!/^\d{6}$/.test(parsed.data.totpCode)) {
+      return json({ requireTotp: true, error: '请输入 6 位双重验证动态口令' });
+    }
+    if (!verifyTotpCode(parsed.data.totpCode, user.totpSecret)) {
+      return json({ requireTotp: true, error: '双重验证动态口令错误' }, 401);
+    }
+  }
+
+  return json({ ok: true });
+}

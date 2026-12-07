@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.1.25';
+  var APP_VERSION = '2.1.27';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -423,6 +423,26 @@
       if (options && typeof options.enabled === 'boolean') payload.enabled = options.enabled;
       if (options && typeof options.graceSeconds === 'number') payload.graceSeconds = options.graceSeconds;
       return call(NATIVE, 'setBiometricLock', payload).then(biometricResult, fail);
+    },
+    // v2.1.27：登录凭据只能由 iOS Keychain / Android Keystore 在生物识别授权后释放
+    biometricLoginStatus: function () {
+      return call(NATIVE, 'biometricLoginStatus').then(function (result) {
+        return { available: !!(result && result.available), enabled: !!(result && result.enabled), biometryType: result && result.biometryType || 'none', reason: result && result.reason || '' };
+      }, fail);
+    },
+    saveBiometricLoginCredential: function (credential) {
+      return call(NATIVE, 'saveBiometricLoginCredential', {
+        serverUrl: String(credential && credential.serverUrl || ''), account: String(credential && credential.account || ''),
+        username: String(credential && credential.username || ''), password: String(credential && credential.password || '')
+      }).then(biometricResult, fail);
+    },
+    getBiometricLoginCredential: function (options) {
+      return call(NATIVE, 'getBiometricLoginCredential', { serverUrl: String(options && options.serverUrl || ''), reason: options && options.reason || '验证后直接登录嘉恒进销存' }).then(function (result) {
+        return result && typeof result === 'object' ? result : { ok: false, error: '原生凭据读取失败' };
+      }, fail);
+    },
+    clearBiometricLoginCredential: function () {
+      return call(NATIVE, 'clearBiometricLoginCredential').then(biometricResult, fail);
     },
     // v2.1.20 界面偏好（开单界面样式）：原生本机存储（iOS UserDefaults / Android SharedPreferences）
     getUiPref: function (key) {

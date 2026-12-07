@@ -35,6 +35,13 @@ final class ServerStore: ObservableObject {
     func save(_ url: URL) {
         if savedServerURL != url.absoluteString {
             MobileTokenStore.clear()
+            let credentialQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "com.jherp.mobile") + ".biometric-login",
+                kSecAttrAccount as String: "credential",
+            ]
+            SecItemDelete(credentialQuery as CFDictionary)
+            UserDefaults.standard.set(false, forKey: "jh.biometricLogin.enabled")
         }
         UserDefaults.standard.set(url.absoluteString, forKey: serverKey)
         showSetup = false

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { headers } from 'next/headers';
 import './globals.css';
 import { PwaRegister } from '@/components/PwaRegister';
+import { DesktopIdleLockGate } from '@/components/DesktopIdleLockGate';
 import { AppDialogHost } from '@/components/AppDialogHost';
 import { NumericInputSafety } from '@/components/NumericInputSafety';
 import { CspNonceProvider } from '@/lib/csp-nonce';
@@ -35,6 +36,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <CspNonceProvider nonce={nonce}>
           <PwaRegister />
           <NumericInputSafety />
+          <DesktopIdleLockGate />
           {children}
           <AppDialogHost />
         </CspNonceProvider>

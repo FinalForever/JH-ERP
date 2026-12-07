@@ -248,6 +248,233 @@ public class JHNativePlugin extends Plugin {
         call.resolve(result);
     }
 
+    // ------------------------------------------------------------------ 生物识别直接登录（v2.1.27）
+
+    @PluginMethod
+    public void biometricLoginStatus(PluginCall call) {
+        requireBundledPage(call, () -> {
+            Context context = getContext();
+            int status = BiometricCredentialStore.availability(context);
+            boolean available = status == BiometricManager.BIOMETRIC_SUCCESS;
+            String reason = "";
+            if (!available) {
+                if (status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) reason = "请先在系统设置中录入指纹或面容";
+                else if (status == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE) reason = "设备没有可用的强生物识别硬件";
+                else if (status == BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED) reason = "系统需要安全更新后才能使用生物识别直登";
+                else reason = "设备暂时无法使用强生物识别直登";
+            }
+            JSObject result = new JSObject();
+            result.put("available", available);
+            result.put("enabled", BiometricCredentialStore.enabled(context));
+            result.put("biometryType", biometricStatusPayload().optString("biometryType", "none"));
+            result.put("reason", reason);
+            call.resolve(result);
+        });
+    }
+
+    @PluginMethod
+    public void saveBiometricLoginCredential(PluginCall call) {
+        requireBundledPage(call, () -> {
+            String serverUrl = ServerStore.normalize(call.getString("serverUrl"));
+            String currentServer = ServerStore.savedServerUrl(getContext());
+            String account = call.getString("account", "").trim();
+            String username = call.getString("username", "").trim();
+            String password = call.getString("password", "");
+            if (serverUrl == null || !serverUrl.equals(currentServer) || account.isEmpty() || account.length() > 254
+                || username.isEmpty() || username.length() > 128 || password.isEmpty() || password.length() > 128) {
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("code", "INVALID_INPUT");
+                result.put("error", "登录信息无效，或服务器地址已变更");
+                call.resolve(result);
+                return;
+            }
+            Context context = getContext().getApplicationContext();
+            int availability = BiometricCredentialStore.availability(context);
+            if (availability != BiometricManager.BIOMETRIC_SUCCESS) {
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("code", "UNAVAILABLE");
+                result.put("error", "当前设备没有可用的强生物识别");
+                call.resolve(result);
+                return;
+            }
+            Activity activity = getActivity();
+            if (!(activity instanceof FragmentActivity) || activity.isFinishing()) {
+                resolveError(call, "当前界面无法发起生物识别");
+                return;
+            }
+            final BiometricCredentialStore.Operation operation;
+            try {
+                operation = BiometricCredentialStore.prepareEncrypt(context);
+            } catch (Exception e) {
+                resolveError(call, "无法建立本机安全密钥，请检查系统锁屏设置");
+                return;
+            }
+            final AtomicBoolean settled = new AtomicBoolean(false);
+            BiometricPrompt prompt = new BiometricPrompt((FragmentActivity) activity, ContextCompat.getMainExecutor(context),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult authResult) {
+                        if (!settled.compareAndSet(false, true)) return;
+                        try {
+                            if (authResult.getCryptoObject() == null || authResult.getCryptoObject().getCipher() == null) throw new IllegalStateException("生物识别未授权加密操作");
+                            JSONObject payload = new JSONObject();
+                            payload.put("serverUrl", serverUrl);
+                            payload.put("account", account);
+                            payload.put("username", username);
+                            payload.put("password", password);
+                            BiometricCredentialStore.save(context, new BiometricCredentialStore.Operation(operation.alias, authResult.getCryptoObject().getCipher()), payload.toString());
+                            resolveOk(call);
+                        } catch (Exception e) {
+                            BiometricCredentialStore.discardOperation(operation);
+                            JSObject result = new JSObject();
+                            result.put("ok", false);
+                            result.put("code", "SAVE_FAILED");
+                            result.put("error", "无法安全保存本机登录凭据");
+                            call.resolve(result);
+                        }
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int errorCode, CharSequence errString) {
+                        if (!settled.compareAndSet(false, true)) return;
+                        BiometricCredentialStore.discardOperation(operation);
+                        boolean cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED
+                            || errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON || errorCode == BiometricPrompt.ERROR_CANCELED;
+                        JSObject result = new JSObject();
+                        result.put("ok", false);
+                        result.put("code", cancelled ? "CANCELLED" : "AUTH_FAILED");
+                        result.put("error", cancelled ? "cancelled" : String.valueOf(errString));
+                        call.resolve(result);
+                    }
+                });
+            BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle("开启生物识别直接登录")
+                .setSubtitle("验证以加密保存此设备的登录凭据")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setNegativeButtonText("取消")
+                .setConfirmationRequired(false)
+                .build();
+            try {
+                prompt.authenticate(info, new BiometricPrompt.CryptoObject(operation.cipher));
+            } catch (Exception e) {
+                if (settled.compareAndSet(false, true)) {
+                    BiometricCredentialStore.discardOperation(operation);
+                    resolveError(call, "无法发起生物识别：" + e.getMessage());
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getBiometricLoginCredential(PluginCall call) {
+        requireBundledPage(call, () -> {
+            String serverUrl = ServerStore.normalize(call.getString("serverUrl"));
+            if (serverUrl == null || !serverUrl.equals(ServerStore.savedServerUrl(getContext()))) {
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("code", "SERVER_MISMATCH");
+                result.put("error", "服务器地址已变更，请先使用密码登录");
+                call.resolve(result);
+                return;
+            }
+            Context context = getContext().getApplicationContext();
+            if (!BiometricCredentialStore.enabled(context)) {
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("code", "NO_CREDENTIAL");
+                result.put("error", "没有可用的生物识别登录凭据");
+                call.resolve(result);
+                return;
+            }
+            final BiometricCredentialStore.Operation operation;
+            try {
+                operation = BiometricCredentialStore.prepareDecrypt(context);
+            } catch (Exception e) {
+                BiometricCredentialStore.clear(context);
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("code", "CREDENTIAL_INVALID");
+                result.put("error", "本机凭据已失效，请使用密码登录并重新开启");
+                call.resolve(result);
+                return;
+            }
+            Activity activity = getActivity();
+            if (!(activity instanceof FragmentActivity) || activity.isFinishing()) {
+                resolveError(call, "当前界面无法发起生物识别");
+                return;
+            }
+            final AtomicBoolean settled = new AtomicBoolean(false);
+            BiometricPrompt prompt = new BiometricPrompt((FragmentActivity) activity, ContextCompat.getMainExecutor(context),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult authResult) {
+                        if (!settled.compareAndSet(false, true)) return;
+                        try {
+                            if (authResult.getCryptoObject() == null || authResult.getCryptoObject().getCipher() == null) throw new IllegalStateException("生物识别未授权解密操作");
+                            String raw = BiometricCredentialStore.decrypt(context,
+                                new BiometricCredentialStore.Operation(operation.alias, authResult.getCryptoObject().getCipher()));
+                            JSONObject credential = new JSONObject(raw);
+                            if (!serverUrl.equals(ServerStore.normalize(credential.optString("serverUrl")))) {
+                                BiometricCredentialStore.clear(context);
+                                throw new IllegalStateException("服务器地址已变更");
+                            }
+                            JSObject value = new JSObject();
+                            value.put("serverUrl", serverUrl);
+                            value.put("account", credential.getString("account"));
+                            value.put("username", credential.getString("username"));
+                            value.put("password", credential.getString("password"));
+                            JSObject result = new JSObject();
+                            result.put("ok", true);
+                            result.put("credential", value);
+                            call.resolve(result);
+                        } catch (Exception e) {
+                            BiometricCredentialStore.clear(context);
+                            JSObject result = new JSObject();
+                            result.put("ok", false);
+                            result.put("code", "CREDENTIAL_INVALID");
+                            result.put("error", "本机凭据已失效，请使用密码登录并重新开启");
+                            call.resolve(result);
+                        }
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int errorCode, CharSequence errString) {
+                        if (!settled.compareAndSet(false, true)) return;
+                        boolean cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED
+                            || errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON || errorCode == BiometricPrompt.ERROR_CANCELED;
+                        JSObject result = new JSObject();
+                        result.put("ok", false);
+                        result.put("code", cancelled ? "CANCELLED" : "AUTH_FAILED");
+                        result.put("error", cancelled ? "cancelled" : String.valueOf(errString));
+                        call.resolve(result);
+                    }
+                });
+            String reason = call.getString("reason", "验证后直接登录嘉恒进销存");
+            BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle("生物识别直接登录")
+                .setSubtitle(reason)
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setNegativeButtonText("取消")
+                .setConfirmationRequired(false)
+                .build();
+            try {
+                prompt.authenticate(info, new BiometricPrompt.CryptoObject(operation.cipher));
+            } catch (Exception e) {
+                if (settled.compareAndSet(false, true)) resolveError(call, "无法发起生物识别：" + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void clearBiometricLoginCredential(PluginCall call) {
+        requireBundledPage(call, () -> {
+            BiometricCredentialStore.clear(getContext());
+            resolveOk(call);
+        });
+    }
+
     // ------------------------------------------------------------------ 生物识别解锁（v2.1.16）
 
     private static final String PREFS = "jh_app_prefs";
