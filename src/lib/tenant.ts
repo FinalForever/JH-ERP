@@ -29,15 +29,13 @@ import {
   rollbackTenantSchemaRemote,
   schemaProvisionerEnabled,
 } from './schema-provisioner-client';
+import { TenantConflictError, TenantInputError, normalizeTenantRegistrationError } from './tenant-registration-errors';
 
 const execFileAsync = promisify(execFile);
 
 /**
  * 确保平台主租户（public schema）与平台注册开关配置存在
  */
-
-/** v1.37：可以原样展示给前端的输入/冲突类错误；其他异常（如 prisma db push 的命令输出）只记服务端日志 */
-export class TenantInputError extends Error {}
 
 /** 把开通主账号过程中的异常转换为对外安全的提示，内部细节写服务端日志 */
 export function publicTenantErrorMessage(err: unknown, fallback: string): string {
@@ -149,7 +147,7 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
     },
   });
   if (dup) {
-    throw new TenantInputError(
+    throw new TenantConflictError(
       dup.accountCode.toLowerCase() === accountCode
         ? '该主账号已被占用，请更换其他主账号'
         : '该邮箱已被其他主账号绑定'
@@ -267,9 +265,13 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('jh-erp-tenant-lifecycle'), hashtext(${schemaName})) IS NOT NULL AS lock_acquired`;
       const schemaRows = await tx.$queryRaw<Array<{ present: boolean }>>`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ${schemaName}) AS present`;
       if (!schemaRows[0]?.present) throw new TenantInputError('账套数据库空间已被回滚，请重新发起注册');
-      return tx.tenant.create({
-        data: { accountCode, email, shopName, schemaName, isOwner: false, isActive: true },
-      });
+      try {
+        return await tx.tenant.create({
+          data: { accountCode, email, shopName, schemaName, isOwner: false, isActive: true },
+        });
+      } catch (registryError) {
+        throw normalizeTenantRegistrationError(registryError);
+      }
     });
 
     // Provisioning is complete; do not retain one idle connection pool per newly created tenant.
@@ -277,6 +279,8 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
     await disconnectTenantPrisma(schemaName);
     return createdTenant;
   } catch (err) {
+    const registrationError = normalizeTenantRegistrationError(err);
+    const registrationConflict = registrationError instanceof TenantConflictError ? registrationError : null;
     // 若建表或初始化失败，回滚并清理残留 Schema
     await disconnectTenantPrisma(schemaName);
     let cleanupFailed = false;
@@ -290,12 +294,14 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
       }
     }
     if (cleanupFailed) {
+      // A concurrent registry conflict can leave a non-empty schema. Keep the
+      // conflict response; rollback correctly refuses physical deletion and
+      // the provisioner maintenance sweep archives the unregistered schema.
+      if (registrationConflict) throw registrationConflict;
       throw new Error('租户创建失败且自动清理未完成；请检查是否残留租户 Schema。', { cause: err });
     }
-    if (err instanceof TenantInputError) throw err;
-    // 唯一约束冲突（并发注册同名账号）给出可读提示，其余细节只进日志
-    if (err && typeof err === 'object' && (err as { code?: string }).code === 'P2002') throw new TenantInputError('主账号或邮箱已被占用');
-    throw err;
+    if (registrationError instanceof TenantInputError) throw registrationError;
+    throw registrationError;
   }
 }
 

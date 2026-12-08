@@ -4,6 +4,7 @@ import { getClientIp } from '@/lib/auth';
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { checkInviteLockout, consumeInviteCode, recordInviteFailure, releaseInviteCode } from '@/lib/registration-invite';
 import { ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
+import { publicTenantHttpStatus } from '@/lib/tenant-registration-errors';
 import { publicPrisma } from '@/lib/prisma';
 
 /**
@@ -95,7 +96,7 @@ export async function POST(req: NextRequest) {
     if (inviteId) await releaseInviteCode(inviteId).catch(() => {});
     return NextResponse.json(
       { error: publicTenantErrorMessage(err, '注册主账号失败') },
-      { status: 400 }
+      { status: publicTenantHttpStatus(err) }
     );
   }
 }

@@ -145,7 +145,7 @@ test('v2.1.30 归档维护命令只处理登记过的归档，永久删除需二
   assert.match(m, /\^jh_d_\[a-z0-9_\]\{3,40\}_\[0-9\]\{10\}\$/);
 });
 
-test('v2.1.30 角色版本 4：先收回 runtime 全部权限再精确授予；建账/归档登记表 runtime 无权限', () => {
+test('v2.1.30 历史权限收敛规则仍通过当前角色版本 5', () => {
   const sql = read('database/roles/application-roles.sql');
   const revokeAt = sql.indexOf("REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I");
   const grantAt = sql.indexOf("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I");
