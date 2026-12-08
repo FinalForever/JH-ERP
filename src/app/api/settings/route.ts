@@ -40,6 +40,7 @@ const ALLOWED_FIELDS = new Set([
   'productFieldConfig',
   'defaultCustomerName',
   'defaultWholesaleCustomerName',
+  'showUnpaidSalesOrders',
   'enableCreditLimitWarn',
   'defaultPaymentTerms',
   'priceRefMode',
@@ -69,7 +70,10 @@ export async function PATCH(req: NextRequest) {
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(body)) {
     if (!ALLOWED_FIELDS.has(k)) continue;
-    if (k === 'salesPriceHintFields') {
+    if (k === 'showUnpaidSalesOrders') {
+      if (typeof v !== 'boolean') return NextResponse.json({ error: 'showUnpaidSalesOrders 必须是布尔值' }, { status: 400 });
+      data[k] = v;
+    } else if (k === 'salesPriceHintFields') {
       const fields = normalizeSalesPriceHintFields(v);
       if (!fields) return NextResponse.json({ error: '开单价格提示字段配置无效' }, { status: 400 });
       data[k] = fields;

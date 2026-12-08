@@ -11,6 +11,10 @@ export const metadata: Metadata = {
   title: '嘉恒进销存',
   description: '自托管批发货品与赊销挂账进销存 Web/PWA 系统',
   manifest: '/manifest.json',
+  icons: {
+    icon: [{ url: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { url: '/icon-512.png', sizes: '512x512', type: 'image/png' }],
+    apple: [{ url: '/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',

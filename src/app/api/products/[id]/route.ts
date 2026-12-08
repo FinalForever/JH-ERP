@@ -14,6 +14,7 @@ import { hasDuplicateProductIdentities, normalizeProductIdentityPart, productIde
 import { normalizeBarcode, normalizeBarcodeFields } from '@/lib/barcode-normalize';
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock, toFiniteProductStockNumber } from '@/lib/product-stock-validation';
+import { cleanupProductImageUploads, collectProductImageUrls } from '@/lib/product-image-orphan-cleanup';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -212,6 +213,7 @@ export async function PATCH(
       return NextResponse.json({ error: '已存在名称、规格、型号和品牌完全相同的商品，不能保存重复档案' }, { status: 409 });
     }
 
+    const oldImages = collectProductImageUrls(existing.images, existing.variants);
     const updated = await prisma.$transaction(async (tx) => {
       // 库存单据同样锁商品行；确保库存比较基于当前提交值而非打开表单时的快照。
       const [lockedProduct] = await tx.$queryRaw<Array<{ stockQty: number }>>`SELECT stock_qty::float8 AS "stockQty" FROM products WHERE id = ${id} FOR UPDATE`;
@@ -420,6 +422,13 @@ export async function PATCH(
 
       return saved;
     }, { maxWait: 15_000, timeout: 30_000 });
+
+    if (Array.isArray(body.images) || incomingVariants !== null || body.hasMultiSpec === false) {
+      const currentImages = collectProductImageUrls(updated.images, updated.variants);
+      await cleanupProductImageUploads(oldImages, currentImages, auth.user.tenantSchema || 'public').catch((cleanupError) => {
+        console.error('[PRODUCT_IMAGE_CLEANUP] 商品更新已成功，但图片清理失败', cleanupError);
+      });
+    }
 
     return NextResponse.json(serializeForRole({ product: updated }, auth.user.role, auth.user.permissions));
   } catch (err) {

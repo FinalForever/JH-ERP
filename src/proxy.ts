@@ -9,7 +9,7 @@ import { isMutationOriginAllowed } from '@/lib/csrf';
 import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimiter, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
 import { MOBILE_APP_MIN_VERSION, MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, mobileAppUpgradeMessage, outdatedMobileClient, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
 
-const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg', '/fonts'];
+const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/fonts'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MOBILE_MARKER = 'x-jh-trusted-mobile';
 

@@ -7,6 +7,14 @@
 \getenv bootstrap_user POSTGRES_USER
 \getenv bootstrap_password POSTGRES_PASSWORD
 \getenv expected_database POSTGRES_DB
+\getenv expected_role_schema_version ERP_ROLE_SCHEMA_VERSION
+
+SELECT :'expected_role_schema_version' ~ '^[1-9][0-9]{0,8}$' AS role_schema_version_valid \gset
+\if :role_schema_version_valid
+\else
+\echo Refusing role migration: ERP_ROLE_SCHEMA_VERSION must be a positive integer.
+DO $$ BEGIN RAISE EXCEPTION 'JH-ERP role schema version is invalid'; END $$;
+\endif
 
 SET log_statement = 'none';
 SET log_min_duration_statement = -1;
@@ -307,3 +315,21 @@ SELECT 'Role separation configured for database ' || current_database()
        || '; managed business schemas=' || count(*)
 FROM pg_namespace
 WHERE nspname = 'public' OR nspname ~ '^jh_t_[a-z0-9_]{3,40}$';
+
+-- The version row is part of the same psql --single-transaction as every role/grant change.
+-- It is read-only to the application role and is the authority for database/app health checks.
+CREATE TABLE IF NOT EXISTS public.jh_erp_role_schema_metadata (
+  id smallint PRIMARY KEY CHECK (id = 1),
+  schema_version integer NOT NULL CHECK (schema_version > 0),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+SELECT format('ALTER TABLE public.jh_erp_role_schema_metadata OWNER TO %I', :'migrator_user')
+\gexec
+REVOKE ALL ON TABLE public.jh_erp_role_schema_metadata FROM PUBLIC;
+SELECT format('GRANT SELECT ON TABLE public.jh_erp_role_schema_metadata TO %I', :'runtime_user')
+\gexec
+INSERT INTO public.jh_erp_role_schema_metadata (id, schema_version, updated_at)
+VALUES (1, :'expected_role_schema_version'::integer, now())
+ON CONFLICT (id) DO UPDATE
+SET schema_version = EXCLUDED.schema_version,
+    updated_at = EXCLUDED.updated_at;

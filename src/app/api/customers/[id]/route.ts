@@ -23,38 +23,34 @@ export async function GET(
   enterTenantSchema(auth.user.tenantSchema || 'public');
   const customer = await prisma.customer.findUnique({
     where: { id },
-    include: {
-      customerPrices: {
-        include: {
-          product: {
-            select: { id: true, name: true, spec: true, skuCode: true, primaryUnit: true, wholesalePrice: true, retailPrice: true },
-          },
-        },
-        orderBy: { updatedAt: 'desc' },
-      },
-    },
   });
   if (!customer) return NextResponse.json({ error: '客户不存在' }, { status: 404 });
 
-  const unpaidOrders = await prisma.salesOrder.findMany({
-    where: {
-      customerId: id,
-      status: 'COMPLETED',
-      orderType: 'SALE',
-      unpaidAmount: { gt: 0 },
-    },
-    orderBy: { orderDate: 'asc' },
-    select: {
-      id: true,
-      orderNo: true,
-      orderDate: true,
-      receivableAmount: true,
-      receivedAmount: true,
-      unpaidAmount: true,
-      paymentStatus: true,
-      remark: true,
-    },
+  const settings = await prisma.systemSetting.findUnique({
+    where: { id: 1 },
+    select: { showUnpaidSalesOrders: true },
   });
+  const unpaidOrders = settings?.showUnpaidSalesOrders === true
+    ? await prisma.salesOrder.findMany({
+        where: {
+          customerId: id,
+          status: 'COMPLETED',
+          orderType: 'SALE',
+          unpaidAmount: { gt: 0 },
+        },
+        orderBy: { orderDate: 'asc' },
+        select: {
+          id: true,
+          orderNo: true,
+          orderDate: true,
+          receivableAmount: true,
+          receivedAmount: true,
+          unpaidAmount: true,
+          paymentStatus: true,
+          remark: true,
+        },
+      })
+    : [];
 
   return NextResponse.json(serializeForRole({ customer, unpaidOrders }, auth.user.role, auth.user.permissions));
 }

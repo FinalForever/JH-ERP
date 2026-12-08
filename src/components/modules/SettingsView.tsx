@@ -95,6 +95,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
   const isAdmin = user.role === 'ADMIN';
   const canViewAuditLogs = isAdmin || Boolean(user.permissions?.['settings.auditLogs.view']);
+  const inAccountSecurity = sub === 'security' || sub === 'users';
 
   useEffect(() => {
     setForm(settings);
@@ -246,14 +247,14 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     };
   }, [sub, initAuthorized, initWorking, backupWorking, restoreWorking]);
 
-  // 进入「员工与角色权限」或「主账号与注册管理」时强制检查二次身份验证状态
+  // 进入「账号与安全」组时只检查一次；安全页与其嵌套员工权限页共享同一 15 分钟重认证状态。
   useEffect(() => {
-    if (!isAdmin || (sub !== 'users' && sub !== 'security')) {
+    if (!isAdmin || !inAccountSecurity) {
       setReauthCheckedSub(null);
       return;
     }
     let cancelled = false;
-    const checkedSub = sub;
+    const checkedSub: SubPage = 'security';
     setReauthChecking(true);
     setReauthCheckedSub(null);
     setReauthError('');
@@ -274,7 +275,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
         if (!cancelled) setReauthChecking(false);
       });
     return () => { cancelled = true; };
-  }, [isAdmin, sub]);
+  }, [isAdmin, inAccountSecurity]);
 
   async function handleReauthSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -527,18 +528,18 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     }
   }
 
-  const navItems: Array<[SubPage, string]> = [
-    ['basic', '基础设置'],
-    ...(isAdmin ? ([['users', '员工与角色权限']] as Array<[SubPage, string]>) : []),
-    ['product', '商品设置'],
-    ['partner', '客户/供应商设置'],
-    ['order', '单据设置'],
-    ['print', '打印设置'],
-    ['general', '通用设置'],
-    ['security', '账号与安全'],
-    ...(isAdmin ? ([['notifications', '通知中心'], ['devices', '设备会话']] as Array<[SubPage, string]>) : []),
-    ...(canViewAuditLogs ? ([['audit', '操作日志']] as Array<[SubPage, string]>) : []),
-    ['init', '系统初始化'],
+  const navItems: Array<{ key: SubPage; label: string; nested?: boolean }> = [
+    { key: 'basic', label: '基础设置' },
+    { key: 'product', label: '商品设置' },
+    { key: 'partner', label: '客户/供应商设置' },
+    { key: 'order', label: '单据设置' },
+    { key: 'print', label: '打印设置' },
+    { key: 'general', label: '通用设置' },
+    { key: 'security', label: '账号与安全' },
+    ...(isAdmin ? [{ key: 'users', label: '员工与角色权限', nested: true } as const] : []),
+    ...(isAdmin ? ([{ key: 'notifications', label: '通知中心' }, { key: 'devices', label: '设备会话' }] as Array<{ key: SubPage; label: string; nested?: boolean }>) : []),
+    ...(canViewAuditLogs ? ([{ key: 'audit', label: '操作日志' }] as Array<{ key: SubPage; label: string; nested?: boolean }>) : []),
+    { key: 'init', label: '系统初始化' },
   ];
 
   return (
@@ -546,13 +547,15 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       {/* 左侧 5 个设置子导航（严格对标截图1） */}
       {/* v2.1.16：手机上为不换行、可横向滑动的标签条（按钮 shrink-0，修复文字互相重叠） */}
       <div data-mobile-tabs className="w-full md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 flex md:flex-col overflow-x-auto bg-white">
-        {navItems.map(([k, label]) => (
+        {navItems.map(({ key, label, nested }) => (
           <button
-            key={k}
+            key={key}
             type="button"
-            onClick={() => setSub(k)}
-            className={`shrink-0 px-3.5 md:px-4 py-3 text-xs text-left whitespace-nowrap transition ${
-              sub === k
+            data-nav-nested={nested ? 'true' : undefined}
+            aria-current={sub === key ? 'page' : undefined}
+            onClick={() => setSub(key)}
+            className={`shrink-0 ${nested ? 'px-3.5 md:ml-3 md:pl-7 md:pr-4 md:border-l md:border-slate-200' : 'px-3.5 md:px-4'} py-3 text-xs text-left whitespace-nowrap transition ${
+              sub === key
                 ? 'text-brand-600 font-semibold bg-brand-50/50 md:border-r-2 md:border-brand-500'
                 : 'text-slate-600 hover:bg-slate-50'
             }`}
@@ -576,17 +579,17 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
           </div>
         )}
 
-        {sub === 'security' && isAdmin && (reauthChecking || reauthCheckedSub !== 'security') && (
+        {inAccountSecurity && isAdmin && (reauthChecking || reauthCheckedSub !== 'security') && (
           <div className="py-12 text-center text-slate-400">正在检查「账号与安全」的管理员验证状态…</div>
         )}
 
-        {sub === 'security' && isAdmin && !reauthChecking && reauthCheckedSub === 'security' && !reauthElevated && (
+        {inAccountSecurity && isAdmin && !reauthChecking && reauthCheckedSub === 'security' && !reauthElevated && (
           <form onSubmit={handleReauthSubmit} className="max-w-md mx-auto mt-6 p-6 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4">
             <div className="flex items-center gap-2.5 text-slate-800">
               <div className="w-9 h-9 rounded-lg bg-brand-50 text-brand-600 flex items-center justify-center shrink-0"><Lock className="w-5 h-5" /></div>
               <div>
                 <div className="font-bold text-sm">管理员二次安全验证</div>
-                <div className="text-[11px] text-slate-500">进入「账号与安全」需验证登录密码{reauthHasTotp ? '及 2FA 动态口令' : ''}；验证后 15 分钟内进入「员工与角色权限」免重复验证。</div>
+                <div className="text-[11px] text-slate-500">进入「账号与安全」需验证登录密码{reauthHasTotp ? '及 2FA 动态口令' : ''}；验证后 15 分钟内在「账号与安全」中切换员工权限无需重新验证。</div>
               </div>
             </div>
             {reauthError && <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-sm text-xs">{reauthError}</div>}
@@ -739,85 +742,23 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
           </div>
         )}
 
-        {/* 子页面：员工与角色权限（强制验证管理员密码 + 2FA） */}
+        {/* 账号与安全下的员工权限子页；与安全页共享同一次二次验证 */}
         {sub === 'users' && (
           <div className="space-y-4">
             <h2 className="text-base font-bold text-slate-800">员工与角色权限</h2>
-
             {!isAdmin ? (
               <div className="p-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm">
                 仅管理员可管理多用户子账号与角色权限配置。
               </div>
-            ) : reauthChecking ? (
-              <div className="py-12 text-center text-slate-400">正在检查安全验证状态...</div>
-            ) : !reauthElevated ? (
-              <form
-                onSubmit={handleReauthSubmit}
-                className="max-w-md mx-auto mt-6 p-6 bg-white border border-slate-200 rounded-xl shadow-xs space-y-4"
-              >
-                <div className="flex items-center gap-2.5 text-slate-800">
-                  <div className="w-9 h-9 rounded-lg bg-brand-50 text-brand-600 flex items-center justify-center shrink-0">
-                    <Lock className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="font-bold text-sm">管理员二次安全验证</div>
-                    <div className="text-[11px] text-slate-500">
-                      进入「员工与角色权限」前需验证登录密码
-                      {reauthHasTotp ? '及 2FA 动态口令' : ''}（验证后 15 分钟内免重复输入）
-                    </div>
-                  </div>
-                </div>
-
-                {reauthError && (
-                  <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-sm text-xs">
-                    {reauthError}
-                  </div>
-                )}
-
-                <label className="block space-y-1">
-                  <span className="text-slate-600 font-medium">管理员登录密码 *</span>
-                  <input
-                    type="password"
-                    required
-                    autoFocus
-                    value={reauthPassword}
-                    onChange={(e) => setReauthPassword(e.target.value)}
-                    placeholder="请输入当前账号登录密码"
-                    className="w-full h-9 px-3 border border-slate-300 rounded-sm focus:border-brand-500 focus:outline-hidden"
-                  />
-                </label>
-
-                {reauthHasTotp && (
-                  <label className="block space-y-1">
-                    <span className="text-brand-700 font-medium flex items-center gap-1">
-                      <KeyRound className="w-3.5 h-3.5" /> 2FA 双重验证 6 位动态口令 *
-                    </span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      required
-                      value={reauthTotp}
-                      onChange={(e) => setReauthTotp(e.target.value)}
-                      placeholder="请输入验证器 6 位数字"
-                      className="w-full h-9 px-3 border border-brand-300 rounded-sm font-mono tracking-[0.35em] text-center focus:border-brand-500 focus:outline-hidden"
-                    />
-                  </label>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={reauthSubmitting}
-                  className="w-full py-2 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50"
-                >
-                  {reauthSubmitting ? '正在验证身份...' : '验证并进入'}
-                </button>
-              </form>
-            ) : (
+            ) : reauthChecking || reauthCheckedSub !== 'security' ? (
+              <div className="py-12 text-center text-slate-400">正在检查「账号与安全」的管理员验证状态…</div>
+            ) : reauthElevated ? (
               <RolePermissionsManager
                 currentUser={user}
                 onCurrentUserUpdated={onCurrentUserUpdated}
               />
+            ) : (
+              <div className="py-6 text-center text-slate-500">请先完成「账号与安全」中的管理员二次验证。</div>
             )}
           </div>
         )}
@@ -892,6 +833,18 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                     className="accent-brand-500"
                   />
                   <span>客户赊销欠款超过授信额度时在首页与开单页标红提醒</span>
+                </label>
+              </div>
+              <div className="pt-2 border-t border-slate-200">
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+                  <input
+                    type="checkbox"
+                    disabled={!isAdmin}
+                    checked={form.showUnpaidSalesOrders ?? false}
+                    onChange={(e) => setForm({ ...form, showUnpaidSalesOrders: e.target.checked })}
+                    className="accent-brand-500"
+                  />
+                  <span>客户详情页显示未结销售单（默认关闭）</span>
                 </label>
               </div>
             </div>

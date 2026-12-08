@@ -60,11 +60,14 @@ COPY --from=builder /app/src/lib/pdf-html-sanitizer.mjs /app/src/lib/pdf-sanitiz
 COPY scripts/peer-stamp.cjs ./peer-stamp.cjs
 # v2.1.25（N4/N5）：入口脚本在启动前用它校验 JWT_SECRET
 COPY scripts/check-jwt-secret.mjs ./check-jwt-secret.mjs
+# v2.1.28：启动前以应用代码中的期望值核验数据库角色 Schema 元数据
+COPY --from=builder /app/scripts/check-role-schema.mjs ./scripts/check-role-schema.mjs
+COPY --from=builder /app/src/lib/role-schema-version.json ./src/lib/role-schema-version.json
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 # Keep application code immutable to UID 1001; only Next's cache and persistent state directories are writable.
 # v2.1.25：显式设定运行期脚本的权限，不依赖源码包解压后的文件模式（0600 的文件 UID 1001 读不到）。
 RUN chmod 755 ./docker-entrypoint.sh && \
-    chmod 644 ./package.json ./peer-stamp.cjs ./check-jwt-secret.mjs ./src/lib/pdf-html-sanitizer.mjs ./src/lib/pdf-sanitize-worker.mjs \
+    chmod 644 ./package.json ./peer-stamp.cjs ./check-jwt-secret.mjs ./scripts/check-role-schema.mjs ./src/lib/role-schema-version.json ./src/lib/pdf-html-sanitizer.mjs ./src/lib/pdf-sanitize-worker.mjs \
       ./prisma/schema.prisma ./prisma/*.mjs ./prisma.config.ts && \
     chmod 755 ./src ./src/lib ./prisma && \
     mkdir -p /app/.next/cache /app/uploads /app/tenant-backups && \

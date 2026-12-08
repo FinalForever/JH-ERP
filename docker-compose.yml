@@ -10,8 +10,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      db-roles:
-        condition: service_completed_successfully
     environment:
       TZ: Asia/Shanghai
       NODE_ENV: production
@@ -76,8 +74,7 @@ services:
     # v2.0：固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像（支持到 2030-11）。18 起官方镜像的数据目录改为 /var/lib/postgresql/18/docker，
     # 必须把卷挂在 /var/lib/postgresql；用新的 ./data/pg18 目录，不与旧版 16 的 ./data/postgres 混用
     image: postgres:18.7-alpine3.24
-    # v2.1.25（N2）：入口包装脚本以 root 身份把角色初始化脚本按固定权限（.sh 0755 / .sql 0644）复制进容器，
-    # 不再依赖宿主机解压后的文件权限；initdb.d 只放 .sh，.sql 由 .sh 显式读取，不会被执行两次。
+    # v2.1.28：入口包装脚本等待官方 PostgreSQL TCP 实例就绪，再执行事务化角色授权/版本升级；不向 initdb.d 安装角色脚本。
     entrypoint: ["/bin/sh", "/jh-erp-db/db-entrypoint.sh"]
     command: ["postgres", "-c", "timezone=UTC"]
     container_name: jh-erp-db
@@ -92,6 +89,7 @@ services:
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
+      ERP_ROLE_SCHEMA_VERSION: "3"
     # 严禁将 5432 端口映射到宿主机外部，仅允许 Docker 内部网络访问
     expose:
       - "5432"
@@ -101,40 +99,13 @@ services:
     networks:
       - erp_internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-erp_user} -d ${POSTGRES_DB:-jh_erp}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" && actual=\"$$(PGPASSWORD=\"$${POSTGRES_PASSWORD}\" psql --no-psqlrc -XAtq -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" -c 'SELECT schema_version FROM public.jh_erp_role_schema_metadata WHERE id = 1' 2>/dev/null)\" && [ \"$$actual\" = \"$${ERP_ROLE_SCHEMA_VERSION}\" ]"]
       interval: 10s
       timeout: 5s
       retries: 5
     security_opt:
       - no-new-privileges:true
 
-  db-roles:
-    image: postgres:18.7-alpine3.24
-    container_name: jh-erp-db-roles
-    restart: "no"
-    depends_on:
-      db:
-        condition: service_healthy
-    entrypoint: ["/bin/sh", "/jh-erp-db/init/10-application-roles.sh"]
-    environment:
-      PGHOST: db
-      PGPORT: 5432
-      POSTGRES_USER: ${POSTGRES_USER:-erp_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
-      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
-      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
-      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
-      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
-      LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
-      ERP_ROLE_SCHEMA_VERSION: "2"
-      JH_ERP_ROLES_SQL: /jh-erp-db/roles/application-roles.sql
-    volumes:
-      - ./database:/jh-erp-db:ro
-    networks:
-      - erp_internal
-    security_opt:
-      - no-new-privileges:true
   backup:
     build:
       context: ./backup
@@ -159,15 +130,16 @@ services:
       BACKUP_DISK_LOW_USED_PERCENT: ${BACKUP_DISK_LOW_USED_PERCENT:-85}
       BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
       RCLONE_REMOTE: ${RCLONE_REMOTE:-}
-      # v2.1.25（N7）：restore.sh 恢复数据库后自动重跑角色授权（与 db-roles 相同的幂等脚本），无需手工步骤
+      # v2.1.28：restore.sh 使用与数据库启动监督器相同的角色迁移 SQL，并支持 grants-only 故障恢复。
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
+      ERP_ROLE_SCHEMA_VERSION: "3"
     volumes:
       - ./backups:/backups
-      # v2.1.25（N7）：角色授权脚本（只读）
+      # v2.1.28：角色授权脚本与 SQL（只读）
       - ./database:/jh-erp-db:ro
       # v1.50：附件随数据库一起加密备份（只读挂载）
       - ./uploads:/uploads:ro

@@ -66,6 +66,7 @@ export interface SystemSettings {
   productFieldConfig?: ProductFieldConfig | null;
   defaultCustomerName: string;
   defaultWholesaleCustomerName?: string;
+  showUnpaidSalesOrders: boolean;
   enableCreditLimitWarn: boolean;
   defaultPaymentTerms: string;
   priceRefMode: 'LATEST' | 'COST' | 'PURCHASE' | 'HISTORY_RANGE';

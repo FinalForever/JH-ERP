@@ -149,10 +149,15 @@ if ! database_url_target_is_expected "$DATABASE_URL"; then
   exit 1
 fi
 if ! database_url_target_is_expected "$DATABASE_MIGRATOR_URL"; then
-  echo '[ERP][ERROR] DATABASE_MIGRATOR_URL 必须指向与 DATABASE_URL 相同的 PostgreSQL 数据库；连接凭据已隐藏。' >&2
+  echo '[ERP][ERROR] DATABASE_MIGRATOR_URL 必须指向与 DATABASE_URL 相同的 PostgreSQL 主机、端口和数据库；连接凭据已隐藏。' >&2
   exit 1
 fi
 export DATABASE_URL DATABASE_MIGRATOR_URL
+
+# v2.1.28：应用以镜像代码中的期望版本核对数据库角色授权元数据；不匹配时禁止做 schema sync 或启动。
+if ! node ./scripts/check-role-schema.mjs; then
+  exit 1
+fi
 
 echo "[ERP] 等待数据库就绪并同步表结构..."
 node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
