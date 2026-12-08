@@ -16,6 +16,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
+import { isTemporaryDatabaseUnavailable } from './schema-provisioner-errors.mjs';
 
 const require = createRequire(import.meta.url);
 const { Client } = require('pg');
@@ -236,7 +237,16 @@ function readJson(req) {
 const send = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 
 const server = http.createServer(async (req, res) => {
-  if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true });
+  if (req.method === 'GET' && req.url === '/healthz') {
+    try {
+      await withClient((c) => c.query('SELECT 1'));
+      return send(res, 200, { ok: true });
+    } catch (e) {
+      if (isTemporaryDatabaseUnavailable(e)) return send(res, 503, { ok: false, error: 'database not ready' });
+      console.error('[ERP][PROVISIONER][ERROR] healthz database check failed:', e?.message || e);
+      return send(res, 500, { ok: false, error: 'database health check failed' });
+    }
+  }
   if (req.method !== 'POST') return send(res, 405, { error: 'method' });
   if (!authOk(req)) return send(res, 403, { error: 'forbidden' });
   let body;
@@ -250,6 +260,7 @@ const server = http.createServer(async (req, res) => {
     return send(res, 404, { error: 'not found' });
   } catch (e) {
     if (e instanceof HttpError) return send(res, e.status, { error: e.message });
+    if (isTemporaryDatabaseUnavailable(e)) return send(res, 503, { error: 'database temporarily unavailable' });
     console.error(`[ERP][PROVISIONER][ERROR] ${req.url} ${schemaName}：`, e?.message || e);
     return send(res, 500, { error: 'provisioner failed' });
   }

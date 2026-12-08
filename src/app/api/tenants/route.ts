@@ -6,6 +6,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 import { createTenantBackup } from '@/lib/tenant-backup';
 import { archiveTenantSchema, ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
+import { publicTenantHttpStatus } from '@/lib/tenant-registration-errors';
 
 /**
  * 独立平台超级管理员专属：查看所有主账号、控制自主注册开关、手动开通/停用/删除主账号
@@ -73,9 +74,10 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ tenant }, { status: 201 });
   } catch (err) {
+    const status = publicTenantHttpStatus(err);
     return NextResponse.json(
       { error: publicTenantErrorMessage(err, '创建主账号失败') },
-      { status: 400 }
+      { status, ...(status === 503 ? { headers: { 'Retry-After': '5' } } : {}) }
     );
   }
 }

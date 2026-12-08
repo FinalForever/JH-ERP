@@ -5,9 +5,11 @@ import {
   publicTenantHttpStatus,
   TenantConflictError,
   TenantInputError,
+  TenantProvisionerUnavailableError,
   normalizeTenantRegistrationError,
   tenantUniqueConflict,
 } from '../src/lib/tenant-registration-errors';
+import { provisionTenantSchemaRemote } from '../src/lib/schema-provisioner-client';
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
@@ -30,6 +32,78 @@ test('unknown P2002 targets are not mislabeled as account/email conflicts', () =
   assert.equal(tenantUniqueConflict({ code: 'P2002', meta: { target: ['username'] } }), null);
   assert.equal(tenantUniqueConflict({ code: 'P2002' }), null);
   assert.equal(publicTenantHttpStatus({ code: 'P2002', meta: { target: ['username'] } }), 500);
+  assert.equal(tenantUniqueConflict({
+    code: 'P2002',
+    meta: { driverAdapterError: { cause: { constraint: { index: 'users_username_key', fields: ['username'] } } } },
+  }), null);
+});
+
+test('Prisma 7 PostgreSQL adapter constraint metadata maps concurrent account conflicts to 409', async () => {
+  const errors = Array.from({ length: 4 }, () => ({
+    code: 'P2002',
+    meta: {
+      driverAdapterError: {
+        cause: { constraint: { index: 'tenants_account_code_key', fields: ['account_code'] } },
+      },
+    },
+  }));
+  const statuses = await Promise.all(errors.map(async (error) =>
+    publicTenantHttpStatus(normalizeTenantRegistrationError(error))
+  ));
+
+  assert.deepEqual(statuses, [409, 409, 409, 409]);
+  assert.equal(publicTenantHttpStatus(normalizeTenantRegistrationError({
+    code: 'P2002',
+    meta: { driverAdapterError: { cause: { constraint: { index: 'tenants_email_key', fields: ['email'] } } } },
+  })), 409);
+  assert.equal(publicTenantHttpStatus(normalizeTenantRegistrationError({
+    code: 'P2002',
+    meta: { driverAdapterError: { cause: { constraint: { index: 'tenants_schema_name_key', fields: ['schema_name'] } } } },
+  })), 409);
+});
+
+test('transient provisioner transport failures and explicit unready responses map to retryable 503', async () => {
+  const previousFetch = globalThis.fetch;
+  const previousUrl = process.env.ERP_SCHEMA_PROVISIONER_URL;
+  const previousSecret = process.env.JWT_SECRET;
+  process.env.ERP_SCHEMA_PROVISIONER_URL = 'http://provisioner:3001';
+  process.env.JWT_SECRET = 'synthetic-test-secret-that-is-long-enough';
+  try {
+    globalThis.fetch = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+    await assert.rejects(provisionTenantSchemaRemote('jh_t_test_abcdef'), (error: unknown) => {
+      assert.ok(error instanceof TenantProvisionerUnavailableError);
+      assert.equal(publicTenantHttpStatus(error), 503);
+      return true;
+    });
+
+    globalThis.fetch = (async () => { throw new TypeError('Failed to parse URL from malformed'); }) as typeof fetch;
+    await assert.rejects(provisionTenantSchemaRemote('jh_t_test_abcdef'), (error: unknown) => {
+      assert.equal(publicTenantHttpStatus(error), 500);
+      return true;
+    });
+
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'starting' }), {
+      status: 503,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+    await assert.rejects(provisionTenantSchemaRemote('jh_t_test_abcdef'), (error: unknown) => {
+      assert.ok(error instanceof TenantProvisionerUnavailableError);
+      assert.equal(publicTenantHttpStatus(error), 503);
+      return true;
+    });
+
+    globalThis.fetch = (async () => new Response('{}', { status: 500 })) as typeof fetch;
+    await assert.rejects(provisionTenantSchemaRemote('jh_t_test_abcdef'), (error: unknown) => {
+      assert.equal(publicTenantHttpStatus(error), 500);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousUrl === undefined) delete process.env.ERP_SCHEMA_PROVISIONER_URL;
+    else process.env.ERP_SCHEMA_PROVISIONER_URL = previousUrl;
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+  }
 });
 
 test('tenant registration status distinguishes validation, conflict, and internal errors', () => {
@@ -49,14 +123,26 @@ test('unknown P2002 registration errors remain internal failures after normaliza
 
 test('registration route uses typed status mapping and does not physically drop a non-empty failed schema', () => {
   const route = read('src/app/api/tenants/register/route.ts');
+  const superadminRoute = read('src/app/api/tenants/route.ts');
   const tenant = read('src/lib/tenant.ts');
   const provisioner = read('scripts/schema-provisioner.mjs');
+  const dockerfile = read('Dockerfile');
 
   assert.match(route, /publicTenantHttpStatus\(err\)/);
+  assert.match(route, /Retry-After': '5'/);
+  assert.match(superadminRoute, /publicTenantHttpStatus\(err\)/);
+  assert.match(superadminRoute, /Retry-After': '5'/);
+  assert.match(tenant, /err instanceof TenantProvisionerUnavailableError\) return err\.message/);
   assert.match(tenant, /const registrationError = normalizeTenantRegistrationError\(err\)/);
   assert.match(tenant, /if \(registrationError instanceof TenantInputError\) throw registrationError;\s*throw registrationError;/);
   assert.doesNotMatch(tenant, /code\?: string\}\)\.code === 'P2002'\) throw new TenantInputError/);
   assert.match(tenant, /if \(cleanupFailed\)[\s\S]*?registrationConflict\)[\s\S]*?throw registrationConflict/);
+  assert.match(provisioner, /await withClient\(\(c\) => c\.query\('SELECT 1'\)\)/);
+  assert.match(provisioner, /if \(isTemporaryDatabaseUnavailable\(e\)\) return send\(res, 503, \{ ok: false, error: 'database not ready' \}\)/);
+  assert.match(provisioner, /database health check failed[\s\S]*?return send\(res, 500/);
+  assert.match(provisioner, /isTemporaryDatabaseUnavailable\(e\)[\s\S]*?send\(res, 503, \{ error: 'database temporarily unavailable' \}\)/);
+  assert.match(dockerfile, /COPY --from=builder \/app\/scripts\/schema-provisioner-errors\.mjs \.\/scripts\/schema-provisioner-errors\.mjs/);
+  assert.match(dockerfile, /chmod 644 .*scripts\/schema-provisioner-errors\.mjs/);
   const rollback = provisioner.slice(provisioner.indexOf('async function rollback'), provisioner.indexOf('async function archiveWith'));
   assert.match(rollback, /has_objects/);
   assert.match(rollback, /schema is not empty; refusing physical deletion/);
@@ -88,8 +174,8 @@ test('current docs state role schema version 5 while v2.1.30 version 4 is explic
   const handoff = read('AI-AGENT-HANDOFF.md');
   const historicalTest = read('tests/v2.1.30-hardening.test.mjs');
 
-  assert.match(install, /本版（v2\.1\.32）角色 schema 版本仍为 5/);
+  assert.match(install, /本版（v2\.1\.33）角色 schema 版本仍为 5/);
   assert.match(install, /v2\.1\.30 历史[^\n]*角色版本 4/);
-  assert.match(handoff, /角色版本 4（v2\.1\.30 历史；当前 v2\.1\.32 为 5）/);
+  assert.match(handoff, /角色版本 4（v2\.1\.30 历史；当前 v2\.1\.33 为 5）/);
   assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 5/);
 });
