@@ -7,6 +7,10 @@ const passwordRoute = readFileSync('src/app/api/auth/password/route.ts', 'utf8')
 const totpRoute = readFileSync('src/app/api/auth/2fa/route.ts', 'utf8');
 const reauthRoute = readFileSync('src/app/api/auth/reauth/route.ts', 'utf8');
 const settingsView = readFileSync('src/components/modules/SettingsView.tsx', 'utf8');
+const systemSettingsSchema = readFileSync('prisma/schema.prisma', 'utf8');
+const settingsRoute = readFileSync('src/app/api/settings/route.ts', 'utf8');
+const customersView = readFileSync('src/components/modules/CustomersView.tsx', 'utf8');
+const customerDetailRoute = readFileSync('src/app/api/customers/[id]/route.ts', 'utf8');
 const mobileSettings = readFileSync('mobile/app/src/pages/Mine.tsx', 'utf8');
 const usersRoute = readFileSync('src/app/api/users/route.ts', 'utf8');
 const rolePermissionsManager = readFileSync('src/components/modules/RolePermissionsManager.tsx', 'utf8');
@@ -44,20 +48,36 @@ test('账套任一用户可管理自己的 TOTP，操作需当前密码；关闭
   assert.match(totpRoute, /clearSessionCookie\(response\)/);
 });
 
-test('所有账套角色可管理个人安全；管理员进入账号与安全时二次验证并与员工权限页共享', () => {
-  assert.match(settingsView, /\['security', '账号与安全'\]/);
+test('所有账套角色可管理个人安全；管理员从账号与安全进入员工权限时共享一次二次验证', () => {
+  assert.match(settingsView, /key: 'security', label: '账号与安全'/);
   assert.match(settingsView, /sub === 'security'/);
   assert.match(settingsView, /修改登录密码/);
   assert.match(settingsView, /TOTP 双重验证（2FA）/);
   assert.match(settingsView, /fetch\('\/api\/auth\/reauth'/);
-  assert.match(settingsView, /sub !== 'users' && sub !== 'security'/);
+  assert.match(settingsView, /const inAccountSecurity = sub === 'security' \|\| sub === 'users'/);
+  assert.match(settingsView, /\[isAdmin, inAccountSecurity\]/);
   assert.match(settingsView, /reauthCheckedSub === 'security' && reauthElevated/);
-  assert.match(settingsView, /15 分钟内进入「员工与角色权限」免重复验证/);
+  assert.match(settingsView, /15 分钟内在「账号与安全」中切换员工权限无需重新验证/);
   assert.match(settingsView, /EmployeeAccountSecurityManager/);
-  assert.match(settingsView, /\['users', '员工与角色权限'\]/);
+  assert.match(settingsView, /key: 'users'[\s\S]*label: '员工与角色权限'[\s\S]*nested: true/);
+  assert.match(settingsView, /sub === 'users' && \(/);
+  assert.match(settingsView, /reauthChecking \|\| reauthCheckedSub !== 'security' \? \(/);
+  assert.match(settingsView, /reauthElevated \? \(\s*<RolePermissionsManager/);
+  assert.doesNotMatch(settingsView, /sub === 'users'[\s\S]{0,150}handleReauthSubmit/);
   assert.match(reauthRoute, /const auth = await requireAdmin\(\)/);
   assert.doesNotMatch(settingsView, /管理员 TOTP 双重验证（2FA）/);
   assert.match(mobileSettings, /电脑版「设置 → 账号与安全」/);
+});
+
+test('客户详情默认隐藏未结销售单，设置可显式开启且详情不再载入客户专属商品价', () => {
+  assert.match(systemSettingsSchema, /showUnpaidSalesOrders\s+Boolean\s+@default\(false\)/);
+  assert.match(settingsView, /checked=\{form\.showUnpaidSalesOrders \?\? false\}/);
+  assert.match(settingsRoute, /typeof v !== 'boolean'/);
+  assert.match(customersView, /settings\?\.showUnpaidSalesOrders === true/);
+  assert.match(customerDetailRoute, /showUnpaidSalesOrders/);
+  assert.match(customerDetailRoute, /settings\?\.showUnpaidSalesOrders === true\s*\?\s*await prisma\.salesOrder\.findMany/);
+  assert.match(customersView, /api\/finance\/unpaid-orders\?kind=RECEIPT/);
+  assert.doesNotMatch(customerDetailRoute, /customerPrices/);
 });
 
 test('员工密码重设和停用仅可作用于当前账套 STAFF，且不会回传密码哈希', () => {

@@ -56,6 +56,16 @@ function cacheFilename(filename: string, width: ImageVariantWidth, format: Image
   return `${filename}.${width}.${format}`;
 }
 
+export async function deleteImageVariantCache(tenantSchema: string, filename: string): Promise<void> {
+  if (!isSafeUploadFilename(filename) || filename.toLowerCase().endsWith('.pdf')) return;
+  const directories = cacheDirectories(tenantSchema);
+  await Promise.all(directories.flatMap((directory) =>
+    IMAGE_VARIANT_WIDTHS.flatMap((width) => (['avif', 'webp'] as const).map(async (format) => {
+      await fs.rm(path.join(directory, cacheFilename(filename, width, format)), { force: true });
+    }))
+  ));
+}
+
 function mimeForFormat(format: ImageVariantFormat): 'image/avif' | 'image/webp' {
   return format === 'avif' ? 'image/avif' : 'image/webp';
 }

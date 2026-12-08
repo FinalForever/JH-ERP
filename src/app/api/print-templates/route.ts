@@ -4,7 +4,7 @@ import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client'
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
-import { getBuiltinDefaultTemplates, exactPaperHeightMm } from '@/lib/print-template';
+import { getBuiltinDefaultTemplates, getBuiltinThirdTemplates, exactPaperHeightMm } from '@/lib/print-template';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -14,16 +14,17 @@ export async function GET(req: NextRequest) {
   const docType = req.nextUrl.searchParams.get('docType') as PrintDocType | null;
   const where = docType ? { docType } : {};
 
-  // 自动补齐尚未拥有默认模板的单据类型（确保老账套升级后每类单据至少有 1 个可用默认模板，且绝不覆盖已有自定义模板）
-  const existingCounts = await prisma.printTemplate.groupBy({
-    by: ['docType'],
-    _count: { _all: true },
-  });
-  const presentTypes = new Set(existingCounts.map((g) => g.docType));
-  const missingDefaults = getBuiltinDefaultTemplates().filter((t) => !presentTypes.has(t.docType as PrintDocType));
-  if (missingDefaults.length > 0) {
+  // 老账套按 (单据类型, 纸型) 补缺；已有任意模板/自定义三等分模板均保留，不重置默认选择。
+  const existingTemplates = await prisma.printTemplate.findMany({ select: { docType: true, paperType: true } });
+  const presentTypes = new Set(existingTemplates.map((t) => t.docType));
+  const presentThirdTypes = new Set(existingTemplates.filter((t) => t.paperType === 'THIRD').map((t) => t.docType));
+  const templatesToCreate = [
+    ...getBuiltinDefaultTemplates().filter((t) => !presentTypes.has(t.docType as PrintDocType)),
+    ...getBuiltinThirdTemplates().filter((t) => !presentThirdTypes.has(t.docType as PrintDocType)),
+  ];
+  if (templatesToCreate.length > 0) {
     await prisma.printTemplate.createMany({
-      data: missingDefaults.map((t) => ({
+      data: templatesToCreate.map((t) => ({
         ...t,
         docType: t.docType as PrintDocType,
         paperType: t.paperType as PrintPaperType,

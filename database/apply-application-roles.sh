@@ -8,6 +8,10 @@ set -eu
 : "${ERP_RUNTIME_PASSWORD:?ERP_RUNTIME_PASSWORD 必须设置}"
 : "${ERP_MIGRATOR_USER:?ERP_MIGRATOR_USER 必须设置}"
 : "${ERP_MIGRATOR_PASSWORD:?ERP_MIGRATOR_PASSWORD 必须设置}"
+: "${ERP_ROLE_SCHEMA_VERSION:?ERP_ROLE_SCHEMA_VERSION 必须设置}"
+case "$ERP_ROLE_SCHEMA_VERSION" in
+  ''|*[!0-9]*|0) echo '[JH-ERP][ERROR] ERP_ROLE_SCHEMA_VERSION 必须是正整数。' >&2; exit 2 ;;
+esac
 
 LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-$POSTGRES_USER}"
 export LEGACY_DATABASE_USER
@@ -40,12 +44,11 @@ if [ "${#ERP_RUNTIME_PASSWORD}" -lt 32 ] || [ "${#ERP_MIGRATOR_PASSWORD}" -lt 32
   exit 2
 fi
 
-# v2.1.25（N2）：SQL 不再放在 initdb.d 里（避免被官方入口再执行一次），由本脚本显式读取。
-# 查找顺序：JH_ERP_ROLES_SQL → 数据库容器入口复制的 /usr/local/share/jh-erp/application-roles.sql
-#           → 与本脚本同仓库的 ../roles/application-roles.sql（db-roles / backup 容器挂载 ./database 时）
+# 角色 SQL 位于只读 database 挂载目录；数据库容器入口也会复制为固定权限供本脚本使用。
+# 查找顺序：JH_ERP_ROLES_SQL → /usr/local/share 中的固定副本 → 与本脚本同目录的 roles/。
 ROLES_SQL="${JH_ERP_ROLES_SQL:-}"
 if [ -z "$ROLES_SQL" ]; then
-  for candidate in /usr/local/share/jh-erp/application-roles.sql "$(dirname "$0")/../roles/application-roles.sql" /jh-erp-db/roles/application-roles.sql; do
+  for candidate in /usr/local/share/jh-erp/application-roles.sql "$(dirname "$0")/roles/application-roles.sql" /jh-erp-db/roles/application-roles.sql; do
     if [ -r "$candidate" ]; then
       ROLES_SQL="$candidate"
       break
@@ -67,4 +70,4 @@ else
     -f "$ROLES_SQL"
 fi
 unset PGPASSWORD
-echo '[JH-ERP] 应用数据库角色和 Schema 权限已配置。'
+echo "[JH-ERP] 应用数据库角色和 Schema 权限已配置，角色 Schema 版本 ${ERP_ROLE_SCHEMA_VERSION}。"

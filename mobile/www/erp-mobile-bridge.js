@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.1.27';
+  var APP_VERSION = '2.1.28';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -424,7 +424,7 @@
       if (options && typeof options.graceSeconds === 'number') payload.graceSeconds = options.graceSeconds;
       return call(NATIVE, 'setBiometricLock', payload).then(biometricResult, fail);
     },
-    // v2.1.27：登录凭据只能由 iOS Keychain / Android Keystore 在生物识别授权后释放
+    // v2.1.28：登录凭据只能由 iOS Keychain / Android Keystore 在生物识别授权后释放
     biometricLoginStatus: function () {
       return call(NATIVE, 'biometricLoginStatus').then(function (result) {
         return { available: !!(result && result.available), enabled: !!(result && result.enabled), biometryType: result && result.biometryType || 'none', reason: result && result.reason || '' };

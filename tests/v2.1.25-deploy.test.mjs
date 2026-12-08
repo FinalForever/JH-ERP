@@ -9,135 +9,88 @@ import test from 'node:test';
 const root = new URL('..', import.meta.url).pathname;
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
-// ---------------------------------------------------------------- N2
-test('N2: database init no longer depends on host file modes and the role SQL runs once', () => {
-  assert.deepEqual(readdirSync(join(root, 'database/init')).sort(), ['10-application-roles.sh'], 'initdb.d only contains the .sh');
-  assert.ok(existsSync(join(root, 'database/roles/application-roles.sql')));
+// ---------------------------------------------------------------- N2 / N7: v2.1.28 database role schema supervision
+ test('N2: PostgreSQL entrypoint waits for TCP readiness and uses marker plus metadata version as a fast path', () => {
   const compose = read('docker-compose.yml');
-  const db = compose.slice(compose.indexOf('\n  db:'), compose.indexOf('\n  db-roles:'));
+  const dbStart = compose.indexOf('\n  db:');
+  const dbEnd = compose.indexOf('\n  backup:', dbStart);
+  const db = compose.slice(dbStart, dbEnd);
   assert.match(db, /entrypoint: \["\/bin\/sh", "\/jh-erp-db\/db-entrypoint\.sh"\]/);
-  assert.match(db, /command: \["postgres", "-c", "timezone=UTC"\]/);
-  assert.match(db, /- \.\/database:\/jh-erp-db:ro/);
-  assert.doesNotMatch(compose, /\/docker-entrypoint-initdb\.d:ro/, 'host directory is no longer bind-mounted as initdb.d');
-  const roles = compose.slice(compose.indexOf('\n  db-roles:'), compose.indexOf('\n  backup:'));
-  assert.match(roles, /entrypoint: \["\/bin\/sh", "\/jh-erp-db\/init\/10-application-roles\.sh"\]/);
-  assert.match(roles, /JH_ERP_ROLES_SQL: \/jh-erp-db\/roles\/application-roles\.sql/);
+  assert.match(db, /ERP_ROLE_SCHEMA_VERSION: "3"/);
+  assert.match(db, /pg_isready[\s\S]*SELECT schema_version FROM public\.jh_erp_role_schema_metadata/);
+  assert.match(db, /ERP_ROLE_SCHEMA_VERSION/);
+  assert.doesNotMatch(compose, /db-roles:|docker-entrypoint-initdb\.d/);
+  assert.deepEqual(readdirSync(join(root, 'database')).sort(), ['apply-application-roles.sh', 'db-entrypoint.sh', 'roles']);
+  assert.equal(existsSync(join(root, 'database/init')), false, 'legacy initdb.d role scripts are removed');
 
-  const wrapper = read('database/db-entrypoint.sh');
+  const entrypoint = read('database/db-entrypoint.sh');
   assert.equal(spawnSync('sh', ['-n', join(root, 'database/db-entrypoint.sh')]).status, 0);
-  assert.match(wrapper, /install -m 0755 "\$SRC_DIR\/init\/10-application-roles\.sh" \/docker-entrypoint-initdb\.d\/10-application-roles\.sh/);
-  assert.match(wrapper, /install -m 0644 "\$SRC_DIR\/roles\/application-roles\.sql" \/usr\/local\/share\/jh-erp\/application-roles\.sql/);
-  assert.match(wrapper, /rm -f \/docker-entrypoint-initdb\.d\/10-application-roles\.sql/);
-  assert.match(wrapper, /exec docker-entrypoint\.sh "\$@"/);
+  assert.match(entrypoint, /docker-entrypoint\.sh "\$@" &/);
+  assert.match(entrypoint, /pg_isready -h 127\.0\.0\.1[\s\S]*-d "\$POSTGRES_DB"/);
+  assert.match(entrypoint, /SELECT schema_version::text FROM public\.jh_erp_role_schema_metadata WHERE id = 1/);
+  assert.match(entrypoint, /\[ "\$MARKER_CONTENT" = "\$EXPECTED_MARKER" \] && \[ "\$ACTUAL_ROLE_SCHEMA_VERSION" = "\$ERP_ROLE_SCHEMA_VERSION" \]/);
+  assert.ok(entrypoint.indexOf('if ! JH_ERP_ROLES_SQL=') < entrypoint.indexOf('printf \'%s\' "$EXPECTED_MARKER"'), 'marker is written only after grants succeed');
+  assert.match(entrypoint, /if ! JH_ERP_ROLES_SQL=[\s\S]*apply-application-roles\.sh; then[\s\S]*不写入成功 marker/);
 
-  const script = read('database/init/10-application-roles.sh');
-  assert.equal(spawnSync('sh', ['-n', join(root, 'database/init/10-application-roles.sh')]).status, 0);
-  assert.match(script, /-f "\$ROLES_SQL"/);
-  assert.doesNotMatch(script, /docker-entrypoint-initdb\.d\/10-application-roles\.sql/);
+  const apply = read('database/apply-application-roles.sh');
+  assert.equal(spawnSync('sh', ['-n', join(root, 'database/apply-application-roles.sh')]).status, 0);
+  assert.match(apply, /--single-transaction[\s\S]*-v ON_ERROR_STOP=1[\s\S]*-f "\$ROLES_SQL"/);
+  const sql = read('database/roles/application-roles.sql');
+  assert.match(sql, /jh_erp_role_schema_metadata/);
+  assert.match(sql, /ERP_ROLE_SCHEMA_VERSION/);
+  assert.match(sql, /INSERT INTO public\.jh_erp_role_schema_metadata/);
 });
 
-test('N2: role script locates the SQL next to itself when run from a mounted ./database directory', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'jh-roles-'));
-  try {
-    mkdirSync(join(dir, 'init'));
-    mkdirSync(join(dir, 'roles'));
-    mkdirSync(join(dir, 'bin'));
-    writeFileSync(join(dir, 'init/10-application-roles.sh'), read('database/init/10-application-roles.sh'));
-    writeFileSync(join(dir, 'roles/application-roles.sql'), '-- synthetic\n');
-    const marker = join(dir, 'psql-args');
-    writeFileSync(join(dir, 'bin/psql'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${marker}"\n`);
-    chmodSync(join(dir, 'bin/psql'), 0o755);
-    const env = {
-      PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
-      PGHOST: 'db',
-      POSTGRES_USER: 'erp_user', POSTGRES_PASSWORD: 'b'.repeat(40), POSTGRES_DB: 'jh_erp',
-      ERP_RUNTIME_USER: 'erp_runtime', ERP_RUNTIME_PASSWORD: 'r'.repeat(40),
-      ERP_MIGRATOR_USER: 'erp_migrator', ERP_MIGRATOR_PASSWORD: 'm'.repeat(40),
-    };
-    const result = spawnSync('sh', [join(dir, 'init/10-application-roles.sh')], { encoding: 'utf8', env });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(readFileSync(marker, 'utf8'), /\n-f\n.*roles\/application-roles\.sql\n/);
-    rmSync(join(dir, 'roles/application-roles.sql'));
-    const missing = spawnSync('sh', [join(dir, 'init/10-application-roles.sh')], { encoding: 'utf8', env });
-    assert.equal(missing.status, 2);
-    assert.match(missing.stderr, /找不到可读的 application-roles\.sql/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test('N2: app startup uses code-internal expected role schema version and health reports mismatch as 503', () => {
+  const expected = JSON.parse(read('src/lib/role-schema-version.json'));
+  assert.equal(expected.expectedVersion, 3);
+  const check = read('scripts/check-role-schema.mjs');
+  assert.match(check, /role-schema-version\.json/);
+  assert.match(check, /expectedVersion/);
+  assert.match(check, /FROM public\.jh_erp_role_schema_metadata/);
+  assert.match(check, /actualVersion !== expectedVersion/);
+  const entry = read('docker-entrypoint.sh');
+  assert.ok(entry.indexOf('node ./scripts/check-role-schema.mjs') < entry.indexOf('prisma/build/index.js db push'));
+  const health = read('src/app/api/health/route.ts');
+  assert.match(health, /database_role_schema_mismatch/);
+  assert.match(health, /\{ status: 503 \}/);
 });
 
-// ---------------------------------------------------------------- N7
-function runRestoreWithStubs({ roleScriptBody, extraEnv = {}, withRoleFiles = true }) {
-  const dir = mkdtempSync(join(tmpdir(), 'jh-restore-roles-'));
-  const bin = join(dir, 'bin');
-  const backups = join(dir, 'backups');
-  mkdirSync(bin);
-  mkdirSync(backups);
-  const dbBackup = join(backups, 'jh_erp_20261207_000000.sql.gz.enc');
-  writeFileSync(join(dir, 'plain.sql.gz'), gzipSync(Buffer.from('SELECT 1;\n')));
-  writeFileSync(dbBackup, 'synthetic');
-  writeFileSync(`${dbBackup}.mac`, `${'0'.repeat(64)}\n`);
-  const stub = (name, body) => {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(bin, name), 0o755);
-  };
-  stub('openssl', `if [ "\${1:-}" = "dgst" ]; then printf '%s\\n' 'HMAC-SHA2-256(x)= ${'0'.repeat(64)}'; exit 0; fi\nif [ "\${1:-}" = "enc" ]; then cat "${join(dir, 'plain.sql.gz')}"; exit 0; fi\nexit 2`);
-  stub('psql', `for arg in "$@"; do if [ "$arg" = "--single-transaction" ]; then cat >/dev/null; exit 0; fi; done\nprintf '0\\n'`);
-  const roleScript = join(dir, 'roles.sh');
-  const roleSql = join(dir, 'roles.sql');
-  const marker = join(dir, 'role-env');
-  if (withRoleFiles) {
-    writeFileSync(roleScript, `#!/bin/sh\nprintf 'db=%s user=%s legacy=%s sql=%s\\n' "$POSTGRES_DB" "$POSTGRES_USER" "$LEGACY_DATABASE_USER" "$JH_ERP_ROLES_SQL" > "${marker}"\n${roleScriptBody}\n`);
-    writeFileSync(roleSql, '-- synthetic\n');
-  }
-  const result = spawnSync('bash', [join(root, 'backup/restore.sh'), dbBackup], {
-    encoding: 'utf8',
-    env: {
-      PATH: `${bin}:${process.env.PATH}`,
-      BACKUP_ENCRYPTION_KEY: 'synthetic-key',
-      PGUSER: 'erp_user', PGPASSWORD: 'p'.repeat(40), PGDATABASE: 'jh_erp_restore', PGHOST: 'db',
-      ERP_RUNTIME_USER: 'erp_runtime', ERP_MIGRATOR_USER: 'erp_migrator',
-      JH_ERP_ROLE_SCRIPT: roleScript, JH_ERP_ROLES_SQL: roleSql,
-      ...extraEnv,
-    },
-  });
-  const roleEnv = existsSync(marker) ? readFileSync(marker, 'utf8') : '';
-  rmSync(dir, { recursive: true, force: true });
-  return { result, roleEnv };
-}
+test('N2: database health dependency is startup-only, so DB health loss does not stop or restart a running app', () => {
+  const compose = read('docker-compose.yml');
+  const app = compose.slice(compose.indexOf('\n  app:'), compose.indexOf('\n  db:'));
+  assert.match(app, /restart: unless-stopped/);
+  assert.match(app, /depends_on:[\s\S]*db:[\s\S]*condition: service_healthy/);
+  assert.doesNotMatch(app, /depends_on:[\s\S]*restart:/, 'no dependency restart propagation is configured');
+  assert.match(app, /fetch\('http:\/\/127\.0\.0\.1:3000\/api\/health'\)/);
+});
 
-test('N7: restore.sh re-applies runtime/migrator grants on the restored database automatically', () => {
-  const { result, roleEnv } = runRestoreWithStubs({ roleScriptBody: 'exit 0' });
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-  assert.match(roleEnv, /^db=jh_erp_restore user=erp_user legacy=erp_user sql=.*roles\.sql$/m);
-  assert.match(result.stdout, /应用角色授权已完成/);
-  assert.match(result.stdout, /全部完成/);
+// ---------------------------------------------------------------- N7: restore grants-only recovery
+ test('N7: grants-only targets PGDATABASE and is structurally isolated from backup reads and restore execution', () => {
   const script = read('backup/restore.sh');
-  assert.ok(script.indexOf('DB_RESTORED=1') < script.indexOf('apply_role_grants || ROLE_GRANTS_OK=0'));
+  const branchStart = script.indexOf('if [ "${RESTORE_GRANTS_ONLY:-0}" = "1" ]; then');
+  const branchEnd = script.indexOf('\nif [ $# -lt 1 ]', branchStart);
+  assert.ok(branchStart >= 0 && branchEnd > branchStart);
+  const branch = script.slice(branchStart, branchEnd);
+  assert.match(branch, /: "\$\{PGDATABASE:\?/);
+  assert.match(branch, /POSTGRES_DB="\$PGDATABASE"/);
+  assert.match(branch, /sh "\$ROLE_SCRIPT"/);
+  assert.match(branch, /仅为目标数据库 \$\{PGDATABASE\}/);
+  assert.doesNotMatch(branch, /ENC_FILE|verify\s+|openssl enc|gzip -dc|psql .*single-transaction|DB_RESTORED/);
+  assert.ok(branchEnd < script.indexOf('ENC_FILE="$1"'), 'normal restore flow begins only after grants-only exits');
+  assert.match(script, /不会读取备份或执行 restore/);
+  const roleScript = read('database/apply-application-roles.sh');
+  assert.match(roleScript, /-d "\$POSTGRES_DB"/);
+  assert.match(roleScript, /--single-transaction/);
 });
 
-test('N7: failing or impossible grants are reported with a non-zero exit and the exact next step', () => {
-  const failed = runRestoreWithStubs({ roleScriptBody: 'exit 1' });
-  assert.equal(failed.result.status, 3);
-  assert.match(failed.result.stderr, /角色授权失败[\s\S]*db-roles/);
-  const missingEnv = runRestoreWithStubs({ roleScriptBody: 'exit 0', extraEnv: { ERP_RUNTIME_USER: '' } });
-  assert.equal(missingEnv.result.status, 3);
-  assert.match(missingEnv.result.stderr, /无法自动配置应用角色授权/);
-  const skipped = runRestoreWithStubs({ roleScriptBody: 'exit 1', extraEnv: { RESTORE_SKIP_ROLE_GRANTS: '1' } });
-  assert.equal(skipped.result.status, 0);
-  assert.equal(skipped.roleEnv, '');
-  assert.match(skipped.result.stdout, /RESTORE_SKIP_ROLE_GRANTS=1/);
-});
-
-test('N7: compose backup service carries the role variables and the ./database mount', () => {
+test('N7: compose backup service mounts the shared role migration files and configures schema version', () => {
   const compose = read('docker-compose.yml');
   const backup = compose.slice(compose.indexOf('\n  backup:'), compose.indexOf('\nnetworks:'));
-  for (const name of ['ERP_RUNTIME_USER', 'ERP_RUNTIME_PASSWORD', 'ERP_MIGRATOR_USER', 'ERP_MIGRATOR_PASSWORD', 'LEGACY_DATABASE_USER']) {
-    assert.match(backup, new RegExp(`${name}: \\$\\{`), name);
+  for (const name of ['ERP_RUNTIME_USER', 'ERP_RUNTIME_PASSWORD', 'ERP_MIGRATOR_USER', 'ERP_MIGRATOR_PASSWORD', 'ERP_ROLE_SCHEMA_VERSION']) {
+    assert.match(backup, new RegExp(`${name}:`), name);
   }
   assert.match(backup, /- \.\/database:\/jh-erp-db:ro/);
-  const install = read('INSTALL.md');
-  assert.match(install, /-v "\$\(pwd\)\/database:\/jh-erp-db:ro"/);
 });
 
 // ---------------------------------------------------------------- N9 / N10

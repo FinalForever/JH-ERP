@@ -20,7 +20,7 @@ test('every allowed system-setting API field has a unique Chinese audit label', 
   const mappedKeys = Object.keys(SYSTEM_SETTING_LABELS).sort();
   const labels = Object.values(SYSTEM_SETTING_LABELS);
 
-  assert.equal(mappedKeys.length, 32);
+  assert.equal(mappedKeys.length, 33);
   assert.deepEqual(mappedKeys, apiKeys);
   assert.equal(new Set(labels).size, labels.length);
   assert.ok(labels.every((label) => /[\u4e00-\u9fff]/.test(label)));

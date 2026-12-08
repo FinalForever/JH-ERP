@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   const { publicPrisma: prisma } = await import('../src/lib/prisma');
   const { assertSeedEncryptionKeyCompatible } = await import('../src/lib/seed-encryption-check');
   const { PRESET_ROLES } = await import('../src/lib/permissions');
-  const { getBuiltinDefaultTemplates } = await import('../src/lib/print-template');
+    const { getBuiltinDefaultTemplates, getBuiltinThirdTemplates } = await import('../src/lib/print-template');
   const { AccountType, UserRole } = await import('../src/generated/prisma/enums');
 
   try {
@@ -158,8 +158,8 @@ async function main(): Promise<void> {
     }
 
     if ((await prisma.printTemplate.count()) === 0) {
-      // 内置标准二等分（241×140 mm）与 A4 模板
-      await prisma.printTemplate.createMany({ data: getBuiltinDefaultTemplates() });
+      // 内置二等分、A4 与每类单据的三等分（241×93.1 mm）模板
+      await prisma.printTemplate.createMany({ data: [...getBuiltinDefaultTemplates(), ...getBuiltinThirdTemplates()] });
     }
 
     if (process.env.SEED_SAMPLE_DATA === '1') {

@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.26）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.28）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -101,7 +101,7 @@
 | `postcss.config.js` | PostCSS 插件配置（`tailwindcss` + `autoprefixer`）。 | 
 | `Dockerfile` | 三阶段构建：Node `24-alpine`，固定 npm `11.19.1` 并复制 `.npmrc`；`deps` 执行受严格授权控制的 `npm ci`，`builder` 执行 Prisma/Next 构建，`runner` 安装 `openssl tzdata chromium font-noto-cjk` 并以非 root `nextjs(1001)` 运行。 | 
 | `docker-entrypoint.sh` | 容器启动入口脚本：由 `DATABASE_URL` 供运行时连接、由 `DATABASE_MIGRATOR_URL` 执行 Prisma 结构同步及租户 schema 同步；校验两个 URL 指向配置的同一主机/端口/数据库，失败即停止；最后启动 `node server.js`。 |
-| `docker-compose.yml` | 编排 `app`、`db`、一次性 `db-roles` 与 `backup`；`db-roles` 完成角色/对象权限迁移后 app 才启动，PostgreSQL 仅在内部网络暴露 5432；配置 `no-new-privileges:true`。 |
+| `docker-compose.yml` | 编排 `app`、`db` 与 `backup`；数据库入口在 PostgreSQL ready 后按 metadata 版本确保角色权限，app 启动与健康检查校验代码内角色 schema 版本；PostgreSQL 仅在内部网络暴露 5432。旧 `db-roles` 服务描述仅为历史。 |
 | `.env.example` | 全部环境变量配置模板与安全填写说明。 | 
 | `.gitattributes` | 强制锁定 `*.bat` 为 CRLF、`*.sh`/`*.ts` 为 LF，防止 Windows 批处理乱码。 | 
 | `启动嘉恒进销存-Windows客户端.bat` | 免编译 Windows 快捷启动器（纯 CRLF），调用本机 Edge/Chrome `--app` 模式无地址栏运行系统。 | 
@@ -257,14 +257,14 @@
 
 ### PostgreSQL runtime/migrator 角色隔离（v2.1.24）
 
-* Compose 的 `db-roles` 一次性服务会在 app 启动前执行 `database/init/10-application-roles.sh`；首次初始化目录时 PostgreSQL 官方 entrypoint 也会运行同目录脚本。`DATABASE_URL` 必须使用 runtime 账号，`DATABASE_MIGRATOR_URL` 必须使用 migrator 账号；两者都必须指向 Compose 配置的同一数据库。缺少新 URL 时入口可由 `ERP_RUNTIME_*` / `ERP_MIGRATOR_*` 生成，但 Compose 仍要求两组凭据与 bootstrap/legacy 角色彼此不同。
+* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.28 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `public.jh_erp_role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=3`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内 `src/lib/role-schema-version.json`；错配时阻止 app 启动/报告 unhealthy。已经运行的 app 不会因 DB unhealthy 自动停止。Compose 不运行独立角色服务；纯 Docker 也只挂载 `./database:/jh-erp-db:ro` 并使用 `db-entrypoint.sh`。`DATABASE_URL` 使用 runtime、`DATABASE_MIGRATOR_URL` 使用 migrator，均指向同一数据库。全量 restore 默认恢复后重授权；`RESTORE_GRANTS_ONLY=1` 对 `PGDATABASE` 只重做授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及 runtime/migrator/legacy/version 环境变量。
 * 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。对象 owner、grant 与默认权限调整只作用于 `public` 和登记的租户 schema；角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
 * migrator 凭据只供 schema 变更、启动 `db push` 及租户创建/删除使用，不供运行时业务查询；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
 
 ### v2.1.25 变更记录（安全修复 N1–N11、部署修正、真机验收）
 
 * **PDF 导出**：`src/lib/pdf-html-sanitizer.mjs`（纯 JS 净化器，迭代实现，无 parse5）+ `src/lib/pdf-sanitize-worker.mjs`（worker_threads，超时 `PDF_SANITIZE_TIMEOUT_MS`，默认 5000，范围 500–30000，超时 422）；`src/lib/pdf-render-limiter.ts`（`PDF_RENDER_CONCURRENCY`/`PDF_RENDER_QUEUE_MAX`/`PDF_RENDER_QUEUE_TIMEOUT_MS`/`PDF_RENDER_MAX_PER_USER`，排满 429）；路由单独限制请求体 `PDF_EXPORT_MAX_BODY_BYTES`（默认 5MB，413），预扫描元素数 6 万 / 深度 256（400）。内联 `style` 属性会被剥离，版式必须走 `styleCss` 的 `.jh-pdf-N` 类（打印模板已如此）。
-* **数据库角色**：`database/db-entrypoint.sh` 包装官方入口（以 root 复制脚本、固定权限）；`database/init/10-application-roles.sh` 只读 `database/roles/application-roles.sql`。`db-roles` 与 `backup/restore.sh` 共用同一脚本（restore 授权失败退出码 3）。
+* **数据库角色（v2.1.25 历史实现，已由 v2.1.28 替换）**：当时 `database/db-entrypoint.sh` 以 root 复制 initdb.d 角色脚本，`db-roles` 与 restore 共用授权 SQL；v2.1.28 已删除旧脚本/服务，现状与升级说明见本文件「PostgreSQL runtime/migrator 角色隔离」及文末 v2.1.28 记录。
 * **客户 / 商品 PATCH**：`src/lib/customer-patch.ts` 校验布尔类型并复用 DELETE 的软删除阻断原因；`isActive` 需 delete 权限。
 * **JWT**：`scripts/check-jwt-secret.mjs`（镜像内 `./check-jwt-secret.mjs`）与 `src/lib/jwt-secret-config.ts` 规则一致；`docker-entrypoint.sh` 在 db push 前调用，失败 `exit 1`。
 * **超管初始化**：`src/lib/superadmin-bootstrap.ts`，`pg_try_advisory_xact_lock` 争用 → 409。
@@ -1425,7 +1425,7 @@
 * **二等分**：旧样本 173 个物理页、172 页有内容，模板页码总数 167，多个页码落到纸张下缘；修复后 167 物理页、模板页码 1–167，无尾部空白页，1000 行按序各一次，PDF 为 4,900,534 字节；抽检第 1、3、4、5、37、38、39、72、73、140、141、166、167 页，页码在纸张内。该模板固定行高并按原设置省略较长备注，不代表备注完整展开。SHA-256 `d04d5c86bb87ff46e869ba3caaae86f5455f76c4cea6b79e2ec9759c55af5e86`。
 * **分享预览**：上次选择二等分、默认设为带图 A4 后再次打开时，先显示默认模板加载态，随后显示 A4，而非先显示旧二等分；另一次有界 ARM 隔离环境测量，从点击分享至观察到分页测量就绪为 5.986 秒，随后检查为 77 页、1000 张图片加载成功。仅为一次合成测试，未在用户设备上对比测量，也不代表大单渲染时始终无卡顿。用户随后反馈 NAS 局域网真机查看及导出千行单据约 1–2 秒，整体内容下压问题已消失，速度完全可接受；这是用户提供的实测结果，不是自动计时。浏览器自动化最终 PDF 位于临时目录而非用户普通 Downloads，文件路径可能随自动化会话清理。
 * **最终代码检查**：`npm run test:unit` TypeScript 495 通过、2 跳过、0 失败，Node 39/39；跳过项为未提供可选 GeoLite2 数据库、未提供 `JH_TEST_DATABASE_URL` 的 PostgreSQL 双池并发测试。此前打印/PDF 安全、分页及性能专项 20 项通过；最新 `npm run typecheck`、完整 `npm run lint` 和 `git diff --check` 通过。字体测试中旧断言要求字体等待与快照紧邻，现改为明确要求先等字体、再等渲染就绪、最后快照，不减弱检查。新增的两个 `v2.1.27-*` 测试文件名为本轮内部回归名称，不代表已发布 2.1.27。
-* **边界与资源**：财务、对账、Windows/Electron、移动 App 与实际打印机未做本次真实设备验收；原有小 A4 独立空白页问题按要求未处理；NAS 的 `db-roles` 问题后续另行处理。已删除本轮专属 ARM Compose 容器、网络、测试镜像、目录及合成数据，关闭测试浏览器标签及 SSH 隧道，保留工作区代码及复用 SSH 密钥，未触碰生产环境。移动 App 版本保持 2.1.25，不升级或发布新 App；后续 PR CI 构建仅用于验证，不把 Actions artifact 当作 App 发布。
+* **边界与资源**：财务、对账、Windows/Electron、移动 App 与实际打印机未做本次真实设备验收；原有小 A4 独立空白页问题按要求未处理。该次记录中的“NAS `db-roles` 问题”是旧服务/脚本流程下的验收事项，已由 v2.1.28 数据库入口与 metadata 版本机制替代；此处不代表已在真实 NAS 上验收新流程。已删除本轮专属 ARM Compose 容器、网络、测试镜像、目录及合成数据，关闭测试浏览器标签及 SSH 隧道，保留工作区代码及复用 SSH 密钥，未触碰生产环境。移动 App 版本保持 2.1.25，不升级或发布新 App；后续 PR CI 构建仅用于验证，不把 Actions artifact 当作 App 发布。
 
 * **GitHub PR 后续状态（2026-12-07）**：上述验收代码提交 `885e39d679a54b7e55acd4a0ba5f88089dabd607`，已推送 `feat/pdf-export-fair-scheduler` 并创建 PR #17，尚未合入 main、打标签或发布。Windows GDI 打印检查成功，PR 场景的 Windows 安装包构建被跳过。iOS PR 工作流因为根 `package.json` 改动而自动触发，实际日志显示根版本 2.1.26、移动和 Xcode 版本 2.1.25 被现有“必须一致”规则拒绝，失败于编译和 IPA 打包之前；不能声称 GitHub 全部检查通过。Android 工作流亦要求根、桌面和移动端版本一致，移动 UI 构建标识仍以根版本生成。后续应先设计并验证独立移动版本的 CI / 构建标识策略，不要为了对齐版本而直接升级或重发移动 App，也不要绕过失败检查合并；本次没有改移动端或移动工作流。该条是 PR 创建后新发现，尚留在本地未提交的交接文档中。
 
@@ -1439,7 +1439,7 @@
 * PR [#17](https://github.com/FinalForever/ERP/pull/17) 已通过普通合并进入 `main`，未绕过分支保护。功能提交 `c1f587f75d095c51599b0c4bf828ca971dcd2195`，合并提交 `c522af0c39708c21b9f7f98671aeb2048a770869`；GitHub 记录合并时间为 2026-12-07 13:37:32 UTC，`main` 已指向该合并提交。
 * Android APK、iOS 未签名 IPA、Windows Desktop 三项 Actions 全部成功：[Android #47832310991](https://github.com/FinalForever/ERP/actions/runs/47832310991)、[iOS #47832310794](https://github.com/FinalForever/ERP/actions/runs/47832310794)、[Windows #47832310732](https://github.com/FinalForever/ERP/actions/runs/47832310732)。这些移动端工作流结果仅用于 CI 验证，不是移动 App 发布。
 * `main` 上 `package.json` 为 2.1.26、`mobile/package.json` 为 2.1.25；移动 UI 构建元数据分别写入服务器/UI `version=2.1.26` 与 App `appVersion=2.1.25`。未升级或发布移动 App。
-* 按用户最新指示，本轮仅合并 PR；没有创建 `v2.1.26`、`desktop-v2.1.26-1` 标签或正式 GitHub Release，也没有额外部署服务器或发布电脑版安装包。NAS `db-roles` 问题仍暂缓。
+* 按用户最新指示，本轮仅合并 PR；没有创建 `v2.1.26`、`desktop-v2.1.26-1` 标签或正式 GitHub Release，也没有额外部署服务器或发布电脑版安装包。旧 `db-roles` 路径后续被 v2.1.28 数据库入口实现取代；真实 NAS 上的新版流程仍需部署环境验收。
 * 此最终状态记录是本机工作区中的交接补记，没有另行提交或推送，以遵守“只合并 PR”的范围。
 
 
@@ -1451,3 +1451,22 @@
 * **检查与静态构建**：根 `npm run typecheck`、`npm run lint`、移动 UI 类型检查、`git diff --check` 均通过；ESLint 0 错误、2 条 `SettingsView.tsx` 的 `window.location.assign()` 警告。`npm run build:mobile-ui` 成功，产物位于 Git 忽略的 `mobile/www/erp`（约 2.3 MB），不包含测试数据。版本配置与构建元数据核对一致。
 * **验收限制**：本机没有 Xcode/Swift、Android Gradle/SDK/adb，因此未生成本机 IPA/APK；无隔离 PostgreSQL、合成账套账号或 iOS/Android/Windows 实机，真实数据库流程、系统生物识别硬件和 Windows Hello 设备验收未完成。单测/静态测试不等同于真实账套或设备端到端验收。下一步通过不发布的草稿 PR 触发 GitHub iOS/Android Actions，仅下载 CI 产物；不合并、不打标签、不创建 Release。
 * **发布边界**：测试报告存放于 `测试报告-JH-ERP-v2.1.27.md`，不纳入源码包和 Git。用户授权将本轮源码推送到 `feat/v2.1.27-server-version-display` 并创建指向 `main` 的草稿 PR 仅用于构建；不合并或正式发布。
+
+## v2.1.28 数据库角色授权设计（当前）
+
+* 删除 initdb.d 角色脚本，不再用 `db-roles` 命令或容器。授权由数据库入口在官方 PostgreSQL TCP ready 后按版本核验并必要时事务重做；metadata 版本 3 是权威状态，marker 不是权威版本源。
+* `ERP_ROLE_SCHEMA_VERSION` 与 `src/lib/role-schema-version.json` 必须一致（当前均为 3）。DB healthcheck 和 app 的启动/health API 均验证版本；不要通过手改 marker 或跳过 healthcheck 处理错配。DB 后续 unhealthy 不会自动停止既有 app。
+* 全量恢复默认重授权；`PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh` 是授权修复入口，不读备份也不运行 restore。恢复容器需挂载 `./database:/jh-erp-db:ro` 并传角色及版本环境变量。
+* 升级时遵循 INSTALL.md 当前流程：备份、维护窗口暂停 app、检查旧 owner 与 `LEGACY_DATABASE_USER`，再 `docker compose up -d --build`；纯 Docker 用数据库 entrypoint，不运行旧角色脚本。
+* 设置导航将“员工与角色权限”放入“账号与安全”；账号安全组共用一次重认证门禁，组内切到员工权限不再次提示。客户详情移除专属商品价格区块，客户/供应商设置新增默认关闭的 `showUnpaidSalesOrders`；详情 API 在开关关闭时不查询/返回未结单，收款弹窗通过既有 `finance.collect` 未结订单 API 获取核销选单，底层客户价记录逻辑保留。
+* Web/PWA、Android、Windows 图标资源来自当前 iOS AppIcon 源；版本按根/Windows 服务端与移动 App 分轨同步。v2.1.28 功能变更更新移动 App 标识与原生版本，iOS build suffix 按现有 build 1 约定。
+* 打印模板为每种 `PrintDocType` 补齐一份非默认 `THIRD` 模板；连续纸宽 241mm、高 93.1mm（11 英寸全幅 279.4mm 的三等分后按数据库一位小数记录）。API 为旧账套按 `(docType, paperType)` 补缺，不覆盖已有模板；手动 seed 在空白账套播种。实际打印 CSS / PDF / Windows 微米参数都需保持 241×93.1mm。
+* 编辑商品移除图片：必须先成功提交数据库更新，再在单个事务中扫描所有可见业务表；对 runtime 可写表按稳定顺序加 `SHARE` 锁，最终核对引用并在锁内删除。只读角色 metadata 表仍参与扫描但不加锁（仅 SELECT 的 runtime 角色无权持锁，且该表不存上传 URL）；runtime 不可写入的其他表也会扫描，正常应用请求无法并发新增引用。`public` 账套根目录上传会扫描所有租户 schema。商品主图/规格、独立订单附件、店铺 logo/印章和打印模板资产等真实引用会保护原图。销售/订单只从商品记录派生展示的图片不是独立引用。只有原文件确为本地上传孤儿时才删原文件及其变体缓存；可写表锁定失败、数据库查询失败或 URL/路径不能严格归入本地上传文件时均不删除。全表扫描在大规模生产数据下的锁等待/耗时尚未测量。
+
+### v2.1.28 本地最终验收（2026-12-08；GitHub 发布状态待下文补记）
+
+* `npm run test:unit`（最终复核）：TypeScript 517 项中 515 通过、2 跳过、0 失败；跳过项是需要 `GEOLITE2_TEST_DB` 的可选 GeoLite2 数据测试，以及 `tests/v2.1.23-shared-rate-limit.test.ts` 中因未配置 `JH_TEST_DATABASE_URL` 而跳过的双连接池 PostgreSQL 并发测试。Node.js 单测 45/45；移动端回归 107/107；核心专项测试 18/18；根项目 TypeScript 检查通过。
+* 额外使用临时、合成数据 PostgreSQL 18.7 容器运行真实集成验收：fresh install 创建 v3 metadata 与 managed roles；runtime 角色的表 DML 权限可用，但不能创建 schema/database 或改 metadata；非 owner 且不属于 migrator 的 runtime 可锁定 DML 表，但无法锁定仅 SELECT 的 metadata；调用真实图片清理函数验证 public 本地引用与跨租户引用均保护源文件/变体缓存，引用移除后只删除确认的源文件及缓存，租户 schema 同样通过；Compose 等效 DB healthcheck 在 v3 匹配时健康、版本错配时失败关闭；只重启 DB 时 marker 与 metadata 匹配走快速路径；metadata 过期时重启会事务修复到 v3 且保留业务探针数据；`RESTORE_GRANTS_ONLY=1` 只为非默认 `PGDATABASE` 应用授权、不读备份也不覆盖数据。临时容器、网络、测试文件与数据已清理。此为隔离容器验收，不代替真实 NAS/生产环境升级或恢复演练。
+* `npm run build` 生产构建通过，独立服务器产物 `.next/standalone` 约 72 MB；移动 UI 构建通过，`mobile/www/erp` 约 2.3 MB（Vite 对非 module 的 `/erp-mobile-bridge.js` 给出一条非致命提示）。两者均为忽略目录，不纳入 Git。Docker Compose 配置验证通过：DB 镜像为 `postgres:18.7-alpine3.24`、无宿主机端口映射，并按 metadata 比对版本健康检查。`npm run lint` 通过，0 错误、2 条 `SettingsView.tsx` 内部页面 `window.location.assign()` 警告；相关 shell `bash -n` 和 `git diff --check` 通过。
+* 本机为 Linux，无 Xcode/Swift 与 Android SDK/Gradle，故未在本机生成原生 IPA/APK；桌面/移动可分发包应由 GitHub Actions 对应平台标签构建。未连接或部署真实 NAS/生产服务器；真实设备、生物识别硬件与 Windows Hello 尚未验收。
+* 验收报告置于仓库外 `测试报告-JH-ERP-v2.1.28.md`，不得纳入源码包或 Git。当前本地分支为 `feat/v2.1.28-role-schema-icons`；推送、PR、合并与三平台 GitHub Release 完成后，须在此段补记确切 PR/Release 链接及 Actions 运行结果。

@@ -1,5 +1,13 @@
-# 嘉恒进销存 v2.1.26（服务端）· 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
+# 嘉恒进销存 v2.1.28（服务端）· 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
 专为批发货品与赊销挂账业务优化的自托管中文进销存系统，界面风格与操作逻辑深度对标主流桌面端进销存，纯净无商城、无云店、无门店收银、无应用中心、无 AI 功能，无重型 ERP 审批流与 BOM。
+
+## v2.1.28 数据库角色授权与健康检查
+
+- PostgreSQL 使用官方入口启动后，`database/db-entrypoint.sh` 等待 TCP ready，并核验数据库内 `public.jh_erp_role_schema_metadata` 的版本是否等于 `ERP_ROLE_SCHEMA_VERSION=3`。本地 marker 只作为版本匹配时的快速路径；缺失或版本不匹配会重新执行事务化 grants 与 metadata 更新，成功后才写 marker。旧的 `database/init/10-application-roles.sh` initdb.d 角色脚本已删除。
+- DB healthcheck 同时核对 metadata 版本。app entrypoint 与 `/api/health` 以代码内 `src/lib/role-schema-version.json` 为期望版本；DB 元数据不匹配时阻止 app 启动或报告 unhealthy。已经运行的 app 不会因为 DB 后续变为 unhealthy 而自动停止。
+- Compose 新装或升级均直接使用 `docker compose up -d --build`，不再运行独立角色服务。纯 Docker 也只需挂载 `./database:/jh-erp-db:ro` 并使用 `database/db-entrypoint.sh` 启动数据库；不运行角色脚本容器。角色授权通过 `ERP_RUNTIME_*`、`ERP_MIGRATOR_*`、`LEGACY_DATABASE_USER` 与 `ERP_ROLE_SCHEMA_VERSION=3` 配置。
+- 全量备份恢复成功后默认重新授权。仅修复目标库授权时，backup 容器可执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；此模式不读取备份、不执行 restore，仅对 `PGDATABASE` 重做授权。backup 容器须挂载 `./database:/jh-erp-db:ro` 并提供角色凭据、`LEGACY_DATABASE_USER` 与版本环境变量。
+- 版本：v2.1.28 服务端数据库角色 schema 版本为 3；移动端版本及最低兼容策略按对应 App 发布记录。升级细节见 INSTALL.md「v2.1.28 数据库角色授权与升级」。
 
 ## v2.1.26 PDF 导出并发治理（服务端/电脑版 v2.1.26；移动端 App 保持已发布的 v2.1.25，本轮不构建或发布 App）
 
@@ -8,14 +16,14 @@
 - **硬超时与前端提示**：已开始的渲染默认 40 秒硬超时，可用 `PDF_RENDER_TIMEOUT_MS` 配置，超时返回 504；前端按状态码提示分批导出，不依赖代理可能替换的错误响应正文。429 根据 `Retry-After` 自动重试一次，导出进行中会禁用重复点击。
 - **升级与兼容**：无数据库结构变更；服务端与桌面端升至 2.1.26，本轮无需改动或发布移动端 App。已发布的 v2.1.25 App 仍高于最低兼容版本 2.1.15，可继续连接。升级步骤见 INSTALL.md「v2.1.26 升级前必读」。
 
-## v2.1.25 安全修复与部署修正（服务端 / 电脑版 / Windows 客户端 / iOS App / Android App 统一 v2.1.25）
+## v2.1.25 安全修复与部署修正（历史；服务端 / 电脑版 / Windows 客户端 / iOS App / Android App 统一 v2.1.25）
 
 - **PDF 导出防滥用（N1）**：单据 HTML 净化改为纯 JS 实现并放进独立 worker 线程（默认 5 秒超时返回 422）；请求体默认上限 5MB（413）；预扫描元素数（6 万）与嵌套深度（256 层，超出返回 400）；渲染并发闸门默认同时 2 个、排队 8 个、每用户 2 个（超出 429）。深层嵌套、超大正文、并发洪泛都不再拖慢整站（健康检查延迟保持在 0.1 秒内）。
-- **全新安装一次成功（N2）**：数据库容器用 `database/db-entrypoint.sh` 以 root 按固定权限复制角色脚本，不再受解压后文件权限影响；角色 SQL 移到 `database/roles/`，只执行一次。
+- **全新安装一次成功（N2，v2.1.25 历史实现）**：当时数据库容器由 `database/db-entrypoint.sh` 复制 initdb.d 角色脚本；v2.1.28 已删除该脚本，改用数据库 ready 后按 metadata 版本校验并事务化应用授权。
 - **客户 / 商品软删除（N3、N11）**：`PATCH isActive` 与 `DELETE` 同权限（`customers.delete` / `products.delete`）、同校验（默认客户、未结清欠款）；`isActive` / `isEnabled` 非布尔值返回 400。
 - **JWT_SECRET（N4、N5）**：入口在同步数据库前校验，不合规直接退出码 1 并以 `[ERP][FATAL]` 说明原因（含 `DATA_ENCRYPTION_KEY` 为空时的迁移顺序提示）；拒绝占位词、低熵与重复 / 顺序串；app 增加 Compose 健康检查。
 - **超管并发初始化（N6）**：改用 `pg_try_advisory_xact_lock`，并发请求返回 409，不再 500。
-- **恢复后自动授权（N7）**：`restore.sh` 恢复数据库后自动重跑角色授权，恢复完成即可启动 app。
+- **恢复后自动授权（N7，v2.1.25 历史实现）**：当时 `restore.sh` 与 `db-roles` 共用旧授权脚本；当前版本由 restore 成功后的授权入口按角色 metadata 版本执行，独立授权修复用 `RESTORE_GRANTS_ONLY=1`，不读取备份也不执行恢复。当前步骤见上方 v2.1.28 说明。
 - **CSS 净化（N8）**：拒绝 `image-set()`、`-webkit-image-set()`、`cross-fade()`、`element()` 等资源函数。
 - **代理告警（MEDIUM-2）**：收到转发头但未配置 `PROXY_SHARED_SECRET` 时每 10 分钟输出 `[ERP][WARN]`。
 - **客户导入（I5，本版真机验收中发现）**：把客户导出表原样导入时，末尾「合计」行不再被当成新客户（以前会多出一个带全部欠款合计的假客户，欠款总额翻倍）。
@@ -194,7 +202,7 @@
    mkdir -p uploads data/pg18 backups tenant-backups geoip
    docker compose up -d --build
    ```
-5. Compose 会先运行一次性 `db-roles` 服务配置 runtime/migrator 账号，再启动 app 同步数据库结构；**不会自动播种业务账号、初始密码或演示数据**。现有数据库首次升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使角色迁移停止。首次初始化超级管理员请按登录页/安装文档的引导完成；业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。此前 v2.1.x 的数据库兼容链见 `INSTALL.md`；1.x 数据目录仍不支持原地升级或迁移。
+5. PostgreSQL 启动入口会等待 TCP ready 并按数据库 metadata 版本自动确保 grants；app 随后同步数据库结构。无需运行独立角色服务。**不会自动播种业务账号、初始密码或演示数据**。现有数据库升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使授权事务失败。首次初始化超级管理员请按登录页/安装文档的引导完成；业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。此前 v2.1.x 的数据库兼容链见 `INSTALL.md`；1.x 数据目录仍不支持原地升级或迁移。
 6. **公网 HTTPS（v1.37）**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。公网请按 `INSTALL.md` 第六节配置受信任的 HTTPS 反向代理及 `PROXY_SHARED_SECRET`；证书应放在实际终止 TLS 的服务器上。局域网 HTTP 访问时，来源网段须在 `.env` 的 `HTTP_ALLOWED_CIDRS` 白名单内；`COOKIE_SECURE` 保持默认 `auto` 即可，内网和公网都能正常登录。首次登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
 
 ## 备份验证与一键恢复

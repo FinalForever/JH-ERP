@@ -21,6 +21,7 @@ export const SYSTEM_SETTINGS_PUBLIC_SELECT = {
   productFieldConfig: true,
   defaultCustomerName: true,
   defaultWholesaleCustomerName: true,
+  showUnpaidSalesOrders: true,
   enableCreditLimitWarn: true,
   defaultPaymentTerms: true,
   priceRefMode: true,

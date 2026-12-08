@@ -22,6 +22,13 @@ test('v2.1.20 Windows 客户端打印：默认黑白、不打印背景、缩放 
   assert.equal(o.deviceName, 'Jolimark FP-630KII');
 });
 
+test('v2.1.28 Windows 三等分针式纸保持精确 241×93.1mm（微米）纸张尺寸', () => {
+  const options = po.buildWebContentsPrintOptions({ widthMm: 241, heightMm: 93.1 }, undefined);
+  assert.deepEqual(options.pageSize, { width: 241000, height: 93100 });
+  assert.equal(options.landscape, false);
+  assert.deepEqual(options.margins, { marginType: 'none' });
+});
+
 test('v2.1.20 打印模式：彩色 / 360dpi / 180dpi；非法值回落默认、保存时拒绝', () => {
   const color = po.buildWebContentsPrintOptions({ widthMm: 210, heightMm: 297 }, { colorMode: 'color', dpi: 360 });
   assert.equal(color.color, true);

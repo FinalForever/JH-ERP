@@ -14,6 +14,7 @@ export const SYSTEM_SETTING_LABELS = {
   productFieldConfig: '商品字段配置',
   defaultCustomerName: '默认零售客户名称',
   defaultWholesaleCustomerName: '默认批发客户名称',
+  showUnpaidSalesOrders: '客户详情显示未结销售单',
   enableCreditLimitWarn: '启用信用额度预警',
   defaultPaymentTerms: '默认付款账期',
   priceRefMode: '价格参考模式',

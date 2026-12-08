@@ -51,6 +51,7 @@ export default async function HomePage() {
     productFieldConfig: (dbSettings.productFieldConfig as SystemSettings["productFieldConfig"]) ?? null,
     defaultCustomerName: dbSettings.defaultCustomerName,
     defaultWholesaleCustomerName: dbSettings.defaultWholesaleCustomerName,
+    showUnpaidSalesOrders: dbSettings.showUnpaidSalesOrders,
     enableCreditLimitWarn: dbSettings.enableCreditLimitWarn,
     defaultPaymentTerms: dbSettings.defaultPaymentTerms,
     priceRefMode: dbSettings.priceRefMode,

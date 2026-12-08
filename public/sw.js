@@ -1,5 +1,5 @@
-const CACHE_NAME = 'jh-erp-static-v2';
-const STATIC_ASSETS = ['/manifest.json', '/icon.svg'];
+const CACHE_NAME = 'jh-erp-static-v3';
+const STATIC_ASSETS = ['/manifest.json', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => {}));
   self.skipWaiting();

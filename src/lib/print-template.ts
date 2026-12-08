@@ -830,6 +830,86 @@ export function getBuiltinDefaultTemplates(): BuiltinTemplateSeed[] {
   ];
 }
 
+/** 将现有二等分布局按纵向比例压缩到三等分连续纸；横向毫米坐标、字体和列宽保持不变。 */
+function scaleHalfPaperLayoutToThird(layout: PrintLayoutJson): PrintLayoutJson {
+  const scale = PAPER_PRESETS.THIRD.heightMm / PAPER_PRESETS.HALF.heightMm;
+  const mm = (value: number) => Math.round(value * scale * 1000) / 1000;
+  return {
+    ...layout,
+    elements: layout.elements.map((el) => ({
+      ...el,
+      y: mm(el.y),
+      h: mm(el.h),
+      ...(el.type === 'table' ? {
+        rowHeightMm: el.rowHeightMm === undefined ? undefined : mm(el.rowHeightMm),
+        headerRowHeightMm: el.headerRowHeightMm === undefined ? undefined : mm(el.headerRowHeightMm),
+        subtotalRowHeightMm: el.subtotalRowHeightMm === undefined ? undefined : mm(el.subtotalRowHeightMm),
+        totalRowHeightMm: el.totalRowHeightMm === undefined ? undefined : mm(el.totalRowHeightMm),
+      } : {}),
+    })),
+  };
+}
+
+/** 客户对账单的三等分紧凑版：预留 7 行明细及余额、备注、签章和页码区域。 */
+function createThirdPaperCustomerStatementLayout(): PrintLayoutJson {
+  return {
+    elements: [
+      { id: 'el_shop_name', type: 'text', x: 18, y: 4, w: 135, h: 6, text: '{{shop_name}}', fontSize: 13, bold: true, align: 'left', zIndex: 20 },
+      { id: 'el_title', type: 'text', x: 155, y: 4, w: 68, h: 6, text: '【客户对账单】', fontSize: 11, bold: true, align: 'right', zIndex: 20 },
+      { id: 'el_cust', type: 'text', x: 18, y: 12, w: 110, h: 4.5, text: '对账客户：{{customer_name}}', fontSize: 8.5, bold: true, align: 'left', zIndex: 20 },
+      { id: 'el_no', type: 'text', x: 130, y: 12, w: 93, h: 4.5, text: '对账单号：{{order_no}}', fontSize: 8.5, align: 'right', zIndex: 20 },
+      { id: 'el_date', type: 'text', x: 18, y: 17, w: 100, h: 4.5, text: '对账日期：{{order_date}}', fontSize: 8.5, align: 'left', zIndex: 20 },
+      { id: 'el_phone', type: 'text', x: 120, y: 17, w: 103, h: 4.5, text: '联系电话：{{receiver_phone}}', fontSize: 8.5, align: 'right', zIndex: 20 },
+      {
+        id: 'el_table', type: 'table', x: 18, y: 23, w: 205, h: 45,
+        fontSize: 8, rowHeightMm: 4.3, headerRowHeightMm: 4, subtotalRowHeightMm: 4, totalRowHeightMm: 4,
+        fixedRowsEnabled: true, fixedRowHeight: true, fixedRows: 6,
+        showPageSubtotal: true, showTotalRow: true, showUpperTotal: true, showSubtotalQty: false, showAllBorders: true, zIndex: 10,
+        columns: DEFAULT_TABLE_COLUMNS.map((column) => ({ ...column })),
+      },
+      { id: 'el_settle', type: 'text', x: 18, y: 70, w: 205, h: 5, text: '本期应收：¥{{receivable_amount}}   本期已收：¥{{received_amount}}   当前累计欠款：¥{{total_debt}}', fontSize: 8, bold: true, align: 'left', zIndex: 20 },
+      { id: 'el_remark', type: 'text', x: 18, y: 77, w: 132, h: 5, text: '对账说明：{{order_remark}}', fontSize: 8, align: 'left', zIndex: 20 },
+      { id: 'el_sign', type: 'text', x: 152, y: 77, w: 71, h: 5, text: '客户核对：__________', fontSize: 8, align: 'right', zIndex: 20 },
+      { id: 'el_page', type: 'text', x: 18, y: 87, w: 205, h: 4, text: '第{{page_no}}页 / 共{{page_total}}页', fontSize: 7.5, align: 'center', zIndex: 20 },
+    ],
+  };
+}
+
+/** 商品标签使用三等分连续纸作载体时，将原 80×50mm 标签居中放置。 */
+function createThirdPaperProductLabelLayout(): PrintLayoutJson {
+  const source = createProductLabelLayout();
+  const offsetX = (PAPER_PRESETS.THIRD.widthMm - 80) / 2;
+  const offsetY = (PAPER_PRESETS.THIRD.heightMm - 50) / 2;
+  return {
+    ...source,
+    elements: source.elements.map((el) => ({ ...el, x: el.x + offsetX, y: el.y + offsetY })),
+  };
+}
+
+/** 每个现有单据类型一份三等分模板；自动补齐时不设为默认，也不覆盖自定义模板。 */
+export function getBuiltinThirdTemplates(): BuiltinTemplateSeed[] {
+  const shared = {
+    paperType: 'THIRD' as const,
+    widthMm: PAPER_PRESETS.THIRD.widthMm,
+    heightMm: EXACT_PIN_FEED_HEIGHTS_MM.THIRD!,
+    marginTop: PAPER_PRESETS.THIRD.marginTop,
+    marginBottom: PAPER_PRESETS.THIRD.marginBottom,
+    marginLeft: PAPER_PRESETS.THIRD.marginLeft,
+    marginRight: PAPER_PRESETS.THIRD.marginRight,
+    repeatHeader: true,
+    repeatFooter: true,
+    footerHeightMm: 5,
+  };
+  return [
+    { ...shared, name: '销售单·三等分', docType: 'SALES_ORDER', isDefault: false, layoutJson: scaleHalfPaperLayoutToThird(createHalfPaperSalesLayout()) },
+    { ...shared, name: '报价单·三等分', docType: 'QUOTE', isDefault: false, layoutJson: scaleHalfPaperLayoutToThird(createHalfPaperQuoteLayout()) },
+    { ...shared, name: '进货单·三等分', docType: 'PURCHASE_ORDER', isDefault: false, layoutJson: scaleHalfPaperLayoutToThird(createHalfPaperPurchaseLayout()) },
+    { ...shared, name: '收款单·三等分', docType: 'RECEIPT', isDefault: false, layoutJson: scaleHalfPaperLayoutToThird(createHalfPaperReceiptLayout()) },
+    { ...shared, name: '客户对账单·三等分', docType: 'CUSTOMER_STATEMENT', isDefault: false, layoutJson: createThirdPaperCustomerStatementLayout() },
+    { ...shared, name: '商品标签·三等分', docType: 'PRODUCT_LABEL', isDefault: false, layoutJson: createThirdPaperProductLabelLayout() },
+  ];
+}
+
 export interface PrintRenderContext {
   variables: Record<string, string>;
   items: Array<{

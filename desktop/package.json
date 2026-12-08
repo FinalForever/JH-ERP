@@ -1,7 +1,7 @@
 {
   "name": "jh-erp-desktop",
   "productName": "嘉恒进销存",
-  "version": "2.1.27",
+  "version": "2.1.28",
   "author": "JH-ERP",
   "description": "嘉恒进销存 Windows 桌面客户端（连接自建服务器，支持按纸张类型分配 A4、针式、小票和标签打印机）",
   "main": "main.js",
@@ -24,6 +24,7 @@
       "output": "dist"
     },
     "files": [
+      "assets/icon.ico",
       "main.js",
       "printer-profiles.js",
       "print-options.js",
@@ -53,7 +54,8 @@
             "x64"
           ]
         }
-      ]
+      ],
+      "icon": "assets/icon.ico"
     },
     "nsis": {
       "artifactName": "${productName}-安装版-${version}.${ext}",

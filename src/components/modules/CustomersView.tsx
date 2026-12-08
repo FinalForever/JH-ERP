@@ -21,12 +21,6 @@ import {
   startAdjacentColumnResize,
 } from '@/components/ColumnConfigModal';
 
-type CustomerDetailPrice = {
-  id: string;
-  customPrice: number | string | null;
-  lastDiscount: number | string;
-  product?: { name?: string | null; spec?: string | null; skuCode?: string | null } | null;
-};
 type CustomerDetailOrder = {
   id: string;
   orderNo: string;
@@ -38,7 +32,6 @@ type CustomerDetailOrder = {
 };
 type CustomerDetail = CustomerItem & {
   isActive?: boolean;
-  customerPrices?: CustomerDetailPrice[];
   unpaidOrders?: CustomerDetailOrder[];
 };
 
@@ -172,11 +165,11 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
     setCollectAmount(c.debtBalance > 0 ? String(c.debtBalance) : '');
     setCollectRemark('');
     setSelectedOrderIds([]);
-    const [detailRes, finRes] = await Promise.all([
-      fetch(`/api/customers/${c.id}`).then((r) => r.json()),
+    const [ordersRes, finRes] = await Promise.all([
+      fetch(`/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(c.id)}`).then((r) => r.json()),
       fetch('/api/finance?page=1&pageSize=20').then((r) => r.json()),
     ]);
-    setUnpaidOrders(detailRes.unpaidOrders || []);
+    setUnpaidOrders(ordersRes.items || []);
     const accs = finRes.accounts || [];
     setAccounts(accs);
     if (accs[0]) setCollectAccountId(accs[0].id);
@@ -940,14 +933,12 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
                     ] as Array<[string, unknown]>).map(([label, value]) => <div key={label} className="rounded-sm bg-slate-50 px-3 py-2"><dt className="text-slate-500 mb-1">{label}</dt><dd className="text-slate-800 whitespace-pre-wrap break-words">{value == null || value === '' ? '—' : String(value)}</dd></div>)}
                   </dl>
                 </section>
-                <section>
-                  <h4 className="font-semibold text-slate-700 mb-2">客户专属商品价格（{viewCustomer.customerPrices?.length || 0}）</h4>
-                  {viewCustomer.customerPrices?.length ? <div className="overflow-auto border rounded-sm"><table className="w-full text-left"><thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-1.5">商品</th><th className="px-2 py-1.5">规格</th><th className="px-2 py-1.5">编码</th><th className="px-2 py-1.5 text-right">专属价格</th><th className="px-2 py-1.5 text-right">最近折扣</th></tr></thead><tbody className="divide-y">{viewCustomer.customerPrices.map((price) => <tr key={price.id}><td className="px-2 py-1.5">{price.product?.name || '—'}</td><td className="px-2 py-1.5">{price.product?.spec || '—'}</td><td className="px-2 py-1.5">{price.product?.skuCode || '—'}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(price.customPrice)}</td><td className="px-2 py-1.5 text-right">{fmtMoney(price.lastDiscount)}%</td></tr>)}</tbody></table></div> : <p className="text-slate-400">暂无客户专属商品价格</p>}
-                </section>
+                {settings?.showUnpaidSalesOrders === true && (
                 <section>
                   <h4 className="font-semibold text-slate-700 mb-2">未结销售单（{viewCustomer.unpaidOrders?.length || 0}）</h4>
                   {viewCustomer.unpaidOrders?.length ? <div className="overflow-auto border rounded-sm"><table className="w-full text-left"><thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-1.5">日期</th><th className="px-2 py-1.5">单号</th><th className="px-2 py-1.5 text-right">应收</th><th className="px-2 py-1.5 text-right">已收</th><th className="px-2 py-1.5 text-right">待收</th><th className="px-2 py-1.5">备注</th></tr></thead><tbody className="divide-y">{viewCustomer.unpaidOrders.map((order) => <tr key={order.id}><td className="px-2 py-1.5">{order.orderDate ? String(order.orderDate).slice(0, 10) : '—'}</td><td className="px-2 py-1.5 font-mono">{order.orderNo}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivableAmount)}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivedAmount)}</td><td className="px-2 py-1.5 text-right text-red-600">¥{fmtMoney(order.unpaidAmount)}</td><td className="px-2 py-1.5">{order.remark || '—'}</td></tr>)}</tbody></table></div> : <p className="text-slate-400">暂无未结销售单</p>}
                 </section>
+                )}
               </>}
             </div>
             <div className="border-t px-4 py-2.5 flex justify-end"><button type="button" onClick={() => { setViewCustomer(null); setViewCustomerError(''); }} className="px-4 py-1.5 border rounded-sm hover:bg-slate-50">关闭</button></div>

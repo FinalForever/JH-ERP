@@ -16,7 +16,7 @@
  * Origin / X-JH-Client / UA 只是跨域接入与「手机/平板」类别识别信号，不是不可伪造的设备证明；
  * 所有业务请求仍须通过账号会话令牌与服务端权限校验。
  */
-export const MOBILE_APP_VERSION = '2.1.27';
+export const MOBILE_APP_VERSION = '2.1.28';
 /** 服务端接受的最低 App 版本（v2.1.16 起）：2.1.15 的 App 可继续连接 2.1.16 服务器 */
 export const MOBILE_APP_MIN_VERSION = '2.1.15';
 

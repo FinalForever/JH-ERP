@@ -1,5 +1,34 @@
 #!/bin/bash
 set -euo pipefail
+
+# 只修复目标 PGDATABASE 的应用角色/授权；此分支不校验、不读取备份，也不运行 restore。
+if [ "${RESTORE_GRANTS_ONLY:-0}" = "1" ]; then
+  : "${PGDATABASE:? [Restore][ERROR] PGDATABASE 未设置；请先指定要修复的数据库。}"
+  BOOTSTRAP_USER="${PGUSER:-${POSTGRES_USER:-}}"
+  BOOTSTRAP_PASSWORD="${PGPASSWORD:-${POSTGRES_PASSWORD:-}}"
+  ROLE_SCRIPT="${JH_ERP_ROLE_SCRIPT:-/jh-erp-db/apply-application-roles.sh}"
+  ROLE_SQL="${JH_ERP_ROLES_SQL:-/jh-erp-db/roles/application-roles.sql}"
+  if [ -z "$BOOTSTRAP_USER" ] || [ -z "$BOOTSTRAP_PASSWORD" ] ||
+     [ -z "${ERP_RUNTIME_USER:-}" ] || [ -z "${ERP_RUNTIME_PASSWORD:-}" ] ||
+     [ -z "${ERP_MIGRATOR_USER:-}" ] || [ -z "${ERP_MIGRATOR_PASSWORD:-}" ] ||
+     [ -z "${ERP_ROLE_SCHEMA_VERSION:-}" ] || [ ! -r "$ROLE_SCRIPT" ] || [ ! -r "$ROLE_SQL" ]; then
+    echo '[Restore][ERROR] grants-only 模式缺少 PostgreSQL/角色配置或只读授权脚本；未读取备份、未执行 restore。' >&2
+    echo '[Restore][RECOVERY] 请确认 backup 容器挂载 ./database:/jh-erp-db:ro，且 Compose 设置 ERP_RUNTIME_*、ERP_MIGRATOR_*、ERP_ROLE_SCHEMA_VERSION。' >&2
+    exit 2
+  fi
+  echo "[Restore] grants-only：仅为目标数据库 ${PGDATABASE} 重做角色授权与版本元数据；不会读取备份或执行 restore。"
+  if ! POSTGRES_USER="$BOOTSTRAP_USER" POSTGRES_PASSWORD="$BOOTSTRAP_PASSWORD" POSTGRES_DB="$PGDATABASE" \
+       LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-$BOOTSTRAP_USER}" \
+       JH_ERP_ROLES_SQL="$ROLE_SQL" PGHOST="${PGHOST:-}" PGPORT="${PGPORT:-5432}" \
+       sh "$ROLE_SCRIPT"; then
+    echo "[Restore][ERROR] 目标数据库 ${PGDATABASE} 的 grants-only 修复失败；数据库未执行 restore。" >&2
+    echo '[Restore][RECOVERY] 检查上方错误后，在 backup 容器终端执行：PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh' >&2
+    exit 1
+  fi
+  echo "[Restore] grants-only 完成：${PGDATABASE} 的角色授权与版本元数据已更新；数据库内容未恢复或覆盖。"
+  exit 0
+fi
+
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
   echo '用法: /scripts/restore.sh /backups/jh_erp_YYYYMMDD_HHMMSS.sql.gz.enc [附件恢复目录]'
   echo '      附件恢复目录默认 ${RESTORE_UPLOADS_DIR:-/restore-uploads}，必须为空目录；附件先在其内暂存并验证，通过后才恢复数据库。'
@@ -69,29 +98,29 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -pass env:BACKUP_ENCRYPTION_KEY
 echo '[Restore] 数据库恢复完成'
 DB_RESTORED=1
 
-# v2.1.25（N7）：备份用 pg_dump --no-owner --no-acl 生成，恢复出的对象归 bootstrap 账号所有，
-# 应用运行账号（erp_runtime）此时没有任何权限。这里自动重跑与 db-roles 相同的幂等角色授权脚本，
-# 恢复完成即可直接启动 app，无需手工步骤。设置 RESTORE_SKIP_ROLE_GRANTS=1 可跳过（例如恢复到只做核对的离线库）。
+# pg_dump --no-owner --no-acl 恢复出的对象归 bootstrap 账号所有；在同一事务授权迁移角色，
+# 并把角色 Schema 版本记录到恢复目标库。RESTORE_SKIP_ROLE_GRANTS=1 仅用于离线核对库。
 apply_role_grants() {
-  local role_script="${JH_ERP_ROLE_SCRIPT:-/jh-erp-db/init/10-application-roles.sh}"
+  local role_script="${JH_ERP_ROLE_SCRIPT:-/jh-erp-db/apply-application-roles.sh}"
   local role_sql="${JH_ERP_ROLES_SQL:-/jh-erp-db/roles/application-roles.sql}"
   if [ "${RESTORE_SKIP_ROLE_GRANTS:-0}" = 1 ]; then
-    echo '[Restore][WARN] 已按 RESTORE_SKIP_ROLE_GRANTS=1 跳过角色授权；启动 app 前必须对该库运行 db-roles（docker compose run --rm db-roles）。'
+    echo '[Restore][WARN] 已按 RESTORE_SKIP_ROLE_GRANTS=1 跳过角色授权；启动 app 前，在 backup 容器终端执行：PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh'
     return 0
   fi
-  if [ ! -r "$role_script" ] || [ ! -r "$role_sql" ] || [ -z "${ERP_RUNTIME_USER:-}" ] || [ -z "${ERP_MIGRATOR_USER:-}" ]; then
-    echo '[Restore][ERROR] 数据库已恢复，但无法自动配置应用角色授权：备份容器缺少 /jh-erp-db 挂载或 ERP_RUNTIME_*/ERP_MIGRATOR_* 环境变量。' >&2
-    echo '[Restore][ERROR] 启动 app 前请对恢复库运行：docker compose run --rm db-roles（纯 Docker 见 INSTALL 第五节第 4 步，POSTGRES_DB 指向恢复库）。' >&2
+  if [ ! -r "$role_script" ] || [ ! -r "$role_sql" ] || [ -z "${ERP_RUNTIME_USER:-}" ] || [ -z "${ERP_MIGRATOR_USER:-}" ] || [ -z "${ERP_ROLE_SCHEMA_VERSION:-}" ]; then
+    echo '[Restore][ERROR] 数据库已恢复，但无法自动配置应用角色授权：backup 容器缺少 /jh-erp-db 挂载或角色/版本环境变量。' >&2
+    echo '[Restore][RECOVERY] 修复挂载/环境变量后，在 backup 容器终端执行：PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh' >&2
     return 1
   fi
-  echo "[Restore] 正在为 ${PGDATABASE} 配置应用角色与对象权限（runtime/migrator）..."
+  echo "[Restore] 正在为 ${PGDATABASE} 配置应用角色、对象权限和版本元数据..."
   if ! POSTGRES_USER="${PGUSER:-}" POSTGRES_PASSWORD="${PGPASSWORD:-}" POSTGRES_DB="$PGDATABASE" \
-       LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-${PGUSER:-}}" JH_ERP_ROLES_SQL="$role_sql" \
+       LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-${PGUSER:-}}" ERP_ROLE_SCHEMA_VERSION="$ERP_ROLE_SCHEMA_VERSION" \
+       JH_ERP_ROLES_SQL="$role_sql" PGHOST="${PGHOST:-}" PGPORT="${PGPORT:-5432}" \
        sh "$role_script"; then
-    echo '[Restore][ERROR] 数据库已恢复，但角色授权失败；请检查上方错误后运行 docker compose run --rm db-roles，再启动 app。' >&2
+    echo "[Restore][ERROR] 数据库 ${PGDATABASE} 已恢复，但角色授权/版本更新失败；在 backup 容器终端检查后执行：PGDATABASE=${PGDATABASE} RESTORE_GRANTS_ONLY=1 /scripts/restore.sh" >&2
     return 1
   fi
-  echo '[Restore] 应用角色授权已完成，恢复库可直接供 app 使用。'
+  echo "[Restore] ${PGDATABASE} 的角色授权与版本元数据已完成。"
 }
 ROLE_GRANTS_OK=1
 apply_role_grants || ROLE_GRANTS_OK=0
