@@ -1519,3 +1519,8 @@
 * **ARM64 真机型隔离验收**：以空白 bind-mounted PostgreSQL 18.7 数据目录和合成账号全新启动，原生 app 镜像为 Linux/ARM64（`sha256:b2e84145c1eb3d7d2bb963cf40f2ec10f03bc7ba582faaace5c92ed6a42d4ddf`），HTTP 仅绑定 `127.0.0.1:32334`。首次超管创建/登录为 201/200；provisioner 未就绪时注册返回 503、`Retry-After: 5`，就绪后重试 201；数据库未就绪时 provisioner `/healthz` 与创建接口均为 503，恢复后健康为 200；UID 1001 可读取 runner 中的错误分类 helper。
 * **真实并发与数据核验**：超管并发注册状态 `[201,409,409,409]`，公开注册为 `[201,409,409]`。两组并发共 7 个新 schema，其中 2 个成功登记、每个成功账号只有一条登记行；5 个失败 schema 均非空且未登记，各有 37 个对象。验收器首次读取 Docker 日志时只收集 stdout；回滚拒绝信息由 `console.error` 写入 stderr。改为合并采集 stdout/stderr 后，逐 schema 后验核实 5/5 拒绝日志均存在；这是测试工具日志通道问题，不是应用失败。
 * **客户端与覆盖边界**：服务端与 Windows 目标版本为 2.1.33；本轮无移动功能改动，移动 App 与最低兼容版本保持 2.1.28。移动端依赖安装因工作区 inode 耗尽失败，未完成移动端回归；按用户范围没有进行旧数据升级测试，也未连接生产数据。此次未单独测量真实网络 `AbortSignal` 超时边界。
+
+
+### v2.1.33 PR #21 平台 CI 后续状态（2026-12-08）
+
+PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 iOS 工作流均成功：[Windows #48076064285](https://github.com/FinalForever/ERP/actions/runs/48076064285)、[Android #48076064325](https://github.com/FinalForever/ERP/actions/runs/48076064325)、[iOS #48076064572](https://github.com/FinalForever/ERP/actions/runs/48076064572)。Android CI 通过移动回归测试（含 Android 桥接路径）；iOS CI 通过服务器地址设置与切换回归，并上传未签名 IPA；各平台产物仅作为 PR Actions artifact。PR 工作流的“发布到 GitHub Releases”步骤均跳过，没有发布移动 App。故前节所述工作区 inode 耗尽仅阻止了本机移动依赖安装；移动端回归已由 CI 补齐，App 与最低兼容版本仍为 2.1.28。
