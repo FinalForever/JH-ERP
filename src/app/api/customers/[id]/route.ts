@@ -5,7 +5,7 @@ import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { customerSoftDeleteBlockReason, validateCustomerPatchBody } from '@/lib/customer-patch';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 
@@ -30,7 +30,9 @@ export async function GET(
     where: { id: 1 },
     select: { showUnpaidSalesOrders: true },
   });
-  const unpaidOrders = settings?.showUnpaidSalesOrders === true
+  // v2.1.30：未结销售单含单号与欠款金额，除开关外还要求销售查看或收款权限。
+  const canSeeUnpaidOrders = hasPermission(auth.user, 'sales.view') || hasPermission(auth.user, 'finance.collect');
+  const unpaidOrders = settings?.showUnpaidSalesOrders === true && canSeeUnpaidOrders
     ? await prisma.salesOrder.findMany({
         where: {
           customerId: id,

@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 
+# v2.1.30：同一镜像的两种角色。provisioner = 内部数据库结构服务（唯一持有迁移账号口令，不对外）；默认 = 应用。
+SERVICE_MODE="${ERP_SERVICE_MODE:-app}"
+if [ "$SERVICE_MODE" = "provisioner" ] && [ "$(id -u)" = "0" ]; then
+  exec su-exec nextjs:nodejs "$0" "$@"
+fi
+
 # v1.51.2：root 身份启动时，先修正附件目录归属，再降权为 nextjs 重新执行本脚本
 if [ "$(id -u)" = "0" ]; then
   UPLOAD_PATH="${UPLOAD_DIR:-/app/uploads}"
@@ -18,6 +24,7 @@ if [ "$(id -u)" = "0" ]; then
   exec su-exec nextjs:nodejs "$0" "$@"
 fi
 
+if [ "$SERVICE_MODE" != "provisioner" ]; then
 # 附件目录必须可写，否则上传会失败；启动时就给出明确提示
 UPLOAD_PATH="${UPLOAD_DIR:-/app/uploads}"
 if ! ( mkdir -p "$UPLOAD_PATH" && touch "$UPLOAD_PATH/.write-test" && rm -f "$UPLOAD_PATH/.write-test" ) 2>/dev/null; then
@@ -29,6 +36,7 @@ TENANT_BACKUP_PATH="${TENANT_BACKUP_DIR:-/app/tenant-backups}"
 if ! ( mkdir -p "$TENANT_BACKUP_PATH" && touch "$TENANT_BACKUP_PATH/.write-test" && rm -f "$TENANT_BACKUP_PATH/.write-test" ) 2>/dev/null; then
   echo "[ERP][ERROR] 账套备份目录 ${TENANT_BACKUP_PATH} 不可写：账套定时备份、初始化前自动备份都会失败（初始化会被拒绝）。请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
   exit 1
+fi
 fi
 
 # v2.1.25（N4/N5）：生产环境在任何数据库操作之前校验 JWT_SECRET；不合规直接以 1 退出（容器显示 Exited(1)），
@@ -119,29 +127,61 @@ try {
 NODE
 }
 
-ROLE_CONFIGURED="${ERP_RUNTIME_USER:-}${ERP_RUNTIME_PASSWORD:-}${ERP_MIGRATOR_USER:-}${ERP_MIGRATOR_PASSWORD:-}"
-if [ -n "$ROLE_CONFIGURED" ]; then
+if [ "$SERVICE_MODE" = "provisioner" ]; then
+  # 结构服务只需要运行账号的“名字”（用于授权），不需要运行账号口令。
   : "${ERP_RUNTIME_USER:?ERP_RUNTIME_USER 必须设置}"
-  : "${ERP_RUNTIME_PASSWORD:?ERP_RUNTIME_PASSWORD 必须设置}"
   : "${ERP_MIGRATOR_USER:?ERP_MIGRATOR_USER 必须设置}"
   : "${ERP_MIGRATOR_PASSWORD:?ERP_MIGRATOR_PASSWORD 必须设置}"
+  DATABASE_MIGRATOR_URL="$(make_database_url "$ERP_MIGRATOR_USER" "$ERP_MIGRATOR_PASSWORD")"
+  validate_database_url_user "$ERP_MIGRATOR_USER" "$DATABASE_MIGRATOR_URL" 'DATABASE_MIGRATOR_URL'
+  DATABASE_URL="$DATABASE_MIGRATOR_URL"
+elif [ -n "${ERP_SCHEMA_PROVISIONER_URL:-}" ]; then
+  # 应用：结构变更交给 provisioner，进程内只有运行账号口令（只能增删改查）。
+  : "${ERP_RUNTIME_USER:?ERP_RUNTIME_USER 必须设置}"
+  : "${ERP_RUNTIME_PASSWORD:?ERP_RUNTIME_PASSWORD 必须设置}"
+  if [ -n "${ERP_MIGRATOR_PASSWORD:-}${DATABASE_MIGRATOR_URL:-}" ]; then
+    echo '[ERP][WARN] 已启用数据库结构服务，但 app 仍收到迁移账号口令；请从 app 的环境变量中移除 ERP_MIGRATOR_PASSWORD / DATABASE_MIGRATOR_URL。'
+  fi
+  unset ERP_MIGRATOR_PASSWORD DATABASE_MIGRATOR_URL
   if [ -z "${DATABASE_URL:-}" ]; then
     DATABASE_URL="$(make_database_url "$ERP_RUNTIME_USER" "$ERP_RUNTIME_PASSWORD")"
   fi
-  if [ -z "${DATABASE_MIGRATOR_URL:-}" ]; then
-    DATABASE_MIGRATOR_URL="$(make_database_url "$ERP_MIGRATOR_USER" "$ERP_MIGRATOR_PASSWORD")"
-  fi
   validate_database_url_user "$ERP_RUNTIME_USER" "$DATABASE_URL" 'DATABASE_URL'
-  validate_database_url_user "$ERP_MIGRATOR_USER" "$DATABASE_MIGRATOR_URL" 'DATABASE_MIGRATOR_URL'
+  DATABASE_MIGRATOR_URL="$DATABASE_URL"
 else
-  # Backward-compatible single-URL mode for non-Compose installations; Compose requires separate credentials.
-  if [ -z "${DATABASE_URL:-}" ]; then
-    : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 必须设置，或显式提供 DATABASE_URL}"
-    DATABASE_URL="$(make_database_url "${POSTGRES_USER:-erp_user}" "$POSTGRES_PASSWORD")"
-  fi
-  if [ -z "${DATABASE_MIGRATOR_URL:-}" ]; then
-    DATABASE_MIGRATOR_URL="$DATABASE_URL"
-    echo '[ERP][WARN] 未配置迁移账号，当前使用单账号兼容模式。'
+  case "$(printf '%s' "${ERP_ALLOW_LEGACY_SINGLE_CONTAINER:-false}" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes|on)
+      echo '[ERP][WARN] 已显式启用 ERP_ALLOW_LEGACY_SINGLE_CONTAINER：app 将在本进程执行数据库结构同步并持有 migrator 凭据。请迁移到独立 provisioner。'
+      ;;
+    *)
+      echo '[ERP][ERROR] 缺少 ERP_SCHEMA_PROVISIONER_URL；为避免 app 持有建表凭据，默认拒绝启动。仅在明确接受旧单容器风险时设置 ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1。' >&2
+      exit 1
+      ;;
+  esac
+  ROLE_CONFIGURED="${ERP_RUNTIME_USER:-}${ERP_RUNTIME_PASSWORD:-}${ERP_MIGRATOR_USER:-}${ERP_MIGRATOR_PASSWORD:-}"
+  if [ -n "$ROLE_CONFIGURED" ]; then
+    : "${ERP_RUNTIME_USER:?ERP_RUNTIME_USER 必须设置}"
+    : "${ERP_RUNTIME_PASSWORD:?ERP_RUNTIME_PASSWORD 必须设置}"
+    : "${ERP_MIGRATOR_USER:?ERP_MIGRATOR_USER 必须设置}"
+    : "${ERP_MIGRATOR_PASSWORD:?ERP_MIGRATOR_PASSWORD 必须设置}"
+    if [ -z "${DATABASE_URL:-}" ]; then
+      DATABASE_URL="$(make_database_url "$ERP_RUNTIME_USER" "$ERP_RUNTIME_PASSWORD")"
+    fi
+    if [ -z "${DATABASE_MIGRATOR_URL:-}" ]; then
+      DATABASE_MIGRATOR_URL="$(make_database_url "$ERP_MIGRATOR_USER" "$ERP_MIGRATOR_PASSWORD")"
+    fi
+    validate_database_url_user "$ERP_RUNTIME_USER" "$DATABASE_URL" 'DATABASE_URL'
+    validate_database_url_user "$ERP_MIGRATOR_USER" "$DATABASE_MIGRATOR_URL" 'DATABASE_MIGRATOR_URL'
+  else
+    # Backward-compatible single-URL mode for non-Compose installations; Compose requires separate credentials.
+    if [ -z "${DATABASE_URL:-}" ]; then
+      : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 必须设置，或显式提供 DATABASE_URL}"
+      DATABASE_URL="$(make_database_url "${POSTGRES_USER:-erp_user}" "$POSTGRES_PASSWORD")"
+    fi
+    if [ -z "${DATABASE_MIGRATOR_URL:-}" ]; then
+      DATABASE_MIGRATOR_URL="$DATABASE_URL"
+      echo '[ERP][WARN] 未配置迁移账号，当前使用单账号兼容模式。'
+    fi
   fi
 fi
 if ! database_url_target_is_expected "$DATABASE_URL"; then
@@ -159,9 +199,21 @@ if ! node ./scripts/check-role-schema.mjs; then
   exit 1
 fi
 
-echo "[ERP] 等待数据库就绪并同步表结构..."
-node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
-node ./prisma/sync-tenant-columns.mjs
+if [ "$SERVICE_MODE" = "provisioner" ]; then
+  echo "[ERP][PROVISIONER] 同步表结构..."
+  node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
+  node ./prisma/sync-tenant-columns.mjs
+  exec node ./scripts/schema-provisioner.mjs
+fi
+
+if [ -n "${ERP_SCHEMA_PROVISIONER_URL:-}" ]; then
+  # 表结构已由 provisioner 在启动时同步（app 依赖其 healthy 后才启动），app 没有建表权限。
+  unset DATABASE_MIGRATOR_URL
+else
+  echo "[ERP] 等待数据库就绪并同步表结构..."
+  node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
+  node ./prisma/sync-tenant-columns.mjs
+fi
 
 echo "[ERP] 启动 Next.js 生产服务 (Port ${PORT:-3000})..."
 # v1.37：peer-stamp 在 Node HTTP 层写入真实来源 IP，供 http 白名单与 Cookie Secure 判定

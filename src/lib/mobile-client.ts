@@ -13,12 +13,19 @@
  * MOBILE_APP_VERSION 是当前移动 App 版本，必须与移动工程及请求标记一致，但不要求与服务端/Windows 版本同号。
  * 服务端升级只要保持向后兼容，即无需重新发布 App；移动端构建时，其内嵌 Web UI 可来自更新的服务端代码。
  *
+ * 发版规则（v2.1.30 起明确）：移动 App 只在 mobile/ 或其内置界面有需要随 App 发布的改动时才升级版本；
+ * 服务端发版不再顺带升级 App。只有当服务端改动会让旧 App 无法正常使用时，才提高 MOBILE_APP_MIN_VERSION，
+ * 且必须同时发布不低于该版本的新 App。
+ *
  * Origin / X-JH-Client / UA 只是跨域接入与「手机/平板」类别识别信号，不是不可伪造的设备证明；
  * 所有业务请求仍须通过账号会话令牌与服务端权限校验。
  */
 export const MOBILE_APP_VERSION = '2.1.28';
-/** 服务端接受的最低 App 版本（v2.1.16 起）：2.1.15 的 App 可继续连接 2.1.16 服务器 */
-export const MOBILE_APP_MIN_VERSION = '2.1.15';
+/**
+ * 服务端接受的最低 App 版本（兼容模式）。v2.1.16–v2.1.28 为 2.1.15；v2.1.30 起提高到 2.1.28，
+ * 低于此版本的 App 收到 HTTP 426 升级提示。以后服务端升级时若 App 无新功能/无不兼容改动，App 与本值都保持不变。
+ */
+export const MOBILE_APP_MIN_VERSION = '2.1.28';
 
 export const MOBILE_IOS_ORIGIN = 'capacitor://localhost';
 export const MOBILE_ANDROID_ORIGIN = 'https://localhost';

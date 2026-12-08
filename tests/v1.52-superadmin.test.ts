@@ -38,7 +38,7 @@ test('v1.52 邀请码次数扣减是单条带条件的 UPDATE（并发不超用�
 test('v1.52 删除账套、恢复/删除备份必须二次验证超管密码与 2FA', () => {
   const tenants = read('src/app/api/tenants/route.ts');
   const del = tenants.slice(tenants.indexOf('export async function DELETE'));
-  assert.ok(del.indexOf('verifySuperAdminReauth') > 0 && del.indexOf('verifySuperAdminReauth') < del.indexOf('dropTenantSchema('));
+  assert.ok(del.indexOf('verifySuperAdminReauth') > 0 && del.indexOf('verifySuperAdminReauth') < del.indexOf('archiveTenantSchema('));
   const backups = read('src/app/api/superadmin/backups/route.ts');
   assert.ok(backups.indexOf('verifySuperAdminReauth') < backups.indexOf('restoreTenantBackup({'));
   assert.ok(backups.indexOf('verifySuperAdminReauth') < backups.indexOf('await deleteTenantBackup('));

@@ -1,6 +1,7 @@
 import { ensureAppEncryptionKeyBinding } from './lib/encryption-key-binding';
 import { getPrismaForSchema, publicPrisma } from './lib/prisma';
 import { startTenantBackupScheduler } from './lib/tenant-backup';
+import { startUploadOrphanSweeper } from './lib/upload-orphan-sweeper';
 import { assertProductionJwtSecret } from './lib/jwt-secret-config';
 
 export async function registerNodeInstrumentation(): Promise<void> {
@@ -35,4 +36,6 @@ async function runNodeStartupChecks(): Promise<void> {
 
   // v1.52：账套定时全量备份
   startTenantBackupScheduler();
+  // v2.1.30：后台孤儿上传文件清理（先移入 .trash，30 天后删除）
+  startUploadOrphanSweeper();
 }

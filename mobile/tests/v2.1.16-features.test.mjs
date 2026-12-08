@@ -174,9 +174,9 @@ test('生物识别：原生桥 / iOS LocalAuthentication / Android BiometricProm
   assert.match(read('../app/src/main.tsx'), /<BiometricGate>/);
 });
 
-test('服务端最低兼容 App 版本：MOBILE_APP_MIN_VERSION = 2.1.15，过旧 App 返回 426 中文升级提示', () => {
+test('服务端最低兼容 App 版本：MOBILE_APP_MIN_VERSION 存在且不高于 App 版本，过旧 App 返回 426 中文升级提示', () => {
   const mc = read('../../src/lib/mobile-client.ts');
-  assert.match(mc, /export const MOBILE_APP_MIN_VERSION = '2\.1\.15';/);
+  assert.match(mc, /export const MOBILE_APP_MIN_VERSION = '\d+\.\d+\.\d+';/);
   assert.match(mc, /export function isSupportedMobileAppVersion/);
   const proxy = read('../../src/proxy.ts');
   assert.match(proxy, /outdatedMobileClient\(request\.headers\)/);

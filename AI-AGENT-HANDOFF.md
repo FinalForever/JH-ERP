@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.28）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.31）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -42,9 +42,9 @@
 | `POSTGRES_DB` | `jh_erp` | 数据库名（内含各主账号独立 Schema） | 
 | `LEGACY_DATABASE_USER` | 默认与 `POSTGRES_USER` 相同 | 仅用于识别旧版数据库中待迁移对象的 owner；必须与 runtime/migrator 角色不同 |
 | `ERP_RUNTIME_USER` / `ERP_RUNTIME_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | app 运行时 ORM 读写使用；不可为 superuser、不得继承其他角色 |
-| `ERP_MIGRATOR_USER` / `ERP_MIGRATOR_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | 仅用于 Prisma DDL/schema 同步与租户 schema 创建/删除；必须与 runtime、bootstrap、legacy 角色及口令区分 |
+| `ERP_MIGRATOR_USER` / `ERP_MIGRATOR_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | 仅注入 db、backup 与内部 `provisioner`；app 不接收 migrator 口令。用于 Prisma DDL/schema 同步、租户 Schema 创建/归档及恢复授权；必须与 runtime、bootstrap、legacy 角色及口令区分 |
 | `DATABASE_URL` | Compose 入口可由 runtime 凭据构造；纯 Docker 手动提供 | app 运行时 Prisma 连接 URL；用户名必须匹配 runtime 角色 |
-| `DATABASE_MIGRATOR_URL` | Compose 入口可由 migrator 凭据构造；纯 Docker 可手动提供 | 数据库结构变更连接 URL；用户名必须匹配 migrator 角色，并与 `DATABASE_URL` 指向同一 host/port/database |
+| `DATABASE_MIGRATOR_URL` | 仅 provisioner/backup | 数据库结构变更或恢复授权连接；app 不接收此变量。用户名必须匹配 migrator 角色，并与 `DATABASE_URL` 指向同一 host/port/database |
 | `PG_CONNECTION_BUDGET` | `40`（1–90） | 单个 app 进程中所有 Schema 池共享的 PostgreSQL 物理连接上限；多 app 实例预算相加不得挤占数据库运维余量 |
 | `PG_CONNECTION_WAIT_TIMEOUT_MS` | `15000`（100–19999ms） | FIFO 连接许可最大排队时间；超时/取消均退出队列并返回明确错误码 |
 | `PDF_RENDER_CONCURRENCY` / `PDF_RENDER_QUEUE_MAX` / `PDF_RENDER_QUEUE_TIMEOUT_MS` | `2` / `8` / `20000` | 单进程内 PDF 并发、排队容量和等待上限；先租户后用户轮转，每租户用户 1 跑 + 1 排 |
@@ -100,8 +100,8 @@
 | `tailwind.config.ts` | Tailwind CSS 主题配置（定义 `brand` 品牌青蓝色系与扫描路径）。 | 
 | `postcss.config.js` | PostCSS 插件配置（`tailwindcss` + `autoprefixer`）。 | 
 | `Dockerfile` | 三阶段构建：Node `24-alpine`，固定 npm `11.19.1` 并复制 `.npmrc`；`deps` 执行受严格授权控制的 `npm ci`，`builder` 执行 Prisma/Next 构建，`runner` 安装 `openssl tzdata chromium font-noto-cjk` 并以非 root `nextjs(1001)` 运行。 | 
-| `docker-entrypoint.sh` | 容器启动入口脚本：由 `DATABASE_URL` 供运行时连接、由 `DATABASE_MIGRATOR_URL` 执行 Prisma 结构同步及租户 schema 同步；校验两个 URL 指向配置的同一主机/端口/数据库，失败即停止；最后启动 `node server.js`。 |
-| `docker-compose.yml` | 编排 `app`、`db` 与 `backup`；数据库入口在 PostgreSQL ready 后按 metadata 版本确保角色权限，app 启动与健康检查校验代码内角色 schema 版本；PostgreSQL 仅在内部网络暴露 5432。旧 `db-roles` 服务描述仅为历史。 |
+| `docker-entrypoint.sh` | 容器启动入口脚本（v2.1.30 两种模式）：`ERP_SERVICE_MODE=provisioner` 时用迁移账号执行 `db push` 与 `sync-tenant-columns` 后 `exec node scripts/schema-provisioner.mjs`；默认 app 模式必须设置 `ERP_SCHEMA_PROVISIONER_URL`，只使用 runtime 凭据、清除迁移变量并跳过结构同步后启动 `node server.js`；缺 provisioner 时 fail-closed。只有显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 才启用旧单容器兼容模式并输出警告。 |
+| `docker-compose.yml` | 编排 `app`、`provisioner`（v2.1.30，同镜像、无端口、唯一持迁移口令的常驻容器）、`db` 与 `backup`；app 依赖 provisioner healthy；数据库入口在 PostgreSQL ready 后按 metadata 版本确保角色权限，app 启动与健康检查校验代码内角色 schema 版本 5；PostgreSQL 仅在内部网络暴露 5432。旧 `db-roles` 服务描述仅为历史。 |
 | `.env.example` | 全部环境变量配置模板与安全填写说明。 | 
 | `.gitattributes` | 强制锁定 `*.bat` 为 CRLF、`*.sh`/`*.ts` 为 LF，防止 Windows 批处理乱码。 | 
 | `启动嘉恒进销存-Windows客户端.bat` | 免编译 Windows 快捷启动器（纯 CRLF），调用本机 Edge/Chrome `--app` 模式无地址栏运行系统。 | 
@@ -141,8 +141,8 @@
 | `src/lib/prisma.ts` | **多租户核心路由层**：基于 `AsyncLocalStorage` 维护当前请求的 `tenantSchema`，维护 `Map<schema, PrismaClient>` 连接池；每池使用固定 `search_path`，并把外部 `pg.Pool` 生命周期交给 Prisma adapter；暴露 `publicPrisma`（固定查 `public` 平台表）和 `prisma` Proxy（自动路由到当前主账号专属 Schema），并在 `$extends` 中挂载 AES-256-GCM 透明加解密拦截器。 | 
 | `src/lib/pg-connection-budget.ts` | 单 Node 进程级 FIFO 连接许可闸门；自定义 `pg.Client` 在打开 PostgreSQL socket 前取得许可、socket 关闭时归还；预算默认 40、允许 1–90；等待 deadline 默认 15000ms、允许 100–19999ms，超时/取消分别以 `PG_CONNECTION_BUDGET_TIMEOUT` / `PG_CONNECTION_BUDGET_CANCELLED` 结束并移除排队项；`getPgPoolMax()` 按预算分配 public/租户池上限。 | 
 | `src/lib/crypto-field.ts` | **AES-256-GCM 敏感字段加解密引擎**：从 `DATA_ENCRYPTION_KEY`（降级 `JWT_SECRET`）派生并缓存 32 字节密钥，提供 `encryptWriteData()`（按模型白名单加密写入）与 `decryptResultDeep()`（递归解密所有 `enc:v1:` 字符串，自动跳过 Date/Buffer/Decimal，兼容明文老数据）。 | 
-| `src/lib/tenant.ts` | **多主账号自动化建库引擎**：`provisionTenantAccount()` / `dropTenantSchema()` 通过独立 migrator helper 执行 schema DDL 与 `prisma db push`，业务数据仍由 runtime Prisma 客户端读写；创建失败会尝试删除残留 schema，清理失败明确报错并记录日志。 |
-| `src/lib/prisma-migrator.ts` | 私有 migrator SQL 客户端及受限租户 schema 创建/删除辅助器；校验 `jh_t_*` 名称并用事务创建 schema、设置 runtime 默认数据权限；不导出通用任意 SQL 回调。 |
+| `src/lib/tenant.ts` | **多主账号自动化建库引擎**：`provisionTenantAccount()` / `archiveTenantSchema()`（v2.1.30：删除=归档）在 Compose 下经 `schema-provisioner-client.ts` 调用内部 provisioner，非 Compose 兼容模式用独立 migrator helper；业务数据仍由 runtime Prisma 客户端读写；登记前会核验 schema 存在；登记、回滚、归档共用 advisory transaction lock。归档快照、schema 改名、流水清理与租户行删除同事务提交；失败会整体回滚。 |
+| `src/lib/prisma-migrator.ts` | 私有 migrator SQL 客户端及受限租户 schema 创建/归档辅助器；校验 `jh_t_*` 名称，用 advisory lock 防止登记/回滚竞态，并保证归档与租户登记删除原子提交；不导出通用任意 SQL 回调。 |
 | `src/lib/auth.ts` | JWT 签发与校验（`erp_session` 12h、`erp_elevated` 15m、系统初始化专用 HttpOnly Cookie 60s）；防爆破锁定、TOTP、会话版本校验，以及页面授权刷新时的实时管理员复核；提供 `requireSystemInitAccess()` 等鉴权入口。 | 
 | `src/lib/ip-location.ts` | 使用 `ip2region.js` 本地文件版 Searcher，按可信 IP 规范化/识别 v4/v6 并过滤私网、保留网段；验证数据库族别后缓存 searcher。缺库、错库或查询异常均回退“未定位”，不信任客户端地点头，也不把查询故障转成认证失败。 | 
 | `src/lib/permissions.ts` | 8 大功能模块三级联动权限树 (`PERMISSION_MODULES`)、3 组敏感数据权限 (`SENSITIVE_PERMISSIONS`)、4 个内置预设角色（管理员/销售/仓管/财务）及菜单可见性判断 `hasModuleAccess()`。 | 
@@ -257,9 +257,9 @@
 
 ### PostgreSQL runtime/migrator 角色隔离（v2.1.24）
 
-* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.28 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `public.jh_erp_role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=3`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内 `src/lib/role-schema-version.json`；错配时阻止 app 启动/报告 unhealthy。已经运行的 app 不会因 DB unhealthy 自动停止。Compose 不运行独立角色服务；纯 Docker 也只挂载 `./database:/jh-erp-db:ro` 并使用 `db-entrypoint.sh`。`DATABASE_URL` 使用 runtime、`DATABASE_MIGRATOR_URL` 使用 migrator，均指向同一数据库。全量 restore 默认恢复后重授权；`RESTORE_GRANTS_ONLY=1` 对 `PGDATABASE` 只重做授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及 runtime/migrator/legacy/version 环境变量。
+* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.31 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=5`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
 * 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。对象 owner、grant 与默认权限调整只作用于 `public` 和登记的租户 schema；角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
-* migrator 凭据只供 schema 变更、启动 `db push` 及租户创建/删除使用，不供运行时业务查询；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
+* migrator 凭据只在 provisioner（及 db/backup）中，供 schema 变更、启动 `db push`、租户创建/归档使用，常驻 app 不持有；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
 
 ### v2.1.25 变更记录（安全修复 N1–N11、部署修正、真机验收）
 
@@ -1479,3 +1479,23 @@
 * 三个平台发布标签均指向合并提交，标签 Actions 全部成功：[Android #47962994323](https://github.com/FinalForever/ERP/actions/runs/47962994323)、[iOS #47962994510](https://github.com/FinalForever/ERP/actions/runs/47962994510)、[Windows #47962995452](https://github.com/FinalForever/ERP/actions/runs/47962995452)。
 * GitHub Releases：[Android v2.1.28-1](https://github.com/FinalForever/ERP/releases/tag/android-v2.1.28-1)（签名 Release APK）、[iOS v2.1.28-1](https://github.com/FinalForever/ERP/releases/tag/ios-v2.1.28-1)（未签名 IPA）、[Windows Desktop v2.1.28-1](https://github.com/FinalForever/ERP/releases/tag/desktop-v2.1.28-1)（安装版与绿色免安装版）。
 * 源码包和验收报告均独立于 Git；报告不得放入源码包。源码包基于合并提交 `52ac70761cfb59c24c9ef72698ddc38993d561ae`，不含 `.git`、生成的测试数据或报告。未触碰生产/NAS。
+
+
+## v2.1.30 内部变更记录（历史；本版修复与验收后以 v2.1.31 为当前基线）
+
+* **当前部署形态（以此为准）**：Compose 服务为 `db`、`provisioner`、`app`、`backup`。启动顺序 db healthy → provisioner（同 app 镜像，`ERP_SERVICE_MODE=provisioner`）完成 public 与全部租户 `db push` 后 healthy → app 启动。provisioner 不映射端口、仅在 `erp_internal` 可达，唯一持有 `ERP_MIGRATOR_*`；app 只有 `ERP_RUNTIME_*` 与 `ERP_SCHEMA_PROVISIONER_URL`。上文 v2.1.28 及更早的部署描述仅为历史。
+* **provisioner 安全模型**：内部令牌由 `JWT_SECRET` 派生，app 也能算出，因此**按“app 被攻陷 = 攻击者可调用全部接口”设计**。接口只有：新建（每小时限速 `PROVISIONER_MAX_CREATES_PER_HOUR`，默认 20）、回滚（只删除本进程 30 分钟内创建、未登记、且在 `jh_erp_prov.provisioned_schemas` 记账、没有任何数据库对象的空 schema，否则 409）、归档（只接受 `public.tenants` 已登记的非主账套；改名 `jh_d_<原名>_<epoch>`、收回 runtime 权限、把租户行快照写入 `jh_erp_prov.archived_schemas`）。**没有归档永久删除 API**；HTTP 回滚只能物理删除本进程刚创建、未登记且空无对象的 schema。唯一后台任务把本服务创建、超过 1 小时仍未登记的 schema 归档（不删除）。
+* **物理删除/恢复**：只能由维护人员在 provisioner 容器终端执行 `node scripts/archive-maint.mjs list | restore <归档名> | purge <归档名> --confirm <归档名>`；只处理 `archived_schemas` 登记过的对象。
+* **角色版本 4**：`application-roles.sql` 先对 public/jh_t_/jh_d_ 的 schema、表、序列 `REVOKE ALL` runtime 与 PUBLIC，并收回 migrator 的默认权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；新建 `jh_erp_prov` 登记表（runtime 无权限，包含在全量备份中）；jh_d_ 归档的 schema 与对象所有者也收敛到 migrator，便于恢复后维护。
+* **其他**：枚举查询参数白名单（`src/lib/query-enum.ts`，非法值 400）；移动 App 保持 2.1.28，`MOBILE_APP_MIN_VERSION = '2.1.28'`。
+* **残余风险**：runtime 仍可逐行增删改业务数据（业务需要），app 被攻陷时只能靠加密备份与异地备份兜底；runtime 可写 `public.tenants`，插入指向不存在 schema 的登记行会让下次角色迁移拒绝执行（可用性问题，不丢数据）；backup 容器仍持有 bootstrap 超级用户口令（不对外）；npm audit 报 exceljs 间接依赖 unzipper/glob，项目只用内存 `xlsx.load`，不可触发。
+
+
+## v2.1.31 发布记录
+
+* **app/provisioner 凭据隔离**：Compose 与纯 Docker 部署均把 migrator 凭据限定于 provisioner/db/backup；app 缺 provisioner 默认拒绝启动，旧单容器模式需 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 显式 opt-in。
+* **恢复 owner 白名单**：导入由 bootstrap `PGUSER` 持有时可被授权脚本识别并转交 migrator；`LEGACY_DATABASE_USER` 可为另一角色，未知对象 owner 仍 fail-closed。
+* **PUBLIC 默认 ACL**：角色 schema 版本 5 撤销 migrator 与 bootstrap 的全局及目标 schema PUBLIC 默认表、序列、函数、类型权限；runtime 的后续表/序列/类型仅授最小权限。归档租户时也撤销该归档 schema 未来对象的 PUBLIC/runtime 默认权限。
+* **租户生命周期**：登记、回滚、归档使用相同 advisory transaction lock；登记核验 schema 存在；归档使用一次性写锁避免并发事务的 SHARE 锁升级死锁，schema 改名、归档快照、登记流水清理及删除正式租户行同事务提交。归档恢复将 runtime ACL 规范化；不承诺保留手工逐对象 ACL。
+* **数据库授权恢复**：恢复后的应用对象仅接受 `LEGACY_DATABASE_USER`、migrator 或本次 bootstrap `PGUSER` owner；其他 owner 拒绝。源码 patch 与 ZIP 均由固定基线重新生成并逐文件验证。
+* 移动 App 保持 2.1.28，最低兼容版本 2.1.28；本版没有移动端功能变化。

@@ -1173,7 +1173,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           totpEnabled={totpEnabled}
           confirmLabel="确认删除账套"
           canSubmit={deleteConfirmCode.trim() === deleteTarget.accountCode}
-          description={`危险操作！删除主账号「${deleteTarget.accountCode}（${deleteTarget.shopName}）」会销毁其独立数据库（${deleteTarget.schemaName}）中的全部数据。\n需要验证超级管理员密码${totpEnabled ? '和 2FA 动态口令' : ''}。`}
+          description={`危险操作！删除主账号「${deleteTarget.accountCode}（${deleteTarget.shopName}）」后，该账套立即无法登录和使用；其独立数据库（${deleteTarget.schemaName}）会被归档封存（数据保留，只有维护人员能在服务器上恢复或永久删除）。\n需要验证超级管理员密码${totpEnabled ? '和 2FA 动态口令' : ''}。`}
           onSubmit={submitDeleteTenant}
           onClose={() => setDeleteTarget(null)}
         >

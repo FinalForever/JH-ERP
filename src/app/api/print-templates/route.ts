@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { invalidEnumQuery } from '@/lib/query-enum';
 import { z } from 'zod';
 import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -12,26 +13,40 @@ export async function GET(req: NextRequest) {
   enterTenantSchema(auth.user.tenantSchema || 'public');
 
   const docType = req.nextUrl.searchParams.get('docType') as PrintDocType | null;
+  const badEnum = invalidEnumQuery(req.nextUrl.searchParams, { docType: PrintDocType });
+  if (badEnum) return badEnum;
   const where = docType ? { docType } : {};
 
   // 老账套按 (单据类型, 纸型) 补缺；已有任意模板/自定义三等分模板均保留，不重置默认选择。
-  const existingTemplates = await prisma.printTemplate.findMany({ select: { docType: true, paperType: true } });
-  const presentTypes = new Set(existingTemplates.map((t) => t.docType));
-  const presentThirdTypes = new Set(existingTemplates.filter((t) => t.paperType === 'THIRD').map((t) => t.docType));
-  const templatesToCreate = [
-    ...getBuiltinDefaultTemplates().filter((t) => !presentTypes.has(t.docType as PrintDocType)),
-    ...getBuiltinThirdTemplates().filter((t) => !presentThirdTypes.has(t.docType as PrintDocType)),
-  ];
-  if (templatesToCreate.length > 0) {
-    await prisma.printTemplate.createMany({
-      data: templatesToCreate.map((t) => ({
-        ...t,
-        docType: t.docType as PrintDocType,
-        paperType: t.paperType as PrintPaperType,
-        layoutJson: t.layoutJson as Prisma.InputJsonValue,
-      })),
-    });
-  }
+  // 2.1.28p：补缺放进事务并按账套加 advisory lock，避免多个并发 GET（多标签页/多设备同时打开）重复插入。
+  const lockKey = `jh-erp:print-template-seed:${auth.user.tenantSchema || 'public'}`;
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))::text AS locked`;
+    const existingTemplates = await tx.printTemplate.findMany({ select: { docType: true, paperType: true } });
+    const presentTypes = new Set(existingTemplates.map((t) => t.docType));
+    const presentThirdTypes = new Set(existingTemplates.filter((t) => t.paperType === 'THIRD').map((t) => t.docType));
+    // v2.1.30：三等分模板每个账套只补一次（记录在 system_settings.print_third_seeded_at），
+    // 之后用户删除内置三等分模板不会在下次打开时又被加回来。
+    const seedState = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { printThirdSeededAt: true } });
+    const thirdAlreadySeeded = Boolean(seedState?.printThirdSeededAt);
+    const templatesToCreate = [
+      ...getBuiltinDefaultTemplates().filter((t) => !presentTypes.has(t.docType as PrintDocType)),
+      ...(thirdAlreadySeeded ? [] : getBuiltinThirdTemplates().filter((t) => !presentThirdTypes.has(t.docType as PrintDocType))),
+    ];
+    if (templatesToCreate.length > 0) {
+      await tx.printTemplate.createMany({
+        data: templatesToCreate.map((t) => ({
+          ...t,
+          docType: t.docType as PrintDocType,
+          paperType: t.paperType as PrintPaperType,
+          layoutJson: t.layoutJson as Prisma.InputJsonValue,
+        })),
+      });
+    }
+    if (seedState && !thirdAlreadySeeded) {
+      await tx.systemSetting.update({ where: { id: 1 }, data: { printThirdSeededAt: new Date() } });
+    }
+  });
 
   const items = await prisma.printTemplate.findMany({
     where,

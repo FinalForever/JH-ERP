@@ -6,7 +6,7 @@ export async function GET() {
   try {
     const rows = await publicPrisma.$queryRaw<Array<{ schema_version: number }>>`
       SELECT schema_version
-      FROM public.jh_erp_role_schema_metadata
+      FROM jh_erp_meta.role_schema_metadata
       WHERE id = 1
     `;
     if (Number(rows[0]?.schema_version) !== roleSchemaVersion.expectedVersion) {

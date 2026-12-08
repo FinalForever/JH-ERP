@@ -90,7 +90,18 @@ seal() { # 加密后对密文做 HMAC，权限收紧
   chmod 600 "$1" "$1.mac"
 }
 
-pg_dump --format=plain --no-owner --no-acl | gzip -9 | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$TMP"
+# v2.1.30：建账/归档登记表（jh_erp_prov）不随主体导出建表语句，而是追加“建表（IF NOT EXISTS）+ 只追加数据（ON CONFLICT DO NOTHING）”，
+# 这样恢复到全新空库、或 db 已初始化过登记表的库都能成功，且不会覆盖已有登记。
+PROV_SQL="${JH_ERP_PROV_SQL:-/jh-erp-db/roles/prov-registry.sql}"
+dump_all() {
+  pg_dump --format=plain --no-owner --no-acl --exclude-schema=jh_erp_meta --exclude-schema=jh_erp_prov
+  if [ "$(psql --no-psqlrc -XAtq -c "SELECT to_regclass('jh_erp_prov.archived_schemas') IS NOT NULL")" = t ]; then
+    [ -r "$PROV_SQL" ] || { echo '[Backup][ERROR] 缺少 /jh-erp-db/roles/prov-registry.sql（backup 容器需只读挂载 ./database）' >&2; return 1; }
+    cat "$PROV_SQL"
+    pg_dump --format=plain --no-owner --no-acl --data-only --schema=jh_erp_prov --inserts --on-conflict-do-nothing
+  fi
+}
+dump_all | gzip -9 | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$TMP"
 seal "$TMP"
 
 UPLOAD_COUNT=0

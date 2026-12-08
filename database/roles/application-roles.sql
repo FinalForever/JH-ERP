@@ -110,37 +110,37 @@ SELECT EXISTS (
   FROM (
     SELECT n.nspowner AS owner_oid
     FROM pg_namespace n
-    WHERE n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$'
-      AND n.nspowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+    WHERE (n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
+      AND n.nspowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
     UNION ALL
     SELECT c.relowner AS owner_oid
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+    WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
       AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S', 'c')
-      AND c.relowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+      AND c.relowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
     UNION ALL
     SELECT t.typowner
     FROM pg_type t
     JOIN pg_namespace n ON n.oid = t.typnamespace
-    WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+    WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
       AND t.typtype IN ('e', 'd', 'c', 'r', 'm')
       AND (t.typrelid = 0 OR EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))
-      AND t.typowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+      AND t.typowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
     UNION ALL
     SELECT p.proowner
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
-    WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+    WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
       AND p.prokind IN ('f', 'p', 'a')
-      AND p.proowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+      AND p.proowner NOT IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
   ) unexpected_owners
 ) AS unsupported_owner_found \gset
 \if :unsupported_owner_found
-\echo Refusing role migration: inspect application objects owned by roles other than LEGACY_DATABASE_USER or ERP_MIGRATOR_USER.
+\echo Refusing role migration: inspect application objects owned by roles other than LEGACY_DATABASE_USER, POSTGRES_USER (bootstrap), or ERP_MIGRATOR_USER.
 DO $$ BEGIN RAISE EXCEPTION 'JH-ERP role migration refused by safety guard'; END $$;
 \endif
 
@@ -192,48 +192,48 @@ SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO %I', 'public', :'migrator_use
 \gexec
 SELECT format('ALTER SCHEMA %I OWNER TO %I', n.nspname, :'migrator_user')
 FROM pg_namespace n
-WHERE n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$'
+WHERE n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
 \gexec
 
 -- Transfer only non-extension application objects in public and project tenant schemas.
 SELECT format('ALTER TABLE %I.%I OWNER TO %I', n.nspname, c.relname, :'migrator_user')
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
   AND c.relkind IN ('r', 'p')
-  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER VIEW %I.%I OWNER TO %I', n.nspname, c.relname, :'migrator_user')
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
   AND c.relkind = 'v'
-  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER MATERIALIZED VIEW %I.%I OWNER TO %I', n.nspname, c.relname, :'migrator_user')
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
   AND c.relkind = 'm'
-  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER FOREIGN TABLE %I.%I OWNER TO %I', n.nspname, c.relname, :'migrator_user')
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
   AND c.relkind = 'f'
-  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 SELECT format('ALTER SEQUENCE %I.%I OWNER TO %I', n.nspname, c.relname, :'migrator_user')
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
   AND c.relkind = 'S'
-  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+  AND c.relowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
 \gexec
 
@@ -242,10 +242,10 @@ SELECT CASE WHEN t.typtype = 'd'
        ELSE format('ALTER TYPE %I.%I OWNER TO %I', n.nspname, t.typname, :'migrator_user') END
 FROM pg_type t
 JOIN pg_namespace n ON n.oid = t.typnamespace
-WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
   AND t.typtype IN ('e', 'd', 'c', 'r', 'm')
   AND (t.typrelid = 0 OR EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))
-  AND t.typowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+  AND t.typowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
 \gexec
 
@@ -254,10 +254,115 @@ SELECT format('ALTER %s %I.%I(%s) OWNER TO %I',
          n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), :'migrator_user')
 FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$')
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
   AND p.prokind IN ('f', 'p', 'a')
-  AND p.proowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user'))
+  AND p.proowner IN (SELECT oid FROM pg_roles WHERE rolname IN (:'legacy_user', :'migrator_user', :'bootstrap_user'))
   AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+\gexec
+
+-- v2.1.31 (role schema 5): converge historical ACLs. Earlier versions or manual grants may have left
+-- TRUNCATE / REFERENCES / TRIGGER / CREATE etc. on the runtime role. Revoke everything first, then grant
+-- back exactly what the application needs below. This is idempotent and runs in the same transaction.
+SELECT format('REVOKE ALL ON SCHEMA %I FROM %I', n.nspname, :'runtime_user')
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('REVOKE ALL ON SCHEMA %I FROM PUBLIC', n.nspname)
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', n.nspname, :'runtime_user')
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', n.nspname, :'runtime_user')
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', n.nspname, c.relname)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
+  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+\gexec
+SELECT format('REVOKE ALL ON SEQUENCE %I.%I FROM PUBLIC', n.nspname, c.relname)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
+  AND c.relkind = 'S'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+\gexec
+SELECT format('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC, %I',
+         CASE p.prokind WHEN 'p' THEN 'PROCEDURE' WHEN 'a' THEN 'AGGREGATE' ELSE 'FUNCTION' END,
+         n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), :'runtime_user')
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
+  AND p.prokind IN ('f', 'p', 'a')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+\gexec
+SELECT format('REVOKE USAGE ON TYPE %I.%I FROM PUBLIC, %I', n.nspname, t.typname, :'runtime_user')
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+WHERE (n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$')
+  AND t.typtype IN ('e', 'd', 'c', 'r', 'm')
+  AND (t.typrelid = 0 OR EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+\gexec
+-- PostgreSQL default ACLs are additive: schema-level REVOKE cannot cancel a global grant.
+-- Converge global and schema-specific defaults for both the normal DDL owner and restore bootstrap owner.
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON TABLES FROM PUBLIC', r.rolname)
+FROM pg_roles r WHERE r.rolname IN (:'migrator_user', :'bootstrap_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON SEQUENCES FROM PUBLIC', r.rolname)
+FROM pg_roles r WHERE r.rolname IN (:'migrator_user', :'bootstrap_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON FUNCTIONS FROM PUBLIC', r.rolname)
+FROM pg_roles r WHERE r.rolname IN (:'migrator_user', :'bootstrap_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON TYPES FROM PUBLIC', r.rolname)
+FROM pg_roles r WHERE r.rolname IN (:'migrator_user', :'bootstrap_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON TABLES FROM %I', :'migrator_user', :'runtime_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON SEQUENCES FROM %I', :'migrator_user', :'runtime_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON FUNCTIONS FROM %I', :'migrator_user', :'runtime_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON TYPES FROM %I', :'migrator_user', :'runtime_user')
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON TABLES FROM PUBLIC', role_name, n.nspname)
+FROM pg_namespace n CROSS JOIN (VALUES (:'migrator_user'), (:'bootstrap_user')) AS owners(role_name)
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM PUBLIC', role_name, n.nspname)
+FROM pg_namespace n CROSS JOIN (VALUES (:'migrator_user'), (:'bootstrap_user')) AS owners(role_name)
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON FUNCTIONS FROM PUBLIC', role_name, n.nspname)
+FROM pg_namespace n CROSS JOIN (VALUES (:'migrator_user'), (:'bootstrap_user')) AS owners(role_name)
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON TYPES FROM PUBLIC', role_name, n.nspname)
+FROM pg_namespace n CROSS JOIN (VALUES (:'migrator_user'), (:'bootstrap_user')) AS owners(role_name)
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', :'migrator_user', n.nspname, :'runtime_user')
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', :'migrator_user', n.nspname, :'runtime_user')
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON FUNCTIONS FROM %I', :'migrator_user', n.nspname, :'runtime_user')
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
+\gexec
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON TYPES FROM %I', :'migrator_user', n.nspname, :'runtime_user')
+FROM pg_namespace n
+WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
 \gexec
 
 SELECT format('GRANT USAGE ON SCHEMA %I TO %I', n.nspname, :'runtime_user')
@@ -316,19 +421,38 @@ SELECT 'Role separation configured for database ' || current_database()
 FROM pg_namespace
 WHERE nspname = 'public' OR nspname ~ '^jh_t_[a-z0-9_]{3,40}$';
 
+
+-- v2.1.31 (role schema 5): provisioning / archive registry. Written only by the migrator (provisioner
+-- container); the runtime role has no access. Included in full backups (unlike jh_erp_meta).
+-- Only schemas recorded here may ever be archived-by-sweep or purged by the maintenance command.
+\ir prov-registry.sql
+REVOKE ALL ON ALL TABLES IN SCHEMA jh_erp_prov FROM PUBLIC;
+SELECT format('REVOKE ALL ON SCHEMA jh_erp_prov FROM %I', :'runtime_user')
+\gexec
+SELECT format('REVOKE ALL ON ALL TABLES IN SCHEMA jh_erp_prov FROM %I', :'runtime_user')
+\gexec
+SELECT format('GRANT USAGE ON SCHEMA jh_erp_prov TO %I', :'migrator_user')
+\gexec
+SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA jh_erp_prov TO %I', :'migrator_user')
+\gexec
+
 -- The version row is part of the same psql --single-transaction as every role/grant change.
--- It is read-only to the application role and is the authority for database/app health checks.
-CREATE TABLE IF NOT EXISTS public.jh_erp_role_schema_metadata (
+-- v2.1.28p: lives in its own schema so Prisma `db push` (which manages only "public") never sees it,
+-- and pg_dump backups can exclude it. Owned by the bootstrap role: neither runtime nor migrator can change it.
+DROP TABLE IF EXISTS public.jh_erp_role_schema_metadata;
+CREATE SCHEMA IF NOT EXISTS jh_erp_meta;
+REVOKE ALL ON SCHEMA jh_erp_meta FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS jh_erp_meta.role_schema_metadata (
   id smallint PRIMARY KEY CHECK (id = 1),
   schema_version integer NOT NULL CHECK (schema_version > 0),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-SELECT format('ALTER TABLE public.jh_erp_role_schema_metadata OWNER TO %I', :'migrator_user')
+REVOKE ALL ON TABLE jh_erp_meta.role_schema_metadata FROM PUBLIC;
+SELECT format('GRANT USAGE ON SCHEMA jh_erp_meta TO %I, %I', :'runtime_user', :'migrator_user')
 \gexec
-REVOKE ALL ON TABLE public.jh_erp_role_schema_metadata FROM PUBLIC;
-SELECT format('GRANT SELECT ON TABLE public.jh_erp_role_schema_metadata TO %I', :'runtime_user')
+SELECT format('GRANT SELECT ON TABLE jh_erp_meta.role_schema_metadata TO %I, %I', :'runtime_user', :'migrator_user')
 \gexec
-INSERT INTO public.jh_erp_role_schema_metadata (id, schema_version, updated_at)
+INSERT INTO jh_erp_meta.role_schema_metadata (id, schema_version, updated_at)
 VALUES (1, :'expected_role_schema_version'::integer, now())
 ON CONFLICT (id) DO UPDATE
 SET schema_version = EXCLUDED.schema_version,

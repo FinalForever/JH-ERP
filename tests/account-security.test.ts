@@ -75,7 +75,7 @@ test('客户详情默认隐藏未结销售单，设置可显式开启且详情�
   assert.match(settingsRoute, /typeof v !== 'boolean'/);
   assert.match(customersView, /settings\?\.showUnpaidSalesOrders === true/);
   assert.match(customerDetailRoute, /showUnpaidSalesOrders/);
-  assert.match(customerDetailRoute, /settings\?\.showUnpaidSalesOrders === true\s*\?\s*await prisma\.salesOrder\.findMany/);
+  assert.match(customerDetailRoute, /settings\?\.showUnpaidSalesOrders === true && canSeeUnpaidOrders\s*\?\s*await prisma\.salesOrder\.findMany/);
   assert.match(customersView, /api\/finance\/unpaid-orders\?kind=RECEIPT/);
   assert.doesNotMatch(customerDetailRoute, /customerPrices/);
 });

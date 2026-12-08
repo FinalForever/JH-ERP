@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { collectProductImageUrls, isUploadUrlReferenced, parseOwnedUploadUrl, removeUnreferencedProductUploads } from '../src/lib/product-image-orphan-cleanup';
+import { UPLOAD_REFERENCE_TABLES, collectProductImageUrls, isUploadUrlReferenced, parseOwnedUploadUrl, removeUnreferencedProductUploads, uploadReferenceSql } from '../src/lib/product-image-orphan-cleanup';
 
 const A = '/api/uploads/123e4567-e89b-12d3-a456-426614174000.png';
 const B = '/api/uploads/123e4567-e89b-12d3-a456-426614174001.png';
@@ -80,16 +80,40 @@ test('仅在源文件确认无引用时同时删除其变体缓存', async () =>
   });
 });
 
-test('public 根目录图片跨全租户 schema 扫描，并锁定 runtime 可写表后检查和删除', () => {
-  assert.match(cleanupSource, /tenantSchema === 'public'[\s\S]*FROM pg_namespace WHERE nspname = 'public' OR nspname ~ '\^jh_t_/);
-  assert.match(cleanupSource, /await prisma\.\$transaction\(async \(tx\) =>/);
+test('v2.1.30 引用检查只查真正保存上传地址的列，与读授权一致，并在锁定引用表后检查和删除', () => {
+  const sql = uploadReferenceSql('jh_t_demo');
+  for (const fragment of [
+    '"jh_t_demo"."products" WHERE $1 = ANY("images")',
+    '"jh_t_demo"."product_variants" WHERE "image" = $1',
+    '"jh_t_demo"."sales_orders" WHERE $1 = ANY("attachments")',
+    '"jh_t_demo"."purchase_orders" WHERE $1 = ANY("attachments")',
+    '"jh_t_demo"."fund_flows" WHERE $1 = ANY("attachments")',
+    '"shop_logo_url" = $1 OR "shop_stamp_url" = $1',
+    'strpos("layout_json"::text, $2) > 0',
+  ]) assert.ok(sql.includes(fragment), fragment);
+  assert.deepEqual([...UPLOAD_REFERENCE_TABLES].sort(), ['fund_flows', 'print_templates', 'product_variants', 'products', 'purchase_orders', 'sales_orders', 'system_settings']);
+  const access = readFileSync('src/lib/upload-access.ts', 'utf8');
+  for (const model of ['product.findFirst', 'productVariant.findFirst', 'salesOrder.findFirst', 'purchaseOrder.findFirst', 'fundFlow.findFirst', 'shopLogoUrl', 'shopStampUrl', 'printTemplate.findMany']) {
+    assert.ok(access.includes(model), `upload-access 仍以 ${model} 授权；新增引用位置时必须同步 uploadReferenceSql`);
+  }
+  assert.doesNotMatch(cleanupSource, /to_jsonb\(row_data\)/, '不再全表 to_jsonb 扫描');
+  assert.doesNotMatch(cleanupSource, /FROM pg_namespace/, 'public 账套也只检查自己的 Schema');
+  assert.match(cleanupSource, /SET LOCAL lock_timeout = '3s'/);
   const lockIndex = cleanupSource.indexOf('IN SHARE MODE');
-  const referenceScanIndex = cleanupSource.indexOf('to_jsonb(row_data)::text LIKE $1');
-  const deleteIndex = cleanupSource.indexOf('await removeSource(filename)');
+  const referenceScanIndex = cleanupSource.indexOf('uploadReferenceSql(tenantSchema)');
+  const deleteIndex = cleanupSource.indexOf('await disposeUploadFile(');
   assert.ok(lockIndex >= 0 && lockIndex < referenceScanIndex && referenceScanIndex < deleteIndex);
-  assert.match(cleanupSource, /has_table_privilege\(current_user,[\s\S]*'INSERT'[\s\S]*'UPDATE'[\s\S]*'DELETE'/);
-  assert.match(cleanupSource, /if \(!canWrite\) continue/);
+  assert.match(cleanupSource, /'\.upload-auth', `\$\{filename\}\.json`/);
   assert.match(cleanupSource, /await deleteImageVariantCache\(tenantSchema, filename\)/);
+});
+
+test('v2.1.30 后台孤儿清理：只处理足够旧的 UUID 文件，先进回收站，可关闭', () => {
+  const sweeper = readFileSync('src/lib/upload-orphan-sweeper.ts', 'utf8');
+  assert.match(sweeper, /UPLOAD_ORPHAN_MIN_AGE_HOURS', 72, 24/);
+  assert.match(sweeper, /removeUploadIfUnreferenced\(schema, name, 'trash'\)/);
+  assert.match(sweeper, /parseOwnedUploadUrl\(`\/api\/uploads\/\$\{name\}`\)/);
+  assert.match(sweeper, /UPLOAD_ORPHAN_SWEEP \|\| ''\)\.toLowerCase\(\) === 'off'/);
+  assert.match(readFileSync('src/instrumentation-node.ts', 'utf8'), /startUploadOrphanSweeper\(\)/);
 });
 
 test('未知、畸形、外部和路径穿越 URL 不会被当作本地上传文件', async () => {

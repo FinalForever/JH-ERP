@@ -5,7 +5,7 @@ import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 import { createTenantBackup } from '@/lib/tenant-backup';
-import { dropTenantSchema, ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
+import { archiveTenantSchema, ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
 
 /**
  * 独立平台超级管理员专属：查看所有主账号、控制自主注册开关、手动开通/停用/删除主账号
@@ -208,8 +208,8 @@ export async function DELETE(req: NextRequest) {
     }
   }
 
-  await dropTenantSchema(target.schemaName);
-  await publicPrisma.tenant.delete({ where: { id: target.id } });
+  // Provisioner commits schema rename, archive snapshot and tenant-row removal atomically.
+  await archiveTenantSchema(target.schemaName);
   await publicPrisma.tenantBackupPolicy.deleteMany({ where: { tenantId: target.id } });
 
   enterTenantSchema('public');
@@ -219,7 +219,7 @@ export async function DELETE(req: NextRequest) {
     entityType: 'Tenant',
     entityId: target.id,
     ipAddress: ip,
-    summary: `超级管理员（已验证密码${body.totpCode ? '与 2FA' : ''}）删除主账号 ${target.accountCode} 并销毁其独立数据库空间 ${target.schemaName}${finalBackupId ? '，已保留最终备份' : '，未保留备份'}`,
+    summary: `超级管理员（已验证密码${body.totpCode ? '与 2FA' : ''}）删除主账号 ${target.accountCode} 并归档其独立数据库空间 ${target.schemaName}（数据保留，物理删除需维护人员处理）${finalBackupId ? '，已保留最终备份' : '，未保留备份'}`,
   });
 
   return NextResponse.json({ ok: true, finalBackupId });

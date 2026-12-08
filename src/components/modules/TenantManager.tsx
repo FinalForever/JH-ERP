@@ -134,7 +134,7 @@ export function TenantManager() {
 
   async function deleteTenant(t: TenantRow) {
     const confirmText = (await appPrompt(
-      `危险操作！删除主账号「${t.accountCode}（${t.shopName}）」将彻底销毁其独立数据库（${t.schemaName}）中的全部数据且无法恢复。\n如确认删除，请输入该主账号名称：${t.accountCode}`
+      `危险操作！删除主账号「${t.accountCode}（${t.shopName}）」后，该账套立即无法登录和使用；其独立数据库（${t.schemaName}）会被归档封存，只有维护人员能在服务器上恢复或永久删除。\n如确认删除，请输入该主账号名称：${t.accountCode}`
     ));
     if (confirmText !== t.accountCode) return;
     const res = await fetch(`/api/tenants?id=${encodeURIComponent(t.id)}`, { method: 'DELETE' });

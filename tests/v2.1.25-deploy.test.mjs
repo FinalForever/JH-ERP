@@ -9,15 +9,15 @@ import test from 'node:test';
 const root = new URL('..', import.meta.url).pathname;
 const read = (p) => readFileSync(join(root, p), 'utf8');
 
-// ---------------------------------------------------------------- N2 / N7: v2.1.28 database role schema supervision
+// ---------------------------------------------------------------- N2 / N7: v2.1.31 database role schema supervision
  test('N2: PostgreSQL entrypoint waits for TCP readiness and uses marker plus metadata version as a fast path', () => {
   const compose = read('docker-compose.yml');
   const dbStart = compose.indexOf('\n  db:');
   const dbEnd = compose.indexOf('\n  backup:', dbStart);
   const db = compose.slice(dbStart, dbEnd);
   assert.match(db, /entrypoint: \["\/bin\/sh", "\/jh-erp-db\/db-entrypoint\.sh"\]/);
-  assert.match(db, /ERP_ROLE_SCHEMA_VERSION: "3"/);
-  assert.match(db, /pg_isready[\s\S]*SELECT schema_version FROM public\.jh_erp_role_schema_metadata/);
+  assert.match(db, /ERP_ROLE_SCHEMA_VERSION: "5"/);
+  assert.match(db, /pg_isready[\s\S]*SELECT schema_version FROM jh_erp_meta\.role_schema_metadata/);
   assert.match(db, /ERP_ROLE_SCHEMA_VERSION/);
   assert.doesNotMatch(compose, /db-roles:|docker-entrypoint-initdb\.d/);
   assert.deepEqual(readdirSync(join(root, 'database')).sort(), ['apply-application-roles.sh', 'db-entrypoint.sh', 'roles']);
@@ -27,7 +27,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
   assert.equal(spawnSync('sh', ['-n', join(root, 'database/db-entrypoint.sh')]).status, 0);
   assert.match(entrypoint, /docker-entrypoint\.sh "\$@" &/);
   assert.match(entrypoint, /pg_isready -h 127\.0\.0\.1[\s\S]*-d "\$POSTGRES_DB"/);
-  assert.match(entrypoint, /SELECT schema_version::text FROM public\.jh_erp_role_schema_metadata WHERE id = 1/);
+  assert.match(entrypoint, /to_regclass\(.jh_erp_meta\.role_schema_metadata.\)/);
   assert.match(entrypoint, /\[ "\$MARKER_CONTENT" = "\$EXPECTED_MARKER" \] && \[ "\$ACTUAL_ROLE_SCHEMA_VERSION" = "\$ERP_ROLE_SCHEMA_VERSION" \]/);
   assert.ok(entrypoint.indexOf('if ! JH_ERP_ROLES_SQL=') < entrypoint.indexOf('printf \'%s\' "$EXPECTED_MARKER"'), 'marker is written only after grants succeed');
   assert.match(entrypoint, /if ! JH_ERP_ROLES_SQL=[\s\S]*apply-application-roles\.sh; then[\s\S]*不写入成功 marker/);
@@ -38,16 +38,16 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
   const sql = read('database/roles/application-roles.sql');
   assert.match(sql, /jh_erp_role_schema_metadata/);
   assert.match(sql, /ERP_ROLE_SCHEMA_VERSION/);
-  assert.match(sql, /INSERT INTO public\.jh_erp_role_schema_metadata/);
+  assert.match(sql, /INSERT INTO jh_erp_meta\.role_schema_metadata/);
 });
 
 test('N2: app startup uses code-internal expected role schema version and health reports mismatch as 503', () => {
   const expected = JSON.parse(read('src/lib/role-schema-version.json'));
-  assert.equal(expected.expectedVersion, 3);
+  assert.equal(expected.expectedVersion, 5);
   const check = read('scripts/check-role-schema.mjs');
   assert.match(check, /role-schema-version\.json/);
   assert.match(check, /expectedVersion/);
-  assert.match(check, /FROM public\.jh_erp_role_schema_metadata/);
+  assert.match(check, /FROM jh_erp_meta\.role_schema_metadata/);
   assert.match(check, /actualVersion !== expectedVersion/);
   const entry = read('docker-entrypoint.sh');
   assert.ok(entry.indexOf('node ./scripts/check-role-schema.mjs') < entry.indexOf('prisma/build/index.js db push'));
@@ -58,7 +58,7 @@ test('N2: app startup uses code-internal expected role schema version and health
 
 test('N2: database health dependency is startup-only, so DB health loss does not stop or restart a running app', () => {
   const compose = read('docker-compose.yml');
-  const app = compose.slice(compose.indexOf('\n  app:'), compose.indexOf('\n  db:'));
+  const app = compose.slice(compose.indexOf('\n  app:'), compose.indexOf('\n  provisioner:'));
   assert.match(app, /restart: unless-stopped/);
   assert.match(app, /depends_on:[\s\S]*db:[\s\S]*condition: service_healthy/);
   assert.doesNotMatch(app, /depends_on:[\s\S]*restart:/, 'no dependency restart propagation is configured');

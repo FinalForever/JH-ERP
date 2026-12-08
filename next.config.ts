@@ -6,6 +6,9 @@ import type { NextConfig } from 'next';
 const nextConfig: NextConfig = {
   output: 'standalone',
   poweredByHeader: false,
+  // ExcelJS/unzipper contain an optional S3-only AWS SDK require; run ExcelJS as a Node server dependency
+  // so Next's webpack build does not try to resolve that unused optional package.
+  serverExternalPackages: ['exceljs'],
   images: {
     unoptimized: true,
   },

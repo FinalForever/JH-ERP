@@ -10,6 +10,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      # v2.1.30：表结构由 provisioner 同步完成并就绪后才启动 app
+      provisioner:
+        condition: service_healthy
     environment:
       TZ: Asia/Shanghai
       NODE_ENV: production
@@ -17,11 +20,10 @@ services:
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
       DATABASE_URL: ${DATABASE_URL:-}
-      DATABASE_MIGRATOR_URL: ${DATABASE_MIGRATOR_URL:-}
+      # v2.1.30：app 只拿运行账号（只能增删改查，不能建表/删表/删库）；迁移账号口令只在 provisioner 容器里。
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
-      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
-      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      ERP_SCHEMA_PROVISIONER_URL: http://provisioner:3001
       BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
       PG_CONNECTION_BUDGET: ${PG_CONNECTION_BUDGET:-40}
       PG_CONNECTION_WAIT_TIMEOUT_MS: ${PG_CONNECTION_WAIT_TIMEOUT_MS:-15000}
@@ -42,6 +44,11 @@ services:
       TENANT_BACKUP_CHECK_INTERVAL_MS: ${TENANT_BACKUP_CHECK_INTERVAL_MS:-}
       # v2.1.26：PDF 导出调度（请求体 5MB、同时渲染 2 个、排队 8 个/20 秒、每用户 1 跑 1 排、渲染超时 40 秒、净化超时 5 秒）
       PDF_EXPORT_MAX_BODY_BYTES: ${PDF_EXPORT_MAX_BODY_BYTES:-}
+      # v2.1.30：后台孤儿上传文件清理（留空用默认值；UPLOAD_ORPHAN_SWEEP=off 关闭）
+      UPLOAD_ORPHAN_SWEEP: ${UPLOAD_ORPHAN_SWEEP:-}
+      UPLOAD_ORPHAN_MIN_AGE_HOURS: ${UPLOAD_ORPHAN_MIN_AGE_HOURS:-}
+      UPLOAD_ORPHAN_TRASH_DAYS: ${UPLOAD_ORPHAN_TRASH_DAYS:-}
+      UPLOAD_ORPHAN_SWEEP_INTERVAL_MS: ${UPLOAD_ORPHAN_SWEEP_INTERVAL_MS:-}
       PDF_RENDER_CONCURRENCY: ${PDF_RENDER_CONCURRENCY:-}
       PDF_RENDER_QUEUE_MAX: ${PDF_RENDER_QUEUE_MAX:-}
       PDF_RENDER_QUEUE_TIMEOUT_MS: ${PDF_RENDER_QUEUE_TIMEOUT_MS:-}
@@ -70,6 +77,42 @@ services:
       retries: 3
       start_period: 180s
 
+  # v2.1.30：内部数据库结构服务。与 app 同一镜像；唯一持有迁移账号口令的常驻容器，不映射任何端口，只在内部网络可达。
+  # 负责启动时同步表结构、新建账套、删除账套（= 归档，数据保留）。没有物理删除接口，也没有自动清理；
+  # 已归档账套的恢复/永久删除只能由维护人员在本容器终端执行 node scripts/archive-maint.mjs。约占 40 MB 内存，平时空闲。
+  provisioner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: jh-erp-provisioner
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+      ERP_SERVICE_MODE: provisioner
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
+      PROVISIONER_MAX_CREATES_PER_HOUR: ${PROVISIONER_MAX_CREATES_PER_HOUR:-20}
+    networks:
+      - erp_internal
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+
   db:
     # v2.0：固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像（支持到 2030-11）。18 起官方镜像的数据目录改为 /var/lib/postgresql/18/docker，
     # 必须把卷挂在 /var/lib/postgresql；用新的 ./data/pg18 目录，不与旧版 16 的 ./data/postgres 混用
@@ -89,7 +132,7 @@ services:
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
-      ERP_ROLE_SCHEMA_VERSION: "3"
+      ERP_ROLE_SCHEMA_VERSION: "5"
     # 严禁将 5432 端口映射到宿主机外部，仅允许 Docker 内部网络访问
     expose:
       - "5432"
@@ -99,10 +142,12 @@ services:
     networks:
       - erp_internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" && actual=\"$$(PGPASSWORD=\"$${POSTGRES_PASSWORD}\" psql --no-psqlrc -XAtq -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" -c 'SELECT schema_version FROM public.jh_erp_role_schema_metadata WHERE id = 1' 2>/dev/null)\" && [ \"$$actual\" = \"$${ERP_ROLE_SCHEMA_VERSION}\" ]"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" && actual=\"$$(PGPASSWORD=\"$${POSTGRES_PASSWORD}\" psql --no-psqlrc -XAtq -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" -c 'SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1' 2>/dev/null)\" && [ \"$$actual\" = \"$${ERP_ROLE_SCHEMA_VERSION}\" ]"]
       interval: 10s
       timeout: 5s
       retries: 5
+      # 首次初始化（initdb + 授权）在慢盘 NAS 上可能超过 50 秒；启动宽限期内的失败不计入 unhealthy。
+      start_period: 180s
     security_opt:
       - no-new-privileges:true
 
@@ -136,7 +181,7 @@ services:
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
-      ERP_ROLE_SCHEMA_VERSION: "3"
+      ERP_ROLE_SCHEMA_VERSION: "5"
     volumes:
       - ./backups:/backups
       # v2.1.28：角色授权脚本与 SQL（只读）

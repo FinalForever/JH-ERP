@@ -111,19 +111,20 @@ test('v2.1.16 最低兼容版本：>= MOBILE_APP_MIN_VERSION 的 App 均可接�
     'x-jh-client': `jh-mobile-ios/${version}`,
     'user-agent': `Mozilla/5.0 JHERPMobile/${uaVersion} (iOS)`,
   });
-  assert.equal(mod.MOBILE_APP_MIN_VERSION, '2.1.15');
-  assert.equal(mod.isTrustedMobileRequest(ios('2.1.15')), true, '2.1.15 App 可连接 2.1.16 服务器');
+  assert.equal(mod.MOBILE_APP_MIN_VERSION, '2.1.28');
+  assert.equal(mod.isTrustedMobileRequest(ios('2.1.28')), true, '2.1.28 App 可连接 2.1.30 服务器');
   assert.equal(mod.isTrustedMobileRequest(ios(mod.MOBILE_APP_VERSION)), true);
   assert.equal(mod.isTrustedMobileRequest(ios('2.2.0')), true);
-  assert.equal(mod.isTrustedMobileRequest(ios('2.1.14')), false);
-  assert.equal(mod.outdatedMobileClient(ios('2.1.14'))?.version, '2.1.14');
-  assert.equal(mod.outdatedMobileClient(ios('2.1.15')), null);
-  assert.equal(mod.isTrustedMobileRequest(ios('2.1.16', '2.1.15')), false, 'X-JH-Client 与 UA 版本不一致拒绝');
+  assert.equal(mod.isTrustedMobileRequest(ios('2.1.27')), false);
+  assert.equal(mod.isTrustedMobileRequest(ios('2.1.15')), false, 'v2.1.30 起 2.1.15 App 过旧');
+  assert.equal(mod.outdatedMobileClient(ios('2.1.27'))?.version, '2.1.27');
+  assert.equal(mod.outdatedMobileClient(ios('2.1.28')), null);
+  assert.equal(mod.isTrustedMobileRequest(ios('2.1.30', '2.1.28')), false, 'X-JH-Client 与 UA 版本不一致拒绝');
   assert.equal(mod.isTrustedMobileRequest(ios('2.1.x')), false);
   assert.ok(mod.compareAppVersions('2.1.9', '2.1.15') < 0, '按数值而非字符串比较');
-  assert.match(mod.mobileAppUpgradeMessage('2.1.14'), /请升级 App/);
-  assert.equal(mod.isMobileClientId('jh-mobile-android/2.1.15'), true);
-  assert.equal(mod.isMobileClientId('jh-mobile-android/2.1.14'), false);
+  assert.match(mod.mobileAppUpgradeMessage('2.1.27'), /请升级 App/);
+  assert.equal(mod.isMobileClientId('jh-mobile-android/2.1.28'), true);
+  assert.equal(mod.isMobileClientId('jh-mobile-android/2.1.27'), false);
   // 预检对过旧 App 也放行，实际请求才返回 426 升级提示
   const pre = new Headers({
     origin: mod.MOBILE_IOS_ORIGIN,

@@ -1,13 +1,21 @@
-# 嘉恒进销存 v2.1.28（服务端）· 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
+# 嘉恒进销存 v2.1.31（服务端）· 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
 专为批发货品与赊销挂账业务优化的自托管中文进销存系统，界面风格与操作逻辑深度对标主流桌面端进销存，纯净无商城、无云店、无门店收银、无应用中心、无 AI 功能，无重型 ERP 审批流与 BOM。
 
-## v2.1.28 数据库角色授权与健康检查
+## v2.1.31 安全与部署修复
 
-- PostgreSQL 使用官方入口启动后，`database/db-entrypoint.sh` 等待 TCP ready，并核验数据库内 `public.jh_erp_role_schema_metadata` 的版本是否等于 `ERP_ROLE_SCHEMA_VERSION=3`。本地 marker 只作为版本匹配时的快速路径；缺失或版本不匹配会重新执行事务化 grants 与 metadata 更新，成功后才写 marker。旧的 `database/init/10-application-roles.sh` initdb.d 角色脚本已删除。
-- DB healthcheck 同时核对 metadata 版本。app entrypoint 与 `/api/health` 以代码内 `src/lib/role-schema-version.json` 为期望版本；DB 元数据不匹配时阻止 app 启动或报告 unhealthy。已经运行的 app 不会因为 DB 后续变为 unhealthy 而自动停止。
-- Compose 新装或升级均直接使用 `docker compose up -d --build`，不再运行独立角色服务。纯 Docker 也只需挂载 `./database:/jh-erp-db:ro` 并使用 `database/db-entrypoint.sh` 启动数据库；不运行角色脚本容器。角色授权通过 `ERP_RUNTIME_*`、`ERP_MIGRATOR_*`、`LEGACY_DATABASE_USER` 与 `ERP_ROLE_SCHEMA_VERSION=3` 配置。
-- 全量备份恢复成功后默认重新授权。仅修复目标库授权时，backup 容器可执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；此模式不读取备份、不执行 restore，仅对 `PGDATABASE` 重做授权。backup 容器须挂载 `./database:/jh-erp-db:ro` 并提供角色凭据、`LEGACY_DATABASE_USER` 与版本环境变量。
-- 版本：v2.1.28 服务端数据库角色 schema 版本为 3；移动端版本及最低兼容策略按对应 App 发布记录。升级细节见 INSTALL.md「v2.1.28 数据库角色授权与升级」。
+- app 默认必须连接独立 provisioner；未配置时 fail-closed。旧单容器模式仅可由 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 显式启用，并会告警。
+- Compose 与纯 Docker 均由 provisioner 负责数据库结构同步和租户 Schema 操作；app 不接收 migrator 口令或 `DATABASE_MIGRATOR_URL`。纯 Docker 先启动无宿主机端口的 provisioner，待健康后再启动 app。
+- 恢复授权显式接受当前 bootstrap `PGUSER` 持有的导入对象，并在严格 owner 白名单内转交 migrator；legacy owner 可不同，未知 owner 仍会阻止授权。
+- 授权角色版本升为 **5**：收敛 bootstrap/migrator 的全局及逐 schema PUBLIC 默认 ACL（表、序列、函数、类型），并为 runtime 仅授予业务所需权限；归档 schema 也撤销现有及后续对象的 PUBLIC/runtime 默认访问。租户登记、回滚、归档使用数据库 advisory lock；归档采用一次性写锁避免锁升级死锁，快照与正式租户行删除同事务提交。
+- 归档恢复将 runtime ACL 收敛到 JH-ERP 标准权限；手工逐对象 ACL 不属于受支持配置。移动 App 保持 2.1.28，最低兼容版本仍为 2.1.28，本版不改移动端功能。
+- 纯 Docker 命令、恢复及迁移说明见 [INSTALL.md](INSTALL.md)；当前技术架构说明见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+
+## 数据库角色授权与健康检查
+
+- PostgreSQL 使用官方入口启动后，`database/db-entrypoint.sh` 等待 TCP ready，并核验 `jh_erp_meta.role_schema_metadata` 是否等于 `ERP_ROLE_SCHEMA_VERSION=5`。本地 marker 只作为版本匹配时的快速路径；缺失或不匹配时会事务性重做授权并更新 metadata，成功后才写 marker。
+- DB healthcheck、app entrypoint 与 `/api/health` 共同检查角色 schema 版本；元数据不匹配时阻止 app 启动或报告 unhealthy。运行中的 app 不会因 DB 后续变为 unhealthy 而自动停止。
+- Compose 启动顺序为 db → provisioner 健康 → app；纯 Docker 必须遵循同样顺序。backup 容器持有备份/恢复所需 bootstrap 凭据，并可运行 `RESTORE_GRANTS_ONLY=1` 为指定目标库重做授权。
+- 当前服务端/Windows 版本为 2.1.31，角色 schema 版本为 5；移动 App 及最低兼容策略按对应 App 发布记录。升级细节见 INSTALL.md。
 
 ## v2.1.26 PDF 导出并发治理（服务端/电脑版 v2.1.26；移动端 App 保持已发布的 v2.1.25，本轮不构建或发布 App）
 

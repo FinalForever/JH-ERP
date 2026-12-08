@@ -86,7 +86,7 @@ else
 fi
 
 # 从不把备份合并进已有数据库：即使有事务包裹，重复行或对象也不是安全的覆盖方式。
-EXISTING_TABLES=$(psql --no-psqlrc -XAtq -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') AND table_type = 'BASE TABLE'")
+EXISTING_TABLES=$(psql --no-psqlrc -XAtq -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema', 'jh_erp_meta', 'jh_erp_prov') AND table_type = 'BASE TABLE'")
 [[ "$EXISTING_TABLES" =~ ^[0-9]+$ ]] || { echo '[Restore][ERROR] 无法确认目标数据库是否为空'; exit 1; }
 if [ "$EXISTING_TABLES" -gt 0 ]; then
   echo "[Restore][ERROR] 目标数据库 ${PGDATABASE} 已有 ${EXISTING_TABLES} 张业务表；拒绝合并/覆盖。请在全新空数据库中恢复并验证后再切换。"

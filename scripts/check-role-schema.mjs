@@ -19,7 +19,7 @@ const client = new Client({ connectionString: process.env.DATABASE_URL, connecti
 try {
   await client.connect();
   const result = await client.query(
-    'SELECT schema_version FROM public.jh_erp_role_schema_metadata WHERE id = 1',
+    'SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1',
   );
   const actualVersion = Number(result.rows[0]?.schema_version);
   if (actualVersion !== expectedVersion) {

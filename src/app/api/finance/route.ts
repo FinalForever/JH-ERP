@@ -1,5 +1,6 @@
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
+import { invalidEnumQuery } from '@/lib/query-enum';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -23,6 +24,8 @@ export async function GET(req: NextRequest) {
   const accountId = sp.get('accountId') || undefined;
   const direction = sp.get('direction') as FundDirection | null;
   const flowType = sp.get('flowType') as FundFlowType | null;
+  const badEnum = invalidEnumQuery(sp, { direction: FundDirection, flowType: FundFlowType });
+  if (badEnum) return badEnum;
   const dateFrom = sp.get('dateFrom') || undefined;
   const dateTo = sp.get('dateTo') || undefined;
   const q = (sp.get('q') || '').trim();

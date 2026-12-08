@@ -16,12 +16,19 @@ import {
 import {
   buildTenantMigratorDatabaseUrl,
   createTenantSchemaForRuntime,
+  archiveTenantSchemaAsMigrator,
   dropTenantSchemaAsMigrator,
 } from './prisma-migrator';
 import { PRESET_ROLES } from './permissions';
 import { resolvePrismaRuntimePaths } from './prisma-cli-path';
 import { getBuiltinDefaultTemplates } from './print-template';
 import { ensureAppEncryptionKeyBinding } from './encryption-key-binding';
+import {
+  provisionTenantSchemaRemote,
+  archiveTenantSchemaRemote,
+  rollbackTenantSchemaRemote,
+  schemaProvisionerEnabled,
+} from './schema-provisioner-client';
 
 const execFileAsync = promisify(execFile);
 
@@ -159,24 +166,30 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
   // 1. 由迁移账号创建 Schema，并为迁移后创建的对象配置运行账号默认权限。
   let schemaCreated = false;
   try {
-    await createTenantSchemaForRuntime(schemaName);
-    schemaCreated = true;
-    // 2. 将 Prisma Schema 全部表结构同步到该主账号专属 Schema 中
-    const prismaPaths = resolvePrismaRuntimePaths(/*turbopackIgnore: true*/ process.cwd(), existsSync);
-    if (!prismaPaths) throw new Error('Prisma CLI or schema was not found in the application directory or its parents');
-    await execFileAsync(
-      process.execPath,
-      [prismaPaths.cliPath, 'db', 'push', '--config', prismaPaths.configPath, '--schema', prismaPaths.schemaPath, '--accept-data-loss'],
-      {
-        cwd: dirname(prismaPaths.configPath),
-        env: {
-          ...process.env,
-          DATABASE_URL: buildTenantDatabaseUrl(schemaName),
-          DATABASE_MIGRATOR_URL: buildTenantMigratorDatabaseUrl(schemaName),
-        },
-        timeout: 60000,
-      }
-    );
+    if (schemaProvisionerEnabled()) {
+      // v2.1.30：由内部数据库结构服务建 schema 与表结构；app 不持有迁移账号口令。
+      await provisionTenantSchemaRemote(schemaName);
+      schemaCreated = true;
+    } else {
+      await createTenantSchemaForRuntime(schemaName);
+      schemaCreated = true;
+      // 2. 将 Prisma Schema 全部表结构同步到该主账号专属 Schema 中
+      const prismaPaths = resolvePrismaRuntimePaths(/*turbopackIgnore: true*/ process.cwd(), existsSync);
+      if (!prismaPaths) throw new Error('Prisma CLI or schema was not found in the application directory or its parents');
+      await execFileAsync(
+        process.execPath,
+        [prismaPaths.cliPath, 'db', 'push', '--config', prismaPaths.configPath, '--schema', prismaPaths.schemaPath, '--accept-data-loss'],
+        {
+          cwd: dirname(prismaPaths.configPath),
+          env: {
+            ...process.env,
+            DATABASE_URL: buildTenantDatabaseUrl(schemaName),
+            DATABASE_MIGRATOR_URL: buildTenantMigratorDatabaseUrl(schemaName),
+          },
+          timeout: 60000,
+        }
+      );
+    }
 
     // 3. 在首笔租户业务写入前建立该 schema 的加密密钥绑定
     const tp = getPrismaForSchema(schemaName);
@@ -250,15 +263,13 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
     });
 
     // 4. 在全局主账号注册表中登记该主账号
-    const createdTenant = await publicPrisma.tenant.create({
-      data: {
-        accountCode,
-        email,
-        shopName,
-        schemaName,
-        isOwner: false,
-        isActive: true,
-      },
+    const createdTenant = await publicPrisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('jh-erp-tenant-lifecycle'), hashtext(${schemaName})) IS NOT NULL AS lock_acquired`;
+      const schemaRows = await tx.$queryRaw<Array<{ present: boolean }>>`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ${schemaName}) AS present`;
+      if (!schemaRows[0]?.present) throw new TenantInputError('账套数据库空间已被回滚，请重新发起注册');
+      return tx.tenant.create({
+        data: { accountCode, email, shopName, schemaName, isOwner: false, isActive: true },
+      });
     });
 
     // Provisioning is complete; do not retain one idle connection pool per newly created tenant.
@@ -271,7 +282,8 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
     let cleanupFailed = false;
     if (schemaCreated) {
       try {
-        await dropTenantSchemaAsMigrator(schemaName);
+        if (schemaProvisionerEnabled()) await rollbackTenantSchemaRemote(schemaName);
+        else await dropTenantSchemaAsMigrator(schemaName);
       } catch (cleanupError) {
         cleanupFailed = true;
         console.error(`[ERP][ERROR] 租户创建失败后清理 Schema ${schemaName} 也失败：`, cleanupError);
@@ -287,10 +299,12 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
   }
 }
 
-export async function dropTenantSchema(schemaName: string): Promise<void> {
+export async function archiveTenantSchema(schemaName: string): Promise<void> {
   if (schemaName === 'public' || !isValidTenantSchema(schemaName)) {
     throw new Error('禁止删除主数据库空间');
   }
   await disconnectTenantPrisma(schemaName);
-  await dropTenantSchemaAsMigrator(schemaName);
+  // v2.1.30：删除账套 = 归档（数据完整保留，运行账号无权访问）；物理删除只能由维护人员在受信主机上执行。
+  if (schemaProvisionerEnabled()) await archiveTenantSchemaRemote(schemaName);
+  else await archiveTenantSchemaAsMigrator(schemaName);
 }

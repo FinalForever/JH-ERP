@@ -197,6 +197,8 @@ model SystemSetting {
   defaultCustomerName          String  @default("零售客户") @map("default_customer_name")
   defaultWholesaleCustomerName String  @default("批发客户") @map("default_wholesale_customer_name")
   showUnpaidSalesOrders        Boolean @default(false) @map("show_unpaid_sales_orders")
+  /// v2.1.30：内置三等分模板只补一次；补过后用户删除不再自动恢复
+  printThirdSeededAt DateTime? @map("print_third_seeded_at")
   enableCreditLimitWarn        Boolean @default(true) @map("enable_credit_limit_warn")
   defaultPaymentTerms          String  @default("月结30天") @map("default_payment_terms")
 
