@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.32）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.33）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -257,7 +257,7 @@
 
 ### PostgreSQL runtime/migrator 角色隔离（v2.1.24）
 
-* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.32 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=5`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
+* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.33 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=5`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
 * 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。对象 owner、grant 与默认权限调整只作用于 `public` 和登记的租户 schema；角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
 * migrator 凭据只在 provisioner（及 db/backup）中，供 schema 变更、启动 `db push`、租户创建/归档使用，常驻 app 不持有；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
 
@@ -1481,12 +1481,12 @@
 * 源码包和验收报告均独立于 Git；报告不得放入源码包。源码包基于合并提交 `52ac70761cfb59c24c9ef72698ddc38993d561ae`，不含 `.git`、生成的测试数据或报告。未触碰生产/NAS。
 
 
-## v2.1.30 内部变更记录（历史；后续修复与验收后以 v2.1.32 为当前基线）
+## v2.1.30 内部变更记录（历史；后续修复与验收后以 v2.1.33 为当前基线）
 
 * **当前部署形态（以此为准）**：Compose 服务为 `db`、`provisioner`、`app`、`backup`。启动顺序 db healthy → provisioner（同 app 镜像，`ERP_SERVICE_MODE=provisioner`）完成 public 与全部租户 `db push` 后 healthy → app 启动。provisioner 不映射端口、仅在 `erp_internal` 可达，唯一持有 `ERP_MIGRATOR_*`；app 只有 `ERP_RUNTIME_*` 与 `ERP_SCHEMA_PROVISIONER_URL`。上文 v2.1.28 及更早的部署描述仅为历史。
 * **provisioner 安全模型**：内部令牌由 `JWT_SECRET` 派生，app 也能算出，因此**按“app 被攻陷 = 攻击者可调用全部接口”设计**。接口只有：新建（每小时限速 `PROVISIONER_MAX_CREATES_PER_HOUR`，默认 20）、回滚（只删除本进程 30 分钟内创建、未登记、且在 `jh_erp_prov.provisioned_schemas` 记账、没有任何数据库对象的空 schema，否则 409）、归档（只接受 `public.tenants` 已登记的非主账套；改名 `jh_d_<原名>_<epoch>`、收回 runtime 权限、把租户行快照写入 `jh_erp_prov.archived_schemas`）。**没有归档永久删除 API**；HTTP 回滚只能物理删除本进程刚创建、未登记且空无对象的 schema。唯一后台任务把本服务创建、超过 1 小时仍未登记的 schema 归档（不删除）。
 * **物理删除/恢复**：只能由维护人员在 provisioner 容器终端执行 `node scripts/archive-maint.mjs list | restore <归档名> | purge <归档名> --confirm <归档名>`；只处理 `archived_schemas` 登记过的对象。
-* **角色版本 4（v2.1.30 历史；当前 v2.1.32 为 5）**：`application-roles.sql` 先对 public/jh_t_/jh_d_ 的 schema、表、序列 `REVOKE ALL` runtime 与 PUBLIC，并收回 migrator 的默认权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；新建 `jh_erp_prov` 登记表（runtime 无权限，包含在全量备份中）；jh_d_ 归档的 schema 与对象所有者也收敛到 migrator，便于恢复后维护。
+* **角色版本 4（v2.1.30 历史；当前 v2.1.33 为 5）**：`application-roles.sql` 先对 public/jh_t_/jh_d_ 的 schema、表、序列 `REVOKE ALL` runtime 与 PUBLIC，并收回 migrator 的默认权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；新建 `jh_erp_prov` 登记表（runtime 无权限，包含在全量备份中）；jh_d_ 归档的 schema 与对象所有者也收敛到 migrator，便于恢复后维护。
 * **其他**：枚举查询参数白名单（`src/lib/query-enum.ts`，非法值 400）；移动 App 保持 2.1.28，`MOBILE_APP_MIN_VERSION = '2.1.28'`。
 * **残余风险**：runtime 仍可逐行增删改业务数据（业务需要），app 被攻陷时只能靠加密备份与异地备份兜底；runtime 可写 `public.tenants`，插入指向不存在 schema 的登记行会让下次角色迁移拒绝执行（可用性问题，不丢数据）；backup 容器仍持有 bootstrap 超级用户口令（不对外）；npm audit 报 exceljs 间接依赖 unzipper/glob，项目只用内存 `xlsx.load`，不可触发。
 
@@ -1508,3 +1508,14 @@
 * **租户生命周期**：登记、回滚、归档使用相同 advisory transaction lock；登记核验 schema 存在；归档使用一次性写锁避免并发事务的 SHARE 锁升级死锁，schema 改名、归档快照、登记流水清理及删除正式租户行同事务提交。归档恢复将 runtime ACL 规范化；不承诺保留手工逐对象 ACL。
 * **数据库授权恢复**：恢复后的应用对象仅接受 `LEGACY_DATABASE_USER`、migrator 或本次 bootstrap `PGUSER` owner；其他 owner 拒绝。源码 patch 与 ZIP 均由固定基线重新生成并逐文件验证。
 * 移动 App 保持 2.1.28，最低兼容版本 2.1.28；本版没有移动端功能变化。
+
+
+## v2.1.33 修复与 ARM64 全新安装验收记录（2026-12-08）
+
+* **注册冲突识别**：兼容 Prisma 7 PostgreSQL adapter 的 `P2002` 元数据 `driverAdapterError.cause.constraint.index/fields`，并保留旧 `meta.target`。只把已识别的租户主账号、邮箱及 schema 唯一冲突映射为 409；超管 `/api/tenants` 不再将冲突硬编码为 400，未知异常仍为通用 500。
+* **provisioner 就绪错误**：内部调用出现网络失败或暂时未就绪时，注册端返回可重试 503 并带 `Retry-After: 5`。`/healthz` 执行真实 `SELECT 1`，已识别的暂时数据库故障为 503，其他错误保持 500。
+* **回滚安全边界**：失败 schema 非空时继续拒绝物理删除；本轮 ARM64 实测的失败 schema 均未登记、各含 37 个 PostgreSQL 对象，并逐一记录 `schema is not empty; refusing physical deletion`。
+* **自动化检查**：TypeScript 单测 529 项中 527 通过、2 项可选跳过；Node 测试 66/66；provisioner 临时数据库错误专项 1/1；严格 typecheck 通过；lint 为 0 错误、2 条既有 `SettingsView.tsx` 警告；Python AST、Node 语法与 `git diff --check` 通过。
+* **ARM64 真机型隔离验收**：以空白 bind-mounted PostgreSQL 18.7 数据目录和合成账号全新启动，原生 app 镜像为 Linux/ARM64（`sha256:b2e84145c1eb3d7d2bb963cf40f2ec10f03bc7ba582faaace5c92ed6a42d4ddf`），HTTP 仅绑定 `127.0.0.1:32334`。首次超管创建/登录为 201/200；provisioner 未就绪时注册返回 503、`Retry-After: 5`，就绪后重试 201；数据库未就绪时 provisioner `/healthz` 与创建接口均为 503，恢复后健康为 200；UID 1001 可读取 runner 中的错误分类 helper。
+* **真实并发与数据核验**：超管并发注册状态 `[201,409,409,409]`，公开注册为 `[201,409,409]`。两组并发共 7 个新 schema，其中 2 个成功登记、每个成功账号只有一条登记行；5 个失败 schema 均非空且未登记，各有 37 个对象。验收器首次读取 Docker 日志时只收集 stdout；回滚拒绝信息由 `console.error` 写入 stderr。改为合并采集 stdout/stderr 后，逐 schema 后验核实 5/5 拒绝日志均存在；这是测试工具日志通道问题，不是应用失败。
+* **客户端与覆盖边界**：服务端与 Windows 目标版本为 2.1.33；本轮无移动功能改动，移动 App 与最低兼容版本保持 2.1.28。移动端依赖安装因工作区 inode 耗尽失败，未完成移动端回归；按用户范围没有进行旧数据升级测试，也未连接生产数据。此次未单独测量真实网络 `AbortSignal` 超时边界。

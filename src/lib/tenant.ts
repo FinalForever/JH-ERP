@@ -29,7 +29,7 @@ import {
   rollbackTenantSchemaRemote,
   schemaProvisionerEnabled,
 } from './schema-provisioner-client';
-import { TenantConflictError, TenantInputError, normalizeTenantRegistrationError } from './tenant-registration-errors';
+import { TenantConflictError, TenantInputError, TenantProvisionerUnavailableError, normalizeTenantRegistrationError } from './tenant-registration-errors';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,6 +39,7 @@ const execFileAsync = promisify(execFile);
 
 /** 把开通主账号过程中的异常转换为对外安全的提示，内部细节写服务端日志 */
 export function publicTenantErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof TenantProvisionerUnavailableError) return err.message;
   if (err instanceof TenantInputError) return err.message;
   console.error('[ERP][TENANT] 开通主账号失败：', err instanceof Error ? err.stack || err.message : err);
   return `${fallback}，请稍后重试；如持续失败请查看服务器日志`;
@@ -284,12 +285,14 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
     // 若建表或初始化失败，回滚并清理残留 Schema
     await disconnectTenantPrisma(schemaName);
     let cleanupFailed = false;
+    let cleanupUnavailable: TenantProvisionerUnavailableError | null = null;
     if (schemaCreated) {
       try {
         if (schemaProvisionerEnabled()) await rollbackTenantSchemaRemote(schemaName);
         else await dropTenantSchemaAsMigrator(schemaName);
       } catch (cleanupError) {
         cleanupFailed = true;
+        if (cleanupError instanceof TenantProvisionerUnavailableError) cleanupUnavailable = cleanupError;
         console.error(`[ERP][ERROR] 租户创建失败后清理 Schema ${schemaName} 也失败：`, cleanupError);
       }
     }
@@ -298,6 +301,7 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
       // conflict response; rollback correctly refuses physical deletion and
       // the provisioner maintenance sweep archives the unregistered schema.
       if (registrationConflict) throw registrationConflict;
+      if (cleanupUnavailable) throw cleanupUnavailable;
       throw new Error('租户创建失败且自动清理未完成；请检查是否残留租户 Schema。', { cause: err });
     }
     if (registrationError instanceof TenantInputError) throw registrationError;

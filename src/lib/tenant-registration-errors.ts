@@ -4,6 +4,19 @@ export class TenantInputError extends Error {}
 /** A known tenant identity conflict that should be returned as HTTP 409. */
 export class TenantConflictError extends TenantInputError {}
 
+/** The internal schema service is temporarily unreachable or explicitly not ready. */
+export class TenantProvisionerUnavailableError extends Error {
+  constructor(cause?: unknown) {
+    super('数据库结构服务暂时不可用', { cause });
+    this.name = 'TenantProvisionerUnavailableError';
+  }
+}
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' ? value as Record<string, unknown> : null;
+const stringsFrom = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : typeof value === 'string' ? [value] : [];
+
 /**
  * Map only known unique fields on the platform Tenant registry.
  * Other P2002 errors (for example, a per-tenant admin user constraint) must
@@ -12,13 +25,17 @@ export class TenantConflictError extends TenantInputError {}
 export function tenantUniqueConflict(err: unknown): TenantConflictError | null {
   if (!err || typeof err !== 'object' || !('code' in err) || err.code !== 'P2002') return null;
 
-  const meta = 'meta' in err && err.meta && typeof err.meta === 'object' ? err.meta : null;
-  const target = meta && 'target' in meta ? meta.target : null;
-  const targets = Array.isArray(target)
-    ? target.filter((value): value is string => typeof value === 'string')
-    : typeof target === 'string'
-      ? [target]
-      : [];
+  const meta = asRecord('meta' in err ? err.meta : null);
+  const driverAdapterError = asRecord(meta?.driverAdapterError);
+  const adapterCause = asRecord(driverAdapterError?.cause);
+  const constraint = asRecord(adapterCause?.constraint);
+  // Prisma's JS query engine uses meta.target; Prisma 7's pg driver adapter
+  // instead nests the postgres constraint name/columns under this cause.
+  const targets = [
+    ...stringsFrom(meta?.target),
+    ...stringsFrom(constraint?.index),
+    ...stringsFrom(constraint?.fields),
+  ];
   const normalized = targets.map((value) => value.toLowerCase().replace(/[^a-z0-9]/g, ''));
   const hasField = (field: string) => normalized.some((value) => value.includes(field.toLowerCase()));
 
@@ -34,7 +51,8 @@ export function normalizeTenantRegistrationError(err: unknown): unknown {
 }
 
 /** Map user input to 400, known registration conflicts to 409, and internals to 500. */
-export function publicTenantHttpStatus(err: unknown): 400 | 409 | 500 {
+export function publicTenantHttpStatus(err: unknown): 400 | 409 | 500 | 503 {
+  if (err instanceof TenantProvisionerUnavailableError) return 503;
   if (err instanceof TenantConflictError) return 409;
   if (err instanceof TenantInputError) return 400;
   return 500;

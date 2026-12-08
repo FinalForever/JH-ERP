@@ -1,7 +1,14 @@
-# 嘉恒进销存 v2.1.32（服务端）· 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
+# 嘉恒进销存 v2.1.33（服务端）· 批发与赊销挂账 Web/PWA + iOS / Android 自托管系统
 专为批发货品与赊销挂账业务优化的自托管中文进销存系统，界面风格与操作逻辑深度对标主流桌面端进销存，纯净无商城、无云店、无门店收银、无应用中心、无 AI 功能，无重型 ERP 审批流与 BOM。
 
-## v2.1.32 注册错误映射与纯 Docker 部署修复
+## v2.1.33 租户并发注册与 provisioner 就绪竞态修复
+
+- 识别 Prisma 7 PostgreSQL adapter 的嵌套唯一约束元数据（保留 `meta.target` 路径），并发重复租户账号/邮箱冲突统一返回 HTTP 409；超管与公开注册 API 行为一致。
+- 数据库结构服务网络不可达、超时或明确未就绪时返回可重试 HTTP 503 和 `Retry-After: 5`；配置格式错误及未知故障仍为通用 500。
+- 失败清理继续拒绝物理删除任何非空 schema；本补丁不改变角色 schema 5、不升级移动 App。
+- 当前服务端/Windows 版本为 2.1.33；移动 App 与最低兼容版本保持 2.1.28。安装和升级细节见 [INSTALL.md](INSTALL.md)。
+
+## v2.1.32 注册错误映射与纯 Docker 部署修复（历史）
 
 - 已占用的主账号或邮箱现在返回 HTTP 409；并发登记只把已识别的 Tenant 唯一键映射为冲突，未知唯一键不会误报为账号/邮箱冲突。
 - 纯 Docker 数据库和备份恢复命令显式传入 `ERP_ROLE_SCHEMA_VERSION=5`；Compose 已固定该版本。当前仍为角色 schema 5，不需要角色 schema 迁移。
@@ -17,7 +24,7 @@
 - PostgreSQL 使用官方入口启动后，`database/db-entrypoint.sh` 等待 TCP ready，并核验 `jh_erp_meta.role_schema_metadata` 是否等于 `ERP_ROLE_SCHEMA_VERSION=5`。本地 marker 只作为版本匹配时的快速路径；缺失或不匹配时会事务性重做授权并更新 metadata，成功后才写 marker。
 - DB healthcheck、app entrypoint 与 `/api/health` 共同检查角色 schema 版本；元数据不匹配时阻止 app 启动或报告 unhealthy。运行中的 app 不会因 DB 后续变为 unhealthy 而自动停止。
 - Compose 启动顺序为 db → provisioner 健康 → app；纯 Docker 必须遵循同样顺序。backup 容器持有备份/恢复所需 bootstrap 凭据，并可运行 `RESTORE_GRANTS_ONLY=1` 为指定目标库重做授权。
-- 当前服务端/Windows 版本为 2.1.32，角色 schema 版本仍为 5；移动 App 及最低兼容策略按对应 App 发布记录。升级细节见 INSTALL.md。
+- 当前服务端/Windows 版本为 2.1.33，角色 schema 版本仍为 5；移动 App 及最低兼容策略按对应 App 发布记录。升级细节见 INSTALL.md。
 
 ## v2.1.26 PDF 导出并发治理（服务端/电脑版 v2.1.26；移动端 App 保持已发布的 v2.1.25，本轮不构建或发布 App）
 

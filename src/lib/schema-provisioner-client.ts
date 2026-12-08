@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { TenantProvisionerUnavailableError } from './tenant-registration-errors';
 
 /**
  * v2.1.30：常驻 app 不再持有迁移账号口令。账套 schema 的创建、回滚、删除交给内部数据库结构服务（provisioner 容器）。
@@ -14,13 +15,25 @@ function token(): string {
 
 async function call(pathname: string, schemaName: string, timeoutMs: number): Promise<string | undefined> {
   const base = process.env.ERP_SCHEMA_PROVISIONER_URL!.trim().replace(/\/+$/, '');
-  const res = await fetch(`${base}${pathname}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-jh-provisioner-token': token() },
-    body: JSON.stringify({ schemaName }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${base}${pathname}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-jh-provisioner-token': token() },
+      body: JSON.stringify({ schemaName }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if ((err instanceof TypeError && err.message.toLowerCase() === 'fetch failed') ||
+      (err instanceof DOMException && ['AbortError', 'TimeoutError'].includes(err.name))) {
+      throw new TenantProvisionerUnavailableError(err);
+    }
+    throw err;
+  }
   const data = (await res.json().catch(() => ({}))) as { result?: string; error?: string };
+  if (res.status === 503) {
+    throw new TenantProvisionerUnavailableError(new Error(data.error || 'database structure service is not ready'));
+  }
   if (!res.ok) throw new Error(`数据库结构服务返回 ${res.status}${data.error ? `：${data.error}` : ''}`);
   return data.result;
 }

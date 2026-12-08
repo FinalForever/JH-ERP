@@ -94,9 +94,10 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     if (inviteId) await releaseInviteCode(inviteId).catch(() => {});
+    const status = publicTenantHttpStatus(err);
     return NextResponse.json(
       { error: publicTenantErrorMessage(err, '注册主账号失败') },
-      { status: publicTenantHttpStatus(err) }
+      { status, ...(status === 503 ? { headers: { 'Retry-After': '5' } } : {}) }
     );
   }
 }
