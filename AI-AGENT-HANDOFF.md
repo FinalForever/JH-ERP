@@ -1463,10 +1463,19 @@
 * 打印模板为每种 `PrintDocType` 补齐一份非默认 `THIRD` 模板；连续纸宽 241mm、高 93.1mm（11 英寸全幅 279.4mm 的三等分后按数据库一位小数记录）。API 为旧账套按 `(docType, paperType)` 补缺，不覆盖已有模板；手动 seed 在空白账套播种。实际打印 CSS / PDF / Windows 微米参数都需保持 241×93.1mm。
 * 编辑商品移除图片：必须先成功提交数据库更新，再在单个事务中扫描所有可见业务表；对 runtime 可写表按稳定顺序加 `SHARE` 锁，最终核对引用并在锁内删除。只读角色 metadata 表仍参与扫描但不加锁（仅 SELECT 的 runtime 角色无权持锁，且该表不存上传 URL）；runtime 不可写入的其他表也会扫描，正常应用请求无法并发新增引用。`public` 账套根目录上传会扫描所有租户 schema。商品主图/规格、独立订单附件、店铺 logo/印章和打印模板资产等真实引用会保护原图。销售/订单只从商品记录派生展示的图片不是独立引用。只有原文件确为本地上传孤儿时才删原文件及其变体缓存；可写表锁定失败、数据库查询失败或 URL/路径不能严格归入本地上传文件时均不删除。全表扫描在大规模生产数据下的锁等待/耗时尚未测量。
 
-### v2.1.28 本地最终验收（2026-12-08；GitHub 发布状态待下文补记）
+### v2.1.28 最终验收与发布（2026-12-08）
 
 * `npm run test:unit`（最终复核）：TypeScript 517 项中 515 通过、2 跳过、0 失败；跳过项是需要 `GEOLITE2_TEST_DB` 的可选 GeoLite2 数据测试，以及 `tests/v2.1.23-shared-rate-limit.test.ts` 中因未配置 `JH_TEST_DATABASE_URL` 而跳过的双连接池 PostgreSQL 并发测试。Node.js 单测 45/45；移动端回归 107/107；核心专项测试 18/18；根项目 TypeScript 检查通过。
 * 额外使用临时、合成数据 PostgreSQL 18.7 容器运行真实集成验收：fresh install 创建 v3 metadata 与 managed roles；runtime 角色的表 DML 权限可用，但不能创建 schema/database 或改 metadata；非 owner 且不属于 migrator 的 runtime 可锁定 DML 表，但无法锁定仅 SELECT 的 metadata；调用真实图片清理函数验证 public 本地引用与跨租户引用均保护源文件/变体缓存，引用移除后只删除确认的源文件及缓存，租户 schema 同样通过；Compose 等效 DB healthcheck 在 v3 匹配时健康、版本错配时失败关闭；只重启 DB 时 marker 与 metadata 匹配走快速路径；metadata 过期时重启会事务修复到 v3 且保留业务探针数据；`RESTORE_GRANTS_ONLY=1` 只为非默认 `PGDATABASE` 应用授权、不读备份也不覆盖数据。临时容器、网络、测试文件与数据已清理。此为隔离容器验收，不代替真实 NAS/生产环境升级或恢复演练。
 * `npm run build` 生产构建通过，独立服务器产物 `.next/standalone` 约 72 MB；移动 UI 构建通过，`mobile/www/erp` 约 2.3 MB（Vite 对非 module 的 `/erp-mobile-bridge.js` 给出一条非致命提示）。两者均为忽略目录，不纳入 Git。Docker Compose 配置验证通过：DB 镜像为 `postgres:18.7-alpine3.24`、无宿主机端口映射，并按 metadata 比对版本健康检查。`npm run lint` 通过，0 错误、2 条 `SettingsView.tsx` 内部页面 `window.location.assign()` 警告；相关 shell `bash -n` 和 `git diff --check` 通过。
 * 本机为 Linux，无 Xcode/Swift 与 Android SDK/Gradle，故未在本机生成原生 IPA/APK；桌面/移动可分发包应由 GitHub Actions 对应平台标签构建。未连接或部署真实 NAS/生产服务器；真实设备、生物识别硬件与 Windows Hello 尚未验收。
-* 验收报告置于仓库外 `测试报告-JH-ERP-v2.1.28.md`，不得纳入源码包或 Git。当前本地分支为 `feat/v2.1.28-role-schema-icons`；推送、PR、合并与三平台 GitHub Release 完成后，须在此段补记确切 PR/Release 链接及 Actions 运行结果。
+* 验收报告置于仓库外 `测试报告-JH-ERP-v2.1.28.md`；源码包独立交付且不含测试数据或报告。PR、合并、三平台 Release 与 Actions 的最终链接见本文末尾“GitHub 最终状态”。
+
+
+## v2.1.28 GitHub 最终状态（2026-12-08）
+
+* PR [#19](https://github.com/FinalForever/ERP/pull/19) 已按普通 merge-commit 流程合并至 `main`。代码提交 `f9de124098e1ccbc2304cd13cfc4f6ef8b9a72e6`，合并提交 `52ac70761cfb59c24c9ef72698ddc38993d561ae`；未绕过保护检查。
+* PR 构建检查全部成功： [Windows #47961830325](https://github.com/FinalForever/ERP/actions/runs/47961830325)、[iOS #47961830364](https://github.com/FinalForever/ERP/actions/runs/47961830364)、[Android #47961830447](https://github.com/FinalForever/ERP/actions/runs/47961830447)。
+* 三个平台发布标签均指向合并提交，标签 Actions 全部成功：[Android #47962994323](https://github.com/FinalForever/ERP/actions/runs/47962994323)、[iOS #47962994510](https://github.com/FinalForever/ERP/actions/runs/47962994510)、[Windows #47962995452](https://github.com/FinalForever/ERP/actions/runs/47962995452)。
+* GitHub Releases：[Android v2.1.28-1](https://github.com/FinalForever/ERP/releases/tag/android-v2.1.28-1)（签名 Release APK）、[iOS v2.1.28-1](https://github.com/FinalForever/ERP/releases/tag/ios-v2.1.28-1)（未签名 IPA）、[Windows Desktop v2.1.28-1](https://github.com/FinalForever/ERP/releases/tag/desktop-v2.1.28-1)（安装版与绿色免安装版）。
+* 源码包和验收报告均独立于 Git；报告不得放入源码包。源码包基于合并提交 `52ac70761cfb59c24c9ef72698ddc38993d561ae`，不含 `.git`、生成的测试数据或报告。未触碰生产/NAS。
