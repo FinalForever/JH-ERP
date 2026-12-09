@@ -1,12 +1,20 @@
 # 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
 
+## v2.1.53：1000 项、125 页长单图片导出提速
+
+- 长单导出改为逐页克隆并捕获，在同一离屏克隆布局中测量尺寸；捕获前及 Canvas 输出后都核对 2× 像素尺寸，完成后清理临时 DOM 与 Canvas。保持每段最多 6 页、页序、内容和浅灰分页虚线，不改 PDF/打印布局，不降采样。
+- 使用 Chromium 调用生产导出函数进行合成 A/B：125 页、1000 个唯一行标记；21 个连续 ZIP 分段，所有行按序且各出现一次，104 处分段内虚线均在预期页界。基线 55,784 ms，优化后 24,331 ms，节省 56.38%（约 2.29 倍）；两次 ZIP 均为 4,217,596 字节。输出保持 2×，完整六页段为 1588×13486，末尾五页段为 1588×11238。
+- 版本：服务端/Windows 与 iOS/Android App 均为 2.1.53；iOS Build 1，Android Build 1（默认 versionCode 2015301）；最低兼容 App 仍为 2.1.38。移动 App 直接复用共享图片导出函数，因此本次属于移动端功能变化。Role schema 仍为 6，无数据库迁移。
+- 自动化验收：根 TypeScript 单测 578 通过、2 项可选跳过；Node 单测 74/74；移动端回归 107/107；PNG 专项 9/9；根类型检查与移动 UI 类型检查/生产构建通过。Next.js 生产打包通过（27 个依赖追踪文件在本地临时依赖链接的输出根目录之外，未作为发布包）；lint 0 错误、2 条既有警告。设备恢复令牌测试的签名篡改样本同时修正为必定改变签名字节，生产逻辑未改。
+- 测试仅使用合成数据。未在真实 iOS/Android 设备测量长单内存峰值；原生包构建由 GitHub Actions 检查。本轮不部署生产环境、不访问生产数据。
+
 ## v2.1.52：多页销售单 PNG ZIP 传输上限提升
 
 - 修复网页/Windows PNG、ZIP 二进制通道 48 MiB 与 iOS/Android 原生文件传输 50 MiB 上限不一致的问题：这些通道统一为 64 MiB。旧版 Electron DataURL 兼容回退仍保留 24 MiB 限制，不影响当前 byte IPC 的 ZIP 路径。保留 2× PNG 清晰度、超过 6 页时每段最多 6 页的 ZIP 结构，不降采样；超限提示随配置动态显示。
-- 版本：服务端与 Windows 为 2.1.52；iOS/Android App 为 2.1.52 Build 1，Android 默认 versionCode 2015101；最低兼容 App 仍为 2.1.38。Role schema 仍为 6，无数据库迁移。
+- 版本：服务端与 Windows 为 2.1.52；iOS/Android App 为 2.1.52 Build 1，Android 默认 versionCode 2015201；最低兼容 App 仍为 2.1.38。Role schema 仍为 6，无数据库迁移。
 - 自动化验收：约 51 MiB 合成 ZIP 可成功生成（覆盖旧 48 MiB 阈值以上）；超过 64 MiB 的 ZIP 预估会在读取后续分段前拒绝。根 TypeScript 单测 576 通过、2 跳过，Node 70/70，移动端 107/107；严格类型检查、移动 UI 类型检查/构建、Next.js 生产构建均通过。lint 0 错误、2 条既有警告。
-- GitHub 发布：修复 PR [#30](https://github.com/FinalForever/ERP/pull/30) 已合并至 `main`，合并提交 `6b07a1e2e38c74af56d2bb212cd3a63915127d96`。统一 [v2.1.52 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.52) 收录 Android APK、iOS 未签名 IPA、Windows 安装版/免安装版、源码 ZIP、本报告与 [SHA256SUMS](https://github.com/FinalForever/ERP/releases/download/v2.1.52/SHA256SUMS.txt)；服务端与三端标签均指向该提交。
-- 平台 CI 与边界：Android、iOS、Windows 的 PR 检查及标签构建均成功（Windows GDI 打印与安装包构建通过）。Android 使用仓库固定签名密钥，可直接覆盖升级；iOS IPA 未签名，Windows 程序未做代码签名。移动端 Base64 整包传输的真机峰值内存尚未测量；本轮未部署生产环境。
+- GitHub 发布：修复 PR [#32](https://github.com/FinalForever/ERP/pull/32) 已合并至 `main`，合并提交 `13040f6c546ab3e63b4f388726b0170ff74deaf2`。统一 [v2.1.52 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.52) 收录 Android APK、iOS 未签名 IPA、Windows 安装版/免安装版、源码 ZIP、本报告与 [SHA256SUMS](https://github.com/FinalForever/ERP/releases/download/v2.1.52/SHA256SUMS.txt)；服务端与三端标签均指向该提交。
+- 平台 CI 与边界：Android、iOS、Windows 的 PR 检查及标签构建均成功（Windows GDI 打印与安装包构建通过）。Android 使用仓库固定签名密钥，可直接覆盖升级；iOS IPA 未签名，Windows 程序未做代码签名。移动端 Base64 分块传输的真机峰值内存尚未测量；本轮未部署生产环境。
 
 ## v2.1.50：1000 行清单 PNG 模糊与浏览器压力修复
 
