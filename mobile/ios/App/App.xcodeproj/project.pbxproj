@@ -312,10 +312,10 @@
 							"$(inherited)",
 							"@executable_path/Frameworks",
 						);
-							MARKETING_VERSION = 2.1.50;
+							MARKETING_VERSION = 2.1.51;
 							OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
-						PRODUCT_BUNDLE_IDENTIFIER = com.jherp.mobile;
-					PRODUCT_NAME = "$(TARGET_NAME)";
+							PRODUCT_BUNDLE_IDENTIFIER = com.jherp.mobile;
+						PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -334,10 +334,10 @@
 							"$(inherited)",
 							"@executable_path/Frameworks",
 						);
-							MARKETING_VERSION = 2.1.50;
+							MARKETING_VERSION = 2.1.51;
 							PRODUCT_BUNDLE_IDENTIFIER = com.jherp.mobile;
-					PRODUCT_NAME = "$(TARGET_NAME)";
-					SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+							PRODUCT_NAME = "$(TARGET_NAME)";
+							SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

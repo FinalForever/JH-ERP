@@ -74,7 +74,7 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "JHNative")
 public class JHNativePlugin extends Plugin {
 
-    private static final int MAX_FILE_BYTES = 50 * 1024 * 1024;
+    private static final int MAX_FILE_BYTES = 64 * 1024 * 1024;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     /** printHtml 的离屏 WebView 需在打印期间保持引用，避免被回收 */
@@ -912,7 +912,7 @@ public class JHNativePlugin extends Plugin {
             return null;
         }
         if (data.length > MAX_FILE_BYTES) {
-            resolveError(call, "文件过大（超过 50MB）");
+            resolveError(call, "文件过大（超过 64MB）");
             return null;
         }
         return data;

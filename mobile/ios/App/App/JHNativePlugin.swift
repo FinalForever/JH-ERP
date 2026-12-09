@@ -55,7 +55,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// 单个分享/打印文件上限（单据 PDF/PNG 通常远小于此值）
-    private static let maxFileBytes = 50 * 1024 * 1024
+    private static let maxFileBytes = 64 * 1024 * 1024
 
     // MARK: - 服务器地址
 
@@ -602,7 +602,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             return nil
         }
         guard data.count <= Self.maxFileBytes else {
-            call.resolve(["ok": false, "error": "文件过大（超过 50MB）"])
+            call.resolve(["ok": false, "error": "文件过大（超过 64MB）"])
             return nil
         }
         return data

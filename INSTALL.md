@@ -1,5 +1,12 @@
 # 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
 
+## v2.1.51：多页销售单 PNG ZIP 传输上限提升
+
+- 修复网页/Windows PNG、ZIP 二进制通道 48 MiB 与 iOS/Android 原生文件传输 50 MiB 上限不一致的问题：这些通道统一为 64 MiB。旧版 Electron DataURL 兼容回退仍保留 24 MiB 限制，不影响当前 byte IPC 的 ZIP 路径。保留 2× PNG 清晰度、超过 6 页时每段最多 6 页的 ZIP 结构，不降采样；超限提示随配置动态显示。
+- 版本：服务端与 Windows 为 2.1.51；iOS/Android App 为 2.1.51 Build 1，Android 默认 versionCode 2015101；最低兼容 App 仍为 2.1.38。Role schema 仍为 6，无数据库迁移。
+- 自动化验收：约 51 MiB 合成 ZIP 可成功生成（覆盖旧 48 MiB 阈值以上）；超过 64 MiB 的 ZIP 预估会在读取后续分段前拒绝。根 TypeScript 单测 576 通过、2 跳过，Node 70/70，移动端 107/107；严格类型检查、移动 UI 类型检查/构建、Next.js 生产构建均通过。lint 0 错误、2 条既有警告。
+- 边界：本地没有 Xcode / Android SDK，平台原生编译需由 GitHub Actions 验证；移动端 Base64 整包传输会增加峰值内存，尚未完成真机内存压力测试。GitHub 发布后续补记；本轮未部署生产环境。
+
 ## v2.1.50：1000 行清单 PNG 模糊与浏览器压力修复
 
 - 根因：`html-to-image` 1.11.13 的 Canvas 单边上限为 16384px；极长单张图片会被按比例缩小，导致字迹模糊。现在逐页捕获克隆画布并流式编码，保持 2 倍输出分辨率；不再把整本单据塞进一个超高 Canvas。

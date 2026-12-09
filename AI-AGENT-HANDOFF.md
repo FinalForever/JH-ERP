@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.50）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.51）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1591,3 +1591,10 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **GitHub 发布**：PR [#27](https://github.com/FinalForever/ERP/pull/27) 已合并到 `main`，合并提交为 `bf5b5e3629cd36c9fad403c1564eefd818155e84`；`v2.1.50`、`desktop-v2.1.50-1`、`ios-v2.1.50-1`、`android-v2.1.50-1` 均指向该提交。服务端 [Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.50) 已附源码 ZIP；[Android](https://github.com/FinalForever/ERP/releases/tag/android-v2.1.50-1)、[iOS](https://github.com/FinalForever/ERP/releases/tag/ios-v2.1.50-1) 与 [Windows](https://github.com/FinalForever/ERP/releases/tag/desktop-v2.1.50-1) 客户端 Releases 均已附相应构建资产。
 * **Actions 结果**：PR #27 的 Android、Windows 原生打印与 iOS 构建检查均成功；Android 手动 tag run `48289592419` 与 Windows 手动 tag run `48289616865` 成功并生成发布包。iOS IPA 来自成功的 PR run `48287332053`；其 Git tree `c642676773b82f4198350017fe0bb25101e0b0c7` 与 iOS 标签源码树完全一致。后续仅为添加手动触发入口创建的 PR #28，其检查在 macOS runner 分配前取消；该 PR 已关闭，不影响发布。
 * **发布与验收边界**：仅发布到 GitHub，未部署生产环境。详细 Markdown 报告、合成数据、Chromium 导出 ZIP 与原始用户图片均保存在仓库外，不提交 GitHub 或纳入源码 ZIP。移动端 Base64 桥接接近上限时的真机峰值内存剖析仍未覆盖。
+
+## v2.1.51 多页销售单 PNG ZIP 传输上限提升（2026-12-09）
+
+* **问题与修复**：部分多页销售单生成约 48.8–50.4 MB 的 ZIP 后超过旧 48 MiB 限制。网页 PNG/ZIP 生成与 Windows Electron、iOS、Android 的二进制单文件传输上限统一为 64 MiB；旧版 Electron DataURL 兼容回退仍保留 24 MiB 限制，不影响当前 byte IPC 的 ZIP 路径。保留 2× PNG、每段最多 6 页及原分页/清晰度，不降采样；超限文案动态读取当前上限。
+* **版本轨道**：服务端/Windows 与 iOS/Android App 均为 2.1.51；iOS Build 1，Android 默认 versionCode 2015101；最低兼容 App 保持 2.1.38。角色 schema 6，无数据库迁移。
+* **自动化验收**：TypeScript 单测 578 项（576 通过、2 项可选跳过），Node 单测 70/70，移动端回归 107/107；严格类型检查、移动 UI 类型检查与构建、Next.js 生产构建、`node --check desktop/main.js`、`git diff --check` 均通过。新增约 51 MiB ZIP 合成回归成功；超过 64 MiB 的预估提前拒绝。lint 0 错误、2 条既有 `SettingsView.tsx` 警告。
+* **未验证边界**：当前本地环境无 Xcode 与 Android SDK，原生编译待 GitHub Actions；未在真实手机测量 Base64 整包传输时的峰值内存，较大 ZIP 会增加移动端瞬时内存占用。无生产部署、数据库迁移或生产数据访问。最终 GitHub PR / Release 状态待发布后补记。
