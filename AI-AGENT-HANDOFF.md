@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.38）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.50）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1570,3 +1570,22 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **移动端与兼容**：移动恢复 UI 有功能变化，移动 App v2.1.38 Build 1；最低兼容版本提高至 2.1.38，旧 App 无该流程，正式部署须先升级 App。iOS/Android 标识、桥接版号与原生包元数据同步；服务端/Windows v2.1.38。预期标签：`v2.1.38`、`desktop-v2.1.38-1`、`ios-v2.1.38-1`、`android-v2.1.38-1`。
 * **自动化验收**：TypeScript 单测 566 通过、2 跳过；Node 测试 70/70；移动端回归 107/107；严格 typecheck 通过；lint 0 错误、2 条既有警告；移动 UI 构建通过。
 * **发布边界**：角色 schema 6、无数据库迁移。GitHub 标签触发的 iOS 产物为未签名 IPA；本轮未在 ARM64 测试机、真实手机、PostgreSQL 并发或生产环境实测，标签发布不代表生产部署。
+
+## v2.1.39 多页 PNG 分享导出修复（2026-12-09）
+
+* **问题与修复**：`src/lib/share-image.ts` 不再把 html-to-image 捕获的克隆根节点移到 `left: -100000px`；只将捕获容器移出屏幕，克隆根节点保持正常布局，防止 SVG 截图范围错位而导出空白图。导出克隆清除页面间距，仅插入浅灰细虚线分隔。
+* **预览与移动分享**：`PrintRenderer` 图片预览使用浅灰底和约 6px 页间距。移动端 `renderDocumentImage` 保留预览间距；分享动作调用独立的 `renderDocumentExportImage` 重新生成无间距、带浅虚线的 PNG。PDF 和打印布局保持原样。
+* **版本与兼容**：服务端/Windows 2.1.39；因移动分享流程改变，iOS/Android App 升至 2.1.39 Build 1（Android 默认 versionCode 2013901）；`MOBILE_APP_MIN_VERSION` 保持 2.1.38。角色 schema 6，无数据库迁移。
+* **自动化验收**：根 TypeScript 单测 566 通过、2 跳过；Node 单测 70/70；移动回归 107/107；严格类型检查、移动 UI 构建及 Next.js 根构建通过；lint 0 错误、2 条既有警告。构建有经典 `<script>` 未打包提示，不影响成功。
+* **验收边界**：未做浏览器像素级 PNG 实测、iOS/Xcode 或 Android 原生包/真机验证；未部署生产。详见本版本验收报告。
+
+
+## v2.1.50 1000 行清单 PNG 清晰度与长单资源修复（2026-12-09）
+
+* **根因**：`html-to-image` 1.11.13 的 `checkCanvasDimensions()` 对宽/高超过 16384 px 的 Canvas 按比例缩小；单张长图超过该值后，最终像素密度下降。保留 v2.1.39 克隆节点捕获与导出专用页间浅灰虚线，并继续隔离 PDF/打印布局。
+* **渲染路径**：`src/lib/share-image.ts` 按每段最多 6 页逐页克隆与捕获，Canvas 完成一页读行后释放；`src/lib/png-stream.ts` 分批读取约 1 MiB scanline 并流式压缩 PNG。超过 6 页使用页码分段 PNG ZIP；短单仍为单张 PNG。移动预览仅捕获前 6 页。ZIP 体积在逐段处理前预估并在达到 48 MiB 安全上限时提前停止，避免额外读取后续段；将最终 ZIP 交给 Blob 前不再复制整份压缩结果。
+* **平台桥接**：Windows 新增 PNG/ZIP 二进制 IPC，签名与 48 MiB 上限校验；移动端沿系统文件分享面板发送 ZIP，原生层文件上限 50 MiB。移动端当前经 Base64 桥接，接近上限时仍会增加字符串内存占用；未完成真机峰值内存剖析。
+* **1000 行浏览器专项**：仅用合成记录构造 40 页/1000 行，在 Headless Chromium 中完成 PNG ZIP 导出；7 个 PNG 段依次覆盖 1–6、7–12、13–18、19–24、25–30、31–36、37–40 页，ZIP 4,634,794 字节。全单张 2× 画布预期高度 89,918 px，分段高度为 13,486 px（末段 8,990 px），均低于旧 16,384 px 限制；页眉 40/40、行标记 1000/1000 顺序及颜色检查通过，检测到 1756 个页间灰色虚线像素，所有 PNG 可解码且尺寸正确，Chromium 上传 ZIP 字节数与 Blob 一致。完整 JSON 证据在仓库外验收目录。
+* **版本轨道**：服务端/Windows 2.1.50；因移动分享行为变化，iOS/Android App 2.1.50 Build 1；最低兼容版本 2.1.38，Android 默认 versionCode 2015001；无数据库迁移，角色 schema 仍为 6。移动、Xcode、Android 原生构建由 GitHub Actions 验证，本机无对应原生 SDK。
+* **本地最终验收**：根 TypeScript 单测 575 通过、2 跳过，Node 单测 70/70，移动回归 107/107；根严格类型检查、Next.js 构建、移动 UI 类型检查与构建、Electron/Chromium 脚本语法、`git diff --check` 均通过。lint 0 错误、2 条既有 `SettingsView.tsx` 警告。完整日志与 Chromium ZIP/JSON 证据保存在仓库外证据目录。
+* **发布与验收边界**：GitHub PR/Actions 与版本标签待本轮后续完成；iOS/Android 原生构建须由 Actions 验证。未部署生产环境；详细报告、合成数据与原始用户图片不得提交 GitHub 或纳入源码 ZIP。

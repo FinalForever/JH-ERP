@@ -3,9 +3,9 @@ import { PrintRenderer } from '../../../../src/components/print/PrintRenderer.ts
 import type { PrintTemplateRecord } from '../../../../src/lib/print-template.ts';
 import type { SalesOrderRow } from '../../../../src/lib/types.ts';
 import { useApp } from '../lib/app-context.tsx';
-import { buildRenderContext, docLabel, loadTemplates, renderDocumentImage, renderServerPdf, type DocKind } from '../lib/documents.ts';
+import { buildRenderContext, docLabel, loadTemplates, renderDocumentImage, renderServerPdf, shareDocumentImage, type DocKind } from '../lib/documents.ts';
 import { describeError } from '../lib/api.ts';
-import { describeMobileResult, printPdfBlob, sharePdfBlob, shareImageDataUrl } from '../lib/bridge.ts';
+import { describeMobileResult, printPdfBlob, sharePdfBlob } from '../lib/bridge.ts';
 import { orderTextSummary, shareText } from '../lib/order-summary.ts';
 import { renderPdfPreview } from '../lib/pdf-preview.ts';
 import { Icon } from './Icon.tsx';
@@ -21,6 +21,7 @@ interface PreviewState {
   /** 预览图（图片页签为 PNG 本身；PDF 页签为 PDF 逐页渲染图） */
   pages?: string[];
   totalPages?: number;
+  previewPageCount?: number;
   dataUrl?: string;
   pdf?: Blob;
   /** PDF 已生成但 pdf.js 渲染失败时，仍可分享，只是无法预览 */
@@ -30,7 +31,7 @@ interface PreviewState {
 /**
  * 单据底部操作：「打印」（AirPrint）+「分享」。
  * 分享面板：单据（文字）/ 图片 / PDF 三个页签，显示当前模板并可更换，先预览后分享；点预览可全屏捏合放大。
- * 离屏渲染与电脑版相同的打印模板，图片与 PDF 预览即为实际分享的文件。
+ * 离屏渲染与电脑版相同的打印模板；图片预览保留浅灰页间留缝，实际分享时重生成仅带浅虚线的 PNG；PDF 预览使用服务器生成的同一份文件。
  */
 export function DocumentActions({ order, kind, customerDebt, canPrint = true, canPdf = true, onPrinted, autoPrint = false }: {
   order: SalesOrderRow;
@@ -92,8 +93,11 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
         const element = shareRef.current;
         if (!element) throw new Error('模板尚未就绪');
         if (which === 'image') {
-          const dataUrl = await renderDocumentImage(element);
-          setPreviews((prev) => ({ ...prev, [key]: { status: 'ready', dataUrl, pages: [dataUrl] } }));
+          const rendered = await renderDocumentImage(element);
+          setPreviews((prev) => ({ ...prev, [key]: {
+            status: 'ready', dataUrl: rendered.dataUrl, pages: [rendered.dataUrl],
+            totalPages: rendered.totalPages, previewPageCount: rendered.previewPageCount,
+          } }));
         } else {
           const pdf = await renderServerPdf(api, element, target, `${baseName}.pdf`);
           setPreviews((prev) => ({ ...prev, [key]: { status: 'loading', pdf } }));
@@ -160,11 +164,14 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
         return;
       }
       if (!preview || preview.status !== 'ready') { toast('预览生成中，请稍候'); return; }
-      const result = tab === 'image' && preview.dataUrl
-        ? describeMobileResult(await shareImageDataUrl(preview.dataUrl, `${baseName}.png`), '已分享图片', '分享图片失败')
-        : tab === 'pdf' && preview.pdf
-          ? describeMobileResult(await sharePdfBlob(preview.pdf, `${baseName}.pdf`), '已分享 PDF', '分享 PDF 失败')
-          : null;
+      let result = null;
+      if (tab === 'image' && preview.dataUrl) {
+        const element = shareRef.current;
+        if (!element) throw new Error('模板尚未就绪');
+        result = await shareDocumentImage(element, `${baseName}.png`);
+      } else if (tab === 'pdf' && preview.pdf) {
+        result = describeMobileResult(await sharePdfBlob(preview.pdf, `${baseName}.pdf`), '已分享 PDF', '分享 PDF 失败');
+      }
       if (result && (result.saved || (!result.cancelled && result.message))) toast(result.message);
     } catch (error) {
       toast(describeError(error, '分享失败'));
@@ -224,10 +231,13 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
                   <div className="share-preview-msg">PDF 已生成，可直接分享。<br /><span className="sub">{preview.previewError || '暂无法预览'}</span></div>
                 )}
               </div>
-              {tab === 'pdf' && preview?.totalPages && preview.totalPages > (preview.pages?.length || 0) ? (
-                <div className="sub center" style={{ marginTop: 6 }}>共 {preview.totalPages} 页，预览前 {preview.pages?.length} 页</div>
-              ) : tab === 'pdf' && preview?.totalPages ? (
-                <div className="sub center" style={{ marginTop: 6 }}>共 {preview.totalPages} 页</div>
+              {preview?.totalPages ? (
+                <div className="sub center" style={{ marginTop: 6 }}>
+                  共 {preview.totalPages} 页
+                  {preview.totalPages > (preview.previewPageCount || preview.pages?.length || 0)
+                    ? `，预览前 ${preview.previewPageCount || preview.pages?.length} 页${tab === 'image' ? '；分享时将生成每段最多6页的 PNG ZIP' : ''}`
+                    : ''}
+                </div>
               ) : null}
               <div className="sub center" style={{ marginTop: 6 }}>点「分享」打开系统分享面板，可发送给微信好友、存储到文件或相册</div>
             </>

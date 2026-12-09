@@ -91,14 +91,17 @@ test('分享文字：优先系统分享，取消不提示；不支持时复制�
 
 test('分享面板：单据/图片/PDF 页签、当前模版与更换模板、点击可放大、分享按钮调用原生分享；打印仍可用', () => {
   const src = read('../app/src/components/DocumentActions.tsx');
+  const docs = read('../app/src/lib/documents.ts');
   for (const text of ["label: '单据'", "label: '图片'", "label: 'PDF'", '当前模版：', '更换模板', '点击可放大', 'title="分享"']) assert.ok(src.includes(text), text);
-  assert.match(src, /shareImageDataUrl\(preview\.dataUrl/);
+  assert.match(src, /shareDocumentImage\(element, `\$\{baseName\}\.png`\)/);
+  assert.match(docs, /renderDocumentExportImage\(element: HTMLElement, filename: string\)[\s\S]*?renderElementToImageExportFile\(element, filename\)/);
+  assert.match(docs, /shareFileBlob\(file\.blob, file\.filename, file\.mimeType\)/);
   assert.match(src, /sharePdfBlob\(preview\.pdf/);
   assert.match(src, /renderPdfPreview\(pdf/);
   assert.match(src, /printPdfBlob\(pdf/);
   assert.match(src, /loadTemplates\(api, kind\)/);
-  // 图片预览与分享为同一张 PNG；PDF 预览为同一份服务器 PDF
-  assert.match(src, /dataUrl, pages: \[dataUrl\]/);
+  // 图片预览只展示有限页数；分享时重生成 PNG 或分段 ZIP，PDF 预览为同一份服务器 PDF
+  assert.match(src, /dataUrl: rendered\.dataUrl, pages: \[rendered\.dataUrl\]/);
   const zoom = read('../app/src/components/ZoomViewer.tsx');
   assert.match(zoom, /touchmove/);
   assert.match(zoom, /createPortal/);

@@ -13,7 +13,15 @@ import {
   withExactPaperSize,
 } from '@/lib/print-template';
 import { PrintRenderer } from '@/components/print/PrintRenderer';
-import { copyElementPngToClipboard, renderElementToHdPngDataUrl, saveElementPngToFile } from '@/lib/share-image';
+import {
+  copyElementPngToClipboard,
+  LEGACY_DESKTOP_PNG_BYTES,
+  pngBlobToDataUrl,
+  renderElementToImageExportFile,
+  renderElementToHdPngBytes,
+  renderElementToHdPngDataUrl,
+  saveImageExportBlobToFile,
+} from '@/lib/share-image';
 import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
@@ -61,6 +69,9 @@ interface DesktopBridge {
   printNative?: NativePrintBridge['printNative'];
   getPrintOptions?: () => Promise<{ ok: boolean; printOptions?: { engine?: DesktopPrintEngine }; nativeAvailable?: boolean }>;
   exportPdf?: (payload: { html: string; styleCss: string; filename: string; widthMm: number; heightMm: number }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
+  copyImagePngBytes?: (bytes: Uint8Array) => Promise<{ ok: boolean; error?: string | null }>;
+  saveImagePngBytes?: (payload: { bytes: Uint8Array; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
+  saveImageZipBytes?: (payload: { bytes: Uint8Array; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
   copyImagePng?: (dataUrl: string) => Promise<{ ok: boolean; error?: string | null }>;
   saveImagePng?: (payload: { dataUrl: string; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
 }
@@ -440,9 +451,10 @@ export function PrintOrderModal({
     setTip('');
     try {
       await waitForPrintRenderReady(targetNode);
-      if (isElectron && desktopBridge?.copyImagePng) {
-        const dataUrl = await renderElementToHdPngDataUrl(targetNode);
-        const res = await desktopBridge.copyImagePng(dataUrl);
+      if (isElectron && (desktopBridge?.copyImagePngBytes || desktopBridge?.copyImagePng)) {
+        const res = desktopBridge.copyImagePngBytes
+          ? await desktopBridge.copyImagePngBytes(await renderElementToHdPngBytes(targetNode))
+          : await desktopBridge.copyImagePng!(await renderElementToHdPngDataUrl(targetNode, LEGACY_DESKTOP_PNG_BYTES));
         if (res.ok) {
           setTip('已复制高清图片到剪贴板，可直接 Ctrl+V 粘贴到微信或任意聊天窗口！');
         } else {
@@ -468,19 +480,29 @@ export function PrintOrderModal({
     const filename = `${docLabel}_${order.orderNo}_${order.customerName}.png`;
     try {
       await waitForPrintRenderReady(targetNode);
-      if (isElectron && desktopBridge?.saveImagePng) {
-        const dataUrl = await renderElementToHdPngDataUrl(targetNode);
-        const res = await desktopBridge.saveImagePng({ dataUrl, filename });
+      const file = await renderElementToImageExportFile(targetNode, filename);
+      if (isElectron && file.format === 'zip' && desktopBridge?.saveImageZipBytes) {
+        const res = await desktopBridge.saveImageZipBytes({ bytes: new Uint8Array(await file.blob.arrayBuffer()), filename: file.filename });
         if (res.ok) {
-          setTip(`已成功导出图片：${filename}`);
+          setTip(`已导出分段 PNG ZIP：${file.filename}（${file.pageCount} 页，每段最多6页）`);
         } else if (res.error && res.error !== 'cancelled') {
           setTip(`导出图片失败：${res.error}`);
         }
         return;
       }
-      const res = await saveElementPngToFile(targetNode, filename);
+      if (isElectron && file.format === 'png' && (desktopBridge?.saveImagePngBytes || desktopBridge?.saveImagePng)) {
+        const res = desktopBridge.saveImagePngBytes
+          ? await desktopBridge.saveImagePngBytes({ bytes: new Uint8Array(await file.blob.arrayBuffer()), filename: file.filename })
+          : await desktopBridge.saveImagePng!({ dataUrl: await pngBlobToDataUrl(file.blob, LEGACY_DESKTOP_PNG_BYTES), filename: file.filename });
+        if (res.ok) setTip(`已成功导出图片：${file.filename}`);
+        else if (res.error && res.error !== 'cancelled') setTip(`导出图片失败：${res.error}`);
+        return;
+      }
+      const res = await saveImageExportBlobToFile(file.blob, file.filename, file.mimeType);
       if (res.saved) {
-        setTip(`已成功导出图片：${filename}`);
+        setTip(file.format === 'zip'
+          ? `已导出分段 PNG ZIP：${file.filename}（${file.pageCount} 页，每段最多6页）`
+          : `已成功导出图片：${file.filename}`);
       }
     } catch (err) {
       setTip(err instanceof Error ? err.message : '导出图片失败，请重试');

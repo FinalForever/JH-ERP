@@ -74,6 +74,17 @@ export async function shareImageDataUrl(dataUrl: string, filename: string): Prom
   return native.shareImage({ dataUrl, filename: name, title: name });
 }
 
+export async function shareFileBlob(blob: Blob, filename: string, mimeType: string): Promise<MobileResult> {
+  const native = bridge();
+  const extension = mimeType === 'application/zip' ? 'zip' : 'bin';
+  const name = safeMobileFilename(filename, extension);
+  if (!native) {
+    downloadInBrowser(blob, name);
+    return { ok: true };
+  }
+  return native.shareFile({ base64: await blobToBase64(blob), filename: name, mimeType, title: name });
+}
+
 export async function printPdfBlob(blob: Blob, jobName: string): Promise<MobileResult> {
   const native = bridge();
   if (!native) {
