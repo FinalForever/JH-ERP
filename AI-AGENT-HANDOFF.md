@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.51）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.52）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -107,7 +107,7 @@
 | `启动嘉恒进销存-Windows客户端.bat` | 免编译 Windows 快捷启动器（纯 CRLF），调用本机 Edge/Chrome `--app` 模式无地址栏运行系统。 | 
 | `README.md` / `INSTALL.md` / `AI-AGENT-HANDOFF.md` | 项目概览、通用 Docker & Docker Compose 全参数部署指南、本 AI 交接文档。 | 
 
-### 5.2 加密备份容器与 Windows Electron 桌面端（11 个）
+### 5.2 加密备份容器与 Windows Electron 桌面端（12 个）
 
 | 文件路径 | 具体作用与开发细节 | 
 | ----- | ----- | 
@@ -116,11 +116,12 @@
 | `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 | 
 | `backup/rclone.conf.example` | S3/WebDAV 云端异地备份配置示例（首次部署复制为 `rclone.conf` 占位即可）。 | 
 | `desktop/package.json` | Electron 33 应用配置（`appId: com.jherp.desktop`，`productName: 嘉恒进销存`，`signAndEditExecutable: false` 绕过非管理员软链权限错误，分别输出 NSIS 安装包与 Portable 免安装版）。 | 
-| `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制 PNG (`copy-image-png`)、原生目录选择保存 PNG (`save-image-png`)。 | 
+| `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制/目录保存 PNG；另提供 ZIP 临时文件会话，按序校验 4 MiB IPC 块、总量上限 1 GiB，失败/超时后清理。 |
+| `desktop/zip-transfer.js` | Electron ZIP 前端分块助手：默认每块 4 MiB，顺序执行 begin/append/finish，任一块或完成失败时调用 abort。 |
 | `desktop/trusted-sender.js` | Electron sender 来源校验：使用 `fileURLToPath()` 正确解析 Windows 盘符 URL，按平台路径规则比对唯一配置文件，并仅允许主框架调用 IPC。 | 
 | `desktop/navigation.js` | Electron 服务器导航超时保护：远端页面加载超过指定时间时停止导航并回到本地配置页；调用方可标记旧导航无效，避免过期计时器覆盖当前页面。 | 
 | `desktop/printer-profiles.js` | Electron 本机打印机分配配置白名单、旧数据归一化与打印机名称校验；配置仅写入本机 `electron-store`，不会同步到租户服务器。 | 
-| `desktop/preload.js` | 安全上下文隔离桥接，向渲染进程暴露 `window.erpDesktop`（`getServerUrl`、`saveServerUrl`、`getPrinters`、`printHtml`、`exportPdf`、`copyImagePng`、`saveImagePng`）。 | 
+| `desktop/preload.js` | 安全上下文隔离桥接，向渲染进程暴露 `window.erpDesktop`；除打印、PDF 和 PNG API 外，提供 `copyImagePngBytes`、`saveImagePngBytes`、`saveImageZipBytes` 与 `saveImageZipBytesChunked`。 |
 | `desktop/setup.html` | 首次启动或切换服务器地址的引导配置页；使用通用服务器访问地址文案，并提供受信任 IPC 的“退出客户端”按钮。 | 
 | `desktop/打包Windows安装包.bat` | 纯 ASCII + CRLF 的 Windows 一键打包脚本（自动配置 npmmirror 镜像加速打包）。 | 
 
@@ -159,7 +160,9 @@
 | `src/lib/product-stock-validation.ts` / `src/lib/sales-variant-picker.ts` | 共用负库存策略、显式库存参数有限数值归一化，以及销售多规格选项上下键边界移动。 | 
 | `src/lib/workspace-tabs.ts` | 子标签去重与来源排序：已有子标签重开时移到来源后，首页保持固定在首位。 | 
 | `src/lib/export-pdf.ts` | 调用 `POST /api/export/pdf` 获取服务端 Chromium 生成的真实矢量 PDF，并在现代浏览器中拉起 `showSaveFilePicker` 目录选择保存（不支持时自动回退下载）。 | 
-| `src/lib/share-image.ts` | 2 倍高清白底 PNG 渲染：`copyElementPngToClipboard()`（直接写入系统剪贴板 Ctrl+V 粘贴微信）与 `saveElementPngToFile()`（支持 `showSaveFilePicker` 选目录保存 PNG）。 | 
+| `src/lib/share-image.ts` | 2 倍高清白底 PNG/ZIP 导出：多页文档按页码每段最多 6 页；图片克隆捕获时用 `display:none!important` 隔离非目标页，恢复原显示状态，并仅给导出图加分页虚线；支持剪贴板复制与目录保存。 |
+| `src/lib/png-stream.ts` | 将多段同宽 RGBA 图像编码为单张 PNG；按约 1 MiB 有界 scanline 批次压缩，避免构造随总页数增长的超高 Canvas，并在完成或失败时释放分段资源。 |
+| `src/lib/mobile-bridge.ts` | 移动端原生桥接与分享；ZIP 超过旧 64 MiB 整包桥接时按 1 MiB Base64 块顺序传输，native 会话总量上限 1 GiB，追加/完成失败会取消临时会话；保留旧客户端兼容提示。 |
 | `src/lib/types.ts` | 全站共享 TypeScript 类型（`CurrentUser`、`SystemSettings`、`ProductItem`、`CustomerItem`、`SalesOrderRow`、`ProductFieldConfig`）及金额格式化 `fmtMoney()`、中文大写金额 `toChineseMoney()`。 | 
 
 ### 5.5 路由中间件与前端入口页面 `src/app/`（5 个）
@@ -1604,3 +1607,13 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **PR 与合并提交**：修复 PR [#30](https://github.com/FinalForever/ERP/pull/30) 已合并至 `main`，合并提交 `6b07a1e2e38c74af56d2bb212cd3a63915127d96`。标签 `v2.1.51`、`desktop-v2.1.51-1`、`ios-v2.1.51-1`、`android-v2.1.51-1` 均指向该提交。
 * **Actions 结果**：PR 的 [Android](https://github.com/FinalForever/ERP/actions/runs/48303297536)、[iOS](https://github.com/FinalForever/ERP/actions/runs/48303297505)、[Windows GDI 打印检查](https://github.com/FinalForever/ERP/actions/runs/48303297472) 均通过；标签构建的 [Android APK](https://github.com/FinalForever/ERP/actions/runs/48305289576)、[iOS IPA](https://github.com/FinalForever/ERP/actions/runs/48305559126)、[Windows 安装包与 GDI 打印](https://github.com/FinalForever/ERP/actions/runs/48305555510) 均通过。
 * **统一 Release**：[JH-ERP v2.1.51](https://github.com/FinalForever/ERP/releases/tag/v2.1.51) 集中提供 Android APK、iOS 未签名 IPA、Windows Setup/Portable、源码 ZIP、Markdown 验收报告和 [SHA256SUMS](https://github.com/FinalForever/ERP/releases/download/v2.1.51/SHA256SUMS.txt)。各平台独立 Release 页面已删除，版本标签保留。
+
+## v2.1.52 多页销售单 PNG ZIP 分块传输与重复页修复（2026-12-09）
+
+* **ZIP 大小与清晰度**：移除多页 ZIP 的 64 MiB 整包限制，继续使用 `pixelRatio: 2`，每个 PNG 条目最多 6 页。Electron 桌面端经 `desktop/zip-transfer.js` 顺序传输 4 MiB IPC 块；iOS/Android 经原生临时会话传输 1 MiB Base64 块；原生临时会话总量上限为 1 GiB。分块写入/完成失败会 abort/cancel 清理；旧移动桥仍兼容不超过 64 MiB 的整包，更大 ZIP 会提示升级。
+* **重复页与虚线根因**：打印样式 `.erp-print-sheet { display: block !important }` 覆盖普通内联 `display: none`，使导出捕获非目标页仍显示。改用 `display: none !important` 隔离非目标页，捕获后恢复原始内联状态；分页虚线只添加到导出克隆，不影响打印/PDF。
+* **页序与 2× 图像验收**：14 页 Chromium `PrintRenderer` 合成销售单含 84 条唯一行号，ZIP 段页码为 `01–06 / 07–12 / 13–14`，行号 `1–36 / 37–72 / 73–84`，无重无漏。图片为 `1822×6346 / 1822×6346 / 1822×2114`；分页虚线簇数为 `5 / 5 / 1`。
+* **大 ZIP 分块回环边界**：另将 69.492 MiB、72,867,596 字节的高熵合成 PNG ZIP 交给生产 `desktop/zip-transfer.js` 助手，经过进程内 mock 原生会话 18 块传输（单块不超过 4 MiB），重组字节及 SHA-256 与源一致；解压后条目顺序、两段全部像素 SHA-256 和 12 个页码标记均通过。这个 mock 不是 Electron 原生运行时或用户生产销售单据实测；14 页 Chromium 夹具和大 ZIP 是两项独立合成验收。证据 JSON：`JH-ERP-v2.1.52-evidence/large-zip-transfer-check-v2.1.52.json`。
+* **自动化验收**：TypeScript 580 项（578 通过、2 项可选跳过）；Node.js 74/74；移动端 107/107；根及移动 UI 类型检查、移动 UI 构建、Next.js/Prisma 构建、JavaScript 语法与 `git diff --check` 均通过；lint 0 错误、2 条既有警告。
+* **PR、标签与平台构建**：PR [#32](https://github.com/FinalForever/ERP/pull/32) 已合并至 `main`，合并提交 `13040f6c546ab3e63b4f388726b0170ff74deaf2`。`v2.1.52`、`desktop-v2.1.52-1`、`ios-v2.1.52-1`、`android-v2.1.52-1` 均指向该提交。Android [标签构建](https://github.com/FinalForever/ERP/actions/runs/48325966139)、iOS [标签构建](https://github.com/FinalForever/ERP/actions/runs/48325959017)、Windows [标签构建](https://github.com/FinalForever/ERP/actions/runs/48325953639) 均成功；用户要求的 iOS PR 第三次重跑 [48316824354](https://github.com/FinalForever/ERP/actions/runs/48316824354) 也成功。
+* **统一 Release 与部署边界**：[JH-ERP v2.1.52 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.52) 集中提供 Android APK、iOS 未签名 IPA、Windows Setup/Portable、源码 ZIP、Markdown 验收报告及 `SHA256SUMS.txt`；平台独立 Release 页面已删除，标签保留。无数据库迁移，未访问生产数据，未部署生产环境。Windows 程序未代码签名。
