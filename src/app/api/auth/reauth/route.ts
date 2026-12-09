@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import {
+  clearElevatedCookie,
+  ELEVATED_REAUTH_TTL_SECONDS,
+  MOBILE_ELEVATED_REAUTH_TTL_SECONDS,
   getClientIp,
   requireAdmin,
   setElevatedCookie,
@@ -14,7 +17,7 @@ import { isDecryptionErrorValue } from '@/lib/crypto-field';
 import { isTrustedMobileRequest } from '@/lib/mobile-client';
 
 /**
- * 查询当前管理员是否已完成敏感权限区二次身份验证（15 分钟内有效）以及是否开启了 2FA
+ * 查询当前管理员是否已完成敏感权限区二次身份验证（最多 60 秒无活动）以及是否开启了 2FA
  */
 export async function GET() {
   const auth = await requireAdmin();
@@ -39,7 +42,7 @@ export async function GET() {
 }
 
 /**
- * 校验当前管理员登录密码 + 2FA 动态口令（若已开启），签发 15 分钟有效的二次验证 HttpOnly Cookie
+ * 校验当前管理员登录密码 + 2FA 动态口令（若已开启），签发 60 秒有效的二次验证 HttpOnly Cookie
  */
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
@@ -81,11 +84,13 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const mobile = isTrustedMobileRequest(req.headers);
+  const ttlSeconds = mobile ? MOBILE_ELEVATED_REAUTH_TTL_SECONDS : ELEVATED_REAUTH_TTL_SECONDS;
   const token = await signElevatedToken({
     userId: auth.user.userId,
     tenantSchema: auth.user.tenantSchema || 'public',
     sessionVersion: auth.user.sessionVersion,
-  });
+  }, ttlSeconds);
 
   await writeAuditLog({
     userId: auth.user.userId,
@@ -94,11 +99,19 @@ export async function POST(req: NextRequest) {
     entityType: 'User',
     entityId: auth.user.userId,
     ipAddress: getClientIp(req),
-    summary: `管理员通过密码${dbUser.totpEnabled ? '与 2FA ' : ''}二次验证，解锁高危权限管理区（15 分钟有效）`,
+    summary: `管理员通过密码${dbUser.totpEnabled ? '与 2FA ' : ''}二次验证，解锁${mobile ? '移动端敏感操作（15 分钟）' : '网页账号与安全区（60 秒无活动失效）'}`,
   });
 
-  const mobile = isTrustedMobileRequest(req.headers);
   const res = NextResponse.json({ ok: true, elevated: true, ...(mobile ? { mobileElevatedToken: token } : {}) });
-  await setElevatedCookie(res, token);
+  await setElevatedCookie(res, token, { maxAge: ttlSeconds });
   return res;
+}
+
+/** Leaving the sensitive settings area immediately revokes browser elevation. */
+export async function DELETE() {
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+  const response = NextResponse.json({ ok: true, elevated: false });
+  await clearElevatedCookie(response);
+  return response;
 }

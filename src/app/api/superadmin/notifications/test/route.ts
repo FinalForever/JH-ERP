@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { publicPrisma } from '@/lib/prisma';
 import { requireSuperAdmin } from '@/lib/auth';
-import { parseNotificationTestChannel, sendTestNotification, type StoredNotificationConfig } from '@/lib/notifications';
+import { parseEmailTestConfig, parseNotificationTestChannel, sendTestNotification, type StoredNotificationConfig } from '@/lib/notifications';
 
 export async function POST(request: Request) {
   const auth = await requireSuperAdmin();
@@ -12,11 +12,23 @@ export async function POST(request: Request) {
   const row = await publicPrisma.platformSetting.findUnique({ where: { id: 1 } });
   if (!row) return NextResponse.json({ error: '请先保存通知配置' }, { status: 400 });
   try {
-    const result = await sendTestNotification(row as unknown as StoredNotificationConfig, '平台', channel);
-    if (result.sent === 0) return NextResponse.json({ error: result.errors.join('；') || '没有启用的通知渠道' }, { status: 400 });
+    let config = row as unknown as StoredNotificationConfig;
+    if (channel === 'email') {
+      const parsed = parseEmailTestConfig(config, body);
+      if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+      config = parsed.config;
+    }
+    const result = await sendTestNotification(config, '平台', channel);
+    if (result.sent === 0) {
+      const message = result.errors.join('；') || '没有启用的通知渠道';
+      const isConfigurationError = result.errors.some((error) => error.includes('未启用或配置不完整'));
+      return NextResponse.json({ error: message }, { status: isConfigurationError ? 400 : 422 } /* 通道业务失败用 422，避免被反向代理改写 */);
+    }
     const message = channel === 'email' ? '测试邮件已通过 SMTP 发送，请检查收件箱。' : '测试消息已发送，请检查目标渠道。';
     return NextResponse.json({ ok: true, sent: result.sent, errors: result.errors, message });
-  } catch {
-    return NextResponse.json({ error: '测试通知发送失败，请检查通道配置和服务器日志' }, { status: 502 });
+  } catch (error) {
+    console.error('[ERP][NOTIFICATION] test failed:', error instanceof Error ? error.name : 'error');
+    // 不用 502/504：反向代理（NAS、Nginx、Cloudflare）可能把网关类状态码替换成自己的错误页，前端就看不到原因。
+    return NextResponse.json({ error: '测试通知发送失败，请检查通道配置和服务器日志' }, { status: 500 });
   }
 }

@@ -14,6 +14,6 @@ export async function GET() {
     }
     return NextResponse.json({ status: 'ok', time: new Date().toISOString() });
   } catch {
-    return NextResponse.json({ status: 'error' }, { status: 500 });
+    return NextResponse.json({ status: 'error' }, { status: 503 });
   }
 }

@@ -7,9 +7,9 @@ const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 const iosWorkflow = readFileSync('.github/workflows/ios.yml', 'utf8');
 const androidWorkflow = readFileSync('.github/workflows/android.yml', 'utf8');
 
-test('v2.1.33 服务端与 Windows 版本一致；移动 App 版本独立，只在移动端有改动时才升级', () => {
+test('v2.1.35 服务端与 Windows 版本一致；移动 App 版本独立，只在移动端有改动时才升级', () => {
   const serverVersion = json('package.json').version as string;
-  assert.equal(serverVersion, '2.1.33');
+  assert.equal(serverVersion, '2.1.35');
   assert.equal(json('package-lock.json').version, serverVersion);
   assert.equal(json('package-lock.json').packages[''].version, serverVersion);
   assert.equal(json('desktop/package.json').version, serverVersion, 'Windows 客户端版本与服务端一致');

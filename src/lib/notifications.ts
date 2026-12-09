@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { getPrismaForSchema, publicPrisma } from '@/lib/prisma';
-import { sendSmtpNotification } from '@/lib/notification-mail';
+import { resolveSmtpSender, sendSmtpNotification, smtpTlsModeMismatch } from '@/lib/notification-mail';
 
 export const NOTIFICATION_EVENT_DEFAULTS = {
   login_success: { enabled: true, severity: 'medium', template: '登录成功\n账号：{{username}}（{{name}}）\nIP：{{ip}}\n地点：{{location}}\n时间：{{time}}\n登录方式：{{loginMethod}}\n设备：{{device}}' },
@@ -65,13 +65,55 @@ export function parseNotificationTestChannel(body: unknown): NotificationTestCha
   return channel === 'telegram' || channel === 'webhook' || channel === 'email' ? channel : null;
 }
 
+export function isEmailNotificationConfigured(config: StoredNotificationConfig): boolean {
+  return Boolean(config.notificationSmtpHost && resolveSmtpSender(config) && config.notificationEmailTo)
+    && validateMailPort(config.notificationSmtpPort)
+    && !smtpTlsModeMismatch(config.notificationSmtpPort, config.notificationSmtpSecure)
+    && (Boolean(config.notificationSmtpUsername) === Boolean(config.notificationSmtpPassword));
+}
+
+/** Merge only the submitted SMTP form fields into the scoped stored config; never persist this result. */
+export function parseEmailTestConfig(current: StoredNotificationConfig, body: unknown):
+  | { ok: true; config: StoredNotificationConfig }
+  | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: '邮件测试配置格式无效' };
+  const input = body as Record<string, unknown>;
+  const patch = parseNotificationConfigPatch({
+    ...current,
+    notificationTelegramEnabled: false,
+    notificationWebhookEnabled: false,
+  }, {
+    emailEnabled: false,
+    ...(input.smtpHost !== undefined ? { smtpHost: input.smtpHost } : {}),
+    ...(input.smtpPort !== undefined ? { smtpPort: input.smtpPort } : {}),
+    ...(input.smtpSecure !== undefined ? { smtpSecure: input.smtpSecure } : {}),
+    ...(input.smtpUsername !== undefined ? { smtpUsername: input.smtpUsername } : {}),
+    ...(input.smtpPassword !== undefined ? { smtpPassword: input.smtpPassword } : {}),
+    ...(input.clearSmtpPassword === true ? { clearSmtpPassword: true } : {}),
+    ...(input.emailFrom !== undefined ? { emailFrom: input.emailFrom } : {}),
+    ...(input.emailTo !== undefined ? { emailTo: input.emailTo } : {}),
+  });
+  if (!patch.ok) return patch;
+  const config = { ...current, ...patch.data };
+  if (!config.notificationSmtpHost) return { ok: false, error: '请填写 SMTP 主机名' };
+  if (!validateMailPort(config.notificationSmtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
+  const tlsMismatch = smtpTlsModeMismatch(config.notificationSmtpPort, config.notificationSmtpSecure);
+  if (tlsMismatch) return { ok: false, error: tlsMismatch };
+  if (!resolveSmtpSender(config)) return { ok: false, error: '用户名不是邮箱地址时，请填写发件人' };
+  if (!config.notificationEmailTo) return { ok: false, error: '请填写邮件收件地址' };
+  if (Boolean(config.notificationSmtpUsername) !== Boolean(config.notificationSmtpPassword)) {
+    return { ok: false, error: 'SMTP 用户名与密码必须同时配置；无认证服务器请将两者留空' };
+  }
+  return { ok: true, config };
+}
+
 export function getEnabledNotificationChannels(config: StoredNotificationConfig, onlyChannel?: NotificationChannel): NotificationChannel[] {
   const candidates: NotificationChannel[] = onlyChannel ? [onlyChannel] : ['telegram', 'webhook', 'email'];
   return candidates.filter((channel) => channel === 'telegram'
     ? config.notificationTelegramEnabled && Boolean(config.notificationTelegramToken && config.notificationTelegramChatId)
     : channel === 'webhook'
       ? config.notificationWebhookEnabled && Boolean(config.notificationWebhookUrl)
-      : config.notificationEmailEnabled && Boolean(config.notificationSmtpHost && config.notificationEmailFrom && config.notificationEmailTo));
+      : config.notificationEmailEnabled && isEmailNotificationConfigured(config));
 }
 
 export function defaultNotificationEvents(): NotificationEvents {
@@ -121,7 +163,7 @@ export function serializeNotificationConfig(config: StoredNotificationConfig, sc
     webhookConfigured: hasWebhook,
     webhookUrl: hasWebhook ? '（已配置）' : '',
     emailEnabled: config.notificationEmailEnabled,
-    emailConfigured: Boolean(config.notificationSmtpHost && config.notificationEmailFrom && config.notificationEmailTo),
+    emailConfigured: isEmailNotificationConfigured(config),
     smtpHost: config.notificationSmtpHost || '',
     smtpPort: config.notificationSmtpPort || 587,
     smtpSecure: config.notificationSmtpSecure,
@@ -184,7 +226,10 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
       }
     }
   }
-  if (telegramEnabled && (!token || !chatId)) return { ok: false, error: '启用 Telegram 前请先配置 Bot Token 与 Chat ID' };
+  const telegramConfigChanged = telegramEnabled !== current.notificationTelegramEnabled
+    || token !== current.notificationTelegramToken
+    || chatId !== current.notificationTelegramChatId;
+  if (telegramEnabled && telegramConfigChanged && (!token || !chatId)) return { ok: false, error: '启用 Telegram 前请先配置 Bot Token 与 Chat ID' };
   data.notificationTelegramEnabled = telegramEnabled;
 
   let webhook = current.notificationWebhookUrl;
@@ -201,7 +246,8 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
       data.notificationWebhookUrl = next;
     }
   }
-  if (webhookEnabled && !webhook) return { ok: false, error: '启用 Webhook 前请先配置 HTTPS URL' };
+  const webhookConfigChanged = webhookEnabled !== current.notificationWebhookEnabled || webhook !== current.notificationWebhookUrl;
+  if (webhookEnabled && webhookConfigChanged && !webhook) return { ok: false, error: '启用 Webhook 前请先配置 HTTPS URL' };
   data.notificationWebhookEnabled = webhookEnabled;
 
   const emailEnabled = input.emailEnabled === undefined ? current.notificationEmailEnabled : input.emailEnabled;
@@ -216,7 +262,8 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
     smtpHost = next || null;
     data.notificationSmtpHost = smtpHost;
   }
-  let smtpPort = current.notificationSmtpPort || 587;
+  const currentSmtpPort = current.notificationSmtpPort || 587;
+  let smtpPort = currentSmtpPort;
   if (input.smtpPort !== undefined) {
     if (!validateMailPort(input.smtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
     smtpPort = input.smtpPort;
@@ -261,8 +308,20 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
     emailTo = recipients.length ? [...new Set(recipients)].join(',') : null;
     data.notificationEmailTo = emailTo;
   }
-  if (emailEnabled) {
-    if (!smtpHost || !emailFrom || !emailTo) return { ok: false, error: '启用邮件通知前请配置 SMTP 主机、发件地址和收件地址' };
+  const emailConfigChanged = emailEnabled !== current.notificationEmailEnabled
+    || smtpHost !== current.notificationSmtpHost
+    || smtpPort !== currentSmtpPort
+    || smtpSecure !== current.notificationSmtpSecure
+    || smtpUsername !== current.notificationSmtpUsername
+    || smtpPassword !== current.notificationSmtpPassword
+    || emailFrom !== current.notificationEmailFrom
+    || emailTo !== current.notificationEmailTo;
+  if (emailEnabled && emailConfigChanged) {
+    if (!smtpHost || !emailTo) return { ok: false, error: '启用邮件通知前请配置 SMTP 主机和收件地址' };
+    if (!resolveSmtpSender({ notificationEmailFrom: emailFrom, notificationSmtpUsername: smtpUsername })) return { ok: false, error: '用户名不是邮箱地址时，请填写发件人' };
+    if (!validateMailPort(smtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
+    const tlsMismatch = smtpTlsModeMismatch(smtpPort, smtpSecure);
+    if (tlsMismatch) return { ok: false, error: tlsMismatch };
     if (Boolean(smtpUsername) !== Boolean(smtpPassword)) return { ok: false, error: 'SMTP 用户名与密码必须同时配置；无认证服务器请将两者留空' };
   }
 
@@ -400,6 +459,53 @@ export function validateTelegramResponse(statusCode: number | undefined, respons
   }
 }
 
+/** Return a useful SMTP failure category without exposing server text, credentials, or message content. */
+export function classifySmtpFailure(error: unknown): string {
+  const detail = error && typeof error === 'object'
+    ? error as { code?: unknown; command?: unknown; responseCode?: unknown; message?: unknown }
+    : {};
+  const code = typeof detail.code === 'string' ? detail.code.toUpperCase() : '';
+  const command = typeof detail.command === 'string' ? detail.command.toUpperCase() : '';
+  const responseCode = typeof detail.responseCode === 'number' && Number.isInteger(detail.responseCode)
+    ? detail.responseCode
+    : undefined;
+  // 只用服务器/库返回的文本做分类匹配，绝不原样回显给前端。
+  const rawMessage = typeof detail.message === 'string' ? detail.message : '';
+
+  if (code === 'EJH_SMTP_CONFIG' && error instanceof Error) return error.message;
+  if (code === 'EAUTH' || responseCode === 534 || responseCode === 535) {
+    return 'SMTP 认证失败；请检查用户名和密码。QQ、163、126 等邮箱需填写在网页邮箱设置里生成的「授权码」，不是登录密码';
+  }
+  // 587 端口误用隐式 TLS 时 OpenSSL 报 wrong version number；465 端口误用 STARTTLS 时服务器直接断开。
+  if (/wrong version number|tls_validate_record_header|ssl3_get_record|unknown protocol|packet length too long/i.test(rawMessage)
+    || (code === 'ECONNECTION' && /closed unexpectedly/i.test(rawMessage))) {
+    return '加密方式与端口不匹配；465 端口请选择「SSL/TLS」，587 端口请选择「STARTTLS」';
+  }
+  if (command === 'STARTTLS' || code.startsWith('ERR_SSL') || code.startsWith('ERR_TLS') || code.startsWith('CERT_')
+    || /certificate|self[- ]signed/i.test(rawMessage)) {
+    return 'TLS 握手失败；请核对端口、SSL/TLS 模式和服务器证书';
+  }
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return 'SMTP 主机名解析失败；请检查主机名和 DNS';
+  }
+  if (code === 'ETIMEDOUT') {
+    return 'SMTP 连接超时；请检查端口、防火墙和服务器状态（部分网络封锁 25 端口）';
+  }
+  if (['ECONNECTION', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ESOCKET'].includes(code)) {
+    return 'SMTP 连接失败或被拒绝；请检查主机、端口和网络放行';
+  }
+  if (command.startsWith('MAIL') && responseCode && responseCode >= 500) {
+    return `发件人地址被拒绝（SMTP ${responseCode}）；QQ、163 等邮箱要求发件人与登录账号一致，建议把发件人留空`;
+  }
+  if (command.startsWith('RCPT') && responseCode && responseCode >= 400) {
+    return `收件人地址被拒绝（SMTP ${responseCode}）；请检查收件人地址`;
+  }
+  if (responseCode && responseCode >= 400 && responseCode < 600) {
+    return `邮件服务器拒绝请求（SMTP ${responseCode}）；请检查认证、发件人权限或收件人`;
+  }
+  return 'SMTP 发送失败；请检查服务器连接、认证或发件人权限，并查看服务器日志';
+}
+
 async function postWebhook(rawUrl: string, payload: Record<string, unknown>): Promise<void> {
   const validationError = validateWebhookUrl(rawUrl);
   if (validationError) throw new Error(validationError);
@@ -500,15 +606,28 @@ export async function sendNotification(
     try {
       await emailSender(config, `[JH-ERP][${metadata.severity}] ${metadata.label}`, message);
       sent += 1;
-    } catch {
-      errors.push('邮件 SMTP: 发送失败，请检查服务器、认证和 TLS 配置');
+    } catch (error) {
+      errors.push(`邮件 SMTP: ${classifySmtpFailure(error)}`);
     }
   }
   return { sent, errors };
 }
 
-export async function sendTestNotification(config: StoredNotificationConfig, scopeLabel: string, channel: NotificationTestChannel) {
+export async function sendTestNotification(
+  config: StoredNotificationConfig,
+  scopeLabel: string,
+  channel: NotificationTestChannel,
+  emailSender: typeof sendSmtpNotification = sendSmtpNotification,
+) {
   const message = `JH-ERP ${scopeLabel}通知测试\n时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}\n如果看到此消息，通知通道已连通。`;
+  if (channel === 'email') {
+    try {
+      await emailSender(config, '[JH-ERP][low] 通知测试', message);
+      return { sent: 1, errors: [] as string[] };
+    } catch (error) {
+      return { sent: 0, errors: [`邮件 SMTP: ${classifySmtpFailure(error)}`] };
+    }
+  }
   return sendNotification(config, message, { event: 'test', label: '通知测试', severity: 'low' }, channel);
 }
 

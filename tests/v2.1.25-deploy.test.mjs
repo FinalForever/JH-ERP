@@ -16,7 +16,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
   const dbEnd = compose.indexOf('\n  backup:', dbStart);
   const db = compose.slice(dbStart, dbEnd);
   assert.match(db, /entrypoint: \["\/bin\/sh", "\/jh-erp-db\/db-entrypoint\.sh"\]/);
-  assert.match(db, /ERP_ROLE_SCHEMA_VERSION: "5"/);
+  assert.match(db, /ERP_ROLE_SCHEMA_VERSION: "6"/);
   assert.match(db, /pg_isready[\s\S]*SELECT schema_version FROM jh_erp_meta\.role_schema_metadata/);
   assert.match(db, /ERP_ROLE_SCHEMA_VERSION/);
   assert.doesNotMatch(compose, /db-roles:|docker-entrypoint-initdb\.d/);
@@ -43,7 +43,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
 
 test('N2: app startup uses code-internal expected role schema version and health reports mismatch as 503', () => {
   const expected = JSON.parse(read('src/lib/role-schema-version.json'));
-  assert.equal(expected.expectedVersion, 5);
+  assert.equal(expected.expectedVersion, 6);
   const check = read('scripts/check-role-schema.mjs');
   assert.match(check, /role-schema-version\.json/);
   assert.match(check, /expectedVersion/);
@@ -115,7 +115,7 @@ test('N10: prisma/seed.ts ships with the package, refuses by default and never t
   assert.ok(seed.indexOf("process.env.MANUAL_SEED !== '1'") < seed.indexOf("import('../src/lib/prisma')"));
   const tsx = join(root, 'node_modules/tsx/dist/cli.mjs');
   if (!existsSync(tsx)) return;
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME || '/tmp', DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none' };
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME || '/tmp', TMPDIR: process.env.TMPDIR || '/tmp', DATABASE_URL: 'postgresql://nobody@127.0.0.1:1/none' };
   const refused = spawnSync(process.execPath, [tsx, 'prisma/seed.ts'], { cwd: root, encoding: 'utf8', env, timeout: 60_000 });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /默认拒绝执行/);

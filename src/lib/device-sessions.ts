@@ -4,14 +4,45 @@ import type { DeviceType } from '@/generated/prisma/client';
 import { getPrismaForSchema } from '@/lib/prisma';
 import { INTERNAL_CLIENT_IP_HEADER } from '@/lib/access-guard';
 
+const MOBILE_APP_MARKER = /JHERPMobile\/(\d{1,4}\.\d{1,4}\.\d{1,4}) \((iOS|Android)\)/i;
+
 export function classifyDevice(userAgent: string): DeviceType {
-  return /android|iphone|ipad|ipod|mobile|windows phone|iemobile|jherpmobile\//i.test(userAgent) ? 'MOBILE' : 'PC';
+  const mobilePlatform = /android|iphone|ipad|ipod|windows phone|iemobile/i.test(userAgent)
+    || /(?:^|[\s;(])mobile(?:\/|[\s;)])/i.test(userAgent);
+  return mobilePlatform || MOBILE_APP_MARKER.test(userAgent) ? 'MOBILE' : 'PC';
 }
 
 export function describeDevice(userAgent: string): string {
-  const os = /windows/i.test(userAgent) ? 'Windows' : /macintosh|mac os/i.test(userAgent) ? 'macOS' : /android/i.test(userAgent) ? 'Android' : /iphone|ipad|ipod/i.test(userAgent) ? 'iOS' : /linux/i.test(userAgent) ? 'Linux' : '未知系统';
-  const browser = /edg\//i.test(userAgent) ? 'Edge' : /firefox\//i.test(userAgent) ? 'Firefox' : /opr\//i.test(userAgent) ? 'Opera' : /chrome\//i.test(userAgent) ? 'Chrome' : /safari\//i.test(userAgent) ? 'Safari' : '浏览器';
+  const ua = userAgent || '';
+  const appMarker = MOBILE_APP_MARKER.exec(ua);
+  if (appMarker) {
+    const platform = appMarker[2].toLowerCase() === 'ios' ? 'iOS' : 'Android';
+    return `${platform} · 嘉恒 App`;
+  }
+
+  // iOS UA 常包含 “like Mac OS X”；具体 iPhone/iPad 标记必须先于通用 macOS 字符串判断。
+  const os = /iphone|ipad|ipod/i.test(ua) ? 'iOS'
+    : /android/i.test(ua) ? 'Android'
+    : /windows/i.test(ua) ? 'Windows'
+    : /macintosh|mac os/i.test(ua) ? 'macOS'
+    : /cros/i.test(ua) ? 'ChromeOS'
+    : /linux/i.test(ua) ? 'Linux'
+    : '未知系统';
+  const browser = /electron\//i.test(ua) ? '桌面客户端'
+    : /;\s*wv\)/i.test(ua) ? 'WebView'
+    : /edg(?:e|a|ios)?\//i.test(ua) ? 'Edge'
+    : /fxios\/|firefox\//i.test(ua) ? 'Firefox'
+    : /opr\/|opera\/|opios\//i.test(ua) ? 'Opera'
+    : /samsungbrowser\//i.test(ua) ? 'Samsung Internet'
+    : /crios\/|chrome\//i.test(ua) ? 'Chrome'
+    : /safari\//i.test(ua) ? 'Safari'
+    : /applewebkit\//i.test(ua) ? 'WebKit'
+    : '浏览器';
   return `${os} · ${browser}`;
+}
+
+export function resolveDeviceName(userAgent: string | null | undefined, fallback: string): string {
+  return userAgent ? describeDevice(userAgent) : fallback;
 }
 
 export class DeviceLimitError extends Error {

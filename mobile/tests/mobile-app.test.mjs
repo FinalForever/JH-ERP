@@ -294,16 +294,18 @@ test('原生桥：App 内每个 /api 请求都附带 X-JH-Client 与 Bearer 令�
 
 test('手机/平板计数：App 的 UA 标记（含 iPad 移动/桌面两种内容模式）被服务端归为 MOBILE，浏览器与 Windows 不变', () => {
   const deviceSessions = read('../../src/lib/device-sessions.ts');
-  const match = /return (\/.+\/i)\.test\(userAgent\) \? 'MOBILE' : 'PC';/.exec(deviceSessions);
-  assert.ok(match, '未找到 classifyDevice 正则');
-  const regex = vm.runInNewContext(match[1]);
-  const classify = (ua) => (regex.test(ua) ? 'MOBILE' : 'PC');
+  const match = /const MOBILE_APP_MARKER = .*;\s*export function classifyDevice[\s\S]*?\n\}/.exec(deviceSessions);
+  assert.ok(match, '未找到完整的设备分类实现');
+  const classifierCode = match[0].replace('export function classifyDevice(userAgent: string): DeviceType {', 'function classifyDevice(userAgent) {');
+  assert.notEqual(classifierCode, match[0], '无法移除 TypeScript 类型标注');
+  const classify = vm.runInNewContext(`(() => { ${classifierCode}; return classifyDevice; })()`);
   const marker = 'JHERPMobile/2.1.28 (iOS)';
   assert.equal(classify(`Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ${marker}`), 'MOBILE');
   assert.equal(classify(`Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ${marker}`), 'MOBILE');
   assert.equal(classify(`Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) ${marker}`), 'MOBILE', 'iPad 桌面内容模式（Macintosh UA）仍凭 App 标记计入手机/平板');
   assert.equal(classify('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) JH-ERP-Desktop Chrome/124.0 Safari/537.36'), 'PC');
   assert.equal(classify('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'), 'PC');
+  assert.equal(classify('Mozilla/5.0 (Windows NT 10.0) JHERPMobile/not-a-version'), 'PC', '不完整的 App 标记不应把桌面浏览器计为移动设备');
 
   const capConfig = JSON.parse(read('../capacitor.config.json'));
   assert.equal(capConfig.ios.appendUserAgent, marker);

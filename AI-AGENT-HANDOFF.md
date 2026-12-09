@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.33）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.35）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -101,7 +101,7 @@
 | `postcss.config.js` | PostCSS 插件配置（`tailwindcss` + `autoprefixer`）。 | 
 | `Dockerfile` | 三阶段构建：Node `24-alpine`，固定 npm `11.19.1` 并复制 `.npmrc`；`deps` 执行受严格授权控制的 `npm ci`，`builder` 执行 Prisma/Next 构建，`runner` 安装 `openssl tzdata chromium font-noto-cjk` 并以非 root `nextjs(1001)` 运行。 | 
 | `docker-entrypoint.sh` | 容器启动入口脚本（v2.1.30 两种模式）：`ERP_SERVICE_MODE=provisioner` 时用迁移账号执行 `db push` 与 `sync-tenant-columns` 后 `exec node scripts/schema-provisioner.mjs`；默认 app 模式必须设置 `ERP_SCHEMA_PROVISIONER_URL`，只使用 runtime 凭据、清除迁移变量并跳过结构同步后启动 `node server.js`；缺 provisioner 时 fail-closed。只有显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 才启用旧单容器兼容模式并输出警告。 |
-| `docker-compose.yml` | 编排 `app`、`provisioner`（v2.1.30，同镜像、无端口、唯一持迁移口令的常驻容器）、`db` 与 `backup`；app 依赖 provisioner healthy；数据库入口在 PostgreSQL ready 后按 metadata 版本确保角色权限，app 启动与健康检查校验代码内角色 schema 版本 5；PostgreSQL 仅在内部网络暴露 5432。旧 `db-roles` 服务描述仅为历史。 |
+| `docker-compose.yml` | 编排 `app`、`provisioner`（v2.1.30，同镜像、无端口、唯一持迁移口令的常驻容器）、`db` 与 `backup`；app 依赖 provisioner healthy；数据库入口在 PostgreSQL ready 后按 metadata 版本确保角色权限，app 启动与健康检查校验代码内角色 schema 版本 6；PostgreSQL 仅在内部网络暴露 5432。旧 `db-roles` 服务描述仅为历史。 |
 | `.env.example` | 全部环境变量配置模板与安全填写说明。 | 
 | `.gitattributes` | 强制锁定 `*.bat` 为 CRLF、`*.sh`/`*.ts` 为 LF，防止 Windows 批处理乱码。 | 
 | `启动嘉恒进销存-Windows客户端.bat` | 免编译 Windows 快捷启动器（纯 CRLF），调用本机 Edge/Chrome `--app` 模式无地址栏运行系统。 | 
@@ -257,9 +257,10 @@
 
 ### PostgreSQL runtime/migrator 角色隔离（v2.1.24）
 
-* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.33 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=5`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
+* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.35 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=6`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。v2.1.35 新增 `jh_erp_prov.schema_create_attempts` 持久配额表，仅 migrator 可读写，runtime 无权限。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
 * 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。对象 owner、grant 与默认权限调整只作用于 `public` 和登记的租户 schema；角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
 * migrator 凭据只在 provisioner（及 db/backup）中，供 schema 变更、启动 `db push`、租户创建/归档使用，常驻 app 不持有；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
+* **首次空库认证日志（v2.1.35）**：角色/schema 版本 6 配置成功后 provisioner 才会启动。PostgreSQL 默认 `log_connections=off`，因此首启日志没有 `erp_migrator` 成功认证行属正常；开启连接日志后，成功记录形如 `connection authenticated: identity="erp_migrator" method=scram-sha-256` 和 `connection authorized: user=erp_migrator database=<POSTGRES_DB>`。干净初始化不应出现 `FATAL: password authentication failed for user "erp_migrator"`；出现时应核对 migrator 凭据、角色授权结果与服务启动顺序。
 
 ### v2.1.25 变更记录（安全修复 N1–N11、部署修正、真机验收）
 
@@ -1484,9 +1485,10 @@
 ## v2.1.30 内部变更记录（历史；后续修复与验收后以 v2.1.33 为当前基线）
 
 * **当前部署形态（以此为准）**：Compose 服务为 `db`、`provisioner`、`app`、`backup`。启动顺序 db healthy → provisioner（同 app 镜像，`ERP_SERVICE_MODE=provisioner`）完成 public 与全部租户 `db push` 后 healthy → app 启动。provisioner 不映射端口、仅在 `erp_internal` 可达，唯一持有 `ERP_MIGRATOR_*`；app 只有 `ERP_RUNTIME_*` 与 `ERP_SCHEMA_PROVISIONER_URL`。上文 v2.1.28 及更早的部署描述仅为历史。
-* **provisioner 安全模型**：内部令牌由 `JWT_SECRET` 派生，app 也能算出，因此**按“app 被攻陷 = 攻击者可调用全部接口”设计**。接口只有：新建（每小时限速 `PROVISIONER_MAX_CREATES_PER_HOUR`，默认 20）、回滚（只删除本进程 30 分钟内创建、未登记、且在 `jh_erp_prov.provisioned_schemas` 记账、没有任何数据库对象的空 schema，否则 409）、归档（只接受 `public.tenants` 已登记的非主账套；改名 `jh_d_<原名>_<epoch>`、收回 runtime 权限、把租户行快照写入 `jh_erp_prov.archived_schemas`）。**没有归档永久删除 API**；HTTP 回滚只能物理删除本进程刚创建、未登记且空无对象的 schema。唯一后台任务把本服务创建、超过 1 小时仍未登记的 schema 归档（不删除）。
+* **provisioner 安全模型**：内部令牌由 `JWT_SECRET` 派生，app 也能算出，因此**按“app 被攻陷 = 攻击者可调用全部接口”设计**。接口只有：新建（每小时限速 `PROVISIONER_MAX_CREATES_PER_HOUR`，默认 20）、回滚（只删除本进程 30 分钟内创建、未登记、且在 `jh_erp_prov.provisioned_schemas` 记账、没有任何数据库对象的空 schema，否则 409）、归档（只接受 `public.tenants` 已登记的非主账套；改名 `jh_d_<原名>_<epoch>`、收回 runtime 权限、把租户行快照写入 `jh_erp_prov.archived_schemas`）。**没有归档永久删除 API**；HTTP 回滚只能物理删除本进程刚创建、未登记且空无对象的 schema。唯一后台任务把本服务创建、超过 1 小时仍未登记的 schema 归档（不删除）。客户端/代理超时不证明建账已经回滚，可能存在已建且由 `provisioned_schemas` 记账、但尚未写入 `public.tenants` 的 schema；应先检查租户登记、provisioner 台账和容器日志后再决定是否重试。非空 schema 不物理删除，超时遗留超过一小时仍未登记时由后台 sweep 归档并保留数据。
+* **abandoned sweep 阈值安全**：生产维持默认 1 小时等待值；若设置 `PROVISIONER_ABANDONED_AFTER_MS`，必须大于最长合法账套建账耗时，否则慢建账可能在登记前被归档。
 * **物理删除/恢复**：只能由维护人员在 provisioner 容器终端执行 `node scripts/archive-maint.mjs list | restore <归档名> | purge <归档名> --confirm <归档名>`；只处理 `archived_schemas` 登记过的对象。
-* **角色版本 4（v2.1.30 历史；当前 v2.1.33 为 5）**：`application-roles.sql` 先对 public/jh_t_/jh_d_ 的 schema、表、序列 `REVOKE ALL` runtime 与 PUBLIC，并收回 migrator 的默认权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；新建 `jh_erp_prov` 登记表（runtime 无权限，包含在全量备份中）；jh_d_ 归档的 schema 与对象所有者也收敛到 migrator，便于恢复后维护。
+* **角色版本 4（v2.1.30 历史；v2.1.33 历史为 5；当前 v2.1.35 为 6）**：`application-roles.sql` 先对 public/jh_t_/jh_d_ 的 schema、表、序列 `REVOKE ALL` runtime 与 PUBLIC，并收回 migrator 的默认权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；新建 `jh_erp_prov` 登记表（runtime 无权限，包含在全量备份中）；jh_d_ 归档的 schema 与对象所有者也收敛到 migrator，便于恢复后维护。
 * **其他**：枚举查询参数白名单（`src/lib/query-enum.ts`，非法值 400）；移动 App 保持 2.1.28，`MOBILE_APP_MIN_VERSION = '2.1.28'`。
 * **残余风险**：runtime 仍可逐行增删改业务数据（业务需要），app 被攻陷时只能靠加密备份与异地备份兜底；runtime 可写 `public.tenants`，插入指向不存在 schema 的登记行会让下次角色迁移拒绝执行（可用性问题，不丢数据）；backup 容器仍持有 bootstrap 超级用户口令（不对外）；npm audit 报 exceljs 间接依赖 unzipper/glob，项目只用内存 `xlsx.load`，不可触发。
 
@@ -1524,3 +1526,23 @@
 ### v2.1.33 PR #21 平台 CI 后续状态（2026-12-08）
 
 PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 iOS 工作流均成功：[Windows #48076064285](https://github.com/FinalForever/ERP/actions/runs/48076064285)、[Android #48076064325](https://github.com/FinalForever/ERP/actions/runs/48076064325)、[iOS #48076064572](https://github.com/FinalForever/ERP/actions/runs/48076064572)。Android CI 通过移动回归测试（含 Android 桥接路径）；iOS CI 通过服务器地址设置与切换回归，并上传未签名 IPA；各平台产物仅作为 PR Actions artifact。PR 工作流的“发布到 GitHub Releases”步骤均跳过，没有发布移动 App。故前节所述工作区 inode 耗尽仅阻止了本机移动依赖安装；移动端回归已由 CI 补齐，App 与最低兼容版本仍为 2.1.28。
+
+
+## v2.1.34 本地修复与源码包交付状态（2026-12-09）
+
+* **员工与角色入口**：管理员的员工与角色权限管理位于「账号与安全」页面内部，不再作为设置页下方的独立入口。
+* **网页账号与安全提权**：网页管理员进入该区域需通过密码及已启用的 TOTP 验证；60 秒无有效活动后提权失效，页面内活动可续期，离开区域时立即撤销。移动端原有 15 分钟提权行为未改。
+* **SMTP 配置**：测试发送使用当前表单草稿而不自动落库；保存接口返回保存后的配置；空白密码保留已有凭据，显式清除才删除；465 使用隐式 TLS，非隐式 TLS 连接强制 STARTTLS；错误响应不泄露服务器原始文本或凭据。
+* **自动化检查**：TypeScript 单测 536 项（534 通过、2 跳过），Node 测试 66/66，严格类型检查通过，lint 0 错误、2 条告警，`git diff --check` 通过。
+* **版本与交付边界**：服务端与 Windows 版本为 2.1.34；移动 App 与最低兼容版本保持 2.1.28。依用户 2026-12-09 指示，本轮不在 ARM VPS 上部署或实测，SMTP 465/587 的隔离 sink 与真实端到端邮件也未验证；不创建 PR、不合并、不发布 GitHub Release。源码包供用户自行测试，测试数据和验收报告均独立于源码包与仓库。
+
+
+## v2.1.35 邮件通知可用性与通知中心排版（2026-12-09）
+
+* **现场故障**：用户以 smtp.qq.com、端口 587、勾选隐式 SSL/TLS 测试，前端只显示「测试操作失败」。实测 nodemailer 10 在 587 上走隐式 TLS 报 `ESOCKET ... wrong version number`，旧分类器落到通用文案；测试接口返回 502，经反向代理后前端拿不到 JSON 正文。改为 465 后发送成功。
+* **端口与加密方式**：`smtpTlsModeMismatch()`（`src/lib/notification-mail.ts`）规定 465 必须隐式 TLS，587/25 必须 STARTTLS，其他端口按用户选择；保存、测试和实际发送前都会校验，错配不建立连接。
+* **发件人**：`resolveSmtpSender()` 返回发件人；留空时回退到邮箱格式的 SMTP 用户名，From 显示名固定为「嘉恒进销存」。数据库字段不变，旧数据兼容。
+* **错误分类**：`classifySmtpFailure()` 新增 TLS 模式错配（wrong version number / closed unexpectedly）、授权码提示、MAIL FROM 与 RCPT TO 被拒、ESOCKET 等分类；只用服务器文本做匹配，不回显原文。测试接口通道失败返回 422，异常返回 500，都不再使用 502。
+* **界面**：新增共享组件 `src/components/notifications/NotificationCenterPanel.tsx`，按渠道分标签页，邮件表单内置常用邮箱预设并联动端口与加密方式，发件人折叠在「高级」中；`NotificationCenter.tsx` 与 `PlatformNotificationCenter.tsx` 只保留 API 路径与事件清单。组件不使用内联 style，符合 CSP `style-src-attr 'none'`。
+* **测试**：新增 `tests/v2.1.35-smtp-usability.test.ts`，并相应更新 `tests/v2.1.10-email-notifications.test.ts`。
+* **版本**：服务端与 Windows 版本为 2.1.35；移动 App 与最低兼容版本保持 2.1.28。

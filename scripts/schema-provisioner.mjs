@@ -28,6 +28,7 @@ const ROLLBACK_WINDOW_MS = 30 * 60 * 1000;
 const ABANDONED_AFTER_MS = Math.max(60_000, Number(process.env.PROVISIONER_ABANDONED_AFTER_MS || 3600_000) || 3600_000);
 const SWEEP_INTERVAL_MS = Math.max(60_000, Number(process.env.PROVISIONER_SWEEP_INTERVAL_MS || 900_000) || 900_000);
 const PROVISION_LIMIT_PER_HOUR = Math.max(1, Number(process.env.PROVISIONER_MAX_CREATES_PER_HOUR || 20) || 20);
+const PROVISION_WINDOW_MS = 3600_000;
 const PRISMA_ONLY_PARAMS = ['schema', 'connection_limit', 'pool_timeout', 'connect_timeout', 'pgbouncer', 'statement_cache_size'];
 
 function fail(msg) {
@@ -69,12 +70,39 @@ async function tx(c, fn) {
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
+// Quota reservations persist across restarts and serialize every provisioner instance.
+// Reserve before DDL so interrupted/failed admitted attempts still count, as before.
+async function reserveProvisionQuota(schemaName) {
+  await withClient((c) => tx(c, async () => {
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))', ['jh-erp-provisioner-quota', 'schema-create']);
+    const clock = await c.query('SELECT clock_timestamp() AS now');
+    const now = clock.rows[0]?.now;
+    if (!now) throw new Error('database clock unavailable for provisioning quota');
+    await c.query(
+      `DELETE FROM jh_erp_prov.schema_create_attempts
+        WHERE created_at < $1::timestamptz - ($2::int * interval '1 millisecond')`,
+      [now, PROVISION_WINDOW_MS],
+    );
+    const result = await c.query(
+      `SELECT count(*) AS count FROM jh_erp_prov.schema_create_attempts
+        WHERE created_at >= $1::timestamptz - ($2::int * interval '1 millisecond')`,
+      [now, PROVISION_WINDOW_MS],
+    );
+    if (Number(result.rows[0]?.count || 0) >= PROVISION_LIMIT_PER_HOUR) {
+      throw new HttpError(429, 'too many tenant schemas created in the last hour');
+    }
+    await c.query(
+      'INSERT INTO jh_erp_prov.schema_create_attempts (schema_name, created_at) VALUES ($1, $2)',
+      [schemaName, now],
+    );
+  }));
+}
+
 // 串行执行：账套创建/归档很少发生，串行可避免并发 DDL 互相等待，也让检查与改名之间没有竞态。
 let chain = Promise.resolve();
 const serial = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
 
 const createdByMe = new Map(); // schemaName -> createdAt(ms)，只在本进程内有效
-const createTimes = [];
 
 const schemaExists = async (c, name) => (await c.query('SELECT 1 FROM pg_namespace WHERE nspname = $1', [name])).rowCount > 0;
 const tenantRow = async (c, name) => (await c.query('SELECT to_jsonb(t) AS row, t.is_owner FROM public.tenants t WHERE t.schema_name = $1 LIMIT 1', [name])).rows[0] || null;
@@ -96,10 +124,7 @@ async function revokeSchemaTypeUsage(c, schemaName, roleName) {
 }
 
 async function provision(schemaName) {
-  const now = Date.now();
-  while (createTimes.length && now - createTimes[0] > 3600_000) createTimes.shift();
-  if (createTimes.length >= PROVISION_LIMIT_PER_HOUR) throw new HttpError(429, 'too many tenant schemas created in the last hour');
-  createTimes.push(now);
+  await reserveProvisionQuota(schemaName);
   const role = qi(runtimeRole);
   const schema = qi(schemaName);
   await withClient((c) => tx(c, async () => {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin } from '@/lib/auth';
+import { resolveDeviceName } from '@/lib/device-sessions';
 import { writeAuditLog } from '@/lib/audit';
 
 export async function GET() {
@@ -18,7 +19,7 @@ export async function GET() {
     }),
   ]);
   const rows = sessions.map((session) => ({
-    id: session.id, deviceType: session.deviceType, deviceName: session.deviceName,
+    id: session.id, deviceType: session.deviceType, deviceName: resolveDeviceName(session.userAgent, session.deviceName),
     userAgent: session.userAgent || '', ipAddress: session.ipAddress,
     lastSeenAt: session.lastSeenAt, createdAt: session.createdAt,
     username: session.user.username, userName: session.user.name,

@@ -145,7 +145,7 @@ test('v2.1.30 归档维护命令只处理登记过的归档，永久删除需二
   assert.match(m, /\^jh_d_\[a-z0-9_\]\{3,40\}_\[0-9\]\{10\}\$/);
 });
 
-test('v2.1.30 历史权限收敛规则仍通过当前角色版本 5', () => {
+test('v2.1.30 历史权限收敛规则仍通过当前角色版本 6', () => {
   const sql = read('database/roles/application-roles.sql');
   const revokeAt = sql.indexOf("REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I");
   const grantAt = sql.indexOf("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I");
@@ -156,7 +156,9 @@ test('v2.1.30 历史权限收敛规则仍通过当前角色版本 5', () => {
   assert.match(read('database/roles/prov-registry.sql'), /CREATE TABLE IF NOT EXISTS jh_erp_prov\.provisioned_schemas/);
   assert.match(sql, /REVOKE ALL ON ALL TABLES IN SCHEMA jh_erp_prov FROM %I/);
   assert.doesNotMatch(sql, /GRANT[^\n]*jh_erp_prov[^\n]*runtime_user/);
-  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 5);
+  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 6);
+  assert.match(read('database/roles/prov-registry.sql'), /CREATE TABLE IF NOT EXISTS jh_erp_prov\.schema_create_attempts/);
+  assert.match(sql, /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA jh_erp_prov TO %I/);
 });
 
 test('v2.1.30 provisioner 与 app 用同一算法从 JWT_SECRET 派生内部令牌', async () => {

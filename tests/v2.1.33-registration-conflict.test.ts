@@ -154,8 +154,8 @@ test('pure Docker DB and backup commands pass the current role schema version ex
   const dbRun = install.slice(install.indexOf('### 第 3 步：启动 PostgreSQL'), install.indexOf('### 第 4 步：启动内部 provisioner'));
   const backupRun = install.slice(install.indexOf('### 第 6 步：启动每日定时'), install.indexOf('## 六、公网 HTTPS'));
 
-  assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=5/);
-  assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=5/);
+  assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=6/);
+  assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=6/);
 });
 
 test('pure Docker example cron value is shell-safe for source .env', () => {
@@ -169,13 +169,13 @@ test('fresh PostgreSQL 18 bind mount setup documents private UID 70 ownership', 
   assert.match(install, /sudo chmod 700 data\/pg18/);
 });
 
-test('current docs state role schema version 5 while v2.1.30 version 4 is explicitly historical', () => {
+test('current docs state role schema version 6 while v2.1.30 version 4 and v2.1.33 version 5 are historical', () => {
   const install = read('INSTALL.md');
   const handoff = read('AI-AGENT-HANDOFF.md');
   const historicalTest = read('tests/v2.1.30-hardening.test.mjs');
 
-  assert.match(install, /本版（v2\.1\.33）角色 schema 版本仍为 5/);
+  assert.match(install, /本版（v2\.1\.35）角色 schema 版本为 6/);
   assert.match(install, /v2\.1\.30 历史[^\n]*角色版本 4/);
-  assert.match(handoff, /角色版本 4（v2\.1\.30 历史；当前 v2\.1\.33 为 5）/);
-  assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 5/);
+  assert.match(handoff, /角色版本 4（v2\.1\.30 历史；.*当前 v2\.1\.35 为 6）/);
+  assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 6/);
 });

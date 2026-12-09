@@ -1,5 +1,24 @@
 # 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
 
+## v2.1.35 邮件通知可用性与通知中心排版
+
+- 修复「SMTP 配置好也发不出」：常用端口与加密方式必须匹配，465 选「SSL/TLS」，587/25 选「STARTTLS」。改端口时界面自动切换加密方式；不匹配的组合在保存和测试时直接提示原因，不再连上服务器后失败。
+- 发件人改为选填：留空时使用 SMTP 用户名（用户名须为邮箱地址）。QQ、163、Gmail 等服务商要求发件人与登录账号一致，一般留空即可；只有用户名不是邮箱的中继服务（如 SendGrid）才需要填写。邮件以「嘉恒进销存」作为发件人显示名。
+- 测试失败显示具体原因：加密方式与端口不匹配、授权码错误（QQ/163 需用授权码而非登录密码）、发件人被拒、收件人被拒、连接超时等；不回显服务器原文或凭据。通道发送失败改用 HTTP 422，不再使用会被 NAS/Nginx/Cloudflare 等反向代理替换成错误页的 502，因此前端不会再只显示「测试操作失败」。
+- 通知中心排版：邮件、Telegram、Webhook 改为标签页，一次只显示一个渠道，标签上显示「已启用 / 未启用 / 未配置」；邮件增加常用邮箱一键填写（QQ、163、126、腾讯企业邮、阿里企业邮、Gmail、Outlook）；事件列表未启用的行灰显。账套与平台通知中心共用同一组件。
+- 本版服务端与 Windows 客户端为 2.1.35；移动 App 与最低兼容版本继续保持 2.1.28。本版（v2.1.35）角色 schema 版本为 6；业务表没有迁移，新增内部配额台账；已保存的配置无需改动；若之前保存的是「587 + 隐式 SSL/TLS」这类错配，打开通知中心时状态会显示「配置不完整」，按提示改正后保存即可。
+- 数据库依赖检查失败时，`GET /api/health` 返回 HTTP 503（服务暂不可用），不返回 500，也不暴露数据库错误细节。
+- 注册以规范化账号和邮箱为键取得 PostgreSQL advisory transaction lock，再查重并保持锁至租户 schema 初始化、登记提交；同账号/邮箱的并发请求由后到者在建 schema 前返回 HTTP 409，不再额外消耗建账配额。
+- provisioner 每小时滚动配额写入 `jh_erp_prov.schema_create_attempts`，用全局 PostgreSQL advisory transaction lock 进行跨实例原子准入；事件由数据库时间记录，进程重启不会清零，已准入的失败尝试仍计入限额，超过一小时的事件会清理。quota 表仅迁移角色可读写；配额表不可用时建账失败关闭。
+- 客户端或代理请求超时不表示服务端已回滚：schema 可能已经建立并留在 provisioner 台账中、但尚未登记为正式租户。请先查 `public.tenants` 与 `jh_erp_prov.provisioned_schemas` 及容器日志，再决定是否重试；不要连续重试。非空 schema 不会物理删除，若一小时后仍未登记，后台 sweep 会将其归档并保留数据。生产保持默认 1 小时等待值；若设置 `PROVISIONER_ABANDONED_AFTER_MS`，不得低于最长合法账套建账耗时，避免慢建账被提前归档。
+- 首次空库启动时，数据库入口先完成角色和 schema 版本配置，再启动 provisioner。PostgreSQL 默认 `log_connections=off`，因此没有 `erp_migrator` 成功认证日志属正常；开启连接日志时，成功记录形如 `connection authenticated: identity="erp_migrator" method=scram-sha-256` 与 `connection authorized: user=erp_migrator database=<数据库名>`。干净首启不应出现 `FATAL: password authentication failed for user "erp_migrator"`；若出现，请核对 `.env` 中 migrator 凭据、角色初始化结果及容器启动顺序。
+
+## v2.1.34 账号安全与 SMTP 通知修复（历史）
+
+- 员工与角色管理入口归入「账号与安全」页面；网页端提权验证在连续 60 秒无操作后失效，安全页中的有效活动可续期，离开页面即撤销提权。
+- SMTP 测试使用当前表单草稿而不写入配置；保存响应直接用于刷新界面，避免保存成功后再读失败造成误报。留空密码保留已保存的凭据；465 使用隐式 TLS，587 强制 STARTTLS。
+- 本版服务端与 Windows 客户端为 2.1.34；移动 App 与最低兼容版本继续保持 2.1.28。没有数据库 schema 迁移。
+
 ## v2.1.33 租户并发注册与 provisioner 就绪竞态修复
 
 - Prisma 7 PostgreSQL adapter 的嵌套唯一约束元数据与既有 `meta.target` 均可识别；重复主账号、邮箱在公开注册和超管建账中返回 HTTP 409。
@@ -32,14 +51,14 @@
   - `node scripts/archive-maint.mjs purge <归档名> --confirm <归档名>` 永久删除（不可恢复，只能删除登记过的归档）。
   删除时默认保留的「最终备份」仍可在超管后台恢复到新账套。
 - **安全边界说明**：app 能调用 provisioner，所以按“app 被攻陷时攻击者也能调用”来设计：provisioner 只有新建（限速，每小时默认 20 个，`PROVISIONER_MAX_CREATES_PER_HOUR`）、回滚（只能删本进程 30 分钟内创建、未登记且无任何对象的空 schema）、归档（只接受已登记的非主账套）三个动作，没有归档永久删除 API；唯一 HTTP 物理删除是严格限定为本进程 30 分钟内创建且没有任何对象的空 schema 回滚；建账半途失败的空壳 1 小时后自动归档（不删除）。运行账号仍能逐行增删改业务数据，这一层只能靠异地备份兜底。
-- **数据库权限收敛（v2.1.30 历史变更，角色版本 4；当前 v2.1.33 为版本 5）**：每次授权都会先收回运行账号在业务表、序列、schema 上的全部权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；历史上多给的 TRUNCATE、REFERENCES、TRIGGER、CREATE 等会被清掉。升级时 db 会因版本从 3 变 4 自动重做一次授权。
+- **数据库权限收敛（v2.1.30 历史变更，角色版本 4；v2.1.33 时为版本 5，当前 v2.1.35 为版本 6）**：每次授权都会先收回运行账号在业务表、序列、schema 上的全部权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；历史上多给的 TRUNCATE、REFERENCES、TRIGGER、CREATE 等会被清掉。升级时 db 会因版本从 3 变 4 自动重做一次授权。
 - 首次启动时 db 日志可能出现一次 `relation "jh_erp_meta.role_schema_metadata" does not exist`，是健康检查早于授权完成，属正常现象。
 
 ## 数据库角色授权与升级（v2.1.28 起的设计）
 
-从 v2.1.28 起，不再使用 `database/init/10-application-roles.sh` 或一次性 `db-roles` 服务；该 initdb.d 脚本已删除。PostgreSQL 容器由 `database/db-entrypoint.sh` 调用官方入口启动，等待数据库 TCP ready 后核验 `jh_erp_meta.role_schema_metadata`。其版本必须与 `ERP_ROLE_SCHEMA_VERSION=5` 一致；marker 只在版本匹配时作快速路径，缺失/不匹配时事务性重做 grants 并更新 metadata，成功后写 marker。DB healthcheck 验证 metadata 版本；app entrypoint 和 `/api/health` 对照代码内 `src/lib/role-schema-version.json`，版本不符会阻止 app 启动或报告 unhealthy。已经运行的 app 不会因 DB 后续 unhealthy 而自动停止。
+从 v2.1.28 起，不再使用 `database/init/10-application-roles.sh` 或一次性 `db-roles` 服务；该 initdb.d 脚本已删除。PostgreSQL 容器由 `database/db-entrypoint.sh` 调用官方入口启动，等待数据库 TCP ready 后核验 `jh_erp_meta.role_schema_metadata`。其版本必须与 `ERP_ROLE_SCHEMA_VERSION=6` 一致；marker 只在版本匹配时作快速路径，缺失/不匹配时事务性重做 grants 并更新 metadata，成功后写 marker。DB healthcheck 验证 metadata 版本；app entrypoint 和 `/api/health` 对照代码内 `src/lib/role-schema-version.json`，版本不符会阻止 app 启动或报告 unhealthy。已经运行的 app 不会因 DB 后续 unhealthy 而自动停止。
 
-**NAS 图形界面（如绿联 UGOS Pro）升级到 v2.1.33 的操作**（全程不需要 SSH）：
+**NAS 图形界面（如绿联 UGOS Pro）升级到 v2.1.35 的操作**（全程不需要 SSH）：
 1. 在 NAS 的 Docker → 项目中先对旧版做一次备份（或在 backup 容器终端执行 `/scripts/backup.sh`），然后停止 app 容器。
 2. 用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/` 等数据目录），在项目界面点「重新构建/更新」。
 3. **一次性清理**：旧版遗留的 `jh-erp-db-roles` 容器（状态 Exited）不会被「重新构建」自动删除（Compose 只提示 orphan）。在容器列表中手动删除它即可，NAS 的“异常”提示随之消失。之后的版本不会再产生该容器。
@@ -49,11 +68,11 @@
 
 **Compose 新装/升级**：维护窗口先备份并 `docker compose stop app`（已有数据升级时），保留 `.env` 和所有数据目录，确认旧对象 owner/`LEGACY_DATABASE_USER`，补齐 runtime/migrator 凭据及版本环境变量，再执行 `docker compose up -d --build`。数据库入口自动应用所需授权，不要执行任何独立角色脚本/服务命令。随后检查 `docker compose ps`、db 与 app 日志及健康状态；不要只凭容器仍在运行判断健康。授权失败或 metadata 版本不匹配时先停止升级并查明原因，不要绕过版本检查。
 
-**纯 Docker**：数据库容器仍须挂载 `./database:/jh-erp-db:ro`，设置 runtime/migrator、`LEGACY_DATABASE_USER` 和 `ERP_ROLE_SCHEMA_VERSION=5`。必须按本指南第 4 步先启动同镜像 provisioner，再按第 5 步启动 app；app 环境中不得出现 `ERP_MIGRATOR_PASSWORD` 或 `DATABASE_MIGRATOR_URL`。backup 容器需提供角色/版本环境变量并只读挂载 database 目录，以支持恢复后授权。
+**纯 Docker**：数据库容器仍须挂载 `./database:/jh-erp-db:ro`，设置 runtime/migrator、`LEGACY_DATABASE_USER` 和 `ERP_ROLE_SCHEMA_VERSION=6`。必须按本指南第 4 步先启动同镜像 provisioner，再按第 5 步启动 app；app 环境中不得出现 `ERP_MIGRATOR_PASSWORD` 或 `DATABASE_MIGRATOR_URL`。backup 容器需提供角色/版本环境变量并只读挂载 database 目录，以支持恢复后授权。
 
-**恢复**：全量备份恢复流程默认在 restore 成功后对目标 `PGDATABASE` 重做 grants 与 metadata 更新。若只修复授权，不提供备份文件，执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；该模式不读取备份且不运行 restore，仅授权指定数据库。需在 backup 容器提供角色与版本环境变量，并挂载 `./database:/jh-erp-db:ro`。恢复/修复后确认 metadata 版本为 5，再启动 app。运行中的 app 不会因数据库 healthcheck 转为 unhealthy 自动停止。
+**恢复**：全量备份恢复流程默认在 restore 成功后对目标 `PGDATABASE` 重做 grants 与 metadata 更新。若只修复授权，不提供备份文件，执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；该模式不读取备份且不运行 restore，仅授权指定数据库。需在 backup 容器提供角色与版本环境变量，并挂载 `./database:/jh-erp-db:ro`。恢复/修复后确认 metadata 版本为 6，再启动 app。运行中的 app 不会因数据库 healthcheck 转为 unhealthy 自动停止。
 
-本版（v2.1.33）角色 schema 版本仍为 5。后续授权设计升级应同时更新数据库 metadata 版本与代码内 `src/lib/role-schema-version.json`，并确保 app/DB healthcheck 的期望版本一致；不要仅修改 marker 或 Compose 环境变量。历史 v2.1.25/2.1.27 的 `db-roles` 流程仅作历史记录，不是当前操作。
+本版（v2.1.35）角色 schema 版本为 6；本轮新增内部配额台账，业务表结构未变。后续授权设计升级应同时更新数据库 metadata 版本与代码内 `src/lib/role-schema-version.json`，并确保 app/DB healthcheck 的期望版本一致；不要仅修改 marker 或 Compose 环境变量。历史 v2.1.25/2.1.27 的 `db-roles` 流程仅作历史记录，不是当前操作。
 
 > 本指南适用于任意 Linux 服务器、VPS 或支持 Docker 的 NAS 环境，同时提供 **Docker Compose 一键编排部署** 与 **纯 Docker 命令行分步部署** 两种完整方案，并逐一详解系统涉及的全部环境变量、挂载卷与网络参数。
 
@@ -177,13 +196,13 @@ cp .env.example .env
 | `ERP_RUNTIME_USER` / `ERP_RUNTIME_PASSWORD` | `app` / `db` / `backup` | 必填 | `erp_runtime` / `openssl rand -hex 32` | 常规 ORM 业务账号；密码须与 bootstrap、迁移账号不同。该角色不能创建数据库、角色或 Schema。 |
 | `ERP_MIGRATOR_USER` / `ERP_MIGRATOR_PASSWORD` | `provisioner` / `db` / `backup` | 必填 | `erp_migrator` / 独立 `openssl rand -hex 32` | 仅供数据库授权、provisioner 的 Prisma schema 同步及租户 Schema 操作、backup 恢复授权；app 不接收 migrator 口令。 |
 | `LEGACY_DATABASE_USER` | `db` / `backup` | 现有库升级时按需设置 | 默认与 `POSTGRES_USER` 相同 | 仅在旧业务对象或租户 Schema 由其他角色拥有时设置；迁移只处理 `public` 与符合 `jh_t_*` 规则的应用对象/Schema，遇到其他所有者会停止并要求人工核查。 |
-| `ERP_ROLE_SCHEMA_VERSION` | `db` / `backup`（纯 Docker） | 必填 | 当前版本固定为 `5` | 纯 Docker 的数据库入口和 restore 授权都必须传入此值；Compose 已固定为 `5`。不要自行提高或降低，授权升级需同步更新数据库 SQL、代码期望值和健康检查。 |
+| `ERP_ROLE_SCHEMA_VERSION` | `db` / `backup`（纯 Docker） | 必填 | 当前版本固定为 `6` | 纯 Docker 的数据库入口和 restore 授权都必须传入此值；Compose 已固定为 `6`。不要自行提高或降低，授权升级需同步更新数据库 SQL、代码期望值和健康检查。 |
 | `DATABASE_MIGRATOR_URL` | `provisioner` / `backup` | provisioner 自动构造；backup 仅授权脚本使用 | `postgresql://erp_migrator:…@db:5432/jh_erp?schema=public` | app 不应设置此项；自定义 provisioner 部署时，连接用户名必须为 `ERP_MIGRATOR_USER`。 |
 | `DATABASE_URL` | `app` | 可选；Compose 默认由运行账号构造 | `postgresql://erp_runtime:…@db:5432/jh_erp?schema=public` | Prisma 业务运行连接；生产部署使用 `ERP_RUNTIME_USER` / `ERP_RUNTIME_PASSWORD`。纯 Docker 手动提供时，须使用最小权限运行账号并对 URL 保留字符做百分号编码。 |
 | `PG_CONNECTION_BUDGET` | `app` | 可选 | `40`（范围 1–90） | 单个 app Node.js 进程允许建立的 PostgreSQL 物理连接总数，跨所有 Schema 连接池共享。每池上限按预算动态限制：public 为 `min(10,max(1,floor(budget/2)))`，每个租户池为 `min(5,max(1,budget-publicMax))`；预算 2 时两类池各 max 1，租户内并行查询会在池内串行排队。空闲连接 1 秒后回收。多 app 实例时，各实例预算相加，再加备份、管理和其他客户端连接，必须低于数据库 `max_connections` 并留出运维余量。 |
 | `PG_CONNECTION_WAIT_TIMEOUT_MS` | `app` | 可选 | `15000` 毫秒（范围 100–19999） | 等待进程级 FIFO 连接许可的独立 deadline。超时会从队列移除并以 `PG_CONNECTION_BUDGET_TIMEOUT` 错误码拒绝；连接取消时以 `PG_CONNECTION_BUDGET_CANCELLED` 拒绝，不占用或泄漏许可。该期限短于 `connectionTimeoutMillis=20s`（仅限制取得许可后的 socket 建立）。 |
 
-**数据库角色分离与升级注意**：当前角色授权由 `database/db-entrypoint.sh` 在官方 PostgreSQL 入口启动并 TCP ready 后负责；根据 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=5` 判断是否需事务性重做 grants。marker 仅用于匹配版本的快速路径。DB healthcheck 与 app 的代码内 `src/lib/role-schema-version.json` 期望版本共同防止版本漂移。升级旧库时仍需确认 `LEGACY_DATABASE_USER` 与旧对象所有者；遇到未知 owner 不要绕过检查。全量 restore 默认重授权；backup 容器支持 `RESTORE_GRANTS_ONLY=1` 的仅授权模式。历史 `db-roles` 操作不适用于当前版。当前 backup 容器仍使用 bootstrap 凭据；provisioner 容器持有迁移凭据，app 进程只有运行账号。
+**数据库角色分离与升级注意**：当前角色授权由 `database/db-entrypoint.sh` 在官方 PostgreSQL 入口启动并 TCP ready 后负责；根据 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=6` 判断是否需事务性重做 grants。marker 仅用于匹配版本的快速路径。DB healthcheck 与 app 的代码内 `src/lib/role-schema-version.json` 期望版本共同防止版本漂移。升级旧库时仍需确认 `LEGACY_DATABASE_USER` 与旧对象所有者；遇到未知 owner 不要绕过检查。全量 restore 默认重授权；backup 容器支持 `RESTORE_GRANTS_ONLY=1` 的仅授权模式。历史 `db-roles` 操作不适用于当前版。当前 backup 容器仍使用 bootstrap 凭据；provisioner 容器持有迁移凭据，app 进程只有运行账号。
 
 ### 3. 安全、加密与会话参数
 
@@ -313,7 +332,7 @@ docker run -d \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" \
   -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
   -e LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-$POSTGRES_USER}" \
-  -e ERP_ROLE_SCHEMA_VERSION=5 \
+  -e ERP_ROLE_SCHEMA_VERSION=6 \
   -v "$(pwd)/data/pg18:/var/lib/postgresql" \
   -v "$(pwd)/database:/jh-erp-db:ro" \
   --entrypoint /bin/sh \
@@ -418,7 +437,7 @@ docker run -d \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" \
   -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
   -e LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-$POSTGRES_USER}" \
-  -e ERP_ROLE_SCHEMA_VERSION=5 \
+  -e ERP_ROLE_SCHEMA_VERSION=6 \
   -v "$(pwd)/backups:/backups" \
   -v "$(pwd)/uploads:/uploads:ro" \
   -v "$(pwd)/restore-uploads:/restore-uploads" \
@@ -427,7 +446,7 @@ docker run -d \
   jh-erp-backup:latest
 ```
 
-当前版本：`ERP_RUNTIME_*` / `ERP_MIGRATOR_*` / `LEGACY_DATABASE_USER`、`ERP_ROLE_SCHEMA_VERSION=5` 与 `./database` 只读挂载供 `restore.sh` 恢复后重做授权；仅授权模式同样需要这些参数。
+当前版本：`ERP_RUNTIME_*` / `ERP_MIGRATOR_*` / `LEGACY_DATABASE_USER`、`ERP_ROLE_SCHEMA_VERSION=6` 与 `./database` 只读挂载供 `restore.sh` 恢复后重做授权；仅授权模式同样需要这些参数。
 
 ---
 

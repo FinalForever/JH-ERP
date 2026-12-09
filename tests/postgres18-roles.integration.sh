@@ -95,7 +95,7 @@ apply_roles_to_database() {
   docker exec -e POSTGRES_USER="$BOOTSTRAP" -e POSTGRES_PASSWORD="$BOOT_PASS" -e POSTGRES_DB="$db" \
     -e ERP_RUNTIME_USER=erp_runtime_test -e ERP_RUNTIME_PASSWORD="$RUNTIME_PASS" \
     -e ERP_MIGRATOR_USER=erp_migrator_test -e ERP_MIGRATOR_PASSWORD="$MIGRATOR_PASS" \
-    -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=5 \
+    -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=6 \
     -e JH_ERP_ROLES_SQL=/tmp/role-test/roles/application-roles.sql \
     "$PG" sh /tmp/role-test/apply-application-roles.sh
 }
@@ -109,6 +109,10 @@ BEGIN
   IF (SELECT rolname FROM pg_roles WHERE oid = (SELECT relowner FROM pg_class WHERE oid = 'public.legacy_owned_table'::regclass)) <> 'erp_migrator_test' THEN RAISE EXCEPTION 'legacy public table owner was not transferred'; END IF;
   IF (SELECT rolname FROM pg_roles WHERE oid = (SELECT nspowner FROM pg_namespace WHERE nspname = 'jh_t_shop_abcdef')) <> 'erp_migrator_test' THEN RAISE EXCEPTION 'legacy tenant schema owner was not transferred'; END IF;
   IF NOT has_table_privilege('erp_runtime_test', 'public.legacy_owned_table', 'SELECT') OR has_table_privilege('erp_runtime_test', 'public.legacy_owned_table', 'TRUNCATE') THEN RAISE EXCEPTION 'runtime table grants are not least privilege'; END IF;
+  IF (SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1) <> 6 THEN RAISE EXCEPTION 'role schema version is not 6'; END IF;
+  IF NOT has_schema_privilege('erp_migrator_test', 'jh_erp_prov', 'USAGE') OR has_schema_privilege('erp_runtime_test', 'jh_erp_prov', 'USAGE') THEN RAISE EXCEPTION 'provisioner registry schema ACL is wrong'; END IF;
+  IF NOT has_table_privilege('erp_migrator_test', 'jh_erp_prov.schema_create_attempts', 'SELECT') OR NOT has_table_privilege('erp_migrator_test', 'jh_erp_prov.schema_create_attempts', 'INSERT') OR NOT has_table_privilege('erp_migrator_test', 'jh_erp_prov.schema_create_attempts', 'DELETE') THEN RAISE EXCEPTION 'migrator quota ledger grants are missing'; END IF;
+  IF has_table_privilege('erp_runtime_test', 'jh_erp_prov.schema_create_attempts', 'SELECT') OR has_table_privilege('erp_runtime_test', 'jh_erp_prov.schema_create_attempts', 'INSERT') THEN RAISE EXCEPTION 'runtime unexpectedly has quota ledger access'; END IF;
 END $$;
 SQL
 
@@ -283,7 +287,7 @@ docker exec -e BACKUP_ENCRYPTION_KEY="$BACKUP_KEY" -e PGHOST=127.0.0.1 -e PGPORT
   -e PGUSER="$BOOTSTRAP" -e PGPASSWORD="$BOOT_PASS" -e PGDATABASE=restore_target_v231 \
   -e ERP_RUNTIME_USER=erp_runtime_test -e ERP_RUNTIME_PASSWORD="$RUNTIME_PASS" \
   -e ERP_MIGRATOR_USER=erp_migrator_test -e ERP_MIGRATOR_PASSWORD="$MIGRATOR_PASS" \
-  -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=5 \
+  -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=6 \
   -e JH_ERP_ROLE_SCRIPT=/tmp/role-test/apply-application-roles.sh \
   -e JH_ERP_ROLES_SQL=/tmp/role-test/roles/application-roles.sql \
   -e RESTORE_UPLOADS_DIR=/tmp/restore-uploads \

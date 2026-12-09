@@ -422,7 +422,7 @@ FROM pg_namespace
 WHERE nspname = 'public' OR nspname ~ '^jh_t_[a-z0-9_]{3,40}$';
 
 
--- v2.1.31 (role schema 5): provisioning / archive registry. Written only by the migrator (provisioner
+-- v2.1.35 (role schema 6): provisioning / archive registry and persistent quota ledger. Written only by the migrator (provisioner
 -- container); the runtime role has no access. Included in full backups (unlike jh_erp_meta).
 -- Only schemas recorded here may ever be archived-by-sweep or purged by the maintenance command.
 \ir prov-registry.sql
