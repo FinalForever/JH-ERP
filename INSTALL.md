@@ -7,6 +7,9 @@
 - 版本：服务端/Windows 与 iOS/Android App 均为 2.1.53；iOS Build 1，Android Build 1（默认 versionCode 2015301）；最低兼容 App 仍为 2.1.38。移动 App 直接复用共享图片导出函数，因此本次属于移动端功能变化。Role schema 仍为 6，无数据库迁移。
 - 自动化验收：根 TypeScript 单测 578 通过、2 项可选跳过；Node 单测 74/74；移动端回归 107/107；PNG 专项 9/9；根类型检查与移动 UI 类型检查/生产构建通过。Next.js 生产打包通过（27 个依赖追踪文件在本地临时依赖链接的输出根目录之外，未作为发布包）；lint 0 错误、2 条既有警告。设备恢复令牌测试的签名篡改样本同时修正为必定改变签名字节，生产逻辑未改。
 - 测试仅使用合成数据。未在真实 iOS/Android 设备测量长单内存峰值；原生包构建由 GitHub Actions 检查。本轮不部署生产环境、不访问生产数据。
+- GitHub 发布：PR [#34](https://github.com/FinalForever/ERP/pull/34) 已合并至 `main`，提交 `263c00f2f6799dfc278bdffffb79f7e4a8736a14`；统一 [v2.1.53 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.53) 已发布，含 Android APK、iOS 未签名 IPA、Windows 安装版/免安装版、源码 ZIP、详细报告与 `SHA256SUMS.txt`。服务端及三端标签均指向该提交。
+- 平台构建：[Android Actions #48426778787](https://github.com/FinalForever/ERP/actions/runs/48426778787) 与 [Windows Actions #48426804108](https://github.com/FinalForever/ERP/actions/runs/48426804108) 均从准确标签手动派发并成功（Windows GDI 打印、安装版与免安装版通过）；[iOS PR Actions #48362638755 第 4 次尝试](https://github.com/FinalForever/ERP/actions/runs/48362638755) 的 Archive/IPA 校验成功。iOS 工作流没有手动派发入口，使用源码 tree 与发布标签一致的 PR IPA；其 `build-info.commit` 为 PR 预览 SHA `18ab7de4b42a`，不同于正式合并提交，详见随附报告。所有 Release 资产的 GitHub SHA-256 均与本地清单匹配。
+- 详细验收报告：[JH-ERP-v2.1.53-acceptance-report.md](https://github.com/FinalForever/ERP/releases/download/v2.1.53/JH-ERP-v2.1.53-acceptance-report.md)。本轮未部署生产，也未访问生产数据。
 
 ## v2.1.52：多页销售单 PNG ZIP 传输上限提升
 

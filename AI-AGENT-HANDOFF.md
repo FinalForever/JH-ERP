@@ -2,6 +2,14 @@
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
+## 当前发布记录：v2.1.53
+
+- 统一 [GitHub Release v2.1.53](https://github.com/FinalForever/ERP/releases/tag/v2.1.53) 已发布。PR [#34](https://github.com/FinalForever/ERP/pull/34) 合并提交为 `263c00f2f6799dfc278bdffffb79f7e4a8736a14`；`v2.1.53`、`desktop-v2.1.53-1`、`ios-v2.1.53-1`、`android-v2.1.53-1` 四个标签均指向该提交。
+- 长单图片导出验收：合成 1000 项、125 页，通过 Chromium 调用生产导出函数，耗时由 55,784 ms 降至 24,331 ms（约 2.29 倍）；2× 清晰度、21 个连续 ZIP 段、1000 项顺序/唯一性及 104 条分页虚线均正确。详细 Markdown 报告作为 Release 附件。
+- Android 标签构建 [Actions #48426778787](https://github.com/FinalForever/ERP/actions/runs/48426778787) 成功，版本 2.1.53 Build 1、`versionCode=2015301`，APK 内构建提交为正式合并 SHA。Windows 标签构建 [Actions #48426804108](https://github.com/FinalForever/ERP/actions/runs/48426804108) 成功，含 GDI 打印检查、Setup 与 Portable 包。
+- iOS [PR Actions #48362638755 第 4 次尝试](https://github.com/FinalForever/ERP/actions/runs/48362638755) 成功，Archive 与 IPA 校验通过。iOS workflow 没有 `workflow_dispatch`，因此沿用同源码 tree 的 PR 产物；其 `build-info.commit=18ab7de4b42a` 是 PR 合并预览 SHA，不是正式合并 SHA。该 IPA 未签名，未改写构建产物；标签推送未触发平台工作流，Android/Windows 已在准确标签上手动构建。
+- Release 附件的服务器端 SHA-256 均与本地清单一致。测试使用合成数据；没有部署生产环境或访问生产数据。
+
 ## 1. 项目定位与永久红线
 
 * **产品名称**：**嘉恒进销存**（项目目录、容器前缀、文档与包名统一为 `JH-ERP` / `jh-erp`，数据库默认名为 `jh_erp`；全项目严禁出现任何第三方竞品名称）。
