@@ -131,11 +131,21 @@ test('packages ordered, decodable PNG segments with explicit page ranges in a ZI
   ], 'bad', 7), /页码不连续/);
 });
 
+test('accepts a generated ZIP above the previous 48 MiB limit and below the new 64 MiB cap', async () => {
+  const sizedBlob = (size: number) => ({ size, arrayBuffer: async () => new ArrayBuffer(size) }) as unknown as Blob;
+  const archive = await buildSegmentedPngZip([
+    { startPage: 1, endPage: 1, blob: sizedBlob(25 * 1024 * 1024) },
+    { startPage: 2, endPage: 2, blob: sizedBlob(26 * 1024 * 1024) },
+  ], 'above-old-limit', 2);
+  assert.ok(archive.size > 48 * 1024 * 1024, `expected >48 MiB, got ${archive.size}`);
+  assert.ok(archive.size <= 64 * 1024 * 1024, `expected <=64 MiB, got ${archive.size}`);
+});
+
 test('rejects oversized ZIP estimates before reading later segment buffers', async () => {
   let laterSegmentRead = false;
-  const firstBlob = { size: 25 * 1024 * 1024, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as Blob;
+  const firstBlob = { size: 33 * 1024 * 1024, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as Blob;
   const laterBlob = {
-    size: 24 * 1024 * 1024,
+    size: 32 * 1024 * 1024,
     arrayBuffer: async () => {
       laterSegmentRead = true;
       return new ArrayBuffer(0);
@@ -145,7 +155,7 @@ test('rejects oversized ZIP estimates before reading later segment buffers', asy
   await assert.rejects(() => buildSegmentedPngZip([
     { startPage: 1, endPage: 1, blob: firstBlob },
     { startPage: 2, endPage: 2, blob: laterBlob },
-  ], 'oversized', 2), /超过 48 MB/);
+  ], 'oversized', 2), /超过 64 MB/);
   assert.equal(laterSegmentRead, false);
 });
 
@@ -154,6 +164,8 @@ test('preserves export-only page dividers and keeps print/PDF layout rules separ
   const printLayout = readFileSync('src/lib/print-layout.ts', 'utf8');
   const desktopMain = readFileSync('desktop/main.js', 'utf8');
   const desktopPreload = readFileSync('desktop/preload.js', 'utf8');
+  const androidPlugin = readFileSync('mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java', 'utf8');
+  const iosPlugin = readFileSync('mobile/ios/App/App/JHNativePlugin.swift', 'utf8');
   assert.match(share, /pixelRatio: 2/);
   assert.match(share, /borderTop: '1px dashed #d1d5db'/);
   assert.match(share, /divider\.dataset\.imageExportPageDivider/);
@@ -165,7 +177,10 @@ test('preserves export-only page dividers and keeps print/PDF layout rules separ
   assert.match(share, /buildSegmentedPngZip\(segments, baseName, pageCount\)/);
   assert.match(printLayout, /\.erp-print-sheet:not\(:last-child\)/);
   assert.doesNotMatch(printLayout, /imageExportPageDivider/);
-  assert.match(desktopMain, /MAX_DESKTOP_PNG_BYTES = 48 \* 1024 \* 1024/);
+  assert.match(share, /MAX_TRANSFERABLE_PNG_BYTES = 64 \* 1024 \* 1024/);
+  assert.match(desktopMain, /MAX_DESKTOP_PNG_BYTES = 64 \* 1024 \* 1024/);
+  assert.match(androidPlugin, /MAX_FILE_BYTES = 64 \* 1024 \* 1024/);
+  assert.match(iosPlugin, /maxFileBytes = 64 \* 1024 \* 1024/);
   assert.match(desktopMain, /copy-image-png-bytes/);
   assert.match(desktopMain, /save-image-png-bytes/);
   assert.match(desktopMain, /save-image-zip-bytes/);

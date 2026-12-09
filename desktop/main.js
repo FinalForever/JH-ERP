@@ -245,14 +245,14 @@ function safeCss(css) {
   if (css.slice(offset).trim()) throw new Error('打印 CSS 选择器无效');
   return Array.from(rules.values()).join('\n');
 }
-const MAX_DESKTOP_PNG_BYTES = 48 * 1024 * 1024;
+const MAX_DESKTOP_PNG_BYTES = 64 * 1024 * 1024;
 function safePng(dataUrl) {
   if (typeof dataUrl !== 'string' || dataUrl.length > 32 * 1024 * 1024 + 'data:image/png;base64,'.length || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(dataUrl)) throw new Error('仅允许不超过 24MB 的 PNG 图片');
   return dataUrl;
 }
 function safePngBytes(value) {
   if (!(Buffer.isBuffer(value) || value instanceof Uint8Array) || value.byteLength < 8 || value.byteLength > MAX_DESKTOP_PNG_BYTES) {
-    throw new Error('仅允许不超过 48MB 的 PNG 图片');
+    throw new Error('仅允许不超过 64MB 的 PNG 图片');
   }
   const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
   if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new Error('PNG 图片数据无效');
@@ -260,7 +260,7 @@ function safePngBytes(value) {
 }
 function safeZipBytes(value) {
   if (!(Buffer.isBuffer(value) || value instanceof Uint8Array) || value.byteLength < 4 || value.byteLength > MAX_DESKTOP_PNG_BYTES) {
-    throw new Error('仅允许不超过 48MB 的分段图片 ZIP');
+    throw new Error('仅允许不超过 64MB 的分段图片 ZIP');
   }
   const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
   if (!bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) throw new Error('ZIP 文件数据无效');

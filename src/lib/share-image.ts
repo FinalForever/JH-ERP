@@ -15,7 +15,7 @@ interface SaveFilePickerWindow extends Window {
   }>;
 }
 
-export const MAX_TRANSFERABLE_PNG_BYTES = 48 * 1024 * 1024;
+export const MAX_TRANSFERABLE_PNG_BYTES = 64 * 1024 * 1024;
 export const LEGACY_DESKTOP_PNG_BYTES = 24 * 1024 * 1024;
 export const MAX_IMAGE_EXPORT_PAGES_PER_FILE = 6;
 const ZIP_OVERHEAD_ESTIMATE_PER_SEGMENT = 512;
@@ -52,7 +52,8 @@ function pngTooLargeMessage(size: number, limit: number): string {
 }
 
 function zipTooLargeMessage(size: number): string {
-  return `分段 PNG ZIP 约 ${(size / (1024 * 1024)).toFixed(1)} MB，超过 48 MB 的安全传输上限。未降低分辨率；请缩小清单范围后重试。`;
+  const limitMb = Math.floor(MAX_TRANSFERABLE_PNG_BYTES / (1024 * 1024));
+  return `分段 PNG ZIP 约 ${(size / (1024 * 1024)).toFixed(1)} MB，超过 ${limitMb} MB 的安全传输上限。未降低分辨率；请缩小清单范围后重试。`;
 }
 
 export async function pngBlobToBytes(blob: Blob, maxBytes = MAX_TRANSFERABLE_PNG_BYTES): Promise<Uint8Array> {
