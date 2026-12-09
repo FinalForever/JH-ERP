@@ -1,4 +1,4 @@
-import { getMobileBridge, safeMobileFilename, blobToBase64 } from '@/lib/mobile-bridge';
+import { getMobileBridge, safeMobileFilename, blobToBase64, shareZipBlobWithMobileBridge } from '@/lib/mobile-bridge';
 import { encodePngSegments, type PngRasterSegment } from '@/lib/png-stream';
 import { zipSync } from 'fflate';
 import { toBlob, toCanvas, toPng } from 'html-to-image';
@@ -18,7 +18,6 @@ interface SaveFilePickerWindow extends Window {
 export const MAX_TRANSFERABLE_PNG_BYTES = 64 * 1024 * 1024;
 export const LEGACY_DESKTOP_PNG_BYTES = 24 * 1024 * 1024;
 export const MAX_IMAGE_EXPORT_PAGES_PER_FILE = 6;
-const ZIP_OVERHEAD_ESTIMATE_PER_SEGMENT = 512;
 
 export interface PngPageRange {
   startPage: number;
@@ -49,11 +48,6 @@ function pngTooLargeMessage(size: number, limit: number): string {
   const sizeMb = (size / (1024 * 1024)).toFixed(1);
   const limitMb = Math.floor(limit / (1024 * 1024));
   return `PNG 图片约 ${sizeMb} MB，超过当前通道 ${limitMb} MB 的安全传输上限。未降低分辨率；请缩小清单范围后重试。`;
-}
-
-function zipTooLargeMessage(size: number): string {
-  const limitMb = Math.floor(MAX_TRANSFERABLE_PNG_BYTES / (1024 * 1024));
-  return `分段 PNG ZIP 约 ${(size / (1024 * 1024)).toFixed(1)} MB，超过 ${limitMb} MB 的安全传输上限。未降低分辨率；请缩小清单范围后重试。`;
 }
 
 export async function pngBlobToBytes(blob: Blob, maxBytes = MAX_TRANSFERABLE_PNG_BYTES): Promise<Uint8Array> {
@@ -99,14 +93,9 @@ export async function buildSegmentedPngZip(
   }
   const files: Record<string, Uint8Array> = {};
   let expectedPage = 1;
-  let projectedZipBytes = 22;
   for (const segment of segments) {
     if (segment.startPage !== expectedPage || segment.endPage < segment.startPage || segment.endPage > totalPages) {
       throw new Error('分段 PNG 页码不连续');
-    }
-    projectedZipBytes += segment.blob.size + ZIP_OVERHEAD_ESTIMATE_PER_SEGMENT;
-    if (!Number.isSafeInteger(projectedZipBytes) || projectedZipBytes > MAX_TRANSFERABLE_PNG_BYTES) {
-      throw new Error(zipTooLargeMessage(projectedZipBytes));
     }
     const bytes = new Uint8Array(await segment.blob.arrayBuffer());
     files[pngSegmentFilename(baseFilename, segment.startPage, segment.endPage, totalPages)] = bytes;
@@ -115,9 +104,6 @@ export async function buildSegmentedPngZip(
   if (expectedPage !== totalPages + 1) throw new Error('分段 PNG 未覆盖全部页面');
   // PNG entries are already compressed; ZIP store mode avoids needless recompression on the UI thread.
   const compressed = zipSync(files, { level: 0 });
-  if (compressed.byteLength > MAX_TRANSFERABLE_PNG_BYTES) {
-    throw new Error(zipTooLargeMessage(compressed.byteLength));
-  }
   if (!(compressed.buffer instanceof ArrayBuffer)) {
     throw new Error('ZIP 归档必须使用普通 ArrayBuffer');
   }
@@ -144,6 +130,23 @@ function pageSheets(element: HTMLElement): HTMLElement[] {
   return Array.from(element.children).filter(
     (child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains('erp-print-sheet'),
   );
+}
+
+interface InlineDisplayState {
+  value: string;
+  priority: string;
+}
+
+function inlineDisplayState(element: HTMLElement): InlineDisplayState {
+  return {
+    value: element.style.getPropertyValue('display'),
+    priority: element.style.getPropertyPriority('display'),
+  };
+}
+
+function restoreInlineDisplay(element: HTMLElement, state: InlineDisplayState): void {
+  if (state.value) element.style.setProperty('display', state.value, state.priority);
+  else element.style.removeProperty('display');
 }
 
 /**
@@ -205,12 +208,17 @@ function setVisiblePage(
   sheets: HTMLElement[],
   dividers: HTMLElement[],
   pageIndex: number,
-  originalDisplays: Map<HTMLElement, string>,
+  originalDisplays: Map<HTMLElement, InlineDisplayState>,
 ): void {
   for (const child of children) {
     const isPage = child === sheets[pageIndex];
     const isFollowingDivider = child === dividers[pageIndex];
-    child.style.display = isPage || isFollowingDivider ? originalDisplays.get(child) || '' : 'none';
+    if (isPage || isFollowingDivider) {
+      restoreInlineDisplay(child, originalDisplays.get(child) || { value: '', priority: '' });
+    } else {
+      // CspStyled emits display:block!important; a normal inline display:none cannot hide those pages.
+      child.style.setProperty('display', 'none', 'important');
+    }
   }
 }
 
@@ -243,7 +251,7 @@ async function renderMultiPagePngBlob(
     dividers.push(divider);
   }
   const children = Array.from(clone.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
-  const originalDisplays = new Map(children.map((child) => [child, child.style.display]));
+  const originalDisplays = new Map(children.map((child) => [child, inlineDisplayState(child)]));
 
   const captureHost = document.createElement('div');
   captureHost.dataset.imageExportHost = 'true';
@@ -266,7 +274,7 @@ async function renderMultiPagePngBlob(
       setVisiblePage(children, sheets, dividers, index, originalDisplays);
       return pixelSize(clone);
     });
-    for (const child of children) child.style.display = originalDisplays.get(child) || '';
+    for (const child of children) restoreInlineDisplay(child, originalDisplays.get(child) || { value: '', priority: '' });
 
     const width = dimensions[0].width;
     if (dimensions.some((size) => size.width !== width)) {
@@ -303,7 +311,7 @@ async function renderMultiPagePngBlob(
             canvas.height = 0;
             canvas = null;
           }
-          for (const child of children) child.style.display = originalDisplays.get(child) || '';
+          for (const child of children) restoreInlineDisplay(child, originalDisplays.get(child) || { value: '', priority: '' });
         },
       };
     });
@@ -382,13 +390,8 @@ export async function renderElementToImageExportFile(
   }
 
   const segments: Array<PngPageRange & { blob: Blob }> = [];
-  let projectedZipBytes = 22;
   for (const [index, range] of plan.ranges.entries()) {
     const blob = await renderMultiPagePngBlob(element, sheets, range.startPage - 1, range.endPage);
-    projectedZipBytes += blob.size + ZIP_OVERHEAD_ESTIMATE_PER_SEGMENT;
-    if (!Number.isSafeInteger(projectedZipBytes) || projectedZipBytes > MAX_TRANSFERABLE_PNG_BYTES) {
-      throw new Error(zipTooLargeMessage(projectedZipBytes));
-    }
     segments.push({ ...range, blob });
     options.onProgress?.({ completedSegments: index + 1, totalSegments: plan.ranges.length });
   }
@@ -434,16 +437,16 @@ export async function saveImageExportBlobToFile(
   blob: Blob,
   filename: string,
   mimeType: ImageExportFile['mimeType'],
-): Promise<{ saved: boolean; cancelled?: boolean }> {
+): Promise<{ saved: boolean; cancelled?: boolean; error?: string }> {
   const extension = mimeType === 'application/zip' ? 'zip' : 'png';
   const cleanName = `${cleanImageBaseName(filename)}.${extension}`;
   const bridge = getMobileBridge();
   if (bridge) {
     const result = mimeType === 'image/png'
       ? await bridge.shareImage({ dataUrl: await pngBlobToDataUrl(blob), filename: safeMobileFilename(cleanName, 'png'), title: cleanName })
-      : await bridge.shareFile({ base64: await blobToBase64(blob), filename: safeMobileFilename(cleanName, 'zip'), mimeType, title: cleanName });
+      : await shareZipBlobWithMobileBridge(blob, safeMobileFilename(cleanName, 'zip'), cleanName, bridge);
     if (result.ok) return { saved: true };
-    return { saved: false, cancelled: result.error === 'cancelled' };
+    return { saved: false, cancelled: result.error === 'cancelled', error: result.error || undefined };
   }
 
   const picker = (window as unknown as SaveFilePickerWindow).showSaveFilePicker;
@@ -479,7 +482,7 @@ export async function saveImageExportBlobToFile(
 export async function saveElementImageExportToFile(
   element: HTMLElement,
   filename: string,
-): Promise<{ saved: boolean; cancelled?: boolean; filename: string; format: ImageExportFile['format']; pageCount: number; segmentCount: number }> {
+): Promise<{ saved: boolean; cancelled?: boolean; error?: string; filename: string; format: ImageExportFile['format']; pageCount: number; segmentCount: number }> {
   const file = await renderElementToImageExportFile(element, filename);
   const result = await saveImageExportBlobToFile(file.blob, file.filename, file.mimeType);
   return { ...result, filename: file.filename, format: file.format, pageCount: file.pageCount, segmentCount: file.segmentCount };
@@ -507,7 +510,7 @@ export async function exportOrShareHdPng(
   if (bridge) {
     const result = file.format === 'png'
       ? await bridge.shareImage({ dataUrl: await pngBlobToDataUrl(file.blob), filename: safeMobileFilename(file.filename, 'png'), title: _title })
-      : await bridge.shareFile({ base64: await blobToBase64(file.blob), filename: safeMobileFilename(file.filename, 'zip'), mimeType: file.mimeType, title: _title });
+      : await shareZipBlobWithMobileBridge(file.blob, safeMobileFilename(file.filename, 'zip'), _title, bridge);
     if (!result.ok && result.error !== 'cancelled') throw new Error(result.error || '分享图片失败');
     return { mode: 'shared', filename: file.filename, format: file.format, mimeType: file.mimeType };
   }

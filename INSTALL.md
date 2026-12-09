@@ -1,11 +1,11 @@
 # 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
 
-## v2.1.51：多页销售单 PNG ZIP 传输上限提升
+## v2.1.52：多页销售单 PNG ZIP 传输上限提升
 
 - 修复网页/Windows PNG、ZIP 二进制通道 48 MiB 与 iOS/Android 原生文件传输 50 MiB 上限不一致的问题：这些通道统一为 64 MiB。旧版 Electron DataURL 兼容回退仍保留 24 MiB 限制，不影响当前 byte IPC 的 ZIP 路径。保留 2× PNG 清晰度、超过 6 页时每段最多 6 页的 ZIP 结构，不降采样；超限提示随配置动态显示。
-- 版本：服务端与 Windows 为 2.1.51；iOS/Android App 为 2.1.51 Build 1，Android 默认 versionCode 2015101；最低兼容 App 仍为 2.1.38。Role schema 仍为 6，无数据库迁移。
+- 版本：服务端与 Windows 为 2.1.52；iOS/Android App 为 2.1.52 Build 1，Android 默认 versionCode 2015101；最低兼容 App 仍为 2.1.38。Role schema 仍为 6，无数据库迁移。
 - 自动化验收：约 51 MiB 合成 ZIP 可成功生成（覆盖旧 48 MiB 阈值以上）；超过 64 MiB 的 ZIP 预估会在读取后续分段前拒绝。根 TypeScript 单测 576 通过、2 跳过，Node 70/70，移动端 107/107；严格类型检查、移动 UI 类型检查/构建、Next.js 生产构建均通过。lint 0 错误、2 条既有警告。
-- GitHub 发布：修复 PR [#30](https://github.com/FinalForever/ERP/pull/30) 已合并至 `main`，合并提交 `6b07a1e2e38c74af56d2bb212cd3a63915127d96`。统一 [v2.1.51 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.51) 收录 Android APK、iOS 未签名 IPA、Windows 安装版/免安装版、源码 ZIP、本报告与 [SHA256SUMS](https://github.com/FinalForever/ERP/releases/download/v2.1.51/SHA256SUMS.txt)；服务端与三端标签均指向该提交。
+- GitHub 发布：修复 PR [#30](https://github.com/FinalForever/ERP/pull/30) 已合并至 `main`，合并提交 `6b07a1e2e38c74af56d2bb212cd3a63915127d96`。统一 [v2.1.52 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.52) 收录 Android APK、iOS 未签名 IPA、Windows 安装版/免安装版、源码 ZIP、本报告与 [SHA256SUMS](https://github.com/FinalForever/ERP/releases/download/v2.1.52/SHA256SUMS.txt)；服务端与三端标签均指向该提交。
 - 平台 CI 与边界：Android、iOS、Windows 的 PR 检查及标签构建均成功（Windows GDI 打印与安装包构建通过）。Android 使用仓库固定签名密钥，可直接覆盖升级；iOS IPA 未签名，Windows 程序未做代码签名。移动端 Base64 整包传输的真机峰值内存尚未测量；本轮未部署生产环境。
 
 ## v2.1.50：1000 行清单 PNG 模糊与浏览器压力修复

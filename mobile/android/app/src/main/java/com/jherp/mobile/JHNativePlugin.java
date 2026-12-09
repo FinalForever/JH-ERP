@@ -40,13 +40,20 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -75,10 +82,33 @@ import org.json.JSONObject;
 public class JHNativePlugin extends Plugin {
 
     private static final int MAX_FILE_BYTES = 64 * 1024 * 1024;
+    private static final long MAX_ZIP_TRANSFER_BYTES = 1024L * 1024L * 1024L;
+    private static final int MAX_ZIP_CHUNK_BYTES = 1024 * 1024;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Map<String, ZipShareTransfer> zipShareTransfers = new HashMap<>();
     /** printHtml 的离屏 WebView 需在打印期间保持引用，避免被回收 */
     private WebView printWebView;
+
+    private static final class ZipShareTransfer {
+        final String transferId;
+        final File directory;
+        final File file;
+        final String title;
+        final long expectedBytes;
+        long receivedBytes;
+        int nextSequence;
+        long lastActivityAt;
+
+        ZipShareTransfer(String transferId, File directory, File file, String title, long expectedBytes) {
+            this.transferId = transferId;
+            this.directory = directory;
+            this.file = file;
+            this.title = title;
+            this.expectedBytes = expectedBytes;
+            this.lastActivityAt = System.currentTimeMillis();
+        }
+    }
 
     // ------------------------------------------------------------------ 服务器地址
 
@@ -690,6 +720,178 @@ public class JHNativePlugin extends Plugin {
             resolveError(call, "写入临时文件失败：" + e.getMessage());
             return;
         }
+        presentSharedFile(call, file, directory, mimeType, title);
+    }
+
+    @PluginMethod
+    public void beginShareZipTransfer(PluginCall call) {
+        Integer expectedValue = call.getInt("expectedBytes");
+        if (expectedValue == null || expectedValue < 22 || expectedValue > MAX_ZIP_TRANSFER_BYTES) {
+            resolveError(call, "ZIP 大小无效或超出 1 GiB 安全限制");
+            return;
+        }
+        long expectedBytes = expectedValue.longValue();
+        String filename = safeFilename(call.getString("filename", "单据.zip"), "zip");
+        String title = call.getString("title", filename);
+        io.execute(() -> {
+            cleanupOldShares();
+            String transferId = UUID.randomUUID().toString();
+            File directory = new File(new File(getContext().getCacheDir(), "jh-share"), transferId);
+            File file = new File(directory, filename);
+            try {
+                if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
+                if (expectedBytes + 32L * 1024L * 1024L > directory.getUsableSpace()) {
+                    deleteShareDirectory(directory);
+                    resolveError(call, "设备剩余空间不足，无法安全生成 ZIP 文件");
+                    return;
+                }
+                if (!file.createNewFile()) throw new IllegalStateException("无法创建 ZIP 临时文件");
+                zipShareTransfers.put(transferId, new ZipShareTransfer(transferId, directory, file, title, expectedBytes));
+                JSObject result = new JSObject();
+                result.put("ok", true);
+                result.put("transferId", transferId);
+                call.resolve(result);
+            } catch (Exception e) {
+                deleteShareDirectory(directory);
+                resolveError(call, "无法创建 ZIP 临时文件：" + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void appendShareZipChunk(PluginCall call) {
+        String transferId = call.getString("transferId", "");
+        Integer sequenceValue = call.getInt("sequence");
+        String base64 = call.getString("base64");
+        int maxEncodedChars = ((MAX_ZIP_CHUNK_BYTES + 2) / 3) * 4 + 16;
+        if (sequenceValue == null || base64 == null || base64.length() > maxEncodedChars) {
+            rejectZipShareTransfer(call, transferId, "ZIP 分块内容为空、格式无效或超过 1 MiB");
+            return;
+        }
+        final byte[] data;
+        try {
+            data = Base64.decode(base64, Base64.NO_WRAP);
+        } catch (IllegalArgumentException e) {
+            rejectZipShareTransfer(call, transferId, "ZIP 分块 Base64 格式无效");
+            return;
+        }
+        if (data.length == 0 || data.length > MAX_ZIP_CHUNK_BYTES) {
+            rejectZipShareTransfer(call, transferId, "ZIP 分块大小无效");
+            return;
+        }
+        int sequence = sequenceValue;
+        io.execute(() -> {
+            ZipShareTransfer session = zipShareTransfers.get(transferId);
+            if (session == null) {
+                resolveError(call, "ZIP 传输会话无效或已过期");
+                return;
+            }
+            if (sequence != session.nextSequence) {
+                removeZipShareTransfer(transferId);
+                resolveError(call, "ZIP 分块顺序校验失败，临时文件已清理");
+                return;
+            }
+            if (session.receivedBytes + data.length > session.expectedBytes) {
+                removeZipShareTransfer(transferId);
+                resolveError(call, "ZIP 分块总长度超出预期，临时文件已清理");
+                return;
+            }
+            if (sequence == 0 && (data.length < 4 || data[0] != 0x50 || data[1] != 0x4b || data[2] != 0x03 || data[3] != 0x04)) {
+                removeZipShareTransfer(transferId);
+                resolveError(call, "ZIP 文件头无效，临时文件已清理");
+                return;
+            }
+            try (OutputStream out = new FileOutputStream(session.file, true)) {
+                out.write(data);
+                out.flush();
+                session.receivedBytes += data.length;
+                session.nextSequence += 1;
+                session.lastActivityAt = System.currentTimeMillis();
+                session.file.setLastModified(session.lastActivityAt);
+                session.directory.setLastModified(session.lastActivityAt);
+                resolveOk(call);
+            } catch (Exception e) {
+                removeZipShareTransfer(transferId);
+                resolveError(call, "写入 ZIP 分块失败：" + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void completeShareZipTransfer(PluginCall call) {
+        String transferId = call.getString("transferId", "");
+        Integer totalBytesValue = call.getInt("totalBytes");
+        Integer chunkCountValue = call.getInt("chunkCount");
+        if (totalBytesValue == null || chunkCountValue == null) {
+            rejectZipShareTransfer(call, transferId, "ZIP 完成参数无效，临时文件已清理");
+            return;
+        }
+        long totalBytes = totalBytesValue.longValue();
+        int chunkCount = chunkCountValue;
+        io.execute(() -> {
+            ZipShareTransfer session = zipShareTransfers.get(transferId);
+            if (session == null) {
+                resolveError(call, "ZIP 传输会话无效或已过期");
+                return;
+            }
+            if (totalBytes != session.expectedBytes || session.receivedBytes != session.expectedBytes
+                    || chunkCount <= 0 || chunkCount != session.nextSequence || session.file.length() != session.expectedBytes) {
+                removeZipShareTransfer(transferId);
+                resolveError(call, "ZIP 分块数量或总长度校验失败，临时文件已清理");
+                return;
+            }
+            try (RandomAccessFile archive = new RandomAccessFile(session.file, "r")) {
+                byte[] header = new byte[4];
+                byte[] endRecord = new byte[22];
+                archive.readFully(header);
+                archive.seek(session.expectedBytes - 22);
+                archive.readFully(endRecord);
+                if (!Arrays.equals(header, new byte[]{0x50, 0x4b, 0x03, 0x04})
+                        || !Arrays.equals(Arrays.copyOfRange(endRecord, 0, 4), new byte[]{0x50, 0x4b, 0x05, 0x06})) {
+                    throw new IllegalStateException("ZIP 文件结构校验失败");
+                }
+                zipShareTransfers.remove(transferId);
+                presentSharedFile(call, session.file, session.directory, "application/zip", session.title);
+            } catch (Exception e) {
+                removeZipShareTransfer(transferId);
+                resolveError(call, "ZIP 校验失败：" + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelShareZipTransfer(PluginCall call) {
+        String transferId = call.getString("transferId", "");
+        io.execute(() -> {
+            removeZipShareTransfer(transferId);
+            resolveOk(call);
+        });
+    }
+
+    private void rejectZipShareTransfer(PluginCall call, String transferId, String message) {
+        io.execute(() -> {
+            removeZipShareTransfer(transferId);
+            resolveError(call, message);
+        });
+    }
+
+    private void removeZipShareTransfer(String transferId) {
+        ZipShareTransfer session = zipShareTransfers.remove(transferId);
+        if (session != null) deleteShareDirectory(session.directory);
+    }
+
+    private void deleteShareDirectory(File directory) {
+        File[] children = directory.listFiles();
+        if (children != null) for (File child : children) {
+            if (child.isDirectory()) deleteShareDirectory(child);
+            else //noinspection ResultOfMethodCallIgnored
+                child.delete();
+        }
+        //noinspection ResultOfMethodCallIgnored
+        directory.delete();
+    }
+
+    private void presentSharedFile(PluginCall call, File file, File directory, String mimeType, String title) {
         main.post(() -> {
             try {
                 Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", file);
@@ -705,6 +907,7 @@ public class JHNativePlugin extends Plugin {
                 // Android 分享面板不回报用户是否真正发送；已成功拉起即视为完成（临时文件下次分享时清理）
                 resolveOk(call);
             } catch (Exception e) {
+                deleteShareDirectory(directory);
                 resolveError(call, "无法打开系统分享：" + e.getMessage());
             }
         });
@@ -718,11 +921,7 @@ public class JHNativePlugin extends Plugin {
         long cutoff = System.currentTimeMillis() - 60 * 60 * 1000L;
         for (File dir : dirs) {
             if (dir.lastModified() >= cutoff) continue;
-            File[] files = dir.listFiles();
-            if (files != null) for (File f : files) //noinspection ResultOfMethodCallIgnored
-                f.delete();
-            //noinspection ResultOfMethodCallIgnored
-            dir.delete();
+            deleteShareDirectory(dir);
         }
     }
 
@@ -969,6 +1168,8 @@ public class JHNativePlugin extends Plugin {
 
     static String extensionFor(String mimeType) {
         switch (mimeType == null ? "" : mimeType.toLowerCase(Locale.ROOT)) {
+            case "application/zip":
+                return "zip";
             case "application/pdf":
                 return "pdf";
             case "image/png":

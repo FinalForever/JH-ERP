@@ -16,6 +16,7 @@ import { PrintRenderer } from '@/components/print/PrintRenderer';
 import {
   copyElementPngToClipboard,
   LEGACY_DESKTOP_PNG_BYTES,
+  MAX_TRANSFERABLE_PNG_BYTES,
   pngBlobToDataUrl,
   renderElementToImageExportFile,
   renderElementToHdPngBytes,
@@ -72,6 +73,7 @@ interface DesktopBridge {
   copyImagePngBytes?: (bytes: Uint8Array) => Promise<{ ok: boolean; error?: string | null }>;
   saveImagePngBytes?: (payload: { bytes: Uint8Array; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
   saveImageZipBytes?: (payload: { bytes: Uint8Array; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
+  saveImageZipBytesChunked?: (payload: { bytes: Uint8Array; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
   copyImagePng?: (dataUrl: string) => Promise<{ ok: boolean; error?: string | null }>;
   saveImagePng?: (payload: { dataUrl: string; filename: string }) => Promise<{ ok: boolean; filePath?: string; error?: string | null }>;
 }
@@ -481,6 +483,18 @@ export function PrintOrderModal({
     try {
       await waitForPrintRenderReady(targetNode);
       const file = await renderElementToImageExportFile(targetNode, filename);
+      if (isElectron && file.format === 'zip' && file.blob.size > MAX_TRANSFERABLE_PNG_BYTES) {
+        if (!desktopBridge?.saveImageZipBytesChunked) {
+          throw new Error('当前 Windows 客户端不支持大文件分块导出，请升级到 v2.1.52。未降低图片清晰度。');
+        }
+        const res = await desktopBridge.saveImageZipBytesChunked({ bytes: new Uint8Array(await file.blob.arrayBuffer()), filename: file.filename });
+        if (res.ok) {
+          setTip(`已导出分段 PNG ZIP：${file.filename}（${file.pageCount} 页，每段最多6页）`);
+        } else if (res.error && res.error !== 'cancelled') {
+          setTip(`导出图片失败：${res.error}`);
+        }
+        return;
+      }
       if (isElectron && file.format === 'zip' && desktopBridge?.saveImageZipBytes) {
         const res = await desktopBridge.saveImageZipBytes({ bytes: new Uint8Array(await file.blob.arrayBuffer()), filename: file.filename });
         if (res.ok) {
@@ -503,6 +517,8 @@ export function PrintOrderModal({
         setTip(file.format === 'zip'
           ? `已导出分段 PNG ZIP：${file.filename}（${file.pageCount} 页，每段最多6页）`
           : `已成功导出图片：${file.filename}`);
+      } else if (res.error && !res.cancelled) {
+        setTip(`导出图片失败：${res.error}`);
       }
     } catch (err) {
       setTip(err instanceof Error ? err.message : '导出图片失败，请重试');

@@ -1,4 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
+const { transferZipBytesInChunks } = require('./zip-transfer');
 
 function subscribe(channel, callback) {
   if (typeof callback !== 'function') return () => {};
@@ -25,6 +26,12 @@ contextBridge.exposeInMainWorld('erpDesktop', {
   copyImagePngBytes: (bytes) => ipcRenderer.invoke('copy-image-png-bytes', bytes),
   saveImagePngBytes: (payload) => ipcRenderer.invoke('save-image-png-bytes', payload),
   saveImageZipBytes: (payload) => ipcRenderer.invoke('save-image-zip-bytes', payload),
+  saveImageZipBytesChunked: (payload) => transferZipBytesInChunks(payload, {
+    begin: (request) => ipcRenderer.invoke('begin-image-zip-transfer', request),
+    append: (request) => ipcRenderer.invoke('append-image-zip-transfer-chunk', request),
+    finish: (request) => ipcRenderer.invoke('finish-image-zip-transfer', request),
+    abort: (request) => ipcRenderer.invoke('abort-image-zip-transfer', request),
+  }),
   getIdleLockStatus: () => ipcRenderer.invoke('desktop-idle-lock-status'),
   onIdleLockState: (callback) => subscribe('desktop-idle-lock-state', callback),
   notifyIdleLockUiReady: () => ipcRenderer.send('desktop-idle-lock-ui-ready'),
