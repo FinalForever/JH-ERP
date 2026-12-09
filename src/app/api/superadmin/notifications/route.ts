@@ -20,7 +20,9 @@ export async function PATCH(req: NextRequest) {
   const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'platform');
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
   const effectiveWebhook = parsed.data.notificationWebhookUrl === undefined ? current.notificationWebhookUrl : parsed.data.notificationWebhookUrl;
-  if ((parsed.data.notificationWebhookUrl !== undefined || parsed.data.notificationWebhookEnabled === true) && effectiveWebhook) {
+  const webhookChanged = parsed.data.notificationWebhookUrl !== undefined && parsed.data.notificationWebhookUrl !== current.notificationWebhookUrl;
+  const webhookNewlyEnabled = parsed.data.notificationWebhookEnabled === true && current.notificationWebhookEnabled !== true;
+  if ((webhookChanged || webhookNewlyEnabled) && parsed.data.notificationWebhookEnabled === true && effectiveWebhook) {
     const dnsError = await validateWebhookDns(effectiveWebhook);
     if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
   }

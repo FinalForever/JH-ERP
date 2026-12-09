@@ -20,6 +20,8 @@ import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from './jwt-secret-conf
 
 export const SESSION_COOKIE_NAME = 'erp_session';
 export const ELEVATED_COOKIE_NAME = 'erp_elevated';
+export const ELEVATED_REAUTH_TTL_SECONDS = 60;
+export const MOBILE_ELEVATED_REAUTH_TTL_SECONDS = 15 * 60;
 export { SYSTEM_INIT_COOKIE_NAME } from './system-init-access';
 /**
  * v2.1.23 登录锁定阈值（固定 15 分钟计数窗口，锁 15 分钟）：
@@ -192,18 +194,21 @@ export async function clearSessionCookie(response: NextResponse): Promise<void> 
   });
 }
 
-export async function signElevatedToken(payload: { userId: string; tenantSchema: string; sessionVersion?: number }): Promise<string> {
+export async function signElevatedToken(
+  payload: { userId: string; tenantSchema: string; sessionVersion?: number },
+  ttlSeconds = 15 * 60,
+): Promise<string> {
   return new SignJWT({ ...payload, elevated: true })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
-    .setExpirationTime('15m')
+    .setExpirationTime(`${ttlSeconds}s`)
     .sign(getJwtSecret());
 }
 
 export async function setElevatedCookie(
   response: NextResponse,
   token: string,
-  options: { sessionOnly?: boolean } = {},
+  options: { sessionOnly?: boolean; maxAge?: number } = {},
 ): Promise<void> {
   const isSecure = await cookieSecureForCurrentRequest();
 
@@ -212,7 +217,18 @@ export async function setElevatedCookie(
     secure: isSecure,
     sameSite: 'lax',
     path: '/',
-    ...(options.sessionOnly ? {} : { maxAge: 60 * 15 }),
+    ...(options.sessionOnly ? {} : { maxAge: options.maxAge ?? 60 * 15 }),
+  });
+}
+
+export async function clearElevatedCookie(response: NextResponse): Promise<void> {
+  const isSecure = await cookieSecureForCurrentRequest();
+  response.cookies.set(ELEVATED_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
   });
 }
 

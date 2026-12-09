@@ -6,6 +6,7 @@ import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '../src/lib/p
 const passwordRoute = readFileSync('src/app/api/auth/password/route.ts', 'utf8');
 const totpRoute = readFileSync('src/app/api/auth/2fa/route.ts', 'utf8');
 const reauthRoute = readFileSync('src/app/api/auth/reauth/route.ts', 'utf8');
+const reauthActivityRoute = readFileSync('src/app/api/auth/reauth/activity/route.ts', 'utf8');
 const settingsView = readFileSync('src/components/modules/SettingsView.tsx', 'utf8');
 const systemSettingsSchema = readFileSync('prisma/schema.prisma', 'utf8');
 const settingsRoute = readFileSync('src/app/api/settings/route.ts', 'utf8');
@@ -48,23 +49,32 @@ test('账套任一用户可管理自己的 TOTP，操作需当前密码；关闭
   assert.match(totpRoute, /clearSessionCookie\(response\)/);
 });
 
-test('所有账套角色可管理个人安全；管理员从账号与安全进入员工权限时共享一次二次验证', () => {
+test('管理员从账号与安全内切换员工权限并共享验证；60 秒无活动后锁定并服务端失效', () => {
   assert.match(settingsView, /key: 'security', label: '账号与安全'/);
   assert.match(settingsView, /sub === 'security'/);
   assert.match(settingsView, /修改登录密码/);
   assert.match(settingsView, /TOTP 双重验证（2FA）/);
   assert.match(settingsView, /fetch\('\/api\/auth\/reauth'/);
-  assert.match(settingsView, /const inAccountSecurity = sub === 'security' \|\| sub === 'users'/);
+  assert.match(settingsView, /const inAccountSecurity = sub === 'security'/);
   assert.match(settingsView, /\[isAdmin, inAccountSecurity\]/);
   assert.match(settingsView, /reauthCheckedSub === 'security' && reauthElevated/);
-  assert.match(settingsView, /15 分钟内在「账号与安全」中切换员工权限无需重新验证/);
+  assert.match(settingsView, /SECURITY_IDLE_TIMEOUT_MS = 60_000/);
+  assert.match(settingsView, /1 分钟无操作/);
+  assert.match(settingsView, /fetch\('\/api\/auth\/reauth\/activity'/);
+  assert.match(settingsView, /fetch\('\/api\/auth\/reauth', \{ method: 'DELETE' \}\)/);
   assert.match(settingsView, /EmployeeAccountSecurityManager/);
-  assert.match(settingsView, /key: 'users'[\s\S]*label: '员工与角色权限'[\s\S]*nested: true/);
-  assert.match(settingsView, /sub === 'users' && \(/);
-  assert.match(settingsView, /reauthChecking \|\| reauthCheckedSub !== 'security' \? \(/);
-  assert.match(settingsView, /reauthElevated \? \(\s*<RolePermissionsManager/);
-  assert.doesNotMatch(settingsView, /sub === 'users'[\s\S]{0,150}handleReauthSubmit/);
+  assert.match(settingsView, /role="tab"[\s\S]*员工与角色权限/);
+  assert.match(settingsView, /securityView === 'employees'[\s\S]*RolePermissionsManager[\s\S]*EmployeeAccountSecurityManager/);
+  assert.doesNotMatch(settingsView, /key: 'users'|sub === 'users'/);
+  assert.match(settingsView, /reauthChecking \|\| reauthCheckedSub !== 'security'/);
   assert.match(reauthRoute, /const auth = await requireAdmin\(\)/);
+  assert.match(reauthRoute, /ELEVATED_REAUTH_TTL_SECONDS/);
+  assert.match(reauthRoute, /MOBILE_ELEVATED_REAUTH_TTL_SECONDS/);
+  assert.match(reauthRoute, /ttlSeconds = mobile \? MOBILE_ELEVATED_REAUTH_TTL_SECONDS : ELEVATED_REAUTH_TTL_SECONDS/);
+  assert.match(reauthRoute, /export async function DELETE\(\)/);
+  assert.match(reauthActivityRoute, /verifyElevatedAccess\(auth\.user\)/);
+  assert.match(reauthActivityRoute, /ELEVATED_REAUTH_TTL_SECONDS/);
+  assert.match(reauthActivityRoute, /isTrustedMobileRequest\(request\.headers\)/);
   assert.doesNotMatch(settingsView, /管理员 TOTP 双重验证（2FA）/);
   assert.match(mobileSettings, /电脑版「设置 → 账号与安全」/);
 });

@@ -23,7 +23,10 @@ interface SettingsViewProps {
   onCurrentUserUpdated?: (patch: Partial<CurrentUser>) => void;
 }
 
-type SubPage = 'basic' | 'users' | 'product' | 'partner' | 'order' | 'print' | 'general' | 'security' | 'notifications' | 'devices' | 'audit' | 'init';
+type SubPage = 'basic' | 'product' | 'partner' | 'order' | 'print' | 'general' | 'security' | 'notifications' | 'devices' | 'audit' | 'init';
+type SecurityView = 'account' | 'employees';
+const SECURITY_IDLE_TIMEOUT_MS = 60_000;
+const SECURITY_ACTIVITY_RENEWAL_THROTTLE_MS = 10_000;
 
 export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserUpdated }: SettingsViewProps) {
   const [sub, setSub] = useState<SubPage>('order');
@@ -92,10 +95,12 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const [reauthTotp, setReauthTotp] = useState('');
   const [reauthError, setReauthError] = useState('');
   const [reauthSubmitting, setReauthSubmitting] = useState(false);
+  const [securityView, setSecurityView] = useState<SecurityView>('account');
+  const lastSecurityActivityRenewedAt = useRef(0);
 
   const isAdmin = user.role === 'ADMIN';
   const canViewAuditLogs = isAdmin || Boolean(user.permissions?.['settings.auditLogs.view']);
-  const inAccountSecurity = sub === 'security' || sub === 'users';
+  const inAccountSecurity = sub === 'security';
 
   useEffect(() => {
     setForm(settings);
@@ -247,7 +252,18 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     };
   }, [sub, initAuthorized, initWorking, backupWorking, restoreWorking]);
 
-  // 进入「账号与安全」组时只检查一次；安全页与其嵌套员工权限页共享同一 15 分钟重认证状态。
+  useEffect(() => {
+    if (!inAccountSecurity) {
+      setSecurityView('account');
+      setReauthElevated(false);
+      return;
+    }
+    return () => {
+      void fetch('/api/auth/reauth', { method: 'DELETE' }).catch(() => undefined);
+    };
+  }, [inAccountSecurity]);
+
+  // 进入「账号与安全」时核验管理员状态；员工与角色权限是本页内部视图，共享同一提权状态。
   useEffect(() => {
     if (!isAdmin || !inAccountSecurity) {
       setReauthCheckedSub(null);
@@ -277,6 +293,57 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     return () => { cancelled = true; };
   }, [isAdmin, inAccountSecurity]);
 
+  useEffect(() => {
+    if (!isAdmin || sub !== 'security' || !reauthElevated) return;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let renewalPending = false;
+    let disposed = false;
+    const clearIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = null;
+    };
+    const expireAccess = (message = '因 1 分钟无操作，账号与安全授权已过期，请重新验证管理员身份') => {
+      if (disposed) return;
+      setReauthElevated(false);
+      setReauthError(message);
+      setReauthPassword('');
+      setReauthTotp('');
+      void fetch('/api/auth/reauth', { method: 'DELETE' }).catch(() => undefined);
+    };
+    const scheduleIdleExpiry = () => {
+      clearIdleTimer();
+      idleTimer = setTimeout(() => expireAccess(), SECURITY_IDLE_TIMEOUT_MS);
+    };
+    const onActivity = () => {
+      if (disposed) return;
+      scheduleIdleExpiry();
+      const now = Date.now();
+      if (renewalPending || now - lastSecurityActivityRenewedAt.current < SECURITY_ACTIVITY_RENEWAL_THROTTLE_MS) return;
+      renewalPending = true;
+      lastSecurityActivityRenewedAt.current = now;
+      fetch('/api/auth/reauth/activity', { method: 'POST' })
+        .then(async (response) => {
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(data.error || '账号与安全授权已失效，请重新验证管理员身份');
+        })
+        .catch((error) => {
+          if (!disposed) expireAccess(error instanceof Error ? error.message : undefined);
+        })
+        .finally(() => { renewalPending = false; });
+    };
+
+    lastSecurityActivityRenewedAt.current = Date.now() - SECURITY_ACTIVITY_RENEWAL_THROTTLE_MS;
+    scheduleIdleExpiry();
+    onActivity();
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel', 'input', 'change'];
+    for (const eventName of events) window.addEventListener(eventName, onActivity, { passive: true });
+    return () => {
+      disposed = true;
+      clearIdleTimer();
+      for (const eventName of events) window.removeEventListener(eventName, onActivity);
+    };
+  }, [isAdmin, sub, reauthElevated]);
+
   async function handleReauthSubmit(e: React.FormEvent) {
     e.preventDefault();
     setReauthError('');
@@ -295,6 +362,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
         setReauthError(d.error || '身份验证失败');
         return;
       }
+      lastSecurityActivityRenewedAt.current = Date.now();
       setReauthElevated(true);
       setReauthPassword('');
       setReauthTotp('');
@@ -536,7 +604,6 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     { key: 'print', label: '打印设置' },
     { key: 'general', label: '通用设置' },
     { key: 'security', label: '账号与安全' },
-    ...(isAdmin ? [{ key: 'users', label: '员工与角色权限', nested: true } as const] : []),
     ...(isAdmin ? ([{ key: 'notifications', label: '通知中心' }, { key: 'devices', label: '设备会话' }] as Array<{ key: SubPage; label: string; nested?: boolean }>) : []),
     ...(canViewAuditLogs ? ([{ key: 'audit', label: '操作日志' }] as Array<{ key: SubPage; label: string; nested?: boolean }>) : []),
     { key: 'init', label: '系统初始化' },
@@ -589,7 +656,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               <div className="w-9 h-9 rounded-lg bg-brand-50 text-brand-600 flex items-center justify-center shrink-0"><Lock className="w-5 h-5" /></div>
               <div>
                 <div className="font-bold text-sm">管理员二次安全验证</div>
-                <div className="text-[11px] text-slate-500">进入「账号与安全」需验证登录密码{reauthHasTotp ? '及 2FA 动态口令' : ''}；验证后 15 分钟内在「账号与安全」中切换员工权限无需重新验证。</div>
+                <div className="text-[11px] text-slate-500">进入「账号与安全」需验证登录密码{reauthHasTotp ? '及 2FA 动态口令' : ''}；1 分钟无操作后会再次要求验证。</div>
               </div>
             </div>
             {reauthError && <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-sm text-xs">{reauthError}</div>}
@@ -610,6 +677,14 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
         {sub === 'security' && (!isAdmin || (reauthCheckedSub === 'security' && reauthElevated)) && (
           <div className="max-w-2xl space-y-5">
             <h2 className="text-base font-bold text-slate-800">账号与安全</h2>
+            {isAdmin && (
+              <div role="tablist" aria-label="账号与安全设置" className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
+                <button type="button" role="tab" aria-selected={securityView === 'account'} onClick={() => setSecurityView('account')} className={`rounded-lg px-3 py-2 text-sm ${securityView === 'account' ? 'bg-brand-50 text-brand-700 font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}>账号安全</button>
+                <button type="button" role="tab" aria-selected={securityView === 'employees'} onClick={() => setSecurityView('employees')} className={`rounded-lg px-3 py-2 text-sm ${securityView === 'employees' ? 'bg-brand-50 text-brand-700 font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}>员工与角色权限</button>
+              </div>
+            )}
+            {securityView === 'account' ? (
+              <>
             <section className="space-y-3 rounded-sm border border-slate-200 p-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><Lock className="w-4 h-4 text-brand-500" />修改登录密码</h3>
@@ -669,7 +744,13 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               ) : <p className="text-slate-500">无法读取双重验证状态；请刷新页面后重试。</p>}
             </section>
             <DesktopIdleLockSettings />
-            {isAdmin && <EmployeeAccountSecurityManager />}
+              </>
+            ) : (
+              <div className="space-y-5">
+                <RolePermissionsManager currentUser={user} onCurrentUserUpdated={onCurrentUserUpdated} />
+                <EmployeeAccountSecurityManager />
+              </div>
+            )}
           </div>
         )}
 
@@ -738,27 +819,6 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                   前往「操作日志」→
                 </button>
               </section>
-            )}
-          </div>
-        )}
-
-        {/* 账号与安全下的员工权限子页；与安全页共享同一次二次验证 */}
-        {sub === 'users' && (
-          <div className="space-y-4">
-            <h2 className="text-base font-bold text-slate-800">员工与角色权限</h2>
-            {!isAdmin ? (
-              <div className="p-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm">
-                仅管理员可管理多用户子账号与角色权限配置。
-              </div>
-            ) : reauthChecking || reauthCheckedSub !== 'security' ? (
-              <div className="py-12 text-center text-slate-400">正在检查「账号与安全」的管理员验证状态…</div>
-            ) : reauthElevated ? (
-              <RolePermissionsManager
-                currentUser={user}
-                onCurrentUserUpdated={onCurrentUserUpdated}
-              />
-            ) : (
-              <div className="py-6 text-center text-slate-500">请先完成「账号与安全」中的管理员二次验证。</div>
             )}
           </div>
         )}

@@ -74,7 +74,7 @@ test('superadmin login and first-time setup use session-only cookies while tenan
   assert.match(setupRoute, /setElevatedCookie\(res, elevatedToken, \{ sessionOnly: true \}\)/);
 
   assert.match(auth, /options\.sessionOnly \? \{\} : \{ maxAge: 60 \* 60 \* 12 \}/);
-  assert.match(auth, /options\.sessionOnly \? \{\} : \{ maxAge: 60 \* 15 \}/);
+  assert.match(auth, /options\.sessionOnly \? \{\} : \{ maxAge: options\.maxAge \?\? 60 \* 15 \}/);
   assert.match(auth, /platformAdminSession\.updateMany\([\s\S]*?id: session\.sessionId[\s\S]*?revokedAt: now/);
 });
 

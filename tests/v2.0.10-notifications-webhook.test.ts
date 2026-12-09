@@ -93,6 +93,8 @@ test('platform and tenant test endpoints pass the requested channel to the sende
   for (const path of routes) {
     const source = readFileSync(path, 'utf8');
     assert.match(source, /parseNotificationTestChannel\(body\)/);
-    assert.match(source, /sendTestNotification\(row as unknown as StoredNotificationConfig, '(?:账套|平台)', channel\)/);
+    assert.match(source, /let config = row as unknown as StoredNotificationConfig/);
+    assert.match(source, /if \(channel === 'email'\)[\s\S]*?parseEmailTestConfig\(config, body\)/);
+    assert.match(source, /sendTestNotification\(config, '(?:账套|平台)', channel\)/);
   }
 });

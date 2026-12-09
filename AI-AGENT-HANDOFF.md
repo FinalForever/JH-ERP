@@ -1524,3 +1524,12 @@
 ### v2.1.33 PR #21 平台 CI 后续状态（2026-12-08）
 
 PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 iOS 工作流均成功：[Windows #48076064285](https://github.com/FinalForever/ERP/actions/runs/48076064285)、[Android #48076064325](https://github.com/FinalForever/ERP/actions/runs/48076064325)、[iOS #48076064572](https://github.com/FinalForever/ERP/actions/runs/48076064572)。Android CI 通过移动回归测试（含 Android 桥接路径）；iOS CI 通过服务器地址设置与切换回归，并上传未签名 IPA；各平台产物仅作为 PR Actions artifact。PR 工作流的“发布到 GitHub Releases”步骤均跳过，没有发布移动 App。故前节所述工作区 inode 耗尽仅阻止了本机移动依赖安装；移动端回归已由 CI 补齐，App 与最低兼容版本仍为 2.1.28。
+
+
+## v2.1.34 本地修复与源码包交付状态（2026-12-09）
+
+* **员工与角色入口**：管理员的员工与角色权限管理位于「账号与安全」页面内部，不再作为设置页下方的独立入口。
+* **网页账号与安全提权**：网页管理员进入该区域需通过密码及已启用的 TOTP 验证；60 秒无有效活动后提权失效，页面内活动可续期，离开区域时立即撤销。移动端原有 15 分钟提权行为未改。
+* **SMTP 配置**：测试发送使用当前表单草稿而不自动落库；保存接口返回保存后的配置；空白密码保留已有凭据，显式清除才删除；465 使用隐式 TLS，非隐式 TLS 连接强制 STARTTLS；错误响应不泄露服务器原始文本或凭据。
+* **自动化检查**：TypeScript 单测 536 项（534 通过、2 跳过），Node 测试 66/66，严格类型检查通过，lint 0 错误、2 条告警，`git diff --check` 通过。
+* **版本与交付边界**：服务端与 Windows 版本为 2.1.34；移动 App 与最低兼容版本保持 2.1.28。依用户 2026-12-09 指示，本轮不在 ARM VPS 上部署或实测，SMTP 465/587 的隔离 sink 与真实端到端邮件也未验证；不创建 PR、不合并、不发布 GitHub Release。源码包供用户自行测试，测试数据和验收报告均独立于源码包与仓库。
