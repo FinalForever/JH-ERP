@@ -139,151 +139,157 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
     throw new TenantInputError('登录密码至少 8 位');
   }
 
-  const dup = await publicPrisma.tenant.findFirst({
-    where: {
-      OR: [
-        { accountCode: { equals: accountCode, mode: 'insensitive' } },
-        ...(email ? [{ email: { equals: email, mode: 'insensitive' as const } }] : []),
-      ],
-    },
-  });
-  if (dup) {
-    throw new TenantConflictError(
-      dup.accountCode.toLowerCase() === accountCode
-        ? '该主账号已被占用，请更换其他主账号'
-        : '该邮箱已被其他主账号绑定'
-    );
-  }
-
-  const slug = accountCode.replace(/[^a-z0-9]/g, '_').slice(0, 18) || 'acc';
-  const suffix = crypto.randomBytes(3).toString('hex');
-  const schemaName = `jh_t_${slug}_${suffix}`;
-  if (!isValidTenantSchema(schemaName)) {
-    throw new Error('生成独立数据库空间名失败');
-  }
-
-  // 1. 由迁移账号创建 Schema，并为迁移后创建的对象配置运行账号默认权限。
+  let schemaName = '';
   let schemaCreated = false;
   try {
-    if (schemaProvisionerEnabled()) {
-      // v2.1.30：由内部数据库结构服务建 schema 与表结构；app 不持有迁移账号口令。
-      await provisionTenantSchemaRemote(schemaName);
-      schemaCreated = true;
-    } else {
-      await createTenantSchemaForRuntime(schemaName);
-      schemaCreated = true;
-      // 2. 将 Prisma Schema 全部表结构同步到该主账号专属 Schema 中
-      const prismaPaths = resolvePrismaRuntimePaths(/*turbopackIgnore: true*/ process.cwd(), existsSync);
-      if (!prismaPaths) throw new Error('Prisma CLI or schema was not found in the application directory or its parents');
-      await execFileAsync(
-        process.execPath,
-        [prismaPaths.cliPath, 'db', 'push', '--config', prismaPaths.configPath, '--schema', prismaPaths.schemaPath, '--accept-data-loss'],
-        {
-          cwd: dirname(prismaPaths.configPath),
-          env: {
-            ...process.env,
-            DATABASE_URL: buildTenantDatabaseUrl(schemaName),
-            DATABASE_MIGRATOR_URL: buildTenantMigratorDatabaseUrl(schemaName),
-          },
-          timeout: 60000,
-        }
-      );
-    }
+    const createdTenant = await publicPrisma.$transaction(async (tx) => {
+      // Lock the normalized identity values (not field names), so an account code
+      // that matches another registration's email is serialized too. Sorted keys
+      // prevent lock-order deadlocks when two identities overlap.
+      const identityValues = [...new Set([accountCode, ...(email ? [email] : [])])].sort();
+      for (const identityValue of identityValues) {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('jh-erp-tenant-identity'), hashtext(${identityValue})) IS NOT NULL AS lock_acquired`;
+      }
 
-    // 3. 在首笔租户业务写入前建立该 schema 的加密密钥绑定
-    const tp = getPrismaForSchema(schemaName);
-    await ensureAppEncryptionKeyBinding(tp, schemaName);
-
-    // 4. 在新主账号专属 Schema 内初始化基础数据
-    await tp.systemSetting.upsert({
-      where: { id: 1 },
-      update: { orgAccount: accountCode, orgEmail: email || '', shopName },
-      create: {
-        id: 1,
-        orgAccount: accountCode,
-        orgEmail: email || '',
-        shopName,
-      },
-    });
-
-    let adminRoleId: string | null = null;
-    for (const r of PRESET_ROLES) {
-      const createdRole = await tp.roleDefinition.upsert({
-        where: { name: r.name },
-        update: {},
-        create: {
-          name: r.name,
-          description: r.description,
-          isSystem: r.isSystem,
-          baseRole: r.baseRole,
-          permissions: r.permissions,
+      const dup = await tx.tenant.findFirst({
+        where: {
+          OR: [
+            { accountCode: { equals: accountCode, mode: 'insensitive' } },
+            ...(email ? [{ email: { equals: email, mode: 'insensitive' as const } }] : []),
+          ],
         },
       });
-      if (r.name === '管理员') adminRoleId = createdRole.id;
-    }
+      if (dup) {
+        throw new TenantConflictError(
+          dup.accountCode.toLowerCase() === accountCode
+            ? '该主账号已被占用，请更换其他主账号'
+            : '该邮箱已被其他主账号绑定'
+        );
+      }
 
-    const passwordHash = await bcrypt.hash(adminPassword, 12);
-    await tp.user.create({
-      data: {
-        username: adminUsername,
-        passwordHash,
-        name: adminName,
-        email,
-        role: UserRole.ADMIN,
-        roleLabel: '管理员',
-        customRoleId: adminRoleId,
-        isActive: true,
-      },
-    });
+      const slug = accountCode.replace(/[^a-z0-9]/g, '_').slice(0, 18) || 'acc';
+      const suffix = crypto.randomBytes(3).toString('hex');
+      schemaName = `jh_t_${slug}_${suffix}`;
+      if (!isValidTenantSchema(schemaName)) {
+        throw new Error('生成独立数据库空间名失败');
+      }
 
-    await tp.fundAccount.createMany({
-      data: [
-        { name: '现金账户', type: AccountType.CASH, balance: 0, isDefault: true },
-        { name: '微信收款', type: AccountType.WECHAT, balance: 0, isDefault: false },
-        { name: '支付宝收款', type: AccountType.ALIPAY, balance: 0, isDefault: false },
-        { name: '对公银行卡', type: AccountType.BANK, balance: 0, isDefault: false },
-      ],
-      skipDuplicates: true,
-    });
+      // 1. 由迁移账号创建 Schema，并为迁移后创建的对象配置运行账号默认权限。
+      if (schemaProvisionerEnabled()) {
+        // v2.1.30：由内部数据库结构服务建 schema 与表结构；app 不持有迁移账号口令。
+        await provisionTenantSchemaRemote(schemaName);
+        schemaCreated = true;
+      } else {
+        await createTenantSchemaForRuntime(schemaName);
+        schemaCreated = true;
+        // 2. 将 Prisma Schema 全部表结构同步到该主账号专属 Schema 中
+        const prismaPaths = resolvePrismaRuntimePaths(/*turbopackIgnore: true*/ process.cwd(), existsSync);
+        if (!prismaPaths) throw new Error('Prisma CLI or schema was not found in the application directory or its parents');
+        await execFileAsync(
+          process.execPath,
+          [prismaPaths.cliPath, 'db', 'push', '--config', prismaPaths.configPath, '--schema', prismaPaths.schemaPath, '--accept-data-loss'],
+          {
+            cwd: dirname(prismaPaths.configPath),
+            env: {
+              ...process.env,
+              DATABASE_URL: buildTenantDatabaseUrl(schemaName),
+              DATABASE_MIGRATOR_URL: buildTenantMigratorDatabaseUrl(schemaName),
+            },
+            timeout: 60000,
+          }
+        );
+      }
 
-    await tp.customer.create({
-      data: {
-        name: '零售客户',
-        pinyin: 'lskh',
-        creditLimit: 0,
-        debtBalance: 0,
-        isDefaultWalkIn: true,
-        isActive: true,
-      },
-    });
+      // 3. 在首笔租户业务写入前建立该 schema 的加密密钥绑定
+      const tp = getPrismaForSchema(schemaName);
+      await ensureAppEncryptionKeyBinding(tp, schemaName);
 
-    await tp.printTemplate.createMany({
-      data: getBuiltinDefaultTemplates(),
-    });
+      // 4. 在新主账号专属 Schema 内初始化基础数据
+      await tp.systemSetting.upsert({
+        where: { id: 1 },
+        update: { orgAccount: accountCode, orgEmail: email || '', shopName },
+        create: {
+          id: 1,
+          orgAccount: accountCode,
+          orgEmail: email || '',
+          shopName,
+        },
+      });
 
-    // 4. 在全局主账号注册表中登记该主账号
-    const createdTenant = await publicPrisma.$transaction(async (tx) => {
+      let adminRoleId: string | null = null;
+      for (const r of PRESET_ROLES) {
+        const createdRole = await tp.roleDefinition.upsert({
+          where: { name: r.name },
+          update: {},
+          create: {
+            name: r.name,
+            description: r.description,
+            isSystem: r.isSystem,
+            baseRole: r.baseRole,
+            permissions: r.permissions,
+          },
+        });
+        if (r.name === '管理员') adminRoleId = createdRole.id;
+      }
+
+      const passwordHash = await bcrypt.hash(adminPassword, 12);
+      await tp.user.create({
+        data: {
+          username: adminUsername,
+          passwordHash,
+          name: adminName,
+          email,
+          role: UserRole.ADMIN,
+          roleLabel: '管理员',
+          customRoleId: adminRoleId,
+          isActive: true,
+        },
+      });
+
+      await tp.fundAccount.createMany({
+        data: [
+          { name: '现金账户', type: AccountType.CASH, balance: 0, isDefault: true },
+          { name: '微信收款', type: AccountType.WECHAT, balance: 0, isDefault: false },
+          { name: '支付宝收款', type: AccountType.ALIPAY, balance: 0, isDefault: false },
+          { name: '对公银行卡', type: AccountType.BANK, balance: 0, isDefault: false },
+        ],
+        skipDuplicates: true,
+      });
+
+      await tp.customer.create({
+        data: {
+          name: '零售客户',
+          pinyin: 'lskh',
+          creditLimit: 0,
+          debtBalance: 0,
+          isDefaultWalkIn: true,
+          isActive: true,
+        },
+      });
+
+      await tp.printTemplate.createMany({
+        data: getBuiltinDefaultTemplates(),
+      });
+
+      // 4. 在全局主账号注册表中登记该主账号。锁顺序是身份键后再 schema 键；
+      // sweep/rollback 仍使用 schema 键，故不能归档或回滚正在登记的 schema。
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('jh-erp-tenant-lifecycle'), hashtext(${schemaName})) IS NOT NULL AS lock_acquired`;
       const schemaRows = await tx.$queryRaw<Array<{ present: boolean }>>`SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ${schemaName}) AS present`;
       if (!schemaRows[0]?.present) throw new TenantInputError('账套数据库空间已被回滚，请重新发起注册');
-      try {
-        return await tx.tenant.create({
-          data: { accountCode, email, shopName, schemaName, isOwner: false, isActive: true },
-        });
-      } catch (registryError) {
-        throw normalizeTenantRegistrationError(registryError);
-      }
-    });
+      return tx.tenant.create({
+        data: { accountCode, email, shopName, schemaName, isOwner: false, isActive: true },
+      });
+    }, { maxWait: 15_000, timeout: 240_000 });
 
     // Provisioning is complete; do not retain one idle connection pool per newly created tenant.
     // A later request recreates the client lazily through getPrismaForSchema().
-    await disconnectTenantPrisma(schemaName);
+    if (schemaName) await disconnectTenantPrisma(schemaName);
     return createdTenant;
   } catch (err) {
     const registrationError = normalizeTenantRegistrationError(err);
     const registrationConflict = registrationError instanceof TenantConflictError ? registrationError : null;
     // 若建表或初始化失败，回滚并清理残留 Schema
-    await disconnectTenantPrisma(schemaName);
+    if (schemaName) await disconnectTenantPrisma(schemaName);
     let cleanupFailed = false;
     let cleanupUnavailable: TenantProvisionerUnavailableError | null = null;
     if (schemaCreated) {

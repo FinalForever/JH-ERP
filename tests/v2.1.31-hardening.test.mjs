@@ -48,7 +48,7 @@ test('恢复允许 bootstrap owner 与 legacy owner 不同，但 unknown owner �
   assert.match(sql, /ALTER SCHEMA %I OWNER TO %I/);
 });
 
-test('角色版本 5 收敛 migrator 与 bootstrap 的全局及 schema PUBLIC 默认权限', () => {
+test('角色版本 6 收敛 migrator 与 bootstrap 的全局及 schema PUBLIC 默认权限', () => {
   const sql = read('database/roles/application-roles.sql');
   for (const objectType of ['TABLES', 'SEQUENCES', 'FUNCTIONS', 'TYPES']) {
     assert.match(sql, new RegExp(`ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE ALL ON ${objectType} FROM PUBLIC`));
@@ -56,9 +56,9 @@ test('角色版本 5 收敛 migrator 与 bootstrap 的全局及 schema PUBLIC �
   }
   assert.match(read('scripts/schema-provisioner.mjs'), /ALTER DEFAULT PRIVILEGES IN SCHEMA \$\{qi\(archive\)\} REVOKE ALL ON \$\{objectType\} FROM PUBLIC, \$\{qi\(runtimeRole\)\}/);
   assert.match(read('src/lib/prisma-migrator.ts'), /ALTER DEFAULT PRIVILEGES IN SCHEMA \$\{a\} REVOKE ALL ON \$\{objectType\} FROM PUBLIC, \$\{runtime\}/);
-  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 5);
-  assert.match(read('docker-compose.yml'), /ERP_ROLE_SCHEMA_VERSION: "5"/);
-  assert.match(read('tests/v2.1.25-deploy.test.mjs'), /expected\.expectedVersion, 5/);
+  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 6);
+  assert.match(read('docker-compose.yml'), /ERP_ROLE_SCHEMA_VERSION: "6"/);
+  assert.match(read('tests/v2.1.25-deploy.test.mjs'), /expected\.expectedVersion, 6/);
 });
 
 test('租户创建/登记/回滚/归档锁顺序一致；物理回滚仅限空 schema，归档与租户行删除原子提交', () => {
