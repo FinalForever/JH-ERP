@@ -21,6 +21,7 @@ interface PreviewState {
   /** 预览图（图片页签为 PNG 本身；PDF 页签为 PDF 逐页渲染图） */
   pages?: string[];
   totalPages?: number;
+  previewPageCount?: number;
   dataUrl?: string;
   pdf?: Blob;
   /** PDF 已生成但 pdf.js 渲染失败时，仍可分享，只是无法预览 */
@@ -92,8 +93,11 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
         const element = shareRef.current;
         if (!element) throw new Error('模板尚未就绪');
         if (which === 'image') {
-          const dataUrl = await renderDocumentImage(element);
-          setPreviews((prev) => ({ ...prev, [key]: { status: 'ready', dataUrl, pages: [dataUrl] } }));
+          const rendered = await renderDocumentImage(element);
+          setPreviews((prev) => ({ ...prev, [key]: {
+            status: 'ready', dataUrl: rendered.dataUrl, pages: [rendered.dataUrl],
+            totalPages: rendered.totalPages, previewPageCount: rendered.previewPageCount,
+          } }));
         } else {
           const pdf = await renderServerPdf(api, element, target, `${baseName}.pdf`);
           setPreviews((prev) => ({ ...prev, [key]: { status: 'loading', pdf } }));
@@ -227,10 +231,13 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
                   <div className="share-preview-msg">PDF 已生成，可直接分享。<br /><span className="sub">{preview.previewError || '暂无法预览'}</span></div>
                 )}
               </div>
-              {tab === 'pdf' && preview?.totalPages && preview.totalPages > (preview.pages?.length || 0) ? (
-                <div className="sub center" style={{ marginTop: 6 }}>共 {preview.totalPages} 页，预览前 {preview.pages?.length} 页</div>
-              ) : tab === 'pdf' && preview?.totalPages ? (
-                <div className="sub center" style={{ marginTop: 6 }}>共 {preview.totalPages} 页</div>
+              {preview?.totalPages ? (
+                <div className="sub center" style={{ marginTop: 6 }}>
+                  共 {preview.totalPages} 页
+                  {preview.totalPages > (preview.previewPageCount || preview.pages?.length || 0)
+                    ? `，预览前 ${preview.previewPageCount || preview.pages?.length} 页${tab === 'image' ? '；分享时将生成每段最多6页的 PNG ZIP' : ''}`
+                    : ''}
+                </div>
               ) : null}
               <div className="sub center" style={{ marginTop: 6 }}>点「分享」打开系统分享面板，可发送给微信好友、存储到文件或相册</div>
             </>

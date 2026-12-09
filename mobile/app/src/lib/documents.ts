@@ -4,8 +4,12 @@
  * - 分享 PDF：同一服务器矢量 PDF → erpMobile.sharePdf（存储到「文件」、微信、AirDrop）；
  * - 分享图片：html-to-image 生成 2 倍高清 PNG → erpMobile.shareImage（存储到相册、微信）。
  */
-import { toPng } from 'html-to-image';
-import { renderElementToHdPngDataUrl } from '../../../../src/lib/share-image.ts';
+import {
+  pngBlobToDataUrl,
+  renderElementToHdPngPreview,
+  renderElementToImageExportFile,
+  type ImageExportFile,
+} from '../../../../src/lib/share-image.ts';
 import type { ApiClient } from './api.ts';
 import { serializeElementWithComputedStyles } from '../../../../src/lib/export-html.ts';
 import {
@@ -17,7 +21,7 @@ import {
 } from '../../../../src/lib/print-template.ts';
 import { fmtMoney, toChineseMoney, type SalesOrderRow } from '../../../../src/lib/types.ts';
 import { isImageReady } from './image-ready.ts';
-import { printPdfBlob, sharePdfBlob, shareImageDataUrl, describeMobileResult } from './bridge.ts';
+import { printPdfBlob, sharePdfBlob, shareImageDataUrl, shareFileBlob, describeMobileResult } from './bridge.ts';
 
 export type DocKind = 'SALES_ORDER' | 'QUOTE' | 'PURCHASE_ORDER';
 
@@ -205,19 +209,30 @@ export async function waitForImages(element: HTMLElement, timeoutMs = 4000): Pro
   }
 }
 
-/** 生成单据预览图片（2 倍高清 PNG）；预览保留页面之间的浅灰留缝。 */
-export async function renderDocumentImage(element: HTMLElement): Promise<string> {
+/** 生成2倍高清预览；超过6页时只捕获前6页，避免超长画布占用浏览器资源。 */
+export async function renderDocumentImage(element: HTMLElement): Promise<{
+  dataUrl: string;
+  totalPages: number;
+  previewPageCount: number;
+}> {
   await waitForImages(element);
-  return toPng(element, { pixelRatio: 2, backgroundColor: '#ffffff', cacheBust: false });
+  const preview = await renderElementToHdPngPreview(element);
+  return { dataUrl: preview.dataUrl, totalPages: preview.pageCount, previewPageCount: preview.previewPageCount };
 }
 
-/** 生成实际分享文件：与桌面端共用克隆画布路径，只在页间加入浅色虚线。 */
-export async function renderDocumentExportImage(element: HTMLElement): Promise<string> {
+/** 与桌面端共用克隆画布路径：短单据输出 PNG，长单据输出分段 PNG ZIP。 */
+export async function renderDocumentExportImage(element: HTMLElement, filename: string): Promise<ImageExportFile> {
   await waitForImages(element);
-  return renderElementToHdPngDataUrl(element);
+  return renderElementToImageExportFile(element, filename);
 }
 
 export async function shareDocumentImage(element: HTMLElement, filename: string) {
-  const dataUrl = await renderDocumentExportImage(element);
-  return describeMobileResult(await shareImageDataUrl(dataUrl, filename), '已导出图片', '分享图片失败');
+  const file = await renderDocumentExportImage(element, filename);
+  const result = file.format === 'png'
+    ? await shareImageDataUrl(await pngBlobToDataUrl(file.blob), file.filename)
+    : await shareFileBlob(file.blob, file.filename, file.mimeType);
+  const success = file.format === 'zip'
+    ? `已导出分段 PNG ZIP（${file.pageCount}页，每段最多6页）`
+    : '已导出图片';
+  return describeMobileResult(result, success, '分享图片失败');
 }

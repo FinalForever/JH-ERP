@@ -245,9 +245,26 @@ function safeCss(css) {
   if (css.slice(offset).trim()) throw new Error('打印 CSS 选择器无效');
   return Array.from(rules.values()).join('\n');
 }
+const MAX_DESKTOP_PNG_BYTES = 48 * 1024 * 1024;
 function safePng(dataUrl) {
-  if (typeof dataUrl !== 'string' || dataUrl.length > 32 * 1024 * 1024 || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(dataUrl)) throw new Error('仅允许不超过 24MB 的 PNG 图片');
+  if (typeof dataUrl !== 'string' || dataUrl.length > 32 * 1024 * 1024 + 'data:image/png;base64,'.length || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(dataUrl)) throw new Error('仅允许不超过 24MB 的 PNG 图片');
   return dataUrl;
+}
+function safePngBytes(value) {
+  if (!(Buffer.isBuffer(value) || value instanceof Uint8Array) || value.byteLength < 8 || value.byteLength > MAX_DESKTOP_PNG_BYTES) {
+    throw new Error('仅允许不超过 48MB 的 PNG 图片');
+  }
+  const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new Error('PNG 图片数据无效');
+  return bytes;
+}
+function safeZipBytes(value) {
+  if (!(Buffer.isBuffer(value) || value instanceof Uint8Array) || value.byteLength < 4 || value.byteLength > MAX_DESKTOP_PNG_BYTES) {
+    throw new Error('仅允许不超过 48MB 的分段图片 ZIP');
+  }
+  const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (!bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) throw new Error('ZIP 文件数据无效');
+  return bytes;
 }
 
 function createWindow() {
@@ -849,6 +866,58 @@ ipcMain.handle('save-image-png', async (event, payload) => {
     if (canceled || !filePath) return { ok: false, error: 'cancelled' };
     const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
     fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
+    return { ok: true, filePath };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+// v2.1.50：大 PNG 通过二进制 IPC 传递，避免 Base64 字符串的 4/3 体积膨胀。
+ipcMain.handle('copy-image-png-bytes', async (event, value) => {
+  assertTrusted(event);
+  try {
+    const bytes = safePngBytes(value);
+    const image = nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) throw new Error('PNG 图片无法解码');
+    clipboard.writeImage(image);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+ipcMain.handle('save-image-png-bytes', async (event, payload) => {
+  assertTrusted(event);
+  try {
+    const { bytes: value, filename = '单据.png' } = payload || {};
+    const bytes = safePngBytes(value);
+    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?\"<>|]/.test(filename)) throw new Error('文件名无效');
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: '导出单据图片 (PNG)',
+      defaultPath: filename.endsWith('.png') ? filename : `${filename}.png`,
+      filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+    });
+    if (canceled || !filePath) return { ok: false, error: 'cancelled' };
+    fs.writeFileSync(filePath, bytes);
+    return { ok: true, filePath };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
+  assertTrusted(event);
+  try {
+    const { bytes: value, filename = '单据.zip' } = payload || {};
+    const bytes = safeZipBytes(value);
+    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|]/.test(filename)) throw new Error('文件名无效');
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: '导出分段图片 (ZIP)',
+      defaultPath: filename.endsWith('.zip') ? filename : `${filename}.zip`,
+      filters: [{ name: 'ZIP 压缩文件', extensions: ['zip'] }],
+    });
+    if (canceled || !filePath) return { ok: false, error: 'cancelled' };
+    fs.writeFileSync(filePath, bytes);
     return { ok: true, filePath };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };

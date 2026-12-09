@@ -20,9 +20,13 @@ test('image preview separates pages subtly while PNG exports add a faint dashed 
   assert.match(shareImage, /captureHost\.appendChild\(clone\)/);
   assert.doesNotMatch(shareImage, /clone\.style\.left = '-100000px'/);
   assert.match(shareImage, /captureHost\.remove\(\)/);
-  assert.match(shareImage, /renderWithExportPageDividers\(element, \(node\) => toPng\(node, HD_PNG_OPTIONS\)\)/);
-  assert.match(mobileDocuments, /renderDocumentImage\(element: HTMLElement\)[\s\S]*?return toPng\(element/);
-  assert.match(mobileDocuments, /renderDocumentExportImage\(element: HTMLElement\)[\s\S]*?renderElementToHdPngDataUrl\(element\)/);
+  assert.match(shareImage, /renderElementToImageExportFile\([\s\S]*?planPngExport\(pageCount\)/);
+  assert.match(shareImage, /renderMultiPagePngBlob\(element, sheets, range\.startPage - 1, range\.endPage\)/);
+  assert.match(shareImage, /renderElementToHdPngPreview/);
+  assert.match(shareImage, /return await encodePngSegments\(segments\)/);
+  assert.match(shareImage, /renderWithExportPageDividers\(element, \(node\) => toBlob\(node, HD_PNG_OPTIONS\)\)/);
+  assert.match(mobileDocuments, /renderDocumentImage\(element: HTMLElement\)[\s\S]*?renderElementToHdPngPreview\(element\)/);
+  assert.match(mobileDocuments, /renderDocumentExportImage\(element: HTMLElement, filename: string\)[\s\S]*?renderElementToImageExportFile\(element, filename\)/);
   assert.match(mobileActions, /shareDocumentImage\(element, `\$\{baseName\}\.png`\)/);
 });
 
