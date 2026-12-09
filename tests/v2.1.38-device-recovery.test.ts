@@ -49,8 +49,9 @@ test('device recovery token is short-lived, single-purpose, tenant-bound, and us
 test('device recovery verification rejects wrong keys, modified tokens, and ordinary session JWTs', async () => {
   const token = await signDeviceRecoveryToken(challengeInput, secret);
   assert.equal(await verifyDeviceRecoveryToken(token, new TextEncoder().encode('different-secret-also-long-enough')), null);
-  const finalCharacter = token.at(-1) === 'a' ? 'b' : 'a';
-  assert.equal(await verifyDeviceRecoveryToken(`${token.slice(0, -1)}${finalCharacter}`, secret), null);
+  const signatureStart = token.lastIndexOf('.') + 1;
+  const tamperedToken = `${token.slice(0, signatureStart)}${token[signatureStart] === 'a' ? 'b' : 'a'}${token.slice(signatureStart + 1)}`;
+  assert.equal(await verifyDeviceRecoveryToken(tamperedToken, secret), null);
 
   const regularSession = await new SignJWT({
     userId: challengeInput.userId,

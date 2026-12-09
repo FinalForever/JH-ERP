@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.52）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.53）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1617,3 +1617,10 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **自动化验收**：TypeScript 580 项（578 通过、2 项可选跳过）；Node.js 74/74；移动端 107/107；根及移动 UI 类型检查、移动 UI 构建、Next.js/Prisma 构建、JavaScript 语法与 `git diff --check` 均通过；lint 0 错误、2 条既有警告。
 * **PR、标签与平台构建**：PR [#32](https://github.com/FinalForever/ERP/pull/32) 已合并至 `main`，合并提交 `13040f6c546ab3e63b4f388726b0170ff74deaf2`。`v2.1.52`、`desktop-v2.1.52-1`、`ios-v2.1.52-1`、`android-v2.1.52-1` 均指向该提交。Android [标签构建](https://github.com/FinalForever/ERP/actions/runs/48325966139)、iOS [标签构建](https://github.com/FinalForever/ERP/actions/runs/48325959017)、Windows [标签构建](https://github.com/FinalForever/ERP/actions/runs/48325953639) 均成功；用户要求的 iOS PR 第三次重跑 [48316824354](https://github.com/FinalForever/ERP/actions/runs/48316824354) 也成功。
 * **统一 Release 与部署边界**：[JH-ERP v2.1.52 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.52) 集中提供 Android APK、iOS 未签名 IPA、Windows Setup/Portable、源码 ZIP、Markdown 验收报告及 `SHA256SUMS.txt`；平台独立 Release 页面已删除，标签保留。无数据库迁移，未访问生产数据，未部署生产环境。Windows 程序未代码签名。
+## v2.1.53 长单图片导出性能优化（2026-12-10）
+
+* **实现**：`src/lib/share-image.ts` 导出时浅克隆根节点，每次只挂载一个页面克隆和必要的分页虚线；测量及捕获尺寸在同一离屏布局核对，完成后清理克隆 DOM 与 Canvas。继续使用 2× PNG、每个 ZIP 段最多 6 页，PDF/打印布局不变。
+* **真实导出函数的 Chromium 合成 A/B**：1000 项、125 页，ZIP 为 21 个连续分段、所有行标记严格按序且各出现一次，无重复或遗漏；104 处分段内虚线与预期页界一致。基线 55,784 ms，优化版 24,331 ms（节省 56.38%，约 2.29 倍）；两份 ZIP 均为 4,217,596 字节。2× 输出段尺寸为完整六页 1588×13486、末尾五页 1588×11238。
+* **版本轨道**：服务端与 Windows 为 2.1.53；iOS / Android App 也升为 2.1.53 Build 1，因为移动单据分享直接调用同一共享导出函数。Android 默认 versionCode 2015301；最低兼容 App 仍为 2.1.38；role schema 6，无数据库迁移。
+* **自动化验收**：根 TypeScript 单测 578 通过、2 项可选跳过；Node 单测 74/74；移动端回归 107/107；PNG 专项 9/9；根类型检查、移动 UI 类型检查与生产构建通过。Next.js 生产打包通过，lint 0 错误、2 条既有 `SettingsView.tsx` 警告。设备恢复令牌测试的签名篡改样本改为确定修改有效签名字节，生产逻辑未变。
+* **边界**：浏览器验收使用合成数据；移动真机峰值内存、原生 iOS/Android 包与 Windows GDI 实测需以 GitHub Actions/真实设备结果为准。未访问生产数据、未做数据库迁移、未部署生产。

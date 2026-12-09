@@ -132,6 +132,12 @@ test('keeps six pages in one PNG and plans seven-page documents as six-page ZIP 
     { startPage: 1, endPage: 6 }, { startPage: 7, endPage: 12 }, { startPage: 13, endPage: 18 },
     { startPage: 19, endPage: 24 }, { startPage: 25, endPage: 30 }, { startPage: 31, endPage: 36 }, { startPage: 37, endPage: 40 },
   ]);
+  const longPlan = planPngExport(125);
+  assert.equal(longPlan.ranges.length, 21);
+  assert.deepEqual(longPlan.ranges.slice(-2), [
+    { startPage: 115, endPage: 120 },
+    { startPage: 121, endPage: 125 },
+  ]);
   assert.throws(() => planPngExport(0), /页数无效/);
 });
 
@@ -198,8 +204,14 @@ test('preserves export-only page dividers and keeps print/PDF layout rules separ
   assert.match(share, /pixelRatio: 2/);
   assert.match(share, /borderTop: '1px dashed #d1d5db'/);
   assert.match(share, /divider\.dataset\.imageExportPageDivider/);
-  assert.match(share, /child\.style\.setProperty\('display', 'none', 'important'\)/);
+  assert.match(share, /const clone = element\.cloneNode\(false\) as HTMLElement/);
+  assert.match(share, /clone\.appendChild\(sourceSheets\[startIndex \+ index\]\.cloneNode\(true\)\)/);
+  assert.match(share, /clone\.replaceChildren\(\)/);
+  assert.match(share, /dimensions\.push\(pixelSize\(clone\)\)/);
+  assert.match(share, /const capturedSize = pixelSize\(clone\)/);
+  assert.match(share, /capturedSize\.width !== size\.width \|\| capturedSize\.height !== size\.height/);
   assert.match(share, /toCanvas\(clone, HD_PNG_OPTIONS\)/);
+  assert.match(share, /captured\.width !== size\.width \|\| captured\.height !== size\.height/);
   assert.match(share, /encodePngSegments\(segments\)/);
   assert.match(share, /captureHost\.dataset\.imageExportHost/);
   assert.match(share, /MAX_IMAGE_EXPORT_PAGES_PER_FILE = 6/);

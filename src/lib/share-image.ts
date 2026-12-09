@@ -132,23 +132,6 @@ function pageSheets(element: HTMLElement): HTMLElement[] {
   );
 }
 
-interface InlineDisplayState {
-  value: string;
-  priority: string;
-}
-
-function inlineDisplayState(element: HTMLElement): InlineDisplayState {
-  return {
-    value: element.style.getPropertyValue('display'),
-    priority: element.style.getPropertyPriority('display'),
-  };
-}
-
-function restoreInlineDisplay(element: HTMLElement, state: InlineDisplayState): void {
-  if (state.value) element.style.setProperty('display', state.value, state.priority);
-  else element.style.removeProperty('display');
-}
-
 /**
  * 多页单据预览保持页面紧邻；导出的长 PNG 则在克隆画布中加浅灰虚线，
  * 不改变可见预览、打印或 PDF 的页尺寸与布局。
@@ -203,56 +186,23 @@ function pixelSize(node: HTMLElement): { width: number; height: number } {
   return { width, height };
 }
 
-function setVisiblePage(
-  children: HTMLElement[],
-  sheets: HTMLElement[],
-  dividers: HTMLElement[],
-  pageIndex: number,
-  originalDisplays: Map<HTMLElement, InlineDisplayState>,
-): void {
-  for (const child of children) {
-    const isPage = child === sheets[pageIndex];
-    const isFollowingDivider = child === dividers[pageIndex];
-    if (isPage || isFollowingDivider) {
-      restoreInlineDisplay(child, originalDisplays.get(child) || { value: '', priority: '' });
-    } else {
-      // CspStyled emits display:block!important; a normal inline display:none cannot hide those pages.
-      child.style.setProperty('display', 'none', 'important');
-    }
-  }
-}
-
 async function renderMultiPagePngBlob(
   element: HTMLElement,
   sourceSheets: HTMLElement[],
   startIndex = 0,
   endIndex = sourceSheets.length,
 ): Promise<Blob> {
-  const clone = element.cloneNode(true) as HTMLElement;
-  clone.style.gap = '0';
-  clone.style.backgroundColor = '#ffffff';
-  const allSheets = pageSheets(clone);
-  if (allSheets.length !== sourceSheets.length || startIndex < 0 || endIndex > allSheets.length || startIndex >= endIndex) {
+  const currentSheets = pageSheets(element);
+  if (
+    currentSheets.length !== sourceSheets.length
+    || currentSheets.some((sheet, index) => sheet !== sourceSheets[index])
+    || startIndex < 0
+    || endIndex > sourceSheets.length
+    || startIndex >= endIndex
+  ) {
     throw new Error('打印页结构已变化，请重试导出图片');
   }
-  const selectedSheets = allSheets.slice(startIndex, endIndex);
-  for (const sheet of allSheets) {
-    if (!selectedSheets.includes(sheet)) sheet.remove();
-  }
-  const sheets = pageSheets(clone);
-  if (sheets.length !== endIndex - startIndex || sheets.length < 1) {
-    throw new Error('打印页结构已变化，请重试导出图片');
-  }
-
-  const dividers: HTMLElement[] = [];
-  for (const sheet of sheets.slice(0, -1)) {
-    const divider = exportDivider();
-    sheet.after(divider);
-    dividers.push(divider);
-  }
-  const children = Array.from(clone.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
-  const originalDisplays = new Map(children.map((child) => [child, inlineDisplayState(child)]));
-
+  const selectedSheets = sourceSheets.slice(startIndex, endIndex);
   const captureHost = document.createElement('div');
   captureHost.dataset.imageExportHost = 'true';
   Object.assign(captureHost.style, {
@@ -265,17 +215,20 @@ async function renderMultiPagePngBlob(
     width: 'max-content',
   });
   captureHost.setAttribute('aria-hidden', 'true');
+  const clone = element.cloneNode(false) as HTMLElement;
+  clone.style.gap = '0';
+  clone.style.backgroundColor = '#ffffff';
   captureHost.appendChild(clone);
   document.body.appendChild(captureHost);
 
   try {
-    // Measure each page in the same root layout used by the v2.1.39 clone capture.
-    const dimensions = sheets.map((_, index) => {
-      setVisiblePage(children, sheets, dividers, index, originalDisplays);
-      return pixelSize(clone);
-    });
-    for (const child of children) restoreInlineDisplay(child, originalDisplays.get(child) || { value: '', priority: '' });
-
+    const dimensions: Array<{ width: number; height: number }> = [];
+    for (let index = 0; index < selectedSheets.length; index += 1) {
+      clone.appendChild(selectedSheets[index].cloneNode(true));
+      if (index < selectedSheets.length - 1) clone.appendChild(exportDivider());
+      dimensions.push(pixelSize(clone));
+      clone.replaceChildren();
+    }
     const width = dimensions[0].width;
     if (dimensions.some((size) => size.width !== width)) {
       throw new Error('多页单据的页面宽度不一致，无法合成为一张 PNG');
@@ -290,13 +243,30 @@ async function renderMultiPagePngBlob(
         readRows: async (y, rowCount) => {
           if (disposed) throw new Error('打印页像素数据已释放');
           if (!canvas) {
-            setVisiblePage(children, sheets, dividers, index, originalDisplays);
-            canvas = await toCanvas(clone, HD_PNG_OPTIONS);
-            if (canvas.width !== size.width || canvas.height !== size.height) {
-              canvas.width = 0;
-              canvas.height = 0;
-              canvas = null;
+            const currentSheets = pageSheets(element);
+            if (
+              currentSheets.length !== sourceSheets.length
+              || currentSheets.some((sheet, sheetIndex) => sheet !== sourceSheets[sheetIndex])
+            ) {
+              throw new Error('打印页结构已变化，请重试导出图片');
+            }
+            clone.appendChild(sourceSheets[startIndex + index].cloneNode(true));
+            if (index < selectedSheets.length - 1) clone.appendChild(exportDivider());
+            const capturedSize = pixelSize(clone);
+            if (capturedSize.width !== size.width || capturedSize.height !== size.height) {
+              clone.replaceChildren();
               throw new Error('打印页捕获尺寸发生变化，请重试导出图片');
+            }
+            try {
+              const captured = await toCanvas(clone, HD_PNG_OPTIONS);
+              if (captured.width !== size.width || captured.height !== size.height) {
+                captured.width = 0;
+                captured.height = 0;
+                throw new Error('打印页捕获尺寸发生变化，请重试导出图片');
+              }
+              canvas = captured;
+            } finally {
+              clone.replaceChildren();
             }
           }
           const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -311,7 +281,7 @@ async function renderMultiPagePngBlob(
             canvas.height = 0;
             canvas = null;
           }
-          for (const child of children) restoreInlineDisplay(child, originalDisplays.get(child) || { value: '', priority: '' });
+          clone.replaceChildren();
         },
       };
     });
