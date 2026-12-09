@@ -17,6 +17,7 @@ import { copyElementPngToClipboard, renderElementToHdPngDataUrl, saveElementPngT
 import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
+import { inlineSameOriginUploadImages } from '@/lib/export-html-images';
 import { waitForPrintRenderReady } from '@/lib/print-render-ready';
 import {
   PRINT_BOLD_STORAGE_KEY,
@@ -498,7 +499,8 @@ export function PrintOrderModal({
     try {
       await waitForPrintRenderReady(targetNode);
       if (isElectron && desktopBridge?.exportPdf) {
-        const exportSnapshot = serializeElementWithComputedStyles(targetNode);
+        const serializedSnapshot = serializeElementWithComputedStyles(targetNode);
+        const exportSnapshot = await inlineSameOriginUploadImages(serializedSnapshot, window.location.origin);
         const res = await desktopBridge.exportPdf({
           html: exportSnapshot.html,
           styleCss: exportSnapshot.styleCss,

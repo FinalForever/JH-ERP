@@ -1,6 +1,13 @@
 # 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
 
-## v2.1.36 注册配额响应与纯 Docker 首启就绪
+## v2.1.37 Windows PDF 图片、单据明细行与分享分页修复
+
+- 服务端与 Windows 客户端版本为 2.1.37；移动 App 与最低兼容版本保持 2.1.28。角色 schema 仍为 6；没有业务表迁移。
+- Windows Electron 导出单据 PDF 时，在登录页面通过同源授权读取受保护的上传图片并内嵌，读取失败会停止导出并提示；图片类型与体积受限。
+- 销售与进货编辑在当前明细行下方维持空白行；手动「增加一行」插入到当前焦点行之后。编辑行数上限和已有空行不重复增加。
+- 多页分享图片以浅灰间隔区分白色纸张；打印和 PDF 仍使用原有纸张尺寸与无间隔版式。
+
+## v2.1.36 注册配额响应与纯 Docker 首启就绪（历史）
 
 - 服务端与 Windows 客户端版本为 2.1.36；移动 App 与最低兼容版本保持 2.1.28。角色 schema 仍为 6；没有业务表迁移，内部配额台账已在 v2.1.35 引入。
 - 租户创建达到每小时配额时，服务端现正确返回 HTTP 429「一小时内新建账套过多，请稍后再试」，不再被错误映射为其他状态。
@@ -57,14 +64,14 @@
   - `node scripts/archive-maint.mjs purge <归档名> --confirm <归档名>` 永久删除（不可恢复，只能删除登记过的归档）。
   删除时默认保留的「最终备份」仍可在超管后台恢复到新账套。
 - **安全边界说明**：app 能调用 provisioner，所以按“app 被攻陷时攻击者也能调用”来设计：provisioner 只有新建（限速，每小时默认 20 个，`PROVISIONER_MAX_CREATES_PER_HOUR`）、回滚（只能删本进程 30 分钟内创建、未登记且无任何对象的空 schema）、归档（只接受已登记的非主账套）三个动作，没有归档永久删除 API；唯一 HTTP 物理删除是严格限定为本进程 30 分钟内创建且没有任何对象的空 schema 回滚；建账半途失败的空壳 1 小时后自动归档（不删除）。运行账号仍能逐行增删改业务数据，这一层只能靠异地备份兜底。
-- **数据库权限收敛（v2.1.30 历史变更，角色版本 4；v2.1.33 时为版本 5，当前 v2.1.36 为版本 6）**：每次授权都会先收回运行账号在业务表、序列、schema 上的全部权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；历史上多给的 TRUNCATE、REFERENCES、TRIGGER、CREATE 等会被清掉。升级时 db 会因版本从 3 变 4 自动重做一次授权。
+- **数据库权限收敛（v2.1.30 历史变更，角色版本 4；v2.1.33 时为版本 5，当前 v2.1.37 为版本 6）**：每次授权都会先收回运行账号在业务表、序列、schema 上的全部权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；历史上多给的 TRUNCATE、REFERENCES、TRIGGER、CREATE 等会被清掉。升级时 db 会因版本从 3 变 4 自动重做一次授权。
 - 首次启动时 db 日志可能出现一次 `relation "jh_erp_meta.role_schema_metadata" does not exist`，是健康检查早于授权完成，属正常现象。
 
 ## 数据库角色授权与升级（v2.1.28 起的设计）
 
 从 v2.1.28 起，不再使用 `database/init/10-application-roles.sh` 或一次性 `db-roles` 服务；该 initdb.d 脚本已删除。PostgreSQL 容器由 `database/db-entrypoint.sh` 调用官方入口启动，等待数据库 TCP ready 后核验 `jh_erp_meta.role_schema_metadata`。其版本必须与 `ERP_ROLE_SCHEMA_VERSION=6` 一致；marker 只在版本匹配时作快速路径，缺失/不匹配时事务性重做 grants 并更新 metadata，成功后写 marker。DB healthcheck 验证 metadata 版本；app entrypoint 和 `/api/health` 对照代码内 `src/lib/role-schema-version.json`，版本不符会阻止 app 启动或报告 unhealthy。已经运行的 app 不会因 DB 后续 unhealthy 而自动停止。
 
-**NAS 图形界面（如绿联 UGOS Pro）升级到 v2.1.36 的操作**（全程不需要 SSH）：
+**NAS 图形界面（如绿联 UGOS Pro）升级到 v2.1.37 的操作**（全程不需要 SSH）：
 1. 在 NAS 的 Docker → 项目中先对旧版做一次备份（或在 backup 容器终端执行 `/scripts/backup.sh`），然后停止 app 容器。
 2. 用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/` 等数据目录），在项目界面点「重新构建/更新」。
 3. **一次性清理**：旧版遗留的 `jh-erp-db-roles` 容器（状态 Exited）不会被「重新构建」自动删除（Compose 只提示 orphan）。在容器列表中手动删除它即可，NAS 的“异常”提示随之消失。之后的版本不会再产生该容器。
@@ -78,7 +85,7 @@
 
 **恢复**：全量备份恢复流程默认在 restore 成功后对目标 `PGDATABASE` 重做 grants 与 metadata 更新。若只修复授权，不提供备份文件，执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；该模式不读取备份且不运行 restore，仅授权指定数据库。需在 backup 容器提供角色与版本环境变量，并挂载 `./database:/jh-erp-db:ro`。恢复/修复后确认 metadata 版本为 6，再启动 app。运行中的 app 不会因数据库 healthcheck 转为 unhealthy 自动停止。
 
-本版（v2.1.36）角色 schema 版本仍为 6；内部配额台账已随 v2.1.35 引入，本轮未改业务表结构。后续授权设计升级应同时更新数据库 metadata 版本与代码内 `src/lib/role-schema-version.json`，并确保 app/DB healthcheck 的期望版本一致；不要仅修改 marker 或 Compose 环境变量。历史 v2.1.25/2.1.27 的 `db-roles` 流程仅作历史记录，不是当前操作。
+本版（v2.1.37）角色 schema 版本仍为 6；内部配额台账已随 v2.1.35 引入，本轮未改业务表结构。后续授权设计升级应同时更新数据库 metadata 版本与代码内 `src/lib/role-schema-version.json`，并确保 app/DB healthcheck 的期望版本一致；不要仅修改 marker 或 Compose 环境变量。历史 v2.1.25/2.1.27 的 `db-roles` 流程仅作历史记录，不是当前操作。
 
 > 本指南适用于任意 Linux 服务器、VPS 或支持 Docker 的 NAS 环境，同时提供 **Docker Compose 一键编排部署** 与 **纯 Docker 命令行分步部署** 两种完整方案，并逐一详解系统涉及的全部环境变量、挂载卷与网络参数。
 

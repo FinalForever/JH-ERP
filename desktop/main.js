@@ -208,7 +208,7 @@ function loadServerPage(url) {
 }
 function boundedNumber(v, fallback, min, max) { const n = Number(v ?? fallback); if (!Number.isFinite(n) || n < min || n > max) throw new Error('打印尺寸或份数超出允许范围'); return n; }
 function safeHtml(html) {
-  if (typeof html !== 'string' || html.length > 8 * 1024 * 1024) throw new Error('HTML 内容无效或过大');
+  if (typeof html !== 'string' || html.length > 32 * 1024 * 1024) throw new Error('HTML 内容无效或过大');
   if (/<\s*(script|style|iframe|object|embed|base|form)\b|\bon[a-z]+\s*=|\sstyle\s*=|javascript\s*:/i.test(html)) throw new Error('拒绝包含可执行内容或 inline styles 的打印数据');
   return html;
 }
@@ -788,7 +788,7 @@ ipcMain.handle('export-pdf', async (event, payload) => {
     html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${PRINT_BUNDLED_FONT_STACK}; }
     @page { margin: 0; }
     .tractor-holes-deco { display: none !important; }
-    #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
+    #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; background: transparent !important; }
     .erp-print-sheet { position: relative !important; display: block !important; overflow: hidden !important; box-shadow: none !important; border: none !important; margin: 0 !important; page-break-after: auto !important; break-after: auto !important; page-break-inside: avoid !important; break-inside: avoid !important; }
     .erp-print-sheet:not(:last-child) { page-break-after: always !important; break-after: page !important; }
     ${printSheetSizeCss(safeWidth, safeHeight)}

@@ -40,6 +40,7 @@ import { stepVariantPickerIndex } from '@/lib/sales-variant-picker';
 import { getProductOrderUnitOptions, getSalesUnitPrice, pickDefaultUnitOption, withHistoricalOrderUnit, type ProductOrderUnitOption } from '@/lib/order-units';
 import { CUSTOMER_PICKER_RESULT_LIMIT, searchCustomerPicker } from '@/lib/customer-picker';
 import { DEFAULT_SALES_PRICE_HINT_FIELDS } from '@/lib/sales-price-hint';
+import { ensureBlankRowImmediatelyBelow, ensureMinimumRowsAndTrailingBlank, insertBlankRowImmediatelyBelow } from '@/lib/line-editor-rows';
 import {
   buildSalesCustomerPriceHints,
   isCurrentSalesCustomerPriceRefreshTarget,
@@ -105,6 +106,19 @@ function makeBlankRow(idx: number): GridRow {
 
 function makeDefaultRows(): GridRow[] {
   return Array.from({ length: 8 }, (_, i) => makeBlankRow(i));
+}
+
+function isBlankSalesGridRow(row: GridRow): boolean {
+  return !row.productId && !row.variantId && !row.productName.trim() && !row.spec.trim()
+    && !row.skuCode.trim() && !row.barcode.trim() && !row.primaryUnit.trim() && !row.unit.trim()
+    && !row.brand?.trim() && !row.category?.trim() && !row.supplierName?.trim()
+    && !row.weight?.trim() && !row.origin?.trim() && !row.taxCode?.trim()
+    && !Object.values(row.customAttrs || {}).some((value) => value.trim()) && !row.qty.trim()
+    && !row.unitPrice.trim() && (row.discountPercent === '' || row.discountPercent === '100') && !row.remark.trim();
+}
+
+function ensureAtLeastEightRows(rows: GridRow[]): GridRow[] {
+  return ensureMinimumRowsAndTrailingBlank(rows, 8, isBlankSalesGridRow, makeBlankRow);
 }
 
 function buildSalesRowUnitOptions(
@@ -287,14 +301,13 @@ export function SalesOrderEditor({
         taxCode: it.product?.taxCode || '',
         customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
       }));
-      while (mapped.length < 8) mapped.push(makeBlankRow(mapped.length));
-      return mapped;
+      return ensureAtLeastEightRows(mapped);
     }
     return makeDefaultRows();
   });
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
-  const [mobileVisibleRows, setMobileVisibleRows] = useState(1);
+  const [mobileVisibleRows, setMobileVisibleRows] = useState(() => editingOrder?.items.length ? rows.length : 1);
 
   const [discountPercent, setDiscountPercent] = useState(String(editingOrder?.discountPercent ?? 100));
   const [freightAmount, setFreightAmount] = useState(String(editingOrder?.freightAmount ?? ''));
@@ -330,6 +343,7 @@ export function SalesOrderEditor({
   const [continueAfterSave, setContinueAfterSave] = useState(false);
 
   const [activeRowIdx, setActiveRowIdx] = useState<number | null>(null);
+  const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<ProductItem[]>([]);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
   const [variantPicker, setVariantPicker] = useState<{ rowIdx: number; product: ProductItem } | null>(null);
@@ -435,6 +449,7 @@ export function SalesOrderEditor({
   ]);
 
   const applyOrderToForm = useCallback((ord: SalesOrderRow) => {
+    setFocusedRowKey(null);
     setOrderType(ord.orderType);
     setOrderDate(ord.orderDate.slice(0, 10));
     changeCustomerId(ord.customerId);
@@ -465,8 +480,9 @@ export function SalesOrderEditor({
       taxCode: it.product?.taxCode || '',
       customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
     }));
-    while (mapped.length < 8) mapped.push(makeBlankRow(mapped.length));
-    setRows(mapped);
+    const nextRows = ensureAtLeastEightRows(mapped);
+    setRows(nextRows);
+    setMobileVisibleRows(nextRows.length);
     setDiscountPercent(String(ord.discountPercent ?? 100));
     setFreightAmount(String(ord.freightAmount ?? ''));
     setReceivedInputUntracked(Number(ord.receivedAmount) > 0 ? String(ord.receivedAmount) : '');
@@ -823,7 +839,7 @@ export function SalesOrderEditor({
         taxCode: prod.taxCode || '',
         customAttrs: (prod.customAttrs as Record<string, string>) || {},
       };
-      return next;
+      return ensureBlankRowImmediatelyBelow(next, idx, isBlankSalesGridRow, makeBlankRow);
     });
     setActiveRowIdx(null);
     setSuggestions([]);
@@ -962,7 +978,28 @@ export function SalesOrderEditor({
   }
 
   function updateRow(idx: number, patch: Partial<GridRow>) {
-    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+    setRows((prev) => ensureBlankRowImmediatelyBelow(
+      prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
+      idx,
+      isBlankSalesGridRow,
+      makeBlankRow,
+    ));
+    setMobileVisibleRows((visible) => Math.max(visible, idx + 2));
+  }
+
+  function addBlankRowBelowFocusedRow(fallbackIndex = -1): number {
+    const focusedIndex = rows.findIndex((row) => row.rowKey === focusedRowKey);
+    const insertionAfter = focusedIndex >= 0 ? focusedIndex : fallbackIndex;
+    const insertionIndex = insertionAfter >= 0 && insertionAfter < rows.length ? insertionAfter + 1 : rows.length;
+    const newRow = makeBlankRow(insertionIndex);
+    setRows((prev) => insertBlankRowImmediatelyBelow(prev, insertionAfter, newRow));
+    setFocusedRowKey(newRow.rowKey);
+    window.requestAnimationFrame(() => {
+      const input = Array.from(document.querySelectorAll<HTMLInputElement>('[data-sales-row-product]'))
+        .find((candidate) => candidate.dataset.salesRowProduct === newRow.rowKey && candidate.getClientRects().length > 0);
+      input?.focus();
+    });
+    return insertionIndex;
   }
 
   const isQuoteOrder = orderType === 'QUOTE';
@@ -1026,6 +1063,7 @@ export function SalesOrderEditor({
       customers.find((c) => c.name === '零售客户') ||
       customers[0];
     if (walkIn) changeCustomerId(walkIn.id);
+    setFocusedRowKey(null);
     setRows(makeDefaultRows());
     setMobileVisibleRows(1);
     setDiscountPercent('100');
@@ -1293,6 +1331,7 @@ export function SalesOrderEditor({
                 aria-controls={`sales-product-listbox-${idx}`}
                 aria-activedescendant={getProductPickerActiveDescendant(idx, 'desktop')}
                 value={row.productName}
+                data-sales-row-product={row.rowKey}
                 onFocus={() => searchProductsForRow(idx, row.productName, true)}
                 onBlur={() => {
                   setTimeout(() => {
@@ -1304,7 +1343,7 @@ export function SalesOrderEditor({
                 }}
                 onChange={(e) => {
                   const val = e.target.value;
-                  updateRow(idx, { productName: val, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, ...(val.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '' }) });
+                  updateRow(idx, { productName: val, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, ...(val.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
                   searchProductsForRow(idx, val);
                 }}
                 onKeyDown={(e) => handleProductSuggestionKeyDown(e, idx)}
@@ -1860,7 +1899,7 @@ export function SalesOrderEditor({
                   p < row.purchasePrice;
 
                 return (
-                  <tr key={row.rowKey} className="hover:bg-brand-50/30">
+                  <tr key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="hover:bg-brand-50/30">
                     <td className="text-center text-slate-400 border-r border-slate-200 group">
                       <span className="group-hover:hidden">{idx + 1}</span>
                       <button
@@ -1910,7 +1949,7 @@ export function SalesOrderEditor({
             <div className="flex items-center gap-4">
               <button
                 type="button"
-                onClick={() => setRows((prev) => [...prev, makeBlankRow(prev.length)])}
+                onClick={() => addBlankRowBelowFocusedRow()}
                 className="text-brand-600 hover:underline flex items-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" /> 增加一行
@@ -1932,7 +1971,7 @@ export function SalesOrderEditor({
               if (idx >= mobileVisibleRows && !row.productName.trim()) return null;
               const isNew = row.productName.trim().length > 0 && !row.productId;
               return (
-                <div key={row.rowKey} className="min-w-0 border border-slate-200 rounded-lg p-3 bg-slate-50/50 space-y-2">
+                <div key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="min-w-0 border border-slate-200 rounded-lg p-3 bg-slate-50/50 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 flex items-center gap-1 bg-white border border-slate-300 rounded-sm px-2">
                       {isNew && (
@@ -1949,10 +1988,12 @@ export function SalesOrderEditor({
                         aria-controls={`sales-product-listbox-${idx}`}
                         aria-activedescendant={getProductPickerActiveDescendant(idx, 'mobile')}
                         value={row.productName}
+                        data-sales-row-product={row.rowKey}
                         onFocus={() => searchProductsForRow(idx, row.productName, true)}
                         onChange={(e) => {
-                          updateRow(idx, { productName: e.target.value, productId: null, variantId: null });
-                          searchProductsForRow(idx, e.target.value);
+                          const value = e.target.value;
+                          updateRow(idx, { productName: value, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, ...(value.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
+                          searchProductsForRow(idx, value);
                         }}
                         onKeyDown={(e) => handleProductSuggestionKeyDown(e, idx)}
                         placeholder="搜索商品名称 / 拼音 / 条码..."
@@ -2174,10 +2215,8 @@ export function SalesOrderEditor({
           <button
             type="button"
             onClick={() => {
-              if (rows.length <= mobileVisibleRows) {
-                setRows((prev) => [...prev, makeBlankRow(prev.length)]);
-              }
-              setMobileVisibleRows((visible) => visible + 1);
+              const insertionIndex = addBlankRowBelowFocusedRow(Math.min(mobileVisibleRows - 1, rows.length - 1));
+              setMobileVisibleRows((visible) => Math.max(visible, insertionIndex + 1));
             }}
             className="w-full py-2 border border-dashed border-brand-500 text-brand-600 rounded-sm text-xs font-medium"
           >
@@ -2491,8 +2530,9 @@ export function SalesOrderEditor({
                           discountPercent: String(it.discountPercent ?? 100),
                           remark: it.remark || '',
                         }));
-                        while (loaded.length < 8) loaded.push(makeBlankRow(loaded.length));
-                        setRows(loaded);
+                        const nextRows = ensureAtLeastEightRows(loaded);
+                        setRows(nextRows);
+                        setMobileVisibleRows(nextRows.length);
                         setShowDraftsModal(false);
                       }}
                       className="px-3 py-1 bg-brand-500 text-white rounded-sm text-xs"

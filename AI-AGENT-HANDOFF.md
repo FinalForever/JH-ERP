@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.36）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.37）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1554,3 +1554,11 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **纯 Docker 首启**：INSTALL 第 3 步在启动 provisioner 前轮询 `jh_erp_meta.role_schema_metadata`，确认角色/schema 版本等于 `ERP_ROLE_SCHEMA_VERSION=6`；最长等待 5 分钟，超时会停止并输出数据库日志，避免角色授权仍在执行时启动 provisioner。
 * **自动化检查**：定向注册回归 11/11；TypeScript 单测 548 通过、2 跳过；Node 测试 70/70；移动端回归 107/107；严格 typecheck 通过；lint 0 错误、2 条既有警告；移动 UI 构建通过（保留一条既有的非致命脚本标签提示）；脚本语法与模拟重试通过。
 * **版本与验收边界**：服务端与 Windows 为 2.1.36；移动 App 与最低兼容版本继续保持 2.1.28，角色 schema 仍为 6，业务表无迁移。本轮未在 ARM64 测试机、真实 NAS 或生产环境实测；未触碰生产数据。
+
+
+## v2.1.37 Windows PDF 图片、单据明细行与分享分页修复（2026-12-09）
+
+* **Windows PDF 图片**：`src/lib/export-html-images.ts` 在登录态页面中通过同源授权读取 `/api/uploads/` 图片并内嵌到 Electron PDF HTML；仅允许受限图片类型，单张上限 10 MiB、合计上限 16 MiB，HTTP 重定向、无权限或加载错误均停止导出并显示原因。`desktop/main.js` 的受控 HTML 输入上限为 32 MiB。服务端 PDF 路径不变。
+* **销售/进货明细行**：`src/lib/line-editor-rows.ts` 为两类编辑器提供共用行辅助函数；销售/进货编辑在需要时补充当前行下方空行，避免重复空行；「增加一行」插入焦点行之后。销售保持至少 8 行，进货保持至少 6 行。
+* **分享图片分页**：`PrintRenderer` 仅在图片分享模式为白纸增加浅灰背景和页间距；打印/PDF 的透明根背景、零间距与精确页面尺寸保持不变。
+* **版本与边界**：服务端与 Windows 版本为 2.1.37；移动 App 与最低兼容版本保持 2.1.28。角色 schema 仍为 6；无业务表迁移。服务端标签为 `v2.1.37`，Windows 客户端标签为 `desktop-v2.1.37-1`。
