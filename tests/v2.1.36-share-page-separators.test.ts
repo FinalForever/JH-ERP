@@ -5,10 +5,16 @@ import { PRINT_LAYOUT_CSS, PRINT_CRISP_CSS, printSheetSizeCss } from '../src/lib
 
 const renderer = readFileSync('src/components/print/PrintRenderer.tsx', 'utf8');
 const desktopMain = readFileSync('desktop/main.js', 'utf8');
+const shareImage = readFileSync('src/lib/share-image.ts', 'utf8');
 
-test('image mode visibly separates white sheets using a light gray root gap', () => {
-  assert.match(renderer, /className=\{`inline-flex flex-col gap-4 \$\{isImageMode \? 'bg-slate-200' : 'bg-white'\}`\}/);
+test('image preview keeps sheets contiguous while PNG exports add a thin divider only on a clone', () => {
+  assert.match(renderer, /className=\{`inline-flex flex-col \$\{isImageMode \? 'gap-0 bg-white' : 'gap-4 bg-white'\}`\}/);
   assert.match(renderer, /backgroundColor: '#ffffff'/);
+  assert.match(shareImage, /clone\.style\.gap = '0'/);
+  assert.match(shareImage, /divider\.dataset\.imageExportPageDivider = 'true'/);
+  assert.match(shareImage, /backgroundColor: '#cbd5e1'/);
+  assert.match(shareImage, /clone\.remove\(\)/);
+  assert.match(shareImage, /renderWithExportPageDividers\(element, \(node\) => toPng\(node, HD_PNG_OPTIONS\)\)/);
 });
 
 test('PDF and print layouts remove image-only background/gaps while preserving exact page dimensions', () => {

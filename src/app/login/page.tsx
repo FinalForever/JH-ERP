@@ -7,6 +7,10 @@ import Image from 'next/image';
 import { loadSavedTenantLogin, saveTenantLogin } from '@/lib/login-credentials';
 import { MobileServerSwitchButton } from '@/components/MobileServerSwitchButton';
 
+type RecoveryDeviceType = 'PC' | 'MOBILE';
+type RecoverySession = { id: string; deviceName: string; ipAddress: string; lastSeenAt: string; createdAt: string; username: string; userName: string };
+type DeviceRecoveryChallenge = { token: string; deviceType: RecoveryDeviceType; limit: number; current: number };
+
 const LAST_ACCOUNT_KEY = 'jh_erp_last_org_account';
 
 export default function LoginPage() {
@@ -54,6 +58,13 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [deviceRecovery, setDeviceRecovery] = useState<DeviceRecoveryChallenge | null>(null);
+  const [recoverySessions, setRecoverySessions] = useState<RecoverySession[]>([]);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoveryConfirmId, setRecoveryConfirmId] = useState('');
+  const [recoveryActionId, setRecoveryActionId] = useState('');
+  const [recoveryError, setRecoveryError] = useState('');
+  const [recoveryMessage, setRecoveryMessage] = useState('');
   const secretTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
 
   function handleSecretTap() {
@@ -111,10 +122,43 @@ export default function LoginPage() {
       .catch(() => {});
   }, []);
 
+  async function loadRecoverySessions(token: string) {
+    setRecoveryLoading(true);
+    setRecoveryError('');
+    try {
+      const res = await fetch('/api/auth/device-recovery', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'list', token }),
+      });
+      const data = await res.json().catch(() => ({})) as { error?: string; sessions?: RecoverySession[] };
+      if (res.status === 401 || res.status === 409) {
+        setDeviceRecovery(null);
+        setRecoverySessions([]);
+        setError('');
+        setRecoveryMessage(data.error || '恢复验证已失效，请重新登录');
+        return;
+      }
+      if (!res.ok) throw new Error(data.error || '读取设备列表失败');
+      setRecoverySessions(Array.isArray(data.sessions) ? data.sessions : []);
+    } catch (err) {
+      setRecoveryError(err instanceof Error ? err.message : '读取设备列表失败');
+      setRecoverySessions([]);
+    } finally {
+      setRecoveryLoading(false);
+    }
+  }
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
+    if (deviceRecovery) return;
     setError('');
     setSuccessMsg('');
+    setRecoveryMessage('');
+    setDeviceRecovery(null);
+    setRecoverySessions([]);
+    setRecoveryError('');
     setLoading(true);
     try {
       const cleanAccount = account.trim();
@@ -133,6 +177,21 @@ export default function LoginPage() {
       if (!res.ok) {
         setError(data.error || '登录失败');
         if (data.requireTotp) setRequireTotp(true);
+        if (
+          res.status === 409
+          && data.requiresAdminKick === true
+          && typeof data.deviceRecoveryToken === 'string'
+          && (data.deviceType === 'PC' || data.deviceType === 'MOBILE')
+        ) {
+          const challenge = {
+            token: data.deviceRecoveryToken,
+            deviceType: data.deviceType as RecoveryDeviceType,
+            limit: Number(data.limit) || 0,
+            current: Number(data.current) || 0,
+          };
+          setDeviceRecovery(challenge);
+          await loadRecoverySessions(challenge.token);
+        }
         return;
       }
       if (data.requireTotp) {
@@ -152,6 +211,45 @@ export default function LoginPage() {
       setError('网络连接异常，请检查服务器状态');
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleDeviceRecovery(sessionId: string) {
+    if (!deviceRecovery || recoveryActionId) return;
+    const selected = recoverySessions.find((session) => session.id === sessionId);
+    if (!selected) return;
+
+    setRecoveryActionId(sessionId);
+    setRecoveryConfirmId('');
+    setRecoveryError('');
+    setRecoveryMessage('');
+    try {
+      const res = await fetch('/api/auth/device-recovery', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'revoke', token: deviceRecovery.token, sessionId }),
+      });
+      const data = await res.json().catch(() => ({})) as { error?: string; message?: string };
+      if (!res.ok) {
+        setRecoveryError(data.error || '撤销设备会话失败');
+        if (res.status === 404) await loadRecoverySessions(deviceRecovery.token);
+        if (res.status === 401 || res.status === 409) {
+          setDeviceRecovery(null);
+          setRecoverySessions([]);
+          setError(data.error || '恢复验证已失效，请重新登录');
+        }
+        return;
+      }
+      setDeviceRecovery(null);
+      setRecoverySessions([]);
+      setTotpCode('');
+      setError('');
+      setRecoveryMessage(data.message || '设备已踢下线，请重新提交登录。');
+    } catch (err) {
+      setRecoveryError(err instanceof Error ? err.message : '撤销设备会话失败');
+    } finally {
+      setRecoveryActionId('');
     }
   }
 
@@ -296,6 +394,75 @@ export default function LoginPage() {
                 {successMsg}
               </div>
             )}
+            {recoveryMessage && (
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs rounded-md px-3 py-2">
+                {recoveryMessage}
+              </div>
+            )}
+            {deviceRecovery && (
+              <section className="rounded-md border border-amber-300 bg-amber-50 p-3 space-y-2.5" aria-live="polite">
+                <div>
+                  <h2 className="text-sm font-semibold text-amber-950">{deviceRecovery.deviceType === 'PC' ? '电脑' : '手机/平板'}设备已达上限</h2>
+                  <p className="mt-1 text-[11px] leading-5 text-amber-900">
+                    管理员密码{requireTotp ? '及双重验证' : ''}已验证。此处仅列出当前账套的在线{deviceRecovery.deviceType === 'PC' ? '电脑' : '手机/平板'}设备；选择一台踢下线后，请重新提交登录。
+                    （{deviceRecovery.current}/{deviceRecovery.limit}）
+                  </p>
+                </div>
+                {recoveryError && <p className="text-xs text-red-700">{recoveryError}</p>}
+                {recoveryLoading ? (
+                  <p className="text-xs text-slate-600">正在安全读取设备列表…</p>
+                ) : recoverySessions.length === 0 ? (
+                  <p className="text-xs text-slate-600">当前没有可撤销的在线设备，请刷新列表或重新登录。</p>
+                ) : (
+                  <div className="max-h-56 space-y-2 overflow-y-auto">
+                    {recoverySessions.map((session) => (
+                      <div key={session.id} className="flex items-center justify-between gap-3 rounded border border-amber-200 bg-white p-2">
+                        <div className="min-w-0 text-[11px] leading-4 text-slate-700">
+                          <div className="truncate font-semibold">{session.deviceName}</div>
+                          <div className="truncate">{session.username} · {session.userName || '未设置姓名'}</div>
+                          <div className="truncate text-slate-500">IP {session.ipAddress} · 最近活动 {new Date(session.lastSeenAt).toLocaleString('zh-CN')}</div>
+                          {recoveryConfirmId === session.id && (
+                            <div className="mt-2 rounded bg-red-50 p-2 text-red-800">
+                              <div>确认撤销这台设备？对方将需要重新登录。</div>
+                              <div className="mt-1 flex gap-2">
+                                <button type="button" disabled={Boolean(recoveryActionId)} onClick={() => void handleDeviceRecovery(session.id)} className="rounded bg-red-600 px-2 py-1 font-medium text-white disabled:opacity-50">确认踢下线</button>
+                                <button type="button" onClick={() => setRecoveryConfirmId('')} className="rounded border border-slate-300 px-2 py-1">取消</button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                        {recoveryConfirmId !== session.id && (
+                          <button
+                            type="button"
+                            disabled={Boolean(recoveryActionId)}
+                            onClick={() => setRecoveryConfirmId(session.id)}
+                            className="shrink-0 rounded bg-red-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                          >
+                            踢下线
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={recoveryLoading || Boolean(recoveryActionId)}
+                  onClick={() => void loadRecoverySessions(deviceRecovery.token)}
+                  className="text-xs font-medium text-amber-900 underline disabled:opacity-50"
+                >
+                  刷新设备列表
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(recoveryActionId)}
+                  onClick={() => { setDeviceRecovery(null); setRecoverySessions([]); setRecoveryError(''); }}
+                  className="ml-3 text-xs font-medium text-slate-700 underline disabled:opacity-50"
+                >
+                  取消恢复
+                </button>
+              </section>
+            )}
 
             <div>
               <div className="block text-xs font-medium text-slate-600 mb-1 select-none"><span onClick={handleSecretTap} className="cursor-default">主账号</span> / 邮箱</div>
@@ -388,10 +555,10 @@ export default function LoginPage() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || Boolean(deviceRecovery)}
               className="w-full py-2.5 rounded-md bg-brand-500 hover:bg-brand-600 text-white font-medium text-sm transition disabled:opacity-60"
             >
-              {loading ? '正在验证身份...' : requireTotp ? '验证并登录' : '安全登录'}
+              {loading ? '正在验证身份...' : deviceRecovery ? '请先选择一台设备释放名额' : requireTotp ? '验证并登录' : '安全登录'}
             </button>
 
             <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">

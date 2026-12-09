@@ -33,10 +33,11 @@ test('does not add a duplicate when the following row is already blank', () => {
   assert.equal(next.length, 3);
 });
 
-test('ensure-blank inserts immediately after the edited row, not at the end', () => {
+test('editing a filled middle row does not add an automatic blank row or move later items', () => {
   const rows = [line('item-1'), line('item-2'), line('item-3'), line('item-4')];
   const next = ensureBlankRowImmediatelyBelow(rows, 1, (row) => row.blank, blank);
-  assert.deepEqual(next.map((row) => row.name), ['item-1', 'item-2', 'blank-2', 'item-3', 'item-4']);
+  assert.equal(next, rows);
+  assert.deepEqual(next.map((row) => row.name), ['item-1', 'item-2', 'item-3', 'item-4']);
 });
 
 test('Add row inserts directly below the focused third row', () => {

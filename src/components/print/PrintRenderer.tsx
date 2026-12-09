@@ -274,7 +274,7 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
           id="erp-print-area"
           data-print-measurement-ready={rowMeasurementReady ? 'true' : 'false'}
           data-print-stroke={strokeKey && strokeKey !== 'off' ? strokeKey : undefined}
-          className={`inline-flex flex-col gap-4 ${isImageMode ? 'bg-slate-200' : 'bg-white'}`}
+          className={`inline-flex flex-col ${isImageMode ? 'gap-0 bg-white' : 'gap-4 bg-white'}`}
           cssStyle={scale !== 1 ? { transform: `scale(${scale})`, transformOrigin: 'top center' } : undefined}
         >
           {sheets.map((sheet) => {

@@ -64,7 +64,7 @@ export interface SessionUser {
   sessionId?: string;
 }
 
-function getJwtSecret(): Uint8Array {
+export function getJwtSecret(): Uint8Array {
   const secret = process.env.JWT_SECRET;
   if (!isConfiguredJwtSecret(secret)) {
     if (process.env.NODE_ENV === 'production') {
