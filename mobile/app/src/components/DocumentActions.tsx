@@ -3,9 +3,9 @@ import { PrintRenderer } from '../../../../src/components/print/PrintRenderer.ts
 import type { PrintTemplateRecord } from '../../../../src/lib/print-template.ts';
 import type { SalesOrderRow } from '../../../../src/lib/types.ts';
 import { useApp } from '../lib/app-context.tsx';
-import { buildRenderContext, docLabel, loadTemplates, renderDocumentImage, renderServerPdf, type DocKind } from '../lib/documents.ts';
+import { buildRenderContext, docLabel, loadTemplates, renderDocumentImage, renderServerPdf, shareDocumentImage, type DocKind } from '../lib/documents.ts';
 import { describeError } from '../lib/api.ts';
-import { describeMobileResult, printPdfBlob, sharePdfBlob, shareImageDataUrl } from '../lib/bridge.ts';
+import { describeMobileResult, printPdfBlob, sharePdfBlob } from '../lib/bridge.ts';
 import { orderTextSummary, shareText } from '../lib/order-summary.ts';
 import { renderPdfPreview } from '../lib/pdf-preview.ts';
 import { Icon } from './Icon.tsx';
@@ -30,7 +30,7 @@ interface PreviewState {
 /**
  * 单据底部操作：「打印」（AirPrint）+「分享」。
  * 分享面板：单据（文字）/ 图片 / PDF 三个页签，显示当前模板并可更换，先预览后分享；点预览可全屏捏合放大。
- * 离屏渲染与电脑版相同的打印模板，图片与 PDF 预览即为实际分享的文件。
+ * 离屏渲染与电脑版相同的打印模板；图片预览保留浅灰页间留缝，实际分享时重生成仅带浅虚线的 PNG；PDF 预览使用服务器生成的同一份文件。
  */
 export function DocumentActions({ order, kind, customerDebt, canPrint = true, canPdf = true, onPrinted, autoPrint = false }: {
   order: SalesOrderRow;
@@ -160,11 +160,14 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
         return;
       }
       if (!preview || preview.status !== 'ready') { toast('预览生成中，请稍候'); return; }
-      const result = tab === 'image' && preview.dataUrl
-        ? describeMobileResult(await shareImageDataUrl(preview.dataUrl, `${baseName}.png`), '已分享图片', '分享图片失败')
-        : tab === 'pdf' && preview.pdf
-          ? describeMobileResult(await sharePdfBlob(preview.pdf, `${baseName}.pdf`), '已分享 PDF', '分享 PDF 失败')
-          : null;
+      let result = null;
+      if (tab === 'image' && preview.dataUrl) {
+        const element = shareRef.current;
+        if (!element) throw new Error('模板尚未就绪');
+        result = await shareDocumentImage(element, `${baseName}.png`);
+      } else if (tab === 'pdf' && preview.pdf) {
+        result = describeMobileResult(await sharePdfBlob(preview.pdf, `${baseName}.pdf`), '已分享 PDF', '分享 PDF 失败');
+      }
       if (result && (result.saved || (!result.cancelled && result.message))) toast(result.message);
     } catch (error) {
       toast(describeError(error, '分享失败'));

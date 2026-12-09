@@ -33,10 +33,6 @@ async function renderWithExportPageDividers<T>(
   if (sheets.length < 2) return render(element);
 
   const clone = element.cloneNode(true) as HTMLElement;
-  clone.style.position = 'fixed';
-  clone.style.left = '-100000px';
-  clone.style.top = '0';
-  clone.style.zIndex = '-1';
   clone.style.gap = '0';
   clone.style.backgroundColor = '#ffffff';
   const clonedSheets = Array.from(clone.children).filter(
@@ -51,15 +47,32 @@ async function renderWithExportPageDividers<T>(
       width: '100%',
       height: '1px',
       minHeight: '1px',
-      backgroundColor: '#cbd5e1',
+      boxSizing: 'border-box',
+      borderTop: '1px dashed #d1d5db',
+      backgroundColor: 'transparent',
     });
     sheet.after(divider);
   }
-  document.body.appendChild(clone);
+  // html-to-image serializes the captured node itself into SVG foreignObject.
+  // Keep its root at normal coordinates; only the un-captured host is offscreen.
+  const captureHost = document.createElement('div');
+  captureHost.dataset.imageExportHost = 'true';
+  Object.assign(captureHost.style, {
+    position: 'fixed',
+    left: '-100000px',
+    top: '0',
+    zIndex: '-1',
+    pointerEvents: 'none',
+    display: 'inline-block',
+    width: 'max-content',
+  });
+  captureHost.setAttribute('aria-hidden', 'true');
+  captureHost.appendChild(clone);
+  document.body.appendChild(captureHost);
   try {
     return await render(clone);
   } finally {
-    clone.remove();
+    captureHost.remove();
   }
 }
 

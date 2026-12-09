@@ -5,6 +5,7 @@
  * - 分享图片：html-to-image 生成 2 倍高清 PNG → erpMobile.shareImage（存储到相册、微信）。
  */
 import { toPng } from 'html-to-image';
+import { renderElementToHdPngDataUrl } from '../../../../src/lib/share-image.ts';
 import type { ApiClient } from './api.ts';
 import { serializeElementWithComputedStyles } from '../../../../src/lib/export-html.ts';
 import {
@@ -204,13 +205,19 @@ export async function waitForImages(element: HTMLElement, timeoutMs = 4000): Pro
   }
 }
 
-/** 生成单据图片（2 倍高清 PNG dataURL），供预览与分享共用同一张图。 */
+/** 生成单据预览图片（2 倍高清 PNG）；预览保留页面之间的浅灰留缝。 */
 export async function renderDocumentImage(element: HTMLElement): Promise<string> {
   await waitForImages(element);
   return toPng(element, { pixelRatio: 2, backgroundColor: '#ffffff', cacheBust: false });
 }
 
+/** 生成实际分享文件：与桌面端共用克隆画布路径，只在页间加入浅色虚线。 */
+export async function renderDocumentExportImage(element: HTMLElement): Promise<string> {
+  await waitForImages(element);
+  return renderElementToHdPngDataUrl(element);
+}
+
 export async function shareDocumentImage(element: HTMLElement, filename: string) {
-  const dataUrl = await renderDocumentImage(element);
+  const dataUrl = await renderDocumentExportImage(element);
   return describeMobileResult(await shareImageDataUrl(dataUrl, filename), '已导出图片', '分享图片失败');
 }

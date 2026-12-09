@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.38）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.39）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1570,3 +1570,11 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **移动端与兼容**：移动恢复 UI 有功能变化，移动 App v2.1.38 Build 1；最低兼容版本提高至 2.1.38，旧 App 无该流程，正式部署须先升级 App。iOS/Android 标识、桥接版号与原生包元数据同步；服务端/Windows v2.1.38。预期标签：`v2.1.38`、`desktop-v2.1.38-1`、`ios-v2.1.38-1`、`android-v2.1.38-1`。
 * **自动化验收**：TypeScript 单测 566 通过、2 跳过；Node 测试 70/70；移动端回归 107/107；严格 typecheck 通过；lint 0 错误、2 条既有警告；移动 UI 构建通过。
 * **发布边界**：角色 schema 6、无数据库迁移。GitHub 标签触发的 iOS 产物为未签名 IPA；本轮未在 ARM64 测试机、真实手机、PostgreSQL 并发或生产环境实测，标签发布不代表生产部署。
+
+## v2.1.39 多页 PNG 分享导出修复（2026-12-09）
+
+* **问题与修复**：`src/lib/share-image.ts` 不再把 html-to-image 捕获的克隆根节点移到 `left: -100000px`；只将捕获容器移出屏幕，克隆根节点保持正常布局，防止 SVG 截图范围错位而导出空白图。导出克隆清除页面间距，仅插入浅灰细虚线分隔。
+* **预览与移动分享**：`PrintRenderer` 图片预览使用浅灰底和约 6px 页间距。移动端 `renderDocumentImage` 保留预览间距；分享动作调用独立的 `renderDocumentExportImage` 重新生成无间距、带浅虚线的 PNG。PDF 和打印布局保持原样。
+* **版本与兼容**：服务端/Windows 2.1.39；因移动分享流程改变，iOS/Android App 升至 2.1.39 Build 1（Android 默认 versionCode 2013901）；`MOBILE_APP_MIN_VERSION` 保持 2.1.38。角色 schema 6，无数据库迁移。
+* **自动化验收**：根 TypeScript 单测 566 通过、2 跳过；Node 单测 70/70；移动回归 107/107；严格类型检查、移动 UI 构建及 Next.js 根构建通过；lint 0 错误、2 条既有警告。构建有经典 `<script>` 未打包提示，不影响成功。
+* **验收边界**：未做浏览器像素级 PNG 实测、iOS/Xcode 或 Android 原生包/真机验证；未部署生产。详见本版本验收报告。

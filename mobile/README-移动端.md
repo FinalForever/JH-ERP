@@ -1,11 +1,11 @@
-# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.38；iOS Build 1 / Android Build 1；服务端 v2.1.38，最低兼容 App 2.1.38）
+# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.39；iOS Build 1 / Android Build 1；服务端 v2.1.39，最低兼容 App 2.1.38）
 
 本客户端采用 **Capacitor 9 + WKWebView**。自 Build 6 起，App 内置一套独立的**原生风格移动端界面**（`mobile/app`，Vite + React + TypeScript，hash 路由），不再打包电脑版 Next.js 静态导出；自建服务器只提供登录、业务数据和文件等 `/api` 接口，不负责下发 App 页面。界面只通过 `window.erpMobile` 调用原生能力；v2.1.15 起 Android 壳（`mobile/android`）实现了同名桥（`JHNative` 插件），与 iOS 共用同一套界面。
 
 - Bundle ID / Android 包名：`com.jherp.mobile`；显示名称：嘉恒进销存。
 - 首次打开填写服务器地址，可测试连接并随时切换；服务器须部署在根路径，不支持反向代理子路径。
 - 交付目标：iOS / iPadOS（未签名 IPA）与 Android 8.0 及以上（签名 APK，侧载安装）。
-- **版本轨道**：服务端与电脑版/Windows 使用服务端版本；iOS 与 Android App 使用移动版本轨道，仅在移动端功能有变化时升级。本版增加管理员设备恢复流程，因此移动 App 升级为 `2.1.38`，并与服务端 v2.1.38 对齐；纯服务端后续修复不要求随之升级 App。标签为 `ios-v2.1.38-1`、`android-v2.1.38-1`；同一 App 版本重建时递增末尾构建号。服务器按 `MOBILE_APP_MIN_VERSION` 判定兼容；最低版本为 `2.1.38`，因为旧 App 没有设备恢复界面，低版本会收到 HTTP 426 升级提示。正式部署时应先发布/安装新版 App，再启用提高后的最低版本。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
+- **版本轨道**：服务端与电脑版/Windows 使用服务端版本；iOS 与 Android App 使用移动版本轨道，仅在移动端功能有变化时升级。本版修复多页 PNG 分享导出，移动 App 升级为 `2.1.39`；服务端/Windows 也为 v2.1.39。标签为 `ios-v2.1.39-1`、`android-v2.1.39-1`；同一 App 版本重建时递增末尾构建号。服务器按 `MOBILE_APP_MIN_VERSION` 判定兼容；最低版本仍为 `2.1.38`，已满足设备恢复流程。纯服务端后续修复不要求随之升级 App。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
 
 ## App 能力
 
@@ -14,10 +14,10 @@
 | 服务器设置 | App 内置设置页校验 `http://` / `https://` 地址，连接 `<服务器>/api/health` 测试后保存；页面可随时切换服务器。 |
 | 界面与 API | 内置界面入口 `www/erp/index.html`（由 `mobile/app` 构建），页面切换使用 `#/sales` 等 hash 路由；只有 `/api/...` 请求经原生桥转发到用户保存的服务器。其他网站链接由系统浏览器打开。 |
 | 页面 | 底部「首页 / 分析 / 我的」。首页：关键数据（今日/本月销售额、毛利、隐藏金额、更新时间）、销售开单、商品查价、常用功能宫格与功能列表；销售单列表（销售/报价/退货、筛选、按日分组）、开单/改单（类型切换、默认零售客户、扫码加商品、多单位、行折扣、收款与结算账户、存草稿）、单据详情（整单折扣率/整单优惠/抹零、打印、分享、开票标记、作废）；开单/改单/进货/盘点的「选择商品 / 扫码添加」工具条滚动后吸附在顶栏下方；商品列表/详情/新增编辑（扫码录入并查重、分类、图片拍照/相册上传、单位、条码自动生成、价格、初始库存/成本、库存预警、备注 0/200、更多信息：供应商/品牌/重量/产地/税收分类编码；多规格请在电脑端设置）；客户、供应商；进货单；库存查询、盘点、库存预警；收付款（按单核销）、日常收支、对账单（导出 Excel）、资金流水、账户；经营分析（利润、近 7/30 天销售趋势、进货统计、商品热销）；我的（店铺、员工、在线设备、消息中心、设置〔管理员可编辑店铺信息：名称、电话、地址、Logo（不含印章，与电脑版一致）；显示设置「商品详情显示库存流水」（本机，默认关闭）；操作日志（管理员）〕、切换服务器、退出登录）。 |
-| 登录与安全 | iOS 请求带 `X-JH-Client: jh-mobile-ios/2.1.38` 和 `JHERPMobile/2.1.38 (iOS)` UA，Android 带 `jh-mobile-android/2.1.38` 和 `JHERPMobile/2.1.38 (Android)`（Origin `https://localhost`）；服务器按最低兼容版本验证客户端。登录及短期敏感操作令牌存放在 iOS Keychain / Android Keystore 加密存储，仅内置 `/erp/` 页面可通过原生桥读写；普通浏览器、PWA 和 Windows 客户端行为不变。 |
+| 登录与安全 | iOS 请求带 `X-JH-Client: jh-mobile-ios/2.1.39` 和 `JHERPMobile/2.1.39 (iOS)` UA，Android 带 `jh-mobile-android/2.1.39` 和 `JHERPMobile/2.1.39 (Android)`（Origin `https://localhost`）；服务器按最低兼容版本验证客户端。登录及短期敏感操作令牌存放在 iOS Keychain / Android Keystore 加密存储，仅内置 `/erp/` 页面可通过原生桥读写；普通浏览器、PWA 和 Windows 客户端行为不变。 |
 | 在线设备 | iPhone 和 iPad App 登录都按「手机/平板」设备计数，服从账套的移动端并发上限和管理员强制退出策略。 |
 | 摄像头扫码 | 开单、进货、盘点、商品列表/查价/选商品搜索框和商品条码输入框都有扫码按钮（原生桥 `scanBarcode`，hint=17 全码制：EAN-13、EAN-8、UPC、Code 128、Code 39、QR 等）。识别结果经 `normalizeScanText` 后走与扫码枪回车相同的精确匹配（规格条码优先、停用规格不匹配、多规格父条码要求选规格、未找到不建档），另兼容辅助单位条码和 UPC-A 被识别为前置 0 的 EAN-13。 |
-| 分享预览 | Build 7 起单据详情「分享」打开分享面板：单据（文字版）/ 图片 / PDF 三个页签，显示当前模版并可更换打印模板；图片页签预览即将分享的 PNG，PDF 页签用内置 pdf.js（legacy 构建，按需加载、主线程渲染）逐页预览服务器生成的同一份 PDF；点击预览全屏查看，双指捏合缩放。底部「分享」调用系统分享面板（可发送微信好友）；文字版优先系统分享，不支持时复制到剪贴板。「打印」（AirPrint）按钮仍在底部。 |
+| 分享预览 | Build 7 起单据详情「分享」打开分享面板：单据（文字版）/ 图片 / PDF 三个页签，显示当前模板并可更换打印模板；图片页签预览用浅灰画布和约 6px 页间距区分页界，实际分享时重新生成 PNG，仅在页间绘制浅浅虚线、不带预览间距，避免导出空白；PDF 页签用内置 pdf.js（legacy 构建，按需加载、主线程渲染）逐页预览服务器生成的同一份 PDF；点击预览全屏查看，双指捏合缩放。底部「分享」调用系统分享面板（可发送微信好友）；文字版优先系统分享，不支持时复制到剪贴板。「打印」（AirPrint）按钮仍在底部。 |
 | 分享与导出 | App 内 PDF、图片、Excel 导出、导入模板、全量备份与打印模板 JSON 均调用 iOS 系统分享面板（Build 5 起 /api 附件和 `<a download>` 也走分享面板），可按 iOS 提供的目标存到文件/照片或分享到其他 App。 |
 | 操作日志 | v2.1.14 起「设置 → 操作日志」（管理员入口）调用服务器 `GET /api/audit-logs`：日期范围（今日/近7天/本月/上月/自定义）、操作人、操作模块、关键词筛选，滚动到底自动加载；无权限时显示「权限不足」。 |
 | 库存流水开关 | 「设置 → 显示设置 → 商品详情显示库存流水」默认关闭，仅存本机（localStorage）；关闭时商品详情不请求也不显示流水。 |
@@ -35,13 +35,13 @@
 2. 服务器须位于站点根路径，例如 `https://erp.example.com/`；暂不支持 `/erp` 等反代子路径作为服务器根路径。
 3. 首次访问局域网主机时允许 iOS 的「本地网络」权限。自签名 HTTPS 证书须先在设备安装并完全信任，否则连接会失败。
 4. 登录后 App 通过跨域 API 请求与服务器通信。服务器需使用本版本的可信移动客户端校验、CORS 预检和 Bearer 认证逻辑；较旧服务器可能无法接受 App 登录/API 请求。
-5. 服务端 `src/lib/mobile-client.ts` 接受 `jh-mobile-ios/<版本>`、`jh-mobile-android/<版本>` 与同版本 `JHERPMobile/<版本> (iOS/Android)`，版本须 ≥ `MOBILE_APP_MIN_VERSION`（本候选为 2.1.38）；更旧的 App 会收到 HTTP 426「App 版本过旧，请升级」。v2.1.15 及更早的服务器仍要求版本完全一致（不一致时 App 显示「Load failed」）。
+5. 服务端 `src/lib/mobile-client.ts` 接受 `jh-mobile-ios/<版本>`、`jh-mobile-android/<版本>` 与同版本 `JHERPMobile/<版本> (iOS/Android)`，版本须 ≥ `MOBILE_APP_MIN_VERSION`（最低兼容版本为 2.1.38；当前 App 为 2.1.39）；更旧的 App 会收到 HTTP 426「App 版本过旧，请升级」。v2.1.15 及更早的服务器仍要求版本完全一致（不一致时 App 显示「Load failed」）。
 
 ## 使用 GitHub Actions 构建未签名 IPA
 
 `.github/workflows/ios.yml` 在 GitHub macOS runner 上构建，无需本地 Mac：安装 Node.js 24 及依赖 → 运行 `npm run build:mobile-ui`（类型检查 + Vite 打包 `mobile/app` → `mobile/www/erp`，只依赖 `mobile/node_modules`） → `npx cap sync ios` → 用 Xcode 构建 iOS App → 打包未签名 IPA。
 
-- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与 `mobile/package.json`、服务端移动 App 标识和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。本版标签为 `ios-v2.1.38-1`，生成 App v2.1.38、Build 1 的 IPA；Android 对应标签 `android-v2.1.38-1`。只有标签触发才会创建 GitHub Release。
+- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与 `mobile/package.json`、服务端移动 App 标识和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。本版标签为 `ios-v2.1.39-1`，生成 App v2.1.39、Build 1 的 IPA；Android 对应标签 `android-v2.1.39-1`。只有标签触发才会创建 GitHub Release。
 - 未签名 IPA **不能直接安装到 iPhone/iPad，也不能提交 TestFlight 或 App Store**；它用于核验编译和供后续使用有效 Apple 开发者证书签名。签名或上架不属于当前工作流。
 - Capacitor 9 构建要求使用受支持的 Node.js、Xcode 与 iOS SDK。当前任务环境没有 macOS/Xcode，因此不能在本地完成 iOS 编译、真机扫码、分享或 AirPrint 验收；最终以 GitHub Actions 构建结果及后续真机测试为准。
 
@@ -65,7 +65,7 @@ mobile/
 - 工程位于 `mobile/android`（Capacitor 9 模板：AGP 9.4.1、Gradle 9.8.2、compileSdk/targetSdk 37、minSdk 26、JDK 21）。界面与 iOS 相同，原生能力由 `JHNativePlugin.java` 实现：服务器地址设置/测试/切换、令牌存储（Android Keystore AES-256-GCM）、摄像头扫码、系统分享（`FileProvider`）、Android 系统打印（`PrintManager`，单据矢量 PDF）、系统返回键在 App 内后退。
 - 网络：公网服务器须有效 HTTPS；局域网私网地址可用 `http://`（App 原生层拒绝公网明文 http，与 iOS ATS 对齐）；自签名证书需先在 Android「安装证书 → CA 证书」中安装。
 - **安装（侧载）**：从 GitHub Releases 下载 `JH-ERP-Android-v<版本>-<构建号>.apk`，在手机上允许浏览器/文件管理器「安装未知来源应用」后安装。不经过应用商店。
-- **构建**：`.github/workflows/android.yml` 在 Ubuntu runner 上由推送 `android-v<版本>-<构建号>` 标签触发（另支持手动运行与 PR 检查，只上传 Actions artifact）：校验 mobile 包、Android `versionName`、服务端移动标识与 UA 一致，并单独输出服务端版本（服务端版本轨道可独立递增）→ `npm run build:mobile-ui` → `npx cap sync android` → `assembleRelease` → `apksigner` 与包名/版本/应用名校验 → 发布 Release。`versionCode = 主×1000000 + 次×10000 + 修订×100 + 构建号`（v2.1.38 Build 1 默认 `2013801`），构建号 1–99。
+- **构建**：`.github/workflows/android.yml` 在 Ubuntu runner 上由推送 `android-v<版本>-<构建号>` 标签触发（另支持手动运行与 PR 检查，只上传 Actions artifact）：校验 mobile 包、Android `versionName`、服务端移动标识与 UA 一致，并单独输出服务端版本（服务端版本轨道可独立递增）→ `npm run build:mobile-ui` → `npx cap sync android` → `assembleRelease` → `apksigner` 与包名/版本/应用名校验 → 发布 Release。`versionCode = 主×1000000 + 次×10000 + 修订×100 + 构建号`（v2.1.39 Build 1 默认 `2013901`），构建号 1–99。
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。
 - 本地构建：根目录 `npm run build:mobile-ui` → `cd mobile && npx cap sync android` → `cd android && ./gradlew assembleDebug`（需 JDK 21 与 Android SDK 37），或用 Android Studio 打开 `mobile/android`。
 
