@@ -25,9 +25,10 @@ test('仅新建单据保存成功且选择继续开单时清空收货人、电�
 });
 
 test('手机端新增行会被展开显示且其商品输入可交互，桌面表格仍保持原有断点布局', () => {
-  assert.match(source, /const \[mobileVisibleRows, setMobileVisibleRows\] = useState\(1\)/);
+  assert.match(source, /const \[mobileVisibleRows, setMobileVisibleRows\] = useState\(\(\) => editingOrder\?\.items\.length \? rows\.length : 1\)/);
   assert.match(source, /idx >= mobileVisibleRows && !row\.productName\.trim\(\)/);
-  assert.match(source, /if \(rows\.length <= mobileVisibleRows\) \{\s*setRows\(\(prev\) => \[\.\.\.prev, makeBlankRow\(prev\.length\)\]\);\s*\}\s*setMobileVisibleRows\(\(visible\) => visible \+ 1\);/);
+  assert.match(source, /addBlankRowBelowFocusedRow\(Math\.min\(mobileVisibleRows - 1, rows\.length - 1\)\)/);
+  assert.match(source, /onFocusCapture=\{\(\) => setFocusedRowKey\(row\.rowKey\)\}/);
   assert.match(source, /placeholder="搜索商品名称 \/ 拼音 \/ 条码\.\.\."/);
   // v2.0：Tailwind 4 把 v3 的 rounded 改名为 rounded-sm（圆角大小不变）
   assert.match(source, /className="hidden md:block border border-slate-200 rounded-sm overflow-x-auto"/);

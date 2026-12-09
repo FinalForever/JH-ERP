@@ -31,6 +31,7 @@ import { PrintOrderModal } from '@/components/PrintOrderModal';
 import { ConflictCompareBanner, ConflictResolutionModal } from '@/components/ConflictResolutionModal';
 import { ProductThumb } from '@/components/ProductThumb';
 import { getProductOrderUnitOptions, getPurchaseUnitPrice, pickDefaultUnitOption, withHistoricalOrderUnit, type ProductOrderUnitOption, type ProductOrderUnitSource } from '@/lib/order-units';
+import { ensureBlankRowImmediatelyBelow, ensureMinimumRowsAndTrailingBlank, insertBlankRowImmediatelyBelow } from '@/lib/line-editor-rows';
 import { loadDocumentDetailById } from '@/lib/document-navigation';
 import { PurchaseReturnManager } from '@/components/modules/PurchaseReturnManager';
 import {
@@ -165,6 +166,18 @@ function makeBlankRow(idx: number): PurchaseGridRow {
 
 function makeDefaultRows(): PurchaseGridRow[] {
   return Array.from({ length: 8 }, (_, i) => makeBlankRow(i));
+}
+
+function isBlankPurchaseGridRow(row: PurchaseGridRow): boolean {
+  return !row.productId && !row.variantId && !row.productName.trim() && !row.spec.trim()
+    && !row.skuCode.trim() && !row.barcode.trim() && !row.brand.trim() && !row.category.trim()
+    && !row.supplierName.trim() && !row.weight.trim() && !row.origin.trim() && !row.taxCode.trim()
+    && !Object.values(row.customAttrs).some((value) => value.trim()) && !row.unit.trim()
+    && !row.qty.trim() && !row.unitPrice.trim() && !row.remark.trim();
+}
+
+function ensureAtLeastSixRows(rows: PurchaseGridRow[]): PurchaseGridRow[] {
+  return ensureMinimumRowsAndTrailingBlank(rows, 6, isBlankPurchaseGridRow, makeBlankRow);
 }
 
 function buildPurchaseRowUnitOptions(
@@ -392,6 +405,7 @@ export function PurchasesView({
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [activeRowIdx, setActiveRowIdx] = useState<number | null>(null);
+  const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<ProductItem[]>([]);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
   const [variantPicker, setVariantPicker] = useState<{ rowIdx: number; product: ProductItem } | null>(null);
@@ -485,6 +499,8 @@ export function PurchasesView({
 
   async function openCreateOrder() {
     setToast(null);
+    setFocusedRowKey(null);
+    setMobileBlankRows(1);
     setVariantPicker(null);
     setActiveRowIdx(null);
     setSuggestions([]);
@@ -511,6 +527,8 @@ export function PurchasesView({
 
   async function openEditOrder(order: PurchaseRow) {
     setToast(null);
+    setFocusedRowKey(null);
+    setMobileBlankRows(1);
     setVariantPicker(null);
     setActiveRowIdx(null);
     setSuggestions([]);
@@ -558,10 +576,7 @@ export function PurchasesView({
       unitPrice: String(it.unitPrice),
       remark: it.remark || '',
     }));
-    while (loadedRows.length < 6) {
-      loadedRows.push(makeBlankRow(loadedRows.length));
-    }
-    setRows(loadedRows);
+    setRows(ensureAtLeastSixRows(loadedRows));
     await loadEditorBaseData(target.supplierId, target.accountId);
     setMode('edit');
   }
@@ -656,10 +671,7 @@ export function PurchasesView({
         qty: next[idx].qty || '1',
         unitPrice: String(getPurchaseUnitPrice(primaryOption, basePurchasePrice)),
       };
-      if (idx === next.length - 1) {
-        next.push(makeBlankRow(next.length));
-      }
-      return next;
+      return ensureBlankRowImmediatelyBelow(next, idx, isBlankPurchaseGridRow, makeBlankRow);
     });
     setActiveRowIdx(null);
     setSuggestions([]);
@@ -717,7 +729,31 @@ export function PurchasesView({
   }
 
   function updateRow(idx: number, patch: Partial<PurchaseGridRow>) {
-    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+    setRows((prev) => ensureBlankRowImmediatelyBelow(
+      prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
+      idx,
+      isBlankPurchaseGridRow,
+      makeBlankRow,
+    ));
+    const blankRowsBefore = rows.slice(0, idx).filter(isBlankPurchaseGridRow).length;
+    setMobileBlankRows((visible) => Math.max(visible, blankRowsBefore + 1));
+  }
+
+  function addBlankRowBelowFocusedRow(fallbackIndex = -1): number {
+    const focusedIndex = rows.findIndex((row) => row.rowKey === focusedRowKey);
+    const insertionAfter = focusedIndex >= 0 ? focusedIndex : fallbackIndex;
+    const insertionIndex = insertionAfter >= 0 && insertionAfter < rows.length ? insertionAfter + 1 : rows.length;
+    const newRow = makeBlankRow(insertionIndex);
+    setRows((prev) => insertBlankRowImmediatelyBelow(prev, insertionAfter, newRow));
+    setFocusedRowKey(newRow.rowKey);
+    const blankRowsBefore = rows.slice(0, insertionIndex).filter(isBlankPurchaseGridRow).length;
+    setMobileBlankRows((visible) => Math.max(visible, blankRowsBefore + 1));
+    window.requestAnimationFrame(() => {
+      const input = Array.from(document.querySelectorAll<HTMLInputElement>('[data-purchase-row-product]'))
+        .find((candidate) => candidate.dataset.purchaseRowProduct === newRow.rowKey && candidate.getClientRects().length > 0);
+      input?.focus();
+    });
+    return insertionIndex;
   }
 
   const totals = useMemo(() => {
@@ -769,8 +805,7 @@ export function PurchasesView({
       unitPrice: String(it.unitPrice),
       remark: it.remark || '',
     }));
-    while (loadedRows.length < 6) loadedRows.push(makeBlankRow(loadedRows.length));
-    setRows(loadedRows);
+    setRows(ensureAtLeastSixRows(loadedRows));
   }
 
   function restoreMyPurchaseSnapshot() {
@@ -980,6 +1015,7 @@ export function PurchasesView({
             aria-controls={`purchase-product-listbox-${idx}`}
             aria-activedescendant={activeRowIdx === idx && activeSuggestionIdx >= 0 ? `purchase-product-option-${idx}-${activeSuggestionIdx}` : undefined}
             value={row.productName}
+            data-purchase-row-product={row.rowKey}
             placeholder={idx === 0 ? '输入商品名 / 简拼 / 条码搜索...' : ''}
             onFocus={() => searchProductsForRow(idx, row.productName)}
             onBlur={() => setTimeout(() => setActiveRowIdx((cur) => (cur === idx ? null : cur)), 180)}
@@ -997,7 +1033,7 @@ export function PurchasesView({
                 unitRate: 1,
                 unitOptions: [],
                 basePurchasePrice: 0,
-                ...(val.trim() === '' ? { qty: '', unitPrice: '' } : {}),
+                ...(val.trim() === '' ? { qty: '', unitPrice: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} } : {}),
               });
               searchProductsForRow(idx, val);
             }}
@@ -1539,7 +1575,7 @@ export function PurchasesView({
               const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
               const showRemark = visibleColumns.some((c) => c.key === 'remark');
               return (
-                <div key={row.rowKey} className="min-w-0 border border-slate-200 rounded-lg p-3 bg-slate-50/50 space-y-1.5">
+                <div key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="min-w-0 border border-slate-200 rounded-lg p-3 bg-slate-50/50 space-y-1.5">
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-slate-400 font-mono shrink-0">{idx + 1}</span>
                     <div className="relative min-w-0 flex-1 flex items-center bg-white border border-slate-300 rounded-sm">
@@ -1627,8 +1663,9 @@ export function PurchasesView({
             <button
               type="button"
               onClick={() => {
-                if (rows.filter((r) => !r.productName.trim()).length <= mobileBlankRows) setRows((prev) => [...prev, makeBlankRow(prev.length)]);
-                setMobileBlankRows((n) => n + 1);
+                const visibleBlankIndices = rows.flatMap((row, idx) => isBlankPurchaseGridRow(row) && rows.slice(0, idx).filter(isBlankPurchaseGridRow).length < mobileBlankRows ? [idx] : []);
+                const fallbackIndex = visibleBlankIndices[visibleBlankIndices.length - 1] ?? rows.length - 1;
+                addBlankRowBelowFocusedRow(fallbackIndex);
               }}
               className="w-full py-2 border border-dashed border-brand-500 text-brand-600 rounded-sm text-xs font-medium"
             >
@@ -1689,7 +1726,7 @@ export function PurchasesView({
                 {rows.map((row, idx) => {
                   const lineAmt = (Number(row.qty) || 0) * (Number(row.unitPrice) || 0);
                   return (
-                    <tr key={row.rowKey} className="divide-x divide-slate-200 hover:bg-slate-50/40">
+                    <tr key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="divide-x divide-slate-200 hover:bg-slate-50/40">
                       <td className="py-1.5 px-2 text-center text-slate-400 font-mono">{idx + 1}</td>
                       {visibleColumns.map((col) => renderEditorCell(col, row, idx, lineAmt))}
                       <td className="text-center">
@@ -1737,7 +1774,7 @@ export function PurchasesView({
               <div className="flex items-center gap-4">
                 <button
                   type="button"
-                  onClick={() => setRows((prev) => [...prev, makeBlankRow(prev.length)])}
+                  onClick={() => addBlankRowBelowFocusedRow()}
                   className="text-brand-600 hover:underline flex items-center gap-1"
                 >
                   <Plus className="w-3.5 h-3.5" /> 增加一行

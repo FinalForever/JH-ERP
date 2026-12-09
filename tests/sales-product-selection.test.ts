@@ -127,7 +127,7 @@ test('multi-spec picker supports bounded per-variant keyboard selection on deskt
 
 test('editing a product name clears the previous variant ID instead of leaking it to another product', () => {
   assert.match(salesEditor, /productName: val, productId: null, variantId: null/);
-  assert.match(salesEditor, /productName: e\.target\.value, productId: null, variantId: null/);
+  assert.match(salesEditor, /productName: value, productId: null, variantId: null/);
 });
 
 test('sales, returns and quotes submit configured unit conversions and reset successful new-order forms', () => {
