@@ -1597,4 +1597,10 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **问题与修复**：部分多页销售单生成约 48.8–50.4 MB 的 ZIP 后超过旧 48 MiB 限制。网页 PNG/ZIP 生成与 Windows Electron、iOS、Android 的二进制单文件传输上限统一为 64 MiB；旧版 Electron DataURL 兼容回退仍保留 24 MiB 限制，不影响当前 byte IPC 的 ZIP 路径。保留 2× PNG、每段最多 6 页及原分页/清晰度，不降采样；超限文案动态读取当前上限。
 * **版本轨道**：服务端/Windows 与 iOS/Android App 均为 2.1.51；iOS Build 1，Android 默认 versionCode 2015101；最低兼容 App 保持 2.1.38。角色 schema 6，无数据库迁移。
 * **自动化验收**：TypeScript 单测 578 项（576 通过、2 项可选跳过），Node 单测 70/70，移动端回归 107/107；严格类型检查、移动 UI 类型检查与构建、Next.js 生产构建、`node --check desktop/main.js`、`git diff --check` 均通过。新增约 51 MiB ZIP 合成回归成功；超过 64 MiB 的预估提前拒绝。lint 0 错误、2 条既有 `SettingsView.tsx` 警告。
-* **未验证边界**：当前本地环境无 Xcode 与 Android SDK，原生编译待 GitHub Actions；未在真实手机测量 Base64 整包传输时的峰值内存，较大 ZIP 会增加移动端瞬时内存占用。无生产部署、数据库迁移或生产数据访问。最终 GitHub PR / Release 状态待发布后补记。
+* **未验证边界**：本地沙盒没有 Xcode/Android SDK；原生构建与 Windows GDI 检查已由 GitHub Actions 通过。未在真实设备测量 Base64 整包传输峰值内存，较大 ZIP 会增加移动端瞬时内存占用。iOS IPA 未签名；Windows 程序未做代码签名。无生产部署、数据库迁移或生产数据访问。
+
+## v2.1.51 GitHub 发布结果（2026-12-09）
+
+* **PR 与合并提交**：修复 PR [#30](https://github.com/FinalForever/ERP/pull/30) 已合并至 `main`，合并提交 `6b07a1e2e38c74af56d2bb212cd3a63915127d96`。标签 `v2.1.51`、`desktop-v2.1.51-1`、`ios-v2.1.51-1`、`android-v2.1.51-1` 均指向该提交。
+* **Actions 结果**：PR 的 [Android](https://github.com/FinalForever/ERP/actions/runs/48303297536)、[iOS](https://github.com/FinalForever/ERP/actions/runs/48303297505)、[Windows GDI 打印检查](https://github.com/FinalForever/ERP/actions/runs/48303297472) 均通过；标签构建的 [Android APK](https://github.com/FinalForever/ERP/actions/runs/48305289576)、[iOS IPA](https://github.com/FinalForever/ERP/actions/runs/48305559126)、[Windows 安装包与 GDI 打印](https://github.com/FinalForever/ERP/actions/runs/48305555510) 均通过。
+* **统一 Release**：[JH-ERP v2.1.51](https://github.com/FinalForever/ERP/releases/tag/v2.1.51) 集中提供 Android APK、iOS 未签名 IPA、Windows Setup/Portable、源码 ZIP、Markdown 验收报告和 [SHA256SUMS](https://github.com/FinalForever/ERP/releases/download/v2.1.51/SHA256SUMS.txt)。各平台独立 Release 页面已删除，版本标签保留。
