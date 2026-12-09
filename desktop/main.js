@@ -266,6 +266,59 @@ function safeZipBytes(value) {
   if (!bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) throw new Error('ZIP 文件数据无效');
   return bytes;
 }
+const MAX_DESKTOP_ZIP_TRANSFER_BYTES = 1024 * 1024 * 1024;
+const MAX_DESKTOP_ZIP_CHUNK_BYTES = 4 * 1024 * 1024;
+const ZIP_TRANSFER_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const activeZipTransfers = new Map();
+
+function cleanupZipTransferSession(session) {
+  if (!session) return;
+  if (activeZipTransfers.get(session.transferId) === session) activeZipTransfers.delete(session.transferId);
+  if (session.fileDescriptor !== null) {
+    try { fs.closeSync(session.fileDescriptor); } catch { /* descriptor may already be closed */ }
+    session.fileDescriptor = null;
+  }
+  try { fs.rmSync(session.directory, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+}
+
+function expireZipTransferSessions() {
+  const cutoff = Date.now() - ZIP_TRANSFER_IDLE_TIMEOUT_MS;
+  for (const session of activeZipTransfers.values()) {
+    if (session.lastActivityAt < cutoff) cleanupZipTransferSession(session);
+  }
+}
+
+function validateZipTransferFilename(filename) {
+  if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) {
+    throw new Error('文件名无效');
+  }
+  return filename.toLowerCase().endsWith('.zip') ? filename : `${filename || '单据'}.zip`;
+}
+
+function validateZipTransferFile(filePath, expectedBytes) {
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile() || stat.size !== expectedBytes || stat.size < 22) throw new Error('ZIP 文件长度校验失败');
+  const descriptor = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(4);
+    const endRecord = Buffer.alloc(22);
+    if (fs.readSync(descriptor, header, 0, 4, 0) !== 4
+        || !header.equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+        || fs.readSync(descriptor, endRecord, 0, 22, stat.size - 22) !== 22
+        || !endRecord.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x05, 0x06]))) {
+      throw new Error('ZIP 文件结构校验失败');
+    }
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+const zipTransferExpiryTimer = setInterval(expireZipTransferSessions, 60 * 1000);
+zipTransferExpiryTimer.unref?.();
+app.on('before-quit', () => {
+  clearInterval(zipTransferExpiryTimer);
+  for (const session of activeZipTransfers.values()) cleanupZipTransferSession(session);
+});
 
 function createWindow() {
   const bounds = store.get('windowBounds');
@@ -922,6 +975,106 @@ ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   }
+});
+
+ipcMain.handle('begin-image-zip-transfer', async (event, payload) => {
+  assertTrusted(event);
+  expireZipTransferSessions();
+  try {
+    const filename = validateZipTransferFilename(payload?.filename);
+    const totalBytes = payload?.totalBytes;
+    if (!Number.isSafeInteger(totalBytes) || totalBytes < 22 || totalBytes > MAX_DESKTOP_ZIP_TRANSFER_BYTES) {
+      throw new Error('ZIP 文件大小无效或超出 1 GiB 安全限制');
+    }
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: '导出分段图片 (ZIP)',
+      defaultPath: filename,
+      filters: [{ name: 'ZIP 压缩文件', extensions: ['zip'] }],
+    });
+    if (canceled || !filePath) return { ok: false, error: 'cancelled' };
+
+    const transferId = crypto.randomUUID();
+    const directory = path.join(app.getPath('temp'), 'jh-erp-image-zip', transferId);
+    fs.mkdirSync(directory, { recursive: true });
+    const tempPath = path.join(directory, 'export.zip.part');
+    const fileDescriptor = fs.openSync(tempPath, 'wx');
+    activeZipTransfers.set(transferId, {
+      transferId,
+      senderId: event.sender.id,
+      expectedBytes: totalBytes,
+      receivedBytes: 0,
+      nextSequence: 0,
+      filePath,
+      directory,
+      tempPath,
+      fileDescriptor,
+      lastActivityAt: Date.now(),
+    });
+    return { ok: true, transferId };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+ipcMain.handle('append-image-zip-transfer-chunk', async (event, payload) => {
+  assertTrusted(event);
+  expireZipTransferSessions();
+  const session = activeZipTransfers.get(payload?.transferId);
+  if (!session || session.senderId !== event.sender.id) return { ok: false, error: 'ZIP 传输会话无效或已过期' };
+  try {
+    const sequence = payload?.sequence;
+    const value = payload?.bytes;
+    if (!Number.isSafeInteger(sequence) || sequence !== session.nextSequence) throw new Error('ZIP 分块顺序校验失败');
+    if (!(Buffer.isBuffer(value) || value instanceof Uint8Array) || value.byteLength < 1 || value.byteLength > MAX_DESKTOP_ZIP_CHUNK_BYTES) {
+      throw new Error('ZIP 分块大小无效');
+    }
+    const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    if (session.receivedBytes + bytes.byteLength > session.expectedBytes) throw new Error('ZIP 分块总长度超出预期');
+    if (sequence === 0 && !bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) {
+      throw new Error('ZIP 文件头无效');
+    }
+    let offset = 0;
+    while (offset < bytes.byteLength) offset += fs.writeSync(session.fileDescriptor, bytes, offset, bytes.byteLength - offset, null);
+    session.receivedBytes += bytes.byteLength;
+    session.nextSequence += 1;
+    session.lastActivityAt = Date.now();
+    return { ok: true };
+  } catch (err) {
+    cleanupZipTransferSession(session);
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+ipcMain.handle('finish-image-zip-transfer', async (event, payload) => {
+  assertTrusted(event);
+  const session = activeZipTransfers.get(payload?.transferId);
+  if (!session || session.senderId !== event.sender.id) return { ok: false, error: 'ZIP 传输会话无效或已过期' };
+  try {
+    if (payload?.totalBytes !== session.expectedBytes || session.receivedBytes !== session.expectedBytes
+        || !Number.isSafeInteger(payload?.chunkCount) || payload.chunkCount !== session.nextSequence) {
+      throw new Error('ZIP 分块数量或总长度校验失败');
+    }
+    fs.fsyncSync(session.fileDescriptor);
+    fs.closeSync(session.fileDescriptor);
+    session.fileDescriptor = null;
+    validateZipTransferFile(session.tempPath, session.expectedBytes);
+    fs.renameSync(session.tempPath, session.filePath);
+    const filePath = session.filePath;
+    cleanupZipTransferSession(session);
+    return { ok: true, filePath };
+  } catch (err) {
+    cleanupZipTransferSession(session);
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+ipcMain.handle('abort-image-zip-transfer', async (event, payload) => {
+  assertTrusted(event);
+  const session = activeZipTransfers.get(payload?.transferId);
+  if (!session) return { ok: true };
+  if (session.senderId !== event.sender.id) return { ok: false, error: 'ZIP 传输会话所有者不匹配' };
+  cleanupZipTransferSession(session);
+  return { ok: true };
 });
 
 app.whenReady().then(() => {

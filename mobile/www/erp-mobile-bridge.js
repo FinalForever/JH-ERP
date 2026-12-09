@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.1.51';
+  var APP_VERSION = '2.1.52';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -388,6 +388,30 @@
     },
     shareFile: function (payload) {
       return call(NATIVE, 'shareFile', { base64: payload.base64, filename: payload.filename, mimeType: payload.mimeType || 'application/octet-stream', title: payload.title || payload.filename }).then(normalizeResult, fail);
+    },
+    beginShareZipTransfer: function (payload) {
+      return call(NATIVE, 'beginShareZipTransfer', {
+        filename: String(payload && payload.filename || '单据.zip'),
+        title: String(payload && payload.title || payload && payload.filename || '单据.zip'),
+        expectedBytes: Number(payload && payload.expectedBytes || 0)
+      }).then(normalizeResult, fail);
+    },
+    appendShareZipChunk: function (payload) {
+      return call(NATIVE, 'appendShareZipChunk', {
+        transferId: String(payload && payload.transferId || ''),
+        sequence: Number(payload && payload.sequence),
+        base64: String(payload && payload.base64 || '')
+      }).then(normalizeResult, fail);
+    },
+    completeShareZipTransfer: function (payload) {
+      return call(NATIVE, 'completeShareZipTransfer', {
+        transferId: String(payload && payload.transferId || ''),
+        totalBytes: Number(payload && payload.totalBytes || 0),
+        chunkCount: Number(payload && payload.chunkCount || 0)
+      }).then(normalizeResult, fail);
+    },
+    cancelShareZipTransfer: function (payload) {
+      return call(NATIVE, 'cancelShareZipTransfer', { transferId: String(payload && payload.transferId || '') }).then(normalizeResult, fail);
     },
     saveFile: function (payload) { return bridge.shareFile(payload); },
     sharePdf: function (payload) { return bridge.shareFile({ base64: payload.base64, filename: payload.filename, mimeType: 'application/pdf', title: payload.title }); },

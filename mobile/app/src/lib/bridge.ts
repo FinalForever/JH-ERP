@@ -7,6 +7,7 @@ import {
   describeMobileResult,
   getMobileBridge,
   safeMobileFilename,
+  shareZipBlobWithMobileBridge,
   type ErpMobileBridge,
   type MobileResult,
 } from '../../../../src/lib/mobile-bridge.ts';
@@ -82,6 +83,7 @@ export async function shareFileBlob(blob: Blob, filename: string, mimeType: stri
     downloadInBrowser(blob, name);
     return { ok: true };
   }
+  if (mimeType === 'application/zip') return shareZipBlobWithMobileBridge(blob, name, name, native);
   return native.shareFile({ base64: await blobToBase64(blob), filename: name, mimeType, title: name });
 }
 

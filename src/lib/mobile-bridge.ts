@@ -28,6 +28,10 @@ export interface MobileFilePayload {
   mimeType: string;
 }
 
+export const MAX_LEGACY_MOBILE_FILE_BYTES = 64 * 1024 * 1024;
+export const MAX_MOBILE_ZIP_CHUNK_BYTES = 1024 * 1024;
+export const MAX_MOBILE_ZIP_TRANSFER_BYTES = 1024 * 1024 * 1024;
+
 export interface ErpMobileBridge {
   isMobile: true;
   platform: MobilePlatform;
@@ -41,6 +45,11 @@ export interface ErpMobileBridge {
   scanBarcode: (options?: { prompt?: string }) => Promise<MobileScanResult>;
   /** 系统分享面板：可存储到「文件」、发送微信、AirDrop 等 */
   shareFile: (payload: MobileFilePayload & { title?: string }) => Promise<MobileResult>;
+  /** v2.1.52：ZIP 超过旧整包上限时，原生端按序写入临时文件后再打开分享面板。 */
+  beginShareZipTransfer?: (payload: { filename: string; title: string; expectedBytes: number }) => Promise<MobileResult & { transferId?: string }>;
+  appendShareZipChunk?: (payload: { transferId: string; sequence: number; base64: string }) => Promise<MobileResult>;
+  completeShareZipTransfer?: (payload: { transferId: string; totalBytes: number; chunkCount: number }) => Promise<MobileResult>;
+  cancelShareZipTransfer?: (payload: { transferId: string }) => Promise<MobileResult>;
   sharePdf: (payload: { base64: string; filename: string; title?: string }) => Promise<MobileResult>;
   shareImage: (payload: { dataUrl: string; filename: string; title?: string }) => Promise<MobileResult>;
   /** 与 shareFile 相同，语义上用于「保存到文件」 */
@@ -176,6 +185,60 @@ export function findExactBarcodeMatch<P extends BarcodeCandidateProduct<BarcodeC
 export async function blobToBase64(blob: Blob): Promise<string> {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   return bytesToBase64(bytes);
+}
+
+/**
+ * 将 ZIP 逐块交给原生临时文件。旧客户端仍可分享 64 MiB 以内的整包；
+ * 更大的 ZIP 只有在原生桥明确支持分块协议时才传输，绝不静默降采样。
+ */
+export async function shareZipBlobWithMobileBridge(
+  blob: Blob,
+  filename: string,
+  title: string,
+  bridge: ErpMobileBridge,
+): Promise<MobileResult> {
+  if (blob.size <= MAX_LEGACY_MOBILE_FILE_BYTES) {
+    return bridge.shareFile({ base64: await blobToBase64(blob), filename, mimeType: 'application/zip', title });
+  }
+  if (!Number.isSafeInteger(blob.size) || blob.size > MAX_MOBILE_ZIP_TRANSFER_BYTES) {
+    return { ok: false, error: 'ZIP 超出移动端可用文件大小，未降低图片清晰度。' };
+  }
+
+  const begin = bridge.beginShareZipTransfer;
+  const append = bridge.appendShareZipChunk;
+  const complete = bridge.completeShareZipTransfer;
+  const cancel = bridge.cancelShareZipTransfer;
+  if (!begin || !append || !complete || !cancel) {
+    return { ok: false, error: '当前移动客户端不支持大文件分块导出，请升级到 v2.1.52。未降低图片清晰度。' };
+  }
+
+  let transferId: string | null = null;
+  try {
+    const started = await begin({ filename, title, expectedBytes: blob.size });
+    transferId = started?.transferId || null;
+    if (!started?.ok || !transferId) {
+      if (transferId) await cancel({ transferId });
+      return { ok: false, error: started?.error || '无法开始 ZIP 分块传输' };
+    }
+
+    let sequence = 0;
+    for (let offset = 0; offset < blob.size; offset += MAX_MOBILE_ZIP_CHUNK_BYTES) {
+      const chunk = blob.slice(offset, Math.min(blob.size, offset + MAX_MOBILE_ZIP_CHUNK_BYTES));
+      const result = await append({ transferId, sequence, base64: await blobToBase64(chunk) });
+      if (!result?.ok) throw new Error(result?.error || `ZIP 第 ${sequence + 1} 块写入失败`);
+      sequence += 1;
+    }
+
+    const result = await complete({ transferId, totalBytes: blob.size, chunkCount: sequence });
+    if (!result?.ok) throw new Error(result?.error || 'ZIP 分享失败');
+    transferId = null;
+    return result;
+  } catch (error) {
+    if (transferId) {
+      try { await cancel({ transferId }); } catch { /* 原生端也会清理过期会话 */ }
+    }
+    return { ok: false, error: error instanceof Error ? error.message : 'ZIP 分块传输失败' };
+  }
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

@@ -35,6 +35,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "openExternalUrl", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getAppInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "shareFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "beginShareZipTransfer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "appendShareZipChunk", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "completeShareZipTransfer", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelShareZipTransfer", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "printPdf", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "printHtml", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "biometricStatus", returnType: CAPPluginReturnPromise),
@@ -56,6 +60,23 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// 单个分享/打印文件上限（单据 PDF/PNG 通常远小于此值）
     private static let maxFileBytes = 64 * 1024 * 1024
+    private static let maxZipTransferBytes = 1024 * 1024 * 1024
+    private static let maxZipChunkBytes = 1024 * 1024
+    private static let zipTransferIdleTimeout: TimeInterval = 5 * 60
+    private let zipTransferQueue = DispatchQueue(label: "com.jherp.mobile.zip-share-transfer")
+    private var zipShareTransfers: [String: ZipShareTransfer] = [:]
+
+    private struct ZipShareTransfer {
+        let transferId: String
+        let directory: URL
+        let fileURL: URL
+        let filename: String
+        let title: String
+        let expectedBytes: Int
+        var receivedBytes: Int
+        var nextSequence: Int
+        var lastActivityAt: Date
+    }
 
     // MARK: - 服务器地址
 
@@ -470,6 +491,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func shareFile(_ call: CAPPluginCall) {
         guard let data = decodeFile(call) else { return }
         let filename = Self.safeFilename(call.getString("filename") ?? "单据", fallbackExtension: Self.extensionFor(call.getString("mimeType")))
+        let title = call.getString("title") ?? filename
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("jh-share", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -481,6 +503,188 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(["ok": false, "error": "写入临时文件失败：\(error.localizedDescription)"])
             return
         }
+        presentShareFile(call, fileURL: fileURL, directory: directory, title: title)
+    }
+
+    @objc func beginShareZipTransfer(_ call: CAPPluginCall) {
+        guard let expectedBytes = call.getInt("expectedBytes"), expectedBytes >= 22,
+              expectedBytes <= Self.maxZipTransferBytes else {
+            call.resolve(["ok": false, "error": "ZIP 大小无效或超出 1 GiB 安全限制"])
+            return
+        }
+        let filename = Self.safeFilename(call.getString("filename") ?? "单据.zip", fallbackExtension: "zip")
+        let title = call.getString("title") ?? filename
+        zipTransferQueue.async { [weak self] in
+            guard let self else {
+                call.resolve(["ok": false, "error": "原生分享服务不可用"])
+                return
+            }
+            self.cleanupExpiredZipShareTransfers()
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("jh-share", isDirectory: true)
+            let transferId = UUID().uuidString
+            let directory = root.appendingPathComponent(transferId, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                if let attributes = try? FileManager.default.attributesOfFileSystem(forPath: root.path),
+                   let freeBytes = (attributes[.systemFreeSize] as? NSNumber)?.int64Value,
+                   freeBytes < Int64(expectedBytes) + 32 * 1024 * 1024 {
+                    try? FileManager.default.removeItem(at: directory)
+                    call.resolve(["ok": false, "error": "设备剩余空间不足，无法安全生成 ZIP 文件"])
+                    return
+                }
+                let fileURL = directory.appendingPathComponent(filename)
+                guard FileManager.default.createFile(atPath: fileURL.path, contents: nil) else {
+                    throw NSError(domain: "JHNativePlugin", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法创建 ZIP 临时文件"])
+                }
+                self.zipShareTransfers[transferId] = ZipShareTransfer(
+                    transferId: transferId,
+                    directory: directory,
+                    fileURL: fileURL,
+                    filename: filename,
+                    title: title,
+                    expectedBytes: expectedBytes,
+                    receivedBytes: 0,
+                    nextSequence: 0,
+                    lastActivityAt: Date()
+                )
+                call.resolve(["ok": true, "transferId": transferId])
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                call.resolve(["ok": false, "error": "无法创建 ZIP 临时文件：\(error.localizedDescription)"])
+            }
+        }
+    }
+
+    @objc func appendShareZipChunk(_ call: CAPPluginCall) {
+        let transferId = call.getString("transferId") ?? ""
+        guard let sequence = call.getInt("sequence"), let base64 = call.getString("base64"),
+              base64.utf8.count <= ((Self.maxZipChunkBytes + 2) / 3) * 4 + 16,
+              let data = Data(base64Encoded: base64), !data.isEmpty, data.count <= Self.maxZipChunkBytes else {
+            rejectZipShareTransfer(call, transferId: transferId, message: "ZIP 分块内容为空、格式无效或超过 1 MiB")
+            return
+        }
+        zipTransferQueue.async { [weak self] in
+            guard let self, var session = self.zipShareTransfers[transferId] else {
+                call.resolve(["ok": false, "error": "ZIP 传输会话无效或已过期"])
+                return
+            }
+            guard sequence == session.nextSequence else {
+                self.removeZipShareTransfer(transferId)
+                call.resolve(["ok": false, "error": "ZIP 分块顺序校验失败，临时文件已清理"])
+                return
+            }
+            guard session.receivedBytes + data.count <= session.expectedBytes else {
+                self.removeZipShareTransfer(transferId)
+                call.resolve(["ok": false, "error": "ZIP 分块总长度超出预期，临时文件已清理"])
+                return
+            }
+            if sequence == 0 && Array(data.prefix(4)) != [0x50, 0x4b, 0x03, 0x04] {
+                self.removeZipShareTransfer(transferId)
+                call.resolve(["ok": false, "error": "ZIP 文件头无效，临时文件已清理"])
+                return
+            }
+            do {
+                let handle = try FileHandle(forWritingTo: session.fileURL)
+                do {
+                    try handle.seekToEnd()
+                    try handle.write(contentsOf: data)
+                    try handle.close()
+                } catch {
+                    try? handle.close()
+                    throw error
+                }
+                session.receivedBytes += data.count
+                session.nextSequence += 1
+                session.lastActivityAt = Date()
+                self.zipShareTransfers[transferId] = session
+                call.resolve(["ok": true])
+            } catch {
+                self.removeZipShareTransfer(transferId)
+                call.resolve(["ok": false, "error": "写入 ZIP 分块失败：\(error.localizedDescription)"])
+            }
+        }
+    }
+
+    @objc func completeShareZipTransfer(_ call: CAPPluginCall) {
+        let transferId = call.getString("transferId") ?? ""
+        guard let totalBytes = call.getInt("totalBytes"), let chunkCount = call.getInt("chunkCount") else {
+            rejectZipShareTransfer(call, transferId: transferId, message: "ZIP 完成参数无效，临时文件已清理")
+            return
+        }
+        zipTransferQueue.async { [weak self] in
+            guard let self, let session = self.zipShareTransfers[transferId] else {
+                call.resolve(["ok": false, "error": "ZIP 传输会话无效或已过期"])
+                return
+            }
+            guard totalBytes == session.expectedBytes, session.receivedBytes == session.expectedBytes,
+                  chunkCount > 0, chunkCount == session.nextSequence else {
+                self.removeZipShareTransfer(transferId)
+                call.resolve(["ok": false, "error": "ZIP 分块数量或总长度校验失败，临时文件已清理"])
+                return
+            }
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: session.fileURL.path)
+                let fileSize = (attributes[.size] as? NSNumber)?.intValue ?? -1
+                guard fileSize == session.expectedBytes, fileSize >= 22 else {
+                    throw NSError(domain: "JHNativePlugin", code: 2, userInfo: [NSLocalizedDescriptionKey: "ZIP 文件长度校验失败"])
+                }
+                let handle = try FileHandle(forReadingFrom: session.fileURL)
+                let header = handle.readData(ofLength: 4)
+                try handle.seek(toOffset: UInt64(fileSize - 22))
+                let endRecord = handle.readData(ofLength: 22)
+                try handle.close()
+                guard Array(header) == [0x50, 0x4b, 0x03, 0x04],
+                      Array(endRecord.prefix(4)) == [0x50, 0x4b, 0x05, 0x06] else {
+                    throw NSError(domain: "JHNativePlugin", code: 3, userInfo: [NSLocalizedDescriptionKey: "ZIP 文件结构校验失败"])
+                }
+                self.zipShareTransfers.removeValue(forKey: transferId)
+                self.presentShareFile(call, fileURL: session.fileURL, directory: session.directory, title: session.title)
+            } catch {
+                self.removeZipShareTransfer(transferId)
+                call.resolve(["ok": false, "error": "ZIP 校验失败：\(error.localizedDescription)"])
+            }
+        }
+    }
+
+    @objc func cancelShareZipTransfer(_ call: CAPPluginCall) {
+        let transferId = call.getString("transferId") ?? ""
+        zipTransferQueue.async { [weak self] in
+            self?.removeZipShareTransfer(transferId)
+            call.resolve(["ok": true])
+        }
+    }
+
+    private func rejectZipShareTransfer(_ call: CAPPluginCall, transferId: String, message: String) {
+        zipTransferQueue.async { [weak self] in
+            self?.removeZipShareTransfer(transferId)
+            call.resolve(["ok": false, "error": message])
+        }
+    }
+
+    private func removeZipShareTransfer(_ transferId: String) {
+        guard let session = zipShareTransfers.removeValue(forKey: transferId) else { return }
+        try? FileManager.default.removeItem(at: session.directory)
+    }
+
+    private func cleanupExpiredZipShareTransfers() {
+        let cutoff = Date().addingTimeInterval(-Self.zipTransferIdleTimeout)
+        for session in Array(zipShareTransfers.values) where session.lastActivityAt < cutoff {
+            removeZipShareTransfer(session.transferId)
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("jh-share", isDirectory: true)
+        guard let directories = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey]) else { return }
+        let active = Set(zipShareTransfers.values.map { $0.directory.standardizedFileURL.path })
+        let staleCutoff = Date().addingTimeInterval(-60 * 60)
+        for directory in directories where !active.contains(directory.standardizedFileURL.path) {
+            let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
+            if values?.isDirectory == true, let modified = values?.contentModificationDate, modified < staleCutoff {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
+    private func presentShareFile(_ call: CAPPluginCall, fileURL: URL, directory: URL, title: String) {
         DispatchQueue.main.async { [weak self] in
             guard let presenter = self?.bridge?.viewController else {
                 try? FileManager.default.removeItem(at: directory)
@@ -614,6 +818,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     static func extensionFor(_ mimeType: String?) -> String {
         switch (mimeType ?? "").lowercased() {
+        case "application/zip": return "zip"
         case "application/pdf": return "pdf"
         case "image/png": return "png"
         case "image/jpeg": return "jpg"
