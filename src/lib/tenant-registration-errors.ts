@@ -12,6 +12,14 @@ export class TenantProvisionerUnavailableError extends Error {
   }
 }
 
+/** The hourly tenant-schema creation quota has been reached. */
+export class TenantProvisionerQuotaExceededError extends TenantInputError {
+  constructor() {
+    super('一小时内新建账套过多，请稍后再试');
+    this.name = 'TenantProvisionerQuotaExceededError';
+  }
+}
+
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' ? value as Record<string, unknown> : null;
 const stringsFrom = (value: unknown): string[] =>
@@ -51,7 +59,8 @@ export function normalizeTenantRegistrationError(err: unknown): unknown {
 }
 
 /** Map user input to 400, known registration conflicts to 409, and internals to 500. */
-export function publicTenantHttpStatus(err: unknown): 400 | 409 | 500 | 503 {
+export function publicTenantHttpStatus(err: unknown): 400 | 409 | 429 | 500 | 503 {
+  if (err instanceof TenantProvisionerQuotaExceededError) return 429;
   if (err instanceof TenantProvisionerUnavailableError) return 503;
   if (err instanceof TenantConflictError) return 409;
   if (err instanceof TenantInputError) return 400;

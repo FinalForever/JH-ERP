@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { TenantProvisionerUnavailableError } from './tenant-registration-errors';
+import { TenantProvisionerQuotaExceededError, TenantProvisionerUnavailableError } from './tenant-registration-errors';
 
 /**
  * v2.1.30：常驻 app 不再持有迁移账号口令。账套 schema 的创建、回滚、删除交给内部数据库结构服务（provisioner 容器）。
@@ -34,6 +34,7 @@ async function call(pathname: string, schemaName: string, timeoutMs: number): Pr
   if (res.status === 503) {
     throw new TenantProvisionerUnavailableError(new Error(data.error || 'database structure service is not ready'));
   }
+  if (res.status === 429) throw new TenantProvisionerQuotaExceededError();
   if (!res.ok) throw new Error(`数据库结构服务返回 ${res.status}${data.error ? `：${data.error}` : ''}`);
   return data.result;
 }

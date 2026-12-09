@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.35）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.36）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -257,10 +257,10 @@
 
 ### PostgreSQL runtime/migrator 角色隔离（v2.1.24）
 
-* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.35 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=6`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。v2.1.35 新增 `jh_erp_prov.schema_create_attempts` 持久配额表，仅 migrator 可读写，runtime 无权限。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
+* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.36 由 `database/db-entrypoint.sh` 启动官方 PostgreSQL 入口，等待 TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=6`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。v2.1.35 新增 `jh_erp_prov.schema_create_attempts` 持久配额表，仅 migrator 可读写，runtime 无权限。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
 * 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。对象 owner、grant 与默认权限调整只作用于 `public` 和登记的租户 schema；角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
 * migrator 凭据只在 provisioner（及 db/backup）中，供 schema 变更、启动 `db push`、租户创建/归档使用，常驻 app 不持有；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
-* **首次空库认证日志（v2.1.35）**：角色/schema 版本 6 配置成功后 provisioner 才会启动。PostgreSQL 默认 `log_connections=off`，因此首启日志没有 `erp_migrator` 成功认证行属正常；开启连接日志后，成功记录形如 `connection authenticated: identity="erp_migrator" method=scram-sha-256` 和 `connection authorized: user=erp_migrator database=<POSTGRES_DB>`。干净初始化不应出现 `FATAL: password authentication failed for user "erp_migrator"`；出现时应核对 migrator 凭据、角色授权结果与服务启动顺序。
+* **首次空库认证日志（v2.1.36）**：Compose 的 db healthcheck 会确认角色/schema 元数据版本 6 后才允许 provisioner 启动；纯 Docker 的 INSTALL 第 3 步现轮询 `jh_erp_meta.role_schema_metadata`，待 `ERP_ROLE_SCHEMA_VERSION=6` 后才继续。按当前部署说明操作时不应出现 `FATAL: password authentication failed for user "erp_migrator"`。旧的手工启动顺序若在授权完成前启动 provisioner，可能记录一次认证失败，之后角色配置完成时 provisioner 会自动重试；若元数据已为 6 后仍重复失败，则核对 migrator 凭据、角色授权结果与服务顺序。PostgreSQL 默认 `log_connections=off`，因此首启日志没有 `erp_migrator` 成功认证行属正常；开启连接日志时，成功记录形如 `connection authenticated: identity="erp_migrator" method=scram-sha-256` 和 `connection authorized: user=erp_migrator database=<POSTGRES_DB>`。
 
 ### v2.1.25 变更记录（安全修复 N1–N11、部署修正、真机验收）
 
@@ -1488,7 +1488,7 @@
 * **provisioner 安全模型**：内部令牌由 `JWT_SECRET` 派生，app 也能算出，因此**按“app 被攻陷 = 攻击者可调用全部接口”设计**。接口只有：新建（每小时限速 `PROVISIONER_MAX_CREATES_PER_HOUR`，默认 20）、回滚（只删除本进程 30 分钟内创建、未登记、且在 `jh_erp_prov.provisioned_schemas` 记账、没有任何数据库对象的空 schema，否则 409）、归档（只接受 `public.tenants` 已登记的非主账套；改名 `jh_d_<原名>_<epoch>`、收回 runtime 权限、把租户行快照写入 `jh_erp_prov.archived_schemas`）。**没有归档永久删除 API**；HTTP 回滚只能物理删除本进程刚创建、未登记且空无对象的 schema。唯一后台任务把本服务创建、超过 1 小时仍未登记的 schema 归档（不删除）。客户端/代理超时不证明建账已经回滚，可能存在已建且由 `provisioned_schemas` 记账、但尚未写入 `public.tenants` 的 schema；应先检查租户登记、provisioner 台账和容器日志后再决定是否重试。非空 schema 不物理删除，超时遗留超过一小时仍未登记时由后台 sweep 归档并保留数据。
 * **abandoned sweep 阈值安全**：生产维持默认 1 小时等待值；若设置 `PROVISIONER_ABANDONED_AFTER_MS`，必须大于最长合法账套建账耗时，否则慢建账可能在登记前被归档。
 * **物理删除/恢复**：只能由维护人员在 provisioner 容器终端执行 `node scripts/archive-maint.mjs list | restore <归档名> | purge <归档名> --confirm <归档名>`；只处理 `archived_schemas` 登记过的对象。
-* **角色版本 4（v2.1.30 历史；v2.1.33 历史为 5；当前 v2.1.35 为 6）**：`application-roles.sql` 先对 public/jh_t_/jh_d_ 的 schema、表、序列 `REVOKE ALL` runtime 与 PUBLIC，并收回 migrator 的默认权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；新建 `jh_erp_prov` 登记表（runtime 无权限，包含在全量备份中）；jh_d_ 归档的 schema 与对象所有者也收敛到 migrator，便于恢复后维护。
+* **角色版本 4（v2.1.30 历史；v2.1.33 历史为 5；当前 v2.1.36 为 6）**：`application-roles.sql` 先对 public/jh_t_/jh_d_ 的 schema、表、序列 `REVOKE ALL` runtime 与 PUBLIC，并收回 migrator 的默认权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；新建 `jh_erp_prov` 登记表（runtime 无权限，包含在全量备份中）；jh_d_ 归档的 schema 与对象所有者也收敛到 migrator，便于恢复后维护。
 * **其他**：枚举查询参数白名单（`src/lib/query-enum.ts`，非法值 400）；移动 App 保持 2.1.28，`MOBILE_APP_MIN_VERSION = '2.1.28'`。
 * **残余风险**：runtime 仍可逐行增删改业务数据（业务需要），app 被攻陷时只能靠加密备份与异地备份兜底；runtime 可写 `public.tenants`，插入指向不存在 schema 的登记行会让下次角色迁移拒绝执行（可用性问题，不丢数据）；backup 容器仍持有 bootstrap 超级用户口令（不对外）；npm audit 报 exceljs 间接依赖 unzipper/glob，项目只用内存 `xlsx.load`，不可触发。
 
@@ -1546,3 +1546,11 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **界面**：新增共享组件 `src/components/notifications/NotificationCenterPanel.tsx`，按渠道分标签页，邮件表单内置常用邮箱预设并联动端口与加密方式，发件人折叠在「高级」中；`NotificationCenter.tsx` 与 `PlatformNotificationCenter.tsx` 只保留 API 路径与事件清单。组件不使用内联 style，符合 CSP `style-src-attr 'none'`。
 * **测试**：新增 `tests/v2.1.35-smtp-usability.test.ts`，并相应更新 `tests/v2.1.10-email-notifications.test.ts`。
 * **版本**：服务端与 Windows 版本为 2.1.35；移动 App 与最低兼容版本保持 2.1.28。
+
+
+## v2.1.36 注册配额响应与纯 Docker 首启就绪（2026-12-09）
+
+* **配额错误状态**：provisioner 返回 HTTP 429 时，app 端现在映射为专用 `TenantProvisionerQuotaExceededError`，注册接口向用户返回 HTTP 429 与「一小时内新建账套过多，请稍后再试」，不再误报为 400 或 500。
+* **纯 Docker 首启**：INSTALL 第 3 步在启动 provisioner 前轮询 `jh_erp_meta.role_schema_metadata`，确认角色/schema 版本等于 `ERP_ROLE_SCHEMA_VERSION=6`；最长等待 5 分钟，超时会停止并输出数据库日志，避免角色授权仍在执行时启动 provisioner。
+* **自动化检查**：定向注册回归 11/11；TypeScript 单测 548 通过、2 跳过；Node 测试 70/70；移动端回归 107/107；严格 typecheck 通过；lint 0 错误、2 条既有警告；移动 UI 构建通过（保留一条既有的非致命脚本标签提示）；脚本语法与模拟重试通过。
+* **版本与验收边界**：服务端与 Windows 为 2.1.36；移动 App 与最低兼容版本继续保持 2.1.28，角色 schema 仍为 6，业务表无迁移。本轮未在 ARM64 测试机、真实 NAS 或生产环境实测；未触碰生产数据。

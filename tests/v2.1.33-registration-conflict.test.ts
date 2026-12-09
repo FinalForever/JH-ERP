@@ -5,6 +5,7 @@ import {
   publicTenantHttpStatus,
   TenantConflictError,
   TenantInputError,
+  TenantProvisionerQuotaExceededError,
   TenantProvisionerUnavailableError,
   normalizeTenantRegistrationError,
   tenantUniqueConflict,
@@ -92,6 +93,18 @@ test('transient provisioner transport failures and explicit unready responses ma
       return true;
     });
 
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'too many tenant schemas created in the last hour' }), {
+      status: 429,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+    await assert.rejects(provisionTenantSchemaRemote('jh_t_test_abcdef'), (error: unknown) => {
+      assert.ok(error instanceof TenantProvisionerQuotaExceededError);
+      assert.ok(error instanceof TenantInputError);
+      assert.equal(error.message, '一小时内新建账套过多，请稍后再试');
+      assert.equal(publicTenantHttpStatus(error), 429);
+      return true;
+    });
+
     globalThis.fetch = (async () => new Response('{}', { status: 500 })) as typeof fetch;
     await assert.rejects(provisionTenantSchemaRemote('jh_t_test_abcdef'), (error: unknown) => {
       assert.equal(publicTenantHttpStatus(error), 500);
@@ -129,10 +142,13 @@ test('registration route uses typed status mapping and does not physically drop 
   const dockerfile = read('Dockerfile');
 
   assert.match(route, /publicTenantHttpStatus\(err\)/);
+  assert.match(route, /publicTenantErrorMessage\(err, '注册主账号失败'\)/);
   assert.match(route, /Retry-After': '5'/);
   assert.match(superadminRoute, /publicTenantHttpStatus\(err\)/);
+  assert.match(superadminRoute, /publicTenantErrorMessage\(err, '创建主账号失败'\)/);
   assert.match(superadminRoute, /Retry-After': '5'/);
   assert.match(tenant, /err instanceof TenantProvisionerUnavailableError\) return err\.message/);
+  assert.match(tenant, /if \(err instanceof TenantInputError\) return err\.message/);
   assert.match(tenant, /const registrationError = normalizeTenantRegistrationError\(err\)/);
   assert.match(tenant, /if \(registrationError instanceof TenantInputError\) throw registrationError;\s*throw registrationError;/);
   assert.doesNotMatch(tenant, /code\?: string\}\)\.code === 'P2002'\) throw new TenantInputError/);
@@ -156,6 +172,9 @@ test('pure Docker DB and backup commands pass the current role schema version ex
 
   assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=6/);
   assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=6/);
+  assert.match(dbRun, /docker exec jh-erp-db/);
+  assert.match(dbRun, /SELECT schema_version FROM jh_erp_meta\.role_schema_metadata WHERE id = 1/);
+  assert.match(dbRun, /actual.*ERP_ROLE_SCHEMA_VERSION/);
 });
 
 test('pure Docker example cron value is shell-safe for source .env', () => {
@@ -174,8 +193,9 @@ test('current docs state role schema version 6 while v2.1.30 version 4 and v2.1.
   const handoff = read('AI-AGENT-HANDOFF.md');
   const historicalTest = read('tests/v2.1.30-hardening.test.mjs');
 
-  assert.match(install, /本版（v2\.1\.35）角色 schema 版本为 6/);
+  assert.match(install, /服务端与 Windows 客户端版本为 2\.1\.36/);
+  assert.match(install, /角色 schema 仍为 6/);
   assert.match(install, /v2\.1\.30 历史[^\n]*角色版本 4/);
-  assert.match(handoff, /角色版本 4（v2\.1\.30 历史；.*当前 v2\.1\.35 为 6）/);
+  assert.match(handoff, /角色版本 4（v2\.1\.30 历史；.*当前 v2\.1\.36 为 6）/);
   assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 6/);
 });
