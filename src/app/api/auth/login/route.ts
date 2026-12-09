@@ -10,6 +10,7 @@ import {
   clearLoginFailures,
   createPlatformAdminSession,
   getClientIp,
+  getJwtSecret,
   recordLoginFailure,
   loginLockedMessage,
   setElevatedCookie,
@@ -24,6 +25,7 @@ import { createTenantDeviceSession, DeviceLimitError, describeDevice } from '@/l
 import { dispatchPlatformNotification, dispatchTenantNotification } from '@/lib/notifications';
 import { lookupIpLocation } from '@/lib/ip-location';
 import { isTrustedMobileRequest } from '@/lib/mobile-client';
+import { signDeviceRecoveryToken } from '@/lib/device-recovery-token';
 
 export const runtime = 'nodejs';
 const loginSchema = z.object({
@@ -295,18 +297,38 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 4. 登录成功：先在租户数据库原子校验设备上限并登记本设备，再签发绑定设备会话的 HttpOnly Cookie。
+    // 凭据（含必要 TOTP）已通过；设备上限并非凭据错误，不应累积失败计数。
+    await clearLoginFailures(ip, lockKey);
+
+    // 4. 原子校验设备上限并登记本设备，再签发绑定设备会话的 HttpOnly Cookie。
     let deviceSession;
     try {
       deviceSession = await createTenantDeviceSession(tenant.schemaName, user.id, req);
     } catch (err) {
       if (err instanceof DeviceLimitError) {
         await writeAuditLog({ userId: user.id, username: user.username, action: 'LOGIN_DEVICE_LIMIT_REACHED', entityType: 'DeviceSession', ipAddress: ip, summary: `${err.message}；新设备登录被拒绝` });
-        return NextResponse.json({ error: err.message, deviceType: err.deviceType, limit: err.limit, current: err.current, requiresAdminKick: true }, { status: 409 });
+        const deviceRecoveryToken = user.role === UserRole.ADMIN
+          ? await signDeviceRecoveryToken({
+              userId: user.id,
+              tenantId: tenant.id,
+              tenantSchema: tenant.schemaName,
+              sessionVersion: user.sessionVersion,
+              deviceType: err.deviceType,
+              limit: err.limit,
+              current: err.current,
+            }, getJwtSecret())
+          : null;
+        return NextResponse.json({
+          error: err.message,
+          deviceType: err.deviceType,
+          limit: err.limit,
+          current: err.current,
+          requiresAdminKick: Boolean(deviceRecoveryToken),
+          ...(deviceRecoveryToken ? { deviceRecoveryToken, recoveryExpiresInSeconds: 300 } : {}),
+        }, { status: 409 });
       }
       throw err;
     }
-    await clearLoginFailures(ip, lockKey);
     const token = await signSessionToken({
       userId: user.id,
       username: user.username,

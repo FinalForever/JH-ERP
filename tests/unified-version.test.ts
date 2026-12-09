@@ -6,9 +6,9 @@ import { MOBILE_ANDROID_CLIENT_ID, MOBILE_APP_MIN_VERSION, MOBILE_APP_VERSION, M
 const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 const iosWorkflow = readFileSync('.github/workflows/ios.yml', 'utf8');
 const androidWorkflow = readFileSync('.github/workflows/android.yml', 'utf8');
-test('v2.1.37 服务端与 Windows 版本一致；移动 App 版本独立，只在移动端有改动时才升级', () => {
+test('v2.1.38 服务端与 Windows 版本一致；移动 App 版本独立，仅随移动功能更新', () => {
   const serverVersion = json('package.json').version as string;
-  assert.equal(serverVersion, '2.1.37');
+  assert.equal(serverVersion, '2.1.38');
   assert.equal(json('package-lock.json').version, serverVersion);
   assert.equal(json('package-lock.json').packages[''].version, serverVersion);
   assert.equal(json('desktop/package.json').version, serverVersion, 'Windows 客户端版本与服务端一致');
@@ -34,11 +34,12 @@ test('v2.1.37 服务端与 Windows 版本一致；移动 App 版本独立，只�
   assert.match(androidGradle, /if \(info\.version != jhExpectedUiVersion\)/);
   assert.doesNotMatch(androidGradle, /jhExpectedUiVersion = android\.defaultConfig\.versionName/);
   assert.equal(MOBILE_APP_VERSION, appVersion);
-  assert.equal(MOBILE_APP_MIN_VERSION, '2.1.28');
+  assert.equal(MOBILE_APP_MIN_VERSION, '2.1.38');
   assert.ok(compareAppVersions(MOBILE_APP_MIN_VERSION, appVersion) <= 0, '最低兼容版本不得高于当前 App');
   assert.ok(compareAppVersions(appVersion, serverVersion) <= 0, 'App 版本不应超过服务端版本');
   assert.ok(isSupportedMobileAppVersion(MOBILE_APP_MIN_VERSION) && isSupportedMobileAppVersion(appVersion));
-  assert.ok(!isSupportedMobileAppVersion('2.1.27'));
+  assert.ok(!isSupportedMobileAppVersion('2.1.37'));
+  assert.ok(!isSupportedMobileAppVersion('2.1.28'));
   assert.equal(MOBILE_IOS_CLIENT_ID, `jh-mobile-ios/${appVersion}`);
   assert.equal(MOBILE_ANDROID_CLIENT_ID, `jh-mobile-android/${appVersion}`);
   assert.match(iosWorkflow, /IOS_VERSION.*SERVER_APP_VERSION/);

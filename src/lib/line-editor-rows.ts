@@ -16,7 +16,7 @@ export function ensureBlankRowImmediatelyBelow<T>(
   isBlank: (row: T) => boolean,
   createBlankRow: (index: number) => T,
 ): T[] {
-  if (editedIndex < 0 || editedIndex >= rows.length || isBlank(rows[editedIndex])) {
+  if (editedIndex < 0 || editedIndex >= rows.length || editedIndex !== rows.length - 1 || isBlank(rows[editedIndex])) {
     return rows as T[];
   }
   if (editedIndex + 1 < rows.length && isBlank(rows[editedIndex + 1])) {

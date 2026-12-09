@@ -20,10 +20,54 @@ const HD_PNG_OPTIONS = {
 };
 
 /**
+ * 多页单据预览保持页面紧邻；导出的长 PNG 则在克隆画布中加一条细分隔线，
+ * 不改变可见预览、打印或 PDF 的页尺寸与布局。
+ */
+async function renderWithExportPageDividers<T>(
+  element: HTMLElement,
+  render: (node: HTMLElement) => Promise<T>,
+): Promise<T> {
+  const sheets = Array.from(element.children).filter(
+    (child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains('erp-print-sheet'),
+  );
+  if (sheets.length < 2) return render(element);
+
+  const clone = element.cloneNode(true) as HTMLElement;
+  clone.style.position = 'fixed';
+  clone.style.left = '-100000px';
+  clone.style.top = '0';
+  clone.style.zIndex = '-1';
+  clone.style.gap = '0';
+  clone.style.backgroundColor = '#ffffff';
+  const clonedSheets = Array.from(clone.children).filter(
+    (child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains('erp-print-sheet'),
+  );
+  for (const sheet of clonedSheets.slice(0, -1)) {
+    const divider = document.createElement('div');
+    divider.dataset.imageExportPageDivider = 'true';
+    Object.assign(divider.style, {
+      display: 'block',
+      flex: '0 0 1px',
+      width: '100%',
+      height: '1px',
+      minHeight: '1px',
+      backgroundColor: '#cbd5e1',
+    });
+    sheet.after(divider);
+  }
+  document.body.appendChild(clone);
+  try {
+    return await render(clone);
+  } finally {
+    clone.remove();
+  }
+}
+
+/**
  * 将单据渲染节点生成 2 倍高清白底 PNG DataURL（供桌面端原生剪贴板/保存对话框使用）
  */
 export async function renderElementToHdPngDataUrl(element: HTMLElement): Promise<string> {
-  return toPng(element, HD_PNG_OPTIONS);
+  return renderWithExportPageDividers(element, (node) => toPng(node, HD_PNG_OPTIONS));
 }
 
 /**
@@ -31,12 +75,12 @@ export async function renderElementToHdPngDataUrl(element: HTMLElement): Promise
  */
 export async function copyElementPngToClipboard(element: HTMLElement): Promise<void> {
   if (getMobileBridge()) {
-    const dataUrl = await toPng(element, HD_PNG_OPTIONS);
+    const dataUrl = await renderWithExportPageDividers(element, (node) => toPng(node, HD_PNG_OPTIONS));
     const result = await getMobileBridge()!.shareImage({ dataUrl, filename: '分享图片.png', title: '分享图片' });
     if (!result.ok && result.error !== 'cancelled') throw new Error(result.error || '分享图片失败');
     return;
   }
-  const blob = await toBlob(element, HD_PNG_OPTIONS);
+  const blob = await renderWithExportPageDividers(element, (node) => toBlob(node, HD_PNG_OPTIONS));
   if (!blob) {
     throw new Error('生成图片失败，请重试');
   }
@@ -56,12 +100,12 @@ export async function saveElementPngToFile(
   const cleanName = filename.endsWith('.png') ? filename : `${filename}.png`;
   const bridge = getMobileBridge();
   if (bridge) {
-    const dataUrl = await toPng(element, HD_PNG_OPTIONS);
+    const dataUrl = await renderWithExportPageDividers(element, (node) => toPng(node, HD_PNG_OPTIONS));
     const result = await bridge.shareImage({ dataUrl, filename: safeMobileFilename(cleanName, 'png'), title: filename });
     if (result.ok) return { saved: true };
     return { saved: false, cancelled: result.error === 'cancelled' };
   }
-  const blob = await toBlob(element, HD_PNG_OPTIONS);
+  const blob = await renderWithExportPageDividers(element, (node) => toBlob(node, HD_PNG_OPTIONS));
   if (!blob) {
     throw new Error('生成 PNG 图片失败');
   }

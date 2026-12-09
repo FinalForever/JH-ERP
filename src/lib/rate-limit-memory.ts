@@ -40,7 +40,7 @@ export function createMemoryRateLimiter(maxBuckets = 5000): MemoryRateLimiter {
 export const AUTH_RATE_LIMIT = { limit: 20, windowMs: 60_000 } as const;
 /** 普通 API（按会话，未登录按 IP），进程内计数 */
 export const API_RATE_LIMIT = { limit: 600, windowMs: 60_000 } as const;
-export const AUTH_RATE_LIMITED_PATHS = ['/api/auth/login', '/api/tenants/register', '/api/superadmin/setup'] as const;
+export const AUTH_RATE_LIMITED_PATHS = ['/api/auth/login', '/api/auth/device-recovery', '/api/tenants/register', '/api/superadmin/setup'] as const;
 
 export function isAuthRateLimitedPath(pathname: string): boolean {
   return (AUTH_RATE_LIMITED_PATHS as readonly string[]).includes(pathname);

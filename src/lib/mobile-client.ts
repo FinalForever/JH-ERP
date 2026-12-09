@@ -20,12 +20,13 @@
  * Origin / X-JH-Client / UA 只是跨域接入与「手机/平板」类别识别信号，不是不可伪造的设备证明；
  * 所有业务请求仍须通过账号会话令牌与服务端权限校验。
  */
-export const MOBILE_APP_VERSION = '2.1.28';
+export const MOBILE_APP_VERSION = '2.1.38';
 /**
- * 服务端接受的最低 App 版本（兼容模式）。v2.1.16–v2.1.28 为 2.1.15；v2.1.30 起提高到 2.1.28，
- * 低于此版本的 App 收到 HTTP 426 升级提示。以后服务端升级时若 App 无新功能/无不兼容改动，App 与本值都保持不变。
+ * 服务端接受的最低 App 版本（兼容模式）。v2.1.16–v2.1.28 为 2.1.15；v2.1.30 起为 2.1.28；
+ * v2.1.38 起提高到 2.1.38，确保旧 App 在达到设备上限时不会缺少管理员恢复流程。低于此版本收到 HTTP 426。
+ * 以后服务端升级时若 App 无新功能/无不兼容改动，App 与本值都保持不变。
  */
-export const MOBILE_APP_MIN_VERSION = '2.1.28';
+export const MOBILE_APP_MIN_VERSION = '2.1.38';
 
 export const MOBILE_IOS_ORIGIN = 'capacitor://localhost';
 export const MOBILE_ANDROID_ORIGIN = 'https://localhost';
