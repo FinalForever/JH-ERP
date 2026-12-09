@@ -7,7 +7,10 @@
 - Windows 传输新增 PNG/ZIP 二进制保存通道（单文件最多 48 MiB）；移动端 ZIP 通过原生文件分享面板发送。超过传输上限时明确报错，不会降采样。
 - 版本：服务端/Windows 为 2.1.50；因移动分享行为变化，iOS/Android App 为 2.1.50 Build 1；最低兼容 App 仍为 2.1.38。Android 默认 versionCode 为 2015001，iOS Marketing Version 为 2.1.50、Build 1。角色 schema 仍为 6，无数据库迁移。目标标签：`v2.1.50`、`desktop-v2.1.50-1`、`ios-v2.1.50-1`、`android-v2.1.50-1`。
 - 最终本地验收：Chromium 合成数据专项通过（1000 行、40 页、7 段 ZIP，总计 4,634,794 字节；40/40 页眉、1000/1000 行标记与分隔线均通过）。根 TypeScript 单测 575 通过、2 跳过，Node 单测 70/70；严格类型检查、Next.js 构建、移动端回归 107/107、移动 UI 类型检查与构建均通过。lint 0 错误、2 条既有警告。详细 Markdown 验收报告单独交付，不纳入源码 ZIP。
-- 发布边界：发布到 GitHub 后由对应 Actions 核验 PR 与 iOS/Android 原生构建；当前 Linux 环境不具备 Xcode / Android SDK 原生工具链。只发布 GitHub，不部署生产环境。
+- GitHub 发布完成：PR [#27](https://github.com/FinalForever/ERP/pull/27) 已合并至 `main`（`bf5b5e3629cd36c9fad403c1564eefd818155e84`），四个目标标签均指向该提交。服务端 [v2.1.50 Release](https://github.com/FinalForever/ERP/releases/tag/v2.1.50) 附源码 ZIP。
+- 客户端 Release 已发布： [Android 2.1.50 Build 1](https://github.com/FinalForever/ERP/releases/tag/android-v2.1.50-1)（APK）、[iOS 2.1.50 Build 1](https://github.com/FinalForever/ERP/releases/tag/ios-v2.1.50-1)（未签名 IPA）、[Windows 2.1.50](https://github.com/FinalForever/ERP/releases/tag/desktop-v2.1.50-1)（Setup、Portable 与 SHA256SUMS）。
+- Actions：PR #27 的 Android、Windows 原生打印、iOS 检查均成功；按标签手动构建的 Android run `48289592419` 与 Windows run `48289616865` 均成功。iOS IPA 来自成功的 iOS PR run `48287332053`，其源码 tree 与 iOS 标签一致。仅增加手动触发入口的 PR #28 检查在 macOS runner 分配前取消，随后关闭，不影响发布资产。
+- 仅发布到 GitHub，未部署生产环境；原始用户截图、合成验收数据和详细报告未上传到 GitHub 或纳入源码 ZIP。
 
 ## v2.1.39：多页 PNG 分享导出修复
 
