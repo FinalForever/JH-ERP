@@ -1,6 +1,12 @@
 # 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
 
-## v2.1.35 邮件通知可用性与通知中心排版
+## v2.1.36 注册配额响应与纯 Docker 首启就绪
+
+- 服务端与 Windows 客户端版本为 2.1.36；移动 App 与最低兼容版本保持 2.1.28。角色 schema 仍为 6；没有业务表迁移，内部配额台账已在 v2.1.35 引入。
+- 租户创建达到每小时配额时，服务端现正确返回 HTTP 429「一小时内新建账套过多，请稍后再试」，不再被错误映射为其他状态。
+- 纯 Docker 首次启动现轮询 `jh_erp_meta.role_schema_metadata`，等到 `ERP_ROLE_SCHEMA_VERSION=6` 后才继续启动 provisioner；最长等待 5 分钟，超时则停止并输出数据库日志，不会在角色授权未就绪时继续。
+
+## v2.1.35 邮件通知可用性与通知中心排版（历史）
 
 - 修复「SMTP 配置好也发不出」：常用端口与加密方式必须匹配，465 选「SSL/TLS」，587/25 选「STARTTLS」。改端口时界面自动切换加密方式；不匹配的组合在保存和测试时直接提示原因，不再连上服务器后失败。
 - 发件人改为选填：留空时使用 SMTP 用户名（用户名须为邮箱地址）。QQ、163、Gmail 等服务商要求发件人与登录账号一致，一般留空即可；只有用户名不是邮箱的中继服务（如 SendGrid）才需要填写。邮件以「嘉恒进销存」作为发件人显示名。
@@ -11,7 +17,7 @@
 - 注册以规范化账号和邮箱为键取得 PostgreSQL advisory transaction lock，再查重并保持锁至租户 schema 初始化、登记提交；同账号/邮箱的并发请求由后到者在建 schema 前返回 HTTP 409，不再额外消耗建账配额。
 - provisioner 每小时滚动配额写入 `jh_erp_prov.schema_create_attempts`，用全局 PostgreSQL advisory transaction lock 进行跨实例原子准入；事件由数据库时间记录，进程重启不会清零，已准入的失败尝试仍计入限额，超过一小时的事件会清理。quota 表仅迁移角色可读写；配额表不可用时建账失败关闭。
 - 客户端或代理请求超时不表示服务端已回滚：schema 可能已经建立并留在 provisioner 台账中、但尚未登记为正式租户。请先查 `public.tenants` 与 `jh_erp_prov.provisioned_schemas` 及容器日志，再决定是否重试；不要连续重试。非空 schema 不会物理删除，若一小时后仍未登记，后台 sweep 会将其归档并保留数据。生产保持默认 1 小时等待值；若设置 `PROVISIONER_ABANDONED_AFTER_MS`，不得低于最长合法账套建账耗时，避免慢建账被提前归档。
-- 首次空库启动时，数据库入口先完成角色和 schema 版本配置，再启动 provisioner。PostgreSQL 默认 `log_connections=off`，因此没有 `erp_migrator` 成功认证日志属正常；开启连接日志时，成功记录形如 `connection authenticated: identity="erp_migrator" method=scram-sha-256` 与 `connection authorized: user=erp_migrator database=<数据库名>`。干净首启不应出现 `FATAL: password authentication failed for user "erp_migrator"`；若出现，请核对 `.env` 中 migrator 凭据、角色初始化结果及容器启动顺序。
+- v2.1.35 的 Compose 首启会等待角色版本 6；纯 Docker 旧流程仅等待 `pg_isready`，可能早于角色授权就绪。v2.1.36 已改为轮询角色元数据，见本指南顶部。按新版步骤操作不应出现 `FATAL: password authentication failed for user "erp_migrator"`；PostgreSQL 默认 `log_connections=off`，因此首启没有成功认证日志属正常。
 
 ## v2.1.34 账号安全与 SMTP 通知修复（历史）
 
@@ -51,14 +57,14 @@
   - `node scripts/archive-maint.mjs purge <归档名> --confirm <归档名>` 永久删除（不可恢复，只能删除登记过的归档）。
   删除时默认保留的「最终备份」仍可在超管后台恢复到新账套。
 - **安全边界说明**：app 能调用 provisioner，所以按“app 被攻陷时攻击者也能调用”来设计：provisioner 只有新建（限速，每小时默认 20 个，`PROVISIONER_MAX_CREATES_PER_HOUR`）、回滚（只能删本进程 30 分钟内创建、未登记且无任何对象的空 schema）、归档（只接受已登记的非主账套）三个动作，没有归档永久删除 API；唯一 HTTP 物理删除是严格限定为本进程 30 分钟内创建且没有任何对象的空 schema 回滚；建账半途失败的空壳 1 小时后自动归档（不删除）。运行账号仍能逐行增删改业务数据，这一层只能靠异地备份兜底。
-- **数据库权限收敛（v2.1.30 历史变更，角色版本 4；v2.1.33 时为版本 5，当前 v2.1.35 为版本 6）**：每次授权都会先收回运行账号在业务表、序列、schema 上的全部权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；历史上多给的 TRUNCATE、REFERENCES、TRIGGER、CREATE 等会被清掉。升级时 db 会因版本从 3 变 4 自动重做一次授权。
+- **数据库权限收敛（v2.1.30 历史变更，角色版本 4；v2.1.33 时为版本 5，当前 v2.1.36 为版本 6）**：每次授权都会先收回运行账号在业务表、序列、schema 上的全部权限，再只授予 SELECT/INSERT/UPDATE/DELETE 与序列 USAGE/SELECT；历史上多给的 TRUNCATE、REFERENCES、TRIGGER、CREATE 等会被清掉。升级时 db 会因版本从 3 变 4 自动重做一次授权。
 - 首次启动时 db 日志可能出现一次 `relation "jh_erp_meta.role_schema_metadata" does not exist`，是健康检查早于授权完成，属正常现象。
 
 ## 数据库角色授权与升级（v2.1.28 起的设计）
 
 从 v2.1.28 起，不再使用 `database/init/10-application-roles.sh` 或一次性 `db-roles` 服务；该 initdb.d 脚本已删除。PostgreSQL 容器由 `database/db-entrypoint.sh` 调用官方入口启动，等待数据库 TCP ready 后核验 `jh_erp_meta.role_schema_metadata`。其版本必须与 `ERP_ROLE_SCHEMA_VERSION=6` 一致；marker 只在版本匹配时作快速路径，缺失/不匹配时事务性重做 grants 并更新 metadata，成功后写 marker。DB healthcheck 验证 metadata 版本；app entrypoint 和 `/api/health` 对照代码内 `src/lib/role-schema-version.json`，版本不符会阻止 app 启动或报告 unhealthy。已经运行的 app 不会因 DB 后续 unhealthy 而自动停止。
 
-**NAS 图形界面（如绿联 UGOS Pro）升级到 v2.1.35 的操作**（全程不需要 SSH）：
+**NAS 图形界面（如绿联 UGOS Pro）升级到 v2.1.36 的操作**（全程不需要 SSH）：
 1. 在 NAS 的 Docker → 项目中先对旧版做一次备份（或在 backup 容器终端执行 `/scripts/backup.sh`），然后停止 app 容器。
 2. 用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/` 等数据目录），在项目界面点「重新构建/更新」。
 3. **一次性清理**：旧版遗留的 `jh-erp-db-roles` 容器（状态 Exited）不会被「重新构建」自动删除（Compose 只提示 orphan）。在容器列表中手动删除它即可，NAS 的“异常”提示随之消失。之后的版本不会再产生该容器。
@@ -72,7 +78,7 @@
 
 **恢复**：全量备份恢复流程默认在 restore 成功后对目标 `PGDATABASE` 重做 grants 与 metadata 更新。若只修复授权，不提供备份文件，执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；该模式不读取备份且不运行 restore，仅授权指定数据库。需在 backup 容器提供角色与版本环境变量，并挂载 `./database:/jh-erp-db:ro`。恢复/修复后确认 metadata 版本为 6，再启动 app。运行中的 app 不会因数据库 healthcheck 转为 unhealthy 自动停止。
 
-本版（v2.1.35）角色 schema 版本为 6；本轮新增内部配额台账，业务表结构未变。后续授权设计升级应同时更新数据库 metadata 版本与代码内 `src/lib/role-schema-version.json`，并确保 app/DB healthcheck 的期望版本一致；不要仅修改 marker 或 Compose 环境变量。历史 v2.1.25/2.1.27 的 `db-roles` 流程仅作历史记录，不是当前操作。
+本版（v2.1.36）角色 schema 版本仍为 6；内部配额台账已随 v2.1.35 引入，本轮未改业务表结构。后续授权设计升级应同时更新数据库 metadata 版本与代码内 `src/lib/role-schema-version.json`，并确保 app/DB healthcheck 的期望版本一致；不要仅修改 marker 或 Compose 环境变量。历史 v2.1.25/2.1.27 的 `db-roles` 流程仅作历史记录，不是当前操作。
 
 > 本指南适用于任意 Linux 服务器、VPS 或支持 Docker 的 NAS 环境，同时提供 **Docker Compose 一键编排部署** 与 **纯 Docker 命令行分步部署** 两种完整方案，并逐一详解系统涉及的全部环境变量、挂载卷与网络参数。
 
@@ -340,7 +346,22 @@ docker run -d \
   /jh-erp-db/db-entrypoint.sh postgres -c timezone=UTC
 ```
 
-**当前版本说明**：`db-entrypoint.sh` 负责 PostgreSQL 启动与版本化授权；`database/init/10-application-roles.sh` 已删除，不再手工启动角色脚本。数据库容器按本节命令启动后，等待其 healthcheck/`pg_isready` 成功即可继续，无须独立角色配置步骤。
+```bash
+# 等待角色版本元数据达到当前版本后再启动 provisioner；pg_isready 只表示 PostgreSQL 接受连接
+ready=0
+for _ in $(seq 1 150); do
+  if docker exec jh-erp-db sh -c '
+    actual="$(PGPASSWORD="$POSTGRES_PASSWORD" psql --no-psqlrc -XAtq \
+      -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+      -c "SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1" 2>/dev/null)" &&
+    [ "$actual" = "$ERP_ROLE_SCHEMA_VERSION" ]
+  '; then ready=1; break; fi
+  sleep 2
+done
+[ "$ready" = 1 ] || { echo '数据库角色元数据未达到预期版本；不要启动 provisioner'; docker logs --tail=100 jh-erp-db; exit 1; }
+```
+
+**当前版本说明**：`db-entrypoint.sh` 负责 PostgreSQL 启动与版本化授权；`database/init/10-application-roles.sh` 已删除，不再手工启动角色脚本。上面的轮询会等到 `jh_erp_meta.role_schema_metadata` 达到 `ERP_ROLE_SCHEMA_VERSION=6`，再继续启动 provisioner；无需独立角色配置步骤。
 
 ### 第 4 步：启动内部 provisioner 容器（先于 app）
 
