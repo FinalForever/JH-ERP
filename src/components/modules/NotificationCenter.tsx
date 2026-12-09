@@ -1,62 +1,17 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
-import { Bell, Loader2, Send, Save } from 'lucide-react';
+import { NotificationCenterPanel } from '@/components/notifications/NotificationCenterPanel';
 
-type Severity = 'low' | 'medium' | 'high' | 'critical';
-type EventConfig = { enabled: boolean; severity: Severity; template: string };
-type Config = {
-  telegramEnabled: boolean; telegramConfigured: boolean; telegramChatId: string; webhookEnabled: boolean; webhookConfigured: boolean;
-  emailEnabled: boolean; emailConfigured: boolean; smtpHost: string; smtpPort: number; smtpSecure: boolean; smtpUsername: string; smtpFrom: string; emailTo: string; smtpPasswordConfigured: boolean;
-  events: Record<string, EventConfig>;
-};
 const EVENTS: [string, string][] = [['login_success','登录成功'],['login_failed','多次登录失败'],['sales_created','销售单创建'],['sales_updated','销售单修改'],['sales_voided','销售单作废'],['purchase_created','进货单创建'],['purchase_updated','进货单修改'],['purchase_voided','进货单作废'],['purchase_return_created','采购退货创建'],['purchase_return_voided','采购退货作废'],['stocktake_completed','库存盘点完成'],['user_changed','用户/角色变更'],['settings_changed','账套设置变更']];
-const DEFAULT_EVENT: EventConfig = { enabled: false, severity: 'medium', template: '{{event}}：{{detail}}' };
-const card = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
-const input = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
 
 export function NotificationCenter() {
-  const [config, setConfig] = useState<Config | null>(null);
-  const [botToken, setBotToken] = useState(''); const [chatId, setChatId] = useState(''); const [webhookUrl, setWebhookUrl] = useState('');
-  const [smtpPassword, setSmtpPassword] = useState('');
-  const [clearTelegram, setClearTelegram] = useState(false); const [clearWebhook, setClearWebhook] = useState(false); const [clearSmtpPassword, setClearSmtpPassword] = useState(false);
-  const [busy, setBusy] = useState(false); const [testing, setTesting] = useState(''); const [notice, setNotice] = useState(''); const [error, setError] = useState('');
-  const load = useCallback(async () => {
-    setError('');
-    try { const r = await fetch('/api/notifications/tenant', { cache: 'no-store' }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || '读取通知配置失败；请确认当前账号有通知设置权限。'); const c: Config = d.config; if (!c) throw new Error('服务端未返回通知配置。'); setConfig(c); setChatId(c.telegramChatId || ''); }
-    catch (e) { setError(e instanceof Error ? e.message : '读取失败'); }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-  const patchEvent = (key: string, patch: Partial<EventConfig>) => setConfig(c => c ? ({ ...c, events: { ...c.events, [key]: { ...(c.events[key] || DEFAULT_EVENT), ...patch } } }) : c);
-  async function save() {
-    if (!config) return; setBusy(true); setError(''); setNotice('');
-    const body: Record<string, unknown> = { telegramEnabled: config.telegramEnabled, telegramChatId: chatId, webhookEnabled: config.webhookEnabled, events: Object.fromEntries(EVENTS.map(([key]) => [key, config.events[key] || DEFAULT_EVENT])), emailEnabled: config.emailEnabled, smtpHost: config.smtpHost, smtpPort: config.smtpPort, smtpSecure: config.smtpSecure, smtpUsername: config.smtpUsername, emailFrom: config.smtpFrom, emailTo: config.emailTo };
-    if (botToken.trim()) body.telegramBotToken = botToken.trim(); if (webhookUrl.trim()) body.webhookUrl = webhookUrl.trim(); if (smtpPassword) body.smtpPassword = smtpPassword;
-    if (clearTelegram) body.clearTelegram = true; if (clearWebhook) body.clearWebhook = true; if (clearSmtpPassword) body.clearSmtpPassword = true;
-    try { const r = await fetch('/api/notifications/tenant', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || '保存失败；可能是当前账号配置受限。'); const savedConfig = d.config as Config | undefined; if (!savedConfig) throw new Error('服务器未返回已保存配置；请刷新页面确认保存状态。'); setConfig(savedConfig); setChatId(savedConfig.telegramChatId || ''); setBotToken(''); setWebhookUrl(''); setSmtpPassword(''); setClearTelegram(false); setClearWebhook(false); setClearSmtpPassword(false); setNotice('通知配置已保存。'); }
-    catch (e) { setError(e instanceof Error ? e.message : '保存失败'); } finally { setBusy(false); }
-  }
-  async function test(channel: 'telegram' | 'webhook' | 'email') {
-    setTesting(channel); setError(''); setNotice('');
-    const body: Record<string, unknown> = { channel };
-    if (channel === 'email' && config) {
-      Object.assign(body, { smtpHost: config.smtpHost, smtpPort: config.smtpPort, smtpSecure: config.smtpSecure, smtpUsername: config.smtpUsername, emailFrom: config.smtpFrom, emailTo: config.emailTo, smtpPassword });
-      if (clearSmtpPassword) body.clearSmtpPassword = true;
-    }
-    try { const r = await fetch('/api/notifications/tenant/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || '测试操作失败。'); setNotice(d.message || '测试消息已发送，请检查目标渠道。'); }
-    catch (e) { setError(e instanceof Error ? e.message : '测试失败'); } finally { setTesting(''); }
-  }
-  if (!config && !error) return <div className="p-6 text-sm text-slate-500">正在读取通知配置…</div>;
-  return <section className="space-y-4 text-slate-800">
-    <header className="flex items-center gap-3"><span className="rounded-xl bg-blue-50 p-2 text-blue-700"><Bell size={20}/></span><div><h2 className="text-lg font-semibold">租户通知中心</h2><p className="text-sm text-slate-500">配置通知渠道及需要接收的系统事件。</p></div></header>
-    {(error || notice) && <div role="status" className={`rounded-lg border px-3 py-2 text-sm ${error ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>{error || notice}</div>}
-    {!config ? <div className={card}>当前无法加载配置。请确认账号已获通知配置权限后重试。<button className="ml-3 underline" onClick={() => void load()}>重试</button></div> : <>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className={`${card} space-y-3`}><div className="flex items-center justify-between"><h3 className="font-semibold">Telegram</h3><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={config.telegramEnabled} onChange={e => setConfig({...config,telegramEnabled:e.target.checked})}/>启用</label></div><p className="text-xs text-slate-500">凭据仅写入，不会回显。{config.telegramConfigured ? '已配置凭据。' : '尚未配置凭据。'}</p><label className="block text-sm">Bot Token<input className={`${input} mt-1`} type="password" autoComplete="new-password" placeholder={config.telegramConfigured ? '已配置；留空表示不更改' : '输入 Bot Token'} value={botToken} onChange={e => {setBotToken(e.target.value);setClearTelegram(false)}}/></label><label className="block text-sm">Chat ID<input className={`${input} mt-1`} value={chatId} onChange={e => setChatId(e.target.value)} placeholder="Telegram Chat ID"/></label>{config.telegramConfigured && <label className="flex items-center gap-2 text-xs text-rose-700"><input type="checkbox" checked={clearTelegram} onChange={e => setClearTelegram(e.target.checked)}/>清除已保存凭据</label>}<button disabled={!!testing} onClick={() => void test('telegram')} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50"><Send size={15}/>{testing==='telegram'?'发送中…':'发送测试消息'}</button></div>
-        <div className={`${card} space-y-3`}><div className="flex items-center justify-between"><h3 className="font-semibold">Webhook</h3><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={config.webhookEnabled} onChange={e => setConfig({...config,webhookEnabled:e.target.checked})}/>启用</label></div><p className="text-xs text-slate-500">URL 凭据仅写入，不会回显。{config.webhookConfigured ? '已配置地址。' : '尚未配置地址。'}</p><label className="block text-sm">Webhook URL<input className={`${input} mt-1`} type="password" autoComplete="new-password" placeholder={config.webhookConfigured ? '已配置；留空表示不更改' : 'https://…'} value={webhookUrl} onChange={e => {setWebhookUrl(e.target.value);setClearWebhook(false)}}/></label>{config.webhookConfigured && <label className="flex items-center gap-2 text-xs text-rose-700"><input type="checkbox" checked={clearWebhook} onChange={e => setClearWebhook(e.target.checked)}/>清除已保存 URL</label>}<button disabled={!!testing} onClick={() => void test('webhook')} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50"><Send size={15}/>{testing==='webhook'?'发送中…':'发送测试消息'}</button></div>
-        <div className={`${card} space-y-3`}><div className="flex items-center justify-between"><h3 className="font-semibold">邮件 SMTP</h3><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={config.emailEnabled} onChange={e => setConfig({...config,emailEnabled:e.target.checked})}/>启用邮件通知</label></div><p className="text-xs text-slate-500">{config.emailConfigured?'SMTP 配置完整。':'SMTP 配置不完整。'}{config.emailEnabled?'邮件通知已启用。':'邮件通知未启用；测试邮件仍可单独发送。'}密码仅写入，不会回显。</p><div className="grid gap-3 sm:grid-cols-2"><label className="block text-sm">SMTP Host<input className={`${input} mt-1`} value={config.smtpHost||''} onChange={e=>setConfig({...config,smtpHost:e.target.value})}/></label><label className="block text-sm">端口<input className={`${input} mt-1`} type="number" min="1" value={config.smtpPort??''} onChange={e=>setConfig({...config,smtpPort:Number(e.target.value)})}/></label><label className="block text-sm">用户名<input className={`${input} mt-1`} autoComplete="username" value={config.smtpUsername||''} onChange={e=>setConfig({...config,smtpUsername:e.target.value})}/></label><label className="block text-sm">发件人<input className={`${input} mt-1`} value={config.smtpFrom||''} onChange={e=>setConfig({...config,smtpFrom:e.target.value})}/></label><label className="block text-sm sm:col-span-2">收件人（多个地址用逗号分隔）<input className={`${input} mt-1`} value={config.emailTo||''} onChange={e=>setConfig({...config,emailTo:e.target.value})}/></label><label className="block text-sm sm:col-span-2">SMTP 密码<input className={`${input} mt-1`} type="password" autoComplete="new-password" placeholder={config.smtpPasswordConfigured?'已设置；留空表示不更改':'输入 SMTP 密码'} value={smtpPassword} onChange={e=>{setSmtpPassword(e.target.value);setClearSmtpPassword(false)}}/></label></div><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!config.smtpSecure} onChange={e=>setConfig({...config,smtpSecure:e.target.checked})}/>使用隐式 SSL/TLS（通常端口 465）</label><p className="text-xs text-slate-500">关闭时使用强制 STARTTLS（通常端口 587）；请按邮件服务商要求匹配端口与加密方式。</p>{config.smtpPasswordConfigured&&<label className="flex items-center gap-2 text-xs text-rose-700"><input type="checkbox" checked={clearSmtpPassword} onChange={e=>setClearSmtpPassword(e.target.checked)}/>清除已保存 SMTP 密码</label>}<p className="text-xs text-slate-500">测试直接使用当前表单草稿，不保存配置；密码留空沿用已保存密码，清除选项仅影响本次测试。</p><button disabled={!!testing} onClick={()=>void test('email')} className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm disabled:opacity-50"><Send size={15}/>{testing==='email'?'发送中…':'测试当前 SMTP 表单'}</button></div>
-      </div>
-      <div className={`${card} space-y-3`}><div><h3 className="font-semibold">事件通知</h3><p className="text-xs text-slate-500">可按事件启停并设置严重程度与消息模板。</p></div><div className="space-y-3">{EVENTS.map(([key,label]) => {const ev=config.events[key]||DEFAULT_EVENT;return <div key={key} className="grid gap-2 rounded-lg border border-slate-100 p-3 sm:grid-cols-[minmax(130px,1fr)_90px_125px_minmax(180px,2fr)] sm:items-center"><span className="text-sm font-medium">{label}<span className="ml-1 text-xs text-slate-400">{key}</span></span><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={ev.enabled} onChange={e=>patchEvent(key,{enabled:e.target.checked})}/>启用</label><select className={input} aria-label={`${label}严重程度`} value={ev.severity} onChange={e=>patchEvent(key,{severity:e.target.value as Severity})}><option value="low">低</option><option value="medium">中</option><option value="high">高</option><option value="critical">紧急</option></select><input className={input} aria-label={`${label}消息模板`} value={ev.template} onChange={e=>patchEvent(key,{template:e.target.value})} placeholder="消息模板"/></div>})}</div></div>
-      <div className="flex justify-end"><button type="button" onClick={() => void save()} disabled={busy} className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">{busy?<Loader2 className="animate-spin" size={16}/>:<Save size={16}/>}保存配置</button></div>
-    </>}
-  </section>;
+  return <NotificationCenterPanel
+    apiBase="/api/notifications/tenant"
+    title="租户通知中心"
+    subtitle="配置通知渠道及需要接收的系统事件。"
+    events={EVENTS}
+    accent="blue"
+    savedNotice="通知配置已保存。"
+    loadErrorFallback="读取通知配置失败；请确认当前账号有通知设置权限。"
+    noConfigText="当前无法加载配置。请确认账号已获通知配置权限后重试。"
+  />;
 }

@@ -161,7 +161,7 @@ test('SMTP completeness includes a valid port and paired authentication credenti
 
 test('email test reports precise required SMTP fields and incomplete authentication', () => {
   assert.deepEqual(parseEmailTestConfig(config(), { channel: 'email' }), { ok: false, error: '请填写 SMTP 主机名' });
-  assert.deepEqual(parseEmailTestConfig(config({ notificationSmtpHost: 'smtp.example.test' }), { channel: 'email' }), { ok: false, error: '请填写邮件发件地址' });
+  assert.deepEqual(parseEmailTestConfig(config({ notificationSmtpHost: 'smtp.example.test' }), { channel: 'email' }), { ok: false, error: '用户名不是邮箱地址时，请填写发件人' });
   assert.deepEqual(parseEmailTestConfig(config({ notificationSmtpHost: 'smtp.example.test', notificationEmailFrom: 'from@example.test' }), { channel: 'email' }), { ok: false, error: '请填写邮件收件地址' });
   assert.deepEqual(parseEmailTestConfig(config({ notificationSmtpHost: 'smtp.example.test', notificationEmailFrom: 'from@example.test', notificationEmailTo: 'to@example.test' }), { smtpUsername: 'user@example.test' }), { ok: false, error: 'SMTP 用户名与密码必须同时配置；无认证服务器请将两者留空' });
 });
@@ -194,7 +194,7 @@ test('email event dispatch uses the configured SMTP sender and sanitizes deliver
 
 test('SMTP sender uses STARTTLS on non-implicit-TLS ports and sends to each configured recipient', async () => {
   let capturedOptions: Record<string, unknown> | undefined;
-  let capturedMessage: { from: string; to: string[]; subject: string; text: string } | undefined;
+  let capturedMessage: { from: { name: string; address: string }; to: string[]; subject: string; text: string } | undefined;
   let closed = false;
   await sendSmtpNotification(configuredEmail, '[JH-ERP][high] 测试', 'synthetic body', (options) => {
     capturedOptions = options;
@@ -206,7 +206,7 @@ test('SMTP sender uses STARTTLS on non-implicit-TLS ports and sends to each conf
   assert.equal(capturedOptions?.requireTLS, true);
   assert.equal(capturedOptions?.secure, false);
   assert.deepEqual(capturedMessage, {
-    from: 'alerts@example.test',
+    from: { name: '嘉恒进销存', address: 'alerts@example.test' },
     to: ['ops@example.test', 'owner@example.test'],
     subject: '[JH-ERP][high] 测试',
     text: 'synthetic body',
@@ -244,29 +244,32 @@ test('platform and tenant APIs keep email settings, tests, and dispatchers insid
   const notifications = readFileSync('src/lib/notifications.ts', 'utf8');
   const tenantCenter = readFileSync('src/components/modules/NotificationCenter.tsx', 'utf8');
   const platformCenter = readFileSync('src/components/superadmin/PlatformNotificationCenter.tsx', 'utf8');
+  // v2.1.35：两个通知中心共用 NotificationCenterPanel，各自只传 API 路径与事件清单。
+  const panel = readFileSync('src/components/notifications/NotificationCenterPanel.tsx', 'utf8');
+  assert.match(tenantCenter, /apiBase="\/api\/notifications\/tenant"/);
+  assert.match(platformCenter, /apiBase="\/api\/superadmin\/notifications"/);
   assert.match(tenantConfig, /requireAdmin\(\)/);
   assert.match(tenantConfig, /enterTenantSchema\(auth\.user\.tenantSchema/);
   assert.match(tenantConfig, /webhookNewlyEnabled[\s\S]*validateWebhookDns\(effectiveWebhook\)/);
   assert.match(tenantTest, /requireAdmin\(\)/);
   assert.match(tenantTest, /parseEmailTestConfig\(config, body\)/);
-  assert.match(tenantTest, /isConfigurationError \? 400 : 502/);
+  assert.match(tenantTest, /isConfigurationError \? 400 : 422/);
   assert.doesNotMatch(tenantTest, /\.update\(|\.upsert\(/);
   assert.match(platformConfig, /requireSuperAdmin\(\)/);
   assert.match(platformConfig, /publicPrisma\.platformSetting/);
   assert.match(platformConfig, /webhookNewlyEnabled[\s\S]*validateWebhookDns\(effectiveWebhook\)/);
   assert.match(platformTest, /requireSuperAdmin\(\)/);
   assert.match(platformTest, /publicPrisma\.platformSetting/);
-  assert.match(platformTest, /isConfigurationError \? 400 : 502/);
+  assert.match(platformTest, /isConfigurationError \? 400 : 422/);
   assert.doesNotMatch(platformTest, /\.update\(|\.upsert\(/);
-  for (const center of [tenantCenter, platformCenter]) {
+  for (const center of [panel]) {
     assert.match(center, /smtpHost: config\.smtpHost[\s\S]*emailFrom: config\.smtpFrom[\s\S]*emailTo: config\.emailTo/);
     assert.match(center, /const savedConfig = d\.config as Config \| undefined[\s\S]*setConfig\(savedConfig\)/);
     assert.match(center, /type="button" onClick=\{\(\) => void save\(\)\}/);
     assert.match(center, /if \(clearSmtpPassword\) body\.clearSmtpPassword = true/);
-    assert.match(center, /邮件通知未启用；测试邮件仍可单独发送/);
-    assert.match(center, /隐式 SSL\/TLS（通常端口 465）/);
-    assert.match(center, /强制 STARTTLS（通常端口 587）/);
-    assert.match(center, /测试直接使用当前表单草稿，不保存配置/);
+    assert.match(center, /SSL\/TLS（通常 465）/);
+    assert.match(center, /STARTTLS（通常 587）/);
+    assert.match(center, /测试使用当前表单内容，不会保存/);
   }
   assert.match(platformTest, /parseEmailTestConfig\(config, body\)/);
   assert.match(notifications, /dispatchTenantNotification[\s\S]*?getPrismaForSchema\(schema\)/);

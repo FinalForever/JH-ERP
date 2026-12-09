@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { getPrismaForSchema, publicPrisma } from '@/lib/prisma';
-import { sendSmtpNotification } from '@/lib/notification-mail';
+import { resolveSmtpSender, sendSmtpNotification, smtpTlsModeMismatch } from '@/lib/notification-mail';
 
 export const NOTIFICATION_EVENT_DEFAULTS = {
   login_success: { enabled: true, severity: 'medium', template: '登录成功\n账号：{{username}}（{{name}}）\nIP：{{ip}}\n地点：{{location}}\n时间：{{time}}\n登录方式：{{loginMethod}}\n设备：{{device}}' },
@@ -66,8 +66,9 @@ export function parseNotificationTestChannel(body: unknown): NotificationTestCha
 }
 
 export function isEmailNotificationConfigured(config: StoredNotificationConfig): boolean {
-  return Boolean(config.notificationSmtpHost && config.notificationEmailFrom && config.notificationEmailTo)
+  return Boolean(config.notificationSmtpHost && resolveSmtpSender(config) && config.notificationEmailTo)
     && validateMailPort(config.notificationSmtpPort)
+    && !smtpTlsModeMismatch(config.notificationSmtpPort, config.notificationSmtpSecure)
     && (Boolean(config.notificationSmtpUsername) === Boolean(config.notificationSmtpPassword));
 }
 
@@ -96,7 +97,9 @@ export function parseEmailTestConfig(current: StoredNotificationConfig, body: un
   const config = { ...current, ...patch.data };
   if (!config.notificationSmtpHost) return { ok: false, error: '请填写 SMTP 主机名' };
   if (!validateMailPort(config.notificationSmtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
-  if (!config.notificationEmailFrom) return { ok: false, error: '请填写邮件发件地址' };
+  const tlsMismatch = smtpTlsModeMismatch(config.notificationSmtpPort, config.notificationSmtpSecure);
+  if (tlsMismatch) return { ok: false, error: tlsMismatch };
+  if (!resolveSmtpSender(config)) return { ok: false, error: '用户名不是邮箱地址时，请填写发件人' };
   if (!config.notificationEmailTo) return { ok: false, error: '请填写邮件收件地址' };
   if (Boolean(config.notificationSmtpUsername) !== Boolean(config.notificationSmtpPassword)) {
     return { ok: false, error: 'SMTP 用户名与密码必须同时配置；无认证服务器请将两者留空' };
@@ -314,8 +317,11 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
     || emailFrom !== current.notificationEmailFrom
     || emailTo !== current.notificationEmailTo;
   if (emailEnabled && emailConfigChanged) {
-    if (!smtpHost || !emailFrom || !emailTo) return { ok: false, error: '启用邮件通知前请配置 SMTP 主机、发件地址和收件地址' };
+    if (!smtpHost || !emailTo) return { ok: false, error: '启用邮件通知前请配置 SMTP 主机和收件地址' };
+    if (!resolveSmtpSender({ notificationEmailFrom: emailFrom, notificationSmtpUsername: smtpUsername })) return { ok: false, error: '用户名不是邮箱地址时，请填写发件人' };
     if (!validateMailPort(smtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
+    const tlsMismatch = smtpTlsModeMismatch(smtpPort, smtpSecure);
+    if (tlsMismatch) return { ok: false, error: tlsMismatch };
     if (Boolean(smtpUsername) !== Boolean(smtpPassword)) return { ok: false, error: 'SMTP 用户名与密码必须同时配置；无认证服务器请将两者留空' };
   }
 
@@ -456,28 +462,43 @@ export function validateTelegramResponse(statusCode: number | undefined, respons
 /** Return a useful SMTP failure category without exposing server text, credentials, or message content. */
 export function classifySmtpFailure(error: unknown): string {
   const detail = error && typeof error === 'object'
-    ? error as { code?: unknown; command?: unknown; responseCode?: unknown }
+    ? error as { code?: unknown; command?: unknown; responseCode?: unknown; message?: unknown }
     : {};
   const code = typeof detail.code === 'string' ? detail.code.toUpperCase() : '';
   const command = typeof detail.command === 'string' ? detail.command.toUpperCase() : '';
   const responseCode = typeof detail.responseCode === 'number' && Number.isInteger(detail.responseCode)
     ? detail.responseCode
     : undefined;
+  // 只用服务器/库返回的文本做分类匹配，绝不原样回显给前端。
+  const rawMessage = typeof detail.message === 'string' ? detail.message : '';
 
+  if (code === 'EJH_SMTP_CONFIG' && error instanceof Error) return error.message;
   if (code === 'EAUTH' || responseCode === 534 || responseCode === 535) {
-    return 'SMTP 认证失败；请检查用户名、密码或服务器授权方式';
+    return 'SMTP 认证失败；请检查用户名和密码。QQ、163、126 等邮箱需填写在网页邮箱设置里生成的「授权码」，不是登录密码';
   }
-  if (command === 'STARTTLS' || code.startsWith('ERR_SSL') || code.startsWith('ERR_TLS') || code.startsWith('CERT_')) {
+  // 587 端口误用隐式 TLS 时 OpenSSL 报 wrong version number；465 端口误用 STARTTLS 时服务器直接断开。
+  if (/wrong version number|tls_validate_record_header|ssl3_get_record|unknown protocol|packet length too long/i.test(rawMessage)
+    || (code === 'ECONNECTION' && /closed unexpectedly/i.test(rawMessage))) {
+    return '加密方式与端口不匹配；465 端口请选择「SSL/TLS」，587 端口请选择「STARTTLS」';
+  }
+  if (command === 'STARTTLS' || code.startsWith('ERR_SSL') || code.startsWith('ERR_TLS') || code.startsWith('CERT_')
+    || /certificate|self[- ]signed/i.test(rawMessage)) {
     return 'TLS 握手失败；请核对端口、SSL/TLS 模式和服务器证书';
   }
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
     return 'SMTP 主机名解析失败；请检查主机名和 DNS';
   }
   if (code === 'ETIMEDOUT') {
-    return 'SMTP 连接超时；请检查端口、防火墙和服务器状态';
+    return 'SMTP 连接超时；请检查端口、防火墙和服务器状态（部分网络封锁 25 端口）';
   }
-  if (['ECONNECTION', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(code)) {
+  if (['ECONNECTION', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ESOCKET'].includes(code)) {
     return 'SMTP 连接失败或被拒绝；请检查主机、端口和网络放行';
+  }
+  if (command.startsWith('MAIL') && responseCode && responseCode >= 500) {
+    return `发件人地址被拒绝（SMTP ${responseCode}）；QQ、163 等邮箱要求发件人与登录账号一致，建议把发件人留空`;
+  }
+  if (command.startsWith('RCPT') && responseCode && responseCode >= 400) {
+    return `收件人地址被拒绝（SMTP ${responseCode}）；请检查收件人地址`;
   }
   if (responseCode && responseCode >= 400 && responseCode < 600) {
     return `邮件服务器拒绝请求（SMTP ${responseCode}）；请检查认证、发件人权限或收件人`;

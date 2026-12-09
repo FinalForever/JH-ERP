@@ -1,4 +1,4 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.33）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.35）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
@@ -1533,3 +1533,14 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **SMTP 配置**：测试发送使用当前表单草稿而不自动落库；保存接口返回保存后的配置；空白密码保留已有凭据，显式清除才删除；465 使用隐式 TLS，非隐式 TLS 连接强制 STARTTLS；错误响应不泄露服务器原始文本或凭据。
 * **自动化检查**：TypeScript 单测 536 项（534 通过、2 跳过），Node 测试 66/66，严格类型检查通过，lint 0 错误、2 条告警，`git diff --check` 通过。
 * **版本与交付边界**：服务端与 Windows 版本为 2.1.34；移动 App 与最低兼容版本保持 2.1.28。依用户 2026-12-09 指示，本轮不在 ARM VPS 上部署或实测，SMTP 465/587 的隔离 sink 与真实端到端邮件也未验证；不创建 PR、不合并、不发布 GitHub Release。源码包供用户自行测试，测试数据和验收报告均独立于源码包与仓库。
+
+
+## v2.1.35 邮件通知可用性与通知中心排版（2026-12-09）
+
+* **现场故障**：用户以 smtp.qq.com、端口 587、勾选隐式 SSL/TLS 测试，前端只显示「测试操作失败」。实测 nodemailer 10 在 587 上走隐式 TLS 报 `ESOCKET ... wrong version number`，旧分类器落到通用文案；测试接口返回 502，经反向代理后前端拿不到 JSON 正文。改为 465 后发送成功。
+* **端口与加密方式**：`smtpTlsModeMismatch()`（`src/lib/notification-mail.ts`）规定 465 必须隐式 TLS，587/25 必须 STARTTLS，其他端口按用户选择；保存、测试和实际发送前都会校验，错配不建立连接。
+* **发件人**：`resolveSmtpSender()` 返回发件人；留空时回退到邮箱格式的 SMTP 用户名，From 显示名固定为「嘉恒进销存」。数据库字段不变，旧数据兼容。
+* **错误分类**：`classifySmtpFailure()` 新增 TLS 模式错配（wrong version number / closed unexpectedly）、授权码提示、MAIL FROM 与 RCPT TO 被拒、ESOCKET 等分类；只用服务器文本做匹配，不回显原文。测试接口通道失败返回 422，异常返回 500，都不再使用 502。
+* **界面**：新增共享组件 `src/components/notifications/NotificationCenterPanel.tsx`，按渠道分标签页，邮件表单内置常用邮箱预设并联动端口与加密方式，发件人折叠在「高级」中；`NotificationCenter.tsx` 与 `PlatformNotificationCenter.tsx` 只保留 API 路径与事件清单。组件不使用内联 style，符合 CSP `style-src-attr 'none'`。
+* **测试**：新增 `tests/v2.1.35-smtp-usability.test.ts`，并相应更新 `tests/v2.1.10-email-notifications.test.ts`。
+* **版本**：服务端与 Windows 版本为 2.1.35；移动 App 与最低兼容版本保持 2.1.28。
