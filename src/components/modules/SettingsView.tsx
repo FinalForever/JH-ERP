@@ -688,7 +688,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
             <section className="space-y-3 rounded-sm border border-slate-200 p-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5"><Lock className="w-4 h-4 text-brand-500" />修改登录密码</h3>
-                <p className="mt-1 text-[11px] text-slate-500">新密码需为 8–64 位，并至少包含一个英文字母和一个数字。修改后所有设备都会退出登录。</p>
+                <p className="mt-1 text-[11px] text-slate-500">新密码需为 8–64 位（不超过 72 字节，中文等字符按 3 字节计），并至少包含一个英文字母和一个数字。修改后所有设备都会退出登录。</p>
               </div>
               {passwordError && <p role="alert" className="text-red-600">{passwordError}</p>}
               {passwordMessage && <p role="status" className="text-emerald-700">{passwordMessage}</p>}

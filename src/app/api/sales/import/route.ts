@@ -1,4 +1,6 @@
 import { hasAtMostDecimalPlaces, isValidBusinessDate } from '@/lib/input-bounds';
+import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_BYTES, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
+import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
@@ -19,7 +21,7 @@ import { getCustomerSearchRows } from '@/lib/search-cache';
 import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
 import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
 
-const MAX_IMPORT_SIZE = 20 * 1024 * 1024;
+const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
 const SALES_IMPORT_TRANSACTION_MAX_WAIT_MS = 15_000;
 const SALES_IMPORT_TRANSACTION_TIMEOUT_MS = 30_000;
@@ -196,7 +198,7 @@ export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
 
   try {
-    const formData = await req.formData();
+    const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
     enterTenantSchema(auth.user.tenantSchema || 'public');
     const file = formData.get('file');
     const applyLedger = formData.get('applyLedger') === '1';
@@ -215,8 +217,9 @@ export async function POST(req: NextRequest) {
     }
 
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(arrayBuf);
+    await loadGuardedXlsxWorkbook(wb, buffer);
     const ws = wb.getWorksheet('销售单') || wb.worksheets[0];
+    if (ws) assertWorksheetWithinLimits(ws);
     if (!ws) return NextResponse.json({ error: 'Excel 中未找到有效工作表' }, { status: 400 });
 
     const colCount = Math.min(ws.columnCount || 40, 60);
@@ -860,6 +863,12 @@ export async function POST(req: NextRequest) {
       warnings: warnings.slice(0, 20),
     });
   } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
+    }
+    if (err instanceof XlsxLimitError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     console.error('Sales import error:', err);
     return NextResponse.json(
       { error: err instanceof Error ? `导入失败：${err.message}` : '销售单 Excel 解析失败' },

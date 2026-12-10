@@ -123,23 +123,29 @@ async function revokeSchemaTypeUsage(c, schemaName, roleName) {
   }
 }
 
+// v2.1.55：账套 schema 只授权给该账套自己的 NOLOGIN 角色（jh_tr_*）；运行账号对账套 schema 没有任何直接权限，
+// 只能 SET ROLE 到账套角色。角色由 db 启动时安装的 SECURITY DEFINER 函数 jh_erp_meta.ensure_tenant_role() 创建/收敛，
+// 迁移账号只有该函数的 EXECUTE 权限（没有 CREATEROLE）。
+const tenantRoleOf = (schemaName) => `jh_tr_${schemaName.slice('jh_t_'.length)}`;
+async function ensureTenantRole(c, schemaName) {
+  const r = await c.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [schemaName]);
+  if (r.rows[0]?.role !== tenantRoleOf(schemaName)) throw new Error('tenant role name mismatch');
+}
+
 async function provision(schemaName) {
   await reserveProvisionQuota(schemaName);
-  const role = qi(runtimeRole);
   const schema = qi(schemaName);
   await withClient((c) => tx(c, async () => {
     await c.query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", ['jh-erp-tenant-lifecycle', schemaName]);
     await c.query(`CREATE SCHEMA ${schema}`);
     await c.query('INSERT INTO jh_erp_prov.provisioned_schemas (schema_name) VALUES ($1) ON CONFLICT (schema_name) DO UPDATE SET created_at = now()', [schemaName]);
     await c.query(`REVOKE ALL ON SCHEMA ${schema} FROM PUBLIC`);
-    await c.query(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} REVOKE ALL ON TABLES FROM PUBLIC`);
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} REVOKE ALL ON SEQUENCES FROM PUBLIC`);
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} REVOKE ALL ON FUNCTIONS FROM PUBLIC`);
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} REVOKE ALL ON TYPES FROM PUBLIC`);
-    await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${role}`);
-    await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT USAGE, SELECT ON SEQUENCES TO ${role}`);
-    await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT USAGE ON TYPES TO ${role}`);
+    // 同一事务内建账套角色、授予运行账号 SET 成员资格，并为迁移账号后续建的表设置默认权限（只给账套角色）。
+    await ensureTenantRole(c, schemaName);
   }));
   createdByMe.set(schemaName, Date.now());
   try {
@@ -149,6 +155,8 @@ async function provision(schemaName) {
       [path.join(appDir, 'node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--config', path.join(appDir, 'prisma.config.ts'), '--schema', path.join(appDir, 'prisma', 'schema.prisma'), '--accept-data-loss'],
       { cwd: appDir, env: { ...process.env, CI: 'true', DATABASE_URL: schemaUrl(schemaName), DATABASE_MIGRATOR_URL: schemaUrl(schemaName) }, timeout: 120_000 },
     );
+    // 建表后再收敛一次（覆盖默认权限之外的对象，如枚举类型）。
+    await withClient((c) => ensureTenantRole(c, schemaName));
   } catch (e) {
     await rollback(schemaName).catch((err) => console.error('[ERP][PROVISIONER][ERROR] 建表失败后回滚也失败：', err?.message || err));
     throw e;
@@ -191,6 +199,18 @@ async function archiveWith(c, schemaName, reason, row) {
   await revokeSchemaTypeUsage(c, archive, runtimeRole);
   for (const objectType of ['TABLES', 'SEQUENCES', 'FUNCTIONS', 'TYPES']) {
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(archive)} REVOKE ALL ON ${objectType} FROM PUBLIC, ${qi(runtimeRole)}`);
+  }
+  // v2.1.55：归档后账套角色也不再能访问（角色本身保留：NOLOGIN、无任何权限；恢复归档时会被重新授权）。
+  const tenantRole = tenantRoleOf(schemaName);
+  if ((await c.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [tenantRole])).rowCount) {
+    await c.query(`REVOKE ALL ON SCHEMA ${qi(archive)} FROM ${qi(tenantRole)}`);
+    await c.query(`REVOKE ALL ON ALL TABLES IN SCHEMA ${qi(archive)} FROM ${qi(tenantRole)}`);
+    await c.query(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA ${qi(archive)} FROM ${qi(tenantRole)}`);
+    await c.query(`REVOKE ALL ON ALL FUNCTIONS IN SCHEMA ${qi(archive)} FROM ${qi(tenantRole)}`);
+    await revokeSchemaTypeUsage(c, archive, tenantRole);
+    for (const objectType of ['TABLES', 'SEQUENCES', 'FUNCTIONS', 'TYPES']) {
+      await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(archive)} REVOKE ALL ON ${objectType} FROM ${qi(tenantRole)}`);
+    }
   }
   await c.query('INSERT INTO jh_erp_prov.archived_schemas (archive_name, original_schema, tenant_row, reason) VALUES ($1, $2, $3, $4)', [archive, schemaName, row, reason]);
   await c.query('DELETE FROM jh_erp_prov.provisioned_schemas WHERE schema_name = $1', [schemaName]);

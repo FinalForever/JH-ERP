@@ -76,6 +76,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   SUPERADMIN_RESET_2FA: '解绑主账号管理员双重验证',
   SUPERADMIN_UNLOCK_LOGIN: '解除主账号登录锁定',
   SUPERADMIN_UPDATE_PASSWORD: '修改平台管理员密码',
+  SUPERADMIN_UPDATE_2FA: '平台管理员开关自身双重验证',
   TENANT_CREATE: '新增主账号',
   TENANT_UPDATE: '修改主账号',
   TENANT_DELETE: '删除主账号',

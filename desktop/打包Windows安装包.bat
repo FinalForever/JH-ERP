@@ -23,10 +23,17 @@ set "ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/"
 set "ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/"
 set "CSC_IDENTITY_AUTO_DISCOVERY=false"
 
-echo [1/2] Installing desktop dependencies via npmmirror...
-call npm install
+echo [1/2] Installing locked desktop dependencies via npmmirror (npm ci, integrity-checked)...
+if not exist package-lock.json (
+  echo [ERROR] package-lock.json missing. Refusing unlocked install.
+  pause
+  exit /b 1
+)
+if defined electron_use_remote_checksums set "electron_use_remote_checksums="
+if defined npm_config_electron_use_remote_checksums set "npm_config_electron_use_remote_checksums="
+call npm ci --no-audit --no-fund
 if errorlevel 1 (
-  echo [ERROR] npm install failed.
+  echo [ERROR] npm ci failed.
   pause
   exit /b 1
 )

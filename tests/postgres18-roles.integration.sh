@@ -95,7 +95,7 @@ apply_roles_to_database() {
   docker exec -e POSTGRES_USER="$BOOTSTRAP" -e POSTGRES_PASSWORD="$BOOT_PASS" -e POSTGRES_DB="$db" \
     -e ERP_RUNTIME_USER=erp_runtime_test -e ERP_RUNTIME_PASSWORD="$RUNTIME_PASS" \
     -e ERP_MIGRATOR_USER=erp_migrator_test -e ERP_MIGRATOR_PASSWORD="$MIGRATOR_PASS" \
-    -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=6 \
+    -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=7 \
     -e JH_ERP_ROLES_SQL=/tmp/role-test/roles/application-roles.sql \
     "$PG" sh /tmp/role-test/apply-application-roles.sh
 }
@@ -109,7 +109,13 @@ BEGIN
   IF (SELECT rolname FROM pg_roles WHERE oid = (SELECT relowner FROM pg_class WHERE oid = 'public.legacy_owned_table'::regclass)) <> 'erp_migrator_test' THEN RAISE EXCEPTION 'legacy public table owner was not transferred'; END IF;
   IF (SELECT rolname FROM pg_roles WHERE oid = (SELECT nspowner FROM pg_namespace WHERE nspname = 'jh_t_shop_abcdef')) <> 'erp_migrator_test' THEN RAISE EXCEPTION 'legacy tenant schema owner was not transferred'; END IF;
   IF NOT has_table_privilege('erp_runtime_test', 'public.legacy_owned_table', 'SELECT') OR has_table_privilege('erp_runtime_test', 'public.legacy_owned_table', 'TRUNCATE') THEN RAISE EXCEPTION 'runtime table grants are not least privilege'; END IF;
-  IF (SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1) <> 6 THEN RAISE EXCEPTION 'role schema version is not 6'; END IF;
+  IF (SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1) <> 7 THEN RAISE EXCEPTION 'role schema version is not 7'; END IF;
+  -- v2.1.55: tenant schema reachable only through its NOLOGIN tenant role; runtime may SET ROLE but not inherit.
+  IF has_schema_privilege('erp_runtime_test', 'jh_t_shop_abcdef', 'USAGE') THEN RAISE EXCEPTION 'runtime still has direct tenant schema USAGE'; END IF;
+  IF NOT has_schema_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef', 'USAGE') THEN RAISE EXCEPTION 'tenant role lacks its schema USAGE'; END IF;
+  IF NOT pg_has_role('erp_runtime_test', 'jh_tr_shop_abcdef', 'SET') OR pg_has_role('erp_runtime_test', 'jh_tr_shop_abcdef', 'USAGE') THEN RAISE EXCEPTION 'runtime membership in tenant role must be SET-only'; END IF;
+  IF has_schema_privilege('jh_tr_shop_abcdef', 'public', 'USAGE') THEN RAISE EXCEPTION 'tenant role must not reach public'; END IF;
+  IF (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'jh_tr_shop_abcdef') THEN RAISE EXCEPTION 'tenant role must be NOLOGIN'; END IF;
   IF NOT has_schema_privilege('erp_migrator_test', 'jh_erp_prov', 'USAGE') OR has_schema_privilege('erp_runtime_test', 'jh_erp_prov', 'USAGE') THEN RAISE EXCEPTION 'provisioner registry schema ACL is wrong'; END IF;
   IF NOT has_table_privilege('erp_migrator_test', 'jh_erp_prov.schema_create_attempts', 'SELECT') OR NOT has_table_privilege('erp_migrator_test', 'jh_erp_prov.schema_create_attempts', 'INSERT') OR NOT has_table_privilege('erp_migrator_test', 'jh_erp_prov.schema_create_attempts', 'DELETE') THEN RAISE EXCEPTION 'migrator quota ledger grants are missing'; END IF;
   IF has_table_privilege('erp_runtime_test', 'jh_erp_prov.schema_create_attempts', 'SELECT') OR has_table_privilege('erp_runtime_test', 'jh_erp_prov.schema_create_attempts', 'INSERT') THEN RAISE EXCEPTION 'runtime unexpectedly has quota ledger access'; END IF;
@@ -138,10 +144,11 @@ BEGIN
   IF NOT has_sequence_privilege('erp_runtime_test', 'public.future_sequence', 'USAGE') OR has_sequence_privilege('erp_runtime_test', 'public.future_sequence', 'UPDATE') THEN RAISE EXCEPTION 'future sequence runtime ACL wrong'; END IF;
   IF has_function_privilege('erp_runtime_test', 'public.future_function()', 'EXECUTE') THEN RAISE EXCEPTION 'runtime unexpectedly has future function EXECUTE'; END IF;
   IF NOT has_type_privilege('erp_runtime_test', 'public.future_enum', 'USAGE') THEN RAISE EXCEPTION 'future type runtime USAGE missing'; END IF;
-  IF NOT has_table_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_table', 'SELECT') OR has_table_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_table', 'TRUNCATE') THEN RAISE EXCEPTION 'future tenant table runtime ACL wrong'; END IF;
-  IF NOT has_sequence_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_sequence', 'USAGE') OR has_sequence_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_sequence', 'UPDATE') THEN RAISE EXCEPTION 'future tenant sequence runtime ACL wrong'; END IF;
-  IF has_function_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_function()', 'EXECUTE') THEN RAISE EXCEPTION 'runtime unexpectedly has future tenant function EXECUTE'; END IF;
-  IF NOT has_type_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_enum', 'USAGE') THEN RAISE EXCEPTION 'future tenant type runtime USAGE missing'; END IF;
+  IF has_table_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_table', 'SELECT') THEN RAISE EXCEPTION 'runtime unexpectedly has direct future tenant table access'; END IF;
+  IF NOT has_table_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef.future_table', 'SELECT') OR has_table_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef.future_table', 'TRUNCATE') THEN RAISE EXCEPTION 'future tenant table tenant-role ACL wrong'; END IF;
+  IF NOT has_sequence_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef.future_sequence', 'USAGE') OR has_sequence_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef.future_sequence', 'UPDATE') THEN RAISE EXCEPTION 'future tenant sequence tenant-role ACL wrong'; END IF;
+  IF has_function_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef.future_function()', 'EXECUTE') THEN RAISE EXCEPTION 'tenant role unexpectedly has future tenant function EXECUTE'; END IF;
+  IF NOT has_type_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef.future_enum', 'USAGE') THEN RAISE EXCEPTION 'future tenant type tenant-role USAGE missing'; END IF;
   SELECT NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = 'public.future_table'::regclass AND a.grantee = 0) INTO ok;
   IF NOT ok THEN RAISE EXCEPTION 'PUBLIC has privileges on future table'; END IF;
   SELECT NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) a WHERE c.oid = 'public.future_sequence'::regclass AND a.grantee = 0) INTO ok;
@@ -248,7 +255,7 @@ BEGIN
   SELECT NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = 'public.future_bootstrap_table'::regclass AND a.grantee = 0) INTO ok;
   IF NOT ok THEN RAISE EXCEPTION 'PUBLIC has privileges on bootstrap-created table'; END IF;
   IF (SELECT rolname FROM pg_roles WHERE oid = (SELECT relowner FROM pg_class WHERE oid = 'jh_t_shop_abcdef.future_bootstrap_table'::regclass)) <> 'erp_migrator_test' THEN RAISE EXCEPTION 'bootstrap tenant owner was not accepted and transferred'; END IF;
-  IF NOT has_table_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_bootstrap_table', 'SELECT') THEN RAISE EXCEPTION 'runtime grant missing after bootstrap tenant owner transfer'; END IF;
+  IF has_table_privilege('erp_runtime_test', 'jh_t_shop_abcdef.future_bootstrap_table', 'SELECT') OR NOT has_table_privilege('jh_tr_shop_abcdef', 'jh_t_shop_abcdef.future_bootstrap_table', 'SELECT') THEN RAISE EXCEPTION 'tenant-role grant wrong after bootstrap tenant owner transfer'; END IF;
   SELECT NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = 'jh_t_shop_abcdef.future_bootstrap_table'::regclass AND a.grantee = 0) INTO ok;
   IF NOT ok THEN RAISE EXCEPTION 'PUBLIC has privileges on bootstrap-created tenant table'; END IF;
   SELECT NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('S', c.relowner))) a WHERE c.oid IN ('public.future_bootstrap_sequence'::regclass, 'jh_t_shop_abcdef.future_bootstrap_sequence'::regclass) AND a.grantee = 0) INTO ok;
@@ -287,15 +294,31 @@ docker exec -e BACKUP_ENCRYPTION_KEY="$BACKUP_KEY" -e PGHOST=127.0.0.1 -e PGPORT
   -e PGUSER="$BOOTSTRAP" -e PGPASSWORD="$BOOT_PASS" -e PGDATABASE=restore_target_v231 \
   -e ERP_RUNTIME_USER=erp_runtime_test -e ERP_RUNTIME_PASSWORD="$RUNTIME_PASS" \
   -e ERP_MIGRATOR_USER=erp_migrator_test -e ERP_MIGRATOR_PASSWORD="$MIGRATOR_PASS" \
-  -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=6 \
+  -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=7 \
   -e JH_ERP_ROLE_SCRIPT=/tmp/role-test/apply-application-roles.sh \
   -e JH_ERP_ROLES_SQL=/tmp/role-test/roles/application-roles.sql \
   -e RESTORE_UPLOADS_DIR=/tmp/restore-uploads \
   "$PG" bash /tmp/restore.sh /tmp/restore.sql.gz.enc
 
-# Runtime user can read restored content; both bootstrap and legacy were explicitly different from runtime/migrator.
+# Runtime user can read restored public content directly; tenant content only through the tenant role (v2.1.55).
 docker exec -e PGPASSWORD="$RUNTIME_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U erp_runtime_test -d restore_target_v231 \
-  -c "DO \$\$ BEGIN IF (SELECT value FROM public.restore_public_data WHERE id=1) <> 'synthetic-restore-check' THEN RAISE EXCEPTION 'public restore data mismatch'; END IF; IF (SELECT value FROM jh_t_restore_abcdef.restore_tenant_data WHERE id=1) <> 'synthetic-tenant-check' THEN RAISE EXCEPTION 'tenant restore data mismatch'; END IF; END \$\$;"
+  -c "DO \$\$ BEGIN IF (SELECT value FROM public.restore_public_data WHERE id=1) <> 'synthetic-restore-check' THEN RAISE EXCEPTION 'public restore data mismatch'; END IF; END \$\$;"
+docker exec -e PGPASSWORD="$RUNTIME_PASS" -e PGOPTIONS='-c role=jh_tr_restore_abcdef' "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U erp_runtime_test -d restore_target_v231 \
+  -c "DO \$\$ BEGIN IF (SELECT value FROM jh_t_restore_abcdef.restore_tenant_data WHERE id=1) <> 'synthetic-tenant-check' THEN RAISE EXCEPTION 'tenant restore data mismatch'; END IF; END \$\$;"
+if docker exec -e PGPASSWORD="$RUNTIME_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U erp_runtime_test -d restore_target_v231 \
+  -c "SELECT 1 FROM jh_t_restore_abcdef.restore_tenant_data" >/dev/null 2>&1; then
+  echo 'runtime 不应直接读取恢复后的账套 schema。' >&2
+  exit 1
+fi
+if docker exec -e PGPASSWORD="$RUNTIME_PASS" -e PGOPTIONS='-c role=jh_tr_restore_abcdef' "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U erp_runtime_test -d restore_target_v231 \
+  -c "SELECT 1 FROM public.restore_public_data" >/dev/null 2>&1; then
+  echo '账套角色不应读取 public。' >&2
+  exit 1
+fi
+
+# Roles are cluster-wide: restoring into a second database must not cut the live database's tenant memberships.
+docker exec -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp \
+  -c "DO \$\$ BEGIN IF NOT pg_has_role('erp_runtime_test', 'jh_tr_shop_abcdef', 'SET') THEN RAISE EXCEPTION 'restore into another database removed live tenant membership'; END IF; END \$\$;"
 
 echo '[postgres18-test] 验证未知 owner 必须被拒绝。'
 docker exec -i -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d restore_target_v231 <<'SQL'

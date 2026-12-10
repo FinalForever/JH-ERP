@@ -4,6 +4,7 @@
  * 先删除客户端自带的 x-jh-peer / x-jh-https / x-jh-client-ip，防止伪造；中间件据此执行 http 白名单与 Cookie Secure 判定。
  */
 const http = require('node:http');
+const bodyGuard = require('./request-body-guard.cjs');
 
 const STRIP = ['x-jh-peer', 'x-jh-https', 'x-jh-client-ip'];
 const originalEmit = http.Server.prototype.emit;
@@ -22,6 +23,13 @@ http.Server.prototype.emit = function patchedEmit(event, req) {
     const peer = (req.socket && req.socket.remoteAddress) || '';
     req.headers['x-jh-peer'] = peer;
     if (Array.isArray(req.rawHeaders)) req.rawHeaders.push('x-jh-peer', peer);
+    // v2.1.54：在 Next.js 缓冲请求体之前按路径上限拒绝（见 request-body-guard.cjs）
+    const res = arguments[2];
+    const verdict = bodyGuard.precheck(req.method, req.url, req.headers);
+    if (!verdict.ok && res) {
+      bodyGuard.reject(req, res, verdict);
+      return true;
+    }
   }
   return originalEmit.apply(this, arguments);
 };

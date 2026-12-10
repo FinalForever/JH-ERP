@@ -12,6 +12,8 @@ import {
   type FullBackupPayload,
 } from '@/lib/backup-restore';
 
+import { BACKUP_IMPORT_ROUTE_MAX_BODY_BYTES, readFormDataWithLimit, RequestBodyTooLargeError } from '@/lib/request-body-limit';
+
 export const runtime = 'nodejs';
 
 const DATE_FIELDS: Record<string, string[]> = {
@@ -84,15 +86,14 @@ export async function POST(req: NextRequest) {
   }
   enterTenantSchema(auth.user.tenantSchema || 'public');
 
-  const contentLength = Number(req.headers.get('content-length') || 0);
-  if (contentLength > MAX_FULL_BACKUP_BYTES + 1024 * 1024) {
-    return renewSystemInitAccessCookie(NextResponse.json({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
-  }
-
+  // v2.1.54：先按总字节上限流式读取（不依赖可选的 Content-Length），再解析 multipart
   let form: FormData;
   try {
-    form = await req.formData();
-  } catch {
+    form = await readFormDataWithLimit(req, BACKUP_IMPORT_ROUTE_MAX_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) {
+      return renewSystemInitAccessCookie(NextResponse.json({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
+    }
     return renewSystemInitAccessCookie(NextResponse.json({ error: '无法读取上传内容，请选择全量备份 JSON 文件' }, { status: 400 }), auth.user);
   }
   const file = form.get('backupFile');

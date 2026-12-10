@@ -33,8 +33,41 @@ export function isValidTenantSchema(schema: string): boolean {
   return VALID_SCHEMA_RE.test(schema);
 }
 
+/**
+ * v2.1.55：非法账套 schema 名称一律拒绝（fail-closed），不再静默回退到 public。
+ * 旧行为会把格式异常的账套名（理论上只可能来自被篡改的数据或代码缺陷）路由到 public（主账套 + 平台表），
+ * 那里运行账号有完整 DML 权限，等于绕过数据库层账套隔离。
+ */
+export function requireValidTenantSchema(schemaName: string): string {
+  if (typeof schemaName !== 'string' || !VALID_SCHEMA_RE.test(schemaName)) {
+    throw new Error('JH-ERP: 拒绝使用非法的账套 schema 名称');
+  }
+  return schemaName;
+}
+
+/**
+ * v2.1.55：数据库层租户隔离。每个 jh_t_* 账套 schema 对应一个 NOLOGIN 角色 jh_tr_<后缀>，只拥有本 schema 的增删改查；
+ * 运行账号本身对任何账套 schema 都没有权限，只能 SET ROLE 到账套角色（不继承）。名称规则须与
+ * database/roles/application-roles.sql 中 jh_erp_meta.tenant_role_name() 一致。public（主账套 + 平台表）不使用账套角色。
+ */
+export function tenantRoleForSchema(schemaName: string): string | null {
+  if (schemaName === 'public' || !isValidTenantSchema(schemaName)) return null;
+  return `jh_tr_${schemaName.slice('jh_t_'.length)}`;
+}
+
+/**
+ * 每个账套的连接池独立，连接在握手阶段就以启动参数 `-c role=<账套角色>` 进入该角色：
+ * 连接从建立起到关闭都只代表这一个账套，池内归还不会残留其他账套身份；`RESET ROLE` / `RESET ALL`
+ * 也只会回到这个启动值。账套角色缺失或运行账号不是其成员时，握手直接失败（fail-closed）。
+ */
+export function buildTenantSessionOptions(schemaName: string): string {
+  const safe = requireValidTenantSchema(schemaName);
+  const role = tenantRoleForSchema(safe);
+  return role ? `-c search_path="${safe}" -c role=${role}` : `-c search_path="${safe}"`;
+}
+
 export function enterTenantSchema(schemaName: string): void {
-  const safe = isValidTenantSchema(schemaName) ? schemaName : 'public';
+  const safe = requireValidTenantSchema(schemaName);
   tenantStorage.enterWith(safe);
 }
 
@@ -43,7 +76,7 @@ export function getCurrentTenantSchema(): string {
 }
 
 export function buildTenantDatabaseUrl(schemaName: string): string {
-  const safe = isValidTenantSchema(schemaName) ? schemaName : 'public';
+  const safe = requireValidTenantSchema(schemaName);
   const raw = process.env.DATABASE_URL || '';
   if (!raw) return raw;
   try {
@@ -77,7 +110,7 @@ export function buildPgConnectionString(): string {
 }
 
 export function getPrismaForSchema(schemaName: string): PrismaClient {
-  const safe = isValidTenantSchema(schemaName) ? schemaName : 'public';
+  const safe = requireValidTenantSchema(schemaName);
   const existing = prismaPool.get(safe);
   if (existing) return existing;
 
@@ -92,7 +125,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
     // A live idle socket still owns a process-wide permit; release it quickly
     // so a different schema pool can acquire capacity when it becomes active.
     idleTimeoutMillis: 1_000,
-    options: `-c search_path="${safe}"`,
+    options: buildTenantSessionOptions(safe),
     Client: BudgetedPgClient,
   });
   const adapter = new PrismaPg(pool, { schema: safe, disposeExternalPool: true });

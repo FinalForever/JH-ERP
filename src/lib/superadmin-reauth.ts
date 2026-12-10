@@ -1,4 +1,4 @@
-import bcrypt from 'bcryptjs';
+import { verifyPassword } from '@/lib/password-hash';
 import { NextResponse } from 'next/server';
 import { checkLoginLockout, clearLoginFailures, recordLoginFailure, verifyTotpCode } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -32,7 +32,7 @@ export async function verifySuperAdminReauth(opts: {
   if (sa.totpEnabled && !/^\d{6}$/.test(totpCode)) {
     return NextResponse.json({ error: `${opts.actionLabel}需要输入 6 位 2FA 动态口令`, requireReauth: true }, { status: 400 });
   }
-  const passwordOk = await bcrypt.compare(password, sa.passwordHash);
+  const passwordOk = await verifyPassword(password, sa.passwordHash);
   const totpOk = !sa.totpEnabled || (sa.totpSecret ? verifyTotpCode(totpCode, sa.totpSecret) : false);
   if (!passwordOk || !totpOk) {
     await recordLoginFailure(opts.ip, lockName);

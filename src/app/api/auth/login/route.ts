@@ -1,6 +1,6 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
@@ -74,7 +74,11 @@ export async function POST(req: NextRequest) {
   const limited = await enforceAuthRateLimit(ip);
   if (limited) return limited;
   try {
-    const body = await req.json();
+    // v2.1.55：空正文 / 非 JSON（如经反代转发的无 Content-Length POST）按请求格式错误 400 处理，不再落入 500
+    const body: unknown = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
+    }
     const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
@@ -115,7 +119,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const validPass = await bcrypt.compare(password, sa.passwordHash);
+      const validPass = await verifyPassword(password, sa.passwordHash);
       if (!validPass) {
         const fail = await recordLoginFailure(ip, lockKey);
         notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username: sa.username, ip, req, reason: '密码错误', loginMethod: '密码' });
@@ -248,7 +252,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const validPassword = await bcrypt.compare(password, user.passwordHash);
+    const validPassword = await verifyPassword(password, user.passwordHash);
     if (!validPassword) {
       const fail = await recordLoginFailure(ip, lockKey);
       notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'tenant', tenantSchema: tenant.schemaName, account: tenant.accountCode, username: user.username, ip, req, reason: '密码错误', loginMethod: '密码' });

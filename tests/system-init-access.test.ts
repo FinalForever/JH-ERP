@@ -117,7 +117,7 @@ test('全量导出、恢复与系统初始化 API 都强制要求服务端页面
 
   for (const route of [exportRoute, importRoute, initRoute]) {
     assert.match(route, /requireSystemInitAccess\(\)/);
-    assert.doesNotMatch(route, /bcrypt\.compare/);
+    assert.doesNotMatch(route, /bcrypt\.compare|verifyPassword\(/);
   }
   assert.doesNotMatch(exportRoute, /req\.json\(|password/);
   assert.doesNotMatch(importRoute, /form\.get\('(password|totpCode)'\)/);

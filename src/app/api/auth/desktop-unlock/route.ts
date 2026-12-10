@@ -1,6 +1,6 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { findTenantByAccount } from '@/lib/tenant';
@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
       where: { username },
       select: { id: true, username: true, passwordHash: true, isActive: true },
     });
-    if (!user || !user.isActive || !(await bcrypt.compare(password, user.passwordHash))) {
+    if (!user || !user.isActive || !(await verifyPassword(password, user.passwordHash))) {
       const failure = await recordLoginFailure(ip, lockKey);
       return NextResponse.json({ error: failure.lockedNow ? loginLockedMessage(failure) : '账号或密码错误' }, { status: 401 });
     }

@@ -1,7 +1,7 @@
 {
   "name": "jh-erp-desktop",
   "productName": "嘉恒进销存",
-  "version": "2.1.53",
+  "version": "2.1.56",
   "author": "JH-ERP",
   "description": "嘉恒进销存 Windows 桌面客户端（连接自建服务器，支持按纸张类型分配 A4、针式、小票和标签打印机）",
   "main": "main.js",
@@ -10,11 +10,11 @@
     "build:win": "electron-builder --win nsis portable --x64"
   },
   "dependencies": {
-    "electron-store": "^8.2.0"
+    "electron-store": "8.2.0"
   },
   "devDependencies": {
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8"
   },
   "build": {
     "appId": "com.jherp.desktop",

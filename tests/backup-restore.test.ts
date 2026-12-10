@@ -101,7 +101,7 @@ test('审计分类覆盖真实写入事件，底层仍按原始事件码记录�
 test('恢复 API 在写入前校验系统初始化页面授权，并用事务删除后重建且同事务记审计', () => {
   const route = readFileSync(join(root, 'src/app/api/settings/backup/import/route.ts'), 'utf8');
   assert.match(route, /requireSystemInitAccess\(\)/);
-  assert.doesNotMatch(route, /bcrypt\.compare|form\.get\('(password|totpCode)'\)/);
+  assert.doesNotMatch(route, /bcrypt\.compare|verifyPassword\(|form\.get\('(password|totpCode)'\)/);
   assert.match(route, /validateFullBackupPayload\(parsed\)/);
   assert.match(route, /backupMatchesCurrentTenant\(payload, currentSetting\)/);
   assert.match(route, /await prisma\.\$transaction\(async \(tx\)/);

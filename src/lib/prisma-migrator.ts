@@ -63,17 +63,16 @@ async function withMigratorClient<T>(operation: (client: Client) => Promise<T>):
 
 export async function createTenantSchemaForRuntime(schemaName: string): Promise<void> {
   if (!TENANT_SCHEMA_RE.test(schemaName)) throw new Error(`拒绝创建不安全的租户 Schema 名称：${schemaName}`);
-  const runtimeRole = quoteIdentifier(runtimeRoleName());
   const schema = quoteIdentifier(schemaName);
   await withMigratorClient(async (client) => {
     await client.query('BEGIN');
     try {
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", ['jh-erp-tenant-lifecycle', schemaName]);
       await client.query(`CREATE SCHEMA ${schema}`);
-      await client.query(`GRANT USAGE ON SCHEMA ${schema} TO ${runtimeRole}`);
-      await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${runtimeRole}`);
-      await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT USAGE, SELECT ON SEQUENCES TO ${runtimeRole}`);
-      await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} GRANT USAGE ON TYPES TO ${runtimeRole}`);
+      await client.query('INSERT INTO jh_erp_prov.provisioned_schemas (schema_name) VALUES ($1) ON CONFLICT (schema_name) DO UPDATE SET created_at = now()', [schemaName]);
+      await client.query(`REVOKE ALL ON SCHEMA ${schema} FROM PUBLIC`);
+      // v2.1.55：只授权给该账套自己的 NOLOGIN 角色（jh_tr_*），运行账号经 SET ROLE 访问；与 provisioner 一致。
+      await ensureTenantRoleWith(client, schemaName);
       await client.query('COMMIT');
       legacyCreatedSchemas.set(schemaName, Date.now());
     } catch (error) {
@@ -81,6 +80,17 @@ export async function createTenantSchemaForRuntime(schemaName: string): Promise<
       throw error;
     }
   });
+}
+
+async function ensureTenantRoleWith(client: Client, schemaName: string): Promise<void> {
+  const result = await client.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [schemaName]);
+  if (result.rows[0]?.role !== `jh_tr_${schemaName.slice('jh_t_'.length)}`) throw new Error('账套数据库角色名称不一致');
+}
+
+/** v2.1.55：建表后再收敛一次账套角色权限（覆盖枚举类型等默认权限之外的对象）。 */
+export async function ensureTenantRoleAsMigrator(schemaName: string): Promise<void> {
+  if (!TENANT_SCHEMA_RE.test(schemaName)) throw new Error(`拒绝处理不安全的租户 Schema 名称：${schemaName}`);
+  await withMigratorClient((client) => ensureTenantRoleWith(client, schemaName));
 }
 
 export async function dropTenantSchemaAsMigrator(schemaName: string): Promise<void> {
@@ -102,6 +112,7 @@ export async function dropTenantSchemaAsMigrator(schemaName: string): Promise<vo
       );
       if (objects.rows[0]?.has_objects) throw new Error('schema 非空，拒绝物理删除；维护清扫会将其归档');
       await client.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schemaName)}`);
+      await client.query('DELETE FROM jh_erp_prov.provisioned_schemas WHERE schema_name = $1', [schemaName]);
       await client.query('COMMIT');
       legacyCreatedSchemas.delete(schemaName);
     } catch (error) {
@@ -151,6 +162,22 @@ export async function archiveTenantSchemaAsMigrator(schemaName: string): Promise
       for (const objectType of ['TABLES', 'SEQUENCES', 'FUNCTIONS', 'TYPES']) {
         await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${a} REVOKE ALL ON ${objectType} FROM PUBLIC, ${runtime}`);
       }
+      // v2.1.55：同时收回账套角色的权限（角色保留，NOLOGIN 且无权限）。
+      const tenantRole = `jh_tr_${schemaName.slice('jh_t_'.length)}`;
+      if ((await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [tenantRole])).rowCount) {
+        const tr = quoteIdentifier(tenantRole);
+        await client.query(`REVOKE ALL ON SCHEMA ${a} FROM ${tr}`);
+        await client.query(`REVOKE ALL ON ALL TABLES IN SCHEMA ${a} FROM ${tr}`);
+        await client.query(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA ${a} FROM ${tr}`);
+        await client.query(`REVOKE ALL ON ALL FUNCTIONS IN SCHEMA ${a} FROM ${tr}`);
+        for (const { typname } of archivedTypes.rows) {
+          await client.query(`REVOKE USAGE ON TYPE ${a}.${quoteIdentifier(typname)} FROM ${tr}`);
+        }
+        for (const objectType of ['TABLES', 'SEQUENCES', 'FUNCTIONS', 'TYPES']) {
+          await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${a} REVOKE ALL ON ${objectType} FROM ${tr}`);
+        }
+      }
+      await client.query('DELETE FROM jh_erp_prov.provisioned_schemas WHERE schema_name = $1', [schemaName]);
       await client.query('INSERT INTO jh_erp_prov.archived_schemas (archive_name, original_schema, tenant_row, reason) VALUES ($1, $2, $3, $4)', [archive, schemaName, t.row, 'tenant-delete']);
       const deleted = await client.query('DELETE FROM public.tenants WHERE id = $1 AND schema_name = $2', [t.row.id, schemaName]);
       if (deleted.rowCount !== 1) throw new Error('tenant registry changed during archive; transaction rolled back');

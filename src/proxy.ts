@@ -3,7 +3,7 @@ import { jwtVerify } from 'jose';
 import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER, sharedProxyBucketWarning } from '@/lib/access-guard';
 import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from '@/lib/jwt-secret-config';
 import { buildContentSecurityPolicy, createCspNonce } from '@/lib/csp-policy';
-import { declaredLengthExceeds, pdfExportMaxBodyBytes } from '@/lib/request-body-limit';
+import { precheckRequestBody } from '@/lib/request-body-limit';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed } from '@/lib/csrf';
 import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimiter, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
@@ -67,6 +67,20 @@ export async function proxy(request: NextRequest) {
     }
     return response;
   };
+
+  // v2.1.54：请求体上限前置检查。Next.js 会在路由读取正文前把请求体（最多 proxyClientMaxBodySize=210MB）缓冲进内存，
+  // 因此必须在这里按路径上限拒绝：Content-Length 超限 → 413；有正文却不声明长度（分块传输）→ 411。
+  // 路由内仍用 readBodyBytesWithLimit / readFormDataWithLimit 流式兜底。PDF 导出沿用 PDF_EXPORT_MAX_BODY_BYTES。
+  const bodyPrecheck = precheckRequestBody(request.method, pathname, request.headers);
+  if (!bodyPrecheck.ok) {
+    const tooLarge = bodyPrecheck.status === 413;
+    const error = pathname === '/api/export/pdf' && tooLarge
+      ? '导出内容过大，请减少单次导出的页数或图片'
+      : tooLarge
+        ? `请求内容超过 ${Math.floor(bodyPrecheck.limitBytes / (1024 * 1024))} MB 上限，已拒绝`
+        : '请求缺少 Content-Length，已拒绝';
+    return withCsp(NextResponse.json({ error }, { status: bodyPrecheck.status, headers: { 'Cache-Control': 'no-store', Connection: 'close' } }));
+  }
 
   // v1.37：来源守卫。经 frpc 终止 TLS 并带共享密钥的请求视为 HTTPS；其余明文 http 仅放行 HTTP_ALLOWED_CIDRS 白名单网段
   const access = evaluateAccess(request.headers, process.env);
@@ -139,12 +153,6 @@ export async function proxy(request: NextRequest) {
     if (!mobileTrusted && !isMutationOriginAllowed({ origin, host, hasSessionCookie })) {
       return withCsp(NextResponse.json({ error: '非法跨站请求已被拦截 (CSRF)：缺少或不匹配的请求来源' }, { status: 403, headers: { 'Cache-Control': 'no-store' } }));
     }
-  }
-
-  // v2.1.25（N1）：PDF 导出接口单独的请求体上限。全站 proxyClientMaxBodySize 为 210MB（IP 库上传需要），
-  // 这里按 Content-Length 在读取正文前快速拒绝；分块传输等未声明长度的请求由路由流式读取时同样限制。
-  if (pathname === '/api/export/pdf' && request.method === 'POST' && declaredLengthExceeds(request.headers, pdfExportMaxBodyBytes())) {
-    return withCsp(NextResponse.json({ error: '导出内容过大，请减少单次导出的页数或图片' }, { status: 413, headers: { 'Cache-Control': 'no-store', Connection: 'close' } }));
   }
 
   // 2. 速率限制：认证/注册/超管初始化接口每 IP 每分钟 20 次（此处为进程内快速拒绝，全局额度在路由里用数据库共享计数）；

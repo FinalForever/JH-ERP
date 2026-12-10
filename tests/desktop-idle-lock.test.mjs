@@ -136,7 +136,7 @@ test('desktop unlock endpoint verifies a tenant account password without creatin
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const route = readFileSync(path.join(root, 'src/app/api/auth/desktop-unlock/route.ts'), 'utf8');
   assert.match(route, /findTenantByAccount\(account\)/);
-  assert.match(route, /user\.isActive\s*\|\|\s*!\(await bcrypt\.compare\(password, user\.passwordHash\)\)/);
+  assert.match(route, /user\.isActive\s*\|\|\s*!\(await verifyPassword\(password, user\.passwordHash\)\)/);
   assert.match(route, /return NextResponse\.json\(\{ verified: true \}\)/);
   assert.doesNotMatch(route, /NextResponse\.cookies|deviceSession\.create|new SignJWT/);
 });

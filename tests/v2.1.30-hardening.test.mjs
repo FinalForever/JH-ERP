@@ -156,7 +156,7 @@ test('v2.1.30 历史权限收敛规则仍通过当前角色版本 6', () => {
   assert.match(read('database/roles/prov-registry.sql'), /CREATE TABLE IF NOT EXISTS jh_erp_prov\.provisioned_schemas/);
   assert.match(sql, /REVOKE ALL ON ALL TABLES IN SCHEMA jh_erp_prov FROM %I/);
   assert.doesNotMatch(sql, /GRANT[^\n]*jh_erp_prov[^\n]*runtime_user/);
-  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 6);
+  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 7);
   assert.match(read('database/roles/prov-registry.sql'), /CREATE TABLE IF NOT EXISTS jh_erp_prov\.schema_create_attempts/);
   assert.match(sql, /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA jh_erp_prov TO %I/);
 });

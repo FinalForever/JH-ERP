@@ -28,7 +28,7 @@ test('个人密码修改沿用 8–64 位、至少字母加数字的密码规则
 test('任一已登录账套用户可修改本人密码，旧密码核验后撤销所有设备会话', () => {
   assert.match(passwordRoute, /requireAuth\(\)/);
   assert.doesNotMatch(passwordRoute, /requireAdmin\(/);
-  assert.match(passwordRoute, /bcrypt\.compare\(parsed\.data\.currentPassword, dbUser\.passwordHash\)/);
+  assert.match(passwordRoute, /verifyPassword\(parsed\.data\.currentPassword, dbUser\.passwordHash\)/);
   assert.match(passwordRoute, /isValidAccountPassword/);
   assert.match(passwordRoute, /confirmPassword/);
   assert.match(passwordRoute, /sessionVersion: \{ increment: 1 \}/);
@@ -41,7 +41,7 @@ test('账套任一用户可管理自己的 TOTP，操作需当前密码；关闭
   assert.match(totpRoute, /requireAuth\(\)/);
   assert.doesNotMatch(totpRoute, /requireAdmin\(/);
   assert.match(totpRoute, /password: z\.string\(\)/);
-  assert.match(totpRoute, /bcrypt\.compare\(parsed\.data\.password, dbUser\.passwordHash\)/);
+  assert.match(totpRoute, /verifyPassword\(parsed\.data\.password, dbUser\.passwordHash\)/);
   assert.match(totpRoute, /verifyTotpCode\(code, secret\)/);
   assert.match(totpRoute, /verifyTotpCode\(code, dbUser\.totpSecret\)/);
   assert.match(totpRoute, /sessionVersion: \{ increment: 1 \}/);

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from '@/lib/password-hash';
 import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prisma';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -103,7 +103,7 @@ export async function PATCH(
     if (!isValidAccountPassword(newPassword)) {
       return NextResponse.json({ error: USER_PASSWORD_POLICY_ERROR }, { status: 400 });
     }
-    const passwordHash = await bcrypt.hash(newPassword, 12);
+    const passwordHash = await hashPassword(newPassword);
     await tp.user.update({
       where: { id: targetUser.id },
       data: { passwordHash, sessionVersion: { increment: 1 } },

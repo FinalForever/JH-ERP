@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_BYTES, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
+import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
 import { isExportSummaryRow } from '@/lib/import-summary-row';
 import { addRangeValidation } from '@/lib/import-helpers';
 import { safeErrorMessage } from '@/lib/api-error';
@@ -13,7 +15,7 @@ import { requirePermission } from '@/lib/permissions';
 import { normalizeUniqueName } from '@/lib/name-identity';
 import { generateDocNo } from '@/lib/sequence';
 
-const MAX_IMPORT_SIZE = 20 * 1024 * 1024;
+const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 
 function cellText(val: ExcelJS.CellValue): string {
   if (val === null || val === undefined) return '';
@@ -102,7 +104,7 @@ export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
 
   try {
-    const formData = await req.formData();
+    const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
     enterTenantSchema(auth.user.tenantSchema || 'public');
     const file = formData.get('file');
     const duplicateMode = String(formData.get('mode') || 'skip'); // 'skip' | 'update'
@@ -121,8 +123,9 @@ export async function POST(req: NextRequest) {
     }
 
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(arrayBuf);
+    await loadGuardedXlsxWorkbook(wb, buffer);
     const ws = wb.getWorksheet('客户数据') || wb.worksheets[0];
+    if (ws) assertWorksheetWithinLimits(ws);
     if (!ws) return NextResponse.json({ error: 'Excel 中未找到有效工作表' }, { status: 400 });
 
     const colCount = Math.min(ws.columnCount || 30, 50);
@@ -357,6 +360,12 @@ export async function POST(req: NextRequest) {
       { status: partial ? 207 : 200 },
     );
   } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
+    }
+    if (err instanceof XlsxLimitError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     return NextResponse.json(
       { error: `导入失败：${safeErrorMessage(err, '客户 Excel 解析失败')}` },
       { status: 400 }

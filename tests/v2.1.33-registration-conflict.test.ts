@@ -170,8 +170,8 @@ test('pure Docker DB and backup commands pass the current role schema version ex
   const dbRun = install.slice(install.indexOf('### 第 3 步：启动 PostgreSQL'), install.indexOf('### 第 4 步：启动内部 provisioner'));
   const backupRun = install.slice(install.indexOf('### 第 6 步：启动每日定时'), install.indexOf('## 六、公网 HTTPS'));
 
-  assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=6/);
-  assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=6/);
+  assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=7/);
+  assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=7/);
   assert.match(dbRun, /docker exec jh-erp-db/);
   assert.match(dbRun, /SELECT schema_version FROM jh_erp_meta\.role_schema_metadata WHERE id = 1/);
   assert.match(dbRun, /actual.*ERP_ROLE_SCHEMA_VERSION/);

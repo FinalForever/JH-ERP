@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+# v2.1.54：备份容器以 UID 1001 运行。维护人员用 docker exec（默认 root）执行本脚本时，先降权为 backup 用户。
+if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id backup >/dev/null 2>&1; then
+  exec su-exec backup:backup "$0" "$@"
+fi
+
+
 # 只修复目标 PGDATABASE 的应用角色/授权；此分支不校验、不读取备份，也不运行 restore。
 if [ "${RESTORE_GRANTS_ONLY:-0}" = "1" ]; then
   : "${PGDATABASE:? [Restore][ERROR] PGDATABASE 未设置；请先指定要修复的数据库。}"

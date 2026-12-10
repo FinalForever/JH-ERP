@@ -147,7 +147,7 @@ export function EmployeeAccountSecurityManager() {
               <button type="button" onClick={closeResetDialog} aria-label="关闭">×</button>
             </div>
             <div className="p-5 space-y-3">
-              <p className="text-slate-600">当前密码不可查看。新密码需为 8–64 位，并至少包含一个英文字母和一个数字。</p>
+              <p className="text-slate-600">当前密码不可查看。新密码需为 8–64 位（不超过 72 字节，中文等字符按 3 字节计），并至少包含一个英文字母和一个数字。</p>
               {error && <p role="alert" className="text-red-600">{error}</p>}
               <label className="block space-y-1">新密码
                 <input required type="password" minLength={8} maxLength={64} autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} className="w-full h-9 px-2 border rounded-sm" />

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
-import { generateInviteCode, getInviteStatus, isValidInviteCodeFormat } from '@/lib/registration-invite';
+import { generateInviteCode, getInviteStatus, isValidInviteCodeFormat, maskInviteCode } from '@/lib/registration-invite';
 
 /**
  * v1.52：注册邀请码管理（仅超级管理员）。每个邀请码可设有效期（截止时间）与可用次数。
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
     entityType: 'RegistrationInvite',
     entityId: invite.id,
     ipAddress: getClientIp(req),
-    summary: `超级管理员新建注册邀请码 ${code}（${invite.maxUses ? `可用 ${invite.maxUses} 次` : '不限次数'}，${expiresAt ? `有效期至 ${expiresAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}` : '永久有效'}）`,
+    summary: `超级管理员新建注册邀请码 ${maskInviteCode(code)}（记录 ${invite.id}，${invite.maxUses ? `可用 ${invite.maxUses} 次` : '不限次数'}，${expiresAt ? `有效期至 ${expiresAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}` : '永久有效'}）`,
   });
   return NextResponse.json({ invite: serialize(invite) }, { status: 201 });
 }
@@ -107,7 +107,7 @@ export async function PATCH(req: NextRequest) {
     entityType: 'RegistrationInvite',
     entityId: id,
     ipAddress: getClientIp(req),
-    summary: `超级管理员修改注册邀请码 ${invite.code}${rest.isActive !== undefined ? (rest.isActive ? '：启用' : '：停用') : ''}`,
+    summary: `超级管理员修改注册邀请码 ${maskInviteCode(invite.code)}（记录 ${invite.id}）${rest.isActive !== undefined ? (rest.isActive ? '：启用' : '：停用') : ''}`,
   });
   return NextResponse.json({ invite: serialize(invite) });
 }
@@ -126,7 +126,7 @@ export async function DELETE(req: NextRequest) {
     entityType: 'RegistrationInvite',
     entityId: id,
     ipAddress: getClientIp(req),
-    summary: `超级管理员删除注册邀请码 ${existing.code}（已使用 ${existing.usedCount} 次）`,
+    summary: `超级管理员删除注册邀请码 ${maskInviteCode(existing.code)}（记录 ${existing.id}，已使用 ${existing.usedCount} 次）`,
   });
   return NextResponse.json({ ok: true });
 }
