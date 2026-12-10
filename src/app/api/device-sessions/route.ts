@@ -9,7 +9,7 @@ export async function GET() {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台超级管理员没有账套设备会话' }, { status: 403 });
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const [settings, sessions] = await Promise.all([
     prisma.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } }),
     prisma.deviceSession.findMany({
@@ -38,7 +38,7 @@ export async function PATCH(req: NextRequest) {
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台超级管理员没有账套设备设置' }, { status: 403 });
   const parsed = limitSchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: '设备上限须为 1 至 100 的整数' }, { status: 400 });
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const saved = await prisma.systemSetting.upsert({
     where: { id: 1 },
     update: { maxPcDevices: parsed.data.pc, maxMobileDevices: parsed.data.mobile },

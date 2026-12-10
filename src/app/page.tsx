@@ -26,7 +26,7 @@ export default async function HomePage() {
     );
   }
 
-  const tenantSchema = session.tenantSchema || 'public';
+  const tenantSchema = session.tenantSchema;
   enterTenantSchema(tenantSchema);
   const tenantDb = getPrismaForSchema(tenantSchema);
   const dbSettings = await tenantDb.systemSetting.upsert({

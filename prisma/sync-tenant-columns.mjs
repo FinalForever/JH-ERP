@@ -2,11 +2,13 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { createPgClient } from './pg-client.mjs';
 import { buildSchemaDatabaseUrl, isTenantSchema } from './tenant-schema-sync-utils.mjs';
+import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from '../src/lib/tenant-login-credentials.mjs';
 
 
 async function main() {
   const baseUrl = process.env.DATABASE_MIGRATOR_URL || process.env.DATABASE_URL;
   if (!baseUrl) throw new Error('DATABASE_MIGRATOR_URL 未设置，无法同步租户 Schema');
+  const tenantDatabaseName = tenantDatabaseNameFromUrl(baseUrl);
   // 只取平台注册表中的租户，不能按 information_schema 模糊匹配无关 Schema。
   const client = createPgClient({ useMigrator: true });
   await client.connect();
@@ -42,15 +44,15 @@ async function main() {
     );
   }
 
-  // v2.1.55：同步后为每个账套补齐/收敛数据库账套角色（jh_tr_*）。db 容器升级到角色版本 7 时已统一建好；
-  // 这里在 provisioner 每次启动时再执行一次，覆盖新版本新增的表、类型等对象。函数由 db 端以 bootstrap 身份安装。
+  // v2.1.56：同步后为每个租户 LOGIN 角色补齐/收敛当前密码与对象权限，覆盖新增表、类型及密钥轮换。
   if (schemaNames.length) {
     const roleClient = createPgClient({ useMigrator: true });
     await roleClient.connect();
     try {
       for (const schemaName of schemaNames) {
-        const r = await roleClient.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [schemaName]);
-        if (r.rows[0]?.role !== `jh_tr_${schemaName.slice('jh_t_'.length)}`) throw new Error(`账套角色名称不一致：${schemaName}`);
+        const { password } = tenantLoginCredentials(schemaName, undefined, tenantDatabaseName);
+        const r = await roleClient.query('SELECT jh_erp_meta.ensure_tenant_role($1, $2) AS role', [schemaName, password]);
+        if (r.rows[0]?.role !== tenantRoleName(schemaName, tenantDatabaseName)) throw new Error(`账套角色名称不一致：${schemaName}`);
       }
     } finally {
       await roleClient.end();

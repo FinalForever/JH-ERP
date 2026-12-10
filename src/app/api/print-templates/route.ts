@@ -10,7 +10,7 @@ import { getBuiltinDefaultTemplates, getBuiltinThirdTemplates, exactPaperHeightM
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const docType = req.nextUrl.searchParams.get('docType') as PrintDocType | null;
   const badEnum = invalidEnumQuery(req.nextUrl.searchParams, { docType: PrintDocType });
@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
 
   // 老账套按 (单据类型, 纸型) 补缺；已有任意模板/自定义三等分模板均保留，不重置默认选择。
   // 2.1.28p：补缺放进事务并按账套加 advisory lock，避免多个并发 GET（多标签页/多设备同时打开）重复插入。
-  const lockKey = `jh-erp:print-template-seed:${auth.user.tenantSchema || 'public'}`;
+  const lockKey = `jh-erp:print-template-seed:${auth.user.tenantSchema}`;
   await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))::text AS locked`;
     const existingTemplates = await tx.printTemplate.findMany({ select: { docType: true, paperType: true } });
@@ -87,11 +87,11 @@ const createTemplateSchema = z.object({
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   try {
     const body = await req.json();
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     const parsed = createTemplateSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || '模板参数错误' }, { status: 400 });

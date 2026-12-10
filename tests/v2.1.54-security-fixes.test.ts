@@ -63,7 +63,8 @@ test('v2.1.54 源码中不再直接调用 bcrypt.compare / bcrypt.hash（统一�
 
 test('v2.1.54 敏感操作二次验证接口都接入独立失败锁定', () => {
   assert.equal(tenantCredentialSubject({ tenantSchema: 'jh_t_a_123456', userId: 'u1' }), 'reauth:jh_t_a_123456:u1');
-  assert.equal(tenantCredentialSubject({ userId: 'u1' }), 'reauth:public:u1');
+  assert.equal(tenantCredentialSubject({ tenantSchema: 'public', userId: 'u1' }), 'reauth:public:u1');
+  assert.throws(() => tenantCredentialSubject({ tenantSchema: undefined as unknown as string, userId: 'u1' }), /缺少合法账套上下文/);
   assert.equal(superAdminCredentialSubject('Root'), 'superadmin:root');
   for (const file of [
     'src/app/api/auth/reauth/route.ts',

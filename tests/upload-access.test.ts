@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { isRecentUploadOwner, saveValidatedUpload } from '../src/lib/upload';
+import { isRecentUploadOwner, readUploadedFile, saveValidatedUpload } from '../src/lib/upload';
 
 test('upload preview access is limited to the uploader, tenant and active session window', async () => {
   const previousUploadDir = process.env.UPLOAD_DIR;
@@ -29,4 +29,12 @@ test('upload preview access is limited to the uploader, tenant and active sessio
     else process.env.UPLOAD_DIR = previousUploadDir;
     await rm(uploadDir, { recursive: true, force: true });
   }
+});
+
+test('upload helpers reject missing or invalid schema instead of falling back to public', async () => {
+  const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const missingSchema = undefined as unknown as string;
+  await assert.rejects(saveValidatedUpload(jpegHeader, missingSchema), /缺失或非法的上传账套 schema/);
+  await assert.rejects(readUploadedFile('missing.jpg', missingSchema), /缺失或非法的上传账套 schema/);
+  await assert.rejects(isRecentUploadOwner('missing.jpg', 'public;drop', 'user-1'), /缺失或非法的上传账套 schema/);
 });

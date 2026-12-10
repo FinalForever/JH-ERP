@@ -10,8 +10,11 @@ import { checkLoginLockout, clearLoginFailures, LOCK_MINUTES, LOCK_THRESHOLD, LO
  * - 密码错误与动态口令错误都计入；不记录任何明文凭据；
  * - 与登录用的 user:<用户名> 计数分开（键带 reauth: 前缀），偷到会话的人猜不中密码只会锁住敏感操作，不会把真正的用户锁在登录页外。
  */
-export function tenantCredentialSubject(user: { tenantSchema?: string | null; userId: string }): string {
-  return `reauth:${user.tenantSchema || 'public'}:${user.userId}`;
+export function tenantCredentialSubject(user: { tenantSchema: string; userId: string }): string {
+  if (typeof user.tenantSchema !== 'string' || !/^(public|jh_t_[a-z0-9_]{3,40})$/.test(user.tenantSchema)) {
+    throw new Error('JH-ERP: 重新验证缺少合法账套上下文');
+  }
+  return `reauth:${user.tenantSchema}:${user.userId}`;
 }
 
 /** 与 src/lib/superadmin-reauth.ts 共用同一计数（超管危险操作二次验证）。 */

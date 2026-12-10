@@ -215,7 +215,7 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'sales.pdf');
   if (permissionError0) return permissionError0;
-  const tenantSchema = auth.user.tenantSchema || 'public';
+  const tenantSchema = auth.user.tenantSchema;
   enterTenantSchema(tenantSchema);
 
   // v2.1.25（N1）：本接口单独限制请求体（默认 5MB，可用 PDF_EXPORT_MAX_BODY_BYTES 调整），超限立即 413

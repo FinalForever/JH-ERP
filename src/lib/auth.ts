@@ -57,7 +57,7 @@ export interface SessionUser {
   roleLabel?: string | null;
   permissions?: Record<string, boolean> | null;
   tenantId?: string;
-  tenantSchema?: string;
+  tenantSchema: string;
   isSuperAdmin?: boolean;
   sessionVersion?: number;
   deviceSessionId?: string;
@@ -132,10 +132,10 @@ export async function verifySessionToken(token: string): Promise<SessionUser | n
       (payload.role === 'ADMIN' || payload.role === 'STAFF')
     ) {
       const hasTenantSchema = Object.prototype.hasOwnProperty.call(payload, 'tenantSchema');
-      if (hasTenantSchema && (typeof payload.tenantSchema !== 'string' || !isValidTenantSchema(payload.tenantSchema))) {
+      if (!hasTenantSchema || typeof payload.tenantSchema !== 'string' || !isValidTenantSchema(payload.tenantSchema)) {
         return null;
       }
-      const schema = hasTenantSchema ? payload.tenantSchema as string : 'public';
+      const schema = payload.tenantSchema;
       return {
         userId: payload.userId,
         username: payload.username,
@@ -247,7 +247,7 @@ export async function verifyElevatedAccess(session: SessionUser): Promise<boolea
     return (
       payload.elevated === true &&
       payload.userId === session.userId &&
-      payload.tenantSchema === (session.tenantSchema || 'public') && payload.sessionVersion === (session.sessionVersion ?? 0)
+      payload.tenantSchema === (session.tenantSchema) && payload.sessionVersion === (session.sessionVersion ?? 0)
     );
   } catch {
     return false;
@@ -258,7 +258,7 @@ export async function signSystemInitToken(session: SessionUser): Promise<string>
   return signSystemInitAccessToken(
     {
       userId: session.userId,
-      tenantSchema: session.tenantSchema || 'public',
+      tenantSchema: session.tenantSchema,
       role: session.role,
       isSuperAdmin: session.isSuperAdmin,
       sessionVersion: session.sessionVersion,
@@ -272,7 +272,7 @@ export async function verifySystemInitToken(token: string, session: SessionUser)
     token,
     {
       userId: session.userId,
-      tenantSchema: session.tenantSchema || 'public',
+      tenantSchema: session.tenantSchema,
       role: session.role,
       isSuperAdmin: session.isSuperAdmin,
       sessionVersion: session.sessionVersion,
@@ -309,7 +309,7 @@ export async function renewSystemInitAccessCookie(response: NextResponse, sessio
     !current ||
     current.error ||
     current.user.userId !== session.userId ||
-    (current.user.tenantSchema || 'public') !== (session.tenantSchema || 'public') ||
+    (current.user.tenantSchema) !== (session.tenantSchema) ||
     current.user.isSuperAdmin
   ) {
     await clearSystemInitCookie(response);
@@ -395,10 +395,9 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     };
   }
 
-  // v2.1.55：令牌里带了账套 schema 但格式非法时直接视为未登录（fail-closed），不再回退到 public（主账套），
-  // 避免把其他账套的用户 ID 映射到主账套同 ID 的用户上。未携带 schema 的旧令牌仍按主账套处理。
-  if (parsed.tenantSchema && !isValidTenantSchema(parsed.tenantSchema)) return null;
-  const tenantSchema = parsed.tenantSchema || 'public';
+  // 缺失或非法账套 schema 的会话一律拒绝，绝不回退到 public（主账套）。
+  if (!isValidTenantSchema(parsed.tenantSchema)) return null;
+  const tenantSchema = parsed.tenantSchema;
 
   if (tenantSchema !== 'public') {
     const tenant = await publicPrisma.tenant.findUnique({

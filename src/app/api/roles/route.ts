@@ -45,7 +45,7 @@ async function ensurePresetRoles() {
 export async function GET() {
   const auth = await requireElevatedAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   await ensurePresetRoles();
 
@@ -79,12 +79,12 @@ const createRoleSchema = z.object({
 export async function POST(req: NextRequest) {
   const auth = await requireElevatedAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   await ensurePresetRoles();
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = createRoleSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
@@ -124,7 +124,7 @@ export async function POST(req: NextRequest) {
     throw err;
   }
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `新增角色「${created.name}」`, operator: auth.user.name,
   });
   return NextResponse.json({ role: created }, { status: 201 });
@@ -141,10 +141,10 @@ const updateRoleSchema = z.object({
 export async function PATCH(req: NextRequest) {
   const auth = await requireElevatedAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateRoleSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
@@ -206,7 +206,7 @@ export async function PATCH(req: NextRequest) {
     throw err;
   }
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `更新角色「${updated.name}」的权限配置`, operator: auth.user.name,
   });
   return NextResponse.json({ role: updated });
@@ -215,7 +215,7 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const auth = await requireElevatedAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const id = (req.nextUrl.searchParams.get('id') || '').trim();
   if (!id) {
@@ -242,7 +242,7 @@ export async function DELETE(req: NextRequest) {
     summary: `删除自定义角色「${target.name}」`,
   });
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `删除自定义角色「${target.name}」`, operator: auth.user.name,
   });
   return NextResponse.json({ ok: true });

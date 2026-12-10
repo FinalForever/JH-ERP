@@ -14,7 +14,12 @@ export function getFallbackUploadDir(): string {
   return path.join(os.tmpdir(), 'jh-erp-uploads');
 }
 
-function safeSchema(schema?: string): string { return schema && /^[a-zA-Z0-9_]+$/.test(schema) ? schema : 'public'; }
+function safeSchema(schema: string): string {
+  if (typeof schema !== 'string' || !/^(public|jh_t_[a-z0-9_]{3,40})$/.test(schema)) {
+    throw new Error('JH-ERP: 拒绝使用缺失或非法的上传账套 schema');
+  }
+  return schema;
+}
 const UPLOAD_PREVIEW_TTL_MS = 12 * 60 * 60 * 1000;
 
 export async function isRecentUploadOwner(filename: string, schema: string, userId: string): Promise<boolean> {
@@ -36,7 +41,7 @@ export async function isRecentUploadOwner(filename: string, schema: string, user
   return false;
 }
 
-export async function readUploadedFile(filename: string, schema = 'public'): Promise<Buffer> {
+export async function readUploadedFile(filename: string, schema: string): Promise<Buffer> {
   const tenant = safeSchema(schema);
   const candidates = [path.join(getUploadDir(), tenant, filename), path.join(getFallbackUploadDir(), tenant, filename), ...(tenant === 'public' ? [path.join(getUploadDir(), filename), path.join(getFallbackUploadDir(), filename)] : [])];
   for (const p of candidates) {
@@ -107,7 +112,7 @@ export function detectMagicBytes(buffer: Buffer): DetectedFileType | null {
   return null;
 }
 
-export async function saveValidatedUpload(buffer: Buffer, schema = 'public', uploadedBy?: string): Promise<{
+export async function saveValidatedUpload(buffer: Buffer, schema: string, uploadedBy?: string): Promise<{
   filename: string;
   url: string;
   mime: string;

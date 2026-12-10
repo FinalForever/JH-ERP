@@ -11,7 +11,7 @@ import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/passwo
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const onlyOptions = req.nextUrl.searchParams.get('options') === '1';
   if (onlyOptions) {
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
 
   const elevated = await requireElevatedAdmin();
   if (elevated.error) return elevated.error;
-  enterTenantSchema(elevated.user.tenantSchema || 'public');
+  enterTenantSchema(elevated.user.tenantSchema);
 
   const users = await prisma.user.findMany({
     select: {
@@ -60,10 +60,10 @@ export async function POST(req: NextRequest) {
   // 用户创建及管理员角色分配都必须先通过管理员二次验证。
   const auth = await requireElevatedAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = createUserSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
@@ -113,7 +113,7 @@ export async function POST(req: NextRequest) {
     summary: `新增子用户 ${created.username} (${created.name})，角色: ${created.roleLabel || created.role}`,
   });
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `新增子用户 ${created.username}`, operator: auth.user.name,
   });
   return NextResponse.json({ user: created }, { status: 201 });
@@ -134,10 +134,10 @@ const updateUserSchema = z.object({
 export async function PATCH(req: NextRequest) {
   const auth = await requireElevatedAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateUserSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
@@ -247,7 +247,7 @@ export async function PATCH(req: NextRequest) {
     summary: `修改用户 ${updated.username} (启用=${updated.isActive}, 角色=${updated.roleLabel || updated.role}${newPassword ? ', 已重置密码' : ''})`,
   });
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `修改用户 ${updated.username}${newPassword ? '并重置密码' : ''}`, operator: auth.user.name,
   });
   return NextResponse.json({ user: updated });
@@ -256,7 +256,7 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const auth = await requireElevatedAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const id = (req.nextUrl.searchParams.get('id') || '').trim();
   if (!id) {
@@ -286,7 +286,7 @@ export async function DELETE(req: NextRequest) {
     summary: `删除用户账号 ${target.username} (${target.name})`,
   });
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'user_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `删除用户账号 ${target.username}`, operator: auth.user.name,
   });
   return NextResponse.json({ ok: true });

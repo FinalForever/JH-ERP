@@ -88,6 +88,8 @@ export async function POST(req: NextRequest) {
 
     // ==================== 分支 A：独立平台超级管理员登录 ====================
     if (loginType === 'superadmin') {
+      // 平台操作显式绑定 public；不要依赖 Prisma 代理的隐式默认上下文。
+      enterTenantSchema('public');
       await ensurePlatformBootstrap();
       const saCount = await publicPrisma.platformAdmin.count();
       if (saCount === 0) {

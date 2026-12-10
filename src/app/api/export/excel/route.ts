@@ -147,7 +147,7 @@ async function cleanupOldExports(dir: string) {
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
 

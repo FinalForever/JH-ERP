@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'products.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
   let cachedIds: string[] | null = null;
   if (keyword || hasStructuredFilters) {
     const matched = limitIds(
-      await searchProductsByFilters(auth.user.tenantSchema || 'public', keyword, structuredFilters),
+      await searchProductsByFilters(auth.user.tenantSchema, keyword, structuredFilters),
       20000,
     );
     if (matched.truncated) {
@@ -88,7 +88,7 @@ export async function GET(req: NextRequest) {
   if (cachedSort) {
     const idRows = await prisma.product.findMany({ where, select: { id: true }, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }] });
     total = idRows.length;
-    const pageIds = await pageIdsBySortKey('product', auth.user.tenantSchema || 'public', idRows.map((r) => r.id), sortBy, sortDirection, skip, take);
+    const pageIds = await pageIdsBySortKey('product', auth.user.tenantSchema, idRows.map((r) => r.id), sortBy, sortDirection, skip, take);
     const pageRows = pageIds.length ? await prisma.product.findMany({ where: { id: { in: pageIds } }, include }) : [];
     const byId = new Map(pageRows.map((r) => [r.id, r]));
     items = pageIds.map((id) => byId.get(id)).filter((r) => r !== undefined);
@@ -206,10 +206,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'products.create');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = createProductSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '商品参数错误' }, { status: 400 });
@@ -264,7 +264,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '商品内存在相同的名称、规格、型号和品牌，不能重复建立' }, { status: 409 });
   }
   const sameNameProducts = await prisma.product.findMany({
-    where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema || 'public', d.name) } },
+    where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema, d.name) } },
     select: { id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, variants: { select: { specName: true, skuCode: true } } },
   });
   const existingIdentityKeys = new Set(sameNameProducts.flatMap(productIdentityKeys));
@@ -282,7 +282,7 @@ export async function POST(req: NextRequest) {
     const identityLockName = 'jh-erp:product-identity-unique';
     await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
     const concurrentSameName = await tx.product.findMany({
-      where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema || 'public', d.name, tx) } },
+      where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema, d.name, tx) } },
       select: { id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, variants: { select: { specName: true, skuCode: true } } },
     });
     const concurrentKeys = new Set(concurrentSameName.flatMap(productIdentityKeys));

@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   if (auth.user.isSuperAdmin) {
     return NextResponse.json({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 });
   }
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const [authorized, adminUser] = await Promise.all([
     verifySystemInitAccess(auth.user),
@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
   if (auth.user.isSuperAdmin) {
     return NextResponse.json({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 });
   }
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json().catch(() => ({}));
   const password = typeof body?.password === 'string' ? body.password : '';

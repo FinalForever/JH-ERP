@@ -32,7 +32,7 @@ test('logout revokes the current tenant device session or only the current platf
   assert.match(logout, /deviceSession\.updateMany\([\s\S]*?id: user\.deviceSessionId[\s\S]*?revokedAt: new Date\(\)/);
   assert.match(logout, /responseWithClearedCookies/);
   assert.match(logout, /await clearSessionCookie\(response\)/);
-  assert.match(logout, /getPrismaForSchema\(user\.tenantSchema \|\| 'public'\)\.auditLog\.create/);
+  assert.match(logout, /getPrismaForSchema\(user\.tenantSchema\)\.auditLog\.create/);
   assert.match(logout, /userId: user\.isSuperAdmin \? null : user\.userId/);
   assert.match(logout, /Cache-Control': 'no-store'/);
   assert.match(logout, /审计存储故障不能阻止/);

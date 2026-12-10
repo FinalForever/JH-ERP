@@ -32,10 +32,10 @@ const singleTemplateSchema = z.object({
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json().catch(() => null);
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   if (!body || typeof body !== 'object') {
     return NextResponse.json({ error: '无效的 JSON 文件内容' }, { status: 400 });
   }

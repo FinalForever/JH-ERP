@@ -37,10 +37,10 @@ test('v2.1.35 provisioner quota uses a persistent rolling-hour ledger and a cros
   assert.match(read('database/roles/prov-registry.sql'), /CREATE TABLE IF NOT EXISTS jh_erp_prov\.schema_create_attempts/);
 });
 
-test('v2.1.35 role version 6 is consistent and quota registry stays migrator-only', () => {
-  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 7);
+test('v2.1.35 role version 8 is consistent and quota registry stays migrator-only', () => {
+  assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 8);
   const composeVersions = [...read('docker-compose.yml').matchAll(/ERP_ROLE_SCHEMA_VERSION:\s*"(\d+)"/g)].map((match) => match[1]);
-  assert.deepEqual(composeVersions, ['7', '7']);
+  assert.deepEqual(composeVersions, ['8', '8']);
   const roles = read('database/roles/application-roles.sql');
   assert.match(roles, /REVOKE ALL ON ALL TABLES IN SCHEMA jh_erp_prov FROM %I/);
   assert.match(roles, /GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA jh_erp_prov TO %I/);

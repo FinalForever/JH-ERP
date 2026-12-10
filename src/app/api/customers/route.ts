@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'customers.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const loadAll = sp.get('all') === '1';
@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
   const where: Prisma.CustomerWhereInput = { isActive: true };
   if (q) {
     // v1.36：客户名称/拼音/电话/联系人均为密文，改为在内存已解密索引中匹配 ID（无电话权限的员工不能按电话/联系人反查）
-    const matched = limitIds(await searchCustomers(auth.user.tenantSchema || 'public', q, {
+    const matched = limitIds(await searchCustomers(auth.user.tenantSchema, q, {
       activeOnly: true,
       fields: canViewCustomerPhone ? ['name', 'pinyin', 'phone', 'contact'] : ['name', 'pinyin'],
     }));
@@ -128,7 +128,7 @@ export async function GET(req: NextRequest) {
   }
 
   // v1.37：按明文列（额度/欠款/更新时间）排序走 SQL；按加密列排序只取 ID，用内存已解密排序键排好本页后再取整行
-  const schemaName = auth.user.tenantSchema || 'public';
+  const schemaName = auth.user.tenantSchema;
   const pageSkip = loadAll ? 0 : skip;
   const pageTake = loadAll ? 5000 : take;
   const cachedSort = sortBy && (CUSTOMER_CACHED_SORT_FIELDS as readonly string[]).includes(sortBy);
@@ -185,10 +185,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'customers.create');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = createCustomerSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '客户参数错误' }, { status: 400 });
@@ -204,7 +204,7 @@ export async function POST(req: NextRequest) {
       const lockName = 'jh-erp:customer-name-unique';
       await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
       // v1.36：名称为密文，改用内存已解密索引（加锁后刷新，能看到已提交的并发新建）
-      const existingNames = await listCustomerNames(auth.user.tenantSchema || 'public', tx);
+      const existingNames = await listCustomerNames(auth.user.tenantSchema, tx);
       if (hasNameConflict(d.name, existingNames)) throw new Error('CUSTOMER_NAME_DUPLICATE');
 
       const created = await tx.customer.create({

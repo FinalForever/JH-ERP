@@ -69,11 +69,12 @@ COPY --from=builder /app/scripts/schema-provisioner.mjs ./scripts/schema-provisi
 COPY --from=builder /app/scripts/schema-provisioner-errors.mjs ./scripts/schema-provisioner-errors.mjs
 COPY --from=builder /app/scripts/archive-maint.mjs ./scripts/archive-maint.mjs
 COPY --from=builder /app/src/lib/role-schema-version.json ./src/lib/role-schema-version.json
+COPY --from=builder /app/src/lib/tenant-login-credentials.mjs ./src/lib/tenant-login-credentials.mjs
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 # Keep application code immutable to UID 1001; only Next's cache and persistent state directories are writable.
 # v2.1.25：显式设定运行期脚本的权限，不依赖源码包解压后的文件模式（0600 的文件 UID 1001 读不到）。
 RUN chmod 755 ./docker-entrypoint.sh && \
-    chmod 644 ./package.json ./peer-stamp.cjs ./request-body-guard.cjs ./check-jwt-secret.mjs ./scripts/check-role-schema.mjs ./scripts/schema-provisioner.mjs ./scripts/schema-provisioner-errors.mjs ./scripts/archive-maint.mjs ./src/lib/role-schema-version.json ./src/lib/pdf-html-sanitizer.mjs ./src/lib/pdf-sanitize-worker.mjs \
+    chmod 644 ./package.json ./peer-stamp.cjs ./request-body-guard.cjs ./check-jwt-secret.mjs ./scripts/check-role-schema.mjs ./scripts/schema-provisioner.mjs ./scripts/schema-provisioner-errors.mjs ./scripts/archive-maint.mjs ./src/lib/role-schema-version.json ./src/lib/tenant-login-credentials.mjs ./src/lib/pdf-html-sanitizer.mjs ./src/lib/pdf-sanitize-worker.mjs \
       ./prisma/schema.prisma ./prisma/*.mjs ./prisma.config.ts && \
     chmod 755 ./src ./src/lib ./prisma && \
     mkdir -p /app/.next/cache /app/uploads /app/tenant-backups && \

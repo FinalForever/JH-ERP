@@ -152,10 +152,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'finance.view');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const order = await prisma.fundFlow.findUnique({
     where: { id },
     include: {
@@ -212,12 +212,12 @@ const updateOrderSchema = z.object({
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateOrderSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '单据参数错误' }, { status: 400 });
@@ -465,12 +465,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const existingFlow = await prisma.fundFlow.findUnique({ where: { id }, select: { flowType: true } });
   const permissionError = requirePermission(auth.user, existingFlow?.flowType === FundFlowType.SUPPLIER_PAYMENT ? 'finance.pay' : 'finance.collect');
   if (permissionError) return permissionError;

@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
   const parsed = schema.safeParse(body);
   if (!parsed.success) return json({ error: parsed.error.issues[0]?.message || '凭据格式无效' }, 400);
 
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const user = await prisma.user.findUnique({
     where: { id: auth.user.userId },
     select: { id: true, isActive: true, passwordHash: true, totpEnabled: true, totpSecret: true },

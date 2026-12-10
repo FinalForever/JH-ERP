@@ -17,6 +17,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { isTemporaryDatabaseUnavailable } from './schema-provisioner-errors.mjs';
+import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from '../src/lib/tenant-login-credentials.mjs';
 
 const require = createRequire(import.meta.url);
 const { Client } = require('pg');
@@ -39,9 +40,12 @@ function fail(msg) {
 const migratorRaw = process.env.DATABASE_MIGRATOR_URL || '';
 const runtimeRole = (process.env.ERP_RUNTIME_USER || '').trim();
 const jwtSecret = process.env.JWT_SECRET || '';
+const tenantLoginSecret = process.env.ERP_TENANT_LOGIN_SECRET || '';
 if (!migratorRaw) fail('DATABASE_MIGRATOR_URL 未设置');
+const tenantDatabaseName = tenantDatabaseNameFromUrl(migratorRaw);
 if (!runtimeRole) fail('ERP_RUNTIME_USER 未设置');
 if (jwtSecret.length < 32) fail('JWT_SECRET 未设置或过短');
+if (!/^[a-fA-F0-9]{64}$/.test(tenantLoginSecret)) fail('ERP_TENANT_LOGIN_SECRET 必须是 64 位十六进制随机密钥');
 // 令牌只用于挡住“非 app 的其他容器/网络来源”；它不是抵御 app 被攻陷的边界（见文件头）。
 const expectedToken = Buffer.from(crypto.createHmac('sha256', jwtSecret).update('jh-erp-schema-provisioner-v1').digest('hex'));
 
@@ -123,13 +127,17 @@ async function revokeSchemaTypeUsage(c, schemaName, roleName) {
   }
 }
 
-// v2.1.55：账套 schema 只授权给该账套自己的 NOLOGIN 角色（jh_tr_*）；运行账号对账套 schema 没有任何直接权限，
-// 只能 SET ROLE 到账套角色。角色由 db 启动时安装的 SECURITY DEFINER 函数 jh_erp_meta.ensure_tenant_role() 创建/收敛，
+// v2.1.56：账套 schema 只授权给该账套自己的 LOGIN 角色（jh_tr_*）；运行账号不是任何账套角色的成员。
+// 角色由 db 启动时安装的 SECURITY DEFINER 函数 jh_erp_meta.ensure_tenant_role() 创建/收敛，
 // 迁移账号只有该函数的 EXECUTE 权限（没有 CREATEROLE）。
-const tenantRoleOf = (schemaName) => `jh_tr_${schemaName.slice('jh_t_'.length)}`;
+const tenantRoleOf = (schemaName) => tenantRoleName(schemaName, tenantDatabaseName);
 async function ensureTenantRole(c, schemaName) {
-  const r = await c.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [schemaName]);
+  const { password } = tenantLoginCredentials(schemaName, tenantLoginSecret, tenantDatabaseName);
+  const r = await c.query('SELECT jh_erp_meta.ensure_tenant_role($1, $2) AS role', [schemaName, password]);
   if (r.rows[0]?.role !== tenantRoleOf(schemaName)) throw new Error('tenant role name mismatch');
+}
+async function disableTenantRole(c, schemaName) {
+  await c.query('SELECT jh_erp_meta.disable_tenant_role($1)', [schemaName]);
 }
 
 async function provision(schemaName) {
@@ -144,7 +152,7 @@ async function provision(schemaName) {
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} REVOKE ALL ON SEQUENCES FROM PUBLIC`);
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} REVOKE ALL ON FUNCTIONS FROM PUBLIC`);
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${schema} REVOKE ALL ON TYPES FROM PUBLIC`);
-    // 同一事务内建账套角色、授予运行账号 SET 成员资格，并为迁移账号后续建的表设置默认权限（只给账套角色）。
+    // 同一事务内建账套 LOGIN 角色并为迁移账号后续建的表设置默认权限（只给账套角色）。
     await ensureTenantRole(c, schemaName);
   }));
   createdByMe.set(schemaName, Date.now());
@@ -180,6 +188,7 @@ async function rollback(schemaName) {
       [schemaName],
     );
     if (objects.rows[0]?.has_objects) throw new HttpError(409, 'schema is not empty; refusing physical deletion, it will be archived by the maintenance sweep');
+    await disableTenantRole(c, schemaName);
     await c.query(`DROP SCHEMA ${qi(schemaName)}`);
     await c.query('DELETE FROM jh_erp_prov.provisioned_schemas WHERE schema_name = $1', [schemaName]);
     createdByMe.delete(schemaName);
@@ -190,6 +199,7 @@ async function rollback(schemaName) {
 async function archiveWith(c, schemaName, reason, row) {
   const base = schemaName.slice('jh_t_'.length);
   const archive = `jh_d_${base}_${Math.floor(Date.now() / 1000)}`;
+  await disableTenantRole(c, schemaName);
   await c.query(`ALTER SCHEMA ${qi(schemaName)} RENAME TO ${qi(archive)}`);
   await c.query(`REVOKE ALL ON SCHEMA ${qi(archive)} FROM ${qi(runtimeRole)}`);
   await c.query(`REVOKE ALL ON SCHEMA ${qi(archive)} FROM PUBLIC`);
@@ -200,7 +210,7 @@ async function archiveWith(c, schemaName, reason, row) {
   for (const objectType of ['TABLES', 'SEQUENCES', 'FUNCTIONS', 'TYPES']) {
     await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(archive)} REVOKE ALL ON ${objectType} FROM PUBLIC, ${qi(runtimeRole)}`);
   }
-  // v2.1.55：归档后账套角色也不再能访问（角色本身保留：NOLOGIN、无任何权限；恢复归档时会被重新授权）。
+  // v2.1.56：归档后立即禁用租户 LOGIN 角色，并收回旧 schema 权限；恢复时再用当前密钥启用。
   const tenantRole = tenantRoleOf(schemaName);
   if ((await c.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [tenantRole])).rowCount) {
     await c.query(`REVOKE ALL ON SCHEMA ${qi(archive)} FROM ${qi(tenantRole)}`);

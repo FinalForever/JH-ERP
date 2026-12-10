@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
       if (user.isSuperAdmin) {
         await revokePlatformAdminSession(user, token);
       } else if (user.deviceSessionId) {
-        await getPrismaForSchema(user.tenantSchema || 'public').deviceSession.updateMany({
+        await getPrismaForSchema(user.tenantSchema).deviceSession.updateMany({
           where: { id: user.deviceSessionId, userId: user.userId, revokedAt: null },
           data: { revokedAt: new Date() },
         });
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      await getPrismaForSchema(user.tenantSchema || 'public').auditLog.create({
+      await getPrismaForSchema(user.tenantSchema).auditLog.create({
         data: {
         // 平台超管 ID 不属于账套 users 表；保留用户名与摘要，但不写入账套 User 外键。
           userId: user.isSuperAdmin ? null : user.userId,

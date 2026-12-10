@@ -17,10 +17,10 @@ export async function GET(
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'customers.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const customer = await prisma.customer.findUnique({
     where: { id },
   });
@@ -65,13 +65,13 @@ export async function PATCH(
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'customers.edit');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   try {
     const body = await req.json();
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     // v2.1.25（N11）：布尔开关等字段做类型校验，错误类型返回 400，不再静默忽略
     const validation = validateCustomerPatchBody(body);
     if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
@@ -190,10 +190,10 @@ export async function DELETE(
   if (auth.error) return auth.error;
   const permissionError2 = requirePermission(auth.user, 'customers.delete');
   if (permissionError2) return permissionError2;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const existing = await prisma.customer.findUnique({ where: { id } });
   if (!existing) {
     return NextResponse.json({ error: '客户不存在' }, { status: 404 });

@@ -20,14 +20,14 @@ export async function POST(req: NextRequest) {
   const auth = await requireSystemInitAccess();
   if (auth.error) return auth.error;
   try {
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   if (auth.user.isSuperAdmin) {
     return NextResponse.json({ error: '超级管理员控制台不支持业务账套初始化，请登录对应业务主账号操作' }, { status: 403 });
   }
 
   const body = await req.json().catch(() => ({}));
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   // 默认重置打印模板与系统设置（仅当显式传入 keepPrintTemplates === true 时才保留自定义打印模板）
   const keepPrintTemplates = body.keepPrintTemplates === true;
 
@@ -151,7 +151,7 @@ export async function POST(req: NextRequest) {
     })
     .catch(() => {});
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'settings_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'settings_changed', {
     detail: '已完成系统初始化并恢复默认配置', operator: auth.user.name,
   });
   return renewSystemInitAccessCookie(NextResponse.json({

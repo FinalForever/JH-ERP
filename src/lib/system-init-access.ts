@@ -5,6 +5,7 @@ export const SYSTEM_INIT_COOKIE_NAME = 'erp_system_init';
 export const SYSTEM_INIT_COOKIE_PATH = '/api/settings';
 export const SYSTEM_INIT_ACCESS_SCOPE = 'system-init';
 export const SYSTEM_INIT_ACCESS_TTL = '60s';
+const VALID_TENANT_SCHEMA = /^(public|jh_t_[a-z0-9_]{3,40})$/;
 
 export function buildSystemInitAccessAuditSummary(hasTotp: boolean): string {
   return `管理员通过密码${hasTotp ? '与 2FA ' : ''}验证，解锁系统初始化与全量备份区（闲置 1 分钟后需重新验证，活跃操作期间自动续期）`;
@@ -12,7 +13,7 @@ export function buildSystemInitAccessAuditSummary(hasTotp: boolean): string {
 
 export interface SystemInitPrincipal {
   userId: string;
-  tenantSchema?: string;
+  tenantSchema: string;
   role: string;
   isSuperAdmin?: boolean;
   sessionVersion?: number;
@@ -52,9 +53,12 @@ export async function signSystemInitAccessToken(
   principal: SystemInitPrincipal,
   secret: Uint8Array,
 ): Promise<string> {
+  if (typeof principal.tenantSchema !== 'string' || !VALID_TENANT_SCHEMA.test(principal.tenantSchema)) {
+    throw new Error('JH-ERP: 系统初始化授权缺少合法账套上下文');
+  }
   return new SignJWT({
     userId: principal.userId,
-    tenantSchema: principal.tenantSchema || 'public',
+    tenantSchema: principal.tenantSchema,
     sessionVersion: principal.sessionVersion ?? 0,
     scope: SYSTEM_INIT_ACCESS_SCOPE,
   })
@@ -66,12 +70,16 @@ export async function signSystemInitAccessToken(
 
 export function isSystemInitGrantPayloadValid(payload: JWTPayload, principal: SystemInitPrincipal): boolean {
   return (
+    typeof principal.tenantSchema === 'string' &&
+    VALID_TENANT_SCHEMA.test(principal.tenantSchema) &&
+    typeof payload.tenantSchema === 'string' &&
+    VALID_TENANT_SCHEMA.test(payload.tenantSchema) &&
     typeof payload.exp === 'number' &&
     principal.role === 'ADMIN' &&
     principal.isSuperAdmin !== true &&
     payload.scope === SYSTEM_INIT_ACCESS_SCOPE &&
     payload.userId === principal.userId &&
-    payload.tenantSchema === (principal.tenantSchema || 'public') &&
+    payload.tenantSchema === principal.tenantSchema &&
     payload.sessionVersion === (principal.sessionVersion ?? 0)
   );
 }

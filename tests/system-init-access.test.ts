@@ -26,7 +26,7 @@ const verifyTotp = (code: string, secret: string) => code === '123456' && secret
 
 const adminPrincipal = {
   userId: 'admin-1',
-  tenantSchema: 'jh_tenant_a',
+  tenantSchema: 'jh_t_tenant_a',
   role: 'ADMIN',
   isSuperAdmin: false,
   sessionVersion: 7,
@@ -88,10 +88,14 @@ test('系统初始化授权仅对同一管理员、账套、管理员角色和�
   const token = await signSystemInitAccessToken(adminPrincipal, jwtSecret);
   assert.equal(await verifySystemInitAccessToken(token, adminPrincipal, jwtSecret), true);
   assert.equal(await verifySystemInitAccessToken(token, { ...adminPrincipal, userId: 'other-user' }, jwtSecret), false);
-  assert.equal(await verifySystemInitAccessToken(token, { ...adminPrincipal, tenantSchema: 'jh_tenant_b' }, jwtSecret), false);
+  assert.equal(await verifySystemInitAccessToken(token, { ...adminPrincipal, tenantSchema: 'jh_t_tenant_b' }, jwtSecret), false);
   assert.equal(await verifySystemInitAccessToken(token, { ...adminPrincipal, sessionVersion: 8 }, jwtSecret), false);
   assert.equal(await verifySystemInitAccessToken(token, { ...adminPrincipal, role: 'STAFF' }, jwtSecret), false);
   assert.equal(await verifySystemInitAccessToken(token, { ...adminPrincipal, isSuperAdmin: true }, jwtSecret), false);
+  await assert.rejects(
+    signSystemInitAccessToken({ ...adminPrincipal, tenantSchema: undefined as unknown as string }, jwtSecret),
+    /缺少合法账套上下文/,
+  );
 });
 
 test('系统初始化授权过期后不能继续访问', async () => {

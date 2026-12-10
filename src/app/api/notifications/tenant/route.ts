@@ -9,7 +9,7 @@ export async function GET() {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台超级管理员不能访问账套通知配置' }, { status: 403 });
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const row = await prisma.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
   return NextResponse.json({ config: serializeNotificationConfig(row as unknown as StoredNotificationConfig, 'tenant') });
 }
@@ -18,7 +18,7 @@ export async function PATCH(req: NextRequest) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台超级管理员不能访问账套通知配置' }, { status: 403 });
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const body = await req.json().catch(() => null);
   const current = await prisma.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
   const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'tenant');

@@ -23,7 +23,7 @@ export async function GET(
   const auth = await requireAuth();
   if (auth.error) return auth.error;
 
-  const tenantSchema = auth.user.tenantSchema || 'public';
+  const tenantSchema = auth.user.tenantSchema;
   if (!isValidTenantSchema(tenantSchema)) {
     return NextResponse.json({ error: '当前账套无效' }, { status: 403 });
   }

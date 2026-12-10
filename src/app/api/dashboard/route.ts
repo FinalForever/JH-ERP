@@ -12,7 +12,7 @@ export async function GET() {
     'analytics.view', 'sales.view', 'inventory.view', 'customers.view', 'finance.view',
   ]);
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const canViewAnalytics = hasPermission(auth.user, 'analytics.view');
   const canViewSales = canViewAnalytics || hasPermission(auth.user, 'sales.view');

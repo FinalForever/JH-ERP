@@ -8,6 +8,7 @@ set -eu
 : "${ERP_RUNTIME_PASSWORD:?ERP_RUNTIME_PASSWORD 必须设置}"
 : "${ERP_MIGRATOR_USER:?ERP_MIGRATOR_USER 必须设置}"
 : "${ERP_MIGRATOR_PASSWORD:?ERP_MIGRATOR_PASSWORD 必须设置}"
+: "${ERP_TENANT_LOGIN_SECRET:?ERP_TENANT_LOGIN_SECRET 必须设置}"
 : "${ERP_ROLE_SCHEMA_VERSION:?ERP_ROLE_SCHEMA_VERSION 必须设置}"
 case "$ERP_ROLE_SCHEMA_VERSION" in
   ''|*[!0-9]*|0) echo '[JH-ERP][ERROR] ERP_ROLE_SCHEMA_VERSION 必须是正整数。' >&2; exit 2 ;;
@@ -43,6 +44,13 @@ if [ "${#ERP_RUNTIME_PASSWORD}" -lt 32 ] || [ "${#ERP_MIGRATOR_PASSWORD}" -lt 32
   echo '[JH-ERP][ERROR] runtime、migrator 与 bootstrap 口令必须是互不相同的至少 32 字符随机值。' >&2
   exit 2
 fi
+case "$ERP_TENANT_LOGIN_SECRET" in
+  *[!a-fA-F0-9]*|'') echo '[JH-ERP][ERROR] ERP_TENANT_LOGIN_SECRET 必须是 64 位随机十六进制值。' >&2; exit 2 ;;
+esac
+if [ "${#ERP_TENANT_LOGIN_SECRET}" -ne 64 ]; then
+  echo '[JH-ERP][ERROR] ERP_TENANT_LOGIN_SECRET 必须是 64 位随机十六进制值。' >&2
+  exit 2
+fi
 
 # 角色 SQL 位于只读 database 挂载目录；数据库容器入口也会复制为固定权限供本脚本使用。
 # 查找顺序：JH_ERP_ROLES_SQL → /usr/local/share 中的固定副本 → 与本脚本同目录的 roles/。
@@ -62,6 +70,7 @@ fi
 
 # Password is passed to psql only through its environment; never a process argument or log field.
 export PGPASSWORD="$POSTGRES_PASSWORD"
+export PGOPTIONS="${PGOPTIONS:+$PGOPTIONS }-c jh_erp.tenant_login_secret=$ERP_TENANT_LOGIN_SECRET"
 if [ -n "${PGHOST:-}" ]; then
   psql -X -q --single-transaction -v ON_ERROR_STOP=1 -h "$PGHOST" -p "${PGPORT:-5432}" -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
     -f "$ROLES_SQL"
@@ -70,4 +79,5 @@ else
     -f "$ROLES_SQL"
 fi
 unset PGPASSWORD
+unset PGOPTIONS
 echo "[JH-ERP] 应用数据库角色和 Schema 权限已配置，角色 Schema 版本 ${ERP_ROLE_SCHEMA_VERSION}。"

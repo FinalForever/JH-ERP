@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'products.import');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   if (req.nextUrl.searchParams.get('template') !== '1') {
     return NextResponse.json({ error: '无效请求' }, { status: 400 });
@@ -183,14 +183,14 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'products.import');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const isAdmin = auth.user.role === UserRole.ADMIN;
   const ip = getClientIp(req);
 
   try {
     const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     const file = formData.get('file');
     const duplicateMode = (formData.get('mode') as string) || 'skip'; // skip | update
 

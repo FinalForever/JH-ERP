@@ -23,7 +23,7 @@ import { isTrustedMobileRequest } from '@/lib/mobile-client';
 export async function GET() {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const [elevated, dbUser] = await Promise.all([
     verifyElevatedAccess(auth.user),
@@ -48,10 +48,10 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json().catch(() => ({}));
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const password = String(body.password || '');
   const totpCode = String(body.totpCode || '').trim();
 
@@ -98,7 +98,7 @@ export async function POST(req: NextRequest) {
   const ttlSeconds = mobile ? MOBILE_ELEVATED_REAUTH_TTL_SECONDS : ELEVATED_REAUTH_TTL_SECONDS;
   const token = await signElevatedToken({
     userId: auth.user.userId,
-    tenantSchema: auth.user.tenantSchema || 'public',
+    tenantSchema: auth.user.tenantSchema,
     sessionVersion: auth.user.sessionVersion,
   }, ttlSeconds);
 

@@ -40,11 +40,10 @@ test('verifySessionToken 保留合法 tenantSchema claim', async () => {
   });
 });
 
-test('verifySessionToken 仅对完全缺失的旧 tenantSchema claim 兼容回退 public', async () => {
+test('verifySessionToken 对缺失 tenantSchema claim 的旧会话 fail-closed', async () => {
   await withTestJwtSecret(async () => {
     const token = await signClaims(baseClaims);
-    const session = await verifySessionToken(token);
-    assert.equal(session?.tenantSchema, 'public');
+    assert.equal(await verifySessionToken(token), null);
   });
 });
 

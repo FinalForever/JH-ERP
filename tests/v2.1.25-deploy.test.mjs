@@ -16,7 +16,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
   const dbEnd = compose.indexOf('\n  backup:', dbStart);
   const db = compose.slice(dbStart, dbEnd);
   assert.match(db, /entrypoint: \["\/bin\/sh", "\/jh-erp-db\/db-entrypoint\.sh"\]/);
-  assert.match(db, /ERP_ROLE_SCHEMA_VERSION: "7"/);
+  assert.match(db, /ERP_ROLE_SCHEMA_VERSION: "8"/);
   assert.match(db, /pg_isready[\s\S]*SELECT schema_version FROM jh_erp_meta\.role_schema_metadata/);
   assert.match(db, /ERP_ROLE_SCHEMA_VERSION/);
   assert.doesNotMatch(compose, /db-roles:|docker-entrypoint-initdb\.d/);
@@ -43,7 +43,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
 
 test('N2: app startup uses code-internal expected role schema version and health reports mismatch as 503', () => {
   const expected = JSON.parse(read('src/lib/role-schema-version.json'));
-  assert.equal(expected.expectedVersion, 7);
+  assert.equal(expected.expectedVersion, 8);
   const check = read('scripts/check-role-schema.mjs');
   assert.match(check, /role-schema-version\.json/);
   assert.match(check, /expectedVersion/);

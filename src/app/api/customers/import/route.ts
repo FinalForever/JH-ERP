@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'customers.import');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   if (req.nextUrl.searchParams.get('template') !== '1') {
     return NextResponse.json({ error: '无效请求' }, { status: 400 });
@@ -99,13 +99,13 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'customers.import');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const ip = getClientIp(req);
 
   try {
     const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     const file = formData.get('file');
     const duplicateMode = String(formData.get('mode') || 'skip'); // 'skip' | 'update'
 
@@ -161,7 +161,7 @@ export async function POST(req: NextRequest) {
     }
 
     // v1.38：客户名称为密文，改从内存检索索引取（不再全表解密）
-    const existingList = await getCustomerSearchRows(auth.user.tenantSchema || 'public');
+    const existingList = await getCustomerSearchRows(auth.user.tenantSchema);
     const byName = new Map<string, string>(existingList.map((c) => [normalizeUniqueName(c.name), c.id]));
 
     // v1.51：逐行校验（长度、数字格式），任何一行有错就整份拒绝并列出行号，避免「部分写入 + 静默清零」
@@ -279,7 +279,7 @@ export async function POST(req: NextRequest) {
 
     // v1.38：分批提交（每批 500 家，各自一个小事务），失败批次回滚、其余批次保留，并返回失败批次与原因
     const BATCH = 500;
-    const schemaName = auth.user.tenantSchema || 'public';
+    const schemaName = auth.user.tenantSchema;
     let createdCount = 0;
     let updatedCount = 0;
     const failedBatches: Array<{ kind: '新增' | '更新'; from: number; to: number; error: string }> = [];
