@@ -86,7 +86,7 @@ test('开启直登需当前密码与已启用 TOTP；服务端只验证当前登
   assert.match(route, /requireAuth\(\)/);
   assert.match(route, /auth\.user\.isSuperAdmin/);
   assert.match(route, /enterTenantSchema\(auth\.user\.tenantSchema/);
-  assert.match(route, /bcrypt\.compare\(parsed\.data\.password, user\.passwordHash\)/);
+  assert.match(route, /verifyPassword\(parsed\.data\.password, user\.passwordHash\)/);
   assert.match(route, /verifyTotpCode\(parsed\.data\.totpCode, user\.totpSecret\)/);
   assert.match(route, /Cache-Control.*no-store/);
   assert.doesNotMatch(route, /setSessionCookie|signSessionToken|mobileToken/);

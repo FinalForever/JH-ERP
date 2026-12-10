@@ -126,6 +126,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [totpSetup, setTotpSetup] = useState<{ secret: string; qrCodeDataUrl: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  // v2.1.55：开关超管 2FA 需同时提供当前登录密码（不保存到任何本地存储）
+  const [totpPassword, setTotpPassword] = useState('');
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [savingSelf, setSavingSelf] = useState(false);
@@ -401,17 +403,23 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   }
 
   async function handleToggleSelf2fa(action: 'enable' | 'disable') {
+    if (!totpPassword) {
+      appAlert('请输入当前登录密码');
+      return;
+    }
     const res = await fetch('/api/superadmin/security', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, secret: totpSetup?.secret, code: totpCode }),
+      body: JSON.stringify({ action, currentPassword: totpPassword, secret: totpSetup?.secret, code: totpCode }),
     });
-    const d = await res.json();
+    const d = await res.json().catch(() => ({}));
     if (!res.ok) {
+      setTotpPassword('');
       appAlert(d.error || '2FA 操作失败');
       return;
     }
     setTotpCode('');
+    setTotpPassword('');
     flash(action === 'enable' ? '已开启超级管理员 2FA 双重验证' : '已关闭超级管理员 2FA 双重验证');
     await loadSecurity();
   }
@@ -794,7 +802,15 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                 {totpEnabled ? (
                   <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg space-y-3">
                     <div className="text-emerald-700 font-medium">已开启 2FA 双重验证，登录超级管理台时需输入 6 位动态口令。</div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        value={totpPassword}
+                        onChange={(e) => setTotpPassword(e.target.value)}
+                        placeholder="当前登录密码"
+                        className="h-8 px-2.5 border rounded-sm bg-white"
+                      />
                       <input
                         value={totpCode}
                         onChange={(e) => setTotpCode(e.target.value)}
@@ -818,7 +834,15 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                     <div className="space-y-2 flex-1 min-w-[220px]">
                       <div className="text-slate-700">请使用验证器 App 扫描左侧二维码绑定：</div>
                       <div className="text-[11px] font-mono text-slate-500 break-all">密钥：{totpSetup?.secret}</div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          value={totpPassword}
+                          onChange={(e) => setTotpPassword(e.target.value)}
+                          placeholder="当前登录密码"
+                          className="h-8 px-2.5 border rounded-sm bg-white"
+                        />
                         <input
                           value={totpCode}
                           onChange={(e) => setTotpCode(e.target.value)}

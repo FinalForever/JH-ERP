@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, superAdminCredentialSubject } from '@/lib/sensitive-credential-guard';
+import { hashPassword, verifyPassword } from '@/lib/password-hash';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { generateTotpSetup, getClientIp, requireSuperAdmin, verifyTotpCode } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -40,6 +41,7 @@ export async function GET() {
           'SUPERADMIN_RESET_2FA',
           'SUPERADMIN_UNLOCK_LOGIN',
           'SUPERADMIN_UPDATE_PASSWORD',
+          'SUPERADMIN_UPDATE_2FA',
           'TENANT_CREATE',
           'TENANT_UPDATE',
           'TENANT_DELETE',
@@ -89,14 +91,21 @@ export async function PATCH(req: NextRequest) {
     if (!currentPassword) {
       return NextResponse.json({ error: '修改密码需先验证当前密码' }, { status: 400 });
     }
-    const ok = await bcrypt.compare(currentPassword, sa.passwordHash);
+    const ip = getClientIp(req);
+    const credentialSubject = superAdminCredentialSubject(sa.username);
+    const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
+    if (lockedResponse) return lockedResponse;
+    const ok = await verifyPassword(currentPassword, sa.passwordHash);
     if (!ok) {
+      const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+      if (nowLocked) return nowLocked;
       return NextResponse.json({ error: '当前密码不正确' }, { status: 401 });
     }
+    await clearSensitiveCredentialFailures(ip, credentialSubject);
     if (!isValidAccountPassword(newPassword)) {
       return NextResponse.json({ error: USER_PASSWORD_POLICY_ERROR }, { status: 400 });
     }
-    data.passwordHash = await bcrypt.hash(newPassword, 12);
+    data.passwordHash = await hashPassword(newPassword);
     data.sessionVersion = { increment: 1 };
   }
 
@@ -133,35 +142,75 @@ export async function POST(req: NextRequest) {
   const action = String(body.action || '');
   const secret = String(body.secret || '');
   const code = String(body.code || '').trim();
+  // v2.1.55：开启与关闭超管 2FA 都必须同时校验当前登录密码与动态口令（与 /api/auth/2fa 一致），
+  // 防止被盗会话直接给超管账号绑定攻击者的验证器。兼容 password 字段名。
+  const currentPassword = String(body.currentPassword ?? body.password ?? '');
 
-  if (!code || code.length < 6) {
+  if (action !== 'enable' && action !== 'disable') {
+    return NextResponse.json({ error: '无效的 2FA 操作' }, { status: 400 });
+  }
+  if (!currentPassword || currentPassword.length > 128) {
+    return NextResponse.json({ error: '请输入当前登录密码' }, { status: 400 });
+  }
+  if (!/^\d{6}$/.test(code)) {
     return NextResponse.json({ error: '请输入 6 位动态口令' }, { status: 400 });
   }
 
   const sa = await publicPrisma.platformAdmin.findUnique({ where: { id: auth.user.userId } });
   if (!sa) return NextResponse.json({ error: '超级管理员不存在' }, { status: 404 });
+  const ip = getClientIp(req);
+  const credentialSubject = superAdminCredentialSubject(sa.username);
+  const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
+  if (lockedResponse) return lockedResponse;
+
+  if (!(await verifyPassword(currentPassword, sa.passwordHash))) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
+    return NextResponse.json({ error: '当前密码不正确' }, { status: 401 });
+  }
 
   if (action === 'enable') {
-    if (!secret || !verifyTotpCode(code, secret)) {
+    if (sa.totpEnabled) return NextResponse.json({ error: '2FA 已经开启' }, { status: 409 });
+    if (!secret || secret.length > 128 || !verifyTotpCode(code, secret)) {
+      const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+      if (nowLocked) return nowLocked;
       return NextResponse.json({ error: '动态口令校验失败，请确认手机时间准确后重试' }, { status: 400 });
     }
     await publicPrisma.platformAdmin.update({
       where: { id: sa.id },
       data: { totpEnabled: true, totpSecret: secret },
     });
+    await clearSensitiveCredentialFailures(ip, credentialSubject);
+    enterTenantSchema('public');
+    await writeAuditLog({
+      username: sa.username,
+      action: 'SUPERADMIN_UPDATE_2FA',
+      entityType: 'PlatformAdmin',
+      entityId: sa.id,
+      ipAddress: ip,
+      summary: `超级管理员 ${sa.username} 为自身开启了 2FA 双重验证`,
+    });
     return NextResponse.json({ totpEnabled: true });
   }
 
-  if (action === 'disable') {
-    if (!sa.totpSecret || !verifyTotpCode(code, sa.totpSecret)) {
-      return NextResponse.json({ error: '动态口令不正确，无法关闭 2FA' }, { status: 400 });
-    }
-    await publicPrisma.platformAdmin.update({
-      where: { id: sa.id },
-      data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
-    });
-    return NextResponse.json({ totpEnabled: false });
+  if (!sa.totpEnabled || !sa.totpSecret || !verifyTotpCode(code, sa.totpSecret)) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
+    return NextResponse.json({ error: '动态口令不正确，无法关闭 2FA' }, { status: 400 });
   }
-
-  return NextResponse.json({ error: '无效的 2FA 操作' }, { status: 400 });
+  await publicPrisma.platformAdmin.update({
+    where: { id: sa.id },
+    data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
+  });
+  await clearSensitiveCredentialFailures(ip, credentialSubject);
+  enterTenantSchema('public');
+  await writeAuditLog({
+    username: sa.username,
+    action: 'SUPERADMIN_UPDATE_2FA',
+    entityType: 'PlatformAdmin',
+    entityId: sa.id,
+    ipAddress: ip,
+    summary: `超级管理员 ${sa.username} 关闭了自身 2FA 双重验证`,
+  });
+  return NextResponse.json({ totpEnabled: false });
 }

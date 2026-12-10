@@ -43,7 +43,7 @@ test('v1.52 删除账套、恢复/删除备份必须二次验证超管密码与 
   assert.ok(backups.indexOf('verifySuperAdminReauth') < backups.indexOf('restoreTenantBackup({'));
   assert.ok(backups.indexOf('verifySuperAdminReauth') < backups.indexOf('await deleteTenantBackup('));
   const reauth = read('src/lib/superadmin-reauth.ts');
-  assert.match(reauth, /bcrypt\.compare/);
+  assert.match(reauth, /verifyPassword\(/);
   assert.match(reauth, /sa\.totpEnabled/);
   assert.match(reauth, /recordLoginFailure/);
 });

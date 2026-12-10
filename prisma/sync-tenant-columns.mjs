@@ -42,6 +42,22 @@ async function main() {
     );
   }
 
+  // v2.1.55：同步后为每个账套补齐/收敛数据库账套角色（jh_tr_*）。db 容器升级到角色版本 7 时已统一建好；
+  // 这里在 provisioner 每次启动时再执行一次，覆盖新版本新增的表、类型等对象。函数由 db 端以 bootstrap 身份安装。
+  if (schemaNames.length) {
+    const roleClient = createPgClient({ useMigrator: true });
+    await roleClient.connect();
+    try {
+      for (const schemaName of schemaNames) {
+        const r = await roleClient.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [schemaName]);
+        if (r.rows[0]?.role !== `jh_tr_${schemaName.slice('jh_t_'.length)}`) throw new Error(`账套角色名称不一致：${schemaName}`);
+      }
+    } finally {
+      await roleClient.end();
+    }
+    console.log(`[ERP] 已为 ${schemaNames.length} 个独立租户 Schema 收敛数据库账套角色`);
+  }
+
   console.log(`[ERP] 已完成 ${schemaNames.length} 个独立租户 Schema 的表结构同步`);
 }
 

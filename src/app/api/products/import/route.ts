@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_BYTES, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
+import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
 import { addRangeValidation } from '@/lib/import-helpers';
 import ExcelJS from 'exceljs';
 import { InventoryBizType, Prisma, UserRole } from '@/generated/prisma/client';
@@ -18,7 +20,7 @@ function collectBarcodeValues(value: unknown, key = ''): string[] {
   return Object.entries(value as Record<string, unknown>).flatMap(([childKey, child]) => collectBarcodeValues(child, childKey));
 }
 
-const MAX_IMPORT_SIZE = 20 * 1024 * 1024; // 20MB
+const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES; // 20MB
 
 function cellText(val: ExcelJS.CellValue): string {
   if (val === null || val === undefined) return '';
@@ -187,7 +189,7 @@ export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
 
   try {
-    const formData = await req.formData();
+    const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
     enterTenantSchema(auth.user.tenantSchema || 'public');
     const file = formData.get('file');
     const duplicateMode = (formData.get('mode') as string) || 'skip'; // skip | update
@@ -206,8 +208,9 @@ export async function POST(req: NextRequest) {
     }
 
     const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(arrayBuf);
+    await loadGuardedXlsxWorkbook(wb, buffer);
     const ws = wb.getWorksheet('商品导入模板') || wb.getWorksheet('商品') || wb.worksheets[0];
+    if (ws) assertWorksheetWithinLimits(ws);
     if (!ws) {
       return NextResponse.json({ error: 'Excel 中未找到有效工作表' }, { status: 400 });
     }
@@ -894,6 +897,12 @@ export async function POST(req: NextRequest) {
       headerRow,
     });
   } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
+    }
+    if (err instanceof XlsxLimitError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     console.error('Product import error:', err);
     return NextResponse.json(
       { error: err instanceof Error ? `导入失败：${err.message}` : 'Excel 解析或导入失败' },

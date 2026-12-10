@@ -106,3 +106,11 @@ export async function recordInviteFailure(ip: string): Promise<void> {
   const key = inviteLockKey(ip);
   await recordLoginAttemptFailure(key, INVITE_FAIL_LIMIT, INVITE_LOCK_MINUTES);
 }
+
+/** v2.1.54：审计日志里展示的邀请码掩码（只保留首尾各 2 位），不记录可再次使用的明文 */
+export function maskInviteCode(code: string): string {
+  const normalized = normalizeInviteCode(code);
+  if (!normalized) return '****';
+  if (normalized.length <= 4) return '****';
+  return `${normalized.slice(0, 2)}****${normalized.slice(-2)}`;
+}

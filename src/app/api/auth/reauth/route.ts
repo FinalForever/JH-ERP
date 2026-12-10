@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
+import { verifyPassword } from '@/lib/password-hash';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import {
   clearElevatedCookie,
@@ -57,6 +58,10 @@ export async function POST(req: NextRequest) {
   if (!password) {
     return NextResponse.json({ error: '请输入当前管理员登录密码' }, { status: 400 });
   }
+  const ip = getClientIp(req);
+  const credentialSubject = tenantCredentialSubject(auth.user);
+  const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
+  if (lockedResponse) return lockedResponse;
 
   const dbUser = await prisma.user.findUnique({
     where: { id: auth.user.userId },
@@ -66,8 +71,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '管理员账号状态异常' }, { status: 403 });
   }
 
-  const passOk = await bcrypt.compare(password, dbUser.passwordHash);
+  const passOk = await verifyPassword(password, dbUser.passwordHash);
   if (!passOk) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
     return NextResponse.json({ error: '管理员密码不正确' }, { status: 401 });
   }
 
@@ -80,10 +87,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: '请输入 6 位 2FA 动态口令' }, { status: 400 });
     }
     if (!verifyTotpCode(totpCode, dbUser.totpSecret)) {
+      const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+      if (nowLocked) return nowLocked;
       return NextResponse.json({ error: '2FA 动态口令不正确，请核对验证器' }, { status: 401 });
     }
   }
 
+  await clearSensitiveCredentialFailures(ip, credentialSubject);
   const mobile = isTrustedMobileRequest(req.headers);
   const ttlSeconds = mobile ? MOBILE_ELEVATED_REAUTH_TTL_SECONDS : ELEVATED_REAUTH_TTL_SECONDS;
   const token = await signElevatedToken({
@@ -98,7 +108,7 @@ export async function POST(req: NextRequest) {
     action: 'SECURITY_REAUTH',
     entityType: 'User',
     entityId: auth.user.userId,
-    ipAddress: getClientIp(req),
+    ipAddress: ip,
     summary: `管理员通过密码${dbUser.totpEnabled ? '与 2FA ' : ''}二次验证，解锁${mobile ? '移动端敏感操作（15 分钟）' : '网页账号与安全区（60 秒无活动失效）'}`,
   });
 

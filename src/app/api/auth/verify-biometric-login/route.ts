@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
+import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { getClientIp, requireAuth, verifyTotpCode } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -35,7 +36,13 @@ export async function POST(req: NextRequest) {
     select: { id: true, isActive: true, passwordHash: true, totpEnabled: true, totpSecret: true },
   });
   if (!user || !user.isActive) return json({ error: '用户不存在或已停用' }, 403);
-  if (!(await bcrypt.compare(parsed.data.password, user.passwordHash))) {
+  const ip = getClientIp(req);
+  const credentialSubject = tenantCredentialSubject(auth.user);
+  const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
+  if (lockedResponse) return lockedResponse;
+  if (!(await verifyPassword(parsed.data.password, user.passwordHash))) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
     return json({ error: '当前登录密码不正确' }, 401);
   }
 
@@ -47,9 +54,12 @@ export async function POST(req: NextRequest) {
       return json({ requireTotp: true, error: '请输入 6 位双重验证动态口令' });
     }
     if (!verifyTotpCode(parsed.data.totpCode, user.totpSecret)) {
+      const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+      if (nowLocked) return nowLocked;
       return json({ requireTotp: true, error: '双重验证动态口令错误' }, 401);
     }
   }
 
+  await clearSensitiveCredentialFailures(ip, credentialSubject);
   return json({ ok: true });
 }

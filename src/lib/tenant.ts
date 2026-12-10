@@ -4,7 +4,8 @@ import crypto from 'crypto';
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { promisify } from 'util';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from '@/lib/password-hash';
+import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
 import { AccountType, UserRole } from '@/generated/prisma/enums';
 import {
   buildTenantDatabaseUrl,
@@ -16,6 +17,7 @@ import {
 import {
   buildTenantMigratorDatabaseUrl,
   createTenantSchemaForRuntime,
+  ensureTenantRoleAsMigrator,
   archiveTenantSchemaAsMigrator,
   dropTenantSchemaAsMigrator,
 } from './prisma-migrator';
@@ -138,6 +140,9 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
   if (adminPassword.length < 8) {
     throw new TenantInputError('登录密码至少 8 位');
   }
+  if (!isPasswordWithinBcryptLimit(adminPassword)) {
+    throw new TenantInputError(PASSWORD_TOO_MANY_BYTES_ERROR);
+  }
 
   let schemaName = '';
   let schemaCreated = false;
@@ -198,6 +203,7 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
             timeout: 60000,
           }
         );
+        await ensureTenantRoleAsMigrator(schemaName);
       }
 
       // 3. 在首笔租户业务写入前建立该 schema 的加密密钥绑定
@@ -232,7 +238,7 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
         if (r.name === '管理员') adminRoleId = createdRole.id;
       }
 
-      const passwordHash = await bcrypt.hash(adminPassword, 12);
+      const passwordHash = await hashPassword(adminPassword);
       await tp.user.create({
         data: {
           username: adminUsername,

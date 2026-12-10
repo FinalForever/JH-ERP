@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
+import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { generateTotpSetup, getClientIp, requireAuth, verifyTotpCode, clearSessionCookie } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -54,15 +55,22 @@ export async function POST(req: NextRequest) {
     select: { id: true, username: true, passwordHash: true, isActive: true, totpEnabled: true, totpSecret: true },
   });
   if (!dbUser || !dbUser.isActive) return NextResponse.json({ error: '用户不存在或已停用' }, { status: 403 });
-  if (!(await bcrypt.compare(parsed.data.password, dbUser.passwordHash))) {
+  const ip = getClientIp(req);
+  const credentialSubject = tenantCredentialSubject(auth.user);
+  const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
+  if (lockedResponse) return lockedResponse;
+  if (!(await verifyPassword(parsed.data.password, dbUser.passwordHash))) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
     return NextResponse.json({ error: '当前登录密码不正确' }, { status: 401 });
   }
 
   const { action, secret, code } = parsed.data;
-  const ip = getClientIp(req);
   if (action === 'enable') {
     if (dbUser.totpEnabled) return NextResponse.json({ error: '双重验证已经开启' }, { status: 409 });
     if (!secret || !verifyTotpCode(code, secret)) {
+      const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+      if (nowLocked) return nowLocked;
       return NextResponse.json({ error: '动态验证码校验失败，请确认验证器已正确添加且手机时间已同步' }, { status: 400 });
     }
     await prisma.$transaction(async (tx) => {
@@ -77,10 +85,13 @@ export async function POST(req: NextRequest) {
         summary: '用户为自己的账套账号开启了 TOTP 双重验证（2FA）',
       }, tx);
     });
+    await clearSensitiveCredentialFailures(ip, credentialSubject);
     return NextResponse.json({ totpEnabled: true }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
   if (!dbUser.totpEnabled || !dbUser.totpSecret || !verifyTotpCode(code, dbUser.totpSecret)) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
     return NextResponse.json({ error: '动态验证码错误，无法关闭双重验证' }, { status: 400 });
   }
   await prisma.$transaction(async (tx) => {
@@ -99,6 +110,7 @@ export async function POST(req: NextRequest) {
       summary: '用户为自己的账套账号关闭了 TOTP 双重验证，全部设备会话已撤销',
     }, tx);
   });
+  await clearSensitiveCredentialFailures(ip, credentialSubject);
   const response = NextResponse.json({ totpEnabled: false, requireRelogin: true }, { headers: { 'Cache-Control': 'no-store' } });
   await clearSessionCookie(response);
   return response;

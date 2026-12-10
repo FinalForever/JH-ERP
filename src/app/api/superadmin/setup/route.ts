@@ -1,7 +1,8 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from '@/lib/password-hash';
 import { z } from 'zod';
+import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
 import { UserRole } from '@/generated/prisma/enums';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import {
@@ -54,7 +55,8 @@ const setupSchema = z.object({
     .string()
     .min(10, '为保障平台安全，超级管理员密码至少 10 位')
     .max(64)
-    .refine((v) => /[a-zA-Z]/.test(v) && /\d/.test(v), '密码须同时包含字母与数字'),
+    .refine((v) => /[a-zA-Z]/.test(v) && /\d/.test(v), '密码须同时包含字母与数字')
+    .refine(isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR),
   enableTotp: z.boolean().optional().default(false),
   totpSecret: z.string().optional(),
   totpCode: z.string().trim().optional(),
@@ -94,7 +96,7 @@ export async function POST(req: NextRequest) {
     finalTotpSecret = totpSecret;
   }
 
-  const passwordHash = await bcrypt.hash(password, 12);
+  const passwordHash = await hashPassword(password);
 
   // Transaction-scoped advisory lock makes the one-time bootstrap atomic across workers.
   let created;

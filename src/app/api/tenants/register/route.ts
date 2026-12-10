@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
 import { getClientIp } from '@/lib/auth';
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
-import { checkInviteLockout, consumeInviteCode, recordInviteFailure, releaseInviteCode } from '@/lib/registration-invite';
+import { checkInviteLockout, consumeInviteCode, maskInviteCode, recordInviteFailure, releaseInviteCode } from '@/lib/registration-invite';
 import { ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
 import { publicTenantHttpStatus } from '@/lib/tenant-registration-errors';
 import { publicPrisma } from '@/lib/prisma';
@@ -27,7 +28,7 @@ const registerSchema = z.object({
   shopName: z.string().trim().min(1, '请输入企业或店铺名称').max(60),
   adminUsername: z.string().trim().min(2, '管理员用户名至少 2 个字符').max(32).default('admin'),
   adminName: z.string().trim().min(1, '请输入管理员姓名').max(32).default('管理员'),
-  adminPassword: z.string().min(8, '登录密码至少 8 位').max(64),
+  adminPassword: z.string().min(8, '登录密码至少 8 位').max(64).refine(isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR),
   inviteCode: z.string().trim().max(40).optional(),
 });
 
@@ -68,7 +69,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: consumed.error }, { status: 403 });
     }
     inviteId = consumed.id;
-    inviteCodeUsed = (parsed.data.inviteCode || '').trim();
+    // v2.1.54：审计只记邀请码记录 ID 与掩码，不保留可再次使用的邀请码明文
+    inviteCodeUsed = `${maskInviteCode(parsed.data.inviteCode || '')}（记录 ${consumed.id}）`;
   }
 
   try {

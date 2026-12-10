@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
+import { verifyPassword } from '@/lib/password-hash';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import {
   getClientIp,
@@ -47,6 +48,12 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const password = typeof body?.password === 'string' ? body.password : '';
   const totpCode = typeof body?.totpCode === 'string' ? body.totpCode.trim() : '';
+  const ip = getClientIp(req);
+  const credentialSubject = tenantCredentialSubject(auth.user);
+  if (password) {
+    const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
+    if (lockedResponse) return lockedResponse;
+  }
   const adminUser = await prisma.user.findUnique({
     where: { id: auth.user.userId },
     select: { passwordHash: true, isActive: true, totpEnabled: true, totpSecret: true },
@@ -56,9 +63,13 @@ export async function POST(req: NextRequest) {
     adminUser,
     password,
     totpCode,
-    (candidate, hash) => bcrypt.compare(candidate, hash),
+    (candidate, hash) => verifyPassword(candidate, hash),
     verifyTotpCode,
   );
+  if (result === 'invalid_password' || result === 'invalid_totp') {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
+  }
   if (result !== 'ok') {
     const status = result === 'inactive' ? 403 : result === 'password_required' ? 400 : 401;
     const error = {
@@ -70,6 +81,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error }, { status });
   }
 
+  await clearSensitiveCredentialFailures(ip, credentialSubject);
   const token = await signSystemInitToken(auth.user);
   await writeAuditLog({
     userId: auth.user.userId,
@@ -77,7 +89,7 @@ export async function POST(req: NextRequest) {
     action: 'SECURITY_REAUTH',
     entityType: 'User',
     entityId: auth.user.userId,
-    ipAddress: getClientIp(req),
+    ipAddress: ip,
     summary: buildSystemInitAccessAuditSummary(Boolean(adminUser?.totpEnabled)),
   });
 

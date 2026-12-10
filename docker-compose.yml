@@ -55,8 +55,10 @@ services:
       PDF_RENDER_TIMEOUT_MS: ${PDF_RENDER_TIMEOUT_MS:-}
       PDF_SANITIZE_TIMEOUT_MS: ${PDF_SANITIZE_TIMEOUT_MS:-}
     # v1.37：此端口只给局域网/组网用，路由器严禁把它端口转发到公网；公网只经 frp 的 HTTPS 访问
+    # v2.1.54：APP_BIND_ADDR 指定宿主机监听地址。默认 0.0.0.0（局域网电脑、Windows 客户端、手机可直连）；
+    # 只通过本机反向代理 / frpc 访问时设为 127.0.0.1，局域网也不再能直连该端口；也可设为 NAS 的某个内网网卡 IP。
     ports:
-      - "${APP_PORT:-3000}:3000"
+      - "${APP_BIND_ADDR:-0.0.0.0}:${APP_PORT:-3000}:3000"
     volumes:
       - ./uploads:/app/uploads
       - type: bind
@@ -132,7 +134,7 @@ services:
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
-      ERP_ROLE_SCHEMA_VERSION: "6"
+      ERP_ROLE_SCHEMA_VERSION: "7"
     # 严禁将 5432 端口映射到宿主机外部，仅允许 Docker 内部网络访问
     expose:
       - "5432"
@@ -157,6 +159,17 @@ services:
       dockerfile: Dockerfile
     container_name: jh-erp-backup
     restart: unless-stopped
+    # v2.1.54：入口脚本只在启动瞬间以 root 修正目录归属，随后降权为 UID 1001 运行定时任务；
+    # docker exec 进入后执行 backup.sh / restore.sh 也会自动降权。只保留降权和改归属所需的最小权限。
+    init: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_READ_SEARCH
+      - SETUID
+      - SETGID
     depends_on:
       db:
         condition: service_healthy
@@ -181,7 +194,7 @@ services:
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
-      ERP_ROLE_SCHEMA_VERSION: "6"
+      ERP_ROLE_SCHEMA_VERSION: "7"
     volumes:
       - ./backups:/backups
       # v2.1.28：角色授权脚本与 SQL（只读）

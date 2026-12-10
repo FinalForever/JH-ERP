@@ -356,7 +356,8 @@ test('N1: route wiring — body cap, isolated sanitize, render slot, early 413 i
   assert.doesNotMatch(route, /req\.json\(\)/);
   assert.ok(route.indexOf('getPdfRenderScheduler().acquire(') < route.indexOf('sanitizeAndRenderPdf({'));
   const proxy = read('src/proxy.ts');
-  assert.match(proxy, /pathname === '\/api\/export\/pdf' && request\.method === 'POST' && declaredLengthExceeds\(request\.headers, pdfExportMaxBodyBytes\(\)\)/);
+  // v2.1.54：PDF 早期 413 并入按路径的请求体预检（requestBodyLimitForPath('/api/export/pdf') = pdfExportMaxBodyBytes()）
+  assert.match(proxy, /precheckRequestBody\(request\.method, pathname, request\.headers\)/);
   const dockerfile = read('Dockerfile');
   assert.match(dockerfile, /COPY --from=builder \/app\/src\/lib\/pdf-html-sanitizer\.mjs \/app\/src\/lib\/pdf-sanitize-worker\.mjs \.\/src\/lib\//);
   assert.match(dockerfile, /chmod 644 \.\/package\.json/);

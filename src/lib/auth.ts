@@ -131,9 +131,11 @@ export async function verifySessionToken(token: string): Promise<SessionUser | n
       typeof payload.name === 'string' &&
       (payload.role === 'ADMIN' || payload.role === 'STAFF')
     ) {
-      const schema = typeof payload.tenantSchema === 'string' && isValidTenantSchema(payload.tenantSchema)
-        ? payload.tenantSchema
-        : 'public';
+      const hasTenantSchema = Object.prototype.hasOwnProperty.call(payload, 'tenantSchema');
+      if (hasTenantSchema && (typeof payload.tenantSchema !== 'string' || !isValidTenantSchema(payload.tenantSchema))) {
+        return null;
+      }
+      const schema = hasTenantSchema ? payload.tenantSchema as string : 'public';
       return {
         userId: payload.userId,
         username: payload.username,
@@ -393,9 +395,10 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     };
   }
 
-  const tenantSchema = parsed.tenantSchema && isValidTenantSchema(parsed.tenantSchema)
-    ? parsed.tenantSchema
-    : 'public';
+  // v2.1.55：令牌里带了账套 schema 但格式非法时直接视为未登录（fail-closed），不再回退到 public（主账套），
+  // 避免把其他账套的用户 ID 映射到主账套同 ID 的用户上。未携带 schema 的旧令牌仍按主账套处理。
+  if (parsed.tenantSchema && !isValidTenantSchema(parsed.tenantSchema)) return null;
+  const tenantSchema = parsed.tenantSchema || 'public';
 
   if (tenantSchema !== 'public') {
     const tenant = await publicPrisma.tenant.findUnique({

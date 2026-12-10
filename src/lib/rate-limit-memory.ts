@@ -18,11 +18,20 @@ export function createMemoryRateLimiter(maxBuckets = 5000): MemoryRateLimiter {
   const buckets = new Map<string, { count: number; resetAt: number }>();
   return {
     hit(key, limit, windowMs, now = Date.now()) {
-      if (buckets.size > maxBuckets) {
-        for (const [k, v] of buckets.entries()) if (v.resetAt <= now) buckets.delete(k);
-      }
       const entry = buckets.get(key);
       if (!entry || entry.resetAt <= now) {
+        if (entry) buckets.delete(key);
+        // v2.1.54：硬性容量上限。先清过期桶；仍满时按插入顺序淘汰最旧的桶（Map 保持插入顺序），
+        // 大量持续有效的高基数键（伪造来源 / 大量会话）也不能让 Map 无限增长。
+        // 被淘汰的只是进程内粗粒度计数；认证接口的真正额度在 PostgreSQL 共享计数里，不受影响。
+        if (buckets.size >= maxBuckets) {
+          for (const [k, v] of buckets) if (v.resetAt <= now) buckets.delete(k);
+          while (buckets.size >= maxBuckets) {
+            const oldest = buckets.keys().next();
+            if (oldest.done) break;
+            buckets.delete(oldest.value);
+          }
+        }
         buckets.set(key, { count: 1, resetAt: now + windowMs });
         return true;
       }

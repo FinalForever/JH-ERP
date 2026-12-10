@@ -95,18 +95,13 @@ try {
       await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(target)} REVOKE ALL ON SEQUENCES FROM PUBLIC, ${role}`);
       await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(target)} REVOKE ALL ON FUNCTIONS FROM PUBLIC, ${role}`);
       await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(target)} REVOKE ALL ON TYPES FROM PUBLIC, ${role}`);
-      await c.query(`GRANT USAGE ON SCHEMA ${qi(target)} TO ${role}`);
-      await c.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${qi(target)} TO ${role}`);
-      await c.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${qi(target)} TO ${role}`);
-      for (const { typname } of typeRows) {
-        await c.query(`GRANT USAGE ON TYPE ${qi(target)}.${qi(typname)} TO ${role}`);
-      }
-      await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(target)} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${role}`);
-      await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(target)} GRANT USAGE, SELECT ON SEQUENCES TO ${role}`);
-      await c.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${qi(target)} GRANT USAGE ON TYPES TO ${role}`);
       if (!keepRow) {
         await c.query('INSERT INTO public.tenants SELECT * FROM jsonb_populate_record(NULL::public.tenants, $1::jsonb)', [JSON.stringify({ ...row, is_active: true })]);
       }
+      // v2.1.55：账套 schema 只授权给该账套自己的数据库角色（jh_tr_*），运行账号经 SET ROLE 访问；
+      // 登记行写回后由 db 端安装的 ensure_tenant_role() 重新授权（需要已登记）。
+      const ensured = await c.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [target]);
+      if (ensured.rows[0]?.role !== `jh_tr_${target.slice('jh_t_'.length)}`) throw new Error('账套角色名称不一致');
       await c.query('DELETE FROM jh_erp_prov.archived_schemas WHERE archive_name = $1', [name]);
       await c.query('COMMIT');
       console.log(`已恢复账套 ${row.account_code}（${target}）。请在项目界面依次重启 provisioner 和 app（同步表结构并刷新连接）；账套备份策略需在超管后台重新设置。`);

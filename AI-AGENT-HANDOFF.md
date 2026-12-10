@@ -1,14 +1,6 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.53）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.55）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
-
-## 当前发布记录：v2.1.53
-
-- 统一 [GitHub Release v2.1.53](https://github.com/FinalForever/ERP/releases/tag/v2.1.53) 已发布。PR [#34](https://github.com/FinalForever/ERP/pull/34) 合并提交为 `263c00f2f6799dfc278bdffffb79f7e4a8736a14`；`v2.1.53`、`desktop-v2.1.53-1`、`ios-v2.1.53-1`、`android-v2.1.53-1` 四个标签均指向该提交。
-- 长单图片导出验收：合成 1000 项、125 页，通过 Chromium 调用生产导出函数，耗时由 55,784 ms 降至 24,331 ms（约 2.29 倍）；2× 清晰度、21 个连续 ZIP 段、1000 项顺序/唯一性及 104 条分页虚线均正确。详细 Markdown 报告作为 Release 附件。
-- Android 标签构建 [Actions #48426778787](https://github.com/FinalForever/ERP/actions/runs/48426778787) 成功，版本 2.1.53 Build 1、`versionCode=2015301`，APK 内构建提交为正式合并 SHA。Windows 标签构建 [Actions #48426804108](https://github.com/FinalForever/ERP/actions/runs/48426804108) 成功，含 GDI 打印检查、Setup 与 Portable 包。
-- iOS [PR Actions #48362638755 第 4 次尝试](https://github.com/FinalForever/ERP/actions/runs/48362638755) 成功，Archive 与 IPA 校验通过。iOS workflow 没有 `workflow_dispatch`，因此沿用同源码 tree 的 PR 产物；其 `build-info.commit=18ab7de4b42a` 是 PR 合并预览 SHA，不是正式合并 SHA。该 IPA 未签名，未改写构建产物；标签推送未触发平台工作流，Android/Windows 已在准确标签上手动构建。
-- Release 附件的服务器端 SHA-256 均与本地清单一致。测试使用合成数据；没有部署生产环境或访问生产数据。
 
 ## 1. 项目定位与永久红线
 
@@ -1632,3 +1624,36 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 * **版本轨道**：服务端与 Windows 为 2.1.53；iOS / Android App 也升为 2.1.53 Build 1，因为移动单据分享直接调用同一共享导出函数。Android 默认 versionCode 2015301；最低兼容 App 仍为 2.1.38；role schema 6，无数据库迁移。
 * **自动化验收**：根 TypeScript 单测 578 通过、2 项可选跳过；Node 单测 74/74；移动端回归 107/107；PNG 专项 9/9；根类型检查、移动 UI 类型检查与生产构建通过。Next.js 生产打包通过，lint 0 错误、2 条既有 `SettingsView.tsx` 警告。设备恢复令牌测试的签名篡改样本改为确定修改有效签名字节，生产逻辑未变。
 * **边界**：浏览器验收使用合成数据；移动真机峰值内存、原生 iOS/Android 包与 Windows GDI 实测需以 GitHub Actions/真实设备结果为准。未访问生产数据、未做数据库迁移、未部署生产。
+
+## v2.1.54 安全修复（2026-12-10；bcrypt 72 字节、二次验证锁定、上传/导入资源上限、备份容器降权）
+
+- **密码 72 字节**：bcrypt 只校验前 72 个 UTF-8 字节。新密码在 8–64 个字符之外再限制不超过 72 字节（英文/数字 1 字节，常见中文 3 字节）；全部哈希/校验改走 `src/lib/password-hash.ts`，超过 72 字节的输入一律校验失败（同等耗时）。旧哈希无法判断原密码长度，不做登录时自动重哈希；若有账号曾设过超过 72 字节的密码，需由管理员重置。
+- **敏感操作二次验证锁定**：`/api/auth/reauth`、系统初始化门禁、改密、开关 2FA、生物识别直登校验、超管安全设置共用 `src/lib/sensitive-credential-guard.ts`。按「账套 + 用户 ID」15 分钟内失败 5 次锁 15 分钟（与登录计数分开，偷到会话的人猜不中只会锁住敏感操作），按可信 IP 与登录共用 20 次阈值；密码和动态口令错误都计入，计数存数据库、多实例共享。
+- **请求体上限前置**：Next.js 会先把请求体（最多 210MB，因 IP 库上传）缓冲进内存再交给路由。`src/proxy.ts` 现按路径在缓冲前拒绝：普通接口 8MB、附件上传 51MB、Excel 导入 21MB、整账套备份导入 101MB、IP 库 201MB、PDF 导出沿用 `PDF_EXPORT_MAX_BODY_BYTES`；有正文却不带 `Content-Length`（分块传输）返回 411。路由内再用 `readFormDataWithLimit` 流式兜底，备份导入不再依赖可选的 Content-Length。
+- **Excel 导入**：解析前只读 ZIP 中央目录，拒绝 ZIP64/加密/异常压缩方式，条目 ≤ 2000；用 Node zlib 流式解压并按实际字节累计，总量 ≤ 200MB；工作表扫描行号 ≤ 100000、列 ≤ 256、单个合并区域 ≤ 10 万格、合并区域 ≤ 1 万个；ExcelJS 加载后再查一次行列数。
+- **依赖**：`fflate` 0.8.2 → 0.8.4（GHSA-px8p-9vwx-vf98）。
+- **端口绑定**：新增 `APP_BIND_ADDR`（默认 `0.0.0.0`，局域网照常直连）；只经本机反代 / frpc 访问时设为 `127.0.0.1`。
+- **备份容器**：改为 supercronic 定时、启动时以 root 修正 `backups/`、`restore-uploads/` 归属后立即降权为 UID 1001 运行；`docker exec` 执行 `backup.sh` / `restore.sh` 也会自动降权；Compose 只保留 CHOWN/FOWNER/DAC_READ_SEARCH/SETUID/SETGID 能力。`backup/rclone.conf` 启动时复制给运行用户，**修改后需重启 backup 容器**。备份仍使用 bootstrap 数据库账号（恢复需要），独立只读备份角色留待后续。
+- **其他**：进程内限流 Map 设硬上限（满时淘汰最旧桶）；审计日志中的邀请码只记掩码和记录 ID；PDF 渲染在无法启用 Chromium 沙箱（Docker 默认 seccomp 限制）时额外禁用 JavaScript、拒绝一切域名解析、关闭扩展与后台联网。
+- **上线边界**：首位超级管理员初始化接口仍为一次性匿名引导，必须在可信内网完成初始化后再开放公网。
+- 版本：服务端/Windows 2.1.54；移动 App 保持 2.1.53（本次无 App 功能变化，不发 App）；最低兼容 App 仍为 2.1.38。Role schema 仍为 6，无数据库迁移。
+- 新增文件：`src/lib/password-hash.ts`、`src/lib/sensitive-credential-guard.ts`、`src/lib/xlsx-guard.ts`、`backup/entrypoint.sh`、`tests/v2.1.54-security-fixes.test.ts`。
+- 红线：不要在路由里直接 `bcrypt.compare/hash`、直接 `req.formData()`，或在 ExcelJS 加载前跳过 `assertSafeXlsxArchive`。
+
+## v2.1.55 数据库层账套隔离与安全复测修复（2026-12-10）
+
+- **A 超管 2FA**：`/api/superadmin/security` 的 `enable` / `disable` 必须同时提交 `currentPassword` 与动态口令；密码或口令错误计入 `sensitive-credential-guard`（与 v2.1.54 二次验证锁定共用），成功清零并写 `SUPERADMIN_UPDATE_2FA` 审计。前端 `SuperAdminWorkspace.tsx` 增加密码输入框。
+- **B XLSX**：`src/lib/xlsx-guard.ts` 属性解析支持单/双引号与 `=` 两侧空白，坐标/区域无法解析即拒绝（fail-closed）；按 ExcelJS 的识别方式（未锚定的路径正则，`xl/worksheets/sheet*.xml` 之外的路径也可能被当作工作表）扫描所有可能被加载为工作表的条目；受控加载忽略 dataValidations 等节点并设 maxRows/maxCols。
+- **C 数据库层账套隔离（角色 Schema 7）**：每个 `jh_t_<x>` 对应 NOLOGIN 角色 `jh_tr_<x>`（注释 `JH-ERP managed tenant role`），只持本 schema DML；`erp_runtime` 对 `jh_t_*` 无任何直接权限，是各账套角色的 SET-only 成员（INHERIT FALSE、无 ADMIN）。账套连接池以 `-c search_path="<schema>" -c role=jh_tr_<x>` 握手（`buildTenantSessionOptions`），`RESET ROLE` 只会回到这个启动值。角色只经 `jh_erp_meta.ensure_tenant_role()`（SECURITY DEFINER、bootstrap 所有、仅 migrator 可执行、只处理 migrator 所有且已登记/在建账台账中的 schema）创建与收敛；provisioner 建账、legacy 迁移器、`sync-tenant-columns.mjs`（provisioner 每次启动）、`archive-maint.mjs` 恢复、db 入口 SQL 都走它。归档时收回账套角色对 `jh_d_*` 的权限，角色本身保留（NOLOGIN、无权限）。app 启动自检（`scripts/check-role-schema.mjs`）发现运行账号直接拥有账套权限或不能切换角色即拒绝启动。账套备份/恢复改经 `getPrismaForSchema(schema)` 的连接池。
+  - 角色是 PostgreSQL 全集群共享对象：`application-roles.sql` 顶部「撤销专用账号成员关系」的语句**不得**整体撤销 runtime→`jh_tr_*` 的 SET-only 成员关系，否则恢复到同集群第二个库会切断在线库所有账套（ARM 实测 R2/R9：恢复两次后在线库成员关系逐字相同，备份后新建的账套仍可用）。
+  - 边界：挡应用层错路由/越权；挡不住能以 runtime 执行任意 SQL 的攻击者（可 `SET ROLE` 到任一账套角色）。owner 主账套仍在 `public`，runtime 直接访问。
+- **D**：`tests/` 新增 Node 层请求体守卫动态测试（无头 POST=空正文、413 提前关闭、411、CL+TE 拒绝、peer stamp）。
+- **E Chromium 沙箱**：Compose 默认（seccomp 默认、no-new-privileges、UID 1001）下命名空间沙箱被 seccomp 拦截；Alpine 的 setuid `chrome-sandbox` 在 no-new-privileges 下无效；保留 `--no-sandbox` + v2.1.54 补偿参数。不要为沙箱给 app 加 SYS_ADMIN / seccomp=unconfined。
+- **F 桌面构建锁定**：desktop 依赖精确版本 + package-lock（sha512），CI/构建批处理 `npm ci`，Electron 校验和强制，Actions 固定 SHA。`winCodeSign` 等 electron-builder 运行时下载的工具仍无独立校验（残留）。
+- **G（复测中新增）非法账套名 fail-closed**：`requireValidTenantSchema()`；`enterTenantSchema` / `getPrismaForSchema` / `buildTenantSessionOptions` / `buildTenantDatabaseUrl` 遇非法名直接抛错，不再回退 `public`；会话令牌携带格式非法的 `tenantSchema` 视为未登录（未携带的旧令牌仍按主账套）。
+- **H（复测中新增）**：`/api/auth/login` 对空正文/非 JSON 返回 400（原先 `req.json()` 抛 SyntaxError 落入 500；经 nginx 转发的无 Content-Length POST 可触发）。其余 31 个已认证接口的 `await req.json()` 仍会对畸形 JSON 返回 500（需登录，低风险，留待统一处理）。
+- 版本：服务端/Windows 2.1.55；移动 App 保持 2.1.53，最低兼容 2.1.38。
+- 升级：Compose（含绿联图形界面）无需手动步骤——db 入口按版本 7 重授权并为已有账套建角色，provisioner 启动再收敛，app 自检。纯 Docker 必须以 `ERP_ROLE_SCHEMA_VERSION=7` 重建 db 与 backup 容器；db 仍为 6 时 app 拒绝启动（实测）。
+- 红线：不要给 runtime 直接授予任何 `jh_t_*` 权限；不要在角色 SQL 里整体 `REVOKE` runtime 的成员关系；不要让任何代码路径把非法 schema 名回退到 `public`；新增账套生命周期代码必须调用 `ensure_tenant_role()`。
+- 测试脚本经验：`DATABASE_URL` 由 `docker-entrypoint.sh` 在容器内拼出，`docker exec` 环境里没有；账套表里客户名等字段是 `enc:v1:` 密文，校验数据要走 API；secprobe 的暴力破解项会把测试 IP 锁 15 分钟，须放在需要登录的专项之后。
+- **ARM64 复测（2026-12-10，合成数据，测试机 jh-erp-t2155* 资源，测后已清理）**：TS 单测 619 项 617 通过、2 项可选跳过；Node 84/84；移动 107/107；lint 0 错误 2 条既有警告；typecheck 通过；`npm audit`（含/不含 dev）0。new55 47/47（数据库层隔离 15 类、超管 2FA 8 项、XLSX 9 项、Chromium 沙箱 1 项）；proxy55（真实 nginx 反代）10/10；restore55（同集群恢复、在线库成员关系）10/10；new54 30/30；功能冒烟 114 项 112 通过（2 项为旧脚本未适配二次验证设计）；secprobe 18/18；sec2 9/10（回收区一项的「数据仍在」用明文匹配了加密字段，脚本问题；归档、原名消失、运行账号被拒均通过）；sec3 9/10（限速项因测试把上限调到 60，脚本问题）；Compose 2.1.54→2.1.55 升级无手动步骤、数据快照 96 表逐表一致、自动建 2 个账套角色；纯 Docker 按 INSTALL 部署通过，db 以版本 6 重建时 app 拒绝启动、以 7 重建后恢复；PostgreSQL 18.7 角色集成测试通过。

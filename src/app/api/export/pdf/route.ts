@@ -372,8 +372,24 @@ async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, 
     // 当前实现以每任务独立 Chromium CLI 生成 PDF；此处等效于 page.pdf() 的实际渲染起点。
     await runChromiumProcess(chromiumBin, [
       '--headless=new',
+      // Docker 默认 seccomp 不允许非特权容器创建 Chromium 沙箱所需的用户命名空间，只能关闭沙箱；
+      // v2.1.55 在 ARM64 上以 Compose 默认设置（seccomp 默认、no-new-privileges、UID 1001）复核：命名空间沙箱被 seccomp 拦截，
+      // Alpine 自带的 setuid chrome-sandbox 因 no-new-privileges 与缺 CAP_SYS_ADMIN 也无法使用，--no-zygote 必须搭配 --no-sandbox。
+      // 只有放宽容器安全设置（seccomp=unconfined 或加 SYS_ADMIN）才能启用沙箱，这比关闭 Chromium 沙箱的风险更大，故保持现状。
+      // v2.1.54 起用以下参数收紧渲染进程作为补偿：禁止一切域名解析、关闭扩展/后台联网/组件更新/同步。
+      // （不能用 --blink-settings=scriptEnabled=false：headless 的 --print-to-pdf 依赖页面脚本环境，会导致不出 PDF；
+      //  页面本身由 CSP 禁止任何脚本。）
+      // 输入另有 parse5 白名单净化 + 严格 CSP + 渲染超时与进程组回收。
       '--no-sandbox',
       '--disable-setuid-sandbox',
+      '--host-resolver-rules=MAP * ~NOTFOUND',
+      '--disable-extensions',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--disable-default-apps',
+      '--no-first-run',
+      '--no-default-browser-check',
       '--disable-gpu',
       '--disable-dev-shm-usage',
       '--disable-software-rasterizer',

@@ -1,0 +1,10 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+test('v2.1.55 登录接口：空正文 / 非 JSON 返回 400，不再因 JSON 解析异常落入 500', () => {
+  const src = readFileSync('src/app/api/auth/login/route.ts', 'utf8');
+  assert.match(src, /const body: unknown = await req\.json\(\)\.catch\(\(\) => null\);/);
+  assert.match(src, /if \(!body \|\| typeof body !== 'object' \|\| Array\.isArray\(body\)\) \{\s*return NextResponse\.json\(\{ error: '请求格式错误' \}, \{ status: 400 \}\);/);
+  assert.doesNotMatch(src, /const body = await req\.json\(\);/);
+});

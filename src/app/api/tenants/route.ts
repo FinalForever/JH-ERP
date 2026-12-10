@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
 import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prisma';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -48,7 +49,7 @@ const createTenantSchema = z.object({
   shopName: z.string().trim().min(1, '请输入企业或店铺名称').max(60),
   adminUsername: z.string().trim().min(2, '管理员用户名至少 2 个字符').max(32).default('admin'),
   adminName: z.string().trim().min(1, '请输入管理员姓名').max(32).default('管理员'),
-  adminPassword: z.string().min(8, '初始密码至少 8 位').max(64),
+  adminPassword: z.string().min(8, '初始密码至少 8 位').max(64).refine(isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR),
 });
 
 export async function POST(req: NextRequest) {

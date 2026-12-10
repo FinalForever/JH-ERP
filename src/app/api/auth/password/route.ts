@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
+import { hashPassword, verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { clearSessionCookie, getClientIp, requireAuth } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -32,15 +33,21 @@ export async function POST(req: NextRequest) {
     select: { id: true, username: true, passwordHash: true, isActive: true },
   });
   if (!dbUser || !dbUser.isActive) return NextResponse.json({ error: '用户不存在或已停用' }, { status: 403 });
-  if (!(await bcrypt.compare(parsed.data.currentPassword, dbUser.passwordHash))) {
+  const ip = getClientIp(req);
+  const credentialSubject = tenantCredentialSubject(auth.user);
+  const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
+  if (lockedResponse) return lockedResponse;
+  if (!(await verifyPassword(parsed.data.currentPassword, dbUser.passwordHash))) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
     return NextResponse.json({ error: '当前登录密码不正确' }, { status: 401 });
   }
-  if (await bcrypt.compare(parsed.data.newPassword, dbUser.passwordHash)) {
+  await clearSensitiveCredentialFailures(ip, credentialSubject);
+  if (await verifyPassword(parsed.data.newPassword, dbUser.passwordHash)) {
     return NextResponse.json({ error: '新密码不能与当前密码相同' }, { status: 400 });
   }
 
-  const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
-  const ip = getClientIp(req);
+  const passwordHash = await hashPassword(parsed.data.newPassword);
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: dbUser.id },

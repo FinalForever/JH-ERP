@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
     resolvedCustomRoleId = roleDef.id;
   }
 
-  const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+  const passwordHash = await hashPassword(parsed.data.password);
   const created = await prisma.user.create({
     data: {
       username: parsed.data.username,
@@ -189,7 +189,7 @@ export async function PATCH(req: NextRequest) {
       data.customRoleId = null;
     }
   }
-  if (newPassword) data.passwordHash = await bcrypt.hash(newPassword, 12);
+  if (newPassword) data.passwordHash = await hashPassword(newPassword);
   if (newPassword || accessChanged) data.sessionVersion = { increment: 1 };
 
   const updated = await prisma.$transaction(async (tx) => {

@@ -1,6 +1,12 @@
 #!/bin/bash
 set -Eeuo pipefail
 
+# v2.1.54：备份容器以 UID 1001 运行。维护人员用 docker exec（默认 root）执行本脚本时，先降权为 backup 用户。
+if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id backup >/dev/null 2>&1; then
+  exec su-exec backup:backup "$0" "$@"
+fi
+
+
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_FAILURE_EVENT=backup_failed
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
@@ -128,7 +134,9 @@ echo "[Backup] $(date '+%F %T') 本地加密备份已完成：$FILEPATH ($(du -h
 # 删除过期数据前，应先完成可选远端同步，防止同步失败仍被误判为任务成功。
 if [ -n "${RCLONE_REMOTE:-}" ]; then
   BACKUP_FAILURE_EVENT=backup_sync_failed
-  RCLONE_CONFIG=/config/rclone/rclone.conf
+  # v2.1.54：入口脚本把只读挂载的 /config/rclone/rclone.conf 复制为 backup 用户私有副本（修改 rclone.conf 后需重启 backup 容器）
+  RCLONE_CONFIG="${JH_RCLONE_CONFIG:-${HOME:-/home/backup}/.config/rclone/rclone.conf}"
+  [ -r "$RCLONE_CONFIG" ] || RCLONE_CONFIG=/config/rclone/rclone.conf
   if [ ! -s "$RCLONE_CONFIG" ] || ! grep -Eq '^\[[^]]+\]' "$RCLONE_CONFIG" || ! grep -Eq '^[[:space:]]*(type|provider|url)[[:space:]]*=' "$RCLONE_CONFIG"; then
     echo '[Backup][ERROR] 已配置 RCLONE_REMOTE，但 rclone.conf 缺失、为空或仍为示例占位配置；远端同步未完成，任务失败。' >&2
     report_failure 1
