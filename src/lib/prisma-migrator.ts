@@ -1,4 +1,5 @@
 import { Client } from 'pg';
+import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from './tenant-login-credentials.mjs';
 
 const TENANT_SCHEMA_RE = /^jh_t_[a-z0-9_]{3,40}$/;
 const LEGACY_ROLLBACK_WINDOW_MS = 30 * 60 * 1000;
@@ -20,6 +21,10 @@ function migrationUrl(): URL {
     throw new Error('DATABASE_MIGRATOR_URL 必须使用 PostgreSQL 协议');
   }
   return url;
+}
+
+function migratorDatabaseName(): string {
+  return tenantDatabaseNameFromUrl(migrationUrl().toString());
 }
 
 function quoteIdentifier(value: string): string {
@@ -71,7 +76,7 @@ export async function createTenantSchemaForRuntime(schemaName: string): Promise<
       await client.query(`CREATE SCHEMA ${schema}`);
       await client.query('INSERT INTO jh_erp_prov.provisioned_schemas (schema_name) VALUES ($1) ON CONFLICT (schema_name) DO UPDATE SET created_at = now()', [schemaName]);
       await client.query(`REVOKE ALL ON SCHEMA ${schema} FROM PUBLIC`);
-      // v2.1.55：只授权给该账套自己的 NOLOGIN 角色（jh_tr_*），运行账号经 SET ROLE 访问；与 provisioner 一致。
+      // v2.1.56：只授权给该账套自己的 LOGIN 角色（jh_tr_*）；运行账号不属于任何租户角色。
       await ensureTenantRoleWith(client, schemaName);
       await client.query('COMMIT');
       legacyCreatedSchemas.set(schemaName, Date.now());
@@ -83,8 +88,14 @@ export async function createTenantSchemaForRuntime(schemaName: string): Promise<
 }
 
 async function ensureTenantRoleWith(client: Client, schemaName: string): Promise<void> {
-  const result = await client.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [schemaName]);
-  if (result.rows[0]?.role !== `jh_tr_${schemaName.slice('jh_t_'.length)}`) throw new Error('账套数据库角色名称不一致');
+  const databaseName = migratorDatabaseName();
+  const { password } = tenantLoginCredentials(schemaName, undefined, databaseName);
+  const result = await client.query('SELECT jh_erp_meta.ensure_tenant_role($1, $2) AS role', [schemaName, password]);
+  if (result.rows[0]?.role !== tenantRoleName(schemaName, databaseName)) throw new Error('账套数据库角色名称不一致');
+}
+
+async function disableTenantRoleWith(client: Client, schemaName: string): Promise<void> {
+  await client.query('SELECT jh_erp_meta.disable_tenant_role($1)', [schemaName]);
 }
 
 /** v2.1.55：建表后再收敛一次账套角色权限（覆盖枚举类型等默认权限之外的对象）。 */
@@ -111,6 +122,7 @@ export async function dropTenantSchemaAsMigrator(schemaName: string): Promise<vo
         [schemaName],
       );
       if (objects.rows[0]?.has_objects) throw new Error('schema 非空，拒绝物理删除；维护清扫会将其归档');
+      await disableTenantRoleWith(client, schemaName);
       await client.query(`DROP SCHEMA IF EXISTS ${quoteIdentifier(schemaName)}`);
       await client.query('DELETE FROM jh_erp_prov.provisioned_schemas WHERE schema_name = $1', [schemaName]);
       await client.query('COMMIT');
@@ -140,6 +152,7 @@ export async function archiveTenantSchemaAsMigrator(schemaName: string): Promise
       if (t.is_owner) throw new Error('禁止归档平台主账套');
       const archive = `jh_d_${schemaName.slice('jh_t_'.length)}_${Math.floor(Date.now() / 1000)}`;
       const a = quoteIdentifier(archive);
+      await disableTenantRoleWith(client, schemaName);
       await client.query(`ALTER SCHEMA ${quoteIdentifier(schemaName)} RENAME TO ${a}`);
       await client.query(`REVOKE ALL ON SCHEMA ${a} FROM ${runtime}`);
       await client.query(`REVOKE ALL ON SCHEMA ${a} FROM PUBLIC`);
@@ -162,8 +175,8 @@ export async function archiveTenantSchemaAsMigrator(schemaName: string): Promise
       for (const objectType of ['TABLES', 'SEQUENCES', 'FUNCTIONS', 'TYPES']) {
         await client.query(`ALTER DEFAULT PRIVILEGES IN SCHEMA ${a} REVOKE ALL ON ${objectType} FROM PUBLIC, ${runtime}`);
       }
-      // v2.1.55：同时收回账套角色的权限（角色保留，NOLOGIN 且无权限）。
-      const tenantRole = `jh_tr_${schemaName.slice('jh_t_'.length)}`;
+      // v2.1.56：同时禁用租户 LOGIN 角色并收回账套权限（归档恢复时重新启用）。
+      const tenantRole = tenantRoleName(schemaName, migratorDatabaseName());
       if ((await client.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [tenantRole])).rowCount) {
         const tr = quoteIdentifier(tenantRole);
         await client.query(`REVOKE ALL ON SCHEMA ${a} FROM ${tr}`);

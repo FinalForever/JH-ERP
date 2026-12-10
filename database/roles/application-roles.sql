@@ -19,6 +19,15 @@ DO $$ BEGIN RAISE EXCEPTION 'JH-ERP role schema version is invalid'; END $$;
 SET log_statement = 'none';
 SET log_min_duration_statement = -1;
 SET log_min_duration_sample = -1;
+SET log_parameter_max_length = 0;
+SET log_parameter_max_length_on_error = 0;
+
+SELECT coalesce(current_setting('jh_erp.tenant_login_secret', true), '') ~ '^[A-Fa-f0-9]{64}$' AS tenant_login_secret_valid \gset
+\if :tenant_login_secret_valid
+\else
+\echo Refusing role migration: ERP_TENANT_LOGIN_SECRET must be a 64-character random hex key.
+DO $$ BEGIN RAISE EXCEPTION 'JH-ERP tenant login secret is missing or invalid'; END $$;
+\endif
 
 SELECT current_database() = :'expected_database' AS database_matches \gset
 \if :database_matches
@@ -159,11 +168,10 @@ SELECT format('ALTER ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATERO
 SELECT format('COMMENT ON ROLE %I IS %L', :'migrator_user', 'JH-ERP managed migrator role')
 \gexec
 
--- Dedicated application roles must not inherit or SET ROLE to any other role. v2.1.55 exception: the runtime role's
--- SET-only membership (no INHERIT, no ADMIN, not granted by itself) in managed JH-ERP tenant roles. Those grants are
--- kept here rather than revoked wholesale, because roles are cluster-wide: restoring a backup into a second database
--- on the same PostgreSQL cluster must not cut the live database's tenant memberships. ensure_tenant_role() below
--- re-normalizes the memberships of every tenant registered in this database.
+-- v7 used cluster-global jh_tr_<suffix> NOLOGIN roles with SET-only runtime memberships. Preserve those legacy edges
+-- while upgrading one database, because a sibling v7 database on this cluster may still depend on them. The v8 roles
+-- are database-scoped; ensure_tenant_role() removes memberships from those new roles, and the ACL convergence below
+-- strips legacy role privileges from this database without changing the sibling database's ACLs.
 SELECT format('REVOKE %I FROM %I CASCADE', granted.rolname, member.rolname)
 FROM pg_auth_members m
 JOIN pg_roles granted ON granted.oid = m.roleid
@@ -377,9 +385,9 @@ FROM pg_namespace n
 WHERE n.nspname = 'public' OR n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$' OR n.nspname ~ '^jh_d_[a-z0-9_]{3,40}_[0-9]{10}$'
 \gexec
 
--- v2.1.55 (role schema 7): the runtime role is granted ONLY the shared public schema (platform tables and the
--- owner tenant). Every jh_t_* tenant schema is reachable only through that tenant's NOLOGIN role (see the end of
--- this file); the REVOKE ALL block above already removed any direct runtime privilege on tenant schemas.
+-- v2.1.56 (role schema 8): the runtime role is granted ONLY the shared public schema (platform tables and the
+-- owner tenant). Every non-public jh_t_* tenant schema is reachable only through its database-scoped LOGIN role
+-- (see the end of this file); the REVOKE ALL block above removed direct runtime privilege on tenant schemas.
 SELECT format('GRANT USAGE ON SCHEMA %I TO %I', n.nspname, :'runtime_user')
 FROM pg_namespace n
 WHERE n.nspname = 'public'
@@ -468,15 +476,13 @@ SELECT format('GRANT USAGE ON SCHEMA jh_erp_meta TO %I, %I', :'runtime_user', :'
 SELECT format('GRANT SELECT ON TABLE jh_erp_meta.role_schema_metadata TO %I, %I', :'runtime_user', :'migrator_user')
 \gexec
 -- =====================================================================================================
--- v2.1.55 (role schema 7): database-level tenant isolation.
--- Each registered jh_t_* schema gets one NOLOGIN role jh_tr_<suffix> holding only that schema's DML privileges.
--- The runtime login role holds no privilege on any tenant schema; it is a member of every tenant role with
--- INHERIT FALSE / SET TRUE, and the app opens each tenant's connection pool directly as that role
--- (startup option "-c role=jh_tr_<suffix>"). A query issued for tenant A therefore cannot touch tenant B's
--- schema even if application code selects the wrong schema. Boundary: a session that can run arbitrary SQL
--- as the runtime role can still SET ROLE to any tenant role; this protects against application-level
--- mis-routing, not against SQL injection with full statement control.
--- Tenant roles are created/converged only through jh_erp_meta.ensure_tenant_role(), a SECURITY DEFINER function
+-- v2.1.56 (role schema 8): database-scoped tenant LOGIN roles; the shared runtime role is not a member of them.
+-- Each registered jh_t_* schema gets a LOGIN role jh_tr_<database-tag>_<suffix> holding only that schema's DML privileges.
+-- The shared runtime login role is not a member of any tenant role and has no direct tenant-schema ACL.
+-- The app opens each tenant pool directly as its tenant role. A runtime-role SQL session cannot SET ROLE to a
+-- tenant role. Boundary: an attacker with full app-process control can still derive credentials because the
+-- app needs the shared derivation secret; this protects the database identity boundary, not a compromised app.
+-- Tenant roles are created/converged only through jh_erp_meta.ensure_tenant_role(text,text), a SECURITY DEFINER function
 -- owned by the bootstrap role. Only the migrator (provisioner) may execute it, and only for an existing schema it
 -- owns that is registered or recorded in the provisioning ledger.
 -- =====================================================================================================
@@ -490,11 +496,52 @@ INSERT INTO jh_erp_meta.role_config (id, runtime_role, migrator_role)
 VALUES (1, :'runtime_user', :'migrator_user')
 ON CONFLICT (id) DO UPDATE SET runtime_role = EXCLUDED.runtime_role, migrator_role = EXCLUDED.migrator_role;
 
-CREATE OR REPLACE FUNCTION jh_erp_meta.tenant_role_name(p_schema text) RETURNS text
-LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp
-AS $fn$ SELECT CASE WHEN p_schema ~ '^jh_t_[a-z0-9_]{3,40}$' THEN 'jh_tr_' || substr(p_schema, 6) END $fn$;
+CREATE OR REPLACE FUNCTION jh_erp_meta.hmac_sha256(p_key text, p_message text) RETURNS bytea
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_key bytea := convert_to(p_key, 'UTF8');
+  v_ipad bytea := decode(repeat('36', 64), 'hex');
+  v_opad bytea := decode(repeat('5c', 64), 'hex');
+  i integer;
+BEGIN
+  IF octet_length(v_key) > 64 THEN v_key := sha256(v_key); END IF;
+  v_key := v_key || decode(repeat('00', 64 - octet_length(v_key)), 'hex');
+  FOR i IN 0..63 LOOP
+    v_ipad := set_byte(v_ipad, i, get_byte(v_ipad, i) # get_byte(v_key, i));
+    v_opad := set_byte(v_opad, i, get_byte(v_opad, i) # get_byte(v_key, i));
+  END LOOP;
+  RETURN sha256(v_opad || sha256(v_ipad || convert_to(p_message, 'UTF8')));
+END
+$fn$;
+REVOKE ALL ON FUNCTION jh_erp_meta.hmac_sha256(text, text) FROM PUBLIC;
 
-CREATE OR REPLACE FUNCTION jh_erp_meta.ensure_tenant_role(p_schema text) RETURNS text
+CREATE OR REPLACE FUNCTION jh_erp_meta.tenant_login_password(p_schema text, p_secret text) RETURNS text
+LANGUAGE plpgsql STABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF p_schema !~ '^jh_t_[a-z0-9_]{3,40}$' OR p_secret !~ '^[A-Fa-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'JH-ERP: invalid tenant login derivation input';
+  END IF;
+  RETURN translate(
+    rtrim(encode(jh_erp_meta.hmac_sha256(p_secret, 'jh-erp-tenant-db-login-v2:' || current_database() || ':' || p_schema), 'base64'), '='),
+    '+/', '-_'
+  );
+END
+$fn$;
+REVOKE ALL ON FUNCTION jh_erp_meta.tenant_login_password(text, text) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION jh_erp_meta.tenant_role_name(p_schema text) RETURNS text
+LANGUAGE sql STABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+AS $fn$ SELECT CASE WHEN p_schema ~ '^jh_t_[a-z0-9_]{3,40}$' THEN 'jh_tr_' || substr(encode(sha256(convert_to(current_database(), 'UTF8')), 'hex'), 1, 16) || '_' || substr(p_schema, 6) END $fn$;
+
+CREATE OR REPLACE FUNCTION jh_erp_meta.tenant_role_marker() RETURNS text
+LANGUAGE sql STABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+AS $fn$ SELECT 'JH-ERP managed tenant role v8:' || current_database() $fn$;
+REVOKE ALL ON FUNCTION jh_erp_meta.tenant_role_marker() FROM PUBLIC;
+
+DROP FUNCTION IF EXISTS jh_erp_meta.ensure_tenant_role(text);
+CREATE OR REPLACE FUNCTION jh_erp_meta.ensure_tenant_role(p_schema text, p_password text) RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
@@ -507,6 +554,9 @@ DECLARE
 BEGIN
   IF p_schema IS NULL OR p_schema !~ '^jh_t_[a-z0-9_]{3,40}$' THEN
     RAISE EXCEPTION 'JH-ERP: invalid tenant schema name';
+  END IF;
+  IF p_password IS NULL OR p_password !~ '^[A-Za-z0-9_-]{43}$' THEN
+    RAISE EXCEPTION 'JH-ERP: invalid derived tenant login credential';
   END IF;
   SELECT c.runtime_role, c.migrator_role INTO v_runtime, v_migrator FROM jh_erp_meta.role_config c WHERE c.id = 1;
   IF v_runtime IS NULL OR v_migrator IS NULL THEN
@@ -531,28 +581,29 @@ BEGIN
 
   v_role := jh_erp_meta.tenant_role_name(p_schema);
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
-    IF coalesce(shobj_description((SELECT oid FROM pg_roles WHERE rolname = v_role), 'pg_authid'), '') <> 'JH-ERP managed tenant role' THEN
+    IF coalesce(shobj_description((SELECT oid FROM pg_roles WHERE rolname = v_role), 'pg_authid'), '') <> jh_erp_meta.tenant_role_marker() THEN
       RAISE EXCEPTION 'JH-ERP: refusing to modify existing role % not marked as a JH-ERP tenant role', v_role;
     END IF;
-    EXECUTE format('ALTER ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD NULL', v_role);
+    EXECUTE format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', v_role, p_password);
   ELSE
-    EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS', v_role);
-    EXECUTE format('COMMENT ON ROLE %I IS %L', v_role, 'JH-ERP managed tenant role');
+    EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', v_role, p_password);
+    EXECUTE format('COMMENT ON ROLE %I IS %L', v_role, jh_erp_meta.tenant_role_marker());
   END IF;
   -- Per-role settings could override the session (e.g. search_path); tenant roles never carry any.
   EXECUTE format('ALTER ROLE %I RESET ALL', v_role);
 
-  -- The tenant role is a member of nothing; only the runtime role is a member of it (SET only, no inherit/admin).
+  -- Tenant LOGIN roles have no memberships in either direction. In particular the shared runtime role cannot SET ROLE to them.
   FOR r IN
     SELECT g.rolname AS granted, m.rolname AS member
       FROM pg_auth_members am
       JOIN pg_roles g ON g.oid = am.roleid
       JOIN pg_roles m ON m.oid = am.member
-     WHERE m.rolname = v_role OR (g.rolname = v_role AND m.rolname <> v_runtime)
+     WHERE m.rolname = v_role OR g.rolname = v_role
   LOOP
     EXECUTE format('REVOKE %I FROM %I CASCADE', r.granted, r.member);
   END LOOP;
-  EXECUTE format('GRANT %I TO %I WITH ADMIN FALSE, INHERIT FALSE, SET TRUE', v_role, v_runtime);
+  EXECUTE format('ALTER ROLE %I SET log_parameter_max_length = 0', v_role);
+  EXECUTE format('ALTER ROLE %I SET log_parameter_max_length_on_error = 0', v_role);
 
   -- Neither PUBLIC nor the runtime role may reach the tenant schema directly.
   EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC, %I', p_schema, v_runtime);
@@ -586,7 +637,7 @@ BEGIN
       ) x
       JOIN pg_roles gr ON gr.oid = x.g
      WHERE gr.rolname <> v_role
-       AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') = 'JH-ERP managed tenant role'
+       AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') IN ('JH-ERP managed tenant role', jh_erp_meta.tenant_role_marker())
   LOOP
     EXECUTE format('REVOKE ALL ON SCHEMA %I FROM %I', p_schema, r.rolname);
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', p_schema, r.rolname);
@@ -610,11 +661,61 @@ BEGIN
   RETURN v_role;
 END
 $fn$;
-REVOKE ALL ON FUNCTION jh_erp_meta.ensure_tenant_role(text) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION jh_erp_meta.disable_tenant_role(p_schema text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_role text;
+  v_migrator text;
+  v_owner oid;
+  v_registered boolean := false;
+  r record;
+BEGIN
+  IF p_schema IS NULL OR p_schema !~ '^jh_t_[a-z0-9_]{3,40}$' THEN
+    RAISE EXCEPTION 'JH-ERP: invalid tenant schema name';
+  END IF;
+  SELECT c.migrator_role INTO v_migrator FROM jh_erp_meta.role_config c WHERE c.id = 1;
+  SELECT n.nspowner INTO v_owner FROM pg_namespace n WHERE n.nspname = p_schema;
+  IF v_migrator IS NULL OR v_owner IS NULL OR v_owner IS DISTINCT FROM (SELECT oid FROM pg_roles WHERE rolname = v_migrator) THEN
+    RAISE EXCEPTION 'JH-ERP: tenant schema is missing or not owned by migrator';
+  END IF;
+  IF to_regclass('public.tenants') IS NOT NULL THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.tenants WHERE schema_name = $1)' INTO v_registered USING p_schema;
+  END IF;
+  IF NOT v_registered AND to_regclass('jh_erp_prov.provisioned_schemas') IS NOT NULL THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM jh_erp_prov.provisioned_schemas WHERE schema_name = $1)' INTO v_registered USING p_schema;
+  END IF;
+  IF NOT v_registered THEN
+    RAISE EXCEPTION 'JH-ERP: tenant schema is neither registered nor in the provisioning ledger';
+  END IF;
+  v_role := jh_erp_meta.tenant_role_name(p_schema);
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
+    IF coalesce(shobj_description((SELECT oid FROM pg_roles WHERE rolname = v_role), 'pg_authid'), '') <> jh_erp_meta.tenant_role_marker() THEN
+      RAISE EXCEPTION 'JH-ERP: refusing to modify existing role % not marked as a JH-ERP tenant role', v_role;
+    END IF;
+    EXECUTE format('ALTER ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD NULL', v_role);
+    EXECUTE format('ALTER ROLE %I RESET ALL', v_role);
+    FOR r IN
+      SELECT g.rolname AS granted, m.rolname AS member
+        FROM pg_auth_members am
+        JOIN pg_roles g ON g.oid = am.roleid
+        JOIN pg_roles m ON m.oid = am.member
+       WHERE m.rolname = v_role OR g.rolname = v_role
+    LOOP
+      EXECUTE format('REVOKE %I FROM %I CASCADE', r.granted, r.member);
+    END LOOP;
+  END IF;
+  RETURN true;
+END
+$fn$;
 REVOKE ALL ON FUNCTION jh_erp_meta.tenant_role_name(text) FROM PUBLIC;
-SELECT format('REVOKE ALL ON FUNCTION jh_erp_meta.ensure_tenant_role(text) FROM %I', :'runtime_user')
+REVOKE ALL ON FUNCTION jh_erp_meta.ensure_tenant_role(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION jh_erp_meta.disable_tenant_role(text) FROM PUBLIC;
+SELECT format('REVOKE ALL ON FUNCTION jh_erp_meta.ensure_tenant_role(text, text) FROM %I', :'runtime_user')
 \gexec
-SELECT format('GRANT EXECUTE ON FUNCTION jh_erp_meta.ensure_tenant_role(text) TO %I', :'migrator_user')
+SELECT format('GRANT EXECUTE ON FUNCTION jh_erp_meta.ensure_tenant_role(text, text) TO %I', :'migrator_user')
+\gexec
+SELECT format('GRANT EXECUTE ON FUNCTION jh_erp_meta.disable_tenant_role(text) TO %I', :'migrator_user')
 \gexec
 SELECT format('GRANT EXECUTE ON FUNCTION jh_erp_meta.tenant_role_name(text) TO %I, %I', :'runtime_user', :'migrator_user')
 \gexec
@@ -625,8 +726,8 @@ FROM pg_namespace n
 CROSS JOIN LATERAL aclexplode(n.nspacl) a
 JOIN pg_roles gr ON gr.oid = a.grantee
 WHERE n.nspacl IS NOT NULL
-  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') = 'JH-ERP managed tenant role'
-  AND n.nspname IS DISTINCT FROM ('jh_t_' || substr(gr.rolname, 7))
+  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') IN ('JH-ERP managed tenant role', jh_erp_meta.tenant_role_marker())
+  AND gr.rolname IS DISTINCT FROM jh_erp_meta.tenant_role_name(n.nspname)
 GROUP BY n.nspname, gr.rolname
 \gexec
 SELECT format('REVOKE ALL ON %s %I.%I FROM %I', CASE WHEN c.relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, n.nspname, c.relname, gr.rolname)
@@ -636,8 +737,8 @@ CROSS JOIN LATERAL aclexplode(c.relacl) a
 JOIN pg_roles gr ON gr.oid = a.grantee
 WHERE c.relacl IS NOT NULL
   AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') = 'JH-ERP managed tenant role'
-  AND n.nspname IS DISTINCT FROM ('jh_t_' || substr(gr.rolname, 7))
+  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') IN ('JH-ERP managed tenant role', jh_erp_meta.tenant_role_marker())
+  AND gr.rolname IS DISTINCT FROM jh_erp_meta.tenant_role_name(n.nspname)
 GROUP BY c.relkind, n.nspname, c.relname, gr.rolname
 \gexec
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON %s FROM %I',
@@ -650,29 +751,67 @@ JOIN pg_roles owner ON owner.oid = d.defaclrole
 CROSS JOIN LATERAL aclexplode(d.defaclacl) a
 JOIN pg_roles gr ON gr.oid = a.grantee
 WHERE d.defaclobjtype IN ('r', 'S', 'f', 'T')
-  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') = 'JH-ERP managed tenant role'
-  AND n.nspname IS DISTINCT FROM ('jh_t_' || substr(gr.rolname, 7))
+  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') IN ('JH-ERP managed tenant role', jh_erp_meta.tenant_role_marker())
+  AND gr.rolname IS DISTINCT FROM jh_erp_meta.tenant_role_name(n.nspname)
 GROUP BY owner.rolname, n.nspname, d.defaclobjtype, gr.rolname
 \gexec
 
--- Create or converge one role per registered tenant schema (the safety guards above already proved that every
+-- Create or converge one direct LOGIN role per registered tenant schema (the safety guards above already proved that every
 -- jh_t_* schema is registered and owned by the migrator).
 \if :tenant_registry_exists
-SELECT coalesce(string_agg(jh_erp_meta.ensure_tenant_role(t.schema_name), ',' ORDER BY t.schema_name), '') AS ensured_tenant_roles
+SELECT coalesce(string_agg(jh_erp_meta.ensure_tenant_role(
+         t.schema_name,
+         jh_erp_meta.tenant_login_password(t.schema_name, current_setting('jh_erp.tenant_login_secret'))
+       ), ',' ORDER BY t.schema_name), '') AS ensured_tenant_roles
 FROM public.tenants t
 WHERE t.schema_name <> 'public'
 \gset
 \endif
 
--- Invariant check: the runtime role must hold no direct privilege on any tenant schema, and must be able to
--- SET ROLE to (but not inherit) each registered tenant role.
+-- Converge only this database's v8 roles. PostgreSQL roles are cluster-global, so never disable/revoke a role
+-- scoped to another database merely because it is absent from this database's tenant registry.
+\if :tenant_registry_exists
+SELECT format('ALTER ROLE %I NOLOGIN PASSWORD NULL', r.rolname)
+FROM pg_roles r
+WHERE coalesce(shobj_description(r.oid, 'pg_authid'), '') = jh_erp_meta.tenant_role_marker()
+  AND NOT EXISTS (
+    SELECT 1 FROM public.tenants t
+    WHERE t.schema_name <> 'public'
+      AND jh_erp_meta.tenant_role_name(t.schema_name) = r.rolname
+  )
+\gexec
+SELECT format('ALTER ROLE %I RESET ALL', r.rolname)
+FROM pg_roles r
+WHERE coalesce(shobj_description(r.oid, 'pg_authid'), '') = jh_erp_meta.tenant_role_marker()
+  AND NOT EXISTS (
+    SELECT 1 FROM public.tenants t
+    WHERE t.schema_name <> 'public'
+      AND jh_erp_meta.tenant_role_name(t.schema_name) = r.rolname
+  )
+\gexec
+SELECT format('REVOKE %I FROM %I CASCADE', granted.rolname, member.rolname)
+FROM pg_auth_members am
+JOIN pg_roles granted ON granted.oid = am.roleid
+JOIN pg_roles member ON member.oid = am.member
+WHERE (coalesce(shobj_description(granted.oid, 'pg_authid'), '') = jh_erp_meta.tenant_role_marker()
+    OR coalesce(shobj_description(member.oid, 'pg_authid'), '') = jh_erp_meta.tenant_role_marker())
+\gexec
+\endif
+
+-- Invariant check: the runtime role is not a tenant-role member; every tenant role is LOGIN-enabled,
+-- has only its own schema privileges, and has no role memberships in either direction.
 SELECT NOT EXISTS (
   SELECT 1 FROM pg_namespace n
   WHERE n.nspname ~ '^jh_t_[a-z0-9_]{3,40}$'
     AND (has_schema_privilege(:'runtime_user', n.oid, 'USAGE') OR has_schema_privilege(:'runtime_user', n.oid, 'CREATE')
          OR NOT has_schema_privilege(jh_erp_meta.tenant_role_name(n.nspname), n.oid, 'USAGE')
-         OR NOT pg_has_role(:'runtime_user', jh_erp_meta.tenant_role_name(n.nspname), 'SET')
-         OR pg_has_role(:'runtime_user', jh_erp_meta.tenant_role_name(n.nspname), 'USAGE'))
+         OR NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname = jh_erp_meta.tenant_role_name(n.nspname))
+         OR pg_has_role(:'runtime_user', jh_erp_meta.tenant_role_name(n.nspname), 'SET')
+         OR pg_has_role(:'runtime_user', jh_erp_meta.tenant_role_name(n.nspname), 'USAGE')
+         OR EXISTS (SELECT 1 FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid
+                    JOIN pg_roles m ON m.oid = am.member
+                    WHERE r.rolname = jh_erp_meta.tenant_role_name(n.nspname)
+                       OR m.rolname = jh_erp_meta.tenant_role_name(n.nspname)))
 ) AS tenant_isolation_ok \gset
 \if :tenant_isolation_ok
 \else

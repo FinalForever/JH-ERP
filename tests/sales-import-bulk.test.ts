@@ -39,7 +39,7 @@ test('transaction-scoped counters are added only after a batch commits', () => {
   assert.match(route, /const batchResult = await prisma\.\$transaction/);
   assert.match(route, /createdOrders \+= batchResult\.createdOrders/);
   assert.match(route, /existingOrderNos\.add\(group\.orderNo\)/);
-  assert.match(route, /getCustomerSearchRows\(auth\.user\.tenantSchema \|\| 'public', tx\)/);
+  assert.match(route, /getCustomerSearchRows\(auth\.user\.tenantSchema, tx\)/);
   assert.doesNotMatch(route, /tx\.customer\.findMany\(\{\s*where:\s*\{\s*name:/);
   assert.doesNotMatch(route, /const currentCustomers = await tx\.customer\.findMany\(\{\s*select:/);
   assert.doesNotMatch(route, /const currentProducts = await tx\.product\.findMany\(/);

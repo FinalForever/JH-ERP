@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
   if (auth.user.isSuperAdmin) {
     return NextResponse.json({ error: '平台超级管理员不能导入业务账套备份，请登录对应业务主账号操作' }, { status: 403 });
   }
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   // v2.1.54：先按总字节上限流式读取（不依赖可选的 Content-Length），再解析 multipart
   let form: FormData;

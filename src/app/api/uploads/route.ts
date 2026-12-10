@@ -13,11 +13,11 @@ export async function POST(req: NextRequest) {
   if (!hasAnyPermission(auth.user, UPLOAD_WRITE_PERMISSIONS)) {
     return NextResponse.json({ error: '权限不足' }, { status: 403 });
   }
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   try {
     const formData = await readFormDataWithLimit(req, UPLOAD_ROUTE_MAX_BODY_BYTES);
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     const files = formData.getAll('files').filter((f): f is File => f instanceof File);
 
     if (files.length === 0) {
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
     for (const file of files) {
       const arrayBuf = await file.arrayBuffer();
       const buffer = Buffer.from(arrayBuf);
-      const saved = await saveValidatedUpload(buffer, auth.user.tenantSchema || 'public', auth.user.userId);
+      const saved = await saveValidatedUpload(buffer, auth.user.tenantSchema, auth.user.userId);
       uploaded.push(saved);
     }
 

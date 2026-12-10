@@ -30,10 +30,10 @@ export async function GET(
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'products.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const product = await prisma.product.findUnique({
     where: { id },
     include: { variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
@@ -52,15 +52,15 @@ export async function PATCH(
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'products.edit');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const isAdmin = auth.user.role === UserRole.ADMIN;
 
   try {
     const body = await req.json();
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       if (body.barcode !== undefined) body.barcode = normalizeBarcode(body.barcode);
       if (body.multiUnits !== undefined) body.multiUnits = normalizeBarcodeFields(body.multiUnits);
@@ -225,7 +225,7 @@ export async function PATCH(
       const identityLockName = 'jh-erp:product-identity-unique';
       await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
       // v1.38：名称是密文，改为经内存检索索引精确匹配出 ID（原 where name= 会触发全表解密扫描）
-      const sameNameIds = (await findProductIdsByExactName(auth.user.tenantSchema || 'public', nextName, tx)).filter((pid) => pid !== id);
+      const sameNameIds = (await findProductIdsByExactName(auth.user.tenantSchema, nextName, tx)).filter((pid) => pid !== id);
       const concurrentSameName = await tx.product.findMany({
         where: { id: { in: sameNameIds } },
         select: { name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, variants: { select: { specName: true, skuCode: true } } },
@@ -425,7 +425,7 @@ export async function PATCH(
 
     if (Array.isArray(body.images) || incomingVariants !== null || body.hasMultiSpec === false) {
       const currentImages = collectProductImageUrls(updated.images, updated.variants);
-      await cleanupProductImageUploads(oldImages, currentImages, auth.user.tenantSchema || 'public').catch((cleanupError) => {
+      await cleanupProductImageUploads(oldImages, currentImages, auth.user.tenantSchema).catch((cleanupError) => {
         console.error('[PRODUCT_IMAGE_CLEANUP] 商品更新已成功，但图片清理失败', cleanupError);
       });
     }
@@ -453,10 +453,10 @@ export async function DELETE(
   if (auth.error) return auth.error;
   const permissionError2 = requirePermission(auth.user, 'products.delete');
   if (permissionError2) return permissionError2;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const existing = await prisma.product.findUnique({ where: { id } });
   if (!existing) {
     return NextResponse.json({ error: '商品不存在' }, { status: 404 });

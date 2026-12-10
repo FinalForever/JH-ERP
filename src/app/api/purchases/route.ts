@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.view');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
@@ -132,10 +132,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.create');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = purchaseSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '进货单参数错误' }, { status: 400 });
@@ -354,7 +354,7 @@ export async function POST(req: NextRequest) {
       return created;
     });
 
-    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_created', {
+    void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_created', {
       docNo: order.orderNo, amount: order.payableAmount, operator: auth.user.name,
     });
     return NextResponse.json(serializeForRole({ order }, auth.user.role, auth.user.permissions), { status: 201 });

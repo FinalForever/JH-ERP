@@ -193,13 +193,13 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'sales.import');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const ip = getClientIp(req);
 
   try {
     const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     const file = formData.get('file');
     const applyLedger = formData.get('applyLedger') === '1';
 
@@ -504,7 +504,7 @@ export async function POST(req: NextRequest) {
           const batchCustomerNames = Array.from(new Set(batch.map((group) => group.customerName)));
           // v1.38：客户名为密文，`where: { name: { in } }` 会被拦截器改为连接池上的全表解密（每批一次），改为在本事务内经检索索引解析 ID
           const wantedNames = new Set(batchCustomerNames);
-          const matchedCustomerIds = (await getCustomerSearchRows(auth.user.tenantSchema || 'public', tx))
+          const matchedCustomerIds = (await getCustomerSearchRows(auth.user.tenantSchema, tx))
             .filter((row) => wantedNames.has(row.name))
             .map((row) => row.id);
           const currentCustomers = matchedCustomerIds.length

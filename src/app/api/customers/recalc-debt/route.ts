@@ -11,7 +11,7 @@ import { round2 } from '@/lib/money';
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   // v1.37：?dryRun=1 只预览会被改动的客户（含改动前后金额），不写库
   const dryRun = req.nextUrl.searchParams.get('dryRun') === '1';
 

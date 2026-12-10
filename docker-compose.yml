@@ -20,9 +20,10 @@ services:
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
       DATABASE_URL: ${DATABASE_URL:-}
-      # v2.1.30：app 只拿运行账号（只能增删改查，不能建表/删表/删库）；迁移账号口令只在 provisioner 容器里。
+      # app 仅用于 public 路径的共享运行账号；租户连接池直接以各自 LOGIN 角色认证。
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
       ERP_SCHEMA_PROVISIONER_URL: http://provisioner:3001
       BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
       PG_CONNECTION_BUDGET: ${PG_CONNECTION_BUDGET:-40}
@@ -55,8 +56,7 @@ services:
       PDF_RENDER_TIMEOUT_MS: ${PDF_RENDER_TIMEOUT_MS:-}
       PDF_SANITIZE_TIMEOUT_MS: ${PDF_SANITIZE_TIMEOUT_MS:-}
     # v1.37：此端口只给局域网/组网用，路由器严禁把它端口转发到公网；公网只经 frp 的 HTTPS 访问
-    # v2.1.54：APP_BIND_ADDR 指定宿主机监听地址。默认 0.0.0.0（局域网电脑、Windows 客户端、手机可直连）；
-    # 只通过本机反向代理 / frpc 访问时设为 127.0.0.1，局域网也不再能直连该端口；也可设为 NAS 的某个内网网卡 IP。
+    # v2.1.54：APP_BIND_ADDR 指定宿主机监听地址。默认 0.0.0.0（局域网可直连）；仅本机代理时设为 127.0.0.1。
     ports:
       - "${APP_BIND_ADDR:-0.0.0.0}:${APP_PORT:-3000}:3000"
     volumes:
@@ -70,8 +70,7 @@ services:
       - erp_internal
     security_opt:
       - no-new-privileges:true
-    # v2.1.25（N4）：应用健康检查。/api/health 不受 HTTP 白名单限制；JWT_SECRET 不合规时入口脚本直接退出（Exited/Restarting），
-    # 其他异常（如数据库不可用）会让本检查变为 unhealthy，便于监控和编排发现。
+    # /api/health 同时验证应用、数据库角色版本和运行状况。
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
@@ -79,9 +78,7 @@ services:
       retries: 3
       start_period: 180s
 
-  # v2.1.30：内部数据库结构服务。与 app 同一镜像；唯一持有迁移账号口令的常驻容器，不映射任何端口，只在内部网络可达。
-  # 负责启动时同步表结构、新建账套、删除账套（= 归档，数据保留）。没有物理删除接口，也没有自动清理；
-  # 已归档账套的恢复/永久删除只能由维护人员在本容器终端执行 node scripts/archive-maint.mjs。约占 40 MB 内存，平时空闲。
+  # 内部数据库结构服务。唯一持有迁移账号口令的常驻容器，不映射端口，只在内部网络可达。
   provisioner:
     build:
       context: .
@@ -102,6 +99,7 @@ services:
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
       JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
       PROVISIONER_MAX_CREATES_PER_HOUR: ${PROVISIONER_MAX_CREATES_PER_HOUR:-20}
     networks:
@@ -116,10 +114,9 @@ services:
       start_period: 300s
 
   db:
-    # v2.0：固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像（支持到 2030-11）。18 起官方镜像的数据目录改为 /var/lib/postgresql/18/docker，
-    # 必须把卷挂在 /var/lib/postgresql；用新的 ./data/pg18 目录，不与旧版 16 的 ./data/postgres 混用
+    # 固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像；18 起数据目录挂载 /var/lib/postgresql。
     image: postgres:18.7-alpine3.24
-    # v2.1.28：入口包装脚本等待官方 PostgreSQL TCP 实例就绪，再执行事务化角色授权/版本升级；不向 initdb.d 安装角色脚本。
+    # 角色 SQL 在官方 PostgreSQL 入口启动并 TCP ready 后按版本事务性执行。
     entrypoint: ["/bin/sh", "/jh-erp-db/db-entrypoint.sh"]
     command: ["postgres", "-c", "timezone=UTC"]
     container_name: jh-erp-db
@@ -133,8 +130,9 @@ services:
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
-      ERP_ROLE_SCHEMA_VERSION: "7"
+      ERP_ROLE_SCHEMA_VERSION: "8"
     # 严禁将 5432 端口映射到宿主机外部，仅允许 Docker 内部网络访问
     expose:
       - "5432"
@@ -148,7 +146,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      # 首次初始化（initdb + 授权）在慢盘 NAS 上可能超过 50 秒；启动宽限期内的失败不计入 unhealthy。
+      # 首次初始化可能超过 50 秒；宽限期内的失败不计入 unhealthy。
       start_period: 180s
     security_opt:
       - no-new-privileges:true
@@ -159,8 +157,7 @@ services:
       dockerfile: Dockerfile
     container_name: jh-erp-backup
     restart: unless-stopped
-    # v2.1.54：入口脚本只在启动瞬间以 root 修正目录归属，随后降权为 UID 1001 运行定时任务；
-    # docker exec 进入后执行 backup.sh / restore.sh 也会自动降权。只保留降权和改归属所需的最小权限。
+    # backup 容器用非 root 用户运行定时备份/恢复任务。
     init: true
     cap_drop:
       - ALL
@@ -188,20 +185,17 @@ services:
       BACKUP_DISK_LOW_USED_PERCENT: ${BACKUP_DISK_LOW_USED_PERCENT:-85}
       BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
       RCLONE_REMOTE: ${RCLONE_REMOTE:-}
-      # v2.1.28：restore.sh 使用与数据库启动监督器相同的角色迁移 SQL，并支持 grants-only 故障恢复。
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
       ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
       LEGACY_DATABASE_USER: ${LEGACY_DATABASE_USER:-${POSTGRES_USER:-erp_user}}
-      ERP_ROLE_SCHEMA_VERSION: "7"
+      ERP_ROLE_SCHEMA_VERSION: "8"
     volumes:
       - ./backups:/backups
-      # v2.1.28：角色授权脚本与 SQL（只读）
       - ./database:/jh-erp-db:ro
-      # v1.50：附件随数据库一起加密备份（只读挂载）
       - ./uploads:/uploads:ro
-      # 恢复附件时的空白目标目录（恢复后再整体替换 ./uploads）
       - ./restore-uploads:/restore-uploads
       - ./backup/rclone.conf:/config/rclone/rclone.conf:ro
     networks:

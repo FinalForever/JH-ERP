@@ -10,7 +10,7 @@ export async function GET() {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const user = await prisma.user.findUnique({
     where: { id: auth.user.userId },
@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json().catch(() => ({}));
   const parsed = toggleSchema.safeParse(body);

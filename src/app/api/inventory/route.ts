@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'inventory.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const tab = sp.get('tab') || 'logs'; // logs | stocktakes | alerts
@@ -113,10 +113,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'inventory.stocktake');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = stocktakeSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '盘点参数错误' }, { status: 400 });
@@ -229,7 +229,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (!result) return NextResponse.json({ error: '盘点单没有库存变化，不能提交空盘点' }, { status: 400 });
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'stocktake_completed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'stocktake_completed', {
     docNo: result.orderNo, operator: auth.user.name, itemCount: result.items.length,
   });
   return NextResponse.json(serializeForRole({ stocktake: result }, auth.user.role, auth.user.permissions), { status: 201 });

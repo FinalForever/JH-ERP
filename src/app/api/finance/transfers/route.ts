@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'finance.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
@@ -97,10 +97,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'finance.record');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = transferSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '转账参数错误' }, { status: 400 });

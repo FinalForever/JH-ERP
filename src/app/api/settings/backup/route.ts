@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
   const auth = await requireSystemInitAccess();
   if (auth.error) return auth.error;
   try {
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const [
     systemSettings,

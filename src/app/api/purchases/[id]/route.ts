@@ -177,10 +177,10 @@ export async function GET(
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.view');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const order = await prisma.purchaseOrder.findUnique({
     where: { id },
     include: {
@@ -247,12 +247,12 @@ export async function PUT(
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.edit');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = updatePurchaseSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '进货单参数错误' }, { status: 400 });
@@ -620,7 +620,7 @@ export async function PUT(
       );
     }
 
-    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_updated', {
+    void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_updated', {
       docNo: txResult.order.orderNo, amount: txResult.order.payableAmount, operator: auth.user.name,
     });
     return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));
@@ -640,12 +640,12 @@ export async function PATCH(
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.void');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const body = await req.json().catch(() => ({}));
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   if (body.action !== 'void') {
     return NextResponse.json({ error: '不支持的操作' }, { status: 400 });
   }
@@ -796,7 +796,7 @@ export async function PATCH(
       return res;
     });
 
-    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_voided', {
+    void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_voided', {
       docNo: voided.orderNo, operator: auth.user.name,
     });
     return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));

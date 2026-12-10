@@ -10,7 +10,7 @@ export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
   const channel = parseNotificationTestChannel(body);
   if (!channel) return NextResponse.json({ error: '请指定测试渠道：telegram、webhook 或 email' }, { status: 400 });
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const row = await prisma.systemSetting.findUnique({ where: { id: 1 } });
   if (!row) return NextResponse.json({ error: '请先保存通知配置' }, { status: 400 });
   try {

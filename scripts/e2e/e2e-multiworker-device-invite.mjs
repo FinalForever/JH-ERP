@@ -68,6 +68,8 @@ try {
     throw error;
   }
   await db.query("DELETE FROM public.login_attempts WHERE key LIKE 'invite-ip:%'");
+  // 仅在一次性公共测试库清除认证全局限流窗口，避免此前 E2E 的同 IP 请求污染断言。
+  await db.query("DELETE FROM public.rate_limits WHERE key LIKE 'auth:%'");
   check('一次性账套已设 PC 上限 1，且清空前置设备会话', setting.rowCount === 1, `settings rows=${setting.rowCount}`);
 
   const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -108,7 +110,8 @@ try {
     adminPassword: password,
     inviteCode: `NO-SUCH-CODE-${suffix}-${index}`.slice(0, 40),
   });
-  const attempts = 24;
+  // 12 个并发请求高于邀请码锁定阈值 10，但低于认证接口共用的 20 次/分钟限额。
+  const attempts = 12;
   const inviteResults = await Promise.all(Array.from({ length: attempts }, (_, index) => {
     const base = index % 2 === 0 ? bases[0] : bases[1];
     return makeSession(base, 'JH-ERP synthetic invalid-invite probe').call('POST', '/api/tenants/register', bodyFor(index));
@@ -124,7 +127,7 @@ try {
   );
   const lockout429 = inviteResults.filter((result) => result.status === 429 && String(result.body?.error || '').includes('邀请码错误次数过多')).length;
   const proxy429 = inviteResults.filter((result) => result.status === 429 && String(result.body?.error || '').includes('请求过于频繁')).length;
-  check('两个 app 进程并发提交 24 个未知邀请码，均到达邀请码验证且未触发代理限流', expectedInviteRejection,
+  check('两个 app 进程并发提交 12 个未知邀请码，均到达邀请码验证且未触发代理限流', expectedInviteRejection,
     `403=${statuses.filter((s) => s === 403).length}, invite-lockout-429=${lockout429}, proxy-rate-limit-429=${proxy429}, other=${statuses.filter((s) => s !== 403 && s !== 429).join(',')}`);
   check('邀请码失败计数无丢失且在阈值 10 精确锁定', state.rows.length === 1 && Number(row?.fail_count) === 10 && row?.locked_until && row?.locked_future === true, JSON.stringify(row || null));
   const lockedRetry = await makeSession(bases[1]).call('POST', '/api/tenants/register', bodyFor(99));

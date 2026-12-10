@@ -20,7 +20,7 @@ export async function GET(_req: NextRequest, ctx: RouteContext) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.view');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const { id } = await ctx.params;
   const order = await prisma.purchaseReturn.findUnique({
     where: { id },
@@ -41,7 +41,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.void');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = bodySchema.safeParse(await req.json());
   if (!parsed.success) return NextResponse.json({ error: '无效操作' }, { status: 400 });
   const { id } = await ctx.params;
@@ -156,7 +156,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
     });
 
     if (!result.replayed) {
-      void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_return_voided', {
+      void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_return_voided', {
         docNo: result.order.returnNo, amount: result.order.totalAmount, operator: auth.user.name,
       });
     }

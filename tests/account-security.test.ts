@@ -92,7 +92,7 @@ test('客户详情默认隐藏未结销售单，设置可显式开启且详情�
 
 test('员工密码重设和停用仅可作用于当前账套 STAFF，且不会回传密码哈希', () => {
   assert.match(usersRoute, /const auth = await requireElevatedAdmin\(\)/);
-  assert.match(usersRoute, /enterTenantSchema\(auth\.user\.tenantSchema \|\| 'public'\)/);
+  assert.match(usersRoute, /enterTenantSchema\(auth\.user\.tenantSchema\)/);
   assert.match(usersRoute, /targetUser\.role === 'ADMIN'/);
   assert.match(usersRoute, /newPassword && \(id === auth\.user\.userId \|\| targetUser\.role !== 'STAFF' \|\| resultingRole !== 'STAFF'\)/);
   assert.match(usersRoute, /isActive !== undefined && id !== auth\.user\.userId && \(targetUser\.role !== 'STAFF' \|\| resultingRole !== 'STAFF'\)/);

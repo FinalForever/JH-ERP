@@ -3,6 +3,7 @@ import { PrismaClient } from '@/generated/prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
 import { BudgetedPgClient, getPgPoolMax } from './pg-connection-budget';
+import { tenantLoginCredentials, tenantRoleName } from './tenant-login-credentials.mjs';
 import {
   collectWhereSelect,
   decryptResultDeep,
@@ -46,24 +47,22 @@ export function requireValidTenantSchema(schemaName: string): string {
 }
 
 /**
- * v2.1.55：数据库层租户隔离。每个 jh_t_* 账套 schema 对应一个 NOLOGIN 角色 jh_tr_<后缀>，只拥有本 schema 的增删改查；
- * 运行账号本身对任何账套 schema 都没有权限，只能 SET ROLE 到账套角色（不继承）。名称规则须与
+ * v2.1.56：数据库层租户隔离。每个 jh_t_* 账套 schema 对应一个数据库作用域独立 LOGIN 角色 jh_tr_<数据库标签>_<后缀>，只拥有本 schema 的增删改查；
+ * 应用按租户角色直接认证，运行账号不属于任何租户角色。名称规则须与
  * database/roles/application-roles.sql 中 jh_erp_meta.tenant_role_name() 一致。public（主账套 + 平台表）不使用账套角色。
  */
-export function tenantRoleForSchema(schemaName: string): string | null {
+export function tenantRoleForSchema(schemaName: string, databaseName?: string): string | null {
   if (schemaName === 'public' || !isValidTenantSchema(schemaName)) return null;
-  return `jh_tr_${schemaName.slice('jh_t_'.length)}`;
+  return tenantRoleName(schemaName, databaseName);
 }
 
 /**
- * 每个账套的连接池独立，连接在握手阶段就以启动参数 `-c role=<账套角色>` 进入该角色：
- * 连接从建立起到关闭都只代表这一个账套，池内归还不会残留其他账套身份；`RESET ROLE` / `RESET ALL`
- * 也只会回到这个启动值。账套角色缺失或运行账号不是其成员时，握手直接失败（fail-closed）。
+ * 每个账套的连接池独立，连接在握手时直接以该账套专属 LOGIN 角色认证，并固定 search_path；
+ * 不再使用共享运行账号的 SET ROLE 权限。错误凭据或缺失角色会令握手失败（fail-closed）。
  */
 export function buildTenantSessionOptions(schemaName: string): string {
   const safe = requireValidTenantSchema(schemaName);
-  const role = tenantRoleForSchema(safe);
-  return role ? `-c search_path="${safe}" -c role=${role}` : `-c search_path="${safe}"`;
+  return `-c search_path="${safe}"`;
 }
 
 export function enterTenantSchema(schemaName: string): void {
@@ -72,21 +71,35 @@ export function enterTenantSchema(schemaName: string): void {
 }
 
 export function getCurrentTenantSchema(): string {
-  return tenantStorage.getStore() || 'public';
+  const schemaName = tenantStorage.getStore();
+  if (schemaName === undefined) {
+    throw new Error('JH-ERP: 缺少显式账套上下文，拒绝默认路由到 public');
+  }
+  return requireValidTenantSchema(schemaName);
 }
 
 export function buildTenantDatabaseUrl(schemaName: string): string {
   const safe = requireValidTenantSchema(schemaName);
+  // Never hide a missing/invalid tenant secret by returning the shared runtime URL.
+  const credentials = safe === 'public' ? null : tenantLoginCredentials(safe);
   const raw = process.env.DATABASE_URL || '';
-  if (!raw) return raw;
+  if (!raw) {
+    if (credentials) throw new Error('JH-ERP: 无法安全构造租户 PostgreSQL 连接串：DATABASE_URL 缺失');
+    return raw;
+  }
   try {
     const u = new URL(raw);
     u.searchParams.set('schema', safe);
     if (safe !== 'public' && !u.searchParams.has('connection_limit')) {
       u.searchParams.set('connection_limit', '5');
     }
+    if (credentials) {
+      u.username = credentials.roleName;
+      u.password = credentials.password;
+    }
     return u.toString();
   } catch {
+    if (credentials) throw new Error('JH-ERP: 无法安全构造租户 PostgreSQL 连接串');
     return raw;
   }
 }
@@ -95,8 +108,11 @@ export function buildTenantDatabaseUrl(schemaName: string): string {
  * v2.0：给 pg 驱动用的连接串——去掉 Prisma 专用的 schema / connection_limit 等参数
  * （Schema 由适配器的 schema 选项与 search_path 决定，连接数由连接池 max 决定）。
  */
-export function buildPgConnectionString(): string {
-  const raw = process.env.DATABASE_URL || '';
+export function buildPgConnectionString(schemaName: string): string {
+  const safe = requireValidTenantSchema(schemaName);
+  // pg parses connectionString after other config properties, so user/password
+  // must be embedded in this URL rather than passed as separate Pool options.
+  const raw = safe === 'public' ? process.env.DATABASE_URL || '' : buildTenantDatabaseUrl(safe);
   if (!raw) return raw;
   try {
     const u = new URL(raw);
@@ -105,6 +121,7 @@ export function buildPgConnectionString(): string {
     }
     return u.toString();
   } catch {
+    if (safe !== 'public') throw new Error('JH-ERP: 无法安全构造租户 PostgreSQL 连接串');
     return raw;
   }
 }
@@ -119,7 +136,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
   // 余量供当前租户池使用。预算为 2 时两池各 max=1，避免并行列表查询因
   // 第二条租户连接被 public 空闲连接占用而卡在全局许可队列。
   const pool = new Pool({
-    connectionString: buildPgConnectionString(),
+    connectionString: buildPgConnectionString(safe),
     max: poolMax,
     connectionTimeoutMillis: 20_000,
     // A live idle socket still owns a process-wide permit; release it quickly

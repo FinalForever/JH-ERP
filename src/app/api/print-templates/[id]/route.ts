@@ -11,10 +11,10 @@ export async function GET(
 ) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const tpl = await prisma.printTemplate.findUnique({ where: { id } });
   if (!tpl) return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
 
@@ -45,13 +45,13 @@ export async function PATCH(
 ) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   try {
     const { id } = await context.params;
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
     const body = await req.json();
-    enterTenantSchema(auth.user.tenantSchema || 'public');
+    enterTenantSchema(auth.user.tenantSchema);
 
     const existing = await prisma.printTemplate.findUnique({ where: { id } });
     if (!existing) return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
@@ -126,10 +126,10 @@ export async function DELETE(
 ) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const existing = await prisma.printTemplate.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '模板不存在' }, { status: 404 });
   if (existing.isDefault) {

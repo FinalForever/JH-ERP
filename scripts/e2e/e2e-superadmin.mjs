@@ -41,14 +41,35 @@ const q = async (c, s, p) => (await c.query(s, p)).rows;
 
 // ---------- 超管登录并开启 2FA ----------
 const sa = session();
+// AuditLog.username is encrypted at rest; count by the unencrypted platform-admin entity ID.
+const platformAdmin = (await q(pub, 'select id from platform_admins where username=$1', [SA_USER]))[0];
+if (!platformAdmin?.id) throw new Error(`未找到平台管理员 ${SA_USER}`);
+const loginAuditCount = async (action) => (await q(pub,
+  'select count(*)::int n from audit_logs where action=$1 and entity_type=$2 and entity_id=$3',
+  [action, 'PlatformAdmin', platformAdmin.id],
+))[0].n;
+const auditsBeforeLogin = await loginAuditCount('SUPERADMIN_LOGIN');
 let r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: SA_PASS });
 check('超管登录', r.status === 200, `${r.status} ${r.body?.error || ''}`);
+const auditsAfterLogin = await loginAuditCount('SUPERADMIN_LOGIN');
+check('超管成功登录后 public 审计记录恰好新增一条', r.status === 200 && auditsAfterLogin === auditsBeforeLogin + 1, `${auditsBeforeLogin} -> ${auditsAfterLogin}`);
+const failedAuditsBeforeLogin = await loginAuditCount('SUPERADMIN_LOGIN_FAILED');
+const badLogin = await session().call('POST', '/api/auth/login', {
+  loginType: 'superadmin', username: SA_USER, password: `${SA_PASS}-wrong`,
+});
+const failedAuditsAfterLogin = await loginAuditCount('SUPERADMIN_LOGIN_FAILED');
+check('超管密码失败后 public 审计记录恰好新增一条', badLogin.status === 401 && failedAuditsAfterLogin === failedAuditsBeforeLogin + 1, `${failedAuditsBeforeLogin} -> ${failedAuditsAfterLogin}`);
 let totpSecret = null;
 r = await sa.call('GET', '/api/superadmin/security');
 if (!r.body?.admin?.totpEnabled) {
   totpSecret = r.body.totpSetup.secret;
-  r = await sa.call('POST', '/api/superadmin/security', { action: 'enable', secret: totpSecret, code: totp(totpSecret) });
+  r = await sa.call('POST', '/api/superadmin/security', { action: 'enable', currentPassword: SA_PASS, secret: totpSecret, code: totp(totpSecret) });
   check('超管开启 2FA（用于验证删除/恢复的 2FA 校验）', r.status === 200, `${r.status} ${r.body?.error || ''}`);
+  if (r.status !== 200) {
+    console.error('E2E abort: failed to enable 2FA; destructive test sections skipped');
+    await pub.end();
+    process.exit(1);
+  }
 } else {
   console.log('超管已开启 2FA，跳过需要动态口令的检查');
   process.exit(1);
@@ -265,7 +286,7 @@ try {
 } finally {
   // 关闭 2FA，保持其他 e2e 套件可用
   await sleep(1000);
-  const off = await sa.call('POST', '/api/superadmin/security', { action: 'disable', code: totp(totpSecret) });
+  const off = await sa.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: SA_PASS, code: totp(totpSecret) });
   console.log('超管 2FA 已关闭', off.status);
   await pub.end();
 }

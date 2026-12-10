@@ -316,7 +316,7 @@ async function createTenantBackupUnlocked(
   let rowCount = 0;
 
   try {
-    // v2.1.55：账套数据只能经该账套自己的连接池（数据库角色 jh_tr_*）读取；运行账号本身无权访问账套 schema。
+    // v2.1.56：账套数据只能经该数据库内按 schema 派生的独立 LOGIN 连接池读取；运行账号本身无权访问账套 schema。
     await getPrismaForSchema(schema).$transaction(
       async (tx) => {
         const tables = (await listTables(tx, schema)).filter((t) => !TENANT_BACKUP_EXCLUDED_TABLES.has(t));
@@ -506,7 +506,7 @@ export async function restoreTenantBackup(opts: {
     });
 
     let rowCount = 0;
-    // v2.1.55：恢复写入同样只经目标账套自己的连接池（数据库角色 jh_tr_*）。
+    // v2.1.56：恢复写入同样只经目标数据库与 schema 派生的账套 LOGIN 连接池。
     await getPrismaForSchema(targetSchema).$transaction(
       async (tx) => {
         const current = (await listTables(tx, targetSchema)).filter((t) => !TENANT_BACKUP_EXCLUDED_TABLES.has(t));

@@ -16,10 +16,10 @@ export async function GET(
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'customers.statement');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const sp = req.nextUrl.searchParams;
   const startDate = sp.get('startDate') ? new Date(sp.get('startDate') + 'T00:00:00+08:00') : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   const endDate = sp.get('endDate') ? new Date(sp.get('endDate') + 'T23:59:59+08:00') : new Date();

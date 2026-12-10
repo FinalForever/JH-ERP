@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.view');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const params = req.nextUrl.searchParams;
   if (params.get('sourceOrders') === '1') {
@@ -126,7 +126,7 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'purchases.create');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const parsed = schema.safeParse(await req.json());
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '退货参数错误' }, { status: 400 });
@@ -334,7 +334,7 @@ export async function POST(req: NextRequest) {
 
     if (!result.replayed && result.order) {
       const order = result.order as { returnNo?: string; totalAmount?: unknown; cashRefundAmount?: unknown };
-      void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'purchase_return_created', {
+      void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_return_created', {
         docNo: order.returnNo, amount: order.totalAmount, refund: order.cashRefundAmount, operator: auth.user.name,
       });
     }

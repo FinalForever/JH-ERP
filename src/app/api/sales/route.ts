@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
     ? requireAnyPermission(auth.user, ['sales.view', 'sales.create'])
     : requirePermission(auth.user, 'sales.view');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
 
@@ -112,7 +112,7 @@ export async function GET(req: NextRequest) {
   if (orderType && ['SALE', 'RETURN', 'QUOTE'].includes(orderType)) {
     where.orderType = orderType;
   }
-  const searchSchema = auth.user.tenantSchema || 'public';
+  const searchSchema = auth.user.tenantSchema;
   let searchTruncated = false;
   if (customerId) where.customerId = customerId;
   else if (customerName) {
@@ -339,10 +339,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const createPermissionError = requirePermission(auth.user, 'sales.create');
   if (createPermissionError) return createPermissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = createOrderSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '开单数据校验失败' }, { status: 400 });
@@ -419,7 +419,7 @@ export async function POST(req: NextRequest) {
             const identityLockName = 'jh-erp:product-identity-unique';
             await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
             const sameNameProducts = await tx.product.findMany({
-              where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema || 'public', row.productName, tx) } },
+              where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema, row.productName, tx) } },
               select: { id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, costPrice: true, purchasePrice: true, primaryUnit: true, multiUnits: true, barcode: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, specName: true, skuCode: true } } },
             });
             const singleMatch = sameNameProducts.find((product) => !product.hasMultiSpec && productIdentityKey({ name: product.name, spec: product.spec, skuCode: product.skuCode, brand: product.brand }) === identityKey);
@@ -698,7 +698,7 @@ export async function POST(req: NextRequest) {
       return order;
     });
 
-    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'sales_created', {
+    void dispatchTenantNotification(auth.user.tenantSchema, 'sales_created', {
       docNo: created.orderNo, amount: created.receivableAmount, operator: auth.user.name,
     });
     return NextResponse.json(serializeForRole({ order: created }, auth.user.role, auth.user.permissions), { status: 201 });

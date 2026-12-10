@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { isMutationOriginAllowed } from '../src/lib/csrf';
+import { isMutationOriginAllowed, mutationHostFromHeaders } from '../src/lib/csrf';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '../src/lib/password-policy';
 
 test('account passwords require 8–64 characters with at least one letter and digit', () => {
@@ -27,6 +27,16 @@ test('session-authenticated mutations require a matching Origin; unauthenticated
   assert.equal(isMutationOriginAllowed({ origin: null, host: 'erp.example.com', hasSessionCookie: true }), false);
   assert.equal(isMutationOriginAllowed({ origin: null, host: 'erp.example.com', hasSessionCookie: false }), true);
   assert.match(readFileSync('src/proxy.ts', 'utf8'), /isMutationOriginAllowed\(\{ origin, host, hasSessionCookie \}\)/);
+});
+
+test('CSRF Host 校验忽略客户端伪造的 X-Forwarded-Host', () => {
+  const headers = new Headers({ host: 'erp.example.com', 'x-forwarded-host': 'evil.example' });
+  const host = mutationHostFromHeaders(headers);
+  assert.equal(host, 'erp.example.com');
+  assert.equal(isMutationOriginAllowed({ origin: 'https://evil.example', host, hasSessionCookie: true }), false);
+  const proxy = readFileSync('src/proxy.ts', 'utf8');
+  assert.match(proxy, /mutationHostFromHeaders\(request\.headers\)/);
+  assert.doesNotMatch(proxy, /x-forwarded-host/);
 });
 
 test('Compose pins PostgreSQL session timezone to UTC and invite expiry uses explicit UTC wall time', () => {

@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'finance.export');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const kind = sp.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';

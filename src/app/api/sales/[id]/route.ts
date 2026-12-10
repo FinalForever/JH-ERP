@@ -24,10 +24,10 @@ export async function GET(
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'sales.view');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const order = await prisma.salesOrder.findUnique({
     where: { id },
     include: {
@@ -99,12 +99,12 @@ export async function PATCH(
 ) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const ip = getClientIp(req);
 
   if (body.action === 'void') {
@@ -238,7 +238,7 @@ export async function PATCH(
         return updated;
       });
 
-      void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'sales_voided', {
+      void dispatchTenantNotification(auth.user.tenantSchema, 'sales_voided', {
         docNo: voided.orderNo, operator: auth.user.name,
       });
       return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));
@@ -288,12 +288,12 @@ export async function PUT(
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'sales.edit');
   if (permissionError) return permissionError;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateOrderSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '改单数据校验失败' }, { status: 400 });
@@ -725,7 +725,7 @@ export async function PUT(
       );
     }
 
-    void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'sales_updated', {
+    void dispatchTenantNotification(auth.user.tenantSchema, 'sales_updated', {
       docNo: txResult.order.orderNo, amount: txResult.order.receivableAmount, operator: auth.user.name,
     });
     return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));

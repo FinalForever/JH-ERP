@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
 
   const token = await signElevatedToken({
     userId: auth.user.userId,
-    tenantSchema: auth.user.tenantSchema || 'public',
+    tenantSchema: auth.user.tenantSchema,
     sessionVersion: auth.user.sessionVersion,
   }, ELEVATED_REAUTH_TTL_SECONDS);
   const response = NextResponse.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });

@@ -8,7 +8,7 @@ export async function GET() {
     auth.error.headers.set('Cache-Control', 'no-store');
     return auth.error;
   }
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   if (auth.user.isSuperAdmin) {
     const admin = await publicPrisma.platformAdmin.findUnique({

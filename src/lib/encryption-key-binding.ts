@@ -116,7 +116,7 @@ function assertBindingMatches(binding: StoredBinding, expectedFingerprint: strin
  */
 export async function verifyLegacyCiphertexts(
   client: BindingReader,
-  schemaName = 'public',
+  schemaName: string,
   env: EncryptionKeyEnvironment = {
     DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY,
     JWT_SECRET: process.env.JWT_SECRET,
@@ -187,7 +187,7 @@ export async function verifyLegacyCiphertexts(
 /** App-only bootstrap. A keyless legacy schema is verified before the binding is atomically claimed. */
 export async function ensureAppEncryptionKeyBinding(
   client: BindingClient,
-  schemaName = 'public',
+  schemaName: string,
   env: EncryptionKeyEnvironment = {
     DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY,
     JWT_SECRET: process.env.JWT_SECRET,
@@ -224,7 +224,7 @@ export async function ensureAppEncryptionKeyBinding(
 /** Seed is read-only with respect to the binding: app startup must establish it first. */
 export async function assertSeedEncryptionKeyBinding(
   client: BindingReader,
-  schemaName = 'public',
+  schemaName: string,
   env: EncryptionKeyEnvironment = {
     DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY,
     JWT_SECRET: process.env.JWT_SECRET,

@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     ? requirePermission(auth.user, 'purchases.create') && requirePermission(auth.user, 'purchases.edit')
     : requirePermission(auth.user, 'sales.quickPrice.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const q = (sp.get('q') || '').trim();
   const customerId = purchaseScope ? '' : (sp.get('customerId') || '').trim();
@@ -57,7 +57,7 @@ export async function GET(req: NextRequest) {
     : q
     ? await (async () => {
         // v1.36：在进程内已解密检索索引上过滤 + 相关度排序（避免每次按键全表读取并解密）
-        const candidates = await searchProducts(auth.user.tenantSchema || 'public', q, { activeOnly: true });
+        const candidates = await searchProducts(auth.user.tenantSchema, q, { activeOnly: true });
         const ids = sortProductsByRelevance(candidates, q).slice(0, limit).map((product) => product.id);
         const fullProducts = await loadFullProducts(ids);
         const byId = new Map(fullProducts.map((product) => [product.id, product]));

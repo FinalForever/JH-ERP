@@ -5,7 +5,7 @@ import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from '@/lib/jwt-secret-
 import { buildContentSecurityPolicy, createCspNonce } from '@/lib/csp-policy';
 import { precheckRequestBody } from '@/lib/request-body-limit';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
-import { isMutationOriginAllowed } from '@/lib/csrf';
+import { isMutationOriginAllowed, mutationHostFromHeaders } from '@/lib/csrf';
 import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimiter, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
 import { MOBILE_APP_MIN_VERSION, MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, mobileAppUpgradeMessage, outdatedMobileClient, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
 
@@ -148,7 +148,7 @@ export async function proxy(request: NextRequest) {
   // 1. CSRF 同源校验：拦截跨站伪造的写请求
   if (pathname.startsWith('/api/') && MUTATING_METHODS.has(request.method)) {
     const origin = request.headers.get('origin');
-    const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '').toLowerCase();
+    const host = mutationHostFromHeaders(request.headers);
     const hasSessionCookie = Boolean(request.cookies.get('erp_session') || request.cookies.get('erp_elevated'));
     if (!mobileTrusted && !isMutationOriginAllowed({ origin, host, hasSessionCookie })) {
       return withCsp(NextResponse.json({ error: '非法跨站请求已被拦截 (CSRF)：缺少或不匹配的请求来源' }, { status: 403, headers: { 'Cache-Control': 'no-store' } }));

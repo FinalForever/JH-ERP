@@ -4,6 +4,7 @@
 //   node scripts/archive-maint.mjs purge <归档名> --confirm <归档名> 永久删除（不可恢复）
 // 只处理 jh_erp_prov.archived_schemas 中登记过的归档；名字对不上、未登记的 schema 一律拒绝。
 import { createRequire } from 'node:module';
+import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from '../src/lib/tenant-login-credentials.mjs';
 
 const require = createRequire(import.meta.url);
 const { Client } = require('pg');
@@ -32,6 +33,7 @@ if (!raw && process.env.ERP_MIGRATOR_USER && process.env.ERP_MIGRATOR_PASSWORD) 
 }
 if (!raw) die('请在 provisioner 容器内运行（需要迁移账号环境变量）');
 const url = new URL(raw);
+const tenantDatabaseName = tenantDatabaseNameFromUrl(url.toString());
 for (const k of PRISMA_ONLY_PARAMS) url.searchParams.delete(k);
 const runtimeRole = (process.env.ERP_RUNTIME_USER || '').trim();
 
@@ -98,10 +100,10 @@ try {
       if (!keepRow) {
         await c.query('INSERT INTO public.tenants SELECT * FROM jsonb_populate_record(NULL::public.tenants, $1::jsonb)', [JSON.stringify({ ...row, is_active: true })]);
       }
-      // v2.1.55：账套 schema 只授权给该账套自己的数据库角色（jh_tr_*），运行账号经 SET ROLE 访问；
-      // 登记行写回后由 db 端安装的 ensure_tenant_role() 重新授权（需要已登记）。
-      const ensured = await c.query('SELECT jh_erp_meta.ensure_tenant_role($1) AS role', [target]);
-      if (ensured.rows[0]?.role !== `jh_tr_${target.slice('jh_t_'.length)}`) throw new Error('账套角色名称不一致');
+      // v2.1.56：恢复登记行后，以当前租户密钥启用该账套独立 LOGIN 角色并重新授权。
+      const { password } = tenantLoginCredentials(target, undefined, tenantDatabaseName);
+      const ensured = await c.query('SELECT jh_erp_meta.ensure_tenant_role($1, $2) AS role', [target, password]);
+      if (ensured.rows[0]?.role !== tenantRoleName(target, tenantDatabaseName)) throw new Error('账套角色名称不一致');
       await c.query('DELETE FROM jh_erp_prov.archived_schemas WHERE archive_name = $1', [name]);
       await c.query('COMMIT');
       console.log(`已恢复账套 ${row.account_code}（${target}）。请在项目界面依次重启 provisioner 和 app（同步表结构并刷新连接）；账套备份策略需在超管后台重新设置。`);

@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError0 = requirePermission(auth.user, 'suppliers.view');
   if (permissionError0) return permissionError0;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
@@ -68,10 +68,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError1 = requirePermission(auth.user, 'suppliers.manage');
   if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = createSupplierSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
 
@@ -133,10 +133,10 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError2 = requirePermission(auth.user, 'suppliers.manage');
   if (permissionError2) return permissionError2;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateSupplierSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
 
@@ -195,7 +195,7 @@ export async function DELETE(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError3 = requirePermission(auth.user, 'suppliers.manage');
   if (permissionError3) return permissionError3;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const id = (req.nextUrl.searchParams.get('id') || '').trim();
   if (!id) return NextResponse.json({ error: '缺少供应商 ID' }, { status: 400 });

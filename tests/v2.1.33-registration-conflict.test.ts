@@ -159,6 +159,8 @@ test('registration route uses typed status mapping and does not physically drop 
   assert.match(provisioner, /isTemporaryDatabaseUnavailable\(e\)[\s\S]*?send\(res, 503, \{ error: 'database temporarily unavailable' \}\)/);
   assert.match(dockerfile, /COPY --from=builder \/app\/scripts\/schema-provisioner-errors\.mjs \.\/scripts\/schema-provisioner-errors\.mjs/);
   assert.match(dockerfile, /chmod 644 .*scripts\/schema-provisioner-errors\.mjs/);
+  assert.match(dockerfile, /COPY --from=builder \/app\/src\/lib\/tenant-login-credentials\.mjs \.\/src\/lib\/tenant-login-credentials\.mjs/);
+  assert.match(dockerfile, /chmod 644 .*src\/lib\/tenant-login-credentials\.mjs/);
   const rollback = provisioner.slice(provisioner.indexOf('async function rollback'), provisioner.indexOf('async function archiveWith'));
   assert.match(rollback, /has_objects/);
   assert.match(rollback, /schema is not empty; refusing physical deletion/);
@@ -170,8 +172,8 @@ test('pure Docker DB and backup commands pass the current role schema version ex
   const dbRun = install.slice(install.indexOf('### 第 3 步：启动 PostgreSQL'), install.indexOf('### 第 4 步：启动内部 provisioner'));
   const backupRun = install.slice(install.indexOf('### 第 6 步：启动每日定时'), install.indexOf('## 六、公网 HTTPS'));
 
-  assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=7/);
-  assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=7/);
+  assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=8/);
+  assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=8/);
   assert.match(dbRun, /docker exec jh-erp-db/);
   assert.match(dbRun, /SELECT schema_version FROM jh_erp_meta\.role_schema_metadata WHERE id = 1/);
   assert.match(dbRun, /actual.*ERP_ROLE_SCHEMA_VERSION/);
@@ -188,14 +190,14 @@ test('fresh PostgreSQL 18 bind mount setup documents private UID 70 ownership', 
   assert.match(install, /sudo chmod 700 data\/pg18/);
 });
 
-test('current docs state role schema version 6 while v2.1.30 version 4 and v2.1.33 version 5 are historical', () => {
+test('current docs state role schema version 8 and retain accurate historical version notes', () => {
   const install = read('INSTALL.md');
   const handoff = read('AI-AGENT-HANDOFF.md');
   const historicalTest = read('tests/v2.1.30-hardening.test.mjs');
 
-  assert.match(install, /服务端与 Windows 客户端版本为 2\.1\.36/);
-  assert.match(install, /角色 schema 仍为 6/);
+  assert.match(install, /v2\.1\.57：租户独立登录、上下文隔离与数据库角色加固/);
+  assert.match(install, /角色 Schema 版本 7 → 8/);
   assert.match(install, /v2\.1\.30 历史[^\n]*角色版本 4/);
-  assert.match(handoff, /角色版本 4（v2\.1\.30 历史；.*当前 v2\.1\.36 为 6）/);
-  assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 6/);
+  assert.match(handoff, /角色权限版本沿革.*v2\.1\.30 为版本 4.*当前 v2\.1\.57 为版本 8/);
+  assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 8/);
 });

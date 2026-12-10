@@ -12,7 +12,7 @@ import { normalizeSalesPriceHintFields } from '@/lib/sales-price-hint';
 export async function GET() {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const settings = await prisma.systemSetting.upsert({
     where: { id: 1 },
@@ -63,10 +63,10 @@ const ALLOWED_FIELDS = new Set([
 export async function PATCH(req: NextRequest) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
 
   const body = await req.json();
-  enterTenantSchema(auth.user.tenantSchema || 'public');
+  enterTenantSchema(auth.user.tenantSchema);
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(body)) {
     if (!ALLOWED_FIELDS.has(k)) continue;
@@ -201,7 +201,7 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
-  void dispatchTenantNotification(auth.user.tenantSchema || 'public', 'settings_changed', {
+  void dispatchTenantNotification(auth.user.tenantSchema, 'settings_changed', {
     detail: `更新配置项：${formatSystemSettingLabels(Object.keys(data))}`, operator: auth.user.name,
   });
   return NextResponse.json({ settings: serializeSystemSettingsForClient(updated) });

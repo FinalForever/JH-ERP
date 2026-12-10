@@ -1,22 +1,24 @@
 # 嘉恒进销存（JH-ERP）通用 Docker & Docker Compose 完整部署指南
 
-## v2.1.55：数据库层账套隔离、超管 2FA 需密码、Excel 导入加固
+## v2.1.57：租户独立登录、上下文隔离与数据库角色加固
 
-> **绿联 NAS（UGOS Pro）等用 Compose 图形界面部署的用户：升级无需任何手动步骤。** 照常先在 backup 容器终端执行 `/scripts/backup.sh` 备份，然后在 Docker → 项目里用新版项目文件覆盖旧文件（保留 `.env`、`data/`、`uploads/`、`backups/` 等目录），点「重新构建 / 启动」即可。数据库容器启动时会自动把角色授权升级到版本 7、为每个已有账套创建数据库角色；provisioner 启动时再收敛一次；app 启动时自检通过才开始服务。全程不需要 SSH，也不需要执行任何数据库命令。
+> **绿联 NAS（UGOS Pro）等用 Compose 图形界面部署的用户：升级无需任何手动步骤。** 照常先在 backup 容器终端执行 `/scripts/backup.sh` 备份，然后在 Docker → 项目里用新版项目文件覆盖旧文件（保留 `.env`、`data/`、`uploads/`、`backups/` 等目录），点「重新构建 / 启动」即可。数据库容器启动时会自动升级到角色版本 8，为每个已登记账套配置数据库作用域的独立 LOGIN 角色；provisioner 启动时再收敛一次；app 启动自检通过后才开始服务。全程不需要 SSH，也不需要执行数据库命令。
 
-- **数据库层账套隔离（角色 Schema 版本 6 → 7）**：每个独立账套（`jh_t_*` schema）现在对应一个不能登录的数据库角色 `jh_tr_<账套后缀>`，只拥有本账套表的增删改查。app 使用的运行账号 `erp_runtime` 对任何账套 schema 不再有直接权限，只能「切换」到账套角色（不继承权限）；每个账套的连接池在握手时就以该账套角色连接。效果：即使应用代码把 A 账套的请求错路由到 B 账套，数据库也会直接拒绝。
-  - 新建账套时自动建角色并授权；删除账套（归档）后，该角色和运行账号都无法再访问归档数据。
+- **数据库层账套隔离（角色 Schema 版本 7 → 8）**：每个独立账套（`jh_t_*` schema）对应一个独立 LOGIN 角色，名称格式为 `jh_tr_<数据库标签>_<账套后缀>`；角色只拥有本账套所需的 DML 权限。数据库标签由数据库名的 SHA-256 前 16 位生成，租户口令由 `ERP_TENANT_LOGIN_SECRET`、数据库名和 schema 通过 HMAC 派生。应用按账套直接用其 LOGIN 凭据建立连接池；共享运行账号不是这些角色的成员，不能 `SET ROLE` 切换到账套身份，也没有租户 schema 直接权限。
+  - 新建账套时自动建 LOGIN 角色并授权；归档后角色立即禁用 LOGIN、撤销归档 schema 权限；恢复时按当前密钥重新启用。
   - 主账套（`public`，平台表 + 主账套业务数据）仍由运行账号直接访问，不使用账套角色。
-  - 全量恢复（`/scripts/restore.sh`）会自动给恢复出来的库重新授权；PostgreSQL 的角色是整个数据库服务器共享的，恢复到同一服务器上的另一个库**不会**影响正在运行的库的账套角色。
-  - app 启动时会做一次隔离自检：运行账号仍直接拥有某账套权限、或无法切换到某账套角色时拒绝启动，日志提示「数据库层账套隔离自检失败」。处理办法：依次重启 db 与 provisioner 容器（会自动重新收敛授权），再启动 app。
-  - **边界**：这道防线挡住的是「应用层越权 / 路由错误导致的跨账套访问」；如果攻击者已经能以运行账号执行任意 SQL（例如完整的 SQL 注入或拿到运行账号口令进入数据库网络），他仍可以切换到任何账套角色。数据库端口不对外开放、运行账号口令只在 app 容器内，这两条仍是必须保持的前提。
-- **纯 Docker 部署升级**：数据库容器必须以 `-e ERP_ROLE_SCHEMA_VERSION=7` **删除后重建**（`docker rm -f jh-erp-db` 后按第五节第 3 步重新 `docker run`，数据目录不变），backup 容器同样按第 6 步改为 `ERP_ROLE_SCHEMA_VERSION=7` 重建；然后按第 4、5 步重建 provisioner 和 app。数据库版本仍是 6 时新版 app 会拒绝启动（日志「数据库角色 Schema 版本不匹配」），这是预期的保护。首次启动会自动重新授权，无需手动执行 SQL。
+  - 全量恢复（`/scripts/restore.sh`）会为恢复目标库重建 v8 角色。PostgreSQL 角色是集群级对象，但名称和标记包含数据库作用域；恢复到同一集群的第二个数据库时会创建独立身份，不会禁用或改写 live 数据库的 v8 角色。
+  - app 启动时检查当前数据库中每个租户是否有独立 LOGIN 角色、是否仅能访问本租户，以及运行账号能否切换到这些角色；发现直接 ACL、跨 schema 权限或成员关系异常时拒绝启动。
+  - **边界**：数据库层身份隔离能限制共享 runtime SQL 会话和租户连接池的权限；如果攻击者完全控制 app 进程，仍可读取租户派生密钥并以应用身份访问租户数据。数据库端口不应对公网开放，派生密钥只应注入所需服务。
+- **纯 Docker 部署升级**：数据库与 backup 容器均需设置 `ERP_ROLE_SCHEMA_VERSION=8`；按第五节第 3 步和第 6 步重建容器（保留数据库数据目录），然后按第 4、5 步重建 provisioner 和 app。数据库未升级到角色版本 8 时新版 app 会拒绝启动，这是预期保护。首次启动会自动重新授权，无需手动执行 SQL。
 - **超级管理员开启/关闭两步验证需要输入当前登录密码**（同时还要输入动态口令）。密码或动态口令错误计入敏感操作锁定（15 分钟内 5 次锁 15 分钟），开关操作写审计日志。
 - **Excel 导入加固**：工作表 XML 的属性无论用单引号、双引号还是等号两侧带空格，都按同样规则检查行号、列号与合并区域；无法解析的坐标直接拒绝；按 ExcelJS 实际识别工作表的方式扫描所有可能被当作工作表加载的文件；导入加载时忽略数据验证等与导入无关、可能被整表展开的节点。
 - **非法账套名一律拒绝**：内部代码遇到格式异常的账套 schema 名称时直接报错，不再静默回退到主账套；登录令牌里的账套名格式异常时视为未登录。
+- **租户会话上下文 fail-closed**：业务会话与系统初始化授权都必须携带合法账套 schema；业务路由在读取或写入数据前显式绑定该账套，缺失上下文时拒绝访问，不默认回退到 `public`。
+- **超管登录审计固定到平台库**：超级管理员登录分支在平台初始化和凭据校验前显式绑定 `public`，成功与失败审计都写入平台账套上下文。
 - **PDF 导出与 Chromium 沙箱**：已在 ARM64、Compose 默认安全设置（默认 seccomp、`no-new-privileges`、非 root 用户 1001）下实测：Chromium 的命名空间沙箱被 seccomp 拦截，Alpine 自带的 setuid 沙箱在 `no-new-privileges` 下也不可用，只有放宽容器安全设置（`seccomp=unconfined` 或加 `SYS_ADMIN`）才能启用——这比关闭 Chromium 沙箱风险更大，因此保持 `--no-sandbox`，并继续使用 v2.1.54 的补偿措施（页面 CSP 禁止脚本、禁止一切域名解析、关闭扩展与后台联网）。**不要**为了启用沙箱而给 app 容器加 `SYS_ADMIN` 或关闭 seccomp。
 - **Windows 客户端构建**：依赖改为精确版本 + `package-lock.json`（sha512 校验），CI 与构建批处理使用 `npm ci`，Electron 下载强制本地校验和，GitHub Actions 固定到提交 SHA。
-- 版本：服务端/Windows 2.1.55；移动 App 保持 2.1.53（无 App 功能变化，不发 App）；最低兼容 App 仍为 2.1.38。角色 Schema 版本 7（Compose 已内置，无需修改 `.env`）。
+- 版本：服务端/Windows 2.1.57；移动 App 保持 2.1.53（无 App 功能变化，不发 App）；最低兼容 App 仍为 2.1.38。角色 Schema 版本 8（Compose 已内置；纯 Docker 按本文配置）。
 
 ## v2.1.54：安全修复（bcrypt 72 字节、二次验证锁定、上传/导入资源上限、备份容器降权）
 
@@ -143,7 +145,7 @@
 
 ## 数据库角色授权与升级（v2.1.28 起的设计）
 
-从 v2.1.28 起，不再使用 `database/init/10-application-roles.sh` 或一次性 `db-roles` 服务；该 initdb.d 脚本已删除。PostgreSQL 容器由 `database/db-entrypoint.sh` 调用官方入口启动，等待数据库 TCP ready 后核验 `jh_erp_meta.role_schema_metadata`。其版本必须与 `ERP_ROLE_SCHEMA_VERSION=7` 一致；marker 只在版本匹配时作快速路径，缺失/不匹配时事务性重做 grants 并更新 metadata，成功后写 marker。DB healthcheck 验证 metadata 版本；app entrypoint 和 `/api/health` 对照代码内 `src/lib/role-schema-version.json`，版本不符会阻止 app 启动或报告 unhealthy。已经运行的 app 不会因 DB 后续 unhealthy 而自动停止。
+从 v2.1.28 起，不再使用 `database/init/10-application-roles.sh` 或一次性 `db-roles` 服务；该 initdb.d 脚本已删除。PostgreSQL 容器由 `database/db-entrypoint.sh` 调用官方入口启动，等待数据库 TCP ready 后核验 `jh_erp_meta.role_schema_metadata`。其版本必须与 `ERP_ROLE_SCHEMA_VERSION=8` 一致；marker 只在版本匹配时作快速路径，缺失/不匹配时事务性重做 grants 并更新 metadata，成功后写 marker。DB healthcheck 验证 metadata 版本；app entrypoint 和 `/api/health` 对照代码内 `src/lib/role-schema-version.json`，版本不符会阻止 app 启动或报告 unhealthy。已经运行的 app 不会因 DB 后续 unhealthy 而自动停止。
 
 **NAS 图形界面（如绿联 UGOS Pro）升级到 v2.1.37 的操作**（全程不需要 SSH）：
 1. 在 NAS 的 Docker → 项目中先对旧版做一次备份（或在 backup 容器终端执行 `/scripts/backup.sh`），然后停止 app 容器。
@@ -155,9 +157,10 @@
 
 **Compose 新装/升级**：维护窗口先备份并 `docker compose stop app`（已有数据升级时），保留 `.env` 和所有数据目录，确认旧对象 owner/`LEGACY_DATABASE_USER`，补齐 runtime/migrator 凭据及版本环境变量，再执行 `docker compose up -d --build`。数据库入口自动应用所需授权，不要执行任何独立角色脚本/服务命令。随后检查 `docker compose ps`、db 与 app 日志及健康状态；不要只凭容器仍在运行判断健康。授权失败或 metadata 版本不匹配时先停止升级并查明原因，不要绕过版本检查。
 
-**纯 Docker**：数据库容器仍须挂载 `./database:/jh-erp-db:ro`，设置 runtime/migrator、`LEGACY_DATABASE_USER` 和 `ERP_ROLE_SCHEMA_VERSION=7`。必须按本指南第 4 步先启动同镜像 provisioner，再按第 5 步启动 app；app 环境中不得出现 `ERP_MIGRATOR_PASSWORD` 或 `DATABASE_MIGRATOR_URL`。backup 容器需提供角色/版本环境变量并只读挂载 database 目录，以支持恢复后授权。
 
-**恢复**：全量备份恢复流程默认在 restore 成功后对目标 `PGDATABASE` 重做 grants 与 metadata 更新。若只修复授权，不提供备份文件，执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；该模式不读取备份且不运行 restore，仅授权指定数据库。需在 backup 容器提供角色与版本环境变量，并挂载 `./database:/jh-erp-db:ro`。恢复/修复后确认 metadata 版本为 7，再启动 app。运行中的 app 不会因数据库 healthcheck 转为 unhealthy 自动停止。
+**纯 Docker**：数据库容器仍须挂载 `./database:/jh-erp-db:ro`，设置 runtime/migrator、`LEGACY_DATABASE_USER` 和 `ERP_ROLE_SCHEMA_VERSION=8`。必须按本指南第 4 步先启动同镜像 provisioner，再按第 5 步启动 app；app 环境中不得出现 `ERP_MIGRATOR_PASSWORD` 或 `DATABASE_MIGRATOR_URL`。backup 容器需提供角色/版本环境变量并只读挂载 database 目录，以支持恢复后授权。
+
+**恢复**：全量备份恢复流程默认在 restore 成功后对目标 `PGDATABASE` 重做 grants 与 metadata 更新。若只修复授权，不提供备份文件，执行 `PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh`；该模式不读取备份且不运行 restore，仅授权指定数据库。需在 backup 容器提供角色与版本环境变量，并挂载 `./database:/jh-erp-db:ro`。恢复/修复后确认 metadata 版本为 8，再启动 app。运行中的 app 不会因数据库 healthcheck 转为 unhealthy 自动停止。
 
 本版（v2.1.37）角色 schema 版本仍为 6；内部配额台账已随 v2.1.35 引入，本轮未改业务表结构。后续授权设计升级应同时更新数据库 metadata 版本与代码内 `src/lib/role-schema-version.json`，并确保 app/DB healthcheck 的期望版本一致；不要仅修改 marker 或 Compose 环境变量。历史 v2.1.25/2.1.27 的 `db-roles` 流程仅作历史记录，不是当前操作。
 
@@ -284,13 +287,13 @@ cp .env.example .env
 | `ERP_RUNTIME_USER` / `ERP_RUNTIME_PASSWORD` | `app` / `db` / `backup` | 必填 | `erp_runtime` / `openssl rand -hex 32` | 常规 ORM 业务账号；密码须与 bootstrap、迁移账号不同。该角色不能创建数据库、角色或 Schema。 |
 | `ERP_MIGRATOR_USER` / `ERP_MIGRATOR_PASSWORD` | `provisioner` / `db` / `backup` | 必填 | `erp_migrator` / 独立 `openssl rand -hex 32` | 仅供数据库授权、provisioner 的 Prisma schema 同步及租户 Schema 操作、backup 恢复授权；app 不接收 migrator 口令。 |
 | `LEGACY_DATABASE_USER` | `db` / `backup` | 现有库升级时按需设置 | 默认与 `POSTGRES_USER` 相同 | 仅在旧业务对象或租户 Schema 由其他角色拥有时设置；迁移只处理 `public` 与符合 `jh_t_*` 规则的应用对象/Schema，遇到其他所有者会停止并要求人工核查。 |
-| `ERP_ROLE_SCHEMA_VERSION` | `db` / `backup`（纯 Docker） | 必填 | 当前版本固定为 `7`（v2.1.55 起） | 纯 Docker 的数据库入口和 restore 授权都必须传入此值；Compose 已固定为 `7`。不要自行提高或降低，授权升级需同步更新数据库 SQL、代码期望值和健康检查。 |
+| `ERP_ROLE_SCHEMA_VERSION` | `db` / `backup`（纯 Docker） | 必填 | 当前版本固定为 `8`（v2.1.56 起） | 纯 Docker 的数据库入口和 restore 授权都必须传入此值；Compose 已固定为 `8`。不要自行提高或降低，授权升级需同步更新数据库 SQL、代码期望值和健康检查。 |
 | `DATABASE_MIGRATOR_URL` | `provisioner` / `backup` | provisioner 自动构造；backup 仅授权脚本使用 | `postgresql://erp_migrator:…@db:5432/jh_erp?schema=public` | app 不应设置此项；自定义 provisioner 部署时，连接用户名必须为 `ERP_MIGRATOR_USER`。 |
 | `DATABASE_URL` | `app` | 可选；Compose 默认由运行账号构造 | `postgresql://erp_runtime:…@db:5432/jh_erp?schema=public` | Prisma 业务运行连接；生产部署使用 `ERP_RUNTIME_USER` / `ERP_RUNTIME_PASSWORD`。纯 Docker 手动提供时，须使用最小权限运行账号并对 URL 保留字符做百分号编码。 |
 | `PG_CONNECTION_BUDGET` | `app` | 可选 | `40`（范围 1–90） | 单个 app Node.js 进程允许建立的 PostgreSQL 物理连接总数，跨所有 Schema 连接池共享。每池上限按预算动态限制：public 为 `min(10,max(1,floor(budget/2)))`，每个租户池为 `min(5,max(1,budget-publicMax))`；预算 2 时两类池各 max 1，租户内并行查询会在池内串行排队。空闲连接 1 秒后回收。多 app 实例时，各实例预算相加，再加备份、管理和其他客户端连接，必须低于数据库 `max_connections` 并留出运维余量。 |
 | `PG_CONNECTION_WAIT_TIMEOUT_MS` | `app` | 可选 | `15000` 毫秒（范围 100–19999） | 等待进程级 FIFO 连接许可的独立 deadline。超时会从队列移除并以 `PG_CONNECTION_BUDGET_TIMEOUT` 错误码拒绝；连接取消时以 `PG_CONNECTION_BUDGET_CANCELLED` 拒绝，不占用或泄漏许可。该期限短于 `connectionTimeoutMillis=20s`（仅限制取得许可后的 socket 建立）。 |
 
-**数据库角色分离与升级注意**：当前角色授权由 `database/db-entrypoint.sh` 在官方 PostgreSQL 入口启动并 TCP ready 后负责；根据 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=7` 判断是否需事务性重做 grants。marker 仅用于匹配版本的快速路径。DB healthcheck 与 app 的代码内 `src/lib/role-schema-version.json` 期望版本共同防止版本漂移。升级旧库时仍需确认 `LEGACY_DATABASE_USER` 与旧对象所有者；遇到未知 owner 不要绕过检查。全量 restore 默认重授权；backup 容器支持 `RESTORE_GRANTS_ONLY=1` 的仅授权模式。历史 `db-roles` 操作不适用于当前版。当前 backup 容器仍使用 bootstrap 凭据；provisioner 容器持有迁移凭据，app 进程只有运行账号。
+**数据库角色分离与升级注意**：当前角色授权由 `database/db-entrypoint.sh` 在官方 PostgreSQL 入口启动并 TCP ready 后负责；根据 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=8` 判断是否需事务性重做 grants。marker 仅用于匹配版本的快速路径。DB healthcheck 与 app 的代码内 `src/lib/role-schema-version.json` 期望版本共同防止版本漂移。升级旧库时仍需确认 `LEGACY_DATABASE_USER` 与旧对象所有者；遇到未知 owner 不要绕过检查。全量 restore 默认重授权；backup 容器支持 `RESTORE_GRANTS_ONLY=1` 的仅授权模式。历史 `db-roles` 操作不适用于当前版。当前 backup 容器仍使用 bootstrap 凭据；provisioner 容器持有迁移凭据，app 进程只有运行账号。
 
 ### 3. 安全、加密与会话参数
 
@@ -381,7 +384,7 @@ docker compose logs -f --tail=100 app
 
 ## 五、部署方式二：纯 Docker 命令行分步部署（不依赖 Compose）
 
-如果你的环境只有 `docker` CLI 没有 `docker compose`，可按以下 5 步完整手动部署。不要把 `POSTGRES_USER` / `POSTGRES_PASSWORD` 传给 app；它们只供数据库初始化、角色配置和当前备份容器使用。
+如果你的环境只有 `docker` CLI 没有 `docker compose`，可按以下 5 步完整手动部署。不要把 `POSTGRES_USER` / `POSTGRES_PASSWORD` 传给 app；它们只供数据库初始化、角色配置和当前备份容器使用。`ERP_TENANT_LOGIN_SECRET` 则必须在 app、provisioner、db、backup 中保持一致；首次部署前用 `openssl rand -hex 32` 生成并存入 `.env`，之后勿丢失。更换它会轮换全部租户角色密码，须先用新值重建/启动 db 完成角色授权，再启动 provisioner 与 app。
 
 ### 第 1 步：创建隔离内网并加载 `.env`
 
@@ -419,8 +422,9 @@ docker run -d \
   -e ERP_RUNTIME_PASSWORD="${ERP_RUNTIME_PASSWORD}" \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" \
   -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
+  -e ERP_TENANT_LOGIN_SECRET="${ERP_TENANT_LOGIN_SECRET}" \
   -e LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-$POSTGRES_USER}" \
-  -e ERP_ROLE_SCHEMA_VERSION=7 \
+  -e ERP_ROLE_SCHEMA_VERSION=8 \
   -v "$(pwd)/data/pg18:/var/lib/postgresql" \
   -v "$(pwd)/database:/jh-erp-db:ro" \
   --entrypoint /bin/sh \
@@ -443,7 +447,7 @@ done
 [ "$ready" = 1 ] || { echo '数据库角色元数据未达到预期版本；不要启动 provisioner'; docker logs --tail=100 jh-erp-db; exit 1; }
 ```
 
-**当前版本说明**：`db-entrypoint.sh` 负责 PostgreSQL 启动与版本化授权；`database/init/10-application-roles.sh` 已删除，不再手工启动角色脚本。上面的轮询会等到 `jh_erp_meta.role_schema_metadata` 达到 `ERP_ROLE_SCHEMA_VERSION=7`，再继续启动 provisioner；无需独立角色配置步骤。
+**当前版本说明**：`db-entrypoint.sh` 负责 PostgreSQL 启动与版本化授权；`database/init/10-application-roles.sh` 已删除，不再手工启动角色脚本。上面的轮询会等到 `jh_erp_meta.role_schema_metadata` 达到 `ERP_ROLE_SCHEMA_VERSION=8`，再继续启动 provisioner；无需独立角色配置步骤。
 
 ### 第 4 步：启动内部 provisioner 容器（先于 app）
 
@@ -465,6 +469,7 @@ docker run -d \
   -e ERP_RUNTIME_USER="${ERP_RUNTIME_USER}" \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" \
   -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
+  -e ERP_TENANT_LOGIN_SECRET="${ERP_TENANT_LOGIN_SECRET}" \
   -e JWT_SECRET="${JWT_SECRET}" \
   -e PROVISIONER_MAX_CREATES_PER_HOUR="${PROVISIONER_MAX_CREATES_PER_HOUR:-20}" \
   jh-erp-app:latest
@@ -499,6 +504,7 @@ docker run -d \
   -e POSTGRES_DB="${POSTGRES_DB}" \
   -e ERP_RUNTIME_USER="${ERP_RUNTIME_USER}" \
   -e ERP_RUNTIME_PASSWORD="${ERP_RUNTIME_PASSWORD}" \
+  -e ERP_TENANT_LOGIN_SECRET="${ERP_TENANT_LOGIN_SECRET}" \
   -e ERP_SCHEMA_PROVISIONER_URL=http://jh-erp-provisioner:3001 \
   -e DATABASE_URL="postgresql://${ERP_RUNTIME_USER}:${ERP_RUNTIME_PASSWORD}@db:5432/${POSTGRES_DB}?schema=public" \
   -e JWT_SECRET="${JWT_SECRET}" \
@@ -542,8 +548,9 @@ docker run -d \
   -e ERP_RUNTIME_PASSWORD="${ERP_RUNTIME_PASSWORD}" \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" \
   -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
+  -e ERP_TENANT_LOGIN_SECRET="${ERP_TENANT_LOGIN_SECRET}" \
   -e LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-$POSTGRES_USER}" \
-  -e ERP_ROLE_SCHEMA_VERSION=7 \
+  -e ERP_ROLE_SCHEMA_VERSION=8 \
   -v "$(pwd)/backups:/backups" \
   -v "$(pwd)/uploads:/uploads:ro" \
   -v "$(pwd)/restore-uploads:/restore-uploads" \
@@ -552,7 +559,7 @@ docker run -d \
   jh-erp-backup:latest
 ```
 
-当前版本：`ERP_RUNTIME_*` / `ERP_MIGRATOR_*` / `LEGACY_DATABASE_USER`、`ERP_ROLE_SCHEMA_VERSION=7` 与 `./database` 只读挂载供 `restore.sh` 恢复后重做授权；仅授权模式同样需要这些参数。
+当前角色版本为 8。`ERP_TENANT_LOGIN_SECRET` 必须配置在 backup 环境中，供全量恢复与 `RESTORE_GRANTS_ONLY=1` 在授权后按目标数据库名重建租户 LOGIN 凭据；恢复完成后再启动 provisioner/app。
 
 ---
 
@@ -718,7 +725,7 @@ docker exec jh-erp-backup /scripts/backup.sh
 # 恢复脚本只接受带 .mac 的认证备份，并拒绝向非空数据库合并或覆盖
 # 请先停止 app，在全新空数据库/隔离实例中恢复、检查后再切换；脚本不会删除现有数据
 docker exec -it jh-erp-backup /scripts/restore.sh /backups/jh_erp_YYYYMMDD_HHMMSS.sql.gz.enc
-# 当前版本：全量恢复成功后自动重做 grants 与 metadata；先确认数据库 metadata 版本为 7、db/app 健康后再开放服务。
+# 当前版本：全量恢复成功后自动重做 grants 与 metadata；先确认数据库 metadata 版本为 8、db/app 健康后再开放服务。
 # 恢复到另一个空库核对时：docker exec -e PGDATABASE=jh_erp_restore jh-erp-backup /scripts/restore.sh <备份文件>（该库需先 CREATE DATABASE）。
 # 整库灾备（替换主库）：停 app → 换一个空的 data/pg18 → docker compose up -d db → 在 app 启动前执行上面的 restore.sh → docker compose up -d
 # v1.50 起：同一时间戳的附件备份（.uploads.tar.gz.enc）会先解密并解包到空目录内的临时暂存区；只有附件预检成功后才恢复数据库，坏包会在数据库未修改时失败
