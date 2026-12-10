@@ -6,6 +6,7 @@ import os from 'os';
 import path from 'path';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, type SessionUser } from '@/lib/auth';
+import { forEachWithConcurrency } from '@/lib/async-concurrency';
 import { isSafeUploadFilename, readUploadedFile } from '@/lib/upload';
 import { canReadUploadedFile } from '@/lib/upload-access';
 import { requirePermission } from '@/lib/permissions';
@@ -56,6 +57,9 @@ async function findChromiumBin(): Promise<string | null> {
   return null;
 }
 
+// Limit database authorization lookups and file reads per export; uploads are capped at 10 MB each.
+const MAX_CONCURRENT_PDF_UPLOADS = 2;
+
 /**
  * 将单据 <img> 引用的本地受保护图片（/api/uploads/<uuid>.<ext>，如电子印章、商品缩略图）
  * 转换为内联 data URI，确保无头 Chromium 离线渲染 PDF 时无需 Cookie 也能完整绘制图片。
@@ -65,10 +69,11 @@ async function findChromiumBin(): Promise<string | null> {
 async function inlineLocalUploadImages(html: string, uploadRefs: string[], user: SessionUser, tenantSchema: string, signal: AbortSignal): Promise<string> {
   if (uploadRefs.length === 0) return html;
   const replacements = new Map<string, string>();
-  for (const fname of Array.from(new Set(uploadRefs))) {
+  const uniqueUploadRefs = Array.from(new Set(uploadRefs));
+  await forEachWithConcurrency(uniqueUploadRefs, MAX_CONCURRENT_PDF_UPLOADS, async (fname) => {
     if (signal.aborted) throw new PdfRenderAbortedError();
-    if (!isSafeUploadFilename(fname)) continue;
-    if (!(await awaitWithAbort(canReadUploadedFile(user, tenantSchema, fname), signal))) continue;
+    if (!isSafeUploadFilename(fname)) return;
+    if (!(await awaitWithAbort(canReadUploadedFile(user, tenantSchema, fname), signal))) return;
     try {
       const buf = await awaitWithAbort(readUploadedFile(fname, tenantSchema), signal);
       const ext = fname.split('.').pop()?.toLowerCase();
@@ -78,7 +83,7 @@ async function inlineLocalUploadImages(html: string, uploadRefs: string[], user:
       if (signal.aborted) throw new PdfRenderAbortedError();
       // ignore missing file
     }
-  }
+  });
   return replaceImgUploadSources(html, replacements);
 }
 
