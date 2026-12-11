@@ -336,6 +336,16 @@ export function createHalfPaperSalesLayout(): PrintLayoutJson {
 }
 
 export function createA4SalesLayout(): PrintLayoutJson {
+  const a4SalesColumnWidths: Record<string, number> = {
+    lineNo: 12,
+    productName: 54,
+    spec: 24,
+    unit: 14,
+    qty: 16,
+    unitPrice: 20,
+    amount: 24,
+    remark: 22,
+  };
   return {
     elements: [
       { id: 'el_shop_name', type: 'text', x: 12, y: 12, w: 186, h: 10, text: '{{shop_name}}', fontSize: 18, bold: true, align: 'center' },
@@ -365,16 +375,11 @@ export function createA4SalesLayout(): PrintLayoutJson {
         showUpperTotal: true,
         showSubtotalQty: false,
         showAllBorders: true,
-        columns: [
-          { key: 'lineNo', label: '序号', widthMm: 12, visible: true, align: 'center' },
-          { key: 'productName', label: '商品名称', widthMm: 54, visible: true, align: 'left' },
-          { key: 'spec', label: '规格', widthMm: 24, visible: true, align: 'left' },
-          { key: 'unit', label: '单位', widthMm: 14, visible: true, align: 'center' },
-          { key: 'qty', label: '数量', widthMm: 16, visible: true, align: 'right' },
-          { key: 'unitPrice', label: '单价', widthMm: 20, visible: true, align: 'right' },
-          { key: 'amount', label: '金额', widthMm: 24, visible: true, align: 'right' },
-          { key: 'remark', label: '备注', widthMm: 22, visible: true, align: 'left' },
-        ],
+        columns: DEFAULT_TABLE_COLUMNS.map((column) => ({
+          ...column,
+          widthMm: a4SalesColumnWidths[column.key] ?? column.widthMm,
+          visible: Object.prototype.hasOwnProperty.call(a4SalesColumnWidths, column.key),
+        })),
       },
       { id: 'el_settle', type: 'text', x: 12, y: 244, w: 186, h: 6, text: '本单应收：¥{{receivable_amount}}   本单实收：¥{{received_amount}}   本单欠款：¥{{unpaid_amount}}   累计欠款：¥{{total_debt}}', fontSize: 9.5, bold: true, align: 'left' },
       { id: 'el_upper', type: 'text', x: 12, y: 251, w: 186, h: 6, text: '合计金额（大写）：{{amount_upper}}', fontSize: 9.5, align: 'left' },
@@ -1257,6 +1262,23 @@ export function ensureAllTableColumns(
     }
   }
   return merged;
+}
+
+/** A4 销售模板补齐标准商品列选项；已有列的顺序、宽度和显隐状态不变，新列默认隐藏。 */
+export function ensureA4SalesTableColumns(
+  cols?: TableColumnConfig[],
+  customAttrs?: Array<{ id: string; name: string; enabled?: boolean }>
+): TableColumnConfig[] {
+  const existing = Array.isArray(cols) && cols.length > 0
+    ? cols.map((column) => ({ ...column }))
+    : DEFAULT_TABLE_COLUMNS.map((column) => ({ ...column }));
+  const existingKeys = new Set(existing.map((column) => column.key));
+  for (const column of DEFAULT_TABLE_COLUMNS) {
+    if (existingKeys.has(column.key)) continue;
+    existing.push({ ...column, visible: false });
+    existingKeys.add(column.key);
+  }
+  return ensureAllTableColumns(existing, customAttrs);
 }
 
 /** 模板编辑器中动态表格预览的商品行数：仅 1 行示例（v2.1.16 去掉多余的空白行；v2.1.15 为 1 行示例 + 1 行空白） */

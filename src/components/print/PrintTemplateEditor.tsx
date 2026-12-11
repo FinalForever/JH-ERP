@@ -55,6 +55,7 @@ import {
   EDITOR_DYNAMIC_PREVIEW_ROWS,
   MIN_TABLE_ROW_HEIGHT_MM,
   ensureAllTableColumns,
+  ensureA4SalesTableColumns,
   expandTableForFixedRows,
   isTableRowHeightFixed,
   isTableRowsFixed,
@@ -177,6 +178,17 @@ interface PrintTemplateEditorProps {
   onSaved: (saved: PrintTemplateRecord) => void;
 }
 
+function normalizeTableColumnsForEditor(
+  template: Pick<PrintTemplateRecord, 'paperType' | 'docType'>,
+  columns?: TableColumnConfig[],
+  customAttrs?: Array<{ id: string; name: string; enabled?: boolean }>
+): TableColumnConfig[] {
+  if (template.paperType === 'A4' && template.docType === 'SALES_ORDER') {
+    return ensureA4SalesTableColumns(columns, customAttrs);
+  }
+  return ensureAllTableColumns(columns, customAttrs);
+}
+
 export function PrintTemplateEditor({
   initialTemplate,
   shopLogoUrl,
@@ -188,7 +200,7 @@ export function PrintTemplateEditor({
   // 当前模板字段保持原样；不固定行数时表格框按当前行高字段收缩，下方内容紧随表格（与打印一致）
   const normalizedInit = syncDynamicTableLayout(
     initialTemplate,
-    (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? { ...el, columns: ensureAllTableColumns(el.columns) } : el)
+    (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? { ...el, columns: normalizeTableColumnsForEditor(initialTemplate, el.columns) } : el)
   );
   const [elements, setElements] = useState<PrintElement[]>(normalizedInit);
   const [history, setHistory] = useState<PrintElement[][]>([normalizedInit]);
@@ -285,14 +297,14 @@ export function PrintTemplateEditor({
           setElements((prev) =>
             prev.map((el) =>
               el.type === 'table'
-                ? { ...el, columns: ensureAllTableColumns(el.columns, customAttrs) }
+                ? { ...el, columns: normalizeTableColumnsForEditor(initialTemplate, el.columns, customAttrs) }
                 : el
             )
           );
         }
       })
       .catch(() => {});
-  }, []);
+  }, [initialTemplate]);
 
   const commitElements = useCallback(
     (raw: PrintElement[]) => {
