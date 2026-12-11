@@ -56,21 +56,18 @@ export interface PrintElement {
   /** 固定行数：每页固定 fixedRows 行，不足补空行，表格保持设计高度 */
   fixedRowsEnabled?: boolean;
   fixedRows?: number;
-  /**
-   * 固定行高：每行严格使用 rowHeightMm，文字不换行、不自动撑高。
-   * v2.1.14 及更早模板只有合并选项「固定行数和行高」(fixedRowsEnabled)；缺省时按 fixedRowsEnabled 迁移（见 normalizeTableElementFlags）。
-   */
+  /** 固定行高：每行严格使用 rowHeightMm，文字不换行、不自动撑高。 */
   fixedRowHeight?: boolean;
   /**
    * 明细行高（mm）：商品明细行的高度。v2.1.15 及更早为全局「表格行高」，表头/小计/合计也用它；
    * v2.1.16 起只作用于明细行（旧模板的全局行高即迁移为明细行高）。
    */
   rowHeightMm?: number;
-  /** v2.1.16 表头行高（mm）；缺省时 = min(明细行高, 8)，见 tableRowHeightsMm */
+  /** v2.1.16 表头行高（mm） */
   headerRowHeightMm?: number;
-  /** v2.1.16 本页小计行高（mm）；缺省时 = min(明细行高, 8) */
+  /** v2.1.16 本页小计行高（mm） */
   subtotalRowHeightMm?: number;
-  /** v2.1.16 合计行高（mm）；缺省时 = min(明细行高, 8) */
+  /** v2.1.16 合计行高（mm） */
   totalRowHeightMm?: number;
   /** v2.1.23 表头 / 明细 / 本页小计 / 合计 单元格内容垂直对齐；缺省垂直居中（旧行为） */
   headerVAlign?: PrintVAlign;
@@ -175,34 +172,18 @@ export const EXACT_PIN_FEED_HEIGHTS_MM: Partial<Record<PrintPaperType, number>> 
   THIRD: 93.1,
 };
 
-/** 旧模板曾以 280 / 140 / 93 等近似值保存：读取时按纸张类型校正为精确页高，自定义尺寸不受影响 */
-export function exactPaperHeightMm(paperType: string | null | undefined, heightMm: number): number {
-  const exact = EXACT_PIN_FEED_HEIGHTS_MM[paperType as PrintPaperType];
-  const h = Number(heightMm);
-  if (exact && Number.isFinite(h) && Math.abs(h - exact) <= 1.0001) return exact;
-  return h;
-}
-
 /** 表格是否「固定行数」（每页固定行数、补空行、表格保持设计高度） */
 export function isTableRowsFixed(el: Pick<PrintElement, 'fixedRowsEnabled' | 'fixedRows'> | null | undefined): boolean {
   return Boolean(el && el.fixedRowsEnabled && Number(el.fixedRows) > 0);
 }
 
-/** 表格是否「固定行高」（每行严格 rowHeightMm、不换行）；旧模板缺省时沿用合并选项 fixedRowsEnabled */
+/** 表格是否固定明细行高（每行严格 rowHeightMm、不换行）。 */
 export function isTableRowHeightFixed(el: Pick<PrintElement, 'fixedRowsEnabled' | 'fixedRowHeight'> | null | undefined): boolean {
-  if (!el) return true;
-  return typeof el.fixedRowHeight === 'boolean' ? el.fixedRowHeight : Boolean(el.fixedRowsEnabled);
+  return el?.fixedRowHeight === true;
 }
 
 /** 行高下限（mm） */
 export const MIN_TABLE_ROW_HEIGHT_MM = 4.5;
-/** 明细行高缺省值（mm） */
-export const DEFAULT_BODY_ROW_HEIGHT_MM = 6.5;
-/**
- * v2.1.16 旧模板迁移：表头/本页小计/合计行高缺省时取 min(旧全局行高, 8mm)。
- * 旧行高 ≤ 8mm（内置模板 6 / 6.5 / 7.5mm）时外观完全不变；为放参考图片调成 20mm 的模板，表头/小计/合计恢复为 8mm 正常高度。
- */
-export const LEGACY_SUMMARY_ROW_HEIGHT_CAP_MM = 8;
 
 export interface TableRowHeightsMm {
   header: number;
@@ -216,42 +197,74 @@ function clampRowHeight(v: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? Math.max(MIN_TABLE_ROW_HEIGHT_MM, Math.round(n * 100) / 100) : null;
 }
 
+function requiredRowHeight(v: unknown, field: string): number {
+  const height = clampRowHeight(v);
+  if (height === null) throw new Error(`打印模板缺少有效的 ${field} 行高。`);
+  return height;
+}
+
 /** 表格四类行的行高（mm）：表头 / 明细 / 本页小计 / 合计 */
 export function tableRowHeightsMm(
   el: Pick<PrintElement, 'rowHeightMm' | 'headerRowHeightMm' | 'subtotalRowHeightMm' | 'totalRowHeightMm'> | null | undefined
 ): TableRowHeightsMm {
-  const body = clampRowHeight(el?.rowHeightMm) ?? DEFAULT_BODY_ROW_HEIGHT_MM;
-  const fallback = Math.min(body, LEGACY_SUMMARY_ROW_HEIGHT_CAP_MM);
+  if (!el) throw new Error('打印模板缺少表格元素。');
   return {
-    header: clampRowHeight(el?.headerRowHeightMm) ?? fallback,
-    body,
-    subtotal: clampRowHeight(el?.subtotalRowHeightMm) ?? fallback,
-    total: clampRowHeight(el?.totalRowHeightMm) ?? fallback,
+    header: requiredRowHeight(el.headerRowHeightMm, 'headerRowHeightMm'),
+    body: requiredRowHeight(el.rowHeightMm, 'rowHeightMm'),
+    subtotal: requiredRowHeight(el.subtotalRowHeightMm, 'subtotalRowHeightMm'),
+    total: requiredRowHeight(el.totalRowHeightMm, 'totalRowHeightMm'),
   };
 }
 
-function tableNeedsMigration(el: PrintElement | null | undefined): boolean {
-  return Boolean(el && el.type === 'table' && (
-    typeof el.fixedRowHeight !== 'boolean'
-    || el.headerRowHeightMm == null || el.subtotalRowHeightMm == null || el.totalRowHeightMm == null
-  ));
-}
+/** API 持久化边界只接受当前模板结构；不在读取/打印路径上隐式修补旧格式。 */
+export function currentPrintTemplateLayoutError(value: unknown): string | null {
+  const isRecord = (item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item));
+  if (!isRecord(value) || !Array.isArray(value.elements)) return '打印模板布局格式错误：elements 必须是数组。';
+  if (value.elements.length > 200) return '打印模板元素最多 200 个。';
+  if (value.guides !== undefined) {
+    if (!isRecord(value.guides)) return '打印模板参考线格式错误。';
+    for (const axis of ['v', 'h'] as const) {
+      const guides = value.guides[axis];
+      if (guides !== undefined && (!Array.isArray(guides) || guides.length > 50 || guides.some((n) => typeof n !== 'number' || !Number.isFinite(n)))) {
+        return '打印模板参考线格式错误。';
+      }
+    }
+  }
 
-/**
- * 旧模板迁移：
- * - v2.1.14 的合并选项「固定行数和行高」拆成「固定行数」+「固定行高」两个独立选项；
- * - v2.1.16 全局「表格行高」→ 明细行高，表头/本页小计/合计行高缺省补为 min(旧行高, 8mm)。
- */
-export function normalizeTableElementFlags(el: PrintElement): PrintElement {
-  if (!tableNeedsMigration(el)) return el;
-  const h = tableRowHeightsMm(el);
-  return {
-    ...el,
-    fixedRowHeight: typeof el.fixedRowHeight === 'boolean' ? el.fixedRowHeight : Boolean(el.fixedRowsEnabled),
-    headerRowHeightMm: el.headerRowHeightMm == null ? h.header : el.headerRowHeightMm,
-    subtotalRowHeightMm: el.subtotalRowHeightMm == null ? h.subtotal : el.subtotalRowHeightMm,
-    totalRowHeightMm: el.totalRowHeightMm == null ? h.total : el.totalRowHeightMm,
-  };
+  const elementTypes = new Set<PrintElementType>(['text', 'image', 'rect', 'line_h', 'line_v', 'table']);
+  for (let index = 0; index < value.elements.length; index += 1) {
+    const element = value.elements[index];
+    if (!isRecord(element) || typeof element.id !== 'string' || !element.id.trim() || !elementTypes.has(element.type as PrintElementType)) {
+      return `第 ${index + 1} 个打印元素格式错误。`;
+    }
+    for (const field of ['x', 'y', 'w', 'h'] as const) {
+      if (typeof element[field] !== 'number' || !Number.isFinite(element[field])) return `第 ${index + 1} 个打印元素缺少有效的 ${field} 坐标或尺寸。`;
+    }
+    if (element.type !== 'table') continue;
+
+    try {
+      tableRowHeightsMm(element as unknown as PrintElement);
+    } catch (error) {
+      return error instanceof Error ? error.message : `第 ${index + 1} 个表格行高格式错误。`;
+    }
+    // columns 可省略或为空：渲染层沿用默认列；显式配置的非空列保持原样，不补入历史新增列。
+    if (element.columns !== undefined) {
+      if (!Array.isArray(element.columns)) return `第 ${index + 1} 个表格的列配置格式错误。`;
+      for (const column of element.columns) {
+        if (!isRecord(column)
+          || typeof column.key !== 'string'
+          || typeof column.label !== 'string'
+          || typeof column.widthMm !== 'number'
+          || !Number.isFinite(column.widthMm)
+          || column.widthMm <= 0
+          || typeof column.visible !== 'boolean'
+          || !['left', 'center', 'right'].includes(String(column.align))) {
+          return `第 ${index + 1} 个表格的列配置格式错误。`;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /** 本页小计 / 合计行的单元格布局 */
@@ -298,21 +311,6 @@ export function summaryRowCells(cols: Array<Pick<TableColumnConfig, 'key'>>, sho
 export function formatPrintQty(v: number): string {
   const n = Math.round((Number(v) || 0) * 100) / 100;
   return String(n);
-}
-
-/**
- * 读取模板时统一归一化：针式纸精确页高 + 表格「固定行数 / 固定行高」旧合并选项迁移。
- * 未变化时返回原对象。
- */
-export function withExactPaperSize<T extends { paperType?: string | null; heightMm: number }>(tpl: T): T {
-  const heightMm = exactPaperHeightMm(tpl.paperType, Number(tpl.heightMm));
-  let next: T = heightMm === Number(tpl.heightMm) ? tpl : { ...tpl, heightMm };
-  const layout = (tpl as { layoutJson?: PrintLayoutJson | null }).layoutJson;
-  const elements = layout && Array.isArray(layout.elements) ? layout.elements : null;
-  if (elements && elements.some((el) => tableNeedsMigration(el))) {
-    next = { ...next, layoutJson: { ...layout, elements: elements.map((el) => normalizeTableElementFlags(el)) } };
-  }
-  return next;
 }
 
 export const DEFAULT_TABLE_COLUMNS: TableColumnConfig[] = [
@@ -1174,7 +1172,7 @@ export function paginatePrintTemplate(
   items: PrintRenderContext['items'],
   options: PaginateOptions = {}
 ): PaginatedSheet[] {
-  const elements = (template.layoutJson?.elements || []).map((el) => normalizeTableElementFlags(el));
+  const elements = template.layoutJson?.elements || [];
   const tableEl = elements.find((e) => e.type === 'table') || null;
 
   if (!tableEl) {
@@ -1282,27 +1280,14 @@ export const SAMPLE_PRINT_CONTEXT: PrintRenderContext = {
   ],
 };
 
-/**
- * 兼容旧版已保存模板：自动补齐新增的标准列（如“折扣%”），保留用户原有的列顺序与显隐状态
- */
+/** 保留用户列顺序与显隐状态，并追加当前 customAttrs；空表格仍使用当前默认列。 */
 export function ensureAllTableColumns(
   cols?: TableColumnConfig[],
   customAttrs?: Array<{ id: string; name: string; enabled?: boolean }>
 ): TableColumnConfig[] {
-  const existing = cols && cols.length > 0 ? cols : DEFAULT_TABLE_COLUMNS;
+  const existing = Array.isArray(cols) && cols.length > 0 ? cols : DEFAULT_TABLE_COLUMNS;
   const existingKeys = new Set(existing.map((c) => c.key));
   const merged = existing.map((c) => ({ ...c }));
-  for (const defCol of DEFAULT_TABLE_COLUMNS) {
-    if (!existingKeys.has(defCol.key)) {
-      const amtIdx = merged.findIndex((c) => c.key === 'amount');
-      if (defCol.key === 'discountPercent' && amtIdx >= 0) {
-        merged.splice(amtIdx, 0, { ...defCol });
-      } else {
-        merged.push({ ...defCol });
-      }
-      existingKeys.add(defCol.key);
-    }
-  }
   if (customAttrs && customAttrs.length > 0) {
     for (const attr of customAttrs) {
       if (attr.enabled === false) continue;
@@ -1337,7 +1322,7 @@ export function syncDynamicTableLayout(
 ): PrintElement[] {
   const tableIdx = elements.findIndex((e) => e.type === 'table');
   if (tableIdx < 0) return elements;
-  const original = normalizeTableElementFlags(elements[tableIdx]);
+  const original = elements[tableIdx];
   if (isTableRowsFixed(original)) return elements;
   let current = elements;
   for (let pass = 0; pass < 6; pass++) {

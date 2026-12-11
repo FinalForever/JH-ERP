@@ -5,7 +5,7 @@ import test from 'node:test';
 import {
   getBuiltinDefaultTemplates, paginatePrintTemplate, dynamicRowsCapacity, dynamicRowsAvailableMm, splitDynamicRows,
   splitDynamicRowsByHeight, dynamicRowHeightsMm, expectedPrintTableHeightMm, computeDynamicFooterLayout,
-  isTableRowsFixed, isTableRowHeightFixed, normalizeTableElementFlags, withExactPaperSize,
+  isTableRowsFixed, isTableRowHeightFixed, tableRowHeightsMm,
   syncDynamicTableLayout, expandTableForFixedRows, editorTableHeightMm, EDITOR_DYNAMIC_PREVIEW_ROWS,
 } from '../../src/lib/print-template.ts';
 
@@ -18,25 +18,31 @@ function tpl(mut) {
   t.id = 't';
   const el = Object.fromEntries(t.layoutJson.elements.map((e) => [e.id, e]));
   el.el_table.fixedRowsEnabled = false;
-  delete el.el_table.fixedRowHeight;
+  el.el_table.fixedRowHeight = false;
   if (mut) mut(t, el);
   return t;
 }
 /** 用户截图：v2.1.14 合并选项未勾选，表格框仍是旧固定高度 57mm，结算/签收/备注在表格框下方 */
 const userTemplate = () => tpl((t, el) => { el.el_table.h = 57; el.el_settle_1.y = 97; el.el_sign.y = 103.5; el.el_remark.y = 108.5; });
 
-test('旧模板迁移：合并选项「固定行数和行高」→ 固定行数 + 固定行高（两个独立标志）', () => {
-  assert.equal(normalizeTableElementFlags({ id: 't', type: 'table', x: 0, y: 0, w: 1, h: 1, fixedRowsEnabled: true, fixedRows: 6 }).fixedRowHeight, true);
-  assert.equal(normalizeTableElementFlags({ id: 't', type: 'table', x: 0, y: 0, w: 1, h: 1, fixedRowsEnabled: false }).fixedRowHeight, false);
-  assert.equal(normalizeTableElementFlags({ id: 't', type: 'table', x: 0, y: 0, w: 1, h: 1, fixedRowsEnabled: false, fixedRowHeight: true }).fixedRowHeight, true);
-  const text = { id: 'x', type: 'text', x: 0, y: 0, w: 1, h: 1 };
-  assert.equal(normalizeTableElementFlags(text), text);
-  const legacy = tpl((t, el) => { el.el_table.fixedRowsEnabled = true; el.el_table.fixedRows = 6; });
-  const migrated = withExactPaperSize(legacy);
-  const table = migrated.layoutJson.elements.find((e) => e.type === 'table');
-  assert.equal(table.fixedRowHeight, true);
-  assert.equal(isTableRowsFixed(table), true);
-  assert.equal(withExactPaperSize(migrated), migrated, '已迁移模板不再复制');
+test('当前模板显式保存固定行数、固定行高和四类行高；缺失行高时拒绝', () => {
+  const current = tpl();
+  const table = current.layoutJson.elements.find((e) => e.type === 'table');
+  assert.equal(typeof table.fixedRowsEnabled, 'boolean');
+  assert.equal(typeof table.fixedRowHeight, 'boolean');
+  assert.deepEqual(tableRowHeightsMm(table), {
+    header: table.headerRowHeightMm,
+    body: table.rowHeightMm,
+    subtotal: table.subtotalRowHeightMm,
+    total: table.totalRowHeightMm,
+  });
+  const incomplete = { ...table };
+  delete incomplete.headerRowHeightMm;
+  assert.throws(() => tableRowHeightsMm(incomplete), /缺少有效的 headerRowHeightMm 行高/);
+  assert.equal(isTableRowHeightFixed({ fixedRowsEnabled: true }), false, '不再从旧固定行数标志推断固定行高');
+  assert.equal(isTableRowHeightFixed({ fixedRowHeight: true }), true);
+  assert.equal(isTableRowsFixed({ fixedRowsEnabled: true, fixedRows: 6 }), true);
+  assert.equal(isTableRowsFixed({ fixedRowsEnabled: false, fixedRows: 6 }), false);
   assert.equal(isTableRowHeightFixed({ fixedRowsEnabled: false, fixedRowHeight: true }), true);
   assert.equal(isTableRowsFixed({ fixedRowsEnabled: false, fixedRows: 6 }), false);
   assert.equal(isTableRowsFixed({ fixedRowsEnabled: true, fixedRows: 0 }), false);
@@ -102,7 +108,7 @@ test('splitDynamicRowsByHeight：等高时与 splitDynamicRows 一致，末页�
     assert.deepEqual(splitDynamicRowsByHeight(Array(total).fill(6), nl * 6, l * 6), splitDynamicRows(total, nl, l), `${total}/${nl}/${l}`);
   }
   assert.deepEqual(splitDynamicRowsByHeight([30, 30, 30], 20, 20), [1, 1, 1], '单行超高也独占一页，不死循环');
-  assert.deepEqual(dynamicRowHeightsMm({ rowHeightMm: 6, fixedRowHeight: false }, 3, [6.05, 9, undefined]), [6, 9, 6]);
+  assert.deepEqual(dynamicRowHeightsMm({ rowHeightMm: 6, headerRowHeightMm: 6, subtotalRowHeightMm: 6, totalRowHeightMm: 6, fixedRowHeight: false }, 3, [6.05, 9, undefined]), [6, 9, 6]);
 });
 
 test('固定行数 + 不固定行高：仍每页固定行数补空行', () => {
@@ -112,7 +118,7 @@ test('固定行数 + 不固定行高：仍每页固定行数补空行', () => {
 
 test('编辑器：动态表格框收缩为 表头 + 1 行示例 + 本页小计 + 合计（v2.1.16 去掉空白行），下方内容按打印规则紧随', () => {
   const t = userTemplate();
-  const synced = syncDynamicTableLayout(t, t.layoutJson.elements.map(normalizeTableElementFlags));
+  const synced = syncDynamicTableLayout(t, t.layoutJson.elements);
   const by = Object.fromEntries(synced.map((e) => [e.id, e]));
   assert.equal(EDITOR_DYNAMIC_PREVIEW_ROWS, 1);
   assert.equal(by.el_table.h, expectedPrintTableHeightMm(by.el_table, 1));
@@ -147,10 +153,10 @@ test('编辑器：固定行数时不收缩；勾选固定行数时表格框扩�
   assert.equal(by.el_page.y, dynBy.el_page.y, '页码不动');
 });
 
-test('编辑器 / 渲染器接入：两个独立选项、迁移、动态表格只允许左右缩放、实测行高', () => {
+test('编辑器 / 渲染器接入：两个独立选项、不再迁移旧格式、动态表格只允许左右缩放、实测行高', () => {
   const editor = read('../../src/components/print/PrintTemplateEditor.tsx');
   assert.match(editor, /syncDynamicTableLayout\(tpl, raw\)/);
-  assert.match(editor, /normalizeTableElementFlags/);
+  assert.doesNotMatch(editor, /normalizeTableElementFlags|withExactPaperSize/);
   assert.match(editor, /updateTable\(\{ fixedRowHeight: e\.target\.checked \}\)/);
   assert.match(editor, /expandTableForFixedRows/);
   assert.match(editor, /!dynamicTable \|\| handle === 'e' \|\| handle === 'w'/);

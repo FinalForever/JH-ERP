@@ -8,7 +8,6 @@ import {
   PrintDocType,
   PrintTemplateRecord,
   createDefaultLayoutForDocType,
-  withExactPaperSize,
 } from '@/lib/print-template';
 import { PrintTemplateEditor } from './PrintTemplateEditor';
 
@@ -91,7 +90,7 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
     try {
       const res = await fetch('/api/print-templates', { cache: 'no-store' });
       const d = await res.json();
-      setTemplates((d.items || []).map((t: PrintTemplateRecord) => withExactPaperSize(t)));
+      setTemplates(d.items || []);
     } finally {
       setLoading(false);
     }

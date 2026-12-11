@@ -23,17 +23,17 @@
 | 全栈框架 | Next.js `16.4.6` (App Router) + React `19.3.1` + TypeScript JS `6.0.3` / TypeScript 7 原生检查器 `7.0.2`（lockfile 版本） | Node.js `24` / npm `11.19.1`；`output: 'standalone'`，`poweredByHeader: false`，Tailwind CSS `4.3.5` | 
 | 数据库与 ORM | PostgreSQL `18.7` + Prisma `7.10.1`（`@prisma/adapter-pg` + `pg`） | `DECIMAL(12, 2)` 金额精度；PG18 卷挂载 `/var/lib/postgresql`；仅 Docker 内网通信，**严禁映射 5432 端口到宿主机** | 
 | 多主账号隔离 | **PostgreSQL Schema-per-Tenant** + Node.js `AsyncLocalStorage` + 每 schema 一个 Prisma 连接池 | 初始主账套在 `public` Schema；每个非 public 租户使用数据库作用域独立 PostgreSQL `LOGIN` 角色，连接池直接以该身份认证；共享 runtime 角色不是租户角色成员，也无租户 schema 权限。请求缺少或携带非法租户上下文时拒绝处理，不回退到 `public`；平台操作须显式使用 `publicPrisma` 或绑定 `public`。每租户 Schema 为 `jh_t_<slug>_<hex6>`；池 max 随单进程预算动态收缩：public `min(10,max(1,floor(budget/2)))`，每租户 `min(5,max(1,budget-publicMax))`；默认预算 40 时池上限仍为 10/5；预算 2 时两池各 max 1，租户并行列表查询在池内排队；所有池共用 FIFO 许可闸门，空闲连接 1 秒回收；获准后 socket 建连超时 20 秒；许可等待 deadline 默认 15 秒（`PG_CONNECTION_WAIT_TIMEOUT_MS`，可配置 100–19999ms），超时/取消从 FIFO 队列移除；多 app 实例须将预算相加并为备份/运维连接留余量 |
-| 认证与会话 | `bcryptjs` (12 轮) + `jose` (HS256 JWT HttpOnly Cookie) + `otplib` + `qrcode` | 业务登录先以主账号/邮箱定位租户，再使用其独立数据库身份验证；账套登录 Cookie `erp_session`（12h）。平台超管使用独立账号与服务端会话；超管登录审计前显式绑定 `public`。连续失败 5 次锁 15 分钟 |
+| 认证与会话 | `bcryptjs` (12 轮) + `jose` (HS256 JWT HttpOnly Cookie) + `otplib` + `qrcode` | 业务登录先以主账号/邮箱定位租户，再使用其独立数据库身份验证；账套登录 Cookie `erp_session`（12h）。平台超管使用独立账号与服务端会话；超管登录审计前显式绑定 `public`。账号连续失败 5 次锁 15 分钟；可信 IP 连续失败 20 次锁 15 分钟；无可信 IP 时仅按账号锁定 |
 | 应用层加密 | Node.js 原生 `crypto` **AES-256-GCM**（Prisma `$extends` 拦截器） | 密文前缀 `enc:v1:<iv>:<tag>:<cipher>`；加密密钥以不可逆指纹绑定并在 app/seed 启动校验，错钥 fail-closed；透明加密用户 TOTP/电话、客户/供应商隐私字段及销售收货信息 | 
 | Web 安全防护 | `src/proxy.ts` + `src/lib/csp-policy.ts` + `next.config.ts` | 请求级随机 nonce CSP；`script-src` 不含 `'unsafe-inline'`；主策略与 PDF 策略均设 `style-src-attr 'none'`，动态样式经白名单转 nonce stylesheet class；可信代理来源只读取 `X-Forwarded-For` 最右侧地址并忽略 `X-Real-IP`；另含 CSRF、限流、`no-store`、HSTS 与安全响应头 |
 | 真实矢量 PDF | 服务端 Alpine `chromium` + `font-noto-cjk`；Windows 端 Electron `printToPDF` | 服务端先以 `parse5` HTML5 解析及标签/属性白名单净化，再内联受控本地上传图片；CSP 限定 `img-src data:`，禁止活动内容；保持中文矢量文字与精确纸张尺寸 |
 | 打印与导图 | Pointer Events + `PrintRenderer` + `html-to-image` | 1:1 mm 毫米级画布、2mm 磁吸网格、固定行数/行高分页；编辑器拖动/缩放由 pointer events 驱动，打印与导图样式走 nonce stylesheet/class | 
 | Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
-| Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与目录选择保存 PNG | 
+| Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与选择文件保存/下载 PNG |
 | iOS/iPadOS 客户端 | Capacitor `9` + WKWebView（Bundle ID `com.jherp.mobile`） | App 内置静态 UI，服务器仅提供 API；Node.js `24`、iOS `16+`；扫码、系统分享与 AirPrint 经原生桥接；v2.1.57 Release 提供 build 2 未签名 IPA，不是 TestFlight/App Store 包 |
 | 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；默认保留 30 天，可选同步 S3/WebDAV；备份任务由 `supercronic` 以 UID 1001 运行 |
 
-## 3. 全量环境变量参数清单（`.env`）
+## 3. 主要环境变量参数清单（`.env`）
 
 | 变量名 | 默认值 / 格式 | 作用与注意事项 | 
 | ----- | ----- | ----- | 
@@ -42,10 +42,9 @@
 | `POSTGRES_USER` | `erp_user` | PostgreSQL 用户名 | 
 | `POSTGRES_PASSWORD` | 32 位以上强随机口令 | PostgreSQL 密码；Compose 入口使用 URL API 编码，可用特殊字符（`.env` 中含 `$`、`#` 或空格时用单引号包围） | 
 | `POSTGRES_DB` | `jh_erp` | 数据库名（内含各主账号独立 Schema） | 
-| `LEGACY_DATABASE_USER` | 默认与 `POSTGRES_USER` 相同 | 仅用于识别旧版数据库中待迁移对象的 owner；必须与 runtime/migrator 角色不同 |
 | `ERP_ROLE_SCHEMA_VERSION` | Compose 固定为 `8`；纯 Docker 的 db/backup 必须传入 | 数据库授权 metadata 版本；须与 `src/lib/role-schema-version.json` 的期望值一致，版本不匹配时 app 拒绝启动 |
 | `ERP_RUNTIME_USER` / `ERP_RUNTIME_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | app 运行时 ORM 读写使用；不可为 superuser、不得继承其他角色 |
-| `ERP_MIGRATOR_USER` / `ERP_MIGRATOR_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | 仅注入 db、backup 与内部 `provisioner`；app 不接收 migrator 口令。用于 Prisma DDL/schema 同步、租户 Schema 创建/归档及恢复授权；必须与 runtime、bootstrap、legacy 角色及口令区分 |
+| `ERP_MIGRATOR_USER` / `ERP_MIGRATOR_PASSWORD` | 独立角色名 / 至少 32 字符强随机口令 | 仅注入 db、backup 与内部 `provisioner`；app 不接收 migrator 口令。用于 Prisma DDL/schema 同步、租户 Schema 创建/归档及恢复授权；必须与 runtime、bootstrap 角色及口令区分 |
 | `ERP_TENANT_LOGIN_SECRET` | 64 位十六进制随机密钥 | app、db、provisioner、backup 必须一致；用于按数据库名与 tenant schema 派生独立 LOGIN 密码。妥善保管，变更会轮换租户角色口令，需先完成数据库授权升级 |
 | `DATABASE_URL` | Compose 入口可由 runtime 凭据构造；纯 Docker 手动提供 | app 的基础连接 URL：`public` 使用 runtime 身份；非 public 租户客户端会按数据库名、schema 与 `ERP_TENANT_LOGIN_SECRET` 构造对应 LOGIN 凭据 |
 | `DATABASE_MIGRATOR_URL` | 仅 provisioner/backup | 数据库结构变更或恢复授权连接；app 不接收此变量。用户名必须匹配 migrator 角色，并与 `DATABASE_URL` 指向同一 host/port/database |
@@ -120,7 +119,7 @@
 | `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 | 
 | `backup/rclone.conf.example` | S3/WebDAV 云端异地备份配置示例（首次部署复制为 `rclone.conf` 占位即可）。 | 
 | `desktop/package.json` | Electron 33 应用配置（`appId: com.jherp.desktop`，`productName: 嘉恒进销存`，`signAndEditExecutable: false` 绕过非管理员软链权限错误，分别输出 NSIS 安装包与 Portable 免安装版）。 | 
-| `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制/目录保存 PNG；另提供 ZIP 临时文件会话，按序校验 4 MiB IPC 块、总量上限 1 GiB，失败/超时后清理。 |
+| `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制/选择文件保存 PNG；另提供 ZIP 临时文件会话，按序校验 4 MiB IPC 块、总量上限 1 GiB，失败/超时后清理。 |
 | `desktop/zip-transfer.js` | Electron ZIP 前端分块助手：默认每块 4 MiB，顺序执行 begin/append/finish，任一块或完成失败时调用 abort。 |
 | `desktop/trusted-sender.js` | Electron sender 来源校验：使用 `fileURLToPath()` 正确解析 Windows 盘符 URL，按平台路径规则比对唯一配置文件，并仅允许主框架调用 IPC。 | 
 | `desktop/navigation.js` | Electron 服务器导航超时保护：远端页面加载超过指定时间时停止导航并回到本地配置页；调用方可标记旧导航无效，避免过期计时器覆盖当前页面。 | 
@@ -136,7 +135,7 @@
 | `prisma/schema.prisma` | PostgreSQL 18 数据模型：平台管理与安全表包括 `Tenant`、`PlatformSetting`、`PlatformAdmin`/`PlatformAdminSession`、`RegistrationInvite`、`TenantBackupPolicy`/`TenantBackup`、`RateLimit`、`BackupAlertNonce`、`EncryptionKeyBinding`；另有租户账号/审计、系统配置、打印模板及进销存业务表。租户数据按独立 schema 使用同一 Prisma 模型定义。 |
 | `prisma/seed.ts` | 人工执行的幂等初始化脚本，只面向 `public`；默认拒绝执行，必须显式设置 `MANUAL_SEED=1` 并提供至少 12 位的 `SEED_ADMIN_PASSWORD`。可选创建 `sales01`（需 `SEED_SALES_PASSWORD`）及示例数据（`SEED_SAMPLE_DATA=1`）；容器不会自动运行 seed。新租户管理员由 `provisionTenantAccount()` 初始化。 |
 | `public/manifest.json` | PWA 应用清单（名称「嘉恒进销存」、standalone 显示模式、主题色）。 | 
-| `public/sw.js` | 轻量 Service Worker（缓存名 `jh-erp-v1`，支持移动端添加到主屏幕）。 | 
+| `public/sw.js` | 轻量 Service Worker（缓存名 `jh-erp-static-v3`，支持移动端添加到主屏幕）。 |
 | `public/icon.svg` | 应用矢量图标。 |
 
 ### 5.4 核心工具库 `src/lib/`（主要文件）
@@ -146,11 +145,11 @@
 | `src/lib/prisma.ts` | **多租户核心路由层**：基于 `AsyncLocalStorage` 维护请求的 `tenantSchema`，维护每 schema 一个 Prisma 连接池；public 使用 runtime 角色，非 public 租户连接以数据库作用域独立 `LOGIN` 角色直接认证。`prisma` Proxy 在上下文缺失或 schema 非法时拒绝访问，绝不回退到 `public`；平台访问使用显式 `publicPrisma` 或绑定 `public`。`$extends` 挂载 AES-256-GCM 透明加解密拦截器。 |
 | `src/lib/tenant-login-credentials.mjs` | 按数据库名和租户 schema 派生 LOGIN 角色名与 HMAC-SHA256 口令；角色名与 SQL 迁移函数规则一致。缺少/格式错误的 `ERP_TENANT_LOGIN_SECRET` 或无效 schema 时直接报错，不回退共享 runtime 账号。 |
 | `src/lib/pg-connection-budget.ts` | 单 Node 进程级 FIFO 连接许可闸门；自定义 `pg.Client` 在打开 PostgreSQL socket 前取得许可、socket 关闭时归还；预算默认 40、允许 1–90；等待 deadline 默认 15000ms、允许 100–19999ms，超时/取消分别以 `PG_CONNECTION_BUDGET_TIMEOUT` / `PG_CONNECTION_BUDGET_CANCELLED` 结束并移除排队项；`getPgPoolMax()` 按预算分配 public/租户池上限。 | 
-| `src/lib/crypto-field.ts` | **AES-256-GCM 敏感字段加解密引擎**：从 `DATA_ENCRYPTION_KEY`（降级 `JWT_SECRET`）派生并缓存 32 字节密钥，提供 `encryptWriteData()`（按模型白名单加密写入）与 `decryptResultDeep()`（递归解密所有 `enc:v1:` 字符串，自动跳过 Date/Buffer/Decimal，兼容明文老数据）。 | 
+| `src/lib/crypto-field.ts` | **AES-256-GCM 敏感字段加解密引擎**：从 `DATA_ENCRYPTION_KEY`（降级 `JWT_SECRET`）派生并缓存 32 字节密钥，提供 `encryptWriteData()`（按模型白名单加密写入）与 `decryptResultDeep()`（递归解密所有 `enc:v1:` 字符串，自动跳过 Date/Buffer/Decimal）；敏感字段明文或认证失败均按严格解密拒绝，不兼容旧明文持久化数据。 |
 | `src/lib/tenant.ts` | **多主账号自动化建库引擎**：以 `public.tenants` 的主账号/邮箱映射到独立 schema；创建新租户时经 provisioner/migrator 建表并创建独立 LOGIN 身份，租户业务读写由对应 schema 的 Prisma 池直接认证，不使用共享 runtime 角色。删除入口执行归档（数据保留、撤回运行权限），不通过应用 API 物理清除数据；登记、回滚、归档共用 advisory transaction lock。 |
 | `src/lib/prisma-migrator.ts` | 私有 migrator SQL 客户端及受限租户 schema 创建、独立 LOGIN 角色配置与归档辅助器；校验 `jh_t_*` 名称，用 advisory lock 防止登记/回滚竞态，并保证归档与租户登记删除原子提交；不导出通用任意 SQL 回调。 |
-| `src/lib/auth.ts` | JWT 签发与校验（`erp_session` 12h、`erp_elevated` 15m、系统初始化专用 HttpOnly Cookie 60s）；业务会话必须携带有效 `tenantSchema`，平台超管使用独立 `PlatformAdminSession` 并显式绑定 `public`；防爆破锁定、TOTP、会话版本校验以及管理员状态复核。 |
-| `src/lib/ip-location.ts` | 使用 `ip2region.js` 本地文件版 Searcher，按可信 IP 规范化/识别 v4/v6 并过滤私网、保留网段；验证数据库族别后缓存 searcher。缺库、错库或查询异常均回退“未定位”，不信任客户端地点头，也不把查询故障转成认证失败。 | 
+| `src/lib/auth.ts` | JWT 签发与校验（`erp_session` 12h；网页端 `erp_elevated` 60 秒、可信移动端 15 分钟；系统初始化专用 HttpOnly Cookie 60s）；业务会话必须携带有效 `tenantSchema`，平台超管使用独立 `PlatformAdminSession` 并显式绑定 `public`；防爆破锁定、TOTP、会话版本校验以及管理员状态复核。 |
+| `src/lib/ip-location.ts` | 使用可配置的本地 IP 数据源链（默认 GeoCN → GeoLite2-City → ip2region），支持数据库上传/热加载及按来源回退；按可信 IP 规范化/识别 v4/v6 并过滤私网、保留网段。缺库、错库、无匹配或查询异常均回退“未定位”，不信任客户端地点头，也不把查询故障转成认证失败。 |
 | `src/lib/permissions.ts` | 8 大功能模块三级联动权限树 (`PERMISSION_MODULES`)、3 组敏感数据权限 (`SENSITIVE_PERMISSIONS`)、4 个内置预设角色（管理员/销售/仓管/财务）及菜单可见性判断 `hasModuleAccess()`。 | 
 | `src/lib/security.ts` | `serializeForRole(data, role, permissions)`：递归解密并将 Prisma `Decimal` 转为 `number`；按敏感权限剔除员工无权查看的进货/成本/毛利、客户电话/联系人/地址/备注、欠款/授信、应收、账户余额及配送信息等字段。 | 
 | `src/lib/sequence.ts` | `generateDocNo(tx, prefix, date)`：在事务中结合 `doc_sequences` 与目标业务表当日最大流水号做 `GREATEST(...) + 1`（带 `::int` 显式转换），彻底防撞号。 | 
@@ -160,12 +159,12 @@
 | `src/lib/upload.ts` | 真实 **Magic Bytes** 文件格式校验（仅放行 JPG/PNG/WEBP/PDF，≤10MB，最多 5 个）、UUID 重命名与 `isSafeUploadFilename()` 路径穿越防护；新上传文件记录租户内上传者 sidecar，仅允许上传者在 12 小时内预览未关联附件。 | 
 | `src/lib/upload-access.ts` | 图片/PDF 附件资源级读取授权：根据当前租户 Schema 中的实际业务引用，检查商品/规格、销售单、进货单、资金流水、系统设置或打印模板对应权限；查询失败默认拒绝，不根据客户端传入的 scope 授权。 | 
 | `src/lib/image-variants.ts` / `image-variant-constants.ts` / `image-variant-url.ts` | Sharp 服务端图片变体生成、尺寸白名单、Accept 协商 AVIF/WebP、按租户/源文件/尺寸/格式隔离缓存，以及仅为本地上传资源创建受控变体 URL；不转换二维码、外部 URL 与打印画布。 | 
-| `src/lib/print-template.ts` | 打印模板数据结构、18 项标准商品列 + 自定义商品属性列定义 (`DEFAULT_TABLE_COLUMNS` / `ensureAllTableColumns`)、内置二等分 (241×139mm) 与 A4 (210×297mm) 布局、固定行数/行高精确毫米分页引擎 (`paginatePrintTemplate`)。 | 
+| `src/lib/print-template.ts` | 打印模板数据结构、17 项标准商品列 + 自定义商品属性列定义 (`DEFAULT_TABLE_COLUMNS` / `ensureAllTableColumns`)、内置二等分 (241×139.7mm) 与 A4 (210×297mm) 布局、固定行数/行高精确毫米分页引擎 (`paginatePrintTemplate`)。 |
 | `src/lib/sales-grid-prefs.ts` | 销售开单页与查看销售单页共享的列显隐、列前后顺序、鼠标拖动列宽配置（持久化于 `localStorage`，并通过自定义事件实时跨标签同步）。 | 
 | `src/lib/product-stock-validation.ts` / `src/lib/sales-variant-picker.ts` | 共用负库存策略、显式库存参数有限数值归一化，以及销售多规格选项上下键边界移动。 | 
 | `src/lib/workspace-tabs.ts` | 子标签去重与来源排序：已有子标签重开时移到来源后，首页保持固定在首位。 | 
-| `src/lib/export-pdf.ts` | 调用 `POST /api/export/pdf` 获取服务端 Chromium 生成的真实矢量 PDF，并在现代浏览器中拉起 `showSaveFilePicker` 目录选择保存（不支持时自动回退下载）。 | 
-| `src/lib/share-image.ts` | 2 倍高清白底 PNG/ZIP 导出：多页文档按页码每段最多 6 页；图片克隆捕获时用 `display:none!important` 隔离非目标页，恢复原显示状态，并仅给导出图加分页虚线；支持剪贴板复制与目录保存。 |
+| `src/lib/export-pdf.ts` | 调用 `POST /api/export/pdf` 获取服务端 Chromium 生成的真实矢量 PDF，并在现代浏览器中拉起 `showSaveFilePicker` 选择文件保存（不支持时自动回退下载）。 |
+| `src/lib/share-image.ts` | 2 倍高清白底 PNG/ZIP 导出：多页文档按页码每段最多 6 页；图片克隆捕获时用 `display:none!important` 隔离非目标页，恢复原显示状态，并仅给导出图加分页虚线；支持剪贴板复制与选择文件保存/下载。 |
 | `src/lib/png-stream.ts` | 将多段同宽 RGBA 图像编码为单张 PNG；按约 1 MiB 有界 scanline 批次压缩，避免构造随总页数增长的超高 Canvas，并在完成或失败时释放分段资源。 |
 | `src/lib/mobile-bridge.ts` | 移动端原生桥接与分享；ZIP 超过旧 64 MiB 整包桥接时按 1 MiB Base64 块顺序传输，native 会话总量上限 1 GiB，追加/完成失败会取消临时会话；保留旧客户端兼容提示。 |
 | `src/lib/types.ts` | 全站共享 TypeScript 类型（`CurrentUser`、`SystemSettings`、`ProductItem`、`CustomerItem`、`SalesOrderRow`、`ProductFieldConfig`）及金额格式化 `fmtMoney()`、中文大写金额 `toChineseMoney()`。 | 
@@ -186,11 +185,11 @@
 
 | 路由分组 | 文件路径 | 具体作用与开发细节 | 
 | ----- | ----- | ----- | 
-| **认证与二次验证** | `auth/login/route.ts` | 两条独立登录路径：超管分支在平台读取与凭据校验前执行 `enterTenantSchema('public')`，成功/失败审计因此明确写入 public；业务分支用 `findTenantByAccount` 以主账号/邮箱定位租户，再由对应 schema 的独立 LOGIN 连接池验密、验证 2FA 并签发绑定该 `tenantSchema` 的会话。 |
+| **认证与二次验证** | `auth/login/route.ts` | 两条独立登录路径：超管分支在平台读取与凭据校验前执行 `enterTenantSchema('public')`；密码错误与登录成功路径写入 public 审计。业务分支用 `findTenantByAccount` 以主账号/邮箱定位租户，再由对应 schema 的独立 LOGIN 连接池验密、验证 2FA 并签发绑定该 `tenantSchema` 的会话。 |
 |  | `auth/logout/route.ts` | 撤销平台管理员或租户设备的服务端会话记录，写退出审计并清除 `erp_session` 与 `erp_elevated` Cookie。 |
 |  | `auth/me/route.ts` | 返回当前登录用户信息、角色标签与权限集合。 | 
 |  | `auth/2fa/route.ts` | 生成 TOTP 密钥与二维码、验证 6 位动态口令开启或关闭 2FA。 | 
-|  | `auth/reauth/route.ts` | `GET` 查询是否已完成二次验证与是否开启 2FA；`POST` 校验管理员密码 + 2FA 并签发 15 分钟 `erp_elevated` Cookie。 | 
+|  | `auth/reauth/route.ts` | `GET` 查询是否已完成二次验证与是否开启 2FA；`POST` 校验管理员密码 + 2FA，网页端签发 60 秒（无活动失效）`erp_elevated` Cookie，可信移动端签发 15 分钟 Cookie。 |
 | **多主账号管理** | `tenants/route.ts` | 平台超管专用：`GET` 查主账号与注册设置；`POST` 建立新租户及独立 schema；`PATCH` 管理注册开关、邀请码、备注与启停；`DELETE` 先按策略保留最终备份，再归档非主租户、撤回运行权限并保留数据，物理清除仅限维护人员流程。 |
 |  | `tenants/register/route.ts` | 公开接口：`GET` 返回是否开放注册与是否需邀请码；`POST` 仅在开关开启且邀请码匹配时创建新主账号及独立 Schema。 | 
 | **员工与角色** | `users/route.ts` | `?options=1` 供开单页查业务员列表；其余 `GET/POST/PATCH/DELETE` 均需 `requireElevatedAdmin()`，管理员工账号、手机号、邮箱、绑定角色、重置密码与停用/删除。 | 
@@ -233,12 +232,12 @@
 | 分组 | 文件路径 | 具体作用与开发细节 | 
 | ----- | ----- | ----- | 
 | **工作台与通用组件** | `ErpWorkspace.tsx` | 顶栏（嘉字徽标、店铺名、快速查价、当前角色与姓名、退出）、PC 左侧 9 项导航（按角色权限动态过滤）、多标签页管理、移动端底部 4 Tab 与全局字号缩放恢复。 | 
-|  | `PrintOrderModal.tsx` | 打印/导出预览弹窗：切换打印模板、**导出真实矢量 PDF**、**复制图片到剪贴板**、**选择目录导出 PNG**、选择打印机与份数直打；内置双 `PrintRenderer`（预览用 `mode="print"`，导出 PDF/图片用离屏严格居中的 `mode="image"`）。 | 
+|  | `PrintOrderModal.tsx` | 打印/导出预览弹窗：切换打印模板、**导出真实矢量 PDF**、**复制图片到剪贴板**、**选择文件保存/下载 PNG**、选择打印机与份数直打；内置双 `PrintRenderer`（预览用 `mode="print"`，导出 PDF/图片用离屏严格居中的 `mode="image"`）。 |
 |  | `QuickPriceModal.tsx` | 顶部全局「快速查价」弹窗。 | 
 |  | `AttachmentUploader.tsx` | 支持拖拽与 Ctrl+V 粘贴上传图片/PDF 附件（最多 5 个，≤10MB）。 | 
 |  | `PaginationBar.tsx` | 通用后端分页条（20/50/100 条每页 + 页码跳转）。 | 
 |  | `PwaRegister.tsx` | 客户端注册 `/sw.js` Service Worker。 | 
-| **打印设计器** | `print/PrintRenderer.tsx` | 毫米级精准渲染器：`mode="print"` 映射 80 列针打物理可打宽；`mode="image"` 按整纸宽度数学居中且隐藏定位孔；支持全部 18 种商品属性列、自定义属性与商品缩略图渲染。 | 
+| **打印设计器** | `print/PrintRenderer.tsx` | 毫米级精准渲染器：`mode="print"` 映射 80 列针打物理可打宽；`mode="image"` 按整纸宽度数学居中且隐藏定位孔；支持 17 项标准商品列、自定义属性与商品缩略图渲染。 |
 |  | `print/PrintTemplateEditor.tsx` | 三栏可视化模板设计器：pointer events 磁吸拖拽/缩放、2mm 网格、0.5mm 键盘微调、85% 适屏缩放、pointercancel 清理与画布边界夹限、右侧「打印设置」与「表格设置」（自动同步商品自定义属性、支持固定行数与行高）。 | 
 |  | `print/PrintTemplatesManager.tsx` | 打印模板列表（设为默认、编辑、复制、删除、新建）；按单据类型提供导入入口与单模板导出，不再显示重复的全局导入按钮。 | 
 |  | `print/PaperPrinterSettings.tsx` | Windows 客户端本机打印机设置：列出系统打印机并为 A4、针式、小票、标签纸型保存独立映射；浏览器端说明由浏览器打印对话框选择设备。 | 
@@ -261,28 +260,26 @@
 
 1. **新增或修改 API 路由时**：确认调用了对应级别的鉴权（`requireAuth` / `requireAdmin` / `requireElevatedAdmin` / `requireElevatedSuperAdmin`），并用 `serializeForRole()` 脱敏员工响应。
 
-2. **新增数据库字段或表时**：修改 `prisma/schema.prisma` 后，启动入口先用 `DATABASE_MIGRATOR_URL` 同步 `public`，再由 `prisma/sync-tenant-columns.mjs` 遍历 `public.tenants` 对每个合法 `jh_t_*` 执行 Prisma 7 CLI `prisma db push`（不要使用已移除的 `--skip-generate`）；任一租户同步失败会阻止应用启动。该启动路径不自动播种账号、不使用 `--accept-data-loss`；遇到数据丢失风险应先人工审查与备份，不能为了启动而强制接受。
+2. **新增数据库字段或表时**：修改 `prisma/schema.prisma` 后，启动入口先用 `DATABASE_MIGRATOR_URL` 同步 `public`，再由 `prisma/sync-tenant-columns.mjs` 遍历 `public.tenants` 对每个合法 `jh_t_*` 执行 Prisma 7 CLI `prisma db push`（不要使用已移除的 `--skip-generate`）；任一租户同步失败会阻止应用启动。v2.1.57 在 public 同步前运行 `scripts/backfill-login-attempt-window-start.mjs`，只幂等填补既有 NULL 窗口起点，缺表/缺列时跳过。该启动路径不自动播种账号、不使用 `--accept-data-loss`；遇到数据丢失风险应先人工审查与备份，不能为了启动而强制接受。
 
 3. **新增敏感隐私字段时**：若该字段不需要模糊检索或 `SUM` 聚合，可直接加入 `src/lib/crypto-field.ts` 的 `ENCRYPTED_MODEL_FIELDS` 白名单，即可自动获得透明 AES-256-GCM 加密保护。
 
-### PostgreSQL runtime/migrator 角色隔离（v2.1.24）
+### PostgreSQL runtime/migrator 角色隔离（历次设计记录；当前基线见 v2.1.57）
 
-* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前 v2.1.57 使用角色版本 8：每个登记租户使用数据库作用域独立 LOGIN 角色，应用直接以该角色认证；共享 runtime 不是租户角色成员，不能 `SET ROLE`，也没有租户 schema 直接权限。`database/db-entrypoint.sh` 等待 PostgreSQL TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=8`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。v7→v8 升级清理当前数据库旧角色 ACL，同时保留可能仍供同集群其他 v7 数据库使用的旧成员关系。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。v2.1.35 新增 `jh_erp_prov.schema_create_attempts` 持久配额表，仅 migrator 可读写，runtime 无权限。Compose 和纯 Docker 均使用独立 provisioner；app 默认缺 provisioner 会 fail-closed，仅显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 可走有警告的旧模式。`DATABASE_URL` 使用 runtime，`DATABASE_MIGRATOR_URL` 仅供 provisioner/backup。restore 授权允许 bootstrap `PGUSER` 与 `LEGACY_DATABASE_USER` 不同，但其他未知 owner 仍拒绝；全量 restore 默认恢复后重授权，`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需 database 只读挂载及角色/legacy/version 环境变量。
-* 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。对象 owner、grant 与默认权限调整只作用于 `public` 和登记的租户 schema；角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
+* **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前源码使用角色版本 8：每个登记租户使用数据库作用域独立 LOGIN 角色，应用直接以该角色认证；共享 runtime 不是租户角色成员，不能 `SET ROLE`，也没有租户 schema 直接权限。`database/db-entrypoint.sh` 等待 PostgreSQL TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=8`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。角色授权撤销所有涉及 runtime/migrator 的成员关系，对象只接受当前 bootstrap 或 migrator 所有；未知 owner fail-closed，当前配置不再支持 `LEGACY_DATABASE_USER`，也不保留 v7 跨数据库成员关系。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。全量 restore 默认恢复后重授权；`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需只读挂载 database 目录及角色/version 环境变量。
+* 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；活动租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。业务访问只授予 `public` 与登记租户；`jh_d_*` 归档 schema 作为受限清理范围纳入 owner/ACL 收敛，确保 runtime、PUBLIC 与租户角色均无访问权。角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
 * migrator 凭据只在 provisioner（及 db/backup）中，供 schema 变更、启动 `db push`、租户创建/归档使用，常驻 app 不持有；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
-* **首次空库认证日志（v2.1.36）**：Compose 的 db healthcheck 会确认角色/schema 元数据版本 6 后才允许 provisioner 启动；纯 Docker 的 INSTALL 第 3 步现轮询 `jh_erp_meta.role_schema_metadata`，待 `ERP_ROLE_SCHEMA_VERSION=6` 后才继续。按当前部署说明操作时不应出现 `FATAL: password authentication failed for user "erp_migrator"`。旧的手工启动顺序若在授权完成前启动 provisioner，可能记录一次认证失败，之后角色配置完成时 provisioner 会自动重试；若元数据已为 6 后仍重复失败，则核对 migrator 凭据、角色授权结果与服务顺序。PostgreSQL 默认 `log_connections=off`，因此首启日志没有 `erp_migrator` 成功认证行属正常；开启连接日志时，成功记录形如 `connection authenticated: identity="erp_migrator" method=scram-sha-256` 和 `connection authorized: user=erp_migrator database=<POSTGRES_DB>`。
+* **历史首启认证日志说明（v2.1.36/schema 6）**：当时 Compose 的 db healthcheck 会确认角色/schema 元数据版本 6 后才允许 provisioner 启动；纯 Docker 安装也轮询版本 6。该旧版本号不适用于当前部署；当前 role schema 为 8。若复查旧部署日志时遇到 `FATAL: password authentication failed for user "erp_migrator"`，按当时的版本和启动顺序判断；当前安装/升级操作见 `INSTALL.md` 的 v2.1.57/schema 8 部分。PostgreSQL 默认 `log_connections=off`，因此首启日志没有成功认证行属正常。
 
 ### v2.1.25 变更记录（安全修复 N1–N11、部署修正、真机验收）
 
-* **PDF 导出**：`src/lib/pdf-html-sanitizer.mjs`（纯 JS 净化器，迭代实现，无 parse5）+ `src/lib/pdf-sanitize-worker.mjs`（worker_threads，超时 `PDF_SANITIZE_TIMEOUT_MS`，默认 5000，范围 500–30000，超时 422）；`src/lib/pdf-render-limiter.ts`（`PDF_RENDER_CONCURRENCY`/`PDF_RENDER_QUEUE_MAX`/`PDF_RENDER_QUEUE_TIMEOUT_MS`/`PDF_RENDER_MAX_PER_USER`，排满 429）；路由单独限制请求体 `PDF_EXPORT_MAX_BODY_BYTES`（默认 5MB，413），预扫描元素数 6 万 / 深度 256（400）。内联 `style` 属性会被剥离，版式必须走 `styleCss` 的 `.jh-pdf-N` 类（打印模板已如此）。
+* **PDF 导出（v2.1.25 实现记录；当前净化器已使用 parse5，见第 5.6 节）**：`src/lib/pdf-html-sanitizer.mjs`（纯 JS 净化器，迭代实现）+ `src/lib/pdf-sanitize-worker.mjs`（worker_threads，超时 `PDF_SANITIZE_TIMEOUT_MS`，默认 5000，范围 500–30000，超时 422）；`src/lib/pdf-render-limiter.ts`（`PDF_RENDER_CONCURRENCY`/`PDF_RENDER_QUEUE_MAX`/`PDF_RENDER_QUEUE_TIMEOUT_MS`/`PDF_RENDER_MAX_PER_USER`，排满 429）；路由单独限制请求体 `PDF_EXPORT_MAX_BODY_BYTES`（默认 5MB，413），预扫描元素数 6 万 / 深度 256（400）。内联 `style` 属性会被剥离，版式必须走 `styleCss` 的 `.jh-pdf-N` 类（打印模板已如此）。
 * **数据库角色（v2.1.25 历史实现，已由 v2.1.28 替换）**：当时 `database/db-entrypoint.sh` 以 root 复制 initdb.d 角色脚本，`db-roles` 与 restore 共用授权 SQL；v2.1.28 已删除旧脚本/服务，现状与升级说明见本文件「PostgreSQL runtime/migrator 角色隔离」及文末 v2.1.28 记录。
 * **客户 / 商品 PATCH**：`src/lib/customer-patch.ts` 校验布尔类型并复用 DELETE 的软删除阻断原因；`isActive` 需 delete 权限。
 * **JWT**：`scripts/check-jwt-secret.mjs`（镜像内 `./check-jwt-secret.mjs`）与 `src/lib/jwt-secret-config.ts` 规则一致；`docker-entrypoint.sh` 在 db push 前调用，失败 `exit 1`。
 * **超管初始化**：`src/lib/superadmin-bootstrap.ts`，`pg_try_advisory_xact_lock` 争用 → 409。
 * **客户导入 I5**：`src/lib/import-summary-row.ts`，`customers/import` 跳过导出表的「合计」汇总行（名称为「合计」且其他文字列全空）。
 * **验收**：v2.1.23 → v2.1.25 升级（弱 JWT + 空 DATA_ENCRYPTION_KEY）全表计数与 md5、附件哈希一致；全新安装一次 `up -d --build` 成功；单测 TS 475 过 / 0 失败 / 2 跳过，Node 39/39。详见交付包外的《修复与验收报告》。
-* **仍需注意**：migrator 拥有全部业务对象且凭据在 app 环境中、backup 容器持有超级用户凭据（I2，未改）；runtime 对 `public.platform_admins` 有 DELETE 权限（业务需要，未收紧）。
-
 ## 历史版本记录（v1.x；仅用于追溯）
 
 > 以下 v1.x 更新记录保留原貌供定位历史变更，不代表 v2.0.3 当前技术栈或操作要求。当前版本参数以本文第 2 节及文末最新修复与复核记录为准；v2.0.3 按 PostgreSQL 18 全新空数据目录部署，不提供 1.x 数据迁移。
@@ -1275,7 +1272,7 @@
 ## v2.1.15 GeoLite2 登录地点、打印编辑器表格框/固定行数行高拆分、Android 客户端与全端统一版本（2026-12-03）
 
 * **基线与分支**：`release/2.1.15` 自 `main` `89f2e38`（v2.1.14）切出，草稿 PR #3 合并回 `main`（merge commit）。发布标签 `v2.1.15`（版本标记，不触发工作流）、`ios-v2.1.15-1`、`android-v2.1.15-1`。
-* **统一版本规则（用户决定，永久）**：服务端、电脑版、Windows 客户端（`desktop/package.json`，原独立 1.2.x 线 1.2.4 → `2.1.15`）、iOS（`MARKETING_VERSION`）、Android（`versionName`）共用同一版本号。需要同步的位置：根/移动端 `package.json` 与 lockfile、`desktop/package.json`、`src/lib/mobile-client.ts` 的 `MOBILE_APP_VERSION`（派生 `jh-mobile-ios/…`、`jh-mobile-android/…` 与 UA 标记）、`mobile/capacitor.config.json`（iOS/Android `appendUserAgent`）、`mobile/www/erp-mobile-bridge.js` `APP_VERSION`、Xcode `MARKETING_VERSION`、`mobile/android/app/build.gradle` `versionName`。`android.yml` 会逐项校验，iOS 工作流校验根/移动端/Xcode。**App 身份必须与服务端一致，App 升级必须同时重新部署服务器**，否则 App 预检被拒（Load failed）。iOS 构建号写入 `CURRENT_PROJECT_VERSION`（标签后缀）；Android `versionCode = 主×1000000 + 次×10000 + 修订×100 + 构建号`（构建号 1–99，由标签后缀经 `-PjhVersionCode` 传入）。
+* **统一版本规则（v2.1.15 历史规则，已由后续版本废止）**：当时要求服务端、电脑版、Windows 客户端（`desktop/package.json`，原独立 1.2.x 线 1.2.4 → `2.1.15`）、iOS（`MARKETING_VERSION`）、Android（`versionName`）共用同一版本号。需要同步的位置：根/移动端 `package.json` 与 lockfile、`desktop/package.json`、`src/lib/mobile-client.ts` 的 `MOBILE_APP_VERSION`（派生 `jh-mobile-ios/…`、`jh-mobile-android/…` 与 UA 标记）、`mobile/capacitor.config.json`（iOS/Android `appendUserAgent`）、`mobile/www/erp-mobile-bridge.js` `APP_VERSION`、Xcode `MARKETING_VERSION`、`mobile/android/app/build.gradle` `versionName`。`android.yml` 会逐项校验，iOS 工作流校验根/移动端/Xcode。**该同步规则已废止；当前服务端与 App 版本独立，并以最低兼容版本控制 API 兼容性，参见 `src/lib/mobile-client.ts`。** iOS 构建号写入 `CURRENT_PROJECT_VERSION`（标签后缀）；Android `versionCode = 主×1000000 + 次×10000 + 修订×100 + 构建号`（构建号 1–99，由标签后缀经 `-PjhVersionCode` 传入）。
 * **GeoLite2（`src/lib/ip-location.ts`，`mmdb-lib`）**：查找顺序 `GeoLite2-City.mmdb` → ip2region xdb；mmdb 路径默认 `<IP2REGION_DB_DIR>/GeoLite2-City.mmdb`（宿主机 `./geoip/GeoLite2-City.mmdb`，容器 `/app/geoip/`），可用可选环境变量 `GEOLITE2_CITY_DB` 覆盖（`docker-compose.yml`、`.env.example` 已加）。地名优先 `zh-CN`；无匹配、仅国家级（大陆 IP 常见）或读取异常（标记 broken）时回退 ip2region。部署：文件属主 UID/GID 1001、文件 `640`、目录 `750`，替换后 `docker compose restart app`。下载脚本 `scripts/download-geolite2.sh`。测试 `tests/ip-location.test.ts`。
 * **打印（`src/lib/print-template.ts`、`PrintRenderer.tsx`、`PrintTemplateEditor.tsx`）**：旧「固定行数和行高」拆为 `固定行数` / `固定行高`（读取时迁移）；不固定行数时编辑器表格框收缩为实际渲染高度（1 行示例 + 1 行空白），下方元素随表格动态附着（编辑器即所打），动态分页按剩余高度精确计算行数；固定行高时每行严格用表格行高、内容不换行省略。测试 `mobile/tests/v2.1.15-print.test.mjs`。
 * **Android（`mobile/android`，Capacitor 9 模板 AGP 9.4.1 / Gradle 9.8.2 / compileSdk 37 / minSdk 26 / JDK 21）**：`JHNativePlugin.java`（服务器地址、Keystore 令牌、分享、`PrintManager` 打印、外链）、`ServerStore.java`（公网禁止明文 http）、`TokenStore.java`（Keystore AES-256-GCM）、`MainActivity.java`（返回键）。服务端 CORS 接受 Origin `https://localhost` + `jh-mobile-android/<版本>`。CI `.github/workflows/android.yml`：`android-v*` 标签发布 Release，PR（`mobile/**`）与手动运行只上传 artifact。**不要使用 `android-actions/setup-android@v3`**：其默认安装已下架的 `tools` 包会直接失败；工作流改用 runner 预装 SDK 的 `sdkmanager` 安装 `platforms;android-37`。签名：Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`；未配置时使用临时密钥（无法覆盖升级）。测试 `mobile/tests/android-client.test.mjs`。
@@ -1670,7 +1667,7 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 - **服务端与角色版本**：服务端/Windows 为 `2.1.57`；`src/lib/role-schema-version.json` 的期望角色 schema 版本为 `8`。Compose 固定值和纯 Docker 部署设置应与该版本一致；不要沿用 v2.1.55 的 schema 7 指引。
 - **租户数据库身份**：每个非 `public` 租户使用按数据库名与 schema 区分的 PostgreSQL `LOGIN` 角色；该角色仅有对应 schema 的 USAGE、表 DML 与序列 USAGE/SELECT 权限，不可创建 schema。共享 runtime 身份既不是租户角色成员，也没有租户 schema 的直接 ACL。`ERP_TENANT_LOGIN_SECRET` 用于派生租户角色口令；这一设计收紧数据库身份与错误路由边界，但不能防御应用进程被完全攻陷（应用进程本身需要派生密钥）。
 - **运行时路由 fail-closed**：`src/lib/prisma.ts` 以 `AsyncLocalStorage` 传递 `tenantSchema`；缺少上下文或 schema 格式非法都会抛错，不会回退 `public`。租户 Prisma 池直接以对应 LOGIN 身份认证；`public` 是显式平台/主账套上下文，使用 `publicPrisma` 或先绑定 `public`。
-- **超管审计上下文**：`src/app/api/auth/login/route.ts` 的超管分支先执行 `enterTenantSchema('public')`，再读取平台数据并校验凭据；后续 `writeAuditLog()` 因此将成功/失败审计写入 `public`。
+- **超管审计上下文**：`src/app/api/auth/login/route.ts` 的超管分支先执行 `enterTenantSchema('public')`，再读取平台数据并校验凭据；密码错误与成功路径调用 `writeAuditLog()`，写入 `public`。
 - **移动 App 版本独立**：Android/iOS 的 App 版本仍为 `2.1.53`，最低兼容版本 `2.1.38`；v2.1.57 Release 构建号为 Android `versionCode=2015302`、iOS `CFBundleVersion=2`。仓库默认构建号仍是 Android `2015301` / iOS `1`。移动原生功能代码没有变化；iOS IPA 未签名，不能直接安装，也不是 TestFlight/App Store 发布。
-- **既有 Release**：仓库 `FinalForever/ERP` 的唯一 `v2.1.57` Release/tag 指向 `1e42cb13286c5bd262cdced97f7ca303cec1b4f8`。本次交接文档与源码 ZIP 同步更新时只替换源码 ZIP 和 `SHA256SUMS-v2.1.57.txt`；不得移动 tag、改动 `SHA256SUMS.txt` 或替换其他发行附件。完整附件与说明见同目录 `RELEASE_NOTES-v2.1.57.md`。
+- **既有 Release**：仓库 `FinalForever/ERP` 的唯一 `v2.1.57` Release/tag 指向 `1e42cb13286c5bd262cdced97f7ca303cec1b4f8`。先前同步源码时只替换了源码 ZIP 和 `SHA256SUMS-v2.1.57.txt`；本次文档校正不重发 Release、不移动 tag，也不改动发行附件。完整附件与说明见 [GitHub Release v2.1.57](https://github.com/FinalForever/ERP/releases/tag/v2.1.57)。
 - **已记录验收**：TypeScript 单测 626 项通过、2 项条件跳过，Node 单测 86/86，类型检查与 Next.js 生产构建通过，lint 0 错误及 2 条既有警告；隔离 VPS 验收为租户隔离 smoke 18/18、负向令牌 HTTP 8/8、超管及备份恢复 E2E 64/64。Windows、Android、iOS 发布 workflow 均成功；Android 为固定签名侧载包，iOS 为未签名 IPA。

@@ -11,6 +11,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { multiSpecParentKey, productIdentityKey, productIdentityKeys } from '@/lib/product-identity';
 import { normalizeBarcode } from '@/lib/barcode-normalize';
+import { assertBarcodeValuesReadable, BarcodeDataIntegrityError } from '@/lib/barcode-guard';
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 
@@ -18,6 +19,18 @@ function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
   if (!value || typeof value !== 'object') return key.toLowerCase().includes('barcode') && typeof value === 'string' && value.trim() ? [value.trim()] : [];
   return Object.entries(value as Record<string, unknown>).flatMap(([childKey, child]) => collectBarcodeValues(child, childKey));
+}
+
+function assertProductBarcodeValuesReadable(product: {
+  barcode?: unknown;
+  multiUnits?: unknown;
+  variants?: Array<{ barcode?: unknown; subPrices?: unknown }>;
+}): void {
+  assertBarcodeValuesReadable([
+    product.barcode,
+    ...collectBarcodeValues(product.multiUnits),
+    ...(product.variants || []).flatMap((variant) => [variant.barcode, ...collectBarcodeValues(variant.subPrices)]),
+  ]);
 }
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES; // 20MB
@@ -340,7 +353,10 @@ export async function POST(req: NextRequest) {
         for (const code of collectBarcodeValues(variant.subPrices)) registerExistingBarcode(code, { id: p.id, name: p.name.trim(), specName: variant.specName.trim(), skuCode: variantSkuCode, brand: p.brand?.trim() || null, hasMultiSpec: true, isVariant: true, role: 'sub' });
       }
     };
-    for (const p of existingList) registerExistingProduct(p);
+    for (const p of existingList) {
+      assertProductBarcodeValuesReadable(p);
+      registerExistingProduct(p);
+    }
 
     const toCreateSingle: Prisma.ProductCreateManyInput[] = [];
     const toUpdateSingleMap = new Map<string, Prisma.ProductUpdateInput>();
@@ -638,7 +654,10 @@ export async function POST(req: NextRequest) {
     const currentProducts = await tx.product.findMany({
       select: { id: true, name: true, spec: true, skuCode: true, brand: true, specLabel: true, barcode: true, hasMultiSpec: true, multiUnits: true, variants: { select: { id: true, specName: true, skuCode: true, barcode: true, subPrices: true } } },
     });
-    for (const product of currentProducts) registerExistingProduct(product);
+    for (const product of currentProducts) {
+      assertProductBarcodeValuesReadable(product);
+      registerExistingProduct(product);
+    }
     for (const candidate of importBarcodeCandidates) {
       const owner = barcodeOwners.get(candidate.code);
       if (!owner) continue;
@@ -897,6 +916,9 @@ export async function POST(req: NextRequest) {
       headerRow,
     });
   } catch (err) {
+    if (err instanceof BarcodeDataIntegrityError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     if (err instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
     }

@@ -3,7 +3,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
-import { exactPaperHeightMm } from '@/lib/print-template';
+import { currentPrintTemplateLayoutError } from '@/lib/print-template';
 
 export async function GET(
   _req: NextRequest,
@@ -17,12 +17,14 @@ export async function GET(
   enterTenantSchema(auth.user.tenantSchema);
   const tpl = await prisma.printTemplate.findUnique({ where: { id } });
   if (!tpl) return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
+  const layoutError = currentPrintTemplateLayoutError(tpl.layoutJson);
+  if (layoutError) return NextResponse.json({ error: layoutError }, { status: 500 });
 
   return NextResponse.json({
     template: {
       ...tpl,
       widthMm: Number(tpl.widthMm),
-      heightMm: exactPaperHeightMm(tpl.paperType, Number(tpl.heightMm)),
+      heightMm: Number(tpl.heightMm),
       marginTop: Number(tpl.marginTop),
       marginBottom: Number(tpl.marginBottom),
       marginLeft: Number(tpl.marginLeft),
@@ -55,6 +57,10 @@ export async function PATCH(
 
     const existing = await prisma.printTemplate.findUnique({ where: { id } });
     if (!existing) return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
+    if (body && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'layoutJson')) {
+      const layoutError = currentPrintTemplateLayoutError(body.layoutJson);
+      if (layoutError) return NextResponse.json({ error: layoutError }, { status: 400 });
+    }
 
     const updated = await prisma.$transaction(async (tx) => {
       if (body.isDefault === true) {
@@ -84,7 +90,7 @@ export async function PATCH(
       if (typeof body.repeatFooter === 'boolean') data.repeatFooter = body.repeatFooter;
       const fh = toSafeNum(body.footerHeightMm, 0, 150);
       if (fh !== undefined) data.footerHeightMm = fh;
-      if (body.layoutJson) data.layoutJson = body.layoutJson as Prisma.InputJsonValue;
+      if (body.layoutJson !== undefined) data.layoutJson = body.layoutJson as Prisma.InputJsonValue;
 
       return tx.printTemplate.update({ where: { id }, data });
     });

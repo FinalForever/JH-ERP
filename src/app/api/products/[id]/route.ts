@@ -1,7 +1,7 @@
 import { safeErrorMessage } from '@/lib/api-error';
 import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { findProductIdsByExactName } from '@/lib/search-cache';
-import { assertBarcodesAvailable, BarcodeTakenError } from '@/lib/barcode-guard';
+import { assertBarcodesAvailable, BarcodeDataIntegrityError, BarcodeTakenError } from '@/lib/barcode-guard';
 import { NextRequest, NextResponse } from 'next/server';
 import { InventoryBizType, Prisma, UserRole } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -433,6 +433,9 @@ export async function PATCH(
     return NextResponse.json(serializeForRole({ product: updated }, auth.user.role, auth.user.permissions));
   } catch (err) {
     if (err instanceof BarcodeTakenError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    if (err instanceof BarcodeDataIntegrityError) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
     if (err instanceof Error && err.message === 'PRODUCT_IDENTITY_DUPLICATE') {

@@ -19,13 +19,11 @@ import {
   tableRowVAlign,
   isTableRowHeightFixed,
   isTableRowsFixed,
-  normalizeTableElementFlags,
   paginatePrintTemplate,
   resolveVariables,
   summaryRowCells,
   tableRowHeightsMm,
   tableShowsTotalRow,
-  withExactPaperSize,
 } from '@/lib/print-template';
 import { fmtMoney, toChineseMoney } from '@/lib/types';
 import { computePrintPlacement, printCellText, scaledPrintFontPt } from '@/lib/print-geometry';
@@ -106,10 +104,10 @@ interface PrintRendererProps {
 
 export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>(
   function PrintRenderer({ template: rawTemplate, context, showTractorHoles = false, scale = 1, mode = 'print', fontFamilyOverride = null, boldOverride = false, strokeKey = null }, ref) {
-    // 针式连续纸按精确页高渲染（旧模板的 140 / 280 / 93 校正为 139.7 / 279.4 / 93.1），避免多页连续打印累计错位
-    const template = useMemo(() => withExactPaperSize(rawTemplate), [rawTemplate]);
+    // 使用模板当前保存的纸型尺寸与完整表格字段，不在渲染时迁移旧持久化格式。
+    const template = rawTemplate;
     const rawTableEl = (template.layoutJson?.elements || []).find((e) => e.type === 'table') || null;
-    const masterTableEl = rawTableEl ? normalizeTableElementFlags(rawTableEl) : null;
+    const masterTableEl = rawTableEl;
     // 不固定行高：文字可换行撑高，先在隐藏测量表里量出每行实际高度，再按实测高度分页
     const measureRowHeights = Boolean(masterTableEl && !isTableRowHeightFixed(masterTableEl) && context.items.length > 0);
     const measureTableHeights = Boolean(masterTableEl && !isTableRowsFixed(masterTableEl));

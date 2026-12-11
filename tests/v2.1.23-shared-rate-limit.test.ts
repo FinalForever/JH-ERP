@@ -119,7 +119,7 @@ test('PostgreSQL store issues a single atomic INSERT ... ON CONFLICT DO UPDATE .
 test('schema, routes and proxy are wired (table created by prisma db push; no manual migration)', () => {
   const schema = read('prisma/schema.prisma');
   assert.match(schema, /model RateLimit \{[\s\S]*key\s+String\s+@id[\s\S]*@@map\("rate_limits"\)/);
-  assert.match(schema, /windowStart DateTime\? @map\("window_start"\)/);
+  assert.match(schema, /model LoginAttempt \{[\s\S]*windowStart DateTime\s+@default\(now\(\)\) @map\("window_start"\)/);
   for (const route of ['src/app/api/auth/login/route.ts', 'src/app/api/auth/verify-biometric-login/route.ts', 'src/app/api/tenants/register/route.ts', 'src/app/api/superadmin/setup/route.ts']) {
     assert.match(read(route), /await enforceAuthRateLimit\(/, route);
   }
@@ -143,7 +143,7 @@ test('login lockout: per-user 5 / 15 min, per-IP 20 / 15 min, fixed window', () 
 
   const t0 = new Date(Date.UTC(2026, 11, 6, 8, 0, 0));
   // 共用出口 IP：同一 15 分钟内 19 次失败不锁 IP，第 20 次才锁
-  let ipState: { failCount: number; lockedUntil: Date | null; windowStart: Date | null } = { failCount: 0, lockedUntil: null, windowStart: null };
+  let ipState: { failCount: number; lockedUntil: Date | null; windowStart: Date } = { failCount: 0, lockedUntil: null, windowStart: t0 };
   for (let i = 1; i < 20; i += 1) {
     const n = nextLoginAttemptFailureState(ipState, new Date(t0.getTime() + i * 1000), 20, 15, 15);
     assert.equal(n.locked, false, `IP 第 ${i} 次不应锁定`);
@@ -151,17 +151,15 @@ test('login lockout: per-user 5 / 15 min, per-IP 20 / 15 min, fixed window', () 
   }
   assert.equal(nextLoginAttemptFailureState(ipState, new Date(t0.getTime() + 20_000), 20, 15, 15).locked, true);
   // 同一账号第 5 次即锁
-  let userState = nextLoginAttemptFailureState({ failCount: 0, lockedUntil: null, windowStart: null }, t0, 5, 15, 15);
+  let userState = nextLoginAttemptFailureState({ failCount: 0, lockedUntil: null, windowStart: t0 }, t0, 5, 15, 15);
   for (let i = 2; i <= 5; i += 1) userState = nextLoginAttemptFailureState(userState, new Date(t0.getTime() + i * 1000), 5, 15, 15);
   assert.equal(userState.locked, true);
   // 超过 15 分钟窗口的旧失败不再累计
   const stale = nextLoginAttemptFailureState({ failCount: 19, lockedUntil: null, windowStart: t0 }, new Date(t0.getTime() + 15 * 60_000), 20, 15, 15);
   assert.equal(stale.failCount, 1);
   assert.equal(stale.locked, false);
-  // 旧数据（无 window_start）下一次失败重新开窗
-  assert.equal(nextLoginAttemptFailureState({ failCount: 4, lockedUntil: null }, t0, 5, 15, 15).failCount, 1);
   // 不传窗口参数（邀请码）保持旧行为
-  assert.equal(nextLoginAttemptFailureState({ failCount: 4, lockedUntil: null }, t0, 5, 15).failCount, 5);
+  assert.equal(nextLoginAttemptFailureState({ failCount: 4, lockedUntil: null, windowStart: t0 }, t0, 5, 15).failCount, 5);
 });
 
 test('successful login clears only the account counter, not the IP counter', () => {

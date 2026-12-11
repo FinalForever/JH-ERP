@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  getBuiltinDefaultTemplates, paginatePrintTemplate, expectedPrintTableHeightMm, tableRowHeightsMm, normalizeTableElementFlags,
-  withExactPaperSize, summaryRowCells, syncDynamicTableLayout, editorTableHeightMm, dynamicRowsCapacity, dynamicRowsAvailableMm,
-  expandTableForFixedRows, LEGACY_SUMMARY_ROW_HEIGHT_CAP_MM, formatPrintQty,
+  getBuiltinDefaultTemplates, paginatePrintTemplate, expectedPrintTableHeightMm, tableRowHeightsMm,
+  summaryRowCells, syncDynamicTableLayout, editorTableHeightMm, dynamicRowsCapacity, dynamicRowsAvailableMm,
+  expandTableForFixedRows, formatPrintQty,
 } from '../../src/lib/print-template.ts';
 import { BiometricLockController, BIOMETRIC_SETTLE_MS, graceLabel, normalizeGraceSeconds, biometricLabel } from '../app/src/lib/biometric-lock.ts';
 
@@ -21,23 +21,27 @@ function tpl(mut) {
 }
 const tableOf = (t) => t.layoutJson.elements.find((e) => e.type === 'table');
 
-test('旧模板迁移：全局行高 → 明细行高；表头/小计/合计 = min(旧行高, 8mm)', () => {
-  assert.equal(LEGACY_SUMMARY_ROW_HEIGHT_CAP_MM, 8);
-  const legacy20 = { id: 't', type: 'table', x: 0, y: 0, w: 1, h: 1, rowHeightMm: 20, fixedRowsEnabled: false };
-  const m = normalizeTableElementFlags(legacy20);
-  assert.deepEqual([m.rowHeightMm, m.headerRowHeightMm, m.subtotalRowHeightMm, m.totalRowHeightMm], [20, 8, 8, 8]);
-  assert.equal(m.fixedRowHeight, false);
-  const legacy6 = normalizeTableElementFlags({ id: 't', type: 'table', x: 0, y: 0, w: 1, h: 1, rowHeightMm: 6, fixedRowsEnabled: true, fixedRowHeight: true });
-  assert.deepEqual([legacy6.headerRowHeightMm, legacy6.subtotalRowHeightMm, legacy6.totalRowHeightMm], [6, 6, 6], '旧行高 ≤ 8mm 时外观不变');
-  assert.deepEqual(tableRowHeightsMm({}), { header: 6.5, body: 6.5, subtotal: 6.5, total: 6.5 });
-  assert.deepEqual(tableRowHeightsMm({ rowHeightMm: 2 }).body, 4.5, '下限 4.5mm');
-  // 已迁移的不再复制
-  assert.equal(normalizeTableElementFlags(m), m);
-  // withExactPaperSize 对缺新字段的模板执行迁移
-  const t = tpl((t, el) => { delete el.el_table.headerRowHeightMm; el.el_table.rowHeightMm = 20; });
-  const migrated = withExactPaperSize(t);
-  assert.equal(tableOf(migrated).headerRowHeightMm, 8);
-  assert.equal(withExactPaperSize(migrated), migrated);
+test('当前打印模板显式保存四类行高，缺少字段时拒绝', () => {
+  for (const builtIn of getBuiltinDefaultTemplates()) {
+    const table = tableOf(builtIn);
+    if (!table) continue;
+    assert.equal(typeof table.rowHeightMm, 'number', builtIn.name);
+    assert.equal(typeof table.headerRowHeightMm, 'number', builtIn.name);
+    assert.equal(typeof table.subtotalRowHeightMm, 'number', builtIn.name);
+    assert.equal(typeof table.totalRowHeightMm, 'number', builtIn.name);
+    assert.equal(typeof table.fixedRowHeight, 'boolean', builtIn.name);
+  }
+  const table = tableOf(tpl());
+  assert.deepEqual(tableRowHeightsMm(table), {
+    header: table.headerRowHeightMm,
+    body: table.rowHeightMm,
+    subtotal: table.subtotalRowHeightMm,
+    total: table.totalRowHeightMm,
+  });
+  const incomplete = { ...table };
+  delete incomplete.headerRowHeightMm;
+  assert.throws(() => tableRowHeightsMm(incomplete), /缺少有效的 headerRowHeightMm 行高/);
+  assert.throws(() => tableRowHeightsMm({}), /缺少有效的 headerRowHeightMm 行高/);
   for (const b of getBuiltinDefaultTemplates()) {
     const tb = tableOf(b);
     if (tb) assert.equal(typeof tb.totalRowHeightMm, 'number', b.name);
@@ -74,7 +78,7 @@ test('固定行数 + 四类行高：每页固定行数补空行；勾选固定�
 
 test('编辑器动态表格只显示：表头 + 1 行示例 + 小计 + 合计（去掉多余空白行）', () => {
   const t = tpl((t, el) => { Object.assign(el.el_table, { fixedRowsEnabled: false, rowHeightMm: 20, headerRowHeightMm: 8, subtotalRowHeightMm: 8, totalRowHeightMm: 8, h: 80 }); });
-  const synced = syncDynamicTableLayout(t, t.layoutJson.elements.map(normalizeTableElementFlags));
+  const synced = syncDynamicTableLayout(t, t.layoutJson.elements);
   const table = synced.find((e) => e.type === 'table');
   assert.equal(table.h, 8 + 20 + 8 + 8);
   assert.equal(editorTableHeightMm(table), table.h);

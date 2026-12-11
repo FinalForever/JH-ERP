@@ -37,13 +37,12 @@ test('tenant registration advisory lock returns a Prisma-decodable value', () =>
   assert.match(tenant, /pg_advisory_xact_lock\(hashtext\('jh-erp-tenant-lifecycle'\), hashtext\(\$\{schemaName\}\)\) IS NOT NULL AS lock_acquired/);
 });
 
-test('恢复允许 bootstrap owner 与 legacy owner 不同，但 unknown owner 仍 fail-closed', () => {
+test('恢复由 bootstrap owner 转交 migrator，unknown owner 仍 fail-closed', () => {
   const sql = read('database/roles/application-roles.sql');
   assert.match(sql, /bootstrap_user/);
-  assert.match(sql, /LEGACY_DATABASE_USER, POSTGRES_USER \(bootstrap\), or ERP_MIGRATOR_USER/);
-  assert.match(sql, /NOT IN \(SELECT oid FROM pg_roles WHERE rolname IN \(:'legacy_user', :'migrator_user', :'bootstrap_user'\)\)/);
+  assert.match(sql, /NOT IN \(SELECT oid FROM pg_roles WHERE rolname IN \(:'migrator_user', :'bootstrap_user'\)\)/);
   assert.match(read('backup/restore.sh'), /POSTGRES_USER="\$\{PGUSER:-\}"/);
-  assert.match(read('backup/restore.sh'), /LEGACY_DATABASE_USER="\$\{LEGACY_DATABASE_USER:-\$\{PGUSER:-\}\}"/);
+  assert.doesNotMatch(read('backup/restore.sh'), /LEGACY_DATABASE_USER/);
   assert.match(sql, /ALTER TABLE %I\.%I OWNER TO %I/);
   assert.match(sql, /ALTER SCHEMA %I OWNER TO %I/);
 });

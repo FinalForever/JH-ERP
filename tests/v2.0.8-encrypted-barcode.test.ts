@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { decryptField, encryptField, isEncryptedField } from '../src/lib/crypto-field';
+import { assertBarcodeValuesReadable, assertBarcodesAvailable, BarcodeDataIntegrityError, BarcodeTakenError } from '../src/lib/barcode-guard';
 import { normalizeBarcode } from '../src/lib/barcode-normalize';
 
 const salesImport = readFileSync(join(process.cwd(), 'src/app/api/sales/import/route.ts'), 'utf8');
@@ -34,4 +35,42 @@ test('v2.0.8-encrypted-barcode: 产品导入与查价只通过解密投影/内�
   assert.match(productSearch, /已解密的轻量检索字段/);
   assert.match(productSearch, /const rows = await db\.product\.findMany\(\{ select: productSelect \}\)/);
   assert.match(productSearch, /barcode/);
+});
+
+function barcodeGuardTx(variantRows: Array<{ product_id: string; barcode: string }>) {
+  let rawQueryCount = 0;
+  return {
+    $queryRaw: async () => {
+      rawQueryCount += 1;
+      return rawQueryCount === 1 ? [] : variantRows;
+    },
+    product: {
+      findUnique: async () => ({ name: '已存在商品' }),
+    },
+  } as any;
+}
+
+test('barcode guard treats a valid encrypted specification barcode as a hit', async () => {
+  const tx = barcodeGuardTx([{ product_id: 'product-1', barcode: encryptField('6901234567890')! }]);
+  await assert.rejects(
+    () => assertBarcodesAvailable(tx, ['6901234567890']),
+    (error: unknown) => error instanceof BarcodeTakenError && error.code === '6901234567890',
+  );
+});
+
+test('barcode guard rejects persisted plaintext because uniqueness cannot be verified safely', async () => {
+  const tx = barcodeGuardTx([{ product_id: 'product-legacy', barcode: '6901234567890' }]);
+  await assert.rejects(() => assertBarcodesAvailable(tx, ['6901234567890']), BarcodeDataIntegrityError);
+});
+
+test('barcode guard rejects damaged encrypted values instead of allowing a possible duplicate', async () => {
+  const tx = barcodeGuardTx([{ product_id: 'product-damaged', barcode: 'enc:v1:damaged-single-field' }]);
+  await assert.rejects(() => assertBarcodesAvailable(tx, ['6901234567890']), BarcodeDataIntegrityError);
+});
+
+test('barcode import rejects decrypted integrity markers instead of treating them as empty barcodes', () => {
+  assert.throws(() => assertBarcodeValuesReadable(['[JH-ERP 加密数据异常：密钥不匹配或密文损坏，无法解密]']), BarcodeDataIntegrityError);
+  assert.match(productImport, /assertProductBarcodeValuesReadable\(p\)/);
+  assert.match(productImport, /assertProductBarcodeValuesReadable\(product\)/);
+  assert.match(productImport, /err instanceof BarcodeDataIntegrityError/);
 });

@@ -46,7 +46,10 @@ test('二等分纸预设为 139.7mm（5.5 英寸），渲染器测量表格并�
 });
 
 test('动态表格：表格下方元素紧随实际表格高度移动，页码固定', () => {
-  const table: PrintElement = { id: 't', type: 'table', x: 10, y: 30, w: 200, h: 30, rowHeightMm: 6 };
+  const table: PrintElement = {
+    id: 't', type: 'table', x: 10, y: 30, w: 200, h: 30,
+    rowHeightMm: 6, headerRowHeightMm: 6, subtotalRowHeightMm: 6, totalRowHeightMm: 6, fixedRowHeight: false,
+  };
   const settle: PrintElement = { id: 's', type: 'text', x: 10, y: 63, w: 200, h: 5, text: '本单应收' };
   const page: PrintElement = { id: 'p', type: 'text', x: 10, y: 124, w: 200, h: 5, text: '第{{page_no}}页' };
   const layout = computeDynamicFooterLayout({ heightMm: 139.7, footerHeightMm: 8 }, table, [settle, page], 54);

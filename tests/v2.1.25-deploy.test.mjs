@@ -36,7 +36,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
   assert.equal(spawnSync('sh', ['-n', join(root, 'database/apply-application-roles.sh')]).status, 0);
   assert.match(apply, /--single-transaction[\s\S]*-v ON_ERROR_STOP=1[\s\S]*-f "\$ROLES_SQL"/);
   const sql = read('database/roles/application-roles.sql');
-  assert.match(sql, /jh_erp_role_schema_metadata/);
+  assert.doesNotMatch(sql, /jh_erp_role_schema_metadata/);
   assert.match(sql, /ERP_ROLE_SCHEMA_VERSION/);
   assert.match(sql, /INSERT INTO jh_erp_meta\.role_schema_metadata/);
 });

@@ -199,6 +199,11 @@ if ! node ./scripts/check-role-schema.mjs; then
   exit 1
 fi
 
+# 仅迁移权限路径在 public schema 同步前做一次幂等数据修复；常规 app 运行账号不执行。
+if [ "$SERVICE_MODE" = "provisioner" ] || [ -z "${ERP_SCHEMA_PROVISIONER_URL:-}" ]; then
+  node ./scripts/backfill-login-attempt-window-start.mjs
+fi
+
 if [ "$SERVICE_MODE" = "provisioner" ]; then
   echo "[ERP][PROVISIONER] 同步表结构..."
   node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts

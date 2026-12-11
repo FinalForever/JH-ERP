@@ -14,8 +14,6 @@ case "$ERP_ROLE_SCHEMA_VERSION" in
   ''|*[!0-9]*|0) echo '[JH-ERP][ERROR] ERP_ROLE_SCHEMA_VERSION 必须是正整数。' >&2; exit 2 ;;
 esac
 
-LEGACY_DATABASE_USER="${LEGACY_DATABASE_USER:-$POSTGRES_USER}"
-export LEGACY_DATABASE_USER
 
 validate_role_name() {
   case "$1" in
@@ -28,13 +26,10 @@ validate_role_name() {
 }
 validate_role_name "$ERP_RUNTIME_USER"
 validate_role_name "$ERP_MIGRATOR_USER"
-validate_role_name "$LEGACY_DATABASE_USER"
 if [ "$ERP_RUNTIME_USER" = "$ERP_MIGRATOR_USER" ] ||
    [ "$ERP_RUNTIME_USER" = "$POSTGRES_USER" ] ||
-   [ "$ERP_MIGRATOR_USER" = "$POSTGRES_USER" ] ||
-   [ "$ERP_RUNTIME_USER" = "$LEGACY_DATABASE_USER" ] ||
-   [ "$ERP_MIGRATOR_USER" = "$LEGACY_DATABASE_USER" ]; then
-  echo '[JH-ERP][ERROR] runtime、migrator、bootstrap 与 legacy 角色必须互不相同。' >&2
+   [ "$ERP_MIGRATOR_USER" = "$POSTGRES_USER" ]; then
+  echo '[JH-ERP][ERROR] runtime、migrator 与 bootstrap 角色必须互不相同。' >&2
   exit 2
 fi
 if [ "${#ERP_RUNTIME_PASSWORD}" -lt 32 ] || [ "${#ERP_MIGRATOR_PASSWORD}" -lt 32 ] ||

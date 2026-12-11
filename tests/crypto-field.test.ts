@@ -128,6 +128,10 @@ test('damaged encrypted values are field-scoped, visible, do not leak ciphertext
   assert.throws(() => encryptField(result.phone), /拒绝写入解密错误标记/);
 });
 
+test('strict field decryption rejects persisted plaintext', () => {
+  assert.throws(() => decryptField('旧版明文条码'), /检测到未加密的明文敏感字段/);
+});
+
 test('encrypted where matching does not treat a damaged field marker as a valid business match', () => {
   const row = { id: 'customer-1', name: DECRYPTION_ERROR_MARKER };
   assert.equal(

@@ -12,7 +12,7 @@ import { hasDuplicateProductIdentities, productIdentityKey, productIdentityKeys 
 import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/product-search';
 import { findProductIdsByExactName, limitIds, PRODUCT_STRUCTURED_FILTER_FIELDS, searchProductsByFilters } from '@/lib/search-cache';
 import { pageIdsBySortKey, PRODUCT_CACHED_SORT_FIELDS } from '@/lib/search-cache';
-import { assertBarcodesAvailable, BarcodeTakenError } from '@/lib/barcode-guard';
+import { assertBarcodesAvailable, BarcodeDataIntegrityError, BarcodeTakenError } from '@/lib/barcode-guard';
 import { normalizeBarcode } from '@/lib/barcode-normalize';
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { MAX_AUX_UNITS } from '@/lib/order-units';
@@ -394,6 +394,9 @@ export async function POST(req: NextRequest) {
     }, { maxWait: 15_000, timeout: 30_000 });
   } catch (err) {
     if (err instanceof BarcodeTakenError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    if (err instanceof BarcodeDataIntegrityError) {
       return NextResponse.json({ error: err.message }, { status: 409 });
     }
     if (err instanceof Error && err.message === 'PRODUCT_IDENTITY_DUPLICATE') {

@@ -85,6 +85,10 @@ test('原生版面与 HTML 打印共用同一套页边距映射（hardware_print
 test('原生表格：表头 / 明细 / 小计 / 合计各自行高，列宽按比例，边框 1px（单线不重叠）', () => {
   const template = nativeSampleTemplate();
   const table = template.layoutJson.elements.find((e) => e.type === 'table')!;
+  assert.equal(table.fixedRowHeight, true);
+  assert.equal(table.headerRowHeightMm, 6);
+  assert.equal(table.subtotalRowHeightMm, 6);
+  assert.equal(table.totalRowHeightMm, 6);
   table.headerRowHeightMm = 7;
   table.rowHeightMm = 5;
   table.subtotalRowHeightMm = 6;

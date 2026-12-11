@@ -137,8 +137,8 @@ model LoginAttempt {
   key         String    @unique
   failCount   Int       @default(0) @map("fail_count")
   lockedUntil DateTime? @map("locked_until")
-  /// v2.1.23：失败计数窗口起点（固定 15 分钟窗口；为空 = 旧数据，下一次失败时重新开窗）
-  windowStart DateTime? @map("window_start")
+  /// v2.1.23：失败计数窗口起点（固定 15 分钟窗口）
+  windowStart DateTime  @default(now()) @map("window_start")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
   @@index([lockedUntil])

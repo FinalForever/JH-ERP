@@ -78,11 +78,8 @@ const reauth = () => ({ password: SA_PASS, totpCode: totp(totpSecret) });
 
 try {
   // ---------- 1. 注册邀请码 ----------
-  await q(pub, "update platform_settings set registration_invite_code='LEG" + PREFIX.toUpperCase() + "', require_invite_code=false where id=1");
   r = await sa.call('GET', '/api/tenants/register');
-  const legacy = await q(pub, 'select code, max_uses, expires_at from registration_invites where code=$1', ['LEG' + PREFIX.toUpperCase()]);
-  const ps = (await q(pub, 'select registration_invite_code, require_invite_code from platform_settings where id=1'))[0];
-  check('旧版单一邀请码自动迁移为不限次数、永久有效的邀请码，并开启必须邀请码', r.body?.requireInviteCode === true && legacy.length === 1 && legacy[0].max_uses === null && legacy[0].expires_at === null && ps.registration_invite_code === '' && ps.require_invite_code === true, JSON.stringify({ body: r.body, legacy, ps }));
+  check('读取平台注册设置', r.status === 200 && r.body?.requireInviteCode === false, `${r.status} ${JSON.stringify(r.body)}`);
 
   r = await sa.call('PATCH', '/api/tenants', { action: 'platform_settings', allowPublicRegistration: true, requireInviteCode: true });
   check('超管开启注册并要求邀请码', r.status === 200, `${r.status}`);

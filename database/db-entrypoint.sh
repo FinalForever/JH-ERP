@@ -53,7 +53,7 @@ read_role_schema_version() {
 }
 # marker 内容 = 版本 + 授权输入指纹。改了 .env 里的角色名/口令或替换了授权 SQL，指纹就变，必然重新授权（支持口令轮换）。
 INPUT_FINGERPRINT=$( { printf '%s\n' "$POSTGRES_DB" "$POSTGRES_USER" "$POSTGRES_PASSWORD" "${ERP_RUNTIME_USER:-}" "${ERP_RUNTIME_PASSWORD:-}" \
-    "${ERP_MIGRATOR_USER:-}" "${ERP_MIGRATOR_PASSWORD:-}" "${ERP_TENANT_LOGIN_SECRET}" "${LEGACY_DATABASE_USER:-}" "$ERP_ROLE_SCHEMA_VERSION"; \
+    "${ERP_MIGRATOR_USER:-}" "${ERP_MIGRATOR_PASSWORD:-}" "${ERP_TENANT_LOGIN_SECRET}" "$ERP_ROLE_SCHEMA_VERSION"; \
   cat /usr/local/share/jh-erp/application-roles.sql /usr/local/share/jh-erp/prov-registry.sql /usr/local/share/jh-erp/apply-application-roles.sh; } | sha256sum | cut -d' ' -f1)
 EXPECTED_MARKER="${POSTGRES_DB}
 ${ERP_ROLE_SCHEMA_VERSION}

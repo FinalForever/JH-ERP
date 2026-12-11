@@ -7,7 +7,7 @@ const read = (p) => readFileSync(p, 'utf8');
 
 test('v2.1.30 角色版本表放在独立 jh_erp_meta schema，Prisma 只管理 public，不会把它当多余表删除', () => {
   const sql = read('database/roles/application-roles.sql');
-  assert.match(sql, /DROP TABLE IF EXISTS public\.jh_erp_role_schema_metadata;/);
+  assert.doesNotMatch(sql, /DROP TABLE IF EXISTS public\.jh_erp_role_schema_metadata;/, 'v8 不再清理旧 public 元数据表');
   assert.match(sql, /CREATE SCHEMA IF NOT EXISTS jh_erp_meta;/);
   assert.match(sql, /REVOKE ALL ON SCHEMA jh_erp_meta FROM PUBLIC;/);
   assert.match(sql, /GRANT SELECT ON TABLE jh_erp_meta\.role_schema_metadata TO %I, %I/);

@@ -68,23 +68,6 @@ export async function releaseInviteCode(id: string): Promise<void> {
      WHERE "id" = ${id}`;
 }
 
-/** 旧版单一邀请码（platform_settings.registration_invite_code）迁移为一条不限次数、永久有效的邀请码 */
-export async function migrateLegacyInviteCode<T extends { registrationInviteCode: string; requireInviteCode: boolean }>(setting: T): Promise<T> {
-  const legacy = (setting.registrationInviteCode || '').trim();
-  if (!legacy) return setting;
-  const code = legacy.slice(0, 40);
-  await publicPrisma.registrationInvite.upsert({
-    where: { code },
-    update: {},
-    create: { code, note: '旧版邀请码（升级自动迁移）', createdBy: 'system' },
-  });
-  await publicPrisma.platformSetting.update({
-    where: { id: 1 },
-    data: { registrationInviteCode: '', requireInviteCode: true },
-  });
-  return { ...setting, registrationInviteCode: '', requireInviteCode: true };
-}
-
 /** 邀请码猜测防护：按来源 IP 单独计数（不与登录锁定共用计数，避免互相影响），10 次错误锁 15 分钟 */
 const INVITE_FAIL_LIMIT = 10;
 const INVITE_LOCK_MINUTES = 15;

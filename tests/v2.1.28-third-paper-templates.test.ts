@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   EXACT_PIN_FEED_HEIGHTS_MM,
-  exactPaperHeightMm,
   getBuiltinThirdTemplates,
   type PrintDocType,
   type PrintElement,
@@ -40,10 +39,8 @@ test('v2.1.28 为所有现有单据类型各提供一份非默认三等分模板
   }
 });
 
-test('三等分连续纸精确高度 93.1mm 从模板归一化到浏览器、PDF 页面样式', () => {
+test('三等分新模板使用精确高度 93.1mm', () => {
   assert.equal(EXACT_PIN_FEED_HEIGHTS_MM.THIRD, 93.1);
-  assert.equal(exactPaperHeightMm('THIRD', 93), 93.1, '旧模板 93mm 取整值应归一化到已校准纸高');
-  assert.equal(exactPaperHeightMm('THIRD', 93.1), 93.1);
   assert.match(printSheetSizeCss(241, 93.1), /height: 93\.1mm !important;/);
   assert.match(printSheetSizeCss(241, 93.1), /min-height: 93\.1mm !important;/);
   assert.equal(pdfPageCss(241, 93.1), '@page { size: 241mm 93.1mm; margin: 0; }');
