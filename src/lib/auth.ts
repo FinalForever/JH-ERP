@@ -20,6 +20,8 @@ import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from './jwt-secret-conf
 
 export const SESSION_COOKIE_NAME = 'erp_session';
 export const ELEVATED_COOKIE_NAME = 'erp_elevated';
+const BROWSER_DEVICE_SESSION_COOKIE_PREFIX = 'erp_browser_device_';
+const BROWSER_DEVICE_SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
 export const ELEVATED_REAUTH_TTL_SECONDS = 60;
 export const MOBILE_ELEVATED_REAUTH_TTL_SECONDS = 15 * 60;
 export { SYSTEM_INIT_COOKIE_NAME } from './system-init-access';
@@ -168,6 +170,27 @@ export async function setSessionCookie(
     sameSite: 'lax',
     path: '/',
     ...(options.sessionOnly ? {} : { maxAge: 60 * 60 * 12 }),
+  });
+}
+
+export function browserDeviceSessionCookieName(tenantSchema: string, userId: string): string {
+  const scope = createHash('sha256').update(`${tenantSchema}\0${userId}`).digest('hex');
+  return `${BROWSER_DEVICE_SESSION_COOKIE_PREFIX}${scope}`;
+}
+
+export async function setBrowserDeviceSessionCookie(
+  response: NextResponse,
+  tenantSchema: string,
+  userId: string,
+  deviceSessionId: string,
+): Promise<void> {
+  const isSecure = await cookieSecureForCurrentRequest();
+  response.cookies.set(browserDeviceSessionCookieName(tenantSchema, userId), deviceSessionId, {
+    httpOnly: true,
+    secure: isSecure,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: BROWSER_DEVICE_SESSION_COOKIE_MAX_AGE,
   });
 }
 
