@@ -1,5 +1,4 @@
 import { execFile } from 'child_process';
-import { migrateLegacyInviteCode } from '@/lib/registration-invite';
 import crypto from 'crypto';
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -48,41 +47,13 @@ export function publicTenantErrorMessage(err: unknown, fallback: string): string
 }
 
 export async function ensurePlatformBootstrap() {
-  const [rawPlatformSetting, ownerTenant, publicUserCount] = await Promise.all([
+  const [platformSetting] = await Promise.all([
     publicPrisma.platformSetting.upsert({
       where: { id: 1 },
       update: {},
       create: { id: 1, allowPublicRegistration: false, registrationInviteCode: '' },
     }),
-    publicPrisma.tenant.findFirst({ where: { schemaName: 'public' } }),
-    publicPrisma.user.count(),
   ]);
-
-  // v1.52：旧版单一邀请码迁移到邀请码列表（只执行一次：迁移后旧字段清空）
-  const platformSetting = rawPlatformSetting.registrationInviteCode?.trim()
-    ? await migrateLegacyInviteCode(rawPlatformSetting)
-    : rawPlatformSetting;
-
-  // 仅兼容已有老库（public Schema 已有业务账号时自动补录租户登记）；全新安装不自动生成任何预设业务账号
-  if (!ownerTenant && publicUserCount > 0) {
-    const sys = await publicPrisma.systemSetting.upsert({
-      where: { id: 1 },
-      update: {},
-      create: { id: 1 },
-    });
-    const code = (sys.orgAccount || 'jiaheng').trim().toLowerCase();
-    const email = (sys.orgEmail || '').trim().toLowerCase() || null;
-    await publicPrisma.tenant.create({
-      data: {
-        accountCode: code,
-        email,
-        shopName: sys.shopName || '嘉恒进销存',
-        schemaName: 'public',
-        isOwner: true,
-        isActive: true,
-      },
-    });
-  }
 
   return platformSetting;
 }

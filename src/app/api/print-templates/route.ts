@@ -5,7 +5,7 @@ import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client'
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
-import { getBuiltinDefaultTemplates, getBuiltinThirdTemplates, exactPaperHeightMm } from '@/lib/print-template';
+import { currentPrintTemplateLayoutError, getBuiltinDefaultTemplates, getBuiltinThirdTemplates } from '@/lib/print-template';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -53,11 +53,15 @@ export async function GET(req: NextRequest) {
     orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
   });
 
+  if (items.some((item) => currentPrintTemplateLayoutError(item.layoutJson))) {
+    return NextResponse.json({ error: '打印模板布局数据无效，请联系管理员。' }, { status: 500 });
+  }
+
   return NextResponse.json({
     items: items.map((t) => ({
       ...t,
       widthMm: Number(t.widthMm),
-      heightMm: exactPaperHeightMm(t.paperType, Number(t.heightMm)),
+      heightMm: Number(t.heightMm),
       marginTop: Number(t.marginTop),
       marginBottom: Number(t.marginBottom),
       marginLeft: Number(t.marginLeft),
@@ -81,7 +85,7 @@ const createTemplateSchema = z.object({
   repeatHeader: z.boolean().default(true),
   repeatFooter: z.boolean().default(true),
   footerHeightMm: z.coerce.number().min(0).max(150).default(8),
-  layoutJson: z.object({ elements: z.array(z.any()), guides: z.object({ v: z.array(z.number()).max(50).optional(), h: z.array(z.number()).max(50).optional() }).optional() }),
+  layoutJson: z.object({ elements: z.array(z.any()).max(200), guides: z.object({ v: z.array(z.number()).max(50).optional(), h: z.array(z.number()).max(50).optional() }).optional() }),
 });
 
 export async function POST(req: NextRequest) {
@@ -98,6 +102,9 @@ export async function POST(req: NextRequest) {
     }
 
     const d = parsed.data;
+    const layoutError = currentPrintTemplateLayoutError(d.layoutJson);
+    if (layoutError) return NextResponse.json({ error: layoutError }, { status: 400 });
+
     const created = await prisma.$transaction(async (tx) => {
       if (d.isDefault) {
         await tx.printTemplate.updateMany({

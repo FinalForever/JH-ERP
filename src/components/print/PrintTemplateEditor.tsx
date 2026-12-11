@@ -58,12 +58,10 @@ import {
   expandTableForFixedRows,
   isTableRowHeightFixed,
   isTableRowsFixed,
-  normalizeTableElementFlags,
   summaryRowCells,
   syncDynamicTableLayout,
   tableRowHeightsMm,
   tableShowsTotalRow,
-  withExactPaperSize,
   cssFlexJustify,
   cssObjectPosition,
   elementVAlign,
@@ -186,11 +184,11 @@ export function PrintTemplateEditor({
   onClose,
   onSaved,
 }: PrintTemplateEditorProps) {
-  const [tpl, setTpl] = useState<PrintTemplateRecord>(() => withExactPaperSize(initialTemplate));
-  // 旧模板「固定行数和行高」迁移为两个独立选项；不固定行数时表格框收缩为实际渲染高度，下方内容紧随表格（与打印一致）
+  const [tpl, setTpl] = useState<PrintTemplateRecord>(() => initialTemplate);
+  // 当前模板字段保持原样；不固定行数时表格框按当前行高字段收缩，下方内容紧随表格（与打印一致）
   const normalizedInit = syncDynamicTableLayout(
-    withExactPaperSize(initialTemplate),
-    (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? normalizeTableElementFlags({ ...el, columns: ensureAllTableColumns(el.columns) }) : el)
+    initialTemplate,
+    (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? { ...el, columns: ensureAllTableColumns(el.columns) } : el)
   );
   const [elements, setElements] = useState<PrintElement[]>(normalizedInit);
   const [history, setHistory] = useState<PrintElement[][]>([normalizedInit]);

@@ -166,7 +166,7 @@ export async function verifyLegacyCiphertexts(
   for (const probe of probes) {
     if (typeof probe.ciphertext !== 'string' || !probe.ciphertext.startsWith(ENC_PREFIX)) continue;
     try {
-      decryptFieldWithEnvironment(probe.ciphertext, env, true);
+      decryptFieldWithEnvironment(probe.ciphertext, env);
       decryptableCount += 1;
     } catch {
       firstFailure ||= probe;

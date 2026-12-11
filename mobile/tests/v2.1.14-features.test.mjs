@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  PAPER_PRESETS, EXACT_PIN_FEED_HEIGHTS_MM, exactPaperHeightMm, withExactPaperSize, getBuiltinDefaultTemplates,
+  PAPER_PRESETS, EXACT_PIN_FEED_HEIGHTS_MM, getBuiltinDefaultTemplates,
   paginatePrintTemplate, splitDynamicRows, dynamicRowsCapacity, computeDynamicFooterLayout, expectedPrintTableHeightMm,
 } from '../../src/lib/print-template.ts';
 import { cssMm, pdfPageCss, printSheetSizeCss } from '../../src/lib/print-layout.ts';
@@ -121,17 +121,15 @@ test('纸张尺寸：二等分 241×139.7（5.5in）、一等分 241×279.4（11
   assert.match(PAPER_PRESETS.HALF.label, /241×139\.7mm/);
 });
 
-test('旧模板 140 / 139 / 280 / 93 自动校正为精确页高；自定义与 A4 不变', () => {
-  assert.equal(exactPaperHeightMm('HALF', 140), 139.7);
-  assert.equal(exactPaperHeightMm('HALF', 139), 139.7);
-  assert.equal(exactPaperHeightMm('FULL', 280), 279.4);
-  assert.equal(exactPaperHeightMm('THIRD', 93), 93.1);
-  assert.equal(exactPaperHeightMm('HALF', 150), 150);
-  assert.equal(exactPaperHeightMm('CUSTOM', 140), 140);
-  assert.equal(exactPaperHeightMm('A4', 297), 297);
-  const legacy = { paperType: 'HALF', widthMm: 241, heightMm: 140 };
-  assert.equal(withExactPaperSize(legacy).heightMm, 139.7);
-  assert.equal(legacy.heightMm, 140, '不修改原对象');
+test('打印模板纸高按当前保存值读取，不再自动校正旧持久化纸高', () => {
+  const renderer = read('../../src/components/print/PrintRenderer.tsx');
+  assert.match(renderer, /const template = rawTemplate;/);
+  assert.doesNotMatch(renderer, /withExactPaperSize/);
+  const documents = read('../app/src/lib/documents.ts');
+  assert.match(documents, /return data\.items;/);
+  assert.doesNotMatch(documents, /withExactPaperSize/);
+  const api = read('../../src/app/api/print-templates/route.ts');
+  assert.match(api, /heightMm: Number\(t\.heightMm\)/);
 });
 
 test('打印 / PDF：@page 精确尺寸零边距，每页容器以毫米定高（不依赖像素取整）', () => {
@@ -158,9 +156,8 @@ test('打印 / PDF：@page 精确尺寸零边距，每页容器以毫米定高�
   assert.match(read('../../desktop/print-options.js'), /height: Math\.round\(heightMm \* 1000\)/);
   const renderer = read('../../src/components/print/PrintRenderer.tsx');
   assert.match(renderer, /height: `\$\{template\.heightMm\}mm`/);
-  assert.match(renderer, /withExactPaperSize\(rawTemplate\)/);
   const documents = read('../app/src/lib/documents.ts');
-  assert.match(documents, /withExactPaperSize\(item\)/);
+  assert.match(documents, /return data\.items;/);
 });
 
 // ---------------------------------------------------------------- 编辑器参考线 / 缩放 / 排列

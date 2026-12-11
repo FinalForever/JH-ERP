@@ -100,13 +100,10 @@ export function encryptField(plain: string | null | undefined): string | null | 
  * 仅合法的 enc:v1:<iv>:<tag>:<cipher> 且密钥/认证标签校验通过才返回明文；
  * 若数据库泄露给无 DATA_ENCRYPTION_KEY 的第三方，所有业务文本均无法解密读取。
  */
-function decryptFieldUsingKey(value: string | null | undefined, strict: boolean, key: Buffer): string | null | undefined {
+function decryptFieldUsingKey(value: string | null | undefined, key: Buffer): string | null | undefined {
   if (value === null || value === undefined || value === '') return value;
   if (!value.startsWith(ENC_PREFIX)) {
-    if (strict) {
-      throw new Error('检测到未加密的明文敏感字段（当前已启用全库严格加密模式，请清空旧库并重新导入数据）');
-    }
-    return value;
+    throw new Error('检测到未加密的明文敏感字段（当前已启用全库严格加密模式，请清空旧库并重新导入数据）');
   }
 
   const parts = value.slice(ENC_PREFIX.length).split(':');
@@ -122,18 +119,17 @@ function decryptFieldUsingKey(value: string | null | undefined, strict: boolean,
   return decrypted.toString('utf8');
 }
 
-export function decryptField(value: string | null | undefined, strict = true): string | null | undefined {
-  return decryptFieldUsingKey(value, strict, getEncryptionKey());
+export function decryptField(value: string | null | undefined): string | null | undefined {
+  return decryptFieldUsingKey(value, getEncryptionKey());
 }
 
 /** Verify a legacy ciphertext with the candidate application key, without changing process environment. */
 export function decryptFieldWithEnvironment(
   value: string | null | undefined,
   env: EncryptionKeyEnvironment,
-  strict = true,
 ): string | null | undefined {
   assertEncryptionKeyConfigured(env);
-  return decryptFieldUsingKey(value, strict, deriveEncryptionKey(resolveRawEncryptionKey(env)));
+  return decryptFieldUsingKey(value, deriveEncryptionKey(resolveRawEncryptionKey(env)));
 }
 
 /**
@@ -355,7 +351,7 @@ export function decryptResultDeep<T>(value: T, context?: DecryptResultContext): 
  */
 function decryptResultField(value: string, location?: DecryptFieldLocation): string {
   try {
-    return decryptField(value, true) as string;
+    return decryptField(value) as string;
   } catch (err) {
     warnDecryptionDegraded(location, err);
     return DECRYPTION_ERROR_MARKER;

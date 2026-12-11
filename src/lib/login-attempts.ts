@@ -4,7 +4,7 @@ export interface LoginAttemptFailureState {
   failCount: number;
   lockedUntil: Date | null;
   /** v2.1.23：计数窗口起点 */
-  windowStart: Date | null;
+  windowStart: Date;
   locked: boolean;
   changed: boolean;
 }
@@ -17,7 +17,7 @@ export interface LoginAttemptFailureState {
  * （「N 次 / 15 分钟」），避免共享出口 IP（NAT）下零散的输错长期累加到阈值。未传 windowMinutes 时与旧行为一致。
  */
 export function nextLoginAttemptFailureState(
-  existing: { failCount: number; lockedUntil: Date | null; windowStart?: Date | null },
+  existing: { failCount: number; lockedUntil: Date | null; windowStart: Date },
   now: Date,
   threshold: number,
   lockMinutes: number,
@@ -27,7 +27,7 @@ export function nextLoginAttemptFailureState(
     return {
       failCount: existing.failCount,
       lockedUntil: new Date(existing.lockedUntil),
-      windowStart: existing.windowStart ? new Date(existing.windowStart) : null,
+      windowStart: new Date(existing.windowStart),
       locked: true,
       changed: false,
     };
@@ -35,12 +35,10 @@ export function nextLoginAttemptFailureState(
 
   const expiredLock = Boolean(existing.lockedUntil && existing.lockedUntil.getTime() <= now.getTime());
   const windowed = typeof windowMinutes === 'number' && windowMinutes > 0;
-  const windowExpired = windowed && (
-    !existing.windowStart || now.getTime() - existing.windowStart.getTime() >= windowMinutes * 60_000
-  );
+  const windowExpired = windowed && now.getTime() - existing.windowStart.getTime() >= windowMinutes * 60_000;
   const restart = expiredLock || windowExpired || existing.failCount <= 0;
   const failCount = restart ? 1 : existing.failCount + 1;
-  const windowStart = restart ? new Date(now) : (existing.windowStart ? new Date(existing.windowStart) : new Date(now));
+  const windowStart = restart ? new Date(now) : new Date(existing.windowStart);
   const lockedUntil = failCount >= threshold
     ? new Date(now.getTime() + lockMinutes * 60_000)
     : null;
@@ -67,10 +65,10 @@ export async function recordLoginAttemptFailure(
     await tx.loginAttempt.upsert({
       where: { key },
       update: {},
-      create: { key, failCount: 0 },
+      create: { key, failCount: 0, windowStart: new Date() },
     });
 
-    const rows = await tx.$queryRaw<Array<{ fail_count: number; locked_until: Date | null; window_start: Date | null }>>`
+    const rows = await tx.$queryRaw<Array<{ fail_count: number; locked_until: Date | null; window_start: Date }>>`
       SELECT "fail_count", "locked_until", "window_start"
       FROM "public"."login_attempts"
       WHERE "key" = ${key}

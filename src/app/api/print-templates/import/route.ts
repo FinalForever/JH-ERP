@@ -4,6 +4,7 @@ import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client'
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
+import { currentPrintTemplateLayoutError } from '@/lib/print-template';
 
 const singleTemplateSchema = z.object({
   name: z.string().trim().min(1, '模板名称不能为空').max(60),
@@ -68,6 +69,8 @@ export async function POST(req: NextRequest) {
       const msg = parsed.error.issues[0]?.message || '字段格式错误';
       return NextResponse.json({ error: `第 ${i + 1} 个模板校验失败：${msg}` }, { status: 400 });
     }
+    const layoutError = currentPrintTemplateLayoutError(parsed.data.layoutJson);
+    if (layoutError) return NextResponse.json({ error: `第 ${i + 1} 个模板校验失败：${layoutError}` }, { status: 400 });
     validated.push(parsed.data);
   }
 

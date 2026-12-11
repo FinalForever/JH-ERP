@@ -1,5 +1,5 @@
 import { Prisma } from '@/generated/prisma/client';
-import { decryptField } from './crypto-field';
+import { decryptField, isDecryptionErrorValue } from './crypto-field';
 import { normalizeBarcode } from './barcode-normalize';
 
 /**
@@ -12,6 +12,16 @@ export class BarcodeTakenError extends Error {
   constructor(public readonly code: string, public readonly ownerName: string) {
     super(`条形码 ${code} 已被商品“${ownerName}”占用`);
   }
+}
+
+export class BarcodeDataIntegrityError extends Error {
+  constructor() {
+    super('已有商品条码数据无法安全解密，无法确认条码唯一性；本次保存已拒绝。');
+  }
+}
+
+export function assertBarcodeValuesReadable(values: readonly unknown[]): void {
+  if (values.some(isDecryptionErrorValue)) throw new BarcodeDataIntegrityError();
 }
 
 export async function assertBarcodesAvailable(
@@ -46,10 +56,15 @@ export async function assertBarcodesAvailable(
     `;
     let v: { productId: string; barcode: string } | undefined;
     for (const row of variants) {
-      const plain = normalizeBarcode(decryptField(row.barcode, false));
-      if (plain && wanted.has(plain)) {
-        v = { productId: row.product_id, barcode: plain };
-        break;
+      try {
+        const plain = normalizeBarcode(decryptField(row.barcode));
+        if (plain && wanted.has(plain)) {
+          v = { productId: row.product_id, barcode: plain };
+          break;
+        }
+      } catch {
+        // 若无法解密，就无法证明候选条码未被占用；必须拒绝写入，而非跳过该记录。
+        throw new BarcodeDataIntegrityError();
       }
     }
     if (v) hit = { id: v.productId, code: v.barcode!.trim() };

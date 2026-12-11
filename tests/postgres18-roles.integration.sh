@@ -55,9 +55,8 @@ docker cp "$ROOT/database/roles/prov-registry.sql" "$PG:/tmp/role-test/roles/pro
 docker cp "$ROOT/backup/restore.sh" "$PG:/tmp/restore.sh"
 docker exec "$PG" chmod +x /tmp/role-test/apply-application-roles.sh /tmp/restore.sh
 
-# Prepare a legacy v7 database with five synthetic tenants and five cluster-global SET-only roles.
+# Prepare five pre-v8-style tenant-role memberships to verify the current role setup removes them.
 docker exec -i -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp <<SQL
-CREATE ROLE erp_legacy_test LOGIN;
 CREATE ROLE erp_runtime_test NOLOGIN;
 COMMENT ON ROLE erp_runtime_test IS 'JH-ERP managed runtime role';
 CREATE ROLE erp_migrator_test LOGIN;
@@ -70,16 +69,14 @@ INSERT INTO public.tenants VALUES
   ('tenant-4', 'jh_t_tenant_four_abcdef', false),
   ('tenant-5', 'jh_t_tenant_five_abcdef', false);
 CREATE TABLE public.legacy_owned_table (id integer PRIMARY KEY, note text);
-ALTER TABLE public.legacy_owned_table OWNER TO erp_legacy_test;
 CREATE TYPE public.legacy_enum AS ENUM ('old');
-ALTER TYPE public.legacy_enum OWNER TO erp_legacy_test;
 DO \$\$
 DECLARE s text; r text;
 BEGIN
   FOREACH s IN ARRAY ARRAY['jh_t_shop_abcdef','jh_t_tenant_two_abcdef','jh_t_tenant_three_abcdef','jh_t_tenant_four_abcdef','jh_t_tenant_five_abcdef'] LOOP
-    EXECUTE format('CREATE SCHEMA %I AUTHORIZATION erp_legacy_test', s);
+    EXECUTE format('CREATE SCHEMA %I AUTHORIZATION ${BOOTSTRAP}', s);
     EXECUTE format('CREATE TABLE %I.legacy_tenant_table (id integer PRIMARY KEY, note text)', s);
-    EXECUTE format('ALTER TABLE %I.legacy_tenant_table OWNER TO erp_legacy_test', s);
+    EXECUTE format('ALTER TABLE %I.legacy_tenant_table OWNER TO ${BOOTSTRAP}', s);
     EXECUTE format('INSERT INTO %I.legacy_tenant_table VALUES (1, %L)', s, s);
     r := 'jh_tr_' || substr(s, 6);
     EXECUTE format('CREATE ROLE %I NOLOGIN', r);
@@ -117,7 +114,7 @@ apply_roles_to_database() {
     -e ERP_RUNTIME_USER=erp_runtime_test -e ERP_RUNTIME_PASSWORD="$RUNTIME_PASS" \
     -e ERP_MIGRATOR_USER=erp_migrator_test -e ERP_MIGRATOR_PASSWORD="$MIGRATOR_PASS" \
     -e ERP_TENANT_LOGIN_SECRET="$TENANT_LOGIN_SECRET" \
-    -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=8 \
+    -e ERP_ROLE_SCHEMA_VERSION=8 \
     -e JH_ERP_ROLES_SQL=/tmp/role-test/roles/application-roles.sql \
     "$PG" sh /tmp/role-test/apply-application-roles.sh
 }
@@ -164,7 +161,7 @@ BEGIN
   IF NOT has_table_privilege('erp_runtime_test', 'public.legacy_owned_table', 'SELECT') OR has_table_privilege('erp_runtime_test', 'public.legacy_owned_table', 'TRUNCATE') THEN RAISE EXCEPTION 'runtime table grants are not least privilege'; END IF;
   FOREACH s IN ARRAY tenant_schemas LOOP
     legacy_role := 'jh_tr_' || substr(s, 6);
-    IF NOT pg_has_role('erp_runtime_test', legacy_role, 'SET') THEN RAISE EXCEPTION 'v7 legacy SET membership should be preserved for sibling database compatibility: %', legacy_role; END IF;
+    IF pg_has_role('erp_runtime_test', legacy_role, 'SET') THEN RAISE EXCEPTION 'pre-v8 runtime membership was not removed: %', legacy_role; END IF;
     IF has_schema_privilege(legacy_role, s, 'USAGE') THEN RAISE EXCEPTION 'legacy v7 role still has tenant ACL in upgraded database: %', legacy_role; END IF;
     r := jh_erp_meta.tenant_role_name(s);
     IF NOT has_schema_privilege(r, s, 'USAGE') THEN RAISE EXCEPTION 'tenant role % lacks own schema USAGE', r; END IF;
@@ -289,6 +286,90 @@ END $$;
 RESET ROLE;
 SQL
 
+echo '[postgres18-test] 验证真实归档 schema：禁用租户 LOGIN，并收敛 archive schema 的历史对象与默认 ACL。'
+docker exec -i -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp <<'SQL'
+SET ROLE erp_migrator_test;
+CREATE TABLE jh_t_tenant_two_abcdef.archive_test_table (id integer PRIMARY KEY, value text);
+CREATE SEQUENCE jh_t_tenant_two_abcdef.archive_test_sequence;
+CREATE FUNCTION jh_t_tenant_two_abcdef.archive_test_function() RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT 1 $$;
+CREATE TYPE jh_t_tenant_two_abcdef.archive_test_enum AS ENUM ('a', 'b');
+RESET ROLE;
+BEGIN;
+SET ROLE erp_migrator_test;
+LOCK TABLE public.tenants IN SHARE ROW EXCLUSIVE MODE;
+SELECT jh_erp_meta.disable_tenant_role('jh_t_tenant_two_abcdef');
+ALTER SCHEMA jh_t_tenant_two_abcdef RENAME TO jh_d_tenant_two_abcdef_1234567890;
+INSERT INTO jh_erp_prov.archived_schemas (archive_name, original_schema, tenant_row, reason)
+VALUES ('jh_d_tenant_two_abcdef_1234567890', 'jh_t_tenant_two_abcdef',
+        (SELECT to_jsonb(t) FROM public.tenants t WHERE t.id = 'tenant-2'), 'integration-test');
+DELETE FROM public.tenants WHERE id = 'tenant-2' AND schema_name = 'jh_t_tenant_two_abcdef';
+GRANT ALL ON SCHEMA jh_d_tenant_two_abcdef_1234567890 TO PUBLIC, erp_runtime_test;
+SELECT format('GRANT ALL ON SCHEMA jh_d_tenant_two_abcdef_1234567890 TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+GRANT ALL ON ALL TABLES IN SCHEMA jh_d_tenant_two_abcdef_1234567890 TO PUBLIC, erp_runtime_test;
+SELECT format('GRANT ALL ON ALL TABLES IN SCHEMA jh_d_tenant_two_abcdef_1234567890 TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+GRANT ALL ON ALL SEQUENCES IN SCHEMA jh_d_tenant_two_abcdef_1234567890 TO PUBLIC, erp_runtime_test;
+SELECT format('GRANT ALL ON ALL SEQUENCES IN SCHEMA jh_d_tenant_two_abcdef_1234567890 TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+GRANT ALL ON ALL FUNCTIONS IN SCHEMA jh_d_tenant_two_abcdef_1234567890 TO PUBLIC, erp_runtime_test;
+SELECT format('GRANT ALL ON FUNCTION jh_d_tenant_two_abcdef_1234567890.archive_test_function() TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+GRANT USAGE ON TYPE jh_d_tenant_two_abcdef_1234567890.archive_test_enum TO PUBLIC, erp_runtime_test;
+SELECT format('GRANT USAGE ON TYPE jh_d_tenant_two_abcdef_1234567890.archive_test_enum TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT ALL ON TABLES TO PUBLIC, erp_runtime_test;
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT ALL ON TABLES TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT ALL ON SEQUENCES TO PUBLIC, erp_runtime_test;
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT ALL ON SEQUENCES TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT EXECUTE ON FUNCTIONS TO PUBLIC, erp_runtime_test;
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT EXECUTE ON FUNCTIONS TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT USAGE ON TYPES TO PUBLIC, erp_runtime_test;
+SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE erp_migrator_test IN SCHEMA jh_d_tenant_two_abcdef_1234567890 GRANT USAGE ON TYPES TO %I', jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef')) \gexec
+COMMIT;
+RESET ROLE;
+SQL
+apply_roles
+docker exec -i -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp <<'SQL'
+SET ROLE erp_migrator_test;
+CREATE TABLE jh_d_tenant_two_abcdef_1234567890.future_archive_table (id integer PRIMARY KEY, value text);
+CREATE SEQUENCE jh_d_tenant_two_abcdef_1234567890.future_archive_sequence;
+CREATE FUNCTION jh_d_tenant_two_abcdef_1234567890.future_archive_function() RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT 1 $$;
+CREATE TYPE jh_d_tenant_two_abcdef_1234567890.future_archive_enum AS ENUM ('a', 'b');
+RESET ROLE;
+DO $$
+DECLARE
+  archived_role text := jh_erp_meta.tenant_role_name('jh_t_tenant_two_abcdef');
+BEGIN
+  IF (SELECT rolcanlogin FROM pg_roles WHERE rolname = archived_role) THEN RAISE EXCEPTION 'archived tenant LOGIN role remains enabled'; END IF;
+  IF (SELECT rolname FROM pg_roles WHERE oid = (SELECT nspowner FROM pg_namespace WHERE nspname = 'jh_d_tenant_two_abcdef_1234567890')) <> 'erp_migrator_test' THEN RAISE EXCEPTION 'archive schema owner was not retained as migrator'; END IF;
+  IF has_schema_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890', 'USAGE') OR has_schema_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890', 'USAGE') THEN RAISE EXCEPTION 'runtime or tenant role can access archive schema'; END IF;
+  IF has_table_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.archive_test_table', 'SELECT') OR has_table_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.archive_test_table', 'SELECT') THEN RAISE EXCEPTION 'runtime or tenant role can read archived table'; END IF;
+  IF has_sequence_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.archive_test_sequence', 'USAGE') OR has_sequence_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.archive_test_sequence', 'USAGE') THEN RAISE EXCEPTION 'runtime or tenant role can use archived sequence'; END IF;
+  IF has_function_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.archive_test_function()', 'EXECUTE') OR has_function_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.archive_test_function()', 'EXECUTE') THEN RAISE EXCEPTION 'runtime or tenant role can execute archived function'; END IF;
+  IF has_type_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.archive_test_enum', 'USAGE') OR has_type_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.archive_test_enum', 'USAGE') THEN RAISE EXCEPTION 'runtime or tenant role can use archived type'; END IF;
+  IF EXISTS (SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890' AND a.grantee = 0) THEN RAISE EXCEPTION 'PUBLIC retains archive schema privileges'; END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END, c.relowner))) a
+    WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890' AND a.grantee = 0
+  ) OR EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+    WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890' AND a.grantee = 0
+  ) OR EXISTS (
+    SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+    CROSS JOIN LATERAL aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) a
+    WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890' AND a.grantee = 0 AND t.typtype IN ('e', 'd', 'c', 'r', 'm')
+  ) THEN RAISE EXCEPTION 'PUBLIC retains archived object privileges'; END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_default_acl d JOIN pg_namespace n ON n.oid = d.defaclnamespace
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+    WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890'
+      AND a.grantee IN (0, (SELECT oid FROM pg_roles WHERE rolname = 'erp_runtime_test'), (SELECT oid FROM pg_roles WHERE rolname = archived_role))
+  ) THEN RAISE EXCEPTION 'PUBLIC, runtime or tenant role retains archived default ACLs'; END IF;
+  IF has_table_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.future_archive_table', 'SELECT') OR has_table_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.future_archive_table', 'SELECT') THEN RAISE EXCEPTION 'future archive table inherited an application grant'; END IF;
+  IF has_sequence_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.future_archive_sequence', 'USAGE') OR has_sequence_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.future_archive_sequence', 'USAGE') THEN RAISE EXCEPTION 'future archive sequence inherited an application grant'; END IF;
+  IF has_function_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.future_archive_function()', 'EXECUTE') OR has_function_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.future_archive_function()', 'EXECUTE') THEN RAISE EXCEPTION 'future archive function inherited an application grant'; END IF;
+  IF has_type_privilege('erp_runtime_test', 'jh_d_tenant_two_abcdef_1234567890.future_archive_enum', 'USAGE') OR has_type_privilege(archived_role, 'jh_d_tenant_two_abcdef_1234567890.future_archive_enum', 'USAGE') THEN RAISE EXCEPTION 'future archive type inherited an application grant'; END IF;
+END $$;
+SQL
+
 echo '[postgres18-test] 验证非 Compose 兼容迁移器归档的逐类型权限撤销。'
 docker exec -i -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp <<'SQL'
 INSERT INTO public.tenants VALUES ('tenant-legacy-archive-v231', 'jh_t_legacy_archive_v231', false);
@@ -356,19 +437,19 @@ SQL
 
 LIVE_ROLE_HASH_BEFORE="$(docker exec -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -qAt -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp -c "SELECT rolpassword FROM pg_authid WHERE rolname = '$LIVE_ROLE'")"
 LIVE_ROLE_COMMENT_BEFORE="$(docker exec -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -qAt -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp -c "SELECT shobj_description(oid, 'pg_authid') FROM pg_roles WHERE rolname = '$LIVE_ROLE'")"
-echo '[postgres18-test] 创建 bootstrap 与 legacy 不同的 pg_dump --no-owner 完整恢复场景。'
+echo '[postgres18-test] 创建 bootstrap owner 的 pg_dump --no-owner 完整恢复场景。'
 docker exec -e PGPASSWORD="$BOOT_PASS" "$PG" createdb -h 127.0.0.1 -U "$BOOTSTRAP" restore_source_v231
 docker exec -e PGPASSWORD="$BOOT_PASS" "$PG" createdb -h 127.0.0.1 -U "$BOOTSTRAP" restore_target_v231
 docker exec -i -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d restore_source_v231 <<'SQL'
 CREATE TABLE public.tenants (id text PRIMARY KEY, schema_name text UNIQUE NOT NULL, is_owner boolean NOT NULL);
 INSERT INTO public.tenants VALUES ('restore-tenant', 'jh_t_shop_abcdef', false);
-CREATE SCHEMA jh_t_shop_abcdef AUTHORIZATION erp_legacy_test;
+CREATE SCHEMA jh_t_shop_abcdef AUTHORIZATION v231_bootstrap;
 CREATE TABLE public.restore_public_data (id integer PRIMARY KEY, value text NOT NULL);
 INSERT INTO public.restore_public_data VALUES (1, 'synthetic-restore-check');
-ALTER TABLE public.restore_public_data OWNER TO erp_legacy_test;
+ALTER TABLE public.restore_public_data OWNER TO v231_bootstrap;
 CREATE TABLE jh_t_shop_abcdef.restore_tenant_data (id integer PRIMARY KEY, value text NOT NULL);
 INSERT INTO jh_t_shop_abcdef.restore_tenant_data VALUES (1, 'synthetic-tenant-check');
-ALTER TABLE jh_t_shop_abcdef.restore_tenant_data OWNER TO erp_legacy_test;
+ALTER TABLE jh_t_shop_abcdef.restore_tenant_data OWNER TO v231_bootstrap;
 SQL
 
 docker exec -e PGPASSWORD="$BOOT_PASS" -e BACKUP_ENCRYPTION_KEY="$BACKUP_KEY" \
@@ -384,7 +465,7 @@ docker exec -e BACKUP_ENCRYPTION_KEY="$BACKUP_KEY" -e PGHOST=127.0.0.1 -e PGPORT
   -e ERP_RUNTIME_USER=erp_runtime_test -e ERP_RUNTIME_PASSWORD="$RUNTIME_PASS" \
   -e ERP_MIGRATOR_USER=erp_migrator_test -e ERP_MIGRATOR_PASSWORD="$MIGRATOR_PASS" \
   -e ERP_TENANT_LOGIN_SECRET="$TENANT_LOGIN_SECRET" \
-  -e LEGACY_DATABASE_USER=erp_legacy_test -e ERP_ROLE_SCHEMA_VERSION=8 \
+  -e ERP_ROLE_SCHEMA_VERSION=8 \
   -e JH_ERP_ROLE_SCRIPT=/tmp/role-test/apply-application-roles.sh \
   -e JH_ERP_ROLES_SQL=/tmp/role-test/roles/application-roles.sql \
   -e RESTORE_UPLOADS_DIR=/tmp/restore-uploads \
@@ -416,7 +497,7 @@ docker exec -e PGHOST=127.0.0.1 -e PGPORT=5432 -e PGUSER="$BOOTSTRAP" -e PGPASSW
   -e RESTORE_GRANTS_ONLY=1 -e ERP_RUNTIME_USER=erp_runtime_test -e ERP_RUNTIME_PASSWORD="$RUNTIME_PASS" \
   -e ERP_MIGRATOR_USER=erp_migrator_test -e ERP_MIGRATOR_PASSWORD="$MIGRATOR_PASS" \
   -e ERP_TENANT_LOGIN_SECRET="$TENANT_LOGIN_SECRET" -e ERP_ROLE_SCHEMA_VERSION=8 \
-  -e LEGACY_DATABASE_USER=erp_legacy_test -e JH_ERP_ROLE_SCRIPT=/tmp/role-test/apply-application-roles.sh \
+  -e JH_ERP_ROLE_SCRIPT=/tmp/role-test/apply-application-roles.sh \
   -e JH_ERP_ROLES_SQL=/tmp/role-test/roles/application-roles.sql "$PG" bash /tmp/restore.sh
 tenant_psql restore_target_v231 jh_t_shop_abcdef -At -c 'SELECT current_user' >/dev/null
 LIVE_ROLE_HASH_AFTER_GRANTS="$(docker exec -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -qAt -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp -c "SELECT rolpassword FROM pg_authid WHERE rolname = '$LIVE_ROLE'")"
@@ -431,9 +512,24 @@ if apply_roles_to_database restore_target_v231 >"$TMP/unknown-owner.log" 2>&1; t
   echo '授权脚本错误地接受未知 owner。' >&2
   exit 1
 fi
-grep -q 'other than LEGACY_DATABASE_USER, POSTGRES_USER (bootstrap), or ERP_MIGRATOR_USER' "$TMP/unknown-owner.log" || {
+grep -q 'other than POSTGRES_USER (bootstrap) or ERP_MIGRATOR_USER' "$TMP/unknown-owner.log" || {
   cat "$TMP/unknown-owner.log" >&2
   echo '未知 owner 拒绝失败原因与预期不符。' >&2
+  exit 1
+}
+
+docker exec -i -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$BOOTSTRAP" -d jh_erp <<'SQL'
+CREATE ROLE erp_unknown_archive_test LOGIN;
+CREATE TABLE jh_d_tenant_two_abcdef_1234567890.unknown_owner_table (id integer);
+ALTER TABLE jh_d_tenant_two_abcdef_1234567890.unknown_owner_table OWNER TO erp_unknown_archive_test;
+SQL
+if apply_roles >"$TMP/unknown-archive-owner.log" 2>&1; then
+  echo '授权脚本错误地接受了归档 schema 中的未知 owner。' >&2
+  exit 1
+fi
+grep -q 'other than POSTGRES_USER (bootstrap) or ERP_MIGRATOR_USER' "$TMP/unknown-archive-owner.log" || {
+  cat "$TMP/unknown-archive-owner.log" >&2
+  echo '归档 schema 未知 owner 拒绝失败原因与预期不符。' >&2
   exit 1
 }
 
@@ -449,4 +545,4 @@ docker exec -e PGPASSWORD="$BOOT_PASS" "$PG" psql -X -v ON_ERROR_STOP=1 -h 127.0
   -c "BEGIN; SELECT pg_advisory_xact_lock(hashtext('jh-erp-tenant-lifecycle'), hashtext('lock-test-b')); LOCK TABLE public.tenants IN SHARE ROW EXCLUSIVE MODE; DELETE FROM public.tenants WHERE id='lock-test-b'; COMMIT" >/dev/null
 wait "$LOCK_A_PID"
 
-echo '[postgres18-test] PASS：PostgreSQL 18.7 旧 ACL 收敛、新建表/序列/函数/类型的 PUBLIC 与 runtime 有效权限、bootstrap≠legacy 完整恢复、unknown-owner 拒绝及并发归档锁均通过。'
+echo '[postgres18-test] PASS：PostgreSQL 18.7 旧 ACL 收敛、新建表/序列/函数/类型的 PUBLIC 与 runtime 有效权限、真实归档 schema 权限收敛与 unknown-owner 拒绝、bootstrap owner 完整恢复及并发归档锁均通过。'

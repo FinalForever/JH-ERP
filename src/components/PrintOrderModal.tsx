@@ -10,7 +10,6 @@ import {
   PrintTemplateRecord,
   createA4SalesLayout,
   createHalfPaperSalesLayout,
-  withExactPaperSize,
 } from '@/lib/print-template';
 import { PrintRenderer } from '@/components/print/PrintRenderer';
 import {
@@ -225,7 +224,7 @@ export function PrintOrderModal({
       .then((r) => r.json())
       .then((d) => {
         const list: PrintTemplateRecord[] = d.items && d.items.length > 0
-          ? d.items.map((t: PrintTemplateRecord) => withExactPaperSize(t))
+          ? d.items
           : fallbackTemplates;
         if (controller.signal.aborted) return;
         setTemplates(list);

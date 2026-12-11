@@ -10,10 +10,15 @@ import {
   type PrintTemplateRecord,
   SAMPLE_PRINT_CONTEXT,
   createHalfPaperSalesLayout,
+  currentPrintTemplateLayoutError,
+  DEFAULT_TABLE_COLUMNS,
   cssFlexJustify,
   cssObjectPosition,
   elementVAlign,
+  ensureAllTableColumns,
+  isTableRowHeightFixed,
   supportsContentVAlign,
+  tableRowHeightsMm,
   tableRowVAlign,
 } from '../src/lib/print-template';
 import { buildNativePrintLayout, nativeTextBlockTopMm, type NativeTextOp, type NativeImageOp } from '../src/lib/print-native-layout';
@@ -48,6 +53,34 @@ function render(tpl: PrintTemplateRecord) {
 
 const withRemark = (vAlign?: PrintElement['vAlign']) => template((els) => els.map((e) => (e.id === 'el_remark' ? { ...e, h: 12, vAlign } : e)));
 const withTable = (patch: Partial<PrintElement>) => template((els) => els.map((e) => (e.type === 'table' ? { ...e, ...patch } : e)));
+
+test('当前模板不再补齐旧表格字段或标准列，缺少行高时拒绝，customAttrs 仍按当前行为追加', () => {
+  const legacy: PrintElement = { id: 'legacy', type: 'table', x: 0, y: 0, w: 100, h: 50, fixedRowsEnabled: true, rowHeightMm: 6, columns: [
+    { key: 'amount', label: '金额', widthMm: 20, visible: true, align: 'right' },
+  ] };
+  assert.equal(isTableRowHeightFixed(legacy), false, '不再从旧 fixedRowsEnabled 推断固定行高');
+  assert.throws(() => tableRowHeightsMm(legacy), /缺少有效的 headerRowHeightMm 行高/);
+  assert.deepEqual(ensureAllTableColumns(legacy.columns), legacy.columns);
+  assert.deepEqual(ensureAllTableColumns(), DEFAULT_TABLE_COLUMNS, '缺失或空列配置沿用当前默认列');
+  assert.deepEqual(ensureAllTableColumns(legacy.columns, [{ id: 'lot', name: '批次' }]).at(-1), {
+    key: 'custom_lot', label: '批次', widthMm: 20, visible: false, align: 'left',
+  });
+});
+
+test('print template write validation requires current table row heights and preserves explicit empty-column behavior', () => {
+  const layout = createHalfPaperSalesLayout();
+  assert.equal(currentPrintTemplateLayoutError(layout), null);
+  const table = layout.elements.find((element) => element.type === 'table')!;
+  const { headerRowHeightMm: _header, ...missingHeaderHeight } = table;
+  assert.match(currentPrintTemplateLayoutError({ ...layout, elements: layout.elements.map((element) => element.id === table.id ? missingHeaderHeight : element) }) || '', /缺少有效的 headerRowHeightMm 行高/);
+  assert.match(currentPrintTemplateLayoutError({ elements: [{ id: 'bad', type: 'table', x: 0, y: 0, w: 10, h: 10 }] }) || '', /缺少有效的 headerRowHeightMm 行高/);
+  assert.equal(currentPrintTemplateLayoutError({ elements: [{ id: 'bad', type: 'table', x: 0, y: 0, w: 10, h: 10, rowHeightMm: 6, headerRowHeightMm: 6, subtotalRowHeightMm: 6, totalRowHeightMm: 6, columns: [] }] }), null);
+  assert.match(read('src/app/api/print-templates/route.ts'), /currentPrintTemplateLayoutError\(item\.layoutJson\)/);
+  assert.match(read('src/app/api/print-templates/route.ts'), /currentPrintTemplateLayoutError\(d\.layoutJson\)/);
+  assert.match(read('src/app/api/print-templates/[id]/route.ts'), /currentPrintTemplateLayoutError\(tpl\.layoutJson\)/);
+  assert.match(read('src/app/api/print-templates/[id]/route.ts'), /currentPrintTemplateLayoutError\(body\.layoutJson\)/);
+  assert.match(read('src/app/api/print-templates/import/route.ts'), /currentPrintTemplateLayoutError\(parsed\.data\.layoutJson\)/);
+});
 
 test('backward compatible defaults: text top, image middle, table cells middle', () => {
   assert.equal(elementVAlign({ type: 'text' }), 'top');

@@ -21,13 +21,11 @@ import {
   formatPrintQty,
   isTableRowHeightFixed,
   isTableRowsFixed,
-  normalizeTableElementFlags,
   paginatePrintTemplate,
   resolveVariables,
   summaryRowCells,
   tableRowHeightsMm,
   tableShowsTotalRow,
-  withExactPaperSize,
 } from './print-template';
 import { computePrintPlacement, printCellText, scaledPrintFontPt, type PrintRenderMode } from './print-geometry';
 import { type PrintFontKey } from './print-layout';
@@ -169,14 +167,14 @@ export function buildNativePrintLayout(
   context: PrintRenderContext,
   options: NativeLayoutOptions = {},
 ): NativePrintLayout {
-  const template = withExactPaperSize(rawTemplate);
+  const template = rawTemplate;
   const mode = options.mode || 'hardware_print';
   const bold = Boolean(options.bold);
   const placement = computePrintPlacement(template, mode);
   const { scaleX, mapRect } = placement;
 
   const rawTableEl = (template.layoutJson?.elements || []).find((e) => e.type === 'table') || null;
-  const masterTable = rawTableEl ? normalizeTableElementFlags(rawTableEl) : null;
+  const masterTable = rawTableEl;
   const tableFontPt = masterTable ? scaledPrintFontPt(masterTable.fontSize, 8.5, scaleX) : 8.5;
   const tableFace = resolveNativeFontFace(options.printFont, masterTable?.fontFamily);
 
