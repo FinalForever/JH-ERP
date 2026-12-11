@@ -9,6 +9,7 @@ fi
 
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_FAILURE_EVENT=backup_failed
+BACKUP_STAGE='初始化'
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 UPLOADS_SRC="${UPLOADS_DIR:-/uploads}"
@@ -42,7 +43,7 @@ send_backup_alert_body() {
 }
 send_backup_failure_alert() {
   local body
-  body=$(printf '{"event":"%s","detail":"备份任务失败，退出码 %s","runId":"%s-%s"}' "$BACKUP_FAILURE_EVENT" "$1" "$TIMESTAMP" "$$")
+  body=$(printf '{"event":"%s","detail":"备份任务在%s阶段失败，退出码 %s","runId":"%s-%s"}' "$BACKUP_FAILURE_EVENT" "$BACKUP_STAGE" "$1" "$TIMESTAMP" "$$")
   send_backup_alert_body "$body"
 }
 check_backup_disk_space() {
@@ -73,7 +74,7 @@ check_backup_disk_space() {
 report_failure() {
   local rc="$1"
   trap - ERR
-  echo "[Backup][ERROR] $(date '+%F %T') 备份任务失败（退出码 ${rc}）；请检查本地磁盘、数据库连接及远端配置，未报告成功。" >&2
+  echo "[Backup][ERROR] $(date '+%F %T') 备份任务在${BACKUP_STAGE}阶段失败（退出码 ${rc}）；请检查对应阶段的错误日志，未报告成功。" >&2
   cleanup || true
   if ! send_backup_failure_alert "$rc"; then
     echo '[Backup][WARN] 平台通知未送达；请检查告警密钥、应用容器及通知渠道配置。' >&2
@@ -84,6 +85,7 @@ on_error() { local rc=$?; report_failure "$rc"; }
 trap cleanup EXIT
 trap on_error ERR
 
+BACKUP_STAGE='配置校验'
 if [ -z "${BACKUP_ENCRYPTION_KEY:-}" ]; then
   echo '[Backup][ERROR] 未设置备份加密密钥；任务失败。' >&2
   report_failure 1
@@ -107,16 +109,28 @@ seal() { # 加密后对密文做 HMAC，权限收紧
 # 这样恢复到全新空库、或 db 已初始化过登记表的库都能成功，且不会覆盖已有登记。
 PROV_SQL="${JH_ERP_PROV_SQL:-/jh-erp-db/roles/prov-registry.sql}"
 dump_all() {
-  pg_dump --format=plain --no-owner --no-acl --exclude-schema=jh_erp_meta --exclude-schema=jh_erp_prov
-  if [ "$(psql --no-psqlrc -XAtq -c "SELECT to_regclass('jh_erp_prov.archived_schemas') IS NOT NULL")" = t ]; then
+  # The function is the first command in a pipeline; handle its failures here so only the parent reports them.
+  trap - ERR
+  pg_dump --format=plain --no-owner --no-acl --exclude-schema=jh_erp_meta --exclude-schema=jh_erp_prov || return $?
+  local archived_schemas
+  if ! archived_schemas=$(psql --no-psqlrc -XAtq -c "SELECT to_regclass('jh_erp_prov.archived_schemas') IS NOT NULL"); then
+    echo '[Backup][ERROR] 无法检查 jh_erp_prov.archived_schemas；拒绝生成可能缺少租户登记数据的备份。' >&2
+    return 1
+  fi
+  if [ "$archived_schemas" = t ]; then
     [ -r "$PROV_SQL" ] || { echo '[Backup][ERROR] 缺少 /jh-erp-db/roles/prov-registry.sql（backup 容器需只读挂载 ./database）' >&2; return 1; }
-    cat "$PROV_SQL"
-    pg_dump --format=plain --no-owner --no-acl --data-only --schema=jh_erp_prov --inserts --on-conflict-do-nothing
+    cat "$PROV_SQL" || return $?
+    pg_dump --format=plain --no-owner --no-acl --data-only --schema=jh_erp_prov --inserts --on-conflict-do-nothing || return $?
+  elif [ "$archived_schemas" != f ]; then
+    echo '[Backup][ERROR] jh_erp_prov.archived_schemas 检查结果异常；拒绝生成不完整备份。' >&2
+    return 1
   fi
 }
+BACKUP_STAGE='数据库导出与加密'
 dump_all | gzip -9 | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$TMP"
 seal "$TMP"
 
+BACKUP_STAGE='附件归档与加密'
 UPLOAD_COUNT=0
 if [ -d "$UPLOADS_SRC" ]; then
   UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type f -not -path '*/.image-cache/*' | wc -l | tr -d ' ')
@@ -128,6 +142,7 @@ else
 fi
 
 # 先发布 MAC，最后发布密文；中途中断时恢复脚本会拒绝孤立 MAC。
+BACKUP_STAGE='本地备份发布'
 mv "${TMP}.mac" "${FILEPATH}.mac"
 mv "$TMP" "$FILEPATH"
 if [ -f "$UTMP" ]; then
@@ -140,6 +155,7 @@ echo "[Backup] $(date '+%F %T') 本地加密备份已完成：$FILEPATH ($(du -h
 
 # 删除过期数据前，应先完成可选远端同步，防止同步失败仍被误判为任务成功。
 if [ -n "${RCLONE_REMOTE:-}" ]; then
+  BACKUP_STAGE='异地备份同步'
   BACKUP_FAILURE_EVENT=backup_sync_failed
   # v2.1.54：入口脚本把只读挂载的 /config/rclone/rclone.conf 复制为 backup 用户私有副本（修改 rclone.conf 后需重启 backup 容器）
   RCLONE_CONFIG="${JH_RCLONE_CONFIG:-${HOME:-/home/backup}/.config/rclone/rclone.conf}"
@@ -158,5 +174,6 @@ else
   echo '[Backup][STATUS] 未配置 RCLONE_REMOTE：本地备份成功，远端异地备份未配置。'
 fi
 
+BACKUP_STAGE='本地过期备份清理'
 find "$BACKUP_DIR" -type f \( -name 'jh_erp_*.sql.gz.enc' -o -name 'jh_erp_*.sql.gz.enc.mac' -o -name 'jh_erp_*.uploads.tar.gz.enc' -o -name 'jh_erp_*.uploads.tar.gz.enc.mac' \) -mtime "+${RETENTION_DAYS}" -delete
 echo '[Backup][OK] 本地备份任务完成。'

@@ -25,6 +25,55 @@ test('远端配置已要求但配置丢失、空文件或仅占位内容时明�
   assert.match(script, /BACKUP_FAILURE_EVENT=backup_sync_failed/);
 });
 
+test('归档登记表检查查询失败时拒绝备份、清理临时文件并只发送一次阶段告警', () => {
+  const root = mkdtempSync(join(tmpdir(), 'jh-erp-backup-query-failure-'));
+  try {
+    const bin = join(root, 'bin');
+    const backups = join(root, 'backups');
+    const alertFile = join(root, 'alerts.jsonl');
+    mkdirSync(bin);
+    mkdirSync(backups);
+    const writeStub = (name, body) => {
+      const file = join(bin, name);
+      writeFileSync(file, `#!/bin/sh\n${body}\n`);
+      chmodSync(file, 0o755);
+    };
+    writeStub('pg_dump', 'printf \'%s\\n\' \'synthetic pg_dump output\'');
+    writeStub('psql', 'printf \'synthetic connection error\\n\' >&2\nexit 2');
+    writeStub('curl', 'for arg do body="$arg"; done\nprintf \'%s\\n\' "$body" >> "$BACKUP_TEST_ALERT_FILE"');
+
+    const result = spawnSync('bash', [scriptPath], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        BACKUP_ENCRYPTION_KEY: 'synthetic-test-encryption-key',
+        BACKUP_ALERT_SECRET: 'synthetic-test-alert-secret-1234567890',
+        BACKUP_TEST_ALERT_FILE: alertFile,
+        BACKUP_DIR: backups,
+        UPLOADS_DIR: join(root, 'missing-uploads'),
+        PGHOST: 'synthetic-db',
+        PGUSER: 'synthetic-user',
+        PGPASSWORD: 'synthetic-password',
+        PGDATABASE: 'synthetic-db',
+      },
+    });
+
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.equal(result.status, 1, output);
+    assert.match(output, /无法检查 jh_erp_prov\.archived_schemas/);
+    assert.match(output, /数据库导出与加密阶段失败/);
+    assert.doesNotMatch(output, /\[Backup\]\[OK\]/);
+    assert.equal(existsSync(alertFile), true, '失败应发送平台告警');
+    const alerts = readFileSync(alertFile, 'utf8').trim().split('\n');
+    assert.equal(alerts.length, 1, '管道中的失败只发送一次告警');
+    assert.match(alerts[0], /数据库导出与加密阶段失败/);
+    assert.deepEqual(readdirSync(backups), [], '失败后清理临时备份文件');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('远端 copy/delete 任一失败不会走到成功状态，未配置远端会明确标注本地模式', () => {
   const copy = script.indexOf('rclone --config "$RCLONE_CONFIG" copy');
   const deletion = script.indexOf('rclone --config "$RCLONE_CONFIG" delete');
@@ -36,7 +85,7 @@ test('远端 copy/delete 任一失败不会走到成功状态，未配置远端�
 });
 
 test('失败诊断不展开 shell 命令、环境值或备份密钥', () => {
-  assert.match(script, /备份任务失败（退出码 \$\{rc\}）/);
+  assert.match(script, /备份任务在\$\{BACKUP_STAGE\}阶段失败（退出码 \$\{rc\}）/);
   assert.doesNotMatch(script, /echo .*BACKUP_ENCRYPTION_KEY=|echo .*PGPASSWORD=|set -x/);
 });
 
