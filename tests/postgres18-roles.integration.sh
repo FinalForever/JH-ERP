@@ -346,7 +346,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) a WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890' AND a.grantee = 0) THEN RAISE EXCEPTION 'PUBLIC retains archive schema privileges'; END IF;
   IF EXISTS (
     SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END, c.relowner))) a
+    CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault((CASE WHEN c.relkind = 'S' THEN 'S' ELSE 'r' END)::"char", c.relowner))) a
     WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890' AND a.grantee = 0
   ) OR EXISTS (
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -356,6 +356,11 @@ BEGIN
     SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
     CROSS JOIN LATERAL aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) a
     WHERE n.nspname = 'jh_d_tenant_two_abcdef_1234567890' AND a.grantee = 0 AND t.typtype IN ('e', 'd', 'c', 'r', 'm')
+      -- Table/view row types (typrelid of a non-composite relation) are excluded on purpose: PostgreSQL never applies
+      -- default ACLs to them (typacl stays NULL = PUBLIC USAGE even after ALTER DEFAULT PRIVILEGES ... REVOKE ON TYPES),
+      -- and USAGE on a row type exposes no rows: reading still needs the table privilege checked above, and the
+      -- archive schema itself grants no USAGE to PUBLIC/runtime/tenant roles (checked above). Verified on PG 18.7.
+      AND (t.typrelid = 0 OR EXISTS (SELECT 1 FROM pg_class rc WHERE rc.oid = t.typrelid AND rc.relkind = 'c'))
   ) THEN RAISE EXCEPTION 'PUBLIC retains archived object privileges'; END IF;
   IF EXISTS (
     SELECT 1 FROM pg_default_acl d JOIN pg_namespace n ON n.oid = d.defaclnamespace

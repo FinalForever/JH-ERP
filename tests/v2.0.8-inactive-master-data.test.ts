@@ -27,7 +27,7 @@ test('v2.0.8 inactive master data: 新采购单拒绝停用供应商/商品/规�
 test('新员工默认最小权限，管理员角色提升须经授权，编辑已有员工语义不变', () => {
   assert.match(users, /role: z\.enum\(\['ADMIN', 'STAFF'\]\)\.default\('STAFF'\)/);
   const createHandler = users.slice(users.indexOf('export async function POST'), users.indexOf('const updateUserSchema'));
-  assert.ok(createHandler.indexOf('await requireElevatedAdmin()') < createHandler.indexOf('await req.json()'));
+  assert.ok(createHandler.indexOf('await requireElevatedAdmin()') < createHandler.indexOf('await readJsonBody(req)')); // v2.1.58：统一 readJsonBody
   assert.match(createHandler, /role: resolvedRole/);
   assert.match(createHandler, /指定的角色不存在/);
   assert.match(users, /role: z\.enum\(\['ADMIN', 'STAFF'\]\)\.optional\(\)/);

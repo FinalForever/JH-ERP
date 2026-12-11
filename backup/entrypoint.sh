@@ -35,6 +35,18 @@ if [ "$#" -gt 0 ]; then
   exec "$@"
 fi
 
+# v2.1.58：启动时提示未替换的占位密钥（不输出变量值）。
+case "${BACKUP_ENCRYPTION_KEY:-}" in
+  '') echo '[Backup][WARN] 未设置 BACKUP_ENCRYPTION_KEY：定时备份会失败。' ;;
+  *CHANGE_ME*|*change_me*|*REPLACE_WITH*|*replace_with*) echo '[Backup][WARN] BACKUP_ENCRYPTION_KEY 仍是占位值：定时备份会拒绝执行，请生成随机值。' ;;
+esac
+alert_secret="${BACKUP_ALERT_SECRET:-}"
+case "$alert_secret" in
+  *CHANGE_ME*|*change_me*|*REPLACE_WITH*|*replace_with*) echo '[Backup][WARN] BACKUP_ALERT_SECRET 仍是占位值：备份失败告警不会发送，请生成随机值（app 与 backup 相同）。' ;;
+  *) [ "${#alert_secret}" -ge 32 ] || echo '[Backup][WARN] BACKUP_ALERT_SECRET 少于 32 个字符：备份失败告警不会发送。' ;;
+esac
+unset alert_secret
+
 CRONTAB="${BACKUP_HOME}/crontab"
 printf '%s /scripts/backup.sh\n' "${BACKUP_CRON:-0 3 * * *}" > "$CRONTAB"
 echo "[Backup] 定时加密备份服务已启动（用户 ${BACKUP_USER}，UID $(id -u)），计划: ${BACKUP_CRON:-0 3 * * *}"

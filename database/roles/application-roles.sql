@@ -693,6 +693,39 @@ BEGIN
   RETURN true;
 END
 $fn$;
+-- v2.1.58: disable v8 tenant LOGIN roles whose scoped database no longer exists in this cluster
+-- (e.g. a restore drill into jh_erp_restore that was later dropped). Roles are cluster-global, so this only ever touches
+-- roles whose marker names a database absent from pg_database; roles of every existing database (the live one included)
+-- are left untouched. NOLOGIN + PASSWORD NULL is reversible: restoring into a database of the same name re-enables them.
+CREATE OR REPLACE FUNCTION jh_erp_meta.disable_orphan_tenant_roles() RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_prefix constant text := 'JH-ERP managed tenant role v8:';
+  v_count integer := 0;
+  r record;
+BEGIN
+  FOR r IN
+    SELECT ro.rolname
+      FROM pg_roles ro
+      JOIN pg_shdescription d ON d.objoid = ro.oid AND d.classoid = 'pg_authid'::regclass
+     WHERE ro.rolname LIKE 'jh\_tr\_%'
+       AND left(d.description, length(v_prefix)) = v_prefix
+       AND length(d.description) > length(v_prefix)
+       AND NOT ro.rolsuper
+       AND ro.rolcanlogin
+       AND NOT EXISTS (SELECT 1 FROM pg_database db WHERE db.datname = substr(d.description, length(v_prefix) + 1))
+  LOOP
+    EXECUTE format('ALTER ROLE %I NOLOGIN PASSWORD NULL', r.rolname);
+    EXECUTE format('ALTER ROLE %I RESET ALL', r.rolname);
+    v_count := v_count + 1;
+  END LOOP;
+  RETURN v_count;
+END
+$fn$;
+REVOKE ALL ON FUNCTION jh_erp_meta.disable_orphan_tenant_roles() FROM PUBLIC;
+SELECT format('GRANT EXECUTE ON FUNCTION jh_erp_meta.disable_orphan_tenant_roles() TO %I', :'migrator_user')
+\gexec
 REVOKE ALL ON FUNCTION jh_erp_meta.tenant_role_name(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION jh_erp_meta.ensure_tenant_role(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION jh_erp_meta.disable_tenant_role(text) FROM PUBLIC;
@@ -725,6 +758,32 @@ WHERE c.relacl IS NOT NULL
   AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') IN ('JH-ERP managed tenant role', jh_erp_meta.tenant_role_marker())
   AND gr.rolname IS DISTINCT FROM jh_erp_meta.tenant_role_name(n.nspname)
 GROUP BY c.relkind, n.nspname, c.relname, gr.rolname
+\gexec
+-- v2.1.58: also converge routine and type ACLs (e.g. EXECUTE / USAGE left on objects in archived jh_d_* schemas).
+-- Array types cannot carry their own ACL. Table/view row types are skipped on purpose: default ACLs never apply to
+-- them and USAGE on a row type exposes no rows (table privileges still apply). Standalone composite types, enums,
+-- domains and ranges are covered.
+SELECT format('REVOKE ALL ON ROUTINE %I.%I(%s) FROM %I', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), gr.rolname)
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+CROSS JOIN LATERAL aclexplode(p.proacl) a
+JOIN pg_roles gr ON gr.oid = a.grantee
+WHERE p.proacl IS NOT NULL
+  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') IN ('JH-ERP managed tenant role', jh_erp_meta.tenant_role_marker())
+  AND gr.rolname IS DISTINCT FROM jh_erp_meta.tenant_role_name(n.nspname)
+GROUP BY n.nspname, p.proname, p.oid, gr.rolname
+\gexec
+SELECT format('REVOKE ALL ON TYPE %I.%I FROM %I', n.nspname, t.typname, gr.rolname)
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+CROSS JOIN LATERAL aclexplode(t.typacl) a
+JOIN pg_roles gr ON gr.oid = a.grantee
+WHERE t.typacl IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM pg_type e WHERE e.typarray = t.oid)
+  AND (t.typrelid = 0 OR EXISTS (SELECT 1 FROM pg_class rc WHERE rc.oid = t.typrelid AND rc.relkind = 'c'))
+  AND coalesce(shobj_description(gr.oid, 'pg_authid'), '') IN ('JH-ERP managed tenant role', jh_erp_meta.tenant_role_marker())
+  AND gr.rolname IS DISTINCT FROM jh_erp_meta.tenant_role_name(n.nspname)
+GROUP BY n.nspname, t.typname, gr.rolname
 \gexec
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I REVOKE ALL ON %s FROM %I',
               owner.rolname, n.nspname,
@@ -782,6 +841,9 @@ WHERE (coalesce(shobj_description(granted.oid, 'pg_authid'), '') = jh_erp_meta.t
     OR coalesce(shobj_description(member.oid, 'pg_authid'), '') = jh_erp_meta.tenant_role_marker())
 \gexec
 \endif
+
+-- v2.1.58: orphan v8 tenant roles of databases that no longer exist lose LOGIN (also re-run at every provisioner start).
+SELECT jh_erp_meta.disable_orphan_tenant_roles() AS disabled_orphan_tenant_roles \gset
 
 -- Invariant check: the runtime role is not a tenant-role member; every tenant role is LOGIN-enabled,
 -- has only its own schema privileges, and has no role memberships in either direction.

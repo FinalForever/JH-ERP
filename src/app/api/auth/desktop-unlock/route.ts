@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { findTenantByAccount } from '@/lib/tenant';
 import { checkLoginLockout, clearLoginFailures, getClientIp, recordLoginFailure, loginLockedMessage } from '@/lib/auth';
+import { readJsonBody } from '@/lib/request-json';
+import { isLoginAttemptBusyError, loginAttemptBusyResponse } from '@/lib/login-attempts';
 
 export const runtime = 'nodejs';
 
@@ -23,7 +25,9 @@ export async function POST(req: NextRequest) {
   const limited = await enforceAuthRateLimit(ip);
   if (limited) return limited;
 
-  const parsed = unlockSchema.safeParse(await req.json().catch(() => null));
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const parsed = unlockSchema.safeParse(jsonBody.body);
   if (!parsed.success) return NextResponse.json({ error: '账号或密码错误' }, { status: 400 });
   const { account, username, password } = parsed.data;
   const lockKey = `${account.toLowerCase()}:${username}`;
@@ -50,6 +54,7 @@ export async function POST(req: NextRequest) {
     await clearLoginFailures(ip, lockKey);
     return NextResponse.json({ verified: true });
   } catch (error) {
+    if (isLoginAttemptBusyError(error)) return loginAttemptBusyResponse();
     console.error('Desktop unlock password verification failed:', error);
     return NextResponse.json({ error: '无法连接账套服务器，请使用本机 PIN/Windows Hello 或稍后重试' }, { status: 503 });
   }

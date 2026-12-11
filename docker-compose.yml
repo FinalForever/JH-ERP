@@ -10,16 +10,19 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      # v2.1.30：表结构由 provisioner 同步完成并就绪后才启动 app
+      # 等 provisioner 完成表结构同步并健康后再启动 app。
       provisioner:
         condition: service_healthy
     environment:
+      # 应用运行时与数据库连接
       TZ: Asia/Shanghai
       NODE_ENV: production
       POSTGRES_HOST: db
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
-      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_URL: ${DATABASE_URL}
+
+      # 共享运行账号与内部服务凭据
       # app 仅用于 public 路径的共享运行账号；租户连接池直接以各自 LOGIN 角色认证。
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
@@ -28,37 +31,48 @@ services:
       BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
       PG_CONNECTION_BUDGET: ${PG_CONNECTION_BUDGET:-40}
       PG_CONNECTION_WAIT_TIMEOUT_MS: ${PG_CONNECTION_WAIT_TIMEOUT_MS:-15000}
+
+      # 登录态、加密与网络访问控制
       JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
-      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
       HTTP_ALLOWED_CIDRS: ${HTTP_ALLOWED_CIDRS:-192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8}
-      PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET:-}
+      PROXY_SHARED_SECRET: ${PROXY_SHARED_SECRET}
       HTTP_ACCESS_GUARD: ${HTTP_ACCESS_GUARD:-on}
+
+      # 文件存储与 IP 定位数据库
       UPLOAD_DIR: /app/uploads
       IP2REGION_DB_DIR: ${IP2REGION_DB_DIR:-/app/geoip}
-      # v2.1.15：可选 MaxMind GeoLite2-City.mmdb 完整路径；留空时使用 <IP2REGION_DB_DIR>/GeoLite2-City.mmdb（优先于 ip2region）
-      GEOLITE2_CITY_DB: ${GEOLITE2_CITY_DB:-}
-      # v1.52：账套定时全量备份目录（仅超级管理员可见）
+      # 可选 MaxMind 数据库路径；留空时使用 IP2REGION_DB_DIR 下的 GeoLite2-City.mmdb（优先于 ip2region）。
+      GEOLITE2_CITY_DB: ${GEOLITE2_CITY_DB}
+
+      # 账套定时全量备份（仅超级管理员可见）
       TENANT_BACKUP_DIR: /app/tenant-backups
-      # 账套定时备份检查间隔（毫秒，最小 30000，留空为 300000）；仅测试/排障时调小
-      TENANT_BACKUP_CHECK_INTERVAL_MS: ${TENANT_BACKUP_CHECK_INTERVAL_MS:-}
-      # v2.1.26：PDF 导出调度（请求体 5MB、同时渲染 2 个、排队 8 个/20 秒、每用户 1 跑 1 排、渲染超时 40 秒、净化超时 5 秒）
-      PDF_EXPORT_MAX_BODY_BYTES: ${PDF_EXPORT_MAX_BODY_BYTES:-}
-      # v2.1.30：后台孤儿上传文件清理（留空用默认值；UPLOAD_ORPHAN_SWEEP=off 关闭）
-      UPLOAD_ORPHAN_SWEEP: ${UPLOAD_ORPHAN_SWEEP:-}
-      UPLOAD_ORPHAN_MIN_AGE_HOURS: ${UPLOAD_ORPHAN_MIN_AGE_HOURS:-}
-      UPLOAD_ORPHAN_TRASH_DAYS: ${UPLOAD_ORPHAN_TRASH_DAYS:-}
-      UPLOAD_ORPHAN_SWEEP_INTERVAL_MS: ${UPLOAD_ORPHAN_SWEEP_INTERVAL_MS:-}
-      PDF_RENDER_CONCURRENCY: ${PDF_RENDER_CONCURRENCY:-}
-      PDF_RENDER_QUEUE_MAX: ${PDF_RENDER_QUEUE_MAX:-}
-      PDF_RENDER_QUEUE_TIMEOUT_MS: ${PDF_RENDER_QUEUE_TIMEOUT_MS:-}
-      PDF_RENDER_TIMEOUT_MS: ${PDF_RENDER_TIMEOUT_MS:-}
-      PDF_SANITIZE_TIMEOUT_MS: ${PDF_SANITIZE_TIMEOUT_MS:-}
-    # v1.37：此端口只给局域网/组网用，路由器严禁把它端口转发到公网；公网只经 frp 的 HTTPS 访问
-    # v2.1.54：APP_BIND_ADDR 指定宿主机监听地址。默认 0.0.0.0（局域网可直连）；仅本机代理时设为 127.0.0.1。
+      # 检查间隔单位为毫秒，最小 30000；留空使用默认值，仅测试/排障时调小。
+      TENANT_BACKUP_CHECK_INTERVAL_MS: ${TENANT_BACKUP_CHECK_INTERVAL_MS}
+
+      # PDF 导出调度；留空使用应用默认值。
+      PDF_EXPORT_MAX_BODY_BYTES: ${PDF_EXPORT_MAX_BODY_BYTES}
+      PDF_RENDER_CONCURRENCY: ${PDF_RENDER_CONCURRENCY}
+      PDF_RENDER_QUEUE_MAX: ${PDF_RENDER_QUEUE_MAX}
+      PDF_RENDER_QUEUE_TIMEOUT_MS: ${PDF_RENDER_QUEUE_TIMEOUT_MS}
+      PDF_RENDER_TIMEOUT_MS: ${PDF_RENDER_TIMEOUT_MS}
+      PDF_SANITIZE_TIMEOUT_MS: ${PDF_SANITIZE_TIMEOUT_MS}
+
+      # 孤儿上传文件清理；留空使用默认值，UPLOAD_ORPHAN_SWEEP=off 可关闭。
+      UPLOAD_ORPHAN_SWEEP: ${UPLOAD_ORPHAN_SWEEP}
+      UPLOAD_ORPHAN_MIN_AGE_HOURS: ${UPLOAD_ORPHAN_MIN_AGE_HOURS}
+      UPLOAD_ORPHAN_TRASH_DAYS: ${UPLOAD_ORPHAN_TRASH_DAYS}
+      UPLOAD_ORPHAN_SWEEP_INTERVAL_MS: ${UPLOAD_ORPHAN_SWEEP_INTERVAL_MS}
+
+    # 端口仅供局域网/组网访问，禁止路由器转发到公网；公网只经 frp 的 HTTPS 访问。
+    # APP_BIND_ADDR 在 .env 中设为 0.0.0.0 可允许局域网直连；仅本机代理时设为 127.0.0.1。
+    # 例如 APP_PORT=8080 时，宿主机 8080 会转发到容器固定端口 3000。
     ports:
-      - "${APP_BIND_ADDR:-0.0.0.0}:${APP_PORT:-3000}:3000"
+      - target: 3000
+        published: "${APP_PORT:-3000}"
+        host_ip: "${APP_BIND_ADDR:-0.0.0.0}"
     volumes:
       - ./uploads:/app/uploads
       - type: bind
@@ -123,9 +137,12 @@ services:
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
+      # PostgreSQL 自身初始化账号
       POSTGRES_USER: ${POSTGRES_USER:-erp_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+
+      # 应用与迁移角色凭据
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
@@ -141,7 +158,12 @@ services:
     networks:
       - erp_internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" && actual=\"$$(PGPASSWORD=\"$${POSTGRES_PASSWORD}\" psql --no-psqlrc -XAtq -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" -c 'SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1' 2>/dev/null)\" && [ \"$$actual\" = \"$${ERP_ROLE_SCHEMA_VERSION}\" ]"]
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -h 127.0.0.1 -p 5432 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" &&
+          actual="$$(PGPASSWORD="$${POSTGRES_PASSWORD}" psql --no-psqlrc -XAtq -h 127.0.0.1 -p 5432 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -c 'SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1' 2>/dev/null)" &&
+          [ "$$actual" = "$${ERP_ROLE_SCHEMA_VERSION}" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -176,14 +198,18 @@ services:
       PGHOST: db
       PGPORT: 5432
       PGUSER: ${POSTGRES_USER:-erp_user}
-      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       PGDATABASE: ${POSTGRES_DB:-jh_erp}
-      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY}
+
+      # 备份密钥、告警与保留策略
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
       BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
       BACKUP_DISK_LOW_USED_PERCENT: ${BACKUP_DISK_LOW_USED_PERCENT:-85}
       BACKUP_CRON: ${BACKUP_CRON:-0 3 * * *}
-      RCLONE_REMOTE: ${RCLONE_REMOTE:-}
+      RCLONE_REMOTE: ${RCLONE_REMOTE}
+
+      # 备份任务需要的数据库角色凭据
       ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
       ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
       ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}

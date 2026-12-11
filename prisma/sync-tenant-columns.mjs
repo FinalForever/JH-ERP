@@ -60,6 +60,22 @@ async function main() {
     console.log(`[ERP] 已为 ${schemaNames.length} 个独立租户 Schema 收敛数据库账套角色`);
   }
 
+  // v2.1.58：禁用「所属数据库已不存在」的 v8 账套 LOGIN 角色（如恢复演练库删除后遗留）。只看 pg_database，
+  // 不触碰任何现存数据库（含在线库）的角色；失败只告警，不阻止启动。
+  {
+    const orphanClient = createPgClient({ useMigrator: true });
+    try {
+      await orphanClient.connect();
+      const r = await orphanClient.query('SELECT jh_erp_meta.disable_orphan_tenant_roles() AS n');
+      const n = Number(r.rows[0]?.n || 0);
+      if (n > 0) console.log(`[ERP] 已禁用 ${n} 个所属数据库已不存在的账套登录角色`);
+    } catch (err) {
+      console.warn('[ERP][WARN] 孤儿账套登录角色检查未完成（不影响启动）：', err?.message || err);
+    } finally {
+      await orphanClient.end().catch(() => {});
+    }
+  }
+
   console.log(`[ERP] 已完成 ${schemaNames.length} 个独立租户 Schema 的表结构同步`);
 }
 

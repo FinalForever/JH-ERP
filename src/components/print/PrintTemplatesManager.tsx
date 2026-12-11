@@ -91,6 +91,10 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
       const res = await fetch('/api/print-templates', { cache: 'no-store' });
       const d = await res.json();
       setTemplates(d.items || []);
+      // v2.1.58：服务端会跳过无法识别的旧格式模板，这里提示管理员。
+      if (Number(d.invalidCount) > 0) {
+        setNotice(`有 ${Number(d.invalidCount)} 个打印模板格式无效，已在列表中隐藏；请重新创建对应模板。`);
+      }
     } finally {
       setLoading(false);
     }

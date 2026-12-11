@@ -4,6 +4,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError } from '@/lib/print-template';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(
   _req: NextRequest,
@@ -18,7 +19,14 @@ export async function GET(
   const tpl = await prisma.printTemplate.findUnique({ where: { id } });
   if (!tpl) return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
   const layoutError = currentPrintTemplateLayoutError(tpl.layoutJson);
-  if (layoutError) return NextResponse.json({ error: layoutError }, { status: 500 });
+  if (layoutError) {
+    // v2.1.58：存量数据格式无效属于数据问题而非服务器故障，返回明确的 422，不再 500。
+    console.warn(`[ERP][PRINT] 打印模板 id=${tpl.id} 布局无效：${layoutError}`);
+    return NextResponse.json(
+      { error: `该打印模板格式无效，无法读取（${layoutError}）。请删除后重新创建，或从其他模板复制。`, code: 'PRINT_TEMPLATE_INVALID' },
+      { status: 422 }
+    );
+  }
 
   return NextResponse.json({
     template: {
@@ -52,7 +60,9 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     enterTenantSchema(auth.user.tenantSchema);
-    const body = await req.json();
+    const jsonBody = await readJsonBody(req);
+    if (!jsonBody.ok) return jsonBody.response;
+    const body = jsonBody.body;
     enterTenantSchema(auth.user.tenantSchema);
 
     const existing = await prisma.printTemplate.findUnique({ where: { id } });

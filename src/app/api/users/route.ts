@@ -7,6 +7,7 @@ import { getClientIp, requireAuth, requireElevatedAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -62,7 +63,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = createUserSchema.safeParse(body);
   if (!parsed.success) {
@@ -136,7 +139,9 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateUserSchema.safeParse(body);
   if (!parsed.success) {

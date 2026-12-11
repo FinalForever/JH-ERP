@@ -6,6 +6,7 @@ import { clearSessionCookie, getClientIp, requireAuth } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
+import { readJsonBody } from '@/lib/request-json';
 
 const passwordChangeSchema = z.object({
   currentPassword: z.string().min(1, '请输入当前密码').max(128),
@@ -22,7 +23,9 @@ export async function POST(req: NextRequest) {
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员请使用平台管理台的密码安全设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const parsed = passwordChangeSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || USER_PASSWORD_POLICY_ERROR }, { status: 400 });

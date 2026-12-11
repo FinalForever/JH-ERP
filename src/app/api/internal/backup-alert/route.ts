@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { dispatchPlatformNotification } from '@/lib/notifications';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
+import { buildBackupAlertHttpResult } from '@/lib/backup-alert-response';
 import { publicPrisma } from '@/lib/prisma';
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -8,8 +9,16 @@ const noStore = { 'Cache-Control': 'no-store' };
 export async function POST(request: NextRequest) {
   const secret = process.env.BACKUP_ALERT_SECRET || '';
   const contentLength = Number(request.headers.get('content-length'));
-  if (secret.length < 32 || !Number.isInteger(contentLength) || contentLength < 1 || contentLength > 4096) {
-    return NextResponse.json({ error: '备份告警入口未配置或请求过大' }, { status: 503, headers: noStore });
+  // v2.1.58：请求体缺失/为空返回 400、超过 4KB 返回 413（客户端错误，不再报 5xx）；先于配置检查，不读取正文。
+  if (!Number.isInteger(contentLength) || contentLength < 1) {
+    return NextResponse.json({ error: '备份告警请求体不能为空' }, { status: 400, headers: noStore });
+  }
+  if (contentLength > 4096) {
+    return NextResponse.json({ error: '备份告警请求体过大' }, { status: 413, headers: noStore });
+  }
+  // v2.1.58：少于 32 字符或仍是 .env.example 占位值时视为未配置（占位值是公开的，不能用来验签）。
+  if (secret.length < 32 || /CHANGE_ME|REPLACE_WITH/i.test(secret)) {
+    return NextResponse.json({ error: '备份告警入口未配置' }, { status: 503, headers: noStore });
   }
   const body = await request.text();
   const timestamp = request.headers.get('x-jh-backup-timestamp');
@@ -55,8 +64,6 @@ export async function POST(request: NextRequest) {
     values.thresholdPercent = data.thresholdPercent;
   }
   const delivery = await dispatchPlatformNotification(data.event, values);
-  if (delivery.sent === 0) {
-    return NextResponse.json({ error: '告警未送达：请检查平台通知渠道和事件开关' }, { status: 502, headers: noStore });
-  }
-  return NextResponse.json({ ok: true }, { status: 202, headers: noStore });
+  const result = buildBackupAlertHttpResult(delivery);
+  return NextResponse.json(result.body, { status: result.status, headers: noStore });
 }

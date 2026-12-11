@@ -6,6 +6,7 @@ import { getClientIp, requireAuth, verifyTotpCode } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { isDecryptionErrorValue } from '@/lib/crypto-field';
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
+import { readJsonBody } from '@/lib/request-json';
 
 export const runtime = 'nodejs';
 
@@ -26,7 +27,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return json({ error: '平台管理员不支持移动端生物识别直登' }, 403);
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const parsed = schema.safeParse(body);
   if (!parsed.success) return json({ error: parsed.error.issues[0]?.message || '凭据格式无效' }, 400);
 

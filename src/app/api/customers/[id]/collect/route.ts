@@ -11,6 +11,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { serializeForRole } from '@/lib/security';
 import { requirePermission } from '@/lib/permissions';
 import { assertSettlementWithinBalance, lockAllocationOrderRows } from '@/lib/payment-allocation';
+import { readJsonBody } from '@/lib/request-json';
 
 const collectSchema = z.object({
   accountId: z.string().min(1, '请选择收款账户'),
@@ -39,7 +40,9 @@ export async function POST(
 
   const { id: customerId } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = collectSchema.safeParse(body);
   if (!parsed.success) {

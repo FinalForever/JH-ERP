@@ -6,6 +6,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError, getBuiltinDefaultTemplates, getBuiltinThirdTemplates } from '@/lib/print-template';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -53,12 +54,20 @@ export async function GET(req: NextRequest) {
     orderBy: [{ isDefault: 'desc' }, { updatedAt: 'desc' }],
   });
 
-  if (items.some((item) => currentPrintTemplateLayoutError(item.layoutJson))) {
-    return NextResponse.json({ error: '打印模板布局数据无效，请联系管理员。' }, { status: 500 });
-  }
+  // v2.1.58：旧格式模板由 provisioner 启动时一次性迁移；仍无法识别的单条模板跳过并记日志，
+  // 不再让整类模板列表 500（其余模板照常返回，invalidCount 供前端/排障参考）。
+  const validItems = items.filter((item) => {
+    const layoutError = currentPrintTemplateLayoutError(item.layoutJson);
+    if (layoutError) {
+      console.warn(`[ERP][PRINT] 跳过无效打印模板 id=${item.id} docType=${item.docType}：${layoutError}`);
+      return false;
+    }
+    return true;
+  });
 
   return NextResponse.json({
-    items: items.map((t) => ({
+    invalidCount: items.length - validItems.length,
+    items: validItems.map((t) => ({
       ...t,
       widthMm: Number(t.widthMm),
       heightMm: Number(t.heightMm),
@@ -94,7 +103,9 @@ export async function POST(req: NextRequest) {
   enterTenantSchema(auth.user.tenantSchema);
 
   try {
-    const body = await req.json();
+    const jsonBody = await readJsonBody(req);
+    if (!jsonBody.ok) return jsonBody.response;
+    const body = jsonBody.body;
     enterTenantSchema(auth.user.tenantSchema);
     const parsed = createTemplateSchema.safeParse(body);
     if (!parsed.success) {

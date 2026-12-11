@@ -27,20 +27,20 @@
    ```bash
    cd /srv/JH-ERP
    cp .env.example .env
-   # 编辑 .env，务必生成独立的 POSTGRES、ERP_RUNTIME、ERP_MIGRATOR 密码，以及 JWT、备份密钥
+   # 编辑 .env：按 INSTALL.md 第二节为每个密钥生成独立随机值（含 ERP_TENANT_LOGIN_SECRET、JWT、数据加密与备份密钥）；占位值会被拒绝
    ```
-3. （可选）配置 S3 或 WebDAV 异地加密备份：
+3. 创建 rclone 配置文件（不做异地备份也需要这个文件；需要时再配置 S3 或 WebDAV）：
    ```bash
    cp backup/rclone.conf.example backup/rclone.conf
    # 按模板填写您的 S3 或 WebDAV 节点，并在 .env 中设置 RCLONE_REMOTE=webdavbackup:erp-backups
    ```
 4. 在主机的 Docker Compose 管理界面新建项目并指向该目录，或在终端中执行：
    ```bash
-   mkdir -p uploads data/pg18 backups tenant-backups geoip
+   mkdir -p uploads data/pg18 backups restore-uploads tenant-backups geoip
    docker compose up -d --build
    ```
 5. PostgreSQL 启动入口会等待 TCP ready 并按数据库 metadata 版本自动确保 grants；app 随后同步数据库结构。无需运行独立角色服务。**不会自动播种业务账号、初始密码或演示数据**。现有数据库升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使授权事务失败。首次初始化超级管理员请按登录页/安装文档的引导完成；业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。从旧版本升级或迁移数据前，请先核对 `INSTALL.md` 中的兼容性说明并完成备份。
-6. **公网 HTTPS**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。公网请按 `INSTALL.md` 第六节配置受信任的 HTTPS 反向代理及 `PROXY_SHARED_SECRET`；证书应放在实际终止 TLS 的服务器上。局域网 HTTP 访问时，来源网段须在 `.env` 的 `HTTP_ALLOWED_CIDRS` 白名单内；`COOKIE_SECURE` 保持默认 `auto` 即可，内网和公网都能正常登录。首次登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
+6. **公网 HTTPS**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。公网请按 `INSTALL.md` 第五节配置受信任的 HTTPS 反向代理及 `PROXY_SHARED_SECRET`；证书应放在实际终止 TLS 的服务器上。局域网 HTTP 访问时，来源网段须在 `.env` 的 `HTTP_ALLOWED_CIDRS` 白名单内；`COOKIE_SECURE` 保持默认 `auto` 即可，内网和公网都能正常登录。首次登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
 
 ## 备份验证与一键恢复
 

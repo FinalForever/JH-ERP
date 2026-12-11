@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { generateTotpSetup, getClientIp, requireAuth, verifyTotpCode, clearSessionCookie } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -44,7 +45,9 @@ export async function POST(req: NextRequest) {
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const parsed = toggleSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '请输入当前密码和有效的 6 位动态验证码' }, { status: 400 });

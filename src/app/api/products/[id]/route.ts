@@ -15,6 +15,7 @@ import { normalizeBarcode, normalizeBarcodeFields } from '@/lib/barcode-normaliz
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock, toFiniteProductStockNumber } from '@/lib/product-stock-validation';
 import { cleanupProductImageUploads, collectProductImageUrls } from '@/lib/product-image-orphan-cleanup';
+import { readJsonBody } from '@/lib/request-json';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -59,9 +60,12 @@ export async function PATCH(
   const isAdmin = auth.user.role === UserRole.ADMIN;
 
   try {
-    const body = await req.json();
+    const jsonBody = await readJsonBody(req);
+    if (!jsonBody.ok) return jsonBody.response;
+    const body = jsonBody.body;
     enterTenantSchema(auth.user.tenantSchema);
-    if (body && typeof body === 'object' && !Array.isArray(body)) {
+    // v2.1.58：readJsonBody 已保证 body 是 JSON 对象
+    {
       if (body.barcode !== undefined) body.barcode = normalizeBarcode(body.barcode);
       if (body.multiUnits !== undefined) body.multiUnits = normalizeBarcodeFields(body.multiUnits);
       if (Array.isArray(body.variants)) body.variants = normalizeBarcodeFields(body.variants);

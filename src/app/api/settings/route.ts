@@ -8,6 +8,7 @@ import { dispatchTenantNotification } from '@/lib/notifications';
 import { serializeSystemSettingsForClient, SYSTEM_SETTINGS_PUBLIC_SELECT } from '@/lib/system-settings-response';
 import { formatSystemSettingAuditSummary, formatSystemSettingLabels } from '@/lib/system-setting-audit';
 import { normalizeSalesPriceHintFields } from '@/lib/sales-price-hint';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -65,7 +66,9 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(body)) {

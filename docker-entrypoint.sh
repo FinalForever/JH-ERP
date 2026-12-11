@@ -208,6 +208,8 @@ if [ "$SERVICE_MODE" = "provisioner" ]; then
   echo "[ERP][PROVISIONER] 同步表结构..."
   node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
   node ./prisma/sync-tenant-columns.mjs
+  # v2.1.58：旧格式打印模板一次性迁移（幂等；无法转换的跳过并记日志，不阻止启动）
+  node ./scripts/migrate-print-templates.mjs
   exec node ./scripts/schema-provisioner.mjs
 fi
 
@@ -218,6 +220,7 @@ else
   echo "[ERP] 等待数据库就绪并同步表结构..."
   node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
   node ./prisma/sync-tenant-columns.mjs
+  node ./scripts/migrate-print-templates.mjs
 fi
 
 echo "[ERP] 启动 Next.js 生产服务 (Port ${PORT:-3000})..."

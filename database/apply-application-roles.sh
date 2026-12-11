@@ -39,6 +39,15 @@ if [ "${#ERP_RUNTIME_PASSWORD}" -lt 32 ] || [ "${#ERP_MIGRATOR_PASSWORD}" -lt 32
   echo '[JH-ERP][ERROR] runtime、migrator 与 bootstrap 口令必须是互不相同的至少 32 字符随机值。' >&2
   exit 2
 fi
+# v2.1.58：拒绝 .env.example 的占位值（恢复/纯 Docker 授权路径同样适用）。
+for jh_placeholder_check in "$POSTGRES_PASSWORD" "$ERP_RUNTIME_PASSWORD" "$ERP_MIGRATOR_PASSWORD"; do
+  case "$jh_placeholder_check" in
+    *CHANGE_ME*|*change_me*|*REPLACE_WITH*|*replace_with*)
+      echo '[JH-ERP][ERROR] 数据库口令仍是 .env.example 中的占位值；请先按 INSTALL.md 生成随机值。' >&2
+      exit 2 ;;
+  esac
+done
+unset jh_placeholder_check
 case "$ERP_TENANT_LOGIN_SECRET" in
   *[!a-fA-F0-9]*|'') echo '[JH-ERP][ERROR] ERP_TENANT_LOGIN_SECRET 必须是 64 位随机十六进制值。' >&2; exit 2 ;;
 esac

@@ -13,6 +13,7 @@ import {
 import { buildSystemInitAccessAuditSummary, validateSystemInitCredentials } from '@/lib/system-init-access';
 import { writeAuditLog } from '@/lib/audit';
 import { isTrustedMobileRequest } from '@/lib/mobile-client';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdmin();
@@ -45,7 +46,9 @@ export async function POST(req: NextRequest) {
   }
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const password = typeof body?.password === 'string' ? body.password : '';
   const totpCode = typeof body?.totpCode === 'string' ? body.totpCode.trim() : '';
   const ip = getClientIp(req);

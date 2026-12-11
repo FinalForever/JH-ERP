@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { checkLoginLockout, clearLoginFailures, LOCK_MINUTES, LOCK_THRESHOLD, LOCK_WINDOW_MINUTES, recordLoginFailure } from '@/lib/auth';
+import { isLoginAttemptBusyError, loginAttemptBusyResponse } from '@/lib/login-attempts';
 
 /**
  * v2.1.54：已登录会话内的“再次输入密码 / 动态口令”接口（敏感区二次验证、系统初始化门禁、改密、开关 2FA、
@@ -37,7 +38,14 @@ export async function checkSensitiveCredentialLock(ip: string, subject: string):
 
 /** 密码或动态口令校验失败时调用；本次失败触发锁定时返回 429，否则返回 null（由调用方返回原来的 401/400）。 */
 export async function recordSensitiveCredentialFailure(ip: string, subject: string): Promise<NextResponse | null> {
-  const failure = await recordLoginFailure(ip, subject);
+  let failure: Awaited<ReturnType<typeof recordLoginFailure>>;
+  try {
+    failure = await recordLoginFailure(ip, subject);
+  } catch (error) {
+    // v2.1.58：计数事务繁忙（高并发错误口令）时返回 503 + Retry-After，不放行也不 500
+    if (isLoginAttemptBusyError(error)) return loginAttemptBusyResponse();
+    throw error;
+  }
   if (!failure.lockedNow) return null;
   return NextResponse.json(
     {

@@ -14,6 +14,7 @@ import { assertConfiguredOrderUnit } from '@/lib/order-units';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
 type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
@@ -251,7 +252,9 @@ export async function PUT(
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updatePurchaseSchema.safeParse(body);
   if (!parsed.success) {
@@ -644,7 +647,9 @@ export async function PATCH(
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   if (body.action !== 'void') {
     return NextResponse.json({ error: '不支持的操作' }, { status: 400 });

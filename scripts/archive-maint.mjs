@@ -108,8 +108,13 @@ try {
       await c.query('COMMIT');
       console.log(`已恢复账套 ${row.account_code}（${target}）。请在项目界面依次重启 provisioner 和 app（同步表结构并刷新连接）；账套备份策略需在超管后台重新设置。`);
     }
+  } else if (cmd === 'orphan-roles') {
+    // v2.1.58：恢复演练库被删除后，其 v8 账套 LOGIN 角色（角色是全集群共享的）仍可登录；
+    // 只禁用「标记中的数据库已不存在」的角色（NOLOGIN + 清空口令），在线库和其他现存库的角色不受影响。
+    const r = await c.query('SELECT jh_erp_meta.disable_orphan_tenant_roles() AS n');
+    console.log(`已禁用 ${r.rows[0]?.n ?? 0} 个所属数据库已不存在的账套登录角色。`);
   } else {
-    die('用法：list | restore <归档名> | purge <归档名> --confirm <归档名>', 2);
+    die('用法：list | restore <归档名> | purge <归档名> --confirm <归档名> | orphan-roles', 2);
   }
 } catch (e) {
   await c.query('ROLLBACK').catch(() => {});

@@ -12,6 +12,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { CUSTOMER_CACHED_SORT_FIELDS, limitIds, listCustomerNames, pageIdsBySortKey, searchCustomers } from '@/lib/search-cache';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -187,7 +188,9 @@ export async function POST(req: NextRequest) {
   if (permissionError1) return permissionError1;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = createCustomerSchema.safeParse(body);
   if (!parsed.success) {

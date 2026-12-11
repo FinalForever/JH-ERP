@@ -16,6 +16,7 @@ import {
 import { writeAuditLog } from '@/lib/audit';
 import { isDecryptionErrorValue } from '@/lib/crypto-field';
 import { isTrustedMobileRequest } from '@/lib/mobile-client';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * 查询当前管理员是否已完成敏感权限区二次身份验证（最多 60 秒无活动）以及是否开启了 2FA
@@ -50,7 +51,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const password = String(body.password || '');
   const totpCode = String(body.totpCode || '').trim();

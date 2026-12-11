@@ -8,6 +8,7 @@ import { parsePagination, round2 } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
+import { readJsonBody } from '@/lib/request-json';
 
 function assertTransferBalance(balance: number, amount: number): number {
   const current = Math.round(Number(balance) * 100) / 100;
@@ -99,7 +100,9 @@ export async function POST(req: NextRequest) {
   if (permissionError1) return permissionError1;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = transferSchema.safeParse(body);
   if (!parsed.success) {

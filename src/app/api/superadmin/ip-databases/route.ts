@@ -7,6 +7,7 @@ import {
   deleteIpDatabase, getIpDbStoreDir, isAllowedIpDbDownloadUrl, isIpDbKind, listIpDatabases, normalizeIpSourceConfig,
   readIpSourceConfig, saveIpDatabaseFromStream, writeIpSourceConfig, type IpDbInfo,
 } from '@/lib/ip-geo-store';
+import { readJsonBody } from '@/lib/request-json';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -72,7 +73,9 @@ export async function POST(req: NextRequest) {
   let info: IpDbInfo;
   try {
     if (contentType.includes('application/json')) {
-      const body = await req.json().catch(() => ({}));
+      const jsonBody = await readJsonBody(req, { allowEmpty: true });
+      if (!jsonBody.ok) return jsonBody.response;
+      const body = jsonBody.body;
       const url = typeof body?.url === 'string' ? body.url.trim() : '';
       if (!isAllowedIpDbDownloadUrl(url)) {
         return NextResponse.json({ error: '只支持 https 的 GitHub 下载地址（github.com / *.githubusercontent.com）' }, { status: 400, headers: noStore });
@@ -114,7 +117,9 @@ export async function POST(req: NextRequest) {
 export async function PUT(req: NextRequest) {
   const auth = await guard();
   if (auth.error) return auth.error;
-  const body = await req.json().catch(() => null);
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   if (!body || typeof body !== 'object') return NextResponse.json({ error: '请求内容无效' }, { status: 400, headers: noStore });
   const saved = await writeIpSourceConfig(normalizeIpSourceConfig(body));
   const label = (id: keyof typeof IP_SOURCE_LABELS) => `${IP_SOURCE_LABELS[id]}${saved.disabled.includes(id) ? '(停用)' : ''}`;

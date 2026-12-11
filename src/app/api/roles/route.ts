@@ -6,6 +6,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { PRESET_ROLES, buildPermissionMap } from '@/lib/permissions';
 import { hasNameConflict } from '@/lib/name-identity';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 async function ensurePresetRoles() {
   for (const r of PRESET_ROLES) {
@@ -83,7 +84,9 @@ export async function POST(req: NextRequest) {
 
   await ensurePresetRoles();
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = createRoleSchema.safeParse(body);
   if (!parsed.success) {
@@ -143,7 +146,9 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateRoleSchema.safeParse(body);
   if (!parsed.success) {

@@ -11,6 +11,7 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -115,7 +116,9 @@ export async function POST(req: NextRequest) {
   if (permissionError1) return permissionError1;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = stocktakeSchema.safeParse(body);
   if (!parsed.success) {

@@ -29,6 +29,7 @@ import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
 import { findProductIdsByExactName } from '@/lib/search-cache';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -341,7 +342,9 @@ export async function POST(req: NextRequest) {
   if (createPermissionError) return createPermissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = createOrderSchema.safeParse(body);
   if (!parsed.success) {

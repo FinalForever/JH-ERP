@@ -1,4 +1,83 @@
+import { NextResponse } from 'next/server';
 import { publicPrisma } from '@/lib/prisma';
+
+/**
+ * v2.1.58：失败计数事务的等待/超时与有限重试。
+ * 同一 key 的失败经 advisory lock 串行，20 路并发错误口令时后到的事务原先在 Prisma 默认 maxWait=2s 内拿不到连接，
+ * 偶发 P2028 →500。现在：maxWait 10s / timeout 15s；连接等待超时、事务超时、序列化冲突、死锁、锁等待超时时
+ * 最多重试 3 次（指数退避 + 抖动）；仍失败抛 LoginAttemptBusyError，由调用方返回 503 + Retry-After，不返回 500。
+ * 每次重试是完整的新事务（失败的事务已整体回滚），所以不会重复计数，锁定计数保持正确。
+ */
+export const LOGIN_ATTEMPT_TX_MAX_WAIT_MS = 10_000;
+export const LOGIN_ATTEMPT_TX_TIMEOUT_MS = 15_000;
+export const LOGIN_ATTEMPT_TX_MAX_ATTEMPTS = 3;
+export const LOGIN_ATTEMPT_BUSY_RETRY_AFTER_SECONDS = 5;
+
+export class LoginAttemptBusyError extends Error {
+  readonly retryAfterSeconds = LOGIN_ATTEMPT_BUSY_RETRY_AFTER_SECONDS;
+  constructor(cause?: unknown) {
+    super('登录失败计数暂时繁忙');
+    this.name = 'LoginAttemptBusyError';
+    if (cause !== undefined) (this as { cause?: unknown }).cause = cause;
+  }
+}
+
+export function isLoginAttemptBusyError(error: unknown): error is LoginAttemptBusyError {
+  return error instanceof LoginAttemptBusyError;
+}
+
+/** 503 + Retry-After：计数无法在期限内落库时拒绝本次请求（不放行、不返回 500） */
+export function loginAttemptBusyResponse(): NextResponse {
+  return NextResponse.json(
+    { error: '验证请求过于频繁，服务繁忙，请稍后再试', busy: true },
+    { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': String(LOGIN_ATTEMPT_BUSY_RETRY_AFTER_SECONDS) } },
+  );
+}
+
+const RETRYABLE_PRISMA_CODES = new Set(['P2028', 'P2034', 'P1001', 'P2024']);
+const RETRYABLE_PG_CODES = new Set(['40001', '40P01', '55P03', '57014']);
+
+/** 可重试：Prisma 事务 API 错误（取不到连接/事务超时）、写冲突/死锁、PG 序列化失败、死锁、锁等待/语句超时 */
+export function isRetryableLoginAttemptError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth += 1) {
+    const e = current as { code?: unknown; meta?: { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown; code?: unknown } } }; cause?: unknown; message?: unknown };
+    const code = typeof e.code === 'string' ? e.code : '';
+    if (RETRYABLE_PRISMA_CODES.has(code) || RETRYABLE_PG_CODES.has(code)) return true;
+    const metaCode = typeof e.meta?.code === 'string' ? e.meta.code : '';
+    if (RETRYABLE_PG_CODES.has(metaCode)) return true;
+    const adapterCause = e.meta?.driverAdapterError?.cause;
+    const adapterCode = typeof adapterCause?.originalCode === 'string' ? adapterCause.originalCode : typeof adapterCause?.code === 'string' ? adapterCause.code : '';
+    if (RETRYABLE_PG_CODES.has(adapterCode)) return true;
+    if (typeof e.message === 'string' && /Unable to start a transaction in the given time|Transaction already closed|could not serialize access|deadlock detected/i.test(e.message)) return true;
+    current = e.cause;
+  }
+  return false;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** 有限次重试；只对可重试错误重试，其他错误原样抛出。供测试注入 attempt / sleep。 */
+export async function withLoginAttemptRetry<T>(
+  attempt: () => Promise<T>,
+  opts: { maxAttempts?: number; sleepFn?: (ms: number) => Promise<void>; random?: () => number } = {},
+): Promise<T> {
+  const maxAttempts = opts.maxAttempts ?? LOGIN_ATTEMPT_TX_MAX_ATTEMPTS;
+  const wait = opts.sleepFn ?? sleep;
+  const random = opts.random ?? Math.random;
+  let lastError: unknown;
+  for (let i = 1; i <= maxAttempts; i += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!isRetryableLoginAttemptError(error)) throw error;
+      lastError = error;
+      if (i < maxAttempts) await wait(Math.round(100 * 2 ** (i - 1) + random() * 100));
+    }
+  }
+  console.warn('[ERP][AUTH] 登录失败计数事务多次重试仍繁忙，本次请求返回 503');
+  throw new LoginAttemptBusyError(lastError);
+}
 
 export interface LoginAttemptFailureState {
   failCount: number;
@@ -56,7 +135,7 @@ export async function recordLoginAttemptFailure(
   lockMinutes: number,
   windowMinutes?: number,
 ): Promise<{ lockedNow: boolean; failCount: number }> {
-  return publicPrisma.$transaction(async (tx) => {
+  return withLoginAttemptRetry(() => publicPrisma.$transaction(async (tx) => {
     // 尚无计数行时，FOR UPDATE 锁不到任何东西；先按 key 串行化建行及后续更新。
     await tx.$queryRaw<Array<{ acquired: boolean }>>`
       SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0)) IS NULL AS acquired
@@ -92,5 +171,5 @@ export async function recordLoginAttemptFailure(
       });
     }
     return { lockedNow: next.locked, failCount: next.failCount };
-  });
+  }, { maxWait: LOGIN_ATTEMPT_TX_MAX_WAIT_MS, timeout: LOGIN_ATTEMPT_TX_TIMEOUT_MS }));
 }

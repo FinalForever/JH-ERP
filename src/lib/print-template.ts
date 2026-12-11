@@ -1,3 +1,4 @@
+import { currentPrintTemplateLayoutError as layoutError } from './print-template-layout.mjs';
 export type PrintDocType =
   | 'SALES_ORDER'
   | 'QUOTE'
@@ -216,55 +217,12 @@ export function tableRowHeightsMm(
   };
 }
 
-/** API 持久化边界只接受当前模板结构；不在读取/打印路径上隐式修补旧格式。 */
+/**
+ * API 持久化边界只接受当前模板结构；不在读取/打印路径上隐式修补旧格式。
+ * v2.1.58：校验实现移到 print-template-layout.mjs，与 provisioner 启动时的旧模板一次性迁移脚本共用。
+ */
 export function currentPrintTemplateLayoutError(value: unknown): string | null {
-  const isRecord = (item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item));
-  if (!isRecord(value) || !Array.isArray(value.elements)) return '打印模板布局格式错误：elements 必须是数组。';
-  if (value.elements.length > 200) return '打印模板元素最多 200 个。';
-  if (value.guides !== undefined) {
-    if (!isRecord(value.guides)) return '打印模板参考线格式错误。';
-    for (const axis of ['v', 'h'] as const) {
-      const guides = value.guides[axis];
-      if (guides !== undefined && (!Array.isArray(guides) || guides.length > 50 || guides.some((n) => typeof n !== 'number' || !Number.isFinite(n)))) {
-        return '打印模板参考线格式错误。';
-      }
-    }
-  }
-
-  const elementTypes = new Set<PrintElementType>(['text', 'image', 'rect', 'line_h', 'line_v', 'table']);
-  for (let index = 0; index < value.elements.length; index += 1) {
-    const element = value.elements[index];
-    if (!isRecord(element) || typeof element.id !== 'string' || !element.id.trim() || !elementTypes.has(element.type as PrintElementType)) {
-      return `第 ${index + 1} 个打印元素格式错误。`;
-    }
-    for (const field of ['x', 'y', 'w', 'h'] as const) {
-      if (typeof element[field] !== 'number' || !Number.isFinite(element[field])) return `第 ${index + 1} 个打印元素缺少有效的 ${field} 坐标或尺寸。`;
-    }
-    if (element.type !== 'table') continue;
-
-    try {
-      tableRowHeightsMm(element as unknown as PrintElement);
-    } catch (error) {
-      return error instanceof Error ? error.message : `第 ${index + 1} 个表格行高格式错误。`;
-    }
-    // columns 可省略或为空：渲染层沿用默认列；显式配置的非空列保持原样，不补入历史新增列。
-    if (element.columns !== undefined) {
-      if (!Array.isArray(element.columns)) return `第 ${index + 1} 个表格的列配置格式错误。`;
-      for (const column of element.columns) {
-        if (!isRecord(column)
-          || typeof column.key !== 'string'
-          || typeof column.label !== 'string'
-          || typeof column.widthMm !== 'number'
-          || !Number.isFinite(column.widthMm)
-          || column.widthMm <= 0
-          || typeof column.visible !== 'boolean'
-          || !['left', 'center', 'right'].includes(String(column.align))) {
-          return `第 ${index + 1} 个表格的列配置格式错误。`;
-        }
-      }
-    }
-  }
-  return null;
+  return layoutError(value);
 }
 
 /** 本页小计 / 合计行的单元格布局 */

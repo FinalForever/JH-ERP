@@ -4,6 +4,7 @@ import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { generateInviteCode, getInviteStatus, isValidInviteCodeFormat, maskInviteCode } from '@/lib/registration-invite';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * v1.52：注册邀请码管理（仅超级管理员）。每个邀请码可设有效期（截止时间）与可用次数。
@@ -39,7 +40,9 @@ const createSchema = z.object({
 export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
-  const parsed = createSchema.safeParse(await req.json().catch(() => ({})));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const parsed = createSchema.safeParse(jsonBody.body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数有误' }, { status: 400 });
   }
@@ -82,7 +85,9 @@ const patchSchema = z.object({
 export async function PATCH(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
-  const parsed = patchSchema.safeParse(await req.json().catch(() => ({})));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const parsed = patchSchema.safeParse(jsonBody.body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数有误' }, { status: 400 });
   const { id, ...rest } = parsed.data;
   const data: { isActive?: boolean; maxUses?: number | null; expiresAt?: Date | null; note?: string } = {};

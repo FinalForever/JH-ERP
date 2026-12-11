@@ -4,6 +4,7 @@ import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prism
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * 超级管理员跨租户账号管理：
@@ -78,7 +79,9 @@ export async function PATCH(
     return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const action = String(body.action || '');
   const userId = String(body.userId || '');
 

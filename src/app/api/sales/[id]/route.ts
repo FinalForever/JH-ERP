@@ -15,6 +15,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(
   _req: NextRequest,
@@ -103,7 +104,9 @@ export async function PATCH(
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const ip = getClientIp(req);
 
@@ -292,7 +295,9 @@ export async function PUT(
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateOrderSchema.safeParse(body);
   if (!parsed.success) {

@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { checkLoginLockout, clearLoginFailures, recordLoginFailure, verifyTotpCode } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
+import { isLoginAttemptBusyError, loginAttemptBusyResponse } from './login-attempts';
 
 /**
  * v1.52：超级管理员危险操作（删除账套、恢复/删除账套备份）前的二次验证：
@@ -35,7 +36,12 @@ export async function verifySuperAdminReauth(opts: {
   const passwordOk = await verifyPassword(password, sa.passwordHash);
   const totpOk = !sa.totpEnabled || (sa.totpSecret ? verifyTotpCode(totpCode, sa.totpSecret) : false);
   if (!passwordOk || !totpOk) {
-    await recordLoginFailure(opts.ip, lockName);
+    try {
+      await recordLoginFailure(opts.ip, lockName);
+    } catch (error) {
+      if (isLoginAttemptBusyError(error)) return loginAttemptBusyResponse();
+      throw error;
+    }
     enterTenantSchema('public');
     await writeAuditLog({
       username: sa.username,

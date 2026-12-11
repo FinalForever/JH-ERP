@@ -17,6 +17,7 @@ import { normalizeBarcode } from '@/lib/barcode-normalize';
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -208,7 +209,9 @@ export async function POST(req: NextRequest) {
   if (permissionError1) return permissionError1;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = createProductSchema.safeParse(body);
   if (!parsed.success) {

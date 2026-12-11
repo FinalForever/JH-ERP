@@ -10,6 +10,18 @@ SRC_DIR="${JH_ERP_DB_DIR:-/jh-erp-db}"
 : "${ERP_TENANT_LOGIN_SECRET:?ERP_TENANT_LOGIN_SECRET 必须设置}"
 : "${ERP_ROLE_SCHEMA_VERSION:?ERP_ROLE_SCHEMA_VERSION 必须设置}"
 
+# v2.1.58：拒绝 .env.example 的占位值，避免用公开已知的口令初始化数据库（不输出变量值）。
+reject_placeholder() {
+  case "$2" in
+    *CHANGE_ME*|*change_me*|*REPLACE_WITH*|*replace_with*)
+      echo "[JH-ERP][ERROR] $1 仍是 .env.example 中的占位值；请先按 INSTALL.md 生成随机值再启动。" >&2
+      exit 2 ;;
+  esac
+}
+reject_placeholder POSTGRES_PASSWORD "$POSTGRES_PASSWORD"
+reject_placeholder ERP_RUNTIME_PASSWORD "${ERP_RUNTIME_PASSWORD:-}"
+reject_placeholder ERP_MIGRATOR_PASSWORD "${ERP_MIGRATOR_PASSWORD:-}"
+
 install -d -m 0755 /usr/local/share/jh-erp
 install -m 0755 "$SRC_DIR/apply-application-roles.sh" /usr/local/share/jh-erp/apply-application-roles.sh
 install -m 0644 "$SRC_DIR/roles/application-roles.sql" /usr/local/share/jh-erp/application-roles.sql

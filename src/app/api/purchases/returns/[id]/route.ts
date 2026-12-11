@@ -8,6 +8,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { safeErrorMessage } from '@/lib/api-error';
 import { round2 } from '@/lib/money';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 const bodySchema = z.object({ action: z.literal('void') });
 const paymentStatus = (payable: number, paid: number): PaymentStatus =>
@@ -42,7 +43,9 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
   const permissionError = requirePermission(auth.user, 'purchases.void');
   if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
-  const parsed = bodySchema.safeParse(await req.json());
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const parsed = bodySchema.safeParse(jsonBody.body);
   if (!parsed.success) return NextResponse.json({ error: '无效操作' }, { status: 400 });
   const { id } = await ctx.params;
 

@@ -6,6 +6,7 @@ import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } fro
 import { writeAuditLog } from '@/lib/audit';
 import { getBuiltinDefaultTemplates } from '@/lib/print-template';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * 系统初始化（仅当前主账号管理员通过系统初始化页面门禁后可用）：
@@ -26,7 +27,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: '超级管理员控制台不支持业务账套初始化，请登录对应业务主账号操作' }, { status: 403 });
   }
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   // 默认重置打印模板与系统设置（仅当显式传入 keepPrintTemplates === true 时才保留自定义打印模板）
   const keepPrintTemplates = body.keepPrintTemplates === true;

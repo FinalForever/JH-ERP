@@ -170,7 +170,9 @@ test('registration route uses typed status mapping and does not physically drop 
 test('pure Docker DB and backup commands pass the current role schema version explicitly', () => {
   const install = read('INSTALL.md');
   const dbRun = install.slice(install.indexOf('### 第 3 步：启动 PostgreSQL'), install.indexOf('### 第 4 步：启动内部 provisioner'));
-  const backupRun = install.slice(install.indexOf('### 第 6 步：启动每日定时'), install.indexOf('## 六、公网 HTTPS'));
+  const backupStart = install.indexOf('### 第 6 步：启动每日定时');
+  assert.ok(backupStart > 0);
+  const backupRun = install.slice(backupStart, install.indexOf('\n---', backupStart));
 
   assert.match(dbRun, /-e ERP_ROLE_SCHEMA_VERSION=8/);
   assert.match(backupRun, /-e ERP_ROLE_SCHEMA_VERSION=8/);
@@ -195,9 +197,13 @@ test('current docs state role schema version 8 and retain accurate historical ve
   const handoff = read('AI-AGENT-HANDOFF.md');
   const historicalTest = read('tests/v2.1.30-hardening.test.mjs');
 
-  assert.match(install, /v2\.1\.57：租户独立登录、上下文隔离与数据库角色加固/);
-  assert.match(install, /角色 Schema 版本 7 → 8/);
-  assert.match(install, /v2\.1\.30 历史[^\n]*角色版本 4/);
-  assert.match(handoff, /角色权限版本沿革.*v2\.1\.30 为版本 4.*当前 v2\.1\.57 为版本 8/);
+  // v2.1.58：INSTALL 只写当前版本；历代版本说明原文移入 CHANGELOG.md
+  const changelog = read('CHANGELOG.md');
+  assert.match(install, /数据库角色 schema 版本 8/);
+  assert.doesNotMatch(install, /角色 Schema 版本 7 → 8|ERP_ROLE_SCHEMA_VERSION=7/);
+  assert.match(changelog, /v2\.1\.57：租户独立登录、上下文隔离与数据库角色加固/);
+  assert.match(changelog, /角色 Schema 版本 7 → 8/);
+  assert.match(changelog, /v2\.1\.30 历史[^\n]*角色版本 4/);
+  assert.match(handoff, /角色权限版本沿革.*v2\.1\.30 为版本 4.*当前 v2\.1\.58 为版本 8/);
   assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 8/);
 });

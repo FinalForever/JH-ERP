@@ -2,12 +2,15 @@ import { NextResponse } from 'next/server';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
 import { parseEmailTestConfig, parseNotificationTestChannel, sendTestNotification, type StoredNotificationConfig } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function POST(request: Request) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台超级管理员不能测试账套通知' }, { status: 403 });
-  const body = await request.json().catch(() => null);
+  const jsonBody = await readJsonBody(request);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const channel = parseNotificationTestChannel(body);
   if (!channel) return NextResponse.json({ error: '请指定测试渠道：telegram、webhook 或 email' }, { status: 400 });
   enterTenantSchema(auth.user.tenantSchema);

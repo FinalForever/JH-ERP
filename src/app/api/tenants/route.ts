@@ -8,6 +8,7 @@ import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 import { createTenantBackup } from '@/lib/tenant-backup';
 import { archiveTenantSchema, ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
 import { publicTenantHttpStatus } from '@/lib/tenant-registration-errors';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * 独立平台超级管理员专属：查看所有主账号、控制自主注册开关、手动开通/停用/删除主账号
@@ -56,7 +57,9 @@ export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
 
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const parsed = createTenantSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
@@ -88,7 +91,9 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
 
   await ensurePlatformBootstrap();
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
 
   // 1. 更新平台注册开关与邀请码
   if (body.action === 'platform_settings') {
@@ -167,7 +172,9 @@ export async function DELETE(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const id = String(body.id || req.nextUrl.searchParams.get('id') || '').trim();
   if (!id) {
     return NextResponse.json({ error: '缺少主账号 ID' }, { status: 400 });

@@ -2,11 +2,14 @@ import { NextResponse } from 'next/server';
 import { publicPrisma } from '@/lib/prisma';
 import { requireSuperAdmin } from '@/lib/auth';
 import { parseEmailTestConfig, parseNotificationTestChannel, sendTestNotification, type StoredNotificationConfig } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function POST(request: Request) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
-  const body = await request.json().catch(() => null);
+  const jsonBody = await readJsonBody(request);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const channel = parseNotificationTestChannel(body);
   if (!channel) return NextResponse.json({ error: '请指定测试渠道：telegram、webhook 或 email' }, { status: 400 });
   const row = await publicPrisma.platformSetting.findUnique({ where: { id: 1 } });

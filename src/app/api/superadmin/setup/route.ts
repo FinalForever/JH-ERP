@@ -17,6 +17,7 @@ import {
 } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { isBootstrapContention } from '@/lib/superadmin-bootstrap';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * 独立平台超级管理员一次性首次引导初始化接口：
@@ -75,7 +76,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const parsed = setupSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });

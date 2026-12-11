@@ -8,6 +8,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { customerSoftDeleteBlockReason, validateCustomerPatchBody } from '@/lib/customer-patch';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(
   _req: NextRequest,
@@ -70,7 +71,9 @@ export async function PATCH(
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
   try {
-    const body = await req.json();
+    const jsonBody = await readJsonBody(req);
+    if (!jsonBody.ok) return jsonBody.response;
+    const body = jsonBody.body;
     enterTenantSchema(auth.user.tenantSchema);
     // v2.1.25（N11）：布尔开关等字段做类型校验，错误类型返回 400，不再静默忽略
     const validation = validateCustomerPatchBody(body);

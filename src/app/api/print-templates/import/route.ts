@@ -5,6 +5,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError } from '@/lib/print-template';
+import { readJsonBody } from '@/lib/request-json';
 
 const singleTemplateSchema = z.object({
   name: z.string().trim().min(1, '模板名称不能为空').max(60),
@@ -35,7 +36,9 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const body = await req.json().catch(() => null);
+  const jsonBody = await readJsonBody(req, { allowArray: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   if (!body || typeof body !== 'object') {
     return NextResponse.json({ error: '无效的 JSON 文件内容' }, { status: 400 });

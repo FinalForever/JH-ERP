@@ -10,6 +10,7 @@ import { round2 } from '@/lib/money';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { lockAllocationOrderRows, lockAndValidateAllocations } from '@/lib/payment-allocation';
+import { readJsonBody } from '@/lib/request-json';
 
 interface AccountSplit {
   accountId: string;
@@ -216,7 +217,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
   const { id } = await params;
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateOrderSchema.safeParse(body);
   if (!parsed.success) {
@@ -469,7 +472,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   const { id } = await params;
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json();
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const existingFlow = await prisma.fundFlow.findUnique({ where: { id }, select: { flowType: true } });
   const permissionError = requirePermission(auth.user, existingFlow?.flowType === FundFlowType.SUPPLIER_PAYMENT ? 'finance.pay' : 'finance.collect');

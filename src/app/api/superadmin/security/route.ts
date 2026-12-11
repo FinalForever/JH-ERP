@@ -5,6 +5,7 @@ import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { generateTotpSetup, getClientIp, requireSuperAdmin, verifyTotpCode } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * 独立平台超级管理员自身安全中心：
@@ -72,7 +73,9 @@ export async function PATCH(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const currentPassword = String(body.currentPassword || '');
   const newPassword = String(body.newPassword || '');
   const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -138,7 +141,9 @@ export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const action = String(body.action || '');
   const secret = String(body.secret || '');
   const code = String(body.code || '').trim();

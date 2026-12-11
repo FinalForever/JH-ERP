@@ -91,7 +91,7 @@ export async function proxy(request: NextRequest) {
     if (Number.isInteger(declaredLength) && declaredLength > 0 && declaredLength <= 4096) {
       const body = await request.clone().text();
       validBackupAlertSignature = await verifyBackupAlertSignature({
-        secret: process.env.BACKUP_ALERT_SECRET || '',
+        secret: /CHANGE_ME|REPLACE_WITH/i.test(process.env.BACKUP_ALERT_SECRET || '') ? '' : (process.env.BACKUP_ALERT_SECRET || ''),
         timestamp: request.headers.get('x-jh-backup-timestamp'),
         nonce: request.headers.get('x-jh-backup-nonce'),
         signature: request.headers.get('x-jh-backup-signature'),

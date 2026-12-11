@@ -641,10 +641,14 @@ export async function dispatchTenantNotification(schema: string, event: TenantNo
   }
 }
 
-export async function dispatchPlatformNotification(event: PlatformNotificationEventKey, values: Record<string, unknown>): Promise<{ sent: number; skipped: boolean }> {
+export type NotificationDispatchResult =
+  | { sent: number; skipped: false }
+  | { sent: 0; skipped: true; skipReason: 'missing_config' | 'unsupported_event' | 'event_disabled' | 'no_channels' };
+
+export async function dispatchPlatformNotification(event: PlatformNotificationEventKey, values: Record<string, unknown>): Promise<NotificationDispatchResult> {
   try {
     const row = await publicPrisma.platformSetting.findUnique({ where: { id: 1 } });
-    if (!row) return { sent: 0, skipped: true };
+    if (!row) return { sent: 0, skipped: true, skipReason: 'missing_config' };
     return await dispatchFromConfig(row as unknown as StoredNotificationConfig, event, values, 'platform');
   } catch (error) {
     console.warn(`[ERP][NOTIFICATION] platform event=${event} failed (${error instanceof Error ? error.name : 'error'})`);
@@ -652,10 +656,13 @@ export async function dispatchPlatformNotification(event: PlatformNotificationEv
   }
 }
 
-async function dispatchFromConfig(config: StoredNotificationConfig, event: NotificationEventKey, values: Record<string, unknown>, scope: NotificationScope): Promise<{ sent: number; skipped: boolean }> {
+async function dispatchFromConfig(config: StoredNotificationConfig, event: NotificationEventKey, values: Record<string, unknown>, scope: NotificationScope): Promise<NotificationDispatchResult> {
   const option = normalizeNotificationEventsForScope(config.notificationEvents, scope)[event];
-  if (!option) return { sent: 0, skipped: true };
-  if (!option.enabled || (!config.notificationTelegramEnabled && !config.notificationWebhookEnabled && !config.notificationEmailEnabled)) return { sent: 0, skipped: true };
+  if (!option) return { sent: 0, skipped: true, skipReason: 'unsupported_event' };
+  if (!option.enabled) return { sent: 0, skipped: true, skipReason: 'event_disabled' };
+  if (!config.notificationTelegramEnabled && !config.notificationWebhookEnabled && !config.notificationEmailEnabled) {
+    return { sent: 0, skipped: true, skipReason: 'no_channels' };
+  }
   const message = formatMessage(option.template, values);
   const result = await sendNotification(config, message, { event, label: EVENT_LABELS[event], severity: option.severity, values });
   if (result.errors.length) console.warn(`[ERP][NOTIFICATION] event=${event}; ${result.errors.join('; ')}`);

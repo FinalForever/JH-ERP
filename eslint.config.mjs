@@ -18,6 +18,20 @@ const config = [
     },
   },
   {
+    // v2.1.58：API 请求体统一用 readJsonBody（src/lib/request-json.ts）解析；裸 req.json() 遇到畸形 JSON / null 会落入 500。
+    files: ['src/app/api/**/*.ts', 'src/lib/**/*.ts'],
+    ignores: ['src/lib/request-json.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.type='MemberExpression'][callee.property.name='json'][callee.object.type='Identifier'][callee.object.name=/^(req|request)$/]",
+          message: '不要直接调用 req.json()：请使用 readJsonBody(req)（src/lib/request-json.ts），畸形 JSON / 非对象正文返回 400。',
+        },
+      ],
+    },
+  },
+  {
     ignores: ['.next/**', 'src/generated/**', 'node_modules/**', 'desktop/**', 'public/sw.js', 'next-env.d.ts'],
   },
 ];

@@ -7,6 +7,7 @@ import { getClientIp, getJwtSecret } from '@/lib/auth';
 import { resolveDeviceName } from '@/lib/device-sessions';
 import { writeAuditLog } from '@/lib/audit';
 import { verifyDeviceRecoveryToken } from '@/lib/device-recovery-token';
+import { readJsonBody } from '@/lib/request-json';
 
 export const runtime = 'nodejs';
 
@@ -55,7 +56,9 @@ export async function POST(req: NextRequest) {
     return limited;
   }
 
-  const parsed = requestSchema.safeParse(await req.json().catch(() => null));
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const parsed = requestSchema.safeParse(jsonBody.body);
   if (!parsed.success) return jsonNoStore({ error: '设备恢复请求无效' }, 400);
 
   try {

@@ -75,5 +75,7 @@ test('notification APIs and dispatchers explicitly enforce the corresponding sco
   assert.match(platformRoute, /parseNotificationConfigPatch\([\s\S]*?, 'platform'\)/);
   assert.match(platformRoute, /serializeNotificationConfig\([\s\S]*?, 'platform'\)/);
   assert.match(notifications, /normalizeNotificationEventsForScope\(config\.notificationEvents, scope\)/);
-  assert.match(notifications, /if \(!option\) return \{ sent: 0, skipped: true \}/);
+  assert.match(notifications, /if \(!option\) return \{ sent: 0, skipped: true, skipReason: 'unsupported_event' \}/);
+  assert.match(notifications, /skipReason: 'event_disabled'/);
+  assert.match(notifications, /skipReason: 'no_channels'/);
 });

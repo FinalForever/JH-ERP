@@ -32,7 +32,8 @@ test('v1.52 邀请码次数扣减是单条带条件的 UPDATE（并发不超用�
   assert.match(route, /releaseInviteCode/);
   assert.match(route, /requireInviteCode: Boolean\(setting\.requireInviteCode\)/);
   // 只有不存在的邀请码计入猜测防护
-  assert.match(route, /if \(consumed\.unknownCode\) await recordInviteFailure\(ip\)/);
+  // v2.1.58：计数繁忙时返回 503（见 v2.1.58-login-attempt-retry 测试）
+  assert.match(route, /if \(consumed\.unknownCode\) \{\s*try \{\s*await recordInviteFailure\(ip\);/);
 });
 
 test('v1.52 删除账套、恢复/删除备份必须二次验证超管密码与 2FA', () => {

@@ -4,6 +4,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { parseNotificationConfigPatch, serializeNotificationConfig, validateWebhookDns, type StoredNotificationConfig } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 export async function GET() {
   const auth = await requireAdmin();
@@ -19,7 +20,9 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
   if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台超级管理员不能访问账套通知配置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
-  const body = await req.json().catch(() => null);
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const current = await prisma.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
   const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'tenant');
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });

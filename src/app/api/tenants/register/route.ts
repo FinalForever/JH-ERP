@@ -7,6 +7,8 @@ import { checkInviteLockout, consumeInviteCode, maskInviteCode, recordInviteFail
 import { ensurePlatformBootstrap, provisionTenantAccount, publicTenantErrorMessage } from '@/lib/tenant';
 import { publicTenantHttpStatus } from '@/lib/tenant-registration-errors';
 import { publicPrisma } from '@/lib/prisma';
+import { readJsonBody } from '@/lib/request-json';
+import { isLoginAttemptBusyError, loginAttemptBusyResponse } from '@/lib/login-attempts';
 
 /**
  * 公开接口：查询当前是否允许自主注册新主账号（由超级管理员随时开启或关闭）
@@ -47,7 +49,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const parsed = registerSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '注册信息有误' }, { status: 400 });
@@ -65,7 +69,14 @@ export async function POST(req: NextRequest) {
     const consumed = await consumeInviteCode(parsed.data.inviteCode || '');
     if (!consumed.ok) {
       // 只有「不存在的邀请码」计入猜测防护；过期/用完/停用说明对方拿到的是真码，不锁人
-      if (consumed.unknownCode) await recordInviteFailure(ip);
+      if (consumed.unknownCode) {
+        try {
+          await recordInviteFailure(ip);
+        } catch (error) {
+          if (isLoginAttemptBusyError(error)) return loginAttemptBusyResponse();
+          throw error;
+        }
+      }
       return NextResponse.json({ error: consumed.error }, { status: 403 });
     }
     inviteId = consumed.id;

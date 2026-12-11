@@ -26,6 +26,8 @@ import { dispatchPlatformNotification, dispatchTenantNotification } from '@/lib/
 import { lookupIpLocation } from '@/lib/ip-location';
 import { isTrustedMobileRequest } from '@/lib/mobile-client';
 import { signDeviceRecoveryToken } from '@/lib/device-recovery-token';
+import { readJsonBody } from '@/lib/request-json';
+import { isLoginAttemptBusyError, loginAttemptBusyResponse } from '@/lib/login-attempts';
 
 export const runtime = 'nodejs';
 const loginSchema = z.object({
@@ -75,7 +77,9 @@ export async function POST(req: NextRequest) {
   if (limited) return limited;
   try {
     // v2.1.55：空正文 / 非 JSON（如经反代转发的无 Content-Length POST）按请求格式错误 400 处理，不再落入 500
-    const body: unknown = await req.json().catch(() => null);
+    const jsonBody = await readJsonBody(req, { errorMessage: '请求格式错误' });
+    if (!jsonBody.ok) return jsonBody.response;
+    const body: unknown = jsonBody.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
     }
@@ -375,6 +379,8 @@ export async function POST(req: NextRequest) {
     await setSessionCookie(res, token);
     return res;
   } catch (err) {
+    // v2.1.58：失败计数事务繁忙 → 503 + Retry-After
+    if (isLoginAttemptBusyError(err)) return loginAttemptBusyResponse();
     console.error('Login error:', err);
     return NextResponse.json({ error: '登录服务异常，请稍后重试' }, { status: 500 });
   }

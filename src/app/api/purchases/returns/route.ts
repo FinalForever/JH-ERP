@@ -12,6 +12,7 @@ import { hashPurchaseReturnIntent, isValidIdempotencyKey } from '@/lib/purchase-
 import { safeErrorMessage } from '@/lib/api-error';
 import { serializeForRole } from '@/lib/security';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { readJsonBody } from '@/lib/request-json';
 
 const schema = z.object({
   sourcePurchaseOrderId: z.string().min(1),
@@ -128,7 +129,9 @@ export async function POST(req: NextRequest) {
   if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const parsed = schema.safeParse(await req.json());
+  const jsonBody = await readJsonBody(req);
+  if (!jsonBody.ok) return jsonBody.response;
+  const parsed = schema.safeParse(jsonBody.body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '退货参数错误' }, { status: 400 });
   const data = parsed.data;
   const idempotencyKey = req.headers.get('idempotency-key')?.trim() || '';

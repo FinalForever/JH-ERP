@@ -14,6 +14,7 @@ import {
   restoreTenantBackup,
   rotateAutoBackups,
 } from '@/lib/tenant-backup';
+import { readJsonBody } from '@/lib/request-json';
 
 /**
  * v1.52：账套定时全量备份管理（仅平台超级管理员；账套管理员无任何入口）。
@@ -98,7 +99,9 @@ export async function GET() {
 export async function PATCH(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const tenant = await publicPrisma.tenant.findUnique({ where: { id: String(body.tenantId || '') } });
   if (!tenant) return NextResponse.json({ error: '账套不存在' }, { status: 404 });
   const intervalHours = Math.round(Number(body.intervalHours));
@@ -132,7 +135,9 @@ export async function PATCH(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
-  const body = await req.json().catch(() => ({}));
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const body = jsonBody.body;
   const action = String(body.action || '');
   const ip = getClientIp(req);
 

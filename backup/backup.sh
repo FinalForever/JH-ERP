@@ -24,6 +24,7 @@ send_backup_alert_body() {
   local body="$1"
   local secret="${BACKUP_ALERT_SECRET:-}"
   [ "${#secret}" -ge 32 ] || return 1
+  case "$secret" in *CHANGE_ME*|*change_me*|*REPLACE_WITH*|*replace_with*) return 1 ;; esac
   command -v curl >/dev/null 2>&1 || return 1
   local ts nonce signature
   ts=$(date +%s)
@@ -87,6 +88,12 @@ if [ -z "${BACKUP_ENCRYPTION_KEY:-}" ]; then
   echo '[Backup][ERROR] 未设置备份加密密钥；任务失败。' >&2
   report_failure 1
 fi
+# v2.1.58：不用公开已知的示例口令加密备份（恢复旧备份不受此限制）。
+case "$BACKUP_ENCRYPTION_KEY" in
+  *CHANGE_ME*|*change_me*|*REPLACE_WITH*|*replace_with*)
+    echo '[Backup][ERROR] BACKUP_ENCRYPTION_KEY 仍是 .env.example 中的占位值；请生成随机值后再备份。任务失败。' >&2
+    report_failure 1 ;;
+esac
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 check_backup_disk_space

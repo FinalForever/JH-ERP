@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.57）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.58）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
-> **当前版本概览（v2.1.57）**：服务端/Windows 为 `2.1.57`；Android/iOS App 独立版本为 `2.1.53`，本次 Release 构建号为 `2`（Android `versionCode=2015302`、iOS `CFBundleVersion=2`）。仓库源码默认构建号仍为 Android `2015301`、iOS `1`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。本次 iOS IPA 未签名，不能直接安装；当前 Release 与验收信息见文末 v2.1.57 记录。
+> **当前版本概览（v2.1.58）**：服务端/Windows 为 `2.1.58`；Android/iOS App 独立版本为 `2.1.53`（本版无 App 功能变化、不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`（v2.1.57 Release 曾用构建号 `2`）；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。v2.1.58 的修复与红线见文末 v2.1.58 记录；部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
 
 ## 1. 项目定位与永久红线
 
@@ -264,12 +264,12 @@
 
 3. **新增敏感隐私字段时**：若该字段不需要模糊检索或 `SUM` 聚合，可直接加入 `src/lib/crypto-field.ts` 的 `ENCRYPTED_MODEL_FIELDS` 白名单，即可自动获得透明 AES-256-GCM 加密保护。
 
-### PostgreSQL runtime/migrator 角色隔离（历次设计记录；当前基线见 v2.1.57）
+### PostgreSQL runtime/migrator 角色隔离（历次设计记录；当前基线见 v2.1.57/v2.1.58）
 
 * **历史（v2.1.24–2.1.27）**：曾使用 `db-roles` 与 `database/init/10-application-roles.sh`；该操作已不适用于当前版，脚本已删除。当前源码使用角色版本 8：每个登记租户使用数据库作用域独立 LOGIN 角色，应用直接以该角色认证；共享 runtime 不是租户角色成员，不能 `SET ROLE`，也没有租户 schema 直接权限。`database/db-entrypoint.sh` 等待 PostgreSQL TCP ready 后对照 `jh_erp_meta.role_schema_metadata` 与 `ERP_ROLE_SCHEMA_VERSION=8`；marker 仅在版本匹配时快速通过，否则事务性重做 grants+metadata，成功后写 marker。角色授权撤销所有涉及 runtime/migrator 的成员关系，对象只接受当前 bootstrap 或 migrator 所有；未知 owner fail-closed，当前配置不再支持 `LEGACY_DATABASE_USER`，也不保留 v7 跨数据库成员关系。DB healthcheck 核验 metadata，app entrypoint 与 `/api/health` 核对代码内期望版本；错配时阻止 app 启动/报告 unhealthy。全量 restore 默认恢复后重授权；`RESTORE_GRANTS_ONLY=1` 只为 `PGDATABASE` 授权，不读备份、不执行 restore。backup 容器需只读挂载 database 目录及角色/version 环境变量。
 * 迁移脚本连接 `POSTGRES_DB` 并核对实际数据库名；活动租户 schema 必须与 `public.tenants` 登记清单完全对应且符合 `jh_t_*` 格式。业务访问只授予 `public` 与登记租户；`jh_d_*` 归档 schema 作为受限清理范围纳入 owner/ACL 收敛，确保 runtime、PUBLIC 与租户角色均无访问权。角色/权限 SQL 通过 psql 单事务执行，失败会回滚该事务并阻止 app 启动。`public` schema 与数据库本身的 owner 不在迁移目标内。
 * migrator 凭据只在 provisioner（及 db/backup）中，供 schema 变更、启动 `db push`、租户创建/归档使用，常驻 app 不持有；通用 SQL 客户端回调不导出。升级前仍须先备份：角色初始化 SQL 事务回滚不等于应用随后独立执行的 Prisma schema sync 可整体回滚；若后者失败，应停止开放流量并从经验证的数据库备份恢复或按差异人工修复，不要盲目强制同步或删除 schema。
-* **历史首启认证日志说明（v2.1.36/schema 6）**：当时 Compose 的 db healthcheck 会确认角色/schema 元数据版本 6 后才允许 provisioner 启动；纯 Docker 安装也轮询版本 6。该旧版本号不适用于当前部署；当前 role schema 为 8。若复查旧部署日志时遇到 `FATAL: password authentication failed for user "erp_migrator"`，按当时的版本和启动顺序判断；当前安装/升级操作见 `INSTALL.md` 的 v2.1.57/schema 8 部分。PostgreSQL 默认 `log_connections=off`，因此首启日志没有成功认证行属正常。
+* **历史首启认证日志说明（v2.1.36/schema 6）**：当时 Compose 的 db healthcheck 会确认角色/schema 元数据版本 6 后才允许 provisioner 启动；纯 Docker 安装也轮询版本 6。该旧版本号不适用于当前部署；当前 role schema 为 8。若复查旧部署日志时遇到 `FATAL: password authentication failed for user "erp_migrator"`，按当时的版本和启动顺序判断；当前安装/升级操作见 `INSTALL.md`（v2.1.58，schema 8）。PostgreSQL 默认 `log_connections=off`，因此首启日志没有成功认证行属正常。
 
 ### v2.1.25 变更记录（安全修复 N1–N11、部署修正、真机验收）
 
@@ -1495,7 +1495,7 @@
 * **provisioner 安全模型**：内部令牌由 `JWT_SECRET` 派生，app 也能算出，因此**按“app 被攻陷 = 攻击者可调用全部接口”设计**。接口只有：新建（每小时限速 `PROVISIONER_MAX_CREATES_PER_HOUR`，默认 20）、回滚（只删除本进程 30 分钟内创建、未登记、且在 `jh_erp_prov.provisioned_schemas` 记账、没有任何数据库对象的空 schema，否则 409）、归档（只接受 `public.tenants` 已登记的非主账套；改名 `jh_d_<原名>_<epoch>`、收回 runtime 权限、把租户行快照写入 `jh_erp_prov.archived_schemas`）。**没有归档永久删除 API**；HTTP 回滚只能物理删除本进程刚创建、未登记且空无对象的 schema。唯一后台任务把本服务创建、超过 1 小时仍未登记的 schema 归档（不删除）。客户端/代理超时不证明建账已经回滚，可能存在已建且由 `provisioned_schemas` 记账、但尚未写入 `public.tenants` 的 schema；应先检查租户登记、provisioner 台账和容器日志后再决定是否重试。非空 schema 不物理删除，超时遗留超过一小时仍未登记时由后台 sweep 归档并保留数据。
 * **abandoned sweep 阈值安全**：生产维持默认 1 小时等待值；若设置 `PROVISIONER_ABANDONED_AFTER_MS`，必须大于最长合法账套建账耗时，否则慢建账可能在登记前被归档。
 * **物理删除/恢复**：只能由维护人员在 provisioner 容器终端执行 `node scripts/archive-maint.mjs list | restore <归档名> | purge <归档名> --confirm <归档名>`；只处理 `archived_schemas` 登记过的对象。
-* **角色权限版本沿革**：v2.1.30 为版本 4、v2.1.33 为 5、v2.1.35 为 6、v2.1.55 为 7；当前 v2.1.57 为版本 8，租户 LOGIN 角色名称与派生口令均限定到当前数据库。历史版本先对 public/jh_t_/jh_d_ 的 schema、表、序列收敛 runtime 与 PUBLIC 权限，并收回 migrator 默认权限；当前版本继续对租户 schema 使用独立 LOGIN 身份，同时保留既有 `jh_erp_prov` 隔离与归档维护机制。
+* **角色权限版本沿革**：v2.1.30 为版本 4、v2.1.33 为 5、v2.1.35 为 6、v2.1.55 为 7；v2.1.56/2.1.57 起为版本 8，当前 v2.1.58 为版本 8（未变），租户 LOGIN 角色名称与派生口令均限定到当前数据库。历史版本先对 public/jh_t_/jh_d_ 的 schema、表、序列收敛 runtime 与 PUBLIC 权限，并收回 migrator 默认权限；当前版本继续对租户 schema 使用独立 LOGIN 身份，同时保留既有 `jh_erp_prov` 隔离与归档维护机制。
 * **其他**：枚举查询参数白名单（`src/lib/query-enum.ts`，非法值 400）；移动 App 保持 2.1.28，`MOBILE_APP_MIN_VERSION = '2.1.28'`。
 * **残余风险**：runtime 仍可逐行增删改业务数据（业务需要），app 被攻陷时只能靠加密备份与异地备份兜底；runtime 可写 `public.tenants`，插入指向不存在 schema 的登记行会让下次角色迁移拒绝执行（可用性问题，不丢数据）；backup 容器仍持有 bootstrap 超级用户口令（不对外）；npm audit 报 exceljs 间接依赖 unzipper/glob，项目只用内存 `xlsx.load`，不可触发。
 
@@ -1662,7 +1662,7 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 - 测试脚本经验：`DATABASE_URL` 由 `docker-entrypoint.sh` 在容器内拼出，`docker exec` 环境里没有；账套表里客户名等字段是 `enc:v1:` 密文，校验数据要走 API；secprobe 的暴力破解项会把测试 IP 锁 15 分钟，须放在需要登录的专项之后。
 - **ARM64 复测（2026-12-10，合成数据，测试机 jh-erp-t2155* 资源，测后已清理）**：TS 单测 619 项 617 通过、2 项可选跳过；Node 84/84；移动 107/107；lint 0 错误 2 条既有警告；typecheck 通过；`npm audit`（含/不含 dev）0。new55 47/47（数据库层隔离 15 类、超管 2FA 8 项、XLSX 9 项、Chromium 沙箱 1 项）；proxy55（真实 nginx 反代）10/10；restore55（同集群恢复、在线库成员关系）10/10；new54 30/30；功能冒烟 114 项 112 通过（2 项为旧脚本未适配二次验证设计）；secprobe 18/18；sec2 9/10（回收区一项的「数据仍在」用明文匹配了加密字段，脚本问题；归档、原名消失、运行账号被拒均通过）；sec3 9/10（限速项因测试把上限调到 60，脚本问题）；Compose 2.1.54→2.1.55 升级无手动步骤、数据快照 96 表逐表一致、自动建 2 个账套角色；纯 Docker 按 INSTALL 部署通过，db 以版本 6 重建时 app 拒绝启动、以 7 重建后恢复；PostgreSQL 18.7 角色集成测试通过。
 
-## v2.1.57 当前状态与发布记录（2026-12-11）
+## v2.1.57 发布记录（2026-12-11；历史，当前见 v2.1.58）
 
 - **服务端与角色版本**：服务端/Windows 为 `2.1.57`；`src/lib/role-schema-version.json` 的期望角色 schema 版本为 `8`。Compose 固定值和纯 Docker 部署设置应与该版本一致；不要沿用 v2.1.55 的 schema 7 指引。
 - **租户数据库身份**：每个非 `public` 租户使用按数据库名与 schema 区分的 PostgreSQL `LOGIN` 角色；该角色仅有对应 schema 的 USAGE、表 DML 与序列 USAGE/SELECT 权限，不可创建 schema。共享 runtime 身份既不是租户角色成员，也没有租户 schema 的直接 ACL。`ERP_TENANT_LOGIN_SECRET` 用于派生租户角色口令；这一设计收紧数据库身份与错误路由边界，但不能防御应用进程被完全攻陷（应用进程本身需要派生密钥）。
@@ -1671,3 +1671,22 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 - **移动 App 版本独立**：Android/iOS 的 App 版本仍为 `2.1.53`，最低兼容版本 `2.1.38`；v2.1.57 Release 构建号为 Android `versionCode=2015302`、iOS `CFBundleVersion=2`。仓库默认构建号仍是 Android `2015301` / iOS `1`。移动原生功能代码没有变化；iOS IPA 未签名，不能直接安装，也不是 TestFlight/App Store 发布。
 - **既有 Release**：仓库 `FinalForever/ERP` 的唯一 `v2.1.57` Release/tag 指向 `1e42cb13286c5bd262cdced97f7ca303cec1b4f8`。先前同步源码时只替换了源码 ZIP 和 `SHA256SUMS-v2.1.57.txt`；本次文档校正不重发 Release、不移动 tag，也不改动发行附件。完整附件与说明见 [GitHub Release v2.1.57](https://github.com/FinalForever/ERP/releases/tag/v2.1.57)。
 - **已记录验收**：TypeScript 单测 626 项通过、2 项条件跳过，Node 单测 86/86，类型检查与 Next.js 生产构建通过，lint 0 错误及 2 条既有警告；隔离 VPS 验收为租户隔离 smoke 18/18、负向令牌 HTTP 8/8、超管及备份恢复 E2E 64/64。Windows、Android、iOS 发布 workflow 均成功；Android 为固定签名侧载包，iOS 为未签名 IPA。
+
+## v2.1.58 修复记录（2026-12-11；当前版本，role schema 8 未变）
+
+修复 v2.1.57 测试报告的 8 个问题，另修本轮测试新发现的 1 个问题；Compose/.env 按用户附件格式改写；INSTALL.md 按全新安装重写（历史移入 CHANGELOG.md）。
+
+- **(1) 运行镜像脚本完整性（P0）**：Dockerfile 复制 `scripts/backfill-login-attempt-window-start.mjs`、`scripts/migrate-print-templates.mjs` 及其相对 import（`src/lib/print-template-layout.mjs`），并纳入 `chmod 644`。`tests/v2.1.58-runtime-image-files.test.mjs` 解析 `docker-entrypoint.sh` 执行的每个脚本及其相对 import，断言 Dockerfile 都已复制。红线：entrypoint 新引用脚本时必须同步 Dockerfile。
+- **(2) 文档**：INSTALL.md 只写 v2.1.58 全新安装（NAS Compose 图形界面优先、全部密钥一览与生成/更换后果、纯 Docker 第七节）；升级要点写明需新增 `ERP_TENANT_LOGIN_SECRET`。历代 INSTALL 原文在 CHANGELOG.md。
+- **(3) 旧格式打印模板**：provisioner 启动执行 `scripts/migrate-print-templates.mjs`，对所有账套（含 public）一次性补齐表格行高/固定行高/近似页高（布局推导在 `src/lib/print-template-layout.mjs`，与 `print-template.ts` 共用），`updated_at` 不变、幂等；无法转换的原样保留并记日志。列表接口跳过无效模板并返回 `invalidCount`，单条读取 422；写入路径仍只接受当前结构（旧格式 400）。
+- **(4) 版本号**：服务端/Windows 2.1.58；mobile 还原为 2.1.53 / versionCode 2015301 / iOS MARKETING_VERSION 2.1.53；最低兼容 App 2.1.38。
+- **(5) JSON 请求体**：所有 API 用 `readJsonBody()`（解析失败、null、非对象 → 400；仅原本允许空正文的接口允许空正文）。ESLint `no-restricted-syntax` 与单测禁止裸 `req.json()`。
+- **(6) 登录失败计数事务**：`login-attempts.ts` 设 `maxWait` 10s / `timeout` 15s，对 P2028/P2034/序列化失败/死锁有限重试，仍忙返回 503 + Retry-After，所有调用点不再 500。
+- **(7) 归档 schema ACL**：角色 SQL 对 `pg_proc`/`pg_type` 也收回账套角色在非本账套 schema 上的残留授权。表/视图的**行类型**故意不处理：PostgreSQL 不把默认权限用于行类型（`typacl` 恒为 NULL = PUBLIC USAGE），且行类型 USAGE 读不到数据（读表仍需表权限，归档 schema 对 PUBLIC/runtime/账套角色无 USAGE）。用户自带 `tests/postgres18-roles.integration.sh` 已相应修正（另修 `acldefault((CASE…)::"char", …)` 的 PG18 语法），PG 18.7 实测通过。
+- **(8) 孤儿账套角色**：`jh_erp_meta.disable_orphan_tenant_roles()` 只看 `pg_database`，把所属数据库已不存在的 v8 账套角色设为 NOLOGIN + PASSWORD NULL，不碰任何现存库的角色；在角色 SQL、每次 provisioner 启动（`sync-tenant-columns.mjs`）及 `archive-maint.mjs orphan-roles` 执行。彻底 DROP 见 INSTALL 第六节。
+- **(9，本轮新发现)** `/api/internal/backup-alert`：空/缺 Content-Length → 400，>4KB → 413，均先于配置检查；仅 `BACKUP_ALERT_SECRET` 未配置/占位时 503（原先都是 503）。
+- **Compose / .env**：按用户附件的分组与注释改写，变量与示例值和附件一致；Compose 在附件基础上为 20 处非密钥变量引用加默认值（留空会导致启动失败的项），并把 `POSTGRES_PASSWORD`（db、backup）与 `BACKUP_ENCRYPTION_KEY` 改为 `:?` 必填。
+- **占位值拒绝**：db 入口与 `apply-application-roles.sh` 遇到 `CHANGE_ME`/`REPLACE_WITH` 的数据库口令立即退出（rc=2，不初始化库）；`backup.sh` 拒绝用占位 `BACKUP_ENCRYPTION_KEY` 备份（恢复不受限）；占位或 <32 字符的 `BACKUP_ALERT_SECRET` 视为未配置。均不输出变量值。
+- **升级要求（未实测，审查结论）**：旧 `.env` 需新增 `ERP_TENANT_LOGIN_SECRET`（64 位 hex）；`POSTGRES_PASSWORD`、`BACKUP_ENCRYPTION_KEY` 现为必填且不能是占位值；已初始化的库改 `POSTGRES_PASSWORD` 须先 `ALTER ROLE` 再改 `.env`。
+- **测试经验**：provisioner 每次启动对所有账套执行 `ensure_tenant_role`，口令不变但 SCRAM 盐会变，比较角色快照时不要比 `rolpassword`；口令验证必须经 Docker 网络（容器内 127.0.0.1 为 trust）；`proxy.ts` 有进程内按 IP 的认证限流，清数据库计数表不会重置它；restore.sh 要求 `restore-uploads` 为空目录。
+- **验证（2026-12-11，ARM64，合成数据，jh-erp-t2158* 资源，测后已清理）**：TS 单测 643 项 641 通过、2 可选跳过；Node 108/108；移动 107/107；lint 0 错误 2 既有警告；typecheck 通过；audit 0/0；PG18 角色集成测试退出码 0；全新 Compose 一次 `up -d --build` 成功（provisioner 重启 0）；fix58（8 项修复专项）25/25；new54 30/30；new57 回归 64/64；proxy55 10/10；secprobe 18/18；sec3 10/10；sec2 9/10 与 func 112/114（均为已知脚本问题）；畸形 JSON 79 接口 × 6 类 474 请求 5xx=0；备份降权与定时备份通过；restore58（同集群恢复 + 孤儿角色）18/18；rotate58（密钥轮换 + 整库恢复）6/6；纯 Docker 部署与隔离/版本拒绝通过。升级测试按用户要求未做。
