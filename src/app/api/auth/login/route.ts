@@ -8,11 +8,13 @@ import { ensurePlatformBootstrap, findTenantByAccount } from '@/lib/tenant';
 import {
   checkLoginLockout,
   clearLoginFailures,
+  browserDeviceSessionCookieName,
   createPlatformAdminSession,
   getClientIp,
   getJwtSecret,
   recordLoginFailure,
   loginLockedMessage,
+  setBrowserDeviceSessionCookie,
   setElevatedCookie,
   setSessionCookie,
   signElevatedToken,
@@ -311,9 +313,12 @@ export async function POST(req: NextRequest) {
     await clearLoginFailures(ip, lockKey);
 
     // 4. 原子校验设备上限并登记本设备，再签发绑定设备会话的 HttpOnly Cookie。
+    const isMobileAppLogin = isTrustedMobileRequest(req.headers);
+    const browserDeviceCookieName = browserDeviceSessionCookieName(tenant.schemaName, user.id);
+    const browserDeviceSessionId = isMobileAppLogin ? null : req.cookies.get(browserDeviceCookieName)?.value;
     let deviceSession;
     try {
-      deviceSession = await createTenantDeviceSession(tenant.schemaName, user.id, req);
+      deviceSession = await createTenantDeviceSession(tenant.schemaName, user.id, req, browserDeviceSessionId);
     } catch (err) {
       if (err instanceof DeviceLimitError) {
         await writeAuditLog({ userId: user.id, username: user.username, action: 'LOGIN_DEVICE_LIMIT_REACHED', entityType: 'DeviceSession', ipAddress: ip, summary: `${err.message}；新设备登录被拒绝` });
@@ -366,7 +371,7 @@ export async function POST(req: NextRequest) {
     });
 
     const res = NextResponse.json({
-      ...(isTrustedMobileRequest(req.headers) ? { mobileToken: token } : {}),
+      ...(isMobileAppLogin ? { mobileToken: token } : {}),
       user: {
         id: user.id,
         username: user.username,
@@ -377,6 +382,9 @@ export async function POST(req: NextRequest) {
       },
     });
     await setSessionCookie(res, token);
+    if (!isMobileAppLogin) {
+      await setBrowserDeviceSessionCookie(res, tenant.schemaName, user.id, deviceSession.id);
+    }
     return res;
   } catch (err) {
     // v2.1.58：失败计数事务繁忙 → 503 + Retry-After

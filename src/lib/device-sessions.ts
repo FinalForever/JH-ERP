@@ -51,18 +51,32 @@ export class DeviceLimitError extends Error {
     this.name = 'DeviceLimitError';
   }
 }
+export function isValidDeviceSessionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
 
 /** 在每个 tenant schema 内用事务 advisory lock 串行化不同 app worker 的登录计数和会话插入。 */
-export async function createTenantDeviceSession(schema: string, userId: string, req: NextRequest) {
+export async function createTenantDeviceSession(schema: string, userId: string, req: NextRequest, browserDeviceSessionId?: string | null) {
   const db = getPrismaForSchema(schema);
   const now = new Date();
   const userAgent = (req.headers.get('user-agent') || '未知设备').slice(0, 512);
   const ipAddress = req.headers.get(INTERNAL_CLIENT_IP_HEADER)?.trim() || 'untrusted-peer';
   const deviceType = classifyDevice(userAgent);
   const id = randomUUID();
+  const reusableId = isValidDeviceSessionId(browserDeviceSessionId) ? browserDeviceSessionId : null;
   const lockKey = `jh-erp:device-session-limit:${schema}`;
   return db.$transaction(async (tx) => {
     await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockKey})) IS NULL AS locked`;
+    if (reusableId) {
+      const reused = await tx.deviceSession.updateMany({
+        where: { id: reusableId, userId, deviceType, revokedAt: null },
+        data: {
+          deviceName: describeDevice(userAgent), userAgent, ipAddress, lastSeenAt: now,
+          expiresAt: new Date(now.getTime() + 12 * 60 * 60 * 1000),
+        },
+      });
+      if (reused.count === 1) return { id: reusableId, deviceType, deviceName: describeDevice(userAgent) };
+    }
     const settings = await tx.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
     const limit = deviceType === 'PC' ? settings.maxPcDevices : settings.maxMobileDevices;
     const current = await tx.deviceSession.count({ where: { deviceType, revokedAt: null, expiresAt: { gt: now } } });
