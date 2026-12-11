@@ -1269,8 +1269,8 @@ export function PrintTemplateEditor({
                 // 动态表格只预览 1 行示例（v2.1.16 去掉多余空白行），与 editorTableHeightMm / 打印 1 行单据一致
                 const previewRows = isTableRowsFixed(el) ? Math.min(8, Math.max(1, el.fixedRows || 6)) : EDITOR_DYNAMIC_PREVIEW_ROWS;
                 const dynamicTable = el.type === 'table' && !isTableRowsFixed(el);
-                const tableRowsMm = tableRowHeightsMm(el);
-                const rowHpx = mmToPx(tableRowsMm.body);
+                const tableRowsMm = el.type === 'table' ? tableRowHeightsMm(el) : null;
+                const rowHpx = tableRowsMm ? mmToPx(tableRowsMm.body) : 0;
 
                 return (
                   <CspStyled as="div"
@@ -1364,7 +1364,7 @@ export function PrintTemplateEditor({
                     {el.type === 'line_v' && <div className="h-full border-l border-slate-900 ml-1" />}
 
                     {/* 商品明细表：干净渲染，点击表头选中列，拖动表头竖线改列宽（不再遮挡上方客户行！） */}
-                    {el.type === 'table' && (
+                    {el.type === 'table' && tableRowsMm && (
                       <CspStyled as="div"
                         className="w-full"
                         cssStyle={{
