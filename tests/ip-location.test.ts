@@ -117,7 +117,7 @@ test('login notifications query only the server-resolved client IP and no reques
 });
 
 test('Compose mounts the administrator-managed GeoIP directory read-only and release tooling excludes it', () => {
-  const compose = readFileSync('docker-compose.yml', 'utf8');
+  const compose = readFileSync('docker-compose.yaml', 'utf8');
   const ignore = readFileSync('.gitignore', 'utf8');
   const dockerIgnore = readFileSync('.dockerignore', 'utf8');
   const packager = readFileSync('scripts/package-release.py', 'utf8');
@@ -259,5 +259,5 @@ test('documents GeoLite2-City.mmdb placement and ships a download script', () =>
   assert.match(install, /GeoLite2-City\.mmdb/);
   assert.match(env, /GEOLITE2_CITY_DB/);
   assert.match(script, /P3TERX\/GeoLite\.mmdb\/releases/);
-  assert.match(readFileSync('docker-compose.yml', 'utf8'), /GEOLITE2_CITY_DB/);
+  assert.match(readFileSync('docker-compose.yaml', 'utf8'), /GEOLITE2_CITY_DB/);
 });

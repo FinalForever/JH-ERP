@@ -65,7 +65,7 @@
 
 ## 三、绿联 NAS Compose 图形界面部署
 
-1. 打开 Docker →「项目」→「创建」，项目路径选择项目目录（其中的 `docker-compose.yml` 会被自动读取，`.env` 放在同一目录）。
+1. 打开 Docker →「项目」→「创建」，项目路径选择项目目录（其中的 `docker-compose.yaml` 会被自动读取，`.env` 放在同一目录）。
 2. 点「部署 / 构建并启动」。首次会构建镜像，耐心等待。
 3. 在「容器」列表确认：`jh-erp-db`、`jh-erp-provisioner`、`jh-erp-app` 依次变为 **健康**，`jh-erp-backup` 为运行中。启动顺序是 db 健康 → provisioner 同步表结构后健康 → app 启动；首次约 3–5 分钟。
 4. 浏览器访问 `http://NAS局域网IP:3000`，进入下一节初始化。

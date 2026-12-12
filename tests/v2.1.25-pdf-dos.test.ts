@@ -361,7 +361,7 @@ test('N1: route wiring — body cap, isolated sanitize, render slot, early 413 i
   const dockerfile = read('Dockerfile');
   assert.match(dockerfile, /COPY --from=builder \/app\/src\/lib\/pdf-html-sanitizer\.mjs \/app\/src\/lib\/pdf-sanitize-worker\.mjs \.\/src\/lib\//);
   assert.match(dockerfile, /chmod 644 \.\/package\.json/);
-  assert.match(read('docker-compose.yml'), /services:\s*\n\s*app:[\s\S]*?\n\s+init: true\s*\n\s+depends_on:/);
+  assert.match(read('docker-compose.yaml'), /services:\s*\n\s*app:[\s\S]*?\n\s+init: true\s*\n\s+depends_on:/);
   assert.match(read('INSTALL.md'), /--name jh-erp-app --init /); // v2.1.58：纯 Docker 命令精简为同行参数
   assert.match(read('src/lib/pdf-sanitize-worker.mjs'), /from '\.\/pdf-html-sanitizer\.mjs'/);
   const frontend = read('src/lib/export-pdf.ts');

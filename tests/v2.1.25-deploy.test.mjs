@@ -11,7 +11,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8');
 
 // ---------------------------------------------------------------- N2 / N7: v2.1.31 database role schema supervision
  test('N2: PostgreSQL entrypoint waits for TCP readiness and uses marker plus metadata version as a fast path', () => {
-  const compose = read('docker-compose.yml');
+  const compose = read('docker-compose.yaml');
   const dbStart = compose.indexOf('\n  db:');
   const dbEnd = compose.indexOf('\n  backup:', dbStart);
   const db = compose.slice(dbStart, dbEnd);
@@ -57,7 +57,7 @@ test('N2: app startup uses code-internal expected role schema version and health
 });
 
 test('N2: database health dependency is startup-only, so DB health loss does not stop or restart a running app', () => {
-  const compose = read('docker-compose.yml');
+  const compose = read('docker-compose.yaml');
   const app = compose.slice(compose.indexOf('\n  app:'), compose.indexOf('\n  provisioner:'));
   assert.match(app, /restart: unless-stopped/);
   assert.match(app, /depends_on:[\s\S]*db:[\s\S]*condition: service_healthy/);
@@ -85,7 +85,7 @@ test('N2: database health dependency is startup-only, so DB health loss does not
 });
 
 test('N7: compose backup service mounts the shared role migration files and configures schema version', () => {
-  const compose = read('docker-compose.yml');
+  const compose = read('docker-compose.yaml');
   const backup = compose.slice(compose.indexOf('\n  backup:'), compose.indexOf('\nnetworks:'));
   for (const name of ['ERP_RUNTIME_USER', 'ERP_RUNTIME_PASSWORD', 'ERP_MIGRATOR_USER', 'ERP_MIGRATOR_PASSWORD', 'ERP_ROLE_SCHEMA_VERSION']) {
     assert.match(backup, new RegExp(`${name}:`), name);

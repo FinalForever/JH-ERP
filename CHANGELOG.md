@@ -12,6 +12,7 @@
 - 角色 SQL 收敛账套角色在函数、类型上的越界授权（用户自带 PG18 角色集成测试恢复通过）；所属数据库已不存在的账套登录角色自动禁用登录。
 - 数据库口令、备份密钥仍是 `.env.example` 占位值时拒绝启动/拒绝备份。
 - `.env.example`、`docker-compose.yml` 改为新的分组注释格式；INSTALL.md 重写为只面向当前版本的全新安装指南。
+- 主 Compose 文件改名为 `docker-compose.yaml`，便于 UGOS Pro Docker 项目识别；安装说明、交接文档与回归测试同步。
 - 版本：服务端/Windows 2.1.58；移动 App 保持 2.1.53（默认构建号 Android 2015301 / iOS 1），最低兼容 App 2.1.38；角色 schema 8。
 - 升级注意：从 v2.1.55 及更早升级时 `.env` 必须新增 `ERP_TENANT_LOGIN_SECRET`（见 INSTALL.md「从旧版本升级」）。
 

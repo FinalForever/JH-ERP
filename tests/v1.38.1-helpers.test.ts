@@ -103,7 +103,7 @@ test('v1.50 附件随数据库一起加密备份，恢复时校验并解包到�
   const { readFileSync } = await import('node:fs');
   const backup = readFileSync(join(process.cwd(), 'backup/backup.sh'), 'utf8');
   const restore = readFileSync(join(process.cwd(), 'backup/restore.sh'), 'utf8');
-  const compose = readFileSync(join(process.cwd(), 'docker-compose.yml'), 'utf8');
+  const compose = readFileSync(join(process.cwd(), 'docker-compose.yaml'), 'utf8');
   assert.match(compose, /- \.\/uploads:\/uploads:ro/);
   assert.match(backup, /uploads\.tar\.gz\.enc/);
   assert.match(backup, /--exclude='\.image-cache'/);

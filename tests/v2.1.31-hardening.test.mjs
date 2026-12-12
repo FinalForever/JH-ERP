@@ -11,7 +11,7 @@ test('v2.1.31 app 默认 fail-closed，旧单容器必须显式 opt-in', () => {
   assert.match(entry, /unset ERP_MIGRATOR_PASSWORD DATABASE_MIGRATOR_URL/);
   assert.match(entry, /ERP_SCHEMA_PROVISIONER_URL/);
 
-  const compose = read('docker-compose.yml');
+  const compose = read('docker-compose.yaml');
   const app = compose.slice(compose.indexOf('\n  app:'), compose.indexOf('\n  provisioner:'));
   const provisioner = compose.slice(compose.indexOf('\n  provisioner:'), compose.indexOf('\n  db:'));
   assert.match(app, /ERP_SCHEMA_PROVISIONER_URL: http:\/\/provisioner:3001/);
@@ -56,7 +56,7 @@ test('角色版本 8 收敛 migrator 与 bootstrap 的全局及 schema PUBLIC �
   assert.match(read('scripts/schema-provisioner.mjs'), /ALTER DEFAULT PRIVILEGES IN SCHEMA \$\{qi\(archive\)\} REVOKE ALL ON \$\{objectType\} FROM PUBLIC, \$\{qi\(runtimeRole\)\}/);
   assert.match(read('src/lib/prisma-migrator.ts'), /ALTER DEFAULT PRIVILEGES IN SCHEMA \$\{a\} REVOKE ALL ON \$\{objectType\} FROM PUBLIC, \$\{runtime\}/);
   assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 8);
-  assert.match(read('docker-compose.yml'), /ERP_ROLE_SCHEMA_VERSION: "8"/);
+  assert.match(read('docker-compose.yaml'), /ERP_ROLE_SCHEMA_VERSION: "8"/);
   assert.match(read('tests/v2.1.25-deploy.test.mjs'), /expected\.expectedVersion, 8/);
 });
 

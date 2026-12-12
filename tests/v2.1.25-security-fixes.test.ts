@@ -165,7 +165,7 @@ test('N4/N5: entrypoint checker (plain JS) uses identical rules and exits 1 befo
   assert.match(read('Dockerfile'), /COPY scripts\/check-jwt-secret\.mjs \.\/check-jwt-secret\.mjs/);
   const instrumentation = read('src/instrumentation-node.ts');
   assert.match(instrumentation, /process\.exit\(1\)/);
-  const compose = read('docker-compose.yml');
+  const compose = read('docker-compose.yaml');
   const app = compose.slice(compose.indexOf('  app:'), compose.indexOf('\n  db:'));
   assert.match(app, /healthcheck:\s*\n\s*test: \["CMD", "node", "-e", "fetch\('http:\/\/127\.0\.0\.1:3000\/api\/health'\)/);
 });
