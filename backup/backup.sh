@@ -18,9 +18,11 @@ FILEPATH="${BACKUP_DIR}/${FILENAME}"
 UPLOADS_FILEPATH="${BACKUP_DIR}/jh_erp_${TIMESTAMP}.uploads.tar.gz.enc"
 TMP="${FILEPATH}.tmp.$$"
 UTMP="${UPLOADS_FILEPATH}.tmp.$$"
+SET_PATH="${FILEPATH}.set"
+SET_TMP="${SET_PATH}.tmp.$$"
 
 # Never print command arguments or environment values: these include credentials.
-cleanup() { rm -f "$TMP" "${TMP}.mac" "$UTMP" "${UTMP}.mac"; }
+cleanup() { rm -f "$TMP" "${TMP}.mac" "$UTMP" "${UTMP}.mac" "$SET_TMP"; }
 send_backup_alert_body() {
   local body="$1"
   local secret="${BACKUP_ALERT_SECRET:-}"
@@ -116,6 +118,15 @@ seal() { # 加密后对密文做 HMAC，权限收紧
   chmod 600 "$1" "$1.mac"
 }
 
+verify_sealed_file() {
+  local path="$1" expected actual
+  [ -f "$path" ] && [ -f "${path}.mac" ] || return 1
+  expected=$(cat "${path}.mac") || return 1
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
+  actual=$(openssl dgst -sha256 -mac HMAC -macopt "hexkey:$MAC_KEY" "$path" | awk '{print $NF}') || return 1
+  [ "$actual" = "$expected" ]
+}
+
 # v2.1.30：建账/归档登记表（jh_erp_prov）不随主体导出建表语句，而是追加“建表（IF NOT EXISTS）+ 只追加数据（ON CONFLICT DO NOTHING）”，
 # 这样恢复到全新空库、或 db 已初始化过登记表的库都能成功，且不会覆盖已有登记。
 PROV_SQL="${JH_ERP_PROV_SQL:-/jh-erp-db/roles/prov-registry.sql}"
@@ -137,19 +148,49 @@ dump_all() {
     return 1
   fi
 }
-# 漏备补跑（entrypoint 传入 JH_BACKUP_REUSE_SINCE=本期到期时间）且配置了远端时：若本期已生成并发布过一套本地备份
-# （通常是远端同步失败），只重试远端同步，不再每 15 分钟生成一套新的完整本地备份。
+# 漏备补跑只复用同一到期周期中登记过的完整本地备份集；手动备份及旧版无清单的集合不会被误判为本期备份。
 REUSED_SET=0
-if [ -n "${RCLONE_REMOTE:-}" ] && [[ "${JH_BACKUP_REUSE_SINCE:-}" =~ ^[0-9]+$ ]]; then
-  reuse_candidate=''; reuse_mtime=0
-  for f in "$BACKUP_DIR"/jh_erp_[0-9]*_[0-9]*.sql.gz.enc; do
-    [ -f "$f" ] && [ -f "${f}.mac" ] || continue
-    m=$(stat -c %Y "$f" 2>/dev/null) || continue
-    if (( m >= JH_BACKUP_REUSE_SINCE && m > reuse_mtime )); then reuse_candidate="$f"; reuse_mtime=$m; fi
+UPLOAD_COUNT=0
+if [ -n "${RCLONE_REMOTE:-}" ] \
+  && [[ "${JH_BACKUP_PERIOD_DUE:-}" =~ ^[0-9]+$ ]] \
+  && [[ "${JH_BACKUP_REUSE_SINCE:-}" =~ ^[0-9]+$ ]] \
+  && [ "$JH_BACKUP_PERIOD_DUE" = "$JH_BACKUP_REUSE_SINCE" ]; then
+  reuse_candidate=''
+  reuse_mtime=0
+  reuse_upload_count=0
+  for marker in "$BACKUP_DIR"/jh_erp_[0-9]*_[0-9]*.sql.gz.enc.set; do
+    [ -f "$marker" ] || continue
+    grep -Fxq 'version=1' "$marker" || continue
+    grep -Fxq "due=${JH_BACKUP_PERIOD_DUE}" "$marker" || continue
+    candidate="${marker%.set}"
+    grep -Fxq "database=$(basename "$candidate")" "$marker" || continue
+    candidate_uploads="${candidate%.sql.gz.enc}.uploads.tar.gz.enc"
+    if grep -Fxq "uploads=$(basename "$candidate_uploads")" "$marker"; then
+      [ -f "$candidate_uploads" ] && [ -f "${candidate_uploads}.mac" ] || continue
+      marker_has_uploads=1
+    elif grep -Fxq 'uploads=none' "$marker"; then
+      [ ! -e "$candidate_uploads" ] && [ ! -e "${candidate_uploads}.mac" ] || continue
+      marker_has_uploads=0
+    else
+      continue
+    fi
+    marker_upload_count=$(sed -n 's/^upload_count=//p' "$marker")
+    [[ "$marker_upload_count" =~ ^[0-9]+$ ]] || continue
+    verify_sealed_file "$candidate" || continue
+    if (( marker_has_uploads == 1 )); then verify_sealed_file "$candidate_uploads" || continue; fi
+    m=$(stat -c %Y "$candidate" 2>/dev/null) || continue
+    if (( m >= JH_BACKUP_PERIOD_DUE && m > reuse_mtime )); then
+      reuse_candidate="$candidate"
+      reuse_mtime="$m"
+      reuse_upload_count="$marker_upload_count"
+    fi
   done
   if [ -n "$reuse_candidate" ]; then
     FILEPATH="$reuse_candidate"
+    SET_PATH="${FILEPATH}.set"
+    SET_TMP="${SET_PATH}.tmp.$$"
     UPLOADS_FILEPATH="${FILEPATH%.sql.gz.enc}.uploads.tar.gz.enc"
+    UPLOAD_COUNT="$reuse_upload_count"
     REUSED_SET=1
     echo "[Backup] 补跑：沿用本期已生成的本地备份 $(basename "$FILEPATH")，只重新执行远端同步。"
   fi
@@ -165,7 +206,7 @@ UPLOAD_COUNT=0
 if [ -d "$UPLOADS_SRC" ]; then
   # app 以 UID 1001 写入的附件授权 sidecar（.upload-auth/*.json）权限为 0600，且按设计不进入附件备份；
   # backup 以 BACKUP_UID（默认 1011）运行时读不到它们，不排除会让 tar 退出码 2、整次备份（含数据库）失败。
-  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type f -not -path '*/.image-cache/*' -not -path '*/.upload-auth/*' | wc -l | tr -d ' ')
+  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type d \( -name '.image-cache' -o -name '.upload-auth' \) -prune -o -type f -print | wc -l | tr -d ' ')
   tar -C "$UPLOADS_SRC" --exclude='.image-cache' --exclude='.upload-auth' -czf - . \
     | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$UTMP"
   seal "$UTMP"
@@ -180,6 +221,25 @@ mv "$TMP" "$FILEPATH"
 if [ -f "$UTMP" ]; then
   mv "${UTMP}.mac" "${UPLOADS_FILEPATH}.mac"
   mv "$UTMP" "$UPLOADS_FILEPATH"
+fi
+
+if [ -n "${RCLONE_REMOTE:-}" ] && [[ "${JH_BACKUP_PERIOD_DUE:-}" =~ ^[0-9]+$ ]]; then
+  BACKUP_STAGE='本地备份集登记'
+  umask 077
+  if [ -f "$UPLOADS_FILEPATH" ]; then
+    upload_manifest="$(basename "$UPLOADS_FILEPATH")"
+  else
+    upload_manifest=none
+  fi
+  {
+    printf 'version=1\n'
+    printf 'due=%s\n' "$JH_BACKUP_PERIOD_DUE"
+    printf 'database=%s\n' "$(basename "$FILEPATH")"
+    printf 'uploads=%s\n' "$upload_manifest"
+    printf 'upload_count=%s\n' "$UPLOAD_COUNT"
+  } > "$SET_TMP"
+  chmod 600 "$SET_TMP"
+  mv -f "$SET_TMP" "$SET_PATH"
 fi
 
 echo "[Backup] $(date '+%F %T') 本地加密备份已完成：$FILEPATH ($(du -h "$FILEPATH" | cut -f1))"
@@ -208,7 +268,7 @@ else
 fi
 
 BACKUP_STAGE='本地过期备份清理'
-find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'jh_erp_*.sql.gz.enc' -o -name 'jh_erp_*.sql.gz.enc.mac' -o -name 'jh_erp_*.uploads.tar.gz.enc' -o -name 'jh_erp_*.uploads.tar.gz.enc.mac' \) -mtime "+${RETENTION_DAYS}" -delete
+find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'jh_erp_*.sql.gz.enc' -o -name 'jh_erp_*.sql.gz.enc.mac' -o -name 'jh_erp_*.sql.gz.enc.set' -o -name 'jh_erp_*.uploads.tar.gz.enc' -o -name 'jh_erp_*.uploads.tar.gz.enc.mac' \) -mtime "+${RETENTION_DAYS}" -delete
 if [ ! -e "$BACKUP_MONITOR_STATE" ]; then
   initialize_backup_monitor || { echo '[Backup][ERROR] 无法初始化漏备监测状态。' >&2; report_failure 1; }
 elif ! monitor_state_load; then

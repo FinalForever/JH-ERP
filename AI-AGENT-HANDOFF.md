@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.61）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.62）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
-> **当前版本概览（v2.1.61）**：服务端/Windows 为 `2.1.61`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.61 备份 UID/GID 配置见文末；部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
+> **当前版本概览（v2.1.62）**：服务端/Windows 为 `2.1.62`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.62 延续 backup UID/GID 默认 `1011:1011`，排除附件授权 sidecar，并在远端补跑时校验复用同一到期周期的完整本地备份集；详情见文末。部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
 
 ## 1. 项目定位与永久红线
 
@@ -1713,8 +1713,9 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 - **环境恢复**：测试子目录、临时容器和端口 31260 均已清理；原栈容器保持健康，原端口 31259 健康检查返回 200，原 `.env` 校验值未变。没有改动原数据、备份或 UID/GID 文件。全程未触碰协作者工作区 `JH-ERP-v2.1.59-work`。
 
 
-## v2.1.61 备份容器 UID/GID 配置
+## v2.1.62 备份容器 UID/GID 与远端补跑
 
 - backup 默认以数字 UID/GID `1011:1011` 运行；`.env` 的 `BACKUP_UID` / `BACKUP_GID` 可改为宿主机已有用户与组的数字 ID。该配置只注入 backup 服务，app 仍以 UID/GID 1001 写上传目录；NAS 不需要创建名为 `backup` 的用户。
-- 入口以 root 做最小初始化：校验 UID/GID 为 1–2147483647 的十进制数且不与镜像内其他账号/组冲突，更新容器 passwd/group 记录；修正 `/backups`、`/restore-uploads` 和 `/home/backup` 权限，复制只读 rclone 配置到 backup 用户 HOME 并设为 0600，然后经 `su-exec` 降权。Compose 不设置 `user:`，否则上述初始化会被绕过。
-- NAS 禁止 `chown` 时，必须通过 NAS 权限/ACL 给所选数字 UID/GID 对 `backups`、`restore-uploads` 写权限并可读取 `uploads`；入口会检查恢复/备份目录可写以及配置远端时 rclone 文件可读。应用附件私有授权 sidecar 仍由 app 持有并不会打包进附件备份。
+- 入口以 root 做最小初始化：校验 UID/GID 为正整数且不超过 2147483647，UID 不与镜像账号冲突；GID 小于 100 的保留系统组号拒绝，与镜像内普通组共用 GID≥100 则按宿主机数字身份允许。更新容器 passwd/group 记录；修正 `/backups`、`/restore-uploads` 和 `/home/backup` 权限，复制只读 rclone 配置到 backup 用户 HOME 并设为 0600，然后经 `su-exec` 降权。Compose 不设置 `user:`，否则上述初始化会被绕过。
+- NAS 禁止 `chown` 时，必须通过 NAS 权限/ACL 给所选数字 UID/GID 对 `backups`、`restore-uploads` 写权限并可读取 `uploads`；入口会检查恢复/备份目录可写以及配置远端时 rclone 文件可读。应用附件私有授权 sidecar `.upload-auth/` 仍由 app 持有，不计入附件文件数，也不会打包进附件备份。
+- 计划周期首次发布本地备份后会登记其完整数据库/附件文件集；远端失败后的漏备补跑复用该集合，只重试远端同步。复用前要求同一到期周期的清单、各预期文件及其 HMAC 均有效；缺失或校验失败时不将残缺集合标记为成功。

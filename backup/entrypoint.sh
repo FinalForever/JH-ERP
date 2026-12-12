@@ -36,12 +36,15 @@ if [ "$(id -u)" = "0" ]; then
     configuration_error 'BACKUP_UID 与容器内其他账号冲突；请选择未占用的数字 UID。'
   fi
   # NAS 常用的用户组 GID（如 100=users）在 Alpine 镜像里已存在。GID ≥ 100 时允许 backup 组与其共用该数字
-  # （/etc/group 允许重复 GID，宿主机只看数字）；系统组（< 100，如 wheel/shadow）仍拒绝，避免获得容器内特权组身份。
+  # （/etc/group 允许重复 GID，宿主机只看数字）；低于 100 的保留系统组范围一律拒绝。
   shared_group=$(awk -F: -v id="$BACKUP_GID" '$1 != "backup" && $3 == id { print $1; exit }' /etc/group)
-  if [ -n "$shared_group" ]; then
-    if (( 10#$BACKUP_GID < 100 )); then
+  if (( 10#$BACKUP_GID < 100 )); then
+    if [ -n "$shared_group" ]; then
       configuration_error "BACKUP_GID ${BACKUP_GID} 是容器内系统组 ${shared_group}；请选择 ≥100 的数字 GID。"
     fi
+    configuration_error "BACKUP_GID ${BACKUP_GID} 低于 100，属于保留系统组范围；请选择 ≥100 的数字 GID。"
+  fi
+  if [ -n "$shared_group" ]; then
     echo "[Backup] BACKUP_GID ${BACKUP_GID} 与容器内组 ${shared_group} 数字相同，按数字共用（宿主机文件只看数字 GID）。"
   fi
 
@@ -162,9 +165,10 @@ while true; do
       echo '[Backup][FATAL] 无法更新漏备监测状态，拒绝运行无监测保护的备份。' >&2
       exit 1
     fi
+    period_due="$MONITOR_NEXT_DUE"
     reuse_since=''
-    if (( should_run == 2 )); then reuse_since="$MONITOR_NEXT_DUE"; fi
-    if JH_BACKUP_REUSE_SINCE="$reuse_since" /scripts/backup.sh; then
+    if (( should_run == 2 )); then reuse_since="$period_due"; fi
+    if JH_BACKUP_PERIOD_DUE="$period_due" JH_BACKUP_REUSE_SINCE="$reuse_since" /scripts/backup.sh; then
       echo '[Backup] 本次计划备份已成功。'
     else
       rc=$?
