@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.63）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.64）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
-> **当前版本概览（v2.1.63）**：服务端/Windows 为 `2.1.63`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.63 延续 backup UID/GID 默认 `1011:1011`，排除 Excel 授权元数据 sidecar，改进 Cron 变更与逾期补跑状态，并按远端故障周期去重通知；backup 启动时由 root 将备份/恢复所需角色 SQL 复制到 `/run/jh-erp-db` 私有目录，再降权运行。源码 ZIP 显式使用普通文件 `0644`、可执行文件和目录 `0755`。部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
+> **当前版本概览（v2.1.64）**：服务端/Windows 为 `2.1.64`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.64 修复正式 TypeScript 检查在缺少生成的 Prisma Client 时失败的问题（检查脚本先生成 Client），并将 Windows 桌面端升级至 Electron `45.7.0` / electron-builder `26.18.0`，覆盖易受影响的传递依赖。v2.1.63 延续 backup UID/GID 默认 `1011:1011`，排除 Excel 授权元数据 sidecar，改进 Cron 变更与逾期补跑状态，并按远端故障周期去重通知；backup 启动时由 root 将备份/恢复所需角色 SQL 复制到 `/run/jh-erp-db` 私有目录，再降权运行。源码 ZIP 显式使用普通文件 `0644`、可执行文件和目录 `0755`。部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
 
 ## 1. 项目定位与永久红线
 
@@ -29,7 +29,7 @@
 | 真实矢量 PDF | 服务端 Alpine `chromium` + `font-noto-cjk`；Windows 端 Electron `printToPDF` | 服务端先以 `parse5` HTML5 解析及标签/属性白名单净化，再内联受控本地上传图片；CSP 限定 `img-src data:`，禁止活动内容；保持中文矢量文字与精确纸张尺寸 |
 | 打印与导图 | Pointer Events + `PrintRenderer` + `html-to-image` | 1:1 mm 毫米级画布、2mm 磁吸网格、固定行数/行高分页；编辑器拖动/缩放由 pointer events 驱动，打印与导图样式走 nonce stylesheet/class | 
 | Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
-| Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与选择文件保存/下载 PNG |
+| Windows 客户端 | Electron `45.7.0` + electron-builder `26.18.0` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与选择文件保存/下载 PNG |
 | iOS/iPadOS 客户端 | Capacitor `9` + WKWebView（Bundle ID `com.jherp.mobile`） | App 内置静态 UI，服务器仅提供 API；Node.js `24`、iOS `16+`；扫码、系统分享与 AirPrint 经原生桥接；v2.1.57 Release 提供 build 2 未签名 IPA，不是 TestFlight/App Store 包 |
 | 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；附件归档排除 `.image-cache/`、`.upload-auth/` 和 `*.xlsx.meta.json`；恢复仅允许空数据库并以单事务执行；备份运行 UID/GID 默认 `1011:1011`，可由 `.env` 按数字改为宿主机现有身份，无需同名 NAS 用户；root 在降权前准备备份/恢复所需角色 SQL 私有副本；旧五字段监控状态兼容，Cron 指纹变化时更新期限且保留逾期补跑；远端故障通知按到期周期去重，恢复后新故障可再通知；远端清理仅限目标目录顶层的命名匹配备份 |
 
@@ -124,7 +124,7 @@
 | `backup/restore.sh` | 默认从 `/run/jh-erp-db` 私有副本读取角色授权 SQL，校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 |
 | `scripts/package-release.py` | 打包源码 ZIP 时显式设置普通文件 `0644`、可执行文件 `0755`、目录 `0755`，避免 Linux `unzip` 后普通文件变成 `0600`。 |
 | `backup/rclone.conf.example` | S3/WebDAV 云端异地备份配置示例（首次部署复制为 `rclone.conf` 占位即可）。 | 
-| `desktop/package.json` | Electron 33 应用配置（`appId: com.jherp.desktop`，`productName: 嘉恒进销存`，`signAndEditExecutable: false` 绕过非管理员软链权限错误，分别输出 NSIS 安装包与 Portable 免安装版）。 | 
+| `desktop/package.json` | Electron `45.7.0` / electron-builder `26.18.0` 应用配置（`appId: com.jherp.desktop`，`productName: 嘉恒进销存`，`signAndEditExecutable: false` 绕过非管理员软链权限错误，分别输出 NSIS 安装包与 Portable 免安装版）。 |
 | `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制/选择文件保存 PNG；另提供 ZIP 临时文件会话，按序校验 4 MiB IPC 块、总量上限 1 GiB，失败/超时后清理。 |
 | `desktop/zip-transfer.js` | Electron ZIP 前端分块助手：默认每块 4 MiB，顺序执行 begin/append/finish，任一块或完成失败时调用 abort。 |
 | `desktop/trusted-sender.js` | Electron sender 来源校验：使用 `fileURLToPath()` 正确解析 Windows 盘符 URL，按平台路径规则比对唯一配置文件，并仅允许主框架调用 IPC。 | 

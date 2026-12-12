@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.1.63
+# 嘉恒进销存（JH-ERP）部署指南 v2.1.64
 
-本指南只针对 **v2.1.63 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.1.64 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.1.63；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.1.64；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -311,7 +311,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.1.63**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；provisioner 会自动删除数据库中的旧备份策略列并同步 schema，backup 容器启动时校验策略，并兼容旧监控状态、保存新的 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。
+**从旧版本升级到 v2.1.64**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；provisioner 会自动删除数据库中的旧备份策略列并同步 schema，backup 容器启动时校验策略，并兼容旧监控状态、保存新的 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。
 
 **某些打印模板不见了**：provisioner 启动时会把旧格式模板转换为新格式；极少数无法自动转换的模板会在列表中隐藏（模板管理页顶部提示数量，provisioner 日志列出模板 ID），请重新创建对应模板。
 

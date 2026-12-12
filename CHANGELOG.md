@@ -3,6 +3,16 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史行为）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.64（2026-12-13）
+
+- 服务端与 Windows 客户端升级为 2.1.64；Android/iOS App 保持 2.1.53，本版没有移动端功能变化。
+- 修复根项目正式 TypeScript 7 检查脚本未先生成 Prisma Client 的问题：`npm run typecheck` 现在先运行 `prisma generate`，再执行完整 `tsc --noEmit` 检查。
+- Windows 桌面端升级至 Electron 45.7.0 与 electron-builder 26.18.0；锁定修复版本的 `tar`、`minimatch`、`node-gyp`、`glob` 与 `rimraf` 传递依赖。桌面全量及生产依赖 `npm audit` 均为 0 项。
+- 验收：根 TS 单测 658/660 通过、2 项跳过，Node 单测 127/127，移动端单测 107/107；根 typecheck/Next.js 生产构建、移动端类型检查/生产构建、Windows x64 安装版与 Portable 构建均通过。根 lint 为 0 错误、2 条既有警告；根、桌面、移动的完整与生产依赖审计均为 0 项。
+- 安装与技术交接文档已同步更新；完整构建、回归和 Windows x64 打包结果见本版单独交付的全面验收报告。
+
+---
+
 ## v2.1.63（2026-12-12）
 
 - 服务端与 Windows 客户端升级为 2.1.63；Android/iOS App 保持 2.1.53，本版没有移动端功能变化。
