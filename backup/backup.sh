@@ -144,8 +144,10 @@ seal "$TMP"
 BACKUP_STAGE='附件归档与加密'
 UPLOAD_COUNT=0
 if [ -d "$UPLOADS_SRC" ]; then
-  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type f -not -path '*/.image-cache/*' | wc -l | tr -d ' ')
-  tar -C "$UPLOADS_SRC" --exclude='.image-cache' -czf - . \
+  # app 以 UID 1001 写入的附件授权 sidecar（.upload-auth/*.json）权限为 0600，且按设计不进入附件备份；
+  # backup 以 BACKUP_UID（默认 1011）运行时读不到它们，不排除会让 tar 退出码 2、整次备份（含数据库）失败。
+  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type f -not -path '*/.image-cache/*' -not -path '*/.upload-auth/*' | wc -l | tr -d ' ')
+  tar -C "$UPLOADS_SRC" --exclude='.image-cache' --exclude='.upload-auth' -czf - . \
     | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$UTMP"
   seal "$UTMP"
 else
