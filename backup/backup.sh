@@ -86,6 +86,14 @@ trap cleanup EXIT
 trap on_error ERR
 
 BACKUP_STAGE='配置校验'
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/cron-matcher.sh"
+source "${SCRIPT_DIR}/runtime-settings.sh"
+if ! load_backup_runtime_settings; then
+  echo '[Backup][ERROR] 无法读取有效的平台备份设置；任务失败。' >&2
+  report_failure 1
+fi
+RETENTION_DAYS="$BACKUP_RETENTION_DAYS"
 if [ -z "${BACKUP_ENCRYPTION_KEY:-}" ]; then
   echo '[Backup][ERROR] 未设置备份加密密钥；任务失败。' >&2
   report_failure 1

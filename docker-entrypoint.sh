@@ -47,24 +47,6 @@ if [ "${NODE_ENV:-production}" = "production" ]; then
   fi
 fi
 
-# v2.1.25（MEDIUM-2）：未配置 PROXY_SHARED_SECRET 时，限流 / 登录锁定只能按 TCP 上一跳计数。
-# 若前面还有反向代理（或仍设置了已弃用的 TRUST_PROXY_HEADERS），所有用户会共用代理的 IP 桶，给出明显警告。
-case "$(printf '%s' "${TRUST_PROXY_HEADERS:-false}" | tr '[:upper:]' '[:lower:]')" in
-  1|true|yes|on)
-    if [ -z "${PROXY_SHARED_SECRET:-}" ]; then
-      echo '[ERP][WARN] ================================================================'
-      echo '[ERP][WARN] 设置了 TRUST_PROXY_HEADERS 但未配置 PROXY_SHARED_SECRET：该开关已弃用且被忽略，'
-      echo '[ERP][WARN] X-Forwarded-For 不会被采信。若应用前面有反向代理 / frpc，所有用户的登录限流与锁定'
-      echo '[ERP][WARN] 会共用代理的同一个 IP 计数桶（一个人输错密码可能把所有人锁在外面）。'
-      echo '[ERP][WARN] 请在 .env 设置 PROXY_SHARED_SECRET（openssl rand -hex 24），并让代理附带 X-JH-Proxy-Secret 头。'
-      echo '[ERP][WARN] ================================================================'
-    fi
-    ;;
-esac
-if [ -n "${PROXY_SHARED_SECRET:-}" ] && [ "${#PROXY_SHARED_SECRET}" -lt 24 ]; then
-  echo '[ERP][WARN] PROXY_SHARED_SECRET 少于 24 个字符，应用不会采信它；经代理的请求将共用代理 IP 的限流计数桶。'
-fi
-
 # Prefer distinct runtime and migrator credentials; URL objects encode userinfo without placing secrets in arguments or logs.
 make_database_url() {
   DB_URL_USER="$1" DB_URL_PASSWORD="$2" DB_URL_HOST="${POSTGRES_HOST:-db}" \

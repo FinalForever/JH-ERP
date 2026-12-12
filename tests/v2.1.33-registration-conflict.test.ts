@@ -181,9 +181,11 @@ test('pure Docker DB and backup commands pass the current role schema version ex
   assert.match(dbRun, /actual.*ERP_ROLE_SCHEMA_VERSION/);
 });
 
-test('pure Docker example cron value is shell-safe for source .env', () => {
+test('pure Docker backup Cron uses the platform setting default instead of requiring .env', () => {
   const envExample = read('.env.example');
-  assert.match(envExample, /^BACKUP_CRON=['"]0 3 \* \* \*['"]$/m);
+  const backupSettings = read('src/lib/backup-settings.ts');
+  assert.doesNotMatch(envExample, /^BACKUP_CRON=/m);
+  assert.match(backupSettings, /cron: '0 3 \* \* \*'/);
 });
 
 test('fresh PostgreSQL 18 bind mount setup documents private UID 70 ownership', () => {
@@ -204,6 +206,6 @@ test('current docs state role schema version 8 and retain accurate historical ve
   assert.match(changelog, /v2\.1\.57：租户独立登录、上下文隔离与数据库角色加固/);
   assert.match(changelog, /角色 Schema 版本 7 → 8/);
   assert.match(changelog, /v2\.1\.30 历史[^\n]*角色版本 4/);
-  assert.match(handoff, /角色权限版本沿革.*v2\.1\.30 为版本 4.*当前 v2\.1\.58 为版本 8/);
+  assert.match(handoff, /角色权限版本沿革.*v2\.1\.30 为版本 4.*当前 v2\.1\.59 为版本 8/);
   assert.match(historicalTest, /v2\.1\.30 历史权限收敛规则.*当前角色版本 8/);
 });

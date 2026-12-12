@@ -24,12 +24,14 @@ import {
   FileText,
   DatabaseBackup,
   Globe2,
+  Settings2,
 } from 'lucide-react';
 import { InviteCodePanel } from '@/components/superadmin/InviteCodePanel';
 import { SuperAdminReauthDialog } from '@/components/superadmin/SuperAdminReauthDialog';
 import { TenantBackupPanel } from '@/components/superadmin/TenantBackupPanel';
 import { IpDatabaseManager } from '@/components/modules/IpDatabaseManager';
 import { PlatformNotificationCenter } from '@/components/superadmin/PlatformNotificationCenter';
+import { PlatformBackupSettings } from '@/components/superadmin/PlatformBackupSettings';
 
 import { getAuditActionLabel } from '@/lib/audit-action-labels';
 
@@ -87,7 +89,7 @@ function generateStrongTempPassword(): string {
 
 export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) {
   useSessionGuard({ logoutOnPageHide: true });
-  const [tab, setTab] = useState<'tenants' | 'backups' | 'notifications' | 'ipdb' | 'security' | 'audit'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'backups' | 'platform-settings' | 'notifications' | 'ipdb' | 'security' | 'audit'>('tenants');
   const [adminName, setAdminName] = useState(initialAdmin.name);
   const [notice, setNotice] = useState('');
 
@@ -489,6 +491,18 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
             </button>
             <button
               type="button"
+              onClick={() => setTab('platform-settings')}
+              className={`flex shrink-0 items-center gap-2.5 px-3 sm:px-4 py-3 text-xs font-medium text-left whitespace-nowrap transition ${
+                tab === 'platform-settings'
+                  ? 'bg-brand-50 text-brand-700 md:border-r-2 md:border-brand-500 font-semibold'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Settings2 className="w-4 h-4 shrink-0" />
+              <span>平台运行与备份设置</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('notifications')}
               className={`flex shrink-0 items-center gap-2.5 px-3 sm:px-4 py-3 text-xs font-medium text-left whitespace-nowrap transition ${
                 tab === 'notifications'
@@ -741,6 +755,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           )}
 
           {tab === 'backups' && <TenantBackupPanel totpEnabled={totpEnabled} onChanged={loadSecurity} />}
+          {tab === 'platform-settings' && <PlatformBackupSettings />}
           {tab === 'notifications' && <PlatformNotificationCenter />}
           {/* v2.1.18：IP 归属地库（整台服务器共用，仅平台超级管理员） */}
           {tab === 'ipdb' && <IpDatabaseManager />}

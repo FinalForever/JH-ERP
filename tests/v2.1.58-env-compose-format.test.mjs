@@ -16,7 +16,7 @@ const section = (name, next) => compose.slice(compose.indexOf(`\n  ${name}:`), n
 // 代码实际读取的密钥 / 口令类变量（.env 层面）
 const SECRET_VARS = [
   'POSTGRES_PASSWORD', 'ERP_RUNTIME_PASSWORD', 'ERP_MIGRATOR_PASSWORD', 'ERP_TENANT_LOGIN_SECRET',
-  'JWT_SECRET', 'DATA_ENCRYPTION_KEY', 'PROXY_SHARED_SECRET', 'BACKUP_ENCRYPTION_KEY', 'BACKUP_ALERT_SECRET', 'DATABASE_URL',
+  'JWT_SECRET', 'DATA_ENCRYPTION_KEY', 'BACKUP_ENCRYPTION_KEY', 'BACKUP_ALERT_SECRET', 'DATABASE_URL',
 ];
 
 test('v2.1.58 compose 引用的每个变量都在 .env.example 中，.env.example 的每个变量都被 compose 使用', () => {
@@ -33,7 +33,7 @@ test('v2.1.58 必填密钥在 compose 中 fail-fast；空值会导致崩溃的�
   }
   for (const [key, def] of Object.entries({
     PG_CONNECTION_BUDGET: '40', PG_CONNECTION_WAIT_TIMEOUT_MS: '15000', APP_PORT: '3000', APP_BIND_ADDR: '0.0.0.0',
-    IP2REGION_DB_DIR: '/app/geoip', HTTP_ALLOWED_CIDRS: '192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8', POSTGRES_DB: 'jh_erp', POSTGRES_USER: 'erp_user',
+    IP2REGION_DB_DIR: '/app/geoip', POSTGRES_DB: 'jh_erp', POSTGRES_USER: 'erp_user',
   })) {
     const refs = [...compose.matchAll(new RegExp(`(?<!\\$)\\$\\{${key}(:[?-][^}]*)?\\}`, 'g'))];
     assert.ok(refs.length > 0, key);
@@ -57,7 +57,11 @@ test('v2.1.58 compose 保留全部安全设置与 v8 角色版本', () => {
   for (const svc of [app, prov, db, backup]) assert.match(svc, /ERP_TENANT_LOGIN_SECRET: \$\{ERP_TENANT_LOGIN_SECRET:\?/);
   for (const svc of [app, prov, db]) assert.match(svc, /healthcheck:/);
   assert.match(app, /provisioner:\s*\n\s*condition: service_healthy/);
-  assert.match(app, /PROXY_SHARED_SECRET: \$\{PROXY_SHARED_SECRET\}/);
+  assert.doesNotMatch(app, /PROXY_SHARED_SECRET|TRUST_PROXY_HEADERS/);
+  assert.doesNotMatch(env, /^(PROXY_SHARED_SECRET|TRUST_PROXY_HEADERS)=/m);
+  assert.doesNotMatch(compose, /TRUST_PROXY_HEADERS/);
+  assert.doesNotMatch(app, /HTTP_ALLOWED_CIDRS|PDF_EXPORT_MAX_BODY_BYTES|PDF_RENDER_CONCURRENCY|UPLOAD_ORPHAN_SWEEP/);
+  assert.match(read('src/lib/access-guard.ts'), /DEFAULT_HTTP_ALLOWED_CIDRS = '192\.168\.0\.0\/16,10\.0\.0\.0\/8,172\.21\.0\.1\/32,fd00::\/8'/);
   assert.match(app, /host_ip: "\$\{APP_BIND_ADDR:-0\.0\.0\.0\}"/);
 });
 
@@ -73,7 +77,9 @@ test('v2.1.58 .env.example 与 INSTALL 为每个密钥写明用途、要求、�
     assert.match(text, /crypto\.getRandomValues/, '浏览器离线方式');
   }
   assert.match(env, /ERP_TENANT_LOGIN_SECRET[\s\S]{0,40}正好 64 位十六进制|正好 64 位十六进制[\s\S]{0,200}ERP_TENANT_LOGIN_SECRET=/);
-  assert.match(env, /至少 24 个字符/);
+  assert.match(install, /openssl rand -hex 24/);
+  assert.match(install, /48 位十六进制共享密钥/);
+  assert.doesNotMatch(install, /\| `PROXY_SHARED_SECRET` \|/);
   assert.match(env, /更换[^\n]*重新登录/);
   assert.match(install, /从 v2\.1\.55 及更早版本升级时，`\.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=/);
   assert.doesNotMatch(install, /升级无需任何手动步骤/);
@@ -81,7 +87,8 @@ test('v2.1.58 .env.example 与 INSTALL 为每个密钥写明用途、要求、�
 
 test('v2.1.58 文档中的长度要求与代码校验一致', () => {
   assert.match(read('scripts/check-jwt-secret.mjs'), /JWT_SECRET_MIN_LENGTH = 32/);
-  assert.match(read('src/lib/access-guard.ts'), /secret\.length >= 24/);
+  assert.match(read('src/lib/proxy-shared-secret.ts'), /MIN_PROXY_SHARED_SECRET_LENGTH = 24/);
+  assert.match(read('src/lib/proxy-shared-secret.ts'), /MAX_PROXY_SHARED_SECRET_LENGTH = 512/);
   assert.match(read('src/lib/tenant-login-credentials.mjs'), /\^\[a-f0-9\]\{64\}\$/);
   assert.match(read('database/apply-application-roles.sh'), /-lt 32/);
   assert.match(read('src/lib/crypto-field.ts'), /raw\.length < 32/);

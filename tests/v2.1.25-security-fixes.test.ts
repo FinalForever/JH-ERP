@@ -176,17 +176,15 @@ test('MEDIUM-2: forwarded headers without an authenticated proxy secret produce 
   const env = { NODE_ENV: 'production', HTTP_ALLOWED_CIDRS: '172.16.0.0/12' };
   const decision = evaluateAccess(headers, env);
   assert.equal(decision.clientIp, '172.20.0.5', 'forwarded header is still not trusted');
-  assert.match(String(sharedProxyBucketWarning(headers, env, decision)), /未配置 PROXY_SHARED_SECRET[\s\S]*共用同一个限流/);
-  const shortEnv = { ...env, PROXY_SHARED_SECRET: 'tooshort' };
-  assert.match(String(sharedProxyBucketWarning(headers, shortEnv, evaluateAccess(headers, shortEnv))), /少于 24 个字符/);
+  assert.match(String(sharedProxyBucketWarning(headers, decision, false)), /平台设置中未配置有效的代理共享密钥[\s\S]*共用同一个限流/);
+  assert.match(String(sharedProxyBucketWarning(headers, decision, true)), /请求未携带正确的 X-JH-Proxy-Secret/);
   const secret = 's'.repeat(12) + 't'.repeat(12);
   const proxied = new Headers({ 'x-jh-peer': '172.20.0.5', 'x-forwarded-for': '203.0.113.7', 'x-jh-proxy-secret': secret });
-  const okEnv = { ...env, PROXY_SHARED_SECRET: secret };
-  assert.equal(sharedProxyBucketWarning(proxied, okEnv, evaluateAccess(proxied, okEnv)), null);
+  assert.equal(sharedProxyBucketWarning(proxied, evaluateAccess(proxied, env, true), true), null);
   const direct = new Headers({ 'x-jh-peer': '192.168.1.9' });
-  assert.equal(sharedProxyBucketWarning(direct, env, evaluateAccess(direct, env)), null);
-  assert.match(read('src/proxy.ts'), /warnSharedProxyBucket\(request\.headers, access\)/);
-  assert.match(read('docker-entrypoint.sh'), /设置了 TRUST_PROXY_HEADERS 但未配置 PROXY_SHARED_SECRET/);
+  assert.equal(sharedProxyBucketWarning(direct, evaluateAccess(direct, env), false), null);
+  assert.match(read('src/proxy.ts'), /warnSharedProxyBucket\(request\.headers, access,/);
+  assert.doesNotMatch(read('docker-entrypoint.sh'), /TRUST_PROXY_HEADERS|PROXY_SHARED_SECRET/);
 });
 
 // ---------------------------------------------------------------- I5 (found during v2.1.25 real-machine verification)

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { publicPrisma } from './prisma';
 import { parseOwnedUploadUrl, removeUploadIfUnreferenced, uploadRootsForSchema } from './product-image-orphan-cleanup';
+import { getPlatformRuntimeSettings, type PlatformRuntimeSettings } from './platform-runtime-settings';
 
 /**
  * v2.1.30：后台孤儿上传文件清理。
@@ -12,11 +13,6 @@ import { parseOwnedUploadUrl, removeUploadIfUnreferenced, uploadRootsForSchema }
  */
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-
-function numberEnv(name: string, fallback: number, min: number): number {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) && value >= min ? value : fallback;
-}
 
 export interface SweepResult { scanned: number; trashed: number; referenced: number; skipped: number; purged: number }
 
@@ -29,9 +25,15 @@ async function listFiles(dir: string): Promise<string[]> {
   }
 }
 
-export async function sweepSchemaUploads(schema: string, now = Date.now(), budget = { left: 500 }): Promise<SweepResult> {
-  const minAgeMs = numberEnv('UPLOAD_ORPHAN_MIN_AGE_HOURS', 72, 24) * HOUR;
-  const trashMs = numberEnv('UPLOAD_ORPHAN_TRASH_DAYS', 30, 1) * DAY;
+export async function sweepSchemaUploads(
+  schema: string,
+  now = Date.now(),
+  budget = { left: 500 },
+  runtimeSettings?: PlatformRuntimeSettings,
+): Promise<SweepResult> {
+  const uploadSettings = (runtimeSettings ?? await getPlatformRuntimeSettings()).uploadCleanup;
+  const minAgeMs = uploadSettings.minAgeHours * HOUR;
+  const trashMs = uploadSettings.trashDays * DAY;
   const result: SweepResult = { scanned: 0, trashed: 0, referenced: 0, skipped: 0, purged: 0 };
   const seen = new Set<string>();
   for (const root of uploadRootsForSchema(schema)) {
@@ -65,15 +67,18 @@ export async function sweepSchemaUploads(schema: string, now = Date.now(), budge
 }
 
 export async function sweepAllUploadOrphans(): Promise<SweepResult> {
+  const runtimeSettings = await getPlatformRuntimeSettings();
+  if (!runtimeSettings.uploadCleanup.enabled) return { scanned: 0, trashed: 0, referenced: 0, skipped: 0, purged: 0 };
   const tenants = await publicPrisma.tenant.findMany({
     where: { schemaName: { startsWith: 'jh_t_' } },
     select: { schemaName: true },
   });
   const schemas = ['public', ...[...new Set(tenants.map((t) => t.schemaName))].sort()];
   const total: SweepResult = { scanned: 0, trashed: 0, referenced: 0, skipped: 0, purged: 0 };
-  const budget = { left: numberEnv('UPLOAD_ORPHAN_MAX_FILES_PER_RUN', 500, 1) };
+  const configuredBudget = Number(process.env.UPLOAD_ORPHAN_MAX_FILES_PER_RUN);
+  const budget = { left: Number.isInteger(configuredBudget) && configuredBudget >= 1 ? configuredBudget : 500 };
   for (const schema of schemas) {
-    const r = await sweepSchemaUploads(schema, Date.now(), budget);
+    const r = await sweepSchemaUploads(schema, Date.now(), budget, runtimeSettings);
     for (const key of Object.keys(total) as Array<keyof SweepResult>) total[key] += r[key];
     if (budget.left <= 0) break;
   }
@@ -83,17 +88,29 @@ export async function sweepAllUploadOrphans(): Promise<SweepResult> {
 const SWEEPER_KEY = Symbol.for('jh-erp.upload-orphan-sweeper');
 
 export function startUploadOrphanSweeper(): void {
-  if ((process.env.UPLOAD_ORPHAN_SWEEP || '').toLowerCase() === 'off') return;
   const g = globalThis as unknown as Record<symbol, unknown>;
   if (g[SWEEPER_KEY]) return;
   let running = false;
+  let lastSweepAt: number | null = null;
+  let nextSweepAt: number | null = null;
+  let appliedIntervalMs: number | null = null;
   const tick = async () => {
     if (running) return;
     running = true;
     try {
-      const r = await sweepAllUploadOrphans();
-      if (r.trashed || r.purged) {
-        console.info(`[ERP][UPLOAD-SWEEP] 检查 ${r.scanned} 个文件，移入回收站 ${r.trashed} 个，彻底删除过期回收文件 ${r.purged} 个`);
+      const settings = (await getPlatformRuntimeSettings()).uploadCleanup;
+      const now = Date.now();
+      if (settings.intervalMs !== appliedIntervalMs) {
+        appliedIntervalMs = settings.intervalMs;
+        nextSweepAt = lastSweepAt === null ? now + Math.min(10 * 60_000, settings.intervalMs) : lastSweepAt + settings.intervalMs;
+      }
+      if (settings.enabled && nextSweepAt !== null && now >= nextSweepAt) {
+        const r = await sweepAllUploadOrphans();
+        lastSweepAt = Date.now();
+        nextSweepAt = lastSweepAt + settings.intervalMs;
+        if (r.trashed || r.purged) {
+          console.info(`[ERP][UPLOAD-SWEEP] 检查 ${r.scanned} 个文件，移入回收站 ${r.trashed} 个，彻底删除过期回收文件 ${r.purged} 个`);
+        }
       }
     } catch (err) {
       console.error('[ERP][UPLOAD-SWEEP] 孤儿文件清理失败：', err instanceof Error ? err.message : err);
@@ -101,9 +118,8 @@ export function startUploadOrphanSweeper(): void {
       running = false;
     }
   };
-  const intervalMs = numberEnv('UPLOAD_ORPHAN_SWEEP_INTERVAL_MS', 6 * HOUR, 60_000);
-  const first = setTimeout(tick, Math.min(10 * 60_000, intervalMs));
-  const timer = setInterval(tick, intervalMs);
+  const first = setTimeout(tick, Math.min(60_000, 10 * 60_000));
+  const timer = setInterval(tick, 60_000);
   first.unref?.();
   timer.unref?.();
   g[SWEEPER_KEY] = timer;

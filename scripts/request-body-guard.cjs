@@ -8,12 +8,15 @@
  *   - 有正文（Transfer-Encoding）却不声明 Content-Length → 411；
  * 并立即关闭连接，不读取正文。
  *
- * 路径上限与 src/lib/request-body-limit.ts 保持一致（tests/v2.1.54-security-fixes.test.ts 校验两者相同）。
+ * PDF 在这里固定为 20 MiB 硬上限；较低的超管配置值由 Next Proxy 和 PDF 路由继续执行。
+ * 其他路径上限与 src/lib/request-body-limit.ts 保持一致。
  */
 const MIB = 1024 * 1024;
 const MULTIPART_OVERHEAD_BYTES = 1 * MIB;
 const DEFAULT_API_MAX_BODY_BYTES = 8 * MIB;
-const DEFAULT_PDF_EXPORT_MAX_BODY_BYTES = 5 * MIB;
+// The UI-configured limit is enforced in src/proxy.ts and the API route.
+// This earlier Node layer is only a fixed hard ceiling so requests up to 20 MiB can reach those checks.
+const DEFAULT_PDF_EXPORT_MAX_BODY_BYTES = 20 * MIB;
 const ROUTE_BODY_LIMITS = {
   '/api/uploads': 5 * 10 * MIB + MULTIPART_OVERHEAD_BYTES,
   '/api/products/import': 20 * MIB + MULTIPART_OVERHEAD_BYTES,
@@ -24,9 +27,7 @@ const ROUTE_BODY_LIMITS = {
 };
 
 function pdfExportMaxBodyBytes(env) {
-  const value = Number.parseInt(String((env || process.env).PDF_EXPORT_MAX_BODY_BYTES ?? ''), 10);
-  if (!Number.isFinite(value)) return DEFAULT_PDF_EXPORT_MAX_BODY_BYTES;
-  return Math.max(1 * MIB, Math.min(20 * MIB, value));
+  return DEFAULT_PDF_EXPORT_MAX_BODY_BYTES;
 }
 
 function pathnameOf(url) {

@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.1.58
+# 嘉恒进销存（JH-ERP）部署指南 v2.1.59
 
-本指南只针对 **v2.1.58 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.1.59 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.1.58；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.1.59；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -28,14 +28,14 @@
 
 每个密钥都要单独生成一次，互不复用。「64 位十六进制」= 32 字节随机数。
 
-| 方式 | 命令（生成 64 位十六进制；PROXY_SHARED_SECRET 把 32 换成 24 得到 48 位） |
+| 方式 | 命令（一般密钥生成 64 位十六进制；代理密钥用 24 字节生成 48 位十六进制） |
 | --- | --- |
 | Windows PowerShell（推荐 NAS 用户） | `$b=New-Object byte[] 32;[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b);-join($b\|%{$_.ToString('x2')})` |
 | 任意电脑的浏览器（离线，本机生成） | 按 F12 打开「控制台」，运行 `Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('')` |
 | Mac / Linux 终端 | `openssl rand -hex 32` |
 | 已安装 Python | `python -c "import secrets;print(secrets.token_hex(32))"` |
 
-不要使用在线密码生成网站。填好后把 `.env` 离线备份（U 盘或密码管理器），并与备份文件分开保存。
+不要使用在线密码生成网站。代理密钥在超管设置页输入，不写入 `.env`；保存后数据库只保留 SHA-256 摘要，页面不再显示明文。其余 `.env` 值应离线备份（U 盘或密码管理器），并与备份文件分开保存。
 
 ### 2. 密钥与口令一览（全部密钥类变量）
 
@@ -47,16 +47,18 @@
 | `ERP_TENANT_LOGIN_SECRET` | 派生每个账套独立数据库登录口令；db、provisioner、app、backup 必须相同 | 必填；**正好 64 位十六进制** | 可以，不丢数据：用同一个新值重新部署整个项目，db 会按新值重设全部账套口令。只改部分容器会导致账套连接认证失败。丢失时生成新值并重新部署即可 |
 | `JWT_SECRET` | 登录会话签名，也用于 app 与 provisioner 之间的内部认证；app、provisioner | 必填；≥32 字符；不得含 change/replace/example/secret/password/please 等占位词；不同字符 ≥8、单一字符 ≤40%、不能是短片段重复或长串顺序字符 | 可以：所有人（含超管、手机 App、Windows 客户端）需重新登录。**若 `DATA_ENCRYPTION_KEY` 留空则不能直接更换**（见下行） |
 | `DATA_ENCRYPTION_KEY` | 敏感字段（电话、地址、2FA 密钥等）AES-256-GCM 加密，以及超管「账套全量备份」的加密；app | 可留空（此时由 `JWT_SECRET` 派生）；填写时 ≥32 字符。**强烈建议填写独立值** | **不能更换**。更换或丢失后已有密文无法解密，应用检测到密钥不符会拒绝启动；数据库备份和账套全量备份里也是密文，没有原密钥都无法读取。若一直留空且要更换 JWT：先把旧 `JWT_SECRET` 原值填进 `DATA_ENCRYPTION_KEY`，再换 JWT |
-| `PROXY_SHARED_SECRET` | 公网 HTTPS 反向代理与应用之间的共享密钥；app | 只内网访问时留空；启用时 ≥24 字符（短于 24 不被采信） | 可以：反向代理配置与 `.env` 同时修改后重新部署 app；不一致时公网访问会被当成明文 HTTP 拒绝 |
 | `BACKUP_ENCRYPTION_KEY` | 整库定时备份的加密与 `.mac` 完整性校验；backup | 必填；非空且不是占位值（建议 64 位十六进制） | 可以：之后的新备份用新密钥；**旧备份仍需旧密钥才能恢复**，请把旧密钥与对应时间段的备份一起保存。丢失 = 该密钥加密的备份全部无法恢复 |
 | `BACKUP_ALERT_SECRET` | backup 向 app 报告「备份失败」的签名密钥；app、backup 必须相同 | 必填；≥32 字符且非占位值才会发送告警 | 可以：重新部署整个项目，只影响告警 |
 | `DATABASE_URL` | 可选的运行账号连接串（含口令）；app | 通常留空，由上面的变量自动拼出；填写时必须使用运行账号 | — |
 | `backup/rclone.conf` | 云端异地备份的账号凭据（S3 / WebDAV），**不写在 .env** | 由 rclone 解析；WebDAV 密码用 `rclone obscure` 处理 | 修改后重启 backup 容器生效 |
 
-其他变量（端口、网段白名单、PDF 与备份参数等）在 `.env.example` 里都有一行说明，通常保持默认即可。几项需要按实际情况改：
+其他运行参数在首次启动并登录超管后，于「平台运行与备份设置」里调整；HTTP 白名单默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。代理共享密钥也在此页设置、轮换或清除；**代理密钥字段**在界面/API 中只返回是否已设置，数据库只存 SHA-256 摘要，不回显明文或摘要。页面保存后动态生效，不需要重建镜像。
+
+- **由超管页面管理**：`BACKUP_RETENTION_DAYS`、`BACKUP_DISK_LOW_USED_PERCENT`、`BACKUP_CRON`、`RCLONE_REMOTE`、`HTTP_ALLOWED_CIDRS`、`PDF_*` 与 `UPLOAD_ORPHAN_*`。代理共享密钥也由该页面管理，不写入 `.env`。
+- **内置默认值**：备份保留 30 天、低磁盘阈值 85%、Cron `0 3 * * *`（每天 03:00）、远端留空（仅本地）；PDF 请求体 5 MiB、并发 2、排队 8、等待 20 秒、渲染 40 秒、净化 5 秒；孤儿上传清理开启、最短年龄 72 小时、回收站 30 天、检查间隔 6 小时。
+- `PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` **仍保留在 `.env`**。v2.1.59 已移除 `TRUST_PROXY_HEADERS`；旧 `.env` 若有该项请删除，未通过共享密钥认证的 `X-Forwarded-For` 不会被信任。
 
 - `APP_PORT`（默认 3000）：局域网访问端口，**不要在路由器上转发到公网**。`APP_BIND_ADDR` 默认 `0.0.0.0`（局域网可直连）；只经本机反向代理访问时改为 `127.0.0.1`。
-- `HTTP_ALLOWED_CIDRS`：允许明文 HTTP 访问的来源网段，建议收窄成实际局域网，例如 `192.168.1.0/24`；组网（Tailscale 为 `100.64.0.0/10`）按需加入。不在名单里的 HTTP 请求返回 403。
 - `POSTGRES_USER`、`ERP_RUNTIME_USER`、`ERP_MIGRATOR_USER`：三个用户名必须互不相同，部署后不要再改。
 
 ---
@@ -85,13 +87,13 @@
 
 ---
 
-## 五、公网访问：HTTPS 反向代理与 PROXY_SHARED_SECRET
+## 五、公网访问：HTTPS 反向代理与共享密钥
 
-规则：应用端口只给局域网 / 组网用；公网一律走 HTTPS，证书放在 NAS 上，由 NAS 上的反向代理解密后转发给应用，并附带共享密钥请求头 `X-JH-Proxy-Secret`。应用只把带正确密钥的请求视为 HTTPS，并给登录 Cookie 加 `Secure`。
+规则：应用端口只给局域网 / 组网用；公网一律走 HTTPS，证书放在 NAS 上，由 NAS 上的反向代理解密后转发给应用，并附带共享密钥请求头 `X-JH-Proxy-Secret`。应用只把带正确密钥的请求视为 HTTPS，并给登录 Cookie 加 `Secure`。未设置共享密钥时，代理请求会按普通明文 HTTP 守卫处理，公网来源通常会被拒绝。
 
-1. 生成 `PROXY_SHARED_SECRET`（48 位十六进制），填入 `.env`，重新部署。
+1. 先完成超管初始化并通过局域网访问超管后台「平台运行与备份设置」。用 `openssl rand -hex 24` 生成 48 位十六进制共享密钥，输入「HTTPS 反向代理共享密钥」并保存。应用只存 SHA-256 摘要，界面和 API 不会回显密钥；请在保存前将明文安全地放入代理配置。
 2. 在反向代理里转发到 `http://127.0.0.1:3000`（或 NAS 局域网 IP），并设置：
-   - 请求头 `X-JH-Proxy-Secret: <PROXY_SHARED_SECRET 的值>`（代理会覆盖客户端自带的同名头，外部无法伪造）；
+   - 请求头 `X-JH-Proxy-Secret: <平台设置中的共享密钥>`（代理会覆盖客户端自带的同名头，外部无法伪造）；
    - `X-Forwarded-For` 设置或追加为客户端地址；
    - **保持原始 `Host` 头**（不要改写 Host，否则所有保存操作会被 CSRF 同源校验拦截）；
    - 上传大文件时把请求体上限调到 200 MB 以上（Nginx `client_max_body_size 200m;`）。
@@ -104,13 +106,15 @@ location / {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-JH-Proxy-Secret "PROXY_SHARED_SECRET 的值";
+    proxy_set_header X-JH-Proxy-Secret "超管设置页中的共享密钥";
     client_max_body_size 200m;
 }
 ```
 
-   frpc 的 `https2http` 插件同理：`requestHeaders.set.x-jh-proxy-secret = "PROXY_SHARED_SECRET 的值"`，不要设置 `hostHeaderRewrite`。完整的 frp + VPS 透传示例见 CHANGELOG.md 中 v2.1.57 INSTALL 原文第六节。
+   frpc 的 `https2http` 插件同理：`requestHeaders.set.x-jh-proxy-secret = "平台设置中的共享密钥"`，不要设置 `hostHeaderRewrite`。完整的 frp + VPS 透传示例见 CHANGELOG.md 中 v2.1.57 INSTALL 原文第六节。
 4. 自检：公网 `https://你的域名` 能登录，浏览器里 `erp_session` Cookie 带 `Secure`；从外网直接访问 `http://公网IP:3000` 应无法连接或返回 403。
+
+轮换密钥时需将反向代理配置与超管设置更新为同一值；平台设置保存后立即生效。切换期间如两边值不一致，代理访问会被拒绝，请保留局域网管理入口。也可在此页勾选“清除已保存的代理共享密钥”；清除后代理请求按未认证明文 HTTP 处理，公网来源通常会被拒绝。
 
 不推荐在 VPS 上解密后再明文转发到 NAS：那样 VPS 能看到全部业务数据。
 
@@ -120,9 +124,9 @@ location / {
 
 ### 1. 自动备份
 
-- `backup` 容器按 `BACKUP_CRON`（默认每天 03:00）生成加密备份到 `./backups`：数据库 `jh_erp_<时间>.sql.gz.enc`、附件 `jh_erp_<时间>.uploads.tar.gz.enc`，各带一个 `.mac` 校验文件；默认保留 30 天（`BACKUP_RETENTION_DAYS`）。
+- `backup` 容器按超管「平台运行与备份设置」中的 Cron（默认每天 03:00）生成加密备份到 `./backups`：数据库 `jh_erp_<时间>.sql.gz.enc`、附件 `jh_erp_<时间>.uploads.tar.gz.enc`，各带一个 `.mac` 校验文件；默认保留 30 天。计划和策略会动态读取，不需要重启容器。
 - 立即备份一次：`jh-erp-backup` 容器终端执行 `/scripts/backup.sh`。
-- 云端异地备份：编辑 `backup/rclone.conf`，在 `.env` 设置 `RCLONE_REMOTE`（如 `s3backup:my-bucket/erp`），然后重启 backup 容器。
+- 云端异地备份：编辑 `backup/rclone.conf` 配置远端凭据，然后在超管「平台运行与备份设置」填远端目标（如 `s3backup:my-bucket/erp`）。WebDAV 密码用 `rclone obscure` 处理；账号、密钥和密码绝不写入 `.env` 或网页设置。保存后约 30 秒内生效。
 - 备份失败会通过超管「通知中心」已启用的渠道告警（需要 `BACKUP_ALERT_SECRET` 两边一致）。
 - 取回备份：备份文件权限为 600，请用 NAS 文件管理器以管理员身份复制，或在 SSH 中 `sudo cp ./backups/<文件> ./backups/<文件>.mac <安全目录>/`；**不要**为方便下载而 `chmod 777`。恢复必须同时有 `.enc`、对应 `.mac` 和当时的 `BACKUP_ENCRYPTION_KEY`。
 - 超管后台另有按账套的「账套备份与恢复」（存放在 `./tenant-backups`，用 `DATA_ENCRYPTION_KEY` 派生的密钥加密），与整库备份是两套机制，建议把 `./tenant-backups` 也纳入 NAS 备份。
@@ -252,8 +256,7 @@ docker run -d --name jh-erp-app --init --restart unless-stopped \
   -e BACKUP_ALERT_SECRET="${BACKUP_ALERT_SECRET}" \
   -e PG_CONNECTION_BUDGET="${PG_CONNECTION_BUDGET:-40}" -e PG_CONNECTION_WAIT_TIMEOUT_MS="${PG_CONNECTION_WAIT_TIMEOUT_MS:-15000}" \
   -e COOKIE_SECURE="${COOKIE_SECURE:-auto}" \
-  -e HTTP_ALLOWED_CIDRS="${HTTP_ALLOWED_CIDRS:-192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8}" \
-  -e PROXY_SHARED_SECRET="${PROXY_SHARED_SECRET:-}" -e HTTP_ACCESS_GUARD="${HTTP_ACCESS_GUARD:-on}" \
+  -e HTTP_ACCESS_GUARD="${HTTP_ACCESS_GUARD:-on}" \
   -e UPLOAD_DIR=/app/uploads -e TENANT_BACKUP_DIR=/app/tenant-backups \
   -e IP2REGION_DB_DIR="${IP2REGION_DB_DIR:-/app/geoip}" \
   -v "$(pwd)/uploads:/app/uploads" \
@@ -271,8 +274,6 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
   -e TZ=Asia/Shanghai \
   -e PGHOST=db -e PGPORT=5432 -e PGUSER="${POSTGRES_USER}" -e PGPASSWORD="${POSTGRES_PASSWORD}" -e PGDATABASE="${POSTGRES_DB}" \
   -e BACKUP_ENCRYPTION_KEY="${BACKUP_ENCRYPTION_KEY}" -e BACKUP_ALERT_SECRET="${BACKUP_ALERT_SECRET}" \
-  -e BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}" -e BACKUP_DISK_LOW_USED_PERCENT="${BACKUP_DISK_LOW_USED_PERCENT:-85}" \
-  -e BACKUP_CRON="${BACKUP_CRON:-0 3 * * *}" -e RCLONE_REMOTE="${RCLONE_REMOTE:-}" \
   -e ERP_RUNTIME_USER="${ERP_RUNTIME_USER}" -e ERP_RUNTIME_PASSWORD="${ERP_RUNTIME_PASSWORD}" \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
   -e ERP_TENANT_LOGIN_SECRET="${ERP_TENANT_LOGIN_SECRET}" \
@@ -294,13 +295,13 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.1.58**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。然后在项目页「重新构建 / 重新部署」；等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看 app 与 provisioner 日志。db 会自动升级到角色版本 8，provisioner 自动迁移旧格式打印模板，app 自检通过后服务。若旧 `.env` 仍有占位值，也要一并替换。
+**从旧版本升级到 v2.1.59**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。然后在项目页「重新构建 / 重新部署」；等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看 app 与 provisioner 日志。db 会自动升级到角色版本 8，provisioner 自动迁移旧格式打印模板，app 自检通过后服务。若旧 `.env` 仍有占位值，也要一并替换。
 
 **某些打印模板不见了**：provisioner 启动时会把旧格式模板转换为新格式；极少数无法自动转换的模板会在列表中隐藏（模板管理页顶部提示数量，provisioner 日志列出模板 ID），请重新创建对应模板。
 
 **登录时偶尔提示「服务繁忙，请稍后再试」（503）**：大量并发输错密码时的保护，稍等几秒重试即可。
 
-**局域网访问返回 403「请使用 HTTPS 访问」**：来源 IP 不在 `HTTP_ALLOWED_CIDRS`。app 日志 `[ERP][ACCESS] 拒绝明文 http 访问：来源 x.x.x.x` 会显示地址，确认是自己的设备后把所在网段加入白名单。不要为消除 403 放行整个 Docker 私网 `172.16.0.0/12`。
+**局域网访问返回 403「请使用 HTTPS 访问」**：来源 IP 不在超管「平台运行与备份设置」的 HTTP 白名单中。app 日志 `[ERP][ACCESS] 拒绝明文 http 访问：来源 x.x.x.x` 会显示地址，确认是自己的设备后把所在网段加入白名单。不要为消除 403 放行整个 Docker 私网 `172.16.0.0/12`。
 
 **上传提示 413**：反向代理的请求体上限太小，见第五节。上传提示目录不可写：给 `uploads` / `tenant-backups` 授予 UID 1001 读写权限。
 
@@ -308,6 +309,6 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **解除登录锁定**：账号 15 分钟内输错 5 次锁 15 分钟，同一 IP 输错 20 次锁 15 分钟，到期自动解除。急需时在 `jh-erp-db` 终端执行 `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DELETE FROM login_attempts;"`。
 
-**PDF 导出慢或 429**：同时渲染默认 2 个、排队 8 个；可在 `.env` 调 `PDF_RENDER_CONCURRENCY` 等参数（见 `.env.example`）。不要为启用 Chromium 沙箱给 app 加 `SYS_ADMIN` 或关闭 seccomp。
+**PDF 导出慢或 429**：同时渲染默认 2 个、排队 8 个；请求体上限、并发和队列时限都可在超管「平台运行与备份设置」中调整。不要为启用 Chromium 沙箱给 app 加 `SYS_ADMIN` 或关闭 seccomp。
 
 **开发者：单元测试与 E2E**：`docker compose -f docker-compose.test.yml run --build --rm test`。真实 HTTP E2E（`scripts/e2e/`）只能连可丢弃的测试库；超管 E2E 要求被测 app 服务端设置 `TENANT_BACKUP_CHECK_INTERVAL_MS=30000`；多个套件复用同一测试账套时需清理 `device_sessions` 和登录锁定/限流记录。详见 AI-AGENT-HANDOFF.md。

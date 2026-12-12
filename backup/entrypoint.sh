@@ -1,9 +1,9 @@
-#!/bin/sh
-set -eu
+#!/bin/bash
+set -euo pipefail
 
 # v2.1.54：备份容器不再以 root 常驻。
 # root 阶段只做三件事：修正 /backups、/restore-uploads 的归属；把只读挂载的 rclone.conf 复制成 backup 用户可读的私有副本；
-# 然后用 su-exec 降权为 backup（UID/GID 1001，与 app 容器一致）运行 supercronic 定时任务。
+# 然后用 su-exec 降权为 backup（UID/GID 1001，与 app 容器一致）运行动态 Cron 轮询。
 BACKUP_USER=backup
 BACKUP_HOME=/home/backup
 RCLONE_SRC=/config/rclone/rclone.conf
@@ -24,11 +24,11 @@ if [ "$(id -u)" = "0" ]; then
       chown "$BACKUP_USER:$BACKUP_USER" "$RCLONE_COPY"
       chmod 600 "$RCLONE_COPY"
     else
-      echo '[Backup][WARN] 无法读取 backup/rclone.conf；若配置了 RCLONE_REMOTE，远端同步会失败。'
+      echo '[Backup][WARN] 无法读取 backup/rclone.conf；若超管设置启用了远端同步，该备份会失败。'
     fi
   fi
   chown -R "$BACKUP_USER:$BACKUP_USER" "$BACKUP_HOME"
-  exec su-exec "$BACKUP_USER:$BACKUP_USER" "$0" "$@"
+  exec su-exec "$BACKUP_USER:$BACKUP_USER" /bin/bash "$0" "$@"
 fi
 
 if [ "$#" -gt 0 ]; then
@@ -47,7 +47,32 @@ case "$alert_secret" in
 esac
 unset alert_secret
 
-CRONTAB="${BACKUP_HOME}/crontab"
-printf '%s /scripts/backup.sh\n' "${BACKUP_CRON:-0 3 * * *}" > "$CRONTAB"
-echo "[Backup] 定时加密备份服务已启动（用户 ${BACKUP_USER}，UID $(id -u)），计划: ${BACKUP_CRON:-0 3 * * *}"
-exec supercronic -passthrough-logs "$CRONTAB"
+source /scripts/cron-matcher.sh
+source /scripts/runtime-settings.sh
+echo "[Backup] 动态加密备份调度已启动（用户 ${BACKUP_USER}，UID $(id -u)）；Cron 与备份策略从平台设置读取。"
+
+last_fetch=0
+last_run_minute=''
+settings_available=0
+while true; do
+  now_epoch=$(date +%s)
+  if (( now_epoch - last_fetch >= 30 )); then
+    last_fetch=$now_epoch
+    if load_backup_runtime_settings; then
+      if (( settings_available == 0 )); then echo '[Backup] 已读取平台备份策略。'; fi
+      settings_available=1
+    else
+      if (( settings_available == 1 )); then echo '[Backup][WARN] 暂时无法读取有效的平台备份设置；暂停定时备份，恢复后自动继续。' >&2; fi
+      settings_available=0
+    fi
+  fi
+
+  if (( settings_available == 1 )); then
+    minute_key=$(date '+%Y%m%d%H%M')
+    if [[ "$minute_key" != "$last_run_minute" ]] && cron_matches_now "$BACKUP_CRON"; then
+      last_run_minute=$minute_key
+      /scripts/backup.sh || { rc=$?; echo "[Backup][ERROR] 本次定时备份失败，退出码 ${rc}。" >&2; }
+    fi
+  fi
+  sleep 15
+done

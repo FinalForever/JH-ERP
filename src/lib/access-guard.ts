@@ -16,8 +16,8 @@ export const PROXY_SECRET_HEADER = 'x-jh-proxy-secret';
 export const INTERNAL_HTTPS_HEADER = 'x-jh-https';
 export const INTERNAL_CLIENT_IP_HEADER = 'x-jh-client-ip';
 
-/** 默认白名单：常见家庭/办公内网 + Tailscale(100.64/10) + IPv6 ULA。刻意不含 127.0.0.0/8 与 Docker 常用的 172.16.0.0/12。 */
-export const DEFAULT_HTTP_ALLOWED_CIDRS = '192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,fd00::/8';
+/** 默认白名单：用户指定的 LAN/组网网段；刻意不含回环、Docker 私网和公网共享地址段。 */
+export const DEFAULT_HTTP_ALLOWED_CIDRS = '192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8';
 
 type Cidr = { v: 4; net: number; mask: number } | { v: 6; net: bigint; mask: bigint };
 
@@ -96,6 +96,17 @@ export function parseCidrList(raw: string | undefined | null): Cidr[] {
   return result;
 }
 
+/** 校验逗号/空白分隔的 IPv4/IPv6 CIDR；空字符串表示不放行任何明文 HTTP 来源。 */
+export function isValidCidrList(raw: string): boolean {
+  if (raw.length > 2048) return false;
+  const items = raw.split(/[\s,;]+/).filter(Boolean);
+  if (items.length > 64) return false;
+  for (const item of items) {
+    if (item.split('/').length > 2 || parseCidrList(item).length !== 1) return false;
+  }
+  return true;
+}
+
 export function ipInCidrs(rawIp: string, cidrs: Cidr[]): boolean {
   const ip = normalizeIp(rawIp);
   const v4 = parseV4(ip);
@@ -126,9 +137,7 @@ export interface AccessDecision {
 export interface AccessEnv {
   NODE_ENV?: string;
   HTTP_ALLOWED_CIDRS?: string;
-  PROXY_SHARED_SECRET?: string;
   HTTP_ACCESS_GUARD?: string;
-  TRUST_PROXY_HEADERS?: string;
 }
 
 let cidrCacheKey: string | null | undefined;
@@ -148,18 +157,12 @@ function lastForwardedIp(h: Headers): string {
   return '';
 }
 
-export function evaluateAccess(h: Headers, env: AccessEnv): AccessDecision {
+export function evaluateAccess(h: Headers, env: AccessEnv, proxySecretAuthenticated = false): AccessDecision {
   const peer = normalizeIp(h.get(PEER_HEADER));
-  const secret = (env.PROXY_SHARED_SECRET || '').trim();
-  const presented = h.get(PROXY_SECRET_HEADER) || '';
-  const proxied = secret.length >= 24 && presented.length > 0 && safeEqual(presented, secret);
-
-  if (proxied) {
+  if (proxySecretAuthenticated) {
     return { allowed: true, https: true, peer, clientIp: lastForwardedIp(h) || 'untrusted-peer', reason: 'proxy-https' };
   }
 
-  // TRUST_PROXY_HEADERS is retained in the environment shape for old Compose files, but it cannot
-  // authenticate a proxy. Never use its unsigned X-Forwarded-For value for rate limits or lockouts.
   const clientIp = peer || 'untrusted-peer';
 
   if ((env.HTTP_ACCESS_GUARD || '').toLowerCase() === 'off') {
@@ -178,21 +181,18 @@ export function evaluateAccess(h: Headers, env: AccessEnv): AccessDecision {
 
 /**
  * v2.1.25（MEDIUM-2）：请求带有反向代理转发头（X-Forwarded-For / Forwarded / X-Real-IP），却没有通过
- * PROXY_SHARED_SECRET 认证时，说明应用很可能部署在代理之后但没有配置共享密钥——此时限流、登录锁定只能按
+ * 平台设置中的代理共享密钥认证时，说明应用很可能部署在代理之后但没有正确配置共享密钥——此时限流、登录锁定只能按
  * 代理的 TCP 地址计数，所有经该代理的用户共用一个桶。返回给运维看的告警文本；无需告警时返回 null。
  * 转发头本身仍然一律不被采信。
  */
-export function sharedProxyBucketWarning(h: Headers, env: AccessEnv, decision: AccessDecision): string | null {
+export function sharedProxyBucketWarning(h: Headers, decision: AccessDecision, proxySecretConfigured: boolean): string | null {
   if (decision.reason === 'proxy-https') return null;
   const forwarded = h.get('x-forwarded-for') || h.get('forwarded') || h.get('x-real-ip');
   if (!forwarded) return null;
-  const secret = (env.PROXY_SHARED_SECRET || '').trim();
-  const cause = !secret
-    ? '未配置 PROXY_SHARED_SECRET'
-    : secret.length < 24
-      ? 'PROXY_SHARED_SECRET 少于 24 个字符（不会被采信）'
-      : '请求未携带正确的 X-JH-Proxy-Secret';
-  return `[ERP][WARN] 收到来自 ${decision.peer || '(未知)'} 的反向代理转发头，但${cause}：转发头不会被采信，经该代理的所有用户将共用同一个限流 / 登录锁定计数桶。请设置 PROXY_SHARED_SECRET 并让代理附带 X-JH-Proxy-Secret 头（见 INSTALL「公网 HTTPS 访问配置」）。`;
+  const cause = proxySecretConfigured
+    ? '请求未携带正确的 X-JH-Proxy-Secret'
+    : '平台设置中未配置有效的代理共享密钥';
+  return `[ERP][WARN] 收到来自 ${decision.peer || '(未知)'} 的反向代理转发头，但${cause}：转发头不会被采信，经该代理的所有用户将共用同一个限流 / 登录锁定计数桶。请在超管「平台运行与备份设置」中配置共享密钥，并让代理附带 X-JH-Proxy-Secret 头。`;
 }
 
 /** COOKIE_SECURE：true/false 强制；auto（默认）跟随本次请求是否为 HTTPS */

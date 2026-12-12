@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { jwtVerify } from 'jose';
-import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER, sharedProxyBucketWarning } from '@/lib/access-guard';
+import { evaluateAccess, INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER, PROXY_SECRET_HEADER, sharedProxyBucketWarning } from '@/lib/access-guard';
 import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from '@/lib/jwt-secret-config';
 import { buildContentSecurityPolicy, createCspNonce } from '@/lib/csp-policy';
 import { precheckRequestBody } from '@/lib/request-body-limit';
+import { getPlatformRuntimeAccessSettings } from '@/lib/platform-runtime-settings';
+import { verifyProxySharedSecret } from '@/lib/proxy-shared-secret';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed, mutationHostFromHeaders } from '@/lib/csrf';
 import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimiter, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
@@ -36,8 +38,8 @@ function logRejected(peer: string, reason: string) {
 
 // v2.1.25（MEDIUM-2）：经代理却未配置 / 未通过共享密钥时，每 10 分钟最多告警一次（按来源地址）
 const sharedProxyWarnAt = new Map<string, number>();
-function warnSharedProxyBucket(headers: Headers, access: ReturnType<typeof evaluateAccess>) {
-  const message = sharedProxyBucketWarning(headers, process.env, access);
+function warnSharedProxyBucket(headers: Headers, access: ReturnType<typeof evaluateAccess>, proxySecretConfigured: boolean) {
+  const message = sharedProxyBucketWarning(headers, access, proxySecretConfigured);
   if (!message) return;
   const now = Date.now();
   if ((sharedProxyWarnAt.get(access.peer) || 0) > now - 600_000) return;
@@ -71,7 +73,25 @@ export async function proxy(request: NextRequest) {
   // v2.1.54：请求体上限前置检查。Next.js 会在路由读取正文前把请求体（最多 proxyClientMaxBodySize=210MB）缓冲进内存，
   // 因此必须在这里按路径上限拒绝：Content-Length 超限 → 413；有正文却不声明长度（分块传输）→ 411。
   // 路由内仍用 readBodyBytesWithLimit / readFormDataWithLimit 流式兜底。PDF 导出沿用 PDF_EXPORT_MAX_BODY_BYTES。
-  const bodyPrecheck = precheckRequestBody(request.method, pathname, request.headers);
+  const runtimeAccess = await getPlatformRuntimeAccessSettings({ failClosedHttpOnDatabaseError: true });
+  const runtimeSettings = runtimeAccess.settings;
+  const proxySecretAuthenticated = !runtimeAccess.databaseUnavailable && verifyProxySharedSecret(
+    request.headers.get(PROXY_SECRET_HEADER),
+    runtimeAccess.proxySharedSecretHash,
+  );
+  const access = evaluateAccess(request.headers, {
+    ...process.env,
+    HTTP_ALLOWED_CIDRS: runtimeSettings.httpAllowedCidrs,
+    HTTP_ACCESS_GUARD: runtimeSettings.httpAllowedCidrs === '' ? 'on' : process.env.HTTP_ACCESS_GUARD,
+  }, proxySecretAuthenticated);
+  const bodyPrecheck = precheckRequestBody(
+    request.method,
+    pathname,
+    request.headers,
+    pathname === '/api/export/pdf'
+      ? { ...process.env, PDF_EXPORT_MAX_BODY_BYTES: String(runtimeSettings.pdf.exportMaxBodyBytes) }
+      : process.env,
+  );
   if (!bodyPrecheck.ok) {
     const tooLarge = bodyPrecheck.status === 413;
     const error = pathname === '/api/export/pdf' && tooLarge
@@ -83,8 +103,7 @@ export async function proxy(request: NextRequest) {
   }
 
   // v1.37：来源守卫。经 frpc 终止 TLS 并带共享密钥的请求视为 HTTPS；其余明文 http 仅放行 HTTP_ALLOWED_CIDRS 白名单网段
-  const access = evaluateAccess(request.headers, process.env);
-  warnSharedProxyBucket(request.headers, access);
+  warnSharedProxyBucket(request.headers, access, !runtimeAccess.databaseUnavailable && runtimeSettings.proxySharedSecretConfigured);
   let validBackupAlertSignature = false;
   if (pathname === '/api/internal/backup-alert' && request.method === 'POST') {
     const declaredLength = Number(request.headers.get('content-length'));

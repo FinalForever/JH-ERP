@@ -19,7 +19,8 @@ import {
   sanitizePdfStyleSheet,
 } from '@/lib/pdf-sanitize';
 import { getPdfRenderScheduler, PdfRenderAbortedError, PdfRenderBusyError, type PdfRenderLease } from '@/lib/pdf-render-limiter';
-import { pdfExportMaxBodyBytes, readBodyTextWithLimit, RequestBodyTooLargeError } from '@/lib/request-body-limit';
+import { readBodyTextWithLimit, RequestBodyTooLargeError } from '@/lib/request-body-limit';
+import { getPlatformRuntimeSettings } from '@/lib/platform-runtime-settings';
 import { createCspNonce } from '@/lib/csp-policy';
 import { PRINT_BUNDLED_FONT_STACK, PRINT_CRISP_CSS, PRINT_LAYOUT_CSS, pdfPageCss, printBundledFontFaceCss, printSheetSizeCss } from '@/lib/print-layout';
 
@@ -87,15 +88,6 @@ async function inlineLocalUploadImages(html: string, uploadRefs: string[], user:
   return replaceImgUploadSources(html, replacements);
 }
 
-function pdfSanitizeTimeoutMs(): number {
-  const value = Number.parseInt(String(process.env.PDF_SANITIZE_TIMEOUT_MS ?? ''), 10);
-  return Number.isFinite(value) ? Math.max(500, Math.min(30_000, value)) : 5_000;
-}
-
-function pdfRenderTimeoutMs(): number {
-  const value = Number.parseInt(String(process.env.PDF_RENDER_TIMEOUT_MS ?? ''), 10);
-  return Number.isFinite(value) ? Math.max(1_000, Math.min(120_000, value)) : 40_000;
-}
 function createRenderDeadline(parentSignal: AbortSignal, timeoutMs: number) {
   const controller = new AbortController();
   let timedOut = false;
@@ -213,6 +205,7 @@ export async function POST(req: NextRequest) {
   if (req.signal.aborted) return new NextResponse(null, { status: 499 });
   const auth = await requireAuth();
   if (auth.error) return auth.error;
+  const runtimeSettings = await getPlatformRuntimeSettings();
   const permissionError0 = requirePermission(auth.user, 'sales.pdf');
   if (permissionError0) return permissionError0;
   const tenantSchema = auth.user.tenantSchema;
@@ -221,7 +214,7 @@ export async function POST(req: NextRequest) {
   // v2.1.25（N1）：本接口单独限制请求体（默认 5MB，可用 PDF_EXPORT_MAX_BODY_BYTES 调整），超限立即 413
   let body: Record<string, unknown> = {};
   try {
-    const text = await readBodyTextWithLimit(req, pdfExportMaxBodyBytes());
+    const text = await readBodyTextWithLimit(req, runtimeSettings.pdf.exportMaxBodyBytes);
     const parsed: unknown = text ? JSON.parse(text) : {};
     body = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
   } catch (err) {
@@ -260,7 +253,11 @@ export async function POST(req: NextRequest) {
   // v2.1.26：两层公平轮转；按租户 ID:用户 ID 限额，每用户最多 1 个运行 + 1 个排队任务。
   let lease: PdfRenderLease | null = null;
   try {
-    lease = await getPdfRenderScheduler().acquire({ tenantId: auth.user.tenantId || 'public', userId: String(auth.user.userId) }, req.signal);
+    lease = await getPdfRenderScheduler({
+      maxConcurrent: runtimeSettings.pdf.renderConcurrency,
+      maxQueue: runtimeSettings.pdf.renderQueueMax,
+      queueTimeoutMs: runtimeSettings.pdf.renderQueueTimeoutMs,
+    }).acquire({ tenantId: auth.user.tenantId || 'public', userId: String(auth.user.userId) }, req.signal);
   } catch (err) {
     if (err instanceof PdfRenderBusyError) {
       const message = err.reason === 'user_busy'
@@ -277,10 +274,10 @@ export async function POST(req: NextRequest) {
     throw err;
   }
 
-  const deadline = createRenderDeadline(req.signal, pdfRenderTimeoutMs());
+  const deadline = createRenderDeadline(req.signal, runtimeSettings.pdf.renderTimeoutMs);
   try {
     throwIfAborted(req.signal);
-    return await sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user: auth.user, tenantSchema, signal: deadline.signal });
+      return await sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user: auth.user, tenantSchema, sanitizeTimeoutMs: runtimeSettings.pdf.sanitizeTimeoutMs, signal: deadline.signal });
   } catch (err) {
     if (deadline.didTimeout()) {
       return NextResponse.json({ error: 'PDF 渲染超时，请减少单次导出的页数或图片后分批导出', code: 'PDF_RENDER_TIMEOUT' }, { status: 504, headers: { 'Cache-Control': 'no-store' } });
@@ -302,14 +299,15 @@ type RenderPdfInput = {
   chromiumBin: string;
   user: SessionUser;
   tenantSchema: string;
+  sanitizeTimeoutMs: number;
   signal: AbortSignal;
 };
 
-async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user, tenantSchema, signal }: RenderPdfInput): Promise<NextResponse> {
+async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user, tenantSchema, sanitizeTimeoutMs, signal }: RenderPdfInput): Promise<NextResponse> {
   // 安全过滤：独立 worker 线程按白名单重建 HTML（带体积 / 元素数 / 深度上限与超时），再内联本地印章与商品图片
   let sanitized: { html: string; uploadRefs: string[] };
   try {
-    sanitized = await sanitizePdfHtmlIsolated(rawHtml, { timeoutMs: pdfSanitizeTimeoutMs(), signal });
+    sanitized = await sanitizePdfHtmlIsolated(rawHtml, { timeoutMs: sanitizeTimeoutMs, signal });
   } catch (err) {
     if (signal.aborted) throw new PdfRenderAbortedError();
     if (err instanceof PdfHtmlLimitError) {

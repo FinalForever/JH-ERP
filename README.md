@@ -32,15 +32,22 @@
 3. 创建 rclone 配置文件（不做异地备份也需要这个文件；需要时再配置 S3 或 WebDAV）：
    ```bash
    cp backup/rclone.conf.example backup/rclone.conf
-   # 按模板填写您的 S3 或 WebDAV 节点，并在 .env 中设置 RCLONE_REMOTE=webdavbackup:erp-backups
+   # 按模板填写您的 S3 或 WebDAV 凭据；远端目标在超管平台运行与备份设置中填写
    ```
 4. 在主机的 Docker Compose 管理界面新建项目并指向该目录，或在终端中执行：
    ```bash
    mkdir -p uploads data/pg18 backups restore-uploads tenant-backups geoip
    docker compose up -d --build
    ```
-5. PostgreSQL 启动入口会等待 TCP ready 并按数据库 metadata 版本自动确保 grants；app 随后同步数据库结构。无需运行独立角色服务。**不会自动播种业务账号、初始密码或演示数据**。现有数据库升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使授权事务失败。首次初始化超级管理员请按登录页/安装文档的引导完成；业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。从旧版本升级或迁移数据前，请先核对 `INSTALL.md` 中的兼容性说明并完成备份。
-6. **公网 HTTPS**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。公网请按 `INSTALL.md` 第五节配置受信任的 HTTPS 反向代理及 `PROXY_SHARED_SECRET`；证书应放在实际终止 TLS 的服务器上。局域网 HTTP 访问时，来源网段须在 `.env` 的 `HTTP_ALLOWED_CIDRS` 白名单内；`COOKIE_SECURE` 保持默认 `auto` 即可，内网和公网都能正常登录。首次登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
+5. Compose 按 `db` 健康 → 内部 `provisioner` 同步数据库结构并健康 → `app` 启动的顺序运行；数据库端口不映射到宿主机。**不会自动播种业务账号、初始密码或演示数据**。启动后必须先从可信内网打开登录页，切换到超管并完成一次性初始化；首位超管创建前不要开放公网访问。现有数据库升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使授权事务失败。业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。从旧版本升级或迁移数据前，请先核对 `INSTALL.md` 中的兼容性说明并完成备份。
+6. **公网 HTTPS**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。完成可信内网超管初始化后，按 `INSTALL.md` 第五节配置 HTTPS 反向代理，并把共享密钥设为与超管页面一致；`COOKIE_SECURE` 保持默认 `auto`。局域网 HTTP 来源网段也在超管设置页管理。首次业务登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
+
+## 超管平台运行设置
+
+- 「平台运行与备份设置」管理备份保留天数/低磁盘阈值/Cron/远端目标、HTTP 来源 CIDR、`PDF_*` 导出限制和 `UPLOAD_ORPHAN_*` 清理参数；保存后数据库设置动态生效，无需填写这些 `.env` 变量或重建镜像。
+- 默认值：HTTP CIDR `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`；备份保留 30 天、阈值 85%、Cron `0 3 * * *`（每天 03:00）、远端留空；PDF 为 5 MiB/并发 2/排队 8/等待 20 秒/渲染 40 秒/净化 5 秒；孤儿上传清理开启、最短年龄 72 小时、回收站 30 天、检查间隔 6 小时。
+- `PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` 仍保留在 `.env`。v2.1.59 已移除 `TRUST_PROXY_HEADERS`，旧 `.env` 若有该项请删除；只有通过共享密钥认证的代理才能让 `X-Forwarded-For` 参与客户端 IP 判断。
+- 代理共享密钥在超管页面设置、轮换或清除；数据库只存 SHA-256 摘要，页面/API 不回显明文或摘要。清除后代理请求不再作为已认证 HTTPS 处理，公网访问通常会被拒绝；远端账号和密钥仍只放 `backup/rclone.conf`，WebDAV 密码先用 `rclone obscure` 处理。
 
 ## 备份验证与一键恢复
 

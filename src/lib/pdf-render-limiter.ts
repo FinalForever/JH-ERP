@@ -6,6 +6,7 @@ export type PdfRenderIdentity = { tenantId: string; userId: string };
 export type PdfRenderLease = { release: () => void };
 export type PdfRenderScheduler = {
   acquire: (identity: PdfRenderIdentity, signal?: AbortSignal) => Promise<PdfRenderLease>;
+  configure: (options: Partial<PdfRenderLimiterOptions>) => void;
   readonly stats: { running: number; queued: number };
 };
 
@@ -86,7 +87,21 @@ export class InMemoryPdfRenderScheduler implements PdfRenderScheduler {
   private readonly durationSamples: number[] = [];
   private estimatedRenderMs = 5_000;
 
-  constructor(private readonly options: PdfRenderLimiterOptions) {}
+  private options: PdfRenderLimiterOptions;
+
+  constructor(options: PdfRenderLimiterOptions) {
+    this.options = { ...options };
+  }
+
+  configure(options: Partial<PdfRenderLimiterOptions>): void {
+    this.options = {
+      ...this.options,
+      ...options,
+      maxActivePerUser: 1,
+      maxQueuedPerUser: 1,
+    };
+    this.drain();
+  }
 
   get stats() {
     return { running: this.running, queued: this.queued };
@@ -300,7 +315,8 @@ export class InMemoryPdfRenderScheduler implements PdfRenderScheduler {
 }
 
 let sharedScheduler: PdfRenderScheduler | null = null;
-export function getPdfRenderScheduler(): PdfRenderScheduler {
+export function getPdfRenderScheduler(options?: Partial<PdfRenderLimiterOptions>): PdfRenderScheduler {
   if (!sharedScheduler) sharedScheduler = new InMemoryPdfRenderScheduler(pdfRenderLimiterOptionsFromEnv());
+  if (options) sharedScheduler.configure(options);
   return sharedScheduler;
 }

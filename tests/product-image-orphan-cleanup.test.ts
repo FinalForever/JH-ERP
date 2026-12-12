@@ -109,10 +109,14 @@ test('v2.1.30 引用检查只查真正保存上传地址的列，与读授权一
 
 test('v2.1.30 后台孤儿清理：只处理足够旧的 UUID 文件，先进回收站，可关闭', () => {
   const sweeper = readFileSync('src/lib/upload-orphan-sweeper.ts', 'utf8');
-  assert.match(sweeper, /UPLOAD_ORPHAN_MIN_AGE_HOURS', 72, 24/);
+  const runtimeSettings = readFileSync('src/lib/platform-runtime-settings.ts', 'utf8');
+  assert.match(runtimeSettings, /minAgeHours: 72/);
+  assert.match(runtimeSettings, /trashDays: 30/);
+  assert.match(runtimeSettings, /enabled: stored\.uploadOrphanSweepEnabled \?\? envEnabled/);
+  assert.match(sweeper, /uploadSettings\.minAgeHours \* HOUR/);
+  assert.match(sweeper, /uploadSettings\.trashDays \* DAY/);
   assert.match(sweeper, /removeUploadIfUnreferenced\(schema, name, 'trash'\)/);
   assert.match(sweeper, /parseOwnedUploadUrl\(`\/api\/uploads\/\$\{name\}`\)/);
-  assert.match(sweeper, /UPLOAD_ORPHAN_SWEEP \|\| ''\)\.toLowerCase\(\) === 'off'/);
   assert.match(readFileSync('src/instrumentation-node.ts', 'utf8'), /startUploadOrphanSweeper\(\)/);
 });
 

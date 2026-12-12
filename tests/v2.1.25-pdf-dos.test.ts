@@ -339,13 +339,13 @@ test('PDF client aborts during the first 429 wait without sending a retry', asyn
 });
 test('N1: route wiring — body cap, isolated sanitize, render slot, early 413 in proxy, worker files shipped in image', () => {
   const route = read('src/app/api/export/pdf/route.ts');
-  assert.match(route, /readBodyTextWithLimit\(req, pdfExportMaxBodyBytes\(\)\)/);
+  assert.match(route, /readBodyTextWithLimit\(req, runtimeSettings\.pdf\.exportMaxBodyBytes\)/);
   assert.match(route, /status: 413/);
-  assert.match(route, /getPdfRenderScheduler\(\)\.acquire\(/);
+  assert.match(route, /getPdfRenderScheduler\(\{/);
   assert.match(route, /status: 429, headers: \{ 'Retry-After': String\(err\.retryAfterSeconds\)/);
   assert.match(route, /req\.signal/);
-  assert.match(route, /PDF_RENDER_TIMEOUT_MS/);
-  assert.match(route, /Number\.isFinite\(value\) \? Math\.max\(1_000, Math\.min\(120_000, value\)\) : 40_000/);
+  assert.match(route, /runtimeSettings\.pdf\.renderTimeoutMs/);
+  assert.match(route, /runtimeSettings\.pdf\.sanitizeTimeoutMs/);
   assert.match(route, /status: 504/);
   assert.match(route, /runChromiumProcess\(/);
   assert.match(route, /awaitWithAbort\(canReadUploadedFile/);
@@ -354,10 +354,10 @@ test('N1: route wiring — body cap, isolated sanitize, render slot, early 413 i
   assert.match(route, /replaceImgUploadSources\(html, replacements\)/);
   assert.doesNotMatch(route, /out\.split\(/);
   assert.doesNotMatch(route, /req\.json\(\)/);
-  assert.ok(route.indexOf('getPdfRenderScheduler().acquire(') < route.indexOf('sanitizeAndRenderPdf({'));
+  assert.ok(route.indexOf('getPdfRenderScheduler({') < route.indexOf('sanitizeAndRenderPdf({'));
   const proxy = read('src/proxy.ts');
   // v2.1.54：PDF 早期 413 并入按路径的请求体预检（requestBodyLimitForPath('/api/export/pdf') = pdfExportMaxBodyBytes()）
-  assert.match(proxy, /precheckRequestBody\(request\.method, pathname, request\.headers\)/);
+  assert.match(proxy, /precheckRequestBody\(\s*request\.method,\s*pathname,\s*request\.headers/);
   const dockerfile = read('Dockerfile');
   assert.match(dockerfile, /COPY --from=builder \/app\/src\/lib\/pdf-html-sanitizer\.mjs \/app\/src\/lib\/pdf-sanitize-worker\.mjs \.\/src\/lib\//);
   assert.match(dockerfile, /chmod 644 \.\/package\.json/);

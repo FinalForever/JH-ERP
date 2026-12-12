@@ -96,7 +96,7 @@ test('v2.1.54 proxy 请求体预检：按路径上限 413，分块无长度 411�
   assert.equal((precheckRequestBody('POST', '/api/uploads', headers({ 'content-length': 'abc' })) as { status?: number }).status, 411);
   assert.deepEqual(precheckRequestBody('GET', '/api/uploads', headers({ 'transfer-encoding': 'chunked' })), { ok: true });
   assert.deepEqual(precheckRequestBody('DELETE', '/api/users', headers({})), { ok: true });
-  assert.match(readFileSync('src/proxy.ts', 'utf8'), /precheckRequestBody\(request\.method, pathname, request\.headers\)/);
+  assert.match(readFileSync('src/proxy.ts', 'utf8'), /precheckRequestBody\(\s*request\.method,\s*pathname,\s*request\.headers/);
 });
 
 test('v2.1.54 readFormDataWithLimit：超限即中止，不依赖 Content-Length', async () => {
@@ -268,8 +268,8 @@ test('v2.1.54 Compose：端口可绑定指定地址；backup 降权运行', () =
   assert.match(dockerfile, /supercronic/);
   assert.match(dockerfile, /adduser -S -D -H -u 1001/);
   const entry = readFileSync('backup/entrypoint.sh', 'utf8');
-  assert.match(entry, /exec su-exec "\$BACKUP_USER:\$BACKUP_USER" "\$0" "\$@"/);
-  assert.match(entry, /exec supercronic/);
+  assert.match(entry, /exec su-exec "\$BACKUP_USER:\$BACKUP_USER" \/bin\/bash "\$0" "\$@"/);
+  assert.match(entry, /cron_matches_now/);
   for (const script of ['backup/backup.sh', 'backup/restore.sh']) {
     assert.match(readFileSync(script, 'utf8'), /exec su-exec backup:backup "\$0" "\$@"/, script);
   }
@@ -281,14 +281,15 @@ test('v2.1.54 PDF Chromium：无法启用沙箱时禁止网络解析作为补偿
   assert.match(src, /'--host-resolver-rules=MAP \* ~NOTFOUND'/);
 });
 
-test('v2.1.54 Node 层请求体守卫：与 TS 上限一致，先于 Next.js 执行', async () => {
+test('v2.1.54 Node 层请求体守卫：PDF 保留 20 MiB 硬上限，先于 Next.js 执行', async () => {
   const { createRequire } = await import('node:module');
   const require = createRequire(import.meta.url);
   const guard = require('../scripts/request-body-guard.cjs');
-  for (const p of ['/api/uploads', '/api/products/import', '/api/customers/import', '/api/sales/import', '/api/settings/backup/import', '/api/superadmin/ip-databases', '/api/export/pdf', '/api/auth/login', '/api/products']) {
+  for (const p of ['/api/uploads', '/api/products/import', '/api/customers/import', '/api/sales/import', '/api/settings/backup/import', '/api/superadmin/ip-databases', '/api/auth/login', '/api/products']) {
     assert.equal(guard.requestBodyLimitForPath(p, {}), requestBodyLimitForPath(p, {}), p);
   }
-  assert.equal(guard.requestBodyLimitForPath('/api/export/pdf', { PDF_EXPORT_MAX_BODY_BYTES: String(2 * 1024 * 1024) }), requestBodyLimitForPath('/api/export/pdf', { PDF_EXPORT_MAX_BODY_BYTES: String(2 * 1024 * 1024) }));
+  assert.equal(guard.requestBodyLimitForPath('/api/export/pdf', {}), 20 * 1024 * 1024);
+  assert.equal(guard.requestBodyLimitForPath('/api/export/pdf', { PDF_EXPORT_MAX_BODY_BYTES: String(2 * 1024 * 1024) }), 20 * 1024 * 1024);
   assert.deepEqual(guard.precheck('POST', '/api/auth/login?x=1', { 'content-length': String(300 * 1024 * 1024) }, {}), { ok: false, status: 413, limitBytes: DEFAULT_API_MAX_BODY_BYTES });
   assert.equal(guard.precheck('POST', '/api/uploads/', { 'transfer-encoding': 'chunked' }, {}).status, 411);
   assert.equal(guard.precheck('POST', '/api/%75ploads', { 'content-length': String(40 * 1024 * 1024) }, {}).ok, true, '编码路径按解码后匹配');

@@ -39,7 +39,8 @@ test('归档登记表检查查询失败时拒绝备份、清理临时文件并�
       chmodSync(file, 0o755);
     };
     writeStub('pg_dump', 'printf \'%s\\n\' \'synthetic pg_dump output\'');
-    writeStub('psql', 'printf \'synthetic connection error\\n\' >&2\nexit 2');
+    writeStub('psql', 'case "$*" in *"SELECT COALESCE(backup_retention_days"*) printf "30\\t85\\t0 3 * * *\\t__NONE__\\n"; exit 0 ;; *) printf \'synthetic connection error\\n\' >&2; exit 2 ;; esac');
+    writeStub('df', 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nsynthetic 100000 1000 99000 1%% %s\\n" "$BACKUP_DIR"');
     writeStub('curl', 'for arg do body="$arg"; done\nprintf \'%s\\n\' "$body" >> "$BACKUP_TEST_ALERT_FILE"');
 
     const result = spawnSync('bash', [scriptPath], {
