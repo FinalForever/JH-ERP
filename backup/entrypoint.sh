@@ -153,15 +153,18 @@ while true; do
     should_run=1
   elif (( MONITOR_NEXT_DUE <= now_epoch && now_epoch - MONITOR_LAST_ATTEMPT >= BACKUP_MONITOR_RETRY_SECONDS )); then
     # Catch up after an outage/restart rather than waiting for another Cron slot.
-    should_run=1
+    # A retry reuses a local set already published for this due period (remote-only retry).
+    should_run=2
   fi
 
-  if (( should_run == 1 )); then
+  if (( should_run > 0 )); then
     if ! monitor_state_load || ! monitor_mark_attempt "$now_epoch" "$minute_epoch"; then
       echo '[Backup][FATAL] 无法更新漏备监测状态，拒绝运行无监测保护的备份。' >&2
       exit 1
     fi
-    if /scripts/backup.sh; then
+    reuse_since=''
+    if (( should_run == 2 )); then reuse_since="$MONITOR_NEXT_DUE"; fi
+    if JH_BACKUP_REUSE_SINCE="$reuse_since" /scripts/backup.sh; then
       echo '[Backup] 本次计划备份已成功。'
     else
       rc=$?

@@ -137,6 +137,25 @@ dump_all() {
     return 1
   fi
 }
+# 漏备补跑（entrypoint 传入 JH_BACKUP_REUSE_SINCE=本期到期时间）且配置了远端时：若本期已生成并发布过一套本地备份
+# （通常是远端同步失败），只重试远端同步，不再每 15 分钟生成一套新的完整本地备份。
+REUSED_SET=0
+if [ -n "${RCLONE_REMOTE:-}" ] && [[ "${JH_BACKUP_REUSE_SINCE:-}" =~ ^[0-9]+$ ]]; then
+  reuse_candidate=''; reuse_mtime=0
+  for f in "$BACKUP_DIR"/jh_erp_[0-9]*_[0-9]*.sql.gz.enc; do
+    [ -f "$f" ] && [ -f "${f}.mac" ] || continue
+    m=$(stat -c %Y "$f" 2>/dev/null) || continue
+    if (( m >= JH_BACKUP_REUSE_SINCE && m > reuse_mtime )); then reuse_candidate="$f"; reuse_mtime=$m; fi
+  done
+  if [ -n "$reuse_candidate" ]; then
+    FILEPATH="$reuse_candidate"
+    UPLOADS_FILEPATH="${FILEPATH%.sql.gz.enc}.uploads.tar.gz.enc"
+    REUSED_SET=1
+    echo "[Backup] 补跑：沿用本期已生成的本地备份 $(basename "$FILEPATH")，只重新执行远端同步。"
+  fi
+fi
+
+if [ "$REUSED_SET" = 0 ]; then
 BACKUP_STAGE='数据库导出与加密'
 dump_all | gzip -9 | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$TMP"
 seal "$TMP"
@@ -165,6 +184,7 @@ fi
 
 echo "[Backup] $(date '+%F %T') 本地加密备份已完成：$FILEPATH ($(du -h "$FILEPATH" | cut -f1))"
 [ -f "$UPLOADS_FILEPATH" ] && echo "[Backup] 附件备份：$UPLOADS_FILEPATH（${UPLOAD_COUNT} 个文件，$(du -h "$UPLOADS_FILEPATH" | cut -f1)）"
+fi
 
 # 删除过期数据前，应先完成可选远端同步，防止同步失败仍被误判为任务成功。
 if [ -n "${RCLONE_REMOTE:-}" ]; then
