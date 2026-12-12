@@ -96,7 +96,7 @@ test('v1.52 定时备份到期判断与轮换只删 AUTO', () => {
 });
 
 test('v1.52 部署：账套备份目录挂载、权限与忽略规则', () => {
-  assert.match(read('docker-compose.yml'), /\.\/tenant-backups:\/app\/tenant-backups/);
+  assert.match(read('docker-compose.yaml'), /\.\/tenant-backups:\/app\/tenant-backups/);
   assert.match(read('docker-entrypoint.sh'), /chown -R nextjs:nodejs "\$TENANT_BACKUP_PATH"/);
   assert.match(read('.gitignore'), /^\/tenant-backups\/$/m);
   assert.match(read('.dockerignore'), /^\/tenant-backups$/m);

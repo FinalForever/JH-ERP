@@ -40,7 +40,7 @@ test('CSRF Host 校验忽略客户端伪造的 X-Forwarded-Host', () => {
 });
 
 test('Compose pins PostgreSQL session timezone to UTC and invite expiry uses explicit UTC wall time', () => {
-  const compose = readFileSync('docker-compose.yml', 'utf8');
+  const compose = readFileSync('docker-compose.yaml', 'utf8');
   const invite = readFileSync('src/lib/registration-invite.ts', 'utf8');
   assert.match(compose, /command:\s*\["postgres", "-c", "timezone=UTC"\]/);
   assert.match(invite, /"expires_at" > \(now\(\) AT TIME ZONE 'UTC'\)/);

@@ -39,7 +39,7 @@ test('v2.1.35 provisioner quota uses a persistent rolling-hour ledger and a cros
 
 test('v2.1.35 role version 8 is consistent and quota registry stays migrator-only', () => {
   assert.equal(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion, 8);
-  const composeVersions = [...read('docker-compose.yml').matchAll(/ERP_ROLE_SCHEMA_VERSION:\s*"(\d+)"/g)].map((match) => match[1]);
+  const composeVersions = [...read('docker-compose.yaml').matchAll(/ERP_ROLE_SCHEMA_VERSION:\s*"(\d+)"/g)].map((match) => match[1]);
   assert.deepEqual(composeVersions, ['8', '8']);
   const roles = read('database/roles/application-roles.sql');
   assert.match(roles, /REVOKE ALL ON ALL TABLES IN SCHEMA jh_erp_prov FROM %I/);

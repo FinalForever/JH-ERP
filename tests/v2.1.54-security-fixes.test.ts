@@ -258,7 +258,7 @@ test('v2.1.54 fflate 升级到不受 GHSA-px8p-9vwx-vf98 影响的 0.8.4', () =>
 });
 
 test('v2.1.54 Compose：端口可绑定指定地址；backup 降权运行', () => {
-  const compose = readFileSync('docker-compose.yml', 'utf8');
+  const compose = readFileSync('docker-compose.yaml', 'utf8');
   // v2.1.58：ports 改为长语法（附件格式），仍默认 0.0.0.0:3000
   assert.match(compose, /- target: 3000\s*\n\s*published: "\$\{APP_PORT:-3000\}"\s*\n\s*host_ip: "\$\{APP_BIND_ADDR:-0\.0\.0\.0\}"/);
   const backup = compose.slice(compose.indexOf('\n  backup:'));

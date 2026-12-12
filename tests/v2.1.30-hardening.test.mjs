@@ -17,7 +17,7 @@ test('v2.1.30 角色版本表放在独立 jh_erp_meta schema，Prisma 只管理 
   assert.doesNotMatch(prismaSchema, /schemas\s*=\s*\[/, 'Prisma datasource 不得管理 jh_erp_meta');
   assert.match(read('backup/backup.sh'), /--exclude-schema=jh_erp_meta/);
   assert.match(read('backup/restore.sh'), /NOT IN \('pg_catalog', 'information_schema', 'jh_erp_meta', 'jh_erp_prov'\)/);
-  for (const file of ['docker-compose.yml', 'scripts/check-role-schema.mjs', 'src/app/api/health/route.ts', 'database/db-entrypoint.sh']) {
+  for (const file of ['docker-compose.yaml', 'scripts/check-role-schema.mjs', 'src/app/api/health/route.ts', 'database/db-entrypoint.sh']) {
     assert.match(read(file), /jh_erp_meta\.role_schema_metadata/, file);
     assert.doesNotMatch(read(file), /public\.jh_erp_role_schema_metadata/, file);
   }
@@ -25,7 +25,7 @@ test('v2.1.30 角色版本表放在独立 jh_erp_meta schema，Prisma 只管理 
 
 test('v2.1.30 角色版本号只有一个来源：compose 中两处必须等于 role-schema-version.json', () => {
   const expected = String(JSON.parse(read('src/lib/role-schema-version.json')).expectedVersion);
-  const versions = [...read('docker-compose.yml').matchAll(/ERP_ROLE_SCHEMA_VERSION:\s*"(\d+)"/g)].map((m) => m[1]);
+  const versions = [...read('docker-compose.yaml').matchAll(/ERP_ROLE_SCHEMA_VERSION:\s*"(\d+)"/g)].map((m) => m[1]);
   assert.ok(versions.length >= 2, 'db 与 backup 都需声明版本');
   assert.deepEqual([...new Set(versions)], [expected]);
 });
@@ -39,7 +39,7 @@ test('v2.1.30 db 入口：原样转发停止信号、marker 含授权输入指�
   assert.match(entry, /ROLE_MARKER="\$\{ROLE_SCHEMA_MARKER:-\/var\/lib\/postgresql\/\.jh-erp-role-schema\.marker\}"/);
   assert.match(entry, /INPUT_FINGERPRINT=[\s\S]*ERP_RUNTIME_PASSWORD[\s\S]*ERP_MIGRATOR_PASSWORD[\s\S]*sha256sum/);
   assert.match(entry, /to_regclass\('jh_erp_meta\.role_schema_metadata'\)/, '表不存在时不查询，避免首启 ERROR 日志');
-  const compose = read('docker-compose.yml');
+  const compose = read('docker-compose.yaml');
   const db = compose.slice(compose.indexOf('\n  db:'), compose.indexOf('\n  backup:'));
   assert.match(db, /start_period: 180s/);
 });
@@ -88,7 +88,7 @@ test('v2.1.30 枚举型查询参数先做白名单校验，非法值返回 400 �
 });
 
 test('v2.1.30 常驻 app 不持有迁移账号口令；建/删账套由内部 provisioner 完成，删除=归档', () => {
-  const compose = read('docker-compose.yml');
+  const compose = read('docker-compose.yaml');
   const app = compose.slice(compose.indexOf('\n  app:'), compose.indexOf('\n  provisioner:'));
   const prov = compose.slice(compose.indexOf('\n  provisioner:'), compose.indexOf('\n  db:'));
   assert.doesNotMatch(app, /ERP_MIGRATOR_PASSWORD|DATABASE_MIGRATOR_URL/);

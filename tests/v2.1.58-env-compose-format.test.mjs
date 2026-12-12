@@ -1,11 +1,11 @@
-// v2.1.58：.env.example / docker-compose.yml 新格式与运行要求一致；密钥文档覆盖全部密钥类变量；占位值被拒绝。
+// v2.1.58：.env.example / docker-compose.yaml 新格式与运行要求一致；密钥文档覆盖全部密钥类变量；占位值被拒绝。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const read = (p) => readFileSync(p, 'utf8');
-const compose = read('docker-compose.yml');
+const compose = read('docker-compose.yaml');
 const env = read('.env.example');
 const install = read('INSTALL.md');
 
