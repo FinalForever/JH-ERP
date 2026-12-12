@@ -117,7 +117,7 @@ location / {
    frpc 的 `https2http` 插件同理：`requestHeaders.set.x-jh-proxy-secret = "平台设置中的共享密钥"`，不要设置 `hostHeaderRewrite`。完整的 frp + VPS 透传示例见 CHANGELOG.md 中 v2.1.57 INSTALL 原文第六节。
 4. 自检：公网 `https://你的域名` 能登录，浏览器里 `erp_session` Cookie 带 `Secure`；从外网直接访问 `http://公网IP:3000` 应无法连接或返回 403。
 
-轮换密钥时需将反向代理配置与超管设置更新为同一值；平台设置保存后立即生效。切换期间如两边值不一致，代理访问会被拒绝，请保留局域网管理入口。也可在此页勾选“清除已保存的代理共享密钥”；清除后代理请求按未认证明文 HTTP 处理，公网来源通常会被拒绝。
+轮换密钥时需将反向代理配置与超管设置更新为同一值；平台设置保存后约 1 秒内生效。切换期间如两边值不一致，代理访问会被拒绝，请保留局域网管理入口。也可在此页勾选“清除已保存的代理共享密钥”；清除后代理请求按未认证明文 HTTP 处理，公网来源通常会被拒绝。
 
 不推荐在 VPS 上解密后再明文转发到 NAS：那样 VPS 能看到全部业务数据。
 
@@ -129,7 +129,7 @@ location / {
 
 - `backup` 容器按 `.env` 中的 `BACKUP_CRON`（默认每天 03:00）生成加密备份到 `./backups`：数据库 `jh_erp_<时间>.sql.gz.enc`、附件 `jh_erp_<时间>.uploads.tar.gz.enc`，各带一个 `.mac` 校验文件；`BACKUP_RETENTION_DAYS` 默认 30 天。环境策略在容器启动时严格校验；修改后需重建 backup 容器。
 - 立即备份一次：`jh-erp-backup` 容器终端执行 `/scripts/backup.sh`。
-- 云端异地备份：编辑 `backup/rclone.conf` 配置远端凭据，再在 `.env` 设置 `RCLONE_REMOTE=s3backup:my-bucket/erp`。WebDAV 密码用 `rclone obscure` 处理；账号、密钥和密码绝不写入 `.env` 或网页设置。重建 backup 容器使目标生效。
+- 云端异地备份：编辑 `backup/rclone.conf` 配置远端凭据，再在 `.env` 设置 `RCLONE_REMOTE=s3backup:my-bucket/erp`。**该目录只给 JH-ERP 备份专用**，不要与其他数据共用、也不要指向存储桶或网盘根目录（清理只删目标目录顶层、名称符合 JH-ERP 备份格式的过期文件）。WebDAV 密码用 `rclone obscure` 处理；账号、密钥和密码绝不写入 `.env` 或网页设置。重建 backup 容器使目标生效。
 - 备份失败会通过超管「通知中心」已启用的渠道告警（需要 `BACKUP_ALERT_SECRET` 两边一致）。
 - backup 在本地备份卷保存成功/到期状态；重启时沿用原到期时间，超期两小时仍未成功会写入日志告警并令容器 healthcheck 失败，不依赖应用可写的备份策略字段。
 - 取回备份：备份文件权限为 600，请用 NAS 文件管理器以管理员身份复制，或在 SSH 中 `sudo cp ./backups/<文件> ./backups/<文件>.mac <安全目录>/`；**不要**为方便下载而 `chmod 777`。恢复必须同时有 `.enc`、对应 `.mac` 和当时的 `BACKUP_ENCRYPTION_KEY`。
@@ -139,7 +139,7 @@ location / {
 
 `.env.example` 默认设置 `BACKUP_UID=1011`、`BACKUP_GID=1011`。这是 backup 容器写入宿主机文件时使用的数字 UID/GID；容器启动时会同步容器内 `backup` 账号的 passwd/group 记录、HOME 和私有 rclone 配置，再降权运行。NAS 上不需要创建同名用户，也不要在 Compose 中给 backup 服务加 `user:`。
 
-如果 NAS 没有 UID 1011，或不能创建这个身份，可在 `.env` 把两项改为 NAS 上**已有用户**的数字 UID 与其所属组 GID，例如通过 NAS/主机终端的 `id -u <用户名>` 和 `id -g <用户名>` 查询后填写；例如 `BACKUP_UID=1000`、`BACKUP_GID=1000`。该设置只影响 backup 容器，不改变 app 的 UID/GID 1001。保存后在项目页重新部署以重建 backup 容器。若 NAS 禁止容器 `chown`，还须在 NAS 文件权限/ACL 中给所选 UID/GID 对 `backups`、`restore-uploads` 读写权限、对 `uploads` 读取权限；容器启动会检查备份和恢复目录是否可写，权限不足时会在日志中报错并停止。不要用 `chmod 777` 代替权限配置。
+如果 NAS 没有 UID 1011，或不能创建这个身份，可在 `.env` 把两项改为 NAS 上**已有用户**的数字 UID 与其所属组 GID，例如通过 NAS/主机终端的 `id -u <用户名>` 和 `id -g <用户名>` 查询后填写；例如 `BACKUP_UID=1000`、`BACKUP_GID=1000`；GID 可以是 NAS 常见的用户组号（如 `100`），但不能是 100 以下的系统组号。一般情况下保留默认 1011 即可（容器启动时会自动把 `backups`、`restore-uploads` 交给它）。该设置只影响 backup 容器，不改变 app 的 UID/GID 1001。保存后在项目页重新部署以重建 backup 容器。若 NAS 禁止容器 `chown`，还须在 NAS 文件权限/ACL 中给所选 UID/GID 对 `backups`、`restore-uploads` 读写权限、对 `uploads` 读取权限；容器启动会检查备份和恢复目录是否可写，权限不足时会在日志中报错并停止。不要用 `chmod 777` 代替权限配置。
 
 ### 2. 整库恢复（替换主库）
 
@@ -313,6 +313,10 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 **某些打印模板不见了**：provisioner 启动时会把旧格式模板转换为新格式；极少数无法自动转换的模板会在列表中隐藏（模板管理页顶部提示数量，provisioner 日志列出模板 ID），请重新创建对应模板。
 
 **登录时偶尔提示「服务繁忙，请稍后再试」（503）**：大量并发输错密码时的保护，稍等几秒重试即可。
+
+**白名单改错导致打不开超管页面**：在 `jh-erp-db` 终端执行 `psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE platform_settings SET http_allowed_cidrs = NULL WHERE id = 1"` 恢复默认白名单（约 1 秒后生效）。
+
+**backup 容器显示 unhealthy / 日志出现 `[Backup][ALERT]`**：计划备份到期 2 小时后仍未成功。查看 backup 日志里 `[Backup][ERROR]` 所在阶段并修复（常见：远端不可达、磁盘满、`.env` 备份策略或 rclone 配置有误）；修复后 15 分钟内自动补跑，成功后恢复 healthy。若日志提示「漏备监测状态缺失或损坏」且容器不断重启，在 NAS 文件管理器删除 `backups/.jh-erp-backup-monitor` 后重新部署即可（下次到期时间会按 `BACKUP_CRON` 重新计算）。
 
 **局域网访问返回 403「请使用 HTTPS 访问」**：来源 IP 不在超管「平台运行与备份设置」的 HTTP 白名单中。app 日志 `[ERP][ACCESS] 拒绝明文 http 访问：来源 x.x.x.x` 会显示地址，确认是自己的设备后把所在网段加入白名单。不要为消除 403 放行整个 Docker 私网 `172.16.0.0/12`。
 
