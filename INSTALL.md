@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.1.62
+# 嘉恒进销存（JH-ERP）部署指南 v2.1.63
 
-本指南只针对 **v2.1.62 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.1.63 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.1.62；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.1.63；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -131,8 +131,11 @@ location / {
 - 立即备份一次：`jh-erp-backup` 容器终端执行 `/scripts/backup.sh`。
 - 云端异地备份：编辑 `backup/rclone.conf` 配置远端凭据，再在 `.env` 设置 `RCLONE_REMOTE=s3backup:my-bucket/erp`。**该目录只给 JH-ERP 备份专用**，不要与其他数据共用、也不要指向存储桶或网盘根目录（清理只删目标目录顶层、名称符合 JH-ERP 备份格式的过期文件）。WebDAV 密码用 `rclone obscure` 处理；账号、密钥和密码绝不写入 `.env` 或网页设置。重建 backup 容器使目标生效。
 - 备份失败会通过超管「通知中心」已启用的渠道告警（需要 `BACKUP_ALERT_SECRET` 两边一致）。
-- backup 在本地备份卷保存成功/到期状态；重启时沿用原到期时间，超期两小时仍未成功会写入日志告警并令容器 healthcheck 失败，不依赖应用可写的备份策略字段。
+- 附件归档和计数会排除 `.image-cache/`、`.upload-auth/` 与 `*.xlsx.meta.json`；应用私有授权元数据不会进入附件包，也不会因 backup UID 无权读取而令整次备份失败。
+- backup 在本地备份卷保存成功/到期状态和 Cron 指纹；兼容旧五字段状态。更改 `BACKUP_CRON` 并重建容器后会据新表达式更新未来期限；已经逾期的任务保留补跑期限。超期两小时仍未成功会写入简体中文告警并令容器 healthcheck 失败，不依赖应用可写的备份策略字段。
+- 远端连续同步失败在同一到期周期只发送一次通知；备份成功后结束该故障周期，后续新故障可再次告警。
 - 取回备份：备份文件权限为 600，请用 NAS 文件管理器以管理员身份复制，或在 SSH 中 `sudo cp ./backups/<文件> ./backups/<文件>.mac <安全目录>/`；**不要**为方便下载而 `chmod 777`。恢复必须同时有 `.enc`、对应 `.mac` 和当时的 `BACKUP_ENCRYPTION_KEY`。
+- backup 容器启动时由 root 在降权前，将授权与恢复所需的三份角色 SQL 复制到 `/run/jh-erp-db` 私有目录，再交给配置的 UID/GID；旧源码 ZIP 解压后 SQL 文件即使为 `0600` 也可供备份和恢复使用。新源码 ZIP 普通文件为 `0644`、可执行文件及目录为 `0755`。
 - 超管后台另有按账套的「账套备份与恢复」（存放在 `./tenant-backups`，用 `DATA_ENCRYPTION_KEY` 派生的密钥加密），与整库备份是两套机制，建议把 `./tenant-backups` 也纳入 NAS 备份。
 
 #### NAS 文件权限：backup UID/GID
@@ -308,7 +311,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.1.62**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；provisioner 会自动删除数据库中的旧备份策略列并同步 schema，backup 容器启动时校验策略、保存漏备监测状态。等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。
+**从旧版本升级到 v2.1.63**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；provisioner 会自动删除数据库中的旧备份策略列并同步 schema，backup 容器启动时校验策略，并兼容旧监控状态、保存新的 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。
 
 **某些打印模板不见了**：provisioner 启动时会把旧格式模板转换为新格式；极少数无法自动转换的模板会在列表中隐藏（模板管理页顶部提示数量，provisioner 日志列出模板 ID），请重新创建对应模板。
 

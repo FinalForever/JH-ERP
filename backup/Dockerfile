@@ -1,6 +1,6 @@
 FROM alpine:3.24
 
-# v2.1.54：定时任务改用 supercronic（可在非 root 下运行），su-exec 用于入口脚本降权。
+# 定时调度由 entrypoint 中的轻量 Cron 匹配循环管理；su-exec 用于入口脚本降权。
 RUN apk add --no-cache \
     postgresql18-client \
     rclone \
@@ -10,8 +10,7 @@ RUN apk add --no-cache \
     curl \
     coreutils \
     tar \
-    su-exec \
-    supercronic
+    su-exec
 
 ENV TZ=Asia/Shanghai \
     HOME=/home/backup \

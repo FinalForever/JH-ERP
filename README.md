@@ -61,6 +61,9 @@
   docker exec -it jh-erp-backup /scripts/restore.sh /backups/jh_erp_YYYYMMDD_HHMMSS.sql.gz.enc
   ```
 
+- 附件备份会排除 `.image-cache/`、`.upload-auth/` 与 `*.xlsx.meta.json` 应用私有 sidecar；远端失败通知在同一个到期周期内去重，备份成功后新故障仍可重新告警。
+- backup 启动时由 root 在降权前准备备份与恢复所需的角色 SQL 私有副本，因此旧 ZIP 解压后 SQL 文件为 `0600` 也能使用；新源码 ZIP 显式设置普通文件 `0644`、可执行文件和目录 `0755`。修改 `BACKUP_CRON` 后会按新表达式更新未来期限，既有逾期任务仍会补跑。
+
 ## Windows 桌面端使用与一键打包 (.exe)
 
 1. **免编译即开即用**：直接双击根目录的 `启动嘉恒进销存-Windows客户端.bat`，输入您的服务器访问地址后即可在无地址栏的独立桌面窗口中运行（复用 Windows 10/11 自带 Edge 应用模式）。

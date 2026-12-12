@@ -46,6 +46,20 @@ send_backup_alert_body() {
 send_backup_failure_alert() {
   local body
   body=$(printf '{"event":"%s","detail":"备份任务在%s阶段失败，退出码 %s","runId":"%s-%s"}' "$BACKUP_FAILURE_EVENT" "$BACKUP_STAGE" "$1" "$TIMESTAMP" "$$")
+  if [ "${BACKUP_FAILURE_EVENT:-}" = backup_sync_failed ] &&
+     [[ "${JH_BACKUP_PERIOD_DUE:-}" =~ ^[0-9]+$ ]] &&
+     declare -F monitor_state_load >/dev/null && monitor_state_load; then
+    if [ "$MONITOR_SYNC_ALERTED_DUE" = "$JH_BACKUP_PERIOD_DUE" ]; then
+      echo '[Backup][STATUS] 同一到期周期的远端备份失败通知已发送，本轮跳过重复通知。' >&2
+      return 0
+    fi
+    send_backup_alert_body "$body" || return 1
+    if ! monitor_mark_sync_failure_alerted "$JH_BACKUP_PERIOD_DUE"; then
+      echo '[Backup][WARN] 远端失败通知已发送，但无法持久化去重状态；后续重试可能再次通知。' >&2
+      return 1
+    fi
+    return 0
+  fi
   send_backup_alert_body "$body"
 }
 check_backup_disk_space() {
@@ -129,7 +143,7 @@ verify_sealed_file() {
 
 # v2.1.30：建账/归档登记表（jh_erp_prov）不随主体导出建表语句，而是追加“建表（IF NOT EXISTS）+ 只追加数据（ON CONFLICT DO NOTHING）”，
 # 这样恢复到全新空库、或 db 已初始化过登记表的库都能成功，且不会覆盖已有登记。
-PROV_SQL="${JH_ERP_PROV_SQL:-/jh-erp-db/roles/prov-registry.sql}"
+PROV_SQL="${JH_ERP_PROV_SQL:-/run/jh-erp-db/roles/prov-registry.sql}"
 dump_all() {
   # The function is the first command in a pipeline; handle its failures here so only the parent reports them.
   trap - ERR
@@ -140,7 +154,7 @@ dump_all() {
     return 1
   fi
   if [ "$archived_schemas" = t ]; then
-    [ -r "$PROV_SQL" ] || { echo '[Backup][ERROR] 缺少 /jh-erp-db/roles/prov-registry.sql（backup 容器需只读挂载 ./database）' >&2; return 1; }
+    [ -r "$PROV_SQL" ] || { echo '[Backup][ERROR] 缺少私有副本 /run/jh-erp-db/roles/prov-registry.sql（backup 容器需在启动时准备角色 SQL 副本）' >&2; return 1; }
     cat "$PROV_SQL" || return $?
     pg_dump --format=plain --no-owner --no-acl --data-only --schema=jh_erp_prov --inserts --on-conflict-do-nothing || return $?
   elif [ "$archived_schemas" != f ]; then
@@ -206,8 +220,8 @@ UPLOAD_COUNT=0
 if [ -d "$UPLOADS_SRC" ]; then
   # app 以 UID 1001 写入的附件授权 sidecar（.upload-auth/*.json）权限为 0600，且按设计不进入附件备份；
   # backup 以 BACKUP_UID（默认 1011）运行时读不到它们，不排除会让 tar 退出码 2、整次备份（含数据库）失败。
-  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type d \( -name '.image-cache' -o -name '.upload-auth' \) -prune -o -type f -print | wc -l | tr -d ' ')
-  tar -C "$UPLOADS_SRC" --exclude='.image-cache' --exclude='.upload-auth' -czf - . \
+  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type d \( -name '.image-cache' -o -name '.upload-auth' \) -prune -o -type f ! -name '*.xlsx.meta.json' -print | wc -l | tr -d ' ')
+  tar -C "$UPLOADS_SRC" --exclude='.image-cache' --exclude='.upload-auth' --exclude='*.xlsx.meta.json' -czf - . \
     | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$UTMP"
   seal "$UTMP"
 else

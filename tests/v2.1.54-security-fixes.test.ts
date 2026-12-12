@@ -265,9 +265,12 @@ test('v2.1.54 Compose：端口可绑定指定地址；backup 按配置身份降�
   assert.match(backup, /cap_drop:\s*\n\s*- ALL/);
   assert.match(backup, /init: true/);
   const dockerfile = readFileSync('backup/Dockerfile', 'utf8');
-  assert.match(dockerfile, /supercronic/);
+  assert.doesNotMatch(dockerfile, /supercronic/);
   assert.match(dockerfile, /adduser -S -D -H -u 1011 -G backup/);
   const entry = readFileSync('backup/entrypoint.sh', 'utf8');
+  assert.match(entry, /prepare_private_role_sql/);
+  assert.match(entry, /\/run\/jh-erp-db/);
+  assert.match(entry, /JH_ERP_PROV_SQL=.*prov-registry\.sql/);
   assert.match(entry, /exec su-exec "\$BACKUP_USER:\$BACKUP_USER" \/bin\/bash "\$0" "\$@"/);
   assert.match(entry, /BACKUP_UID=.*1011/);
   assert.match(entry, /BACKUP_GID=.*1011/);
@@ -275,6 +278,10 @@ test('v2.1.54 Compose：端口可绑定指定地址；backup 按配置身份降�
   for (const script of ['backup/backup.sh', 'backup/restore.sh']) {
     assert.match(readFileSync(script, 'utf8'), /exec su-exec backup:backup "\$0" "\$@"/, script);
   }
+  assert.match(readFileSync('backup/backup.sh', 'utf8'), /JH_ERP_PROV_SQL:-\/run\/jh-erp-db\/roles\/prov-registry\.sql/);
+  const restore = readFileSync('backup/restore.sh', 'utf8');
+  assert.match(restore, /JH_ERP_ROLE_SCRIPT:-\/run\/jh-erp-db\/apply-application-roles\.sh/);
+  assert.match(restore, /JH_ERP_ROLES_SQL:-\/run\/jh-erp-db\/roles\/application-roles\.sql/);
 });
 
 test('v2.1.54 PDF Chromium：无法启用沙箱时禁止网络解析作为补偿（不能禁用脚本，否则 headless 不出 PDF）', () => {

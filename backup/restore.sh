@@ -12,15 +12,15 @@ if [ "${RESTORE_GRANTS_ONLY:-0}" = "1" ]; then
   : "${PGDATABASE:? [Restore][ERROR] PGDATABASE 未设置；请先指定要修复的数据库。}"
   BOOTSTRAP_USER="${PGUSER:-${POSTGRES_USER:-}}"
   BOOTSTRAP_PASSWORD="${PGPASSWORD:-${POSTGRES_PASSWORD:-}}"
-  ROLE_SCRIPT="${JH_ERP_ROLE_SCRIPT:-/jh-erp-db/apply-application-roles.sh}"
-  ROLE_SQL="${JH_ERP_ROLES_SQL:-/jh-erp-db/roles/application-roles.sql}"
+  ROLE_SCRIPT="${JH_ERP_ROLE_SCRIPT:-/run/jh-erp-db/apply-application-roles.sh}"
+  ROLE_SQL="${JH_ERP_ROLES_SQL:-/run/jh-erp-db/roles/application-roles.sql}"
   if [ -z "$BOOTSTRAP_USER" ] || [ -z "$BOOTSTRAP_PASSWORD" ] ||
      [ -z "${ERP_RUNTIME_USER:-}" ] || [ -z "${ERP_RUNTIME_PASSWORD:-}" ] ||
      [ -z "${ERP_MIGRATOR_USER:-}" ] || [ -z "${ERP_MIGRATOR_PASSWORD:-}" ] ||
      [ -z "${ERP_TENANT_LOGIN_SECRET:-}" ] ||
      [ -z "${ERP_ROLE_SCHEMA_VERSION:-}" ] || [ ! -r "$ROLE_SCRIPT" ] || [ ! -r "$ROLE_SQL" ]; then
     echo '[Restore][ERROR] grants-only 模式缺少 PostgreSQL/角色配置或只读授权脚本；未读取备份、未执行 restore。' >&2
-    echo '[Restore][RECOVERY] 请确认 backup 容器挂载 ./database:/jh-erp-db:ro，且 Compose 设置 ERP_RUNTIME_*、ERP_MIGRATOR_*、ERP_TENANT_LOGIN_SECRET、ERP_ROLE_SCHEMA_VERSION。' >&2
+    echo '[Restore][RECOVERY] 请确认 backup 容器已在启动时准备 /run/jh-erp-db 私有角色 SQL 副本，并设置 ERP_RUNTIME_*、ERP_MIGRATOR_*、ERP_TENANT_LOGIN_SECRET、ERP_ROLE_SCHEMA_VERSION。' >&2
     exit 2
   fi
   echo "[Restore] grants-only：仅为目标数据库 ${PGDATABASE} 重做角色授权与版本元数据；不会读取备份或执行 restore。"
@@ -108,14 +108,14 @@ DB_RESTORED=1
 # pg_dump --no-owner --no-acl 恢复出的对象归 bootstrap 账号所有；在同一事务授权迁移角色，
 # 并把角色 Schema 版本记录到恢复目标库。RESTORE_SKIP_ROLE_GRANTS=1 仅用于离线核对库。
 apply_role_grants() {
-  local role_script="${JH_ERP_ROLE_SCRIPT:-/jh-erp-db/apply-application-roles.sh}"
-  local role_sql="${JH_ERP_ROLES_SQL:-/jh-erp-db/roles/application-roles.sql}"
+  local role_script="${JH_ERP_ROLE_SCRIPT:-/run/jh-erp-db/apply-application-roles.sh}"
+  local role_sql="${JH_ERP_ROLES_SQL:-/run/jh-erp-db/roles/application-roles.sql}"
   if [ "${RESTORE_SKIP_ROLE_GRANTS:-0}" = 1 ]; then
     echo '[Restore][WARN] 已按 RESTORE_SKIP_ROLE_GRANTS=1 跳过角色授权；启动 app 前，在 backup 容器终端执行：PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh'
     return 0
   fi
   if [ ! -r "$role_script" ] || [ ! -r "$role_sql" ] || [ -z "${ERP_RUNTIME_USER:-}" ] || [ -z "${ERP_MIGRATOR_USER:-}" ] || [ -z "${ERP_TENANT_LOGIN_SECRET:-}" ] || [ -z "${ERP_ROLE_SCHEMA_VERSION:-}" ]; then
-    echo '[Restore][ERROR] 数据库已恢复，但无法自动配置应用角色授权：backup 容器缺少 /jh-erp-db 挂载或角色/版本环境变量。' >&2
+    echo '[Restore][ERROR] 数据库已恢复，但无法自动配置应用角色授权：backup 容器缺少 /run/jh-erp-db 私有 SQL 副本或角色/版本环境变量。' >&2
     echo '[Restore][RECOVERY] 修复挂载/环境变量后，在 backup 容器终端执行：PGDATABASE=<目标库> RESTORE_GRANTS_ONLY=1 /scripts/restore.sh' >&2
     return 1
   fi

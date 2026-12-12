@@ -24,6 +24,33 @@ validate_id() {
 validate_id BACKUP_UID "$BACKUP_UID"
 validate_id BACKUP_GID "$BACKUP_GID"
 
+prepare_private_role_sql() {
+  local private_dir=/run/jh-erp-db source_dir="${JH_ERP_DB_SOURCE_DIR:-/jh-erp-db}"
+  local source_file target_file
+  # Older source ZIPs may extract database SQL as 0600 owned by another UID.
+  # Root reads the read-only mount here, before dropping DAC_READ_SEARCH.
+  rm -rf -- "$private_dir"
+  mkdir -p "$private_dir/roles" || configuration_error '无法创建 /run/jh-erp-db 私有 SQL 目录。'
+  chmod 700 "$private_dir" "$private_dir/roles" || configuration_error '无法收紧私有 SQL 目录权限。'
+  for pair in \
+    'apply-application-roles.sh:apply-application-roles.sh' \
+    'roles/application-roles.sql:roles/application-roles.sql' \
+    'roles/prov-registry.sql:roles/prov-registry.sql'; do
+    source_file="${source_dir}/${pair%%:*}"
+    target_file="${private_dir}/${pair#*:}"
+    [ -f "$source_file" ] || configuration_error "缺少备份/恢复角色文件：${source_file}。"
+    cp "$source_file" "$target_file" || configuration_error "无法读取或复制角色文件：${source_file}；请检查 database 只读挂载和 DAC_READ_SEARCH capability。"
+  done
+  chown -R "$BACKUP_UID:$BACKUP_GID" "$private_dir" || configuration_error '无法将私有 SQL 副本交给配置的 backup 数字身份。'
+  chmod 700 "$private_dir" "$private_dir/roles"
+  chmod 600 "$private_dir/apply-application-roles.sh" \
+    "$private_dir/roles/application-roles.sql" "$private_dir/roles/prov-registry.sql"
+  JH_ERP_ROLE_SCRIPT="${JH_ERP_ROLE_SCRIPT:-${private_dir}/apply-application-roles.sh}"
+  JH_ERP_ROLES_SQL="${JH_ERP_ROLES_SQL:-${private_dir}/roles/application-roles.sql}"
+  JH_ERP_PROV_SQL="${JH_ERP_PROV_SQL:-${private_dir}/roles/prov-registry.sql}"
+  export JH_ERP_ROLE_SCRIPT JH_ERP_ROLES_SQL JH_ERP_PROV_SQL
+}
+
 if [ "$(id -u)" = "0" ]; then
   if ! awk -F: '$1 == "backup" { found = 1 } END { exit !found }' /etc/passwd; then
     configuration_error '镜像中缺少 backup passwd 账号。'
@@ -31,6 +58,7 @@ if [ "$(id -u)" = "0" ]; then
   if ! awk -F: '$1 == "backup" { found = 1 } END { exit !found }' /etc/group; then
     configuration_error '镜像中缺少 backup group。'
   fi
+  prepare_private_role_sql
 
   if awk -F: -v id="$BACKUP_UID" '$1 != "backup" && $3 == id { found = 1 } END { exit !found }' /etc/passwd; then
     configuration_error 'BACKUP_UID 与容器内其他账号冲突；请选择未占用的数字 UID。'

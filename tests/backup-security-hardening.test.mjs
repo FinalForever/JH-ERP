@@ -73,6 +73,12 @@ test('Compose 只把备份策略和可配置 UID/GID 注入 backup 容器，入�
   assert.equal(spawnSync('bash', ['-n', join(root, 'backup/entrypoint.sh')], { encoding: 'utf8' }).status, 0);
   assert.match(entrypoint, /validate_id BACKUP_UID/);
   assert.match(entrypoint, /validate_id BACKUP_GID/);
+  const privateSqlPrepare = entrypoint.indexOf('  prepare_private_role_sql');
+  const userDrop = entrypoint.indexOf('exec su-exec "$BACKUP_USER:$BACKUP_USER" /bin/bash "$0" "$@"');
+  assert.ok(privateSqlPrepare >= 0 && privateSqlPrepare < userDrop, 'root copies SQL files before dropping privileges');
+  assert.match(entrypoint, /cp "\$source_file" "\$target_file"/);
+  assert.match(entrypoint, /chown -R "\$BACKUP_UID:\$BACKUP_GID" "\$private_dir"/);
+  assert.ok(entrypoint.includes('chmod 600 "$private_dir/apply-application-roles.sh" \\\n    "$private_dir/roles/application-roles.sql" "$private_dir/roles/prov-registry.sql"'));
   assert.match(entrypoint, /2147483647/);
   assert.match(entrypoint, /\/etc\/passwd/);
   assert.match(entrypoint, /\/etc\/group/);
@@ -151,6 +157,10 @@ test('漏备监测重启保留原到期时间，并持久化单次告警状态�
       first_alert=$(cat '${temp}/first-alert')
       second_alert=$(cat '${temp}/second-alert')
       [[ "$first_alert" == *'[Backup][ALERT]'* ]]
+      [[ "$first_alert" == *'计划备份到期后'* ]]
+      [[ "$first_alert" == *'存储空间'* ]]
+      [[ "$first_alert" == *'检查备份日志'* ]]
+      [[ "$first_alert" != *'計劃'* && "$first_alert" != *'後'* && "$first_alert" != *'請'* ]]
       [ -z "$second_alert" ]
       monitor_state_load
       [ "$MONITOR_ALERTED_DUE" = "$due" ]
@@ -160,6 +170,68 @@ test('漏备监测重启保留原到期时间，并持久化单次告警状态�
     assert.match(result.stdout, /alerted=\d+/);
     const source = readFileSync(join(root, 'backup/backup-monitor.sh'), 'utf8');
     assert.doesNotMatch(source, /psql|platform_settings|DATABASE_URL/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('旧五字段状态迁移到新格式，未来期限随 BACKUP_CRON 变化重算', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'jh-erp-backup-cron-change-'));
+  try {
+    const statePath = join(temp, '.jh-erp-backup-monitor');
+    writeFileSync(statePath, `${Math.floor(Date.now() / 1000) + 86_400}\n0\n0\n0\n0\n`);
+    const cron = join(root, 'backup/cron-matcher.sh');
+    const monitor = join(root, 'backup/backup-monitor.sh');
+    const result = runBash(`
+      set -e
+      source '${cron}'
+      source '${monitor}'
+      BACKUP_DIR='${temp}'
+      BACKUP_MONITOR_STATE='${statePath}'
+      BACKUP_CRON='*/5 * * * *'
+      now=$(date +%s)
+      expected=$(cron_next_epoch "$BACKUP_CRON" "$now")
+      initialize_backup_monitor
+      monitor_state_load
+      [ "$MONITOR_NEXT_DUE" = "$expected" ]
+      [ "$MONITOR_CRON_FINGERPRINT" = "$(monitor_cron_fingerprint)" ]
+      [ "$MONITOR_SYNC_ALERTED_DUE" = 0 ]
+      [ "$(wc -l < "$BACKUP_MONITOR_STATE" | tr -d ' ')" = 7 ]
+      printf 'due=%s expected=%s fields=%s\\n' "$MONITOR_NEXT_DUE" "$expected" "$(wc -l < "$BACKUP_MONITOR_STATE" | tr -d ' ')"
+    `);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /fields=7/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('更改 BACKUP_CRON 不清除已逾期补跑期限及其告警周期', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'jh-erp-backup-overdue-cron-'));
+  try {
+    const statePath = join(temp, '.jh-erp-backup-monitor');
+    const due = Math.floor(Date.now() / 1000) - 7_201;
+    const oldFingerprint = spawnSync('bash', ['-c', "printf %s '0 3 * * *' | sha256sum | awk '{print $1}'"], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(statePath, `${due}\n10\n${due}\n20\n30\n${oldFingerprint}\n${due}\n`);
+    const cron = join(root, 'backup/cron-matcher.sh');
+    const monitor = join(root, 'backup/backup-monitor.sh');
+    const result = runBash(`
+      set -e
+      source '${cron}'
+      source '${monitor}'
+      BACKUP_DIR='${temp}'
+      BACKUP_MONITOR_STATE='${statePath}'
+      BACKUP_CRON='*/10 * * * *'
+      initialize_backup_monitor
+      monitor_state_load
+      [ "$MONITOR_NEXT_DUE" = '${due}' ]
+      [ "$MONITOR_ALERTED_DUE" = '${due}' ]
+      [ "$MONITOR_SYNC_ALERTED_DUE" = '${due}' ]
+      [ "$MONITOR_CRON_FINGERPRINT" = "$(monitor_cron_fingerprint)" ]
+      printf 'due=%s alerted=%s sync_alerted=%s\\n' "$MONITOR_NEXT_DUE" "$MONITOR_ALERTED_DUE" "$MONITOR_SYNC_ALERTED_DUE"
+    `);
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, new RegExp(`due=${due} alerted=${due} sync_alerted=${due}`));
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

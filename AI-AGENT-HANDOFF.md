@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.62）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.63）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
-> **当前版本概览（v2.1.62）**：服务端/Windows 为 `2.1.62`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.62 延续 backup UID/GID 默认 `1011:1011`，排除附件授权 sidecar，并在远端补跑时校验复用同一到期周期的完整本地备份集；详情见文末。部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
+> **当前版本概览（v2.1.63）**：服务端/Windows 为 `2.1.63`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.63 延续 backup UID/GID 默认 `1011:1011`，排除 Excel 授权元数据 sidecar，改进 Cron 变更与逾期补跑状态，并按远端故障周期去重通知；backup 启动时由 root 将备份/恢复所需角色 SQL 复制到 `/run/jh-erp-db` 私有目录，再降权运行。源码 ZIP 显式使用普通文件 `0644`、可执行文件和目录 `0755`。部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
 
 ## 1. 项目定位与永久红线
 
@@ -31,7 +31,7 @@
 | Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
 | Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与选择文件保存/下载 PNG |
 | iOS/iPadOS 客户端 | Capacitor `9` + WKWebView（Bundle ID `com.jherp.mobile`） | App 内置静态 UI，服务器仅提供 API；Node.js `24`、iOS `16+`；扫码、系统分享与 AirPrint 经原生桥接；v2.1.57 Release 提供 build 2 未签名 IPA，不是 TestFlight/App Store 包 |
-| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；备份运行 UID/GID 默认 `1011:1011`，可由 `.env` 按数字改为宿主机现有身份，无需同名 NAS 用户；只有 backup 收到这两项；保留期/Cron/远端目标只由 backup 容器从 `.env` 读取并启动时严格校验；持久化漏备期限；远端清理仅限目标目录顶层的命名匹配备份 |
+| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；附件归档排除 `.image-cache/`、`.upload-auth/` 和 `*.xlsx.meta.json`；恢复仅允许空数据库并以单事务执行；备份运行 UID/GID 默认 `1011:1011`，可由 `.env` 按数字改为宿主机现有身份，无需同名 NAS 用户；root 在降权前准备备份/恢复所需角色 SQL 私有副本；旧五字段监控状态兼容，Cron 指纹变化时更新期限且保留逾期补跑；远端故障通知按到期周期去重，恢复后新故障可再通知；远端清理仅限目标目录顶层的命名匹配备份 |
 
 ## 3. 主要环境变量参数清单（`.env`）
 
@@ -117,10 +117,12 @@
 
 | 文件路径 | 具体作用与开发细节 | 
 | ----- | ----- | 
-| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`supercronic` 等；镜像默认 UID/GID 1011，入口可按 `.env` 数字值更新容器 passwd/group、HOME 与挂载目录归属，再降权运行备份与恢复命令；包含 Cron、策略校验、状态监测、受限远端清理与健康检查脚本。 |
-| `backup/backup.sh` | 启动时严格校验 `.env` 策略；执行 `pg_dump`（全库含所有租户 Schema）-> `gzip` -> `openssl enc -aes-256-cbc -pbkdf2`，为密文生成 HMAC-SHA256 `.mac` sidecar，密文最后发布；本地自动清理超期备份，远端按命名白名单逐个清理，并在成功后更新监测状态。 |
-| `backup/backup-monitor.sh` / `remote-cleanup.sh` / `healthcheck.sh` | 漏备期限与告警状态保存在 `/backups` 卷，重启不重置；过期两小时写日志并使 healthcheck 失败；远端只列举目标目录顶层，严格匹配 JH-ERP 备份文件后逐个 `deletefile`。 |
-| `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 |
+| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`su-exec`；不安装未使用的 `supercronic`，由 entrypoint 的轻量 Cron 匹配循环调度；入口以 root 准备 SQL 私有副本、按配置更新 backup 数字身份和挂载目录归属，再降权运行备份与恢复命令。 |
+| `backup/backup.sh` | 启动时严格校验 `.env` 策略；执行 `pg_dump`（全库含所有租户 Schema）-> `gzip` -> `openssl enc -aes-256-cbc -pbkdf2`，为密文生成 HMAC-SHA256 `.mac` sidecar，密文最后发布；附件归档/计数均排除不可读的 `*.xlsx.meta.json`；远端失败按漏备到期周期去重告警，成功后重置周期状态；本地自动清理超期备份，远端按命名白名单逐个清理，并在成功后更新监测状态。 |
+| `backup/backup-monitor.sh` / `remote-cleanup.sh` / `healthcheck.sh` | 漏备期限、Cron 指纹与通知状态保存在 `/backups` 卷，重启不重置；兼容旧五字段状态，Cron 变更时更新下一次期限，已有逾期状态保留补跑；过期两小时写简体中文日志并使 healthcheck 失败；远端只列举目标目录顶层，严格匹配 JH-ERP 备份文件后逐个 `deletefile`。 |
+| `backup/entrypoint.sh` | 在 root 阶段从只读数据库挂载中复制 `apply-application-roles.sh`、`roles/application-roles.sql`、`roles/prov-registry.sql` 到 `/run/jh-erp-db`，目录为配置 backup UID/GID 私有、SQL 文件 `0600`；同步 backup passwd/group、整理挂载目录和 rclone 私有配置，再降权执行入口调度。 |
+| `backup/restore.sh` | 默认从 `/run/jh-erp-db` 私有副本读取角色授权 SQL，校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 |
+| `scripts/package-release.py` | 打包源码 ZIP 时显式设置普通文件 `0644`、可执行文件 `0755`、目录 `0755`，避免 Linux `unzip` 后普通文件变成 `0600`。 |
 | `backup/rclone.conf.example` | S3/WebDAV 云端异地备份配置示例（首次部署复制为 `rclone.conf` 占位即可）。 | 
 | `desktop/package.json` | Electron 33 应用配置（`appId: com.jherp.desktop`，`productName: 嘉恒进销存`，`signAndEditExecutable: false` 绕过非管理员软链权限错误，分别输出 NSIS 安装包与 Portable 免安装版）。 | 
 | `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制/选择文件保存 PNG；另提供 ZIP 临时文件会话，按序校验 4 MiB IPC 块、总量上限 1 GiB，失败/超时后清理。 |

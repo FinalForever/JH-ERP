@@ -62,10 +62,10 @@ test('v2.1.30 客户详情未结销售单除开关外还要求销售查看或收
 });
 
 test('v2.1.30 INSTALL 给出 NAS 图形界面升级步骤与旧 db-roles 容器清理说明', () => {
-  // v2.1.62：INSTALL 只保留当前版本全新安装（含 NAS Compose 图形界面与升级说明）；历史 db-roles 清理说明移入 CHANGELOG.md
+  // v2.1.63：INSTALL 只保留当前版本全新安装（含 NAS Compose 图形界面与升级说明）；历史 db-roles 清理说明移入 CHANGELOG.md
   const install = read('INSTALL.md');
   assert.match(install, /NAS Compose 图形界面/);
-  assert.match(install, /从旧版本升级到 v2\.1\.62/);
+  assert.match(install, /从旧版本升级到 v2\.1\.63/);
   assert.match(read('CHANGELOG.md'), /jh-erp-db-roles/);
   assert.ok(existsSync('database/db-entrypoint.sh'));
 });
