@@ -16,7 +16,7 @@
    `data/pg18`、`uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`
 5. 在 `backup` 文件夹里把 `rclone.conf.example` 复制一份，改名为 `rclone.conf`（不做云端异地备份也必须有这个文件，否则 Docker 会把它挂载成文件夹）。
 
-> 容器会自动把 `uploads`、`tenant-backups`、`backups`、`restore-uploads` 交给运行用户（UID 1001），数据库目录由 PostgreSQL 官方镜像自动设置为 UID 70。**不要**对任何目录 `chmod 777`。若 NAS 共享文件夹禁止容器修改归属，日志会提示，此时在文件管理器的权限设置里给 UID 1001 读写权限即可。
+> `app` 使用 UID 1001 管理 `uploads` 与 `tenant-backups`；定时备份容器以你的 NAS 账号 UID/GID 1005 运行。请在文件管理器中确保 `backups`、`restore-uploads` 对 UID/GID 1005 可读写，数据库目录由 PostgreSQL 官方镜像自动设置为 UID 70。备份容器对 `uploads` 保持只读挂载，并仅获得读取其中附件文件的能力。**不要**对任何目录 `chmod 777`。
 
 ---
 

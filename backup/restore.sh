@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-# v2.1.54：备份容器以 UID 1001 运行。维护人员用 docker exec（默认 root）执行本脚本时，先降权为 backup 用户。
-if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id backup >/dev/null 2>&1; then
-  exec su-exec backup:backup "$0" "$@"
+# 维护人员用 docker exec（默认 root）执行时，降权并仅保留读取只读附件所需的 ambient capability。
+if [ "$(id -u)" = "0" ] && command -v setpriv >/dev/null 2>&1 && id backup >/dev/null 2>&1; then
+  exec setpriv --reuid=1005 --regid=1005 --clear-groups --inh-caps=+dac_read_search --ambient-caps=+dac_read_search "$0" "$@"
 fi
 
 

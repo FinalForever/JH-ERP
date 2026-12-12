@@ -48,7 +48,8 @@ test('v2.1.58 compose 保留全部安全设置与 v8 角色版本', () => {
   const backup = section('backup');
   for (const svc of [app, prov, db, backup]) assert.match(svc, /security_opt:\s*\n\s*- no-new-privileges:true/);
   for (const svc of [app, prov, backup]) assert.match(svc, /\n\s+init: true/);
-  assert.match(backup, /cap_drop:\s*\n\s*- ALL\s*\n\s*cap_add:\s*\n\s*- CHOWN\s*\n\s*- FOWNER\s*\n\s*- DAC_READ_SEARCH\s*\n\s*- SETUID\s*\n\s*- SETGID/);
+  assert.match(backup, /cap_drop:\s*\n\s*- ALL\s*\n\s*cap_add:\s*\n\s*- DAC_READ_SEARCH\s*\n\s*- SETPCAP\s*\n\s*- SETGID\s*\n\s*- SETUID/);
+  assert.doesNotMatch(backup, /- (?:CHOWN|FOWNER)\b/);
   assert.equal([...compose.matchAll(/ERP_ROLE_SCHEMA_VERSION: "8"/g)].length, 2);
   assert.doesNotMatch(db, /ports:/);
   assert.doesNotMatch(prov, /ports:/);
