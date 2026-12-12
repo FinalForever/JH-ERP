@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.1.60
+# 嘉恒进销存（JH-ERP）部署指南 v2.1.61
 
-本指南只针对 **v2.1.60 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.1.61 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.1.60；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.1.61；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -16,7 +16,7 @@
    `data/pg18`、`uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`
 5. 在 `backup` 文件夹里把 `rclone.conf.example` 复制一份，改名为 `rclone.conf`（不做云端异地备份也必须有这个文件，否则 Docker 会把它挂载成文件夹）。
 
-> 容器会自动把 `uploads`、`tenant-backups`、`backups`、`restore-uploads` 交给运行用户（UID 1001），数据库目录由 PostgreSQL 官方镜像自动设置为 UID 70。**不要**对任何目录 `chmod 777`。若 NAS 共享文件夹禁止容器修改归属，日志会提示，此时在文件管理器的权限设置里给 UID 1001 读写权限即可。
+> app 容器会把 `uploads` 和 `tenant-backups` 交给 UID/GID 1001；backup 容器的 `backups` 与 `restore-uploads` 默认交给 UID/GID 1011（可按后文改为 NAS 上已有用户/组的数字 ID），数据库目录由 PostgreSQL 官方镜像设置为 UID 70。宿主机/NAS 不需要创建名为 `backup` 的用户。**不要**对任何目录 `chmod 777`。若 NAS 禁止容器修改目录归属，请在权限设置中按当前 `.env` 的 `BACKUP_UID`/`BACKUP_GID` 授予备份目录读写权限，并给 `uploads` 读取权限。
 
 ---
 
@@ -134,6 +134,12 @@ location / {
 - backup 在本地备份卷保存成功/到期状态；重启时沿用原到期时间，超期两小时仍未成功会写入日志告警并令容器 healthcheck 失败，不依赖应用可写的备份策略字段。
 - 取回备份：备份文件权限为 600，请用 NAS 文件管理器以管理员身份复制，或在 SSH 中 `sudo cp ./backups/<文件> ./backups/<文件>.mac <安全目录>/`；**不要**为方便下载而 `chmod 777`。恢复必须同时有 `.enc`、对应 `.mac` 和当时的 `BACKUP_ENCRYPTION_KEY`。
 - 超管后台另有按账套的「账套备份与恢复」（存放在 `./tenant-backups`，用 `DATA_ENCRYPTION_KEY` 派生的密钥加密），与整库备份是两套机制，建议把 `./tenant-backups` 也纳入 NAS 备份。
+
+#### NAS 文件权限：backup UID/GID
+
+`.env.example` 默认设置 `BACKUP_UID=1011`、`BACKUP_GID=1011`。这是 backup 容器写入宿主机文件时使用的数字 UID/GID；容器启动时会同步容器内 `backup` 账号的 passwd/group 记录、HOME 和私有 rclone 配置，再降权运行。NAS 上不需要创建同名用户，也不要在 Compose 中给 backup 服务加 `user:`。
+
+如果 NAS 没有 UID 1011，或不能创建这个身份，可在 `.env` 把两项改为 NAS 上**已有用户**的数字 UID 与其所属组 GID，例如通过 NAS/主机终端的 `id -u <用户名>` 和 `id -g <用户名>` 查询后填写；例如 `BACKUP_UID=1000`、`BACKUP_GID=1000`。该设置只影响 backup 容器，不改变 app 的 UID/GID 1001。保存后在项目页重新部署以重建 backup 容器。若 NAS 禁止容器 `chown`，还须在 NAS 文件权限/ACL 中给所选 UID/GID 对 `backups`、`restore-uploads` 读写权限、对 `uploads` 读取权限；容器启动会检查备份和恢复目录是否可写，权限不足时会在日志中报错并停止。不要用 `chmod 777` 代替权限配置。
 
 ### 2. 整库恢复（替换主库）
 
@@ -276,6 +282,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
   --network jh_erp_internal --security-opt no-new-privileges:true \
   --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID \
   -e TZ=Asia/Shanghai \
+  -e BACKUP_UID="${BACKUP_UID:-1011}" -e BACKUP_GID="${BACKUP_GID:-1011}" \
   -e PGHOST=db -e PGPORT=5432 -e PGUSER="${POSTGRES_USER}" -e PGPASSWORD="${POSTGRES_PASSWORD}" -e PGDATABASE="${POSTGRES_DB}" \
   -e BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}" -e BACKUP_CRON="${BACKUP_CRON:-0 3 * * *}" \
   -e RCLONE_REMOTE="${RCLONE_REMOTE:-}" \
@@ -301,7 +308,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.1.60**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值），然后在项目页「重新构建 / 重新部署」；provisioner 会自动删除数据库中的旧备份策略列并同步 schema，backup 容器启动时校验策略、保存漏备监测状态。等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。
+**从旧版本升级到 v2.1.61**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；provisioner 会自动删除数据库中的旧备份策略列并同步 schema，backup 容器启动时校验策略、保存漏备监测状态。等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。
 
 **某些打印模板不见了**：provisioner 启动时会把旧格式模板转换为新格式；极少数无法自动转换的模板会在列表中隐藏（模板管理页顶部提示数量，provisioner 日志列出模板 ID），请重新创建对应模板。
 

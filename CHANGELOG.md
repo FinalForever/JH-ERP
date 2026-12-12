@@ -3,6 +3,16 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史行为）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.61（2026-12-12）
+
+- 服务端与 Windows 客户端升级为 2.1.61；Android/iOS App 保持 2.1.53，未更新移动端功能。
+- backup 容器的运行身份改为数字 UID/GID 配置，默认 `1011:1011`，仅作用于 backup；NAS 无需创建名为 `backup` 的同名用户。若默认数字身份不可用，可在 `.env` 中填入宿主机已有用户/组的 UID/GID。
+- backup 入口严格校验 UID/GID 范围及容器内身份冲突，更新容器 passwd/group 记录和 HOME 权限后降权运行；按配置整理 `backups`、`restore-uploads` 权限，并将只读挂载的 rclone 配置复制为 backup 用户可读的私有副本。权限不满足时明确报错。
+- INSTALL、README、AI handoff、Compose、`.env.example` 和回归测试同步说明；app 的 UID/GID 1001 与其上传目录行为保持不变。
+- 自动化检查与 ARM64 隔离合成栈验收详情见 [ACCEPTANCE-v2.1.61.md](ACCEPTANCE-v2.1.61.md)。
+
+---
+
 ## v2.1.60（2026-12-12）
 
 - 服务端与 Windows 客户端升级为 2.1.60；Android/iOS App 保持 2.1.53，无移动端功能变化。

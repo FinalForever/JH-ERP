@@ -46,7 +46,7 @@ test('schema 迁移幂等删除三个旧策略列，并在 provisioner db push �
   assert.doesNotMatch(component, /retentionDays|backupCron|backupRemote/);
 });
 
-test('Compose 只把三项 .env 策略注入 backup 容器，且不改变 backup UID/权限配置', () => {
+test('Compose 只把备份策略和可配置 UID/GID 注入 backup 容器，入口按数值映射容器账号', () => {
   const compose = readFileSync(join(root, 'docker-compose.yaml'), 'utf8');
   const backupStart = compose.indexOf('\n  backup:');
   const backupSection = compose.slice(backupStart);
@@ -57,11 +57,33 @@ test('Compose 只把三项 .env 策略注入 backup 容器，且不改变 backup
     assert.doesNotMatch(appSection, new RegExp(`${variable}:`));
     assert.doesNotMatch(provisionerSection, new RegExp(`${variable}:`));
   }
+  for (const [variable, value] of [['BACKUP_UID', '1011'], ['BACKUP_GID', '1011']]) {
+    assert.match(backupSection, new RegExp(`${variable}: \\$\\{${variable}:-${value}\\}`));
+    assert.doesNotMatch(appSection, new RegExp(`${variable}:`));
+    assert.doesNotMatch(provisionerSection, new RegExp(`${variable}:`));
+  }
   assert.doesNotMatch(backupSection, /^\s+user:/m, 'Compose does not override backup image user');
   const dockerfile = readFileSync(join(root, 'backup/Dockerfile'), 'utf8');
-  assert.match(dockerfile, /addgroup -S -g 1001 backup/);
-  assert.match(dockerfile, /adduser -S -D -H -u 1001 -G backup/);
+  assert.match(dockerfile, /BACKUP_UID=1011/);
+  assert.match(dockerfile, /BACKUP_GID=1011/);
+  assert.match(dockerfile, /addgroup -S -g 1011 backup/);
+  assert.match(dockerfile, /adduser -S -D -H -u 1011 -G backup/);
   assert.match(dockerfile, /ENTRYPOINT \["\/scripts\/entrypoint\.sh"\]/);
+  const entrypoint = readFileSync(join(root, 'backup/entrypoint.sh'), 'utf8');
+  assert.equal(spawnSync('bash', ['-n', join(root, 'backup/entrypoint.sh')], { encoding: 'utf8' }).status, 0);
+  assert.match(entrypoint, /validate_id BACKUP_UID/);
+  assert.match(entrypoint, /validate_id BACKUP_GID/);
+  assert.match(entrypoint, /2147483647/);
+  assert.match(entrypoint, /\/etc\/passwd/);
+  assert.match(entrypoint, /\/etc\/group/);
+  assert.match(entrypoint, /chown -R "\$BACKUP_UID:\$BACKUP_GID"/);
+  const homeRootSetup = entrypoint.indexOf('chown -R 0:0 "$BACKUP_HOME"');
+  const configCopy = entrypoint.indexOf('cp "$RCLONE_SRC" "$RCLONE_COPY"');
+  const homeUserHandoff = entrypoint.lastIndexOf('chown -R "$BACKUP_UID:$BACKUP_GID" "$BACKUP_HOME"');
+  assert.ok(homeRootSetup >= 0 && homeRootSetup < configCopy && configCopy < homeUserHandoff, 'rclone copy is prepared before HOME is handed to backup');
+  assert.match(entrypoint, /export BACKUP_UID BACKUP_GID HOME="\$BACKUP_HOME"/);
+  assert.match(entrypoint, /test -r "\$RCLONE_COPY"/);
+  assert.match(entrypoint, /不可写；请在 NAS\/宿主机授予该身份写入权限/);
 });
 
 test('rclone 清理仅逐个删除目标目录顶层且命名严格匹配的超期备份', () => {

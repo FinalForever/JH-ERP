@@ -46,6 +46,7 @@
 
 - 「平台运行与备份设置」管理低磁盘阈值、HTTP 来源 CIDR、`PDF_*` 导出限制和 `UPLOAD_ORPHAN_*` 清理参数；这些设置写入数据库并动态生效。备份保留天数、Cron 和远端目标由 backup 容器独占读取 `.env`，数据库旧列已移除，不能由 app 运行账号改写。
 - 备份策略默认 `BACKUP_RETENTION_DAYS=30`、`BACKUP_CRON='0 3 * * *'`、`RCLONE_REMOTE=`（仅本地）；改动后需重新部署以重建 backup 容器。远端账号凭据只放在 `backup/rclone.conf`，清理范围限定为目标目录顶层且名称匹配的 JH-ERP 备份文件。HTTP CIDR 默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`；低盘阈值 85%；PDF 为 5 MiB/并发 2/排队 8/等待 20 秒/渲染 40 秒/净化 5 秒；孤儿上传清理开启、最短年龄 72 小时、回收站 30 天、检查间隔 6 小时。
+- backup 文件身份默认 `BACKUP_UID=1011`、`BACKUP_GID=1011`，只作用于 backup 容器；NAS 无需创建同名用户。若该身份不可用，可在 `.env` 填入 NAS 上已有用户/组的数字 UID/GID，并按安装指南给 `backups`、`restore-uploads` 写权限以及 `uploads` 读取权限。app 仍以 UID/GID 1001 写入上传目录。
 - `PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` 仍保留在 `.env`。v2.1.59 已移除 `TRUST_PROXY_HEADERS`，旧 `.env` 若有该项请删除；只有通过共享密钥认证的代理才能让 `X-Forwarded-For` 参与客户端 IP 判断。
 - 代理共享密钥在超管页面设置、轮换或清除；数据库只存 SHA-256 摘要，页面/API 不回显明文或摘要。清除后代理请求不再作为已认证 HTTPS 处理，公网访问通常会被拒绝；远端账号和密钥仍只放 `backup/rclone.conf`，WebDAV 密码先用 `rclone obscure` 处理。
 

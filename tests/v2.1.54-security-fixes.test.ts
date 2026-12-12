@@ -257,7 +257,7 @@ test('v2.1.54 fflate 升级到不受 GHSA-px8p-9vwx-vf98 影响的 0.8.4', () =>
   assert.equal(JSON.parse(readFileSync('mobile/package.json', 'utf8')).devDependencies.fflate, '0.8.4');
 });
 
-test('v2.1.54 Compose：端口可绑定指定地址；backup 降权运行', () => {
+test('v2.1.54 Compose：端口可绑定指定地址；backup 按配置身份降权运行', () => {
   const compose = readFileSync('docker-compose.yaml', 'utf8');
   // v2.1.58：ports 改为长语法（附件格式），仍默认 0.0.0.0:3000
   assert.match(compose, /- target: 3000\s*\n\s*published: "\$\{APP_PORT:-3000\}"\s*\n\s*host_ip: "\$\{APP_BIND_ADDR:-0\.0\.0\.0\}"/);
@@ -266,9 +266,11 @@ test('v2.1.54 Compose：端口可绑定指定地址；backup 降权运行', () =
   assert.match(backup, /init: true/);
   const dockerfile = readFileSync('backup/Dockerfile', 'utf8');
   assert.match(dockerfile, /supercronic/);
-  assert.match(dockerfile, /adduser -S -D -H -u 1001/);
+  assert.match(dockerfile, /adduser -S -D -H -u 1011 -G backup/);
   const entry = readFileSync('backup/entrypoint.sh', 'utf8');
   assert.match(entry, /exec su-exec "\$BACKUP_USER:\$BACKUP_USER" \/bin\/bash "\$0" "\$@"/);
+  assert.match(entry, /BACKUP_UID=.*1011/);
+  assert.match(entry, /BACKUP_GID=.*1011/);
   assert.match(entry, /cron_matches_now/);
   for (const script of ['backup/backup.sh', 'backup/restore.sh']) {
     assert.match(readFileSync(script, 'utf8'), /exec su-exec backup:backup "\$0" "\$@"/, script);

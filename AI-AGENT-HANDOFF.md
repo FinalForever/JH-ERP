@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.60）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.61）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
-> **当前版本概览（v2.1.60）**：服务端/Windows 为 `2.1.60`；Android/iOS App 独立版本为 `2.1.53`（无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.60 备份策略安全修复见文末；部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
+> **当前版本概览（v2.1.61）**：服务端/Windows 为 `2.1.61`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.61 备份 UID/GID 配置见文末；部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
 
 ## 1. 项目定位与永久红线
 
@@ -31,7 +31,7 @@
 | Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
 | Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与选择文件保存/下载 PNG |
 | iOS/iPadOS 客户端 | Capacitor `9` + WKWebView（Bundle ID `com.jherp.mobile`） | App 内置静态 UI，服务器仅提供 API；Node.js `24`、iOS `16+`；扫码、系统分享与 AirPrint 经原生桥接；v2.1.57 Release 提供 build 2 未签名 IPA，不是 TestFlight/App Store 包 |
-| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；保留期/Cron/远端目标只由 backup 容器从 `.env` 读取并启动时严格校验；持久化漏备期限；远端清理仅限目标目录顶层的命名匹配备份 |
+| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；备份运行 UID/GID 默认 `1011:1011`，可由 `.env` 按数字改为宿主机现有身份，无需同名 NAS 用户；只有 backup 收到这两项；保留期/Cron/远端目标只由 backup 容器从 `.env` 读取并启动时严格校验；持久化漏备期限；远端清理仅限目标目录顶层的命名匹配备份 |
 
 ## 3. 主要环境变量参数清单（`.env`）
 
@@ -50,6 +50,7 @@
 | `DATABASE_MIGRATOR_URL` | 仅 provisioner/backup | 数据库结构变更或恢复授权连接；app 不接收此变量。用户名必须匹配 migrator 角色，并与 `DATABASE_URL` 指向同一 host/port/database |
 | `PG_CONNECTION_BUDGET` | `40`（1–90） | 单个 app 进程中所有 Schema 池共享的 PostgreSQL 物理连接上限；多 app 实例预算相加不得挤占数据库运维余量 |
 | `PG_CONNECTION_WAIT_TIMEOUT_MS` | `15000`（100–19999ms） | FIFO 连接许可最大排队时间；超时/取消均退出队列并返回明确错误码 |
+| `BACKUP_UID` / `BACKUP_GID` | `1011` / `1011`（正整数 1–2147483647） | 仅 backup 服务使用的数字身份；入口更新容器内 `backup` passwd/group、HOME、目录和 rclone 副本权限后再降权。NAS 无需创建同名账号；若 1011 不适用，填写宿主机已有用户 UID/组 GID，并授予 `backups`、`restore-uploads` 写入权限及 `uploads` 读取权限 |
 | `BACKUP_RETENTION_DAYS` / `BACKUP_CRON` / `RCLONE_REMOTE` | backup 独占读取 `.env`；默认 `30` / `0 3 * * *` / 空值 | 启动时严格校验；app 与 provisioner 不接收；修改后重建 backup 容器。远端账号凭据只在 `backup/rclone.conf` |
 | 超管「平台运行与备份设置」 | 数据库 `PlatformSetting`，无需写入 `.env` | 低盘阈值默认 85%；PDF 请求体 5 MiB、并发 2、排队 8、等待 20000ms、渲染 40000ms、净化 5000ms；孤儿上传清理默认开启，最短年龄 72 小时、回收站 30 天、检查间隔 6 小时；HTTP CIDR 默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。备份保留期/Cron/远端目标不再写入数据库。代理共享密钥可在此设置、轮换或清除；数据库仅存 SHA-256 摘要，页面/API 只回传是否已设置。普通 HTTP 仍由 CIDR 白名单与访问守卫判断；低盘阈值和其他平台参数动态读取。远端账号/密钥仅放 `backup/rclone.conf` |
 | `JWT_SECRET` | 唯一随机 `openssl rand -hex 32`（≥32字符） | JWT 会话与提权 Cookie 签名密钥；生产拒绝已知示例占位值。轮换会使会话失效；当 `DATA_ENCRYPTION_KEY` 留空时，此值同时派生字段加密密钥，既有部署必须保留其加密密钥兼容性 |
@@ -116,7 +117,7 @@
 
 | 文件路径 | 具体作用与开发细节 | 
 | ----- | ----- | 
-| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`supercronic` 等；入口先修正挂载目录属主，再降权至 UID 1001 运行备份与恢复命令；包含 Cron、策略校验、状态监测、受限远端清理与健康检查脚本。 |
+| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`supercronic` 等；镜像默认 UID/GID 1011，入口可按 `.env` 数字值更新容器 passwd/group、HOME 与挂载目录归属，再降权运行备份与恢复命令；包含 Cron、策略校验、状态监测、受限远端清理与健康检查脚本。 |
 | `backup/backup.sh` | 启动时严格校验 `.env` 策略；执行 `pg_dump`（全库含所有租户 Schema）-> `gzip` -> `openssl enc -aes-256-cbc -pbkdf2`，为密文生成 HMAC-SHA256 `.mac` sidecar，密文最后发布；本地自动清理超期备份，远端按命名白名单逐个清理，并在成功后更新监测状态。 |
 | `backup/backup-monitor.sh` / `remote-cleanup.sh` / `healthcheck.sh` | 漏备期限与告警状态保存在 `/backups` 卷，重启不重置；过期两小时写日志并使 healthcheck 失败；远端只列举目标目录顶层，严格匹配 JH-ERP 备份文件后逐个 `deletefile`。 |
 | `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 |
@@ -1710,3 +1711,10 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 - **ARM64 全新安装**：在 aarch64 主机的独立 Compose 栈和合成数据库中完成初始化与登录；未做旧数据库升级。API 核对 HTTP CIDR、备份保留 30 天/低盘阈值 85%/Cron `0 3 * * *`/远端留空、PDF 与清理默认值。代理共享密钥设置、轮换均通过；数据库只存与输入匹配的 SHA-256 摘要，API 不回显明文/摘要；错误和旧密钥返回 403，当前密钥通过；清除后数据库摘要为空、代理请求被拒绝。
 - **代理来源边界**：隔离栈故意设置旧环境变量 `TRUST_PROXY_HEADERS=true`。无有效共享密钥时，伪造 `X-Forwarded-For` 仍按 TCP peer `10.250.60.1` 检查并返回 403；密钥清除后同样拒绝。设置变化后的访问策略缓存 TTL 为 1 秒，测试等待 1.5 秒后核验新策略。
 - **环境恢复**：测试子目录、临时容器和端口 31260 均已清理；原栈容器保持健康，原端口 31259 健康检查返回 200，原 `.env` 校验值未变。没有改动原数据、备份或 UID/GID 文件。全程未触碰协作者工作区 `JH-ERP-v2.1.59-work`。
+
+
+## v2.1.61 备份容器 UID/GID 配置
+
+- backup 默认以数字 UID/GID `1011:1011` 运行；`.env` 的 `BACKUP_UID` / `BACKUP_GID` 可改为宿主机已有用户与组的数字 ID。该配置只注入 backup 服务，app 仍以 UID/GID 1001 写上传目录；NAS 不需要创建名为 `backup` 的用户。
+- 入口以 root 做最小初始化：校验 UID/GID 为 1–2147483647 的十进制数且不与镜像内其他账号/组冲突，更新容器 passwd/group 记录；修正 `/backups`、`/restore-uploads` 和 `/home/backup` 权限，复制只读 rclone 配置到 backup 用户 HOME 并设为 0600，然后经 `su-exec` 降权。Compose 不设置 `user:`，否则上述初始化会被绕过。
+- NAS 禁止 `chown` 时，必须通过 NAS 权限/ACL 给所选数字 UID/GID 对 `backups`、`restore-uploads` 写权限并可读取 `uploads`；入口会检查恢复/备份目录可写以及配置远端时 rclone 文件可读。应用附件私有授权 sidecar 仍由 app 持有并不会打包进附件备份。

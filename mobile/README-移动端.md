@@ -1,4 +1,4 @@
-# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.53；iOS Build 1 / Android Build 1；服务端 v2.1.60，最低兼容 App 2.1.38）
+# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.53；iOS Build 1 / Android Build 1；服务端 v2.1.61，最低兼容 App 2.1.38）
 
 本客户端采用 **Capacitor 9 + WKWebView**。自 Build 6 起，App 内置一套独立的**原生风格移动端界面**（`mobile/app`，Vite + React + TypeScript，hash 路由），不再打包电脑版 Next.js 静态导出；自建服务器只提供登录、业务数据和文件等 `/api` 接口，不负责下发 App 页面。界面只通过 `window.erpMobile` 调用原生能力；v2.1.15 起 Android 壳（`mobile/android`）实现了同名桥（`JHNative` 插件），与 iOS 共用同一套界面。
 

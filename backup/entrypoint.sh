@@ -1,34 +1,101 @@
 #!/bin/bash
 set -euo pipefail
 
-# v2.1.54：备份容器不再以 root 常驻。
-# root 阶段只做三件事：修正 /backups、/restore-uploads 的归属；把只读挂载的 rclone.conf 复制成 backup 用户可读的私有副本；
-# 然后用 su-exec 降权为 backup（UID/GID 1001，与 app 容器一致）运行动态 Cron 轮询。
 BACKUP_USER=backup
 BACKUP_HOME=/home/backup
 RCLONE_SRC=/config/rclone/rclone.conf
 RCLONE_COPY="${BACKUP_HOME}/.config/rclone/rclone.conf"
+BACKUP_UID="${BACKUP_UID:-1011}"
+BACKUP_GID="${BACKUP_GID:-1011}"
+export BACKUP_UID BACKUP_GID HOME="$BACKUP_HOME"
+
+configuration_error() {
+  echo "[Backup][FATAL] $1" >&2
+  exit 1
+}
+
+validate_id() {
+  local name="$1" value="$2"
+  if [[ ! "$value" =~ ^[1-9][0-9]{0,9}$ ]] || (( 10#$value > 2147483647 )); then
+    configuration_error "${name} 必须是 1–2147483647 范围内的十进制数字；backup 容器拒绝启动。"
+  fi
+}
+
+validate_id BACKUP_UID "$BACKUP_UID"
+validate_id BACKUP_GID "$BACKUP_GID"
 
 if [ "$(id -u)" = "0" ]; then
+  if ! awk -F: '$1 == "backup" { found = 1 } END { exit !found }' /etc/passwd; then
+    configuration_error '镜像中缺少 backup passwd 账号。'
+  fi
+  if ! awk -F: '$1 == "backup" { found = 1 } END { exit !found }' /etc/group; then
+    configuration_error '镜像中缺少 backup group。'
+  fi
+
+  if awk -F: -v id="$BACKUP_UID" '$1 != "backup" && $3 == id { found = 1 } END { exit !found }' /etc/passwd; then
+    configuration_error 'BACKUP_UID 与容器内其他账号冲突；请选择未占用的数字 UID。'
+  fi
+  if awk -F: -v id="$BACKUP_GID" '$1 != "backup" && $3 == id { found = 1 } END { exit !found }' /etc/group; then
+    configuration_error 'BACKUP_GID 与容器内其他组冲突；请选择未占用的数字 GID。'
+  fi
+
+  passwd_tmp=$(mktemp /etc/passwd.XXXXXX)
+  group_tmp=$(mktemp /etc/group.XXXXXX)
+  if ! awk -F: -v OFS=: -v uid="$BACKUP_UID" -v gid="$BACKUP_GID" \
+      '$1 == "backup" { $3 = uid; $4 = gid } { print }' /etc/passwd > "$passwd_tmp"; then
+    rm -f "$passwd_tmp" "$group_tmp"
+    configuration_error '无法更新容器内 backup passwd 账号。'
+  fi
+  if ! awk -F: -v OFS=: -v gid="$BACKUP_GID" \
+      '$1 == "backup" { $3 = gid } { print }' /etc/group > "$group_tmp"; then
+    rm -f "$passwd_tmp" "$group_tmp"
+    configuration_error '无法更新容器内 backup group。'
+  fi
+  chown 0:0 "$passwd_tmp" "$group_tmp"
+  chmod 0644 "$passwd_tmp" "$group_tmp"
+  mv -f "$passwd_tmp" /etc/passwd
+  mv -f "$group_tmp" /etc/group
+
   for dir in "${BACKUP_DIR:-/backups}" "${RESTORE_UPLOADS_DIR:-/restore-uploads}"; do
     mkdir -p "$dir"
-    if ! chown -R "$BACKUP_USER:$BACKUP_USER" "$dir" 2>/dev/null; then
-      echo "[Backup][WARN] 无法把 ${dir} 交给 UID 1001（如 NAS 共享目录禁止 chown）；请在 NAS 文件管理中给该目录授予 UID 1001 读写权限。"
+    if chown -R "$BACKUP_UID:$BACKUP_GID" "$dir" 2>/dev/null; then
+      if [ "$dir" = "${BACKUP_DIR:-/backups}" ] && ! chmod 700 "$dir" 2>/dev/null; then
+        echo "[Backup][WARN] 无法设置 ${dir} 的私有目录权限；请检查 NAS 文件夹权限。" >&2
+      fi
+    else
+      echo "[Backup][WARN] 无法将 ${dir} 归属设为 UID/GID ${BACKUP_UID}:${BACKUP_GID}（部分 NAS 禁止容器 chown）；请在 NAS 权限设置中授予该数字身份所需权限。" >&2
+    fi
+    if ! su-exec "$BACKUP_USER:$BACKUP_USER" test -w "$dir"; then
+      configuration_error "目录 ${dir} 对 UID/GID ${BACKUP_UID}:${BACKUP_GID} 不可写；请在 NAS/宿主机授予该身份写入权限后重建 backup 容器。"
     fi
   done
-  chmod 700 "${BACKUP_DIR:-/backups}" 2>/dev/null || true
+
   mkdir -p "${BACKUP_HOME}/.config/rclone"
+  # Keep HOME root-owned until the private rclone copy is prepared. The reduced
+  # capability set intentionally omits DAC_OVERRIDE, so root cannot write into a
+  # 0700 directory already owned by BACKUP_UID.
+  chown -R 0:0 "$BACKUP_HOME"
+  chmod 700 "$BACKUP_HOME" "${BACKUP_HOME}/.config" "${BACKUP_HOME}/.config/rclone"
   rm -f "$RCLONE_COPY"
   if [ -f "$RCLONE_SRC" ] && [ -s "$RCLONE_SRC" ]; then
-    if cp "$RCLONE_SRC" "$RCLONE_COPY" 2>/dev/null; then
-      chown "$BACKUP_USER:$BACKUP_USER" "$RCLONE_COPY"
-      chmod 600 "$RCLONE_COPY"
+    if cp "$RCLONE_SRC" "$RCLONE_COPY" 2>/dev/null && \
+       chown "$BACKUP_UID:$BACKUP_GID" "$RCLONE_COPY" && chmod 600 "$RCLONE_COPY"; then
+      :
     else
-      echo '[Backup][WARN] 无法读取 backup/rclone.conf；若 .env 中设置了 RCLONE_REMOTE，备份会失败。'
+      rm -f "$RCLONE_COPY"
+      echo '[Backup][WARN] 无法复制或设置 backup/rclone.conf 私有副本；若 .env 中设置了 RCLONE_REMOTE，backup 将拒绝运行。' >&2
     fi
   fi
-  chown -R "$BACKUP_USER:$BACKUP_USER" "$BACKUP_HOME"
+  chown -R "$BACKUP_UID:$BACKUP_GID" "$BACKUP_HOME"
+  chmod 700 "$BACKUP_HOME" "${BACKUP_HOME}/.config" "${BACKUP_HOME}/.config/rclone"
+  if [ -n "${RCLONE_REMOTE:-}" ] && ! su-exec "$BACKUP_USER:$BACKUP_USER" test -r "$RCLONE_COPY"; then
+    configuration_error '已设置 RCLONE_REMOTE，但 backup 用户无法读取私有 rclone 配置；请检查 backup/rclone.conf 的挂载和权限。'
+  fi
   exec su-exec "$BACKUP_USER:$BACKUP_USER" /bin/bash "$0" "$@"
+fi
+
+if [ "$(id -u)" != "$BACKUP_UID" ] || [ "$(id -g)" != "$BACKUP_GID" ]; then
+  configuration_error "当前进程 UID/GID 与配置 ${BACKUP_UID}:${BACKUP_GID} 不一致。"
 fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

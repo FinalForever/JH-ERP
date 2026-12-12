@@ -178,6 +178,9 @@ services:
         condition: service_started
     environment:
       TZ: Asia/Shanghai
+      # 仅映射 backup 服务的宿主机文件属主；NAS 无需创建同名用户。
+      BACKUP_UID: ${BACKUP_UID:-1011}
+      BACKUP_GID: ${BACKUP_GID:-1011}
       PGHOST: db
       PGPORT: 5432
       PGUSER: ${POSTGRES_USER:-erp_user}

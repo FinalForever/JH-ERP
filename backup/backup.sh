@@ -1,7 +1,7 @@
 #!/bin/bash
 set -Eeuo pipefail
 
-# v2.1.54：备份容器以 UID 1001 运行。维护人员用 docker exec（默认 root）执行本脚本时，先降权为 backup 用户。
+# backup 容器按 BACKUP_UID/BACKUP_GID 运行（默认 1011:1011）。root 用 docker exec 执行本脚本时，先降权为容器内 backup 用户。
 if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id backup >/dev/null 2>&1; then
   exec su-exec backup:backup "$0" "$@"
 fi
