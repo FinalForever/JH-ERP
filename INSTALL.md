@@ -54,7 +54,7 @@
 
 其他运行参数在首次启动并登录超管后，于「平台运行与备份设置」里调整；HTTP 白名单默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。代理共享密钥也在此页设置、轮换或清除；**代理密钥字段**在界面/API 中只返回是否已设置，数据库只存 SHA-256 摘要，不回显明文或摘要。页面保存后动态生效，不需要重建镜像。
 
-- **由超管页面管理**：`BACKUP_RETENTION_DAYS`、`BACKUP_DISK_LOW_USED_PERCENT`、`BACKUP_CRON`、`RCLONE_REMOTE`、`HTTP_ALLOWED_CIDRS`、`PDF_*` 与 `UPLOAD_ORPHAN_*`。代理共享密钥也由该页面管理，不写入 `.env`。
+- **已迁入超管页面（新装不要求填写 .env）**：备份保留与阈值、Cron、远端目标、HTTP 来源 CIDR、PDF 导出限制与孤儿上传清理；旧 `.env` 中对应的 `BACKUP_RETENTION_DAYS`、`BACKUP_DISK_LOW_USED_PERCENT`、`BACKUP_CRON`、`RCLONE_REMOTE`、`HTTP_ALLOWED_CIDRS`、`PDF_*` 与 `UPLOAD_ORPHAN_*` 仅在数据库尚无对应值时作为兼容回退，保存后数据库值优先。代理共享密钥也由该页面管理，不写入 `.env`。
 - **内置默认值**：备份保留 30 天、低磁盘阈值 85%、Cron `0 3 * * *`（每天 03:00）、远端留空（仅本地）；PDF 请求体 5 MiB、并发 2、排队 8、等待 20 秒、渲染 40 秒、净化 5 秒；孤儿上传清理开启、最短年龄 72 小时、回收站 30 天、检查间隔 6 小时。
 - `PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` **仍保留在 `.env`**。v2.1.59 已移除 `TRUST_PROXY_HEADERS`；旧 `.env` 若有该项请删除，未通过共享密钥认证的 `X-Forwarded-For` 不会被信任。
 

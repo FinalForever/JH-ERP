@@ -8,7 +8,7 @@
 - 服务端与 Windows 版本升级为 2.1.59；Next.js 固定升级到 16.5.1。Android/iOS App 保持 2.1.53，无移动端功能变化。
 - 超级管理员新增「平台运行与备份设置」，可动态管理备份保留、低磁盘阈值、Cron、远端目标、HTTP CIDR、`PDF_*` 导出限制与 `UPLOAD_ORPHAN_*` 孤儿上传清理参数；默认备份保留 30 天、阈值 85%、Cron `0 3 * * *`、远端留空，HTTP CIDR 为 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。PDF 默认 5 MiB/并发 2/排队 8/等待 20 秒/渲染 40 秒/净化 5 秒；孤儿清理默认开启、最短年龄 72 小时、回收站 30 天、检查间隔 6 小时。
 - 代理共享密钥在超管页面设置、轮换或清除；数据库只保存 SHA-256 摘要；仅代理密钥字段在页面/API 中返回是否已设置，不回显明文或摘要。未通过有效共享密钥认证的代理头不可信；旧环境变量 `TRUST_PROXY_HEADERS` 已移除，旧 `.env` 中如有该项应删除。
-- `PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` 仍保留在 `.env`；其他上述运行设置由超管页面管理并写入数据库。远端账号/密钥仍只放 `backup/rclone.conf`，WebDAV 密码须用 `rclone obscure`。
+- `PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` 仍保留在 `.env`；其他上述运行设置由超管页面管理并写入数据库。新装模板不要求填写这些运行参数；旧 `.env` 同名值仅在数据库尚无对应值时作为兼容回退，超管保存后数据库值优先。远端账号/密钥仍只放 `backup/rclone.conf`，WebDAV 密码须用 `rclone obscure`。
 - 全新安装须先在可信内网完成一次性超管初始化，再开放公网反向代理；详见当前 `INSTALL.md`。设置保存写入平台审计，新增数据库字段由 provisioner schema 同步流程处理。
 
 ---

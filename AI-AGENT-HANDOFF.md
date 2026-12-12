@@ -1697,3 +1697,11 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 - 代理共享密钥从超管页面输入新值即可设置或轮换；勾选清除后保存即可移除。数据库只保存 SHA-256 摘要；针对代理密钥字段，GET/PATCH 仅返回是否已设置，不回显明文或摘要。代理必须发送正确的 `X-JH-Proxy-Secret`，否则其 `X-Forwarded-For` 不可信。清除密钥后代理请求按未认证 HTTP 处理，公网来源通常被拒绝。
 - v2.1.59 已移除 `TRUST_PROXY_HEADERS`；旧 `.env` 若保留该变量应删除。`PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` 仍是 `.env` 参数，不迁入超管设置；远端账号凭据仍只配置在 `backup/rclone.conf`。
 - 首次部署顺序：Compose 启动 db → 内部 provisioner 同步结构并健康 → app；从可信内网完成首位超管一次性初始化后，才开放公网 HTTPS 反向代理。此次 ARM 验收范围为指定隔离栈的全新安装与合成数据，不迁移旧版本数据库。
+
+## v2.1.59 最终验收记录（2026-12-12）
+
+- **基线与文档**：从最新 v2.1.58 主线 `69bbcd80f86ffaa05791afc29621c8359740e6be` 整合功能提交 `1131fdc54ef2cb11c30997ffcb4f4ea388e6140d`，验收代码合并提交为 `c33f3046e3648ce6e1339003feed60921ec0479e`。README、INSTALL、CHANGELOG 与 `.env.example` 对齐：备份、CIDR、PDF 和孤儿上传清理设置由超管页面管理；新装模板用内置默认值；旧 `.env` 同名项只在数据库尚无对应值时作兼容回退，超管保存后数据库优先。`PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` 仍留在 `.env`；当前配置已移除 `TRUST_PROXY_HEADERS`，历史 CHANGELOG 原文保留。
+- **本地验证**：TypeScript 测试 658 通过、2 跳过、0 失败；Node 测试 110/110；typecheck 通过；lint 0 错误、2 条既有 warning；生产构建生成 60 个静态页；`npm audit --omit=dev` 0 漏洞；最终文档差异的 `git diff --check` 通过。验证日志：`/tmp/jherp-v2159-postmerge-validation.log`。
+- **ARM64 全新安装**：在 aarch64 主机的独立 Compose 栈和合成数据库中完成初始化与登录；未做旧数据库升级。API 核对 HTTP CIDR、备份保留 30 天/低盘阈值 85%/Cron `0 3 * * *`/远端留空、PDF 与清理默认值。代理共享密钥设置、轮换均通过；数据库只存与输入匹配的 SHA-256 摘要，API 不回显明文/摘要；错误和旧密钥返回 403，当前密钥通过；清除后数据库摘要为空、代理请求被拒绝。
+- **代理来源边界**：隔离栈故意设置旧环境变量 `TRUST_PROXY_HEADERS=true`。无有效共享密钥时，伪造 `X-Forwarded-For` 仍按 TCP peer `10.250.60.1` 检查并返回 403；密钥清除后同样拒绝。设置变化后的访问策略缓存 TTL 为 1 秒，测试等待 1.5 秒后核验新策略。
+- **环境恢复**：测试子目录、临时容器和端口 31260 均已清理；原栈容器保持健康，原端口 31259 健康检查返回 200，原 `.env` 校验值未变。没有改动原数据、备份或 UID/GID 文件。全程未触碰协作者工作区 `JH-ERP-v2.1.59-work`。
