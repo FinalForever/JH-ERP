@@ -35,8 +35,14 @@ if [ "$(id -u)" = "0" ]; then
   if awk -F: -v id="$BACKUP_UID" '$1 != "backup" && $3 == id { found = 1 } END { exit !found }' /etc/passwd; then
     configuration_error 'BACKUP_UID 与容器内其他账号冲突；请选择未占用的数字 UID。'
   fi
-  if awk -F: -v id="$BACKUP_GID" '$1 != "backup" && $3 == id { found = 1 } END { exit !found }' /etc/group; then
-    configuration_error 'BACKUP_GID 与容器内其他组冲突；请选择未占用的数字 GID。'
+  # NAS 常用的用户组 GID（如 100=users）在 Alpine 镜像里已存在。GID ≥ 100 时允许 backup 组与其共用该数字
+  # （/etc/group 允许重复 GID，宿主机只看数字）；系统组（< 100，如 wheel/shadow）仍拒绝，避免获得容器内特权组身份。
+  shared_group=$(awk -F: -v id="$BACKUP_GID" '$1 != "backup" && $3 == id { print $1; exit }' /etc/group)
+  if [ -n "$shared_group" ]; then
+    if (( 10#$BACKUP_GID < 100 )); then
+      configuration_error "BACKUP_GID ${BACKUP_GID} 是容器内系统组 ${shared_group}；请选择 ≥100 的数字 GID。"
+    fi
+    echo "[Backup] BACKUP_GID ${BACKUP_GID} 与容器内组 ${shared_group} 数字相同，按数字共用（宿主机文件只看数字 GID）。"
   fi
 
   passwd_tmp=$(mktemp /etc/passwd.XXXXXX)
