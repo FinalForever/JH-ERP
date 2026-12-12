@@ -181,9 +181,10 @@ if ! node ./scripts/check-role-schema.mjs; then
   exit 1
 fi
 
-# 仅迁移权限路径在 public schema 同步前做一次幂等数据修复；常规 app 运行账号不执行。
+# 仅迁移权限路径在 public schema 同步前执行幂等迁移；常规 app 运行账号不执行。
 if [ "$SERVICE_MODE" = "provisioner" ] || [ -z "${ERP_SCHEMA_PROVISIONER_URL:-}" ]; then
   node ./scripts/backfill-login-attempt-window-start.mjs
+  node ./scripts/migrate-backup-runtime-settings.mjs
 fi
 
 if [ "$SERVICE_MODE" = "provisioner" ]; then

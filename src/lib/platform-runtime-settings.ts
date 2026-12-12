@@ -1,5 +1,5 @@
 import { publicPrisma } from './prisma';
-import { BACKUP_SETTING_DEFAULTS, isValidBackupCron, isValidBackupRemote, resolveBackupSettings } from './backup-settings';
+import { BACKUP_SETTING_DEFAULTS, resolveBackupSettings } from './backup-settings';
 import type { BackupSettings } from './backup-settings';
 import { DEFAULT_HTTP_ALLOWED_CIDRS, isValidCidrList } from './access-guard';
 import { hashProxySharedSecret, isProxySharedSecretHash, isValidProxySharedSecret } from './proxy-shared-secret';
@@ -26,10 +26,7 @@ export interface PlatformRuntimeSettings {
 export interface PlatformRuntimeSettingsRow {
   httpAllowedCidrs: string | null;
   proxySharedSecretHash: string | null;
-  backupRetentionDays: number | null;
   backupDiskLowUsedPercent: number | null;
-  backupCron: string | null;
-  backupRemote: string | null;
   pdfExportMaxBodyBytes: number | null;
   pdfRenderConcurrency: number | null;
   pdfRenderQueueMax: number | null;
@@ -45,10 +42,7 @@ export interface PlatformRuntimeSettingsRow {
 export const PLATFORM_RUNTIME_SETTINGS_SELECT = {
   httpAllowedCidrs: true,
   proxySharedSecretHash: true,
-  backupRetentionDays: true,
   backupDiskLowUsedPercent: true,
-  backupCron: true,
-  backupRemote: true,
   pdfExportMaxBodyBytes: true,
   pdfRenderConcurrency: true,
   pdfRenderQueueMax: true,
@@ -158,14 +152,8 @@ export function parsePlatformRuntimeSettingsPatch(input: unknown): PlatformRunti
   const backupBody = body.backup as Record<string, unknown>;
   const pdf = body.pdf as Record<string, unknown>;
   const upload = body.uploadCleanup as Record<string, unknown>;
-  const retentionDays = backupBody.retentionDays;
   const diskLowUsedPercent = backupBody.diskLowUsedPercent;
-  const cron = backupBody.cron;
-  const remote = backupBody.remote;
-  if (!isBoundedInteger(retentionDays, 1, 3650)) return { ok: false, error: '本地保留天数需为 1–3650 的整数。' };
   if (!isBoundedInteger(diskLowUsedPercent, 1, 99)) return { ok: false, error: '低磁盘告警阈值需为 1–99 的整数。' };
-  if (typeof cron !== 'string' || cron.length > 128 || !isValidBackupCron(cron)) return { ok: false, error: 'Cron 表达式无效；请填写 5 段数字格式，例如 0 3 * * *。' };
-  if (typeof remote !== 'string' || remote.trim().length > 512 || !isValidBackupRemote(remote.trim())) return { ok: false, error: '远端目标格式无效；请使用 remote-name:path，留空表示仅保留本地备份。' };
 
   const pdfValues = [
     ['exportMaxBodyBytes', pdf.exportMaxBodyBytes, 1024 * 1024, 20 * 1024 * 1024, 'PDF 单次请求体上限需为 1–20 MiB 的整数。'],
@@ -189,10 +177,7 @@ export function parsePlatformRuntimeSettingsPatch(input: unknown): PlatformRunti
       httpAllowedCidrs: body.httpAllowedCidrs.trim(),
       proxySharedSecretConfigured: false,
       backup: {
-        retentionDays: retentionDays as number,
         diskLowUsedPercent: diskLowUsedPercent as number,
-        cron: (cron as string).trim(),
-        remote: (remote as string).trim(),
       },
       pdf: {
         exportMaxBodyBytes: pdf.exportMaxBodyBytes as number,

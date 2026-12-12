@@ -184,7 +184,12 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       PGDATABASE: ${POSTGRES_DB:-jh_erp}
 
-      # 备份密钥与告警；Cron、保留策略与远端目标从 public.platform_settings 动态读取。
+      # 备份策略只由 backup 容器读取 .env；应用和 provisioner 不接收这三项。
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+      BACKUP_CRON: "${BACKUP_CRON:-0 3 * * *}"
+      RCLONE_REMOTE: ${RCLONE_REMOTE:-}
+
+      # 备份密钥与告警
       BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
       BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
 
@@ -205,6 +210,12 @@ services:
       - erp_internal
     security_opt:
       - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/scripts/healthcheck.sh"]
+      interval: 60s
+      timeout: 10s
+      retries: 2
+      start_period: 120s
 
 networks:
   erp_internal:

@@ -181,11 +181,11 @@ test('pure Docker DB and backup commands pass the current role schema version ex
   assert.match(dbRun, /actual.*ERP_ROLE_SCHEMA_VERSION/);
 });
 
-test('pure Docker backup Cron uses the platform setting default instead of requiring .env', () => {
+test('backup Cron is required through .env and is not database-managed by the app', () => {
   const envExample = read('.env.example');
   const backupSettings = read('src/lib/backup-settings.ts');
-  assert.doesNotMatch(envExample, /^BACKUP_CRON=/m);
-  assert.match(backupSettings, /cron: '0 3 \* \* \*'/);
+  assert.match(envExample, /^BACKUP_CRON='0 3 \* \* \*'$/m);
+  assert.doesNotMatch(backupSettings, /BACKUP_CRON|cron:/);
 });
 
 test('fresh PostgreSQL 18 bind mount setup documents private UID 70 ownership', () => {

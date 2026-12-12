@@ -814,10 +814,7 @@ model PlatformSetting {
   httpAllowedCidrs             String?  @map("http_allowed_cidrs")
   /// Only the SHA-256 digest is persisted; plaintext proxy secrets are never stored.
   proxySharedSecretHash         String?  @map("proxy_shared_secret_hash")
-  backupRetentionDays          Int?     @map("backup_retention_days")
   backupDiskLowUsedPercent     Int?     @map("backup_disk_low_used_percent")
-  backupCron                   String?  @map("backup_cron")
-  backupRemote                 String?  @map("backup_remote")
   pdfExportMaxBodyBytes        Int?     @map("pdf_export_max_body_bytes")
   pdfRenderConcurrency         Int?     @map("pdf_render_concurrency")
   pdfRenderQueueMax            Int?     @map("pdf_render_queue_max")

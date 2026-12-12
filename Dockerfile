@@ -70,6 +70,7 @@ COPY --from=builder /app/scripts/schema-provisioner-errors.mjs ./scripts/schema-
 COPY --from=builder /app/scripts/archive-maint.mjs ./scripts/archive-maint.mjs
 # v2.1.58：entrypoint 在 provisioner 启动时执行的一次性数据修复脚本（缺失会导致 provisioner 崩溃循环）
 COPY --from=builder /app/scripts/backfill-login-attempt-window-start.mjs ./scripts/backfill-login-attempt-window-start.mjs
+COPY --from=builder /app/scripts/migrate-backup-runtime-settings.mjs ./scripts/migrate-backup-runtime-settings.mjs
 COPY --from=builder /app/scripts/migrate-print-templates.mjs ./scripts/migrate-print-templates.mjs
 COPY --from=builder /app/src/lib/print-template-layout.mjs ./src/lib/print-template-layout.mjs
 COPY --from=builder /app/src/lib/role-schema-version.json ./src/lib/role-schema-version.json
@@ -78,7 +79,7 @@ COPY docker-entrypoint.sh ./docker-entrypoint.sh
 # Keep application code immutable to UID 1001; only Next's cache and persistent state directories are writable.
 # v2.1.25：显式设定运行期脚本的权限，不依赖源码包解压后的文件模式（0600 的文件 UID 1001 读不到）。
 RUN chmod 755 ./docker-entrypoint.sh && \
-    chmod 644 ./package.json ./peer-stamp.cjs ./request-body-guard.cjs ./check-jwt-secret.mjs ./scripts/check-role-schema.mjs ./scripts/schema-provisioner.mjs ./scripts/schema-provisioner-errors.mjs ./scripts/archive-maint.mjs ./scripts/backfill-login-attempt-window-start.mjs ./scripts/migrate-print-templates.mjs ./src/lib/print-template-layout.mjs ./src/lib/role-schema-version.json ./src/lib/tenant-login-credentials.mjs ./src/lib/pdf-html-sanitizer.mjs ./src/lib/pdf-sanitize-worker.mjs \
+    chmod 644 ./package.json ./peer-stamp.cjs ./request-body-guard.cjs ./check-jwt-secret.mjs ./scripts/check-role-schema.mjs ./scripts/schema-provisioner.mjs ./scripts/schema-provisioner-errors.mjs ./scripts/archive-maint.mjs ./scripts/backfill-login-attempt-window-start.mjs ./scripts/migrate-backup-runtime-settings.mjs ./scripts/migrate-print-templates.mjs ./src/lib/print-template-layout.mjs ./src/lib/role-schema-version.json ./src/lib/tenant-login-credentials.mjs ./src/lib/pdf-html-sanitizer.mjs ./src/lib/pdf-sanitize-worker.mjs \
       ./prisma/schema.prisma ./prisma/*.mjs ./prisma.config.ts && \
     chmod 755 ./src ./src/lib ./prisma && \
     mkdir -p /app/.next/cache /app/uploads /app/tenant-backups && \

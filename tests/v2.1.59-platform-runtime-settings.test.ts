@@ -19,7 +19,7 @@ import { InMemoryPdfRenderScheduler } from '../src/lib/pdf-render-limiter';
 const DEFAULTS = {
   httpAllowedCidrs: DEFAULT_HTTP_ALLOWED_CIDRS,
   proxySharedSecretConfigured: false,
-  backup: { retentionDays: 30, diskLowUsedPercent: 85, cron: '0 3 * * *', remote: '' },
+  backup: { diskLowUsedPercent: 85 },
   pdf: {
     exportMaxBodyBytes: 5 * 1024 * 1024,
     renderConcurrency: 2,
@@ -31,20 +31,22 @@ const DEFAULTS = {
   uploadCleanup: { enabled: true, minAgeHours: 72, trashDays: 30, intervalMs: 6 * 60 * 60 * 1000 },
 } as const;
 
-test('v2.1.59 platform runtime settings use requested defaults when database values are unset', () => {
+test('v2.1.60 platform runtime settings use requested defaults when database values are unset', () => {
   assert.deepEqual(resolvePlatformRuntimeSettings(null, { NODE_ENV: 'test' }), DEFAULTS);
 });
 
-test('v2.1.59 platform settings accept the full configured values and reject unsafe ranges', () => {
+test('platform settings retain only the database-managed disk threshold and reject unsafe ranges', () => {
   assert.deepEqual(parsePlatformRuntimeSettingsPatch(DEFAULTS), { ok: true, data: DEFAULTS });
   assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, httpAllowedCidrs: '192.168.1.0/24,fd00::/8' }).ok, true);
   assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, httpAllowedCidrs: '192.168.1.0/33' }).ok, false);
   assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, pdf: { ...DEFAULTS.pdf, exportMaxBodyBytes: 1024 } }).ok, false);
-  assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, backup: { ...DEFAULTS.backup, retentionDays: 0 } }).ok, false);
-  assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, backup: { ...DEFAULTS.backup, remote: 's3:bucket\nsecret' } }).ok, false);
+  assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, backup: { diskLowUsedPercent: 0 } }).ok, false);
+  const legacyPayload = parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, backup: { diskLowUsedPercent: 75, retentionDays: 1, cron: '0 0 31 2 *', remote: 's3:root' } });
+  assert.equal(legacyPayload.ok, true);
+  if (legacyPayload.ok) assert.deepEqual(legacyPayload.data.backup, { diskLowUsedPercent: 75 }, 'legacy database strategy fields are ignored and never persisted');
 });
 
-test('v2.1.59 proxy secret is stored as SHA-256 only, never returned, and missing/cleared secrets fail closed', () => {
+test('v2.1.60 proxy secret is stored as SHA-256 only, never returned, and missing/cleared secrets fail closed', () => {
   const secret = 'a'.repeat(48);
   const digest = hashProxySharedSecret(secret);
   assert.equal(isProxySharedSecretHash(digest), true);
@@ -108,38 +110,48 @@ test('v2.1.59 PDF scheduler applies concurrency and queue changes without restar
   assert.deepEqual(scheduler.stats, { running: 0, queued: 0 });
 });
 
-test('v2.1.59 backup cron matcher validates ranges and matches the configured local minute', () => {
+test('backup cron matcher rejects impossible dates and calculates future scheduled runs', () => {
   const root = process.cwd();
   const output = execFileSync('bash', ['-c', [
     `source "${root}/backup/cron-matcher.sh"`,
     'cron_expression_valid "0 3 * * *"',
     '! cron_expression_valid "60 3 * * *"',
+    '! cron_expression_valid "0 0 31 2 *"',
+    'cron_expression_valid "0 0 29 2 *"',
     'cron_matches_fields "0 3 * * *" 0 3 12 12 6',
     '! cron_matches_fields "0 3 * * *" 1 3 12 12 6',
+    'next=$(cron_next_epoch "0 3 * * *" "$(date +%s)")',
+    '[[ "$next" =~ ^[0-9]+$ ]]',
+    'cron_matches_at "0 3 * * *" "@$next"',
   ].join('\n')], { encoding: 'utf8' });
   assert.equal(output, '');
 });
 
-test('v2.1.59 backup runtime settings read only policy fields and safely handle empty remote targets', () => {
+test('backup runtime loads only the disk threshold while scheduling strategy remains fixed by environment', () => {
   const dir = mkdtempSync(join(tmpdir(), 'jh-runtime-settings-'));
   try {
     const binDir = join(dir, 'bin');
     mkdirSync(binDir);
     const fakePsql = join(binDir, 'psql');
-    writeFileSync(fakePsql, '#!/bin/sh\nprintf "%s\\n" "$JH_TEST_PSQL_OUTPUT"\n');
+    const queryFile = join(dir, 'query.txt');
+    writeFileSync(fakePsql, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$JH_TEST_QUERY_FILE"\nprintf "%s\\n" "$JH_TEST_PSQL_OUTPUT"\n');
     execFileSync('chmod', ['+x', fakePsql]);
     const root = process.cwd();
     const script = [
       `source "${root}/backup/cron-matcher.sh"`,
       `source "${root}/backup/runtime-settings.sh"`,
+      'validate_backup_strategy',
       'load_backup_runtime_settings',
       'printf "%s\\n%s\\n%s\\n%s\\n" "$BACKUP_RETENTION_DAYS" "$BACKUP_DISK_LOW_USED_PERCENT" "$BACKUP_CRON" "$RCLONE_REMOTE"',
     ].join('\n');
     const values = execFileSync('bash', ['-c', script], {
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, JH_TEST_PSQL_OUTPUT: '45\t90\t15 2 * * 1-5\t__NONE__' },
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, JH_TEST_PSQL_OUTPUT: '90', JH_TEST_QUERY_FILE: queryFile, BACKUP_RETENTION_DAYS: '45', BACKUP_CRON: '15 2 * * 1-5', RCLONE_REMOTE: '' },
     });
     assert.equal(values, '45\n90\n15 2 * * 1-5\n\n');
+    const query = readFileSync(queryFile, 'utf8');
+    assert.match(query, /backup_disk_low_used_percent/);
+    assert.doesNotMatch(query, /backup_retention_days|backup_cron|backup_remote/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

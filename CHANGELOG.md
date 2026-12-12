@@ -3,6 +3,17 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史行为）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.60（2026-12-12）
+
+- 服务端与 Windows 客户端升级为 2.1.60；Android/iOS App 保持 2.1.53，无移动端功能变化。
+- 修复备份策略可被 app 数据库运行账号直接修改的问题：`BACKUP_RETENTION_DAYS=30`、`BACKUP_CRON='0 3 * * *'`、`RCLONE_REMOTE=` 只注入 backup 容器并从 `.env` 读取。启动时严格校验保留期、可触发 Cron 和远端目标；配置非法即拒绝启动。更改后须重建 backup 容器。
+- 新增幂等迁移，删除 `platform_settings` 中旧的保留期、Cron、远端目标列；Prisma、超管 API 与页面移除这些数据库设置，低磁盘告警阈值仍保留在数据库。HTTP 白名单默认值保持 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。
+- 漏备期限、上次成功与告警状态保存在 backup 卷；容器重启沿用原期限，超期两小时仍未成功时输出日志告警并令 healthcheck 失败，不依赖应用可写的策略字段。
+- 远端过期清理限定为配置目标目录顶层、名称匹配的 JH-ERP 数据库/附件备份及其 `.mac` 文件；使用逐个 `deletefile`，不递归删除整个远端目录。云端凭据仍只放 `backup/rclone.conf`。
+- 更新 `.env.example`、Compose、INSTALL、README 与 AI handoff；INSTALL 补充代理共享密钥说明，并注明修改 `.env` 后需重建 backup 容器。纯 Docker 示例显式传入三项策略变量。
+
+---
+
 ## v2.1.59（2026-12-12）
 
 - 服务端与 Windows 版本升级为 2.1.59；Next.js 固定升级到 16.5.1。Android/iOS App 保持 2.1.53，无移动端功能变化。

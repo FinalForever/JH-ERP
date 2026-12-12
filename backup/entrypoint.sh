@@ -24,12 +24,28 @@ if [ "$(id -u)" = "0" ]; then
       chown "$BACKUP_USER:$BACKUP_USER" "$RCLONE_COPY"
       chmod 600 "$RCLONE_COPY"
     else
-      echo '[Backup][WARN] 无法读取 backup/rclone.conf；若超管设置启用了远端同步，该备份会失败。'
+      echo '[Backup][WARN] 无法读取 backup/rclone.conf；若 .env 中设置了 RCLONE_REMOTE，备份会失败。'
     fi
   fi
   chown -R "$BACKUP_USER:$BACKUP_USER" "$BACKUP_HOME"
   exec su-exec "$BACKUP_USER:$BACKUP_USER" /bin/bash "$0" "$@"
 fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/cron-matcher.sh"
+source "${SCRIPT_DIR}/runtime-settings.sh"
+source "${SCRIPT_DIR}/backup-monitor.sh"
+
+if ! validate_backup_strategy; then
+  echo "[Backup][FATAL] ${BACKUP_CONFIG_ERROR} backup 容器拒绝启动。" >&2
+  exit 1
+fi
+if ! initialize_backup_monitor; then
+  echo '[Backup][FATAL] 漏备监测状态缺失或损坏，拒绝重置期限并拒绝启动。' >&2
+  exit 1
+fi
+
+echo '[Backup] 已校验 .env 备份策略，定时调度与漏备监测已启动。'
 
 if [ "$#" -gt 0 ]; then
   exec "$@"
@@ -47,32 +63,44 @@ case "$alert_secret" in
 esac
 unset alert_secret
 
-source /scripts/cron-matcher.sh
-source /scripts/runtime-settings.sh
-echo "[Backup] 动态加密备份调度已启动（用户 ${BACKUP_USER}，UID $(id -u)）；Cron 与备份策略从平台设置读取。"
-
-last_fetch=0
-last_run_minute=''
-settings_available=0
 while true; do
   now_epoch=$(date +%s)
-  if (( now_epoch - last_fetch >= 30 )); then
-    last_fetch=$now_epoch
-    if load_backup_runtime_settings; then
-      if (( settings_available == 0 )); then echo '[Backup] 已读取平台备份策略。'; fi
-      settings_available=1
+  minute_key=$(date '+%Y%m%d%H%M')
+  minute_epoch=$((now_epoch - now_epoch % 60))
+  if ! monitor_state_load; then
+    echo '[Backup][FATAL] 漏备监测状态不可读，停止调度。' >&2
+    exit 1
+  fi
+
+  should_run=0
+  if cron_matches_now "$BACKUP_CRON" && [ "$MONITOR_LAST_RUN_SLOT" != "$minute_epoch" ]; then
+    # Record the scheduled deadline before attempting the backup. A failed run
+    # remains overdue and is visible to Docker healthcheck after the grace period.
+    if (( MONITOR_NEXT_DUE > minute_epoch )); then monitor_set_due "$minute_epoch"; fi
+    should_run=1
+  elif (( MONITOR_NEXT_DUE <= now_epoch && now_epoch - MONITOR_LAST_ATTEMPT >= BACKUP_MONITOR_RETRY_SECONDS )); then
+    # Catch up after an outage/restart rather than waiting for another Cron slot.
+    should_run=1
+  fi
+
+  if (( should_run == 1 )); then
+    if ! monitor_state_load || ! monitor_mark_attempt "$now_epoch" "$minute_epoch"; then
+      echo '[Backup][FATAL] 无法更新漏备监测状态，拒绝运行无监测保护的备份。' >&2
+      exit 1
+    fi
+    if /scripts/backup.sh; then
+      echo '[Backup] 本次计划备份已成功。'
     else
-      if (( settings_available == 1 )); then echo '[Backup][WARN] 暂时无法读取有效的平台备份设置；暂停定时备份，恢复后自动继续。' >&2; fi
-      settings_available=0
+      rc=$?
+      echo "[Backup][ERROR] 本次计划备份失败，退出码 ${rc}；保留到期状态并将在 15 分钟后重试。" >&2
     fi
   fi
 
-  if (( settings_available == 1 )); then
-    minute_key=$(date '+%Y%m%d%H%M')
-    if [[ "$minute_key" != "$last_run_minute" ]] && cron_matches_now "$BACKUP_CRON"; then
-      last_run_minute=$minute_key
-      /scripts/backup.sh || { rc=$?; echo "[Backup][ERROR] 本次定时备份失败，退出码 ${rc}。" >&2; }
-    fi
+  if monitor_state_load; then
+    monitor_log_overdue_once "$now_epoch" || true
+  else
+    echo '[Backup][FATAL] 漏备监测状态不可读，停止调度。' >&2
+    exit 1
   fi
   sleep 15
 done

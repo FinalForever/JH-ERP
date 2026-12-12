@@ -24,8 +24,8 @@ RUN addgroup -S -g 1001 backup && \
     chmod 700 /home/backup /backups
 
 WORKDIR /scripts
-COPY backup.sh restore.sh entrypoint.sh cron-matcher.sh runtime-settings.sh ./
-RUN chmod 755 /scripts/backup.sh /scripts/restore.sh /scripts/entrypoint.sh /scripts/cron-matcher.sh /scripts/runtime-settings.sh
+COPY backup.sh restore.sh entrypoint.sh cron-matcher.sh runtime-settings.sh backup-monitor.sh remote-cleanup.sh healthcheck.sh ./
+RUN chmod 755 /scripts/backup.sh /scripts/restore.sh /scripts/entrypoint.sh /scripts/cron-matcher.sh /scripts/runtime-settings.sh /scripts/backup-monitor.sh /scripts/remote-cleanup.sh /scripts/healthcheck.sh
 
 # 入口脚本以 root 启动，只做目录归属修正和 rclone 配置复制，随后立即以 backup 用户（UID 1001）运行 supercronic。
 ENTRYPOINT ["/scripts/entrypoint.sh"]

@@ -10,7 +10,7 @@ fi
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_FAILURE_EVENT=backup_failed
 BACKUP_STAGE='初始化'
-RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
+RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-}"
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 UPLOADS_SRC="${UPLOADS_DIR:-/uploads}"
 FILENAME="jh_erp_${TIMESTAMP}.sql.gz.enc"
@@ -89,10 +89,13 @@ BACKUP_STAGE='配置校验'
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/cron-matcher.sh"
 source "${SCRIPT_DIR}/runtime-settings.sh"
-if ! load_backup_runtime_settings; then
-  echo '[Backup][ERROR] 无法读取有效的平台备份设置；任务失败。' >&2
+source "${SCRIPT_DIR}/backup-monitor.sh"
+source "${SCRIPT_DIR}/remote-cleanup.sh"
+if ! validate_backup_strategy; then
+  echo "[Backup][ERROR] ${BACKUP_CONFIG_ERROR}" >&2
   report_failure 1
 fi
+load_backup_runtime_settings
 RETENTION_DAYS="$BACKUP_RETENTION_DAYS"
 if [ -z "${BACKUP_ENCRYPTION_KEY:-}" ]; then
   echo '[Backup][ERROR] 未设置备份加密密钥；任务失败。' >&2
@@ -175,7 +178,7 @@ if [ -n "${RCLONE_REMOTE:-}" ]; then
   for f in "$FILEPATH" "${FILEPATH}.mac" "$UPLOADS_FILEPATH" "${UPLOADS_FILEPATH}.mac"; do
     [ -f "$f" ] && rclone --config "$RCLONE_CONFIG" copy "$f" "$RCLONE_REMOTE" --transfers 2
   done
-  rclone --config "$RCLONE_CONFIG" delete "$RCLONE_REMOTE" --min-age "${RETENTION_DAYS}d"
+  if ! cleanup_remote_backups "$RCLONE_CONFIG" "$RCLONE_REMOTE" "$RETENTION_DAYS"; then report_failure 1; fi
   echo "[Backup] 远端同步与远端过期文件清理均已完成。"
   BACKUP_FAILURE_EVENT=backup_failed
 else
@@ -183,5 +186,12 @@ else
 fi
 
 BACKUP_STAGE='本地过期备份清理'
-find "$BACKUP_DIR" -type f \( -name 'jh_erp_*.sql.gz.enc' -o -name 'jh_erp_*.sql.gz.enc.mac' -o -name 'jh_erp_*.uploads.tar.gz.enc' -o -name 'jh_erp_*.uploads.tar.gz.enc.mac' \) -mtime "+${RETENTION_DAYS}" -delete
+find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'jh_erp_*.sql.gz.enc' -o -name 'jh_erp_*.sql.gz.enc.mac' -o -name 'jh_erp_*.uploads.tar.gz.enc' -o -name 'jh_erp_*.uploads.tar.gz.enc.mac' \) -mtime "+${RETENTION_DAYS}" -delete
+if [ ! -e "$BACKUP_MONITOR_STATE" ]; then
+  initialize_backup_monitor || { echo '[Backup][ERROR] 无法初始化漏备监测状态。' >&2; report_failure 1; }
+elif ! monitor_state_load; then
+  echo '[Backup][ERROR] 漏备监测状态损坏，拒绝覆盖监测期限。' >&2
+  report_failure 1
+fi
+record_backup_success || { echo '[Backup][ERROR] 无法更新漏备监测状态。' >&2; report_failure 1; }
 echo '[Backup][OK] 本地备份任务完成。'

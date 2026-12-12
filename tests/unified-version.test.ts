@@ -6,9 +6,9 @@ import { MOBILE_ANDROID_CLIENT_ID, MOBILE_APP_MIN_VERSION, MOBILE_APP_VERSION, M
 const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 const iosWorkflow = readFileSync('.github/workflows/ios.yml', 'utf8');
 const androidWorkflow = readFileSync('.github/workflows/android.yml', 'utf8');
-test('v2.1.59 服务端与 Windows 版本一致；移动 App 版本独立，仅随移动功能更新', () => {
+test('v2.1.60 服务端与 Windows 版本一致；移动 App 版本独立，仅随移动功能更新', () => {
   const serverVersion = json('package.json').version as string;
-  assert.equal(serverVersion, '2.1.59');
+  assert.equal(serverVersion, '2.1.60');
   assert.equal(json('package-lock.json').version, serverVersion);
   assert.equal(json('package-lock.json').packages[''].version, serverVersion);
   assert.equal(json('desktop/package.json').version, serverVersion, 'Windows 客户端版本与服务端一致');

@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.59）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.60）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
-> **当前版本概览（v2.1.59）**：服务端/Windows 为 `2.1.59`；Android/iOS App 独立版本为 `2.1.53`（本版没有移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.59 平台运行设置及验收记录见文末；部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
+> **当前版本概览（v2.1.60）**：服务端/Windows 为 `2.1.60`；Android/iOS App 独立版本为 `2.1.53`（无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.60 备份策略安全修复见文末；部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
 
 ## 1. 项目定位与永久红线
 
@@ -31,7 +31,7 @@
 | Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
 | Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与选择文件保存/下载 PNG |
 | iOS/iPadOS 客户端 | Capacitor `9` + WKWebView（Bundle ID `com.jherp.mobile`） | App 内置静态 UI，服务器仅提供 API；Node.js `24`、iOS `16+`；扫码、系统分享与 AirPrint 经原生桥接；v2.1.57 Release 提供 build 2 未签名 IPA，不是 TestFlight/App Store 包 |
-| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；默认保留 30 天，可选同步 S3/WebDAV；容器动态轮询超管配置的 Cron 与备份策略 |
+| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；保留期/Cron/远端目标只由 backup 容器从 `.env` 读取并启动时严格校验；持久化漏备期限；远端清理仅限目标目录顶层的命名匹配备份 |
 
 ## 3. 主要环境变量参数清单（`.env`）
 
@@ -50,7 +50,8 @@
 | `DATABASE_MIGRATOR_URL` | 仅 provisioner/backup | 数据库结构变更或恢复授权连接；app 不接收此变量。用户名必须匹配 migrator 角色，并与 `DATABASE_URL` 指向同一 host/port/database |
 | `PG_CONNECTION_BUDGET` | `40`（1–90） | 单个 app 进程中所有 Schema 池共享的 PostgreSQL 物理连接上限；多 app 实例预算相加不得挤占数据库运维余量 |
 | `PG_CONNECTION_WAIT_TIMEOUT_MS` | `15000`（100–19999ms） | FIFO 连接许可最大排队时间；超时/取消均退出队列并返回明确错误码 |
-| 超管「平台运行与备份设置」 | 数据库 `PlatformSetting`，无需写入 `.env` | 备份保留 30 天、低盘阈值 85%、Cron `0 3 * * *`、远端目标留空；PDF 请求体 5 MiB、并发 2、排队 8、等待 20000ms、渲染 40000ms、净化 5000ms；孤儿上传清理默认开启，最短年龄 72 小时、回收站 30 天、检查间隔 6 小时；HTTP CIDR 默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。代理共享密钥可在此设置、轮换或清除；数据库仅存 SHA-256 摘要，代理密钥字段在页面/API 中只返回是否已设置，不回显明文或摘要。缺失/清除仅表示代理密钥认证失败；普通 HTTP 仍由 CIDR 白名单与访问守卫判断。超管页面保存并记录审计，运行服务动态读取。远端账号/密钥仅放 `backup/rclone.conf`，WebDAV 密码先 `rclone obscure` |
+| `BACKUP_RETENTION_DAYS` / `BACKUP_CRON` / `RCLONE_REMOTE` | backup 独占读取 `.env`；默认 `30` / `0 3 * * *` / 空值 | 启动时严格校验；app 与 provisioner 不接收；修改后重建 backup 容器。远端账号凭据只在 `backup/rclone.conf` |
+| 超管「平台运行与备份设置」 | 数据库 `PlatformSetting`，无需写入 `.env` | 低盘阈值默认 85%；PDF 请求体 5 MiB、并发 2、排队 8、等待 20000ms、渲染 40000ms、净化 5000ms；孤儿上传清理默认开启，最短年龄 72 小时、回收站 30 天、检查间隔 6 小时；HTTP CIDR 默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。备份保留期/Cron/远端目标不再写入数据库。代理共享密钥可在此设置、轮换或清除；数据库仅存 SHA-256 摘要，页面/API 只回传是否已设置。普通 HTTP 仍由 CIDR 白名单与访问守卫判断；低盘阈值和其他平台参数动态读取。远端账号/密钥仅放 `backup/rclone.conf` |
 | `JWT_SECRET` | 唯一随机 `openssl rand -hex 32`（≥32字符） | JWT 会话与提权 Cookie 签名密钥；生产拒绝已知示例占位值。轮换会使会话失效；当 `DATA_ENCRYPTION_KEY` 留空时，此值同时派生字段加密密钥，既有部署必须保留其加密密钥兼容性 |
 | `DATA_ENCRYPTION_KEY` | `openssl rand -hex 32` | **AES-256-GCM 敏感字段独立加密密钥**；上线前定好并离线备份，切勿随意更换，勿含空格或 `$`；留空时自动从 `JWT_SECRET` 派生 |
 | `COOKIE_SECURE` | `auto`（默认）/ `true` / `false` | v1.37：`auto` 跟随本次请求是否 HTTPS 决定 Secure |
@@ -59,6 +60,8 @@
 | `IP2REGION_DB_DIR` | `/app/geoip` | 可选离线登录地点数据库目录；Compose 将宿主机 `./geoip` 只读挂载到该路径。xdb 不随源码包或 Docker 构建上下文分发 | 
 | `PROVISIONER_MAX_CREATES_PER_HOUR` | `20` | 每小时允许创建的租户数；仍通过 `.env` 配置，不在超管运行设置页管理 |
 | `TENANT_BACKUP_CHECK_INTERVAL_MS` | 留空使用程序默认值 | 超管账套全量备份的后台检查间隔；仍通过 `.env` 配置 |
+
+> 远端备份清理仅用 `rclone lsf --files-only --max-depth 1 --min-age` 枚举目标目录顶层的过期文件，再逐个对精确路径调用 `rclone deletefile`；`lsf` 不递归枚举子目录，`deletefile` 只删除单个文件。实现依据：[rclone lsf 文档](https://rclone.org/commands/rclone_lsf/) · [rclone deletefile 文档](https://rclone.org/commands/rclone_deletefile/)。
 
 > v2.1.59 已移除 `TRUST_PROXY_HEADERS`；旧 `.env` 中若有该项请删除。未经共享密钥认证的代理不能让 `X-Forwarded-For` 参与来源判断。
 
@@ -101,8 +104,9 @@
 | `tailwind.config.ts` | Tailwind CSS 主题配置（定义 `brand` 品牌青蓝色系与扫描路径）。 | 
 | `postcss.config.js` | PostCSS 插件配置（`tailwindcss` + `autoprefixer`）。 | 
 | `Dockerfile` | 三阶段构建：Node `24-alpine`，固定 npm `11.19.1` 并复制 `.npmrc`；`deps` 执行受严格授权控制的 `npm ci`，`builder` 执行 Prisma/Next 构建，`runner` 安装 `openssl tzdata chromium font-noto-cjk` 并以非 root `nextjs(1001)` 运行。 | 
-| `docker-entrypoint.sh` | 容器启动入口脚本（v2.1.30 两种模式）：`ERP_SERVICE_MODE=provisioner` 时用迁移账号执行 `db push` 与 `sync-tenant-columns` 后 `exec node scripts/schema-provisioner.mjs`；默认 app 模式必须设置 `ERP_SCHEMA_PROVISIONER_URL`，不接收 migrator 凭据，启动前检查角色 schema 版本 8 与租户 LOGIN 隔离；缺 provisioner 或检查失败时拒绝启动。只有显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 才启用旧单容器兼容模式并输出警告。 |
-| `docker-compose.yaml` | 编排 `app`、`provisioner`（v2.1.30，同镜像、无端口、唯一持迁移口令的常驻容器）、`db` 与 `backup`；app 依赖 provisioner healthy；数据库入口在 PostgreSQL ready 后按 metadata 版本确保角色权限；db healthcheck、app 启动自检与健康检查均核验角色 schema 版本 8。PostgreSQL 仅在内部网络暴露 5432。旧 `db-roles` 服务描述仅为历史。 |
+| `docker-entrypoint.sh` | 容器启动入口脚本（v2.1.30 两种模式）：`ERP_SERVICE_MODE=provisioner` 时用迁移账号先运行幂等清理脚本删除旧备份策略列，再执行 `db push` 与 `sync-tenant-columns`，之后 `exec node scripts/schema-provisioner.mjs`；默认 app 模式必须设置 `ERP_SCHEMA_PROVISIONER_URL`，不接收 migrator 凭据，启动前检查角色 schema 版本 8 与租户 LOGIN 隔离；缺 provisioner 或检查失败时拒绝启动。只有显式 `ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1` 才启用旧单容器兼容模式并输出警告。 |
+| `scripts/migrate-backup-runtime-settings.mjs` | provisioner/schema 迁移路径用 migrator 连接在 Prisma `db push` 前执行事务性 `DROP COLUMN IF EXISTS`，移除 `platform_settings` 中保留期、Cron 与远端目标三列；重复执行安全。 |
+| `docker-compose.yaml` | 编排 `app`、`provisioner`（v2.1.30，同镜像、无端口、唯一持迁移口令的常驻容器）、`db` 与 `backup`；app 依赖 provisioner healthy；仅 backup 收到 `.env` 中的保留期、Cron、远端目标；数据库入口在 PostgreSQL ready 后按 metadata 版本确保角色权限；db healthcheck、app 启动自检与健康检查均核验角色 schema 版本 8。PostgreSQL 仅在内部网络暴露 5432。旧 `db-roles` 服务描述仅为历史。 |
 | `.env.example` | 全部环境变量配置模板与安全填写说明。 | 
 | `.gitattributes` | 强制锁定 `*.bat` 为 CRLF、`*.sh`/`*.ts` 为 LF，防止 Windows 批处理乱码。 | 
 | `启动嘉恒进销存-Windows客户端.bat` | 免编译 Windows 快捷启动器（纯 CRLF），调用本机 Edge/Chrome `--app` 模式无地址栏运行系统。 | 
@@ -112,9 +116,10 @@
 
 | 文件路径 | 具体作用与开发细节 | 
 | ----- | ----- | 
-| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`supercronic` 等；入口先修正挂载目录属主，再降权至 UID 1001 运行备份与恢复命令。 |
-| `backup/backup.sh` | 执行 `pg_dump`（全库含所有租户 Schema）-> `gzip` -> `openssl enc -aes-256-cbc -pbkdf2`，为密文生成 HMAC-SHA256 `.mac` sidecar，密文最后发布；自动清理超期本地备份，若配置了 `RCLONE_REMOTE` 则同步云端。 | 
-| `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 | 
+| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`supercronic` 等；入口先修正挂载目录属主，再降权至 UID 1001 运行备份与恢复命令；包含 Cron、策略校验、状态监测、受限远端清理与健康检查脚本。 |
+| `backup/backup.sh` | 启动时严格校验 `.env` 策略；执行 `pg_dump`（全库含所有租户 Schema）-> `gzip` -> `openssl enc -aes-256-cbc -pbkdf2`，为密文生成 HMAC-SHA256 `.mac` sidecar，密文最后发布；本地自动清理超期备份，远端按命名白名单逐个清理，并在成功后更新监测状态。 |
+| `backup/backup-monitor.sh` / `remote-cleanup.sh` / `healthcheck.sh` | 漏备期限与告警状态保存在 `/backups` 卷，重启不重置；过期两小时写日志并使 healthcheck 失败；远端只列举目标目录顶层，严格匹配 JH-ERP 备份文件后逐个 `deletefile`。 |
+| `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 |
 | `backup/rclone.conf.example` | S3/WebDAV 云端异地备份配置示例（首次部署复制为 `rclone.conf` 占位即可）。 | 
 | `desktop/package.json` | Electron 33 应用配置（`appId: com.jherp.desktop`，`productName: 嘉恒进销存`，`signAndEditExecutable: false` 绕过非管理员软链权限错误，分别输出 NSIS 安装包与 Portable 免安装版）。 | 
 | `desktop/main.js` | Electron 主进程：记住服务器地址、窗口尺寸、上次打印机及按纸型的本机打印机映射；限制本地配置页/服务器主框架 IPC 来源、服务器导航 15 秒超时回退，并提供受信任退出 IPC；枚举 Windows 打印机 (`get-printers`)、离屏微米级防旋转直打 (`print-html`)、原生矢量 PDF 导出 (`export-pdf`)、原生剪贴板复制/选择文件保存 PNG；另提供 ZIP 临时文件会话，按序校验 4 MiB IPC 块、总量上限 1 GiB，失败/超时后清理。 |

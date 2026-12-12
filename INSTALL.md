@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.1.59
+# 嘉恒进销存（JH-ERP）部署指南 v2.1.60
 
-本指南只针对 **v2.1.59 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.1.60 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.1.59；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.1.60；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -49,14 +49,17 @@
 | `DATA_ENCRYPTION_KEY` | 敏感字段（电话、地址、2FA 密钥等）AES-256-GCM 加密，以及超管「账套全量备份」的加密；app | 可留空（此时由 `JWT_SECRET` 派生）；填写时 ≥32 字符。**强烈建议填写独立值** | **不能更换**。更换或丢失后已有密文无法解密，应用检测到密钥不符会拒绝启动；数据库备份和账套全量备份里也是密文，没有原密钥都无法读取。若一直留空且要更换 JWT：先把旧 `JWT_SECRET` 原值填进 `DATA_ENCRYPTION_KEY`，再换 JWT |
 | `BACKUP_ENCRYPTION_KEY` | 整库定时备份的加密与 `.mac` 完整性校验；backup | 必填；非空且不是占位值（建议 64 位十六进制） | 可以：之后的新备份用新密钥；**旧备份仍需旧密钥才能恢复**，请把旧密钥与对应时间段的备份一起保存。丢失 = 该密钥加密的备份全部无法恢复 |
 | `BACKUP_ALERT_SECRET` | backup 向 app 报告「备份失败」的签名密钥；app、backup 必须相同 | 必填；≥32 字符且非占位值才会发送告警 | 可以：重新部署整个项目，只影响告警 |
+| HTTPS 反向代理共享密钥（请求头 `X-JH-Proxy-Secret`） | NAS 上的 HTTPS 反向代理与 app；**不是 `.env` 变量** | `openssl rand -hex 24` 生成 48 位十六进制值，在超管「平台运行与备份设置」中设置，并将同一明文写入代理配置 | 可轮换；平台只存 SHA-256 摘要，页面/API 不回显明文或摘要。轮换时同步更新代理配置 |
 | `DATABASE_URL` | 可选的运行账号连接串（含口令）；app | 通常留空，由上面的变量自动拼出；填写时必须使用运行账号 | — |
 | `backup/rclone.conf` | 云端异地备份的账号凭据（S3 / WebDAV），**不写在 .env** | 由 rclone 解析；WebDAV 密码用 `rclone obscure` 处理 | 修改后重启 backup 容器生效 |
 
-其他运行参数在首次启动并登录超管后，于「平台运行与备份设置」里调整；HTTP 白名单默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`。代理共享密钥也在此页设置、轮换或清除；**代理密钥字段**在界面/API 中只返回是否已设置，数据库只存 SHA-256 摘要，不回显明文或摘要。页面保存后动态生效，不需要重建镜像。
+HTTP 白名单默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`；代理共享密钥在首次启动并登录超管后，于「平台运行与备份设置」中设置、轮换或清除。
 
-- **已迁入超管页面（新装不要求填写 .env）**：备份保留与阈值、Cron、远端目标、HTTP 来源 CIDR、PDF 导出限制与孤儿上传清理；旧 `.env` 中对应的 `BACKUP_RETENTION_DAYS`、`BACKUP_DISK_LOW_USED_PERCENT`、`BACKUP_CRON`、`RCLONE_REMOTE`、`HTTP_ALLOWED_CIDRS`、`PDF_*` 与 `UPLOAD_ORPHAN_*` 仅在数据库尚无对应值时作为兼容回退，保存后数据库值优先。代理共享密钥也由该页面管理，不写入 `.env`。
-- **内置默认值**：备份保留 30 天、低磁盘阈值 85%、Cron `0 3 * * *`（每天 03:00）、远端留空（仅本地）；PDF 请求体 5 MiB、并发 2、排队 8、等待 20 秒、渲染 40 秒、净化 5 秒；孤儿上传清理开启、最短年龄 72 小时、回收站 30 天、检查间隔 6 小时。
+- **备份安全策略仅由 backup 容器读取 `.env`**：`BACKUP_RETENTION_DAYS=30`、`BACKUP_CRON='0 3 * * *'`、`RCLONE_REMOTE=`（留空表示仅本地）。保留天数须为 1–3650 的整数，Cron 必须可触发，远端目标须为已配置的 `remote-name:subdirectory`；任何一项非法时 backup 拒绝启动。app 与 provisioner 不接收这三项，数据库旧列会在升级时自动删除，不能再由数据库设置覆盖。
+- **修改以上三项后需重建 backup 容器**：Compose 项目执行「重新部署」；纯 Docker 删除旧 backup 容器并按第七节重新运行 `docker run`。普通超管页面只保留低磁盘阈值（默认 85%）、HTTP 来源 CIDR、PDF 导出限制与孤儿上传清理设置；这些值保存在数据库并动态生效。
+- 远端账号凭据只放在 `backup/rclone.conf`；远端过期清理仅删除目标目录顶层、名称符合 JH-ERP 备份格式的文件。WebDAV 密码需先用 `rclone obscure` 处理。
 - `PROVISIONER_MAX_CREATES_PER_HOUR` 与 `TENANT_BACKUP_CHECK_INTERVAL_MS` **仍保留在 `.env`**。v2.1.59 已移除 `TRUST_PROXY_HEADERS`；旧 `.env` 若有该项请删除，未通过共享密钥认证的 `X-Forwarded-For` 不会被信任。
+- **低磁盘告警默认值**：85%；PDF 请求体 5 MiB、并发 2、排队 8、等待 20 秒、渲染 40 秒、净化 5 秒；孤儿上传清理开启、最短年龄 72 小时、回收站 30 天、检查间隔 6 小时。
 
 - `APP_PORT`（默认 3000）：局域网访问端口，**不要在路由器上转发到公网**。`APP_BIND_ADDR` 默认 `0.0.0.0`（局域网可直连）；只经本机反向代理访问时改为 `127.0.0.1`。
 - `POSTGRES_USER`、`ERP_RUNTIME_USER`、`ERP_MIGRATOR_USER`：三个用户名必须互不相同，部署后不要再改。
@@ -124,10 +127,11 @@ location / {
 
 ### 1. 自动备份
 
-- `backup` 容器按超管「平台运行与备份设置」中的 Cron（默认每天 03:00）生成加密备份到 `./backups`：数据库 `jh_erp_<时间>.sql.gz.enc`、附件 `jh_erp_<时间>.uploads.tar.gz.enc`，各带一个 `.mac` 校验文件；默认保留 30 天。计划和策略会动态读取，不需要重启容器。
+- `backup` 容器按 `.env` 中的 `BACKUP_CRON`（默认每天 03:00）生成加密备份到 `./backups`：数据库 `jh_erp_<时间>.sql.gz.enc`、附件 `jh_erp_<时间>.uploads.tar.gz.enc`，各带一个 `.mac` 校验文件；`BACKUP_RETENTION_DAYS` 默认 30 天。环境策略在容器启动时严格校验；修改后需重建 backup 容器。
 - 立即备份一次：`jh-erp-backup` 容器终端执行 `/scripts/backup.sh`。
-- 云端异地备份：编辑 `backup/rclone.conf` 配置远端凭据，然后在超管「平台运行与备份设置」填远端目标（如 `s3backup:my-bucket/erp`）。WebDAV 密码用 `rclone obscure` 处理；账号、密钥和密码绝不写入 `.env` 或网页设置。保存后约 30 秒内生效。
+- 云端异地备份：编辑 `backup/rclone.conf` 配置远端凭据，再在 `.env` 设置 `RCLONE_REMOTE=s3backup:my-bucket/erp`。WebDAV 密码用 `rclone obscure` 处理；账号、密钥和密码绝不写入 `.env` 或网页设置。重建 backup 容器使目标生效。
 - 备份失败会通过超管「通知中心」已启用的渠道告警（需要 `BACKUP_ALERT_SECRET` 两边一致）。
+- backup 在本地备份卷保存成功/到期状态；重启时沿用原到期时间，超期两小时仍未成功会写入日志告警并令容器 healthcheck 失败，不依赖应用可写的备份策略字段。
 - 取回备份：备份文件权限为 600，请用 NAS 文件管理器以管理员身份复制，或在 SSH 中 `sudo cp ./backups/<文件> ./backups/<文件>.mac <安全目录>/`；**不要**为方便下载而 `chmod 777`。恢复必须同时有 `.enc`、对应 `.mac` 和当时的 `BACKUP_ENCRYPTION_KEY`。
 - 超管后台另有按账套的「账套备份与恢复」（存放在 `./tenant-backups`，用 `DATA_ENCRYPTION_KEY` 派生的密钥加密），与整库备份是两套机制，建议把 `./tenant-backups` 也纳入 NAS 备份。
 
@@ -273,6 +277,8 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
   --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_READ_SEARCH --cap-add SETUID --cap-add SETGID \
   -e TZ=Asia/Shanghai \
   -e PGHOST=db -e PGPORT=5432 -e PGUSER="${POSTGRES_USER}" -e PGPASSWORD="${POSTGRES_PASSWORD}" -e PGDATABASE="${POSTGRES_DB}" \
+  -e BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}" -e BACKUP_CRON="${BACKUP_CRON:-0 3 * * *}" \
+  -e RCLONE_REMOTE="${RCLONE_REMOTE:-}" \
   -e BACKUP_ENCRYPTION_KEY="${BACKUP_ENCRYPTION_KEY}" -e BACKUP_ALERT_SECRET="${BACKUP_ALERT_SECRET}" \
   -e ERP_RUNTIME_USER="${ERP_RUNTIME_USER}" -e ERP_RUNTIME_PASSWORD="${ERP_RUNTIME_PASSWORD}" \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
@@ -283,7 +289,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
   jh-erp-backup:latest
 ```
 
-纯 Docker 下 Compose 的「重新部署」对应：`docker rm -f` 对应容器后重新执行该步的 `docker run`（数据库目录不动）。
+纯 Docker 下 Compose 的「重新部署」对应：修改 `.env` 后 `docker rm -f jh-erp-backup` 并重新执行该步的 `docker run`（数据库目录不动）。
 
 ---
 
@@ -295,7 +301,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.1.59**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。然后在项目页「重新构建 / 重新部署」；等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看 app 与 provisioner 日志。db 会自动升级到角色版本 8，provisioner 自动迁移旧格式打印模板，app 自检通过后服务。若旧 `.env` 仍有占位值，也要一并替换。
+**从旧版本升级到 v2.1.60**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值），然后在项目页「重新构建 / 重新部署」；provisioner 会自动删除数据库中的旧备份策略列并同步 schema，backup 容器启动时校验策略、保存漏备监测状态。等待 db、provisioner、app 均显示健康、backup 显示运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。
 
 **某些打印模板不见了**：provisioner 启动时会把旧格式模板转换为新格式；极少数无法自动转换的模板会在列表中隐藏（模板管理页顶部提示数量，provisioner 日志列出模板 ID），请重新创建对应模板。
 

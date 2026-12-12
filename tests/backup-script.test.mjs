@@ -39,7 +39,7 @@ test('归档登记表检查查询失败时拒绝备份、清理临时文件并�
       chmodSync(file, 0o755);
     };
     writeStub('pg_dump', 'printf \'%s\\n\' \'synthetic pg_dump output\'');
-    writeStub('psql', 'case "$*" in *"SELECT COALESCE(backup_retention_days"*) printf "30\\t85\\t0 3 * * *\\t__NONE__\\n"; exit 0 ;; *) printf \'synthetic connection error\\n\' >&2; exit 2 ;; esac');
+    writeStub('psql', 'case "$*" in *"backup_disk_low_used_percent"*) printf "85\\n"; exit 0 ;; *) printf \'synthetic connection error\\n\' >&2; exit 2 ;; esac');
     writeStub('df', 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nsynthetic 100000 1000 99000 1%% %s\\n" "$BACKUP_DIR"');
     writeStub('curl', 'for arg do body="$arg"; done\nprintf \'%s\\n\' "$body" >> "$BACKUP_TEST_ALERT_FILE"');
 
@@ -52,6 +52,9 @@ test('归档登记表检查查询失败时拒绝备份、清理临时文件并�
         BACKUP_ALERT_SECRET: 'synthetic-test-alert-secret-1234567890',
         BACKUP_TEST_ALERT_FILE: alertFile,
         BACKUP_DIR: backups,
+        BACKUP_RETENTION_DAYS: '30',
+        BACKUP_CRON: '0 3 * * *',
+        RCLONE_REMOTE: '',
         UPLOADS_DIR: join(root, 'missing-uploads'),
         PGHOST: 'synthetic-db',
         PGUSER: 'synthetic-user',
@@ -77,12 +80,17 @@ test('归档登记表检查查询失败时拒绝备份、清理临时文件并�
 
 test('远端 copy/delete 任一失败不会走到成功状态，未配置远端会明确标注本地模式', () => {
   const copy = script.indexOf('rclone --config "$RCLONE_CONFIG" copy');
-  const deletion = script.indexOf('rclone --config "$RCLONE_CONFIG" delete');
+  const deletion = script.indexOf('cleanup_remote_backups "$RCLONE_CONFIG"');
   const localMode = script.indexOf('本地备份成功，远端异地备份未配置');
   const success = script.indexOf('[Backup][OK]');
   assert.ok(copy > 0 && deletion > copy && success > deletion);
   assert.ok(localMode > 0 && localMode < success);
   assert.match(script, /远端同步与远端过期文件清理均已完成/);
+  const cleanup = readFileSync(new URL('../backup/remote-cleanup.sh', import.meta.url), 'utf8');
+  assert.match(cleanup, /--files-only --max-depth 1 --min-age/);
+  assert.match(cleanup, /deletefile/);
+  assert.match(cleanup, /jh_erp_\[0-9\]\{8\}_\[0-9\]\{6\}/);
+  assert.doesNotMatch(cleanup, /rclone .* delete "\$remote"/);
 });
 
 test('失败诊断不展开 shell 命令、环境值或备份密钥', () => {

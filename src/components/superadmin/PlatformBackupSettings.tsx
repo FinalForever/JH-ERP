@@ -1,13 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { AlertTriangle, CheckCircle2, Cloud, DatabaseBackup, RefreshCw, Save, Settings2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, DatabaseBackup, RefreshCw, Save, Settings2 } from 'lucide-react';
 import type { PlatformRuntimeSettings } from '@/lib/platform-runtime-settings';
 
 const DEFAULT_SETTINGS: PlatformRuntimeSettings = {
   httpAllowedCidrs: '192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8',
   proxySharedSecretConfigured: false,
-  backup: { retentionDays: 30, diskLowUsedPercent: 85, cron: '0 3 * * *', remote: '' },
+  backup: { diskLowUsedPercent: 85 },
   pdf: { exportMaxBodyBytes: 5 * 1024 * 1024, renderConcurrency: 2, renderQueueMax: 8, renderQueueTimeoutMs: 20_000, renderTimeoutMs: 40_000, sanitizeTimeoutMs: 5_000 },
   uploadCleanup: { enabled: true, minAgeHours: 72, trashDays: 30, intervalMs: 6 * 60 * 60 * 1000 },
 };
@@ -70,8 +70,8 @@ export function PlatformBackupSettings() {
       setProxySecretDraft('');
       setClearProxySecret(false);
       setNotice(proxySecretDraft || clearProxySecret
-        ? '平台设置已保存；代理共享密钥立即生效，PDF 参数立即生效，备份按新计划运行。'
-        : '平台设置已保存；PDF 参数立即生效，备份按新计划运行，清理任务会在下一次检查时读取新设置。');
+        ? '平台设置已保存；代理共享密钥与低磁盘阈值已更新，PDF 参数立即生效。'
+        : '平台设置已保存；低磁盘阈值已更新，PDF 参数立即生效，清理任务会在下一次检查时读取新设置。');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '保存平台设置失败。');
     } finally {
@@ -89,7 +89,7 @@ export function PlatformBackupSettings() {
         <h2 className="flex items-center gap-2 text-base font-bold text-slate-800">
           <Settings2 className="h-5 w-5 text-brand-600" /> 平台运行与备份设置
         </h2>
-        <p className="mt-1 text-slate-500">统一管理代理访问、定时备份、PDF 导出和上传文件清理。其他运行参数首次打开沿用当前 .env 值或程序默认值，保存后以此页设置为准。</p>
+        <p className="mt-1 text-slate-500">统一管理代理访问、低磁盘告警阈值、PDF 导出和上传文件清理。备份保留期、Cron 与远端目标由服务器 .env 管理。</p>
       </div>
 
       {error && <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div>}
@@ -122,32 +122,15 @@ export function PlatformBackupSettings() {
 
         <section className="space-y-4 rounded-lg border border-slate-200 bg-slate-50 p-4">
           <h3 className="flex items-center gap-2 font-semibold text-slate-800"><DatabaseBackup className="h-4 w-4 text-brand-600" />定时加密备份</h3>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block space-y-1.5">
-              <span className="font-medium text-slate-700">本地备份保留天数</span>
-              <div className="flex items-center gap-2"><input type="number" required min={1} max={3650} step={1} value={settings.backup.retentionDays} onChange={(event) => updateBackup('retentionDays', Number(event.target.value))} className="h-9 w-32 rounded-md border border-slate-300 bg-white px-3 text-sm" /><span className="text-slate-500">天（1–3650）</span></div>
-              <span className="block text-[11px] text-slate-500">本地和远端备份均按此期限自动清理。</span>
-            </label>
-            <label className="block space-y-1.5">
-              <span className="font-medium text-slate-700">低磁盘告警阈值</span>
-              <div className="flex items-center gap-2"><input type="number" required min={1} max={99} step={1} value={settings.backup.diskLowUsedPercent} onChange={(event) => updateBackup('diskLowUsedPercent', Number(event.target.value))} className="h-9 w-32 rounded-md border border-slate-300 bg-white px-3 text-sm" /><span className="text-slate-500">% 已用（1–99）</span></div>
-              <span className="block text-[11px] text-slate-500">达到阈值后发送 disk_low 平台告警。</span>
-            </label>
-          </div>
-          <label className="block max-w-lg space-y-1.5">
-            <span className="font-medium text-slate-700">定时备份 Cron 表达式</span>
-            <input type="text" required maxLength={128} value={settings.backup.cron} onChange={(event) => updateBackup('cron', event.target.value)} placeholder="0 3 * * *" className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 font-mono text-sm" />
-            <span className="block text-[11px] text-slate-500">5 段数字 Cron，时区为 Asia/Shanghai。默认 <code>0 3 * * *</code>，即每天凌晨 03:00。</span>
+          <label className="block space-y-1.5">
+            <span className="font-medium text-slate-700">低磁盘告警阈值</span>
+            <div className="flex items-center gap-2"><input type="number" required min={1} max={99} step={1} value={settings.backup.diskLowUsedPercent} onChange={(event) => updateBackup('diskLowUsedPercent', Number(event.target.value))} className="h-9 w-32 rounded-md border border-slate-300 bg-white px-3 text-sm" /><span className="text-slate-500">% 已用（1–99）</span></div>
+            <span className="block text-[11px] text-slate-500">达到阈值后发送 disk_low 平台告警；此阈值保存在数据库。</span>
           </label>
-
-          <div className="space-y-3 border-t border-slate-200 pt-4">
-            <div className="flex items-center gap-2 font-medium text-slate-700"><Cloud className="h-4 w-4 text-brand-600" />远端备份同步目标</div>
-            <label className="block max-w-lg space-y-1.5">
-              <span className="sr-only">rclone 远端目标</span>
-              <input type="text" maxLength={512} value={settings.backup.remote} onChange={(event) => updateBackup('remote', event.target.value)} placeholder="留空表示仅本地；例如 s3backup:my-bucket/erp" className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 font-mono text-sm" />
-              <span className="block text-[11px] text-slate-500">填写 <code>remote-name:path</code> 启用同步；留空关闭远端同步。启用前需在服务器 <code>backup/rclone.conf</code> 配好对应远端。</span>
-            </label>
-            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">远端账号、访问密钥和密码不会写入平台设置或 .env，只保存在 <code>backup/rclone.conf</code>；WebDAV 密码需先用 <code>rclone obscure</code> 处理。配置文件只读挂载给备份容器。</div>
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-900">
+            <p><code>BACKUP_RETENTION_DAYS</code>、<code>BACKUP_CRON</code> 与 <code>RCLONE_REMOTE</code> 仅由 backup 容器从服务器 <code>.env</code> 读取，不受应用数据库设置影响。</p>
+            <p className="mt-1">修改这些值后必须重建 backup 容器。Cron 使用五段数字格式，时区为 Asia/Shanghai；远端目标应指向远端子目录，例如 <code>s3backup:my-bucket/jh-erp</code>，留空表示仅本地备份。</p>
+            <p className="mt-1">远端账号、访问密钥和密码只保存在 <code>backup/rclone.conf</code>；WebDAV 密码需先用 <code>rclone obscure</code> 处理。</p>
           </div>
         </section>
 

@@ -30,10 +30,7 @@ export async function PATCH(req: NextRequest) {
   const { backup, pdf, uploadCleanup } = parsed.data;
   const data = {
     httpAllowedCidrs: parsed.data.httpAllowedCidrs,
-    backupRetentionDays: backup.retentionDays,
     backupDiskLowUsedPercent: backup.diskLowUsedPercent,
-    backupCron: backup.cron,
-    backupRemote: backup.remote,
     pdfExportMaxBodyBytes: pdf.exportMaxBodyBytes,
     pdfRenderConcurrency: pdf.renderConcurrency,
     pdfRenderQueueMax: pdf.renderQueueMax,
