@@ -16,7 +16,7 @@ RUN apk add --no-cache \
 ENV TZ=Asia/Shanghai \
     HOME=/home/backup
 
-# 以 NAS 账号 UID/GID 1005 运行；只读附件卷通过 Compose 提供的 ambient DAC_READ_SEARCH 访问。
+# 容器进程使用 UID/GID 1005:1005，其中 UID 1005 映射 NAS 账号；只读附件卷通过 ambient DAC_READ_SEARCH 访问。
 RUN addgroup -S -g 1005 backup && \
     adduser -S -D -H -u 1005 -G backup -h /home/backup -s /sbin/nologin backup && \
     mkdir -p /home/backup/.config/rclone /backups /restore-uploads /config/rclone && \
