@@ -3,6 +3,7 @@ import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { readJsonBody } from '@/lib/request-json';
+import { INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER, ipInCidrs, parseCidrList } from '@/lib/access-guard';
 import {
   invalidatePlatformRuntimeSettingsCache,
   parsePlatformRuntimeSettingsPatch,
@@ -27,6 +28,14 @@ export async function PATCH(req: NextRequest) {
   const parsed = parsePlatformRuntimeSettingsPatch(parsedBody.body);
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
 
+  // 拒绝会把正在保存的管理员自己锁在外面的明文 HTTP 白名单（锁死后只能进数据库终端改 SQL 恢复）。
+  const viaHttps = req.headers.get(INTERNAL_HTTPS_HEADER) === '1';
+  const requesterIp = req.headers.get(INTERNAL_CLIENT_IP_HEADER)?.trim() || '';
+  const guardOff = (process.env.HTTP_ACCESS_GUARD || '').trim().toLowerCase() === 'off';
+  if (!viaHttps && !guardOff && requesterIp && !ipInCidrs(requesterIp, parseCidrList(parsed.data.httpAllowedCidrs))) {
+    return NextResponse.json({ error: `新的 HTTP 来源白名单不包含您当前的访问地址 ${requesterIp}，保存后您会立即被拒绝访问。请把该地址所在网段加入白名单后再保存。` }, { status: 400 });
+  }
+  const previous = await publicPrisma.platformSetting.findUnique({ where: { id: 1 }, select: PLATFORM_RUNTIME_SETTINGS_SELECT });
   const { backup, pdf, uploadCleanup } = parsed.data;
   const data = {
     httpAllowedCidrs: parsed.data.httpAllowedCidrs,
@@ -52,6 +61,14 @@ export async function PATCH(req: NextRequest) {
     select: PLATFORM_RUNTIME_SETTINGS_SELECT,
   });
   invalidatePlatformRuntimeSettingsCache();
+  const before = resolvePlatformRuntimeSettings(previous);
+  const after = resolvePlatformRuntimeSettings(saved);
+  const changes: string[] = [];
+  if (before.httpAllowedCidrs !== after.httpAllowedCidrs) changes.push(`HTTP 白名单 ${before.httpAllowedCidrs} → ${after.httpAllowedCidrs}`);
+  if (before.backup.diskLowUsedPercent !== after.backup.diskLowUsedPercent) changes.push(`低磁盘阈值 ${before.backup.diskLowUsedPercent}% → ${after.backup.diskLowUsedPercent}%`);
+  if (JSON.stringify(before.pdf) !== JSON.stringify(after.pdf)) changes.push('PDF 导出限制已修改');
+  if (JSON.stringify(before.uploadCleanup) !== JSON.stringify(after.uploadCleanup)) changes.push(`孤儿上传清理 ${after.uploadCleanup.enabled ? '开启' : '关闭'}，最短 ${after.uploadCleanup.minAgeHours} 小时，回收站 ${after.uploadCleanup.trashDays} 天`);
+  if (parsed.proxySharedSecretHashUpdate !== undefined) changes.push(parsed.proxySharedSecretHashUpdate === null ? '代理共享密钥已清除' : '代理共享密钥已设置/轮换');
   enterTenantSchema('public');
   await writeAuditLog({
     username: auth.user.username,
@@ -59,7 +76,7 @@ export async function PATCH(req: NextRequest) {
     entityType: 'PlatformSetting',
     entityId: '1',
     ipAddress: getClientIp(req),
-    summary: '超级管理员更新平台运行设置及代理共享密钥；审计未记录密钥或远端凭据',
+    summary: `超级管理员更新平台运行设置${changes.length ? '：' + changes.join('；') : '（无变化）'}；审计未记录密钥明文或摘要`.slice(0, 1000),
   });
   return NextResponse.json({ settings: resolvePlatformRuntimeSettings(saved) }, { headers: { 'Cache-Control': 'no-store' } });
 }
