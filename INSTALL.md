@@ -16,9 +16,7 @@
    `data/pg18`、`uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`
 5. 在 `backup` 文件夹里把 `rclone.conf.example` 复制一份，改名为 `rclone.conf`（不做云端异地备份也必须有这个文件，否则 Docker 会把它挂载成文件夹）。
 
-> 在 UGOS Pro 文件管理器中，直接向 NAS 上 UID 为 **1005** 的用户授予目录权限：`database`、`uploads` 只读，`backups`、`restore-uploads` 读写。不要把这些权限授予「普通用户」等整个用户组。`database` 在 Docker 中仍保持只读挂载（`:ro`）。
->
-> 备份容器入口启动时短暂以特权身份设置 `DAC_READ_SEARCH` 能力，随后立即降至 UID/GID `1005:1005`；后续备份和恢复任务均以该身份运行。`app` 使用 UID 1001 管理 `uploads` 与 `tenant-backups`；数据库目录由 PostgreSQL 官方镜像自动设置为 UID 70。**不要**对任何目录执行 `chmod 777`。
+> 容器会自动把 `uploads`、`tenant-backups`、`backups`、`restore-uploads` 交给运行用户（UID 1001），数据库目录由 PostgreSQL 官方镜像自动设置为 UID 70。**不要**对任何目录 `chmod 777`。若 NAS 共享文件夹禁止容器修改归属，日志会提示，此时在文件管理器的权限设置里给 UID 1001 读写权限即可。
 
 ---
 

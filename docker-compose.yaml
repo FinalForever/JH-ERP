@@ -178,15 +178,16 @@ services:
       dockerfile: Dockerfile
     container_name: jh-erp-backup
     restart: unless-stopped
-    # 入口短暂配置 ambient 只读能力后立即降权；任务以 UID/GID 1005:1005 运行，挂载目录需允许 NAS UID 1005 写入。
+    # backup 容器用非 root 用户运行定时备份/恢复任务。
     init: true
     cap_drop:
       - ALL
     cap_add:
+      - CHOWN
+      - FOWNER
       - DAC_READ_SEARCH
-      - SETPCAP
-      - SETGID
       - SETUID
+      - SETGID
     depends_on:
       db:
         condition: service_healthy

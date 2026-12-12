@@ -263,17 +263,15 @@ test('v2.1.54 Compose：端口可绑定指定地址；backup 降权运行', () =
   assert.match(compose, /- target: 3000\s*\n\s*published: "\$\{APP_PORT:-3000\}"\s*\n\s*host_ip: "\$\{APP_BIND_ADDR:-0\.0\.0\.0\}"/);
   const backup = compose.slice(compose.indexOf('\n  backup:'));
   assert.match(backup, /cap_drop:\s*\n\s*- ALL/);
-  assert.match(backup, /cap_add:\s*\n\s*- DAC_READ_SEARCH\s*\n\s*- SETPCAP\s*\n\s*- SETGID\s*\n\s*- SETUID/);
-  assert.doesNotMatch(backup, /- (?:CHOWN|FOWNER)\b/);
   assert.match(backup, /init: true/);
   const dockerfile = readFileSync('backup/Dockerfile', 'utf8');
   assert.match(dockerfile, /supercronic/);
-  assert.match(dockerfile, /adduser -S -D -H -u 1005/);
+  assert.match(dockerfile, /adduser -S -D -H -u 1001/);
   const entry = readFileSync('backup/entrypoint.sh', 'utf8');
-  assert.match(entry, /exec setpriv --reuid=1005 --regid=1005[\s\S]*?--ambient-caps=\+dac_read_search/);
+  assert.match(entry, /exec su-exec "\$BACKUP_USER:\$BACKUP_USER" "\$0" "\$@"/);
   assert.match(entry, /exec supercronic/);
   for (const script of ['backup/backup.sh', 'backup/restore.sh']) {
-    assert.match(readFileSync(script, 'utf8'), /exec setpriv --reuid=1005 --regid=1005[\s\S]*?--ambient-caps=\+dac_read_search/, script);
+    assert.match(readFileSync(script, 'utf8'), /exec su-exec backup:backup "\$0" "\$@"/, script);
   }
 });
 

@@ -31,7 +31,7 @@
 | Excel 导入导出 | `exceljs` `4.4.0` + `pinyin-pro` `3.26.0` | 销售单明细导出支持**整单主信息列自动纵向合并单元格**、鼠标拖拽调整列顺序、按 Schema 隔离的 30 天导出记录 | 
 | Windows 客户端 | Electron `33` + `electron-builder` + `electron-store` | 系统打印机枚举、离屏微米级防旋转直打、原生矢量 PDF 导出、原生系统剪贴板复制图片与选择文件保存/下载 PNG |
 | iOS/iPadOS 客户端 | Capacitor `9` + WKWebView（Bundle ID `com.jherp.mobile`） | App 内置静态 UI，服务器仅提供 API；Node.js `24`、iOS `16+`；扫码、系统分享与 AirPrint 经原生桥接；v2.1.57 Release 提供 build 2 未签名 IPA，不是 TestFlight/App Store 包 |
-| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；默认保留 30 天，可选同步 S3/WebDAV；备份任务由 `supercronic` 以 UID/GID 1005 运行 |
+| 定时加密备份 | Alpine `3.24` + `postgresql18-client` + `openssl` + `rclone` | `pg_dump` + `gzip` + `AES-256-CBC (PBKDF2)` + HMAC-SHA256 `.mac` sidecar；恢复仅允许空数据库并以单事务执行；默认保留 30 天，可选同步 S3/WebDAV；备份任务由 `supercronic` 以 UID 1001 运行 |
 
 ## 3. 主要环境变量参数清单（`.env`）
 
@@ -114,7 +114,7 @@
 
 | 文件路径 | 具体作用与开发细节 | 
 | ----- | ----- | 
-| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`supercronic` 等；入口立即将 UID/GID 降至 1005 并仅保留 `DAC_READ_SEARCH` ambient capability，以只读访问应用附件。 |
+| `backup/Dockerfile` | 基于 `alpine:3.24` 安装 `postgresql18-client`、`openssl`、`rclone`、`tzdata`、`supercronic` 等；入口先修正挂载目录属主，再降权至 UID 1001 运行备份与恢复命令。 |
 | `backup/backup.sh` | 执行 `pg_dump`（全库含所有租户 Schema）-> `gzip` -> `openssl enc -aes-256-cbc -pbkdf2`，为密文生成 HMAC-SHA256 `.mac` sidecar，密文最后发布；自动清理超期本地备份，若配置了 `RCLONE_REMOTE` 则同步云端。 | 
 | `backup/restore.sh` | 校验同名 `.mac` 后解密；无 sidecar 的旧格式拒绝恢复；拒绝向已有业务表的数据库合并/覆盖，并在单事务中恢复到空库。 | 
 | `backup/rclone.conf.example` | S3/WebDAV 云端异地备份配置示例（首次部署复制为 `rclone.conf` 占位即可）。 | 
