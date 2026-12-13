@@ -364,9 +364,12 @@ function decryptResultField(value: string, location?: DecryptFieldLocation): str
 function unwrapRelationWhere(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const obj = value as Record<string, unknown>;
-  for (const key of ['some', 'every', 'none', 'is', 'isNot']) {
-    if (Object.prototype.hasOwnProperty.call(obj, key)) return obj[key];
-  }
+  const relationOperators = ['some', 'every', 'none', 'is', 'isNot'];
+  const nestedConditions = relationOperators
+    .filter((key) => Object.prototype.hasOwnProperty.call(obj, key))
+    .map((key) => obj[key]);
+  if (nestedConditions.length === 1) return nestedConditions[0];
+  if (nestedConditions.length > 1) return { AND: nestedConditions };
   return value;
 }
 
@@ -483,35 +486,95 @@ export function collectWhereSelect(model: string, where: unknown): Record<string
   return select;
 }
 
-function matchStringCondition(actual: unknown, cond: unknown): boolean {
-  if (isDecryptionErrorValue(actual)) return false;
-  if (typeof cond === 'string') {
-    return String(actual ?? '') === cond;
+function comparableNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isNaN(value) ? null : value;
+  if (typeof value === 'bigint') return Number(value);
+  if (value && typeof value === 'object' && 'toNumber' in value && typeof value.toNumber === 'function') {
+    const number = value.toNumber();
+    return typeof number === 'number' && !Number.isNaN(number) ? number : null;
   }
-  if (!cond || typeof cond !== 'object') return true;
-  const c = cond as Record<string, unknown>;
-  const str = String(actual ?? '');
-  const insensitive = c.mode === 'insensitive';
-  const a = insensitive ? str.toLowerCase() : str;
+  return null;
+}
 
-  if (typeof c.equals === 'string') {
-    const target = insensitive ? c.equals.toLowerCase() : c.equals;
-    if (a !== target) return false;
+function scalarEquals(actual: unknown, expected: unknown, insensitive = false): boolean {
+  if (actual === expected) return true;
+  if (actual === null || actual === undefined || expected === null || expected === undefined) return false;
+  if (actual instanceof Date || expected instanceof Date) {
+    const a = actual instanceof Date ? actual.getTime() : Number.NaN;
+    const b = expected instanceof Date ? expected.getTime() : Number.NaN;
+    return a === b;
   }
+  const actualNumber = comparableNumber(actual);
+  const expectedNumber = comparableNumber(expected);
+  if (actualNumber !== null && expectedNumber !== null) return actualNumber === expectedNumber;
+  if (typeof actual === 'string' && typeof expected === 'string') {
+    return insensitive ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
+  }
+  return false;
+}
+
+function compareScalars(actual: unknown, expected: unknown, insensitive = false): number | null {
+  if (actual === null || actual === undefined || expected === null || expected === undefined) return null;
+  if (actual instanceof Date || expected instanceof Date) {
+    if (!(actual instanceof Date) || !(expected instanceof Date)) return null;
+    return actual.getTime() - expected.getTime();
+  }
+  const actualNumber = comparableNumber(actual);
+  const expectedNumber = comparableNumber(expected);
+  if (actualNumber !== null && expectedNumber !== null) return actualNumber - expectedNumber;
+  if (typeof actual === 'string' && typeof expected === 'string') {
+    const a = insensitive ? actual.toLowerCase() : actual;
+    const b = insensitive ? expected.toLowerCase() : expected;
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  return null;
+}
+
+function matchScalarCondition(actual: unknown, cond: unknown, inheritedInsensitive = false): boolean {
+  if (isDecryptionErrorValue(actual)) return false;
+  if (cond === null || typeof cond !== 'object' || cond instanceof Date || Array.isArray(cond)) {
+    return scalarEquals(actual, cond, inheritedInsensitive);
+  }
+
+  const c = cond as Record<string, unknown>;
+  const insensitive = c.mode === 'insensitive' || inheritedInsensitive;
+  const operators = ['equals', 'in', 'notIn', 'not', 'gt', 'gte', 'lt', 'lte', 'contains', 'startsWith', 'endsWith'];
+  if (!operators.some((operator) => Object.prototype.hasOwnProperty.call(c, operator))) {
+    return scalarEquals(actual, cond, insensitive);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(c, 'equals') && !scalarEquals(actual, c.equals, insensitive)) return false;
+  if (Array.isArray(c.in) && !c.in.some((candidate) => scalarEquals(actual, candidate, insensitive))) return false;
+  if (Array.isArray(c.notIn) && c.notIn.some((candidate) => scalarEquals(actual, candidate, insensitive))) return false;
+  if (Object.prototype.hasOwnProperty.call(c, 'not') && matchScalarCondition(actual, c.not, insensitive)) return false;
+
+  for (const operator of ['gt', 'gte', 'lt', 'lte'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(c, operator)) continue;
+    const comparison = compareScalars(actual, c[operator], insensitive);
+    if (comparison === null) return false;
+    if (operator === 'gt' && comparison <= 0) return false;
+    if (operator === 'gte' && comparison < 0) return false;
+    if (operator === 'lt' && comparison >= 0) return false;
+    if (operator === 'lte' && comparison > 0) return false;
+  }
+
   if (typeof c.contains === 'string') {
+    if (actual === null || actual === undefined) return false;
+    const value = String(actual);
     const target = insensitive ? c.contains.toLowerCase() : c.contains;
-    if (!a.includes(target)) return false;
+    if (!(insensitive ? value.toLowerCase() : value).includes(target)) return false;
   }
   if (typeof c.startsWith === 'string') {
+    if (actual === null || actual === undefined) return false;
+    const value = String(actual);
     const target = insensitive ? c.startsWith.toLowerCase() : c.startsWith;
-    if (!a.startsWith(target)) return false;
+    if (!(insensitive ? value.toLowerCase() : value).startsWith(target)) return false;
   }
   if (typeof c.endsWith === 'string') {
+    if (actual === null || actual === undefined) return false;
+    const value = String(actual);
     const target = insensitive ? c.endsWith.toLowerCase() : c.endsWith;
-    if (!a.endsWith(target)) return false;
-  }
-  if (Array.isArray(c.in)) {
-    if (!c.in.includes(actual)) return false;
+    if (!(insensitive ? value.toLowerCase() : value).endsWith(target)) return false;
   }
   return true;
 }
@@ -539,20 +602,36 @@ export function matchesDecryptedWhere(model: string, row: Record<string, unknown
       const target = relMap[key];
       const relCond = val as Record<string, unknown>;
       const relData = row[key];
-      if ('some' in relCond) {
-        if (!Array.isArray(relData)) return false;
-        if (!relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.some))) {
+      if (Object.prototype.hasOwnProperty.call(relCond, 'some')) {
+        if (!Array.isArray(relData) || !relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.some))) return false;
+      }
+      if (Object.prototype.hasOwnProperty.call(relCond, 'every')) {
+        if (!Array.isArray(relData) || !relData.every((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.every))) return false;
+      }
+      if (Object.prototype.hasOwnProperty.call(relCond, 'none')) {
+        if (!Array.isArray(relData) || relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.none))) return false;
+      }
+      if (Object.prototype.hasOwnProperty.call(relCond, 'is')) {
+        if (relCond.is === null) {
+          if (relData !== null && relData !== undefined) return false;
+        } else if (!relData || typeof relData !== 'object' || !matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.is)) {
           return false;
         }
-      } else if ('is' in relCond) {
-        if (!relData || typeof relData !== 'object') return false;
-        if (!matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.is)) return false;
-      } else {
+      }
+      if (Object.prototype.hasOwnProperty.call(relCond, 'isNot')) {
+        if (relCond.isNot === null) {
+          if (relData === null || relData === undefined) return false;
+        } else if (relData && typeof relData === 'object' && matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.isNot)) {
+          return false;
+        }
+      }
+      const relationOperators = ['some', 'every', 'none', 'is', 'isNot'];
+      if (!relationOperators.some((operator) => Object.prototype.hasOwnProperty.call(relCond, operator))) {
         if (!relData || typeof relData !== 'object') return false;
         if (!matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond)) return false;
       }
-    } else if (isEncryptedField(model, key) || (typeof val === 'object' && val !== null && ('contains' in val || 'startsWith' in val || 'endsWith' in val))) {
-      if (!matchStringCondition(row[key], val)) return false;
+    } else {
+      if (!matchScalarCondition(row[key], val)) return false;
     }
   }
   return true;

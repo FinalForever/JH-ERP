@@ -6,9 +6,10 @@ import { serializeForRole } from '@/lib/security';
 import { parsePagination } from '@/lib/money';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { readJsonBody } from '@/lib/request-json';
+import { isNonNegativeDecimal } from '@/lib/decimal-validation';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -20,6 +21,8 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
   const q = (sp.get('q') || '').trim();
+  const canViewSupplierDebt = hasPermission(auth.user, 'sensitive.supplierDebt');
+  const canViewSupplierPhone = hasPermission(auth.user, 'sensitive.customerPhone');
 
   const where = {
     isActive: true,
@@ -28,16 +31,21 @@ export async function GET(req: NextRequest) {
           OR: [
             { name: { contains: q, mode: 'insensitive' as const } },
             { pinyin: { contains: q.toLowerCase() } },
-            { contact: { contains: q, mode: 'insensitive' as const } },
+            ...(canViewSupplierPhone ? [{ contact: { contains: q, mode: 'insensitive' as const } }] : []),
           ],
         }
       : {}),
   };
+  const orderBy = canViewSupplierDebt
+    ? [{ payableBalance: 'desc' as const }, { updatedAt: 'desc' as const }]
+    : [{ updatedAt: 'desc' as const }, { id: 'asc' as const }];
 
   const [items, total, agg] = await Promise.all([
-    prisma.supplier.findMany({ where, orderBy: [{ payableBalance: 'desc' }, { updatedAt: 'desc' }], skip, take }),
+    prisma.supplier.findMany({ where, orderBy, skip, take }),
     prisma.supplier.count({ where }),
-    prisma.supplier.aggregate({ where, _sum: { payableBalance: true } }),
+    canViewSupplierDebt
+      ? prisma.supplier.aggregate({ where, _sum: { payableBalance: true } })
+      : Promise.resolve(null),
   ]);
 
   return NextResponse.json(
@@ -48,9 +56,10 @@ export async function GET(req: NextRequest) {
         page,
         pageSize,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
-        totalPayable: agg._sum.payableBalance ?? 0,
+        ...(canViewSupplierDebt ? { totalPayable: agg?._sum.payableBalance ?? 0 } : {}),
       },
-      auth.user.role
+      auth.user.role,
+      auth.user.permissions
     )
   );
 }
@@ -60,7 +69,7 @@ const createSupplierSchema = z.object({
   phone: z.string().optional().nullable(),
   contact: z.string().optional().nullable(),
   address: z.string().optional().nullable(),
-  payableBalance: z.number().finite().min(0, '初始应付金额不能为负数').default(0),
+  payableBalance: z.number().refine((value) => isNonNegativeDecimal(value, 12, 2), '初始应付金额必须为非负且符合 Decimal(12,2) 精度范围').default(0),
   remark: z.string().optional().nullable(),
 });
 
@@ -79,9 +88,9 @@ export async function POST(req: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
 
   const d = parsed.data;
-  const payableBalance = Number(d.payableBalance);
-  if (!Number.isFinite(payableBalance) || payableBalance < 0) {
-    return NextResponse.json({ error: '初始应付金额必须为非负数' }, { status: 400 });
+  const payableBalance = d.payableBalance;
+  if (payableBalance !== 0 && !hasPermission(auth.user, 'sensitive.supplierDebt')) {
+    return NextResponse.json({ error: '无权录入供应商期初应付' }, { status: 403 });
   }
   let supplier: Awaited<ReturnType<typeof prisma.supplier.create>>;
   try {
@@ -161,10 +170,12 @@ export async function PATCH(req: NextRequest) {
         data: {
           name: d.name,
           pinyin: toPinyinInitials(d.name),
-          phone: d.phone || null,
-          contact: d.contact || null,
-          address: d.address || null,
-          remark: d.remark || null,
+          ...(hasPermission(auth.user, 'sensitive.customerPhone')
+            ? { phone: d.phone ?? null, contact: d.contact ?? null }
+            : {}),
+          ...(hasPermission(auth.user, 'sensitive.customerAddress')
+            ? { address: d.address ?? null, remark: d.remark ?? null }
+            : {}),
         },
       });
       if (!existingSup || existingSup.name !== d.name) {

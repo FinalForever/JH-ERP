@@ -157,7 +157,7 @@ test('首次填写、测试、保存进入后再切换服务器并测试保存�
 
 test('非设置路由创建的 bridge 被拒绝时不伪报网络失败，重开原生设置后可保存', async () => {
   const bridge = createNativeSettingsBridge('https://current.example/');
-  bridge.state.currentURL = 'https://example.invalid/';
+  bridge.state.currentURL = 'https://erp.example.com/';
   const setup = mountSetup(bridge.state.savedUrl, bridge);
   await settle();
   setup.elements.url.value = 'https://next.example';

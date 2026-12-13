@@ -132,11 +132,34 @@ test('Windows idle-lock IPC stays behind trusted sender checks and DPAPI-encrypt
   assert.match(packageJson, /"idle-lock\.js"/);
 });
 
-test('desktop unlock endpoint verifies a tenant account password without creating a login session', () => {
+test('desktop unlock rejects missing sessions and binds password checks to the authenticated tenant/user', () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const route = readFileSync(path.join(root, 'src/app/api/auth/desktop-unlock/route.ts'), 'utf8');
+  assert.match(route, /const auth = await requireAuth\(\);\s*if \(auth\.error\) return auth\.error;/);
+  const postBody = route.slice(route.indexOf('export async function POST'));
+  assert.ok(postBody.indexOf('if (auth.error) return auth.error;') < postBody.indexOf('enforceAuthRateLimit'));
+  const mismatchAt = route.indexOf('auth.user.tenantSchema !== tenant.schemaName');
+  const lockoutAt = route.indexOf('checkLoginLockout(ip, lockKey)');
+  const passwordAt = route.indexOf('verifyPassword(password, user.passwordHash)');
+  assert.ok(mismatchAt >= 0 && mismatchAt < lockoutAt && lockoutAt < passwordAt);
+  assert.match(route, /auth\.user\.username\.toLowerCase\(\) !== username\.toLowerCase\(\)/);
+  assert.match(route, /if \(auth\.user\.isSuperAdmin \|\| !tenant \|\| !tenant\.isActive/);
   assert.match(route, /findTenantByAccount\(account\)/);
-  assert.match(route, /user\.isActive\s*\|\|\s*!\(await verifyPassword\(password, user\.passwordHash\)\)/);
+  assert.match(route, /if \(user\?\.isActive\) validPassword = await verifyPassword\(password, user\.passwordHash\)/);
+  assert.match(route, /else await verifyPasswordForUnknownAccount\(password\)/);
   assert.match(route, /return NextResponse\.json\(\{ verified: true \}\)/);
   assert.doesNotMatch(route, /NextResponse\.cookies|deviceSession\.create|new SignJWT/);
+});
+
+test('desktop unlock sends only the Electron session erp_session cookie to the validated same-origin server', () => {
+  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const main = readFileSync(path.join(root, 'desktop/main.js'), 'utf8');
+  const fn = main.slice(main.indexOf('async function verifyDesktopAccountPassword'), main.indexOf('function startIdleLockTimer'));
+  assert.match(fn, /server\.origin !== trustedOrigin/);
+  assert.match(fn, /new URL\('\/api\/auth\/desktop-unlock', server\)/);
+  assert.match(fn, /mainWindow\?\.webContents\?\.session/);
+  assert.match(fn, /session\.cookies\.get\(\{ url: server\.origin, name: 'erp_session' \}\)/);
+  assert.match(fn, /Origin: server\.origin/);
+  assert.match(fn, /Cookie: `erp_session=\$\{sessionCookie\.value\}`/);
+  assert.doesNotMatch(fn, /console\.(?:log|error|warn).*sessionCookie|console\.(?:log|error|warn).*Cookie/i);
 });

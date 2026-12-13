@@ -13,6 +13,7 @@ import {
   startAdjacentColumnResize,
 } from '@/components/ColumnConfigModal';
 import {
+  CurrentUser,
   ProductItem,
   Role,
   SystemSettings,
@@ -27,7 +28,7 @@ import { buildProductSearchParams, createEmptyProductSearchFilters, ProductSearc
 import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
 
 interface ProductsViewProps {
-  role: Role;
+  currentUser: CurrentUser;
   settings: SystemSettings;
   onSettingsUpdated?: (next: SystemSettings) => void;
   /** v1.39：新增 / 查看 / 编辑均在工作区新标签页中打开 */
@@ -69,7 +70,9 @@ function buildDefaultProductColumns(role: Role): TableColumnPref[] {
   return cols;
 }
 
-export function ProductsView({ role, onCreateProduct, onViewProduct, onEditProduct, refreshKey = 0 }: ProductsViewProps) {
+export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEditProduct, refreshKey = 0 }: ProductsViewProps) {
+  const role = currentUser.role;
+  const canExportProducts = currentUser.role === 'ADMIN' || currentUser.permissions?.['products.export'] === true;
   const [items, setItems] = useState<ProductItem[]>([]);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
@@ -214,12 +217,12 @@ export function ProductsView({ role, onCreateProduct, onViewProduct, onEditProdu
           >
             <Upload className="w-3.5 h-3.5" /> 导入商品 (.xlsx)
           </button>
-          <a
+          {canExportProducts && <a
             href={`/api/export/excel?type=products&${buildProductSearchParams(appliedSearch).toString()}`}
             className="flex items-center justify-center gap-1 min-h-11 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600 sm:min-h-0"
           >
             <Download className="w-3.5 h-3.5" /> 导出 Excel (.xlsx)
-          </a>
+          </a>}
           <button
             type="button"
             onClick={() => setShowColModal(true)}

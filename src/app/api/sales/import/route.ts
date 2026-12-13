@@ -109,6 +109,8 @@ interface ParsedOrderGroup {
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'sales.import');
+  if (permissionError) return permissionError;
   if (req.nextUrl.searchParams.get('template') !== '1') {
     return NextResponse.json({ error: '无效请求' }, { status: 400 });
   }

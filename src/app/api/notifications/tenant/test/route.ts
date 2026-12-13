@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth';
-import { parseEmailTestConfig, parseNotificationTestChannel, sendTestNotification, type StoredNotificationConfig } from '@/lib/notifications';
+import { parseEmailTestConfig, parseNotificationTestChannel, sendTestNotification, validateSmtpDns, type StoredNotificationConfig } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 
 export async function POST(request: Request) {
@@ -22,6 +22,8 @@ export async function POST(request: Request) {
       const parsed = parseEmailTestConfig(config, body);
       if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
       config = parsed.config;
+      const dnsError = await validateSmtpDns(config.notificationSmtpHost!);
+      if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
     }
     const result = await sendTestNotification(config, '账套', channel);
     if (result.sent === 0) {

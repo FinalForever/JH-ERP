@@ -242,7 +242,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     if (tab.key === 'products') {
       return (
         <ProductsView
-          role={currentUser.role}
+          currentUser={currentUser}
           settings={settings}
           onSettingsUpdated={setSettings}
           refreshKey={productRefresh}
@@ -343,6 +343,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
       return (
         <SalesOrderListView
           key={`${salesListRefresh}-${listOrderType}`}
+          currentUser={currentUser}
           settings={settings}
           orderType={listOrderType}
           onNewOrder={(type) => openTab(salesNewKey(type), undefined, undefined, tab.key)}
@@ -351,7 +352,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
         />
       );
     }
-    if (tab.key === 'customers') return <CustomersView settings={settings} />;
+    if (tab.key === 'customers') return <CustomersView currentUser={currentUser} settings={settings} />;
     if (tab.key === 'purchases') return <PurchasesView settings={settings} onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
     if (tab.key === 'inventory') return <InventoryView onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
     if (tab.key === 'finance') {

@@ -31,6 +31,9 @@ const STAFF_FORBIDDEN_FIELDS = new Set([
   'deliveryAddress',
   'balance',
   'accountBalance',
+  'totalBalance',
+  'supplierPayableBalance',
+  'totalPayable',
 ]);
 const SENSITIVE_FIELD_PERMISSIONS: Record<string, string> = {
   contact: 'sensitive.customerPhone', phone: 'sensitive.customerPhone', address: 'sensitive.customerAddress', remark: 'sensitive.customerAddress',
@@ -38,16 +41,27 @@ const SENSITIVE_FIELD_PERMISSIONS: Record<string, string> = {
   currentDebtBalance: 'sensitive.customerDebt',
   payableBalance: 'sensitive.supplierDebt', unpaidAmount: 'sensitive.unpaidAmount',
   receiverPhone: 'sensitive.customerPhone', deliveryAddress: 'sensitive.customerAddress',
-  balance: 'sensitive.accountBalance', accountBalance: 'sensitive.accountBalance',
+  balance: 'sensitive.accountBalance', accountBalance: 'sensitive.accountBalance', totalBalance: 'sensitive.accountBalance',
+  supplierPayableBalance: 'sensitive.supplierDebt',
+  totalPayable: 'sensitive.supplierDebt',
   purchasePrice: 'sensitive.purchasePrice', initialCost: 'sensitive.costPrice', unitCost: 'sensitive.costPrice',
   costPrice: 'sensitive.costPrice', grossProfit: 'sensitive.grossProfit', profitMargin: 'sensitive.grossProfit',
   totalCost: 'sensitive.costPrice', totalProfit: 'sensitive.grossProfit', costAmount: 'sensitive.costPrice',
 };
 
+export type RoleSerializationOptions = {
+  /** Field names whose meaning is route-specific; only apply within the matching business response. */
+  fieldPermissions?: Record<string, string>;
+};
+
+export const PURCHASE_SERIALIZATION_OPTIONS: RoleSerializationOptions = {
+  fieldPermissions: { unitPrice: 'sensitive.purchasePrice' },
+};
+
 /**
  * 序列化 Prisma Decimal 并按角色在接口返回层彻底剔除进货价、成本价与毛利字段
  */
-export function serializeForRole<T>(data: T, role: UserRole, permissions?: Record<string, boolean> | null): T {
+export function serializeForRole<T>(data: T, role: UserRole, permissions: Record<string, boolean> | null | undefined, options: RoleSerializationOptions = {}): T {
   data = decryptResultDeep(data);
   const isStaff = role !== UserRole.ADMIN;
 
@@ -76,7 +90,10 @@ export function serializeForRole<T>(data: T, role: UserRole, permissions?: Recor
       const result: Record<string, unknown> = {};
       for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
         if (key === 'passwordHash' || key === 'totpSecret') continue;
-        if (isStaff && STAFF_FORBIDDEN_FIELDS.has(key) && (!SENSITIVE_FIELD_PERMISSIONS[key] || permissions?.[SENSITIVE_FIELD_PERMISSIONS[key]] !== true)) continue;
+        const scopedPermission = options.fieldPermissions?.[key];
+        const requiredPermission = scopedPermission ?? SENSITIVE_FIELD_PERMISSIONS[key];
+        if (isStaff && (STAFF_FORBIDDEN_FIELDS.has(key) || scopedPermission !== undefined)
+          && (!requiredPermission || permissions?.[requiredPermission] !== true)) continue;
         result[key] = transform(val);
       }
       return result;

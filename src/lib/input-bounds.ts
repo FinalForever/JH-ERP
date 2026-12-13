@@ -18,3 +18,15 @@ export function isValidBusinessDate(value: string, now = new Date()): boolean {
 }
 export const businessDateSchema = z.string().refine((value) => isValidBusinessDate(value), '单据日期无效，或超过允许的未来日期范围（最多提前五年）');
 export const optionalBusinessDateSchema = businessDateSchema.optional();
+
+/** Returns the first invalid non-empty business-date query parameter, or null when all are valid. */
+export function firstInvalidBusinessDateQueryParam(
+  searchParams: Pick<URLSearchParams, 'get'>,
+  keys: readonly string[],
+): string | null {
+  for (const key of keys) {
+    const value = searchParams.get(key)?.trim() ?? '';
+    if (value && !businessDateSchema.safeParse(value).success) return key;
+  }
+  return null;
+}

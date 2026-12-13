@@ -4,6 +4,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { hasPermission, requireAnyPermission } from '@/lib/permissions';
+import { decryptResultDeep } from '@/lib/crypto-field';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -17,9 +18,7 @@ export async function GET() {
   const canViewAnalytics = hasPermission(auth.user, 'analytics.view');
   const canViewSales = canViewAnalytics || hasPermission(auth.user, 'sales.view');
   const canViewInventory = canViewAnalytics || hasPermission(auth.user, 'inventory.view');
-  const canViewCustomerDebt = canViewAnalytics || (
-    hasPermission(auth.user, 'customers.view') && hasPermission(auth.user, 'sensitive.customerDebt')
-  );
+  const canViewCustomerDebt = hasPermission(auth.user, 'customers.view') && hasPermission(auth.user, 'sensitive.customerDebt');
 
   const now = new Date();
   const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
@@ -106,7 +105,7 @@ export async function GET() {
       debtorCount: totalDebtAgg._count.id,
     } : {}),
     topDebtors,
-    lowStockProducts,
+    lowStockProducts: decryptResultDeep(lowStockProducts),
     recentOrders,
   };
 

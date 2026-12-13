@@ -259,5 +259,7 @@ test('documents GeoLite2-City.mmdb placement and ships a download script', () =>
   assert.match(install, /GeoLite2-City\.mmdb/);
   assert.match(env, /GEOLITE2_CITY_DB/);
   assert.match(script, /P3TERX\/GeoLite\.mmdb\/releases/);
+  assert.match(script, /validate-geolite2\.mjs/);
+  assert.ok(script.indexOf('validate-geolite2.mjs') < script.indexOf('mv -f "$TMP"'));
   assert.match(readFileSync('docker-compose.yaml', 'utf8'), /GEOLITE2_CITY_DB/);
 });

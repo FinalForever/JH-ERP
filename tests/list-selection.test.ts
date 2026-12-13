@@ -44,7 +44,7 @@ test('客户列表的分页加载不改选择，规范化筛选实际变化才�
   const loadEnd = customers.indexOf('useEffect(() => {\n    loadCustomers();', loadStart);
   assert.ok(loadStart >= 0 && loadEnd > loadStart);
   assert.doesNotMatch(customers.slice(loadStart, loadEnd), /setCheckedIds\s*\(/);
-  assert.match(customers, /q\.trim\(\) !== appliedFilters\.q\.trim\(\) \|\| onlyDebtors !== appliedFilters\.onlyDebtors/);
+  assert.match(customers, /q\.trim\(\) !== appliedFilters\.q\.trim\(\) \|\| effectiveOnlyDebtors !== appliedFilters\.onlyDebtors/);
   assert.match(customers, /if \(filtersChanged\) setCheckedIds\(\[\]\)/);
   assert.match(customers, /checked=\{checkedIds\.includes\(c\.id\)\}/);
   assert.match(customers, /onChange=\{\(\) => setCheckedIds\(\(previous\) => togglePageSelection\(previous, currentPageIds\)\)\}/);

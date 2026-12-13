@@ -85,3 +85,13 @@ test('refund flow is linked to the return and void locates it by the foreign key
   assert.doesNotMatch(voidApi, /remark:\s*\{\s*contains:/);
   assert.match(schema, /purchaseReturnId String\?\s+@unique @map\("purchase_return_id"\)/);
 });
+
+test('purchase return detail and both void response paths apply role serialization', () => {
+  const route = readFileSync('src/app/api/purchases/returns/[id]/route.ts', 'utf8');
+  assert.match(route, /import \{ PURCHASE_SERIALIZATION_OPTIONS, serializeForRole \} from '\@\/lib\/security'/);
+  const getRoute = route.slice(route.indexOf('export async function GET'), route.indexOf('export async function PATCH'));
+  assert.match(getRoute, /serializeForRole\(order, auth\.user\.role, auth\.user\.permissions, PURCHASE_SERIALIZATION_OPTIONS\)/);
+  const patchRoute = route.slice(route.indexOf('export async function PATCH'));
+  assert.match(patchRoute, /serializeForRole\(result\.order, auth\.user\.role, auth\.user\.permissions, PURCHASE_SERIALIZATION_OPTIONS\)/);
+  assert.match(patchRoute, /if \(order\.status === OrderStatus\.VOIDED\) return \{ order, replayed: true as const \}/);
+});

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
+import { projectSystemSettingsForBackup, type BackupRow } from '@/lib/backup-restore';
 
 function makeTimestamp(): string {
   const now = new Date();
@@ -30,6 +31,7 @@ export async function POST(req: NextRequest) {
     suppliers,
     salesOrders,
     purchaseOrders,
+    purchaseReturns,
     inventoryLogs,
     stocktakeOrders,
     fundFlows,
@@ -47,6 +49,7 @@ export async function POST(req: NextRequest) {
     prisma.supplier.findMany(),
     prisma.salesOrder.findMany({ include: { items: true } }),
     prisma.purchaseOrder.findMany({ include: { items: true } }),
+    prisma.purchaseReturn.findMany({ include: { items: true, allocations: true } }),
     prisma.inventoryLog.findMany(),
     prisma.stocktakeOrder.findMany({ include: { items: true } }),
     prisma.fundFlow.findMany(),
@@ -66,12 +69,13 @@ export async function POST(req: NextRequest) {
         suppliers: suppliers.length,
         salesOrders: salesOrders.length,
         purchaseOrders: purchaseOrders.length,
+        purchaseReturns: purchaseReturns.length,
         fundFlows: fundFlows.length,
         printTemplates: printTemplates.length,
       },
     },
     data: {
-      systemSettings,
+      systemSettings: systemSettings.map((setting) => projectSystemSettingsForBackup(setting as unknown as BackupRow)),
       printTemplates,
       fundAccounts,
       products,
@@ -81,6 +85,7 @@ export async function POST(req: NextRequest) {
       suppliers,
       salesOrders,
       purchaseOrders,
+      purchaseReturns,
       inventoryLogs,
       stocktakeOrders,
       fundFlows,

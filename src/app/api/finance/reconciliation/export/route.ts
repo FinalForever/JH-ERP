@@ -2,9 +2,10 @@ import { enterTenantSchema } from '@/lib/prisma';
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
 import { GET as getReconciliation } from '../route';
-import { requireAuth } from '@/lib/auth';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFD9D9D9' } },
@@ -28,6 +29,7 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const kind = sp.get('kind') === 'SUPPLIER' ? 'SUPPLIER' : 'CUSTOMER';
   const isCustomer = kind === 'CUSTOMER';
+  const canExportUnitPrice = isCustomer || hasPermission(auth.user, 'sensitive.purchasePrice');
   const sensitivePermissionError = requirePermission(auth.user, isCustomer ? 'sensitive.customerDebt' : 'sensitive.supplierDebt');
   if (sensitivePermissionError) return sensitivePermissionError;
   const partyId = sp.get('partyId') || '';
@@ -118,6 +120,7 @@ export async function GET(req: NextRequest) {
 
     const buf = await wb.xlsx.writeBuffer();
     const rawFilename = `${isCustomer ? '客户对账单' : '供应商对账单'}-${dateFrom}_${dateTo}.xlsx`;
+    await writeAuditLog({ userId: auth.user.userId, username: auth.user.username, action: 'DATA_EXPORT', entityType: 'RECONCILIATION', ipAddress: getClientIp(req), summary: `导出${isCustomer ? '客户' : '供应商'}对账汇总，共 ${items.length} 条记录` });
     return new NextResponse(Buffer.from(buf), {
       status: 200,
       headers: {
@@ -270,7 +273,7 @@ export async function GET(req: NextRequest) {
         hasProduct ? it.spec : '',
         hasProduct ? it.unit : '',
         hasProduct ? it.qty : '',
-        hasProduct ? round2(it.unitPrice) : '',
+        hasProduct && canExportUnitPrice ? round2(it.unitPrice) : '',
         hasProduct ? round2(it.amount) : '',
         isFirst ? round2(e.freightAmount) : null,
         isFirst ? round2(e.discountAmount) : null,
@@ -351,6 +354,7 @@ export async function GET(req: NextRequest) {
   const buf = await wb.xlsx.writeBuffer();
   const safeName = party.name.replace(/[\\/:*?"<>|]/g, '_');
   const rawFilename = `${isCustomer ? '客户对账单' : '供应商对账单'}-流水明细(${safeName})-${dateFrom}_${dateTo}.xlsx`;
+  await writeAuditLog({ userId: auth.user.userId, username: auth.user.username, action: 'DATA_EXPORT', entityType: 'RECONCILIATION', ipAddress: getClientIp(req), summary: `导出${isCustomer ? '客户' : '供应商'}对账明细（${party.name}），共 ${entries.length} 条记录` });
 
   return new NextResponse(Buffer.from(buf), {
     status: 200,

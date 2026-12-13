@@ -12,7 +12,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { SystemSettings, fmtMoney } from '@/lib/types';
+import { CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
 import { PaginationBar } from '@/components/PaginationBar';
 import { copyElementPngToClipboard, saveElementPngToFile } from '@/lib/share-image';
 import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
@@ -93,6 +93,7 @@ interface PartyDetail {
 
 interface Props {
   kind: 'CUSTOMER' | 'SUPPLIER';
+  currentUser: CurrentUser;
   settings: SystemSettings | null;
   onQuickSettle?: () => void;
 }
@@ -127,7 +128,8 @@ function getPeriodDates(preset: string): { from: string; to: string } {
   return getMonthRange(0);
 }
 
-export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
+export function ReconciliationView({ kind, currentUser, settings, onQuickSettle }: Props) {
+  const canExportFinance = currentUser.role === 'ADMIN' || currentUser.permissions?.['finance.export'] === true;
   const isCustomer = kind === 'CUSTOMER';
   const partyLabel = isCustomer ? '客户' : '供应商';
   const docTitle = isCustomer ? '客户对账单' : '供应商对账单';
@@ -475,13 +477,13 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
 
         {/* 导出按钮栏 */}
         <div className="px-4 py-2 border-b border-slate-100 flex justify-end">
-          <button
+          {canExportFinance && <button
             type="button"
             onClick={exportSummaryExcel}
             className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:bg-slate-50 text-slate-700"
           >
             <Download className="w-3.5 h-3.5" /> 导出
-          </button>
+          </button>}
         </div>
 
         {/* 汇总表格 */}
@@ -736,13 +738,13 @@ export function ReconciliationView({ kind, settings, onQuickSettle }: Props) {
           >
             <Share2 className="w-3.5 h-3.5" /> 分享账单
           </button>
-          <button
+          {canExportFinance && <button
             type="button"
             onClick={exportDetailExcel}
             className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
           >
             <Download className="w-3.5 h-3.5" /> 导出
-          </button>
+          </button>}
         </div>
       </div>
 

@@ -132,6 +132,15 @@ export type PlatformRuntimeSettingsPatchResult =
 export function parsePlatformRuntimeSettingsPatch(input: unknown): PlatformRuntimeSettingsPatchResult {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: '请求数据格式错误。' };
   const body = input as Record<string, unknown>;
+  const retiredBackupFields = ['backupRetentionDays', 'backupCron', 'rcloneRemote', 'retentionDays', 'cron', 'remote'] as const;
+  const backupCandidate = body.backup;
+  const containsRetiredBackupField = retiredBackupFields.some((key) =>
+    Object.prototype.hasOwnProperty.call(body, key) ||
+    (backupCandidate && typeof backupCandidate === 'object' && !Array.isArray(backupCandidate) && Object.prototype.hasOwnProperty.call(backupCandidate, key)),
+  );
+  if (containsRetiredBackupField) {
+    return { ok: false, error: '备份保留期、Cron 和远端目标不支持通过此 API 修改；请在部署 .env 中设置 BACKUP_RETENTION_DAYS、BACKUP_CRON、RCLONE_REMOTE 后重建 backup 容器。' };
+  }
   if (!body.backup || typeof body.backup !== 'object' || Array.isArray(body.backup)) return { ok: false, error: '缺少备份设置。' };
   if (!body.pdf || typeof body.pdf !== 'object' || Array.isArray(body.pdf)) return { ok: false, error: '缺少 PDF 导出设置。' };
   if (!body.uploadCleanup || typeof body.uploadCleanup !== 'object' || Array.isArray(body.uploadCleanup)) return { ok: false, error: '缺少上传清理设置。' };

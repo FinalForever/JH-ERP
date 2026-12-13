@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 import ExcelJS from 'exceljs';
 import { FundFlowType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
-import { requireAuth } from '@/lib/auth';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -15,11 +17,13 @@ export async function GET(req: NextRequest) {
 
   const sp = req.nextUrl.searchParams;
   const kind = sp.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';
-  const dateFrom = sp.get('dateFrom') || '';
-  const dateTo = sp.get('dateTo') || '';
+  const dateFrom = (sp.get('dateFrom') || '').trim();
+  const dateTo = (sp.get('dateTo') || '').trim();
+  if (firstInvalidBusinessDateQueryParam(sp, ['dateFrom', 'dateTo'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
   const q = (sp.get('q') || '').trim();
   const hideVoided = sp.get('hideVoided') !== 'false';
   const isReceipt = kind === 'RECEIPT';
+  const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
 
   const where: Prisma.FundFlowWhereInput = {
     flowType: isReceipt ? FundFlowType.CUSTOMER_RECEIPT : FundFlowType.SUPPLIER_PAYMENT,
@@ -36,7 +40,7 @@ export async function GET(req: NextRequest) {
       ? {
           OR: [
             { flowNo: { contains: q, mode: 'insensitive' } },
-            { remark: { contains: q, mode: 'insensitive' } },
+            ...(canViewRemark ? [{ remark: { contains: q, mode: 'insensitive' as const } }] : []),
             ...(isReceipt
               ? [{ customer: { name: { contains: q, mode: 'insensitive' as const } } }]
               : [{ supplier: { name: { contains: q, mode: 'insensitive' as const } } }]),
@@ -120,7 +124,7 @@ export async function GET(req: NextRequest) {
       prepay: prep,
       salesperson: r.salespersonName || r.operatorName,
       status: r.status === OrderStatus.VOIDED ? '已作废' : '正常',
-      remark: r.remark || '',
+      remark: canViewRemark ? r.remark || '' : '',
     });
   });
 
@@ -134,6 +138,14 @@ export async function GET(req: NextRequest) {
 
   const buf = await wb.xlsx.writeBuffer();
   const filename = encodeURIComponent(`${isReceipt ? '收款单列表' : '付款单列表'}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  await writeAuditLog({
+    userId: auth.user.userId,
+    username: auth.user.username,
+    action: 'DATA_EXPORT',
+    entityType: isReceipt ? 'RECEIPT' : 'PAYMENT',
+    ipAddress: getClientIp(req),
+    summary: `导出${isReceipt ? '收款单' : '付款单'}列表，共 ${rows.length} 条记录`,
+  });
 
   return new NextResponse(Buffer.from(buf), {
     status: 200,

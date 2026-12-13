@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '../src/lib/password-policy';
+import { SETTINGS_FIELD_NAMES, validateSettingsPatch } from '../src/lib/settings-validation';
 
 const passwordRoute = readFileSync('src/app/api/auth/password/route.ts', 'utf8');
 const totpRoute = readFileSync('src/app/api/auth/2fa/route.ts', 'utf8');
@@ -82,7 +83,7 @@ test('管理员从账号与安全内切换员工权限并共享验证；60 秒�
 test('客户详情默认隐藏未结销售单，设置可显式开启且详情不再载入客户专属商品价', () => {
   assert.match(systemSettingsSchema, /showUnpaidSalesOrders\s+Boolean\s+@default\(false\)/);
   assert.match(settingsView, /checked=\{form\.showUnpaidSalesOrders \?\? false\}/);
-  assert.match(settingsRoute, /typeof v !== 'boolean'/);
+  assert.match(settingsRoute, /validateSettingsPatch\(body\)/);
   assert.match(customersView, /settings\?\.showUnpaidSalesOrders === true/);
   assert.match(customerDetailRoute, /showUnpaidSalesOrders/);
   assert.match(customerDetailRoute, /settings\?\.showUnpaidSalesOrders === true && canSeeUnpaidOrders\s*\?\s*await prisma\.salesOrder\.findMany/);
@@ -90,11 +91,35 @@ test('客户详情默认隐藏未结销售单，设置可显式开启且详情�
   assert.doesNotMatch(customerDetailRoute, /customerPrices/);
 });
 
+test('系统设置 33 个字段均有可执行 schema，且 schema 同时构成唯一 allowlist', () => {
+  const patch = {
+    orgAccount: 'org_test', orgEmail: '', shopName: '测试店铺', shopAddress: '', shopPhone: '',
+    shopLogoUrl: '', shopStampUrl: '', defaultUnit: '件', barcodePrefix: '',
+    enableMultiUnit: false, enableMultiSpec: false, defaultLowStockAlert: false, productFieldConfig: null,
+    defaultCustomerName: '', defaultWholesaleCustomerName: '', showUnpaidSalesOrders: false,
+    enableCreditLimitWarn: false, defaultPaymentTerms: '', priceRefMode: 'LATEST',
+    autoFillCustomerPrice: false, allowNegativeStock: false, enableLineDiscount: false,
+    warnBelowPurchasePrice: false, mergeSameProductOnScan: false, defaultFullPayment: false,
+    showProfitOnSalesOrder: false, salesPriceHintFields: [], enableMultiSpecBatch: false,
+    roundingRule: 'NONE', autoCreateProduct: false, priceIncludesTax: false, priceDecimals: 2, qtyDecimals: 2,
+  };
+  assert.equal(SETTINGS_FIELD_NAMES.length, 33);
+  assert.deepEqual([...SETTINGS_FIELD_NAMES].sort(), Object.keys(patch).sort());
+  const valid = validateSettingsPatch(patch);
+  assert.equal(valid.success, true);
+  if (valid.success) assert.deepEqual(Object.keys(valid.data).sort(), Object.keys(patch).sort());
+  assert.equal(validateSettingsPatch({ ...patch, showUnpaidSalesOrders: 'false' }).success, false);
+  assert.equal(validateSettingsPatch({ ...patch, priceDecimals: 1.5 }).success, false);
+  assert.equal(validateSettingsPatch({ unexpectedSetting: true }).success, false);
+});
+
 test('员工密码重设和停用仅可作用于当前账套 STAFF，且不会回传密码哈希', () => {
   assert.match(usersRoute, /const auth = await requireElevatedAdmin\(\)/);
   assert.match(usersRoute, /enterTenantSchema\(auth\.user\.tenantSchema\)/);
   assert.match(usersRoute, /targetUser\.role === 'ADMIN'/);
   assert.match(usersRoute, /newPassword && \(id === auth\.user\.userId \|\| targetUser\.role !== 'STAFF' \|\| resultingRole !== 'STAFF'\)/);
+  assert.match(usersRoute, /hasOwnProperty\.call\(body, 'password'\)[\s\S]*status: 400/);
+  assert.match(usersRoute, /请使用 newPassword/);
   assert.match(usersRoute, /isActive !== undefined && id !== auth\.user\.userId && \(targetUser\.role !== 'STAFF' \|\| resultingRole !== 'STAFF'\)/);
   assert.match(usersRoute, /target\.role !== 'STAFF'/);
   assert.match(usersRoute, /deviceSession\.updateMany[\s\S]*revokedAt: new Date\(\)/);

@@ -196,7 +196,7 @@ test('SMTP sender uses STARTTLS on non-implicit-TLS ports and sends to each conf
   let capturedOptions: Record<string, unknown> | undefined;
   let capturedMessage: { from: { name: string; address: string }; to: string[]; subject: string; text: string } | undefined;
   let closed = false;
-  await sendSmtpNotification(configuredEmail, '[JH-ERP][high] 测试', 'synthetic body', (options) => {
+  await sendSmtpNotification({ ...configuredEmail, notificationSmtpHost: '8.8.8.8' }, '[JH-ERP][high] 测试', 'synthetic body', (options) => {
     capturedOptions = options;
     return {
       sendMail: async (message) => { capturedMessage = message; },
@@ -216,7 +216,7 @@ test('SMTP sender uses STARTTLS on non-implicit-TLS ports and sends to each conf
 
 test('SMTP sender uses implicit TLS on port 465 when selected', async () => {
   let capturedOptions: Record<string, unknown> | undefined;
-  await sendSmtpNotification({ ...configuredEmail, notificationSmtpPort: 465, notificationSmtpSecure: true }, '[JH-ERP] TLS test', 'synthetic body', (options) => {
+  await sendSmtpNotification({ ...configuredEmail, notificationSmtpHost: '8.8.8.8', notificationSmtpPort: 465, notificationSmtpSecure: true }, '[JH-ERP] TLS test', 'synthetic body', (options) => {
     capturedOptions = options;
     return { sendMail: async () => undefined, close: () => undefined };
   });

@@ -5,6 +5,7 @@ import { recordCustomerSalePrice } from '@/lib/customer-price';
 import { NextRequest, NextResponse } from 'next/server';
 import { invalidEnumQuery } from '@/lib/query-enum';
 import { z } from 'zod';
+import { isValidAttachmentUploadReference } from '@/lib/upload-reference.mjs';
 import {
   FundDirection,
   FundFlowType,
@@ -23,13 +24,14 @@ import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { generateDocNo } from '@/lib/sequence';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
-import { requireAnyPermission, requirePermission } from '@/lib/permissions';
+import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { productIdentityKey } from '@/lib/product-identity';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
 import { findProductIdsByExactName } from '@/lib/search-cache';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -71,8 +73,9 @@ export async function GET(req: NextRequest) {
   const orderType = sp.get('orderType') as OrderType | null;
   const status = sp.get('status') as OrderStatus | null;
   const q = (sp.get('q') || '').trim();
-  const startDate = sp.get('startDate');
-  const endDate = sp.get('endDate');
+  const startDate = (sp.get('startDate') || '').trim();
+  const endDate = (sp.get('endDate') || '').trim();
+  if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
   const requestedSortBy = sp.get('sortBy') || 'orderDate';
   const sortDirection = sp.get('sortDir') === 'asc' ? 'asc' : 'desc';
   const sortableFields = new Set(['orderDate', 'orderNo', 'customerName', 'receivableAmount', 'receivedAmount', 'unpaidAmount', 'paymentStatus', 'invoiceStatus', 'status', 'printStatus', 'remark']);
@@ -101,6 +104,7 @@ export async function GET(req: NextRequest) {
   const trackingNo = (sp.get('trackingNo') || '').trim();
   const remark = (sp.get('remark') || '').trim();
   const itemRemark = (sp.get('itemRemark') || '').trim();
+  const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
 
   const where: Prisma.SalesOrderWhereInput = {};
 
@@ -133,7 +137,7 @@ export async function GET(req: NextRequest) {
     where.invoiceStatus = invoiceStatus;
   }
   if (trackingNo) where.trackingNo = { contains: trackingNo, mode: 'insensitive' };
-  if (remark) where.remark = { contains: remark, mode: 'insensitive' };
+  if (remark && canViewRemark) where.remark = { contains: remark, mode: 'insensitive' };
 
   if (startDate || endDate) {
     where.orderDate = {};
@@ -168,7 +172,7 @@ export async function GET(req: NextRequest) {
   if (spec) itemConditions.spec = { contains: spec, mode: 'insensitive' };
   if (skuCode) itemConditions.skuCode = { contains: skuCode, mode: 'insensitive' };
   if (barcode) itemConditions.barcode = { contains: barcode, mode: 'insensitive' };
-  if (itemRemark) itemConditions.remark = { contains: itemRemark, mode: 'insensitive' };
+  if (itemRemark && canViewRemark) itemConditions.remark = { contains: itemRemark, mode: 'insensitive' };
   if (Object.keys(itemConditions).length > 0) {
     where.items = { some: itemConditions };
   }
@@ -189,21 +193,27 @@ export async function GET(req: NextRequest) {
       ipAddress: getClientIp(req),
       summary: `导出销售单 CSV，共 ${exportRows.length} 条记录`,
     });
+    const canExportRemark = canViewRemark;
+    const csvText = (value: unknown) => {
+      const text = String(value ?? '');
+      const safe = /^[-=+@\t\r]/.test(text) ? `'${text}` : text;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const header = '业务日期,单据编号,单据类型,客户,应收金额,实收金额,待收金额,收款状态,开票状态,打印状态,备注\n';
     const lines = exportRows
       .map((r) =>
         [
           r.orderDate.toISOString().slice(0, 10),
-          r.orderNo,
-          r.orderType,
-          `"${(r.customerName || '').replace(/"/g, '""')}"`,
+          csvText(r.orderNo),
+          csvText(r.orderType),
+          csvText(r.customerName),
           Number(r.receivableAmount).toFixed(2),
           Number(r.receivedAmount).toFixed(2),
           auth.user.permissions?.['sensitive.unpaidAmount'] || auth.user.role === 'ADMIN' ? Number(r.unpaidAmount).toFixed(2) : '',
-          r.paymentStatus,
-          r.invoiceStatus,
-          r.printStatus,
-          `"${(r.remark || '').replace(/"/g, '""')}"`,
+          csvText(r.paymentStatus),
+          csvText(r.invoiceStatus),
+          csvText(r.printStatus),
+          csvText(canExportRemark ? r.remark : ''),
         ].join(',')
       )
       .join('\n');
@@ -331,7 +341,7 @@ const createOrderSchema = z.object({
   receiverName: z.string().optional().nullable(),
   receiverPhone: z.string().optional().nullable(),
   remark: z.string().max(1000).optional().nullable(),
-  attachments: z.array(z.string()).max(5).default([]),
+  attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).default([]),
   items: z.array(orderItemSchema).min(1, '请至少录入一行商品明细'),
 });
 

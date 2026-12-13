@@ -9,6 +9,7 @@ import { serializeSystemSettingsForClient, SYSTEM_SETTINGS_PUBLIC_SELECT } from 
 import { formatSystemSettingAuditSummary, formatSystemSettingLabels } from '@/lib/system-setting-audit';
 import { normalizeSalesPriceHintFields } from '@/lib/sales-price-hint';
 import { readJsonBody } from '@/lib/request-json';
+import { validateSettingsPatch } from '@/lib/settings-validation';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -25,42 +26,6 @@ export async function GET() {
   return NextResponse.json({ settings: serializeSystemSettingsForClient(settings) });
 }
 
-const ALLOWED_FIELDS = new Set([
-  'orgAccount',
-  'orgEmail',
-  'shopName',
-  'shopAddress',
-  'shopPhone',
-  'shopLogoUrl',
-  'shopStampUrl',
-  'defaultUnit',
-  'barcodePrefix',
-  'enableMultiUnit',
-  'enableMultiSpec',
-  'defaultLowStockAlert',
-  'productFieldConfig',
-  'defaultCustomerName',
-  'defaultWholesaleCustomerName',
-  'showUnpaidSalesOrders',
-  'enableCreditLimitWarn',
-  'defaultPaymentTerms',
-  'priceRefMode',
-  'autoFillCustomerPrice',
-  'allowNegativeStock',
-  'enableLineDiscount',
-  'warnBelowPurchasePrice',
-  'mergeSameProductOnScan',
-  'defaultFullPayment',
-  'showProfitOnSalesOrder',
-  'salesPriceHintFields',
-  'enableMultiSpecBatch',
-  'roundingRule',
-  'autoCreateProduct',
-  'priceIncludesTax',
-  'priceDecimals',
-  'qtyDecimals',
-]);
-
 export async function PATCH(req: NextRequest) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
@@ -70,19 +35,14 @@ export async function PATCH(req: NextRequest) {
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
-  const data: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(body)) {
-    if (!ALLOWED_FIELDS.has(k)) continue;
-    if (k === 'showUnpaidSalesOrders') {
-      if (typeof v !== 'boolean') return NextResponse.json({ error: 'showUnpaidSalesOrders 必须是布尔值' }, { status: 400 });
-      data[k] = v;
-    } else if (k === 'salesPriceHintFields') {
-      const fields = normalizeSalesPriceHintFields(v);
-      if (!fields) return NextResponse.json({ error: '开单价格提示字段配置无效' }, { status: 400 });
-      data[k] = fields;
-    } else {
-      data[k] = v;
-    }
+  const validation = validateSettingsPatch(body);
+  if (!validation.success) return NextResponse.json({ error: validation.error }, { status: 400 });
+  const data = validation.data;
+  if (data.salesPriceHintFields !== undefined) {
+    const v = data.salesPriceHintFields;
+    const fields = normalizeSalesPriceHintFields(v);
+    if (!fields) return NextResponse.json({ error: '开单价格提示字段配置无效' }, { status: 400 });
+    data.salesPriceHintFields = fields;
   }
 
   const retailName = typeof data.defaultCustomerName === 'string' && data.defaultCustomerName.trim()

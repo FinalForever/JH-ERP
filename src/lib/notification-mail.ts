@@ -1,4 +1,6 @@
 import nodemailer from 'nodemailer';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 
 export type NotificationMailConfig = {
   notificationSmtpHost: string | null;
@@ -19,6 +21,7 @@ type SmtpTransportOptions = {
   greetingTimeout: number;
   socketTimeout: number;
   tls: { rejectUnauthorized: boolean };
+  lookup: (hostname: string, options: { all?: boolean; family?: number }, callback: (...args: unknown[]) => void) => void;
   auth?: { user: string; pass: string };
 };
 
@@ -27,6 +30,60 @@ type SmtpTransportLike = { sendMail(message: SmtpMessage): Promise<unknown>; clo
 type SmtpTransportFactory = (options: SmtpTransportOptions) => SmtpTransportLike;
 
 const SMTP_TIMEOUT_MS = 8000;
+export const SMTP_ALLOWED_PORTS = [25, 2525, 465, 587] as const;
+export type SmtpResolvedAddress = { address: string; family: number };
+export type SmtpDnsResolver = (hostname: string) => Promise<SmtpResolvedAddress[]>;
+
+export function isPublicSmtpAddress(address: string): boolean {
+  const family = isIP(address);
+  if (family === 4) {
+    const [a, b, c] = address.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+      || (a === 100 && b >= 64 && b <= 127) || (a === 192 && b === 0 && (c === 0 || c === 2))
+      || (a === 192 && b === 88 && c === 99) || (a === 198 && (b === 18 || b === 19 || b === 51))
+      || (a === 203 && b === 0 && c === 113)) return false;
+    return true;
+  }
+  if (family === 6) {
+    const ip = address.toLowerCase();
+    if (ip.startsWith('::ffff:')) return isPublicSmtpAddress(ip.slice(7));
+    // Global unicast only; exclude protocol assignments, documentation, 6to4 and newer docs range.
+    return /^[23]/.test(ip) && !/^2001:(?:0:|2:|db8:|10:|20:)/.test(ip) && !ip.startsWith('2002:') && !ip.startsWith('3fff:');
+  }
+  return false;
+}
+
+export async function resolvePublicSmtpAddresses(host: string, resolver: SmtpDnsResolver = (name) => lookup(name, { all: true, verbatim: true })): Promise<SmtpResolvedAddress[]> {
+  const normalized = host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (!normalized || !normalized.includes('.') || normalized === 'localhost' || normalized.endsWith('.localhost') || normalized.endsWith('.local')
+    || normalized.endsWith('.internal') || normalized.endsWith('.test') || normalized.endsWith('.invalid')
+    || normalized.endsWith('.lan') || normalized.endsWith('.corp') || normalized.endsWith('.intranet')
+    || normalized.endsWith('.private') || normalized.endsWith('.home.arpa')) {
+    throw new SmtpConfigError('SMTP 主机名不允许指向本机、内网或保留域名');
+  }
+  const literalFamily = isIP(normalized);
+  if (literalFamily) {
+    if (!isPublicSmtpAddress(normalized)) throw new SmtpConfigError('SMTP 主机地址不是公网地址，已阻止连接');
+    return [{ address: normalized, family: literalFamily }];
+  }
+  let addresses: SmtpResolvedAddress[];
+  try { addresses = await resolver(normalized); }
+  catch { throw new SmtpConfigError('SMTP 主机名 DNS 解析失败，无法验证安全目标'); }
+  if (!addresses.length || addresses.some((entry) => !isPublicSmtpAddress(entry.address) || isIP(entry.address) !== entry.family)) {
+    throw new SmtpConfigError('SMTP DNS 解析到非公网地址或没有可用地址，已阻止连接');
+  }
+  return addresses;
+}
+
+export function createSmtpPinnedLookup(addresses: SmtpResolvedAddress[]): NonNullable<SmtpTransportOptions['lookup']> {
+  return (_hostname, options, callback) => {
+    const selected = options.family ? addresses.filter((entry) => entry.family === options.family) : addresses;
+    if (!selected.length) return callback(Object.assign(new Error('No pinned SMTP address'), { code: 'EAI_AGAIN' }));
+    if (options.all) return callback(null, selected);
+    callback(null, selected[0].address, selected[0].family);
+  };
+}
 
 const createSmtpTransport: SmtpTransportFactory = (options) =>
   nodemailer.createTransport(options) as unknown as SmtpTransportLike;
@@ -45,10 +102,11 @@ export function resolveSmtpSender(config: Pick<NotificationMailConfig, 'notifica
   return username && username.length <= 254 && MAIL_ADDRESS.test(username) ? username : null;
 }
 
-/** 常见端口与加密方式必须匹配：465 为隐式 SSL/TLS，587/25 为 STARTTLS。其他端口按用户选择。 */
+/** 常见端口与加密方式必须匹配：465 为隐式 SSL/TLS，25/2525/587 为 STARTTLS。 */
 export function smtpTlsModeMismatch(port: number, secure: boolean): string | null {
+  if (!SMTP_ALLOWED_PORTS.includes(port as typeof SMTP_ALLOWED_PORTS[number])) return 'SMTP 端口仅允许 25、2525、465 或 587';
   if (port === 465 && !secure) return '端口 465 的加密方式需选择「SSL/TLS」';
-  if ((port === 587 || port === 25) && secure) return `端口 ${port} 的加密方式需选择「STARTTLS」，或把端口改为 465`;
+  if ((port === 587 || port === 2525 || port === 25) && secure) return `端口 ${port} 的加密方式需选择「STARTTLS」，或把端口改为 465`;
   return null;
 }
 
@@ -78,6 +136,7 @@ export async function sendSmtpNotification(
   transportFactory: SmtpTransportFactory = createSmtpTransport,
 ): Promise<void> {
   const ready = assertSmtpReady(config);
+  const pinnedAddresses = await resolvePublicSmtpAddresses(ready.host);
   const recipients = ready.to.split(/[;,\n]+/).map((value) => value.trim()).filter(Boolean);
   if (recipients.length === 0) throw new Error('SMTP 收件人配置不完整');
 
@@ -91,6 +150,7 @@ export async function sendSmtpNotification(
     greetingTimeout: SMTP_TIMEOUT_MS,
     socketTimeout: SMTP_TIMEOUT_MS,
     tls: { rejectUnauthorized: true },
+    lookup: createSmtpPinnedLookup(pinnedAddresses),
     ...(config.notificationSmtpUsername && config.notificationSmtpPassword
       ? { auth: { user: config.notificationSmtpUsername, pass: config.notificationSmtpPassword } }
       : {}),

@@ -2,6 +2,7 @@ import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { invalidEnumQuery } from '@/lib/query-enum';
 import { z } from 'zod';
+import { isValidAttachmentUploadReference } from '@/lib/upload-reference.mjs';
 import { FundDirection, FundFlowType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -9,9 +10,10 @@ import { serializeForRole } from '@/lib/security';
 import { parsePagination, round2 } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { assertSettlementWithinBalance } from '@/lib/payment-allocation';
 import { readJsonBody } from '@/lib/request-json';
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -29,7 +31,9 @@ export async function GET(req: NextRequest) {
   if (badEnum) return badEnum;
   const dateFrom = sp.get('dateFrom') || undefined;
   const dateTo = sp.get('dateTo') || undefined;
+  for (const date of [dateFrom, dateTo]) { if (date && !optionalBusinessDateSchema.safeParse(date).success) return NextResponse.json({ error: '日期无效' }, { status: 400 }); }
   const q = (sp.get('q') || '').trim();
+  const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const hideVoided = sp.get('hideVoided') !== 'false';
 
   const where: Prisma.FundFlowWhereInput = {
@@ -49,7 +53,7 @@ export async function GET(req: NextRequest) {
       ? {
           OR: [
             { flowNo: { contains: q, mode: 'insensitive' } },
-            { remark: { contains: q, mode: 'insensitive' } },
+            ...(canViewRemark ? [{ remark: { contains: q, mode: 'insensitive' as const } }] : []),
             { category: { contains: q, mode: 'insensitive' } },
             { customer: { name: { contains: q, mode: 'insensitive' } } },
             { supplier: { name: { contains: q, mode: 'insensitive' } } },
@@ -104,7 +108,8 @@ export async function GET(req: NextRequest) {
           totalBalance,
         },
       },
-      auth.user.role
+      auth.user.role,
+      auth.user.permissions
     )
   );
 }
@@ -116,15 +121,18 @@ const createFlowSchema = z.object({
   customerId: z.string().optional().nullable(),
   supplierId: z.string().optional().nullable(),
   category: z.string().max(60).optional().nullable(),
-  bizDate: z.string().optional(),
+  bizDate: optionalBusinessDateSchema,
   remark: z.string().max(300).optional().nullable(),
-  attachments: z.array(z.string()).max(5).optional(),
+  attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional(),
 });
 
 export async function POST(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  const permissionError1 = requirePermission(auth.user, 'finance.record');
+  // Run authorization before any transaction or financial mutation.
+  const flowTypeValue = (await req.clone().json().catch(() => ({})))?.flowType;
+  const requiredPermission = flowTypeValue === 'CUSTOMER_RECEIPT' ? 'finance.collect' : flowTypeValue === 'SUPPLIER_PAYMENT' ? 'finance.pay' : 'finance.record';
+  const permissionError1 = requirePermission(auth.user, requiredPermission);
   if (permissionError1) return permissionError1;
   enterTenantSchema(auth.user.tenantSchema);
 

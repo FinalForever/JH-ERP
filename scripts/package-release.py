@@ -59,12 +59,14 @@ def is_excluded(rel: str, out_abs: str, full: str) -> bool:
     if old_test_report and tuple(map(int, old_test_report.groups())) < (2, 0, 0):
         return True
     # v2.0：Prisma 7 生成的客户端在构建时生成，不进发布包
-    if rel.startswith("src/generated/"):
+    if rel == "src/generated" or rel.startswith("src/generated/"):
         return True
     base = parts[-1]
     if base == ".env" or (base.startswith(".env.") and base != ".env.example"):
         return True
     if base == "rclone.conf" or base == ".DS_Store" or base.endswith(".log") or base.endswith(".tsbuildinfo"):
+        return True
+    if len(parts) == 1 and base.endswith(".exit"):
         return True
     if os.path.abspath(full) == out_abs:
         return True

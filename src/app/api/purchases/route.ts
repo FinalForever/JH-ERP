@@ -6,15 +6,16 @@ import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
-import { serializeForRole } from '@/lib/security';
+import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { calcPaymentStatus, parsePagination, round2 } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { assertConfiguredOrderUnit } from '@/lib/order-units';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -26,9 +27,11 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
   const q = (sp.get('q') || '').trim();
+  const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const hideVoided = sp.get('hideVoided') !== '0';
-  const startDate = sp.get('startDate');
-  const endDate = sp.get('endDate');
+  const startDate = (sp.get('startDate') || '').trim();
+  const endDate = (sp.get('endDate') || '').trim();
+  if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
 
   const where: Prisma.PurchaseOrderWhereInput = {
     ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
@@ -45,7 +48,7 @@ export async function GET(req: NextRequest) {
           OR: [
             { orderNo: { contains: q, mode: 'insensitive' } },
             { supplierName: { contains: q, mode: 'insensitive' } },
-            { remark: { contains: q, mode: 'insensitive' } },
+            ...(canViewRemark ? [{ remark: { contains: q, mode: 'insensitive' as const } }] : []),
             { items: { some: { productName: { contains: q, mode: 'insensitive' } } } },
           ],
         }
@@ -99,7 +102,8 @@ export async function GET(req: NextRequest) {
         },
       },
       auth.user.role,
-      auth.user.permissions
+      auth.user.permissions,
+      PURCHASE_SERIALIZATION_OPTIONS
     )
   );
 }
@@ -360,7 +364,7 @@ export async function POST(req: NextRequest) {
     void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_created', {
       docNo: order.orderNo, amount: order.payableAmount, operator: auth.user.name,
     });
-    return NextResponse.json(serializeForRole({ order }, auth.user.role, auth.user.permissions), { status: 201 });
+    return NextResponse.json(serializeForRole({ order }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS), { status: 201 });
   } catch (err) {
     return NextResponse.json({ error: safeErrorMessage(err, '进货入库失败') }, { status: 400 });
   }

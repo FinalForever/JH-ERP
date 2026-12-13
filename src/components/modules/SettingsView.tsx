@@ -57,7 +57,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const [totpSaving, setTotpSaving] = useState(false);
   const [totpError, setTotpError] = useState('');
   const [totpMessage, setTotpMessage] = useState('');
-  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '', totpCode: '' });
   const [passwordSaving, setPasswordSaving] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const [passwordMessage, setPasswordMessage] = useState('');
@@ -479,7 +479,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
         setPasswordError(data.error || '修改密码失败');
         return;
       }
-      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '', totpCode: '' });
       setPasswordMessage('密码已修改，所有登录设备已退出；即将返回登录页，请使用新密码登录。');
       window.setTimeout(() => window.location.assign('/login'), 1200);
     } catch {
@@ -702,6 +702,9 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 <label className="space-y-1">确认新密码
                   <input required minLength={8} maxLength={64} type="password" autoComplete="new-password" value={passwordForm.confirmPassword} onChange={(e) => setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })} className="w-full h-9 px-2 border rounded-sm bg-white" />
                 </label>
+                {totpInfo?.totpEnabled && <label className="space-y-1 sm:col-span-2">验证器 6 位动态口令
+                  <input required type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={passwordForm.totpCode} onChange={(e) => setPasswordForm({ ...passwordForm, totpCode: e.target.value.replace(/\D/g, '').slice(0, 6) })} className="w-full h-9 px-2 border rounded-sm bg-white font-mono" />
+                </label>}
                 <div className="sm:col-span-2">
                   <button type="submit" disabled={passwordSaving} className="px-4 py-2 bg-brand-500 text-white rounded-sm disabled:opacity-50">{passwordSaving ? '正在修改…' : '修改密码并退出所有设备'}</button>
                 </div>

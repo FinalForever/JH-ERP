@@ -42,8 +42,12 @@ test('platform settings retain only the database-managed disk threshold and reje
   assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, pdf: { ...DEFAULTS.pdf, exportMaxBodyBytes: 1024 } }).ok, false);
   assert.equal(parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, backup: { diskLowUsedPercent: 0 } }).ok, false);
   const legacyPayload = parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, backup: { diskLowUsedPercent: 75, retentionDays: 1, cron: '0 0 31 2 *', remote: 's3:root' } });
-  assert.equal(legacyPayload.ok, true);
-  if (legacyPayload.ok) assert.deepEqual(legacyPayload.data.backup, { diskLowUsedPercent: 75 }, 'legacy database strategy fields are ignored and never persisted');
+  assert.equal(legacyPayload.ok, false, 'retired backup strategy fields must not be silently ignored');
+  if (!legacyPayload.ok) assert.match(legacyPayload.error, /不支持通过此 API 修改.*在部署 \.env 中设置 BACKUP_RETENTION_DAYS、BACKUP_CRON、RCLONE_REMOTE/);
+  for (const retiredField of ['backupRetentionDays', 'backupCron', 'rcloneRemote']) {
+    const retiredPayload = parsePlatformRuntimeSettingsPatch({ ...DEFAULTS, [retiredField]: 'legacy-value' });
+    assert.equal(retiredPayload.ok, false, `${retiredField} must be explicitly rejected`);
+  }
 });
 
 test('v2.1.60 proxy secret is stored as SHA-256 only, never returned, and missing/cleared secrets fail closed', () => {

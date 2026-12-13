@@ -76,7 +76,8 @@ test('双实例 E2E 将账套表写入租户 schema，平台表与邀请码计�
 });
 
 test('官方单测镜像安装 bash，超管 E2E 运行说明要求服务端 30 秒轮询', () => {
-  assert.match(testDockerfile, /apk add --no-cache bash libc6-compat openssl/);
+  assert.match(testDockerfile, /apk add --no-cache bash libc6-compat openssl python3/);
+  assert.match(readFileSync('tests/release-package-permissions.test.mjs', 'utf8'), /spawnSync\('python3'/);
   assert.match(superadmin, /服务端需设置 TENANT_BACKUP_CHECK_INTERVAL_MS=30000/);
   assert.match(install, /TENANT_BACKUP_CHECK_INTERVAL_MS=30000/);
   assert.match(install, /device_sessions/);

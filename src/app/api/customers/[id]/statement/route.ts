@@ -4,6 +4,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { requirePermission } from '@/lib/permissions';
+import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 
 /**
  * 按日期区间生成客户欠款对账单
@@ -21,8 +22,11 @@ export async function GET(
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
   const sp = req.nextUrl.searchParams;
-  const startDate = sp.get('startDate') ? new Date(sp.get('startDate') + 'T00:00:00+08:00') : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-  const endDate = sp.get('endDate') ? new Date(sp.get('endDate') + 'T23:59:59+08:00') : new Date();
+  const startDateValue = (sp.get('startDate') || '').trim();
+  const endDateValue = (sp.get('endDate') || '').trim();
+  if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
+  const startDate = startDateValue ? new Date(`${startDateValue}T00:00:00+08:00`) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const endDate = endDateValue ? new Date(`${endDateValue}T23:59:59+08:00`) : new Date();
 
   const [customer, settings, orders, receipts] = await Promise.all([
     prisma.customer.findUnique({ where: { id } }),

@@ -2,6 +2,8 @@
 // - 网页 API（经 print-template.ts 再导出）与 provisioner 启动时的迁移脚本共用同一份校验逻辑；
 // - 读取/打印路径不再隐式修补旧格式，旧模板只在 provisioner 启动时迁移一次并写回数据库。
 
+import { isValidImageUploadReference } from './upload-reference.mjs';
+
 /** 行高下限（mm），与 print-template.ts 的 MIN_TABLE_ROW_HEIGHT_MM 一致 */
 export const LAYOUT_MIN_TABLE_ROW_HEIGHT_MM = 4.5;
 /** v2.1.15 及更早模板缺少明细行高时的默认值（mm），与旧版读取时迁移一致 */
@@ -50,6 +52,11 @@ export function currentPrintTemplateLayoutError(value) {
     }
     for (const field of ['x', 'y', 'w', 'h']) {
       if (typeof element[field] !== 'number' || !Number.isFinite(element[field])) return `第 ${index + 1} 个打印元素缺少有效的 ${field} 坐标或尺寸。`;
+    }
+    if (element.type === 'image' && element.imageUrl !== undefined && element.imageUrl !== '') {
+      if (element.imageUrl !== '{{shop_logo}}' && element.imageUrl !== '{{shop_stamp}}' && !isValidImageUploadReference(element.imageUrl)) {
+        return `第 ${index + 1} 个图片元素必须使用本站上传的 JPG、PNG 或 WebP 图片。`;
+      }
     }
     if (element.type !== 'table') continue;
 

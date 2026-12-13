@@ -4,7 +4,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema } from '@/lib/prisma';
 import {
   DEFAULT_IP_SOURCE_ORDER, IP_DB_FILENAMES, IP_DB_KINDS, IP_DB_LABELS, IP_DB_MAX_BYTES, IP_DB_NAMES, IP_DB_PRESET_URLS, IP_SOURCE_LABELS,
-  deleteIpDatabase, getIpDbStoreDir, isAllowedIpDbDownloadUrl, isIpDbKind, listIpDatabases, normalizeIpSourceConfig,
+  decodeIpDatabaseUploadFilename, deleteIpDatabase, fetchAllowedIpDbDownload, getIpDbStoreDir, IpDbDownloadPolicyError, isAllowedIpDbDownloadUrl, isIpDbKind, listIpDatabases, normalizeIpSourceConfig,
   readIpSourceConfig, saveIpDatabaseFromStream, writeIpSourceConfig, type IpDbInfo,
 } from '@/lib/ip-geo-store';
 import { readJsonBody } from '@/lib/request-json';
@@ -83,12 +83,14 @@ export async function POST(req: NextRequest) {
       via = `从网址下载 ${url}`;
       let res: Response;
       try {
-        res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10 * 60_000) });
+        res = await fetchAllowedIpDbDownload(url, { signal: AbortSignal.timeout(10 * 60_000) });
       } catch (error) {
+        if (error instanceof IpDbDownloadPolicyError) {
+          return NextResponse.json({ error: error.message }, { status: 400, headers: noStore });
+        }
         const cause = error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : '网络错误';
         return NextResponse.json({ error: `服务器无法连接下载地址：${cause}（服务器需能访问 GitHub；不行时请在本机下载后上传）` }, { status: 502, headers: noStore });
       }
-      if (!isAllowedIpDbDownloadUrl(res.url || url)) return NextResponse.json({ error: '下载地址跳转到了不允许的域名' }, { status: 400, headers: noStore });
       if (!res.ok || !res.body) return NextResponse.json({ error: `下载失败：HTTP ${res.status}` }, { status: 502, headers: noStore });
       const declared = Number(res.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > IP_DB_MAX_BYTES) return NextResponse.json({ error: `文件超过 ${mb(IP_DB_MAX_BYTES)} 上限` }, { status: 413, headers: noStore });
@@ -97,7 +99,7 @@ export async function POST(req: NextRequest) {
       const declared = Number(req.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > IP_DB_MAX_BYTES) return NextResponse.json({ error: `文件超过 ${mb(IP_DB_MAX_BYTES)} 上限` }, { status: 413, headers: noStore });
       if (!req.body) return NextResponse.json({ error: '没有收到文件内容' }, { status: 400, headers: noStore });
-      const name = decodeURIComponent(req.headers.get('x-file-name') || '');
+      const name = decodeIpDatabaseUploadFilename(req.headers.get('x-file-name'));
       if (name) via = `上传 ${name.slice(0, 120)}`;
       info = await saveIpDatabaseFromStream(req.body);
       // 浏览器声明的大小与实际收到的不一致：说明请求体被反向代理或框架截断

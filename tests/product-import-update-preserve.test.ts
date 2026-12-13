@@ -40,7 +40,8 @@ test('多规格更新：父商品价格库存与变体字段均按有值列条�
   assert.match(route, /rows\.some\(\(x\) => hasValue\(ws\.getRow\(x\.rowNo\), 'stockQty'\)\) \? \{ stockQty: totalStock \} : \{\}/);
   assert.match(route, /hasValue\(ws\.getRow\(row\.rowNo\), 'purchasePrice'\) \? \{ purchasePrice: v\.purchasePrice \}/);
   assert.match(route, /hasValue\(ws\.getRow\(row\.rowNo\), 'retailPrice'\) \? \{ retailPrice: v\.retailPrice \}/);
-  assert.match(route, /hasValue\(ws\.getRow\(row\.rowNo\), 'subUnit'\).*subPrices: v\.subPrices/s);
+  assert.match(route, /const shouldUpdateSubPrices = subUnitMappingProvided \|\| \(providedSubUnitPriceFields\.size > 0 && Array\.isArray\(old\.subPrices\) && old\.subPrices\.length > 0\)/);
+  assert.match(route, /\.\.\.\(shouldUpdateSubPrices \? \{ subPrices: preservedSubPrices/);
 });
 
 test('多规格更新：导入库存覆盖变体数量并记录实际调整量，新增变体记期初流水', () => {

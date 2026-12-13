@@ -1,6 +1,6 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyPassword } from '@/lib/password-hash';
+import { verifyPassword, verifyPasswordForUnknownAccount } from '@/lib/password-hash';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
@@ -119,6 +119,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (!sa || !sa.isActive) {
+        await verifyPasswordForUnknownAccount(password);
         const fail = await recordLoginFailure(ip, lockKey);
         notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username, ip, req, reason: '账号不存在或已停用', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
         return NextResponse.json(
@@ -225,6 +226,7 @@ export async function POST(req: NextRequest) {
     // 2. 根据第 1 行「主账号/邮箱」定位独立隔离的 PostgreSQL Schema
     const tenant = await findTenantByAccount(account);
     if (!tenant) {
+      await verifyPasswordForUnknownAccount(password);
       const fail = await recordLoginFailure(ip, lockKey);
       notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account, username, ip, req, reason: '主账号/邮箱或用户名错误', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
       return NextResponse.json(
@@ -233,6 +235,7 @@ export async function POST(req: NextRequest) {
       );
     }
     if (!tenant.isActive) {
+      await verifyPasswordForUnknownAccount(password);
       return NextResponse.json({ error: '该主账号已被平台超级管理员停用' }, { status: 403 });
     }
 
@@ -245,6 +248,7 @@ export async function POST(req: NextRequest) {
     });
 
     if (!user || !user.isActive) {
+      await verifyPasswordForUnknownAccount(password);
       const fail = await recordLoginFailure(ip, lockKey);
       notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'tenant', tenantSchema: tenant.schemaName, account: tenant.accountCode, username, ip, req, reason: '用户名不存在或已停用', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
       await writeAuditLog({

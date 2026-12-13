@@ -9,6 +9,7 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { readJsonBody } from '@/lib/request-json';
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 
 function assertTransferBalance(balance: number, amount: number): number {
   const current = Math.round(Number(balance) * 100) / 100;
@@ -80,7 +81,8 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     serializeForRole(
       { items, total: items.length < outFlows.length ? Math.max(0, total - (outFlows.length - items.length)) : total, page, pageSize, totalPages: Math.max(1, Math.ceil(Math.max(0, total - (outFlows.length - items.length)) / pageSize)) },
-      auth.user.role
+      auth.user.role,
+      auth.user.permissions
     )
   );
 }
@@ -89,7 +91,7 @@ const transferSchema = z.object({
   fromAccountId: z.string().min(1, '请选择转出账户'),
   toAccountId: z.string().min(1, '请选择转入账户'),
   amount: z.number().positive('转账金额必须大于 0'),
-  bizDate: z.string().optional(),
+  bizDate: optionalBusinessDateSchema,
   remark: z.string().max(300).optional().nullable(),
 });
 

@@ -48,3 +48,28 @@ test('v2.1.55 普通账套用户 /api/auth/2fa 同样要求密码 + 动态口令
   assert.match(userRoute, /password: z\.string\(\)\.min\(1\)/);
   assert.ok(userRoute.indexOf('verifyPassword(parsed.data.password') < userRoute.indexOf("if (action === 'enable')"));
 });
+
+test('安全中心 PATCH 改密：启用 2FA 时无验证码、非六位或错误验证码均失败并进入敏感凭据锁定', () => {
+  const patch = route.slice(route.indexOf('export async function PATCH'), route.indexOf('export async function POST'));
+  const passwordCheck = patch.indexOf('verifyPassword(currentPassword, sa.passwordHash)');
+  const totpCheck = patch.indexOf('if (sa.totpEnabled &&');
+  assert.ok(passwordCheck > 0 && totpCheck > passwordCheck, '密码检查后才处理启用中的 2FA');
+  assert.match(patch, /const totpCode = typeof body\.totpCode === 'string' \? body\.totpCode\.trim\(\) : ''/);
+  const totpFailure = patch.slice(totpCheck, patch.indexOf('clearSensitiveCredentialFailures(ip, credentialSubject)', totpCheck));
+  assert.match(totpFailure, /!\/\^\\d\{6\}\$\/\.test\(totpCode\)/);
+  assert.match(totpFailure, /recordSensitiveCredentialFailure\(ip, credentialSubject\)/);
+  assert.match(totpFailure, /verifyTotpCode\(totpCode, sa\.totpSecret\)/);
+});
+
+test('安全中心 PATCH 改密：正确 TOTP 才清除失败计数；未启用 2FA 仍兼容旧请求', () => {
+  const patch = route.slice(route.indexOf('export async function PATCH'), route.indexOf('export async function POST'));
+  const totpCheck = patch.indexOf('if (sa.totpEnabled &&');
+  const clear = patch.indexOf('clearSensitiveCredentialFailures(ip, credentialSubject)', totpCheck);
+  const policy = patch.indexOf('isValidAccountPassword(newPassword)', clear);
+  assert.ok(clear > totpCheck && policy > clear, '验证码通过（或未启用 2FA）后才清失败计数并继续改密');
+  assert.match(patch.slice(totpCheck, clear), /!sa\.totpSecret/);
+  assert.match(patch.slice(totpCheck, clear), /verifyTotpCode\(totpCode, sa\.totpSecret\)/);
+  assert.match(patch.slice(totpCheck, clear), /recordSensitiveCredentialFailure\(ip, credentialSubject\)/);
+  assert.match(ui, /\.\.\.\(totpEnabled \? \{ totpCode \} : \{\}\)/);
+  assert.match(ui, /setTotpCode\(''\);\s*setSavingSelf\(false\)/);
+});

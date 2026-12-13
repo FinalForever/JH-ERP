@@ -3,7 +3,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
-import { parseNotificationConfigPatch, serializeNotificationConfig, validateWebhookDns, type StoredNotificationConfig } from '@/lib/notifications';
+import { parseNotificationConfigPatch, serializeNotificationConfig, validateSmtpDns, validateWebhookDns, type StoredNotificationConfig } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 
 export async function GET() {
@@ -22,6 +22,13 @@ export async function PATCH(req: NextRequest) {
   const current = await publicPrisma.platformSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
   const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'platform');
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  const effectiveSmtpHost = parsed.data.notificationSmtpHost === undefined ? current.notificationSmtpHost : parsed.data.notificationSmtpHost;
+  const smtpHostChanged = parsed.data.notificationSmtpHost !== undefined && parsed.data.notificationSmtpHost !== current.notificationSmtpHost;
+  const smtpNewlyEnabled = parsed.data.notificationEmailEnabled === true && current.notificationEmailEnabled !== true;
+  if ((smtpHostChanged || smtpNewlyEnabled) && effectiveSmtpHost) {
+    const dnsError = await validateSmtpDns(effectiveSmtpHost);
+    if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
+  }
   const effectiveWebhook = parsed.data.notificationWebhookUrl === undefined ? current.notificationWebhookUrl : parsed.data.notificationWebhookUrl;
   const webhookChanged = parsed.data.notificationWebhookUrl !== undefined && parsed.data.notificationWebhookUrl !== current.notificationWebhookUrl;
   const webhookNewlyEnabled = parsed.data.notificationWebhookEnabled === true && current.notificationWebhookEnabled !== true;

@@ -28,7 +28,7 @@ test('当前服务端与 Windows 版本一致；移动 App 版本独立，仅随
   const androidGradle = readFileSync('mobile/android/app/build.gradle', 'utf8');
   assert.match(androidGradle, new RegExp(`versionName "${esc}"`));
   const [ma, mi, pa] = appVersion.split('.').map(Number);
-  assert.match(androidGradle, new RegExp(`versionCode\\(\\(project\\.findProperty\\('jhVersionCode'\\) \\?: '${ma * 1000000 + mi * 10000 + pa * 100 + 1}'\\) as Integer\\)`));
+  assert.match(androidGradle, new RegExp(`versionCode\\(\\(project\\.findProperty\\('jhVersionCode'\\) \\?: '${ma * 1000000 + mi * 10000 + pa * 100 + 2}'\\) as Integer\\)`));
   assert.match(androidGradle, /parse\(file\('\.\.\/\.\.\/\.\.\/package\.json'\)\)\.version/);
   assert.match(androidGradle, /info\.appVersion != jhExpectedAppVersion/);
   assert.match(androidGradle, /if \(info\.version != jhExpectedUiVersion\)/);

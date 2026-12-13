@@ -23,8 +23,27 @@ http.Server.prototype.emit = function patchedEmit(event, req) {
     const peer = (req.socket && req.socket.remoteAddress) || '';
     req.headers['x-jh-peer'] = peer;
     if (Array.isArray(req.rawHeaders)) req.rawHeaders.push('x-jh-peer', peer);
-    // v2.1.54：在 Next.js 缓冲请求体之前按路径上限拒绝（见 request-body-guard.cjs）
     const res = arguments[2];
+    // Next.js edge Request rejects TRACE before src/proxy.ts can return its intended 501.
+    if (req.method === 'TRACE' && res) {
+      const body = JSON.stringify({ error: 'TRACE 方法不受支持' });
+      try {
+        res.writeHead(501, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          Connection: 'close',
+        });
+        res.end(body, () => {
+          setImmediate(() => { try { req.socket.destroy(); } catch { /* already closed */ } });
+        });
+      } catch {
+        try { req.socket.destroy(); } catch { /* already closed */ }
+      }
+      return true;
+    }
+    // v2.1.54：在 Next.js 缓冲请求体之前按路径上限拒绝（见 request-body-guard.cjs）
     const verdict = bodyGuard.precheck(req.method, req.url, req.headers);
     if (!verdict.ok && res) {
       bodyGuard.reject(req, res, verdict);

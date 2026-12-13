@@ -9,10 +9,11 @@ import { serializeForRole } from '@/lib/security';
 import { parsePagination } from '@/lib/money';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { CUSTOMER_CACHED_SORT_FIELDS, limitIds, listCustomerNames, pageIdsBySortKey, searchCustomers } from '@/lib/search-cache';
 import { readJsonBody } from '@/lib/request-json';
+import { isNonNegativeDecimal } from '@/lib/decimal-validation';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -35,6 +36,9 @@ export async function GET(req: NextRequest) {
   const canViewCustomerDebt = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerDebt'] === true;
   const canViewCustomerPhone = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerPhone'] === true;
   const canViewCustomerAddress = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerAddress'] === true;
+  if (onlyDebtors && !canViewCustomerDebt) {
+    return NextResponse.json({ error: '无权查看欠款客户名单' }, { status: 403 });
+  }
   let sortBy = sortableFields.has(requestedSortBy) ? requestedSortBy : '';
   if ((sortBy === 'debtBalance' || sortBy === 'creditLimit') && !canViewCustomerDebt) sortBy = '';
   if ((sortBy === 'phone' || sortBy === 'contact') && !canViewCustomerPhone) sortBy = '';
@@ -174,7 +178,7 @@ const createCustomerSchema = z.object({
   phone: z.string().trim().max(32).optional().nullable(),
   contact: z.string().trim().max(50).optional().nullable(),
   address: z.string().trim().max(200).optional().nullable(),
-  creditLimit: z.number().min(0).default(0),
+  creditLimit: z.number().refine((value) => isNonNegativeDecimal(value, 12, 2), '信用额度必须为非负且符合 Decimal(12,2) 精度范围').default(0),
   // v1.37：期初欠款（负数=期初预收），会生成一张期初欠款单留痕，一键校准会计入它
   debtBalance: z.number().min(-99999999).max(99999999).default(0),
   paymentTerms: z.string().trim().max(50).optional().nullable(),
@@ -198,6 +202,9 @@ export async function POST(req: NextRequest) {
   }
 
   const d = parsed.data;
+  if (d.creditLimit !== 0 && !hasPermission(auth.user, 'sensitive.customerDebt')) {
+    return NextResponse.json({ error: '无权录入客户信用额度' }, { status: 403 });
+  }
   if (d.debtBalance !== 0 && auth.user.role !== UserRole.ADMIN && auth.user.permissions?.['sensitive.customerDebt'] !== true) {
     return NextResponse.json({ error: '无权录入客户期初欠款' }, { status: 403 });
   }

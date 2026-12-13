@@ -6,7 +6,8 @@ import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
-import { CustomerItem, SystemSettings, fmtMoney } from '@/lib/types';
+import { CustomerItem, CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
+import { buildCustomerCreatePayload, buildCustomerEditPayload, type CustomerEditForm } from '@/lib/customer-form-payload';
 import { PaginationBar } from '@/components/PaginationBar';
 import { RowMoreMenu, type RowMoreMenuItem } from '@/components/RowMoreMenu';
 
@@ -51,7 +52,10 @@ const DEFAULT_CUSTOMER_COLUMNS: TableColumnPref[] = [
   { key: 'remark', label: '备注', visible: false, widthPx: 160, minWidthPx: 80, align: 'left' },
 ];
 
-export function CustomersView({ settings }: { settings?: SystemSettings }) {
+export function CustomersView({ currentUser, settings }: { currentUser: CurrentUser; settings?: SystemSettings }) {
+  const canEditCustomerDebt = currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.customerDebt'] === true;
+  const canExportCustomers = currentUser.role === 'ADMIN' || (currentUser.permissions?.['customers.export'] === true && currentUser.permissions?.['sensitive.customerDebt'] === true);
+  const canRecalcCustomerDebt = currentUser.role === 'ADMIN';
   const defaultTerms = settings?.defaultPaymentTerms || '月结30天';
   const [items, setItems] = useState<CustomerItem[]>([]);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
@@ -90,7 +94,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
 
   // 新建客户弹窗
   const [showNew, setShowNew] = useState(false);
-  const [editCustomer, setEditCustomer] = useState<{ id: string; name: string; contact: string; phone: string; address: string; creditLimit: string; paymentTerms: string; remark: string } | null>(null);
+  const [editCustomer, setEditCustomer] = useState<(CustomerEditForm & { id: string }) | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
@@ -141,7 +145,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
         sort: 'debt',
         sortBy: sort.key,
         sortDir: sort.direction,
-        ...(appliedFilters.onlyDebtors ? { onlyDebtors: '1' } : {}),
+        ...(canEditCustomerDebt && appliedFilters.onlyDebtors ? { onlyDebtors: '1' } : {}),
         ...(appliedFilters.hideDisabled ? {} : { includeDisabled: '1' }),
         ...(appliedFilters.q.trim() ? { q: appliedFilters.q.trim() } : {}),
       });
@@ -154,11 +158,18 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
     } finally {
       setLoading(false);
     }
-  }, [page, pageSize, appliedFilters, sort]);
+  }, [page, pageSize, appliedFilters, sort, canEditCustomerDebt]);
 
   useEffect(() => {
     loadCustomers();
   }, [loadCustomers]);
+
+  useEffect(() => {
+    if (canEditCustomerDebt) return;
+    setOnlyDebtors(false);
+    setAppliedFilters((prev) => prev.onlyDebtors ? { ...prev, onlyDebtors: false } : prev);
+    setCheckedIds([]);
+  }, [canEditCustomerDebt]);
 
   async function openCollect(c: CustomerItem) {
     setCollectTarget(c);
@@ -249,15 +260,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
     const res = await fetch(`/api/customers/${editCustomer.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: editCustomer.name.trim(),
-        contact: editCustomer.contact.trim() || null,
-        phone: editCustomer.phone.trim() || null,
-        address: editCustomer.address.trim() || null,
-        creditLimit: Number(editCustomer.creditLimit) || 0,
-        paymentTerms: editCustomer.paymentTerms.trim() || null,
-        remark: editCustomer.remark.trim() || null,
-      }),
+      body: JSON.stringify(buildCustomerEditPayload(editCustomer, canEditCustomerDebt)),
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -297,7 +300,16 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
   }
 
   function openEditCustomer(c: CustomerItem) {
-    setEditCustomer({ id: c.id, name: c.name, contact: c.contact || '', phone: c.phone || '', address: c.address || '', creditLimit: String(c.creditLimit ?? 0), paymentTerms: c.paymentTerms || '', remark: c.remark || '' });
+    setEditCustomer({
+      id: c.id,
+      name: c.name,
+      contact: c.contact || '',
+      phone: c.phone || '',
+      address: c.address || '',
+      ...(canEditCustomerDebt ? { creditLimit: String(c.creditLimit ?? 0) } : {}),
+      paymentTerms: c.paymentTerms || '',
+      remark: c.remark || '',
+    });
   }
 
   /** 「更多」菜单：修改 / 删除 / 停用（启用）；系统默认零售客户、批发客户不能删除或停用 */
@@ -344,11 +356,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
     const res = await fetch('/api/customers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...newForm,
-        creditLimit: Number(newForm.creditLimit) || 0,
-        debtBalance: Number(newForm.debtBalance) || 0,
-      }),
+      body: JSON.stringify(buildCustomerCreatePayload(newForm, canEditCustomerDebt)),
     });
     if (res.ok) {
       setShowNew(false);
@@ -376,15 +384,15 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
           >
             <Upload className="w-3.5 h-3.5" /> 导入<span className="hidden sm:inline">客户 (.xlsx)</span>
           </button>
-          <a href={`/api/export/excel?type=customers&onlyDebtors=${appliedFilters.onlyDebtors ? "1" : "0"}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出<span className="hidden sm:inline"> Excel (.xlsx)</span></a>
-          <button
+          {canExportCustomers && <a href={`/api/export/excel?type=customers${canEditCustomerDebt && appliedFilters.onlyDebtors ? '&onlyDebtors=1' : ''}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出<span className="hidden sm:inline"> Excel (.xlsx)</span></a>}
+          {canRecalcCustomerDebt && <button
             type="button"
             onClick={handleRecalcDebt}
             title="按数据库实际销售单据重新计算所有客户累计欠款"
             className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 font-medium"
           >
             <RefreshCw className="w-3.5 h-3.5" /> <span className="hidden sm:inline">按单据</span>校准欠款
-          </button>
+          </button>}
           <button
             type="button"
             onClick={() => setShowColModal(true)}
@@ -393,7 +401,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
           >
             <Settings className="w-3.5 h-3.5" /> <span className="sm:hidden">列设置</span><span className="hidden sm:inline">自定义列/顺序</span>
           </button>
-          <label className="inline-flex min-h-11 sm:min-h-0 items-center gap-2 cursor-pointer text-slate-700">
+          {canEditCustomerDebt && <label className="inline-flex min-h-11 sm:min-h-0 items-center gap-2 cursor-pointer text-slate-700">
             <input
               type="checkbox"
               checked={onlyDebtors}
@@ -401,7 +409,7 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
               className="w-5 h-5 accent-brand-500"
             />
             <span>仅看欠款客户</span>
-          </label>
+          </label>}
           <label className="inline-flex min-h-11 sm:min-h-0 items-center gap-2 cursor-pointer text-slate-700">
             <input
               type="checkbox"
@@ -440,10 +448,11 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
           <button
             type="button"
             onClick={() => {
-              const filtersChanged = q.trim() !== appliedFilters.q.trim() || onlyDebtors !== appliedFilters.onlyDebtors;
+              const effectiveOnlyDebtors = canEditCustomerDebt && onlyDebtors;
+              const filtersChanged = q.trim() !== appliedFilters.q.trim() || effectiveOnlyDebtors !== appliedFilters.onlyDebtors;
               if (filtersChanged) setCheckedIds([]);
               setPage(1);
-              setAppliedFilters({ q, onlyDebtors, hideDisabled });
+              setAppliedFilters({ q, onlyDebtors: effectiveOnlyDebtors, hideDisabled });
             }}
             aria-label="搜索客户"
             className="min-w-12 h-11 sm:h-8 px-3 bg-brand-500 text-white rounded-r"
@@ -686,16 +695,18 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
               <input placeholder="联系电话" value={newForm.phone} onChange={(e) => setNewForm({ ...newForm, phone: e.target.value })} className="h-8 px-2.5 border rounded-sm" />
             </div>
             <input placeholder="收货地址" value={newForm.address} onChange={(e) => setNewForm({ ...newForm, address: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-slate-500">授信额度 (0=不限)</span>
-                <input type="number" value={newForm.creditLimit} onChange={(e) => setNewForm({ ...newForm, creditLimit: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
-              </label>
-              <label className="space-y-1">
-                <span className="text-slate-500">期初欠款（负数为预收，自动生成期初欠款单）</span>
-                <input type="number" value={newForm.debtBalance} onChange={(e) => setNewForm({ ...newForm, debtBalance: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
-              </label>
-            </div>
+            {canEditCustomerDebt && (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="text-slate-500">授信额度 (0=不限)</span>
+                  <input type="number" value={newForm.creditLimit} onChange={(e) => setNewForm({ ...newForm, creditLimit: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-500">期初欠款（负数为预收，自动生成期初欠款单）</span>
+                  <input type="number" value={newForm.debtBalance} onChange={(e) => setNewForm({ ...newForm, debtBalance: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
+                </label>
+              </div>
+            )}
             <label className="block space-y-1">
               <span className="text-slate-500">自定义账期（留空则使用默认账期：{defaultTerms}）</span>
               <input placeholder={`留空默认：${defaultTerms}`} value={newForm.paymentTerms} onChange={(e) => setNewForm({ ...newForm, paymentTerms: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
@@ -891,11 +902,13 @@ export function CustomersView({ settings }: { settings?: SystemSettings }) {
               <span className="text-slate-600">收货地址</span>
               <input value={editCustomer.address} onChange={(e) => setEditCustomer({ ...editCustomer, address: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="space-y-1">
-                <span className="text-slate-600">授信额度 (0=不限)</span>
-                <input type="number" value={editCustomer.creditLimit} onChange={(e) => setEditCustomer({ ...editCustomer, creditLimit: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
-              </label>
+            <div className={canEditCustomerDebt ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
+              {canEditCustomerDebt && (
+                <label className="space-y-1">
+                  <span className="text-slate-600">授信额度 (0=不限)</span>
+                  <input type="number" value={editCustomer.creditLimit} onChange={(e) => setEditCustomer({ ...editCustomer, creditLimit: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm font-mono" />
+                </label>
+              )}
               <label className="space-y-1">
                 <span className="text-slate-600">自定义账期（留空用默认）</span>
                 <input placeholder={`默认：${defaultTerms}`} value={editCustomer.paymentTerms} onChange={(e) => setEditCustomer({ ...editCustomer, paymentTerms: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />

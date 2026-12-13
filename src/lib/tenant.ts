@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { promisify } from 'util';
 import { hashPassword } from '@/lib/password-hash';
-import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
+import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { AccountType, UserRole } from '@/generated/prisma/enums';
 import {
   buildTenantDatabaseUrl,
@@ -108,11 +108,8 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
   if (!/^[a-zA-Z0-9_.-]{2,32}$/.test(adminUsername)) {
     throw new TenantInputError('管理员用户名仅支持 2~32 位字母、数字及 _.-');
   }
-  if (adminPassword.length < 8) {
-    throw new TenantInputError('登录密码至少 8 位');
-  }
-  if (!isPasswordWithinBcryptLimit(adminPassword)) {
-    throw new TenantInputError(PASSWORD_TOO_MANY_BYTES_ERROR);
+  if (!isValidAccountPassword(adminPassword)) {
+    throw new TenantInputError(USER_PASSWORD_POLICY_ERROR);
   }
 
   let schemaName = '';

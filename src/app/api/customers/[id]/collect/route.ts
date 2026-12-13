@@ -12,11 +12,12 @@ import { serializeForRole } from '@/lib/security';
 import { requirePermission } from '@/lib/permissions';
 import { assertSettlementWithinBalance, lockAllocationOrderRows } from '@/lib/payment-allocation';
 import { readJsonBody } from '@/lib/request-json';
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 
 const collectSchema = z.object({
   accountId: z.string().min(1, '请选择收款账户'),
   amount: z.number().finite().positive('收款金额必须大于 0').max(9_999_999_999.99, '收款金额超出可处理范围'),
-  bizDate: z.string().optional(),
+  bizDate: optionalBusinessDateSchema,
   remark: z.string().max(300).optional(),
   // 可选指定核销单据；留空则按单据日期 FIFO 自动核销
   orderIds: z.array(z.string().min(1)).optional().refine(

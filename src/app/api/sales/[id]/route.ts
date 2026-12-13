@@ -3,6 +3,7 @@ import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { recomputeCustomerSalePrices } from '@/lib/customer-price';
 import { z } from 'zod';
+import { isValidAttachmentUploadReference } from '@/lib/upload-reference.mjs';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -16,6 +17,7 @@ import { toPinyinInitials } from '@/lib/pinyin';
 import { requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { decryptField } from '@/lib/crypto-field';
 
 export async function GET(
   _req: NextRequest,
@@ -85,7 +87,7 @@ const updateOrderSchema = z.object({
   receiverName: z.string().optional().nullable(),
   receiverPhone: z.string().optional().nullable(),
   remark: z.string().max(1000).optional().nullable(),
-  attachments: z.array(z.string()).max(5).optional(),
+  attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional(),
   items: z.array(updateItemSchema).min(1, '请至少保留一行商品明细'),
   expectedUpdatedAt: z.string().optional(),
   forceOverwrite: z.boolean().optional(),
@@ -430,7 +432,7 @@ export async function PUT(
           SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price, barcode, sub_prices
           FROM product_variants WHERE id = ${variantId} FOR UPDATE
         `;
-        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: rows[0].spec_name, qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, barcode: rows[0].barcode, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices });
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, barcode: decryptField(rows[0].barcode) ?? null, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices });
       }
       for (const [idx, row] of normalizedItems.entries()) {
         const state = stockMap.get(row.productId);

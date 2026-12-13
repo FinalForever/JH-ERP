@@ -107,9 +107,15 @@ export async function PATCH(
       return NextResponse.json({ error: USER_PASSWORD_POLICY_ERROR }, { status: 400 });
     }
     const passwordHash = await hashPassword(newPassword);
-    await tp.user.update({
-      where: { id: targetUser.id },
-      data: { passwordHash, sessionVersion: { increment: 1 } },
+    await tp.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: targetUser.id },
+        data: { passwordHash, sessionVersion: { increment: 1 } },
+      });
+      await tx.deviceSession.updateMany({
+        where: { userId: targetUser.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
     });
 
     // 自动清除可能存在的登录爆破锁定记录，确保重置后可立即登录
@@ -134,9 +140,15 @@ export async function PATCH(
 
   // 2. 强制关闭/解绑 2FA 双重验证（找回丢失验证器的账号）
   if (action === 'reset_2fa') {
-    await tp.user.update({
-      where: { id: targetUser.id },
-      data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
+    await tp.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: targetUser.id },
+        data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
+      });
+      await tx.deviceSession.updateMany({
+        where: { userId: targetUser.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
     });
 
     enterTenantSchema('public');
@@ -175,9 +187,15 @@ export async function PATCH(
 
   // 4. 启用 / 停用子账号
   if (action === 'toggle_active' && typeof body.isActive === 'boolean') {
-    await tp.user.update({
-      where: { id: targetUser.id },
-      data: { isActive: body.isActive, sessionVersion: { increment: 1 } },
+    await tp.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: targetUser.id },
+        data: { isActive: body.isActive, sessionVersion: { increment: 1 } },
+      });
+      await tx.deviceSession.updateMany({
+        where: { userId: targetUser.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
     });
 
     enterTenantSchema('public');

@@ -78,6 +78,7 @@ export async function PATCH(req: NextRequest) {
   const body = jsonBody.body;
   const currentPassword = String(body.currentPassword || '');
   const newPassword = String(body.newPassword || '');
+  const totpCode = typeof body.totpCode === 'string' ? body.totpCode.trim() : '';
   const name = typeof body.name === 'string' ? body.name.trim() : '';
 
   const sa = await publicPrisma.platformAdmin.findUnique({
@@ -103,6 +104,11 @@ export async function PATCH(req: NextRequest) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
       if (nowLocked) return nowLocked;
       return NextResponse.json({ error: '当前密码不正确' }, { status: 401 });
+    }
+    if (sa.totpEnabled && (!/^\d{6}$/.test(totpCode) || !sa.totpSecret || !verifyTotpCode(totpCode, sa.totpSecret))) {
+      const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+      if (nowLocked) return nowLocked;
+      return NextResponse.json({ error: '动态口令校验失败，请确认手机时间准确后重试' }, { status: 400 });
     }
     await clearSensitiveCredentialFailures(ip, credentialSubject);
     if (!isValidAccountPassword(newPassword)) {

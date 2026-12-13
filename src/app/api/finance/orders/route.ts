@@ -1,7 +1,8 @@
-import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { firstInvalidBusinessDateQueryParam, optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { isValidAttachmentUploadReference } from '@/lib/upload-reference.mjs';
 import { FundDirection, FundFlowType, OrderStatus, PaymentStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -9,7 +10,7 @@ import { serializeForRole } from '@/lib/security';
 import { parsePagination, round2 } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { lockAndValidateAllocations } from '@/lib/payment-allocation';
 import { readJsonBody } from '@/lib/request-json';
 
@@ -23,10 +24,12 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
   const kind = sp.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';
-  const dateFrom = sp.get('dateFrom') || '';
-  const dateTo = sp.get('dateTo') || '';
+  const dateFrom = (sp.get('dateFrom') || '').trim();
+  const dateTo = (sp.get('dateTo') || '').trim();
+  if (firstInvalidBusinessDateQueryParam(sp, ['dateFrom', 'dateTo'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
   const q = (sp.get('q') || '').trim();
   const hideVoided = sp.get('hideVoided') !== 'false';
+  const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const accountId = sp.get('accountId') || '';
   const receiptMode = sp.get('receiptMode') || '';
   const sortBy = sp.get('sortBy') || 'bizDate';
@@ -51,7 +54,7 @@ export async function GET(req: NextRequest) {
       ? {
           OR: [
             { flowNo: { contains: q, mode: 'insensitive' } },
-            { remark: { contains: q, mode: 'insensitive' } },
+            ...(canViewRemark ? [{ remark: { contains: q, mode: 'insensitive' as const } }] : []),
             ...(kind === 'RECEIPT'
               ? [{ customer: { name: { contains: q, mode: 'insensitive' as const } } }]
               : [{ supplier: { name: { contains: q, mode: 'insensitive' as const } } }]),
@@ -153,7 +156,7 @@ const createOrderSchema = z.object({
   accountSplits: z.array(splitSchema).min(1, '请至少选择一个结算账户'),
   allocations: z.array(allocSchema).optional().default([]),
   remark: z.string().max(500).optional().nullable(),
-  attachments: z.array(z.string()).max(5).optional().default([]),
+  attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional().default([]),
 });
 
 export async function POST(req: NextRequest) {

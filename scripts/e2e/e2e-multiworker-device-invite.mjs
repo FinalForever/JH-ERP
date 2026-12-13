@@ -5,10 +5,14 @@ import { Client } from 'pg';
 import { tenantDb } from './lib.mjs';
 
 const bases = (process.env.E2E_BASES || '').split(',').map((value) => value.trim()).filter(Boolean);
-const password = process.env.E2E_ADMIN_PASSWORD;
+const password = process.env.E2E_ADMIN_PASSWORD || process.env.E2E_TENANT_ADMIN_PASSWORD;
 const account = process.env.E2E_ACCOUNT || 'jiaheng';
-if (bases.length !== 2 || !password || !process.env.TEST_DATABASE_URL) {
-  console.error('需要两个 E2E_BASES、E2E_ADMIN_PASSWORD 和 TEST_DATABASE_URL；仅连接一次性 PostgreSQL。');
+const superAdminUsername = process.env.E2E_SUPERADMIN_USERNAME || 'root';
+const superAdminPassword = process.env.E2E_SUPERADMIN_PASSWORD;
+const allowHttpCidr = process.env.E2E_HTTP_ALLOW_CIDR;
+const setupBase = process.env.E2E_SETUP_BASE || 'http://127.0.0.1:3000';
+if (bases.length !== 2 || !password || !superAdminPassword || !allowHttpCidr || !process.env.TEST_DATABASE_URL) {
+  console.error('需要两个 E2E_BASES、隔离管理员/超管凭据、E2E_HTTP_ALLOW_CIDR 和一次性 TEST_DATABASE_URL。');
   process.exit(2);
 }
 
@@ -51,11 +55,38 @@ function makeSession(base, userAgent = 'JH-ERP E2E Linux Chrome') {
 const db = new Client({ connectionString: process.env.TEST_DATABASE_URL });
 await db.connect();
 let tenant;
+let deviceSettingsSaved = false;
+let platformSettingsSaved = false;
+let superAdmin;
+let runtimeSettingsOriginal;
 try {
   tenant = await tenantDb(account);
+  await tenant.query('CREATE TEMP TABLE e2e_saved_device_settings AS SELECT max_pc_devices, max_mobile_devices FROM system_settings WHERE id = 1');
+  deviceSettingsSaved = true;
   // GET also ensures the platform bootstrap row exists before direct test-fixture updates.
-  const bootstrap = await makeSession(bases[0]).call('GET', '/api/tenants/register');
-  check('两个 app 实例均已由外部启动且注册 bootstrap 可读', bootstrap.status === 200, `${bases.join(' / ')}; HTTP ${bootstrap.status}`);
+  const bootstrap = await makeSession(setupBase).call('GET', '/api/tenants/register');
+  check('隔离 app loopback 注册 bootstrap 可读', bootstrap.status === 200, `HTTP ${bootstrap.status}`);
+
+  superAdmin = makeSession(setupBase);
+  const superAdminLogin = await superAdmin.call('POST', '/api/auth/login', {
+    loginType: 'superadmin', username: superAdminUsername, password: superAdminPassword,
+  });
+  check('真实超管登录 API 可用以临时配置隔离 HTTP 来源', superAdminLogin.status === 200, `HTTP ${superAdminLogin.status}`);
+  if (superAdminLogin.status !== 200) throw new Error('隔离超管登录失败，无法配置测试网段');
+  const runtimeBefore = await superAdmin.call('GET', '/api/superadmin/runtime-settings');
+  runtimeSettingsOriginal = runtimeBefore.body?.settings;
+  check('读取本轮运行时设置快照', runtimeBefore.status === 200 && Boolean(runtimeSettingsOriginal), `HTTP ${runtimeBefore.status}`);
+  if (runtimeBefore.status !== 200 || !runtimeSettingsOriginal) throw new Error('无法读取运行时设置，停止双 worker 复测');
+  const allowList = [...new Set(`${runtimeSettingsOriginal.httpAllowedCidrs || ''},${allowHttpCidr}`.split(',').map((item) => item.trim()).filter(Boolean))].join(',');
+  const runtimeForTest = { ...runtimeSettingsOriginal, httpAllowedCidrs: allowList };
+  const runtimeUpdate = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', runtimeForTest);
+  check('仅将隔离 Docker 子网临时加入 HTTP 来源白名单', runtimeUpdate.status === 200, `HTTP ${runtimeUpdate.status}`);
+  if (runtimeUpdate.status !== 200) throw new Error('临时 HTTP 白名单更新失败，停止双 worker 复测');
+  // 运行时设置缓存 TTL 为 1 秒；等待各 worker 的 proxy 进程读到同一 PostgreSQL 新值。
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  const workerBootstraps = await Promise.all(bases.map((base) => makeSession(base).call('GET', '/api/tenants/register')));
+  check('两个独立 app worker 在临时白名单下均可访问', workerBootstraps.every((result) => result.status === 200), `HTTP ${workerBootstraps.map((result) => result.status).join('/')}`);
+  if (workerBootstraps.some((result) => result.status !== 200)) throw new Error('至少一个 app worker 无法通过隔离网络访问');
 
   await tenant.query('BEGIN');
   let setting;
@@ -96,6 +127,8 @@ try {
   const meB = await crossWorker.call('GET', '/api/auth/me');
   check('获胜会话在两个 app 进程间均可校验', meA.status === 200 && meB.status === 200, `HTTP ${meA.status}/${meB.status}`);
 
+  await db.query('CREATE TEMP TABLE e2e_saved_platform_settings AS SELECT allow_public_registration, require_invite_code, registration_invite_code FROM public.platform_settings WHERE id = 1');
+  platformSettingsSaved = true;
   const platform = await db.query(
     'UPDATE public.platform_settings SET allow_public_registration = true, require_invite_code = true, registration_invite_code = $1 WHERE id = 1',
     [''],
@@ -140,6 +173,37 @@ try {
   process.exitCode = 1;
   console.error('E2E abort:', error?.stack || error);
 } finally {
+  if (superAdmin && runtimeSettingsOriginal) {
+    const restore = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', runtimeSettingsOriginal).catch(() => ({ status: 0 }));
+    const verify = await superAdmin.call('GET', '/api/superadmin/runtime-settings').catch(() => ({ status: 0, body: null }));
+    const restored = restore.status === 200 && verify.status === 200
+      && verify.body?.settings?.httpAllowedCidrs === runtimeSettingsOriginal.httpAllowedCidrs;
+    check('双 worker 测试后运行时 HTTP 白名单恢复原值', restored, `PATCH=${restore.status} GET=${verify.status}`);
+  }
+  try {
+    if (tenant && deviceSettingsSaved) {
+      await tenant.query('BEGIN');
+      await tenant.query('UPDATE system_settings AS current SET max_pc_devices = saved.max_pc_devices, max_mobile_devices = saved.max_mobile_devices FROM e2e_saved_device_settings AS saved WHERE current.id = 1');
+      await tenant.query('DELETE FROM device_sessions');
+      await tenant.query('COMMIT');
+    }
+  } catch (error) {
+    await tenant?.query('ROLLBACK').catch(() => {});
+    failed += 1;
+    process.exitCode = 1;
+    console.error('E2E tenant cleanup failed:', error?.message || error);
+  }
+  try {
+    if (platformSettingsSaved) {
+      await db.query('UPDATE public.platform_settings AS current SET allow_public_registration = saved.allow_public_registration, require_invite_code = saved.require_invite_code, registration_invite_code = saved.registration_invite_code FROM e2e_saved_platform_settings AS saved WHERE current.id = 1');
+    }
+    await db.query("DELETE FROM public.login_attempts WHERE key LIKE 'invite-ip:%'");
+    await db.query("DELETE FROM public.rate_limits WHERE key LIKE 'auth:%'");
+  } catch (error) {
+    failed += 1;
+    process.exitCode = 1;
+    console.error('E2E platform cleanup failed:', error?.message || error);
+  }
   await tenant?.end().catch(() => {});
   await db.end().catch(() => {});
   console.log(`E2E summary: ${passed}/${passed + failed} passed, ${failed} failed`);

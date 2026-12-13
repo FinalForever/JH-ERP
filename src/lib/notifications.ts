@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { getPrismaForSchema, publicPrisma } from '@/lib/prisma';
-import { resolveSmtpSender, sendSmtpNotification, smtpTlsModeMismatch } from '@/lib/notification-mail';
+import { resolvePublicSmtpAddresses, resolveSmtpSender, sendSmtpNotification, smtpTlsModeMismatch, type SmtpDnsResolver } from '@/lib/notification-mail';
 
 export const NOTIFICATION_EVENT_DEFAULTS = {
   login_success: { enabled: true, severity: 'medium', template: '登录成功\n账号：{{username}}（{{name}}）\nIP：{{ip}}\n地点：{{location}}\n时间：{{time}}\n登录方式：{{loginMethod}}\n设备：{{device}}' },
@@ -96,7 +96,7 @@ export function parseEmailTestConfig(current: StoredNotificationConfig, body: un
   if (!patch.ok) return patch;
   const config = { ...current, ...patch.data };
   if (!config.notificationSmtpHost) return { ok: false, error: '请填写 SMTP 主机名' };
-  if (!validateMailPort(config.notificationSmtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
+  if (!validateMailPort(config.notificationSmtpPort)) return { ok: false, error: 'SMTP 端口仅允许 25、2525、465 或 587' };
   const tlsMismatch = smtpTlsModeMismatch(config.notificationSmtpPort, config.notificationSmtpSecure);
   if (tlsMismatch) return { ok: false, error: tlsMismatch };
   if (!resolveSmtpSender(config)) return { ok: false, error: '用户名不是邮箱地址时，请填写发件人' };
@@ -187,7 +187,13 @@ function validateEmailAddress(value: string): boolean {
 }
 
 function validateMailPort(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
+  return typeof value === 'number' && Number.isInteger(value) && [25, 2525, 465, 587].includes(value);
+}
+
+/** Same fail-closed SMTP destination check is used before persisting and testing submitted settings. */
+export async function validateSmtpDns(host: string, resolver?: SmtpDnsResolver): Promise<string | null> {
+  try { await resolvePublicSmtpAddresses(host, resolver); return null; }
+  catch (error) { return error instanceof Error ? error.message : 'SMTP 主机 DNS 安全校验失败'; }
 }
 
 export function parseNotificationConfigPatch(current: StoredNotificationConfig, body: unknown, scope: NotificationScope = 'tenant'):
@@ -265,7 +271,7 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
   const currentSmtpPort = current.notificationSmtpPort || 587;
   let smtpPort = currentSmtpPort;
   if (input.smtpPort !== undefined) {
-    if (!validateMailPort(input.smtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
+    if (!validateMailPort(input.smtpPort)) return { ok: false, error: 'SMTP 端口仅允许 25、2525、465 或 587' };
     smtpPort = input.smtpPort;
     data.notificationSmtpPort = smtpPort;
   }
@@ -319,7 +325,7 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
   if (emailEnabled && emailConfigChanged) {
     if (!smtpHost || !emailTo) return { ok: false, error: '启用邮件通知前请配置 SMTP 主机和收件地址' };
     if (!resolveSmtpSender({ notificationEmailFrom: emailFrom, notificationSmtpUsername: smtpUsername })) return { ok: false, error: '用户名不是邮箱地址时，请填写发件人' };
-    if (!validateMailPort(smtpPort)) return { ok: false, error: 'SMTP 端口必须为 1–65535 的整数' };
+    if (!validateMailPort(smtpPort)) return { ok: false, error: 'SMTP 端口仅允许 25、2525、465 或 587' };
     const tlsMismatch = smtpTlsModeMismatch(smtpPort, smtpSecure);
     if (tlsMismatch) return { ok: false, error: tlsMismatch };
     if (Boolean(smtpUsername) !== Boolean(smtpPassword)) return { ok: false, error: 'SMTP 用户名与密码必须同时配置；无认证服务器请将两者留空' };

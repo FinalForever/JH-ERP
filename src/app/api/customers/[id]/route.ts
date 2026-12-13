@@ -6,9 +6,10 @@ import { serializeForRole } from '@/lib/security';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
-import { customerSoftDeleteBlockReason, validateCustomerPatchBody } from '@/lib/customer-patch';
+import { buildCustomerSensitiveTextPatch, customerSoftDeleteBlockReason, validateCustomerCreditLimitPatch, validateCustomerPatchBody } from '@/lib/customer-patch';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { readJsonBody } from '@/lib/request-json';
+import { isNonNegativeDecimal, isDecimalInRange } from '@/lib/decimal-validation';
 
 export async function GET(
   _req: NextRequest,
@@ -80,6 +81,10 @@ export async function PATCH(
     if (!validation.ok) return NextResponse.json({ error: validation.error }, { status: 400 });
 
     if (body.upsertPrice && body.productId) {
+      const customPrice = body.customPrice ?? 0;
+      const lastDiscount = body.lastDiscount ?? 100;
+      if (!isNonNegativeDecimal(customPrice, 12, 2)) return NextResponse.json({ error: '客户专属价必须为非负且符合金额精度范围（最多两位小数）' }, { status: 400 });
+      if (!isDecimalInRange(lastDiscount, 0, 100, 5, 2)) return NextResponse.json({ error: '折扣必须在 0 到 100 之间且最多两位小数' }, { status: 400 });
       // v1.37：可按规格设置专属价（variantId 为空表示单规格商品）
       const variantKey = body.variantId ? String(body.variantId) : '';
       const cp = await prisma.customerPrice.upsert({
@@ -102,19 +107,26 @@ export async function PATCH(
     const existing = await prisma.customer.findUnique({ where: { id } });
     if (!existing) return NextResponse.json({ error: '客户不存在' }, { status: 404 });
 
+    const creditLimitValidation = validateCustomerCreditLimitPatch(
+      body.creditLimit,
+      existing.creditLimit,
+      hasPermission(auth.user, 'sensitive.customerDebt')
+    );
+    if (!creditLimitValidation.ok) {
+      return NextResponse.json({ error: creditLimitValidation.error }, { status: creditLimitValidation.status });
+    }
+
     const data: Record<string, unknown> = {};
     if (typeof body.name === 'string' && body.name.trim()) {
       data.name = body.name.trim();
       data.pinyin = toPinyinInitials(body.name.trim());
     }
-    if (body.phone !== undefined) data.phone = body.phone ? String(body.phone).trim() : null;
-    if (body.contact !== undefined) data.contact = body.contact ? String(body.contact).trim() : null;
-    if (body.address !== undefined) data.address = body.address ? String(body.address).trim() : null;
-    if (typeof body.creditLimit === 'number' && Number.isFinite(body.creditLimit)) {
-      data.creditLimit = body.creditLimit;
-    }
+    Object.assign(data, buildCustomerSensitiveTextPatch(body, {
+      customerPhone: hasPermission(auth.user, 'sensitive.customerPhone'),
+      customerAddress: hasPermission(auth.user, 'sensitive.customerAddress'),
+    }));
+    if (creditLimitValidation.creditLimit !== undefined) data.creditLimit = creditLimitValidation.creditLimit;
     if (body.paymentTerms !== undefined) data.paymentTerms = body.paymentTerms ? String(body.paymentTerms).trim() : null;
-    if (body.remark !== undefined) data.remark = body.remark ? String(body.remark).trim() : null;
     // v2.1.25（N3）：isActive 是软删除标记。PATCH 改它等同于删除 / 恢复删除，必须与 DELETE 相同：
     // 需要 customers.delete 权限；删除时还要通过默认客户与欠款校验。停用 / 启用请用 isEnabled。
     let softDeleteChange: 'delete' | 'restore' | null = null;

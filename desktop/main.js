@@ -157,12 +157,27 @@ async function verifyDesktopAccountPassword(password) {
   let server;
   try { server = parseServerUrl(store.get('serverUrl')); }
   catch { return { ok: false, error: '服务器地址无效，无法验证密码' }; }
+  // Only attach this origin's authenticated session cookie to the configured,
+  // currently trusted server. Never forward cookies across origins.
+  if (!trustedOrigin || server.origin !== trustedOrigin) return { ok: false, error: '服务器地址已变化，请重新加载后重试' };
+  const unlockUrl = new URL('/api/auth/desktop-unlock', server);
+  if (unlockUrl.origin !== server.origin) return { ok: false, error: '服务器地址无效，无法验证密码' };
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
-    const response = await fetch(new URL('/api/auth/desktop-unlock', server), {
+    const session = mainWindow?.webContents?.session;
+    if (!session?.cookies?.get) return { ok: false, error: '无法读取当前登录会话，请重新登录后重试' };
+    const cookies = await session.cookies.get({ url: server.origin, name: 'erp_session' });
+    const sessionCookie = cookies.find((cookie) => cookie.name === 'erp_session' && typeof cookie.value === 'string' && cookie.value.length > 0);
+    if (!sessionCookie) return { ok: false, error: '当前登录会话已失效，请重新登录后重试' };
+    const response = await fetch(unlockUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-JH-Desktop-Client': 'windows-idle-lock' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-JH-Desktop-Client': 'windows-idle-lock',
+        Origin: server.origin,
+        Cookie: `erp_session=${sessionCookie.value}`,
+      },
       body: JSON.stringify({ account: config.account, username: config.username, password }),
       signal: controller.signal,
     });

@@ -184,6 +184,9 @@ export async function PATCH(req: NextRequest) {
           permissions: nextPerms,
         },
       });
+      const affectedUsers = accessChanged
+        ? await tx.user.findMany({ where: { customRoleId: saved.id }, select: { id: true } })
+        : [];
       // 同步更新已绑定该角色的用户角色标签与基础角色类型
       await tx.user.updateMany({
         where: { customRoleId: saved.id },
@@ -193,6 +196,12 @@ export async function PATCH(req: NextRequest) {
           ...(accessChanged ? { sessionVersion: { increment: 1 } } : {}),
         },
       });
+      if (affectedUsers.length > 0) {
+        await tx.deviceSession.updateMany({
+          where: { userId: { in: affectedUsers.map((user) => user.id) }, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
       await writeAuditLog({
         userId: auth.user.userId,
         username: auth.user.username,
@@ -227,28 +236,40 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: '缺少角色 ID' }, { status: 400 });
   }
 
-  const target = await prisma.roleDefinition.findUnique({ where: { id } });
-  if (!target) {
-    return NextResponse.json({ error: '角色不存在' }, { status: 404 });
-  }
-  if (target.isSystem) {
-    return NextResponse.json({ error: '系统内置角色不可删除，但可编辑权限' }, { status: 400 });
-  }
+  const deletion = await prisma.$transaction(async (tx) => {
+    // 锁定角色行，避免删除检查与并发分配 customRoleId 之间出现竞态。
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "roles" WHERE "id" = ${id} FOR UPDATE`;
+    if (locked.length === 0) return { state: 'missing' as const };
+    const target = await tx.roleDefinition.findUnique({ where: { id } });
+    if (!target) return { state: 'missing' as const };
+    if (target.isSystem) return { state: 'system' as const };
+    const boundUserCount = await tx.user.count({ where: { customRoleId: id } });
+    if (boundUserCount > 0) return { state: 'bound' as const, boundUserCount, roleName: target.name };
 
-  await prisma.roleDefinition.delete({ where: { id } });
-
-  await writeAuditLog({
-    userId: auth.user.userId,
-    username: auth.user.username,
-    action: 'PERMISSION_CHANGE',
-    entityType: 'RoleDefinition',
-    entityId: id,
-    ipAddress: getClientIp(req),
-    summary: `删除自定义角色「${target.name}」`,
+    await tx.roleDefinition.delete({ where: { id } });
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'PERMISSION_CHANGE',
+      entityType: 'RoleDefinition',
+      entityId: id,
+      ipAddress: getClientIp(req),
+      summary: `删除自定义角色「${target.name}」`,
+    }, tx);
+    return { state: 'deleted' as const, roleName: target.name };
   });
 
+  if (deletion.state === 'missing') return NextResponse.json({ error: '角色不存在' }, { status: 404 });
+  if (deletion.state === 'system') return NextResponse.json({ error: '系统内置角色不可删除，但可编辑权限' }, { status: 400 });
+  if (deletion.state === 'bound') {
+    return NextResponse.json({
+      error: `角色「${deletion.roleName}」仍绑定 ${deletion.boundUserCount} 个用户，请先迁移成员后再删除`,
+      boundUserCount: deletion.boundUserCount,
+    }, { status: 409 });
+  }
+
   void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
-    detail: `删除自定义角色「${target.name}」`, operator: auth.user.name,
+    detail: `删除自定义角色「${deletion.roleName}」`, operator: auth.user.name,
   });
   return NextResponse.json({ ok: true });
 }

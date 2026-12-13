@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { FundFlowType, OrderStatus, OrderType } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
-import { serializeForRole } from '@/lib/security';
+import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
+import { businessDateSchema } from '@/lib/input-bounds';
 
 function defaultMonthRange(): { from: string; to: string } {
   const now = new Date();
@@ -57,9 +58,11 @@ export async function GET(req: NextRequest) {
   const sensitivePermissionError = requirePermission(auth.user, kind === 'SUPPLIER' ? 'sensitive.supplierDebt' : 'sensitive.customerDebt');
   if (sensitivePermissionError) return sensitivePermissionError;
   const partyId = sp.get('partyId') || '';
+  const canSearchPartyPhone = hasPermission(auth.user, 'sensitive.customerPhone');
   const def = defaultMonthRange();
   const dateFrom = sp.get('dateFrom') || def.from;
   const dateTo = sp.get('dateTo') || def.to;
+  if (!businessDateSchema.safeParse(dateFrom).success || !businessDateSchema.safeParse(dateTo).success) return NextResponse.json({ error: '日期无效' }, { status: 400 });
   const q = (sp.get('q') || '').trim().toLowerCase();
   const category = (sp.get('category') || '').trim();
   const hideZero = sp.get('hideZero') !== 'false';
@@ -84,7 +87,7 @@ export async function GET(req: NextRequest) {
       const filteredCustomers = customers.filter((c) => {
         if (category && category !== '全部' && (c.category || '未分类') !== category) return false;
         if (q) {
-          const hay = `${c.name} ${c.pinyin || ''} ${c.phone || ''}`.toLowerCase();
+          const hay = `${c.name} ${c.pinyin || ''} ${canSearchPartyPhone ? c.phone || '' : ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -224,7 +227,8 @@ export async function GET(req: NextRequest) {
             dateFrom,
             dateTo,
           },
-          auth.user.role
+          auth.user.role,
+          auth.user.permissions
         )
       );
     }
@@ -446,7 +450,8 @@ export async function GET(req: NextRequest) {
             remark: u.remark || '',
           })),
         },
-        auth.user.role
+        auth.user.role,
+        auth.user.permissions
       )
     );
   } else {
@@ -462,7 +467,7 @@ export async function GET(req: NextRequest) {
       const filteredSuppliers = suppliers.filter((s) => {
         if (category && category !== '全部' && (s.category || '未分类') !== category) return false;
         if (q) {
-          const hay = `${s.name} ${s.pinyin || ''} ${s.phone || ''}`.toLowerCase();
+          const hay = `${s.name} ${s.pinyin || ''} ${canSearchPartyPhone ? s.phone || '' : ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -711,7 +716,9 @@ export async function GET(req: NextRequest) {
             remark: u.remark || '',
           })),
         },
-        auth.user.role
+        auth.user.role,
+        auth.user.permissions,
+        PURCHASE_SERIALIZATION_OPTIONS
       )
     );
   }

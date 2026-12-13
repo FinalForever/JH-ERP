@@ -18,6 +18,8 @@ import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { readJsonBody } from '@/lib/request-json';
+import { isNonNegativeDecimal, isDecimalValue } from '@/lib/decimal-validation';
+import { isValidImageUploadReference } from '@/lib/upload-reference.mjs';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -150,9 +152,9 @@ const createProductSchema = z.object({
         unit: z.string().min(1),
         rate: z.number().positive(),
         barcode: z.string().optional(),
-        purchasePrice: z.number().min(0).optional(),
-        retailPrice: z.number().min(0).optional(),
-        wholesalePrice: z.number().min(0).optional(),
+        purchasePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '辅助单位进货价须符合 Decimal(12,2) 精度').optional(),
+        retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '辅助单位零售价须符合 Decimal(12,2) 精度').optional(),
+        wholesalePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '辅助单位批发价须符合 Decimal(12,2) 精度').optional(),
       })
     )
     .max(MAX_AUX_UNITS, `辅助单位最多 ${MAX_AUX_UNITS} 个`)
@@ -163,15 +165,15 @@ const createProductSchema = z.object({
   spec: z.string().trim().max(120).optional().nullable(),
   specLabel: z.string().trim().max(40).optional().nullable(),
   hasMultiSpec: z.boolean().default(false),
-  images: z.array(z.string()).max(5, '商品图片最多 5 张').default([]),
-  purchasePrice: z.number().min(0).default(0),
-  retailPrice: z.number().min(0).default(0),
-  wholesalePrice: z.number().min(0).default(0),
-  customPrice: z.number().min(0).default(0),
+  images: z.array(z.string().refine(isValidImageUploadReference, '商品图片必须使用本站上传的 JPG、PNG 或 WebP 图片')).max(5, '商品图片最多 5 张').default([]),
+  purchasePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '进货价须非负且符合 Decimal(12,2) 精度').default(0),
+  retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '零售价须非负且符合 Decimal(12,2) 精度').default(0),
+  wholesalePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '批发价须非负且符合 Decimal(12,2) 精度').default(0),
+  customPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '专属价须非负且符合 Decimal(12,2) 精度').default(0),
   stockAlertEnabled: z.boolean().default(true),
-  minStock: z.number().min(0).default(10),
-  initialStock: z.number().default(0),
-  initialCost: z.number().min(0).default(0),
+  minStock: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '最低库存须非负且符合 Decimal(12,2) 精度').default(10),
+  initialStock: z.number().refine((v) => isDecimalValue(v, 12, 2), '期初库存须符合 Decimal(12,2) 精度范围').default(0),
+  initialCost: z.number().refine((v) => isNonNegativeDecimal(v, 14, 4), '期初成本须非负且符合 Decimal(14,4) 精度').default(0),
   variants: z
     .array(
       z.object({
@@ -180,21 +182,21 @@ const createProductSchema = z.object({
         skuCode: z.string().trim().max(64).optional().nullable(),
         taxCode: z.string().optional().nullable(),
         barcode: z.string().optional().nullable(),
-        image: z.string().optional().nullable(),
-        purchasePrice: z.number().min(0).default(0),
-        retailPrice: z.number().min(0).default(0),
-        wholesalePrice: z.number().min(0).default(0),
+        image: z.string().refine((value) => value === '' || isValidImageUploadReference(value), '规格图片必须使用本站上传的 JPG、PNG 或 WebP 图片').optional().nullable(),
+        purchasePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格进货价须符合 Decimal(12,2) 精度范围').default(0),
+        retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格零售价须符合 Decimal(12,2) 精度范围').default(0),
+        wholesalePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格批发价须符合 Decimal(12,2) 精度范围').default(0),
         subPrices: z.array(z.object({
           unit: z.string().min(1),
           rate: z.number().positive(),
           barcode: z.string().optional(),
-          purchasePrice: z.number().min(0).optional(),
-          retailPrice: z.number().min(0).optional(),
-          wholesalePrice: z.number().min(0).optional(),
+          purchasePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格辅助单位进货价须符合 Decimal(12,2) 精度').optional(),
+          retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格辅助单位零售价须符合 Decimal(12,2) 精度').optional(),
+          wholesalePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格辅助单位批发价须符合 Decimal(12,2) 精度').optional(),
         })).max(MAX_AUX_UNITS, `规格辅助单位最多 ${MAX_AUX_UNITS} 个`).optional().nullable(),
-        initialStock: z.number().default(0),
-        initialCost: z.number().min(0).default(0),
-        stockQty: z.number().default(0),
+        initialStock: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格期初库存须符合 Decimal(12,2) 精度范围').default(0),
+        initialCost: z.number().refine((v) => isNonNegativeDecimal(v, 14, 4), '规格期初成本须符合 Decimal(14,4) 精度范围').default(0),
+        stockQty: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格库存须符合 Decimal(12,2) 精度范围').default(0),
         isDisabled: z.boolean().default(false),
         sortOrder: z.number().int().default(0),
       })

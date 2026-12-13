@@ -4,6 +4,8 @@ import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
 import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
+import { getRestorableBackupSettingsPatch } from '@/lib/backup-restore';
+import { validateSettingsPatch } from '@/lib/settings-validation';
 import {
   backupMatchesCurrentTenant,
   MAX_FULL_BACKUP_BYTES,
@@ -27,6 +29,7 @@ const DATE_FIELDS: Record<string, string[]> = {
   suppliers: ['createdAt', 'updatedAt'],
   salesOrders: ['orderDate', 'createdAt', 'updatedAt', 'voidedAt'],
   purchaseOrders: ['orderDate', 'createdAt', 'updatedAt', 'voidedAt'],
+  purchaseReturns: ['orderDate', 'createdAt', 'voidedAt'],
   inventoryLogs: ['createdAt'],
   stocktakeOrders: ['orderDate', 'createdAt'],
   fundFlows: ['bizDate', 'voidedAt', 'createdAt', 'updatedAt'],
@@ -44,11 +47,12 @@ const JSON_FIELDS: Record<string, string[]> = {
 function prepareRows(
   collection: string,
   rows: BackupRow[],
-  options: { omitItems?: boolean; preserveOrgIdentity?: { orgAccount: string; orgEmail: string } } = {},
+  options: { omitItems?: boolean; omitAllocations?: boolean; preserveOrgIdentity?: { orgAccount: string; orgEmail: string } } = {},
 ): BackupRow[] {
   return rows.map((source) => {
     const row: BackupRow = { ...source };
     if (options.omitItems) delete row.items;
+    if (options.omitAllocations) delete row.allocations;
     if (collection === 'systemSettings' && options.preserveOrgIdentity) {
       row.orgAccount = options.preserveOrgIdentity.orgAccount;
       row.orgEmail = options.preserveOrgIdentity.orgEmail;
@@ -140,6 +144,9 @@ export async function POST(req: NextRequest) {
       // 先删子表，再删主表；员工、角色、登录设置与审计历史不会被备份导入覆盖。
       await tx.paymentAllocation.deleteMany();
       await tx.fundFlow.deleteMany();
+      await tx.purchaseReturnDebtAllocation.deleteMany();
+      await tx.purchaseReturnItem.deleteMany();
+      await tx.purchaseReturn.deleteMany();
       await tx.salesOrderItem.deleteMany();
       await tx.salesOrder.deleteMany();
       await tx.purchaseOrderItem.deleteMany();
@@ -164,11 +171,14 @@ export async function POST(req: NextRequest) {
             orgAccount: String(backupSetting.orgAccount || ''),
             orgEmail: String(backupSetting.orgEmail || ''),
           };
-      const preparedSetting = prepareRows('systemSettings', [backupSetting], {
-        preserveOrgIdentity: restoredOrgIdentity,
-      })[0];
-      const settingFields = { ...preparedSetting };
-      delete settingFields.id;
+      const settingsValidation = validateSettingsPatch(getRestorableBackupSettingsPatch(backupSetting));
+      if (!settingsValidation.success) throw new Error('BACKUP_SETTINGS_INVALID');
+      const settingFields: Record<string, unknown> = {
+        ...settingsValidation.data,
+        orgAccount: restoredOrgIdentity.orgAccount,
+        orgEmail: restoredOrgIdentity.orgEmail,
+      };
+      if (settingFields.productFieldConfig === null) settingFields.productFieldConfig = Prisma.DbNull;
       await tx.systemSetting.upsert({
         where: { id: 1 },
         create: { id: 1, ...settingFields } as Prisma.SystemSettingUncheckedCreateInput,
@@ -189,6 +199,9 @@ export async function POST(req: NextRequest) {
       await createManyBatched(tx.purchaseOrder, prepareRows('purchaseOrders', payload.data.purchaseOrders, { omitItems: true }));
       await createManyBatched(tx.salesOrderItem, prepareRows('salesOrderItems', payload.data.salesOrders.flatMap((row) => row.items as BackupRow[])));
       await createManyBatched(tx.purchaseOrderItem, prepareRows('purchaseOrderItems', payload.data.purchaseOrders.flatMap((row) => row.items as BackupRow[])));
+      await createManyBatched(tx.purchaseReturn, prepareRows('purchaseReturns', payload.data.purchaseReturns, { omitItems: true, omitAllocations: true }));
+      await createManyBatched(tx.purchaseReturnItem, prepareRows('purchaseReturnItems', payload.data.purchaseReturns.flatMap((row) => row.items as BackupRow[])));
+      await createManyBatched(tx.purchaseReturnDebtAllocation, prepareRows('purchaseReturnDebtAllocations', payload.data.purchaseReturns.flatMap((row) => row.allocations as BackupRow[])));
       await createManyBatched(tx.inventoryLog, prepareRows('inventoryLogs', payload.data.inventoryLogs));
       await createManyBatched(tx.stocktakeOrder, prepareRows('stocktakeOrders', payload.data.stocktakeOrders, { omitItems: true }));
       await createManyBatched(tx.stocktakeItem, prepareRows('stocktakeItems', payload.data.stocktakeOrders.flatMap((row) => row.items as BackupRow[])));
@@ -202,7 +215,7 @@ export async function POST(req: NextRequest) {
         action: 'DATA_RESTORE',
         entityType: 'SYSTEM',
         ipAddress: getClientIp(req),
-        summary: `管理员导入全量备份并替换当前账套业务数据（商品 ${importedCounts.products}、客户 ${importedCounts.customers}、销售单 ${importedCounts.salesOrders}、进货单 ${importedCounts.purchaseOrders}）`,
+        summary: `管理员导入全量备份并替换当前账套业务数据（商品 ${importedCounts.products}、客户 ${importedCounts.customers}、销售单 ${importedCounts.salesOrders}、进货单 ${importedCounts.purchaseOrders}、采购退货 ${importedCounts.purchaseReturns}）`,
       }, tx);
     }, { maxWait: 15_000, timeout: 300_000 });
   } catch (error) {

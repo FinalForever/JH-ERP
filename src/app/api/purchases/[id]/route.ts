@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
-import { serializeForRole } from '@/lib/security';
+import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { calcPaymentStatus, round2 } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
@@ -15,6 +15,7 @@ import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { decryptField } from '@/lib/crypto-field';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
 type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
@@ -208,7 +209,7 @@ export async function GET(
       };
     }),
   };
-  return NextResponse.json(serializeForRole({ order: syncedOrder }, auth.user.role, auth.user.permissions));
+  return NextResponse.json(serializeForRole({ order: syncedOrder }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
 }
 
 const updatePurchaseSchema = z.object({
@@ -348,7 +349,7 @@ export async function PUT(
           SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost
           FROM product_variants WHERE id = ${variantId} FOR UPDATE
         `;
-        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: rows[0].spec_name, stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
       }
       const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
       for (const [idx, row] of d.items.entries()) {
@@ -617,7 +618,7 @@ export async function PUT(
           error: '该进货单已被其他设备或人员修改，为防止覆盖对方修改已拦截本次保存',
           conflict: true,
           latestUpdatedAt: txResult.latestUpdatedAt,
-          latestOrder: serializeForRole(txResult.latestOrder, auth.user.role, auth.user.permissions),
+          latestOrder: serializeForRole(txResult.latestOrder, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS),
         },
         { status: 409 }
       );
@@ -626,7 +627,7 @@ export async function PUT(
     void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_updated', {
       docNo: txResult.order.orderNo, amount: txResult.order.payableAmount, operator: auth.user.name,
     });
-    return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));
+    return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   } catch (err) {
     return NextResponse.json({ error: safeErrorMessage(err, '修改进货单失败') }, { status: 400 });
   }
@@ -804,7 +805,7 @@ export async function PATCH(
     void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_voided', {
       docNo: voided.orderNo, operator: auth.user.name,
     });
-    return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));
+    return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   } catch (err) {
     return NextResponse.json({ error: safeErrorMessage(err, '作废进货单失败') }, { status: 400 });
   }

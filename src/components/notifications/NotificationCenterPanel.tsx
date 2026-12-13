@@ -48,7 +48,7 @@ const MAIL_PRESETS: { id: string; label: string; host: string; port: number; sec
 /** 与服务端 smtpTlsModeMismatch 规则一致，仅用于即时提示；最终以服务端校验为准。 */
 function tlsMismatch(port: number, secure: boolean): string {
   if (port === 465 && !secure) return '端口 465 的加密方式需选择「SSL/TLS」。';
-  if ((port === 587 || port === 25) && secure) return `端口 ${port} 的加密方式需选择「STARTTLS」，或把端口改为 465。`;
+  if ((port === 587 || port === 2525 || port === 25) && secure) return `端口 ${port} 的加密方式需选择「STARTTLS」，或把端口改为 465。`;
   return '';
 }
 
@@ -82,8 +82,8 @@ export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
 
   function setPort(port: number) {
     if (!config) return;
-    // 端口与加密方式联动：465 为隐式 SSL/TLS，587/25 为 STARTTLS；其他端口保持用户选择。
-    const secure = port === 465 ? true : port === 587 || port === 25 ? false : config.smtpSecure;
+    // 端口与加密方式联动：465 为隐式 SSL/TLS，25/2525/587 为 STARTTLS；其他端口保持用户选择。
+    const secure = port === 465 ? true : port === 587 || port === 2525 || port === 25 ? false : config.smtpSecure;
     setConfig({ ...config, smtpPort: port, smtpSecure: secure });
   }
   function applyPreset(id: string) {

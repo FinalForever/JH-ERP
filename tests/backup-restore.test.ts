@@ -7,9 +7,12 @@ import { AUDIT_CATEGORY_ACTIONS } from '../src/lib/audit-categories';
 import {
   BACKUP_DATA_COLLECTIONS,
   backupMatchesCurrentTenant,
+  getRestorableBackupSettingsPatch,
   isTotpValidIfEnabled,
+  projectSystemSettingsForBackup,
   validateFullBackupPayload,
 } from '../src/lib/backup-restore';
+import { DEFAULT_SALES_PRICE_HINT_FIELDS } from '../src/lib/sales-price-hint';
 
 const root = process.cwd();
 
@@ -32,6 +35,86 @@ test('全量备份校验接受当前 JSON 导出结构并检查全部集合与�
     assert.equal(result.payload.data.salesOrders[0].items instanceof Array, true);
     assert.deepEqual(Object.keys(result.payload.data).sort(), [...BACKUP_DATA_COLLECTIONS].sort());
   }
+});
+
+test('价格提示 nullable null 经备份投影归一化后可通过完整备份校验', () => {
+  const backup = validBackup();
+  const sourceSettings = { id: 1, orgAccount: 'tenant-a', salesPriceHintFields: null };
+  const projectedSettings = projectSystemSettingsForBackup(sourceSettings);
+  assert.deepEqual(projectedSettings.salesPriceHintFields, DEFAULT_SALES_PRICE_HINT_FIELDS);
+  backup.data.systemSettings = [projectedSettings];
+
+  const result = validateFullBackupPayload(backup);
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.deepEqual(result.payload.data.systemSettings[0].salesPriceHintFields, DEFAULT_SALES_PRICE_HINT_FIELDS);
+  }
+});
+
+test('旧版备份缺少 purchaseReturns 时按空集合兼容，新备份校验退货子记录', () => {
+  const legacy = validBackup();
+  delete legacy.data.purchaseReturns;
+  const result = validateFullBackupPayload(legacy);
+  assert.equal(result.ok, true);
+  if (result.ok) assert.deepEqual(result.payload.data.purchaseReturns, []);
+
+  const invalid = validBackup();
+  invalid.data.purchaseReturns = [{ id: 'return-1', items: [{ id: 'return-item-1' }], allocations: [{ id: 12 }] }];
+  assert.equal(validateFullBackupPayload(invalid).ok, false);
+});
+
+test('全量备份只保留白名单系统设置，剔除通知配置、凭据、设备上限和未知字段', () => {
+  const settings = {
+    id: 1, orgAccount: 'tenant-a', orgEmail: 'admin@example.test', shopName: 'Synthetic shop',
+    allowNegativeStock: true, notificationTelegramToken: 'synthetic-token',
+    notificationSmtpPassword: 'synthetic-password', notificationWebhookUrl: 'http://127.0.0.1/hook',
+    maxPcDevices: 99, maxMobileDevices: 99, passwordHash: 'must-not-be-restored',
+  };
+  const projected = projectSystemSettingsForBackup(settings);
+  assert.equal(projected.shopName, 'Synthetic shop');
+  assert.equal(projected.allowNegativeStock, true);
+  for (const protectedField of ['notificationTelegramToken', 'notificationSmtpPassword', 'notificationWebhookUrl', 'maxPcDevices', 'maxMobileDevices', 'passwordHash']) {
+    assert.equal(Object.hasOwn(projected, protectedField), false, protectedField);
+  }
+  assert.deepEqual(getRestorableBackupSettingsPatch(settings), { shopName: 'Synthetic shop', allowNegativeStock: true });
+
+  const tampered = validBackup();
+  tampered.data.systemSettings = [settings];
+  const result = validateFullBackupPayload(tampered);
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(Object.hasOwn(result.payload.data.systemSettings[0], 'notificationSmtpPassword'), false);
+    assert.equal(Object.hasOwn(result.payload.data.systemSettings[0], 'maxPcDevices'), false);
+  }
+});
+
+test('全量备份中的通用设置值必须通过设置字段验证', () => {
+  const invalid = validBackup();
+  invalid.data.systemSettings = [{ id: 1, orgAccount: 'tenant-a', allowNegativeStock: 'true' }];
+  const result = validateFullBackupPayload(invalid);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /设置项 allowNegativeStock 格式无效/);
+});
+
+test('全量备份恢复拒绝模板、商品和单据中的外部附件或图片 URL', () => {
+  const template = validBackup();
+  template.data.printTemplates = [{
+    id: 'template-1',
+    layoutJson: { elements: [{ id: 'image-1', type: 'image', x: 0, y: 0, w: 10, h: 10, imageUrl: 'https://example.com/logo.png' }] },
+  }];
+  assert.equal(validateFullBackupPayload(template).ok, false);
+
+  const product = validBackup();
+  product.data.products = [{ id: 'product-1', images: ['https://example.com/product.png'] }];
+  assert.equal(validateFullBackupPayload(product).ok, false);
+
+  const variant = validBackup();
+  variant.data.productVariants = [{ id: 'variant-1', image: 'https://example.com/variant.png' }];
+  assert.equal(validateFullBackupPayload(variant).ok, false);
+
+  const attachment = validBackup();
+  attachment.data.salesOrders = [{ id: 'sale-1', orderNo: 'S-1', items: [{ id: 'sale-item-1' }], attachments: ['https://example.com/file.pdf'] }];
+  assert.equal(validateFullBackupPayload(attachment).ok, false);
 });
 
 test('全量备份校验拒绝错误应用来源、缺失表、多个设置及损坏明细', () => {
@@ -104,12 +187,26 @@ test('恢复 API 在写入前校验系统初始化页面授权，并用事务删
   assert.doesNotMatch(route, /bcrypt\.compare|verifyPassword\(|form\.get\('(password|totpCode)'\)/);
   assert.match(route, /validateFullBackupPayload\(parsed\)/);
   assert.match(route, /backupMatchesCurrentTenant\(payload, currentSetting\)/);
+  assert.match(route, /validateSettingsPatch\(getRestorableBackupSettingsPatch\(backupSetting\)\)/);
   assert.match(route, /await prisma\.\$transaction\(async \(tx\)/);
   assert.ok(route.indexOf('await tx.paymentAllocation.deleteMany()') < route.indexOf('await createManyBatched(tx.printTemplate'));
+  assert.ok(route.indexOf('await tx.fundFlow.deleteMany()') < route.indexOf('await tx.purchaseReturnDebtAllocation.deleteMany()'));
+  assert.ok(route.indexOf('await tx.purchaseReturnDebtAllocation.deleteMany()') < route.indexOf('await tx.purchaseReturnItem.deleteMany()'));
+  assert.ok(route.indexOf('await tx.purchaseReturnItem.deleteMany()') < route.indexOf('await tx.purchaseReturn.deleteMany()'));
+  assert.ok(route.indexOf('await tx.purchaseReturn.deleteMany()') < route.indexOf('await tx.purchaseOrderItem.deleteMany()'));
+  assert.ok(route.indexOf('createManyBatched(tx.purchaseOrderItem') < route.indexOf('createManyBatched(tx.purchaseReturn,'));
+  assert.ok(route.indexOf('createManyBatched(tx.purchaseReturn,') < route.indexOf('createManyBatched(tx.purchaseReturnItem,'));
+  assert.ok(route.indexOf('createManyBatched(tx.purchaseReturnItem,') < route.indexOf('createManyBatched(tx.purchaseReturnDebtAllocation,'));
   assert.ok(route.indexOf('await tx.product.deleteMany()') < route.indexOf('await createManyBatched(tx.product'));
   assert.match(route, /action: 'DATA_RESTORE'/);
   assert.match(route, /\}, tx\)/);
   assert.match(route, /timeout: 300_000/);
+
+  const initRoute = readFileSync(join(root, 'src/app/api/settings/system-init/route.ts'), 'utf8');
+  assert.ok(initRoute.indexOf('await tx.fundFlow.deleteMany()') < initRoute.indexOf('await tx.purchaseReturnDebtAllocation.deleteMany()'));
+  assert.ok(initRoute.indexOf('await tx.purchaseReturnDebtAllocation.deleteMany()') < initRoute.indexOf('await tx.purchaseReturnItem.deleteMany()'));
+  assert.ok(initRoute.indexOf('await tx.purchaseReturnItem.deleteMany()') < initRoute.indexOf('await tx.purchaseReturn.deleteMany()'));
+  assert.ok(initRoute.indexOf('await tx.purchaseReturn.deleteMany()') < initRoute.indexOf('await tx.purchaseOrderItem.deleteMany()'));
 });
 
 test('系统初始化页面提供入口验证、JSON 恢复选择、风险勾选和二次确认，不会自动提交', () => {

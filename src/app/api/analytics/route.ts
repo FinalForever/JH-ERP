@@ -3,7 +3,8 @@ import { OrderStatus, OrderType, UserRole } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
+import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -13,6 +14,9 @@ export async function GET(req: NextRequest) {
   enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
+  const startParam = sp.get('startDate') || undefined;
+  const endParam = sp.get('endDate') || undefined;
+  for (const date of [startParam, endParam]) { if (date && !optionalBusinessDateSchema.safeParse(date).success) return NextResponse.json({ error: '日期无效' }, { status: 400 }); }
   const now = new Date();
   const shanghaiToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(now);
   const startDate = sp.get('startDate')
@@ -23,6 +27,7 @@ export async function GET(req: NextRequest) {
     : now;
 
   const isAdmin = auth.user.role === UserRole.ADMIN;
+  const canViewCustomerDebt = hasPermission(auth.user, 'customers.view') && hasPermission(auth.user, 'sensitive.customerDebt');
 
   // 注意：全库加密模式下 productName / customerName 均为随机 IV 密文，必须仅按 productId / customerId 分组后再反查解密名称
   const [salesAgg, returnsAgg, topProductsRaw, returnProductsRaw, topCustomersRaw, returnCustomersRaw, debtors] = await Promise.all([
@@ -83,12 +88,12 @@ export async function GET(req: NextRequest) {
       _sum: { receivableAmount: true, receivedAmount: true, unpaidAmount: true, grossProfit: true },
       _count: { id: true },
     }),
-    prisma.customer.findMany({
+    canViewCustomerDebt ? prisma.customer.findMany({
       where: { isActive: true, debtBalance: { gt: 0 } },
       orderBy: { debtBalance: 'desc' },
       take: 15,
       select: { id: true, name: true, phone: true, debtBalance: true, creditLimit: true },
-    }),
+    }) : Promise.resolve([]),
   ]);
 
   const allProductIds = [...new Set([...topProductsRaw.map((p) => p.productId), ...returnProductsRaw.map((p) => p.productId)])];

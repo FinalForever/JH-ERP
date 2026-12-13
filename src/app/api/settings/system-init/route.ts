@@ -89,6 +89,9 @@ export async function POST(req: NextRequest) {
     // 1. 严格按外键依赖顺序清空当前主账号 Schema 内的全部业务表
     await tx.paymentAllocation.deleteMany();
     await tx.fundFlow.deleteMany();
+    await tx.purchaseReturnDebtAllocation.deleteMany();
+    await tx.purchaseReturnItem.deleteMany();
+    await tx.purchaseReturn.deleteMany();
     await tx.salesOrderItem.deleteMany();
     await tx.salesOrder.deleteMany();
     await tx.purchaseOrderItem.deleteMany();

@@ -48,7 +48,8 @@ export async function GET(req: NextRequest) {
           pageSize,
           totalPages: Math.max(1, Math.ceil(total / pageSize)),
         },
-        auth.user.role
+        auth.user.role,
+        auth.user.permissions
       )
     );
   }

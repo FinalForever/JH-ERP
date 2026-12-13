@@ -8,7 +8,7 @@ import { getPlatformRuntimeAccessSettings } from '@/lib/platform-runtime-setting
 import { verifyProxySharedSecret } from '@/lib/proxy-shared-secret';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { isMutationOriginAllowed, mutationHostFromHeaders } from '@/lib/csrf';
-import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimiter, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
+import { API_RATE_LIMIT, AUTH_RATE_LIMIT, createMemoryRateLimitStores, getApiRateLimitKey, isAuthRateLimitedPath } from '@/lib/rate-limit-memory';
 import { MOBILE_APP_MIN_VERSION, MOBILE_CORS_HEADERS, MOBILE_CORS_METHODS, mobileAppUpgradeMessage, outdatedMobileClient, trustedMobileClient, trustedMobilePreflightClient } from '@/lib/mobile-client';
 
 const PUBLIC_PATHS = ['/login', '/api/auth/login', '/api/auth/device-recovery', '/api/tenants/register', '/api/superadmin/setup', '/api/internal/backup-alert', '/api/health', '/manifest.json', '/sw.js', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/fonts'];
@@ -16,16 +16,11 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MOBILE_MARKER = 'x-jh-trusted-mobile';
 
 // v2.1.23：进程内固定窗口限流（零数据库开销）。注意只在本进程内计数——多 worker / 多实例时额度按进程数放大：
-// - 普通 API 600 次/分钟（按会话，未登录按 IP）仍是进程内计数，只作粗粒度防洪；
+// - 普通 API 600 次/分钟（按账套用户，未登录按 IP）仍是进程内计数，只作粗粒度防洪；
 // - 认证接口 20 次/分钟在这里只做「快速拒绝」（本进程计数 ≤ 全局计数，安全），全局额度由路由里的
 //   enforceAuthRateLimit()（src/lib/rate-limit.ts，PostgreSQL 共享计数）执行。
-const memoryLimiter = createMemoryRateLimiter();
-
-function sessionBucket(request: NextRequest): string | null {
-  // 已登录请求按会话分桶（令牌签名段末 24 位足以区分会话，且不在内存中保存完整令牌）
-  const token = request.cookies.get('erp_session')?.value;
-  return token ? token.slice(-24) : null;
-}
+// 两类计数器各有独立 Map；普通 API 的高基数桶无法淘汰认证快速拒绝计数。
+const memoryLimiters = createMemoryRateLimitStores();
 const accessLogAt = new Map<string, number>();
 function logRejected(peer: string, reason: string) {
   const key = `${peer}|${reason}`;
@@ -69,6 +64,13 @@ export async function proxy(request: NextRequest) {
     }
     return response;
   };
+
+  if (request.method === 'TRACE') {
+    return withCsp(NextResponse.json(
+      { error: 'TRACE 方法不受支持' },
+      { status: 501, headers: { 'Cache-Control': 'no-store', Connection: 'close' } },
+    ));
+  }
 
   // v2.1.54：请求体上限前置检查。Next.js 会在路由读取正文前把请求体（最多 proxyClientMaxBodySize=210MB）缓冲进内存，
   // 因此必须在这里按路径上限拒绝：Content-Length 超限 → 413；有正文却不声明长度（分块传输）→ 411。
@@ -174,16 +176,14 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // 2. 速率限制：认证/注册/超管初始化接口每 IP 每分钟 20 次（此处为进程内快速拒绝，全局额度在路由里用数据库共享计数）；
-  //    普通 API 每会话（未登录按 IP）每分钟 600 次，进程内计数（多 worker 时按进程数放大，见 src/lib/rate-limit-memory.ts）
+  // 2. 认证接口快速拒绝按可信来源 IP；普通 API 的主体桶必须等 JWT 验签后再选择。
   if (pathname.startsWith('/api/')) {
-    const ip = access.clientIp;
-    const isAuthEndpoint = isAuthRateLimitedPath(pathname);
-    const bucket = sessionBucket(request);
-    const allowed = isAuthEndpoint
-      ? memoryLimiter.hit(`auth:${ip}`, AUTH_RATE_LIMIT.limit, AUTH_RATE_LIMIT.windowMs)
-      : memoryLimiter.hit(bucket ? `api:s:${bucket}` : `api:${ip}`, API_RATE_LIMIT.limit, API_RATE_LIMIT.windowMs);
-    if (!allowed) {
+    if (isAuthRateLimitedPath(pathname) && !memoryLimiters.auth.hit(`auth:${access.clientIp}`, AUTH_RATE_LIMIT.limit, AUTH_RATE_LIMIT.windowMs)) {
+      return withCsp(NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429, headers: { 'Cache-Control': 'no-store' } }));
+    }
+    // 公共 API（例如 health）不经过 JWT 验签，按可信 IP 限流。
+    if (!isAuthRateLimitedPath(pathname) && PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(p + '/')) &&
+        !memoryLimiters.api.hit(`api:${access.clientIp}`, API_RATE_LIMIT.limit, API_RATE_LIMIT.windowMs)) {
       return withCsp(NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429, headers: { 'Cache-Control': 'no-store' } }));
     }
   }
@@ -204,6 +204,7 @@ export async function proxy(request: NextRequest) {
   const token = request.cookies.get('erp_session')?.value || (mobileTrusted ? request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1] : undefined);
   if (!token) {
     if (pathname.startsWith('/api/')) {
+      if (!memoryLimiters.api.hit(`api:${access.clientIp}`, API_RATE_LIMIT.limit, API_RATE_LIMIT.windowMs)) return withCsp(NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429, headers: { 'Cache-Control': 'no-store' } }));
       return withCsp(NextResponse.json({ error: '未登录，请先进行身份验证' }, { status: 401, headers: { 'Cache-Control': 'no-store' } }));
     }
     const loginUrl = new URL('/login', request.url);
@@ -218,6 +219,10 @@ export async function proxy(request: NextRequest) {
     if (!isConfiguredJwtSecret(configured) && process.env.NODE_ENV === 'production') throw new Error('JWT_SECRET invalid');
     const secret = isConfiguredJwtSecret(configured) ? configured.trim() : DEVELOPMENT_JWT_SECRET;
     const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
+    if (pathname.startsWith('/api/')) {
+      const key = getApiRateLimitKey(payload, access.clientIp);
+      if (!memoryLimiters.api.hit(key, API_RATE_LIMIT.limit, API_RATE_LIMIT.windowMs)) return withCsp(NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429, headers: { 'Cache-Control': 'no-store' } }));
+    }
     const isSuperAdminApiRoute =
       pathname.startsWith('/api/superadmin/') ||
       pathname === '/api/tenants' ||
@@ -229,6 +234,7 @@ export async function proxy(request: NextRequest) {
     return res;
   } catch {
     if (pathname.startsWith('/api/')) {
+      if (!memoryLimiters.api.hit(`api:${access.clientIp}`, API_RATE_LIMIT.limit, API_RATE_LIMIT.windowMs)) return withCsp(NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429, headers: { 'Cache-Control': 'no-store' } }));
       return withCsp(NextResponse.json({ error: '登录会话已失效，请重新登录' }, { status: 401, headers: { 'Cache-Control': 'no-store' } }));
     }
     const loginUrl = new URL('/login', request.url);

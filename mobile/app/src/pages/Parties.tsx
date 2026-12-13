@@ -14,6 +14,19 @@ interface CustomerRow {
 }
 interface SupplierRow { id: string; name: string; phone?: string | null; contact?: string | null; address?: string | null; payableBalance?: number; remark?: string | null }
 
+export function buildCustomerEditorPayload(form: { name: string; phone: string; contact: string; address: string; creditLimit: number; debtBalance: number; paymentTerms: string; remark: string }, canEditDebt: boolean, isNew: boolean) {
+  const body: Record<string, unknown> = { name: form.name.trim(), phone: form.phone || null, contact: form.contact || null, address: form.address || null, paymentTerms: form.paymentTerms || null, remark: form.remark || null };
+  if (canEditDebt) body.creditLimit = form.creditLimit;
+  if (isNew && canEditDebt && form.debtBalance) body.debtBalance = form.debtBalance;
+  return body;
+}
+
+export function buildSupplierEditorPayload(form: { name: string; phone: string; contact: string; address: string; payableBalance: number; remark: string }, canEditDebt: boolean, isNew: boolean) {
+  const body: Record<string, unknown> = { name: form.name.trim(), phone: form.phone || null, contact: form.contact || null, address: form.address || null, remark: form.remark || null };
+  if (isNew && canEditDebt) body.payableBalance = form.payableBalance;
+  return body;
+}
+
 /** 客户价格类型标签：系统以默认零售/批发客户区分价格口径，其余显示账期。 */
 function customerTag(row: CustomerRow) {
   if (row.isEnabled === false) return <span className="tag gray" data-customer-disabled>已停用</span>;
@@ -25,14 +38,18 @@ function customerTag(row: CustomerRow) {
 
 export function CustomersPage() {
   const { api, navigate, hideAmounts, can } = useApp();
+  const canViewCustomerDebt = can('sensitive.customerDebt');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const [onlyDebtors, setOnlyDebtors] = useState(false);
   const [menuFor, setMenuFor] = useState<CustomerRow | null>(null);
+  useEffect(() => {
+    if (!canViewCustomerDebt) setOnlyDebtors(false);
+  }, [canViewCustomerDebt]);
   const list = usePagedList<CustomerRow>(async (page) => {
-    const data = await api.get<{ items: CustomerRow[]; total: number; totalPages: number; totalDebt?: number }>('/api/customers', { q, page, pageSize: 50, includeDisabled: '1', onlyDebtors: onlyDebtors ? '1' : undefined });
+    const data = await api.get<{ items: CustomerRow[]; total: number; totalPages: number; totalDebt?: number }>('/api/customers', { q, page, pageSize: 50, includeDisabled: '1', onlyDebtors: canViewCustomerDebt && onlyDebtors ? '1' : undefined });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.totalDebt };
-  }, [q, onlyDebtors]);
+  }, [q, onlyDebtors, canViewCustomerDebt]);
   const totalDebt = list.extra as number | undefined;
 
   return (
@@ -41,9 +58,9 @@ export function CustomersPage() {
       header={(
         <>
           <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder="客户名称 / 简拼 / 电话 / 联系人" />
-          <div className="row" style={{ marginTop: 8 }}>
+          {canViewCustomerDebt ? <div className="row" style={{ marginTop: 8 }}>
             <button type="button" className={`chip ${onlyDebtors ? 'active' : ''}`} onClick={() => setOnlyDebtors((v) => !v)}>只看欠款客户</button>
-          </div>
+          </div> : null}
           <div className="summary">
             <span>客户数量 <b>{list.total}</b></span><span className="sep" />
             <span>客户欠款 <b className="danger">{totalDebt === undefined ? '—' : <Amount value={totalDebt} hide={hideAmounts} />}</b></span>
@@ -141,7 +158,7 @@ export function CustomerDetailPage() {
 }
 
 export function CustomerEditorPage() {
-  const { api, route, navigate, toast, user } = useApp();
+  const { api, route, navigate, toast, can } = useApp();
   const id = route.params.id || null;
   const [form, setForm] = useState({ name: '', phone: '', contact: '', address: '', creditLimit: 0, debtBalance: 0, paymentTerms: '', remark: '' });
   const [loaded, setLoaded] = useState(!id);
@@ -160,14 +177,14 @@ export function CustomerEditorPage() {
   async function save() {
     if (!form.name.trim()) { toast('请输入客户名称'); return; }
     setSaving(true);
-    const body = { name: form.name.trim(), phone: form.phone || null, contact: form.contact || null, address: form.address || null, creditLimit: form.creditLimit, paymentTerms: form.paymentTerms || null, remark: form.remark || null };
+    const body = buildCustomerEditorPayload(form, can('sensitive.customerDebt'), !id);
     try {
       if (id) {
         await api.patch(`/api/customers/${id}`, body);
         toast('客户已保存');
         navigate(`/customers/${id}`, undefined, { replace: true });
       } else {
-        const data = await api.post<{ customer: { id: string } }>('/api/customers', { ...body, ...(form.debtBalance ? { debtBalance: form.debtBalance } : {}) });
+        const data = await api.post<{ customer: { id: string } }>('/api/customers', body);
         toast('客户已新增');
         navigate(`/customers/${data.customer.id}`, undefined, { replace: true });
       }
@@ -199,8 +216,8 @@ export function CustomerEditorPage() {
         <Field label="地址"><input value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="选填" /></Field>
       </div>
       <div className="form">
-        <Field label="信用额度"><PriceInput value={form.creditLimit} onChange={(v) => set({ creditLimit: v })} /></Field>
-        {!id && user?.role === 'ADMIN' ? <Field label="期初欠款"><PriceInput value={form.debtBalance} onChange={(v) => set({ debtBalance: v })} /></Field> : null}
+        {can('sensitive.customerDebt') ? <Field label="信用额度"><PriceInput value={form.creditLimit} onChange={(v) => set({ creditLimit: v })} /></Field> : null}
+        {!id && can('sensitive.customerDebt') ? <Field label="期初欠款"><PriceInput value={form.debtBalance} onChange={(v) => set({ debtBalance: v })} /></Field> : null}
         <Field label="账期"><input value={form.paymentTerms} onChange={(e) => set({ paymentTerms: e.target.value })} placeholder="如 月结" /></Field>
         <Field label="备注"><input value={form.remark} onChange={(e) => set({ remark: e.target.value })} placeholder="选填" /></Field>
       </div>
@@ -279,10 +296,11 @@ export function SupplierEditorPage() {
   async function save() {
     if (!form.name.trim()) { toast('请输入供应商名称'); return; }
     setSaving(true);
-    const body = { name: form.name.trim(), phone: form.phone || null, contact: form.contact || null, address: form.address || null, remark: form.remark || null };
+    const canEditDebt = can('sensitive.supplierDebt');
+    const body = buildSupplierEditorPayload(form, canEditDebt, !id);
     try {
       if (id) await api.patch('/api/suppliers', { id, ...body });
-      else await api.post('/api/suppliers', { ...body, payableBalance: form.payableBalance });
+      else await api.post('/api/suppliers', body);
       toast('供应商已保存');
       navigate('/suppliers', undefined, { replace: true });
     } catch (err) {
@@ -302,8 +320,8 @@ export function SupplierEditorPage() {
         <Field label="联系人"><input value={form.contact} readOnly={readOnly} onChange={(e) => set({ contact: e.target.value })} placeholder="选填" /></Field>
         <Field label="电话"><input value={form.phone} readOnly={readOnly} onChange={(e) => set({ phone: e.target.value })} placeholder="选填" inputMode="tel" /></Field>
         <Field label="地址"><input value={form.address} readOnly={readOnly} onChange={(e) => set({ address: e.target.value })} placeholder="选填" /></Field>
-        {id ? <Field label="应付欠款"><span className="value danger num">¥{form.payableBalance.toFixed(2)}</span></Field>
-          : <Field label="期初应付"><PriceInput value={form.payableBalance} onChange={(v) => set({ payableBalance: v })} /></Field>}
+        {can('sensitive.supplierDebt') ? (id ? <Field label="应付欠款"><span className="value danger num">¥{form.payableBalance.toFixed(2)}</span></Field>
+          : <Field label="期初应付"><PriceInput value={form.payableBalance} onChange={(v) => set({ payableBalance: v })} /></Field>) : null}
         <Field label="备注"><input value={form.remark} readOnly={readOnly} onChange={(e) => set({ remark: e.target.value })} placeholder="选填" /></Field>
       </div>
       {id ? (

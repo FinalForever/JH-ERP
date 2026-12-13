@@ -766,6 +766,7 @@ export function FinanceView({
         {section === 'customer-recon' && (
           <ReconciliationView
             kind="CUSTOMER"
+            currentUser={currentUser}
             settings={settings}
             onQuickSettle={() => {
               setSection('receipts');
@@ -777,6 +778,7 @@ export function FinanceView({
         {section === 'supplier-recon' && (
           <ReconciliationView
             kind="SUPPLIER"
+            currentUser={currentUser}
             settings={settings}
             onQuickSettle={() => {
               setSection('payments');

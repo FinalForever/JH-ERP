@@ -423,9 +423,51 @@ export async function POST(req: NextRequest) {
 
     const buildSubUnits = (x: { subUnit: string | null; subRate: number; subBarcode: string | null; purchasePriceSub: number; wholesalePriceSub: number; retailPriceSub: number; subUnit2: string | null; subRate2: number; subBarcode2: string | null; purchasePriceSub2: number; wholesalePriceSub2: number; retailPriceSub2: number }) => {
       const list: Array<{ unit: string; rate: number; barcode?: string; purchasePrice?: number; wholesalePrice?: number; retailPrice?: number }> = [];
-      if (x.subUnit && x.subRate > 0) list.push({ unit: x.subUnit, rate: x.subRate, barcode: x.subBarcode || undefined, purchasePrice: isAdmin ? x.purchasePriceSub || undefined : undefined, wholesalePrice: x.wholesalePriceSub || undefined, retailPrice: x.retailPriceSub || undefined });
-      if (x.subUnit2 && x.subRate2 > 0) list.push({ unit: x.subUnit2, rate: x.subRate2, barcode: x.subBarcode2 || undefined, purchasePrice: isAdmin ? x.purchasePriceSub2 || undefined : undefined, wholesalePrice: x.wholesalePriceSub2 || undefined, retailPrice: x.retailPriceSub2 || undefined });
+      if (x.subUnit && x.subRate > 0) list.push({ unit: x.subUnit, rate: x.subRate, barcode: x.subBarcode || undefined, purchasePrice: isAdmin ? x.purchasePriceSub : undefined, wholesalePrice: x.wholesalePriceSub || undefined, retailPrice: x.retailPriceSub || undefined });
+      if (x.subUnit2 && x.subRate2 > 0) list.push({ unit: x.subUnit2, rate: x.subRate2, barcode: x.subBarcode2 || undefined, purchasePrice: isAdmin ? x.purchasePriceSub2 : undefined, wholesalePrice: x.wholesalePriceSub2 || undefined, retailPrice: x.retailPriceSub2 || undefined });
       return list;
+    };
+
+    const mergeSubUnitPurchasePrices = <T extends { unit?: unknown; purchasePrice?: unknown }>(incoming: T[], existing: unknown, providedUnits: Set<string>, admin: boolean): T[] => {
+      const oldList = Array.isArray(existing) ? existing as Array<{ unit?: unknown; purchasePrice?: unknown; index?: unknown }> : [];
+      return incoming.map((unit) => {
+        const name = String(unit.unit ?? '').trim();
+        const old = oldList.find((item) => String(item.unit ?? '').trim() === name);
+        const explicitlyProvided = admin && providedUnits.has(name);
+        const purchasePrice = explicitlyProvided
+          ? unit.purchasePrice
+          : old?.purchasePrice;
+        return purchasePrice === undefined ? unit : { ...unit, purchasePrice };
+      });
+    };
+
+    type SubUnitPriceValues = {
+      purchasePriceSub: number;
+      wholesalePriceSub: number;
+      retailPriceSub: number;
+      purchasePriceSub2: number;
+      wholesalePriceSub2: number;
+      retailPriceSub2: number;
+    };
+    const mergeSubUnitPricesByIndex = (existing: unknown, values: SubUnitPriceValues, providedFields: Set<string>, admin: boolean): unknown[] => {
+      const oldList: unknown[] = Array.isArray(existing) ? existing : [];
+      const fieldPrefixes = [
+        ['purchasePrice', 'purchasePriceSub'],
+        ['wholesalePrice', 'wholesalePriceSub'],
+        ['retailPrice', 'retailPriceSub'],
+      ] as const;
+      return oldList.map((item, index) => {
+        if (index > 1 || !item || typeof item !== 'object' || Array.isArray(item)) return item;
+        const next = { ...(item as Record<string, unknown>) };
+        const suffix = index === 0 ? '' : '2';
+        for (const [field, prefix] of fieldPrefixes) {
+          const key = `${prefix}${suffix}`;
+          if (providedFields.has(key) && (field !== 'purchasePrice' || admin)) {
+            next[field] = values[key as keyof SubUnitPriceValues];
+          }
+        }
+        return next;
+      });
     };
 
     for (let r = dataStartRow; r <= ws.rowCount; r++) {
@@ -552,13 +594,19 @@ export async function POST(req: NextRequest) {
 
       if (existingId) {
         if (duplicateMode === 'update' && existingId !== 'PENDING') {
+          const oldProduct = existingList.find((product) => product.id === existingId);
+          const incomingSubUnits = multiUnits || [];
+          const providedSubUnitPrices = new Set<string>();
+          if (hasValue(row, 'purchasePriceSub') && subUnit) providedSubUnitPrices.add(subUnit);
+          if (hasValue(row, 'purchasePriceSub2') && subUnit2) providedSubUnitPrices.add(subUnit2);
+          const preservedMultiUnits = mergeSubUnitPurchasePrices(incomingSubUnits, oldProduct?.multiUnits, providedSubUnitPrices, isAdmin);
           const upd: Prisma.ProductUpdateInput = {
             taxCode: taxCode ?? undefined,
             barcode: rawBarcode ?? undefined,
             ...(hasValue(row, 'skuCode') ? { skuCode } : {}),
             ...(hasValue(row, 'spec') ? { spec } : {}),
             ...(hasValue(row, 'unit') ? { primaryUnit } : {}),
-            ...(hasValue(row, 'subUnit') || hasValue(row, 'unitRate') || hasValue(row, 'subUnit2') || hasValue(row, 'unitRate2') ? { multiUnits: multiUnits ? (multiUnits as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
+            ...(hasValue(row, 'subUnit') || hasValue(row, 'unitRate') || hasValue(row, 'subUnit2') || hasValue(row, 'unitRate2') ? { multiUnits: preservedMultiUnits.length ? (preservedMultiUnits as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
             ...(hasValue(row, 'defaultSalesUnit') ? { defaultSalesUnit: defaultSalesUnit ?? primaryUnit } : {}),
             ...(hasValue(row, 'defaultPurchaseUnit') ? { defaultPurchaseUnit: defaultPurchaseUnit ?? primaryUnit } : {}),
             ...(minStock !== null ? { minStock, stockAlertEnabled: true } : {}),
@@ -795,6 +843,18 @@ export async function POST(req: NextRequest) {
               const old = oldVariants.find((candidate) => productIdentityKey({ name: prodName, spec: candidate.specName, skuCode: candidate.skuCode, brand: first.brand }) === wantedKey);
               if (old) {
                 const row = rows.find((candidate) => candidate.specName === v.specName && candidate.skuCode === v.skuCode) || first;
+                const rowCells = ws.getRow(row.rowNo);
+                const subUnitMappingProvided = ['subUnit', 'unitRate', 'subUnit2', 'unitRate2'].some((key) => hasValue(rowCells, key));
+                const subUnitPriceKeys = ['purchasePriceSub', 'wholesalePriceSub', 'retailPriceSub', 'purchasePriceSub2', 'wholesalePriceSub2', 'retailPriceSub2'];
+                const providedSubUnitPriceFields = new Set(subUnitPriceKeys.filter((key) => hasValue(rowCells, key)));
+                const providedSubUnitPrices = new Set<string>();
+                if (providedSubUnitPriceFields.has('purchasePriceSub') && row.subUnit) providedSubUnitPrices.add(row.subUnit);
+                if (providedSubUnitPriceFields.has('purchasePriceSub2') && row.subUnit2) providedSubUnitPrices.add(row.subUnit2);
+                const incomingSubPrices = buildSubUnits(row);
+                const preservedSubPrices = subUnitMappingProvided
+                  ? mergeSubUnitPurchasePrices(incomingSubPrices, old.subPrices, providedSubUnitPrices, isAdmin)
+                  : mergeSubUnitPricesByIndex(old.subPrices, row, providedSubUnitPriceFields, isAdmin);
+                const shouldUpdateSubPrices = subUnitMappingProvided || (providedSubUnitPriceFields.size > 0 && Array.isArray(old.subPrices) && old.subPrices.length > 0);
                 const patch = {
                   ...(hasValue(ws.getRow(row.rowNo), 'skuCode') ? { skuCode: v.skuCode } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'taxCode') || hasValue(ws.getRow(row.rowNo), 'legacyCode') ? { taxCode: v.taxCode } : {}),
@@ -804,7 +864,7 @@ export async function POST(req: NextRequest) {
                   ...(hasValue(ws.getRow(row.rowNo), 'retailPrice') ? { retailPrice: v.retailPrice } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'stockQty') ? { stockQty: v.stockQty } : {}),
                   ...(isAdmin && hasValue(ws.getRow(row.rowNo), 'costPrice') ? { initialCost: row.costPrice } : {}),
-                  ...(hasValue(ws.getRow(row.rowNo), 'subUnit') || hasValue(ws.getRow(row.rowNo), 'unitRate') || hasValue(ws.getRow(row.rowNo), 'subUnit2') || hasValue(ws.getRow(row.rowNo), 'unitRate2') || hasValue(ws.getRow(row.rowNo), 'purchasePriceSub') || hasValue(ws.getRow(row.rowNo), 'wholesalePriceSub') || hasValue(ws.getRow(row.rowNo), 'retailPriceSub') ? { subPrices: v.subPrices } : {}),
+                  ...(shouldUpdateSubPrices ? { subPrices: preservedSubPrices.length ? (preservedSubPrices as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
                 };
                 const savedVariant = await tx.productVariant.update({ where: { id: old.id }, data: patch, select: { stockQty: true } });
                 const beforeQty = Number(old.stockQty);

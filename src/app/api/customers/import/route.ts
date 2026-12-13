@@ -17,6 +17,41 @@ import { generateDocNo } from '@/lib/sequence';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 
+type ImportSensitivePermissions = { customerDebt: boolean; customerPhone: boolean; customerAddress: boolean };
+
+/** Shared row decisions ensure duplicate and existing-customer paths use the same import permissions. */
+function customerImportPermissionErrors(
+  rowNo: number,
+  openingDebt: number,
+  creditLimitProvided: boolean,
+  permissions: ImportSensitivePermissions,
+): string[] {
+  const errors: string[] = [];
+  if (openingDebt !== 0 && !permissions.customerDebt) errors.push(`第 ${rowNo} 行填写了期初欠款，但当前账号没有「客户欠款」权限`);
+  if (creditLimitProvided && !permissions.customerDebt) errors.push(`第 ${rowNo} 行填写了授信额度，但当前账号没有「客户欠款」权限`);
+  return errors;
+}
+
+function buildCustomerImportUpdatePatch(
+  values: Record<string, string>,
+  creditLimit: number,
+  creditLimitProvided: boolean,
+  permissions: ImportSensitivePermissions,
+): Record<string, string | number> {
+  const patch: Record<string, string | number> = {};
+  if (permissions.customerPhone) {
+    if (values.contact) patch.contact = values.contact;
+    if (values.phone) patch.phone = values.phone;
+  }
+  if (permissions.customerAddress) {
+    if (values.address) patch.address = values.address;
+    if (values.remark) patch.remark = values.remark;
+  }
+  if (values.paymentTerms) patch.paymentTerms = values.paymentTerms;
+  if (permissions.customerDebt && creditLimitProvided) patch.creditLimit = creditLimit;
+  return patch;
+}
+
 function cellText(val: ExcelJS.CellValue): string {
   if (val === null || val === undefined) return '';
   if (typeof val === 'object') {
@@ -165,7 +200,11 @@ export async function POST(req: NextRequest) {
     const byName = new Map<string, string>(existingList.map((c) => [normalizeUniqueName(c.name), c.id]));
 
     // v1.51：逐行校验（长度、数字格式），任何一行有错就整份拒绝并列出行号，避免「部分写入 + 静默清零」
-    const canSetOpeningDebt = auth.user.role === 'ADMIN' || auth.user.permissions?.['sensitive.customerDebt'] === true;
+    const importPermissions: ImportSensitivePermissions = {
+      customerDebt: auth.user.role === 'ADMIN' || auth.user.permissions?.['sensitive.customerDebt'] === true,
+      customerPhone: auth.user.role === 'ADMIN' || auth.user.permissions?.['sensitive.customerPhone'] === true,
+      customerAddress: auth.user.role === 'ADMIN' || auth.user.permissions?.['sensitive.customerAddress'] === true,
+    };
     const rowErrors: string[] = [];
     const warnings: string[] = [];
     const LIMITS: Record<string, [string, number]> = { name: ['客户名称', 100], contact: ['联系人', 50], phone: ['联系电话', 32], address: ['详细地址', 200], paymentTerms: ['账期', 50], remark: ['备注', 500] };
@@ -215,18 +254,20 @@ export async function POST(req: NextRequest) {
         if (values[key].length > max) rowErrors.push(`第 ${r} 行「${label}」超过 ${max} 个字`);
       }
       if (values.phone && !/^[0-9+\-()（）\s转#,，/]{3,32}$/.test(values.phone)) rowErrors.push(`第 ${r} 行「联系电话」格式不对：${values.phone}`);
-      const creditLimit = colIdx.creditLimit ? strictNum(pick('creditLimit'), '授信额度', r, { min: 0, max: 99999999 }) : 0;
+      const creditLimitRaw = colIdx.creditLimit ? pick('creditLimit') : '';
+      const creditLimitProvided = Boolean(colIdx.creditLimit && creditLimitRaw);
+      const creditLimit = colIdx.creditLimit ? strictNum(creditLimitRaw, '授信额度', r, { min: 0, max: 99999999 }) : 0;
       const openingDebt = colIdx.debtBalance ? strictNum(pick('debtBalance'), '期初欠款', r, { max: 99999999 }) : 0;
+      rowErrors.push(...customerImportPermissionErrors(r, openingDebt, creditLimitProvided, importPermissions));
 
       const existingId = byName.get(nameKey);
       // 更新模式只改表格里填了值的列；空单元格或表格里没有的列保留原值（原先会被清空）
-      const patch: Prisma.CustomerUpdateInput = {};
-      if (values.contact) patch.contact = values.contact;
-      if (values.phone) patch.phone = values.phone;
-      if (values.address) patch.address = values.address;
-      if (values.paymentTerms) patch.paymentTerms = values.paymentTerms;
-      if (values.remark) patch.remark = values.remark;
-      if (colIdx.creditLimit && pick('creditLimit')) patch.creditLimit = creditLimit;
+      const patch = buildCustomerImportUpdatePatch(
+        values,
+        creditLimit,
+        creditLimitProvided,
+        importPermissions,
+      ) as Prisma.CustomerUpdateInput;
 
       if (existingId === 'PENDING') {
         const idx = pendingIdx.get(nameKey);
@@ -251,7 +292,6 @@ export async function POST(req: NextRequest) {
       }
 
       if (openingDebt !== 0) {
-        if (!canSetOpeningDebt) rowErrors.push(`第 ${r} 行填写了期初欠款，但当前账号没有「客户欠款」权限`);
         openingDebtByName.set(nameKey, openingDebt);
       }
       byName.set(nameKey, 'PENDING');

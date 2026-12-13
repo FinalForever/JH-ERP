@@ -1,8 +1,19 @@
-# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.64）
+# 嘉恒进销存（JH-ERP）— AI Agent 全量技术架构与逐文件交接指南（v2.1.75）
 
 > 本文件面向接手本项目的 AI Agent（Cursor / Claude Code / Windsurf / Gemini 等）及开发者，记录 **嘉恒进销存（JH-ERP）** 的技术参数、安全与加密机制、多主账号 Schema 隔离架构、历史踩坑红线及主要文件职责，可作为项目维护参考。
 
-> **当前版本概览（v2.1.64）**：服务端/Windows 为 `2.1.64`；Android/iOS App 独立版本为 `2.1.53`（本版无移动端功能变化，不发 App），仓库源码默认构建号为 Android `2015301`、iOS `1`；最低兼容 App `2.1.38`；不要把服务器版本号写成 App 版本。PostgreSQL 角色 schema 版本为 `8`。Next.js 固定为 `16.5.1`。v2.1.64 修复正式 TypeScript 检查在缺少生成的 Prisma Client 时失败的问题（检查脚本先生成 Client），并将 Windows 桌面端升级至 Electron `45.7.0` / electron-builder `26.18.0`，覆盖易受影响的传递依赖。v2.1.63 延续 backup UID/GID 默认 `1011:1011`，排除 Excel 授权元数据 sidecar，改进 Cron 变更与逾期补跑状态，并按远端故障周期去重通知；backup 启动时由 root 将备份/恢复所需角色 SQL 复制到 `/run/jh-erp-db` 私有目录，再降权运行。源码 ZIP 显式使用普通文件 `0644`、可执行文件和目录 `0755`。部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
+> **当前版本概览（v2.1.75）**：服务端/Windows 为 `2.1.75`；Android/iOS App 独立版本为 `2.1.53`（Android/iOS Build 2），最低兼容 App `2.1.38`。本版为收付款单、资金流水、未结收付款、采购与销售单/行备注搜索增加 `sensitive.customerAddress` 门控，按权限隐藏销售 CSV/XLSX 及商品 XLSX 备注，并使商品、收付款、对账和销售 Web 导出入口按模块权限显隐；导出记录 API 原有权限、文件与所有权校验保持不变。数据库角色 schema 仍为 `8`，无新增环境变量要求；Next.js 固定为 `16.5.1`。逐项核验与验收结果见 `测试报告-v2.1.75.md`。部署以 INSTALL.md 为准，历代 INSTALL 原文在 CHANGELOG.md。
+> **v2.1.75 ARM64 隔离验收（2026-12-13）**：独立 `jh-erp-v2175-test` Compose 项目以 PostgreSQL 18.7 合成数据库和 Next.js 16.5.1 ARM64 生产镜像完成 **123/123** 真实 API E2E。app 仅绑定 `127.0.0.1:33175`，测试数据库仅映射 `127.0.0.1:35435`，仅测试栈设置 `HTTP_ACCESS_GUARD=off`，未启动备份服务；应用、provisioner 与数据库健康，`/api/health` 返回 200，认证后的 `/api/version` 为 `2.1.75`，数据库角色 schema 为 `8`。覆盖敏感备注权限下的销售/采购/财务搜索与导出，以及收付款列表、未结收付、资金流水、商品 Excel 备注和相邻权限回归。测试后删除本轮容器、网络、卷、专属镜像、远端目录、一次性凭据并关闭 SSH 隧道；VPS 原有 **16 个容器、8 个网络、14 个卷**测前/测后完全一致。未推送、未创建 Release、未部署生产，详见 `测试报告-v2.1.75.md`。
+> **v2.1.74 ARM64 隔离验收（2026-12-13）**：在独立 `jh-erp-v2174-test` Compose 栈、PostgreSQL 18.7 合成数据库和 Next.js 16.5.1 ARM64 生产镜像上完成 **87/87** 真实 API E2E；app 仅绑定 `127.0.0.1:30874`，测试数据库仅映射 `127.0.0.1:35434`，仅测试栈设置 `HTTP_ACCESS_GUARD=off`，未启动备份服务。`/api/health` 返回 200、角色 schema 为 8；覆盖加密 dashboard 库存预警、销售混合筛选、导出权限/公式处理、桌面大小写解锁、会话撤销和 TOTP。收款与客户对账导出均返回 XLSX，`DATA_EXPORT` 审计各记录 1 条。验收后停止本地隧道并清理本轮容器、网络、镜像和 `/tmp` 数据；测前测后 VPS 既有 **16 个容器、8 个网络、14 个卷**清单完全一致。详见 `测试报告-v2.1.74.md`；未推送、未创建 Release、未部署生产。
+> **v2.1.73 ARM64 隔离验收（2026-12-13）**：在用户专用 `aarch64` VPS 上用唯一 `jh-erp-v2173-test` Compose 项目、PostgreSQL 18.7 合成数据库和 Next.js 16.5.1 ARM64 生产镜像完成真实 API 验收；应用仅绑定 `127.0.0.1:30873`，测试数据库仅映射 `127.0.0.1:35433`，测试栈单独设置 `HTTP_ACCESS_GUARD=off`，未启动备份服务。旧专项回归 56/56、新审计专项 66/66 通过；覆盖供应商欠款/电话权限、对账与客户 Excel 手机号匹配、角色删除/改权会话撤销、超管重置密码/2FA/停用撤销、租户 TOTP 改密等。应用、Provisioner、数据库均健康，`/api/health` 返回 200，认证后 `/api/version` 为 2.1.73。E2E 夹具登出已完成用例的员工以遵守默认 5 台 PC 设备名额。测试后移除本轮容器、网络、镜像、合成数据库和临时密钥；既有 VPS 容器测前/测后 16 个 ID、名称、状态、镜像完全一致。未推送、未创建 Release、未部署生产，详见 `测试报告-v2.1.73.md`。
+> **v2.1.72 ARM64 隔离验收（2026-12-13）**：在用户专用 `aarch64` VPS 上以唯一 `jh-erp-v2172-test` Compose 项目、PostgreSQL 18.7 合成库和 Next.js 16.5.1 ARM64 生产镜像完成真实 API 验收；应用仅绑定 `127.0.0.1:30872`，测试数据库仅映射 `127.0.0.1:35432`，隔离栈临时设置 `HTTP_ACCESS_GUARD=off`，未启动备份服务。专项 E2E 56/56 通过，覆盖收付款权限隔离、欠款名单/分析、客户敏感字段导入、辅单位进货价保留、销售导入模板权限及目标服务端版本；`/api/health` 返回 HTTP 200，角色 schema 8。测试结束已清除本轮容器、网络、专属镜像、合成数据库及临时密钥目录；清理前后 VPS 既有容器 ID/名称/状态一致。未推送、未创建 Release、未部署生产，详见 `测试报告-v2.1.72.md`。
+> **v2.1.71 ARM64 隔离验收（2026-12-13）**：在用户专用 `aarch64` VPS 的唯一 Compose 项目、独立 `/tmp` 数据目录及仅回环绑定 `127.0.0.1:31771` 上，以 Next.js 16.5.1 生产构建和 PostgreSQL 18.7 合成账套完成 14/14 真实 API E2E。覆盖员工详情授信脱敏、旧客户端默认提交 `creditLimit: 0` 仍可编辑普通资料且原额度保留、无权限员工直接提交非零越权额度仍保持原值，以及管理员可改额。loopback 验收栈单独设置 `HTTP_ACCESS_GUARD=off`（仅用于本机同源测试，服务只绑定回环）；未启动备份服务，未触碰现有 ERP 容器。验收后清理了本栈容器、网络、专属镜像、合成数据库/密钥与 `/tmp` 数据目录。详见 `测试报告-v2.1.71.md`。
+> **v2.1.68 ARM64 隔离验收（2026-12-13）**：使用独立 Compose 项目、唯一容器/数据目录、仅回环端口及合成超管/账套完成真实流程；先将该账套 `system_settings.sales_price_hint_fields` 写为 SQL `NULL`，全量备份 API 导出为默认字段列表，再把备份 JSON 字段改回 `null`，真实导入 API 成功且读取到默认列表。因 loopback 来源不在默认 HTTP 白名单，临时验收栈单独设置 `HTTP_ACCESS_GUARD=off`；验收后已清理该栈、数据、专属镜像/网络与临时密钥，既有容器未改动。本版未推送或发布，详见 `测试报告-v2.1.68.md`。
+
+> **v2.1.65 ARM64 隔离验收（2026-12-13）**：使用独立 Compose 项目、loopback 端口与合成数据完成真实流程。既有 E2E 套件分别为 110/110、23/23、3/3、23/23、16/16、18/18、64/64；专项 E2E 44/44，双 worker 14/14。云端 TypeScript 684 通过/0 失败/2 跳过、Node 135/135、typecheck 通过、lint 0 错误（2 条既有导航警告）；移动端 Node 107/107，`build:mobile-ui` 已成功重建并校验后清理生成 bundle。
+> **覆盖边界**：F1 登录时序比较只有 3 组，dummy bcrypt 代码与功能路径已复核，但样本不足以作为统计性时序结论；F6 本轮未做真实 GeoLite 下载或 ARM MMDB 正向查询；F7/F8 属设计/权限观察项，本轮无对应专门端到端覆盖。逐项证据见单独交付的 `测试报告-v2.1.65-ARM复测.md`。
+> **iOS 工作流与发布状态**：交付源码中的 `.github/workflows/ios.yml` 本地新增 `workflow_dispatch` Release（标签 `build-<run_number>`，资产 `UnsignedApp.ipa`），保留原 `ios-v*` tag Release。合并后需在仓库 Actions Workflow permissions 允许 Read and write；本轮未推送或发布。
+> **Actions 加固建议**：Desktop workflow 的 6/6 外部 Action 引用固定到完整 SHA；Android 0/6、iOS 0/5 固定。三个 workflow 均声明 `contents: write`；公开前建议固定 Android/iOS Action SHA，并把写权限限缩到确需发布的 job。
 
 ## 1. 项目定位与永久红线
 
@@ -264,7 +275,7 @@
 
 ## 6. 接手开发检查清单
 
-1. **新增或修改 API 路由时**：确认调用了对应级别的鉴权（`requireAuth` / `requireAdmin` / `requireElevatedAdmin` / `requireElevatedSuperAdmin`），并用 `serializeForRole()` 脱敏员工响应。
+1. **新增或修改 API 路由时**：确认调用对应级别的鉴权；普通超级管理员身份检查使用 `requireSuperAdmin()`，危险操作必须显式调用 `verifySuperAdminReauth()` 完成密码与 2FA 二次验证（不得依赖别名或空壳守卫）。员工响应使用 `serializeForRole()` 脱敏。
 
 2. **新增数据库字段或表时**：修改 `prisma/schema.prisma` 后，启动入口先用 `DATABASE_MIGRATOR_URL` 同步 `public`，再由 `prisma/sync-tenant-columns.mjs` 遍历 `public.tenants` 对每个合法 `jh_t_*` 执行 Prisma 7 CLI `prisma db push`（不要使用已移除的 `--skip-generate`）；任一租户同步失败会阻止应用启动。v2.1.57 在 public 同步前运行 `scripts/backfill-login-attempt-window-start.mjs`，只幂等填补既有 NULL 窗口起点，缺表/缺列时跳过。该启动路径不自动播种账号、不使用 `--accept-data-loss`；遇到数据丢失风险应先人工审查与备份，不能为了启动而强制接受。
 
@@ -1045,8 +1056,8 @@
 
 ## v2.1.0 x86_64 既有 EasyTier relay 路由检查记录（2026-12-01）
 
-* **执行范围**：仅核实已授权 x86 测试机 `192.0.2.6` 是否能通过既有 EasyTier relay 访问；不部署 JH-ERP，不安装/重配 EasyTier，不启用 P2P，不改旧测试栈、既有服务或组网。
-* **本机网络证据**：Sandbox 执行 `ip route get 192.0.2.6` 返回经默认网关 `169.254.0.22`、`eth0`（源地址 `169.254.0.21`）；`ip -brief address` 仅列出 `lo`、`eth0`、`docker0`，没有 EasyTier 隧道接口；TCP/22 探测不可达。环境未安装 `ping`，故未执行 ICMP 测试。该结果不能证明流量经过目标已有 relay。
+* **执行范围**：仅核实已授权 x86 测试机 `ARM测试机私网地址（已省略）` 是否能通过既有 EasyTier relay 访问；不部署 JH-ERP，不安装/重配 EasyTier，不启用 P2P，不改旧测试栈、既有服务或组网。
+* **本机网络证据**：Sandbox 执行 `ip route get ARM测试机私网地址（已省略）` 返回经默认网关 `169.254.0.22`、`eth0`（源地址 `169.254.0.21`）；`ip -brief address` 仅列出 `lo`、`eth0`、`docker0`，没有 EasyTier 隧道接口；TCP/22 探测不可达。环境未安装 `ping`，故未执行 ICMP 测试。该结果不能证明流量经过目标已有 relay。
 * **停止及影响**：因 relay 路径及 SSH 连接均未确认，立即停止，没有使用用户提供的 SSH 密码、没有 SSH 登录、没有远端命令；未安装 EasyTier v2.7.1，未设置 `cue` hostname，也没有改动目标机网络/服务。测试机旧 JH-ERP 栈和既有 EasyTier 配置按要求保留。
 * **验收结论**：x86_64 实机部署和真实业务流未开始，仍属未验证；这不是产品测试通过，也不是产品缺陷证据。ARM64 实机验收结论及所有既有未验证项见 `测试报告-v2.1.0.md`。本轮无业务源代码修改。
 
@@ -1094,12 +1105,12 @@
 * **交付**：验收报告 `JH-ERP-v2.0.9-work/测试报告-v2.1.5.md`；源码发布包 `JH-ERP-v2.1.5.zip`；ZIP CRC、版本、报告过滤检查与 SHA-256 记录 `JH-ERP-v2.1.5-release-verification.txt`。
 
 ## v2.1.6 Windows Electron 客户端本地页信任与启动回退修复（2026-12-02）
-* **报错根因**：用户截图显示在 Windows 客户端保存 `https://example.invalid` 时，`save-server-url` IPC 报“拒绝来自不可信页面的调用”。旧版 `desktop/main.js` 以 `path.resolve(decodeURIComponent(fileURL.pathname))` 比较本地配置页。在 Windows 上 `file:///C:/...` 的 URL pathname 带 `/C:/` 前缀，不能直接当作普通平台路径解析，导致打包后的 `setup.html` 与发送者 URL 路径比对失败。
+* **报错根因**：用户截图显示在 Windows 客户端保存 `https://erp.example.com` 时，`save-server-url` IPC 报“拒绝来自不可信页面的调用”。旧版 `desktop/main.js` 以 `path.resolve(decodeURIComponent(fileURL.pathname))` 比较本地配置页。在 Windows 上 `file:///C:/...` 的 URL pathname 带 `/C:/` 前缀，不能直接当作普通平台路径解析，导致打包后的 `setup.html` 与发送者 URL 路径比对失败。
 * **修复**：新建 `desktop/trusted-sender.js`，通过 `fileURLToPath()` 解析 file URL，Windows 路径按大小写不敏感比较且仍精确匹配唯一 setup 文件；IPC 要求发送者是主框架，并继续仅允许受信任服务器 origin。`desktop/package.json` 的显式打包清单已包含该模块及 `desktop/navigation.js`，避免安装包漏带运行依赖。
 * **慢启动回退**：新建 `desktop/navigation.js`，自动连接已保存地址和手动保存地址均有 15 秒页面加载上限。超时会停止旧导航并回到本地配置页，地址仍保存在配置中；新导航会使过期计时器失效，不覆盖当前页面。该机制解决远端页面未响应时的长时间等待；首次 Electron 冷启动或 Windows Defender 扫描耗时未在本环境测量。
 * **版本与文档**：根项目与 lockfile 从 v2.1.5 正常递增为 v2.1.6；桌面包从 1.2.0 递增为 1.2.1。README、INSTALL、handoff 当前标题和本版测试报告同步；`INSTALL.md` 标注无数据库结构变化，v2.1.5 数据可直接承接。
 * **测试**：新增 `tests/desktop-client-security.test.mjs`，桌面端回归 **8/8**；`npm run test:unit` TypeScript **306/306**、Node.js **23/23**；`npm run typecheck` 与 `npm run lint` 通过。版本元数据及 Electron 显式打包白名单检查通过；Windows 批处理脚本仍为 ASCII + CRLF。
-* **报告与边界**：测试报告 `测试报告-v2.1.6.md`。本轮未运行 Windows 打包批处理、安装新版 `.exe`、真实 Windows Electron 或 example.invalid 网络连接；Windows 路径通过 Sandbox 中的 Windows 文件 URL 模拟测试，最终安装包需要在 Windows 设备运行 `desktop/打包Windows安装包.bat` 生成。
+* **报告与边界**：测试报告 `测试报告-v2.1.6.md`。本轮未运行 Windows 打包批处理、安装新版 `.exe`、真实 Windows Electron 或 erp.example.com 网络连接；Windows 路径通过 Sandbox 中的 Windows 文件 URL 模拟测试，最终安装包需要在 Windows 设备运行 `desktop/打包Windows安装包.bat` 生成。
 
 
 ## v2.1.7 Windows 客户端可退出配置页与纸型打印机分配（2026-12-02）
@@ -1170,7 +1181,7 @@
 * **打印布局与纸高**：`src/lib/print-template.ts` 新增实际页脚偏移和页码脚注识别逻辑；`src/components/print/PrintRenderer.tsx` 测量表格 DOM 高度，仅在非固定行数时移动普通页脚，固定行数与页码/页数脚注不变。二等分纸预设与 Electron fallback 改为 140 mm，保留微米 `pageSize` 与 `landscape:false`，不添加 `@page size`。同步修正 `prisma/seed.ts` 旧纸高注释；新增 `tests/print-dynamic-footer.test.ts`。
 * **GeoIP 与文档**：`docker-compose.yml` 移除 `geoip-init` 服务和 app 启动依赖，保留宿主机 `geoip/` 到容器 `/app/geoip/` 的只读挂载；`.xdb` 仍从源码 ZIP 排除。`INSTALL.md` 当前 Compose 与纯 Docker 指引统一为 NAS SSH 设置 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`，明确禁止 `chmod 777`；README 增加 v2.1.11 摘要。更新 `tests/ip-location.test.ts`，断言以当前操作指引为范围并允许历史版本记录保留原状。
 * **质量门**：最终 `npm run test:unit` TypeScript **339/339**、Node.js **27/27**，总计 **366/366**；`npm run typecheck`、`npm run lint` 与 `npm run build` 通过，生产构建生成 **55/55** 静态页面并准备 standalone 产物。`docker compose --env-file .env.example config -q` 静态解析通过。构建后工作区仍有约 **1.7 GB** 可用空间。
-* **部署/设备验收边界**：Docker daemon API 返回 `permission denied`，故未启动 Compose、未部署镜像或运行 PostgreSQL/HTTP 真实业务工作流。`192.0.2.6:22` 从 Sandbox 探测超时，Sandbox 未找到 SSH 身份密钥；`example.invalid` DNS 可解析，但未取得 ARM VPS 的直接 SSH 条件。本轮没有登录或修改用户远端，也没有真实 `.xdb`、真实打印机或纸张撕纸位置验收；这些边界详见 `测试报告-v2.1.11.md`。
+* **部署/设备验收边界**：Docker daemon API 返回 `permission denied`，故未启动 Compose、未部署镜像或运行 PostgreSQL/HTTP 真实业务工作流。`ARM测试机私网地址（已省略）:22` 从 Sandbox 探测超时，Sandbox 未找到 SSH 身份密钥；`erp.example.com` DNS 可解析，但未取得 ARM VPS 的直接 SSH 条件。本轮没有登录或修改用户远端，也没有真实 `.xdb`、真实打印机或纸张撕纸位置验收；这些边界详见 `测试报告-v2.1.11.md`。
 * **发布交付**：功能验收报告 `JH-ERP-v2.1.10-next-work/测试报告-v2.1.11.md`；源码 ZIP `JH-ERP-v2.1.11.zip`；ZIP 条目、版本、外置 GeoIP 与旧测试报告排除规则、文件大小及 SHA-256 见 `JH-ERP-v2.1.11-release-verification.txt`。
 
 ## v2.1.12 全应用移动端 UI 与操作体验优化（2026-12-03）
@@ -1249,7 +1260,7 @@
 * **打印/分享**：离屏渲染电脑版同一打印模板 → `serializeElementWithComputedStyles` → `/api/export/pdf` 服务器矢量 PDF → `erpMobile.printPdf`（AirPrint，成功后 PATCH printStatus）或 `sharePdf`；图片用 html-to-image 2x PNG → `shareImage`。桥会把 `/api/uploads` 图片换成 blob:，提交 PDF 前由 `restoreProtectedImageSources` 还原为 `/api/uploads/...`，服务器才能内联印章与商品图。
 * **扫码**：桥 `hint: 17` 在 `@capacitor/barcode-scanner` 4.0.0 中映射到 OSBarcodeLib `unknown`，即识别全部码制（含 EAN-13/8、UPC-E、Code128/39、QR），无需修改原生配置。扫码与「8 位以上数字回车」统一走 `lib/scan.ts resolveBarcode`（销售=quick-price suggest+客户，进货=for=purchase，盘点=/api/products），额外兼容辅助单位条码与 UPC-A 前置 0。
 * **手机/平板计数核查**：`isTrustedMobileRequest` 要求 Origin `capacitor://localhost` + `X-JH-Client: jh-mobile-ios/2.1.13` + UA 标记；`classifyDevice` 正则含 `mobile`，`JHERPMobile/...` 标记本身即命中，iPhone、iPad（移动或桌面内容模式）均计为 MOBILE；浏览器/PWA/Windows 不受影响。正则中遗留的 `jherpmobile\/2\.1\.14 \(ios\)` 分支冗余但无害，本次未改服务器。
-* **服务器改动**：无（零服务端代码改动，无需重新部署 https://example.invalid）。已知限制：`/api/auth/me` 不返回员工细粒度权限，App 对员工默认显示入口，由服务端 403「权限不足」提示；供应商无单条查询接口，编辑页按列表检索；销售趋势按天调用 `/api/sales` 汇总（并发 6，历史日缓存）。
+* **服务器改动**：无（零服务端代码改动，无需重新部署 https://erp.example.com）。已知限制：`/api/auth/me` 不返回员工细粒度权限，App 对员工默认显示入口，由服务端 403「权限不足」提示；供应商无单条查询接口，编辑页按列表检索；销售趋势按天调用 `/api/sales` 汇总（并发 6，历史日缓存）。
 * **验证**：`node --test mobile/tests/*.test.mjs` 30/30（新增 `mobile-app.test.mjs` 18 项：API 客户端、401/403/网络错误、文件名解析、路由与守卫、扫码匹配与查询接口、全码制配置、开单计算、核销分配、日期、vm 中执行原生桥验证请求头、UA 分类、PDF 图片还原、平台无关约束、构建配置）；`tests/mobile-business-integration.test.ts` 4/4（更新为新构建断言）；`mobile/app` tsc 严格模式通过并 Vite 构建成功。另用 Headless Chromium + 模拟 API 冒烟 17 个页面无运行时错误（Sandbox 无中文字体，截图未入库）。iOS 编译、真机扫码/分享/AirPrint 以 GitHub Actions 与真机验收为准。
 
 ## v2.1.13 iOS Build 7：商品编辑重做、分享预览、吸顶工具条、整单折扣率、店铺信息编辑（2026-12-03）
@@ -1380,12 +1391,12 @@
 * **报告定性与遗留**：报告另称该 PDF 路径可跨租户读取上传附件、枚举备份目录；本轮只用容器内合成 canary 证实 LFI，未读取真实租户附件/备份，尚未单独确认这两项影响范围。报告所称读取 `/proc/self/environ`、取得密钥后解密全部租户备份是推断，未证实；本轮未读取密钥、系统敏感文件或真实业务数据。缺少代理共享密钥时反代客户端可能共用来源 IP 限流桶，仍需检查实际生产代理配置。首次超管初始化在尚无超管且服务公开时存在抢占风险，须在公网开放前完成初始化。测试数据库角色为超级用户和运行时代码目录可写属于纵深防御待办；报告未证明可利用写入原语或 SQL 注入，本轮未更改这些部署策略。当前没有依据将上述未确认项直接判为误报。
 * **自动化回归**：根 TS 测试 456 项（454 通过、2 项因未配置真实数据库跳过、0 失败）；Node 测试 30/30；移动端测试 102/102。`typecheck`、`lint`、生产构建和 `build:mobile-ui` 均通过。`npm audit`：根仍有 6 项 moderate、0 high/critical，均在 ExcelJS → archiver/glob 传递依赖链；移动端 0 项。
 * **ARM 合成真实流程**：以随机测试密钥和合成账号在 ARM VPS 隔离 Compose 部署，健康检查 HTTP 200；应用只绑定 `127.0.0.1:3124`，数据库无宿主机发布端口，挂载仅在临时目录。真实 API 流程覆盖超管首次初始化、平台登录、创建租户、租户登录、读取客户、零售/批发默认客户 PATCH 停用拒绝（`isActive` 与 `isEnabled` 均 HTTP 400）、普通客户 PATCH/DELETE 软删除及状态回读、合法 PNG 上传、PDF 导出。PDF 文本提取确认正常打印文字保留，`pdfimages` 确认上传图片仍内嵌；畸形 canary 导出 PDF 的文本与原始字节均未包含 canary 字符串。
-* **环境覆盖与清理**：ARM 临时 Compose 容器、网络、本地构建镜像及临时部署目录已按项目名定点移除，未运行全局 Docker 清理；SSH 测试密钥保留，未更改/重启 EasyTier。x86 `192.0.2.6:22` 多次连接超时，未能完成该机验收。未覆盖真实反向代理、Windows GDI/实物打印机或真实 iOS 设备；这些不能由本轮 API/沙盒测试代替。
+* **环境覆盖与清理**：ARM 临时 Compose 容器、网络、本地构建镜像及临时部署目录已按项目名定点移除，未运行全局 Docker 清理；SSH 测试密钥保留，未更改/重启 EasyTier。x86 `ARM测试机私网地址（已省略）:22` 多次连接超时，未能完成该机验收。未覆盖真实反向代理、Windows GDI/实物打印机或真实 iOS 设备；这些不能由本轮 API/沙盒测试代替。
 
 
 ### v2.1.24 遗留安全主张隔离复核（2026-12-06）
 
-* **边界**：仅在 ARM VPS 的临时 Compose 项目 `jhv2124review20261206` 使用合成账号、合成租户与 canary；未触碰生产数据/服务，未提交、推送或发布。全程未输出密钥或真实业务内容。已删除本轮临时容器、网络、镜像及远端测试目录；保留 ARM SSH 测试密钥，未更改 EasyTier。沙盒到 x86 `192.0.2.6:22` 不可达，未能在 x86 覆盖。
+* **边界**：仅在 ARM VPS 的临时 Compose 项目 `jhv2124review20261206` 使用合成账号、合成租户与 canary；未触碰生产数据/服务，未提交、推送或发布。全程未输出密钥或真实业务内容。已删除本轮临时容器、网络、镜像及远端测试目录；保留 ARM SSH 测试密钥，未更改 EasyTier。沙盒到 x86 `ARM测试机私网地址（已省略）:22` 不可达，未能在 x86 覆盖。
 * **确认并修复的应用缺陷：同租户未关联附件可经 PDF 内联**。修复前已复现：销售员不能 GET 同租户未关联图片（404），但把该 URL 放进销售单 PDF 可令 12×12 图片被内嵌。`src/app/api/export/pdf/route.ts` 现于内联每个本地上传文件前调用 `canReadUploadedFile(user, tenantSchema, filename)`；无对象级读取权限时不读文件。补丁已在隔离 ARM 镜像重建。修复后真实 API 流程保存并回读合成销售单：授权商品图片 GET 200；未关联图片 GET 404；销售 PDF 200。PDF 检查仅见授权 12×12 商品图及 14×16 浏览器缺图占位图，未关联原图不再内嵌。CSS `file://` 探针被拒绝（400）；危险 HTML 的 PDF 请求成功返回，但攻击内容未进入 PDF。
 * **跨租户附件读取：未复现**。账套 B 对账套 A 文件 GET 404；账套 B 的对照 PDF 只出现 14×16 缺图占位图，无账套 A 文件内容。修复后同样流程重测仍为 404。
 * **备份目录枚举：直接浏览器正控可读，但经产品 PDF 路由未复现**。以真实运行 UID 1001 生成的 Chromium 正控 PDF 能提取合成备份文件 canary 和目录文件名，证明这些测试路径若被不受控 HTML 访问可读；通过应用 `/api/export/pdf` 的攻击 PDF 未含文件 canary 或目录名。此结果支持 PDF 净化边界有效，不代表所有应用接口或容器内目录权限都已审计。
@@ -1404,7 +1415,7 @@
 * **真实首次初始化并发回归**：清空合成管理员、默认设置和当前限流桶后，GET `/api/superadmin/setup` 返回 `initialized=false`。两份不同合成账号同时 POST：一份 201，另一份明确 403（不再出现首轮的 P2002/500）。库内恰有 1 位管理员、1 条默认平台设置（`allow_public_registration=false`）、该管理员 1 个会话及 1 条关联 `SUPERADMIN_INIT` 审计。审计表当时另有一条关联早前合成尝试的历史记录，不属于本次并发败方；全库是测试库，之后随本轮目录一并清除。应用日志未见 P2002/P2034 并发错误。
 * **容器目录权限真实探针**：以 UID 1001 写入探针验证 `/app/.next`、`/app/node_modules` 均不可写，`/app/.next/cache`、`/app/uploads`、`/app/tenant-backups` 可写。
 * **仍属部署加固而非本轮源码修复**：合成库确认应用 DB 角色 `erp_user` 仍为 PostgreSQL superuser；本轮未改角色权限或生产 Compose，建议另行迁移到最小权限角色。首位超管仍是匿名的一次性 bootstrap 产品流程，锁只解决并发原子性、不能消除首次上线的抢占窗口；部署前后应确保初始化只经可信内网/隧道访问，若需关闭窗口应另行设计带外 bootstrap 机制。
-* **边界与清理**：只用合成数据和 ARM 隔离 Compose 项目；未触碰生产、未提交/推送/发布。已移除该项目容器、网络、三张专用构建镜像、远端测试目录及本轮临时 API/日志文件；ARM SSH 测试密钥保留，EasyTier 未改。x86 `192.0.2.6:22` 探测超时，未能在 x86 复测。
+* **边界与清理**：只用合成数据和 ARM 隔离 Compose 项目；未触碰生产、未提交/推送/发布。已移除该项目容器、网络、三张专用构建镜像、远端测试目录及本轮临时 API/日志文件；ARM SSH 测试密钥保留，EasyTier 未改。x86 `ARM测试机私网地址（已省略）:22` 探测超时，未能在 x86 复测。
 * **仓库与资源最终检查**：`git diff --check` 无输出、通过；保留原有未提交工作树，不含报告或本轮测试临时文件。检查时 `工作区` 可用空间 181,297,152 字节，inode 可用 137,589（总 inode 1,868,096）；空间仍接近满载，未在本机重试安装依赖。
 * **最新资源余量（2026-12-06 22:29:42）**：`工作区` 可用 181,276,672 字节，inode 可用 137,590；上一条是稍早一次读取。
 
@@ -1721,3 +1732,10 @@ PR [#21](https://github.com/FinalForever/ERP/pull/21) 的 Windows、Android 与 
 - 入口以 root 做最小初始化：校验 UID/GID 为正整数且不超过 2147483647，UID 不与镜像账号冲突；GID 小于 100 的保留系统组号拒绝，与镜像内普通组共用 GID≥100 则按宿主机数字身份允许。更新容器 passwd/group 记录；修正 `/backups`、`/restore-uploads` 和 `/home/backup` 权限，复制只读 rclone 配置到 backup 用户 HOME 并设为 0600，然后经 `su-exec` 降权。Compose 不设置 `user:`，否则上述初始化会被绕过。
 - NAS 禁止 `chown` 时，必须通过 NAS 权限/ACL 给所选数字 UID/GID 对 `backups`、`restore-uploads` 写权限并可读取 `uploads`；入口会检查恢复/备份目录可写以及配置远端时 rclone 文件可读。应用附件私有授权 sidecar `.upload-auth/` 仍由 app 持有，不计入附件文件数，也不会打包进附件备份。
 - 计划周期首次发布本地备份后会登记其完整数据库/附件文件集；远端失败后的漏备补跑复用该集合，只重试远端同步。复用前要求同一到期周期的清单、各预期文件及其 HMAC 均有效；缺失或校验失败时不将残缺集合标记为成功。
+
+
+## v2.1.67 本轮验收记录（2026-12-13）
+
+* **本地质量门**：针对性单测 36/36、完整单测 135/135；`npm run typecheck`、`npx prisma validate`、`npm run build` 均通过。生产构建使用 Next.js 16.5.1，静态页面 60/60，standalone 资源准备完成。`npm run lint` 退出码为 0，0 错误、2 条 `SettingsView.tsx` 的 `window.location.assign()` 规则警告。
+* **ARM64 实测边界**：通过既有测试 SSH key 对 ARM VPS 发起只读连接；TCP 已连接，但远端在 SSH 协议 banner 前关闭连接，未登录、未运行远端命令、未上传文件或改动远端状态。因此本版 ARM64 合成数据真实流程未执行，不能宣称 ARM 实测通过。详细结果见独立验收报告 `测试报告-v2.1.67.md`。
+* **交付**：本轮仅生成本地源码 ZIP 与验收报告；未推送代码、创建 Release 或发布部署。

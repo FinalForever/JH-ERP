@@ -16,6 +16,8 @@ import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock, toFiniteProductStockNumber } from '@/lib/product-stock-validation';
 import { cleanupProductImageUploads, collectProductImageUrls } from '@/lib/product-image-orphan-cleanup';
 import { readJsonBody } from '@/lib/request-json';
+import { isNonNegativeDecimal, isDecimalValue } from '@/lib/decimal-validation';
+import { isValidImageUploadReference } from '@/lib/upload-reference.mjs';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -87,6 +89,59 @@ export async function PATCH(
       body.barcode !== undefined ? (body.barcode ? String(body.barcode).trim() : null) : undefined;
 
     const incomingVariants = Array.isArray(body.variants) ? body.variants : null;
+    if (body.images !== undefined && (!Array.isArray(body.images) || body.images.length > 5 || !body.images.every(isValidImageUploadReference))) {
+      return NextResponse.json({ error: '商品图片必须使用本站上传的 JPG、PNG 或 WebP 图片，最多 5 张' }, { status: 400 });
+    }
+    if (incomingVariants && incomingVariants.some((variant: Record<string, unknown>) =>
+      variant?.image !== undefined && variant.image !== null && variant.image !== '' && !isValidImageUploadReference(variant.image))) {
+      return NextResponse.json({ error: '规格图片必须使用本站上传的 JPG、PNG 或 WebP 图片' }, { status: 400 });
+    }
+    const nestedPriceFields = ['purchasePrice', 'retailPrice', 'wholesalePrice'] as const;
+    const nestedPriceSets: Array<[string, unknown]> = [['辅助单位', body.multiUnits]];
+    if (incomingVariants) {
+      for (const [index, variant] of incomingVariants.entries()) {
+        if (variant && typeof variant === 'object' && Array.isArray(variant.subPrices)) {
+          nestedPriceSets.push([`第 ${index + 1} 个规格的辅助单位`, variant.subPrices]);
+        }
+      }
+    }
+    for (const [label, values] of nestedPriceSets) {
+      if (!Array.isArray(values)) continue;
+      for (const [index, value] of values.entries()) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const record = value as Record<string, unknown>;
+        for (const field of nestedPriceFields) {
+          if (record[field] !== undefined && !isNonNegativeDecimal(record[field], 12, 2)) {
+            return NextResponse.json({ error: `${label}第 ${index + 1} 项 ${field} 须为非负 Decimal(12,2) 数值` }, { status: 400 });
+          }
+        }
+      }
+    }
+    const productMoneyFields: Array<[string, number, number]> = [
+      ['retailPrice', 12, 2], ['wholesalePrice', 12, 2], ['customPrice', 12, 2],
+      ['purchasePrice', 12, 2], ['costPrice', 14, 4], ['initialCost', 14, 4], ['minStock', 12, 2],
+    ];
+    for (const [field, precision, scale] of productMoneyFields) {
+      if (body[field] === undefined) continue;
+      const ok = field === 'costPrice' || field === 'initialCost' || field === 'purchasePrice'
+        ? isNonNegativeDecimal(body[field], precision, scale)
+        : isNonNegativeDecimal(body[field], precision, scale);
+      if (!ok) return NextResponse.json({ error: `${field} 必须非负且符合 Decimal(${precision},${scale}) 精度范围` }, { status: 400 });
+    }
+    for (const field of ['stockQty'] as const) {
+      if (body[field] !== undefined && !isDecimalValue(body[field], 12, 2)) return NextResponse.json({ error: '商品库存必须符合 Decimal(12,2) 精度范围' }, { status: 400 });
+    }
+    if (incomingVariants) {
+      for (const [index, variant] of incomingVariants.entries()) {
+        if (!variant || typeof variant !== 'object' || Array.isArray(variant)) continue;
+        const record = variant as Record<string, unknown>;
+        for (const [field, precision, scale] of [['retailPrice', 12, 2], ['wholesalePrice', 12, 2], ['purchasePrice', 12, 2], ['initialStock', 12, 2], ['stockQty', 12, 2], ['initialCost', 14, 4]] as const) {
+          if (record[field] === undefined) continue;
+          const valid = field === 'stockQty' || field === 'initialStock' ? isDecimalValue(record[field], precision, scale) : isNonNegativeDecimal(record[field], precision, scale);
+          if (!valid) return NextResponse.json({ error: `第 ${index + 1} 个规格的 ${field} 不符合 Decimal(${precision},${scale}) 精度范围` }, { status: 400 });
+        }
+      }
+    }
     const stockSettings = await prisma.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
     const allowNegativeStock = stockSettings?.allowNegativeStock ?? true;
     if (body.stockQty !== undefined) {

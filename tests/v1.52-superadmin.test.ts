@@ -49,6 +49,22 @@ test('v1.52 删除账套、恢复/删除备份必须二次验证超管密码与 
   assert.match(reauth, /recordLoginFailure/);
 });
 
+test('v2.1.64 超管鉴权指引不再推荐空壳别名，危险路由仍显式二次验证', () => {
+  const auth = read('src/lib/auth.ts');
+  assert.doesNotMatch(auth, /export\s+(?:async\s+)?function\s+requireElevatedSuperAdmin\b/);
+  const handoff = read('AI-AGENT-HANDOFF.md');
+  assert.doesNotMatch(handoff, /requireElevatedSuperAdmin/);
+  assert.match(handoff, /普通超级管理员身份检查使用 `requireSuperAdmin\(\)`/);
+  assert.match(handoff, /危险操作必须显式调用 `verifySuperAdminReauth\(\)`/);
+  const tenantsDelete = read('src/app/api/tenants/route.ts').split('export async function DELETE')[1] ?? '';
+  assert.ok(tenantsDelete.indexOf('verifySuperAdminReauth') > 0);
+  for (const operation of ['restoreTenantBackup({', 'await deleteTenantBackup(']) {
+    const backups = read('src/app/api/superadmin/backups/route.ts');
+    assert.ok(backups.indexOf('verifySuperAdminReauth') >= 0);
+    assert.ok(backups.indexOf('verifySuperAdminReauth') < backups.indexOf(operation));
+  }
+});
+
 test('v1.52 账套备份接口只给超级管理员；初始化与导入前先做保护性备份', () => {
   for (const p of ['src/app/api/superadmin/backups/route.ts', 'src/app/api/superadmin/invites/route.ts']) {
     const src = read(p);

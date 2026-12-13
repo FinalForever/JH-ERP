@@ -14,6 +14,9 @@ import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from './pa
  */
 export const BCRYPT_ROUNDS = 12;
 
+// 随机输入的一次性 bcrypt 哈希，仅用于账号不存在时提供与真实密码校验相同的工作因子。
+const DUMMY_PASSWORD_HASH = '$2b$12$kQwr/wt1Psy1ecHRw1kb6e5.a2in3wWgxEr.voY/vM0yuZ04vZyGK';
+
 export class PasswordTooLongError extends Error {
   constructor() {
     super(PASSWORD_TOO_MANY_BYTES_ERROR);
@@ -24,6 +27,10 @@ export class PasswordTooLongError extends Error {
 export async function hashPassword(password: string): Promise<string> {
   if (!isPasswordWithinBcryptLimit(password)) throw new PasswordTooLongError();
   return bcrypt.hash(password, BCRYPT_ROUNDS);
+}
+
+export async function verifyPasswordForUnknownAccount(password: string): Promise<void> {
+  await verifyPassword(password, DUMMY_PASSWORD_HASH);
 }
 
 export async function verifyPassword(password: string, passwordHash: string | null | undefined): Promise<boolean> {

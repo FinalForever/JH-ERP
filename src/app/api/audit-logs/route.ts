@@ -6,6 +6,7 @@ import { parsePagination } from '@/lib/money';
 import { requirePermission } from '@/lib/permissions';
 import { AUDIT_CATEGORY_ACTIONS } from '@/lib/audit-categories';
 import { lookupIpLocation } from '@/lib/ip-location';
+import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 
 /**
  * 操作日志查询接口：
@@ -36,6 +37,7 @@ export async function GET(req: NextRequest) {
   const q = (sp.get('q') || '').trim().toLowerCase();
   const startDate = (sp.get('startDate') || '').trim();
   const endDate = (sp.get('endDate') || '').trim();
+  if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
 
   const where: Prisma.AuditLogWhereInput = {};
   if (action) {

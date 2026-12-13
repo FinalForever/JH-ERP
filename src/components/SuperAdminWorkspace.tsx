@@ -389,6 +389,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
         body: JSON.stringify({
           currentPassword: pwdForm.currentPassword,
           newPassword: pwdForm.newPassword,
+          ...(totpEnabled ? { totpCode } : {}),
         }),
       });
       const d = await res.json();
@@ -400,6 +401,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       flash('超级管理员密码已更新');
       loadSecurity();
     } finally {
+      setTotpCode('');
       setSavingSelf(false);
     }
   }
@@ -800,6 +802,21 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                       className="w-full h-8 px-2.5 border rounded-sm bg-white"
                     />
                   </label>
+                  {totpEnabled && (
+                    <label className="block space-y-1">
+                      <span className="text-slate-600">6 位动态口令 *</span>
+                      <input
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        pattern="[0-9]{6}"
+                        maxLength={6}
+                        required
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        className="w-full h-8 px-2.5 border rounded-sm bg-white font-mono"
+                      />
+                    </label>
+                  )}
                   <button
                     type="submit"
                     disabled={savingSelf}

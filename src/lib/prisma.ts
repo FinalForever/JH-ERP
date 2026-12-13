@@ -14,6 +14,8 @@ import {
 } from './crypto-field';
 
 const tenantStorage = new AsyncLocalStorage<string>();
+const encryptedWhereTransactionStorage = new AsyncLocalStorage<{ schema: string; tx: unknown }>();
+const encryptedWhereInternalScanStorage = new AsyncLocalStorage<string>();
 
 const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
@@ -155,6 +157,10 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
     query: {
       $allModels: {
         async $allOperations({ model, operation, args, query }) {
+          if (model && encryptedWhereInternalScanStorage.getStore() === safe) {
+            return decryptResultDeep(await query(args), { model });
+          }
+
           if (model && args && typeof args === 'object') {
             const a = args as Record<string, unknown>;
 
@@ -180,9 +186,13 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
             ) {
               const originalWhere = a.where;
               const sqlWhere = stripEncryptedWhere(model, originalWhere);
-              const delegate = (baseClient as unknown as Record<string, { findMany: (q: unknown) => Promise<unknown[]> }>)[
+              const transactionContext = encryptedWhereTransactionStorage.getStore();
+              const queryClient = transactionContext?.schema === safe ? transactionContext.tx : baseClient;
+              const delegate = (queryClient as Record<string, { findMany: (q: unknown) => Promise<unknown[]> }>)[
                 model.charAt(0).toLowerCase() + model.slice(1)
               ];
+              const scan = (queryArgs: unknown) =>
+                encryptedWhereInternalScanStorage.run(safe, () => delegate.findMany(queryArgs));
 
               if (delegate && typeof delegate.findMany === 'function') {
                 if (operation === 'count' || operation === 'aggregate') {
@@ -196,7 +206,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                       }
                     }
                   }
-                  const rawRows = await delegate.findMany({ where: sqlWhere, select: scanSelect });
+                  const rawRows = await scan({ where: sqlWhere, select: scanSelect });
                   const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
                   const matched = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
 
@@ -252,7 +262,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 if (a.cursor !== undefined) scanArgs.cursor = a.cursor;
                 if (a.distinct !== undefined) scanArgs.distinct = a.distinct;
 
-                const rawRows = await delegate.findMany(scanArgs);
+                const rawRows = await scan(scanArgs);
                 const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
                 const matched = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
                 const pageRows =
@@ -277,7 +287,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 const requestedId = requestedSelect?.id === true;
                 if (requestedSelect) detailArgs.select = { ...requestedSelect, id: true };
 
-                const detailRows = await delegate.findMany(detailArgs);
+                const detailRows = await scan(detailArgs);
                 const decryptedDetails = decryptResultDeep(detailRows, { model }) as Array<Record<string, unknown>>;
                 const byId = new Map<string, Record<string, unknown>>();
                 for (const row of decryptedDetails) {
@@ -300,8 +310,29 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
     },
   }) as unknown as PrismaClient;
 
-  prismaPool.set(safe, client);
-  return client;
+  const transactionAwareClient = new Proxy(client, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target) as unknown;
+      if (property !== '$transaction' || typeof value !== 'function') {
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+
+      return (firstArgument: unknown, ...remainingArguments: unknown[]) => {
+        if (typeof firstArgument !== 'function') {
+          return value.call(target, firstArgument, ...remainingArguments);
+        }
+        return value.call(
+          target,
+          (tx: unknown) =>
+            encryptedWhereTransactionStorage.run({ schema: safe, tx }, () => firstArgument(tx)),
+          ...remainingArguments,
+        );
+      };
+    },
+  }) as unknown as PrismaClient;
+
+  prismaPool.set(safe, transactionAwareClient);
+  return transactionAwareClient;
 }
 
 export async function disconnectTenantPrisma(schemaName: string): Promise<void> {

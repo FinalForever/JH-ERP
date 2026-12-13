@@ -4,12 +4,21 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
+import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 
 function filterSortLimitUnpaid<T extends { unpaidAmount: number; orderDate: Date }>(rows: T[], limit = 200): T[] {
   return rows.filter((row) => row.unpaidAmount > 0.005)
     .sort((a, b) => a.orderDate.getTime() - b.orderDate.getTime())
     .slice(0, limit);
+}
+
+function parseUnpaidOrderKind(value: string | null): 'PAYMENT' | 'RECEIPT' | null {
+  return value === 'PAYMENT' || value === 'RECEIPT' ? value : null;
+}
+
+function unpaidOrderPermission(kind: 'PAYMENT' | 'RECEIPT'): 'finance.pay' | 'finance.collect' {
+  return kind === 'PAYMENT' ? 'finance.pay' : 'finance.collect';
 }
 
 /**
@@ -19,18 +28,21 @@ function filterSortLimitUnpaid<T extends { unpaidAmount: number; orderDate: Date
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  const permissionError0 = requirePermission(auth.user, 'finance.collect');
-  if (permissionError0) return permissionError0;
+  const sp = req.nextUrl.searchParams;
+  const kind = parseUnpaidOrderKind(sp.get('kind'));
+  if (!kind) return NextResponse.json({ error: '单据类型无效' }, { status: 400 });
+  const permissionError = requirePermission(auth.user, unpaidOrderPermission(kind));
+  if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const sp = req.nextUrl.searchParams;
-  const kind = sp.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';
   const partyId = sp.get('partyId') || '';
   const orderNo = (sp.get('orderNo') || '').trim();
   const salespersonName = (sp.get('salespersonName') || '').trim();
-  const dateFrom = sp.get('dateFrom') || '';
-  const dateTo = sp.get('dateTo') || '';
+  const dateFrom = (sp.get('dateFrom') || '').trim();
+  const dateTo = (sp.get('dateTo') || '').trim();
+  if (firstInvalidBusinessDateQueryParam(sp, ['dateFrom', 'dateTo'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
   const remark = (sp.get('remark') || '').trim();
+  const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const excludeFlowId = sp.get('excludeFlowId') || '';
 
   if (!partyId) {
@@ -58,7 +70,7 @@ export async function GET(req: NextRequest) {
       status: OrderStatus.COMPLETED,
       ...(orderNo ? { orderNo: { contains: orderNo, mode: 'insensitive' } } : {}),
       ...(salespersonName ? { salespersonName } : {}),
-      ...(remark ? { remark: { contains: remark, mode: 'insensitive' } } : {}),
+      ...(remark && canViewRemark ? { remark: { contains: remark, mode: 'insensitive' } } : {}),
       ...(dateFrom || dateTo
         ? {
             orderDate: {
@@ -98,7 +110,7 @@ export async function GET(req: NextRequest) {
       status: OrderStatus.COMPLETED,
       ...(orderNo ? { orderNo: { contains: orderNo, mode: 'insensitive' } } : {}),
       ...(salespersonName ? { creatorName: salespersonName } : {}),
-      ...(remark ? { remark: { contains: remark, mode: 'insensitive' } } : {}),
+      ...(remark && canViewRemark ? { remark: { contains: remark, mode: 'insensitive' } } : {}),
       ...(dateFrom || dateTo
         ? {
             orderDate: {
@@ -135,4 +147,4 @@ export async function GET(req: NextRequest) {
   }
 }
 
-Object.assign(GET, { filterSortLimitUnpaid });
+Object.assign(GET, { filterSortLimitUnpaid, parseUnpaidOrderKind, unpaidOrderPermission });

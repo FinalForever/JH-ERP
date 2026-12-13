@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { SETTINGS_FIELD_NAMES } from '../src/lib/settings-validation';
 import {
   formatAuditLogSummary,
   formatSystemSettingAuditSummary,
@@ -14,9 +15,7 @@ const auditView = readFileSync('src/components/modules/AuditLogsView.tsx', 'utf8
 const summaryPrefix = '管理员更新了系统配置项：';
 
 test('every allowed system-setting API field has a unique Chinese audit label', () => {
-  const allowedFields = settingsRoute.match(/const ALLOWED_FIELDS = new Set\(\[([\s\S]*?)\]\);/);
-  assert.ok(allowedFields, 'settings API allowlist must be found');
-  const apiKeys = Array.from(allowedFields[1].matchAll(/'([A-Za-z][A-Za-z0-9]*)'/g), (match) => match[1]).sort();
+  const apiKeys = [...SETTINGS_FIELD_NAMES].sort();
   const mappedKeys = Object.keys(SYSTEM_SETTING_LABELS).sort();
   const labels = Object.values(SYSTEM_SETTING_LABELS);
 

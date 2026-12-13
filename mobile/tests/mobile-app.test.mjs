@@ -272,7 +272,7 @@ test('原生桥：App 内每个 /api 请求都附带 X-JH-Client 与 Bearer 令�
     Capacitor: {
       getPlatform: () => 'ios',
       nativePromise: (plugin, method) => {
-        if (method === 'getServerUrl') return Promise.resolve({ url: 'https://example.invalid/' });
+        if (method === 'getServerUrl') return Promise.resolve({ url: 'https://erp.example.com/' });
         if (method === 'getAuthContext') return Promise.resolve({ sessionToken: 'tok' });
         return Promise.resolve({ ok: true });
       },
@@ -284,7 +284,7 @@ test('原生桥：App 内每个 /api 请求都附带 X-JH-Client 与 Bearer 令�
   vm.runInContext(bridgeSource, context);
   await window.fetch('/api/sales?orderType=SALE', { method: 'GET', cache: 'no-store' });
   await window.fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  assert.equal(seen[0].url, 'https://example.invalid/api/sales?orderType=SALE');
+  assert.equal(seen[0].url, 'https://erp.example.com/api/sales?orderType=SALE');
   assert.equal(seen[0].init.headers.get('X-JH-Client'), 'jh-mobile-ios/2.1.53');
   assert.equal(seen[0].init.headers.get('Authorization'), 'Bearer tok');
   assert.equal(seen[0].init.credentials, 'omit');
@@ -369,5 +369,5 @@ test('构建配置：输出 mobile/www/erp、相对资源路径、CI 脚本与 X
   const store = read('../ios/App/App/ServerStore.swift');
   assert.match(store, /return "erp\/index\.html"/);
   const builtIndex = new URL('../www/erp/index.html', import.meta.url);
-  if (existsSync(builtIndex)) assert.match(readFileSync(builtIndex, 'utf8'), /src="\.\/assets\/[^"]+\.js"/);
+  if (existsSync(builtIndex)) assert.match(readFileSync(builtIndex, 'utf8'), /src="\.\/assets\/[^\"]+\.js"/);
 });

@@ -8,13 +8,12 @@ import { lockAndValidateAllocations } from '../src/lib/payment-allocation';
 
 const importRoute = readFileSync('src/app/api/sales/import/route.ts', 'utf8');
 
-test('sales import: POST requires sales.import while template GET stays authenticated-only', () => {
+test('sales import: POST and template GET both require sales.import', () => {
   const postBody = importRoute.slice(importRoute.indexOf('export async function POST'));
   const getBody = importRoute.slice(importRoute.indexOf('export async function GET'), importRoute.indexOf('export async function POST'));
   assert.match(importRoute, /import \{ requirePermission \} from '@\/lib\/permissions'/);
   assert.match(postBody, /const auth = await requireAuth\(\);[\s\S]*?requirePermission\(auth\.user, 'sales\.import'\)/);
-  assert.doesNotMatch(getBody, /requirePermission/);
-  assert.match(getBody, /const auth = await requireAuth\(\)/);
+  assert.match(getBody, /const auth = await requireAuth\(\);[\s\S]*?requirePermission\(auth\.user, 'sales\.import'\)/);
 });
 
 function sequenceTx(maxSeq: number, seenSql: string[]) {

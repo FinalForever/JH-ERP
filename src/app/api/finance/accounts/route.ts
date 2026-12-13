@@ -9,6 +9,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { hasNameConflict } from '@/lib/name-identity';
 import { readJsonBody } from '@/lib/request-json';
+import { isDecimalValue } from '@/lib/decimal-validation';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -29,7 +30,7 @@ export async function GET() {
 const createAccountSchema = z.object({
   name: z.string().trim().min(1, '账户名称不能为空').max(40),
   type: z.enum(['CASH', 'WECHAT', 'ALIPAY', 'BANK']).default('BANK'),
-  balance: z.number().default(0),
+  balance: z.number().refine((value) => isDecimalValue(value, 12, 2), '余额超出 Decimal(12,2) 范围或精度').default(0),
   isDefault: z.boolean().optional(),
 });
 

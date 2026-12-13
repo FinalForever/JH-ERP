@@ -63,6 +63,72 @@ export function isAllowedIpDbDownloadUrl(raw: string): boolean {
   return host === 'github.com' || host.endsWith('.github.com') || host === 'githubusercontent.com' || host.endsWith('.githubusercontent.com');
 }
 
+export class IpDbDownloadPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'IpDbDownloadPolicyError';
+  }
+}
+
+/** 每跳都先校验目标主机，再以 manual 模式请求，避免 fetch 自动跟随到不受信任地址。 */
+export async function fetchAllowedIpDbDownload(
+  initialUrl: string,
+  options: { signal?: AbortSignal; fetcher?: typeof fetch; maxRedirects?: number } = {},
+): Promise<Response> {
+  const fetcher = options.fetcher || fetch;
+  const maxRedirects = options.maxRedirects ?? 5;
+  if (!Number.isInteger(maxRedirects) || maxRedirects < 0 || maxRedirects > 10) {
+    throw new RangeError('IP 库下载重定向上限必须为 0–10');
+  }
+
+  let current = initialUrl;
+  let redirectsFollowed = 0;
+  const visited = new Set<string>();
+  while (true) {
+    if (!isAllowedIpDbDownloadUrl(current)) {
+      throw new IpDbDownloadPolicyError('下载地址跳转到了不允许的域名');
+    }
+    const normalizedUrl = new URL(current).href;
+    if (visited.has(normalizedUrl)) throw new IpDbDownloadPolicyError('下载地址出现循环跳转');
+    visited.add(normalizedUrl);
+
+    const response = await fetcher(normalizedUrl, {
+      redirect: 'manual',
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      const finalUrl = response.url || normalizedUrl;
+      if (!isAllowedIpDbDownloadUrl(finalUrl)) {
+        await response.body?.cancel().catch(() => {});
+        throw new IpDbDownloadPolicyError('下载地址跳转到了不允许的域名');
+      }
+      return response;
+    }
+
+    const location = response.headers.get('location');
+    await response.body?.cancel().catch(() => {});
+    if (!location) throw new IpDbDownloadPolicyError('下载地址返回了不完整的重定向');
+    if (redirectsFollowed >= maxRedirects) throw new IpDbDownloadPolicyError('下载地址重定向次数超过上限');
+    let nextUrl: string;
+    try {
+      nextUrl = new URL(location, normalizedUrl).href;
+    } catch {
+      throw new IpDbDownloadPolicyError('下载地址返回了无效的重定向');
+    }
+    if (!isAllowedIpDbDownloadUrl(nextUrl)) throw new IpDbDownloadPolicyError('下载地址跳转到了不允许的域名');
+    current = nextUrl;
+    redirectsFollowed++;
+  }
+}
+
+/** 上传文件名只写入审计摘要；无法解码时保留原值，且去掉控制字符。 */
+export function decodeIpDatabaseUploadFilename(raw: string | null): string {
+  if (!raw) return '';
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch { /* 保留原值，文件名不参与落盘路径 */ }
+  return decoded.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+}
+
 export interface IpSourceConfig {
   order: IpSourceId[];
   disabled: IpSourceId[];

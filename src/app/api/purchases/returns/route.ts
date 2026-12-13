@@ -10,7 +10,7 @@ import { parsePagination, round2 } from '@/lib/money';
 import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
 import { hashPurchaseReturnIntent, isValidIdempotencyKey } from '@/lib/purchase-return-idempotency';
 import { safeErrorMessage } from '@/lib/api-error';
-import { serializeForRole } from '@/lib/security';
+import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 
@@ -93,7 +93,7 @@ export async function GET(req: NextRequest) {
         };
       }).filter((item) => item.remainingQty > 0),
     })).filter((order) => order.items.length > 0);
-    return NextResponse.json({ sourceOrders, accounts });
+    return NextResponse.json(serializeForRole({ sourceOrders, accounts }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   }
 
   const { page, pageSize, skip, take } = parsePagination(params);
@@ -119,7 +119,7 @@ export async function GET(req: NextRequest) {
       debtOffsetAmount: aggregate._sum.debtOffsetAmount ?? 0,
       cashRefundAmount: aggregate._sum.cashRefundAmount ?? 0,
     },
-  }, auth.user.role, auth.user.permissions));
+  }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
 }
 
 export async function POST(req: NextRequest) {
@@ -341,14 +341,14 @@ export async function POST(req: NextRequest) {
         docNo: order.returnNo, amount: order.totalAmount, refund: order.cashRefundAmount, operator: auth.user.name,
       });
     }
-    return NextResponse.json({ order: result.order, replayed: result.replayed });
+    return NextResponse.json(serializeForRole({ order: result.order, replayed: result.replayed }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   } catch (error) {
     if (error instanceof IdempotencyConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
     const existing = await prisma.purchaseReturn.findUnique({ where: { idempotencyKey }, include: { items: true, allocations: true } }).catch(() => null);
     if (existing) {
       try {
         const replay = replayResponse(existing, requestHash);
-        if (replay) return NextResponse.json({ order: replay, replayed: true });
+        if (replay) return NextResponse.json(serializeForRole({ order: replay, replayed: true }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
       } catch (conflict) {
         if (conflict instanceof IdempotencyConflictError) return NextResponse.json({ error: conflict.message }, { status: 409 });
       }

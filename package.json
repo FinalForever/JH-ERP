@@ -1,6 +1,6 @@
 {
   "name": "jh-erp",
-  "version": "2.1.64",
+  "version": "2.1.75",
   "private": true,
   "scripts": {
     "dev": "next dev",

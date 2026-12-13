@@ -246,8 +246,10 @@ test('店铺信息：只提交有变化的字段；入口仅管理员可见；40
   assert.deepEqual(shopSettingsPatch(initial, { ...initial }), {});
   assert.deepEqual(shopSettingsPatch(initial, { ...initial, shopName: ' 嘉恒二店 ', shopLogoUrl: '/api/uploads/l.png' }), { shopName: '嘉恒二店', shopLogoUrl: '/api/uploads/l.png' });
   const server = read('../../src/app/api/settings/route.ts');
-  for (const key of ['shopName', 'shopAddress', 'shopPhone', 'shopLogoUrl']) assert.match(server, new RegExp(`'${key}'`));
+  const validation = read('../../src/lib/settings-validation.ts');
+  for (const key of ['shopName', 'shopAddress', 'shopPhone', 'shopLogoUrl']) assert.match(validation, new RegExp(`\\b${key}:\\s*z\\.`));
   assert.match(server, /export async function PATCH[\s\S]*requireAdmin\(\)/);
+  assert.match(server, /validateSettingsPatch\(body\)/);
   assert.ok(ROUTE_PATTERNS.includes('/settings/shop'));
   assert.equal(resolveRoute('#/settings/shop').pattern, '/settings/shop');
   const page = read('../app/src/pages/ShopEdit.tsx');

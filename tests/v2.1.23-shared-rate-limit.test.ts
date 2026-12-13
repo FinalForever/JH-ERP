@@ -125,8 +125,9 @@ test('schema, routes and proxy are wired (table created by prisma db push; no ma
   }
   const proxy = read('src/proxy.ts');
   assert.doesNotMatch(proxy, /300 次/);
-  assert.doesNotMatch(proxy, /new Map<string, \{ count: number; resetAt: number \}>/);
-  assert.match(proxy, /memoryLimiter\.hit\(`auth:\$\{ip\}`/);
+  assert.doesNotMatch(proxy, /new Map<string, { count: number; resetAt: number }>/);
+  assert.match(proxy, /memoryLimiters\.auth\.hit\(`auth:\$\{access\.clientIp\}`/);
+  assert.match(proxy, /memoryLimiters\.api\.hit\(`api:\$\{access\.clientIp\}`/);
   assert.equal(API_RATE_LIMIT.limit, 600);
   assert.equal(AUTH_RATE_LIMIT.limit, 20);
   assert.ok(isAuthRateLimitedPath('/api/superadmin/setup'));

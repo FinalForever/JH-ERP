@@ -631,9 +631,3 @@ export async function requireSystemInitAccess(): Promise<
   }
   return auth;
 }
-
-export async function requireElevatedSuperAdmin(): Promise<
-  { user: SessionUser; error: null } | { user: null; error: NextResponse }
-> {
-  return requireSuperAdmin();
-}

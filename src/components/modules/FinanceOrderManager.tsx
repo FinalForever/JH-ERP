@@ -107,6 +107,7 @@ export function FinanceOrderManager({
   onUnsavedChangesChange,
 }: Props) {
   const isReceipt = kind === 'RECEIPT';
+  const canExportFinance = currentUser.role === 'ADMIN' || currentUser.permissions?.['finance.export'] === true;
   const docLabel = isReceipt ? '收款单' : '付款单';
   const partyLabel = isReceipt ? '客户' : '供应商';
   const amountLabel = isReceipt ? '收款金额' : '付款金额';
@@ -846,13 +847,13 @@ export function FinanceOrderManager({
             <Plus className="w-3.5 h-3.5" /> 新增{docLabel}
           </button>
 
-          <button
+          {canExportFinance && <button
             type="button"
             onClick={handleExportExcel}
             className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:bg-slate-50 text-slate-700"
           >
             <Download className="w-3.5 h-3.5" /> 导出 (.xlsx)
-          </button>
+          </button>}
         </div>
 
         {/* 表格 */}

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { hashPassword, verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
-import { clearSessionCookie, getClientIp, requireAuth } from '@/lib/auth';
+import { clearSessionCookie, getClientIp, requireAuth, verifyTotpCode } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
@@ -12,6 +12,7 @@ const passwordChangeSchema = z.object({
   currentPassword: z.string().min(1, '请输入当前密码').max(128),
   newPassword: z.string().min(8, USER_PASSWORD_POLICY_ERROR).max(64).refine(isValidAccountPassword, USER_PASSWORD_POLICY_ERROR),
   confirmPassword: z.string().min(1, '请再次输入新密码').max(64),
+  totpCode: z.string().trim().max(16).optional(),
 }).refine((value) => value.newPassword === value.confirmPassword, {
   path: ['confirmPassword'],
   message: '两次输入的新密码不一致',
@@ -33,7 +34,7 @@ export async function POST(req: NextRequest) {
 
   const dbUser = await prisma.user.findUnique({
     where: { id: auth.user.userId },
-    select: { id: true, username: true, passwordHash: true, isActive: true },
+    select: { id: true, username: true, passwordHash: true, isActive: true, totpEnabled: true, totpSecret: true },
   });
   if (!dbUser || !dbUser.isActive) return NextResponse.json({ error: '用户不存在或已停用' }, { status: 403 });
   const ip = getClientIp(req);
@@ -44,6 +45,11 @@ export async function POST(req: NextRequest) {
     const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
     if (nowLocked) return nowLocked;
     return NextResponse.json({ error: '当前登录密码不正确' }, { status: 401 });
+  }
+  if (dbUser.totpEnabled && (!dbUser.totpSecret || !parsed.data.totpCode || !verifyTotpCode(parsed.data.totpCode, dbUser.totpSecret))) {
+    const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
+    if (nowLocked) return nowLocked;
+    return NextResponse.json({ error: '请输入正确的 6 位验证器动态口令' }, { status: 400 });
   }
   await clearSensitiveCredentialFailures(ip, credentialSubject);
   if (await verifyPassword(parsed.data.newPassword, dbUser.passwordHash)) {

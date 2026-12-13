@@ -1,3 +1,5 @@
+import { isNonNegativeDecimal } from './decimal-validation';
+
 /**
  * v2.1.25：客户 PATCH 的类型校验与软删除闸门（修复 N3、N11）。
  *
@@ -34,6 +36,47 @@ export function validateCustomerPatchBody(body: unknown): CustomerPatchValidatio
     }
   }
   return { ok: true };
+}
+
+export type CustomerSensitiveTextPermissions = {
+  customerPhone: boolean;
+  customerAddress: boolean;
+};
+
+/** 仅把调用者获准维护的敏感文本字段加入 PATCH 数据；字段缺省时不改变原值。 */
+export function buildCustomerSensitiveTextPatch(
+  body: Record<string, unknown>,
+  permissions: CustomerSensitiveTextPermissions
+): Record<string, string | null> {
+  const data: Record<string, string | null> = {};
+  const appendFields = (fields: readonly string[]) => {
+    for (const field of fields) {
+      const value = body[field];
+      if (value !== undefined) data[field] = value ? String(value).trim() || null : null;
+    }
+  };
+  if (permissions.customerPhone) appendFields(['phone', 'contact']);
+  if (permissions.customerAddress) appendFields(['address', 'remark']);
+  return data;
+}
+
+export type CustomerCreditLimitPatchResult =
+  | { ok: true; creditLimit?: number }
+  | { ok: false; status: 400 | 403; error: string };
+
+/** 信用额度对应 sensitive.customerDebt，且必须符合 Customer.creditLimit 的 Decimal(12,2)。 */
+export function validateCustomerCreditLimitPatch(
+  value: unknown,
+  _existingCreditLimit: unknown,
+  canEditCustomerDebt: boolean
+): CustomerCreditLimitPatchResult {
+  if (value === undefined) return { ok: true };
+  // 未授权的旧客户端可能把脱敏后的缺失值按 0 提交；敏感字段一律忽略，绝不写入。
+  if (!canEditCustomerDebt) return { ok: true };
+  if (!isNonNegativeDecimal(value, 12, 2)) {
+    return { ok: false, status: 400, error: '信用额度必须为非负且符合 Decimal(12,2) 精度范围' };
+  }
+  return { ok: true, creditLimit: value };
 }
 
 export type CustomerDeleteTarget = {

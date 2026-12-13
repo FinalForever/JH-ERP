@@ -142,6 +142,9 @@ export async function PATCH(req: NextRequest) {
   const jsonBody = await readJsonBody(req);
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
+  if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'password')) {
+    return NextResponse.json({ error: '不支持 password 字段；管理员重设员工密码请使用 newPassword。' }, { status: 400 });
+  }
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateUserSchema.safeParse(body);
   if (!parsed.success) {

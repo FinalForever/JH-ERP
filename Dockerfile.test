@@ -1,6 +1,6 @@
 FROM node:24-alpine
 
-RUN apk add --no-cache bash libc6-compat openssl
+RUN apk add --no-cache bash libc6-compat openssl python3
 RUN npm install --global npm@11.19.1
 WORKDIR /app
 

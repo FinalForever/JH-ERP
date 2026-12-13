@@ -1,10 +1,10 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyPassword } from '@/lib/password-hash';
+import { verifyPassword, verifyPasswordForUnknownAccount } from '@/lib/password-hash';
 import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { findTenantByAccount } from '@/lib/tenant';
-import { checkLoginLockout, clearLoginFailures, getClientIp, recordLoginFailure, loginLockedMessage } from '@/lib/auth';
+import { checkLoginLockout, clearLoginFailures, getClientIp, recordLoginFailure, loginLockedMessage, requireAuth } from '@/lib/auth';
 import { readJsonBody } from '@/lib/request-json';
 import { isLoginAttemptBusyError, loginAttemptBusyResponse } from '@/lib/login-attempts';
 
@@ -21,6 +21,9 @@ const unlockSchema = z.object({
  * it does not issue cookies, JWTs, device sessions, or login notifications.
  */
 export async function POST(req: NextRequest) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+
   const ip = getClientIp(req);
   const limited = await enforceAuthRateLimit(ip);
   if (limited) return limited;
@@ -30,23 +33,32 @@ export async function POST(req: NextRequest) {
   const parsed = unlockSchema.safeParse(jsonBody.body);
   if (!parsed.success) return NextResponse.json({ error: '账号或密码错误' }, { status: 400 });
   const { account, username, password } = parsed.data;
-  const lockKey = `${account.toLowerCase()}:${username}`;
-  const lock = await checkLoginLockout(ip, lockKey);
-  if (lock.locked) return NextResponse.json({ error: `登录失败次数过多，请 ${lock.remainingMin} 分钟后重试` }, { status: 429 });
 
   try {
     const tenant = await findTenantByAccount(account);
-    if (!tenant || !tenant.isActive) {
-      const failure = await recordLoginFailure(ip, lockKey);
-      return NextResponse.json({ error: failure.lockedNow ? loginLockedMessage(failure) : '账号或密码错误' }, { status: 401 });
+    // A desktop unlock may only re-verify the identity already authenticated by
+    // this request's session. Reject mismatches before touching its lockout key
+    // or performing any password hash work.
+    if (auth.user.isSuperAdmin || !tenant || !tenant.isActive
+      || auth.user.tenantSchema !== tenant.schemaName
+      || auth.user.username.toLowerCase() !== username.toLowerCase()) {
+      return NextResponse.json({ error: '当前会话与账套账号不匹配，请重新登录' }, { status: 403 });
     }
+
+    const normalizedUsername = auth.user.username.toLowerCase();
+    const lockKey = `${account.toLowerCase()}:${normalizedUsername}`;
+    const lock = await checkLoginLockout(ip, lockKey);
+    if (lock.locked) return NextResponse.json({ error: `登录失败次数过多，请 ${lock.remainingMin} 分钟后重试` }, { status: 429 });
 
     enterTenantSchema(tenant.schemaName);
     const user = await prisma.user.findUnique({
-      where: { username },
+      where: { id: auth.user.userId },
       select: { id: true, username: true, passwordHash: true, isActive: true },
     });
-    if (!user || !user.isActive || !(await verifyPassword(password, user.passwordHash))) {
+    let validPassword = false;
+    if (user?.isActive) validPassword = await verifyPassword(password, user.passwordHash);
+    else await verifyPasswordForUnknownAccount(password);
+    if (!validPassword) {
       const failure = await recordLoginFailure(ip, lockKey);
       return NextResponse.json({ error: failure.lockedNow ? loginLockedMessage(failure) : '账号或密码错误' }, { status: 401 });
     }

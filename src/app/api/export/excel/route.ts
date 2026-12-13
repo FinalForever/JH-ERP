@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 import { invalidEnumQuery } from '@/lib/query-enum';
 import fs from 'fs/promises';
 import os from 'os';
@@ -47,7 +48,7 @@ const SALES_EXPORT_COLUMNS: SalesExportColDef[] = [
   { key: 'receivableAmount', header: '本单应收', width: 13, level: 'order' },
   { key: 'receivedAmount', header: '本单实收', width: 13, level: 'order' },
   { key: 'unpaidAmount', header: '待收金额', width: 13, level: 'order' },
-  { key: 'grossProfit', header: '估算毛利', width: 13, level: 'order', adminOnly: true },
+  { key: 'grossProfit', header: '估算毛利', width: 13, level: 'order' },
   { key: 'paymentStatus', header: '收款状态', width: 10, level: 'order' },
   { key: 'accountName', header: '结算账户', width: 12, level: 'order' },
   { key: 'orderRemark', header: '单据备注', width: 22, level: 'order' },
@@ -234,6 +235,7 @@ export async function GET(req: NextRequest) {
   if (permissionError) return permissionError;
   const q = (sp.get('q') || '').trim();
   const isAdmin = auth.user.role === UserRole.ADMIN;
+  const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const ip = getClientIp(req);
 
   const workbook = new ExcelJS.Workbook();
@@ -245,8 +247,9 @@ export async function GET(req: NextRequest) {
   let sensitivePermissions: string[] = [];
 
   if (type === 'sales') {
-    const startDate = sp.get('startDate');
-    const endDate = sp.get('endDate');
+    const startDate = (sp.get('startDate') || '').trim();
+    const endDate = (sp.get('endDate') || '').trim();
+    if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
     const hideVoided = sp.get('hideVoided') !== '0';
     const idsParam = (sp.get('ids') || '').trim();
     const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -259,8 +262,9 @@ export async function GET(req: NextRequest) {
     const canExportColumn = (c: SalesExportColDef) =>
       (!c.adminOnly || isAdmin)
       && (c.key !== 'grossProfit' || hasPermission(auth.user, 'sensitive.grossProfit'))
+      && (c.key !== 'orderRemark' || hasPermission(auth.user, 'sensitive.customerAddress'))
+      && (c.key !== 'itemRemark' || canViewRemark)
       && (c.key !== 'unpaidAmount' || hasPermission(auth.user, 'sensitive.unpaidAmount'))
-      && (c.key !== 'unitPrice' || hasPermission(auth.user, 'sensitive.purchasePrice'))
       && (c.key !== 'receiverPhone' || hasPermission(auth.user, 'sensitive.customerPhone'))
       && (c.key !== 'deliveryAddress' || hasPermission(auth.user, 'sensitive.customerAddress'));
     const activeCols = requestedKeys.map((k) => colMap.get(k)).filter((c): c is SalesExportColDef => Boolean(c && canExportColumn(c)));
@@ -268,9 +272,8 @@ export async function GET(req: NextRequest) {
     sensitivePermissions = [
       ...(finalCols.some((c) => c.key === 'grossProfit') && hasPermission(auth.user, 'sensitive.grossProfit') ? ['sensitive.grossProfit'] : []),
       ...(finalCols.some((c) => c.key === 'unpaidAmount') && hasPermission(auth.user, 'sensitive.unpaidAmount') ? ['sensitive.unpaidAmount'] : []),
-      ...(finalCols.some((c) => c.key === 'unitPrice') && hasPermission(auth.user, 'sensitive.purchasePrice') ? ['sensitive.purchasePrice'] : []),
       ...(finalCols.some((c) => c.key === 'receiverPhone') && hasPermission(auth.user, 'sensitive.customerPhone') ? ['sensitive.customerPhone'] : []),
-      ...(finalCols.some((c) => c.key === 'deliveryAddress') && hasPermission(auth.user, 'sensitive.customerAddress') ? ['sensitive.customerAddress'] : []),
+      ...(finalCols.some((c) => c.key === 'deliveryAddress' || c.key === 'orderRemark' || c.key === 'itemRemark') && canViewRemark ? ['sensitive.customerAddress'] : []),
     ];
 
     const advOrderType = sp.get('orderType') as OrderType | null;
@@ -303,7 +306,7 @@ export async function GET(req: NextRequest) {
       ...(advPaymentStatus && ['UNPAID', 'PARTIAL', 'PAID'].includes(advPaymentStatus) ? { paymentStatus: advPaymentStatus } : {}),
       ...(advInvoiceStatus && ['UNINVOICED', 'INVOICED'].includes(advInvoiceStatus) ? { invoiceStatus: advInvoiceStatus } : {}),
       ...(advTrackingNo ? { trackingNo: { contains: advTrackingNo, mode: 'insensitive' } } : {}),
-      ...(advRemark ? { remark: { contains: advRemark, mode: 'insensitive' } } : {}),
+      ...(advRemark && canViewRemark ? { remark: { contains: advRemark, mode: 'insensitive' } } : {}),
       ...(startDate || endDate
         ? {
             orderDate: {
@@ -317,7 +320,7 @@ export async function GET(req: NextRequest) {
             OR: [
               { orderNo: { contains: q, mode: 'insensitive' } },
               { customerName: { contains: q, mode: 'insensitive' } },
-              { remark: { contains: q, mode: 'insensitive' } },
+              ...(canViewRemark ? [{ remark: { contains: q, mode: 'insensitive' as const } }] : []),
               {
                 items: {
                   some: {
@@ -345,7 +348,7 @@ export async function GET(req: NextRequest) {
     if (advSpec) advItemWhere.spec = { contains: advSpec, mode: 'insensitive' };
     if (advSkuCode) advItemWhere.skuCode = { contains: advSkuCode, mode: 'insensitive' };
     if (advBarcode) advItemWhere.barcode = { contains: advBarcode, mode: 'insensitive' };
-    if (advItemRemark) advItemWhere.remark = { contains: advItemRemark, mode: 'insensitive' };
+    if (advItemRemark && canViewRemark) advItemWhere.remark = { contains: advItemRemark, mode: 'insensitive' };
     if (Object.keys(advItemWhere).length > 0) {
       filterWhere.items = { some: advItemWhere };
     }
@@ -408,10 +411,10 @@ export async function GET(req: NextRequest) {
               case 'receivableAmount': rowObj[col.key] = Number(o.receivableAmount); break;
               case 'receivedAmount': rowObj[col.key] = Number(o.receivedAmount); break;
               case 'unpaidAmount': rowObj[col.key] = hasPermission(auth.user, 'sensitive.unpaidAmount') ? Number(o.unpaidAmount) : ''; break;
-              case 'grossProfit': rowObj[col.key] = isAdmin ? Number(o.grossProfit) : ''; break;
+              case 'grossProfit': rowObj[col.key] = hasPermission(auth.user, 'sensitive.grossProfit') ? Number(o.grossProfit) : ''; break;
               case 'paymentStatus': rowObj[col.key] = payMap[o.paymentStatus]; break;
               case 'accountName': rowObj[col.key] = o.account?.name || ''; break;
-              case 'orderRemark': rowObj[col.key] = o.remark || ''; break;
+              case 'orderRemark': rowObj[col.key] = hasPermission(auth.user, 'sensitive.customerAddress') ? (o.remark || '') : ''; break;
               case 'salespersonName': rowObj[col.key] = o.salespersonName || ''; break;
               case 'receiverName': rowObj[col.key] = o.receiverName || ''; break;
               case 'receiverPhone': rowObj[col.key] = hasPermission(auth.user, 'sensitive.customerPhone') ? (o.receiverPhone || '') : ''; break;
@@ -435,7 +438,7 @@ export async function GET(req: NextRequest) {
               case 'lineDiscount': rowObj[col.key] = disc; break;
               case 'discountedPrice': rowObj[col.key] = discountedPrice; break;
               case 'amount': rowObj[col.key] = Number(it.amount); break;
-              case 'itemRemark': rowObj[col.key] = it.remark || ''; break;
+              case 'itemRemark': rowObj[col.key] = canViewRemark ? it.remark || '' : ''; break;
             }
           }
         }
@@ -499,12 +502,13 @@ export async function GET(req: NextRequest) {
       ...(hasPermission(auth.user, 'sensitive.costPrice') ? [{ header: '成本价', key: 'costPrice', width: 12 }] : []),
       { header: '批发价', key: 'wholesalePrice', width: 12 },
       { header: '零售价', key: 'retailPrice', width: 12 },
-      { header: '备注', key: 'remark', width: 24 },
+      ...(canViewRemark ? [{ header: '备注', key: 'remark', width: 24 }] : []),
     ];
 
     sensitivePermissions = [
       ...(hasPermission(auth.user, 'sensitive.purchasePrice') ? ['sensitive.purchasePrice'] : []),
       ...(hasPermission(auth.user, 'sensitive.costPrice') ? ['sensitive.costPrice'] : []),
+      ...(canViewRemark ? ['sensitive.customerAddress'] : []),
     ];
     for (const p of products) {
       sheet.addRow({
@@ -521,7 +525,7 @@ export async function GET(req: NextRequest) {
         ...(hasPermission(auth.user, 'sensitive.costPrice') ? { costPrice: Number(p.costPrice) } : {}),
         wholesalePrice: Number(p.wholesalePrice),
         retailPrice: Number(p.retailPrice),
-        remark: p.remark || '',
+        ...(canViewRemark ? { remark: p.remark || '' } : {}),
       });
     }
 
@@ -532,6 +536,7 @@ export async function GET(req: NextRequest) {
   } else if (type === 'customers') {
     const sensitivePermissionError = requirePermission(auth.user, 'sensitive.customerDebt');
     if (sensitivePermissionError) return sensitivePermissionError;
+    const canSearchCustomerPhone = hasPermission(auth.user, 'sensitive.customerPhone');
     const onlyDebtors = sp.get('onlyDebtors') === '1';
     const customers = await prisma.customer.findMany({
       where: {
@@ -542,7 +547,7 @@ export async function GET(req: NextRequest) {
               OR: [
                 { name: { contains: q, mode: 'insensitive' } },
                 { pinyin: { contains: q.toLowerCase() } },
-                { phone: { contains: q } },
+                ...(canSearchCustomerPhone ? [{ phone: { contains: q } }] : []),
               ],
             }
           : {}),
@@ -553,15 +558,16 @@ export async function GET(req: NextRequest) {
     const sheet = workbook.addWorksheet('客户欠款表', { views: [{ state: 'frozen', ySplit: 1 }] });
     sheet.columns = [
       { header: '客户名称', key: 'name', width: 24 },
-      { header: '联系人', key: 'contact', width: 14 },
+      ...(hasPermission(auth.user, 'sensitive.customerPhone') ? [{ header: '联系人', key: 'contact', width: 14 }] : []),
       ...(hasPermission(auth.user, 'sensitive.customerPhone') ? [{ header: '联系电话', key: 'phone', width: 16 }] : []),
       ...(hasPermission(auth.user, 'sensitive.customerAddress') ? [{ header: '收货地址', key: 'address', width: 32 }] : []),
       { header: '授信额度', key: 'creditLimit', width: 14 },
       ...(hasPermission(auth.user, 'sensitive.customerDebt') ? [{ header: '当前累计欠款', key: 'debtBalance', width: 16 }] : []),
-      { header: '备注', key: 'remark', width: 26 },
+      ...(hasPermission(auth.user, 'sensitive.customerAddress') ? [{ header: '备注', key: 'remark', width: 26 }] : []),
     ];
 
     sensitivePermissions = [
+      // customerDebt is required above for this export; retain it in the sensitive-export audit metadata.
       'sensitive.customerDebt',
       ...(hasPermission(auth.user, 'sensitive.customerPhone') ? ['sensitive.customerPhone'] : []),
       ...(hasPermission(auth.user, 'sensitive.customerAddress') ? ['sensitive.customerAddress'] : []),
@@ -572,11 +578,12 @@ export async function GET(req: NextRequest) {
       totalDebt += debt;
       sheet.addRow({
         name: c.name,
-        contact: c.contact || '',
+        ...(hasPermission(auth.user, 'sensitive.customerPhone') ? { contact: c.contact || '' } : {}),
         ...(hasPermission(auth.user, 'sensitive.customerPhone') ? { phone: c.phone || '' } : {}),
         ...(hasPermission(auth.user, 'sensitive.customerAddress') ? { address: c.address || '' } : {}),
         creditLimit: Number(c.creditLimit),
         ...(hasPermission(auth.user, 'sensitive.customerDebt') ? { debtBalance: debt } : {}),
+        ...(hasPermission(auth.user, 'sensitive.customerAddress') ? { remark: c.remark || '' } : {}),
       });
     }
     if (hasPermission(auth.user, 'sensitive.customerDebt')) sheet.addRow({ name: '合计', debtBalance: Math.round(totalDebt * 100) / 100 }).font = { bold: true };

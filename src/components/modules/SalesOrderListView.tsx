@@ -16,7 +16,7 @@ import {
   GripVertical,
   X,
 } from 'lucide-react';
-import { SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
+import { CurrentUser, SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
 import { SortableColumnHeader } from '@/components/SortableColumnHeader';
 import { getDateRangeForLastDays, SortDirection } from '@/lib/list-sorting';
 import { PaginationBar } from '@/components/PaginationBar';
@@ -26,6 +26,7 @@ import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/
 import { openApiDownload } from '@/lib/mobile-bridge';
 
 interface SalesOrderListViewProps {
+  currentUser: CurrentUser;
   settings: SystemSettings;
   orderType?: 'SALE' | 'RETURN' | 'QUOTE';
   onNewOrder: (orderType: 'SALE' | 'RETURN' | 'QUOTE') => void;
@@ -108,12 +109,14 @@ function buildSalesOrderFilterParams(filters: {
 }
 
 export function SalesOrderListView({
+  currentUser,
   settings,
   orderType: fixedOrderType = 'SALE',
   onNewOrder,
   onViewOrder,
   onEditOrder,
 }: SalesOrderListViewProps) {
+  const canExportSales = currentUser.role === 'ADMIN' || currentUser.permissions?.['sales.export'] === true;
   const [items, setItems] = useState<SalesOrderRow[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -790,9 +793,9 @@ export function SalesOrderListView({
               </button>
               {showBatchMenu && (
                 <div className="absolute left-0 top-9 z-30 w-40 bg-white border border-slate-200 rounded-sm shadow-lg py-1 text-xs">
-                  <button type="button" onClick={() => openExportModal(true)} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                  {canExportSales && <button type="button" onClick={() => openExportModal(true)} className="w-full px-3 py-2 text-left hover:bg-brand-50">
                     导出选中单据 (.xlsx)
-                  </button>
+                  </button>}
                   <button type="button" onClick={() => runBatchInvoice('INVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
                     批量标记已开票
                   </button>
@@ -821,21 +824,21 @@ export function SalesOrderListView({
             >
               <Upload className="w-3.5 h-3.5" /> 导入销售单 (.xlsx)
             </button>
-            <button
+            {canExportSales && <button
               type="button"
               onClick={() => openExportModal(false)}
               className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-700"
             >
               <Download className="w-3.5 h-3.5" /> 导出明细 (.xlsx)
-            </button>
-            <button
+            </button>}
+            {canExportSales && <button
               type="button"
               onClick={openExportHistory}
               className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600"
               title="查看近 30 天导出记录"
             >
               <History className="w-3.5 h-3.5" /> 导出记录
-            </button>
+            </button>}
           </div>
         </div>
       </div>

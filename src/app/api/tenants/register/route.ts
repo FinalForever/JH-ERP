@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
+import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { getClientIp } from '@/lib/auth';
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
 import { checkInviteLockout, consumeInviteCode, maskInviteCode, recordInviteFailure, releaseInviteCode } from '@/lib/registration-invite';
@@ -30,7 +30,7 @@ const registerSchema = z.object({
   shopName: z.string().trim().min(1, '请输入企业或店铺名称').max(60),
   adminUsername: z.string().trim().min(2, '管理员用户名至少 2 个字符').max(32).default('admin'),
   adminName: z.string().trim().min(1, '请输入管理员姓名').max(32).default('管理员'),
-  adminPassword: z.string().min(8, '登录密码至少 8 位').max(64).refine(isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR),
+  adminPassword: z.string().min(8, '登录密码至少 8 位').max(64).refine(isValidAccountPassword, USER_PASSWORD_POLICY_ERROR),
   inviteCode: z.string().trim().max(40).optional(),
 });
 

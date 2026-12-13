@@ -2,22 +2,50 @@ import { hasPermission } from './permissions';
 import type { SessionUser } from './auth';
 import { isValidTenantSchema, prisma } from './prisma';
 import { isRecentUploadOwner } from './upload';
+import { PrintDocType } from '@/generated/prisma/client';
+import { getImageUploadReferenceCandidates, getUploadReferenceCandidates, normalizeUploadReference } from './upload-reference.mjs';
 
 export const UPLOAD_WRITE_PERMISSIONS = [
   'products.create', 'products.edit', 'products.import',
   'sales.create', 'sales.edit', 'sales.return.create', 'sales.quote.create',
   'purchases.create', 'purchases.edit', 'suppliers.manage',
-  'inventory.stocktake', 'finance.collect', 'finance.record',
+  'inventory.stocktake', 'finance.collect', 'finance.pay', 'finance.record',
   'settings.edit', 'settings.print.manage',
 ];
 
-function containsExactUrl(value: unknown, target: string): boolean {
-  if (value === target) return true;
-  if (Array.isArray(value)) return value.some((item) => containsExactUrl(item, target));
-  if (value && typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>).some((item) => containsExactUrl(item, target));
-  }
-  return false;
+function containsExactImageReference(value: unknown, target: string): boolean {
+  const canonicalTarget = normalizeUploadReference(target, 'image');
+  if (!canonicalTarget || !value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const elements = (value as Record<string, unknown>).elements;
+  return Array.isArray(elements) && elements.some((element) =>
+    element && typeof element === 'object' && !Array.isArray(element)
+    && (element as Record<string, unknown>).type === 'image'
+    && normalizeUploadReference((element as Record<string, unknown>).imageUrl, 'image') === canonicalTarget
+  );
+}
+
+const PRINT_TEMPLATE_IMAGE_ACCESS: Array<{ docType: PrintDocType; permissions: string[] }> = [
+  { docType: PrintDocType.SALES_ORDER, permissions: ['sales.view'] },
+  { docType: PrintDocType.QUOTE, permissions: ['sales.view', 'sales.quote.create'] },
+  { docType: PrintDocType.PURCHASE_ORDER, permissions: ['purchases.view'] },
+  { docType: PrintDocType.RECEIPT, permissions: ['finance.view', 'finance.collect', 'finance.pay'] },
+  { docType: PrintDocType.CUSTOMER_STATEMENT, permissions: ['customers.statement'] },
+  { docType: PrintDocType.PRODUCT_LABEL, permissions: ['products.view'] },
+];
+
+async function canReadReferencedPrintImage(user: SessionUser, fileUrl: string): Promise<boolean> {
+  const canManageTemplates = hasPermission(user, 'settings.print.manage');
+  const permittedDocTypes = canManageTemplates
+    ? PRINT_TEMPLATE_IMAGE_ACCESS.map((entry) => entry.docType)
+    : PRINT_TEMPLATE_IMAGE_ACCESS
+      .filter((entry) => entry.permissions.some((permission) => hasPermission(user, permission)))
+      .map((entry) => entry.docType);
+  if (permittedDocTypes.length === 0) return false;
+  const templates = await prisma.printTemplate.findMany({
+    where: { docType: { in: permittedDocTypes } },
+    select: { layoutJson: true },
+  });
+  return templates.some((template) => containsExactImageReference(template.layoutJson, fileUrl));
 }
 
 /**
@@ -33,37 +61,35 @@ export async function canReadUploadedFile(
   if (user.role === 'ADMIN') return true;
 
   const fileUrl = `/api/uploads/${filename}`;
+  const imageReferences = getImageUploadReferenceCandidates(fileUrl);
+  const attachmentReferences = getUploadReferenceCandidates(fileUrl, 'attachment');
   const readable: Array<Promise<boolean>> = [];
 
-  if (['products.view', 'sales.view', 'purchases.view', 'inventory.view'].some((key) => hasPermission(user, key))) {
+  if (imageReferences.length && ['products.view', 'sales.view', 'purchases.view', 'inventory.view'].some((key) => hasPermission(user, key))) {
     readable.push((async () => {
       const [productImage, variantImage] = await Promise.all([
-        prisma.product.findFirst({ where: { images: { has: fileUrl } }, select: { id: true } }),
-        prisma.productVariant.findFirst({ where: { image: fileUrl }, select: { id: true } }),
+        prisma.product.findFirst({ where: { images: { hasSome: imageReferences } }, select: { id: true } }),
+        prisma.productVariant.findFirst({ where: { image: { in: imageReferences } }, select: { id: true } }),
       ]);
       return Boolean(productImage || variantImage);
     })());
   }
-  if (hasPermission(user, 'sales.view')) {
-    readable.push(prisma.salesOrder.findFirst({ where: { attachments: { has: fileUrl } }, select: { id: true } }).then(Boolean));
+  if (attachmentReferences.length && hasPermission(user, 'sales.view')) {
+    readable.push(prisma.salesOrder.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } }).then(Boolean));
   }
-  if (hasPermission(user, 'purchases.view')) {
-    readable.push(prisma.purchaseOrder.findFirst({ where: { attachments: { has: fileUrl } }, select: { id: true } }).then(Boolean));
+  if (attachmentReferences.length && hasPermission(user, 'purchases.view')) {
+    readable.push(prisma.purchaseOrder.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } }).then(Boolean));
   }
-  if (hasPermission(user, 'finance.view') || hasPermission(user, 'finance.collect')) {
-    readable.push(prisma.fundFlow.findFirst({ where: { attachments: { has: fileUrl } }, select: { id: true } }).then(Boolean));
+  if (attachmentReferences.length && ['finance.view', 'finance.collect', 'finance.pay'].some((key) => hasPermission(user, key))) {
+    readable.push(prisma.fundFlow.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } }).then(Boolean));
   }
-  if (['products.view', 'sales.view', 'purchases.view', 'inventory.view', 'finance.view', 'analytics.view', 'settings.view'].some((key) => hasPermission(user, key))) {
+  if (imageReferences.length && ['products.view', 'sales.view', 'purchases.view', 'inventory.view', 'finance.view', 'analytics.view', 'settings.view'].some((key) => hasPermission(user, key))) {
     readable.push(prisma.systemSetting.findFirst({
-      where: { OR: [{ shopLogoUrl: fileUrl }, { shopStampUrl: fileUrl }] },
+      where: { OR: [{ shopLogoUrl: { in: imageReferences } }, { shopStampUrl: { in: imageReferences } }] },
       select: { id: true },
     }).then(Boolean));
   }
-  if (hasPermission(user, 'settings.print.manage')) {
-    readable.push(prisma.printTemplate.findMany({ select: { layoutJson: true } }).then((templates) =>
-      templates.some((template) => containsExactUrl(template.layoutJson, fileUrl))
-    ));
-  }
+  if (imageReferences.length) readable.push(canReadReferencedPrintImage(user, fileUrl));
 
   try {
     if ((await Promise.all(readable)).some(Boolean)) return true;

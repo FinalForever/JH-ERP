@@ -2,6 +2,7 @@ import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { isValidAttachmentUploadReference } from '@/lib/upload-reference.mjs';
 import { FundFlowType, OrderStatus, PaymentStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -205,7 +206,7 @@ const updateOrderSchema = z.object({
   accountSplits: z.array(z.object({ accountId: z.string().min(1), amount: z.number().min(0) })).min(1),
   allocations: z.array(z.object({ orderId: z.string().min(1), amount: z.number().positive() })).optional().default([]),
   remark: z.string().max(500).optional().nullable(),
-  attachments: z.array(z.string()).max(5).optional(),
+  attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional(),
   expectedUpdatedAt: z.string().optional().nullable(),
   forceOverwrite: z.boolean().optional(),
 });
@@ -465,6 +466,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   }
 }
 
+function getPatchPermission(flowType: FundFlowType | undefined): 'finance.record' | 'finance.collect' | 'finance.pay' {
+  if (flowType === FundFlowType.CUSTOMER_RECEIPT) return 'finance.collect';
+  if (flowType === FundFlowType.SUPPLIER_PAYMENT) return 'finance.pay';
+  return 'finance.record';
+}
+
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
@@ -477,7 +484,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const existingFlow = await prisma.fundFlow.findUnique({ where: { id }, select: { flowType: true } });
-  const permissionError = requirePermission(auth.user, existingFlow?.flowType === FundFlowType.SUPPLIER_PAYMENT ? 'finance.pay' : 'finance.collect');
+  const permissionError = requirePermission(auth.user, getPatchPermission(existingFlow?.flowType));
   if (permissionError) return permissionError;
   const ip = getClientIp(req);
 
@@ -556,6 +563,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     updateData.remark = body.remark ? String(body.remark).slice(0, 500) : null;
   }
   if (Array.isArray(body.attachments)) {
+    if (body.attachments.length > 5 || !body.attachments.every(isValidAttachmentUploadReference)) {
+      return NextResponse.json({ error: '附件必须是本站上传的图片或 PDF 文件，最多 5 个' }, { status: 400 });
+    }
     updateData.attachments = body.attachments.slice(0, 5).map(String);
   }
   if (Object.keys(updateData).length === 0) {

@@ -9,6 +9,7 @@ import { safeErrorMessage } from '@/lib/api-error';
 import { round2 } from '@/lib/money';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 
 const bodySchema = z.object({ action: z.literal('void') });
 const paymentStatus = (payable: number, paid: number): PaymentStatus =>
@@ -34,7 +35,9 @@ export async function GET(_req: NextRequest, ctx: RouteContext) {
     },
   });
   if (!order) return NextResponse.json({ error: '采购退货单不存在' }, { status: 404 });
-  return NextResponse.json({ order });
+  return NextResponse.json({
+    order: serializeForRole(order, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS),
+  });
 }
 
 export async function PATCH(req: NextRequest, ctx: RouteContext) {
@@ -163,7 +166,10 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
         docNo: result.order.returnNo, amount: result.order.totalAmount, operator: auth.user.name,
       });
     }
-    return NextResponse.json({ order: result.order, replayed: result.replayed });
+    return NextResponse.json({
+      order: serializeForRole(result.order, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS),
+      replayed: result.replayed,
+    });
   } catch (error) {
     return NextResponse.json({ error: safeErrorMessage(error, '作废采购退货失败') }, { status: 400 });
   }
