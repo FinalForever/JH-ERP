@@ -1,11 +1,11 @@
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptResultDeep } from '@/lib/crypto-field';
-import { collectWhereSelect, matchesDecryptedWhere, stripEncryptedWhere } from '@/lib/crypto-field';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
-import { buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
+import { buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
+import { limitIds, searchProducts, searchSuppliers } from '@/lib/search-cache';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
@@ -29,11 +29,27 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
   const q = (sp.get('q') || '').trim();
+  const remark = (sp.get('remark') || '').trim();
   const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const hideVoided = sp.get('hideVoided') !== '0';
   const startDate = (sp.get('startDate') || '').trim();
   const endDate = (sp.get('endDate') || '').trim();
   if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
+
+  // 综合关键字：单号走明文 LIKE，供应商/商品先在已解密内存索引里解析成 ID，
+  // 不再对整张采购单表做密文列 LIKE + 逐行解密（10 万单时是数秒级全表扫描）。
+  let searchTruncated = false;
+  let searchWhere: Prisma.PurchaseOrderWhereInput = {};
+  if (q) {
+    const [supplierMatches, productMatches] = await Promise.all([
+      searchSuppliers(auth.user.tenantSchema, q),
+      searchProducts(auth.user.tenantSchema, q),
+    ]);
+    const suppliers = limitIds(supplierMatches);
+    const products = limitIds(productMatches);
+    searchTruncated = suppliers.truncated || products.truncated;
+    searchWhere = buildPurchaseSearchWhere(q, { supplierIds: suppliers.ids, productIds: products.ids }) as Prisma.PurchaseOrderWhereInput;
+  }
 
   const where: Prisma.PurchaseOrderWhereInput = {
     ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
@@ -45,36 +61,21 @@ export async function GET(req: NextRequest) {
           },
         }
       : {}),
-    ...(q ? (buildPurchaseSearchWhere(q, canViewRemark) as Prisma.PurchaseOrderWhereInput) : {}),
+    ...searchWhere,
+    ...(buildPurchaseRemarkWhere(remark, canViewRemark) as Prisma.PurchaseOrderWhereInput),
   };
-
-  let queryWhere: Prisma.PurchaseOrderWhereInput = where;
-  let matchedTotal: number | undefined;
-  if (q) {
-    // The encrypted OR must be evaluated against the same eligible rows, but only once.
-    // Reuse the crypto matcher, then let SQL count/aggregate/page over the exact ID set.
-    const candidateWhere = (stripEncryptedWhere('PurchaseOrder', where) || {}) as Prisma.PurchaseOrderWhereInput;
-    const candidateSelect = collectWhereSelect('PurchaseOrder', where) as Prisma.PurchaseOrderSelect;
-    const candidates = await prisma.purchaseOrder.findMany({ where: candidateWhere, select: candidateSelect });
-    const decryptedCandidates = decryptResultDeep(candidates);
-    const matchedIds = decryptedCandidates
-      .filter((row) => matchesDecryptedWhere('PurchaseOrder', row as unknown as Record<string, unknown>, where))
-      .map((row) => row.id);
-    queryWhere = { id: { in: matchedIds } };
-    matchedTotal = matchedIds.length;
-  }
 
   const [items, total, agg] = await Promise.all([
     prisma.purchaseOrder.findMany({
-      where: queryWhere,
+      where,
       include: { items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true, purchasePrice: true, variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } } } }, supplier: { select: { name: true } }, account: { select: { id: true, name: true } } },
       orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
       skip,
       take,
     }),
-    matchedTotal === undefined ? prisma.purchaseOrder.count({ where: queryWhere }) : Promise.resolve(matchedTotal),
+    prisma.purchaseOrder.count({ where }),
     prisma.purchaseOrder.aggregate({
-      where: queryWhere,
+      where,
       _sum: { payableAmount: true, paidAmount: true, unpaidAmount: true },
     }),
   ]);
@@ -104,6 +105,7 @@ export async function GET(req: NextRequest) {
         page,
         pageSize,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        searchTruncated,
         summary: {
           payableAmount: agg._sum.payableAmount ?? 0,
           paidAmount: agg._sum.paidAmount ?? 0,

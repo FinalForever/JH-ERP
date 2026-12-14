@@ -49,6 +49,7 @@ COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/prisma/schema.prisma ./prisma/schema.prisma
 COPY --from=builder /app/prisma/sync-tenant-columns.mjs ./prisma/sync-tenant-columns.mjs
+COPY --from=builder /app/prisma/order-search-indexes.mjs ./prisma/order-search-indexes.mjs
 COPY --from=builder /app/prisma/tenant-schema-sync-utils.mjs ./prisma/tenant-schema-sync-utils.mjs
 COPY --from=builder /app/prisma/pg-client.mjs ./prisma/pg-client.mjs
 COPY --from=builder /app/prisma/reset-superadmin.mjs ./prisma/reset-superadmin.mjs

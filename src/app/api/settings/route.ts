@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
+import { enterTenantSchema, getCurrentTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { toPinyinInitials } from '@/lib/pinyin';
@@ -10,6 +10,12 @@ import { formatSystemSettingAuditSummary, formatSystemSettingLabels } from '@/li
 import { normalizeSalesPriceHintFields } from '@/lib/sales-price-hint';
 import { readJsonBody } from '@/lib/request-json';
 import { validateSettingsPatch } from '@/lib/settings-validation';
+import {
+  TenantIdentityConflictError,
+  TenantIdentityInputError,
+  revertTenantRegistryIdentity,
+  syncTenantRegistryIdentity,
+} from '@/lib/tenant-registry-sync';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -51,6 +57,24 @@ export async function PATCH(req: NextRequest) {
   const wholesaleName = typeof data.defaultWholesaleCustomerName === 'string' && data.defaultWholesaleCustomerName.trim()
     ? data.defaultWholesaleCustomerName.trim()
     : null;
+
+  // 主账号身份先写全局注册表（登录第一行的查找来源），再写账套设置；
+  // 注册表冲突时直接返回 409，账套内一行都不改。
+  const schemaName = getCurrentTenantSchema();
+  let registrySync: Awaited<ReturnType<typeof syncTenantRegistryIdentity>> = null;
+  if (data.orgAccount !== undefined || data.orgEmail !== undefined || data.shopName !== undefined) {
+    try {
+      registrySync = await syncTenantRegistryIdentity(schemaName, {
+        orgAccount: typeof data.orgAccount === 'string' ? data.orgAccount : undefined,
+        orgEmail: typeof data.orgEmail === 'string' ? data.orgEmail : undefined,
+        shopName: typeof data.shopName === 'string' ? data.shopName : undefined,
+      });
+    } catch (err) {
+      if (err instanceof TenantIdentityConflictError) return NextResponse.json({ error: err.message }, { status: 409 });
+      if (err instanceof TenantIdentityInputError) return NextResponse.json({ error: err.message }, { status: 400 });
+      throw err;
+    }
+  }
 
   let updated;
   try {
@@ -138,30 +162,12 @@ export async function PATCH(req: NextRequest) {
       return savedSettings;
     }, { maxWait: 15_000, timeout: 120_000 });
   } catch (err) {
+    // 账套内保存失败时，注册表必须回到原值，否则两库身份再次分叉。
+    if (registrySync) await revertTenantRegistryIdentity(schemaName, registrySync);
     if (err instanceof Error && err.message === 'CUSTOMER_NAME_DUPLICATE') {
       return NextResponse.json({ error: '默认客户名称与现有客户名称重复，不能保存' }, { status: 409 });
     }
     throw err;
-  }
-
-  // 同步更新全局主账号注册表中的主账号标识、绑定邮箱与店铺名称
-  if (data.orgAccount !== undefined || data.orgEmail !== undefined || data.shopName !== undefined) {
-    const schemaName = getCurrentTenantSchema();
-    const tenantPatch: Record<string, unknown> = {};
-    if (typeof data.orgAccount === 'string' && data.orgAccount.trim()) {
-      tenantPatch.accountCode = data.orgAccount.trim().toLowerCase();
-    }
-    if (typeof data.orgEmail === 'string') {
-      tenantPatch.email = data.orgEmail.trim().toLowerCase() || null;
-    }
-    if (typeof data.shopName === 'string' && data.shopName.trim()) {
-      tenantPatch.shopName = data.shopName.trim();
-    }
-    if (Object.keys(tenantPatch).length > 0) {
-      await publicPrisma.tenant
-        .updateMany({ where: { schemaName }, data: tenantPatch })
-        .catch(() => {});
-    }
   }
 
   void dispatchTenantNotification(auth.user.tenantSchema, 'settings_changed', {

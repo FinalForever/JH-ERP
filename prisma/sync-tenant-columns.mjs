@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { createPgClient } from './pg-client.mjs';
+import { ensureOrderSearchIndexes, ensureTrgmExtension } from './order-search-indexes.mjs';
 import { buildSchemaDatabaseUrl, isTenantSchema } from './tenant-schema-sync-utils.mjs';
 import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from '../src/lib/tenant-login-credentials.mjs';
 
@@ -58,6 +59,28 @@ async function main() {
       await roleClient.end();
     }
     console.log(`[ERP] 已为 ${schemaNames.length} 个独立租户 Schema 收敛数据库账套角色`);
+  }
+
+  // v2.1.76：单据号包含式搜索索引（pg_trgm GIN）。启动时幂等创建，失败只告警不阻止启动；
+  // 新开通的账套也会在下次启动时被覆盖，本轮即时建立由建表服务负责。
+  {
+    const indexClient = createPgClient({ useMigrator: true });
+    try {
+      await indexClient.connect();
+      const trgmReady = await ensureTrgmExtension(indexClient);
+      if (!trgmReady) console.warn('[ERP][WARN] pg_trgm 扩展不可用，已跳过单据号模糊搜索索引（不影响启动）');
+      let created = 0;
+      for (const schemaName of ['public', ...schemaNames]) {
+        const result = await ensureOrderSearchIndexes(indexClient, schemaName, { trgmReady });
+        created += result.created;
+        for (const warning of result.warnings) console.warn(`[ERP][WARN] ${warning}`);
+      }
+      if (trgmReady) console.log(`[ERP] 已就绪 ${created} 个单据号模糊搜索索引`);
+    } catch (err) {
+      console.warn('[ERP][WARN] 单据号模糊搜索索引未完成（不影响启动）：', err?.message || err);
+    } finally {
+      await indexClient.end().catch(() => {});
+    }
   }
 
   // v2.1.58：禁用「所属数据库已不存在」的 v8 账套 LOGIN 角色（如恢复演练库删除后遗留）。只看 pg_database，

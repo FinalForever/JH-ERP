@@ -1982,7 +1982,7 @@ export function PurchasesView({
                 <input
                   value={orderQ}
                   onChange={(e) => setOrderQ(e.target.value)}
-                  placeholder="进货单号 / 供应商 / 商品 / 备注"
+                  placeholder="进货单号 / 供应商 / 商品"
                   className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
                 />
                 <button

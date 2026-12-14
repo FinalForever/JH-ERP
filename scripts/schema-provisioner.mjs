@@ -17,6 +17,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { isTemporaryDatabaseUnavailable } from './schema-provisioner-errors.mjs';
+import { ensureOrderSearchIndexes, ensureTrgmExtension } from '../prisma/order-search-indexes.mjs';
 import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from '../src/lib/tenant-login-credentials.mjs';
 
 const require = createRequire(import.meta.url);
@@ -165,6 +166,12 @@ async function provision(schemaName) {
     );
     // 建表后再收敛一次（覆盖默认权限之外的对象，如枚举类型）。
     await withClient((c) => ensureTenantRole(c, schemaName));
+    // v2.1.76：新账套立即建立单据号模糊搜索索引；失败只告警，不把开通擦除。
+    await withClient(async (c) => {
+      const trgmReady = await ensureTrgmExtension(c);
+      const result = await ensureOrderSearchIndexes(c, schemaName, { trgmReady });
+      for (const warning of result.warnings) console.warn('[ERP][PROVISIONER][WARN]', warning);
+    }).catch((err) => console.warn('[ERP][PROVISIONER][WARN] 单据号模糊搜索索引未建立（不影响开通）：', err?.message || err));
   } catch (e) {
     await rollback(schemaName).catch((err) => console.error('[ERP][PROVISIONER][ERROR] 建表失败后回滚也失败：', err?.message || err));
     throw e;

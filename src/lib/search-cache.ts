@@ -22,6 +22,11 @@ export type ProductStructuredFilters = Partial<Record<ProductStructuredFilterFie
  */
 
 const FULL_RELOAD_MS = 30 * 60 * 1000;
+/**
+ * 单次搜索最多解析成 5000 个明文外键。5000 个 cuid 约 150KB 参数，PostgreSQL 处理良好；
+ * 再收紧会让「一个字」这类宽泛关键字静默漏单，因此保持 5000，并在命中上限时置 truncated=true，
+ * 由调用方决定提示或回退（见 limitIds 与各路由的 searchTruncated）。
+ */
 const MAX_MATCH_IDS = 5000;
 
 export interface ProductSearchEntry {
@@ -52,6 +57,21 @@ export interface CustomerSearchEntry {
   sortKeys: Record<string, string>;
 }
 
+/**
+ * v2.1.76：供应商名称/拼音/电话/联系人同样是密文列。采购单综合搜索先用这份索引把
+ * 关键字解析成供应商 ID，再走 supplier_id 的明文索引，替代整表解密采购单。
+ */
+export interface SupplierSearchEntry {
+  id: string;
+  name: string;
+  pinyin: string;
+  phone: string;
+  contact: string;
+  isActive: boolean;
+  updatedAt: Date;
+  haystack: string;
+}
+
 /** v1.37：需要走内存排序键的加密列（其余列是明文，直接 SQL ORDER BY） */
 export const PRODUCT_CACHED_SORT_FIELDS = ['name', 'spec', 'skuCode', 'brand', 'category', 'supplierName', 'weight', 'origin', 'taxCode', 'remark'] as const;
 export const CUSTOMER_CACHED_SORT_FIELDS = ['name', 'contact', 'phone', 'address', 'paymentTerms', 'remark'] as const;
@@ -66,6 +86,7 @@ interface CacheState<T> {
 
 const productCaches = new Map<string, CacheState<ProductSearchEntry>>();
 const customerCaches = new Map<string, CacheState<CustomerSearchEntry>>();
+const supplierCaches = new Map<string, CacheState<SupplierSearchEntry>>();
 
 function lower(value: unknown): string {
   return String(value ?? '').trim().toLocaleLowerCase();
@@ -78,9 +99,9 @@ function emptyState<T>(): CacheState<T> {
 type FingerprintRow = { m: Date | null; c: bigint | number };
 
 /** v1.38：可传入事务客户端，持有咨询锁的事务内刷新缓存时不再向连接池借第二个连接（并发时会互相等待直至超时） */
-type DbClient = Pick<ReturnType<typeof getPrismaForSchema>, '$queryRawUnsafe' | 'product' | 'customer'>;
+type DbClient = Pick<ReturnType<typeof getPrismaForSchema>, '$queryRawUnsafe' | 'product' | 'customer' | 'supplier'>;
 
-async function fingerprint(schema: string, table: 'products' | 'customers', client?: DbClient): Promise<{ m: number; c: number }> {
+async function fingerprint(schema: string, table: 'products' | 'customers' | 'suppliers', client?: DbClient): Promise<{ m: number; c: number }> {
   const db = client ?? getPrismaForSchema(schema);
   const rows = await db.$queryRawUnsafe<FingerprintRow[]>(`SELECT max(updated_at) AS m, count(*) AS c FROM "${table}"`);
   const row = rows[0];
@@ -131,6 +152,21 @@ function toCustomerEntry(c: {
   };
 }
 
+function toSupplierEntry(s: {
+  id: string; name: string | null; pinyin: string | null; phone: string | null; contact: string | null; isActive: boolean; updatedAt: Date;
+}): SupplierSearchEntry {
+  return {
+    id: s.id,
+    name: s.name || '',
+    pinyin: s.pinyin || '',
+    phone: s.phone || '',
+    contact: s.contact || '',
+    isActive: s.isActive,
+    updatedAt: s.updatedAt,
+    haystack: [s.name, s.pinyin, s.phone, s.contact].map(lower).filter(Boolean).join('\u0001'),
+  };
+}
+
 const productSelect = {
   id: true, name: true, spec: true, pinyin: true, skuCode: true, barcode: true, isActive: true, updatedAt: true,
   brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, remark: true,
@@ -138,6 +174,8 @@ const productSelect = {
 } as const;
 
 const customerSelect = { id: true, name: true, pinyin: true, phone: true, contact: true, isActive: true, updatedAt: true, address: true, paymentTerms: true, remark: true } as const;
+
+const supplierSelect = { id: true, name: true, pinyin: true, phone: true, contact: true, isActive: true, updatedAt: true } as const;
 
 async function refreshProducts(schema: string, state: CacheState<ProductSearchEntry>, client?: DbClient) {
   const db = client ?? getPrismaForSchema(schema);
@@ -198,6 +236,34 @@ async function refreshCustomers(schema: string, state: CacheState<CustomerSearch
   state.count = fp.c;
 }
 
+async function refreshSuppliers(schema: string, state: CacheState<SupplierSearchEntry>, client?: DbClient) {
+  const db = client ?? getPrismaForSchema(schema);
+  const fp = await fingerprint(schema, 'suppliers', client);
+  const now = Date.now();
+  const needFull = state.count < 0 || fp.c < state.count;
+  if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
+    // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
+    state.loadedAt = now;
+    void getPrismaForSchema(schema).supplier.findMany({ select: supplierSelect })
+      .then((rows) => {
+        state.rows = new Map(rows.map((r) => [r.id, toSupplierEntry(r)]));
+        // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
+        state.maxUpdatedAt = Math.min(state.maxUpdatedAt, fp.m);
+      })
+      .catch(() => { state.loadedAt = 0; });
+  }
+  if (needFull) {
+    const rows = await db.supplier.findMany({ select: supplierSelect });
+    state.rows = new Map(rows.map((r) => [r.id, toSupplierEntry(r)]));
+    state.loadedAt = now;
+  } else if (fp.m > state.maxUpdatedAt || fp.c !== state.count) {
+    const rows = await db.supplier.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: supplierSelect });
+    for (const r of rows) state.rows.set(r.id, toSupplierEntry(r));
+  }
+  state.maxUpdatedAt = fp.m;
+  state.count = fp.c;
+}
+
 async function ensureFresh<T>(
   caches: Map<string, CacheState<T>>,
   schema: string,
@@ -231,6 +297,11 @@ export async function getProductSearchRows(schema: string, client?: DbClient): P
 
 export async function getCustomerSearchRows(schema: string, client?: DbClient): Promise<CustomerSearchEntry[]> {
   const state = await ensureFresh(customerCaches, schema, refreshCustomers, client);
+  return Array.from(state.rows.values());
+}
+
+export async function getSupplierSearchRows(schema: string, client?: DbClient): Promise<SupplierSearchEntry[]> {
+  const state = await ensureFresh(supplierCaches, schema, refreshSuppliers, client);
   return Array.from(state.rows.values());
 }
 
@@ -299,6 +370,21 @@ export async function searchCustomers(schema: string, keyword: string, opts: { a
   });
 }
 
+/** 纯匹配器：searchSuppliers 与测试共用（大小写不敏感、去空格） */
+export function filterSupplierSearchRows(
+  rows: readonly SupplierSearchEntry[],
+  keyword: string,
+  opts: { activeOnly?: boolean } = {},
+): SupplierSearchEntry[] {
+  const kw = lower(keyword);
+  return rows.filter((r) => (!opts.activeOnly || r.isActive) && (!kw || r.haystack.includes(kw)));
+}
+
+/** 名称/拼音/电话/联系人包含关键字的供应商（采购单综合搜索用） */
+export async function searchSuppliers(schema: string, keyword: string, opts: { activeOnly?: boolean } = {}): Promise<SupplierSearchEntry[]> {
+  return filterSupplierSearchRows(await getSupplierSearchRows(schema), keyword, opts);
+}
+
 /**
  * 返回匹配 ID 列表；匹配数过多时按最近更新截断，避免生成超长 IN 列表。
  * truncated=true 时调用方必须显式处理（例如回退到完整的数据库兼容筛选路径），不得静默丢弃结果。
@@ -314,9 +400,11 @@ export function invalidateSearchCache(schema?: string) {
   if (schema) {
     productCaches.delete(schema);
     customerCaches.delete(schema);
+    supplierCaches.delete(schema);
   } else {
     productCaches.clear();
     customerCaches.clear();
+    supplierCaches.clear();
   }
 }
 
