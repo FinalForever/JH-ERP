@@ -1,5 +1,13 @@
 import pg from 'pg';
+import { readFileSync } from 'node:fs';
 export const BASE = process.env.E2E_BASE || 'http://127.0.0.1:3000';
+/**
+ * 服务端 /api/version 的唯一来源是 package.json（见 src/lib/server-version.ts）。
+ * E2E 脚本必须读同一份版本号，否则每次发版都要改断言。
+ */
+export function packageVersion() {
+  return JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+}
 export function session() {
   const jar = new Map();
   async function call(method, path, body) {

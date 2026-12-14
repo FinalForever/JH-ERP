@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,12 +17,16 @@ import test from 'node:test';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageScript = path.join(repoRoot, 'scripts/package-release.py');
+// 断言的对象是 Linux unzip 的权限还原行为；没有 unzip 的主机（精简容器）跳过而不是误报失败。
+const unzipBinary = ['/usr/bin/unzip', '/bin/unzip', '/usr/local/bin/unzip'].find((candidate) => existsSync(candidate));
 
 function mode(target) {
   return statSync(target).mode & 0o777;
 }
 
-test('release ZIP records 0644/0755 Unix modes and Linux unzip restores them', () => {
+test('release ZIP records 0644/0755 Unix modes and Linux unzip restores them', { skip: unzipBinary ? false : '本机未安装 unzip，跳过 Linux 解压权限校验' }, () => {
+  // 主机 umask 决定 unzip/mkdir 的默认权限（umask 0002 会得到 0775），固定为 022 让断言与主机无关。
+  const previousUmask = process.umask(0o022);
   const temp = mkdtempSync(path.join(os.tmpdir(), 'jh-erp-release-permissions-'));
   try {
     const root = path.join(temp, 'fixture');
@@ -56,7 +61,7 @@ test('release ZIP records 0644/0755 Unix modes and Linux unzip restores them', (
     assert.ok(readFileSync(output).length > 0);
 
     mkdirSync(extracted);
-    const unzip = spawnSync('/usr/bin/unzip', ['-q', output, '-d', extracted], {
+    const unzip = spawnSync(unzipBinary, ['-q', output, '-d', extracted], {
       encoding: 'utf8',
       timeout: 30_000,
     });
@@ -72,5 +77,6 @@ test('release ZIP records 0644/0755 Unix modes and Linux unzip restores them', (
     assert.equal(mode(extracted), 0o755);
   } finally {
     rmSync(temp, { recursive: true, force: true });
+    process.umask(previousUmask);
   }
 });

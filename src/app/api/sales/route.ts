@@ -29,6 +29,7 @@ import { productIdentityKey } from '@/lib/product-identity';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
 import { findProductIdsByExactName } from '@/lib/search-cache';
+import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
@@ -156,25 +157,43 @@ export async function GET(req: NextRequest) {
     const cust = limitIds(custMatches);
     const prod = limitIds(prodMatches);
     searchTruncated = searchTruncated || cust.truncated || prod.truncated;
+    // 商品命中先用 (product_id, order_id) 索引解析成唯一的单据 ID 列表，
+    // count / aggregate / findMany 共用 id IN (...)，明细表只扫一次；
+    // 命中单据过多（truncated）时回退到 items.some 子查询（总数保持精确）。
+    const matchedOrders = prod.ids.length
+      ? await resolveOrderIdsByProducts(prisma.salesOrderItem, prod.ids)
+      : null;
     where.OR = [
       { orderNo: { contains: q, mode: 'insensitive' } },
       ...(cust.ids.length ? [{ customerId: { in: cust.ids } }] : []),
-      ...(prod.ids.length ? [{ items: { some: { productId: { in: prod.ids } } } }] : []),
+      ...(matchedOrders && !matchedOrders.truncated
+        ? [{ id: { in: matchedOrders.ids } }]
+        : prod.ids.length
+          ? [{ items: { some: { productId: { in: prod.ids } } } }]
+          : []),
     ];
   }
 
   const itemConditions: Prisma.SalesOrderItemWhereInput = {};
+  let itemProductIds: string[] | null = null;
   if (productName) {
     const prod = limitIds(await searchProducts(searchSchema, productName));
     searchTruncated = searchTruncated || prod.truncated;
     itemConditions.productId = { in: prod.ids };
+    itemProductIds = prod.ids;
   }
   if (spec) itemConditions.spec = { contains: spec, mode: 'insensitive' };
   if (skuCode) itemConditions.skuCode = { contains: skuCode, mode: 'insensitive' };
   if (barcode) itemConditions.barcode = { contains: barcode, mode: 'insensitive' };
   if (itemRemark && canViewRemark) itemConditions.remark = { contains: itemRemark, mode: 'insensitive' };
   if (Object.keys(itemConditions).length > 0) {
-    where.items = { some: itemConditions };
+    // 只有「商品名称」一个条件时，同样把命中单据解析成 id IN (...)；
+    // 其余条件（规格/货号/条码/行备注）是密文列，仍需交给密文检索层逐行解密。
+    const resolved = itemProductIds && Object.keys(itemConditions).length === 1
+      ? await resolveOrderIdsByProducts(prisma.salesOrderItem, itemProductIds)
+      : { ids: [], truncated: true };
+    if (itemProductIds && !resolved.truncated) where.id = { in: resolved.ids };
+    else where.items = { some: itemConditions };
   }
 
   // CSV 导出支持（写审计日志）

@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import ExcelJS from 'exceljs';
-import { session, db, check, BASE } from './lib.mjs';
+import { session, db, check, BASE, packageVersion } from './lib.mjs';
 
 const ACC = process.argv[2];
 const SUPERADMIN_USERNAME = process.env.E2E_SUPERADMIN_USERNAME || 'root';
@@ -339,10 +339,16 @@ async function main() {
   const purchaseOrderId = purchaseOrder.body?.order?.id;
   check('通过真实采购 API 创建带敏感备注的合成采购单', purchaseOrder.status === 201 && purchaseOrderId, info(purchaseOrder));
   if (!purchaseOrderId) throw new Error('采购合成单创建失败，停止未结付款分支测试');
+  // v2.1.76：备注为密文且敏感，已从综合关键字 q 移出（避免对整表解密），改用 ?remark= 显式筛选。
   const hiddenPurchaseSearch = await salesExporter.loggedIn.call('GET', `/api/purchases?q=${encodeURIComponent(purchaseRemark)}`);
   const allowedPurchaseSearch = await sensitiveViewer.loggedIn.call('GET', `/api/purchases?q=${encodeURIComponent(purchaseRemark)}`);
   check('无备注权限的采购关键词不命中仅由备注匹配的采购单', hiddenPurchaseSearch.status === 200 && !(hiddenPurchaseSearch.body?.items || []).some((row) => row.id === purchaseOrderId), info(hiddenPurchaseSearch));
-  check('有备注权限的采购关键词仍可按采购备注命中', allowedPurchaseSearch.status === 200 && (allowedPurchaseSearch.body?.items || []).some((row) => row.id === purchaseOrderId), info(allowedPurchaseSearch));
+  check('有备注权限的采购关键词也不会仅凭备注命中（备注走 ?remark=）', allowedPurchaseSearch.status === 200 && !(allowedPurchaseSearch.body?.items || []).some((row) => row.id === purchaseOrderId), info(allowedPurchaseSearch));
+  const hiddenPurchaseRemark = await salesExporter.loggedIn.call('GET', `/api/purchases?remark=${encodeURIComponent(purchaseRemark)}`);
+  const allowedPurchaseRemark = await sensitiveViewer.loggedIn.call('GET', `/api/purchases?remark=${encodeURIComponent(purchaseRemark)}`);
+  const hiddenRemarkRow = (hiddenPurchaseRemark.body?.items || []).find((row) => row.id === purchaseOrderId);
+  check('无备注权限的采购备注筛选被忽略，且售后不暴露备注值', hiddenPurchaseRemark.status === 200 && Boolean(hiddenRemarkRow) && !Object.hasOwn(hiddenRemarkRow, 'remark'), info(hiddenPurchaseRemark));
+  check('有备注权限时采购单可按采购备注筛选命中', allowedPurchaseRemark.status === 200 && (allowedPurchaseRemark.body?.items || []).some((row) => row.id === purchaseOrderId), info(allowedPurchaseRemark));
 
   const receiveUnpaidHidden = await salesExporter.loggedIn.call('GET', `/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(customerId)}&remark=${encodeURIComponent('HYPERLINK')}`);
   const receiveUnpaidAllowed = await sensitiveViewer.loggedIn.call('GET', `/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(customerId)}&remark=${encodeURIComponent('HYPERLINK')}`);
@@ -554,7 +560,9 @@ async function main() {
   } finally { await activeCheck.end(); }
 
   const version = await admin.call('GET', '/api/version');
-  check('隔离 ARM64 服务端报告目标版本 2.1.75', version.status === 200 && version.body?.version === '2.1.75', JSON.stringify(version.body));
+  // 版本号跟 package.json 走，不再每次发版改断言
+  const expectedVersion = packageVersion();
+  check(`隔离 ARM64 服务端报告目标版本 ${expectedVersion}`, version.status === 200 && version.body?.version === expectedVersion, JSON.stringify(version.body));
   console.log(`v2.1.75 审计 E2E 账套：${ACC} / ${tenant.schemaName}；仅使用本轮合成数据。`);
 }
 main().catch((error) => {

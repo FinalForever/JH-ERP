@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { session, db, check, BASE } from './lib.mjs';
+import { session, db, check, BASE, packageVersion } from './lib.mjs';
 
 const ACC = process.argv[2];
 const SUPERADMIN_USERNAME = process.env.E2E_SUPERADMIN_USERNAME || 'root';
@@ -305,7 +305,9 @@ async function main() {
   }
 
   const version = await admin.call('GET', '/api/version');
-  check('隔离 ARM64 服务端报告目标版本 2.1.74', version.status === 200 && version.body?.version === '2.1.74', JSON.stringify(version.body));
+  // 版本号跟 package.json 走，不再每次发版改断言
+  const expectedVersion = packageVersion();
+  check(`隔离 ARM64 服务端报告目标版本 ${expectedVersion}`, version.status === 200 && version.body?.version === expectedVersion, JSON.stringify(version.body));
   console.log(`真实 API 验收账套：${ACC} / ${schema}；仅使用合成数据。`);
 }
 

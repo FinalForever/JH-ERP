@@ -10,18 +10,29 @@ function containsInsensitive(query) {
  * （searchSuppliers / searchProducts）把关键字解析成供应商 ID、商品 ID，
  * 这里只对明文外键列做 IN 过滤。
  *
+ * 商品命中有两种写法：
+ * - `orderIds`（非 null）：路由用 (product_id, order_id) 索引把命中单据解析一次后传入，三个查询共用主键 IN，
+ *   明细表只扫一次（首选）。空数组表示确定没有命中的单据，直接不命中。
+ * - `orderIds` 为 null、`productIds` 非空：回退写法，命中单据过多时代替 orderIds，
+ *   用 `items.some` 子查询保证总数精确。
+ *
  * 备注同为密文，且属于敏感信息，因此不进入综合关键字；见 buildPurchaseRemarkWhere。
  *
  * @param {unknown} query
- * @param {{ supplierIds?: string[]; productIds?: string[] }} [options]
+ * @param {{ supplierIds?: string[]; productIds?: string[]; orderIds?: string[] | null }} [options]
  */
-export function buildPurchaseSearchWhere(query, { supplierIds = [], productIds = [] } = {}) {
+export function buildPurchaseSearchWhere(query, { supplierIds = [], productIds = [], orderIds = null } = {}) {
   const term = String(query ?? '').trim();
   if (!term) return {};
+  const productBranch = orderIds !== null
+    ? { id: { in: orderIds } }
+    : productIds.length
+      ? { items: { some: { productId: { in: productIds } } } }
+      : null;
   const OR = [
     { orderNo: containsInsensitive(term) },
     ...(supplierIds.length ? [{ supplierId: { in: supplierIds } }] : []),
-    ...(productIds.length ? [{ items: { some: { productId: { in: productIds } } } }] : []),
+    ...(productBranch ? [productBranch] : []),
   ];
   return { OR };
 }

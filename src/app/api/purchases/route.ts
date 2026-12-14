@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
+import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
 import { limitIds, searchProducts, searchSuppliers } from '@/lib/search-cache';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -48,7 +49,17 @@ export async function GET(req: NextRequest) {
     const suppliers = limitIds(supplierMatches);
     const products = limitIds(productMatches);
     searchTruncated = suppliers.truncated || products.truncated;
-    searchWhere = buildPurchaseSearchWhere(q, { supplierIds: suppliers.ids, productIds: products.ids }) as Prisma.PurchaseOrderWhereInput;
+    // 商品命中先用 (product_id, order_id) 索引解析成本次请求唯一的单据 ID 列表，
+    // 让 count / aggregate / findMany 共用 id IN (...)，明细表只扫一次而不是三次。
+    // 命中单据过多（truncated）时传 null，buildPurchaseSearchWhere 回退到 items.some 子查询（总数保持精确）。
+    const matchedOrders = products.ids.length
+      ? await resolveOrderIdsByProducts(prisma.purchaseOrderItem, products.ids)
+      : null;
+    searchWhere = buildPurchaseSearchWhere(q, {
+      supplierIds: suppliers.ids,
+      productIds: products.ids,
+      orderIds: matchedOrders && !matchedOrders.truncated ? matchedOrders.ids : null,
+    }) as Prisma.PurchaseOrderWhereInput;
   }
 
   const where: Prisma.PurchaseOrderWhereInput = {

@@ -170,12 +170,14 @@ const cellFor = (row, header) => {
   const index = customerHeaders.indexOf(header);
   return index < 0 ? undefined : row?.getCell(index + 1).value;
 };
+// v2.1.75：未授权的敏感列不再以空列形式占位，而是整列不出现在表头里。
+const forbiddenCustomerHeaders = ['联系人', '联系电话', '收货地址', '备注'];
 check('客户 Excel 导出允许 customers.export，且含合成客户行', customersXlsx.status === 200 && Boolean(customerDataRow), `HTTP ${customersXlsx.status}`);
 check('客户 Excel 未授权时不输出联系人、电话、地址和客户备注明文',
-  customersXlsx.status === 200 && customerHeaders.includes('联系人')
-    && !customerHeaders.includes('联系电话') && !customerHeaders.includes('收货地址')
-    && cellFor(customerDataRow, '联系人') == null
-    && cellFor(customerDataRow, '备注') == null,
+  customersXlsx.status === 200 && Boolean(customerDataRow)
+    && !forbiddenCustomerHeaders.some((header) => customerHeaders.includes(header))
+    && customerHeaders.includes('客户名称')
+    && cellFor(customerDataRow, '客户名称') === `ExportProbe${PREFIX}`,
   `headers=${customerHeaders.join('|')}`);
 const salesXlsx = await loadWorkbook(staff, '/api/export/excel?type=sales');
 const salesHeaders = salesXlsx.workbook?.worksheets[0]?.getRow(1).values.slice(1).map((value) => String(value ?? '')) || [];

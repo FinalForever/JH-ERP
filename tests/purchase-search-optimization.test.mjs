@@ -4,20 +4,34 @@ import { readFileSync } from 'node:fs';
 import { buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '../src/lib/purchase-search.mjs';
 
 const purchaseRoute = readFileSync('src/app/api/purchases/route.ts', 'utf8');
+const salesRoute = readFileSync('src/app/api/sales/route.ts', 'utf8');
 
 function fieldNames(where) {
   return where.OR.map((condition) => Object.keys(condition)[0]);
 }
 
 test('purchase search resolves encrypted supplier and product names to plaintext foreign-key filters', () => {
-  const where = buildPurchaseSearchWhere('  needle  ', { supplierIds: ['sup-1', 'sup-2'], productIds: ['prod-1'] });
-  assert.deepEqual(fieldNames(where), ['orderNo', 'supplierId', 'items']);
+  const where = buildPurchaseSearchWhere('  needle  ', { supplierIds: ['sup-1', 'sup-2'], orderIds: ['po-1', 'po-2'] });
+  assert.deepEqual(fieldNames(where), ['orderNo', 'supplierId', 'id']);
   assert.deepEqual(where.OR[0], { orderNo: { contains: 'needle', mode: 'insensitive' } });
   assert.deepEqual(where.OR[1], { supplierId: { in: ['sup-1', 'sup-2'] } });
-  assert.deepEqual(where.OR[2], { items: { some: { productId: { in: ['prod-1'] } } } });
+  assert.deepEqual(where.OR[2], { id: { in: ['po-1', 'po-2'] } });
   const serialized = JSON.stringify(where);
   assert.equal(serialized.includes('supplierName'), false, '供应商名称是密文，不能参与 SQL LIKE');
   assert.equal(serialized.includes('productName'), false, '商品名称是密文，不能参与 SQL LIKE');
+});
+
+test('purchase search falls back to the items subquery only when the matched order list is unknown', () => {
+  const fallback = buildPurchaseSearchWhere('needle', { supplierIds: ['sup-1'], productIds: ['prod-1'] });
+  assert.deepEqual(fieldNames(fallback), ['orderNo', 'supplierId', 'items']);
+  assert.deepEqual(fallback.OR[2], { items: { some: { productId: { in: ['prod-1'] } } } });
+  // 已解析出单据 ID 时优先使用主键 IN，明细表不再被子查询
+  const resolved = buildPurchaseSearchWhere('needle', { productIds: ['prod-1'], orderIds: ['po-9'] });
+  assert.deepEqual(resolved.OR[1], { id: { in: ['po-9'] } });
+  // 解析成功但确实没有命中单据：直接用空 IN，不再回退成一次多余的子查询
+  const none = buildPurchaseSearchWhere('needle', { productIds: ['prod-1'], orderIds: [] });
+  assert.deepEqual(none.OR[1], { id: { in: [] } });
+  assert.equal(JSON.stringify(none).includes('items'), false);
 });
 
 test('purchase search omits empty id sets and returns nothing for a blank keyword', () => {
@@ -38,7 +52,7 @@ test('purchase remark search stays an explicit, permission-gated filter', () => 
 test('purchase route resolves the keyword through the decrypted caches instead of scanning encrypted columns', () => {
   assert.match(purchaseRoute, /searchSuppliers\(auth\.user\.tenantSchema, q\)/);
   assert.match(purchaseRoute, /searchProducts\(auth\.user\.tenantSchema, q\)/);
-  assert.match(purchaseRoute, /buildPurchaseSearchWhere\(q, \{ supplierIds: suppliers\.ids, productIds: products\.ids \}\)/);
+  assert.match(purchaseRoute, /buildPurchaseSearchWhere\(q, \{[\s\S]*?supplierIds: suppliers\.ids,[\s\S]*?productIds: products\.ids,[\s\S]*?orderIds: matchedOrders && !matchedOrders\.truncated \? matchedOrders\.ids : null,/);
   assert.match(purchaseRoute, /buildPurchaseRemarkWhere\(remark, canViewRemark\)/);
   assert.match(purchaseRoute, /searchTruncated = suppliers\.truncated \|\| products\.truncated/);
   assert.match(purchaseRoute, /searchTruncated,/);
@@ -53,6 +67,17 @@ test('purchase route resolves the keyword through the decrypted caches instead o
   assert.match(purchaseRoute, /prisma\.purchaseOrder\.count\(\{ where \}\)/);
   assert.match(purchaseRoute, /prisma\.purchaseOrder\.aggregate\(\{\s*where,/);
   assert.match(purchaseRoute, /orderBy: \[\{ orderDate: 'desc' \}, \{ createdAt: 'desc' \}, \{ id: 'asc' \}\]/);
+});
+
+test('purchase and sales lists resolve matched order ids once instead of running items.some three times', () => {
+  assert.match(purchaseRoute, /resolveOrderIdsByProducts\(prisma\.purchaseOrderItem, products\.ids\)/);
+  assert.match(purchaseRoute, /orderIds: matchedOrders && !matchedOrders\.truncated \? matchedOrders\.ids : null,/);
+  assert.equal((purchaseRoute.match(/items: \{ some: \{ productId/g) || []).length, 0, '采购路由不再直接写 items.some，仅在 lib 回退写法里保留');
+
+  assert.match(salesRoute, /resolveOrderIdsByProducts\(prisma\.salesOrderItem, prod\.ids\)/);
+  assert.match(salesRoute, /id: \{ in: matchedOrders\.ids \}/, '销售综合关键字解析后使用主键 IN');  assert.match(salesRoute, /resolveOrderIdsByProducts\(prisma\.salesOrderItem, itemProductIds\)/, '销售高级商品筛选同样只解析一次');
+  assert.match(salesRoute, /items: \{ some: \{ productId: \{ in: prod\.ids \} \} \}/);
+  assert.match(salesRoute, /if \(itemProductIds && !resolved\.truncated\) where\.id = \{ in: resolved\.ids \};/);
 });
 
 test('purchase list placeholder no longer promises remark search', () => {

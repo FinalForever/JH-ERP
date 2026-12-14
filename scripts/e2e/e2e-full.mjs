@@ -47,14 +47,18 @@ r = await u.call('POST', '/api/products', { primaryUnit: '件', name: '负库存
 check('允许负库存关闭时新建多规格商品拒绝负库存', r.status === 400 && /库存不能为负数/.test(r.body?.error || ''), r.status + ' ' + (r.body?.error || ''));
 r = await u.call('POST', '/api/products', { primaryUnit: '件', name: '负库存关闭编辑拒绝', initialStock: 3 });
 const STOCK_GUARD_PRODUCT = r.body.product?.id;
+// 当前契约（isDecimalValue）：库存只接受 JSON 数字，字符串/非有限值一律按 Decimal(12,2) 精度错误拒绝。
+const invalidStockError = (error) => /有限数字|Decimal\(12,2\) 精度范围/.test(String(error || ''));
 for (const invalidStock of [null, 'NaN', 'Infinity', 'not-a-number']) {
   r = await u.call('PATCH', `/api/products/${STOCK_GUARD_PRODUCT}`, { stockQty: invalidStock });
   const unchangedStock = (await q('select stock_qty from products where id=$1', [STOCK_GUARD_PRODUCT]))[0]?.stock_qty;
-  check(`商品 PATCH 拒绝非法/非有限父库存参数 ${String(invalidStock)}`, r.status === 400 && /有限数字/.test(r.body?.error || '') && Number(unchangedStock) === 3, r.status + ' ' + (r.body?.error || '') + ` stock=${unchangedStock}`);
+  check(`商品 PATCH 拒绝非法/非有限父库存参数 ${String(invalidStock)}`, r.status === 400 && invalidStockError(r.body?.error) && Number(unchangedStock) === 3, r.status + ' ' + (r.body?.error || '') + ` stock=${unchangedStock}`);
 }
 r = await u.call('PATCH', `/api/products/${STOCK_GUARD_PRODUCT}`, { stockQty: '3.5' });
+check('商品 PATCH 拒绝库存字符串参数（契约只接受数字）', r.status === 400 && invalidStockError(r.body?.error), r.status + ' ' + (r.body?.error || ''));
+r = await u.call('PATCH', `/api/products/${STOCK_GUARD_PRODUCT}`, { stockQty: 3.5 });
 let stockGuardParentRow = (await q('select stock_qty from products where id=$1', [STOCK_GUARD_PRODUCT]))[0];
-check('商品 PATCH 将有限数字字符串归一化为父库存数值', r.status === 200 && Number(stockGuardParentRow?.stock_qty) === 3.5, r.status + ' ' + JSON.stringify(stockGuardParentRow));
+check('商品 PATCH 保存两位小数父库存数值', r.status === 200 && Number(stockGuardParentRow?.stock_qty) === 3.5, r.status + ' ' + JSON.stringify(stockGuardParentRow));
 const parentLogCountBeforeOmitted = (await q('select count(*)::int as n from inventory_logs where product_id=$1', [STOCK_GUARD_PRODUCT]))[0]?.n;
 r = await u.call('PATCH', `/api/products/${STOCK_GUARD_PRODUCT}`, { remark: 'stockQty intentionally omitted' });
 stockGuardParentRow = (await q('select stock_qty from products where id=$1', [STOCK_GUARD_PRODUCT]))[0];
@@ -68,7 +72,7 @@ const stockGuardVariant = (await q("select id from product_variants where produc
 for (const invalidStock of [null, 'NaN', 'Infinity', 'not-a-number']) {
   r = await u.call('PATCH', `/api/products/${STOCK_GUARD_VARIANT_PRODUCT}`, { hasMultiSpec: true, variants: [{ id: stockGuardVariant?.id, specName: '规格A', initialStock: 3, stockQty: invalidStock }] });
   const unchangedVariantStock = (await q('select stock_qty from product_variants where id=$1', [stockGuardVariant?.id]))[0]?.stock_qty;
-  check(`商品 PATCH 拒绝非法/非有限规格库存参数 ${String(invalidStock)}`, r.status === 400 && /有限数字/.test(r.body?.error || '') && Number(unchangedVariantStock) === 3, r.status + ' ' + (r.body?.error || '') + ` stock=${unchangedVariantStock}`);
+  check(`商品 PATCH 拒绝非法/非有限规格库存参数 ${String(invalidStock)}`, r.status === 400 && invalidStockError(r.body?.error) && Number(unchangedVariantStock) === 3, r.status + ' ' + (r.body?.error || '') + ` stock=${unchangedVariantStock}`);
 }
 r = await u.call('PATCH', `/api/products/${STOCK_GUARD_VARIANT_PRODUCT}`, { hasMultiSpec: true, variants: [{ id: stockGuardVariant?.id, specName: '规格A', initialStock: 3, stockQty: -1 }] });
 check('允许负库存关闭时编辑规格库存拒绝负数', r.status === 400 && /库存不能为负数/.test(r.body?.error || ''), r.status + ' ' + (r.body?.error || ''));

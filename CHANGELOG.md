@@ -9,7 +9,9 @@
 - 修复盘点单按前端提交顺序加锁导致的并发死锁：明细商品先去重排序、一次性取得商品行锁，再按同一顺序取得规格行锁，与销售/采购的加锁顺序一致。
 - 采购单搜索不再全表读取并逐行解密：新增供应商搜索索引，`q` 改为供应商/商品明文外键过滤，单号走 `pg_trgm` GIN 索引；列表占位文案改为「进货单号 / 供应商 / 商品」，备注改为 `?remark=` 高级参数并保留 `sensitive.customerAddress` 权限门控；响应新增 `searchTruncated`。销售/采购明细产品索引改为 `(productId, orderId)`，`pg_trgm` 索引在启动与开通账套时对 public 及各账套幂等创建，扩展不可用或单条失败只告警不阻断。
 - 验收：TypeScript 批 761 项 0 失败；Node 批 169 项中 1 项因环境缺 `/usr/bin/unzip` 失败（改动前既有）；`npm run typecheck`、`npm run lint`（0 错误、2 条既有警告）与生产构建通过；另以 PGlite（PostgreSQL 19）真实数据库 + 生产 standalone 服务实测设置跨库同步成功/409/400、盘点逆序提交成功、采购搜索五类查询与 10 万单基准（单号索引命中 1.3ms，接口最慢 0.3s 级）。
-- 数据库角色 schema 仍为 `8`，无新增必需环境变量；本版未做 ARM64 隔离容器 E2E。
+- 同日补丁：列表接口的「商品命中」先用 `(product_id, order_id)` 索引解析成本次请求唯一的单据 ID（`GROUP BY order_id LIMIT 5001`），`count`/`aggregate`/`findMany` 共用 `id IN (...)`，明细表由 3 次相关子查询降为 1 次；命中单据超过 5000 时回退 `items.some` 以保持总数精确（采购 `q` 与销售 `q`/`productName` 同一处理）。同步对齐 v2.1.72/2.1.73/2.1.75 E2E 的过期断言：目标版本改读 `package.json`、商品库存 PATCH 按 `Decimal(12,2)` 精度契约、客户 Excel 无权限时整列不输出、采购备注改用 `?remark=` 并新增「`q=` 不解密备注」断言；`tests/release-package-permissions.test.mjs` 固定 `umask 022` 且主机无 `unzip` 时跳过。
+- 验收（补丁，ARM64 + 真实 PostgreSQL 17.12 + 10 万单据/明细）：`/api/purchases?q=<商品名>` 命中 1 单 253ms→27ms、3000 单 255ms→64ms，命中 2 万单（回退路径）267ms→282ms 但总数保持精确，单号/供应商/无匹配 15~24ms 持平，列表无 `q` 65~72ms；E2E `e2e-full` 111/111、v2.1.65 44/44、v2.1.72 56/56、v2.1.73 86/86、v2.1.75 125/125；`release-package-permissions` 在 `umask 0002` 下通过（旧断言得到 0775 判失败）；本地 TypeScript 761（758 通过/3 跳过）、Node 176（175 通过/1 跳过，本机缺 `unzip`）、typecheck 与 lint 0 错误。
+- 数据库角色 schema 仍为 `8`，无新增必需环境变量；隔离 ARM64 真实 PostgreSQL 17 上的 E2E 与 10 万单基准见上一条补丁验收，验证用的容器、数据与临时目录已删除。
 
 ## v2.1.75（2026-12-13）
 - 服务端与 Windows 客户端升至 `2.1.75`；本版没有移动端功能变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App `2.1.38`。GitHub 远端未发现 `2.1.55` 移动构建标签、Release 或对应 Actions 运行。
