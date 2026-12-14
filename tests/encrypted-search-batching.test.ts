@@ -4,12 +4,14 @@ import test from 'node:test';
 import { encryptField } from '../src/lib/crypto-field';
 import {
   aggregateMatchedIds,
+  assertFindFirstPageArgs,
   chunkIds,
   encryptedMatchKey,
   encryptedMatchOrderKey,
   normalizeScanOrderBy,
   plannedMatch,
   scanEncryptedMatchIds,
+  sliceMatchPage,
   stableStringify,
   type EncryptedSearchDelegate,
   type SharedMatchCache,
@@ -416,6 +418,71 @@ test('scan: a relation select (nested items) uses a smaller batch to bound peak 
   assert.equal(calls[0].args.take, 3000, '含关联子表的扫描按 3000 行分批');
   assert.ok(calls.length >= 3);
   assert.deepEqual(result.ids, ['id-06999']);
+});
+
+/**
+ * 回归：`findFirst` 的命中 id 切片曾直接取 `ids[0]`，完全忽略 `args.skip`。
+ * 带加密字段条件（走了应用层扫描）时 `findFirst({ where, orderBy, skip: 2 })`
+ * 因此总是返回第 1 条命中，与无加密条件时的常规行为不一致。
+ */
+test('page window: findFirst skips the requested number of matches and returns null past the last one (regression)', () => {
+  const ids = ['id-0', 'id-1', 'id-2', 'id-3', 'id-4'];
+  const firstWith = (skip: number) => sliceMatchPage(ids, { skip, take: 1 })[0] ?? null;
+
+  assert.equal(firstWith(0), 'id-0');
+  assert.equal(firstWith(1), 'id-1');
+  assert.equal(firstWith(2), 'id-2', 'skip: 2 必须返回第 3 条命中，而不是第 1 条');
+  assert.equal(firstWith(4), 'id-4');
+  assert.equal(firstWith(5), null, 'skip 等于命中数时没有下一条 → null');
+  assert.equal(firstWith(99), null);
+
+  // take 省略按 1 处理；take = -1 是 Prisma 的「最后一条」，skip 从末尾向前推
+  assert.equal(sliceMatchPage(ids, { skip: 2 })[0], 'id-2');
+  assert.equal(sliceMatchPage(ids, { skip: 0, take: -1 })[0], 'id-4');
+  assert.equal(sliceMatchPage(ids, { skip: 2, take: -1 })[0], 'id-2');
+  // 空命中集合：任何 skip 都是空页
+  assert.deepEqual(sliceMatchPage([], { skip: 0, take: 1 }), []);
+});
+
+test('page window: findMany paging matches Prisma for positive and negative take', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+  assert.deepEqual(sliceMatchPage(ids, { skip: 2, take: 2 }), ['c', 'd']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 2 }), ['c', 'd', 'e', 'f']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 0, take: 0 }), []);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 99, take: 2 }), [], 'skip 超出命中数为空页');
+  // 负数 take：Prisma 从末尾取；skip 把窗口前沿再向前推
+  assert.deepEqual(sliceMatchPage(ids, { skip: 0, take: -1 }), ['f']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 0, take: -2 }), ['e', 'f']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 1, take: -2 }), ['d', 'e']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 4, take: -3 }), ['a', 'b'], '窗口越过列表头时截到第一条');
+  // 负数 take + 游标：窗口右端是游标行本身（与 Prisma 的 take: -1 + cursor 一致）
+  assert.deepEqual(sliceMatchPage(ids, { skip: 0, take: -1, cursorIndex: 2 }), ['c']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 1, take: -2, cursorIndex: 3 }), ['b', 'c']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 0, take: -1, cursorIndex: 0 }), ['a']);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 1, take: -1, cursorIndex: 0 }), [], '游标前方没有更多命中');
+});
+
+test('findFirst argument validation keeps the encrypted and plain paths identical', () => {
+  assert.doesNotThrow(() => assertFindFirstPageArgs({}));
+  assert.doesNotThrow(() => assertFindFirstPageArgs({ skip: 2 }));
+  assert.doesNotThrow(() => assertFindFirstPageArgs({ skip: 2, take: 1 }));
+  assert.doesNotThrow(() => assertFindFirstPageArgs({ take: -1 }));
+  // 与 Prisma 引擎层相同的拒绝：take 只能是 1 / -1，skip 不能为负
+  assert.throws(() => assertFindFirstPageArgs({ take: 2 }), /isn't 1 or -1/);
+  assert.throws(() => assertFindFirstPageArgs({ skip: 1, take: 3 }), /isn't 1 or -1/);
+  assert.throws(() => assertFindFirstPageArgs({ take: 0 }), /isn't 1 or -1/);
+  assert.throws(() => assertFindFirstPageArgs({ skip: -1 }), /Value can only be positive/);
+});
+
+test('prisma extension: findFirst page selection goes through the shared page window (regression)', () => {
+  // 旧实现用 `match.ids.slice(0, 1)` / `matched.slice(0, 1)`，skip 被丢弃；
+  // 现在两条路径（分批命中集合 / 单次扫描回退）都走 sliceMatchPage
+  assert.doesNotMatch(prismaSource, /match\.ids\.slice\(0, 1\)/);
+  assert.doesNotMatch(prismaSource, /matched\.slice\(0, 1\)/);
+  const windows = prismaSource.match(/sliceMatchPage\(/g) ?? [];
+  assert.equal(windows.length, 2, '分批路径与回退路径各一处');
+  assert.match(prismaSource, /take: origTake \?\? 1/);
+  assert.match(prismaSource, /assertFindFirstPageArgs\(a\)/);
 });
 
 test('prisma extension: the request context is process-wide so the extension sees the route context', () => {

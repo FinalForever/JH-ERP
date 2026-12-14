@@ -272,6 +272,49 @@ export async function plannedMatch(
   return late ? late.promise : register();
 }
 
+export interface MatchPageWindow {
+  skip?: number | null;
+  take?: number | null;
+  /** 负数 take 的窗口右端：游标在命中 id 列表中的下标（缺省为列表末尾） */
+  cursorIndex?: number;
+}
+
+/**
+ * 按 Prisma 的分页语义从命中列表（命中 id 或命中行）里取当前页，供 `findMany` / `findFirst` 共用：
+ *  - `take` 省略：从 `skip` 起取到末尾；
+ *  - `take > 0`：从 `skip` 起向后取 `take` 条；
+ *  - `take < 0`：从末尾向前取 `|take|` 条（`skip` 把窗口前沿再向前推），
+ *    与 Prisma 的负数 take 一致；带游标时窗口右端是 `cursorIndex` 指向的游标行（含游标行）；
+ *  - 越界（`skip` 超出命中数、`take = 0`、窗口完全落在列表之外）返回空数组，
+ *    `findFirst` 因此按 Prisma 语义返回 `null`。
+ */
+export function sliceMatchPage<T>(items: T[], window: MatchPageWindow = {}): T[] {
+  const { skip, take, cursorIndex } = window;
+  const offset = typeof skip === 'number' && Number.isFinite(skip) ? Math.max(0, Math.trunc(skip)) : 0;
+  if (typeof take !== 'number' || !Number.isFinite(take)) return items.slice(offset);
+  const size = Math.trunc(take);
+  if (size >= 0) return size === 0 ? [] : items.slice(offset, offset + size);
+  const end = (typeof cursorIndex === 'number' ? cursorIndex : items.length - 1) - offset;
+  const start = end + size + 1;
+  if (end < 0 || start > end) return [];
+  return items.slice(Math.max(0, start), end + 1);
+}
+
+/**
+ * `findFirst` 在 Prisma 引擎层只接受 `take: 1 | -1`（也可省略），且 `skip` 必须是非负值；
+ * 加密条件改由应用层扫描时引擎不再校验这些参数，这里按同一规则显式校验，
+ * 否则「有加密条件」与「无加密条件」两条路径会对同一调用给出不同结果（前者静默返回第一条）。
+ */
+export function assertFindFirstPageArgs(args: { skip?: unknown; take?: unknown }): void {
+  const { skip, take } = args;
+  if (take !== undefined && take !== null && take !== 1 && take !== -1) {
+    throw new Error("Input error. The 'findFirst' operation cannot be used with a 'take' argument that isn't 1 or -1");
+  }
+  if (typeof skip === 'number' && (!Number.isFinite(skip) || skip < 0)) {
+    throw new Error(`Invalid value for skip argument: Value can only be positive, found: ${skip}`);
+  }
+}
+
 export function chunkIds(ids: MatchId[], size: number): MatchId[][] {
   if (ids.length <= size) return [ids];
   const chunks: MatchId[][] = [];

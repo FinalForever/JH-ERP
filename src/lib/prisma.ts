@@ -14,6 +14,7 @@ import {
 } from './crypto-field';
 import {
   aggregateMatchedIds,
+  assertFindFirstPageArgs,
   chunkIds,
   DETAIL_FETCH_CHUNK,
   encryptedMatchKey,
@@ -21,6 +22,7 @@ import {
   normalizeScanOrderBy,
   plannedMatch,
   scanEncryptedMatchIds,
+  sliceMatchPage,
   type SharedMatchCache,
 } from './encrypted-search';
 
@@ -237,6 +239,10 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   return (await encryptedWhereInternalScanStorage.run(safe, () => aggregateRaw(queryArgs))) as Record<string, unknown>;
                 };
 
+                // findFirst 的分页参数先按 Prisma 引擎规则校验：加密条件走应用层扫描时引擎不再校验，
+                // 不校验会让 take 非法 / skip 为负的调用在两条路径上表现不一致。
+                if (operation === 'findFirst') assertFindFirstPageArgs(a);
+
                 // distinct / cursor / count.select / aggregate.skip|take 无法用命中 id 集合等价重建，
                 // 这些少数情形继续走原来的单次扫描路径。
                 const canBatch =
@@ -276,11 +282,12 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
 
                   const origSkip = typeof a.skip === 'number' ? a.skip : 0;
                   const origTake = typeof a.take === 'number' ? a.take : undefined;
-                  const pageIds = operation === 'findFirst'
-                    ? match.ids.slice(0, 1)
-                    : origTake !== undefined
-                      ? match.ids.slice(origSkip, origSkip + origTake)
-                      : match.ids.slice(origSkip);
+                  // findFirst 是「跳过 skip 条后的那一条」（take 缺省按 1），不能直接取命中集合首条；
+                  // skip 超出命中数时为空页，findFirst 因而返回 null。
+                  const pageIds = sliceMatchPage(
+                    match.ids,
+                    operation === 'findFirst' ? { skip: origSkip, take: origTake ?? 1 } : { skip: origSkip, take: origTake },
+                  );
                   if (pageIds.length === 0) return operation === 'findFirst' ? null : [];
 
                   const detailArgs: Record<string, unknown> = { ...a };
@@ -371,23 +378,40 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 } else {
                 const origSkip = typeof a.skip === 'number' ? a.skip : 0;
                 const origTake = typeof a.take === 'number' ? a.take : undefined;
+                // 负数 take 要取游标之前的行，但带游标扫描只读到游标之后；因此这类情形去掉游标扫完整命中集合，
+                // 再按游标 id 在命中列表里的位置定位分页窗口（窗口右端含游标行本身，与 Prisma 一致）。
+                const negativeTake = origTake !== undefined && origTake < 0;
+                const cursorId = negativeTake && a.cursor && typeof a.cursor === 'object'
+                  ? (a.cursor as Record<string, unknown>).id
+                  : undefined;
+                if (negativeTake && a.cursor !== undefined && (cursorId === undefined || (typeof cursorId !== 'string' && typeof cursorId !== 'number'))) {
+                  throw new Error('JH-ERP: 密文条件下负数 take 需要 `cursor: { id }` 才能定位分页窗口');
+                }
                 const scanArgs: Record<string, unknown> = {
                   where: sqlWhere,
                   select: collectWhereSelect(model, originalWhere),
                 };
                 if (a.orderBy !== undefined) scanArgs.orderBy = a.orderBy;
-                if (a.cursor !== undefined) scanArgs.cursor = a.cursor;
+                if (a.cursor !== undefined && !negativeTake) scanArgs.cursor = a.cursor;
                 if (a.distinct !== undefined) scanArgs.distinct = a.distinct;
 
                 const rawRows = await scan(scanArgs);
                 const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
                 const matched = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
-                const pageRows =
+                let cursorIndex: number | undefined;
+                if (negativeTake && cursorId !== undefined) {
+                  cursorIndex = matched.findIndex((row) => row.id !== undefined && row.id !== null && String(row.id) === String(cursorId));
+                  if (cursorIndex < 0) {
+                    throw new Error('JH-ERP: 密文条件下负数 take 的游标行不在命中集合中，无法定位分页窗口');
+                  }
+                }
+                // findFirst 只取一条：按 skip（以及 ±1 的 take）定位，不能直接取首条；越界为空 → null。
+                const pageRows = sliceMatchPage(
+                  matched,
                   operation === 'findFirst'
-                    ? matched.slice(0, 1)
-                    : origTake !== undefined
-                    ? matched.slice(origSkip, origSkip + origTake)
-                    : matched.slice(origSkip);
+                    ? { skip: origSkip, take: origTake ?? 1, cursorIndex }
+                    : { skip: origSkip, take: origTake, cursorIndex },
+                );
                 const ids = pageRows
                   .map((row) => row.id)
                   .filter((id): id is string | number => typeof id === 'string' || typeof id === 'number');

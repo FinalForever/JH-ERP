@@ -140,6 +140,66 @@ test('encrypted wide search matches the reference scan for total, paging and agg
       'desc 第二页仍按 desc 排序切片',
     );
     assert.equal(await prisma.product.count({ where }), expectedAll.length, 'count 复用命中集合后总数不变');
+
+    // 7. 回归：findFirst 的 skip / 负数 take 边界必须与「无加密条件」的常规行为一致。
+    //    旧实现只取命中集合首条（`ids.slice(0, 1)`），findFirst({ skip: 2 }) 永远返回第 1 条。
+    //    stockQty 每行唯一且与插入顺序一致，按它排序后下标即命中序号。
+    //    先重入请求上下文清空命中缓存：首个查询走真实扫描，后续几次复用同一命中集合（两种情形都要正确切片）。
+    enterTenantSchema('public');
+    const byStock = [...allRows].sort((a, b) => Number(a.stockQty) - Number(b.stockQty));
+    const orderByStock = [{ stockQty: 'asc' as const }];
+    const plainWhere = { id: { in: createdIds } };
+    for (const skip of [0, 1, 2, 25]) {
+      const encrypted = await prisma.product.findFirst({
+        where,
+        select: { id: true, stockQty: true },
+        orderBy: orderByStock,
+        skip,
+      });
+      const plain = await prisma.product.findFirst({
+        where: plainWhere,
+        select: { id: true, stockQty: true },
+        orderBy: orderByStock,
+        skip,
+      });
+      assert.equal(plain?.id, byStock[skip]?.id, `无加密条件时 skip=${skip} 的参照值`);
+      assert.equal(encrypted?.id, byStock[skip]?.id, `findFirst skip=${skip} 必须返回跳过 ${skip} 条后的那一条`);
+      assert.equal(encrypted?.id, plain?.id, `findFirst skip=${skip} 与无加密条件时一致`);
+    }
+    assert.equal(
+      await prisma.product.findFirst({ where, orderBy: orderByStock, skip: createdIds.length }),
+      null,
+      'skip 等于命中数时返回 null',
+    );
+    assert.equal(
+      await prisma.product.findFirst({ where, orderBy: orderByStock, skip: createdIds.length + 7 }),
+      null,
+      'skip 超出命中数时返回 null',
+    );
+    assert.equal(
+      (await prisma.product.findFirst({ where, select: { id: true }, orderBy: orderByStock, take: -1 }))?.id,
+      byStock[byStock.length - 1].id,
+      'take: -1 取最后一条（与无加密条件时一致）',
+    );
+    assert.equal(
+      (await prisma.product.findFirst({ where, select: { id: true }, orderBy: orderByStock, skip: 2, take: -1 }))?.id,
+      byStock[byStock.length - 3].id,
+      'take: -1 + skip 从末尾向前推',
+    );
+    assert.equal(
+      (await prisma.product.findFirst({ where, select: { id: true }, orderBy: orderByStock, cursor: { id: byStock[3].id }, skip: 2 }))?.id,
+      byStock[5].id,
+      'cursor + skip 与无加密条件时的位置一致',
+    );
+    // 非法 take（非 1 / -1）在两条路径上都报同一个 Input error，而不是静默返回第一条
+    await assert.rejects(
+      () => prisma.product.findFirst({ where, orderBy: orderByStock, take: 2 }),
+      /isn't 1 or -1/,
+    );
+    await assert.rejects(
+      () => prisma.product.findFirst({ where: plainWhere, orderBy: orderByStock, take: 2 }),
+      /isn't 1 or -1/,
+    );
   } finally {
     // 彻底删除本次生成的 12,000 行（分块避免 PostgreSQL 参数上限），再断言没有残留
     for (let start = 0; start < createdIds.length; start += 5000) {
