@@ -30,6 +30,7 @@ test('encrypted wide search matches the reference scan for total, paging and agg
       pinyin: 'ks',
       stockQty: index,
       remark: `${token} 备注 ${index % 7}`,
+      barcode: index === 3 ? `${token}-唯一游标` : null,
     }));
     for (let start = 0; start < rows.length; start += 500) {
       const batch = rows.slice(start, start + 500);
@@ -191,6 +192,68 @@ test('encrypted wide search matches the reference scan for total, paging and agg
       byStock[5].id,
       'cursor + skip 与无加密条件时的位置一致',
     );
+    const barcodeCursor = { barcode: `${token}-唯一游标` };
+    const encryptedBeforeBarcodeCursor = await prisma.product.findMany({
+      where,
+      select: { id: true },
+      orderBy: orderByStock,
+      cursor: barcodeCursor,
+      take: -3,
+    });
+    const plainBeforeBarcodeCursor = await prisma.product.findMany({
+      where: plainWhere,
+      select: { id: true },
+      orderBy: orderByStock,
+      cursor: barcodeCursor,
+      take: -3,
+    });
+    assert.deepEqual(
+      encryptedBeforeBarcodeCursor.map((row) => row.id),
+      plainBeforeBarcodeCursor.map((row) => row.id),
+      '负数 take + 非 id 唯一键 barcode 游标应与 Prisma 普通查询一致',
+    );
+    assert.equal(
+      (await prisma.product.findFirst({ where, select: { id: true }, orderBy: orderByStock, cursor: barcodeCursor, take: -1 }))?.id,
+      (await prisma.product.findFirst({ where: plainWhere, select: { id: true }, orderBy: orderByStock, cursor: barcodeCursor, take: -1 }))?.id,
+      'findFirst 的负数 take 也支持非 id 唯一游标',
+    );
+    // Prisma 7.10.1 对 findMany 的小数 skip/take 使用 Math.trunc；加密过滤必须保持相同结果。
+    const fractionalPaginationCases: Array<{ skip?: number; take?: number }> = [
+      { skip: 0.5 },
+      { skip: 1.5 },
+      { take: 1.5 },
+      { take: -1.5 },
+      { skip: 1.5, take: -2.5 },
+    ];
+    for (const pageArgs of fractionalPaginationCases) {
+      const encryptedPage = await prisma.product.findMany({
+        where,
+        select: { id: true },
+        orderBy: orderByStock,
+        ...pageArgs,
+      });
+      const plainPage = await prisma.product.findMany({
+        where: plainWhere,
+        select: { id: true },
+        orderBy: orderByStock,
+        ...pageArgs,
+      });
+      assert.deepEqual(
+        encryptedPage.map((row) => row.id),
+        plainPage.map((row) => row.id),
+        `小数分页 ${JSON.stringify(pageArgs)} 应与 Prisma 普通查询一致`,
+      );
+    }
+    for (const skip of [0.5, 1.5]) {
+      const encryptedFirst = await prisma.product.findFirst({ where, select: { id: true }, orderBy: orderByStock, skip });
+      const plainFirst = await prisma.product.findFirst({ where: plainWhere, select: { id: true }, orderBy: orderByStock, skip });
+      assert.equal(encryptedFirst?.id, plainFirst?.id, `findFirst 小数 skip=${skip} 应与 Prisma 普通查询一致`);
+    }
+    // 普通 Prisma 对负 skip 会报错；加密路径不能把它钳制为首页。
+    await assert.rejects(() => prisma.product.findMany({ where, skip: -1 }), /skip/i);
+    await assert.rejects(() => prisma.product.findMany({ where: plainWhere, skip: -1 }), /skip/i);
+    await assert.rejects(() => prisma.product.findFirst({ where, skip: -1 }), /skip/i);
+    await assert.rejects(() => prisma.product.findFirst({ where: plainWhere, skip: -1 }), /skip/i);
     // 非法 take（非 1 / -1）在两条路径上都报同一个 Input error，而不是静默返回第一条
     await assert.rejects(
       () => prisma.product.findFirst({ where, orderBy: orderByStock, take: 2 }),

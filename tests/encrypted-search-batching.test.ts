@@ -4,6 +4,7 @@ import test from 'node:test';
 import { encryptField } from '../src/lib/crypto-field';
 import {
   aggregateMatchedIds,
+  assertFindManyPageArgs,
   assertFindFirstPageArgs,
   chunkIds,
   encryptedMatchKey,
@@ -474,6 +475,17 @@ test('findFirst argument validation keeps the encrypted and plain paths identica
   assert.throws(() => assertFindFirstPageArgs({ skip: -1 }), /Value can only be positive/);
 });
 
+test('fractional pagination values follow Prisma truncation semantics while negative skip is rejected', () => {
+  const ids = ['a', 'b', 'c'];
+  assert.deepEqual(sliceMatchPage(ids, { skip: 0.5 }), ids);
+  assert.deepEqual(sliceMatchPage(ids, { skip: 1.5 }), ['b', 'c']);
+  assert.deepEqual(sliceMatchPage(ids, { take: 1.5 }), ['a']);
+  assert.deepEqual(sliceMatchPage(ids, { take: -1.5 }), ['c']);
+  assert.doesNotThrow(() => assertFindFirstPageArgs({ skip: 1.5 }));
+  assert.throws(() => assertFindManyPageArgs({ skip: -1 }), /Value can only be positive/);
+  assert.throws(() => sliceMatchPage(ids, { skip: -1 }), /Value can only be positive/);
+});
+
 test('prisma extension: findFirst page selection goes through the shared page window (regression)', () => {
   // 旧实现用 `match.ids.slice(0, 1)` / `matched.slice(0, 1)`，skip 被丢弃；
   // 现在两条路径（分批命中集合 / 单次扫描回退）都走 sliceMatchPage
@@ -482,7 +494,13 @@ test('prisma extension: findFirst page selection goes through the shared page wi
   const windows = prismaSource.match(/sliceMatchPage\(/g) ?? [];
   assert.equal(windows.length, 2, '分批路径与回退路径各一处');
   assert.match(prismaSource, /take: origTake \?\? 1/);
+  assert.match(prismaSource, /assertFindManyPageArgs\(a\)/);
   assert.match(prismaSource, /assertFindFirstPageArgs\(a\)/);
+});
+
+test('prisma extension: negative-take cursor is resolved by its Prisma unique selector', () => {
+  assert.match(prismaSource, /findUniqueRaw\(\{\s*where: a\.cursor,\s*select: \{ id: true \} \}\)/);
+  assert.doesNotMatch(prismaSource, /\(a\.cursor as Record<string, unknown>\)\.id/);
 });
 
 test('prisma extension: the request context is process-wide so the extension sees the route context', () => {

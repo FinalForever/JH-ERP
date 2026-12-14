@@ -14,6 +14,7 @@ import {
 } from './crypto-field';
 import {
   aggregateMatchedIds,
+  assertFindManyPageArgs,
   assertFindFirstPageArgs,
   chunkIds,
   DETAIL_FETCH_CHUNK,
@@ -226,11 +227,13 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
               const queryClient = transactionContext?.schema === safe ? transactionContext.tx : baseClient;
               const delegate = (queryClient as Record<string, {
                 findMany?: (q: unknown) => Promise<unknown[]>;
+                findUnique?: (q: unknown) => Promise<Record<string, unknown> | null>;
                 aggregate?: (q: unknown) => Promise<unknown>;
               }>)[model.charAt(0).toLowerCase() + model.slice(1)];
 
               if (delegate && typeof delegate.findMany === 'function') {
                 const findManyRaw = delegate.findMany.bind(delegate);
+                const findUniqueRaw = typeof delegate.findUnique === 'function' ? delegate.findUnique.bind(delegate) : null;
                 const aggregateRaw = typeof delegate.aggregate === 'function' ? delegate.aggregate.bind(delegate) : null;
                 const scanFindMany = async (queryArgs: Record<string, unknown>) =>
                   (await encryptedWhereInternalScanStorage.run(safe, () => findManyRaw(queryArgs))) as Array<Record<string, unknown>>;
@@ -241,6 +244,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
 
                 // findFirst 的分页参数先按 Prisma 引擎规则校验：加密条件走应用层扫描时引擎不再校验，
                 // 不校验会让 take 非法 / skip 为负的调用在两条路径上表现不一致。
+                if (operation === 'findMany') assertFindManyPageArgs(a);
                 if (operation === 'findFirst') assertFindFirstPageArgs(a);
 
                 // distinct / cursor / count.select / aggregate.skip|take 无法用命中 id 集合等价重建，
@@ -379,13 +383,19 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 const origSkip = typeof a.skip === 'number' ? a.skip : 0;
                 const origTake = typeof a.take === 'number' ? a.take : undefined;
                 // 负数 take 要取游标之前的行，但带游标扫描只读到游标之后；因此这类情形去掉游标扫完整命中集合，
-                // 再按游标 id 在命中列表里的位置定位分页窗口（窗口右端含游标行本身，与 Prisma 一致）。
+                // 再按 Prisma 唯一游标定位出的 id 在命中列表中的位置定位分页窗口（窗口右端含游标行本身）。
                 const negativeTake = origTake !== undefined && origTake < 0;
-                const cursorId = negativeTake && a.cursor && typeof a.cursor === 'object'
-                  ? (a.cursor as Record<string, unknown>).id
-                  : undefined;
-                if (negativeTake && a.cursor !== undefined && (cursorId === undefined || (typeof cursorId !== 'string' && typeof cursorId !== 'number'))) {
-                  throw new Error('JH-ERP: 密文条件下负数 take 需要 `cursor: { id }` 才能定位分页窗口');
+                let cursorId: string | number | undefined;
+                if (negativeTake && a.cursor !== undefined) {
+                  if (!findUniqueRaw) throw new Error('JH-ERP: 当前数据模型不支持解析负数 take 的唯一游标');
+                  const cursorRow = await encryptedWhereInternalScanStorage.run(safe, () =>
+                    findUniqueRaw({ where: a.cursor, select: { id: true } }),
+                  );
+                  const resolvedCursorId = cursorRow?.id;
+                  if (typeof resolvedCursorId !== 'string' && typeof resolvedCursorId !== 'number') {
+                    throw new Error('JH-ERP: 密文条件下负数 take 需要一个可解析的 Prisma 唯一游标');
+                  }
+                  cursorId = resolvedCursorId;
                 }
                 const scanArgs: Record<string, unknown> = {
                   where: sqlWhere,

@@ -279,6 +279,12 @@ export interface MatchPageWindow {
   cursorIndex?: number;
 }
 
+export function assertFindManyPageArgs(args: { skip?: unknown }): void {
+  if (typeof args.skip === 'number' && (!Number.isFinite(args.skip) || args.skip < 0)) {
+    throw new Error(`Invalid value for skip argument: Value can only be positive, found: ${args.skip}`);
+  }
+}
+
 /**
  * 按 Prisma 的分页语义从命中列表（命中 id 或命中行）里取当前页，供 `findMany` / `findFirst` 共用：
  *  - `take` 省略：从 `skip` 起取到末尾；
@@ -290,7 +296,8 @@ export interface MatchPageWindow {
  */
 export function sliceMatchPage<T>(items: T[], window: MatchPageWindow = {}): T[] {
   const { skip, take, cursorIndex } = window;
-  const offset = typeof skip === 'number' && Number.isFinite(skip) ? Math.max(0, Math.trunc(skip)) : 0;
+  assertFindManyPageArgs(window);
+  const offset = typeof skip === 'number' ? Math.max(0, Math.trunc(skip)) : 0;
   if (typeof take !== 'number' || !Number.isFinite(take)) return items.slice(offset);
   const size = Math.trunc(take);
   if (size >= 0) return size === 0 ? [] : items.slice(offset, offset + size);
@@ -306,12 +313,10 @@ export function sliceMatchPage<T>(items: T[], window: MatchPageWindow = {}): T[]
  * 否则「有加密条件」与「无加密条件」两条路径会对同一调用给出不同结果（前者静默返回第一条）。
  */
 export function assertFindFirstPageArgs(args: { skip?: unknown; take?: unknown }): void {
-  const { skip, take } = args;
+  const { take } = args;
+  assertFindManyPageArgs(args);
   if (take !== undefined && take !== null && take !== 1 && take !== -1) {
     throw new Error("Input error. The 'findFirst' operation cannot be used with a 'take' argument that isn't 1 or -1");
-  }
-  if (typeof skip === 'number' && (!Number.isFinite(skip) || skip < 0)) {
-    throw new Error(`Invalid value for skip argument: Value can only be positive, found: ${skip}`);
   }
 }
 
