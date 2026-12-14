@@ -600,3 +600,28 @@ test('路由把敏感权限传入条件构造函数（静态兜底：备注条�
   // 备注条件只能由构造函数产生：路由里不得再把 remark 直接写进密文 where（降级路径除外）
   assert.equal((sales.match(/where\.remark = /g) ?? []).length, 1);
 });
+
+test('列表路由的分支守卫：命中集合为空 / 索引不可用 / 仅状态条件', () => {
+  const sales = readFileSync('src/app/api/sales/route.ts', 'utf8');
+  const purchases = readFileSync('src/app/api/purchases/route.ts', 'utf8');
+  const squash = (text: string) => text.replace(/\s+/g, ' ');
+
+  // 命中集合非空且不大时：与明文条件相与后交给 SQL（总数/分页/排序仍是数据库语义）
+  assert.ok(squash(sales).includes('matchedOrderIds.length <= ORDER_INDEX_INLINE_MAX_IDS ? { AND: [where, { id: { in: matchedOrderIds } }] }'));
+  assert.ok(squash(purchases).includes('{ AND: [baseWhere, { id: { in: matchedOrderIds } }] }'));
+
+  // 索引不可用时必须回到带密文条件的旧 where（不能默默放弃筛选）
+  const fallback = sales.slice(sales.indexOf('if (!matchedOrderIds) {'), sales.indexOf('if (!matchedOrderIds) {') + 1200);
+  assert.ok(fallback.includes('where.remark = { contains: remark, mode: \'insensitive\' }'));
+  assert.ok(fallback.includes('itemConditions.remark = { contains: itemRemark, mode: \'insensitive\' }'));
+  assert.ok(squash(purchases).includes('matchedOrderIds === null ? (buildPurchaseRemarkWhere(remark, canViewRemark)'));
+
+  // 「仅状态条件」快捷路径必须把每一条明文条件都排除在外，且不能用于客户名排序
+  const statusOnly = squash(sales.slice(sales.indexOf('const plainStatusOnly'), sales.indexOf('const plainStatusOnly') + 500));
+  for (const guard of ['!sortCustomerInMemory', '!q', '!startDate', '!endDate', '!customerId', '!customerName', '!salespersonId',
+    '!salespersonName', '!creatorId', '!creatorName', '!paymentStatus', '!invoiceStatus', '!orderType']) {
+    assert.ok(statusOnly.includes(guard), `仅状态快捷路径缺少守卫 ${guard}`);
+  }
+  assert.ok(squash(sales).includes("notEquals: !status && hideVoided ? 'VOIDED' : undefined"));
+  assert.ok(squash(purchases).includes('if (store && !q && !startDate && !endDate)'));
+});
