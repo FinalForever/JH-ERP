@@ -172,52 +172,104 @@ export function stableStringify(value: unknown): string {
   return JSON.stringify(value) ?? String(value);
 }
 
+/**
+ * 命中集合的“基础键”：只由 `(model, where)` 决定。同一基础键下的命中集合（id 集合）
+ * 与排序无关，`count` / `aggregate` 可复用其中任意一次扫描。
+ */
 export function encryptedMatchKey(model: string, sqlWhere: unknown, where: unknown): string {
   return `${model}|${stableStringify(sqlWhere)}|${stableStringify(where)}`;
 }
 
+/**
+ * 有序扫描的“排序键”：`findMany` 返回顺序由 `orderBy` 决定，因此有序扫描必须按
+ * 规范化后的 `orderBy` 再分一层，不能与另一排序（或无序扫描）的命中列表互相串用。
+ * 传入值应为 `normalizeScanOrderBy` 的结果，缺少唯一键时的补 `id` 已在其中完成。
+ */
+export function encryptedMatchOrderKey(normalizedOrderBy: unknown): string {
+  return stableStringify(normalizedOrderBy);
+}
+
 export interface SharedMatchEntry {
   promise: Promise<EncryptedMatchScanResult>;
+  /** 是否为按调用方排序扫描的结果（false 表示按 id 升序扫描） */
   ordered: boolean;
 }
 
+/**
+ * 一个 `(model, where)` 下的命中集合分组：
+ *  - `anyOrder`：本组第一次注册的扫描，供 `count` / `aggregate` 这类不关心顺序的读取复用；
+ *  - `byOrder`：规范化排序键 → 该排序下的扫描结果，`findMany` 只复用完全相同排序的结果。
+ */
+export interface SharedMatchBucket {
+  anyOrder: SharedMatchEntry | null;
+  byOrder: Map<string, SharedMatchEntry>;
+}
+
 /** 同一请求内的共享命中集合（Map 由 prisma 扩展按请求上下文创建） */
-export type SharedMatchCache = Map<string, SharedMatchEntry>;
+export type SharedMatchCache = Map<string, SharedMatchBucket>;
+
+/** 读取分组里可供顺序无关读取复用的条目（经函数读取，避免循环条件把属性收窄成 null） */
+function anyOrderEntry(bucket: SharedMatchBucket): SharedMatchEntry | null {
+  return bucket.anyOrder;
+}
+
+function firstRegistered(bucket: SharedMatchBucket): SharedMatchEntry | null {
+  for (const entry of bucket.byOrder.values()) return entry;
+  return null;
+}
 
 /**
  * 复用同一请求里已经（或正在）执行的等价扫描：
- *  - `count` / `aggregate` 不要求顺序，可复用任何一次扫描的命中集合；
- *  - 需要顺序的 `findMany` 只复用按同一排序扫描出的结果；若缓存里是先到的无序扫描，
- *    则重新按调用方排序扫描并替换缓存（并发时最多多一轮扫描，不影响正确性）。
+ *  - `count` / `aggregate` 不要求顺序（`orderKey === null`），可复用同一 `(model, where)` 下
+ *    任意一次已注册的扫描，包括 `findMany` 刚扫出来的结果，避免重复全表解密；
+ *  - `findMany` 需要顺序，只复用规范化 `orderBy` 完全相同的扫描。命中集合本身与排序无关，
+ *    所以无序读取复用有序扫描是安全的，反向则不行：无序扫描的 id 顺序不等于调用方排序。
  */
 export async function plannedMatch(
   cache: SharedMatchCache | undefined,
   key: string,
-  ordered: boolean,
+  orderKey: string | null,
   run: () => Promise<EncryptedMatchScanResult>,
 ): Promise<EncryptedMatchScanResult> {
-  const existing = cache?.get(key);
-  if (existing && (existing.ordered || !ordered)) return existing.promise;
   if (!cache) return run();
 
-  if (!ordered) {
-    // 同一请求里的 findMany / count / aggregate 在 Promise.all 中几乎同时发起，而有序扫描
-    // 只能在 findMany 里注册。让无序请求先等几个事件循环轮次：若有序扫描已注册就直接共用，
-    // 否则立即自己扫（延迟仅几次 setImmediate，不进数据库）。
-    for (let tick = 0; tick < 4 && !cache.has(key); tick += 1) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
+  const cached = cache.get(key);
+  const bucket: SharedMatchBucket = cached ?? { anyOrder: null, byOrder: new Map() };
+  if (!cached) cache.set(key, bucket);
+
+  const register = (): Promise<EncryptedMatchScanResult> => {
+    const promise = run();
+    const entry: SharedMatchEntry = { promise, ordered: orderKey !== null };
+    if (orderKey === null) bucket.anyOrder ??= entry;
+    else {
+      bucket.byOrder.set(orderKey, entry);
+      bucket.anyOrder ??= entry;
     }
-    const late = cache.get(key);
-    if (late) return late.promise;
+    promise.catch(() => {
+      // 失败不留在缓存里：撤销本次条目，分组空了一并移除，下一次请求重新扫描
+      if (orderKey !== null && bucket.byOrder.get(orderKey) === entry) bucket.byOrder.delete(orderKey);
+      if (bucket.anyOrder === entry) bucket.anyOrder = firstRegistered(bucket);
+      if (cache.get(key) === bucket && !bucket.anyOrder && bucket.byOrder.size === 0) cache.delete(key);
+    });
+    return promise;
+  };
+
+  if (orderKey !== null) {
+    const existing = bucket.byOrder.get(orderKey);
+    return existing ? existing.promise : register();
   }
 
-  const promise = run();
-  const entry: SharedMatchEntry = { promise, ordered };
-  cache.set(key, entry);
-  promise.catch(() => {
-    if (cache.get(key) === entry) cache.delete(key);
-  });
-  return promise;
+  const early = anyOrderEntry(bucket);
+  if (early) return early.promise;
+
+  // 同一请求里的 findMany / count / aggregate 在 Promise.all 中几乎同时发起，而有序扫描
+  // 只能在 findMany 里注册。让无序请求先等几个事件循环轮次：若有序扫描已注册就直接共用，
+  // 否则立即自己扫（延迟仅几次 setImmediate，不进数据库）。
+  for (let tick = 0; tick < 4 && !anyOrderEntry(bucket); tick += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  const late = anyOrderEntry(bucket);
+  return late ? late.promise : register();
 }
 
 export function chunkIds(ids: MatchId[], size: number): MatchId[][] {

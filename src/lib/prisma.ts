@@ -17,10 +17,11 @@ import {
   chunkIds,
   DETAIL_FETCH_CHUNK,
   encryptedMatchKey,
+  encryptedMatchOrderKey,
   normalizeScanOrderBy,
   plannedMatch,
   scanEncryptedMatchIds,
-  type SharedMatchEntry,
+  type SharedMatchCache,
 } from './encrypted-search';
 
 const globalForPrisma = globalThis as unknown as {
@@ -29,7 +30,7 @@ const globalForPrisma = globalThis as unknown as {
     tenant: AsyncLocalStorage<string>;
     transaction: AsyncLocalStorage<{ schema: string; tx: unknown }>;
     internalScan: AsyncLocalStorage<string>;
-    matchCache: AsyncLocalStorage<Map<string, SharedMatchEntry>>;
+    matchCache: AsyncLocalStorage<SharedMatchCache>;
   };
 };
 
@@ -42,7 +43,7 @@ const prismaAsyncContext = (globalForPrisma.__jhErpAsyncContext ??= {
   tenant: new AsyncLocalStorage<string>(),
   transaction: new AsyncLocalStorage<{ schema: string; tx: unknown }>(),
   internalScan: new AsyncLocalStorage<string>(),
-  matchCache: new AsyncLocalStorage<Map<string, SharedMatchEntry>>(),
+  matchCache: new AsyncLocalStorage<SharedMatchCache>(),
 });
 
 const tenantStorage = prismaAsyncContext.tenant;
@@ -247,11 +248,15 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 if (canBatch) {
                   // 按批（游标）只读 where 涉及的列并解密匹配：峰值内存为“一批行 + 命中 id”，
                   // 不再是整表行对象；同一请求内相同条件只扫一次，count / aggregate 共用命中集。
+                  // 缓存键分两层：`(model, where)` 决定命中集合，`orderBy` 决定返回顺序。
+                  // 只有 findMany / findFirst 的返回顺序受 orderBy 影响；count / aggregate 不关心顺序，
+                  // 传 null 以复用同一 (model, where) 下任意一次已注册的扫描（含 findMany 的）。
                   const scanOrder = operation === 'findMany' || operation === 'findFirst' ? a.orderBy : undefined;
+                  const normalizedOrder = normalizeScanOrderBy(scanOrder);
                   const match = await plannedMatch(
                     encryptedMatchCacheStorage.getStore(),
                     encryptedMatchKey(model, sqlWhere, originalWhere),
-                    Boolean(normalizeScanOrderBy(scanOrder)),
+                    normalizedOrder ? encryptedMatchOrderKey(normalizedOrder) : null,
                     () => scanEncryptedMatchIds(
                       { findMany: scanFindMany },
                       {

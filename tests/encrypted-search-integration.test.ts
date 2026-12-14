@@ -15,11 +15,12 @@ test('encrypted wide search matches the reference scan for total, paging and agg
   process.env.DATABASE_URL = databaseUrl;
   process.env.DATA_ENCRYPTION_KEY = encryptionKey;
 
-  const { getPrismaForSchema } = await import('../src/lib/prisma');
+  const { enterTenantSchema, getPrismaForSchema } = await import('../src/lib/prisma');
   const prisma = getPrismaForSchema('public');
   const token = `宽搜_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const total = 12000;
   const createdIds: string[] = [];
+  let leftoverRows = -1;
 
   try {
     // 造出可检索的商品名：一部分带关键字，一部分不带
@@ -100,12 +101,61 @@ test('encrypted wide search matches the reference scan for total, paging and agg
     assert.equal(allMatch.length, expectedAll.length);
     assert.ok(allMatch.length > 10000, '全命中样本必须跨多个扫描批次（默认每批 10000 行）');
     assert.deepEqual(allMatch.map((row) => row.id), expectedAll.map((row) => row.id), '全命中时跨批次顺序一致');
+
+    // 6. 回归：同一请求内相同 where、不同 orderBy 不串用命中缓存。
+    //    进入请求上下文后 findMany / count / aggregate 才会共用请求级命中集合；
+    //    stockQty 每行唯一，两套排序结果完全相反，串用缓存会立刻暴露成顺序错误。
+    enterTenantSchema('public');
+    const byStockAsc = [...allRows].sort((a, b) => Number(a.stockQty) - Number(b.stockQty));
+    const firstStockAsc = await prisma.product.findMany({
+      where,
+      select: { id: true, stockQty: true },
+      orderBy: [{ stockQty: 'asc' }],
+      take: 25,
+    });
+    assert.deepEqual(firstStockAsc.map((row) => row.id), byStockAsc.slice(0, 25).map((row) => row.id), 'asc 升序首页');
+
+    const firstStockDesc = await prisma.product.findMany({
+      where,
+      select: { id: true, stockQty: true },
+      orderBy: [{ stockQty: 'desc' }],
+      take: 25,
+    });
+    assert.deepEqual(
+      firstStockDesc.map((row) => row.id),
+      [...byStockAsc].reverse().slice(0, 25).map((row) => row.id),
+      '同一请求、同一 where 换成 desc 后必须重新排序，不能返回 asc 的命中列表',
+    );
+
+    const secondStockDesc = await prisma.product.findMany({
+      where,
+      select: { id: true, stockQty: true },
+      orderBy: [{ stockQty: 'desc' }],
+      skip: 25,
+      take: 25,
+    });
+    assert.deepEqual(
+      secondStockDesc.map((row) => row.id),
+      [...byStockAsc].reverse().slice(25, 50).map((row) => row.id),
+      'desc 第二页仍按 desc 排序切片',
+    );
+    assert.equal(await prisma.product.count({ where }), expectedAll.length, 'count 复用命中集合后总数不变');
   } finally {
-    if (createdIds.length > 0) {
-      await prisma.product.deleteMany({ where: { id: { in: createdIds.slice(0, 5000) } } });
+    // 彻底删除本次生成的 12,000 行（分块避免 PostgreSQL 参数上限），再断言没有残留
+    for (let start = 0; start < createdIds.length; start += 5000) {
+      const chunk = createdIds.slice(start, start + 5000);
+      await prisma.product.deleteMany({ where: { id: { in: chunk } } });
     }
+    leftoverRows = 0;
+    for (let start = 0; start < createdIds.length; start += 5000) {
+      leftoverRows += await prisma.product.count({ where: { id: { in: createdIds.slice(start, start + 5000) } } });
+    }
+    if (leftoverRows !== 0) console.error(`[integration] 清理后仍残留 ${leftoverRows} 行测试数据`);
     await prisma.$disconnect();
     if (originalDatabaseUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = originalDatabaseUrl;
   }
+
+  // 放在 finally 之后：清理永远执行，残留断言只在主流程走完时判定
+  assert.equal(leftoverRows, 0, '清理后不应残留任何测试数据（旧实现只删前 5000 行，留下 7000 行）');
 });
