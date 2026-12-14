@@ -516,6 +516,8 @@ model SalesOrder {
   @@index([paymentStatus, status])
   @@index([invoiceStatus, status])
   @@index([trackingNo])
+  // v2.1.78：单据解密检索索引的 max(updated_at) 指纹走索引定位，避免每次搜索都全表扫 updated_at
+  @@index([updatedAt])
   @@map("sales_orders")
 }
 
@@ -582,6 +584,8 @@ model PurchaseOrder {
 
   @@index([orderDate(sort: Desc), status])
   @@index([supplierId, orderDate(sort: Desc)])
+  // v2.1.78：单据解密检索索引的 max(updated_at) 指纹走索引定位
+  @@index([updatedAt])
   @@map("purchase_orders")
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { buildSchemaDatabaseUrl, isTenantSchema } from '../prisma/tenant-schema-sync-utils.mjs';
-import { ensureOrderSearchIndexes, ensureTrgmExtension } from '../prisma/order-search-indexes.mjs';
+import { ensureOrderSearchIndexes, ensureOrderUpdatedAtIndexes, ensureTrgmExtension } from '../prisma/order-search-indexes.mjs';
 
 test('tenant schema sync: accepts provisioned schema names and rejects injection', () => {
   assert.equal(isTenantSchema('jh_t_shop_123abc'), true);
@@ -70,7 +70,7 @@ test('order search indexes: one failing index does not abort the remaining ones'
 
 test('startup sync and tenant provisioning both maintain the order search indexes', () => {
   const sync = readFileSync('prisma/sync-tenant-columns.mjs', 'utf8');
-  assert.match(sync, /import \{ ensureOrderSearchIndexes, ensureTrgmExtension \} from '\.\/order-search-indexes\.mjs'/);
+  assert.match(sync, /import \{ ensureOrderSearchIndexes, ensureOrderUpdatedAtIndexes, ensureTrgmExtension \} from '\.\/order-search-indexes\.mjs'/);
   assert.match(sync, /for \(const schemaName of \['public', \.\.\.schemaNames\]\)/);
   assert.match(sync, /const result = await ensureOrderSearchIndexes\(indexClient, schemaName, \{ trgmReady \}\)/);
 
@@ -79,6 +79,29 @@ test('startup sync and tenant provisioning both maintain the order search indexe
 
   const dockerfile = readFileSync('Dockerfile', 'utf8');
   assert.match(dockerfile, /COPY --from=builder \/app\/prisma\/order-search-indexes\.mjs \.\/prisma\/order-search-indexes\.mjs/);
+});
+
+test('order decrypted index: updated_at fingerprint indexes are schema-qualified and idempotent', async () => {
+  const statements = [];
+  const client = { async query(sql) { statements.push(sql); return { rows: [] }; } };
+  const result = await ensureOrderUpdatedAtIndexes(client, 'jh_t_shop_123abc');
+  assert.equal(result.warnings.length, 0);
+  assert.equal(result.created, 2);
+  assert.ok(statements.some((sql) => /CREATE INDEX IF NOT EXISTS "sales_orders_updated_at_idx" ON "jh_t_shop_123abc"\.\"sales_orders" \(\"updated_at"\)/.test(sql)), statements.join('\n'));
+  assert.ok(statements.some((sql) => sql.includes('"purchase_orders_updated_at_idx"')));
+  await assert.rejects(ensureOrderUpdatedAtIndexes(client, 'public;DROP SCHEMA public'), /非法标识符/);
+
+  // 与 pg_trgm 无关：即使 trgm 不可用，updated_at 索引也要能建
+  const failing = { async query(sql) { if (sql.includes('purchase_orders')) throw new Error('lock timeout'); return { rows: [] }; } };
+  const partial = await ensureOrderUpdatedAtIndexes(failing, 'public');
+  assert.equal(partial.created, 1);
+  assert.match(partial.warnings.join('\n'), /purchase_orders_updated_at_idx/);
+
+  // 启动同步与新账套开通都必须建立 updated_at 索引
+  const sync = readFileSync('prisma/sync-tenant-columns.mjs', 'utf8');
+  assert.match(sync, /ensureOrderUpdatedAtIndexes\(indexClient, schemaName\)/);
+  const provisioner = readFileSync('scripts/schema-provisioner.mjs', 'utf8');
+  assert.match(provisioner, /ensureOrderUpdatedAtIndexes\(c, schemaName\)/);
 });
 
 test('order line tables index product lookups together with their order id', () => {

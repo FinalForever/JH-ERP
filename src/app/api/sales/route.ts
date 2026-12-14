@@ -29,6 +29,17 @@ import { productIdentityKey } from '@/lib/product-identity';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
 import { findProductIdsByExactName } from '@/lib/search-cache';
+import {
+  buildSalesOrderMatchCriteria,
+  fetchRowsInIdOrder,
+  filterSalesOrderIdsByStatus,
+  getSalesOrderIndexStore,
+  ORDER_INDEX_INLINE_MAX_IDS,
+  resolveSalesOrderMatch,
+  sortSalesOrderIdsInIndexOrder,
+  sumSalesOrderAmounts,
+  type SalesOrderSortField,
+} from '@/lib/order-search-cache';
 import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -137,9 +148,6 @@ export async function GET(req: NextRequest) {
   if (invoiceStatus && ['UNINVOICED', 'INVOICED'].includes(invoiceStatus)) {
     where.invoiceStatus = invoiceStatus;
   }
-  if (trackingNo) where.trackingNo = { contains: trackingNo, mode: 'insensitive' };
-  if (remark && canViewRemark) where.remark = { contains: remark, mode: 'insensitive' };
-
   if (startDate || endDate) {
     where.orderDate = {};
     if (startDate) where.orderDate.gte = new Date(`${startDate}T00:00:00+08:00`);
@@ -182,28 +190,84 @@ export async function GET(req: NextRequest) {
     itemConditions.productId = { in: prod.ids };
     itemProductIds = prod.ids;
   }
-  if (spec) itemConditions.spec = { contains: spec, mode: 'insensitive' };
-  if (skuCode) itemConditions.skuCode = { contains: skuCode, mode: 'insensitive' };
-  if (barcode) itemConditions.barcode = { contains: barcode, mode: 'insensitive' };
-  if (itemRemark && canViewRemark) itemConditions.remark = { contains: itemRemark, mode: 'insensitive' };
-  if (Object.keys(itemConditions).length > 0) {
-    // 只有「商品名称」一个条件时，同样把命中单据解析成 id IN (...)；
-    // 其余条件（规格/货号/条码/行备注）是密文列，仍需交给密文检索层逐行解密。
-    const resolved = itemProductIds && Object.keys(itemConditions).length === 1
-      ? await resolveOrderIdsByProducts(prisma.salesOrderItem, itemProductIds)
-      : { ids: [], truncated: true };
-    if (itemProductIds && !resolved.truncated) where.id = { in: resolved.ids };
-    else where.items = { some: itemConditions };
+
+  // v2.1.78：密文筛选（备注、行备注、快递单号、规格、货号、条码）交给进程内已解密索引解析成
+  // **精确**（不截断）的单据 ID 集合，不再把整表读进内存逐行解密。
+  // 没有密文条件时返回 null；索引不可用（超内存预算 / 加载失败）时 match* 返回 null，
+  // 此时退回原有的逐行解密路径，宁可慢一次也不返回错误结果。
+  const criteriaResult = buildSalesOrderMatchCriteria({
+    remark, itemRemark, trackingNo, spec, skuCode, barcode, productIds: itemProductIds, canViewRemark,
+  });
+  if (criteriaResult && 'error' in criteriaResult) {
+    return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
   }
+  const encryptedCriteria = criteriaResult?.criteria ?? null;
+  const indexMatch = encryptedCriteria ? await resolveSalesOrderMatch(searchSchema, encryptedCriteria) : null;
+  const matchedOrderIds = indexMatch ? indexMatch.ids : null;
+  // 明细级密文条件（规格/货号/条码/行备注，连同商品名称）已在索引里按「同一行明细」求过交集
+  const indexCoversItemFilter = Boolean(encryptedCriteria?.item);
+
+  if (!indexCoversItemFilter) {
+    if (!matchedOrderIds) {
+      // 索引不可用的降级路径：保持原有密文条件（备注/快递单号/明细密文字段）逐行解密语义
+      if (trackingNo) where.trackingNo = { contains: trackingNo, mode: 'insensitive' };
+      if (remark && canViewRemark) where.remark = { contains: remark, mode: 'insensitive' };
+      if (spec) itemConditions.spec = { contains: spec, mode: 'insensitive' };
+      if (skuCode) itemConditions.skuCode = { contains: skuCode, mode: 'insensitive' };
+      if (barcode) itemConditions.barcode = { contains: barcode, mode: 'insensitive' };
+      if (itemRemark && canViewRemark) itemConditions.remark = { contains: itemRemark, mode: 'insensitive' };
+    }
+    if (Object.keys(itemConditions).length > 0) {
+      // 只有「商品名称」一个条件时，把命中单据解析成 id IN (...)（(product_id, order_id) 复合索引）；
+      // 其余条件（规格/货号/条码/行备注）是密文列，属于上面的降级路径，仍需逐行解密。
+      const resolved = itemProductIds && Object.keys(itemConditions).length === 1
+        ? await resolveOrderIdsByProducts(prisma.salesOrderItem, itemProductIds)
+        : { ids: [], truncated: true };
+      if (itemProductIds && !resolved.truncated) where.id = { in: resolved.ids };
+      else where.items = { some: itemConditions };
+    }
+  }
+
+  /**
+   * 命中集合与明文条件的交集：大命中集合（> ORDER_INDEX_INLINE_MAX_IDS）时只回 id，
+   * 让排序/分页在内存索引上完成。
+   */
+  const scopedWhere: Prisma.SalesOrderWhereInput | null = matchedOrderIds === null
+    ? where
+    : matchedOrderIds.length <= ORDER_INDEX_INLINE_MAX_IDS
+      ? { AND: [where, { id: { in: matchedOrderIds } }] }
+      : null;
+  // 明文条件只剩状态（列表默认 hideVoided 就是这一种）：状态已在索引里，不必让数据库再扫一遍回 ID
+  const plainStatusOnly = Boolean(scopedWhere === null && !sortCustomerInMemory
+    && !q && !startDate && !endDate && !customerId && !customerName && !salespersonId && !salespersonName
+    && !creatorId && !creatorName && !paymentStatus && !invoiceStatus && !orderType
+    && (indexCoversItemFilter || !itemProductIds));
+  const resolveLargeMatch = async () => {
+    const plain = await prisma.salesOrder.findMany({ where, select: { id: true, customerId: true } });
+    const allowed = new Set(plain.map((row) => row.id));
+    const customerIdOf = new Map(plain.map((row) => [row.id, row.customerId]));
+    return { ids: (matchedOrderIds ?? []).filter((id) => allowed.has(id)), customerIdOf };
+  };
 
   // CSV 导出支持（写审计日志）
   if (sp.get('export') === 'csv') {
     const exportPermissionError = requirePermission(auth.user, 'sales.export');
     if (exportPermissionError) return exportPermissionError;
-    const exportRows = await prisma.salesOrder.findMany({
-      where,
-      orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }],
-    });
+    const exportOrderBy: Prisma.SalesOrderOrderByWithRelationInput[] = [{ orderDate: 'desc' }, { createdAt: 'desc' }];
+    let exportRows: Array<Awaited<ReturnType<typeof prisma.salesOrder.findMany>>[number]>;
+    if (scopedWhere) {
+      exportRows = await prisma.salesOrder.findMany({ where: scopedWhere, orderBy: exportOrderBy });
+    } else {
+      // 大命中集合：先在内存索引上排序，再分块回查（不生成超长 IN 列表）
+      const { ids } = await resolveLargeMatch();
+      const store = indexMatch?.store ?? await getSalesOrderIndexStore(searchSchema);
+      const ordered = store ? sortSalesOrderIdsInIndexOrder(store, ids, { field: 'orderDate', direction: 'desc' }) : ids;
+      exportRows = await fetchRowsInIdOrder(
+        (chunk) => prisma.salesOrder.findMany({ where: { id: { in: chunk } } }),
+        ordered,
+        500,
+      ) as typeof exportRows;
+    }
     await writeAuditLog({
       userId: auth.user.userId,
       username: auth.user.username,
@@ -253,10 +317,10 @@ export async function GET(req: NextRequest) {
     account: { select: { id: true, name: true } },
   };
   // v1.37：按客户名排序时只取 (id, customer_id) 两列，用内存中已解密客户名的排名排序，再只取本页整单（不再全量读入并解密）
-  const pageIdsPromise = sortCustomerInMemory
+  const pageIdsPromise = sortCustomerInMemory && scopedWhere
     ? (async () => {
         const [idRows, ranks] = await Promise.all([
-          prisma.salesOrder.findMany({ where, select: { id: true, customerId: true }, orderBy }),
+          prisma.salesOrder.findMany({ where: scopedWhere, select: { id: true, customerId: true }, orderBy }),
           customerNameRanks(searchSchema),
         ]);
         const sign = sortDirection === 'asc' ? 1 : -1;
@@ -272,26 +336,89 @@ export async function GET(req: NextRequest) {
           .map((row) => row.id);
       })()
     : null;
-  const [rows, total, agg] = await Promise.all([
-    pageIdsPromise
-      ? pageIdsPromise.then(async (ids) => {
-          if (!ids.length) return [];
-          const found = await prisma.salesOrder.findMany({ where: { id: { in: ids } }, include: orderInclude });
-          const byId = new Map(found.map((r) => [r.id, r]));
-          return ids.map((id) => byId.get(id)).filter((r) => r !== undefined);
-        })
-      : prisma.salesOrder.findMany({ where, include: orderInclude, orderBy, skip, take }),
-    prisma.salesOrder.count({ where }),
-    prisma.salesOrder.aggregate({
-      where,
-      _sum: {
-        receivableAmount: true,
-        receivedAmount: true,
-        unpaidAmount: true,
-        grossProfit: true,
-      },
-    }),
-  ]);
+
+  const loadPage = async (ids: string[]) => {
+    if (!ids.length) return [];
+    const found = await prisma.salesOrder.findMany({ where: { id: { in: ids } }, include: orderInclude });
+    const byId = new Map(found.map((r) => [r.id, r]));
+    return ids.map((id) => byId.get(id)).filter((r) => r !== undefined);
+  };
+  /** 从实际查询推导带 include 的行类型，避免手写交互型导致漏字段 */
+  const loadSalesPage = (where: Prisma.SalesOrderWhereInput) =>
+    prisma.salesOrder.findMany({ where, include: orderInclude, orderBy, skip, take });
+  type SalesRowWithInclude = Awaited<ReturnType<typeof loadSalesPage>>[number];
+  type AmountSummary = { receivableAmount: number | Prisma.Decimal; receivedAmount: number | Prisma.Decimal; unpaidAmount: number | Prisma.Decimal; grossProfit: number | Prisma.Decimal };
+
+  let rows: SalesRowWithInclude[];
+  let total: number;
+  let summary: AmountSummary;
+  if (scopedWhere) {
+    // 常规路径（含命中集合 ≤ ORDER_INDEX_INLINE_MAX_IDS：总数/分页/排序交给数据库，排序语义与无筛选时完全一致）
+    const [pageRows, count, agg] = await Promise.all([
+      pageIdsPromise
+        ? pageIdsPromise.then((ids) => loadPage(ids) as Promise<SalesRowWithInclude[]>)
+        : loadSalesPage(scopedWhere),
+      prisma.salesOrder.count({ where: scopedWhere }),
+      prisma.salesOrder.aggregate({
+        where: scopedWhere,
+        _sum: {
+          receivableAmount: true,
+          receivedAmount: true,
+          unpaidAmount: true,
+          grossProfit: true,
+        },
+      }),
+    ]);
+    rows = pageRows;
+    total = count;
+    summary = {
+      receivableAmount: agg._sum.receivableAmount ?? 0,
+      receivedAmount: agg._sum.receivedAmount ?? 0,
+      unpaidAmount: agg._sum.unpaidAmount ?? 0,
+      grossProfit: agg._sum.grossProfit ?? 0,
+    };
+  } else {
+    // 大命中集合（十万级全命中）：排序/分页在内存索引上完成，汇总由一次参数化 SUM 完成
+    //（求和仍由 PostgreSQL 计算，与 aggregate 语义一致）；明文条件多于状态时先在 SQL 里求一次 id 交集。
+    const store = indexMatch?.store ?? await getSalesOrderIndexStore(searchSchema);
+    if (!store) {
+      // 索引在命中集合解析后被释放（LRU）：退回原有精确路径
+      const fallbackWhere: Prisma.SalesOrderWhereInput = { AND: [where, { id: { in: (matchedOrderIds ?? []).slice(0, ORDER_INDEX_INLINE_MAX_IDS) } }] };
+      const [pageRows, count, agg] = await Promise.all([
+        loadSalesPage(fallbackWhere),
+        prisma.salesOrder.count({ where }),
+        prisma.salesOrder.aggregate({ where, _sum: { receivableAmount: true, receivedAmount: true, unpaidAmount: true, grossProfit: true } }),
+      ]);
+      rows = pageRows;
+      total = count;
+      summary = {
+        receivableAmount: agg._sum.receivableAmount ?? 0,
+        receivedAmount: agg._sum.receivedAmount ?? 0,
+        unpaidAmount: agg._sum.unpaidAmount ?? 0,
+        grossProfit: agg._sum.grossProfit ?? 0,
+      };
+    } else {
+      const resolved = plainStatusOnly
+        ? {
+            ids: filterSalesOrderIdsByStatus(store, matchedOrderIds ?? [], {
+              equals: status && ['DRAFT', 'COMPLETED', 'VOIDED'].includes(status) ? status : undefined,
+              notEquals: !status && hideVoided ? 'VOIDED' : undefined,
+            }),
+            customerIdOf: null,
+          }
+        : await resolveLargeMatch();
+      const { ids, customerIdOf } = resolved;
+      const ranks = sortCustomerInMemory ? await customerNameRanks(searchSchema) : null;
+      const ordered = sortSalesOrderIdsInIndexOrder(store, ids, {
+        field: sortBy as SalesOrderSortField,
+        direction: sortDirection,
+        customerRankOf: ranks && customerIdOf ? (orderId) => ranks.get(customerIdOf.get(orderId) ?? '') : undefined,
+      });
+      rows = (await loadPage(ordered.slice(skip, skip + take))) as SalesRowWithInclude[];
+      total = ids.length;
+      summary = await sumSalesOrderAmounts(searchSchema, ids);
+    }
+  }
 
   const items = rows;
   const syncedItems = items.map((o) => ({
@@ -315,12 +442,7 @@ export async function GET(req: NextRequest) {
         pageSize,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
         searchTruncated,
-        summary: {
-          receivableAmount: agg._sum.receivableAmount ?? 0,
-          receivedAmount: agg._sum.receivedAmount ?? 0,
-          unpaidAmount: agg._sum.unpaidAmount ?? 0,
-          grossProfit: agg._sum.grossProfit ?? 0,
-        },
+        summary,
       },
       auth.user.role,
       auth.user.permissions

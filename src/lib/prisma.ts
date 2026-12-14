@@ -26,6 +26,7 @@ import {
   sliceMatchPage,
   type SharedMatchCache,
 } from './encrypted-search';
+import { noteOrderIndexWrite } from './order-index-dirty';
 
 const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
@@ -455,6 +456,8 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
           }
 
           const result = await query(args);
+          // 单据解密检索索引的写后失效：只登记受影响单据主键，不接触任何业务明文
+          if (typeof model === 'string') noteOrderIndexWrite(safe, model, operation, args, result);
           return decryptResultDeep(result, { model });
         },
       },

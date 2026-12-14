@@ -12,6 +12,18 @@ const TRGM_INDEXES = [
   { table: 'fund_flows', column: 'flow_no', name: 'fund_flows_flow_no_trgm_idx' },
 ];
 
+/**
+ * 单据解密检索索引的增量指纹索引（v2.1.78）
+ *
+ * 索引每次查询前执行 `max(updated_at) + count(*)` 指纹 SQL；没有 updated_at 索引时
+ * `max(updated_at)` 要全表扫描，十万单上就是每次搜索多出几毫秒到几十毫秒。
+ * 这两个普通 btree 索引把 `max(updated_at)` 变成一次索引定位（O(1)），不影响写入语义。
+ */
+const UPDATED_AT_INDEXES = [
+  { table: 'sales_orders', column: 'updated_at', name: 'sales_orders_updated_at_idx' },
+  { table: 'purchase_orders', column: 'updated_at', name: 'purchase_orders_updated_at_idx' },
+];
+
 function quoteIdent(value) {
   if (!/^[a-z0-9_]+$/.test(value)) throw new Error(`非法标识符：${value}`);
   return `"${value}"`;
@@ -62,4 +74,25 @@ export async function ensureTrgmExtension(client) {
   } catch {
     return false;
   }
+}
+
+/**
+ * 为指定 schema 建立单据 `updated_at` 索引（解密检索索引的指纹用）。
+ * 与 pg_trgm 无关，幂等，失败只记录告警。
+ */
+export async function ensureOrderUpdatedAtIndexes(client, schemaName) {
+  const schema = quoteIdent(schemaName);
+  let created = 0;
+  const warnings = [];
+  for (const index of UPDATED_AT_INDEXES) {
+    try {
+      await client.query(
+        `CREATE INDEX IF NOT EXISTS ${quoteIdent(index.name)} ON ${schema}.${quoteIdent(index.table)} (${quoteIdent(index.column)})`
+      );
+      created += 1;
+    } catch (err) {
+      warnings.push(`建立索引 ${index.name}（${schemaName}）失败：${err?.message || err}`);
+    }
+  }
+  return { created, warnings };
 }

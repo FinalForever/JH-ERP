@@ -7,6 +7,15 @@ import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } fr
 import { buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
 import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
 import { limitIds, searchProducts, searchSuppliers } from '@/lib/search-cache';
+import {
+  buildPurchaseOrderMatchCriteria,
+  filterPurchaseOrderIdsByStatus,
+  getPurchaseOrderIndexStore,
+  ORDER_INDEX_INLINE_MAX_IDS,
+  resolvePurchaseOrderMatch,
+  sortPurchaseOrderIdsInIndexOrder,
+  sumPurchaseOrderAmounts,
+} from '@/lib/order-search-cache';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
@@ -62,7 +71,18 @@ export async function GET(req: NextRequest) {
     }) as Prisma.PurchaseOrderWhereInput;
   }
 
-  const where: Prisma.PurchaseOrderWhereInput = {
+  // v2.1.78：备注筛选（密文列）交给进程内已解密索引解析成精确单据 ID 集合，不再整表逐行解密。
+  // 没有权限时条件被彻底丢弃（与旧路径一致，不形成「搜得到/搜不到」的盲注侧信道）；
+  // 索引不可用时 match* 返回 null，退回原有逐行解密路径。
+  const criteriaResult = buildPurchaseOrderMatchCriteria({ remark, canViewRemark });
+  if (criteriaResult && 'error' in criteriaResult) {
+    return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
+  }
+  const encryptedCriteria = criteriaResult?.criteria ?? null;
+  const indexMatch = encryptedCriteria ? await resolvePurchaseOrderMatch(auth.user.tenantSchema, encryptedCriteria) : null;
+  const matchedOrderIds = indexMatch ? indexMatch.ids : null;
+
+  const baseWhere: Prisma.PurchaseOrderWhereInput = {
     ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
     ...(startDate || endDate
       ? {
@@ -73,23 +93,64 @@ export async function GET(req: NextRequest) {
         }
       : {}),
     ...searchWhere,
-    ...(buildPurchaseRemarkWhere(remark, canViewRemark) as Prisma.PurchaseOrderWhereInput),
+    // 降级路径保留原有密文备注条件（索引可用时备注已在 matchedOrderIds 里）
+    ...(matchedOrderIds === null ? (buildPurchaseRemarkWhere(remark, canViewRemark) as Prisma.PurchaseOrderWhereInput) : {}),
   };
 
-  const [items, total, agg] = await Promise.all([
-    prisma.purchaseOrder.findMany({
-      where,
-      include: { items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true, purchasePrice: true, variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } } } }, supplier: { select: { name: true } }, account: { select: { id: true, name: true } } },
-      orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
-      skip,
-      take,
-    }),
-    prisma.purchaseOrder.count({ where }),
-    prisma.purchaseOrder.aggregate({
-      where,
-      _sum: { payableAmount: true, paidAmount: true, unpaidAmount: true },
-    }),
-  ]);
+  const orderInclude = { items: { orderBy: { lineNo: 'asc' as const }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true, purchasePrice: true, variants: { orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }] } } } } }, supplier: { select: { name: true } }, account: { select: { id: true, name: true } } };
+  const orderBy: Prisma.PurchaseOrderOrderByWithRelationInput[] = [{ orderDate: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }];
+
+  let items: PurchaseRowWithInclude[];
+  let total: number;
+  let summary: { payableAmount: number | Prisma.Decimal; paidAmount: number | Prisma.Decimal; unpaidAmount: number | Prisma.Decimal };
+  const loadPurchasePage = (where: Prisma.PurchaseOrderWhereInput) =>
+    prisma.purchaseOrder.findMany({ where, include: orderInclude, orderBy, skip, take });
+  type PurchaseRowWithInclude = Awaited<ReturnType<typeof loadPurchasePage>>[number];
+  if (matchedOrderIds === null || matchedOrderIds.length <= ORDER_INDEX_INLINE_MAX_IDS) {
+    const where: Prisma.PurchaseOrderWhereInput = matchedOrderIds === null
+      ? baseWhere
+      : { AND: [baseWhere, { id: { in: matchedOrderIds } }] };
+    const [pageRows, count, agg] = await Promise.all([
+      loadPurchasePage(where),
+      prisma.purchaseOrder.count({ where }),
+      prisma.purchaseOrder.aggregate({
+        where,
+        _sum: { payableAmount: true, paidAmount: true, unpaidAmount: true },
+      }),
+    ]);
+    items = pageRows;
+    total = count;
+    summary = {
+      payableAmount: agg._sum.payableAmount ?? 0,
+      paidAmount: agg._sum.paidAmount ?? 0,
+      unpaidAmount: agg._sum.unpaidAmount ?? 0,
+    };
+  } else {
+    // 大命中集合：状态以外的明文条件先在 SQL 里求一次 id 交集，排序/分页在内存索引上完成，
+    // 汇总由一次参数化 SUM 完成（求和仍由 PostgreSQL 计算）。
+    const store = indexMatch?.store ?? await getPurchaseOrderIndexStore(auth.user.tenantSchema);
+    let ids: string[];
+    if (store && !q && !startDate && !endDate) {
+      // 只剩状态条件（列表默认 hideVoided）：状态已在索引里，不必再扫一遍回 ID
+      ids = filterPurchaseOrderIdsByStatus(store, matchedOrderIds, {
+        notEquals: hideVoided ? 'VOIDED' : undefined,
+      });
+    } else {
+      const plain = await prisma.purchaseOrder.findMany({ where: baseWhere, select: { id: true } });
+      const allowed = new Set(plain.map((row) => row.id));
+      ids = matchedOrderIds.filter((id) => allowed.has(id));
+    }
+    const ordered = store ? sortPurchaseOrderIdsInIndexOrder(store, ids) : ids;
+    const pageIds = ordered.slice(skip, skip + take);
+    items = pageIds.length
+      ? await prisma.purchaseOrder.findMany({ where: { id: { in: pageIds } }, include: orderInclude }).then((found) => {
+          const byId = new Map(found.map((row) => [row.id, row]));
+          return pageIds.map((id) => byId.get(id)).filter((row) => row !== undefined);
+        }) as PurchaseRowWithInclude[]
+      : [];
+    total = ids.length;
+    summary = await sumPurchaseOrderAmounts(auth.user.tenantSchema, ids);
+  }
 
   const syncedItems = items.map((o) => ({
     ...o,
@@ -117,11 +178,7 @@ export async function GET(req: NextRequest) {
         pageSize,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
         searchTruncated,
-        summary: {
-          payableAmount: agg._sum.payableAmount ?? 0,
-          paidAmount: agg._sum.paidAmount ?? 0,
-          unpaidAmount: agg._sum.unpaidAmount ?? 0,
-        },
+        summary,
       },
       auth.user.role,
       auth.user.permissions,

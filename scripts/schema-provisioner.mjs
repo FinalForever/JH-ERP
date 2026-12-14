@@ -17,7 +17,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { isTemporaryDatabaseUnavailable } from './schema-provisioner-errors.mjs';
-import { ensureOrderSearchIndexes, ensureTrgmExtension } from '../prisma/order-search-indexes.mjs';
+import { ensureOrderSearchIndexes, ensureOrderUpdatedAtIndexes, ensureTrgmExtension } from '../prisma/order-search-indexes.mjs';
 import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from '../src/lib/tenant-login-credentials.mjs';
 
 const require = createRequire(import.meta.url);
@@ -171,6 +171,9 @@ async function provision(schemaName) {
       const trgmReady = await ensureTrgmExtension(c);
       const result = await ensureOrderSearchIndexes(c, schemaName, { trgmReady });
       for (const warning of result.warnings) console.warn('[ERP][PROVISIONER][WARN]', warning);
+      // v2.1.78：解密检索索引的 max(updated_at) 指纹需要 updated_at 索引
+      const updatedAt = await ensureOrderUpdatedAtIndexes(c, schemaName);
+      for (const warning of updatedAt.warnings) console.warn('[ERP][PROVISIONER][WARN]', warning);
     }).catch((err) => console.warn('[ERP][PROVISIONER][WARN] 单据号模糊搜索索引未建立（不影响开通）：', err?.message || err));
   } catch (e) {
     await rollback(schemaName).catch((err) => console.error('[ERP][PROVISIONER][ERROR] 建表失败后回滚也失败：', err?.message || err));
