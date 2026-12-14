@@ -12,6 +12,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { CUSTOMER_CACHED_SORT_FIELDS, limitIds, listCustomerNames, pageIdsBySortKey, searchCustomers } from '@/lib/search-cache';
+import { appendCustomerIdTieBreaker, buildCustomerSearchWhere, CUSTOMER_SEARCH_ID_FAST_PATH_LIMIT } from '@/lib/customer-search.mjs';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal } from '@/lib/decimal-validation';
 
@@ -51,8 +52,9 @@ export async function GET(req: NextRequest) {
     const matched = limitIds(await searchCustomers(auth.user.tenantSchema, q, {
       activeOnly: true,
       fields: canViewCustomerPhone ? ['name', 'pinyin', 'phone', 'contact'] : ['name', 'pinyin'],
-    }));
-    where.id = { in: matched.ids };
+    }), CUSTOMER_SEARCH_ID_FAST_PATH_LIMIT);
+    // ID 快路径上限被触及时恢复相同的解密 contains 条件；绝不能静默少算客户或截断分页。
+    Object.assign(where, buildCustomerSearchWhere(matched, q, canViewCustomerPhone));
   }
   if (onlyDebtors) {
     where.debtBalance = { gt: 0 };
@@ -69,6 +71,7 @@ export async function GET(req: NextRequest) {
       : querySort === 'debt' && canViewCustomerDebt
       ? [{ debtBalance: 'desc' }, { isDefaultWalkIn: 'desc' }, { isDefaultWholesale: 'desc' }, { updatedAt: 'desc' }]
       : [{ isDefaultWalkIn: 'desc' }, { isDefaultWholesale: 'desc' }, { updatedAt: 'desc' }];
+  appendCustomerIdTieBreaker(orderBy);
 
   // 自动同步默认零售客户与默认批发客户（保证设置改名立即生效，且零售客户/批发客户始终就绪）
   try {

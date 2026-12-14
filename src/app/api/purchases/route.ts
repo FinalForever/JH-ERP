@@ -1,9 +1,11 @@
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptResultDeep } from '@/lib/crypto-field';
+import { collectWhereSelect, matchesDecryptedWhere, stripEncryptedWhere } from '@/lib/crypto-field';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
+import { buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
@@ -43,29 +45,36 @@ export async function GET(req: NextRequest) {
           },
         }
       : {}),
-    ...(q
-      ? {
-          OR: [
-            { orderNo: { contains: q, mode: 'insensitive' } },
-            { supplierName: { contains: q, mode: 'insensitive' } },
-            ...(canViewRemark ? [{ remark: { contains: q, mode: 'insensitive' as const } }] : []),
-            { items: { some: { productName: { contains: q, mode: 'insensitive' } } } },
-          ],
-        }
-      : {}),
+    ...(q ? (buildPurchaseSearchWhere(q, canViewRemark) as Prisma.PurchaseOrderWhereInput) : {}),
   };
+
+  let queryWhere: Prisma.PurchaseOrderWhereInput = where;
+  let matchedTotal: number | undefined;
+  if (q) {
+    // The encrypted OR must be evaluated against the same eligible rows, but only once.
+    // Reuse the crypto matcher, then let SQL count/aggregate/page over the exact ID set.
+    const candidateWhere = (stripEncryptedWhere('PurchaseOrder', where) || {}) as Prisma.PurchaseOrderWhereInput;
+    const candidateSelect = collectWhereSelect('PurchaseOrder', where) as Prisma.PurchaseOrderSelect;
+    const candidates = await prisma.purchaseOrder.findMany({ where: candidateWhere, select: candidateSelect });
+    const decryptedCandidates = decryptResultDeep(candidates);
+    const matchedIds = decryptedCandidates
+      .filter((row) => matchesDecryptedWhere('PurchaseOrder', row as unknown as Record<string, unknown>, where))
+      .map((row) => row.id);
+    queryWhere = { id: { in: matchedIds } };
+    matchedTotal = matchedIds.length;
+  }
 
   const [items, total, agg] = await Promise.all([
     prisma.purchaseOrder.findMany({
-      where,
+      where: queryWhere,
       include: { items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true, purchasePrice: true, variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } } } }, supplier: { select: { name: true } }, account: { select: { id: true, name: true } } },
-      orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
       skip,
       take,
     }),
-    prisma.purchaseOrder.count({ where }),
+    matchedTotal === undefined ? prisma.purchaseOrder.count({ where: queryWhere }) : Promise.resolve(matchedTotal),
     prisma.purchaseOrder.aggregate({
-      where,
+      where: queryWhere,
       _sum: { payableAmount: true, paidAmount: true, unpaidAmount: true },
     }),
   ]);
