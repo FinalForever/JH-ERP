@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { encryptField } from '../src/lib/crypto-field';
 import {
   TenantIdentityConflictError,
   TenantIdentityInputError,
@@ -14,19 +15,35 @@ import {
 } from '../src/lib/tenant-registry-sync';
 
 const settingsRoute = readFileSync('src/app/api/settings/route.ts', 'utf8');
+const tenantRegistrySyncSource = readFileSync('src/lib/tenant-registry-sync.ts', 'utf8');
 
 interface FakeState {
   row: TenantRegistryIdentity | null;
   others: Array<{ id: string; accountCode: string; email: string | null }>;
   updates: Array<{ where: unknown; data: TenantRegistryPatch }>;
   failUpdate: Error | null;
+  calls: string[];
+}
+
+function fakeState(row: TenantRegistryIdentity | null, others: FakeState['others'] = []): FakeState {
+  return { row, others, updates: [], failUpdate: null, calls: [] };
 }
 
 function fakeRegistry(state: FakeState): TenantRegistryDb {
   return {
     async $transaction(fn) {
       const tx: TenantRegistryTx = {
-        async $queryRaw() {
+        async $queryRaw(strings: TemplateStringsArray) {
+          state.calls.push('queryRaw');
+          // 补偿回滚用 SELECT ... FOR UPDATE 加锁读取注册表当前身份（与真实实现一致）
+          if (strings.join('?').includes('FOR UPDATE')) {
+            if (!state.row) return [] as never;
+            return [{
+              account_code: state.row.accountCode,
+              email: state.row.email,
+              shop_name: encryptField(state.row.shopName) as string,
+            }] as never;
+          }
           return [{ lock_acquired: true }] as never;
         },
         tenant: {
@@ -44,6 +61,7 @@ function fakeRegistry(state: FakeState): TenantRegistryDb {
               .map((other) => ({ id: other.id }));
           },
           async updateMany(args) {
+            state.calls.push('updateMany');
             if (state.failUpdate) throw state.failUpdate;
             state.updates.push({ where: args.where, data: args.data as TenantRegistryPatch });
             if (state.row) state.row = { ...state.row, ...(args.data as TenantRegistryPatch) };
@@ -102,7 +120,7 @@ test('registry sync: a taken account code or email returns a conflict before any
     { id: 't2', accountCode: 'shop002', email: null },
     { id: 't3', accountCode: 'other', email: 'new@example.com' },
   ]) {
-    const state: FakeState = { row: { ...currentIdentity }, others: [conflict], updates: [], failUpdate: null };
+    const state = fakeState({ ...currentIdentity }, [conflict]);
     await assert.rejects(
       syncTenantRegistryIdentity('jh_t_test', { orgAccount: 'shop002', orgEmail: 'new@example.com' }, fakeRegistry(state)),
       TenantIdentityConflictError,
@@ -113,7 +131,7 @@ test('registry sync: a taken account code or email returns a conflict before any
 });
 
 test('registry sync: writes the normalized patch and returns the previous identity for compensation', async () => {
-  const state: FakeState = { row: { ...currentIdentity }, others: [], updates: [], failUpdate: null };
+  const state = fakeState({ ...currentIdentity });
   const result = await syncTenantRegistryIdentity(
     'jh_t_test',
     { orgAccount: 'SHOP010', orgEmail: 'ops@example.com', shopName: '嘉恒商行（新）' },
@@ -126,19 +144,15 @@ test('registry sync: writes the normalized patch and returns the previous identi
 });
 
 test('registry sync: no changes means no write and no compensation', async () => {
-  const state: FakeState = { row: { ...currentIdentity }, others: [], updates: [], failUpdate: null };
+  const state = fakeState({ ...currentIdentity });
   const result = await syncTenantRegistryIdentity('jh_t_test', { orgAccount: 'shop001', shopName: '嘉恒商行' }, fakeRegistry(state));
   assert.equal(result, null);
   assert.equal(state.updates.length, 0);
 });
 
 test('registry sync: a database unique violation still becomes a 409 conflict', async () => {
-  const state: FakeState = {
-    row: { ...currentIdentity },
-    others: [],
-    updates: [],
-    failUpdate: new Error('duplicate key value violates unique constraint "tenants_account_code_key" (23505)'),
-  };
+  const state = fakeState({ ...currentIdentity });
+  state.failUpdate = new Error('duplicate key value violates unique constraint "tenants_account_code_key" (23505)');
   await assert.rejects(
     syncTenantRegistryIdentity('jh_t_test', { orgAccount: 'shop010' }, fakeRegistry(state)),
     TenantIdentityConflictError,
@@ -146,7 +160,7 @@ test('registry sync: a database unique violation still becomes a 409 conflict', 
 });
 
 test('registry sync: an unregistered tenant is not silently treated as success', async () => {
-  const state: FakeState = { row: null, others: [], updates: [], failUpdate: null };
+  const state = fakeState(null);
   await assert.rejects(
     syncTenantRegistryIdentity('jh_t_test', { orgAccount: 'shop010' }, fakeRegistry(state)),
     /未在全局主账号注册表中登记/,
@@ -155,12 +169,7 @@ test('registry sync: an unregistered tenant is not silently treated as success',
 });
 
 test('registry revert: only the fields this request changed are restored', async () => {
-  const state: FakeState = {
-    row: { accountCode: 'shop010', email: 'ops@example.com', shopName: '嘉恒商行（新）' },
-    others: [],
-    updates: [],
-    failUpdate: null,
-  };
+  const state = fakeState({ accountCode: 'shop010', email: 'ops@example.com', shopName: '嘉恒商行（新）' });
   await revertTenantRegistryIdentity(
     'jh_t_test',
     { previous: currentIdentity, applied: { accountCode: 'shop010', shopName: '嘉恒商行（新）' } },
@@ -171,6 +180,56 @@ test('registry revert: only the fields this request changed are restored', async
     data: { accountCode: 'shop001', shopName: '嘉恒商行' },
   }]);
   assert.deepEqual(state.row, { accountCode: 'shop001', email: 'ops@example.com', shopName: '嘉恒商行' });
+  // 先加锁读取当前身份做 compare-and-set，再写回：两步顺序不能颠倒
+  assert.deepEqual(state.calls, ['queryRaw', 'updateMany']);
+});
+
+test('registry revert: compensation that lost the race against a concurrent request is a no-op', async () => {
+  // A 写入 shop010/新店名后账套事务失败；期间 B 改名成功（shop011/另一店名）并已提交。
+  const state = fakeState({ accountCode: 'shop011', email: 'ops@example.com', shopName: 'B 店新名' });
+  await revertTenantRegistryIdentity(
+    'jh_t_test',
+    { previous: currentIdentity, applied: { accountCode: 'shop010', shopName: 'A 店新名' } },
+    fakeRegistry(state),
+  );
+  assert.equal(state.updates.length, 0, '过期补偿不得覆盖并发请求写入的新身份');
+  assert.deepEqual(state.row, { accountCode: 'shop011', email: 'ops@example.com', shopName: 'B 店新名' });
+});
+
+test('registry revert: only fields still owned by the failed request are restored', async () => {
+  // A 同时改了主账号标识与店名；B 随后只改店名并提交，A 的补偿只能回滚主账号标识
+  const state = fakeState({ accountCode: 'shop010', email: 'ops@example.com', shopName: 'B 店新名' });
+  await revertTenantRegistryIdentity(
+    'jh_t_test',
+    {
+      previous: currentIdentity,
+      applied: { accountCode: 'shop010', email: 'ops@example.com', shopName: 'A 店新名' },
+    },
+    fakeRegistry(state),
+  );
+  assert.deepEqual(state.updates, [{ where: { schemaName: 'jh_t_test' }, data: { accountCode: 'shop001', email: 'boss@example.com' } }]);
+  assert.deepEqual(state.row, { accountCode: 'shop001', email: 'boss@example.com', shopName: 'B 店新名' });
+});
+
+test('registry revert: a row missing at compensation time is left alone', async () => {
+  const state = fakeState(null);
+  await revertTenantRegistryIdentity(
+    'jh_t_test',
+    { previous: currentIdentity, applied: { shopName: 'A 店新名' } },
+    fakeRegistry(state),
+  );
+  assert.equal(state.updates.length, 0);
+});
+
+test('registry revert: a stale credential case-insensitive comparison still recognises its own write', async () => {
+  // 历史数据里主账号标识可能是混合大小写：写入值与库内当前值仅大小写不同仍属本次写入
+  const state = fakeState({ accountCode: 'Shop010', email: 'ops@example.com', shopName: '嘉恒商行（新）' });
+  await revertTenantRegistryIdentity(
+    'jh_t_test',
+    { previous: currentIdentity, applied: { accountCode: 'shop010' } },
+    fakeRegistry(state),
+  );
+  assert.deepEqual(state.updates, [{ where: { schemaName: 'jh_t_test' }, data: { accountCode: 'shop001' } }]);
 });
 
 test('settings route: registry is written first, conflicts map to 409/400, and a failed tenant save is compensated', () => {
@@ -181,6 +240,7 @@ test('settings route: registry is written first, conflicts map to 409/400, and a
   assert.match(settingsRoute, /if \(err instanceof TenantIdentityConflictError\) return NextResponse\.json\(\{ error: err\.message \}, \{ status: 409 \}\)/);
   assert.match(settingsRoute, /if \(err instanceof TenantIdentityInputError\) return NextResponse\.json\(\{ error: err\.message \}, \{ status: 400 \}\)/);
   assert.match(settingsRoute, /if \(registrySync\) await revertTenantRegistryIdentity\(schemaName, registrySync\)/);
+  assert.ok(tenantRegistrySyncSource.includes('FOR UPDATE'), '补偿回滚必须在同一事务内加锁读取当前身份');
   // 注册表写入必须发生在账套内设置事务之前
   const registryAt = settingsRoute.indexOf('await syncTenantRegistryIdentity');
   const tenantTxAt = settingsRoute.indexOf('updated = await prisma.$transaction');

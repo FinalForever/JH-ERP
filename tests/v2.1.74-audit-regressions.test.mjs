@@ -12,7 +12,9 @@ test('v2.1.74 #1：加密筛选保留混合标量条件、关系量词与活动�
   assert.match(matcher, /none/);
   assert.match(matcher, /isNot/);
   assert.match(prisma, /transactionContext\?\.schema === safe \? transactionContext\.tx : baseClient/);
+  // 完整记录回查改为分块（同一批命中 id 一次回查），不再受 id 参数上限与整表行对象影响
   assert.match(prisma, /const detailRows = await scan\(detailArgs\)/);
+  assert.match(prisma, /for \(const chunk of chunkIds\(pageIds, DETAIL_FETCH_CHUNK\)\)/);
 });
 
 test('v2.1.74 #2：raw SQL 返回的库存预警与多规格信息均解密后再消费', () => {

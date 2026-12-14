@@ -1,5 +1,6 @@
 import { Prisma } from '@/generated/prisma/client';
 import { publicPrisma } from '@/lib/prisma';
+import { decryptField, ENC_PREFIX } from '@/lib/crypto-field';
 
 /**
  * 主账号身份（orgAccount / orgEmail / shopName）跨库同步
@@ -192,22 +193,63 @@ export async function syncTenantRegistryIdentity(
 }
 
 /**
+ * 注册表行的当前身份（加锁读取）。租户库 shop_name 以密文存储，比较前需还原明文；
+ * 这里只用于“是否仍是本请求写入的值”的比较，不参与任何业务返回。
+ */
+async function readTenantIdentityForUpdate(
+  tx: TenantRegistryTx,
+  schemaName: string,
+): Promise<TenantRegistryIdentity | null> {
+  const rows = await tx.$queryRaw<Array<{ account_code: string; email: string | null; shop_name: string }>>`
+    SELECT account_code, email, shop_name FROM public.tenants WHERE schema_name = ${schemaName} FOR UPDATE
+  `;
+  const row = Array.isArray(rows) ? rows[0] : undefined;
+  if (!row) return null;
+  const shopName = typeof row.shop_name === 'string' && row.shop_name.startsWith(ENC_PREFIX)
+    ? (decryptField(row.shop_name) as string)
+    : row.shop_name;
+  return { accountCode: row.account_code, email: row.email ?? null, shopName };
+}
+
+/** 主账号标识/邮箱写入前已归一为小写；比较时同样归一，店名按原值精确比较 */
+function sameIdentityValue(field: keyof TenantRegistryIdentity, current: string | null, applied: string | null): boolean {
+  if (field === 'shopName') return current === applied;
+  return (current ?? '').trim().toLowerCase() === (applied ?? '').trim().toLowerCase();
+}
+
+/**
  * 账套内设置事务失败时，把主账号注册表按写入前的值补偿回滚，
  * 避免注册表已经改名而账套配置仍是旧值（登录与界面分叉）。
+ *
+ * 并发安全（compare-and-set）：补偿回滚只在“注册表里该字段当前仍是本次失败请求写入的值”时生效。
+ * 请求 A 写入注册表后账套事务失败，期间请求 B 已写入更新的身份并成功提交（200）时，
+ * A 的补偿必须跳过已被 B 覆盖的字段，绝不能把 B 的新身份改回 A 的旧值。
+ * 读取与写入在同一事务内、并用 SELECT ... FOR UPDATE 锁住该行，因此比较与回滚是原子的：
+ * 正在提交的并发写要么在加锁前已可见（比较失败→跳过），要么等本事务提交后再写入（B 的值最终生效）。
  */
 export async function revertTenantRegistryIdentity(
   schemaName: string,
   sync: { previous: TenantRegistryIdentity; applied: TenantRegistryPatch },
   db: TenantRegistryDb = defaultRegistryDb,
 ): Promise<void> {
-  const data: TenantRegistryPatch = {};
-  if (sync.applied.accountCode !== undefined) data.accountCode = sync.previous.accountCode;
-  if (sync.applied.email !== undefined) data.email = sync.previous.email;
-  if (sync.applied.shopName !== undefined) data.shopName = sync.previous.shopName;
-  if (Object.keys(data).length === 0) return;
+  const fields = (['accountCode', 'email', 'shopName'] as const).filter(
+    (field) => sync.applied[field] !== undefined,
+  );
+  if (fields.length === 0) return;
 
   try {
     await db.$transaction(async (tx) => {
+      const current = await readTenantIdentityForUpdate(tx, schemaName);
+      if (!current) return;
+
+      const data: TenantRegistryPatch = {};
+      for (const field of fields) {
+        // 只回滚仍由本次失败请求持有（未被并发请求改写）的字段
+        if (!sameIdentityValue(field, current[field], sync.applied[field] ?? null)) continue;
+        (data as Record<string, string | null>)[field] = sync.previous[field];
+      }
+      if (Object.keys(data).length === 0) return;
+
       await tx.tenant.updateMany({ where: { schemaName }, data });
     });
   } catch (err) {

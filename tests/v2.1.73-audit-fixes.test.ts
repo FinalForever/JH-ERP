@@ -46,10 +46,18 @@ test('v2.1.73 #2：角色改权同步撤销设备会话，删除角色前锁行�
 
 test('v2.1.73 #3：保留加密字段查询的解密匹配与 ID 回查完整结果路径', () => {
   const prisma = source('src/lib/prisma.ts');
+  const scanModule = source('src/lib/encrypted-search.ts');
+  // 解密后精确匹配（分批扫描路径在 encrypted-search.ts，distinct/cursor 回退路径在 prisma.ts）
   assert.match(prisma, /matchesDecryptedWhere\(model, row, originalWhere\)/);
-  assert.match(prisma, /const detailArgs: Record<string, unknown> = \{ \.\.\.a, where: \{ id: \{ in: ids \} \} \}/);
+  assert.match(scanModule, /matchesDecryptedWhere\(input\.model, row, input\.where\)/);
+  // 命中 id 后再回查完整记录（分块避免 id 列表超出参数上限）
+  assert.match(prisma, /const detailArgs: Record<string, unknown> = \{ \.\.\.a \}/);
+  assert.match(prisma, /for \(const chunk of chunkIds\(pageIds, DETAIL_FETCH_CHUNK\)\)/);
+  assert.match(prisma, /where: \{ id: \{ in: chunk \} \}/);
+  assert.match(prisma, /decryptResultDeep\(chunkRows, \{ model \}\)/);
   assert.match(prisma, /transactionContext\?\.schema === safe \? transactionContext\.tx : baseClient/);
-  assert.match(prisma, /const scan = \(queryArgs: unknown\) =>[\s\S]*?delegate\.findMany\(queryArgs\)/);
+  assert.match(prisma, /const scan = \(queryArgs: Record<string, unknown>\) => scanFindMany\(queryArgs\)/);
+  assert.match(prisma, /encryptedWhereInternalScanStorage\.run\(safe, \(\) => findManyRaw\(queryArgs\)\)/);
   assert.match(prisma, /const detailRows = await scan\(detailArgs\)/);
 });
 

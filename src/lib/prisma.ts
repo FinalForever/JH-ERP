@@ -12,23 +12,48 @@ import {
   matchesDecryptedWhere,
   stripEncryptedWhere,
 } from './crypto-field';
-
-const tenantStorage = new AsyncLocalStorage<string>();
-const encryptedWhereTransactionStorage = new AsyncLocalStorage<{ schema: string; tx: unknown }>();
-const encryptedWhereInternalScanStorage = new AsyncLocalStorage<string>();
+import {
+  aggregateMatchedIds,
+  chunkIds,
+  DETAIL_FETCH_CHUNK,
+  encryptedMatchKey,
+  normalizeScanOrderBy,
+  plannedMatch,
+  scanEncryptedMatchIds,
+  type SharedMatchEntry,
+} from './encrypted-search';
 
 const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
+  __jhErpAsyncContext?: {
+    tenant: AsyncLocalStorage<string>;
+    transaction: AsyncLocalStorage<{ schema: string; tx: unknown }>;
+    internalScan: AsyncLocalStorage<string>;
+    matchCache: AsyncLocalStorage<Map<string, SharedMatchEntry>>;
+  };
 };
+
+/**
+ * 请求级异步上下文必须全进程共用一份：Next.js 会为不同路由打包出多个模块实例，
+ * 而 Prisma 客户端（带扩展）通过 globalThis 缓存可能由另一个实例创建；
+ * 若 AsyncLocalStorage 各自新创建，扩展就看不到路由设置的账套 / 事务 / 命中集合缓存。
+ */
+const prismaAsyncContext = (globalForPrisma.__jhErpAsyncContext ??= {
+  tenant: new AsyncLocalStorage<string>(),
+  transaction: new AsyncLocalStorage<{ schema: string; tx: unknown }>(),
+  internalScan: new AsyncLocalStorage<string>(),
+  matchCache: new AsyncLocalStorage<Map<string, SharedMatchEntry>>(),
+});
+
+const tenantStorage = prismaAsyncContext.tenant;
+const encryptedWhereTransactionStorage = prismaAsyncContext.transaction;
+const encryptedWhereInternalScanStorage = prismaAsyncContext.internalScan;
+const encryptedMatchCacheStorage = prismaAsyncContext.matchCache;
 
 const prismaPool: Map<string, PrismaClient> =
   globalForPrisma.__jhErpPrismaPool ?? new Map<string, PrismaClient>();
 
-if (process.env.NODE_ENV !== 'production') {
-  globalForPrisma.__jhErpPrismaPool = prismaPool;
-} else {
-  globalForPrisma.__jhErpPrismaPool = prismaPool;
-}
+globalForPrisma.__jhErpPrismaPool = prismaPool;
 
 const VALID_SCHEMA_RE = /^(public|jh_t_[a-z0-9_]{3,40})$/;
 
@@ -70,6 +95,8 @@ export function buildTenantSessionOptions(schemaName: string): string {
 export function enterTenantSchema(schemaName: string): void {
   const safe = requireValidTenantSchema(schemaName);
   tenantStorage.enterWith(safe);
+  // 请求边界：命中集合缓存只在一个请求内复用，写入时清空，避免跨请求读到旧结果
+  encryptedMatchCacheStorage.enterWith(new Map());
 }
 
 export function getCurrentTenantSchema(): string {
@@ -158,7 +185,9 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
       $allModels: {
         async $allOperations({ model, operation, args, query }) {
           if (model && encryptedWhereInternalScanStorage.getStore() === safe) {
-            return decryptResultDeep(await query(args), { model });
+            // 内部分批扫描：不再拦截加密条件，也不在这里解密（由扫描 / 回查调用方按批解密，
+            // 避免对每批行对象做两次递归遍历）
+            return query(args);
           }
 
           if (model && args && typeof args === 'object') {
@@ -177,6 +206,10 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
               encryptWriteData(model, a.create);
               encryptWriteData(model, a.update);
             }
+            // 写操作后同一请求内的密文命中集合立即失效
+            if (/^(create|update|delete|upsert)/.test(operation)) {
+              encryptedMatchCacheStorage.getStore()?.clear();
+            }
 
             // 2. 查询条件命中加密字段时，自动将非加密条件下推 SQL + 内存中严格解密后精确过滤
             if (
@@ -184,17 +217,96 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
               a.where &&
               hasEncryptedWhereFilter(model, a.where)
             ) {
-              const originalWhere = a.where;
+              const originalWhere = a.where as Record<string, unknown>;
               const sqlWhere = stripEncryptedWhere(model, originalWhere);
               const transactionContext = encryptedWhereTransactionStorage.getStore();
               const queryClient = transactionContext?.schema === safe ? transactionContext.tx : baseClient;
-              const delegate = (queryClient as Record<string, { findMany: (q: unknown) => Promise<unknown[]> }>)[
-                model.charAt(0).toLowerCase() + model.slice(1)
-              ];
-              const scan = (queryArgs: unknown) =>
-                encryptedWhereInternalScanStorage.run(safe, () => delegate.findMany(queryArgs));
+              const delegate = (queryClient as Record<string, {
+                findMany?: (q: unknown) => Promise<unknown[]>;
+                aggregate?: (q: unknown) => Promise<unknown>;
+              }>)[model.charAt(0).toLowerCase() + model.slice(1)];
 
               if (delegate && typeof delegate.findMany === 'function') {
+                const findManyRaw = delegate.findMany.bind(delegate);
+                const aggregateRaw = typeof delegate.aggregate === 'function' ? delegate.aggregate.bind(delegate) : null;
+                const scanFindMany = async (queryArgs: Record<string, unknown>) =>
+                  (await encryptedWhereInternalScanStorage.run(safe, () => findManyRaw(queryArgs))) as Array<Record<string, unknown>>;
+                const scanAggregate = async (queryArgs: Record<string, unknown>) => {
+                  if (!aggregateRaw) throw new Error('JH-ERP: aggregate 不受支持的数据访问对象');
+                  return (await encryptedWhereInternalScanStorage.run(safe, () => aggregateRaw(queryArgs))) as Record<string, unknown>;
+                };
+
+                // distinct / cursor / count.select / aggregate.skip|take 无法用命中 id 集合等价重建，
+                // 这些少数情形继续走原来的单次扫描路径。
+                const canBatch =
+                  a.distinct === undefined &&
+                  a.cursor === undefined &&
+                  !(operation === 'count' && a.select !== undefined) &&
+                  !(operation === 'aggregate' && (a.skip !== undefined || a.take !== undefined));
+
+                if (canBatch) {
+                  // 按批（游标）只读 where 涉及的列并解密匹配：峰值内存为“一批行 + 命中 id”，
+                  // 不再是整表行对象；同一请求内相同条件只扫一次，count / aggregate 共用命中集。
+                  const scanOrder = operation === 'findMany' || operation === 'findFirst' ? a.orderBy : undefined;
+                  const match = await plannedMatch(
+                    encryptedMatchCacheStorage.getStore(),
+                    encryptedMatchKey(model, sqlWhere, originalWhere),
+                    Boolean(normalizeScanOrderBy(scanOrder)),
+                    () => scanEncryptedMatchIds(
+                      { findMany: scanFindMany },
+                      {
+                        model,
+                        where: originalWhere,
+                        sqlWhere,
+                        select: collectWhereSelect(model, originalWhere),
+                        orderBy: scanOrder,
+                      },
+                    ),
+                  );
+
+                  if (operation === 'count') return match.ids.length;
+                  if (operation === 'aggregate') {
+                    return aggregateMatchedIds({ aggregate: scanAggregate }, match.ids, a);
+                  }
+
+                  const origSkip = typeof a.skip === 'number' ? a.skip : 0;
+                  const origTake = typeof a.take === 'number' ? a.take : undefined;
+                  const pageIds = operation === 'findFirst'
+                    ? match.ids.slice(0, 1)
+                    : origTake !== undefined
+                      ? match.ids.slice(origSkip, origSkip + origTake)
+                      : match.ids.slice(origSkip);
+                  if (pageIds.length === 0) return operation === 'findFirst' ? null : [];
+
+                  const detailArgs: Record<string, unknown> = { ...a };
+                  delete detailArgs.skip;
+                  delete detailArgs.take;
+                  delete detailArgs.cursor;
+                  const requestedSelect =
+                    detailArgs.select && typeof detailArgs.select === 'object'
+                      ? (detailArgs.select as Record<string, unknown>)
+                      : null;
+                  const requestedId = requestedSelect?.id === true;
+                  if (requestedSelect) detailArgs.select = { ...requestedSelect, id: true };
+
+                  // 只对当前页回查完整字段；分块避免 id 列表超出 PostgreSQL 参数上限
+                  const detailRows: Array<Record<string, unknown>> = [];
+                  for (const chunk of chunkIds(pageIds, DETAIL_FETCH_CHUNK)) {
+                    const chunkRows = await scanFindMany({ ...detailArgs, where: { id: { in: chunk } } });
+                    detailRows.push(...(decryptResultDeep(chunkRows, { model }) as Array<Record<string, unknown>>));
+                  }
+                  const byId = new Map<string, Record<string, unknown>>();
+                  for (const row of detailRows) {
+                    if (row.id !== undefined && row.id !== null) byId.set(String(row.id), row);
+                  }
+                  const orderedRows = pageIds
+                    .map((id) => byId.get(String(id)))
+                    .filter((row): row is Record<string, unknown> => Boolean(row));
+                  if (requestedSelect && !requestedId) orderedRows.forEach((row) => delete row.id);
+                  return operation === 'findFirst' ? orderedRows[0] ?? null : orderedRows;
+                }
+
+                const scan = (queryArgs: Record<string, unknown>) => scanFindMany(queryArgs);
                 if (operation === 'count' || operation === 'aggregate') {
                   const scanSelect = collectWhereSelect(model, originalWhere);
                   if (operation === 'aggregate') {
