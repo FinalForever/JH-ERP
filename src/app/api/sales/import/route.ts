@@ -4,7 +4,7 @@ import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } 
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
-import { FundDirection, FundFlowType, InventoryBizType, InvoiceStatus, OrderStatus, OrderType, Prisma } from '@/generated/prisma/client';
+import { FundDirection, FundFlowType, InventoryBizType, InvoiceStatus, OrderStatus, OrderType, PaymentStatus, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { chunkArray } from '@/lib/batch';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -20,6 +20,7 @@ import { customerPriceVariantKey, toBaseUnitPrice } from '@/lib/customer-price';
 import { getCustomerSearchRows } from '@/lib/search-cache';
 import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
 import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
+import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
@@ -533,253 +534,323 @@ export async function POST(req: NextRequest) {
             for (const product of barcodeProducts) registerExistingProduct(product, productByIdentity, productByBarcode, productLoose);
           }
 
-          for (const g of batch) {
-      if (existingOrderNos.has(g.orderNo) || g.items.length === 0) {
-        batchSkippedOrders++;
-        continue;
-      }
-
-      // 确保客户存在
-      const customerKey = normalizeUniqueName(g.customerName);
-      let customerId = customerMap.get(customerKey);
-      if (!customerId) {
-        const newCust = await tx.customer.create({
-          data: {
-            name: g.customerName,
-            pinyin: toPinyinInitials(g.customerName),
-            debtBalance: 0,
-          },
-        });
-        customerId = newCust.id;
-        customerMap.set(customerKey, customerId);
-        customerWalkInMap.set(customerId, false);
-        batchCreatedCustomers++;
-      }
-
-      // 确保每个明细商品存在
-      const resolvedItems: Array<{
-        lineNo: number;
-        productId: string;
-        variantId: string | null;
-        productName: string;
-        spec: string | null;
-        skuCode: string | null;
-        barcode: string | null;
-        unit: string;
-        unitRate: number;
-        qty: number;
-        unitPrice: number;
-        discountPercent: number;
-        amount: number;
-        unitCost: number;
-        costAmount: number;
-        grossProfit: number;
-        remark: string | null;
-      }> = [];
-      for (let i = 0; i < g.items.length; i++) {
-        const it = g.items[i];
-        const identityKey = productIdentityKey({ name: it.productName, spec: it.spec || '', skuCode: it.skuCode, brand: null });
-        const barcodeMatch = it.barcode ? productByBarcode.get(it.barcode) : undefined;
-        const identityMatch = productByIdentity.get(identityKey);
-        if (barcodeMatch && normalizeProductIdentityPart(barcodeMatch.name) !== normalizeProductIdentityPart(it.productName)) throw new Error(`导入行“${it.productName}”的条码“${it.barcode}”属于商品“${barcodeMatch.name}”，已拒绝错配`);
-        if (barcodeMatch && it.spec && barcodeMatch.spec && normalizeProductIdentityPart(barcodeMatch.spec) !== normalizeProductIdentityPart(it.spec)) throw new Error(`导入行商品“${it.productName}”的规格“${it.spec}”与条码“${it.barcode}”对应规格“${barcodeMatch.spec}”不一致`);
-        if (barcodeMatch && it.skuCode && barcodeMatch.skuCode && normalizeProductIdentityPart(barcodeMatch.skuCode) !== normalizeProductIdentityPart(it.skuCode)) throw new Error(`导入行商品“${it.productName}”的型号与条码“${it.barcode}”对应型号不一致`);
-        if (barcodeMatch && identityMatch && (barcodeMatch.id !== identityMatch.id || barcodeMatch.variantId !== identityMatch.variantId)) throw new Error(`导入行商品“${it.productName}”的条码与商品身份匹配结果冲突`);
-        let prodInfo = barcodeMatch || identityMatch;
-        if (!prodInfo && !it.barcode) {
-          const loose = findLoose(it.productName, it.spec, productLoose);
-          if (loose.ambiguous) throw new Error(`第 ${it.rowNo} 行「${it.productName}」匹配到多个商品/规格，请填写条形码、规格或编号/货号`);
-          prodInfo = loose.match;
-        }
-
-        if (!prodInfo) {
-          const safeBarcode = it.barcode && !productByBarcode.has(it.barcode) ? it.barcode : null;
-          const newProd = await tx.product.create({
-            data: {
-              name: it.productName,
-              pinyin: toPinyinInitials(it.productName),
-              spec: it.spec,
-              skuCode: it.skuCode,
-              barcode: safeBarcode,
-              primaryUnit: it.unit.trim() || '件',
-              retailPrice: it.unitPrice,
-              wholesalePrice: it.unitPrice,
-              stockQty: 0,
-            },
-          });
-          const newUnit = it.unit.trim() || '件';
-          prodInfo = { id: newProd.id, cost: 0, variantId: null, hasMultiSpec: false, name: it.productName.trim(), spec: (it.spec || '').trim(), skuCode: it.skuCode?.trim() || null, brand: null, primaryUnit: newUnit, units: { [newUnit]: 1 } };
-          productByIdentity.set(identityKey, prodInfo);
-          registerLoose(prodInfo, productLoose);
-          if (safeBarcode) registerBarcode(safeBarcode, prodInfo, productByBarcode);
-          batchCreatedProducts++;
-        }
-
-        if (prodInfo.hasMultiSpec && !prodInfo.variantId) throw new Error(`多规格商品“${it.productName}”必须在导入行中提供可匹配的规格或条码`);
-
-        const resolvedUnit = resolveImportUnit(prodInfo.units, prodInfo.primaryUnit, it.unit);
-        if (!resolvedUnit) throw new Error(`第 ${it.rowNo} 行「${it.productName}」的单位「${it.unit}」不在商品档案里（可用：${Object.keys(prodInfo.units).join('、')}）`);
-        const costAmount = round2(it.qty * resolvedUnit.rate * prodInfo.cost);
-        resolvedItems.push({
-          lineNo: i + 1,
-          productId: prodInfo.id,
-          variantId: prodInfo.variantId,
-          productName: it.productName,
-          spec: it.spec,
-          skuCode: it.skuCode,
-          barcode: it.barcode,
-          unit: resolvedUnit.unit,
-          unitRate: resolvedUnit.rate,
-          qty: it.qty,
-          unitPrice: it.unitPrice,
-          discountPercent: it.discountPercent,
-          amount: it.amount,
-          unitCost: prodInfo.cost,
-          costAmount,
-          grossProfit: round2(it.amount - costAmount),
-          remark: it.remark,
-        });
-      }
-
-      const totalQty = round2(resolvedItems.reduce((s, x) => s + x.qty, 0));
-      const goodsAmount = round2(resolvedItems.reduce((s, x) => s + x.amount, 0));
-      const orderType = g.orderNo.startsWith('XST') ? OrderType.RETURN : g.orderNo.startsWith('BJD') ? OrderType.QUOTE : OrderType.SALE;
-      const calcDiscounted = round2(goodsAmount * (g.discountPercent / 100));
-      const discountedAmount = g.discountedAmount < 0 ? calcDiscounted : g.discountedAmount;
-      const calcReceivable = round2(discountedAmount + g.freightAmount);
-      const receivableAmount = g.receivableAmount < 0 ? calcReceivable : g.receivableAmount;
-      validateSalesImportTotals({ goodsAmount, discountPercent: g.discountPercent, discountedAmount, freightAmount: g.freightAmount, receivableAmount, receivedAmount: g.receivedAmount });
-      const isDefaultWalkIn = customerWalkInMap.get(customerId!);
-      if (isDefaultWalkIn === undefined) throw new Error(`客户不存在：${g.customerName}`);
-      const settlement = calculateSalesSettlement({ orderType, status: 'COMPLETED', isDefaultWalkIn, receivableAmount, requestedReceivedAmount: g.receivedAmount });
-      if (orderType === OrderType.SALE && isDefaultWalkIn && Math.abs(settlement.receivedAmount - round2(g.receivedAmount)) > 0.005) throw new Error('默认零售客户销售单必须全额结清，导入实收金额与应收金额不一致');
-      const receivedAmount = settlement.receivedAmount;
-      const unpaidAmount = settlement.unpaidAmount;
-      const totalCost = round2(resolvedItems.reduce((s, x) => s + x.costAmount, 0));
-      const grossProfit = round2(receivableAmount - g.freightAmount - totalCost);
-      const paymentStatus = settlement.paymentStatus;
-      const orderDate = new Date(`${g.orderDate}T12:00:00+08:00`);
-      if (Number.isNaN(orderDate.getTime())) throw new Error(`单据 ${g.orderNo} 日期无效`);
-      let ledgerAccountId: string | null = null;
-      if (applyLedger && orderType !== OrderType.QUOTE && receivedAmount > 0) {
-        const account = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true }, select: { id: true } });
-        if (!account) throw new Error('同步实收/退款流水需要一个有效的默认资金账户');
-        ledgerAccountId = account.id;
-      }
-
-        const order = await tx.salesOrder.create({
-          data: {
-            orderNo: g.orderNo,
-            orderType,
-            status: OrderStatus.COMPLETED,
-            orderDate,
-            customerId: customerId!,
-            customerName: g.customerName,
-            salespersonId: auth.user.userId,
-            salespersonName: g.salespersonName,
-            creatorId: auth.user.userId,
-            creatorName: auth.user.name,
-            totalQty,
-            goodsAmount,
-            discountPercent: g.discountPercent,
-            discountedAmount,
-            freightAmount: g.freightAmount,
-            receivableAmount,
-            receivedAmount,
-            unpaidAmount,
-            costAmount: totalCost,
-            grossProfit,
-            paymentStatus,
-            accountId: ledgerAccountId,
-            invoiceStatus: g.invoiceStatus,
-            remark: g.remark,
-            items: { create: resolvedItems },
-          },
-        });
-
-        // 在内存中合并本批同一客户/商品组合，事务末尾用一次批量 upsert 写入历史价。
-        for (const it of (orderType === OrderType.SALE ? resolvedItems : [])) {
-          const basePrice = toBaseUnitPrice(it.unitPrice, it.unitRate);
-          recordCustomerPriceImportWrite(customerPriceWrites, {
-            customerId: customerId!,
-            productId: it.productId,
-            variantKey: customerPriceVariantKey(it.variantId),
-            lastSalePrice: basePrice,
-            lastDiscount: it.discountPercent,
-            minSalePrice: basePrice,
-            maxSalePrice: basePrice,
-          });
-        }
-
-        if (applyLedger && orderType !== OrderType.QUOTE) {
-          const setting = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
-          const stockSign = orderType === OrderType.RETURN ? 1 : -1;
-          for (const item of resolvedItems) {
-            const productRows = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; has_multi_spec: boolean }>>`
-              SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${item.productId} FOR UPDATE
-            `;
-            const product = productRows[0];
-            if (!product) throw new Error(`商品不存在：${item.productId}`);
-            if (product.has_multi_spec && !item.variantId) throw new Error(`多规格商品“${item.productName}”缺少规格 ID`);
-            if (!product.has_multi_spec && item.variantId) throw new Error(`单规格商品“${item.productName}”不能关联规格 ID`);
-            const changeQty = round2(item.qty * item.unitRate * stockSign);
-            if (item.variantId) {
-              const variantRows = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number; is_disabled: boolean }>>`
-                SELECT id, product_id, stock_qty::float8 AS stock_qty, is_disabled FROM product_variants WHERE id = ${item.variantId} FOR UPDATE
-              `;
-              const variant = variantRows[0];
-              if (!variant || variant.product_id !== product.id || variant.is_disabled) throw new Error(`商品“${item.productName}”对应的规格不存在或已停用`);
-              const beforeQty = round2(variant.stock_qty);
-              const afterQty = round2(beforeQty + changeQty);
-              if (stockSign < 0 && setting?.allowNegativeStock === false && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”库存不足，不能导入出库`);
-              await tx.productVariant.update({ where: { id: variant.id }, data: { stockQty: afterQty } });
-              await tx.inventoryLog.create({ data: { productId: product.id, variantId: variant.id, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
-              const variants = await tx.productVariant.findMany({ where: { productId: product.id }, select: { stockQty: true } });
-              await tx.product.update({ where: { id: product.id }, data: { stockQty: round2(variants.reduce((sum, row) => sum + Number(row.stockQty), 0)) } });
-            } else {
-              const beforeQty = round2(product.stock_qty);
-              const afterQty = round2(beforeQty + changeQty);
-              if (stockSign < 0 && setting?.allowNegativeStock === false && afterQty < 0) throw new Error(`商品“${item.productName}”库存不足，不能导入出库`);
-              await tx.product.update({ where: { id: product.id }, data: { stockQty: afterQty } });
-              await tx.inventoryLog.create({ data: { productId: product.id, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
-            }
+          // ===== v2.1.81 第一遍：只做准备（客户/商品建档 + 整单数据），不写业务表 =====
+          // 旧实现一边按 Excel 行序逐条锁 products、一边在同一循环里隐式写 customers（欠款），
+          // 与「先锁往来方、再锁商品」的其它路由顺序相反，并发导入/开单会互相等待成死锁。
+          // 现在先把本批涉及的客户和商品全部建档、算好整单数据，再统一按全库锁序一次锁齐。
+          interface PreparedImportItem {
+            lineNo: number;
+            productId: string;
+            variantId: string | null;
+            productName: string;
+            spec: string | null;
+            skuCode: string | null;
+            barcode: string | null;
+            unit: string;
+            unitRate: number;
+            qty: number;
+            unitPrice: number;
+            discountPercent: number;
+            amount: number;
+            unitCost: number;
+            costAmount: number;
+            grossProfit: number;
+            remark: string | null;
           }
+          const prepared: Array<{
+            group: ParsedOrderGroup;
+            customerId: string;
+            orderType: OrderType;
+            resolvedItems: PreparedImportItem[];
+            totalQty: number;
+            goodsAmount: number;
+            discountedAmount: number;
+            receivableAmount: number;
+            receivedAmount: number;
+            unpaidAmount: number;
+            totalCost: number;
+            grossProfit: number;
+            paymentStatus: PaymentStatus;
+            orderDate: Date;
+            ledgerAccountId: string | null;
+          }> = [];
 
-          const debtDelta = orderType === OrderType.RETURN ? -unpaidAmount : unpaidAmount;
-          if (debtDelta !== 0) await tx.customer.update({ where: { id: customerId! }, data: { debtBalance: { increment: debtDelta } } });
+          for (const g of batch) {
+            if (existingOrderNos.has(g.orderNo) || g.items.length === 0) {
+              batchSkippedOrders++;
+              continue;
+            }
 
-          if (receivedAmount > 0) {
-            if (!ledgerAccountId) throw new Error('同步实收/退款流水需要一个有效的默认资金账户');
-            const accountRows = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
-              SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${ledgerAccountId} FOR UPDATE
-            `;
-            const account = accountRows[0];
-            if (!account?.is_active) throw new Error('默认资金账户不存在或已停用');
-            const isReturn = orderType === OrderType.RETURN;
-            if (isReturn && round2(account.balance - receivedAmount) < 0) throw new Error('默认资金账户余额不足，不能同步退货退款');
-            await tx.fundAccount.update({ where: { id: account.id }, data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } } });
-            await tx.fundFlow.create({
-              data: {
-                flowNo: await generateDocNo(tx, isReturn ? 'FKD' : 'SKD', orderDate),
-                flowType: isReturn ? FundFlowType.SALE_REFUND : FundFlowType.SALE_RECEIPT,
-                status: OrderStatus.COMPLETED,
-                direction: isReturn ? FundDirection.OUT : FundDirection.IN,
-                accountId: account.id,
-                amount: receivedAmount,
-                customerId: customerId!,
-                salesOrderId: order.id,
-                bizDate: orderDate,
-                operatorId: auth.user.userId,
-                operatorName: auth.user.name,
-                remark: `${g.orderNo} 导入随单${isReturn ? '退款' : '收款'}`,
-              },
+            // 确保客户存在
+            const customerKey = normalizeUniqueName(g.customerName);
+            let customerId = customerMap.get(customerKey);
+            if (!customerId) {
+              const newCust = await tx.customer.create({
+                data: {
+                  name: g.customerName,
+                  pinyin: toPinyinInitials(g.customerName),
+                  debtBalance: 0,
+                },
+              });
+              customerId = newCust.id;
+              customerMap.set(customerKey, customerId);
+              customerWalkInMap.set(customerId, false);
+              batchCreatedCustomers++;
+            }
+
+            // 确保每个明细商品存在
+            const resolvedItems: PreparedImportItem[] = [];
+            for (let i = 0; i < g.items.length; i++) {
+              const it = g.items[i];
+              const identityKey = productIdentityKey({ name: it.productName, spec: it.spec || '', skuCode: it.skuCode, brand: null });
+              const barcodeMatch = it.barcode ? productByBarcode.get(it.barcode) : undefined;
+              const identityMatch = productByIdentity.get(identityKey);
+              if (barcodeMatch && normalizeProductIdentityPart(barcodeMatch.name) !== normalizeProductIdentityPart(it.productName)) throw new Error(`导入行“${it.productName}”的条码“${it.barcode}”属于商品“${barcodeMatch.name}”，已拒绝错配`);
+              if (barcodeMatch && it.spec && barcodeMatch.spec && normalizeProductIdentityPart(barcodeMatch.spec) !== normalizeProductIdentityPart(it.spec)) throw new Error(`导入行商品“${it.productName}”的规格“${it.spec}”与条码“${it.barcode}”对应规格“${barcodeMatch.spec}”不一致`);
+              if (barcodeMatch && it.skuCode && barcodeMatch.skuCode && normalizeProductIdentityPart(barcodeMatch.skuCode) !== normalizeProductIdentityPart(it.skuCode)) throw new Error(`导入行商品“${it.productName}”的型号与条码“${it.barcode}”对应型号不一致`);
+              if (barcodeMatch && identityMatch && (barcodeMatch.id !== identityMatch.id || barcodeMatch.variantId !== identityMatch.variantId)) throw new Error(`导入行商品“${it.productName}”的条码与商品身份匹配结果冲突`);
+              let prodInfo = barcodeMatch || identityMatch;
+              if (!prodInfo && !it.barcode) {
+                const loose = findLoose(it.productName, it.spec, productLoose);
+                if (loose.ambiguous) throw new Error(`第 ${it.rowNo} 行「${it.productName}」匹配到多个商品/规格，请填写条形码、规格或编号/货号`);
+                prodInfo = loose.match;
+              }
+
+              if (!prodInfo) {
+                const safeBarcode = it.barcode && !productByBarcode.has(it.barcode) ? it.barcode : null;
+                const newProd = await tx.product.create({
+                  data: {
+                    name: it.productName,
+                    pinyin: toPinyinInitials(it.productName),
+                    spec: it.spec,
+                    skuCode: it.skuCode,
+                    barcode: safeBarcode,
+                    primaryUnit: it.unit.trim() || '件',
+                    retailPrice: it.unitPrice,
+                    wholesalePrice: it.unitPrice,
+                    stockQty: 0,
+                  },
+                });
+                const newUnit = it.unit.trim() || '件';
+                prodInfo = { id: newProd.id, cost: 0, variantId: null, hasMultiSpec: false, name: it.productName.trim(), spec: (it.spec || '').trim(), skuCode: it.skuCode?.trim() || null, brand: null, primaryUnit: newUnit, units: { [newUnit]: 1 } };
+                productByIdentity.set(identityKey, prodInfo);
+                registerLoose(prodInfo, productLoose);
+                if (safeBarcode) registerBarcode(safeBarcode, prodInfo, productByBarcode);
+                batchCreatedProducts++;
+              }
+
+              if (prodInfo.hasMultiSpec && !prodInfo.variantId) throw new Error(`多规格商品“${it.productName}”必须在导入行中提供可匹配的规格或条码`);
+
+              const resolvedUnit = resolveImportUnit(prodInfo.units, prodInfo.primaryUnit, it.unit);
+              if (!resolvedUnit) throw new Error(`第 ${it.rowNo} 行「${it.productName}」的单位「${it.unit}」不在商品档案里（可用：${Object.keys(prodInfo.units).join('、')}）`);
+              const costAmount = round2(it.qty * resolvedUnit.rate * prodInfo.cost);
+              resolvedItems.push({
+                lineNo: i + 1,
+                productId: prodInfo.id,
+                variantId: prodInfo.variantId,
+                productName: it.productName,
+                spec: it.spec,
+                skuCode: it.skuCode,
+                barcode: it.barcode,
+                unit: resolvedUnit.unit,
+                unitRate: resolvedUnit.rate,
+                qty: it.qty,
+                unitPrice: it.unitPrice,
+                discountPercent: it.discountPercent,
+                amount: it.amount,
+                unitCost: prodInfo.cost,
+                costAmount,
+                grossProfit: round2(it.amount - costAmount),
+                remark: it.remark,
+              });
+            }
+
+            const totalQty = round2(resolvedItems.reduce((s, x) => s + x.qty, 0));
+            const goodsAmount = round2(resolvedItems.reduce((s, x) => s + x.amount, 0));
+            const orderType = g.orderNo.startsWith('XST') ? OrderType.RETURN : g.orderNo.startsWith('BJD') ? OrderType.QUOTE : OrderType.SALE;
+            const calcDiscounted = round2(goodsAmount * (g.discountPercent / 100));
+            const discountedAmount = g.discountedAmount < 0 ? calcDiscounted : g.discountedAmount;
+            const calcReceivable = round2(discountedAmount + g.freightAmount);
+            const receivableAmount = g.receivableAmount < 0 ? calcReceivable : g.receivableAmount;
+            validateSalesImportTotals({ goodsAmount, discountPercent: g.discountPercent, discountedAmount, freightAmount: g.freightAmount, receivableAmount, receivedAmount: g.receivedAmount });
+            const isDefaultWalkIn = customerWalkInMap.get(customerId);
+            if (isDefaultWalkIn === undefined) throw new Error(`客户不存在：${g.customerName}`);
+            const settlement = calculateSalesSettlement({ orderType, status: 'COMPLETED', isDefaultWalkIn, receivableAmount, requestedReceivedAmount: g.receivedAmount });
+            if (orderType === OrderType.SALE && isDefaultWalkIn && Math.abs(settlement.receivedAmount - round2(g.receivedAmount)) > 0.005) throw new Error('默认零售客户销售单必须全额结清，导入实收金额与应收金额不一致');
+            const receivedAmount = settlement.receivedAmount;
+            const unpaidAmount = settlement.unpaidAmount;
+            const totalCost = round2(resolvedItems.reduce((s, x) => s + x.costAmount, 0));
+            const grossProfit = round2(receivableAmount - g.freightAmount - totalCost);
+            const paymentStatus = settlement.paymentStatus;
+            const orderDate = new Date(`${g.orderDate}T12:00:00+08:00`);
+            if (Number.isNaN(orderDate.getTime())) throw new Error(`单据 ${g.orderNo} 日期无效`);
+            let ledgerAccountId: string | null = null;
+            if (applyLedger && orderType !== OrderType.QUOTE && receivedAmount > 0) {
+              const account = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true }, select: { id: true } });
+              if (!account) throw new Error('同步实收/退款流水需要一个有效的默认资金账户');
+              ledgerAccountId = account.id;
+            }
+
+            prepared.push({
+              group: g,
+              customerId,
+              orderType,
+              resolvedItems,
+              totalQty,
+              goodsAmount,
+              discountedAmount,
+              receivableAmount,
+              receivedAmount,
+              unpaidAmount,
+              totalCost,
+              grossProfit,
+              paymentStatus,
+              orderDate,
+              ledgerAccountId,
             });
           }
-        }
 
-      batchCreatedOrders++;
-      batchCreatedItems += resolvedItems.length;
-    }
+          // ===== 统一锁序：主单据（本批不锁，单号唯一由业务保证）→ customers → products → product_variants → fund_accounts =====
+          await lockCustomers(tx, prepared.map((entry) => entry.customerId));
+          const batchProductIds = sortedUniqueIds(prepared.flatMap((entry) => entry.resolvedItems.map((item) => item.productId)));
+          await lockProducts(tx, batchProductIds);
+          const batchVariantIds = sortedUniqueIds(prepared.flatMap((entry) => entry.resolvedItems.map((item) => item.variantId)));
+          await lockProductVariants(tx, batchVariantIds);
+          const batchAccountIds = await lockFundAccounts(tx, prepared.map((entry) => entry.ledgerAccountId));
+
+          // 锁后一次性读出库存与账户余额，第二遍全部基于内存值推进（不再逐行取锁）
+          const ledgerSetting = applyLedger
+            ? await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } })
+            : null;
+          const stockByProduct = new Map<string, { qty: number; hasMultiSpec: boolean }>();
+          if (batchProductIds.length > 0) {
+            const rows = await tx.product.findMany({ where: { id: { in: batchProductIds } }, select: { id: true, stockQty: true, hasMultiSpec: true } });
+            for (const row of rows) stockByProduct.set(row.id, { qty: Number(row.stockQty), hasMultiSpec: row.hasMultiSpec });
+          }
+          const stockByVariant = new Map<string, { productId: string; qty: number; isDisabled: boolean }>();
+          if (batchVariantIds.length > 0) {
+            const rows = await tx.productVariant.findMany({ where: { id: { in: batchVariantIds } }, select: { id: true, productId: true, stockQty: true, isDisabled: true } });
+            for (const row of rows) stockByVariant.set(row.id, { productId: row.productId, qty: Number(row.stockQty), isDisabled: row.isDisabled });
+          }
+          const accountById = new Map<string, { id: string; isActive: boolean; balance: number }>();
+          if (batchAccountIds.length > 0) {
+            const rows = await tx.fundAccount.findMany({ where: { id: { in: batchAccountIds } }, select: { id: true, isActive: true, balance: true } });
+            for (const row of rows) accountById.set(row.id, { id: row.id, isActive: row.isActive, balance: Number(row.balance) });
+          }
+
+          // ===== 第二遍：创建单据并应用库存/欠款/资金流水 =====
+          for (const entry of prepared) {
+            const { group: g, customerId, orderType, resolvedItems, totalQty, goodsAmount, discountedAmount, receivableAmount, receivedAmount, unpaidAmount, totalCost, grossProfit, paymentStatus, orderDate, ledgerAccountId } = entry;
+
+            const order = await tx.salesOrder.create({
+              data: {
+                orderNo: g.orderNo,
+                orderType,
+                status: OrderStatus.COMPLETED,
+                orderDate,
+                customerId,
+                customerName: g.customerName,
+                salespersonId: auth.user.userId,
+                salespersonName: g.salespersonName,
+                creatorId: auth.user.userId,
+                creatorName: auth.user.name,
+                totalQty,
+                goodsAmount,
+                discountPercent: g.discountPercent,
+                discountedAmount,
+                freightAmount: g.freightAmount,
+                receivableAmount,
+                receivedAmount,
+                unpaidAmount,
+                costAmount: totalCost,
+                grossProfit,
+                paymentStatus,
+                accountId: ledgerAccountId,
+                invoiceStatus: g.invoiceStatus,
+                remark: g.remark,
+                items: { create: resolvedItems },
+              },
+            });
+
+            // 在内存中合并本批同一客户/商品组合，事务末尾用一次批量 upsert 写入历史价。
+            for (const it of (orderType === OrderType.SALE ? resolvedItems : [])) {
+              const basePrice = toBaseUnitPrice(it.unitPrice, it.unitRate);
+              recordCustomerPriceImportWrite(customerPriceWrites, {
+                customerId,
+                productId: it.productId,
+                variantKey: customerPriceVariantKey(it.variantId),
+                lastSalePrice: basePrice,
+                lastDiscount: it.discountPercent,
+                minSalePrice: basePrice,
+                maxSalePrice: basePrice,
+              });
+            }
+
+            if (applyLedger && orderType !== OrderType.QUOTE) {
+              const stockSign = orderType === OrderType.RETURN ? 1 : -1;
+              for (const item of resolvedItems) {
+                const productState = stockByProduct.get(item.productId);
+                if (!productState) throw new Error(`商品不存在：${item.productId}`);
+                if (productState.hasMultiSpec && !item.variantId) throw new Error(`多规格商品“${item.productName}”缺少规格 ID`);
+                if (!productState.hasMultiSpec && item.variantId) throw new Error(`单规格商品“${item.productName}”不能关联规格 ID`);
+                const changeQty = round2(item.qty * item.unitRate * stockSign);
+                if (item.variantId) {
+                  const variantState = stockByVariant.get(item.variantId);
+                  if (!variantState || variantState.productId !== item.productId || variantState.isDisabled) throw new Error(`商品“${item.productName}”对应的规格不存在或已停用`);
+                  const beforeQty = round2(variantState.qty);
+                  const afterQty = round2(beforeQty + changeQty);
+                  if (stockSign < 0 && ledgerSetting?.allowNegativeStock === false && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”库存不足，不能导入出库`);
+                  await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
+                  stockByVariant.set(item.variantId, { ...variantState, qty: afterQty });
+                  await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
+                  const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
+                  const parentQty = round2(variants.reduce((sum, row) => sum + Number(row.stockQty), 0));
+                  await tx.product.update({ where: { id: item.productId }, data: { stockQty: parentQty } });
+                  stockByProduct.set(item.productId, { ...productState, qty: parentQty });
+                } else {
+                  const beforeQty = round2(productState.qty);
+                  const afterQty = round2(beforeQty + changeQty);
+                  if (stockSign < 0 && ledgerSetting?.allowNegativeStock === false && afterQty < 0) throw new Error(`商品“${item.productName}”库存不足，不能导入出库`);
+                  await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty } });
+                  stockByProduct.set(item.productId, { ...productState, qty: afterQty });
+                  await tx.inventoryLog.create({ data: { productId: item.productId, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
+                }
+              }
+
+              const debtDelta = orderType === OrderType.RETURN ? -unpaidAmount : unpaidAmount;
+              if (debtDelta !== 0) await tx.customer.update({ where: { id: customerId }, data: { debtBalance: { increment: debtDelta } } });
+
+              if (receivedAmount > 0) {
+                if (!ledgerAccountId) throw new Error('同步实收/退款流水需要一个有效的默认资金账户');
+                const account = accountById.get(ledgerAccountId);
+                if (!account?.isActive) throw new Error('默认资金账户不存在或已停用');
+                const isReturn = orderType === OrderType.RETURN;
+                const nextBalance = round2(account.balance + (isReturn ? -receivedAmount : receivedAmount));
+                if (isReturn && nextBalance < 0) throw new Error('默认资金账户余额不足，不能同步退货退款');
+                accountById.set(account.id, { ...account, balance: nextBalance });
+                await tx.fundAccount.update({ where: { id: account.id }, data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } } });
+                await tx.fundFlow.create({
+                  data: {
+                    flowNo: await generateDocNo(tx, isReturn ? 'FKD' : 'SKD', orderDate),
+                    flowType: isReturn ? FundFlowType.SALE_REFUND : FundFlowType.SALE_RECEIPT,
+                    status: OrderStatus.COMPLETED,
+                    direction: isReturn ? FundDirection.OUT : FundDirection.IN,
+                    accountId: account.id,
+                    amount: receivedAmount,
+                    customerId,
+                    salesOrderId: order.id,
+                    bizDate: orderDate,
+                    operatorId: auth.user.userId,
+                    operatorName: auth.user.name,
+                    remark: `${g.orderNo} 导入随单${isReturn ? '退款' : '收款'}`,
+                  },
+                });
+              }
+            }
+
+            batchCreatedOrders++;
+            batchCreatedItems += resolvedItems.length;
+          }
 
           await flushCustomerPriceBatch(tx, Array.from(customerPriceWrites.values()));
           return {

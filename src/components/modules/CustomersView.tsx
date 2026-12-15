@@ -3,6 +3,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
@@ -149,8 +150,12 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
         ...(appliedFilters.hideDisabled ? {} : { includeDisabled: '1' }),
         ...(appliedFilters.q.trim() ? { q: appliedFilters.q.trim() } : {}),
       });
-      const res = await fetch(`/api/customers?${params}`);
-      const data = await res.json();
+      const res = await fetchJson<{ items?: CustomerItem[]; total?: number; totalDebt?: number; totalPages?: number }>(`/api/customers?${params}`, undefined, '加载客户列表失败');
+      if (!res.ok) {
+        appAlert(res.error);
+        return;
+      }
+      const data = res.data;
       setItems(data.items || []);
       setTotal(data.total || 0);
       setTotalDebt(data.totalDebt || 0);

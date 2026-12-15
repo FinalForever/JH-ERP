@@ -18,6 +18,8 @@ import { requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
+import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
+import { accumulateAccountDeltas, findInsufficientFundAccount, findNegativeFinalStock, rollbackAccountDelta, signedAccountDelta } from '@/lib/order-edit-guards';
 
 export async function GET(
   _req: NextRequest,
@@ -129,15 +131,44 @@ export async function PATCH(
 
         // 仅已完成且非报价单需要回滚库存、欠款与资金账户
         if (order.status === OrderStatus.COMPLETED && order.orderType !== 'QUOTE') {
-          await tx.$queryRaw`SELECT id FROM customers WHERE id = ${order.customerId} FOR UPDATE`;
           const settings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
           const allowNeg = settings?.allowNegativeStock ?? true;
 
           const reverseSign = order.orderType === 'RETURN' ? -1 : 1;
-          const uniqueProdIds = [...new Set(order.items.map((i) => i.productId))].sort();
+          // v2.1.81：统一锁序——主单据（上面已锁）→ customers → products → product_variants → fund_accounts，
+          // 同一张表去重后按 id 升序一次锁齐（旧代码按明细行序逐条锁，与开单/改单相反时会死锁）。
+          await lockCustomers(tx, [order.customerId]);
+          const uniqueProdIds = sortedUniqueIds(order.items.map((i) => i.productId));
+          await lockProducts(tx, uniqueProdIds);
+          await lockProductVariants(tx, order.items.map((i) => i.variantId));
+
+          // 回滚随单收款/退款流水会让账户余额反向变动：先把涉及的账户按 id 升序锁齐，
+          // 再校验回滚后余额不会变成负数（同一账户多笔流水按净变动累加）。
+          const voidFlows = await tx.fundFlow.findMany({
+            where: { salesOrderId: order.id, status: { not: OrderStatus.VOIDED } },
+          });
+          const voidAccountIds = await lockFundAccounts(tx, voidFlows.map((flow) => flow.accountId));
+          if (voidAccountIds.length > 0) {
+            const accounts = await tx.fundAccount.findMany({
+              where: { id: { in: voidAccountIds } },
+              select: { id: true, name: true, balance: true },
+            });
+            const accountById = new Map(accounts.map((account) => [account.id, account]));
+            const balances = new Map(accounts.map((account) => [account.id, Number(account.balance)]));
+            const netDelta = accumulateAccountDeltas(voidFlows.map((flow) => ({
+              accountId: flow.accountId,
+              delta: rollbackAccountDelta(flow.direction === FundDirection.IN ? 'IN' : 'OUT', Number(flow.amount)),
+            })));
+            const insufficient = findInsufficientFundAccount(balances, netDelta);
+            if (insufficient) {
+              const accountName = accountById.get(insufficient.accountId)?.name || insufficient.accountId;
+              throw new Error(`作废后资金账户「${accountName}」余额将为 ¥${insufficient.finalBalance.toFixed(2)}（该单收款已支出），请先补足账户余额再作废 ${order.orderNo}`);
+            }
+          }
+
           for (const pid of uniqueProdIds) {
             const rows = await tx.$queryRaw<Array<{ id: string; stock_qty: number; has_multi_spec: boolean }>>`
-              SELECT id, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+              SELECT id, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${pid}
             `;
             if (rows.length === 0) continue;
             let cur = rows[0].stock_qty;
@@ -148,7 +179,7 @@ export async function PATCH(
               if (!hasMultiSpec && item.variantId) throw new Error(`原销售单商品“${item.productName}”的规格关联已失效，无法安全作废`);
               if (item.variantId) {
                 const variants = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number }>>`
-                  SELECT id, product_id, stock_qty::float8 AS stock_qty FROM product_variants WHERE id = ${item.variantId} FOR UPDATE
+                  SELECT id, product_id, stock_qty::float8 AS stock_qty FROM product_variants WHERE id = ${item.variantId}
                 `;
                 if (!variants[0] || variants[0].product_id !== pid) throw new Error(`原销售单规格关联已失效：${item.variantId}`);
                 const beforeQty = variants[0].stock_qty;
@@ -194,11 +225,8 @@ export async function PATCH(
             });
           }
 
-          // 回滚并保留随单收款/退款流水历史
-          const flows = await tx.fundFlow.findMany({
-            where: { salesOrderId: order.id, status: { not: OrderStatus.VOIDED } },
-          });
-          for (const flow of flows) {
+          // 回滚并保留随单收款/退款流水历史（账户行锁与余额校验已在上面完成）
+          for (const flow of voidFlows) {
             await tx.fundAccount.update({
               where: { id: flow.accountId },
               data: {
@@ -391,10 +419,7 @@ export async function PUT(
       });
 
       // 按 ID 排序加行级锁，避免死锁
-      const customerIdsToLock = [...new Set([oldOrder.customerId, newCustomerId])].sort();
-      for (const cid of customerIdsToLock) {
-        await tx.$queryRaw`SELECT id FROM customers WHERE id = ${cid} FOR UPDATE`;
-      }
+      await lockCustomers(tx, [oldOrder.customerId, newCustomerId]);
 
       const newCust = await tx.customer.findUnique({ where: { id: newCustomerId } });
       if (!newCust) throw new Error('目标客户不存在');
@@ -403,21 +428,28 @@ export async function PUT(
         throw new Error('所选客户已停用，不能改为该客户');
       }
 
-      const allProdIds = [
-        ...new Set([
-          ...oldOrder.items.map((i) => i.productId),
-          ...normalizedItems.map((i) => i.productId),
-        ]),
-      ].sort() as string[];
+      const allProdIds = sortedUniqueIds([
+        ...oldOrder.items.map((i) => i.productId),
+        ...normalizedItems.map((i) => i.productId),
+      ]);
+      // v2.1.81：统一锁序——主单据（上面已锁）→ customers（上面已锁）→ products → product_variants → fund_accounts，
+      // 每张表去重后按 id 升序一次锁齐，不再按明细行序逐条取锁。
+      await lockProducts(tx, allProdIds);
+      const variantIds = sortedUniqueIds([
+        ...oldOrder.items.map((i) => i.variantId),
+        ...normalizedItems.map((i) => i.variantId),
+      ]);
+      await lockProductVariants(tx, variantIds);
 
-      const stockMap = new Map<string, { qty: number; cost: number; hasMultiSpec: boolean; unitConfig: { primaryUnit: string; multiUnits: unknown; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number } }>();
+      const stockMap = new Map<string, { name: string; qty: number; cost: number; hasMultiSpec: boolean; unitConfig: { primaryUnit: string; multiUnits: unknown; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number } }>();
       for (const pid of allProdIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean; primary_unit: string; multi_units: unknown; barcode: string | null; retail_price: number; wholesale_price: number }>>`
-          SELECT id, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec, primary_unit, multi_units, barcode, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price
-          FROM products WHERE id = ${pid} FOR UPDATE
+        const rows = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean; primary_unit: string; multi_units: unknown; barcode: string | null; retail_price: number; wholesale_price: number }>>`
+          SELECT id, name, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec, primary_unit, multi_units, barcode, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price
+          FROM products WHERE id = ${pid}
         `;
         if (rows[0]) {
           stockMap.set(pid, {
+            name: decryptField(rows[0].name) ?? pid,
             qty: rows[0].stock_qty,
             cost: rows[0].cost_price || rows[0].purchase_price || 0,
             hasMultiSpec: rows[0].has_multi_spec,
@@ -426,14 +458,25 @@ export async function PUT(
         }
       }
       const variantMap = new Map<string, { productId: string; specName: string; qty: number; cost: number; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number; subPrices: unknown }>();
-      const variantIds = [...new Set([...oldOrder.items.map((i) => i.variantId), ...normalizedItems.map((i) => i.variantId)].filter((v): v is string => Boolean(v)))].sort();
       for (const variantId of variantIds) {
         const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number; retail_price: number; wholesale_price: number; barcode: string | null; sub_prices: unknown }>>`
           SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price, barcode, sub_prices
-          FROM product_variants WHERE id = ${variantId} FOR UPDATE
+          FROM product_variants WHERE id = ${variantId}
         `;
         if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, barcode: decryptField(rows[0].barcode) ?? null, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices });
       }
+
+      // v2.1.81：资金账户——旧流水涉及账户 + 新账户合并去重后按 id 升序一次锁齐（在 products/product_variants 之后）。
+      // 旧代码只锁新账户，旧流水账户完全未锁，作废旧流水时可能与其他收付款并发覆盖余额。
+      const oldFlows = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE'
+        ? await tx.fundFlow.findMany({ where: { salesOrderId: oldOrder.id, status: { not: OrderStatus.VOIDED } } })
+        : [];
+      const newAccountId = oldOrder.orderType === 'QUOTE' ? null : d.accountId || oldOrder.accountId || null;
+      const lockedAccountIds = await lockFundAccounts(tx, [...oldFlows.map((flow) => flow.accountId), newAccountId]);
+      const lockedAccounts = lockedAccountIds.length
+        ? await tx.fundAccount.findMany({ where: { id: { in: lockedAccountIds } }, select: { id: true, name: true, isActive: true, balance: true } })
+        : [];
+      const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
       for (const [idx, row] of normalizedItems.entries()) {
         const state = stockMap.get(row.productId);
         if (!state) throw new Error(`第 ${idx + 1} 行商品不存在`);
@@ -463,7 +506,7 @@ export async function PUT(
             if (!variant || variant.productId !== oldItem.productId) throw new Error(`原销售单规格关联已失效：${oldItem.variantId}`);
             const beforeQty = variant.qty;
             const afterQty = round2(beforeQty + delta);
-            if (!allowNeg && afterQty < 0) throw new Error(`改单回滚后规格库存将为负数，无法修改 ${oldOrder.orderNo}`);
+            // v2.1.81：回滚只是中间态，负库存统一留到第三步应用完新明细后按最终库存校验
             await tx.productVariant.update({ where: { id: oldItem.variantId }, data: { stockQty: afterQty } });
             variantMap.set(oldItem.variantId, { ...variant, qty: afterQty });
             await tx.inventoryLog.create({ data: { productId: oldItem.productId, variantId: oldItem.variantId, changeQty: delta, beforeQty, afterQty, unitCost: oldItem.unitCost, bizType: InventoryBizType.SALE_EDIT, bizId: oldOrder.id, bizNo: oldOrder.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单回滚原规格数量 (${oldOrder.orderNo})` } });
@@ -497,9 +540,6 @@ export async function PUT(
           });
         }
 
-        const oldFlows = await tx.fundFlow.findMany({
-          where: { salesOrderId: oldOrder.id, status: { not: OrderStatus.VOIDED } },
-        });
         for (const flow of oldFlows) {
           await tx.fundAccount.update({
             where: { id: flow.accountId },
@@ -562,14 +602,29 @@ export async function PUT(
       const { receivedAmount, unpaidAmount, paymentStatus } = settlement;
       const totalCost = round2(resolvedItems.reduce((s: number, r: { costAmount: number }) => s + r.costAmount, 0));
       const totalProfit = round2(receivableAmount - freightAmount - totalCost);
-      const newAccountId = oldOrder.orderType === 'QUOTE' ? null : d.accountId || oldOrder.accountId || null;
-      if (newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && receivedAmount > 0) {
+      // v2.1.81：按「旧流水回滚 + 新流水入账/出账」的净变动校验每个受影响账户最终余额 >= 0
+      const postsNewLedger = newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+      const balancesAfterLock = new Map(lockedAccounts.map((account) => [account.id, Number(account.balance)]));
+      const accountDeltas = accumulateAccountDeltas([
+        ...oldFlows.map((flow) => ({
+          accountId: flow.accountId,
+          delta: rollbackAccountDelta(flow.direction === FundDirection.IN ? 'IN' : 'OUT', Number(flow.amount)),
+        })),
+        ...(postsNewLedger && receivedAmount > 0
+          ? [{ accountId: newAccountId, delta: signedAccountDelta(oldOrder.orderType === 'RETURN' ? 'OUT' : 'IN', receivedAmount) }]
+          : []),
+      ]);
+      if (postsNewLedger && receivedAmount > 0) {
         if (!newAccountId) throw new Error('存在实收/退款金额时必须选择有效的结算账户');
-        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
-          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${newAccountId} FOR UPDATE
-        `;
-        if (!accounts[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
-        if (oldOrder.orderType === 'RETURN' && round2(Number(accounts[0].balance) - receivedAmount) < 0) throw new Error('退款金额超过锁定后的账户可用余额');
+        const newAccount = lockedAccountById.get(newAccountId);
+        if (!newAccount?.isActive) throw new Error('所选结算账户不存在或已停用');
+      }
+      const insufficientFund = findInsufficientFundAccount(balancesAfterLock, accountDeltas);
+      if (insufficientFund) {
+        const accountName = lockedAccountById.get(insufficientFund.accountId)?.name || insufficientFund.accountId;
+        throw new Error(oldOrder.orderType === 'RETURN'
+          ? `改单后资金账户「${accountName}」余额将为 ¥${insufficientFund.finalBalance.toFixed(2)}（退款金额超过账户可用余额），本次改单已取消`
+          : `改单后资金账户「${accountName}」余额将为 ¥${insufficientFund.finalBalance.toFixed(2)}（原单收款已支出），请先补足账户余额再改单`);
       }
 
       // 第三步：若新状态为 COMPLETED 且非 QUOTE，应用新库存、新欠款与新资金流水
@@ -585,16 +640,12 @@ export async function PUT(
             if (!variant || variant.productId !== item.productId) throw new Error(`商品“${item.productName}”与所选规格不匹配`);
             const beforeQty = variant.qty;
             const afterQty = round2(beforeQty + delta);
-            if (!allowNeg && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”回滚后库存 ${beforeQty}，不足以出库 ${item.qty}`);
             await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
             variantMap.set(item.variantId, { ...variant, qty: afterQty });
             await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: delta, beforeQty, afterQty, unitCost: item.unitCost, bizType: InventoryBizType.SALE_EDIT, bizId: oldOrder.id, bizNo: oldOrder.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单应用新规格数量 (${oldOrder.orderNo})` } });
             continue;
           }
           const after = round2(st.qty + delta);
-          if (!allowNeg && after < 0) {
-            throw new Error(`商品“${item.productName}”回滚后库存 ${st.qty}，不足以出库 ${item.qty}`);
-          }
           await tx.inventoryLog.create({
             data: {
               productId: item.productId,
@@ -648,12 +699,29 @@ export async function PUT(
         }
       }
 
-      // 将所有受影响商品的最终库存落库
+      // 将所有受影响商品的最终库存落库。
+      // v2.1.81：中间态（回滚旧单 / 逐行应用新单）不再判负，这里按**最终库存**统一校验：
+      //  - 多规格：逐规格最终库存 + 商品合计；
+      //  - 单规格：直接看回滚/应用后的最终数量（补上「原退货单改草稿/删掉单规格商品」的终态拦截）。
       for (const [pid, st] of stockMap.entries()) {
-        const finalQty = st.hasMultiSpec
-          ? round2((await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true } })).reduce((sum, variant) => sum + Number(variant.stockQty), 0))
-          : st.qty;
-        await tx.product.update({ where: { id: pid }, data: { stockQty: finalQty } });
+        if (st.hasMultiSpec) {
+          const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true, specName: true } });
+          const finalQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          if (!allowNeg) {
+            const negative = findNegativeFinalStock([
+              ...variants.map((variant) => ({ label: `规格“${variant.specName || st.name}”`, qty: Number(variant.stockQty) })),
+              { label: `商品“${st.name}”`, qty: finalQty },
+            ]);
+            if (negative) throw new Error(`改单后${negative.label}最终库存为 ${negative.qty}，不允许负库存，本次改单已取消`);
+          }
+          await tx.product.update({ where: { id: pid }, data: { stockQty: finalQty } });
+          continue;
+        }
+        if (!allowNeg) {
+          const negative = findNegativeFinalStock([{ label: `商品“${st.name}”`, qty: st.qty }]);
+          if (negative) throw new Error(`改单后${negative.label}最终库存为 ${negative.qty}，不允许负库存，本次改单已取消`);
+        }
+        await tx.product.update({ where: { id: pid }, data: { stockQty: st.qty } });
       }
 
       // 替换明细行并更新主单

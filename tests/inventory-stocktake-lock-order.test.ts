@@ -41,7 +41,8 @@ test('stocktake keeps variant validation and decrypted spec naming after the ref
 });
 
 test('stocktake lock ordering matches the sales and purchase posting paths', () => {
-  assert.match(salesApi, /const uniqueProdIds = \[\.\.\.new Set\(resolvedItems\.map\(\(i\) => i\.productId\)\)\]\.sort\(\)/);
+  assert.match(salesApi, /const uniqueProdIds = postsLedger \? sortedUniqueIds\(resolvedItems\.map\(\(i\) => i\.productId\)\) : \[\]/);
+  assert.match(salesApi, /await lockProducts\(tx, uniqueProdIds\)/);
   assert.match(purchasesApi, /const productIds = \[\.\.\.new Set\(d\.items\.map\(\(item\) => item\.productId\)\)\]\.sort\(\)/);
   assert.match(purchasesApi, /\[\.\.\.new Set\(d\.items\.map\(\(item\) => item\.variantId\)\.filter\(\(v\): v is string => Boolean\(v\)\)\)\]\.sort\(\)/);
 });

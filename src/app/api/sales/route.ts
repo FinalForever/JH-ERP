@@ -28,6 +28,7 @@ import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/pe
 import { productIdentityKey } from '@/lib/product-identity';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
+import { lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
 import { findProductIdsByExactName } from '@/lib/search-cache';
 import {
   buildSalesOrderMatchCriteria,
@@ -717,13 +718,23 @@ export async function POST(req: NextRequest) {
         const defAcc = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true } });
         accountId = defAcc?.id ?? null;
       }
-      if (d.status === 'COMPLETED' && d.orderType !== 'QUOTE' && receivedAmount > 0) {
+
+      // v2.1.81：统一全库锁序——主单据之前先锁 customers（上面已锁），本单涉及的
+      // products（按 id 升序）→ product_variants（按 id 升序）→ fund_accounts。
+      // 旧代码先锁 fund_accounts 再逐条锁 products，与进货/盘点/资金路由的顺序相反，
+      // 并发时（A 单先账户后商品、B 单先商品后账户）会互相等待成死锁。
+      const postsLedger = d.status === 'COMPLETED' && d.orderType !== 'QUOTE';
+      const uniqueProdIds = postsLedger ? sortedUniqueIds(resolvedItems.map((i) => i.productId)) : [];
+      if (postsLedger) {
+        await lockProducts(tx, uniqueProdIds);
+        await lockProductVariants(tx, sortedUniqueIds(resolvedItems.map((i) => i.variantId)));
+      }
+      if (postsLedger && receivedAmount > 0) {
         if (!accountId) throw new Error('存在实收/退款金额时必须选择有效的结算账户');
-        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
-          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
-        `;
-        if (!accounts[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
-        if (d.orderType === 'RETURN' && round2(Number(accounts[0].balance) - receivedAmount) < 0) throw new Error('退款金额超过锁定后的账户可用余额');
+        await lockFundAccounts(tx, [accountId]);
+        const lockedAccount = await tx.fundAccount.findUnique({ where: { id: accountId }, select: { isActive: true, balance: true } });
+        if (!lockedAccount?.isActive) throw new Error('所选结算账户不存在或已停用');
+        if (d.orderType === 'RETURN' && round2(Number(lockedAccount.balance) - receivedAmount) < 0) throw new Error('退款金额超过锁定后的账户可用余额');
       }
 
       const order = await tx.salesOrder.create({
@@ -763,9 +774,8 @@ export async function POST(req: NextRequest) {
       });
 
       // 正式单据（非草稿、非报价单）：行级锁原子更新库存、欠款、资金账户、客户历史报价
-      if (d.status === 'COMPLETED' && d.orderType !== 'QUOTE') {
+      if (postsLedger) {
         const stockSign = d.orderType === 'RETURN' ? 1 : -1;
-        const uniqueProdIds = [...new Set(resolvedItems.map((i) => i.productId))].sort();
 
         // v1.36：抽出客户历史成交价记录，单规格与多规格明细都要记录（旧版多规格明细被 continue 跳过）
         // v1.37：历史成交价按商品+规格分别记录，并折算为每基本单位价格（避免按箱价被当成按个价带出）
@@ -782,8 +792,9 @@ export async function POST(req: NextRequest) {
         };
 
         for (const pid of uniqueProdIds) {
+          // 行锁已在建单前按统一顺序取齐（见 postsLedger 处的 lockProducts），这里只读当前值
           const lockedProds = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; has_multi_spec: boolean }>>`
-            SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+            SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${pid}
           `;
           if (lockedProds.length === 0) continue;
           let currentQty = lockedProds[0].stock_qty;
@@ -796,7 +807,7 @@ export async function POST(req: NextRequest) {
             if (!hasMultiSpec && item.variantId) throw new Error(`单规格商品“${item.productName}”不能关联规格 ID`);
             if (item.variantId) {
               const variants = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number; is_disabled: boolean }>>`
-                SELECT id, product_id, stock_qty::float8 AS stock_qty, is_disabled FROM product_variants WHERE id = ${item.variantId} FOR UPDATE
+                SELECT id, product_id, stock_qty::float8 AS stock_qty, is_disabled FROM product_variants WHERE id = ${item.variantId}
               `;
               if (!variants[0] || variants[0].product_id !== pid) throw new Error(`商品“${item.productName}”与所选规格不匹配`);
               const beforeQty = variants[0].stock_qty;

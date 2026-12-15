@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { appAlert } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { Role, fmtMoney } from '@/lib/types';
 
 function shanghaiDateString(date: Date) {
@@ -32,18 +34,38 @@ export function AnalyticsView({ role }: { role: Role }) {
   const [submittedStartDate, setSubmittedStartDate] = useState(startDate);
   const [submittedEndDate, setSubmittedEndDate] = useState(endDate);
   const [data, setData] = useState<AnalyticsData | null>(null);
+  const [loadError, setLoadError] = useState('');
 
   const load = useCallback(async () => {
-    const res = await fetch(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`);
-    const d = await res.json();
-    setData(d);
+    const res = await fetchJson<AnalyticsData>(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`, undefined, '加载经营分析失败');
+    if (!res.ok) {
+      // 保留上一次成功的统计结果，只提示错误
+      setLoadError(res.error);
+      appAlert(res.error);
+      return;
+    }
+    setLoadError('');
+    setData(res.data);
   }, [submittedStartDate, submittedEndDate]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  if (!data) return <div className="p-8 text-center text-slate-400">正在加载经营分析...</div>;
+  if (!data) {
+    return (
+      <div className="p-8 text-center text-slate-400">
+        {loadError ? (
+          <div className="space-y-3">
+            <div className="text-rose-600">{loadError}</div>
+            <button type="button" onClick={() => load()} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm">重新加载</button>
+          </div>
+        ) : (
+          '正在加载经营分析...'
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 space-y-4 overflow-auto h-full">

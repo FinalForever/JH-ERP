@@ -3,6 +3,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Plus, Search, Eye, Edit2, Trash2, Download, Upload, X, Settings, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
 import {
@@ -146,8 +147,12 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       buildProductSearchParams(appliedSearch).forEach((value, key) => params.set(key, value));
       if (sort.key) { params.set('sortBy', sort.key); params.set('sortDir', sort.direction); }
-      const res = await fetch(`/api/products?${params}`);
-      const data = await res.json();
+      const res = await fetchJson<{ items?: ProductItem[]; total?: number; totalPages?: number }>(`/api/products?${params}`, undefined, '加载商品列表失败');
+      if (!res.ok) {
+        appAlert(res.error);
+        return;
+      }
+      const data = res.data;
       setItems(data.items || []);
       setTotal(data.total || 0);
       setTotalPages(data.totalPages || 1);

@@ -1,6 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { ProductItem } from '@/lib/types';
@@ -57,8 +58,12 @@ export function InventoryView({
     if (tab === 'stocktake') {
       const params = new URLSearchParams({ page: '1', pageSize: '100' });
       if (productSearch.trim()) params.set('q', productSearch.trim());
-      const res = await fetch(`/api/products?${params.toString()}`);
-      const d = await res.json();
+      const res = await fetchJson<{ items?: ProductItem[] }>(`/api/products?${params.toString()}`, undefined, '加载商品列表失败');
+      if (!res.ok) {
+        appAlert(res.error);
+        return;
+      }
+      const d = res.data;
       const listedProducts: ProductItem[] = Array.isArray(d.items) ? d.items as ProductItem[] : [];
       setProducts(listedProducts);
       const scanned = productSearch.trim();
@@ -76,8 +81,12 @@ export function InventoryView({
       return;
     }
     if (tab === 'stocktake-detail') return;
-    const res = await fetch(`/api/inventory?tab=${tab}&page=${page}&pageSize=${pageSize}`);
-    const d = await res.json();
+    const res = await fetchJson<{ items?: Array<Record<string, unknown>>; total?: number; totalPages?: number }>(`/api/inventory?tab=${tab}&page=${page}&pageSize=${pageSize}`, undefined, '加载库存流水失败');
+    if (!res.ok) {
+      appAlert(res.error);
+      return;
+    }
+    const d = res.data;
     setItems(d.items || []);
     setTotal(d.total || 0);
     setTotalPages(d.totalPages || 1);

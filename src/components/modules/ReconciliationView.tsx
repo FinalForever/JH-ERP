@@ -18,6 +18,8 @@ import { copyElementPngToClipboard, saveElementPngToFile } from '@/lib/share-ima
 import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { getMobileBridge } from '@/lib/mobile-bridge';
+import { appAlert } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
 
 interface SummaryRow {
@@ -193,8 +195,12 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       });
       if (appliedFilters.q.trim()) sp.set('q', appliedFilters.q.trim());
       if (appliedFilters.category && appliedFilters.category !== '全部') sp.set('category', appliedFilters.category);
-      const res = await fetch(`/api/finance/reconciliation?${sp}`);
-      const d = await res.json();
+      const res = await fetchJson<{ items?: SummaryRow[]; total?: number; totalPages?: number; summary?: { openingDebt: number; periodDebt: number; cumulativeDebt: number }; categories?: string[] }>(`/api/finance/reconciliation?${sp}`, undefined, '加载对账单失败');
+      if (!res.ok) {
+        appAlert(res.error);
+        return;
+      }
+      const d = res.data;
       setItems(d.items || []);
       setTotal(d.total || 0);
       setTotalPages(d.totalPages || 1);
@@ -221,9 +227,12 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       setDetailLoading(true);
       try {
         const sp = new URLSearchParams({ kind, partyId: pid, dateFrom: from, dateTo: to });
-        const res = await fetch(`/api/finance/reconciliation?${sp}`);
-        const d = await res.json();
-        if (d.party) setDetail(d);
+        const res = await fetchJson<PartyDetail>(`/api/finance/reconciliation?${sp}`, undefined, '加载对账明细失败');
+        if (!res.ok) {
+          appAlert(res.error);
+          return;
+        }
+        if (res.data.party) setDetail(res.data);
       } finally {
         setDetailLoading(false);
       }

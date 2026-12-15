@@ -16,6 +16,7 @@ import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
+import { lockFundAccounts, lockProductVariants, lockProducts, lockSuppliers, sortedUniqueIds } from '@/lib/row-locks';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
 type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
@@ -313,21 +314,20 @@ export async function PUT(
         return { conflict: true as const, latestUpdatedAt: actualUpdatedAt, latestOrder: existing };
       }
 
-      // 1. 按 ID 排序锁定涉及的供应商与商品行防死锁
-      const supIds = Array.from(new Set([existing.supplierId, d.supplierId])).sort();
-      for (const sid of supIds) {
-        await tx.$queryRaw`SELECT id FROM suppliers WHERE id = ${sid} FOR UPDATE`;
-      }
+      // 1. 按统一锁序锁定：主单据（上面已锁）→ suppliers → products → product_variants → fund_accounts
+      await lockSuppliers(tx, [existing.supplierId, d.supplierId]);
       const newSup = await tx.supplier.findUnique({ where: { id: d.supplierId } });
       if (!newSup) throw new Error('所选供应商不存在');
 
-      const allProdIds = Array.from(
-        new Set([...existing.items.map((i) => i.productId), ...d.items.map((i) => i.productId)])
-      ).sort();
+      const allProdIds = sortedUniqueIds([
+        ...existing.items.map((i) => i.productId),
+        ...d.items.map((i) => i.productId),
+      ]);
+      await lockProducts(tx, allProdIds);
       const productStates = new Map<string, boolean>();
       for (const pid of allProdIds) {
         const rows = await tx.$queryRaw<Array<{ id: string; has_multi_spec: boolean }>>`
-          SELECT id, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+          SELECT id, has_multi_spec FROM products WHERE id = ${pid}
         `;
         if (rows[0]) productStates.set(pid, rows[0].has_multi_spec);
       }
@@ -342,15 +342,35 @@ export async function PUT(
       const unitProductMap = new Map(unitProducts.map((product) => [product.id, product]));
       const unitSettings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { enableMultiUnit: true } });
 
-      const variantIds = [...new Set([...existing.items.map((item) => item.variantId), ...d.items.map((item) => item.variantId)].filter((v): v is string => Boolean(v)))].sort();
+      const variantIds = sortedUniqueIds([
+        ...existing.items.map((item) => item.variantId),
+        ...d.items.map((item) => item.variantId),
+      ]);
+      await lockProductVariants(tx, variantIds);
       const variantMap = new Map<string, { productId: string; specName: string; stockQty: number; purchasePrice: number; initialCost: number }>();
       for (const variantId of variantIds) {
         const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; purchase_price: number; initial_cost: number }>>`
           SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost
-          FROM product_variants WHERE id = ${variantId} FOR UPDATE
+          FROM product_variants WHERE id = ${variantId}
         `;
         if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
       }
+
+      // v2.1.81：资金账户——旧流水涉及账户与新账户合并去重后按 id 升序一次锁齐（在 products/product_variants 之后）。
+      // 旧代码先逐账户锁旧流水、后面才单独锁新账户，两单互相等待时会死锁。
+      const oldFlows = await tx.fundFlow.findMany({
+        where: { purchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } },
+      });
+      let accountId = d.accountId || null;
+      if (round2(d.paidAmount) > 0 && !accountId) {
+        const defaultAccount = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true }, select: { id: true } });
+        accountId = defaultAccount?.id ?? null;
+      }
+      const lockedAccountIds = await lockFundAccounts(tx, [...oldFlows.map((flow) => flow.accountId), accountId]);
+      const lockedAccounts = lockedAccountIds.length
+        ? await tx.fundAccount.findMany({ where: { id: { in: lockedAccountIds } }, select: { id: true, name: true, isActive: true, balance: true } })
+        : [];
+      const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
       const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
       for (const [idx, row] of d.items.entries()) {
         const multi = productStates.get(row.productId);
@@ -450,12 +470,7 @@ export async function PUT(
           data: { payableBalance: { decrement: oldUnpaid } },
         });
       }
-      const oldFlows = await tx.fundFlow.findMany({
-        where: { purchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } },
-      });
-      for (const accountId of [...new Set(oldFlows.map((flow) => flow.accountId))].sort()) {
-        await tx.$queryRaw`SELECT id FROM fund_accounts WHERE id = ${accountId} FOR UPDATE`;
-      }
+      // 账户行已在统一锁序里锁齐（见上面的 lockFundAccounts），这里直接回滚旧流水余额
       for (const fl of oldFlows) {
         await tx.fundAccount.update({
           where: { id: fl.accountId },
@@ -495,18 +510,16 @@ export async function PUT(
       const paymentStatus = calcPaymentStatus(payableAmount, paidAmount);
       const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : existing.orderDate;
 
-      let accountId = d.accountId || null;
-      if (paidAmount > 0 && !accountId) {
-        const defAcc = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true } });
-        accountId = defAcc?.id ?? null;
-      }
-      if (paidAmount > 0) {
+      if (round2(paidAmount) > 0) {
         if (!accountId) throw new Error('存在实付金额时必须选择有效的结算账户');
-        const accounts = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
-          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
-        `;
-        if (!accounts[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
-        if (round2(Number(accounts[0].balance) - paidAmount) < 0) throw new Error('实付金额超过锁定后的账户可用余额');
+        const lockedAccount = lockedAccountById.get(accountId);
+        if (!lockedAccount?.isActive) throw new Error('所选结算账户不存在或已停用');
+        // 旧流水回滚已在上面写入同一事务：用锁定时的余额 + 回滚净额得到回滚后余额，再扣本次实付
+        const rollbackDelta = oldFlows
+          .filter((flow) => flow.accountId === accountId)
+          .reduce((sum, flow) => sum + (flow.direction === FundDirection.OUT ? Number(flow.amount) : -Number(flow.amount)), 0);
+        const balanceAfterRollback = round2(Number(lockedAccount.balance) + rollbackDelta);
+        if (round2(balanceAfterRollback - paidAmount) < 0) throw new Error('实付金额超过锁定后的账户可用余额');
       }
 
       await tx.purchaseOrderItem.deleteMany({ where: { orderId: existing.id } });
@@ -671,20 +684,23 @@ export async function PATCH(
       const existingAllocations = await tx.paymentAllocation.count({ where: { purchaseOrderId: existing.id } });
       if (existingAllocations > 0) throw new Error('该单已有按单付款核销，请先作废相关付款单后再作废进货单');
 
-      await tx.$queryRaw`SELECT id FROM suppliers WHERE id = ${existing.supplierId} FOR UPDATE`;
-      const prodIds = Array.from(new Set(existing.items.map((i) => i.productId))).sort();
+      await lockSuppliers(tx, [existing.supplierId]);
+      const prodIds = sortedUniqueIds(existing.items.map((i) => i.productId));
+      await lockProducts(tx, prodIds);
       const productStates = new Map<string, boolean>();
       for (const pid of prodIds) {
         const rows = await tx.$queryRaw<Array<{ id: string; has_multi_spec: boolean }>>`
-          SELECT id, has_multi_spec FROM products WHERE id = ${pid} FOR UPDATE
+          SELECT id, has_multi_spec FROM products WHERE id = ${pid}
         `;
         if (rows[0]) productStates.set(pid, rows[0].has_multi_spec);
       }
+      const voidVariantIds = sortedUniqueIds(existing.items.map((item) => item.variantId));
+      await lockProductVariants(tx, voidVariantIds);
       const variantMap = new Map<string, { productId: string; stockQty: number; purchasePrice: number; initialCost: number }>();
-      for (const variantId of [...new Set(existing.items.map((item) => item.variantId).filter((v): v is string => Boolean(v)))].sort()) {
+      for (const variantId of voidVariantIds) {
         const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; stock_qty: number; purchase_price: number; initial_cost: number }>>`
           SELECT id, product_id, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost
-          FROM product_variants WHERE id = ${variantId} FOR UPDATE
+          FROM product_variants WHERE id = ${variantId}
         `;
         if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
       }
@@ -763,9 +779,8 @@ export async function PATCH(
       const flows = await tx.fundFlow.findMany({
         where: { purchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } },
       });
-      for (const accountId of [...new Set(flows.map((flow) => flow.accountId))].sort()) {
-        await tx.$queryRaw`SELECT id FROM fund_accounts WHERE id = ${accountId} FOR UPDATE`;
-      }
+      // 统一锁序最后一步：fund_accounts（去重、按 id 升序）
+      await lockFundAccounts(tx, flows.map((flow) => flow.accountId));
       for (const fl of flows) {
         await tx.fundAccount.update({
           where: { id: fl.accountId },

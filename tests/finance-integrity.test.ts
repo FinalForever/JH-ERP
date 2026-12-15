@@ -29,7 +29,9 @@ test('付款拆分金额应等于实际付款金额', () => {
 test('purchase creation and edit reject payments beyond locked account balances', () => {
   assert.match(purchaseCreateRoute, /SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = \$\{accountId\} FOR UPDATE/);
   assert.match(purchaseCreateRoute, /round2\(Number\(accounts\[0\]\.balance\) - paidAmount\) < 0/);
-  assert.match(purchaseEditRoute, /round2\(Number\(accounts\[0\]\.balance\) - paidAmount\) < 0/);
+  // v2.1.81：改单把旧流水账户 + 新账户合并后按 id 升序一次锁齐，再用回滚后的余额校验实付
+  assert.match(purchaseEditRoute, /const lockedAccountIds = await lockFundAccounts\(tx, \[\.\.\.oldFlows\.map\(\(flow\) => flow\.accountId\), accountId\]\)/);
+  assert.match(purchaseEditRoute, /round2\(balanceAfterRollback - paidAmount\) < 0/);
 });
 
 test('voiding an inbound finance flow cannot create a negative account balance', () => {

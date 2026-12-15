@@ -14,7 +14,8 @@ const quickPriceRoute = readFileSync('src/app/api/products/quick-price/route.ts'
 
 test('改单在同一行锁事务内重建旧/新客户及商品规格的有效历史价', () => {
   assert.match(editRoute, /await tx\.\$queryRaw`SELECT id FROM sales_orders WHERE id = \$\{id\} FOR UPDATE`/);
-  assert.match(editRoute, /await tx\.\$queryRaw`SELECT id FROM customers WHERE id = \$\{cid\} FOR UPDATE`/);
+  // v2.1.81：客户行锁改为统一 helper（去重 + id 升序），仍在同一事务内先锁
+  assert.match(editRoute, /await lockCustomers\(tx, \[oldOrder\.customerId, newCustomerId\]\)/);
   assert.match(editRoute, /const affectedItems = \[\.\.\.oldOrder\.items, \.\.\.resolvedItems\]/);
   assert.match(editRoute, /\[\.\.\.new Set\(\[oldOrder\.customerId, newCustomerId\]\)\]\.sort\(\)/);
   assert.match(editRoute, /await recomputeCustomerSalePrices\(tx, cid, affectedItems\)/);

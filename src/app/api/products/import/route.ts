@@ -14,6 +14,7 @@ import { normalizeBarcode } from '@/lib/barcode-normalize';
 import { assertBarcodeValuesReadable, BarcodeDataIntegrityError } from '@/lib/barcode-guard';
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
+import { lockProductVariants, lockProducts } from '@/lib/row-locks';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -744,12 +745,29 @@ export async function POST(req: NextRequest) {
     }
 
     const toUpdateList = Array.from(toUpdateSingleMap.entries()).map(([id, data]) => ({ id, data }));
+
+    // v2.1.81：统一锁序——products（去重、按 id 升序）→ product_variants（去重、按 id 升序）一次锁齐。
+    // 旧代码在更新循环里按 Excel 行序逐条 `FOR UPDATE`，两份行序不同的表格并发导入时会互相等待成死锁。
+    const multiExistingIds = new Map<string, string>();
+    for (const [groupKey, rows] of multiSpecGroups.entries()) {
+      const exactExistingIdentity = rows
+        .map((row) => byIdentity.get(productIdentityKey({ name: row.name, spec: row.specName, skuCode: row.skuCode, brand: row.brand })))
+        .find((found): found is string => Boolean(found && found !== 'PENDING'));
+      const existingProdId = byMultiParent.get(groupKey) || exactExistingIdentity;
+      if (existingProdId) multiExistingIds.set(groupKey, existingProdId);
+    }
+    const lockedProductIds = await lockProducts(tx, [...toUpdateList.map((item) => item.id), ...multiExistingIds.values()]);
+    if (lockedProductIds.length > 0) {
+      const existingVariants = await tx.productVariant.findMany({ where: { productId: { in: lockedProductIds } }, select: { id: true } });
+      await lockProductVariants(tx, existingVariants.map((variant) => variant.id));
+    }
+
     let updatedCount = 0;
     for (let i = 0; i < toUpdateList.length; i += 100) {
       const chunk = toUpdateList.slice(i, i + 100);
       const stockLogs: Prisma.InventoryLogCreateManyInput[] = [];
       for (const item of chunk) {
-        await tx.$queryRaw`SELECT id FROM products WHERE id = ${item.id} FOR UPDATE`;
+        // 行锁已在统一锁序里取齐（见上面的 lockProducts），这里只读更新前的值
         const before = await tx.product.findUnique({ where: { id: item.id }, select: { name: true, stockQty: true, costPrice: true, purchasePrice: true } });
         if (!before) continue;
         const after = await tx.product.update({ where: { id: item.id }, data: item.data, select: { name: true, stockQty: true } });
@@ -814,7 +832,6 @@ export async function POST(req: NextRequest) {
       if (existingProdId) {
         if (duplicateMode === 'update') {
           {
-            await tx.$queryRaw`SELECT id FROM products WHERE id = ${existingProdId} FOR UPDATE`;
             await tx.product.update({
               where: { id: existingProdId },
               data: {

@@ -29,6 +29,7 @@ test('purchase edits and voids validate the inventory-log tail and restore the p
 });
 
 test('product import serializes stock overwrite with business inventory writes', () => {
-  assert.match(productImportApi, /SELECT id FROM products WHERE id = \$\{item\.id\} FOR UPDATE/);
-  assert.match(productImportApi, /SELECT id FROM products WHERE id = \$\{existingProdId\} FOR UPDATE/);
+  // v2.1.81：改为一次按 id 升序批量锁 products，再批量锁 product_variants（不再逐行 FOR UPDATE）
+  assert.match(productImportApi, /const lockedProductIds = await lockProducts\(tx, \[\.\.\.toUpdateList\.map\(\(item\) => item\.id\), \.\.\.multiExistingIds\.values\(\)\]\)/);
+  assert.match(productImportApi, /await lockProductVariants\(tx, existingVariants\.map\(\(variant\) => variant\.id\)\)/);
 });

@@ -25,6 +25,10 @@ test('PATCH 在备注或附件更新分支之前按流水类型执行授权', ()
 });
 test('客户收款核销只接受SALE销售单，拒绝退货单', () => assert.match(allocation, /order\.orderType !== 'SALE'/));
 test('新建与修改退货退款锁定账户并阻止负余额', () => {
- assert.match(salesCreate, /d\.orderType === 'RETURN' && round2\(Number\(accounts\[0\]\.balance\) - receivedAmount\) < 0/);
- assert.match(salesEdit, /oldOrder\.orderType === 'RETURN' && round2\(Number\(accounts\[0\]\.balance\) - receivedAmount\) < 0/);
+ assert.match(salesCreate, /await lockFundAccounts\(tx, \[accountId\]\)/);
+ assert.match(salesCreate, /d\.orderType === 'RETURN' && round2\(Number\(lockedAccount\.balance\) - receivedAmount\) < 0/);
+ // v2.1.81：改单把旧流水账户与新账户合并锁齐，再按「旧流水回滚 + 新流水」净变动校验最终余额
+ assert.match(salesEdit, /const lockedAccountIds = await lockFundAccounts\(tx, \[\.\.\.oldFlows\.map\(\(flow\) => flow\.accountId\), newAccountId\]\)/);
+ assert.match(salesEdit, /findInsufficientFundAccount\(balancesAfterLock, accountDeltas\)/);
+ assert.match(salesEdit, /退款金额超过账户可用余额/);
 });

@@ -1,6 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { uploadFilesToServer } from '@/lib/upload-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
@@ -242,8 +243,12 @@ export function FinanceOrderManager({
       if (submittedFilters.dateTo) sp.set('dateTo', submittedFilters.dateTo);
       if (submittedFilters.q) sp.set('q', submittedFilters.q);
 
-      const res = await fetch(`/api/finance/orders?${sp}`);
-      const d = await res.json();
+      const res = await fetchJson<{ items?: FinanceOrderDetail[]; total?: number; totalPages?: number; summary?: { totalAmount: number; totalDiscount: number; totalPrepay: number } }>(`/api/finance/orders?${sp}`, undefined, '加载收付款单据失败');
+      if (!res.ok) {
+        appAlert(res.error);
+        return;
+      }
+      const d = res.data;
       setItems(d.items || []);
       setTotal(d.total || 0);
       setTotalPages(d.totalPages || 1);
@@ -264,9 +269,12 @@ export function FinanceOrderManager({
     const endpoint = isReceipt
       ? `/api/customers?pageSize=100&includeDisabled=1&q=${encodeURIComponent(search)}`
       : `/api/suppliers?pageSize=100&q=${encodeURIComponent(search)}`;
-    const res = await fetch(endpoint);
-    const d = await res.json();
-    setParties(d.items || []);
+    const res = await fetchJson<{ items?: PartyItem[] }>(endpoint, undefined, isReceipt ? '加载客户列表失败' : '加载供应商列表失败');
+    if (!res.ok) {
+      appAlert(res.error);
+      return;
+    }
+    setParties(res.data.items || []);
   }, [isReceipt]);
 
   useEffect(() => {
@@ -418,9 +426,12 @@ export function FinanceOrderManager({
       if (rmk.trim()) sp.set('remark', rmk.trim());
       if (editingId) sp.set('excludeFlowId', editingId);
 
-      const res = await fetch(`/api/finance/unpaid-orders?${sp}`);
-      const d = await res.json();
-      setUnpaidDocs(d.items || []);
+      const res = await fetchJson<{ items?: UnpaidDocItem[] }>(`/api/finance/unpaid-orders?${sp}`, undefined, '加载待核销单据失败');
+      if (!res.ok) {
+        appAlert(res.error);
+        return;
+      }
+      setUnpaidDocs(res.data.items || []);
     } finally {
       setPickerLoading(false);
     }

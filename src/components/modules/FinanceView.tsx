@@ -1,6 +1,7 @@
 'use client';
 
 import { appAlert } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useState } from 'react';
 import {
   Plus,
@@ -120,10 +121,13 @@ export function FinanceView({
   const [totalBalance, setTotalBalance] = useState(0);
 
   const loadAccounts = useCallback(async () => {
-    const res = await fetch('/api/finance/accounts');
-    const d = await res.json();
-    setAccounts(d.items || []);
-    setTotalBalance(Number(d.totalBalance || 0));
+    const res = await fetchJson<{ items?: AccountItem[]; totalBalance?: number }>('/api/finance/accounts', undefined, '加载资金账户失败');
+    if (!res.ok) {
+      appAlert(res.error);
+      return;
+    }
+    setAccounts(res.data.items || []);
+    setTotalBalance(Number(res.data.totalBalance || 0));
   }, []);
 
   useEffect(() => {
@@ -178,11 +182,14 @@ export function FinanceView({
   const [transferRemark, setTransferRemark] = useState('');
 
   const loadTransfers = useCallback(async () => {
-    const res = await fetch(`/api/finance/transfers?page=${transferPage}&pageSize=20`);
-    const d = await res.json();
-    setTransfers(d.items || []);
-    setTransferTotal(d.total || 0);
-    setTransferTotalPages(d.totalPages || 1);
+    const res = await fetchJson<{ items?: TransferItem[]; total?: number; totalPages?: number }>(`/api/finance/transfers?page=${transferPage}&pageSize=20`, undefined, '加载转账记录失败');
+    if (!res.ok) {
+      appAlert(res.error);
+      return;
+    }
+    setTransfers(res.data.items || []);
+    setTransferTotal(res.data.total || 0);
+    setTransferTotalPages(res.data.totalPages || 1);
   }, [transferPage]);
 
   useEffect(() => {
@@ -274,8 +281,12 @@ export function FinanceView({
     if (submittedFlowFilters.dateTo) sp.set('dateTo', submittedFlowFilters.dateTo);
     if (submittedFlowFilters.q.trim()) sp.set('q', submittedFlowFilters.q.trim());
 
-    const res = await fetch(`/api/finance?${sp}`);
-    const d = await res.json();
+    const res = await fetchJson<{ items?: FlowItem[]; total?: number; totalPages?: number; summary?: { totalIn: number; totalOut: number; netAmount: number } }>(`/api/finance?${sp}`, undefined, '加载资金流水失败');
+    if (!res.ok) {
+      appAlert(res.error);
+      return;
+    }
+    const d = res.data;
     setFlows(d.items || []);
     setFlowTotal(d.total || 0);
     setFlowTotalPages(d.totalPages || 1);
