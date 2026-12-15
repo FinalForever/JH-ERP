@@ -28,6 +28,8 @@ import { AllocationRetryError, isRetryableAllocationError, withAllocationRetry }
 
 const productDetail = readFileSync('src/app/api/products/[id]/route.ts', 'utf8');
 const salesCreate = readFileSync('src/app/api/sales/route.ts', 'utf8');
+const salesUpdate = readFileSync('src/app/api/sales/[id]/route.ts', 'utf8');
+const productAutoCreate = readFileSync('src/lib/sales-product-autocreate.ts', 'utf8');
 const purchaseReturn = readFileSync('src/app/api/purchases/returns/route.ts', 'utf8');
 const recalcDebt = readFileSync('src/app/api/customers/recalc-debt/route.ts', 'utf8');
 const dashboardView = readFileSync('src/components/modules/DashboardView.tsx', 'utf8');
@@ -74,19 +76,34 @@ test('商品改档 PATCH：身份咨询锁在 products FOR UPDATE 之前，且�
   );
 });
 
-test('销售开单：需要自动建品时，身份咨询锁在锁 customers 之前取到，循环里不再重复取锁', () => {
-  const advisory = indexOfOrFail(salesCreate, 'if (autoCreate && d.items.some((row) => !row.productId)) {', '自动建品前置咨询锁');
-  const advisoryCall = indexOfOrFail(salesCreate, 'pg_advisory_xact_lock(hashtext(${identityLockName}))', '身份咨询锁语句');
-  const customerLock = indexOfOrFail(salesCreate, 'FROM customers WHERE id = ${d.customerId} FOR UPDATE', '客户行锁');
-  const autoCreateBranch = indexOfOrFail(salesCreate, 'if (!autoCreate) {', '自动建品分支');
-
-  assert.ok(advisory < advisoryCall && advisoryCall < customerLock, '咨询锁必须在锁客户之前发出');
-  assert.ok(autoCreateBranch > customerLock, '自动建品分支仍在锁客户之后（行为不变，只是不再在那里取锁）');
+test('销售开单/改单：需要自动建品时，身份咨询锁在锁主单据/customers 之前取到，SQL 只在共享 helper 里发一次', () => {
+  // v2.1.88：开单与改单共用 `src/lib/sales-product-autocreate.ts`，咨询锁语句随之下移到那儿；
+  // 两个路由只剩「有 !productId 的行 → 取锁」这一句，顺序不变量照旧钉住。
+  const putStart = indexOfOrFail(salesUpdate, 'export async function PUT', 'PUT 函数');
+  const cases: Array<[string, string, string]> = [
+    ['开单', salesCreate, 'FROM customers WHERE id = ${d.customerId} FOR UPDATE'],
+    // 改单文件里 PATCH（作废）也有同一句子句，必须从 PUT 函数体内找
+    ['改单', salesUpdate.slice(putStart), 'SELECT id FROM sales_orders WHERE id = ${id} FOR UPDATE'],
+  ];
+  for (const [label, source, rowLockNeedle] of cases) {
+    const guard = indexOfOrFail(source, 'if (hasNewProductRows(d.items)) await acquireProductIdentityLock(tx);', `${label}的自动建品前置咨询锁`);
+    const rowLock = indexOfOrFail(source, rowLockNeedle, `${label}的第一把行锁`);
+    assert.ok(guard < rowLock, `${label}：咨询锁必须在任何行锁之前发出`);
+    assert.equal(
+      source.includes('pg_advisory_xact_lock'),
+      false,
+      `${label}：咨询锁 SQL 只在共享 helper 里发一次，路由里不得再写一份（否则又会出现两套顺序）`,
+    );
+  }
+  for (const [label, source] of [['开单', salesCreate], ['改单', salesUpdate]] as Array<[string, string]>) {
+    assert.match(source, /import \{[^}]*acquireProductIdentityLock[^}]*\} from '@\/lib\/sales-product-autocreate'/, `${label}：必须走共享 helper`);
+  }
   assert.equal(
-    salesCreate.split('pg_advisory_xact_lock').length - 1,
+    productAutoCreate.split('pg_advisory_xact_lock').length - 1,
     1,
-    '开单事务里只取一次身份咨询锁：循环内重复取锁会让人抄回「先锁客户再取咨询锁」',
+    '共享 helper 里只有一处咨询锁语句（事务级、随事务结束释放）',
   );
+  assert.match(productAutoCreate, /export const PRODUCT_IDENTITY_LOCK_NAME = 'jh-erp:product-identity-unique'/, '锁名只定义一次');
 });
 
 /** 递归收集 src 下的 ts/tsx 源码，用于全库咨询锁巡检 */

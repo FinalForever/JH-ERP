@@ -4,12 +4,16 @@ import test from 'node:test';
 
 const sales = readFileSync('src/app/api/sales/route.ts', 'utf8');
 const purchases = readFileSync('src/app/api/purchases/route.ts', 'utf8');
+const partyGuards = readFileSync('src/lib/party-document-guards.ts', 'utf8');
 const users = readFileSync('src/app/api/users/route.ts', 'utf8');
 const roleManager = readFileSync('src/components/modules/RolePermissionsManager.tsx', 'utf8');
 
 test('v2.0.8 inactive master data: 新销售单拒绝停用客户/商品/规格，历史退货分支维持兼容', () => {
   assert.match(sales, /SELECT id, name, is_default_walk_in, is_active, is_enabled FROM customers/);
-  assert.match(sales, /d\.orderType !== 'RETURN' && !lockedCustomers\[0\]\.is_active/);
+  // v2.1.88：客户 is_active / is_enabled 拆分后判定抽到 src/lib/party-document-guards.ts，路由只调用共享函数
+  assert.match(sales, /salesCreateCustomerBlockReason\(d\.orderType, \{/);
+  assert.match(partyGuards, /if \(!customer\.isActive\) return '所选客户已删除，不能新建单据；请先恢复客户档案';/);
+  assert.match(partyGuards, /if \(orderType !== 'RETURN' && customer\.isEnabled === false\) return '所选客户已停用，不能新建销售单';/);
   assert.match(sales, /d\.orderType !== 'RETURN' && !prod\.isActive/);
   assert.match(sales, /isDisabled: true/);
   assert.match(sales, /d\.orderType !== 'RETURN' && variant\.isDisabled/);

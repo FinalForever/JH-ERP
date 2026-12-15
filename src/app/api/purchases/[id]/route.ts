@@ -17,6 +17,7 @@ import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
 import { lockFundAccounts, lockProductVariants, lockProducts, lockSuppliers, sortedUniqueIds } from '@/lib/row-locks';
+import { purchaseSupplierSwitchBlockReason } from '@/lib/party-document-guards';
 import { hasActivePurchaseReturnOffset, PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE } from '@/lib/purchase-return-offset';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
@@ -325,6 +326,13 @@ export async function PUT(
       await lockSuppliers(tx, [existing.supplierId, d.supplierId]);
       const newSup = await tx.supplier.findUnique({ where: { id: d.supplierId } });
       if (!newSup) throw new Error('所选供应商不存在');
+      // v2.1.88：已软删除（is_active = false）的供应商不能再成为任何单据的往来方——
+      // 旧代码只校验存在性，改单可以把进货单换到一个已删除的供应商名下，应付又挂回一份已失效的档案。
+      // 供应商不变时不拦（历史单据仍可编辑）。
+      if (d.supplierId !== existing.supplierId) {
+        const supplierSwitchBlockReason = purchaseSupplierSwitchBlockReason({ isActive: newSup.isActive });
+        if (supplierSwitchBlockReason) throw new Error(supplierSwitchBlockReason);
+      }
 
       const allProdIds = sortedUniqueIds([
         ...existing.items.map((i) => i.productId),

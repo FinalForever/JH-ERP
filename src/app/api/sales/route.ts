@@ -22,14 +22,13 @@ import { serializeForRole } from '@/lib/security';
 import { applyRoundingRule, parsePagination, round2 } from '@/lib/money';
 import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { generateDocNo } from '@/lib/sequence';
-import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
-import { productIdentityKey } from '@/lib/product-identity';
+import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
+import { salesCreateCustomerBlockReason } from '@/lib/party-document-guards';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
 import { lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
-import { findProductIdsByExactName } from '@/lib/search-cache';
 import {
   buildSalesOrderMatchCriteria,
   fetchRowsInIdOrder,
@@ -559,19 +558,23 @@ export async function POST(req: NextRequest) {
       // v2.1.84：全局咨询锁先于任何行锁。明细里有需要自动建档的商品时，本事务后面会取
       // `jh-erp:product-identity-unique`；若等到锁完 customers 行（下一句）再到循环里才取，
       // 就与「商品建档 / 商品导入 / 商品改档」的「咨询锁 → 行锁」顺序相反，并发时 AB/BA 死锁。
-      if (autoCreate && d.items.some((row) => !row.productId)) {
-        const identityLockName = 'jh-erp:product-identity-unique';
-        await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
-      }
+      // v2.1.88：判断只看请求里有没有无 productId 的行（与改单同一口径），不看 settings——
+      // settings 虽然读在行锁之前，但把「要不要取锁」绑在它上面，会让关闭自动建档时并发建档
+      // 仍然与开单交错（同一份商品查重结果就被两个事务各自用了一次）。
+      if (hasNewProductRows(d.items)) await acquireProductIdentityLock(tx);
 
       // 锁定客户行防并发欠款覆盖
       const lockedCustomers = await tx.$queryRaw<Array<{ id: string; name: string; is_default_walk_in: boolean; is_active: boolean; is_enabled: boolean }>>`
         SELECT id, name, is_default_walk_in, is_active, is_enabled FROM customers WHERE id = ${d.customerId} FOR UPDATE
       `;
       if (lockedCustomers.length === 0) throw new Error('所选客户不存在');
-      if (d.orderType !== 'RETURN' && !lockedCustomers[0].is_active) throw new Error('所选客户已删除，不能新建销售单');
-      // v2.1.23：已停用客户不能新开销售单 / 报价单（退货仍允许，便于处理历史单据）
-      if (d.orderType !== 'RETURN' && lockedCustomers[0].is_enabled === false) throw new Error('所选客户已停用，不能新建销售单');
+      // v2.1.88：已软删除的客户**任何单据类型**都不能再写（退货单也一样，否则应收冲减挂在一个
+      // 已删除的档案上）；停用客户保留 v2.1.23 的退货豁免（便于处理历史单据）。
+      const customerBlockReason = salesCreateCustomerBlockReason(d.orderType, {
+        isActive: lockedCustomers[0].is_active,
+        isEnabled: lockedCustomers[0].is_enabled,
+      });
+      if (customerBlockReason) throw new Error(customerBlockReason);
       const customer = decryptResultDeep(lockedCustomers)[0];
 
       // 确定商品列表（若开启自动新增商品，自动入库）
@@ -594,64 +597,32 @@ export async function POST(req: NextRequest) {
         grossProfit: number;
         remark: string | null;
       }> = [];
-      const autoCreatedProducts = new Map<string, { id: string; unitCost: number; primaryUnit: string }>();
+      // v2.1.88：先把「没有 productId 的行」一次性解析成商品 ID（查重、多规格冲突、同单去重、建档），
+      // 与 `PUT /api/sales/[id]` 调同一个函数，口径只写在 `src/lib/sales-product-autocreate.ts`。
+      const productResolution = await resolveSalesOrderProductIds(tx, {
+        schema: auth.user.tenantSchema,
+        items: d.items,
+        autoCreate,
+      });
 
       for (let idx = 0; idx < d.items.length; idx++) {
         const row = d.items[idx];
+        const autoProduct = productResolution.autoProducts[idx];
         let productId = row.productId || '';
         let unitCost = 0;
         let variantSpec: string | null = null;
         let unitProduct: { primaryUnit: string; multiUnits: unknown; barcode?: string | null; purchasePrice?: unknown; retailPrice?: unknown; wholesalePrice?: unknown } | null = null;
         let unitVariant: { barcode?: string | null; purchasePrice?: unknown; retailPrice?: unknown; wholesalePrice?: unknown; subPrices?: unknown } | null = null;
 
-        if (!productId) {
-          if (row.variantId) throw new Error(`第 ${idx + 1} 行新商品不能指定已有规格 ID`);
-          if (!autoCreate) {
-            throw new Error(`第 ${idx + 1} 行商品“${row.productName}”未在商品库中，且未开启“自动新增商品”`);
-          }
-          const identityKey = productIdentityKey({ name: row.productName, spec: row.spec, skuCode: row.skuCode, brand: null });
-          const alreadyCreated = autoCreatedProducts.get(identityKey);
-          if (alreadyCreated) {
-            productId = alreadyCreated.id;
-            unitCost = alreadyCreated.unitCost;
-            unitProduct = { primaryUnit: alreadyCreated.primaryUnit, multiUnits: null };
-          } else {
-            // v2.1.84：`jh-erp:product-identity-unique` 已在本事务开头（锁 customers 之前）取到，
-            // 这里不再重复取锁——重复取同一把事务级咨询锁虽然可重入，但会把顺序重新写在循环里，
-            // 将来有人抄这段代码就会抄回「先锁客户再取咨询锁」。
-            const sameNameProducts = await tx.product.findMany({
-              where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema, row.productName, tx) } },
-              select: { id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, costPrice: true, purchasePrice: true, primaryUnit: true, multiUnits: true, barcode: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, specName: true, skuCode: true } } },
-            });
-            const singleMatch = sameNameProducts.find((product) => !product.hasMultiSpec && productIdentityKey({ name: product.name, spec: product.spec, skuCode: product.skuCode, brand: product.brand }) === identityKey);
-            if (singleMatch) {
-              productId = singleMatch.id;
-              unitCost = Number(singleMatch.costPrice || singleMatch.purchasePrice || 0);
-              unitProduct = singleMatch;
-            } else {
-              const variantMatch = sameNameProducts.some((product) => product.hasMultiSpec && product.variants.some((variant) =>
-                productIdentityKey({ name: product.name, spec: variant.specName, skuCode: variant.skuCode ?? product.skuCode, brand: product.brand }) === identityKey
-              ));
-              if (variantMatch) throw new Error(`第 ${idx + 1} 行商品“${row.productName}”已存在于多规格商品档案，请先选择商品并指定具体规格/型号`);
-              const newProd = await tx.product.create({
-                data: {
-                  name: row.productName,
-                  pinyin: toPinyinInitials(row.productName),
-                  spec: row.spec || null,
-                  skuCode: row.skuCode || null,
-                  barcode: row.barcode || null,
-                  primaryUnit: row.unit || '件',
-                  wholesalePrice: row.unitPrice,
-                  retailPrice: row.unitPrice,
-                  stockQty: 0,
-                },
-              });
-              productId = newProd.id;
-              unitCost = 0;
-              unitProduct = newProd;
-              autoCreatedProducts.set(identityKey, { id: newProd.id, unitCost, primaryUnit: row.unit || '件' });
-            }
-          }
+        if (autoProduct) {
+          // v2.1.88：新商品的 variantId 守卫 / 同名同规格复用 / 多规格冲突拦截 / 同单去重 / 建档
+          // 统一由 `resolveSalesOrderProductIds` 处理（与 `PUT /api/sales/[id]` 同一口径）。
+          // `jh-erp:product-identity-unique` 已在本事务开头（锁 customers 之前）取到，这里不再重复取锁
+          // ——重复取同一把事务级咨询锁虽然可重入，但会把顺序重新写在循环里，将来有人抄这段代码就会抄回
+          // 「先锁客户再取咨询锁」。
+          productId = autoProduct.productId;
+          unitCost = autoProduct.unitCost;
+          unitProduct = autoProduct.product;
         } else {
           const prod = await tx.product.findUnique({ where: { id: productId } });
           if (!prod) throw new Error(`第 ${idx + 1} 行商品不存在`);
@@ -671,11 +642,9 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        if (unitProduct) {
-          assertConfiguredOrderUnit(unitProduct, unitVariant, row.unit, row.unitRate, settings?.enableMultiUnit ?? true);
-        } else if (Number(row.unitRate) !== 1) {
-          throw new Error(`第 ${idx + 1} 行新商品只能使用 1:1 单位换算`);
-        }
+        // 新商品只允许 1:1 单位换算的检查已在 `resolveSalesOrderProductIds` 里做到（与改单一致），
+        // 走到这里 `unitProduct` 一定有值。
+        assertConfiguredOrderUnit(unitProduct, unitVariant, row.unit, row.unitRate, settings?.enableMultiUnit ?? true);
         const lineTotals = calculateOrderLineTotals({ qty: row.qty, unitRate: row.unitRate, unitPrice: row.unitPrice, discountPercent: row.discountPercent });
         const amount = lineTotals.amount;
         const costAmount = round2(lineTotals.baseQty * unitCost);

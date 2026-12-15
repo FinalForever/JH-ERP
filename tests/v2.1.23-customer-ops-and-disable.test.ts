@@ -88,8 +88,12 @@ test('开单 cannot pick disabled customers: web editor + mobile pickers use the
   }
   const sales = read('src/app/api/sales/route.ts');
   assert.match(sales, /SELECT id, name, is_default_walk_in, is_active, is_enabled FROM customers/);
-  assert.match(sales, /lockedCustomers\[0\]\.is_enabled === false\) throw new Error\('所选客户已停用，不能新建销售单'\)/);
-  assert.match(read('src/app/api/sales/[id]/route.ts'), /newCustomerId !== oldOrder\.customerId && \(newCust\.isEnabled === false/);
+  // v2.1.88：停用/删除客户闸门抽到 src/lib/party-document-guards.ts（口径不变：停用客户不能新开销售单）
+  const partyGuards = read('src/lib/party-document-guards.ts');
+  assert.match(partyGuards, /if \(orderType !== 'RETURN' && customer\.isEnabled === false\) return '所选客户已停用，不能新建销售单';/);
+  assert.match(sales, /salesCreateCustomerBlockReason\(d\.orderType, \{/);
+  assert.match(read('src/app/api/sales/[id]/route.ts'), /salesCustomerSwitchBlockReason\(oldOrder\.orderType, \{/);
+  assert.match(partyGuards, /if \(orderType !== 'RETURN' && customer\.isEnabled === false\) return '所选客户已停用，不能改为该客户';/);
   // 历史 / 对账 / 收款 / 筛选仍能看到已停用客户
   for (const f of ['src/components/modules/ReconciliationView.tsx', 'src/components/modules/FinanceOrderManager.tsx', 'src/components/modules/SalesOrderListView.tsx', 'src/components/QuickPriceModal.tsx']) {
     assert.match(read(f), /includeDisabled=1/, f);

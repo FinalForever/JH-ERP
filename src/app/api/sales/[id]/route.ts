@@ -13,7 +13,8 @@ import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
-import { toPinyinInitials } from '@/lib/pinyin';
+import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
+import { salesCustomerSwitchBlockReason } from '@/lib/party-document-guards';
 import { requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -343,6 +344,11 @@ export async function PUT(
 
   try {
     const txResult = await prisma.$transaction(async (tx) => {
+      // v2.1.88：改单也会自动新建商品（明细里有 !productId 的行）。商品身份咨询锁必须在任何行锁之前取：
+      // 旧代码把这个分支写在主单据行锁之后，于是「改单自动建品」是「行锁 → 咨询锁」，与商品建档/
+      // 导入/开单的「咨询锁 → 行锁」方向相反，同一商品一边改单一边被引用时 AB/BA 死锁。
+      // 判断只看请求本身，不看 settings——settings 要读到它得先把 sales_orders 行锁取掉，等到那时再取锁已经晚了。
+      if (hasNewProductRows(d.items)) await acquireProductIdentityLock(tx);
       await tx.$queryRaw`SELECT id FROM sales_orders WHERE id = ${id} FOR UPDATE`;
       const oldOrder = await tx.salesOrder.findUnique({
         where: { id },
@@ -388,45 +394,37 @@ export async function PUT(
       if (newItemsRaw.length === 0) throw new Error('请至少保留一行商品明细');
       const autoCreate = settings?.autoCreateProduct ?? true;
 
-      // 改单时若录入了新商品（无 productId），按单据设置自动新建入商品库
-      for (let i = 0; i < newItemsRaw.length; i++) {
-        const row = newItemsRaw[i];
-        if (!row.productId) {
-          if (Number(row.unitRate ?? 1) !== 1) throw new Error(`第 ${i + 1} 行新商品只能使用 1:1 单位换算`);
-          if (!autoCreate) {
-            throw new Error(`第 ${i + 1} 行商品“${row.productName}”未在商品库中，且未开启“自动新增商品”`);
-          }
-          const createdProd = await tx.product.create({
-            data: {
-              name: String(row.productName || '').trim(),
-              pinyin: toPinyinInitials(String(row.productName || '').trim()),
-              spec: row.spec || null,
-              skuCode: row.skuCode || null,
-              barcode: row.barcode || null,
-              primaryUnit: row.unit || '件',
-              wholesalePrice: Number(row.unitPrice) || 0,
-              retailPrice: Number(row.unitPrice) || 0,
-              stockQty: 0,
-            },
-          });
-          row.productId = createdProd.id;
-        }
-      }
-
-      const normalizedItems = newItemsRaw.map((row, idx) => {
-        if (!row.productId) throw new Error(`第 ${idx + 1} 行商品缺少商品 ID`);
-        return { ...row, productId: row.productId };
-      });
-
       // 按 ID 排序加行级锁，避免死锁
       await lockCustomers(tx, [oldOrder.customerId, newCustomerId]);
 
       const newCust = await tx.customer.findUnique({ where: { id: newCustomerId } });
       if (!newCust) throw new Error('目标客户不存在');
-      // v2.1.23：改单时不能把客户换成已停用客户（客户不变时允许继续编辑历史单据）
-      if (newCustomerId !== oldOrder.customerId && (newCust.isEnabled === false || newCust.isActive === false) && oldOrder.orderType !== 'RETURN') {
-        throw new Error('所选客户已停用，不能改为该客户');
+      // v2.1.88：改单切客户时分两件事——已软删除的客户**任何单据类型**都不能改成（含退货单）；
+      // 已停用客户保留 v2.1.23 的历史口径：只有原单本身是退货单才允许换到停用客户。
+      // 客户不变时不拦，历史单据仍可继续编辑。
+      if (newCustomerId !== oldOrder.customerId) {
+        const customerSwitchBlockReason = salesCustomerSwitchBlockReason(oldOrder.orderType, {
+          isActive: newCust.isActive,
+          isEnabled: newCust.isEnabled,
+        });
+        if (customerSwitchBlockReason) throw new Error(customerSwitchBlockReason);
       }
+
+      // v2.1.88：改单时录入的新商品（无 productId）走与开单同一套保护——variantId 守卫、同名同规格复用、
+      // 多规格冲突拦截、同单去重、自动建档（`src/lib/sales-product-autocreate.ts`）。
+      // 旧代码在这里直接 `tx.product.create`，同一张单里同一个新商品写两行就建两个档案，
+      // 撞库同名同规格也会凭空多一份重复商品。位置与开单一致：锁完客户、再建/复用商品、最后锁商品。
+      const productResolution = await resolveSalesOrderProductIds(tx, {
+        schema: auth.user.tenantSchema,
+        items: newItemsRaw,
+        autoCreate,
+      });
+
+      const normalizedItems = newItemsRaw.map((row, idx) => {
+        const productId = productResolution.productIds[idx] || row.productId;
+        if (!productId) throw new Error(`第 ${idx + 1} 行商品缺少商品 ID`);
+        return { ...row, productId };
+      });
 
       const allProdIds = sortedUniqueIds([
         ...oldOrder.items.map((i) => i.productId),
