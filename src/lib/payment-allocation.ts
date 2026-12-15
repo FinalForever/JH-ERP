@@ -91,6 +91,56 @@ export function assertSettlementWithinBalance(
 }
 
 /**
+ * 把一张资金单据的旧账户拆分「回滚」进调用方锁定好的余额表（改单与作废共用）。
+ *
+ *  - `IN`（收款/其他收入）回滚：余额要先够退，退不够直接拒绝（message 与调用方一致）；
+ *  - `OUT`（付款/其他支出）回滚：旧付款金额**加回**余额。
+ *
+ * 之后判定新付款是否超余额时，一律只看这张表里的现值：回滚已经加过一次，
+ * 绝不能再叠加旧拆分明细。v2.1.82 的 `PUT /api/finance/orders/[id]` 就是在这里叠了两次：
+ * 余额 100 + 原付款 80（真实可用 180）改大到 250 被误放行，落库后账户余额成 -70。
+ */
+export function applyRolledBackSplits(
+  balances: Map<string, number>,
+  splits: ReadonlyArray<{ accountId: string; amount: number }>,
+  direction: 'IN' | 'OUT',
+): void {
+  // 先在一份副本上算完再一次性写回：IN 退不起时抛错，余额表必须原样不动
+  // （调用方随后会因异常整笔回滚，但内存里的锁定余额也不该留下半笔）。
+  const working = new Map(balances);
+  for (const split of splits) {
+    const amount = round2(Number(split.amount));
+    if (amount <= 0) continue;
+    const current = working.get(split.accountId);
+    if (current === undefined) throw new Error('原结算账户不存在，无法回滚');
+    if (direction === 'IN') {
+      const projected = round2(current - amount);
+      if (projected < 0) throw new Error('账户现有余额不足以撤销该入账资金，未回滚任何账目');
+      working.set(split.accountId, projected);
+    } else {
+      working.set(split.accountId, round2(current + amount));
+    }
+  }
+  for (const [accountId, balance] of working) balances.set(accountId, balance);
+}
+
+/**
+ * 改单出账前的余额判定：按「已回滚旧流水」的锁定余额逐账户算 `余额 - 本次付款`，不得为负。
+ * 传进来的 `balances` 必须是 `applyRolledBackSplits` 处理过的同一张表（同一笔事务内、同一批行锁）。
+ */
+export function assertLockedBalancesCoverPayments(
+  payments: ReadonlyArray<{ accountId: string; amount: number }>,
+  balances: Map<string, number>,
+): void {
+  for (const payment of payments) {
+    const amount = round2(Number(payment.amount));
+    if (amount <= 0) continue;
+    const projected = round2((balances.get(payment.accountId) || 0) - amount);
+    if (projected < 0) throw new Error('付款金额超过锁定后的账户可用余额');
+  }
+}
+
+/**
  * 纯校验（不加锁、不读库）：金额规范化、单据不重复、按单核销合计必须等于结算总额。
  * 放在取锁之前，参数错误不必先去抢占行锁。
  */

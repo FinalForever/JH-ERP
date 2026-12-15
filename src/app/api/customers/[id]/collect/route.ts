@@ -101,6 +101,16 @@ export async function POST(
         const lockedOrderIds = new Set(candidates.map((order) => order.id));
         if (targetOrders.some((order) => !lockedOrderIds.has(order.id))) throw new AllocationRetryError();
 
+        // 第三步 B：加锁后复查「指定核销单据」是否仍然可核销。集合变小（单据在「读候选 → 加锁」之间
+        // 被并发结清、作废或转出该客户）时上面的「变大」检查看不出来，若不复查，指定的那单会从
+        // allocationOrder 里静默消失，本次收款改成核销其余单据，与用户点选的单据不一致。
+        if (selectedOrderIds.length > 0) {
+          const targetIds = new Set(targetOrders.map((order) => order.id));
+          if (selectedOrderIds.some((orderId) => !targetIds.has(orderId))) {
+            throw new Error('所选销售单不属于该客户、未完成或已结清');
+          }
+        }
+
         // 第四步：锁客户（全库锁序第 2 级：往来方）——必须在单据之后
         await lockCustomers(tx, [customerId]);
         const customer = await tx.customer.findUnique({

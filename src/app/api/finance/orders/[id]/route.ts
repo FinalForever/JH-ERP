@@ -13,6 +13,8 @@ import { requirePermission } from '@/lib/permissions';
 import {
   AllocationRetryError,
   type AllocationKind,
+  applyRolledBackSplits,
+  assertLockedBalancesCoverPayments,
   lockAllocationOrderRows,
   lockAllocationParty,
   normalizeAllocations,
@@ -118,17 +120,10 @@ async function rollbackFlowEffects(
   const oldSplits = extractSplits(existing);
 
   // 1. 回滚各资金账户余额（余额已在调用方按 id 升序锁齐）
+  //    IN 先判「退得起」、OUT 把旧付款加回，都写在 applyRolledBackSplits 里（改单/作废共用同一套算法）。
+  applyRolledBackSplits(locked.accountBalances, oldSplits, existing.direction);
   for (const sp of oldSplits) {
     if (sp.amount > 0) {
-      const current = locked.accountBalances.get(sp.accountId);
-      if (current === undefined) throw new Error('原结算账户不存在，无法回滚');
-      if (existing.direction === 'IN') {
-        const projected = round2(current - sp.amount);
-        if (projected < 0) throw new Error('账户现有余额不足以撤销该入账资金，未回滚任何账目');
-        locked.accountBalances.set(sp.accountId, projected);
-      } else {
-        locked.accountBalances.set(sp.accountId, round2(current + sp.amount));
-      }
       await tx.fundAccount.update({
         where: { id: sp.accountId },
         data: { balance: existing.direction === 'IN' ? { decrement: sp.amount } : { increment: sp.amount } },
@@ -375,6 +370,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
         const validAllocs = await validateLockedAllocations(tx, kind, targetPartyId, normalized, totalSettled);
 
+        // 付款（OUT）余额判定：`rollbackFlowEffects` 回滚旧流水时已把旧付款金额加回 `lockedBalance`，
+        // 这里只按回滚后的现值扣本次金额，不再叠加旧拆分明细（v2.1.82 重复加过：余额 100 + 原付款 80
+        // 的真实可用 180 被算成 260，改大到 250 误放行，落库后余额 -70）。
+        // 收款（IN）只入账不出账，没有余额下限，不需要这层判定。
+        if (!isReceipt) assertLockedBalancesCoverPayments(d.accountSplits, lockedBalance);
+
         // 重新应用新账户收付款
         const enrichedSplits: Array<{ accountId: string; accountName: string; amount: number }> = [];
         for (const sp of d.accountSplits) {
@@ -382,10 +383,6 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
           const acc = await tx.fundAccount.findUnique({ where: { id: sp.accountId } });
           if (!acc || !acc.isActive) throw new Error('所选结算账户不存在或已停用');
           if (amt > 0) {
-            if (!isReceipt) {
-              const projected = round2((lockedBalance.get(acc.id) || 0) + (snapshotSplits.find((old) => old.accountId === acc.id)?.amount || 0) - amt);
-              if (projected < 0) throw new Error('付款金额超过锁定后的账户可用余额');
-            }
             await tx.fundAccount.update({
               where: { id: acc.id },
               data: { balance: isReceipt ? { increment: amt } : { decrement: amt } },

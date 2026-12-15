@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 const purchaseCreateRoute = readFileSync('src/app/api/purchases/route.ts', 'utf8');
 const purchaseEditRoute = readFileSync('src/app/api/purchases/[id]/route.ts', 'utf8');
 const financeEditRoute = readFileSync('src/app/api/finance/orders/[id]/route.ts', 'utf8');
+const paymentAllocation = readFileSync('src/lib/payment-allocation.ts', 'utf8');
 
 function projectedBalance(balance: number, amount: number): number {
   const current = Math.round(Number(balance) * 100) / 100;
@@ -36,5 +37,7 @@ test('purchase creation and edit reject payments beyond locked account balances'
 
 test('voiding an inbound finance flow cannot create a negative account balance', () => {
   assert.match(financeEditRoute, /existing\.direction === 'IN'/);
-  assert.match(financeEditRoute, /账户现有余额不足以撤销该入账资金/);
+  // v2.1.83：回滚的余额算法（含「退不起就拒」的文案）收敛到 payment-allocation 的共享实现，改单与作废共用
+  assert.match(paymentAllocation, /账户现有余额不足以撤销该入账资金/);
+  assert.match(financeEditRoute, /applyRolledBackSplits\(locked\.accountBalances, oldSplits, existing\.direction\)/);
 });
