@@ -105,8 +105,8 @@ test('purchase list resolves item-level encrypted filters through the index with
   assert.match(purchaseRoute, /buildPurchaseOrderMatchCriteria\(\{ remark, itemRemark, spec, skuCode, productIds: itemProductIds, canViewRemark \}\)/);
   assert.match(purchaseRoute, /const fallbackItemWhere = matchedOrderIds === null/);
   assert.match(purchaseRoute, /items: \{ some: fallbackItemWhere \}/);
-  // 商品名称零命中时不走索引，让旧路径得到零行
-  assert.match(purchaseRoute, /productName && itemProductIds\?\.length === 0/);
+  // 商品名称 / 条码零命中时不走索引，让旧路径得到零行（v2.1.78 起 barcode 也参与商品解析）
+  assert.match(purchaseRoute, /\(productName \|\| barcode\) && itemProductIds\?\.length === 0/);
 });
 
 test('purchase list placeholder no longer promises remark search', () => {

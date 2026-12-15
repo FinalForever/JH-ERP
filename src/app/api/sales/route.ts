@@ -33,7 +33,6 @@ import {
   buildSalesOrderMatchCriteria,
   fetchRowsInIdOrder,
   filterSalesOrderIdsByStatus,
-  getSalesOrderIndexStore,
   ORDER_INDEX_INLINE_MAX_IDS,
   resolveSalesOrderMatch,
   sortSalesOrderIdsInIndexOrder,
@@ -42,6 +41,11 @@ import {
 } from '@/lib/order-search-cache';
 import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
 import { buildSalesEncryptedWhereFallback } from '@/lib/sales-encrypted-where';
+import {
+  intersectProductIdSets,
+  isItemMasterFilterTermTooLong,
+  resolveTaxCodeProductIds,
+} from '@/lib/item-master-filters';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
@@ -104,6 +108,10 @@ export async function GET(req: NextRequest) {
   const spec = (sp.get('spec') || '').trim();
   const skuCode = (sp.get('skuCode') || '').trim();
   const barcode = (sp.get('barcode') || '').trim();
+  // v2.1.78：税收编码是商品主数据字段（Product.taxCode 密文 / ProductVariant.taxCode 明文），
+  // 销售明细表没有 taxCode 列，因此这里解析成商品 ID 后再按明细 productId 过滤（见 item-master-filters.ts）
+  const taxCode = (sp.get('taxCode') || '').trim();
+  if (isItemMasterFilterTermTooLong(taxCode)) return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
   const customerId = (sp.get('customerId') || '').trim();
   const customerName = (sp.get('customerName') || '').trim();
   const salespersonId = (sp.get('salespersonId') || '').trim();
@@ -190,14 +198,22 @@ export async function GET(req: NextRequest) {
     searchTruncated = searchTruncated || prod.truncated;
     itemProductIds = prod.ids;
   }
+  // v2.1.78：税收编码 → 商品 ID（商品自身编码或其任一规格编码命中即算）。
+  // 与商品名称同属「同一行明细」的条件，两个一起给出时取交集；解析结果直接进入下面共用的
+  // itemProductIds，因此密文索引路径与逐行解密降级路径拿到的是同一个商品 ID 集合，不会分叉。
+  if (taxCode) {
+    const byTaxCode = await resolveTaxCodeProductIds(searchSchema, taxCode);
+    searchTruncated = searchTruncated || byTaxCode.truncated;
+    itemProductIds = intersectProductIdSets(itemProductIds, byTaxCode.ids);
+  }
 
   // v2.1.77：密文筛选（备注、行备注、快递单号、规格、货号、条码）交给进程内已解密索引解析成
   // **精确**（不截断）的单据 ID 集合，不再把整表读进内存逐行解密。
   // 没有密文条件时返回 null；索引不可用（超内存预算 / 加载失败）时 match* 返回 null，
   // 此时退回原有的逐行解密路径，宁可慢一次也不返回错误结果。
-  // 商品名称没匹配到商品（itemProductIds 为空数组）时同样不用索引：让下面的回填把
+  // 商品名称 / 税收编码没匹配到商品（itemProductIds 为空数组）时同样不用索引：让下面的回填把
   // `productId IN ()` 交给旧路径，零行结果与旧路径完全一致（不允许退化成「不带该条件」）。
-  const criteriaResult = productName && itemProductIds?.length === 0
+  const criteriaResult = (productName || taxCode) && itemProductIds?.length === 0
     ? null
     : buildSalesOrderMatchCriteria({
         remark, itemRemark, trackingNo, spec, skuCode, barcode, productIds: itemProductIds, canViewRemark,
@@ -225,7 +241,8 @@ export async function GET(req: NextRequest) {
 
   if (!indexCoversItemFilter || matchedOrderIds === null) {
     if (Object.keys(itemConditions).length > 0) {
-      // 只有「商品名称」一个条件时，把命中单据解析成 id IN (...)（(product_id, order_id) 复合索引）；
+      // 只剩「商品名称 / 税收编码」这类解析成商品 ID 的条件时，把命中单据解析成 id IN (...)
+      //（(product_id, order_id) 复合索引）；
       // 其余条件（规格/货号/条码/行备注）是密文列，属于上面的回填路径，仍需逐行解密。
       const resolved = itemProductIds && Object.keys(itemConditions).length === 1
         ? await resolveOrderIdsByProducts(prisma.salesOrderItem, itemProductIds)
@@ -249,6 +266,22 @@ export async function GET(req: NextRequest) {
     && !q && !startDate && !endDate && !customerId && !customerName && !salespersonId && !salespersonName
     && !creatorId && !creatorName && !paymentStatus && !invoiceStatus && !orderType
     && (indexCoversItemFilter || !itemProductIds));
+  /**
+   * 大命中集合（> ORDER_INDEX_INLINE_MAX_IDS）的排序/分页/汇总全部依赖已解密索引快照。
+   *
+   * `matchedOrderIds` 只可能由 `resolveSalesOrderMatch` 产生，而它同时把索引快照（store）交回来，
+   * 所以这条路径一定有 store；旧代码却在 `indexMatch` 之外又去 `getSalesOrderIndexStore()` 重取一次，
+   * 并在拿不到时用**未受 matchedOrderIds 约束的 where** 算 count/aggregate——那会把命中集合之外的
+   * 单据算进总数与汇总金额（列表只有命中页、金额却是全量口径）。这里改为只认这次请求的快照，
+   * 快照缺失或被中途清空（例如备份恢复后的 `invalidateOrderSearchCache`）就明确报错让客户端重试，
+   * 宁可一次重试，也不返回口径不一致的列表与金额。
+   */
+  const bigMatchStore = matchedOrderIds !== null && matchedOrderIds.length > ORDER_INDEX_INLINE_MAX_IDS
+    ? (indexMatch && indexMatch.store.size > 0 ? indexMatch.store : null)
+    : null;
+  if (scopedWhere === null && !bigMatchStore) {
+    return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
+  }
   const resolveLargeMatch = async () => {
     const plain = await prisma.salesOrder.findMany({ where, select: { id: true, customerId: true } });
     const allowed = new Set(plain.map((row) => row.id));
@@ -267,8 +300,7 @@ export async function GET(req: NextRequest) {
     } else {
       // 大命中集合：先在内存索引上排序，再分块回查（不生成超长 IN 列表）
       const { ids } = await resolveLargeMatch();
-      const store = indexMatch?.store ?? await getSalesOrderIndexStore(searchSchema);
-      const ordered = store ? sortSalesOrderIdsInIndexOrder(store, ids, { field: 'orderDate', direction: 'desc' }) : ids;
+      const ordered = sortSalesOrderIdsInIndexOrder(bigMatchStore!, ids, { field: 'orderDate', direction: 'desc' });
       exportRows = await fetchRowsInIdOrder(
         (chunk) => prisma.salesOrder.findMany({ where: { id: { in: chunk } } }),
         ordered,
@@ -387,44 +419,33 @@ export async function GET(req: NextRequest) {
   } else {
     // 大命中集合（十万级全命中）：排序/分页在内存索引上完成，汇总由一次参数化 SUM 完成
     //（求和仍由 PostgreSQL 计算，与 aggregate 语义一致）；明文条件多于状态时先在 SQL 里求一次 id 交集。
-    const store = indexMatch?.store ?? await getSalesOrderIndexStore(searchSchema);
-    if (!store) {
-      // 索引在命中集合解析后被释放（LRU）：退回原有精确路径
-      const fallbackWhere: Prisma.SalesOrderWhereInput = { AND: [where, { id: { in: (matchedOrderIds ?? []).slice(0, ORDER_INDEX_INLINE_MAX_IDS) } }] };
-      const [pageRows, count, agg] = await Promise.all([
-        loadSalesPage(fallbackWhere),
-        prisma.salesOrder.count({ where }),
-        prisma.salesOrder.aggregate({ where, _sum: { receivableAmount: true, receivedAmount: true, unpaidAmount: true, grossProfit: true } }),
-      ]);
-      rows = pageRows;
-      total = count;
-      summary = {
-        receivableAmount: agg._sum.receivableAmount ?? 0,
-        receivedAmount: agg._sum.receivedAmount ?? 0,
-        unpaidAmount: agg._sum.unpaidAmount ?? 0,
-        grossProfit: agg._sum.grossProfit ?? 0,
-      };
-    } else {
-      const resolved = plainStatusOnly
-        ? {
-            ids: filterSalesOrderIdsByStatus(store, matchedOrderIds ?? [], {
-              equals: status && ['DRAFT', 'COMPLETED', 'VOIDED'].includes(status) ? status : undefined,
-              notEquals: !status && hideVoided ? 'VOIDED' : undefined,
-            }),
-            customerIdOf: null,
-          }
-        : await resolveLargeMatch();
-      const { ids, customerIdOf } = resolved;
-      const ranks = sortCustomerInMemory ? await customerNameRanks(searchSchema) : null;
-      const ordered = sortSalesOrderIdsInIndexOrder(store, ids, {
-        field: sortBy as SalesOrderSortField,
-        direction: sortDirection,
-        customerRankOf: ranks && customerIdOf ? (orderId) => ranks.get(customerIdOf.get(orderId) ?? '') : undefined,
-      });
-      rows = (await loadPage(ordered.slice(skip, skip + take))) as SalesRowWithInclude[];
-      total = ids.length;
-      summary = await sumSalesOrderAmounts(searchSchema, ids);
+    // store 就是本次请求交回的索引快照（见 bigMatchStore 的注释），这里不再重取、也不再保留
+    // 用未受 matchedOrderIds 约束的 where 求总数/汇总的兜底分支。
+    const store = bigMatchStore!;
+    const resolved = plainStatusOnly
+      ? {
+          ids: filterSalesOrderIdsByStatus(store, matchedOrderIds ?? [], {
+            equals: status && ['DRAFT', 'COMPLETED', 'VOIDED'].includes(status) ? status : undefined,
+            notEquals: !status && hideVoided ? 'VOIDED' : undefined,
+          }),
+          customerIdOf: null,
+        }
+      : await resolveLargeMatch();
+    const { ids, customerIdOf } = resolved;
+    const ranks = sortCustomerInMemory ? await customerNameRanks(searchSchema) : null;
+    const ordered = sortSalesOrderIdsInIndexOrder(store, ids, {
+      field: sortBy as SalesOrderSortField,
+      direction: sortDirection,
+      customerRankOf: ranks && customerIdOf ? (orderId) => ranks.get(customerIdOf.get(orderId) ?? '') : undefined,
+    });
+    if (ordered.length !== ids.length) {
+      // 快照在本次请求中途被清空/重建：排序列缺失会把部分命中默默丢掉，
+      // 于是「页与总数/汇总」对不上。此时宁可让客户端重试，也不返回不一致的一页。
+      return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
     }
+    rows = (await loadPage(ordered.slice(skip, skip + take))) as SalesRowWithInclude[];
+    total = ids.length;
+    summary = await sumSalesOrderAmounts(searchSchema, ids);
   }
 
   const items = rows;

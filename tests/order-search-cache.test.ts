@@ -12,6 +12,8 @@ import {
   filterSalesOrderIdsByStatus,
   getSalesOrderIndexStore,
   MAX_FILTER_TERM_LENGTH,
+  ORDER_INDEX_MAX_ITEMS,
+  ORDER_INDEX_MAX_ORDERS,
   ORDER_INDEX_MAX_SCHEMAS,
   OrderIndexStore,
   orderSearchCacheStats,
@@ -523,6 +525,45 @@ test('刷新期间又有写入（version 变化）时不清账，保留登记到
   clearOrderIndexDirty('t4');
 });
 
+test('容量上限已放宽到 500,000 单 / 1,200,000 明细：15.5 万单不再触发降级', async () => {
+  // 旧值 150,000 会让 15.5 万单的账套直接掉回整表逐行解密（数秒级）；现在 20 万单 / 90 万明细仍可建索引
+  assert.equal(ORDER_INDEX_MAX_ORDERS, 500_000);
+  assert.equal(ORDER_INDEX_MAX_ITEMS, 1_200_000);
+
+  const within: OrderIndexLoader<SalesOrderIndexEntry> = {
+    fingerprint: async () => ({ maxUpdatedAt: 1, count: 155_000, itemCount: 900_000 }),
+    loadAll: async () => [salesEntry(1), salesEntry(2)],
+    loadSince: async () => [],
+    loadByIds: async () => [],
+  };
+  const store = new OrderIndexStore<SalesOrderIndexEntry>({ loader: within });
+  assert.equal(await store.ensure(), true, '15.5 万单的账套必须继续使用索引（不再掉回全表解密）');
+  assert.equal(store.status().unavailableReason, null);
+  assert.equal(store.size, 2, '指纹只用于规模判定，常驻行数仍按实际加载结果');
+
+  // 仍要守住新的上限：超过 500,000 单 / 1,200,000 明细才降级（连全表都不读）
+  for (const fingerprint of [
+    { maxUpdatedAt: 1, count: 500_001, itemCount: 1 },
+    { maxUpdatedAt: 1, count: 1, itemCount: 1_200_001 },
+  ]) {
+    let loadAllCalls = 0;
+    const over: OrderIndexLoader<SalesOrderIndexEntry> = {
+      fingerprint: async () => fingerprint,
+      loadAll: async () => {
+        loadAllCalls += 1;
+        return [salesEntry(3)];
+      },
+      loadSince: async () => [],
+      loadByIds: async () => [],
+    };
+    const capped = new OrderIndexStore<SalesOrderIndexEntry>({ loader: over });
+    assert.equal(await capped.ensure(), false);
+    assert.equal(capped.status().unavailableReason, 'size-limit');
+    assert.equal(capped.size, 0);
+    assert.equal(loadAllCalls, 0, '超上限时连全表都不读');
+  }
+});
+
 test('超出内存预算的账套直接降级（清空并返回不可用），不返回部分索引', async () => {
   const fake = fakeLoader([{ id: 'a', updatedAt: 1 }, { id: 'b', updatedAt: 2 }]);
   const store = new OrderIndexStore<SalesOrderIndexEntry>({ loader: fake.loader, maxOrders: 1 });
@@ -879,8 +920,9 @@ test('列表路由的分支守卫：命中集合为空 / 索引不可用 / 仅�
   assert.ok(squash(purchases).includes('matchedOrderIds === null ? (buildPurchaseRemarkWhere(remark, canViewRemark)'));
   assert.ok(squash(purchases).includes('...(fallbackItemWhere && Object.keys(fallbackItemWhere).length > 0 ? { items: { some: fallbackItemWhere } } : {})'));
   // 商品名称零命中时不用索引，走旧路径得到零行（不得退化成不筛选）
-  assert.ok(squash(sales).includes('const criteriaResult = productName && itemProductIds?.length === 0 ? null : buildSalesOrderMatchCriteria({'));
-  assert.ok(squash(purchases).includes('const criteriaResult = productName && itemProductIds?.length === 0 ? null : buildPurchaseOrderMatchCriteria({'));
+  // 商品名称 / 税收编码 / 条码解析出的商品 ID 与密文条件的组合不变：零命中一律走旧路径得到零行
+  assert.ok(squash(sales).includes('const criteriaResult = (productName || taxCode) && itemProductIds?.length === 0 ? null : buildSalesOrderMatchCriteria({'));
+  assert.ok(squash(purchases).includes('const criteriaResult = (productName || barcode) && itemProductIds?.length === 0 ? null : buildPurchaseOrderMatchCriteria({'));
 
   // CSV 导出与列表共用同一个 where（scopedWhere 由 where 派生），条件保留才不会被导出多返回
   assert.ok(squash(sales).includes('const scopedWhere: Prisma.SalesOrderWhereInput | null = matchedOrderIds === null ? where :'));

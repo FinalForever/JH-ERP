@@ -2039,8 +2039,8 @@ export function PurchasesView({
 
             {showAdvanced && (
               <div className="p-3 bg-slate-50/80 rounded-sm border border-slate-200 space-y-2.5 text-xs">
-                {/* 采购明细行筛选：商品名称解析为商品 ID，规格 / 货号 / 行备注为密文列，按同一行明细求交集 */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                {/* 采购单据/明细筛选：商品名称解析为商品 ID，规格 / 货号 / 单据备注 / 行备注为密文列，按同一行明细求交集；单据备注与行备注按权限渲染 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                   <label className="flex items-center gap-1.5">
                     <span className="w-14 text-right text-slate-600 shrink-0">商品名称</span>
                     <input
@@ -2068,6 +2068,17 @@ export function PurchasesView({
                       className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                     />
                   </label>
+                  {canViewRemark && (
+                    <label className="flex items-center gap-1.5">
+                      <span className="w-14 text-right text-slate-600 shrink-0">单据备注</span>
+                      <input
+                        placeholder="单据备注关键字"
+                        value={adv.remark}
+                        onChange={(e) => setAdv({ ...adv, remark: e.target.value })}
+                        className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                      />
+                    </label>
+                  )}
                   {canViewRemark && (
                     <label className="flex items-center gap-1.5">
                       <span className="w-14 text-right text-slate-600 shrink-0">行备注</span>

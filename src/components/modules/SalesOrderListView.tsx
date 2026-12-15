@@ -143,6 +143,7 @@ export function SalesOrderListView({
     productName: '',
     spec: '',
     skuCode: '',
+    taxCode: '',
     barcode: '',
     customerId: '',
     customerName: '',
@@ -552,8 +553,8 @@ export function SalesOrderListView({
 
         {showAdvanced && (
           <div className="p-3 bg-slate-50/80 rounded-sm border border-slate-200 space-y-2.5 text-xs">
-            {/* 第 1 行：商品名称 / 规格 / 条形码 / 条形码 / 客户联想下拉 */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            {/* 第 1 行：商品名称 / 规格 / 货号 / 税收编码 / 条形码 / 客户联想下拉 */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
               <label className="flex items-center gap-1.5">
                 <span className="w-14 text-right text-slate-600 shrink-0">商品名称</span>
                 <input
@@ -573,11 +574,21 @@ export function SalesOrderListView({
                 />
               </label>
               <label className="flex items-center gap-1.5">
-                <span className="w-16 text-right text-slate-600 shrink-0">税收编码</span>
+                <span className="w-14 text-right text-slate-600 shrink-0">货号</span>
                 <input
-                  placeholder="请输入税收分类编码"
+                  placeholder="请输入货号"
                   value={adv.skuCode}
                   onChange={(e) => setAdv({ ...adv, skuCode: e.target.value })}
+                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="w-16 text-right text-slate-600 shrink-0">税收编码</span>
+                <input
+                  placeholder="商品税收分类编码"
+                  value={adv.taxCode}
+                  onChange={(e) => setAdv({ ...adv, taxCode: e.target.value })}
+                  maxLength={200}
                                     className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
@@ -742,6 +753,7 @@ export function SalesOrderListView({
                       productName: '',
                       spec: '',
                       skuCode: '',
+                      taxCode: '',
                       barcode: '',
                       customerId: '',
                       customerName: '',

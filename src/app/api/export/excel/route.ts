@@ -13,6 +13,7 @@ import { getUploadDir } from '@/lib/upload';
 import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { canAccessHistoricalExport, type HistoricalExportMetadata } from '@/lib/export-access';
 import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/product-search';
+import { isItemMasterFilterTermTooLong, resolveTaxCodeProductIds } from '@/lib/item-master-filters';
 
 export interface SalesExportColDef {
   key: string;
@@ -292,6 +293,10 @@ export async function GET(req: NextRequest) {
     const advSkuCode = (sp.get('skuCode') || '').trim();
     const advBarcode = (sp.get('barcode') || '').trim();
     const advItemRemark = (sp.get('itemRemark') || '').trim();
+    // v2.1.78：税收编码导出条件与列表完全一致——先解析成商品 ID，再按明细 productId 过滤，
+    // 否则导出会把列表里已经被筛掉的单据也导出来（条件被静默丢弃）
+    const advTaxCode = (sp.get('taxCode') || '').trim();
+    if (isItemMasterFilterTermTooLong(advTaxCode)) return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
 
     const filterWhere: Prisma.SalesOrderWhereInput = {
       ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
@@ -349,6 +354,11 @@ export async function GET(req: NextRequest) {
     if (advSkuCode) advItemWhere.skuCode = { contains: advSkuCode, mode: 'insensitive' };
     if (advBarcode) advItemWhere.barcode = { contains: advBarcode, mode: 'insensitive' };
     if (advItemRemark && canViewRemark) advItemWhere.remark = { contains: advItemRemark, mode: 'insensitive' };
+    if (advTaxCode) {
+      // 空数组是有意义的（没有任何商品的税收编码命中 → 零行），不能退化成「不带该条件」
+      const taxCodeProductIds = await resolveTaxCodeProductIds(auth.user.tenantSchema, advTaxCode);
+      advItemWhere.productId = { in: taxCodeProductIds.ids };
+    }
     if (Object.keys(advItemWhere).length > 0) {
       filterWhere.items = { some: advItemWhere };
     }

@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { buildPurchaseItemWhere, buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
+import { intersectProductIdSets, isItemMasterFilterTermTooLong, resolveBarcodeProductIds } from '@/lib/item-master-filters';
 import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
 import { limitIds, searchProducts, searchSuppliers } from '@/lib/search-cache';
 import {
@@ -45,6 +46,10 @@ export async function GET(req: NextRequest) {
   const skuCode = (sp.get('skuCode') || '').trim();
   const itemRemark = (sp.get('itemRemark') || '').trim();
   const productName = (sp.get('productName') || '').trim();
+  // v2.1.78：采购明细表没有条码列，`?barcode=` 先在已解密商品索引里解析成商品 ID
+  // （Product.barcode 明文 + ProductVariant.barcode 密文），再按明细 productId 过滤（见 item-master-filters.ts）
+  const barcode = (sp.get('barcode') || '').trim();
+  if (isItemMasterFilterTermTooLong(barcode)) return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
   const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const hideVoided = sp.get('hideVoided') !== '0';
   const startDate = (sp.get('startDate') || '').trim();
@@ -86,7 +91,15 @@ export async function GET(req: NextRequest) {
     searchTruncated = searchTruncated || products.truncated;
     itemProductIds = products.ids;
   }
-  const criteriaResult = productName && itemProductIds?.length === 0
+  // v2.1.77：条码 → 商品 ID（商品自身条码或其任一规格条码命中即算）。
+  // 与商品名称同属「同一行明细」的条件，两个一起给出时取交集；解析结果直接进入下面共用的
+  // itemProductIds，密文索引路径与逐行解密降级路径因此拿到同一个商品 ID 集合。
+  if (barcode) {
+    const byBarcode = await resolveBarcodeProductIds(auth.user.tenantSchema, barcode);
+    searchTruncated = searchTruncated || byBarcode.truncated;
+    itemProductIds = intersectProductIdSets(itemProductIds, byBarcode.ids);
+  }
+  const criteriaResult = (productName || barcode) && itemProductIds?.length === 0
     ? null
     : buildPurchaseOrderMatchCriteria({ remark, itemRemark, spec, skuCode, productIds: itemProductIds, canViewRemark });
   if (criteriaResult && 'error' in criteriaResult) {
