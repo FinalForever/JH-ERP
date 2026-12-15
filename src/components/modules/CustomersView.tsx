@@ -887,7 +887,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                         <td className="border py-1 px-1 font-mono whitespace-nowrap">{entry.docNo}</td>
                         <td className="border py-1 px-1 whitespace-nowrap">{entry.docType}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.receivableAmount ? `¥${fmtMoney(entry.receivableAmount)}` : '—'}</td>
-                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{(entry.kind === 'RECEIPT' || entry.kind === 'CASH_REFUND') && entry.receivedAmount ? `¥${fmtMoney(entry.receivedAmount)}` : '—'}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.kind === 'RECEIPT' && entry.receivedAmount ? `¥${fmtMoney(entry.receivedAmount)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.discountAmount ? `¥${fmtMoney(entry.discountAmount)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.prepayDeduct ? `¥${fmtMoney(entry.prepayDeduct)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.kind === 'CASH_REFUND' ? `¥${fmtMoney(entry.receivedAmount + entry.discountAmount + entry.prepayDeduct)}` : '—'}</td>
