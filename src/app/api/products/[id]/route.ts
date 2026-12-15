@@ -274,6 +274,11 @@ export async function PATCH(
 
     const oldImages = collectProductImageUrls(existing.images, existing.variants);
     const updated = await prisma.$transaction(async (tx) => {
+      // v2.1.84：全局咨询锁一律先于行锁。销售开单自动建品、商品建档、商品导入都在事务开头取
+      // `jh-erp:product-identity-unique`，本路由旧代码却是「先 products FOR UPDATE、再取咨询锁」——
+      // 两个事务就会一边持商品行锁等咨询锁、另一边持咨询锁等同一行，形成 AB/BA 死锁（40P01）。
+      const identityLockName = 'jh-erp:product-identity-unique';
+      await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
       // 库存单据同样锁商品行；确保库存比较基于当前提交值而非打开表单时的快照。
       const [lockedProduct] = await tx.$queryRaw<Array<{ stockQty: number }>>`SELECT stock_qty::float8 AS "stockQty" FROM products WHERE id = ${id} FOR UPDATE`;
       const oldStock = Number(lockedProduct?.stockQty ?? existing.stockQty);
@@ -281,8 +286,6 @@ export async function PATCH(
         (body.stockQtyAtOpen === undefined || Math.abs(Number(body.stockQty) - Number(body.stockQtyAtOpen)) > 0.0001) &&
         Math.abs(Number(body.stockQty) - oldStock) > 0.0001;
       if (hasStockChange && !(body.hasMultiSpec === true && incomingVariants?.length)) updateData.stockQty = body.stockQty;
-      const identityLockName = 'jh-erp:product-identity-unique';
-      await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
       // v1.38：名称是密文，改为经内存检索索引精确匹配出 ID（原 where name= 会触发全表解密扫描）
       const sameNameIds = (await findProductIdsByExactName(auth.user.tenantSchema, nextName, tx)).filter((pid) => pid !== id);
       const concurrentSameName = await tx.product.findMany({

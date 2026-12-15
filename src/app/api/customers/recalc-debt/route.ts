@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -16,8 +17,12 @@ export async function POST(req: NextRequest) {
   const dryRun = req.nextUrl.searchParams.get('dryRun') === '1';
 
   const result = await prisma.$transaction(async (tx) => {
+    // v2.1.84：预览分支是纯只读查询，绝不能带 `FOR UPDATE`——它会把整张 customers 表行锁按住，
+    // 期间所有开单、收款、客户改档都排在后面等锁（一次全表重算越长，线上越像「卡死」）。
+    // 正式执行分支按 `id` 升序取行锁，与全库统一锁序一致，避免与并发客户改档/开单的锁序相反成死锁。
+    const lockClause = dryRun ? Prisma.empty : Prisma.sql`ORDER BY c.id FOR UPDATE OF c`;
     // v1.37：先算出每个客户的「单据口径」欠款 = 期初欠款单 + 有效销售/退货未收 − 未核销到单据的客户收款
-    const computed = await tx.$queryRaw<Array<{ id: string; current_debt: number; target_debt: number }>>`
+    const computed = await tx.$queryRaw<Array<{ id: string; current_debt: number; target_debt: number }>>(Prisma.sql`
       SELECT c.id, c.debt_balance::float8 AS current_debt, (
         COALESCE((SELECT o.amount FROM customer_opening_debts o WHERE o.customer_id = c.id), 0)
         + COALESCE((
@@ -44,8 +49,8 @@ export async function POST(req: NextRequest) {
         ), 0)
       )::float8 AS target_debt
       FROM customers c
-      FOR UPDATE OF c
-    `;
+      ${lockClause}
+    `);
     const changes = computed
       .map((row) => ({ id: row.id, before: round2(Number(row.current_debt)), after: round2(Number(row.target_debt)) }))
       .filter((row) => Math.abs(row.before - row.after) > 0.004);

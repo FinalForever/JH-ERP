@@ -13,6 +13,7 @@ import { safeErrorMessage } from '@/lib/api-error';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { AllocationRetryError, withAllocationRetry } from '@/lib/payment-allocation';
 
 const schema = z.object({
   sourcePurchaseOrderId: z.string().min(1),
@@ -147,9 +148,13 @@ export async function POST(req: NextRequest) {
       include: { items: true, allocations: true },
     });
     const replay = replayResponse(prior, requestHash);
-    if (replay) return NextResponse.json({ order: replay, replayed: true });
+    // v2.1.84：幂等快路径与正常返回、异常重放一样按角色脱敏（旧代码直接回传含应付/退款等
+    // 敏感金额的原始记录，使无权限员工绕开 PURCHASE_SERIALIZATION_OPTIONS）。
+    if (replay) {
+      return NextResponse.json(serializeForRole({ order: replay, replayed: true }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
+    }
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await withAllocationRetry(() => prisma.$transaction(async (tx) => {
       // Match purchase edit/void routes: lock affected purchase orders in stable ID order before the supplier.
       const header = await tx.purchaseOrder.findUnique({ where: { id: data.sourcePurchaseOrderId }, select: { supplierId: true } });
       if (!header) throw new Error('来源进货单不存在');
@@ -161,10 +166,21 @@ export async function POST(req: NextRequest) {
       for (const id of purchaseOrderIds) {
         await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${id} FOR UPDATE`;
       }
+      const lockedOrderIds = new Set(purchaseOrderIds);
       const suppliers = await tx.$queryRaw<Array<{ id: string; payable_balance: number }>>`
         SELECT id, payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${header.supplierId} FOR UPDATE
       `;
       if (!suppliers.length) throw new Error('供应商不存在');
+
+      // v2.1.84：锁完单据与供应商后立刻重查 FIFO 候选集，而不是等到锁完商品/规格/账户再查。
+      // 候选集变大（窗口里新增了未付进货单，或有单据被恢复成未付）时，那些行还没锁；
+      // 继续往下就会「持供应商锁去取 purchase_orders 行锁」，与进货建单/改单的「先单据、后供应商」
+      // 正好相反（40P01）。所以直接放弃本事务，由 withAllocationRetry 重跑一次干净的单向加锁。
+      const debtOrders = await tx.purchaseOrder.findMany({
+        where: { supplierId: header.supplierId, status: OrderStatus.COMPLETED, unpaidAmount: { gt: 0 } },
+        orderBy: [{ orderDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      });
+      if (debtOrders.some((order) => !lockedOrderIds.has(order.id))) throw new AllocationRetryError();
 
       const duplicate = await tx.purchaseReturn.findUnique({ where: { idempotencyKey }, include: { items: true, allocations: true } });
       const duplicateReplay = replayResponse(duplicate, requestHash);
@@ -219,11 +235,8 @@ export async function POST(req: NextRequest) {
         if (!accounts[0]?.is_active) throw new Error('退款账户不存在或已停用');
       }
 
-      // Re-read FIFO balances only after the supplier and candidate purchase rows are serialized.
-      const debtOrders = await tx.purchaseOrder.findMany({
-        where: { supplierId: source.supplierId, status: OrderStatus.COMPLETED, unpaidAmount: { gt: 0 } },
-        orderBy: [{ orderDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-      });
+      // v2.1.84：FIFO 候选集（`debtOrders`）已在锁完供应商之后重查并校验过「全部落在已锁集合内」，
+      // 这里直接用它冲应付：这些 purchase_orders 行都已在手上，不会再反向去抢别人的锁。
       const orderDate = new Date();
       const returnNo = await generateDocNo(tx, 'PDD', orderDate);
       const created = await tx.purchaseReturn.create({
@@ -333,7 +346,7 @@ export async function POST(req: NextRequest) {
         entityId: created.id, ipAddress, summary: `创建供应商退货 ${returnNo}，金额 ${total}`,
       }, tx);
       return { order: await tx.purchaseReturn.findUnique({ where: { id: created.id }, include: { items: true, allocations: true } }), replayed: false as const };
-    });
+    }));
 
     if (!result.replayed && result.order) {
       const order = result.order as { returnNo?: string; totalAmount?: unknown; cashRefundAmount?: unknown };

@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { FilePlus2, AlertTriangle, TrendingUp, Users, ArrowRight } from 'lucide-react';
+import { FilePlus2, AlertTriangle, TrendingUp, Users, ArrowRight, RefreshCw } from 'lucide-react';
 import { Role, fmtMoney } from '@/lib/types';
+import { fetchJson } from '@/lib/client-fetch';
 
 interface DashboardData {
   today: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
@@ -31,16 +32,60 @@ interface DashboardViewProps {
 export function DashboardView({ role, onNavigate }: DashboardViewProps) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
 
+  // v2.1.84：首载失败（网络中断、5xx/HTML 错误页、响应体不是 JSON）原先会抛未捕获异常或把 data 留成 null，
+  // 页面就永久卡在「正在加载经营数据...」；现在统一走 fetchJson，失败时明确报错并给「重试」按钮。
   useEffect(() => {
-    fetch('/api/dashboard')
-      .then((r) => r.json())
-      .then((d) => setData(d))
-      .finally(() => setLoading(false));
-  }, []);
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    fetchJson<DashboardData>('/api/dashboard', undefined, '经营数据加载失败')
+      .then((result) => {
+        if (cancelled) return;
+        if (result.ok) {
+          setData(result.data);
+        } else {
+          setData(null);
+          setError(result.error);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setData(null);
+        setError(`经营数据加载失败：${err instanceof Error ? err.message : '未知错误'}`);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadToken]);
 
-  if (loading || !data) {
+  if (loading) {
     return <div className="p-8 text-center text-slate-400">正在加载经营数据...</div>;
+  }
+
+  if (error || !data) {
+    return (
+      <div className="p-8 flex flex-col items-center justify-center gap-3 text-center" role="alert">
+        <div className="flex items-center gap-2 text-sm text-red-600">
+          <AlertTriangle className="w-4 h-4" />
+          <span>{error || '经营数据加载失败'}</span>
+        </div>
+        <p className="text-xs text-slate-500">工作台数据没能取到，下面的按钮会重新请求 /api/dashboard。</p>
+        <button
+          type="button"
+          onClick={() => setReloadToken((token) => token + 1)}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium shadow-xs"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          重试
+        </button>
+      </div>
+    );
   }
 
   return (

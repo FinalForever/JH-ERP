@@ -556,6 +556,14 @@ export async function POST(req: NextRequest) {
       const autoCreate = settings?.autoCreateProduct ?? true;
       const roundingRule = settings?.roundingRule ?? 'NONE';
 
+      // v2.1.84：全局咨询锁先于任何行锁。明细里有需要自动建档的商品时，本事务后面会取
+      // `jh-erp:product-identity-unique`；若等到锁完 customers 行（下一句）再到循环里才取，
+      // 就与「商品建档 / 商品导入 / 商品改档」的「咨询锁 → 行锁」顺序相反，并发时 AB/BA 死锁。
+      if (autoCreate && d.items.some((row) => !row.productId)) {
+        const identityLockName = 'jh-erp:product-identity-unique';
+        await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
+      }
+
       // 锁定客户行防并发欠款覆盖
       const lockedCustomers = await tx.$queryRaw<Array<{ id: string; name: string; is_default_walk_in: boolean; is_active: boolean; is_enabled: boolean }>>`
         SELECT id, name, is_default_walk_in, is_active, is_enabled FROM customers WHERE id = ${d.customerId} FOR UPDATE
@@ -608,8 +616,9 @@ export async function POST(req: NextRequest) {
             unitCost = alreadyCreated.unitCost;
             unitProduct = { primaryUnit: alreadyCreated.primaryUnit, multiUnits: null };
           } else {
-            const identityLockName = 'jh-erp:product-identity-unique';
-            await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
+            // v2.1.84：`jh-erp:product-identity-unique` 已在本事务开头（锁 customers 之前）取到，
+            // 这里不再重复取锁——重复取同一把事务级咨询锁虽然可重入，但会把顺序重新写在循环里，
+            // 将来有人抄这段代码就会抄回「先锁客户再取咨询锁」。
             const sameNameProducts = await tx.product.findMany({
               where: { id: { in: await findProductIdsByExactName(auth.user.tenantSchema, row.productName, tx) } },
               select: { id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, costPrice: true, purchasePrice: true, primaryUnit: true, multiUnits: true, barcode: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, specName: true, skuCode: true } } },

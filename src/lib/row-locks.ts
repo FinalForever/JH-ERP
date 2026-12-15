@@ -26,6 +26,11 @@ import { Prisma } from '@/generated/prisma/client';
  * 为什么 `fund_flows` 排在最后：销售/进货作废、转账、收付款单都会写资金流水，
  * 而写流水的那一步永远发生在单据、往来方、商品、账户之后；谁把 `fund_flows` 提到前面，
  * 就会和「已持有单据/账户锁、正在写流水」的事务形成反向等待。
+ *
+ * v2.1.84 补充：**全局/表级咨询锁（`pg_advisory_xact_lock`，如 `jh-erp:product-identity-unique`）
+ * 一律在事务开头先取，再按上表取行锁**。商品建档、商品导入、销售开单自动建品都是「先咨询锁 → 再行锁」，
+ * 商品改档如果反过来「先 `products` 行锁 → 再咨询锁」，同一商品一边改档一边被开单引用时就会 AB/BA 死锁。
+ * 单测 `tests/v2.1.84-lock-order-and-return-guards.test.ts` 全库巡检了这条顺序。
  */
 
 /** 单条 SQL 里最多锁多少行，避免超长参数列表 */

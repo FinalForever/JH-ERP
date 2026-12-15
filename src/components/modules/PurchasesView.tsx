@@ -3,6 +3,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -490,8 +491,19 @@ export function PurchasesView({
   const loadSuppliers = useCallback(async () => {
     const params = new URLSearchParams({ page: String(supPage), pageSize: String(supPageSize) });
     if (submittedSupQ.trim()) params.set('q', submittedSupQ.trim());
-    const res = await fetch(`/api/suppliers?${params}`);
-    const d = await res.json();
+    // v2.1.84：接口报错（5xx / HTML 错误页 / 网络中断）时提示错误并保留当前列表，
+    // 不再把 d.items 读成 undefined 而静默清空供应商表与应付合计。
+    const result = await fetchJson<{
+      items?: SupplierItem[];
+      total?: number;
+      totalPages?: number;
+      totalPayable?: number;
+    }>(`/api/suppliers?${params}`, undefined, '供应商列表加载失败');
+    if (!result.ok) {
+      appAlert(result.error);
+      return;
+    }
+    const d = result.data;
     setSuppliers(d.items || []);
     setSupTotal(d.total || 0);
     setSupTotalPages(d.totalPages || 1);
