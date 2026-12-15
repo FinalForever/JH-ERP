@@ -36,7 +36,7 @@
    ```
 4. 在主机的 Docker Compose 管理界面新建项目并指向该目录，或在终端中执行：
    ```bash
-   mkdir -p uploads data/pg18 backups restore-uploads tenant-backups geoip
+   mkdir -p uploads backups restore-uploads tenant-backups geoip
    docker compose up -d --build
    ```
 5. Compose 按 `db` 健康 → 内部 `provisioner` 同步数据库结构并健康 → `app` 启动的顺序运行；数据库端口不映射到宿主机。**不会自动播种业务账号、初始密码或演示数据**。启动后必须先从可信内网打开登录页，切换到超管并完成一次性初始化；首位超管创建前不要开放公网访问。现有数据库升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使授权事务失败。业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。从旧版本升级或迁移数据前，请先核对 `INSTALL.md` 中的兼容性说明并完成备份。

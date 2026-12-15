@@ -188,10 +188,16 @@ test('backup Cron is required through .env and is not database-managed by the ap
   assert.doesNotMatch(backupSettings, /BACKUP_CRON|cron:/);
 });
 
-test('fresh PostgreSQL 18 bind mount setup documents private UID 70 ownership', () => {
+test('fresh PostgreSQL 18 named volume setup documents image-managed UID 70 ownership', () => {
   const install = read('INSTALL.md');
-  assert.match(install, /sudo chown -R 70:70 data\/pg18/);
-  assert.match(install, /sudo chmod 700 data\/pg18/);
+  const compose = read('docker-compose.yaml');
+  // v2.1.79：数据库数据改挂 Docker 命名卷 pg18_data，宿主机不再需要 data/pg18 目录与 chown，
+  // 卷内目录归属由 PostgreSQL 18 官方镜像按 UID 70 初始化。
+  assert.match(compose, /pg18_data:\/var\/lib\/postgresql/);
+  assert.match(install, /`pg18_data`/);
+  assert.match(install, /UID(?:\/GID)? `?70`?/);
+  assert.doesNotMatch(install, /sudo chown -R 70:70 data\/pg18/);
+  assert.doesNotMatch(install, /sudo chmod 700 data\/pg18/);
 });
 
 test('current docs state role schema version 8 and retain accurate historical version notes', () => {

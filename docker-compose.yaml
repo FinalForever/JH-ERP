@@ -136,7 +136,9 @@ services:
     expose:
       - "5432"
     volumes:
-      - ./data/pg18:/var/lib/postgresql
+      # 数据库数据放在 Docker 命名卷里，由 Docker 管理目录归属（UID 70），
+      # 不再依赖宿主机上的 ./data/pg18 目录挂载（NAS 上 bind 挂载常因权限/属主无法改写而失败）。
+      - pg18_data:/var/lib/postgresql
       - ./database:/jh-erp-db:ro
     networks:
       - erp_internal
@@ -223,3 +225,8 @@ services:
 networks:
   erp_internal:
     driver: bridge
+
+# PostgreSQL 18 全部业务数据（含各主账号的独立 Schema）。
+# 实际卷名带 Compose 项目前缀（例如 jh-erp_pg18_data）；备份由 backup 容器做逻辑加密备份，不依赖此卷。
+volumes:
+  pg18_data:

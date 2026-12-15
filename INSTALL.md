@@ -13,7 +13,8 @@
 2. 至少 2 GB 可用内存、5 GB 磁盘；首次构建需要联网下载基础镜像和 npm 依赖（约 10–20 分钟）。
 3. 一台能生成随机密钥的电脑（见第二节，Windows 用 PowerShell 或浏览器即可）。
 4. 把源码包解压到 NAS 共享文件夹，例如 `/docker/jh-erp`（下称「项目目录」）。在项目目录中用文件管理器新建以下 **空文件夹**：
-   `data/pg18`、`uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`
+   `uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`
+   数据库数据 **不放在宿主机目录里**：`db` 服务挂载 Docker **命名卷** `pg18_data`（实际卷名带 Compose 项目前缀，例如项目名 `jh-erp` 时是 `jh-erp_pg18_data`），首次部署时由 Docker 自动创建。所以 **不需要** 建 `data/pg18`，也 **不需要** 手动给数据库目录 `chown`——卷内目录由 PostgreSQL 官方镜像按 UID 70 初始化。查看/删除卷：Docker →「卷」列表，或在终端 `docker volume ls`。老部署若已有 `data/pg18` 目录里的数据，升级前请按第八节「数据库改为命名卷」一条迁移。
 5. 在 `backup` 文件夹里把 `rclone.conf.example` 复制一份，改名为 `rclone.conf`（不做云端异地备份也必须有这个文件，否则 Docker 会把它挂载成文件夹）。
 
 > app 容器会把 `uploads` 和 `tenant-backups` 交给 UID/GID 1001；backup 容器的 `backups` 与 `restore-uploads` 默认交给 UID/GID 1011（可按后文改为 NAS 上已有用户/组的数字 ID），数据库目录由 PostgreSQL 官方镜像设置为 UID 70。宿主机/NAS 不需要创建名为 `backup` 的用户。**不要**对任何目录 `chmod 777`。若 NAS 禁止容器修改目录归属，请在权限设置中按当前 `.env` 的 `BACKUP_UID`/`BACKUP_GID` 授予备份目录读写权限，并给 `uploads` 读取权限。
@@ -149,7 +150,11 @@ location / {
 恢复脚本只恢复到 **空数据库**，不会覆盖或合并现有数据。
 
 1. 在项目页停止 `jh-erp-app` 和 `jh-erp-provisioner`。
-2. 停止 `jh-erp-db`，在文件管理器里把 `data/pg18` 改名为 `data/pg18.old`，新建空的 `data/pg18`。
+2. 停止 `jh-erp-db`，删除数据库数据卷：Docker →「卷」里删掉 `<项目名>_pg18_data`（有 SSH 时 `docker volume rm <项目名>_pg18_data`）；想留着旧数据以便回滚，先把卷内容导出到项目目录：
+   ```bash
+   docker run --rm -v <项目名>_pg18_data:/from:ro -v "$(pwd)/data/pg18.old":/to alpine sh -c 'cp -a /from/. /to/'
+   ```
+   再启动 `jh-erp-db` 时 Docker 会建一个空卷并从零初始化。
 3. 启动 `jh-erp-db`（等待健康）和 `jh-erp-backup`。
 4. 在 `jh-erp-backup` 容器终端执行：`/scripts/restore.sh /backups/jh_erp_<时间>.sql.gz.enc`。脚本会先校验 `.mac`、预检附件包，再恢复数据库并自动重做数据库授权；附件解到 `./restore-uploads`。
 5. 停止 `jh-erp-backup`；在文件管理器把 `uploads` 改名为 `uploads.old`，把 `restore-uploads` 改名为 `uploads`，再新建空的 `restore-uploads`。
@@ -189,10 +194,9 @@ location / {
 cd /path/to/jh-erp
 set -a && . ./.env && set +a
 docker network create jh_erp_internal
-mkdir -p data/pg18 uploads backups restore-uploads tenant-backups geoip
-# 仅首次新建的空数据目录执行：PostgreSQL 18 Alpine 镜像内 postgres 为 UID/GID 70
-sudo chown -R 70:70 data/pg18
-sudo chmod 700 data/pg18
+mkdir -p uploads backups restore-uploads tenant-backups geoip
+# 数据库数据放在命名卷里（目录归属由 PostgreSQL 18 镜像按 UID/GID 70 初始化），无需宿主机目录与 chown
+sudo docker volume create jh-erp-pg18-data
 cp -n backup/rclone.conf.example backup/rclone.conf
 ```
 
@@ -215,7 +219,7 @@ docker run -d --name jh-erp-db --restart unless-stopped \
   -e ERP_MIGRATOR_USER="${ERP_MIGRATOR_USER}" -e ERP_MIGRATOR_PASSWORD="${ERP_MIGRATOR_PASSWORD}" \
   -e ERP_TENANT_LOGIN_SECRET="${ERP_TENANT_LOGIN_SECRET}" \
   -e ERP_ROLE_SCHEMA_VERSION=8 \
-  -v "$(pwd)/data/pg18:/var/lib/postgresql" \
+  -v jh-erp-pg18-data:/var/lib/postgresql \
   -v "$(pwd)/database:/jh-erp-db:ro" \
   --entrypoint /bin/sh postgres:18.7-alpine3.24 \
   /jh-erp-db/db-entrypoint.sh postgres -c timezone=UTC
@@ -311,7 +315,20 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.1.79**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`data/`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`，不要删除数据目录）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；若从 v2.1.72 或更早版本直接升级，provisioner 会应用此前版本的备份策略列迁移并同步 schema，backup 容器会校验策略、兼容旧监控状态并保存 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 容器运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。v2.1.79 不改变数据库角色 schema 版本（仍为 `8`）或 `.env` 必填项；从 v2.1.78 升级无需额外配置或迁移，启动时 provisioner 与 app 会为 public 及每个账套幂等创建采购/销售单号与资金流水号的 `pg_trgm` GIN 索引和单据检索指纹用的 `updated_at` 索引（数据库账号无 `CREATE EXTENSION` 权限时只在日志告警，单号搜索回到顺序扫描，其余功能不受影响）。
+**从旧版本升级到 v2.1.79**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录 **不再被挂载**，升级前必须先按下一条把里面搬进命名卷）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；若从 v2.1.72 或更早版本直接升级，provisioner 会应用此前版本的备份策略列迁移并同步 schema，backup 容器会校验策略、兼容旧监控状态并保存 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 容器运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。v2.1.79 不改变数据库角色 schema 版本（仍为 `8`）或 `.env` 必填项；从 v2.1.78 升级无需额外配置或迁移，启动时 provisioner 与 app 会为 public 及每个账套幂等创建采购/销售单号与资金流水号的 `pg_trgm` GIN 索引和单据检索指纹用的 `updated_at` 索引（数据库账号无 `CREATE EXTENSION` 权限时只在日志告警，单号搜索回到顺序扫描，其余功能不受影响）。
+
+**数据库改为命名卷（不再挂载 `./data/pg18` 目录）**：v2.1.79 起 `db` 服务挂载命名卷 `pg18_data`，宿主机上的 `./data/pg18` 不再被读取。直接拿新 `docker-compose.yaml` 重新部署会得到一个 **空库**（旧数据仍在磁盘上，没有丢失，但应用看不到）。已有部署要先停 db、建卷、把旧目录内容原样搬进卷，再重新部署：
+
+```bash
+cd /path/to/jh-erp                                   # 先在项目页停止项目，或 docker compose stop db
+docker volume ls | grep pg18                         # 确认项目前缀，例如 jh-erp_pg18_data
+sudo docker volume create <项目名>_pg18_data
+sudo docker run --rm -v "$(pwd)/data/pg18":/from:ro -v <项目名>_pg18_data:/to \
+  alpine sh -c 'cp -a /from/. /to/ && chown -R 70:70 /to'
+docker compose up -d                                 # 或在项目页「重新部署」
+```
+
+卷内容必须保持属主 UID/GID `70`（PostgreSQL 18 Alpine 镜像内的 `postgres`），否则 db 日志会报权限错误。启动后确认 db 健康、登录后数据完整，再删除旧目录。不想迁移也可以走上面的整库恢复：让 db 以空卷启动，再用 `backup` 容器把备份恢复进去。
 
 **某些打印模板不见了**：provisioner 启动时会把旧格式模板转换为新格式；极少数无法自动转换的模板会在列表中隐藏（模板管理页顶部提示数量，provisioner 日志列出模板 ID），请重新创建对应模板。
 
