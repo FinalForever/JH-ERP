@@ -1,5 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
+import { localDateInputValue } from '@/lib/business-date';
 
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -158,7 +159,7 @@ export function SalesOrderEditor({
 }: SalesOrderEditorProps) {
   const [orderType, setOrderType] = useState<'SALE' | 'RETURN' | 'QUOTE'>(editingOrder?.orderType || initialOrderType);
   const [orderDate, setOrderDate] = useState(() =>
-    editingOrder ? editingOrder.orderDate.slice(0, 10) : new Date().toISOString().slice(0, 10)
+    editingOrder ? editingOrder.orderDate.slice(0, 10) : localDateInputValue()
   );
   const initialNewOrderDate = useRef(orderDate);
   const initialNewAccountId = useRef('');

@@ -10,7 +10,7 @@ import { formatSystemSettingAuditSummary, formatSystemSettingLabels } from '@/li
 import { normalizeSalesPriceHintFields } from '@/lib/sales-price-hint';
 import { readJsonBody } from '@/lib/request-json';
 import { validateSettingsPatch } from '@/lib/settings-validation';
-import { lockCustomers, lockSalesOrdersOfCustomer } from '@/lib/row-locks';
+import { lockCustomers, lockSalesOrdersOfCustomers } from '@/lib/row-locks';
 import {
   TenantIdentityConflictError,
   TenantIdentityInputError,
@@ -122,7 +122,9 @@ export async function PATCH(req: NextRequest) {
           { row: wholesale, nextName: wholesaleName },
         ].filter((item) => item.row && item.nextName && normalizeUniqueName(item.row.name) !== normalizeUniqueName(item.nextName!));
         if (renamingCustomers.length > 0) {
-          for (const item of renamingCustomers) await lockSalesOrdersOfCustomer(tx, item.row!.id);
+          // v2.1.90：两个默认客户可能同时改名——必须用**一条** `customer_id IN (...) ORDER BY id FOR UPDATE`
+          // 一次锁齐，不能按客户分两条语句（分两条时并发顺序相反会 AB/BA 死锁）。
+          await lockSalesOrdersOfCustomers(tx, renamingCustomers.map((item) => item.row!.id));
           await lockCustomers(tx, renamingCustomers.map((item) => item.row!.id));
         }
       }

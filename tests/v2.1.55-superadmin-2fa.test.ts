@@ -22,7 +22,7 @@ test('v2.1.55 超管开关 2FA：先校验当前密码，再校验动态口令',
   // 密码错误计入敏感凭据锁定
   const pwdFail = post.slice(pwd, enable);
   assert.match(pwdFail, /recordSensitiveCredentialFailure\(ip, credentialSubject\)/);
-  assert.match(pwdFail, /status: 401/);
+  assert.match(pwdFail, /(?:status: 401|, 401\))/, 'v2.1.90：响应统一走 jsonNoStore(body, 401)，状态码仍是 401');
   // 缺少密码直接 400，不进入 TOTP 校验
   assert.ok(post.indexOf("'请输入当前登录密码'") < pwd);
 });

@@ -3,6 +3,76 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.90（2026-12-15）
+- 服务端与 Windows 客户端升至 `2.1.90`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`（移动端仅修正 0% 折扣处理，随下次 App 包发布生效）。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版共 30 项修复，全部在 PGlite（PostgreSQL 19.0 / PGlite 0.6.1 WASM）全新库上做过真库集成回归与反向破坏验证。
+
+- **高危：分析 Top 15 榜单在毛销售阶段提前 `take: 15` 截断，净额、排序与负额全错**（`src/app/api/analytics/route.ts`、新增 `src/lib/analytics-summary.ts`）
+  - 旧代码先对**销售明细** `groupBy(productId)` 加 `take: 15`，再单独取退货明细去扣减：毛销售第 16 名之后、但净额更高的商品永远进不了榜；退货多于销售（净额为负）的商品整条消失；前 15 名里发生大额退货被第 16 名反超时也换不上来。客户榜同病（先对单据 `groupBy(customerId)` 加 `take: 15`）。
+  - 现在口径抽到 `src/lib/analytics-summary.ts`：`loadTopProductSales` / `loadTopCustomerSales` 先**全量**聚合 → `SALE − RETURN` 算净额 → 按净额降序（并列看数量、再按 id）→ 最后才截前 15；名称反查只针对最终入选的 15 个 id（加密字段不能按名称分组/排序）。
+  - 真库用例（18 商品 / 18 客户）：毛销售第 16 名（销售 ¥900、无退货 → 净 ¥900）必须进前 15；毛销售第 1 名（销售 ¥100,000、退货 ¥99,950 → 净 ¥50）被挤出；退货多于销售的商品（销售 ¥200、退货 ¥500）如实为 −¥300。同文件里用旧写法（销售聚合提前 `take: 15`）在同一批数据上复现「漏掉净额 900、留下净额 50、看不到负额」。
+- **中危：仪表盘今日/本月销售与毛利不扣退货**（`src/app/api/dashboard/route.ts`、`src/lib/analytics-summary.ts`）
+  - 旧代码只聚合 `orderType: SALE`：当天开单 ¥10,000 再退货 ¥10,000，仪表盘仍显示销售额 ¥10,000、毛利 ¥4,000。现在今日/本月都用 `loadSalesTotals`（`SALE − RETURN` 净额，与 analytics `overview` 同一口径），并在响应里补 `returnOrderCount`，`orderCount` 仍是「已完成销售单笔数」（前端与移动端文案是「N 单销售」）。真库用例：净销售与净毛利归零、净实收 −¥5,000、本月还含昨天的 ¥3,000；旧聚合仍给 ¥10,000 / ¥4,000。
+- **中危：导出与对账业务日期用 UTC 切片，凌晨单据早一天**（`src/lib/business-date.ts`、`src/lib/customer-statement.ts`、`src/app/api/export/excel/route.ts`、`src/app/api/finance/orders/export/route.ts`、`src/app/api/finance/reconciliation/route.ts`、`src/lib/supplier-reconciliation.ts`、`src/app/api/sales/route.ts`）
+  - 新增 `formatBusinessDate`（UTC+8 取日）、`parseBusinessDate`（`YYYY-MM-DD` → 北京时间中午 12:00，完整 ISO 原样）、`localDateInputValue`（浏览器本地年月日）；`statementBusinessDate` 保留为别名。一次性替换 5 个文件共 12 处 `.toISOString().slice(0, 10)`（Excel 单据日期、收付款导出与文件名、客户/供应商对账明细与未结单据、销售 CSV）。
+  - 前端 4 处默认业务日期（`CustomersView` 对账结束日、`PurchasesView` 两处、`SalesOrderEditor`）改用 `localDateInputValue()`：凌晨 00:00–07:59 打开页面不再默认成昨天，月初也不会出现「开始日 > 结束日」。
+  - 客户快捷收款 `POST /api/customers/[id]/collect` 的 `bizDate` 改走 `parseBusinessDate`（北京时间中午），与全库单据口径一致。
+- **中危：作废历史单据会把余额写回已软删除的客户/供应商**（`src/lib/party-document-guards.ts`、`src/app/api/finance/orders/[id]/route.ts`、`src/app/api/sales/[id]/route.ts`、`src/app/api/purchases/[id]/route.ts`、`src/app/api/purchases/returns/[id]/route.ts`）
+  - 4 条作废链路在事务内锁住往来方后重读 `isActive`：**只有本次作废确实会改动 `debtBalance` / `payableBalance`（|变动| > 0.005）且往来方已删除**时才返回 400「客户/供应商已删除，请先恢复档案后再作废相关单据」；已结清、全额现金结算等不改余额的单据照常作废（闸门不误拦）。
+- **高危：商品导入覆盖更新可改写软删除商品、单/多规格跨形态互踩**（`src/app/api/products/import/route.ts`、`src/app/api/customers/import/route.ts`）
+  - 两处查重查询补回 `isActive`；`mode = update` 命中软删除商品直接拒绝（不改价格/库存、不新增规格、不写库存流水）；单规格行命中 `hasMultiSpec` 商品、多规格分组命中单规格商品都在锁齐 `products` / `product_variants` 之后、任何写入之前整批拒绝（事务回滚）。客户导入更新模式命中软删除客户同样拒绝。
+- **中危：用户改名锁序/漏表与角色分配 TOCTOU**（`src/app/api/users/route.ts`）
+  - 改名级联改为在事务内、改 `users` 行之前按 `id` 升序锁齐 `sales_orders` → `purchase_orders` → `fund_flows`，并补同步 `PurchaseReturn.operatorName` 与 `CustomerOpeningDebt.operatorName`；不再先改 `users` 再 `Promise.all` 无序扫 7 张表。
+  - 建号与改角色的 `roleDefinition` 查询、权限判定移入事务，按 `roles FOR UPDATE → users FOR UPDATE` 读最新 `baseRole` / `role` / `name`；角色被并发删除返回 400、用户名并发重复返回 409，不再把外键/唯一键异常报成 500。
+- **低中危：默认资金账户切换锁序与 `PUT` 缺 404**（`src/app/api/finance/accounts/route.ts`）
+  - `POST` / `PUT` 在 `isDefault: true` 时先按 `id` 升序 `lockFundAccounts` 锁齐全部账户再取消旧默认；`PUT` 事务内先校验目标账户，不存在返回 404（旧代码抛 P2025 → 500）。
+- **中危：超管安全中心漏 `no-store`、改密/关 2FA 不吊销会话**（`src/app/api/superadmin/security/route.ts`、`src/components/SuperAdminWorkspace.tsx`）
+  - `GET` / `PATCH` / `POST`（含鉴权失败、敏感凭据锁定等全部分支）响应统一 `Cache-Control: no-store`——`GET` 在 2FA 未开启时返回可离线算口令的 `totpSetup.secret` 与二维码，绝不能进缓存。
+  - 改密与关闭 2FA 放进同一事务：递增 `sessionVersion` 的同时把该超管全部未撤销的 `platform_admin_sessions` 标记撤销，随后 `clearSessionCookie` + `clearElevatedCookie`；前端收到 `requireRelogin` 后回登录页。
+  - `POST /api/auth/reauth` 与 `POST /api/settings/system-init/access` 的成功响应（含移动端 `mobileElevatedToken` / `mobileSystemInitToken`）补 `no-store`。
+- **中危：`GET /api/auth/me` 整行返回解密后的 `SystemSetting`**（`src/app/api/auth/me/route.ts`）
+  - 旧代码 `findUnique({ where: { id: 1 } })` 把 SMTP / Webhook / Telegram 凭据、投递目标、设备上限等一起下发给任何登录用户；现在与 `GET /api/settings` 同口径：`select: SYSTEM_SETTINGS_PUBLIC_SELECT` + `serializeSystemSettingsForClient`，未查到返回 `null`。
+- **高危：采购退货退款检查不存在的权限键**（`src/app/api/purchases/returns/route.ts`）
+  - `requirePermission(auth.user, 'finance.create')` 对未知键一律拒绝，等于「退款超过供应商应付」的采购退货对所有人 403。改为真实存在的 `finance.pay`（与 `POST /api/finance` 的供应商付款一致）。
+- **高危：采购退货可退给软删除供应商、软删除/形态变化商品**（`src/app/api/purchases/returns/route.ts`）
+  - 锁 `suppliers` 时一并读 `is_active`，已删除直接 400；锁 `products` 时一并读 `is_active` 与 `has_multi_spec`，命中软删除商品、或规格形态与 `line.source.variantId` 不一致（多规格但原明细无规格号 / 单规格却有规格号）都在建单与库存回滚之前拒绝。
+- **中危：非管理员可清空或伪造辅单位/规格辅单位进货价，规格盘点流水成本记成 0**（新增 `src/lib/product-purchase-prices.ts`、`src/app/api/products/route.ts`、`src/app/api/products/[id]/route.ts`）
+  - 新建商品：非管理员提交的 `multiUnits[].purchasePrice`、`variants[].subPrices[].purchasePrice` 一律剔除。
+  - 改档：辅单位与规格辅单位进货价按单位名合并——非管理员一律保留既有值（前端拿到的是脱敏空值），管理员只接受请求里显式给出的值，漏传不清零；请求没带 `subPrices` 时保留既有值（旧代码写 `JsonNull`）。
+  - 非管理员调整规格库存写 `STOCKTAKE` 流水时，`unitCost` 回退到该规格既有 `initialCost || purchasePrice`（旧代码 `|| 0` 把成本记成 0）。
+- **中危：`PurchaseReturn` / `PurchaseReturnItem` / `CustomerOpeningDebt` 未进字段级加密白名单**（`src/lib/crypto-field.ts`、`src/lib/encryption-key-binding.ts`）
+  - 采购退货的 `remark` / `operatorName` / `ipAddress`、退货明细的 `productName` / `spec`、客户期初欠款的 `operatorName` / `remark` 现在密文落库（`enc:v1:`）；`RELATION_MODEL_MAP` 补齐 `PurchaseReturn` / `PurchaseReturnItem` / `CustomerOpeningDebt` 的关联（嵌套 `items.create` 自动递归加密）。真库用例校验 Prisma 读回自动解密、裸 SQL 看到的是密文、按加密列筛选仍能命中。
+- **中危：`PATCH /api/suppliers` 存在性判定在事务外、删除后报 500；`POST /api/products` 多规格 `initialStock` 被吞成 0**（`src/app/api/suppliers/route.ts`、`src/app/api/products/route.ts`）
+  - 供应商改档：事务内先读快照判「疑似改名」，按「咨询锁 → 历史进货单 → suppliers」取锁后重读，快照与锁定后不一致（并发改名）返回 409 让客户端重试；供应商不存在返回 404，不再 P2025 → 500。
+  - `createProductSchema.variants[].stockQty` 去掉 `.default(0)` 改 `.optional()`，让 `v.stockQty ?? v.initialStock ?? 0` 真正生效（只填「期初库存」的规格库存不再变 0）。
+- **高危：4 个编辑接口无权限时清空/篡改隐藏的备注、地址、电话**（`src/app/api/sales/[id]/route.ts`、`src/app/api/purchases/[id]/route.ts`、`src/app/api/finance/orders/[id]/route.ts`、`src/app/api/products/[id]/route.ts`）
+  - 无 `sensitive.customerAddress`：忽略客户端传入的主单备注/配送地址与明细行备注，保留数据库旧值（新增明细行置 null，原有行按「商品 + 规格」依次匹配原备注）。
+  - 无 `sensitive.customerPhone`：忽略客户端传入的收货电话，保留 `oldOrder.receiverPhone`。
+- **高危：上传孤儿清理不认 `?w=<width>` 图片变体，误删仍被引用的图片**（`src/lib/product-image-orphan-cleanup.ts`）
+  - `removeUploadIfUnreferenced` 用 `getUploadReferenceCandidates(url, 'attachment')` 生成全部合法地址形式，`uploadReferenceSql` 改为 `"images" && $1::text[]`、`"image" = ANY($1::text[])`、`"attachments" && $1::text[]`、`"shop_logo_url" = ANY($1::text[]) OR "shop_stamp_url" = ANY($1::text[])`（`print_templates` 仍用 `strpos(layout_json::text, $2)`）；`parseOwnedUploadUrl` 复用 `normalizeUploadReference`（兼容 `?w=`，仍校验 `isSafeUploadFilename`）。
+- **中危：`platform_admin_sessions` / `rate_limits` / `backup_alert_nonces` 混进账套备份**（`src/lib/tenant-backup.ts`）
+  - 三张平台级表补入 `TENANT_BACKUP_EXCLUDED_TABLES`：备份不再写入当前超管会话（恢复时不会清空在线会话或复活已撤销的历史会话），限流计数与告警 nonce 也不会被旧值覆盖。
+- **高：移动端 Capacitor App 的采购退货预检被 CORS 拦掉**（`src/lib/mobile-client.ts`）
+  - `MOBILE_CORS_HEADERS` 补 `idempotency-key`（`POST /api/purchases/returns` 带该头），预检仍是精确白名单、不放宽成 `*`。
+- **中危：设备会话过期后仍能免校验续期**（`src/lib/device-sessions.ts`）
+  - `reusableId` 的 `updateMany` 条件补 `expiresAt: { gt: now }`：已过期记录必须重新走 `current >= limit` 的并发设备上限检查。
+- **中危：超管注册开关返回整行 `PlatformSetting`；打印模板并发写出多条默认模板、非法 `paperType` 报 500**（`src/app/api/tenants/route.ts`、`src/app/api/print-templates/route.ts`、`src/app/api/print-templates/[id]/route.ts`）
+  - 注册开关 `upsert` 加 `select: { allowPublicRegistration: true, requireInviteCode: true }`，不再下发通知凭据。
+  - 两处「设默认」在事务开头按 `jh-erp:print-template-default:${docType}` 取 `pg_advisory_xact_lock`，同一 `docType` 不会并发留下多条默认模板；`PATCH` 对 `paperType` 做枚举白名单校验（非法值 400）；两处 500 改用 `safeErrorMessage`，不再回显原始 `err.message`。
+- **中危：默认客户改名分两条语句锁历史单据**（`src/lib/row-locks.ts`、`src/app/api/settings/route.ts`）
+  - 新增 `lockSalesOrdersOfCustomers`：单条 `WHERE customer_id IN (...) ORDER BY id FOR UPDATE` 按全局 id 升序一次锁齐；`settings` 同时改默认零售/批发客户名时一次传入全部客户 ID（旧写法按客户逐条锁，并发顺序相反会 AB/BA 死锁）。
+- **低危：桌面端分块 ZIP 导出跨卷失败**（`desktop/main.js`）
+  - `finish-image-zip-transfer` 捕获 `renameSync` 的 `EXDEV` 并降级 `copyFileSync`（临时目录由 `cleanupZipTransferSession` 清理），非 EXDEV 仍抛出。
+- **低危：打印对账单 `<title>` 未转义**（`src/lib/html-escape.ts`、`src/components/modules/ReconciliationView.tsx`、`src/components/modules/FinanceOrderPrintModal.tsx`）
+  - 往来方名称、单号写入 `<title>` 前做 HTML 转义（`& < > " '`），名称含 `</title>` 或 `<` 不再破坏文档结构。
+- **中危：移动端开单把 0% 折扣吞成 100%**（`mobile/app/src/lib/order-lines.ts`、`mobile/app/src/pages/SalesEditor.tsx`）
+  - 全部 `|| 100` 改为 `Number.isFinite(...)` 判断（缺省才用 100），合法的 0% 行折扣与整单 0% 折扣都能保留；随下次 App 包发布。
+
+- 测试（单测）：新增 `tests/v2.1.90-analytics-dashboard-date-security.test.ts`（33 项，0 跳过）——UTC+8 日期与解析、12 处业务日期替换、作废闸门阈值（0.005）、四条作废链路调用位置、商品改档级联（含 helper 源码与进货规格限定）、快捷收款日期、分析/仪表盘 helper 结构（不允许聚合阶段 `take`）、超管安全中心（no-store 计数、事务内会话吊销、清 Cookie 顺序）、reauth/系统初始化的 `no-store`、商品导入闸门顺序、客户导入软删除、用户改名锁序与补同步表、建号/改角色的 `roles → users` 锁序与 409/400 映射、资金账户默认锁序与 404、采购退货权限键与供应商/商品闸门、非管理员进货价合并（纯函数行为）、加密白名单与 `isEncryptedField`、供应商 404 与锁序、备份排除表、移动端 CORS 预检（带 `Idempotency-Key` 放行、未知头拒绝）、桌面端 EXDEV 降级、前端本地默认日期、打印标题转义、4 个编辑接口的敏感字段写保护、上传孤儿清理的 `?w=` 候选、移动端 0% 折扣（纯函数行为）。
+- 测试（真库）：新增 `tests/v2.1.90-analytics-dashboard-void-integration.test.ts`（2 项）——PGlite（PostgreSQL 19.0 / PGlite 0.6.1 WASM）全新库、`prisma db push` 建齐 schema，跑的是生产代码 `src/lib/analytics-summary.ts` / `business-date.ts` / `party-document-guards.ts` / `product-item-snapshots.ts`：① 18 商品 / 18 客户榜单净额与 Top 15（第 16 名净额 900 进榜、大额退货后净额 50 被挤出、净额 −300 如实为负），并用旧写法在同一批数据上复现错误；② 仪表盘今日 ¥10,000 销售 + ¥10,000 退货归零、本月含昨日 ¥3,000，旧聚合仍显示 ¥10,000 / ¥4,000；③ 北京时间 00:30 的单据（UTC 前一天 16:30）格式化为当天、旧切片给前一天；④ 四条作废链路按路由锁序在真库上复现（软删除客户/供应商拒绝、启用中与已结清放行、余额未被写回）；⑤ 商品改档级联（旧写法确实覆盖多规格专属规格与盘点规格后缀，生产 helper 不覆盖）；⑥ 采购退货/期初欠款备注、经办人、IP、商品名、规格密文落库且 Prisma 读回自动解密、按加密列筛选可命中、退货闸门。跑完 14 张表残留全 0。
+- 真库回归：6 个全新 PGlite 库（每库 `prisma db push` 建齐 schema）顺序跑本版新增用例 + 既有 15 个集成测试文件（`v2.1.89-statement-and-ledger-guards`、`v2.1.88-sales-autocreate-and-soft-delete-guards`、`v2.1.87-supplier-reconciliation`、`v2.1.86-purchase-return-offset-guard`、`v2.1.85-admin-and-soft-delete`、`v2.1.84-purchase-return-lock-retry`、`v2.1.83-payment-balance-recheck`、`v2.1.82-allocation-lock-order`、`v2.1.81-order-edit-guards`、`crypto-field-transaction`、`item-master-filters-integration`、`prisma-transaction-guard-integration`、`v2.1.23-shared-rate-limit`、`v2.1.80-cache-consistency`、`encrypted-search-integration`、`order-search-integration`），**35 项＝34 通过 + 1 跳过、0 失败**（跳过的是 `v2.1.23` 里需要 `JH_TEST_DATABASE_URL` 双连接池的那 1 项，既有规则）；每个用例自身校验残留为 0。
+- 反向破坏验证：一次性把 20 处修复改回旧写法（业务日期 UTC 切片、销售聚合提前 `take: 15`、汇总不扣退货、作废闸门恒放行、进货规格同步不限定 `variantId`、关 2FA 不清 elevated cookie、快捷收款退回 `new Date()`、商品导入去掉软删除闸门、`auth/me` 整行返回、退款权限退回 `finance.create`、去掉采购退货加密白名单、孤儿清理只比对规范地址、移动端折扣退回 `|| 100`、打印标题不转义、设备会话不判有效期、打印模板去掉咨询锁、默认客户逐条锁、用户改名不锁单据、资金账户不取行锁、供应商不存在返回 400），本版单测 **33 项里 17 项失败**、真库 2 项全失败（含「采购退货备注必须密文落库」）；`tar` 备份还原后 61 个文件 `sha256` 逐一致，单测恢复 33/33 通过。
+- 验证命令与结果：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有 `SettingsView` 的 `no-location-assign` 警告）；`npm run test:unit` TypeScript 批次 **1041 项＝1022 通过 + 19 跳过、0 失败**，Node.js 批次在容器并行执行时 7 项 socket/seed 用例互相抢端口（单文件或 `--test-concurrency=1` 串行 **179 项＝178 通过 + 1 跳过、0 失败**，与本版改动无关，属既有并行 flake）；`npm run build` 成功（standalone 产物就绪）。
+- 未做/边界：① 本版**不改表结构**：`PurchaseReturn` / `PurchaseReturnItem` / `CustomerOpeningDebt` 只是加入字段级加密白名单，历史明文行保持可读（`decryptField` 对非 `enc:v1:` 值原样返回），新写入才加密；需要「把历史明文回填成密文」的账套仍要单独做一次数据迁移。② 真库验证仍用 PGlite（单进程 WASM）而非多进程 PostgreSQL，未做双连接并发压测；锁序与闸门正确性以「源码契约 + 真库可执行性 + 整笔回滚断言」为依据（与 v2.1.81~v2.1.89 同一口径）。③ `analytics` 的 Top 15 现在先全量聚合再排序，单账套商品/客户数量级（十万级 SKU）下内存占用是「一个商品一行」的聚合结果，未做分页流式；若将来商品数到百万级需要改成 SQL 端 `ORDER BY net DESC LIMIT 15`（先扣退货再排序的子查询）。④ 前端默认日期改为本地时区，服务端仍以 UTC+8 作为唯一业务时区；跨时区出差使用时前端默认值按设备本地日期。⑤ 移动端 `0%` 折扣与 `Idempotency-Key` 预检的改动在 `mobile/` 源码内，需随下一次 App 打包才会到用户手机上。
 ## v2.1.89（2026-12-15）
 - 服务端与 Windows 客户端升至 `2.1.89`；本版没有移动端功能变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构、索引变更；Next.js 固定 `16.5.1`。
 - **高危：客户欠款对账单漏算抹零、预收抵扣与退货现金退款，永远对不上客户欠款余额**（`src/app/api/customers/[id]/statement/route.ts`、新增 `src/lib/customer-statement.ts`、`src/components/modules/CustomersView.tsx`）

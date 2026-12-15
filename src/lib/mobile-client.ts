@@ -154,6 +154,9 @@ export const MOBILE_CORS_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELE
 export const MOBILE_CORS_HEADERS = [
   'authorization',
   'content-type',
+  // v2.1.90：采购退货等 POST 会带 Idempotency-Key，App 的 CORS 预检必须放行这个头，
+  // 否则 Capacitor 端（origin 为 capacitor:// / https://localhost）提交时直接被预检拦掉。
+  'idempotency-key',
   'x-jh-client',
   'x-jh-elevated-token',
   'x-jh-system-init-token',

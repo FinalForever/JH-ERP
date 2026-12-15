@@ -6,6 +6,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
+import { formatBusinessDate } from '@/lib/business-date';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 
 export async function GET(req: NextRequest) {
@@ -113,7 +114,7 @@ export async function GET(req: NextRequest) {
 
     ws.addRow({
       idx: idx + 1,
-      bizDate: r.bizDate.toISOString().slice(0, 10),
+      bizDate: formatBusinessDate(r.bizDate),
       flowNo: r.flowNo,
       refOrders,
       mode: r.receiptMode === 'BY_ORDER' ? (isReceipt ? '按单收款' : '按单付款') : isReceipt ? '直接收款' : '直接付款',
@@ -137,7 +138,7 @@ export async function GET(req: NextRequest) {
   sumRow.font = { bold: true };
 
   const buf = await wb.xlsx.writeBuffer();
-  const filename = encodeURIComponent(`${isReceipt ? '收款单列表' : '付款单列表'}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  const filename = encodeURIComponent(`${isReceipt ? '收款单列表' : '付款单列表'}_${formatBusinessDate(new Date())}.xlsx`);
   await writeAuditLog({
     userId: auth.user.userId,
     username: auth.user.username,

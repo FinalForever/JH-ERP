@@ -1073,7 +1073,18 @@ ipcMain.handle('finish-image-zip-transfer', async (event, payload) => {
     fs.closeSync(session.fileDescriptor);
     session.fileDescriptor = null;
     validateZipTransferFile(session.tempPath, session.expectedBytes);
-    fs.renameSync(session.tempPath, session.filePath);
+    try {
+      fs.renameSync(session.tempPath, session.filePath);
+    } catch (err) {
+      // 临时目录与用户选择的保存位置可能不在同一个卷（例如系统盘 /tmp → 数据盘 D:），
+      // rename 会抛 EXDEV。降级为 copyFile（同卷时 rename 仍然是原子且最快）；
+      // 临时目录随后的 cleanupZipTransferSession 会删掉。
+      if (err?.code === 'EXDEV') {
+        fs.copyFileSync(session.tempPath, session.filePath);
+      } else {
+        throw err;
+      }
+    }
     const filePath = session.filePath;
     cleanupZipTransferSession(session);
     return { ok: true, filePath };

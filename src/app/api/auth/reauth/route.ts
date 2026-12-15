@@ -115,7 +115,10 @@ export async function POST(req: NextRequest) {
     summary: `管理员通过密码${dbUser.totpEnabled ? '与 2FA ' : ''}二次验证，解锁${mobile ? '移动端敏感操作（15 分钟）' : '网页账号与安全区（60 秒无活动失效）'}`,
   });
 
-  const res = NextResponse.json({ ok: true, elevated: true, ...(mobile ? { mobileElevatedToken: token } : {}) });
+  const res = NextResponse.json(
+    { ok: true, elevated: true, ...(mobile ? { mobileElevatedToken: token } : {}) },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
   await setElevatedCookie(res, token, { maxAge: ttlSeconds });
   return res;
 }

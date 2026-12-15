@@ -14,8 +14,8 @@ import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
-import { salesCustomerSwitchBlockReason } from '@/lib/party-document-guards';
-import { requirePermission } from '@/lib/permissions';
+import { salesCustomerSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
@@ -139,6 +139,11 @@ export async function PATCH(
           // v2.1.81：统一锁序——主单据（上面已锁）→ customers → products → product_variants → fund_accounts，
           // 同一张表去重后按 id 升序一次锁齐（旧代码按明细行序逐条锁，与开单/改单相反时会死锁）。
           await lockCustomers(tx, [order.customerId]);
+          // v2.1.90：作废会把这笔欠款写回客户档案；客户已软删除时先拒绝（不改动余额的单据照常放行）
+          const voidDebtDelta = order.orderType === 'RETURN' ? round2(Number(order.unpaidAmount)) : -round2(Number(order.unpaidAmount));
+          const lockedCustomer = await tx.customer.findUnique({ where: { id: order.customerId }, select: { isActive: true } });
+          const voidPartyBlock = voidPartyBlockReason('customer', lockedCustomer, voidDebtDelta);
+          if (voidPartyBlock) throw new Error(voidPartyBlock);
           const uniqueProdIds = sortedUniqueIds(order.items.map((i) => i.productId));
           await lockProducts(tx, uniqueProdIds);
           await lockProductVariants(tx, order.items.map((i) => i.variantId));
@@ -216,13 +221,11 @@ export async function PATCH(
             await tx.product.update({ where: { id: pid }, data: { stockQty: cur } });
           }
 
-          // 回滚客户欠款
-          const unpaid = round2(Number(order.unpaidAmount));
-          if (unpaid !== 0) {
-            const debtRollback = order.orderType === 'RETURN' ? unpaid : -unpaid;
+          // 回滚客户欠款（客户已软删除且本次会改动余额时上面已拒绝）
+          if (voidDebtDelta !== 0) {
             await tx.customer.update({
               where: { id: order.customerId },
-              data: { debtBalance: { increment: debtRollback } },
+              data: { debtBalance: { increment: voidDebtDelta } },
             });
           }
 
@@ -323,6 +326,11 @@ export async function PUT(
   const permissionError = requirePermission(auth.user, 'sales.edit');
   if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
+
+  // v2.1.90：无权员工看到的备注/地址/电话是脱敏后的空值，保存时会把真实值清空。
+  // 这些字段只允许有敏感字段权限的人改写；无权限时一律保留数据库旧值。
+  const canWriteSensitiveText = hasPermission(auth.user, 'sensitive.customerAddress');
+  const canWriteReceiverPhone = hasPermission(auth.user, 'sensitive.customerPhone');
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
@@ -555,6 +563,18 @@ export async function PUT(
       }
 
       // 第二步：重算新单据明细与金额
+      // 无 sensitive.customerAddress 权限时，明细行备注沿用原明细（按 商品+规格 依次匹配），新增行置 null。
+      const preservedItemRemarks = new Map<string, string[]>();
+      for (const item of oldOrder.items) {
+        const key = `${item.productId}|${item.variantId ?? ''}`;
+        const queue = preservedItemRemarks.get(key) ?? [];
+        if (item.remark) queue.push(item.remark);
+        preservedItemRemarks.set(key, queue);
+      }
+      const takePreservedRemark = (row: { productId?: string | null; variantId?: string | null }) => {
+        const queue = preservedItemRemarks.get(`${row.productId ?? ''}|${row.variantId ?? ''}`);
+        return queue && queue.length > 0 ? queue.shift()! : null;
+      };
       const resolvedItems = normalizedItems.map((row, idx) => {
           const disc = Number(row.discountPercent ?? 100);
           const lineTotals = calculateOrderLineTotals({ qty: Number(row.qty), unitRate: Number(row.unitRate ?? 1), unitPrice: Number(row.unitPrice), discountPercent: disc });
@@ -578,7 +598,7 @@ export async function PUT(
             unitCost,
             costAmount,
             grossProfit: round2(amount - costAmount),
-            remark: row.remark || null,
+            remark: canWriteSensitiveText ? (row.remark || null) : takePreservedRemark(row),
           };
         });
 
@@ -747,10 +767,10 @@ export async function PUT(
           accountId: newAccountId,
           deliveryCompany: d.deliveryCompany ?? oldOrder.deliveryCompany,
           trackingNo: d.trackingNo ?? oldOrder.trackingNo,
-          deliveryAddress: d.deliveryAddress ?? oldOrder.deliveryAddress,
+          deliveryAddress: canWriteSensitiveText ? (d.deliveryAddress ?? oldOrder.deliveryAddress) : oldOrder.deliveryAddress,
           receiverName: d.receiverName ?? oldOrder.receiverName,
-          receiverPhone: d.receiverPhone ?? oldOrder.receiverPhone,
-          remark: d.remark ?? oldOrder.remark,
+          receiverPhone: canWriteReceiverPhone ? (d.receiverPhone ?? oldOrder.receiverPhone) : oldOrder.receiverPhone,
+          remark: canWriteSensitiveText ? (d.remark ?? oldOrder.remark) : oldOrder.remark,
           attachments: d.attachments ?? oldOrder.attachments,
           items: { create: resolvedItems },
         },

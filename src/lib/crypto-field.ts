@@ -204,6 +204,10 @@ export const ENCRYPTED_MODEL_FIELDS: Record<string, string[]> = {
     'notificationEmailTo',
   ],
   DeviceSession: ['deviceName', 'userAgent', 'ipAddress'],
+  // v2.1.90：采购退货与客户期初欠款此前整表明文，含往来方可见的备注、经办人与 IP
+  PurchaseReturn: ['remark', 'operatorName', 'ipAddress'],
+  PurchaseReturnItem: ['productName', 'spec'],
+  CustomerOpeningDebt: ['operatorName', 'remark'],
 };
 
 /**
@@ -221,6 +225,15 @@ export const RELATION_MODEL_MAP: Record<string, Record<string, string>> = {
   InventoryLog: { product: 'Product' },
   CustomerPrice: { customer: 'Customer', product: 'Product' },
   AuditLog: { user: 'User' },
+  PurchaseReturn: {
+    items: 'PurchaseReturnItem',
+    supplier: 'Supplier',
+    sourcePurchaseOrder: 'PurchaseOrder',
+    account: 'FundAccount',
+    allocations: 'PurchaseReturnDebtAllocation',
+  },
+  PurchaseReturnItem: { return: 'PurchaseReturn', sourceItem: 'PurchaseOrderItem' },
+  CustomerOpeningDebt: { customer: 'Customer' },
 };
 
 export function isEncryptedField(model: string, field: string): boolean {

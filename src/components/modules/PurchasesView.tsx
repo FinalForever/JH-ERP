@@ -1,5 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
+import { localDateInputValue } from '@/lib/business-date';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
@@ -409,7 +410,7 @@ export function PurchasesView({
   const [editorSupplierTotalPages, setEditorSupplierTotalPages] = useState(1);
   const [accounts, setAccounts] = useState<Array<{ id: string; name: string }>>([]);
   const [supplierId, setSupplierId] = useState('');
-  const [orderDate, setOrderDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [orderDate, setOrderDate] = useState(() => localDateInputValue());
   const [rows, setRows] = useState<PurchaseGridRow[]>(() => makeDefaultRows());
   /** v2.1.17 手机明细卡：显示的空行数（电脑表格预置多行空行，手机只露 1 行，点「添加一行商品」再加） */
   const [mobileBlankRows, setMobileBlankRows] = useState(1);
@@ -566,7 +567,7 @@ export function PurchasesView({
     setRows(makeDefaultRows());
     setPaidInput('');
     setRemark('');
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDateInputValue();
     initialCreateOrderDate.current = today;
     initialCreateSupplierId.current = '';
     setOrderDate(today);

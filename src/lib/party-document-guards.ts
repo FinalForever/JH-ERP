@@ -49,3 +49,26 @@ export function purchaseSupplierSwitchBlockReason(supplier: SupplierPartyState):
   if (!supplier.isActive) return '所选供应商已停用或删除，不能改为该供应商';
   return null;
 }
+
+/**
+ * 作废单据时对往来方的闸门 —— v2.1.90
+ *
+ * 修的是什么：作废历史单据会反向写回 `customers.debt_balance` / `suppliers.payable_balance`。
+ * 客户/供应商被软删除（`is_active = false`）后，档案既不在列表里、也不参与对账，
+ * 但作废仍会把这笔余额写回去：欠款/应付凭空多出一截，挂在谁都不看的档案上，账就再也对不平。
+ *
+ * 口径：**只有本次作废真的会改动该往来方余额时**才拦（|变动| > 0.005）。已结清的单据、
+ * 全额现金结算且没有欠款变动的单据照常可以作废——不能因为档案被删就把历史单据全锁死。
+ * 调用方必须已在事务内锁住往来方并重读 `isActive`，这里只做判定。
+ */
+export function voidPartyBlockReason(
+  kind: 'customer' | 'supplier',
+  party: { isActive: boolean } | null | undefined,
+  balanceDelta: number,
+): string | null {
+  if (!party || party.isActive) return null;
+  if (Math.abs(Number(balanceDelta) || 0) <= 0.005) return null;
+  return kind === 'customer'
+    ? '客户已删除，请先恢复客户档案后再作废相关单据'
+    : '供应商已删除，请先恢复供应商档案后再作废相关单据';
+}

@@ -1,4 +1,5 @@
 import { FundFlowType, OrderStatus, OrderType, type PrismaClient } from '@/generated/prisma/client';
+import { formatBusinessDate } from '@/lib/business-date';
 import { round2 } from '@/lib/money';
 
 /**
@@ -47,9 +48,11 @@ export function statementSettledAmount(flow: { amount: unknown; discountAmount?:
  * 业务日期（Asia/Shanghai/Taipei = UTC+8，无夏令时）。
  * 单据的 `biz_date` / `order_date` 落库是 UTC 时间戳，直接 `toISOString().slice(0, 10)` 会把
  * 凌晨 0–8 点的单据记成前一天，对账单上的日期就会和单据本身差一天。
+ * v2.1.90：实现抽到 `@/lib/business-date` 的 `formatBusinessDate`，全库业务日期与导出文件名共用；
+ * 这里保留原名字给既有调用与测试。
  */
 export function statementBusinessDate(date: Date): string {
-  return new Date(date.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  return formatBusinessDate(date);
 }
 
 export type CustomerStatementEntryKind = 'SALE' | 'RETURN' | 'RECEIPT' | 'CASH_REFUND' | 'OPENING';

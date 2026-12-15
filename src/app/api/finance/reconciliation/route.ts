@@ -4,6 +4,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
+import { formatBusinessDate } from '@/lib/business-date';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { businessDateSchema } from '@/lib/input-bounds';
 import { loadSupplierDebtMovements, loadSupplierStatement, type ReconLedgerEntry } from '@/lib/supplier-reconciliation';
@@ -305,7 +306,7 @@ export async function GET(req: NextRequest) {
       rawEntries.push({
         id: o.id,
         sortKey: `${o.orderDate.toISOString()}_${o.createdAt.toISOString()}`,
-        bizDate: o.orderDate.toISOString().slice(0, 10),
+        bizDate: formatBusinessDate(o.orderDate),
         docNo: o.orderNo,
         docType: isReturn ? '销售退货单' : '销售单',
         items: o.items.map((it) => ({
@@ -333,7 +334,7 @@ export async function GET(req: NextRequest) {
       rawEntries.push({
         id: f.id,
         sortKey: `${f.bizDate.toISOString()}_${f.createdAt.toISOString()}`,
-        bizDate: f.bizDate.toISOString().slice(0, 10),
+        bizDate: formatBusinessDate(f.bizDate),
         docNo: f.flowNo,
         docType: '收款单',
         items: [],
@@ -351,7 +352,7 @@ export async function GET(req: NextRequest) {
       rawEntries.push({
         id: opening.id,
         sortKey: `${opening.bizDate.toISOString()}_${opening.createdAt.toISOString()}`,
-        bizDate: opening.bizDate.toISOString().slice(0, 10),
+        bizDate: formatBusinessDate(opening.bizDate),
         docNo: opening.docNo,
         docType: '期初欠款单',
         items: [],
@@ -421,7 +422,7 @@ export async function GET(req: NextRequest) {
           unpaidOrders: unpaidOrders.map((u) => ({
             id: u.id,
             orderNo: u.orderNo,
-            orderDate: u.orderDate.toISOString().slice(0, 10),
+            orderDate: formatBusinessDate(u.orderDate),
             receivableAmount: round2(Number(u.receivableAmount)),
             receivedAmount: round2(Number(u.receivedAmount)),
             unpaidAmount: round2(Number(u.unpaidAmount)),
@@ -542,7 +543,7 @@ export async function GET(req: NextRequest) {
           unpaidOrders: unpaidOrders.map((u) => ({
             id: u.id,
             orderNo: u.orderNo,
-            orderDate: u.orderDate.toISOString().slice(0, 10),
+            orderDate: formatBusinessDate(u.orderDate),
             receivableAmount: round2(Number(u.payableAmount)),
             receivedAmount: round2(Number(u.paidAmount)),
             unpaidAmount: round2(Number(u.unpaidAmount)),

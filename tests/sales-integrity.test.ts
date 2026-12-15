@@ -61,14 +61,20 @@ test('monetary edge calculations use cent rounding and reject negative or excess
 });
 
 test('analytics nets only completed returns against sales and never includes quotes or drafts', () => {
-  assert.match(analytics, /orderType: OrderType\.RETURN, status: OrderStatus\.COMPLETED/);
-  assert.match(analytics, /orderType: OrderType\.SALE,[\s\S]*?status: OrderStatus\.COMPLETED/);
-  assert.match(analytics, /const net = \(sales:[\s\S]*?=> Number\(sales \?\? 0\) - Number\(returns \?\? 0\)/);
-  assert.match(analytics, /returnsAgg\._sum\.grossProfit/);
-  assert.match(analytics, /returnProductById/);
-  assert.match(analytics, /returnCustomerById/);
-  assert.doesNotMatch(analytics, /OrderType\.QUOTE/);
+  // v2.1.90：净额汇总与 Top 15 榜单移到 `src/lib/analytics-summary.ts`（PGlite 真库测试直接跑它），
+  // 路由只负责鉴权、日期区间与名称反查；口径断言跟到新模块上。
+  const analyticsSummary = readFileSync('src/lib/analytics-summary.ts', 'utf8');
+  assert.match(analyticsSummary, /ordersInRange\(range, OrderType\.RETURN\)/);
+  assert.match(analyticsSummary, /status: OrderStatus\.COMPLETED/);
+  assert.match(analyticsSummary, /const net = \(sold: unknown, returned: unknown\) => round2\(Number\(sold \?\? 0\) - Number\(returned \?\? 0\)\)/);
+  assert.match(analyticsSummary, /returns\._sum\.grossProfit/);
+  assert.match(analyticsSummary, /compareRanked/);
+  assert.doesNotMatch(analyticsSummary, /OrderType\.QUOTE/);
+  assert.doesNotMatch(analyticsSummary, /groupBy\(\{[\s\S]{0,1200}?take:/, '聚合阶段不能再提前 take，否则净额与排序都错');
   assert.doesNotMatch(analytics, /prisma\.(?:salesOrder|salesOrderItem)\.(?:update|create|delete)/);
+  assert.match(analytics, /TOP_RANK_LIMIT/);
+  assert.match(analytics, /loadTopProductSales\(prisma, \{ startDate, endDate, limit: TOP_RANK_LIMIT \}\)/);
+  assert.match(analytics, /loadTopCustomerSales\(prisma, \{ startDate, endDate, limit: TOP_RANK_LIMIT \}\)/);
   const netSales = 125 - 25;
   assert.equal(netSales, 100, 'the stored positive return amount is subtracted exactly once');
 });

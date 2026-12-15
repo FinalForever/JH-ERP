@@ -10,6 +10,7 @@ import { requirePermission } from '@/lib/permissions';
 import { hasNameConflict } from '@/lib/name-identity';
 import { readJsonBody } from '@/lib/request-json';
 import { isDecimalValue } from '@/lib/decimal-validation';
+import { lockFundAccounts } from '@/lib/row-locks';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -58,7 +59,13 @@ export async function POST(req: NextRequest) {
       await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
       const names = await tx.fundAccount.findMany({ select: { name: true } });
       if (hasNameConflict(d.name, names.map((item) => item.name))) throw new Error('FUND_ACCOUNT_NAME_DUPLICATE');
-      if (d.isDefault) await tx.fundAccount.updateMany({ data: { isDefault: false } });
+      // v2.1.90：切换默认账户前按 id 升序锁齐全部资金账户，再取消旧默认。
+      // 旧写法直接整表 `updateMany`，与开单/收付款按 id 升序锁 `fund_accounts` 的链路方向相反，并发时会互相等待成死锁。
+      if (d.isDefault) {
+        const accountIds = (await tx.fundAccount.findMany({ select: { id: true }, orderBy: { id: 'asc' } })).map((row) => row.id);
+        await lockFundAccounts(tx, accountIds);
+        await tx.fundAccount.updateMany({ data: { isDefault: false } });
+      }
       const created = await tx.fundAccount.create({
         data: {
           name: d.name,
@@ -125,7 +132,15 @@ export async function PUT(req: NextRequest) {
         const names = await tx.fundAccount.findMany({ where: { id: { not: d.id } }, select: { name: true } });
         if (hasNameConflict(d.name, names.map((item) => item.name))) throw new Error('FUND_ACCOUNT_NAME_DUPLICATE');
       }
-      if (d.isDefault) await tx.fundAccount.updateMany({ data: { isDefault: false } });
+      // v2.1.90：先确认目标账户存在（旧代码直接 update，账户不存在时抛 Prisma P2025 → 500，前端只看到「服务器错误」）
+      const target = await tx.fundAccount.findUnique({ where: { id: d.id }, select: { id: true } });
+      if (!target) throw new Error('FUND_ACCOUNT_NOT_FOUND');
+      // 切换默认账户与 POST 同一锁序：按 id 升序锁齐全部资金账户，再取消旧默认
+      if (d.isDefault) {
+        const accountIds = (await tx.fundAccount.findMany({ select: { id: true }, orderBy: { id: 'asc' } })).map((row) => row.id);
+        await lockFundAccounts(tx, accountIds);
+        await tx.fundAccount.updateMany({ data: { isDefault: false } });
+      }
       const updated = await tx.fundAccount.update({
         where: { id: d.id },
         data: {
@@ -151,6 +166,9 @@ export async function PUT(req: NextRequest) {
   } catch (err) {
     if (err instanceof Error && err.message === 'FUND_ACCOUNT_NAME_DUPLICATE') {
       return NextResponse.json({ error: '该资金账户名称已被使用，不能重复保存' }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'FUND_ACCOUNT_NOT_FOUND') {
+      return NextResponse.json({ error: '资金账户不存在' }, { status: 404 });
     }
     throw err;
   }

@@ -165,7 +165,8 @@ test('采购退货：POST 套 withAllocationRetry，并在锁完供应商后复�
     'if (debtOrders.some((order) => !lockedOrderIds.has(order.id))) throw new AllocationRetryError();',
     '候选集复查',
   );
-  const productLock = indexOfOrFail(purchaseReturn, 'SELECT id FROM products WHERE id = ${id} FOR UPDATE', '商品行锁');
+  // v2.1.90：锁商品时一并读 is_active / has_multi_spec（软删除与形态闸门要用锁后的值）
+  const productLock = indexOfOrFail(purchaseReturn, 'SELECT id, is_active, has_multi_spec FROM products WHERE id = ${id} FOR UPDATE', '商品行锁（含 is_active / has_multi_spec）');
   const variantLock = indexOfOrFail(purchaseReturn, 'SELECT id FROM product_variants WHERE id = ${id} FOR UPDATE', '规格行锁');
   const accountLock = indexOfOrFail(purchaseReturn, 'FROM fund_accounts WHERE id = ${data.accountId} FOR UPDATE', '资金账户行锁');
 

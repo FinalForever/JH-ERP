@@ -167,10 +167,12 @@ export async function POST(req: NextRequest) {
         await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${id} FOR UPDATE`;
       }
       const lockedOrderIds = new Set(purchaseOrderIds);
-      const suppliers = await tx.$queryRaw<Array<{ id: string; payable_balance: number }>>`
-        SELECT id, payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${header.supplierId} FOR UPDATE
+      const suppliers = await tx.$queryRaw<Array<{ id: string; payable_balance: number; is_active: boolean }>>`
+        SELECT id, payable_balance::float8 AS payable_balance, is_active FROM suppliers WHERE id = ${header.supplierId} FOR UPDATE
       `;
       if (!suppliers.length) throw new Error('供应商不存在');
+      // v2.1.90：供应商已软删除时不能退货——退回的钱与冲抵额都会写进一份列表里看不见的档案
+      if (!suppliers[0].is_active) throw new Error('供应商已删除，请先恢复供应商档案后再退货');
 
       // v2.1.84：锁完单据与供应商后立刻重查 FIFO 候选集，而不是等到锁完商品/规格/账户再查。
       // 候选集变大（窗口里新增了未付进货单，或有单据被恢复成未付）时，那些行还没锁；
@@ -220,12 +222,35 @@ export async function POST(req: NextRequest) {
       const cashRefund = round2(total - debtOffset);
       if (cashRefund > 0 && !data.accountId) throw new Error('退款超过供应商应付余额，请选择退款资金账户');
       if (cashRefund > 0) {
-        const financePermissionError = requirePermission(auth.user, 'finance.create');
-        if (financePermissionError) throw new Error('无资金账户退款权限');
+        // v2.1.90：旧代码检查的是不存在的权限键 `finance.create`（`requirePermission` 对未知键一律拒绝），
+        // 于是「退款超过供应商应付、需要走资金账户」的采购退货对所有人都 403。与 `POST /api/finance` 的
+        // 付款口径一致，改用真实存在的 `finance.pay`。
+        const financePermissionError = requirePermission(auth.user, 'finance.pay');
+        if (financePermissionError) throw new Error('无供应商退款权限（需要「供应商付款核销」权限）');
       }
 
       const productIds = [...new Set(lines.map((line) => line.source.productId))].sort();
-      for (const id of productIds) await tx.$queryRaw`SELECT id FROM products WHERE id = ${id} FOR UPDATE`;
+      // v2.1.90：锁商品时一并读 is_active / has_multi_spec。旧代码只锁不看：
+      // 已删除商品能被退回（库存写回空档案），单/多规格形态变化后的历史明细也能直接回滚库存，
+      // 造成「父表-规格」库存关系错乱。两种都在写库前拒绝。
+      const productStates = new Map<string, { isActive: boolean; hasMultiSpec: boolean }>();
+      for (const id of productIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; is_active: boolean; has_multi_spec: boolean }>>`
+          SELECT id, is_active, has_multi_spec FROM products WHERE id = ${id} FOR UPDATE
+        `;
+        if (rows[0]) productStates.set(id, { isActive: rows[0].is_active, hasMultiSpec: rows[0].has_multi_spec });
+      }
+      for (const line of lines) {
+        const state = productStates.get(line.source.productId);
+        if (!state) throw new Error(`商品“${line.source.productName}”不存在，无法退货`);
+        if (!state.isActive) throw new Error(`商品“${line.source.productName}”已删除，请先恢复商品档案后再退货`);
+        if (state.hasMultiSpec && !line.source.variantId) {
+          throw new Error(`商品“${line.source.productName}”是多规格商品但原明细没有规格编号，无法安全退货`);
+        }
+        if (!state.hasMultiSpec && line.source.variantId) {
+          throw new Error(`商品“${line.source.productName}”的规格关联已失效（商品已不是多规格），无法安全退货`);
+        }
+      }
       const variantIds = [...new Set(lines.map((line) => line.source.variantId).filter((id): id is string => Boolean(id)))].sort();
       for (const id of variantIds) await tx.$queryRaw`SELECT id FROM product_variants WHERE id = ${id} FOR UPDATE`;
       if (cashRefund > 0) {

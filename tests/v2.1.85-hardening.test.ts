@@ -108,16 +108,22 @@ test('v2.1.85 作废路由仍然拒绝这三类组合（两条路由口径一致
 
 // ---------------------------------------------------------------- 2. 管理员防自降级（users）
 
-test('v2.1.85 PATCH /api/users：当前管理员把自己降级一律 400，覆盖 role 与 customRoleId 两条路径', () => {
+test('v2.1.85/v2.1.90 PATCH /api/users：角色与目标用户都在事务内加锁重读，自降级一律 400', () => {
   const patch = functionBody(usersRoute, 'export async function PATCH(req: NextRequest)', 'PATCH /api/users');
+  // v2.1.90：roleDefinition 查询与权限判定移入事务，锁序 roles FOR UPDATE → users FOR UPDATE
+  const transaction = indexOfOrFail(patch, 'await prisma.$transaction', '更新事务');
+  const roleLock = indexOfOrFail(patch, 'SELECT id FROM roles WHERE id = ${customRoleId} FOR UPDATE', 'roles 行锁');
+  const userLock = indexOfOrFail(patch, 'SELECT id, username, role FROM users WHERE id = ${id} FOR UPDATE', 'users 行锁');
   const resultingRole = indexOfOrFail(patch, 'const resultingRole = customRoleDefinition?.baseRole || role || targetUser.role;', 'resultingRole');
   const guard = indexOfOrFail(patch, "if (id === auth.user.userId && resultingRole !== 'ADMIN')", '自降级拦截');
   const message = indexOfOrFail(patch, '不能降级当前正在使用的管理员账号', '自降级文案');
-  const update = indexOfOrFail(patch, 'await prisma.$transaction', '更新事务');
-  assert.ok(resultingRole < guard, '拦截必须基于最终生效的 resultingRole（含 customRoleId 的 baseRole）');
-  assert.ok(guard < update, '拦截必须在写库之前');
+  const update = indexOfOrFail(patch, 'const saved = await tx.user.update(', '写用户');
+  assert.ok(transaction < roleLock, '角色行锁必须在事务内（随事务释放）');
+  assert.ok(roleLock < userLock, '锁序：roles → users');
+  assert.ok(userLock < resultingRole, '判定必须基于锁后重读的 baseRole / role（消除 TOCTOU）');
+  assert.ok(resultingRole < guard && guard < update, '拦截基于最终生效的 resultingRole，且在写库之前');
   assert.ok(message > guard, '拦截必须带明确文案');
-  assert.match(patch.slice(guard, guard + 300), /status: 400/);
+  assert.match(patch.slice(guard, guard + 200), /new UserRouteError\(400/, '仍然映射成 400，不是 500');
   // 停用自己原有的拦截不能被顶掉
   assert.match(patch, /if \(id === auth\.user\.userId && isActive === false\)/);
   // 目标用户是 ADMIN、且不是自己时仍然 403（保持原有「不能管理其他管理员」规则）

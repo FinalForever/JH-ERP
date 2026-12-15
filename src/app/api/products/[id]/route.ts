@@ -8,8 +8,10 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { toPinyinInitials } from '@/lib/pinyin';
+import { syncProductItemSnapshots } from '@/lib/product-item-snapshots';
+import { mergeSubUnitPurchasePrices, providedUnitPriceNames, type UnitPriceLike } from '@/lib/product-purchase-prices';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { hasDuplicateProductIdentities, normalizeProductIdentityPart, productIdentityKey, productIdentityKeys, type ProductIdentityFields } from '@/lib/product-identity';
 import { normalizeBarcode, normalizeBarcodeFields } from '@/lib/barcode-normalize';
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
@@ -45,6 +47,19 @@ export async function GET(
     return NextResponse.json({ error: '商品不存在' }, { status: 404 });
   }
   return NextResponse.json(serializeForRole({ product }, auth.user.role, auth.user.permissions));
+}
+
+/**
+ * 规格辅单位进货价合并（v2.1.90）：
+ *   - 请求带了 subPrices：按单位名合并，非管理员的 purchasePrice 读都不读；
+ *   - 请求没带：保留既有 subPrices（旧代码写 JsonNull，等于「没改也被清空」）；
+ *   - 两边都空：JsonNull。
+ */
+function mergeVariantSubPrices(incoming: unknown, existing: unknown, isAdmin: boolean): Prisma.InputJsonValue | typeof Prisma.JsonNull {
+  const incomingList = Array.isArray(incoming) ? (incoming as UnitPriceLike[]) : null;
+  const sourceList = incomingList ?? (Array.isArray(existing) ? (existing as UnitPriceLike[]) : []);
+  const merged = mergeSubUnitPurchasePrices(sourceList, existing, providedUnitPriceNames(incomingList), isAdmin);
+  return merged.length ? (merged as Prisma.InputJsonValue) : Prisma.JsonNull;
 }
 
 export async function PATCH(
@@ -184,7 +199,8 @@ export async function PATCH(
     if (body.origin !== undefined) updateData.origin = body.origin ? String(body.origin).trim() : null;
     if (body.customAttrs !== undefined) updateData.customAttrs = body.customAttrs ? (body.customAttrs as Prisma.InputJsonValue) : Prisma.JsonNull;
     if (body.taxCode !== undefined) updateData.taxCode = body.taxCode ? String(body.taxCode).trim() : null;
-    if (body.remark !== undefined) updateData.remark = body.remark ? String(body.remark).trim() : null;
+    // v2.1.90：无 sensitive.customerAddress 权限时备注保留旧值（脱敏后前端提交的是空值，不能当成「清空」）
+    if (body.remark !== undefined && hasPermission(auth.user, 'sensitive.customerAddress')) updateData.remark = body.remark ? String(body.remark).trim() : null;
     if (body.primaryUnit !== undefined) updateData.primaryUnit = String(body.primaryUnit).trim() || '件';
     if (Array.isArray(body.multiUnits) && body.multiUnits.length > MAX_AUX_UNITS) {
       return NextResponse.json({ error: `辅助单位最多 ${MAX_AUX_UNITS} 个` }, { status: 400 });
@@ -193,7 +209,13 @@ export async function PATCH(
       return NextResponse.json({ error: `规格辅助单位最多 ${MAX_AUX_UNITS} 个` }, { status: 400 });
     }
     if (body.multiUnits !== undefined) {
-      updateData.multiUnits = body.multiUnits ? (body.multiUnits as Prisma.InputJsonValue) : Prisma.JsonNull;
+      // v2.1.90：辅单位进货价按单位名合并——非管理员一律保留既有值（前端拿到的是脱敏后的空值），
+      // 管理员只在请求里显式给了数字时才覆盖。旧代码整组写库，非管理员一保存就把辅单位进货价清空。
+      const incomingUnits = Array.isArray(body.multiUnits) ? (body.multiUnits as UnitPriceLike[]) : null;
+      const mergedUnits = incomingUnits
+        ? mergeSubUnitPurchasePrices(incomingUnits, existing.multiUnits, providedUnitPriceNames(incomingUnits), isAdmin)
+        : incomingUnits;
+      updateData.multiUnits = mergedUnits ? (mergedUnits as Prisma.InputJsonValue) : Prisma.JsonNull;
     }
     // v1.39：开单默认单位——只能是最终配置里的辅单位；主单位/无效值存 null
     if (body.defaultSalesUnit !== undefined || body.defaultPurchaseUnit !== undefined || body.multiUnits !== undefined || body.primaryUnit !== undefined) {
@@ -344,7 +366,8 @@ export async function PATCH(
             image: v.image ? String(v.image).trim() : null,
             retailPrice: Number(v.retailPrice) || 0,
             wholesalePrice: Number(v.wholesalePrice) || 0,
-            subPrices: Array.isArray(v.subPrices) ? (v.subPrices as Prisma.InputJsonValue) : Prisma.JsonNull,
+            // v2.1.90：规格辅单位进货价同样按单位名合并（非管理员保留既有值，管理员只接受显式给值）
+            subPrices: mergeVariantSubPrices(v.subPrices, originalVariant?.subPrices, isAdmin),
             initialStock: Number(v.initialStock ?? v.stockQty) || 0,
             stockQty: Number(v.stockQty ?? originalVariant?.stockQty ?? 0),
             isDisabled: Boolean(v.isDisabled),
@@ -366,7 +389,9 @@ export async function PATCH(
               await tx.productVariant.update({ where: { id: v.id }, data: vData });
               const afterQty = Number(vData.stockQty);
               if (stockWasExplicitlyChanged && Math.abs(afterQty - beforeQty) > 0.0001) {
-                await tx.inventoryLog.create({ data: { productId: id, variantId: v.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(vData.initialCost || vData.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: '编辑商品档案调整规格库存' } });
+                // v2.1.90：非管理员的 vData 没有成本字段（脱敏后不可见），旧代码 `|| 0` 把规格盘点的流水成本记成 0；
+                // 成本回退到该规格既有成本，只有历史数据本身也没有成本时才落到 0。
+                await tx.inventoryLog.create({ data: { productId: id, variantId: v.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(vData.initialCost || vData.purchasePrice || originalVariant?.initialCost || originalVariant?.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: '编辑商品档案调整规格库存' } });
               }
               keepIds.push(v.id);
               continue;
@@ -413,42 +438,29 @@ export async function PATCH(
         include: { variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
       });
 
-      // 级联同步更新所有关联单据明细中的商品名称、条形码、货号、规格，保持全库数据一致
-      const salesItemSync: Prisma.SalesOrderItemUpdateManyMutationInput = {};
-      const purchaseItemSync: Prisma.PurchaseOrderItemUpdateManyMutationInput = {};
-      if (typeof updateData.name === 'string' && updateData.name !== existing.name) {
-        salesItemSync.productName = updateData.name;
-        purchaseItemSync.productName = updateData.name;
-        await tx.stocktakeItem.updateMany({
-          where: { productId: id },
-          data: { productName: updateData.name },
-        });
-      }
-      if (nextBarcode !== undefined && nextBarcode !== existing.barcode) {
-        salesItemSync.barcode = nextBarcode;
-      }
-      if (updateData.skuCode !== undefined && updateData.skuCode !== existing.skuCode) {
-        salesItemSync.skuCode = updateData.skuCode as string | null;
-        purchaseItemSync.skuCode = updateData.skuCode as string | null;
-      }
-      if (Object.keys(salesItemSync).length > 0) {
-        await tx.salesOrderItem.updateMany({
-          where: { productId: id },
-          data: salesItemSync,
-        });
-      }
-      if (updateData.spec !== undefined && updateData.spec !== existing.spec) {
-        // 仅同步无多规格变体的明细行，不覆盖多规格子项的专属规格名
-        await tx.salesOrderItem.updateMany({
-          where: { productId: id, variantId: null },
-          data: { spec: updateData.spec as string | null },
-        });
-        purchaseItemSync.spec = updateData.spec as string | null;
-      }
-      if (Object.keys(purchaseItemSync).length > 0) {
-        await tx.purchaseOrderItem.updateMany({
-          where: { productId: id },
-          data: purchaseItemSync,
+      // 级联同步历史单据明细里的商品快照（名称 / 条码 / 货号 / 规格），保持全库一致。
+      // v2.1.90：逻辑抽到 `syncProductItemSnapshots`，由 PGlite 真库集成测试直接跑生产代码；
+      // 规格只同步 `variantId = null` 的明细行，盘点多规格行按各自规格重拼名称。
+      const renamed = typeof updateData.name === 'string' && updateData.name !== existing.name
+        ? { from: String(existing.name), to: updateData.name }
+        : undefined;
+      const specChanged = updateData.spec !== undefined && updateData.spec !== existing.spec
+        ? { from: existing.spec ?? null, to: (updateData.spec as string | null) ?? null }
+        : undefined;
+      const barcodeChanged = nextBarcode !== undefined && nextBarcode !== existing.barcode
+        ? { from: existing.barcode ?? null, to: nextBarcode ?? null }
+        : undefined;
+      const skuCodeChanged = updateData.skuCode !== undefined && updateData.skuCode !== existing.skuCode
+        ? { from: existing.skuCode ?? null, to: (updateData.skuCode as string | null) ?? null }
+        : undefined;
+      if (renamed || specChanged || barcodeChanged || skuCodeChanged) {
+        await syncProductItemSnapshots(tx, {
+          productId: id,
+          ...(renamed ? { rename: renamed } : {}),
+          ...(specChanged ? { specChange: specChanged } : {}),
+          ...(barcodeChanged ? { barcodeChange: barcodeChanged } : {}),
+          ...(skuCodeChanged ? { skuCodeChange: skuCodeChanged } : {}),
+          variantSpecNames: saved.variants.map((variant) => ({ id: variant.id, specName: variant.specName })),
         });
       }
 

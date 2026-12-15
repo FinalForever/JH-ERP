@@ -19,6 +19,7 @@ import {
 import { lockCustomers, lockFundAccounts, sortedUniqueIds } from '@/lib/row-locks';
 import { readJsonBody } from '@/lib/request-json';
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { parseBusinessDate } from '@/lib/business-date';
 
 const collectSchema = z.object({
   accountId: z.string().min(1, '请选择收款账户'),
@@ -141,7 +142,9 @@ export async function POST(
           payAmount
         );
 
-        const dateObj = bizDate ? new Date(bizDate) : new Date();
+        // v2.1.90：业务日期全库统一为北京时间中午口径。旧写法 `new Date('2026-12-15')` 按 UTC 零点落库，
+        // 与销售/进货/财务单据的 `T12:00:00+08:00` 不同，单号前缀与「当日」口径在日界附近会错位。
+        const dateObj = parseBusinessDate(bizDate);
         const flowNo = await generateDocNo(tx, 'SKD', dateObj);
 
         const fundFlow = await tx.fundFlow.create({

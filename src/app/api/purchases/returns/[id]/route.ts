@@ -10,6 +10,7 @@ import { round2 } from '@/lib/money';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
+import { voidPartyBlockReason } from '@/lib/party-document-guards';
 
 const bodySchema = z.object({ action: z.literal('void') });
 const paymentStatus = (payable: number, paid: number): PaymentStatus =>
@@ -65,14 +66,18 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
       for (const purchaseOrderId of purchaseOrderIds) {
         await tx.$queryRaw`SELECT id FROM purchase_orders WHERE id = ${purchaseOrderId} FOR UPDATE`;
       }
-      const suppliers = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM suppliers WHERE id = ${header.supplierId} FOR UPDATE
+      const suppliers = await tx.$queryRaw<Array<{ id: string; is_active: boolean }>>`
+        SELECT id, is_active FROM suppliers WHERE id = ${header.supplierId} FOR UPDATE
       `;
       if (!suppliers.length) throw new Error('供应商不存在');
       await tx.$queryRaw`SELECT id FROM purchase_returns WHERE id = ${id} FOR UPDATE`;
       const order = await tx.purchaseReturn.findUnique({ where: { id }, include: { items: true, allocations: true } });
       if (!order) throw new Error('采购退货单不存在');
       if (order.status === OrderStatus.VOIDED) return { order, replayed: true as const };
+      // v2.1.90：作废会把 `debt_offset_amount` 加回供应商应付；供应商已软删除且本次确实会改动余额时拒绝。
+      // 供应商行已在上面以 `FOR UPDATE` 锁住，这里读到的是锁后的 `is_active`。
+      const voidPartyBlock = voidPartyBlockReason('supplier', { isActive: suppliers[0].is_active }, round2(Number(order.debtOffsetAmount)));
+      if (voidPartyBlock) throw new Error(voidPartyBlock);
 
       const productIds = [...new Set(order.items.map((item) => item.productId))].sort();
       for (const productId of productIds) await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} FOR UPDATE`;

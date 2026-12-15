@@ -199,6 +199,7 @@ export async function POST(req: NextRequest) {
     // v1.38：客户名称为密文，改从内存检索索引取（不再全表解密）
     const existingList = await getCustomerSearchRows(auth.user.tenantSchema);
     const byName = new Map<string, string>(existingList.map((c) => [normalizeUniqueName(c.name), c.id]));
+    const existingById = new Map(existingList.map((c) => [c.id, c]));
 
     // v1.51：逐行校验（长度、数字格式），任何一行有错就整份拒绝并列出行号，避免「部分写入 + 静默清零」
     const importPermissions: ImportSensitivePermissions = {
@@ -282,6 +283,11 @@ export async function POST(req: NextRequest) {
       }
 
       if (existingId) {
+        // v2.1.90：覆盖更新不得改写已软删除（is_active = false）的客户档案——它在列表里看不见，改了也没人知道。
+        if (duplicateMode === 'update' && existingById.get(existingId)?.isActive === false) {
+          rowErrors.push(`第 ${r} 行「${name}」命中已删除的客户档案，不能覆盖更新；请先在客户档案中恢复后再导入`);
+          continue;
+        }
         if (openingDebt !== 0) warnings.push(`第 ${r} 行「${name}」已存在，期初欠款只在新建客户时生效，本次未改动其欠款`);
         if (duplicateMode === 'update') {
           if (Object.keys(patch).length) toUpdateMap.set(existingId, { ...(toUpdateMap.get(existingId) || {}), ...patch });

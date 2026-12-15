@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorMessage } from '@/lib/api-error';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
@@ -72,8 +73,17 @@ export async function PATCH(
       if (layoutError) return NextResponse.json({ error: layoutError }, { status: 400 });
     }
 
+    // v2.1.90：paperType 走枚举白名单，非法值直接 400（旧代码原样交给 Prisma，抛错成 500）
+    if (body.paperType !== undefined) {
+      const paperTypes = ['HALF', 'A4', 'FULL', 'THIRD', 'RECEIPT_80', 'CUSTOM'];
+      if (typeof body.paperType !== 'string' || !paperTypes.includes(body.paperType)) {
+        return NextResponse.json({ error: '纸张类型无效' }, { status: 400 });
+      }
+    }
     const updated = await prisma.$transaction(async (tx) => {
       if (body.isDefault === true) {
+        const defaultLockKey = `jh-erp:print-template-default:${existing.docType}`;
+        await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${defaultLockKey})) IS NULL AS locked`;
         await tx.printTemplate.updateMany({
           where: { docType: existing.docType, isDefault: true, id: { not: id } },
           data: { isDefault: false },
@@ -129,10 +139,8 @@ export async function PATCH(
     });
   } catch (err) {
     console.error('Update print template error:', err);
-    return NextResponse.json(
-      { error: err instanceof Error ? `保存失败：${err.message}` : '更新打印模板失败，请重试' },
-      { status: 500 }
-    );
+    // v2.1.90：与 POST 一致，500 响应不再回显原始 err.message
+    return NextResponse.json({ error: safeErrorMessage(err, '更新打印模板失败，请重试') }, { status: 500 });
   }
 }
 

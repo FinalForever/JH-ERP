@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorMessage } from '@/lib/api-error';
 import { invalidEnumQuery } from '@/lib/query-enum';
 import { z } from 'zod';
 import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client';
@@ -118,6 +119,11 @@ export async function POST(req: NextRequest) {
 
     const created = await prisma.$transaction(async (tx) => {
       if (d.isDefault) {
+        // v2.1.90：同一 docType 的「设默认」并发写入用事务级咨询锁串行化。
+        // 旧代码只做 updateMany(isDefault:false) 再 create(isDefault:true)：两个请求交错时
+        // 会先互相清空、再各自写入 true，同一 docType 留下多条默认模板（打印时取哪条看排序）。
+        const defaultLockKey = `jh-erp:print-template-default:${d.docType}`;
+        await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${defaultLockKey})) IS NULL AS locked`;
         await tx.printTemplate.updateMany({
           where: { docType: d.docType as PrintDocType, isDefault: true },
           data: { isDefault: false },
@@ -170,9 +176,7 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     console.error('Create print template error:', err);
-    return NextResponse.json(
-      { error: err instanceof Error ? `保存失败：${err.message}` : '保存打印模板失败，请重试' },
-      { status: 500 }
-    );
+    // v2.1.90：不再把原始 err.message（可能含 SQL/表结构细节）直接回给客户端
+    return NextResponse.json({ error: safeErrorMessage(err, '保存打印模板失败，请重试') }, { status: 500 });
   }
 }

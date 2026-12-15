@@ -40,7 +40,8 @@ test('浏览器设备 Cookie 为 HttpOnly 持久 Cookie，值为服务端生成�
 test('重登复用只更新同用户、同类型且未撤销的会话，并续期活动时间', () => {
   const source = readFileSync('src/lib/device-sessions.ts', 'utf8');
   assert.match(source, /isValidDeviceSessionId\(browserDeviceSessionId\)\s*\? browserDeviceSessionId : null/);
-  assert.match(source, /where: \{ id: reusableId, userId, deviceType, revokedAt: null \}/);
+  // v2.1.90：只复用仍在有效期内的会话（过期的必须重新走并发设备上限检查）
+  assert.match(source, /where: \{ id: reusableId, userId, deviceType, revokedAt: null, expiresAt: \{ gt: now \} \}/);
   assert.match(source, /lastSeenAt: now,\s*expiresAt: new Date\(now\.getTime\(\) \+ 12 \* 60 \* 60 \* 1000\)/);
   assert.match(source, /if \(reused\.count === 1\) return \{ id: reusableId, deviceType/);
 });

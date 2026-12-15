@@ -101,10 +101,13 @@ export async function PATCH(req: NextRequest) {
     // v1.52：邀请码改为列表管理（有效期 + 次数），这里只保存「是否必须邀请码」
     const requireInviteCode = Boolean(body.requireInviteCode);
 
+    // v2.1.90：只回传这两个开关。旧代码不带 select，把整行 PlatformSetting 解密后下发，
+    // 通知 SMTP / Webhook / Telegram 凭据与秘钥字段一起进了响应体。
     const updated = await publicPrisma.platformSetting.upsert({
       where: { id: 1 },
       update: { allowPublicRegistration, requireInviteCode },
       create: { id: 1, allowPublicRegistration, requireInviteCode },
+      select: { allowPublicRegistration: true, requireInviteCode: true },
     });
 
     enterTenantSchema('public');

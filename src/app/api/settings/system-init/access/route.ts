@@ -97,7 +97,10 @@ export async function POST(req: NextRequest) {
   });
 
   const mobile = isTrustedMobileRequest(req.headers);
-  const response = NextResponse.json({ ok: true, authorized: true, ...(mobile ? { mobileSystemInitToken: token } : {}) });
+  const response = NextResponse.json(
+    { ok: true, authorized: true, ...(mobile ? { mobileSystemInitToken: token } : {}) },
+    { headers: { 'Cache-Control': 'no-store' } },
+  );
   await setSystemInitCookie(response, token);
   return response;
 }

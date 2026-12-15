@@ -447,6 +447,11 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
         return;
       }
       setPwdForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      if (d.requireRelogin) {
+        flash('超级管理员密码已更新，请使用新密码重新登录');
+        window.setTimeout(() => navigateWithFullReload('/login'), 1200);
+        return;
+      }
       flash('超级管理员密码已更新');
       loadSecurity();
     } finally {
@@ -473,6 +478,12 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     }
     setTotpCode('');
     setTotpPassword('');
+    if (action === 'disable' && d.requireRelogin) {
+      // v2.1.90：关闭 2FA 会失效全部平台会话并清 Cookie，直接停在旧页面会只剩 401
+      flash('已关闭超级管理员 2FA 双重验证，请重新登录');
+      window.setTimeout(() => navigateWithFullReload('/login'), 1200);
+      return;
+    }
     flash(action === 'enable' ? '已开启超级管理员 2FA 双重验证' : '已关闭超级管理员 2FA 双重验证');
     await loadSecurity();
   }

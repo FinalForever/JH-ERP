@@ -102,7 +102,8 @@ export function SalesEditorPage() {
         setOrderDate(shanghaiDate(order.orderDate));
         setSalesperson(order.salespersonId ? { id: order.salespersonId, name: order.salespersonName } : null);
         setLinesState(order.items.map((item) => lineFromOrderItem(item, settings?.enableMultiUnit !== false)));
-        setDiscountPercent(Number(order.discountPercent) || 100);
+        // v2.1.90：0% 是合法折扣（整单免单），不能被 `|| 100` 改回 100%
+        setDiscountPercent(Number.isFinite(Number(order.discountPercent)) ? Number(order.discountPercent) : 100);
         setFreight(Number(order.freightAmount) || 0);
         setReceived(Number(order.receivedAmount) || 0);
         setAccountId(order.accountId);

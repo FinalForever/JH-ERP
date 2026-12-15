@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, superAdminCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { hashPassword, verifyPassword } from '@/lib/password-hash';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
-import { generateTotpSetup, getClientIp, requireSuperAdmin, verifyTotpCode } from '@/lib/auth';
+import {
+  clearElevatedCookie,
+  clearSessionCookie,
+  generateTotpSetup,
+  getClientIp,
+  requireSuperAdmin,
+  verifyTotpCode,
+} from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { readJsonBody } from '@/lib/request-json';
@@ -12,17 +19,38 @@ import { readJsonBody } from '@/lib/request-json';
  * - GET：获取超级管理员自身资料、2FA 状态（未开启时返回绑定二维码）以及最近平台管理审计日志
  * - PATCH：修改超级管理员自身密码或显示名称
  * - POST：开启/关闭超级管理员自身 2FA 双重验证
+ *
+ * v2.1.90 安全加固：
+ *   1. 三个方法（含 401/423 等所有分支）的响应统一带 `Cache-Control: no-store`。
+ *      GET 在 2FA 未开启时会返回 `totpSetup.secret` 与二维码 data URL——这是可以离线算出
+ *      动态口令的密钥，绝不能落进浏览器/中间层缓存。
+ *   2. 改密（PATCH）与关闭 2FA（POST disable）都在**同一个事务**里递增 `sessionVersion` 并
+ *      把该超管所有未撤销的 `platform_admin_sessions` 标记撤销，随后清掉会话与二次验证 Cookie。
+ *      旧实现只递增 `sessionVersion`、不撤销会话行也不清 Cookie：Cookie 还留在浏览器里，
+ *      关闭 2FA 后同一页面继续用旧会话操作，等于「关了 2FA 但高强度操作仍由旧会话决定」。
  */
+
+/** 安全中心的所有响应都不允许缓存（内含 2FA 密钥、二维码与会话状态） */
+function jsonNoStore(body: unknown, status?: number): NextResponse {
+  return NextResponse.json(body, status ? { status, headers: { 'Cache-Control': 'no-store' } } : { headers: { 'Cache-Control': 'no-store' } });
+}
+
+/** 复用 lib 里已经构造好的响应（鉴权失败、敏感凭据锁定）时补上 no-store */
+function withNoStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
+}
+
 export async function GET() {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   const sa = await publicPrisma.platformAdmin.findUnique({
     where: { id: auth.user.userId },
     select: { id: true, username: true, name: true, totpEnabled: true, createdAt: true },
   });
   if (!sa) {
-    return NextResponse.json({ error: '超级管理员账号不存在' }, { status: 404 });
+    return jsonNoStore({ error: '超级管理员账号不存在' }, 404);
   }
 
   let totpSetup: { secret: string; qrCodeDataUrl: string } | null = null;
@@ -62,7 +90,7 @@ export async function GET() {
     take: 30,
   });
 
-  return NextResponse.json({
+  return jsonNoStore({
     admin: sa,
     totpSetup,
     auditLogs,
@@ -71,10 +99,10 @@ export async function GET() {
 
 export async function PATCH(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   const currentPassword = String(body.currentPassword || '');
   const newPassword = String(body.newPassword || '');
@@ -85,7 +113,7 @@ export async function PATCH(req: NextRequest) {
     where: { id: auth.user.userId },
   });
   if (!sa) {
-    return NextResponse.json({ error: '超级管理员账号不存在' }, { status: 404 });
+    return jsonNoStore({ error: '超级管理员账号不存在' }, 404);
   }
 
   const data: { passwordHash?: string; name?: string; sessionVersion?: { increment: number } } = {};
@@ -93,39 +121,50 @@ export async function PATCH(req: NextRequest) {
 
   if (newPassword) {
     if (!currentPassword) {
-      return NextResponse.json({ error: '修改密码需先验证当前密码' }, { status: 400 });
+      return jsonNoStore({ error: '修改密码需先验证当前密码' }, 400);
     }
     const ip = getClientIp(req);
     const credentialSubject = superAdminCredentialSubject(sa.username);
     const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
-    if (lockedResponse) return lockedResponse;
+    if (lockedResponse) return withNoStore(lockedResponse);
     const ok = await verifyPassword(currentPassword, sa.passwordHash);
     if (!ok) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
-      if (nowLocked) return nowLocked;
-      return NextResponse.json({ error: '当前密码不正确' }, { status: 401 });
+      if (nowLocked) return withNoStore(nowLocked);
+      return jsonNoStore({ error: '当前密码不正确' }, 401);
     }
     if (sa.totpEnabled && (!/^\d{6}$/.test(totpCode) || !sa.totpSecret || !verifyTotpCode(totpCode, sa.totpSecret))) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
-      if (nowLocked) return nowLocked;
-      return NextResponse.json({ error: '动态口令校验失败，请确认手机时间准确后重试' }, { status: 400 });
+      if (nowLocked) return withNoStore(nowLocked);
+      return jsonNoStore({ error: '动态口令校验失败，请确认手机时间准确后重试' }, 400);
     }
     await clearSensitiveCredentialFailures(ip, credentialSubject);
     if (!isValidAccountPassword(newPassword)) {
-      return NextResponse.json({ error: USER_PASSWORD_POLICY_ERROR }, { status: 400 });
+      return jsonNoStore({ error: USER_PASSWORD_POLICY_ERROR }, 400);
     }
     data.passwordHash = await hashPassword(newPassword);
     data.sessionVersion = { increment: 1 };
   }
 
   if (Object.keys(data).length === 0) {
-    return NextResponse.json({ error: '没有需要更新的内容' }, { status: 400 });
+    return jsonNoStore({ error: '没有需要更新的内容' }, 400);
   }
 
-  const updated = await publicPrisma.platformAdmin.update({
-    where: { id: sa.id },
-    data,
-    select: { id: true, username: true, name: true, totpEnabled: true },
+  // 改密：递增 sessionVersion 与撤销全部平台会话必须在同一个事务里完成，
+  // 否则「版本号已变、会话行未撤销」的中间态会让旧会话在另一个连接上继续可用。
+  const updated = await publicPrisma.$transaction(async (tx) => {
+    const saved = await tx.platformAdmin.update({
+      where: { id: sa.id },
+      data,
+      select: { id: true, username: true, name: true, totpEnabled: true },
+    });
+    if (data.sessionVersion) {
+      await tx.platformAdminSession.updateMany({
+        where: { platformAdminId: sa.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+    return saved;
   });
 
   if (data.passwordHash) {
@@ -136,19 +175,23 @@ export async function PATCH(req: NextRequest) {
       entityType: 'PlatformAdmin',
       entityId: sa.id,
       ipAddress: getClientIp(req),
-      summary: `超级管理员 ${sa.username} 修改了自身登录密码`,
+      summary: `超级管理员 ${sa.username} 修改了自身登录密码，全部平台会话已撤销`,
     });
+    const response = jsonNoStore({ admin: updated, requireRelogin: true, message: '密码已修改，全部会话已失效，请使用新密码重新登录' });
+    await clearSessionCookie(response);
+    await clearElevatedCookie(response);
+    return response;
   }
 
-  return NextResponse.json({ admin: updated, message: '超级管理员安全设置已更新' });
+  return jsonNoStore({ admin: updated, message: '超级管理员安全设置已更新' });
 }
 
 export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   const action = String(body.action || '');
   const secret = String(body.secret || '');
@@ -158,34 +201,34 @@ export async function POST(req: NextRequest) {
   const currentPassword = String(body.currentPassword ?? body.password ?? '');
 
   if (action !== 'enable' && action !== 'disable') {
-    return NextResponse.json({ error: '无效的 2FA 操作' }, { status: 400 });
+    return jsonNoStore({ error: '无效的 2FA 操作' }, 400);
   }
   if (!currentPassword || currentPassword.length > 128) {
-    return NextResponse.json({ error: '请输入当前登录密码' }, { status: 400 });
+    return jsonNoStore({ error: '请输入当前登录密码' }, 400);
   }
   if (!/^\d{6}$/.test(code)) {
-    return NextResponse.json({ error: '请输入 6 位动态口令' }, { status: 400 });
+    return jsonNoStore({ error: '请输入 6 位动态口令' }, 400);
   }
 
   const sa = await publicPrisma.platformAdmin.findUnique({ where: { id: auth.user.userId } });
-  if (!sa) return NextResponse.json({ error: '超级管理员不存在' }, { status: 404 });
+  if (!sa) return jsonNoStore({ error: '超级管理员不存在' }, 404);
   const ip = getClientIp(req);
   const credentialSubject = superAdminCredentialSubject(sa.username);
   const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
-  if (lockedResponse) return lockedResponse;
+  if (lockedResponse) return withNoStore(lockedResponse);
 
   if (!(await verifyPassword(currentPassword, sa.passwordHash))) {
     const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
-    if (nowLocked) return nowLocked;
-    return NextResponse.json({ error: '当前密码不正确' }, { status: 401 });
+    if (nowLocked) return withNoStore(nowLocked);
+    return jsonNoStore({ error: '当前密码不正确' }, 401);
   }
 
   if (action === 'enable') {
-    if (sa.totpEnabled) return NextResponse.json({ error: '2FA 已经开启' }, { status: 409 });
+    if (sa.totpEnabled) return jsonNoStore({ error: '2FA 已经开启' }, 409);
     if (!secret || secret.length > 128 || !verifyTotpCode(code, secret)) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
-      if (nowLocked) return nowLocked;
-      return NextResponse.json({ error: '动态口令校验失败，请确认手机时间准确后重试' }, { status: 400 });
+      if (nowLocked) return withNoStore(nowLocked);
+      return jsonNoStore({ error: '动态口令校验失败，请确认手机时间准确后重试' }, 400);
     }
     await publicPrisma.platformAdmin.update({
       where: { id: sa.id },
@@ -201,17 +244,24 @@ export async function POST(req: NextRequest) {
       ipAddress: ip,
       summary: `超级管理员 ${sa.username} 为自身开启了 2FA 双重验证`,
     });
-    return NextResponse.json({ totpEnabled: true });
+    return jsonNoStore({ totpEnabled: true });
   }
 
   if (!sa.totpEnabled || !sa.totpSecret || !verifyTotpCode(code, sa.totpSecret)) {
     const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
-    if (nowLocked) return nowLocked;
-    return NextResponse.json({ error: '动态口令不正确，无法关闭 2FA' }, { status: 400 });
+    if (nowLocked) return withNoStore(nowLocked);
+    return jsonNoStore({ error: '动态口令不正确，无法关闭 2FA' }, 400);
   }
-  await publicPrisma.platformAdmin.update({
-    where: { id: sa.id },
-    data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
+  // 关闭 2FA 会降低账号强度：失效所有旧会话（含 Cookie），要求用密码重新登录。
+  await publicPrisma.$transaction(async (tx) => {
+    await tx.platformAdmin.update({
+      where: { id: sa.id },
+      data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
+    });
+    await tx.platformAdminSession.updateMany({
+      where: { platformAdminId: sa.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
   });
   await clearSensitiveCredentialFailures(ip, credentialSubject);
   enterTenantSchema('public');
@@ -221,7 +271,10 @@ export async function POST(req: NextRequest) {
     entityType: 'PlatformAdmin',
     entityId: sa.id,
     ipAddress: ip,
-    summary: `超级管理员 ${sa.username} 关闭了自身 2FA 双重验证`,
+    summary: `超级管理员 ${sa.username} 关闭了自身 2FA 双重验证，全部平台会话已撤销`,
   });
-  return NextResponse.json({ totpEnabled: false });
+  const response = jsonNoStore({ totpEnabled: false, requireRelogin: true });
+  await clearSessionCookie(response);
+  await clearElevatedCookie(response);
+  return response;
 }

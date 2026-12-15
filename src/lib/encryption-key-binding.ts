@@ -41,6 +41,10 @@ export const ENCRYPTED_MODEL_TABLES: Record<string, string> = {
   StocktakeOrder: 'stocktake_orders',
   StocktakeItem: 'stocktake_items',
   FundFlow: 'fund_flows',
+  // v2.1.90：采购退货 / 退货明细 / 客户期初欠款纳入字段级加密（备注、经办人、IP、商品名、规格）
+  PurchaseReturn: 'purchase_returns',
+  PurchaseReturnItem: 'purchase_return_items',
+  CustomerOpeningDebt: 'customer_opening_debts',
   AuditLog: 'audit_logs',
   Tenant: 'tenants',
   PlatformAdmin: 'platform_admins',

@@ -43,6 +43,12 @@ export const TENANT_BACKUP_EXCLUDED_TABLES = new Set([
   'registration_invites',
   'tenant_backup_policies',
   'tenant_backups',
+  // v2.1.90：平台级会话/限流/告警 nonce 也绝不能进账套备份。
+  // 混进来时：备份会把当前超管的平台会话写进去（恢复时清空在线会话或复活已撤销的历史会话），
+  // 还会把限流计数与告警 nonce 覆盖成旧值（限流被绕过、重复告警或漏告警）。
+  'platform_admin_sessions',
+  'rate_limits',
+  'backup_alert_nonces',
   '_prisma_migrations',
 ]);
 

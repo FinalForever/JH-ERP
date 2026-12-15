@@ -71,7 +71,8 @@ test('purchase return locks purchase orders before supplier and uses stable ID o
   const api = readFileSync('src/app/api/purchases/returns/route.ts', 'utf8');
   const lockOrderIndex = api.indexOf('const purchaseOrderIds = [...new Set([data.sourcePurchaseOrderId');
   const poLockIndex = api.indexOf('SELECT id FROM purchase_orders WHERE id = ${id} FOR UPDATE');
-  const supplierLockIndex = api.indexOf('SELECT id, payable_balance::float8 AS payable_balance FROM suppliers');
+  // v2.1.90：锁供应商时一并读 is_active（软删除供应商不能退货）
+  const supplierLockIndex = api.indexOf('SELECT id, payable_balance::float8 AS payable_balance, is_active FROM suppliers');
   assert.ok(lockOrderIndex >= 0 && poLockIndex > lockOrderIndex && supplierLockIndex > poLockIndex);
   assert.match(api, /\.sort\(\)/);
 });

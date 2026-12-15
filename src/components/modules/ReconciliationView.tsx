@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { escapeHtmlText } from '@/lib/html-escape';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -316,7 +317,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       const doc = iframe.contentDocument;
       if (doc) {
         doc.open();
-        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${docTitle}-${detail.party.name}</title><style${getDocumentCspNonceAttribute()}>
+        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(`${docTitle}-${detail.party.name}`)}</title><style${getDocumentCspNonceAttribute()}>
         *{box-sizing:border-box;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
         body{background:#fff;color:#111;padding:10mm;font-size:11px;}
         table{width:100%;border-collapse:collapse;font-size:10px;margin-top:8px;}

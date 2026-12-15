@@ -120,6 +120,29 @@ export function lockSalesOrdersOfCustomer(tx: Prisma.TransactionClient, customer
   return tx.$queryRaw(Prisma.sql`SELECT id FROM sales_orders WHERE customer_id = ${customerId} ORDER BY id FOR UPDATE`);
 }
 
+/**
+ * 一次锁多个客户名下的全部历史销售单（单条 SQL，按 `id` 升序）。
+ *
+ * v2.1.90：`settings` 同时改「默认零售客户」与「默认批发客户」的名字时要回写两个客户的历史单据。
+ * 旧写法是 `for (const id of ids) await lockSalesOrdersOfCustomer(tx, id)`——两条独立语句各自按 id 升序，
+ * 但两个事务以不同客户顺序调用时仍会交叉（A 先锁 C1 再锁 C2，B 先锁 C2 再锁 C1）→ AB/BA 死锁。
+ * 这里一条 `WHERE customer_id IN (...) ORDER BY id FOR UPDATE` 让 PostgreSQL 在 LockRows 阶段按全局 id 升序取锁。
+ */
+export function lockSalesOrdersOfCustomers(tx: Prisma.TransactionClient, customerIds: ReadonlyArray<string | null | undefined>) {
+  const ordered = sortedUniqueIds(customerIds);
+  if (ordered.length === 0) return Promise.resolve([]);
+  const chunks: string[][] = [];
+  for (let index = 0; index < ordered.length; index += LOCK_CHUNK_SIZE) {
+    chunks.push(ordered.slice(index, index + LOCK_CHUNK_SIZE));
+  }
+  return (async () => {
+    for (const chunk of chunks) {
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM sales_orders WHERE customer_id IN (${Prisma.join(chunk)}) ORDER BY id FOR UPDATE`);
+    }
+    return ordered;
+  })();
+}
+
 /** 锁某个供应商名下的**全部历史进货单**（按 `id` 升序）。用途与 `lockSalesOrdersOfCustomer` 对称，必须在 `lockSuppliers` 之前调用。 */
 export function lockPurchaseOrdersOfSupplier(tx: Prisma.TransactionClient, supplierId: string) {
   return tx.$queryRaw(Prisma.sql`SELECT id FROM purchase_orders WHERE supplier_id = ${supplierId} ORDER BY id FOR UPDATE`);

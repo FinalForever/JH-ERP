@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
-import { OrderStatus, OrderType } from '@/generated/prisma/enums';
+import { OrderStatus } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { hasPermission, requireAnyPermission } from '@/lib/permissions';
 import { decryptResultDeep } from '@/lib/crypto-field';
+import { emptySalesTotals, loadDashboardSalesSummary } from '@/lib/analytics-summary';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -21,34 +22,10 @@ export async function GET() {
   const canViewCustomerDebt = hasPermission(auth.user, 'customers.view') && hasPermission(auth.user, 'sensitive.customerDebt');
 
   const now = new Date();
-  const shanghaiOffsetMs = 8 * 60 * 60 * 1000;
-  const localNow = new Date(now.getTime() + shanghaiOffsetMs);
-  const startOfToday = new Date(Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate()) - shanghaiOffsetMs);
-  const startOfMonth = new Date(Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), 1) - shanghaiOffsetMs);
-  const emptySalesAgg = () => ({
-    _sum: { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0, grossProfit: 0 },
-    _count: { id: 0 },
-  });
-
-  const [todayAgg, monthAgg, topDebtors, lowStockProducts, recentOrders, totalDebtAgg] = await Promise.all([
-    canViewSales ? prisma.salesOrder.aggregate({
-      where: {
-        orderType: OrderType.SALE,
-        status: OrderStatus.COMPLETED,
-        orderDate: { gte: startOfToday, lte: now },
-      },
-      _sum: { receivableAmount: true, receivedAmount: true, unpaidAmount: true, grossProfit: true },
-      _count: { id: true },
-    }) : Promise.resolve(emptySalesAgg()),
-    canViewSales ? prisma.salesOrder.aggregate({
-      where: {
-        orderType: OrderType.SALE,
-        status: OrderStatus.COMPLETED,
-        orderDate: { gte: startOfMonth, lte: now },
-      },
-      _sum: { receivableAmount: true, receivedAmount: true, unpaidAmount: true, grossProfit: true },
-      _count: { id: true },
-    }) : Promise.resolve(emptySalesAgg()),
+  // v2.1.90：今日/本月都按 `SALE − RETURN` 净额汇总（与 analytics overview 同一口径），
+  // 当天开单 ¥10,000 再退货 ¥10,000，销售与毛利归零，不再显示虚高的 ¥10,000。
+  const [salesSummary, topDebtors, lowStockProducts, recentOrders, totalDebtAgg] = await Promise.all([
+    canViewSales ? loadDashboardSalesSummary(prisma, now) : Promise.resolve({ today: emptySalesTotals(), month: emptySalesTotals() }),
     canViewCustomerDebt ? prisma.customer.findMany({
       where: { isActive: true, debtBalance: { gt: 0 } },
       orderBy: { debtBalance: 'desc' },
@@ -86,19 +63,23 @@ export async function GET() {
   ]);
 
   const payload = {
+    // `orderCount` 仍是「已完成销售单笔数」（前端与移动端文案都是「N 单销售」），
+    // 退货笔数单独给出 `returnOrderCount`，金额四项全部是销售减退货后的净额。
     today: {
-      orderCount: todayAgg._count.id,
-      salesAmount: todayAgg._sum.receivableAmount ?? 0,
-      receivedAmount: todayAgg._sum.receivedAmount ?? 0,
-      unpaidAmount: todayAgg._sum.unpaidAmount ?? 0,
-      grossProfit: todayAgg._sum.grossProfit ?? 0,
+      orderCount: salesSummary.today.saleOrderCount,
+      returnOrderCount: salesSummary.today.returnOrderCount,
+      salesAmount: salesSummary.today.salesAmount,
+      receivedAmount: salesSummary.today.receivedAmount,
+      unpaidAmount: salesSummary.today.unpaidAmount,
+      grossProfit: salesSummary.today.grossProfit,
     },
     month: {
-      orderCount: monthAgg._count.id,
-      salesAmount: monthAgg._sum.receivableAmount ?? 0,
-      receivedAmount: monthAgg._sum.receivedAmount ?? 0,
-      unpaidAmount: monthAgg._sum.unpaidAmount ?? 0,
-      grossProfit: monthAgg._sum.grossProfit ?? 0,
+      orderCount: salesSummary.month.saleOrderCount,
+      returnOrderCount: salesSummary.month.returnOrderCount,
+      salesAmount: salesSummary.month.salesAmount,
+      receivedAmount: salesSummary.month.receivedAmount,
+      unpaidAmount: salesSummary.month.unpaidAmount,
+      grossProfit: salesSummary.month.grossProfit,
     },
     ...(canViewCustomerDebt ? {
       totalReceivableDebt: totalDebtAgg._sum.debtBalance ?? 0,

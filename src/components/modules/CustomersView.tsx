@@ -1,5 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
+import { localDateInputValue } from '@/lib/business-date';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
@@ -123,7 +124,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
   });
-  const [stmtEnd, setStmtEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [stmtEnd, setStmtEnd] = useState(() => localDateInputValue());
   const stmtPrintRef = useRef<HTMLDivElement>(null);
   const [stmtData, setStmtData] = useState<{
     shop: { shopName: string; shopPhone: string; shopAddress: string };

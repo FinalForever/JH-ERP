@@ -181,7 +181,8 @@ export function buildLine(
         ? Number(customerPrice.customPrice)
         : Number(variant?.wholesalePrice || variant?.retailPrice || product.wholesalePrice || product.retailPrice || 0);
     fromCustomer = useHistory || customerPrice?.customPrice != null;
-    discountPercent = Number(customerPrice?.lastDiscount ?? 100) || 100;
+    // v2.1.90：`|| 100` 会把合法的 0%（免单折扣）吞回 100%，必须只用 ?? + isFinite 兜底
+    discountPercent = Number.isFinite(Number(customerPrice?.lastDiscount)) ? Number(customerPrice?.lastDiscount) : 100;
     unitPrice = unitOption.rate === 1
       ? round2(basePrice)
       : fromCustomer ? round2(basePrice * unitOption.rate) : salesUnitPrice(unitOption, basePrice);
@@ -239,7 +240,9 @@ export function addOrMergeLine(lines: OrderLine[], line: OrderLine, scannedCode:
 }
 
 export function lineAmount(line: OrderLine, enableLineDiscount = true): number {
-  const discount = enableLineDiscount ? Number(line.discountPercent || 100) / 100 : 1;
+  const discount = enableLineDiscount
+    ? (Number.isFinite(Number(line.discountPercent)) ? Number(line.discountPercent) : 100) / 100
+    : 1;
   return round2(Number(line.qty || 0) * Number(line.unitPrice || 0) * discount);
 }
 
@@ -254,7 +257,7 @@ export function applyRoundingRule(amount: number, rule?: string | null): number 
 export function salesTotals(lines: OrderLine[], input: { orderType: 'SALE' | 'RETURN' | 'QUOTE'; discountPercent?: number; freightAmount?: number; enableLineDiscount?: boolean; roundingRule?: string | null }) {
   const totalQty = round2(lines.reduce((sum, line) => sum + Number(line.qty || 0), 0));
   const goodsAmount = round2(lines.reduce((sum, line) => sum + lineAmount(line, input.enableLineDiscount !== false), 0));
-  const orderDiscount = Math.min(100, Math.max(0, Number(input.discountPercent ?? 100) || 100)) / 100;
+  const orderDiscount = Math.min(100, Math.max(0, Number.isFinite(Number(input.discountPercent)) ? Number(input.discountPercent) : 100)) / 100;
   const discountedAmount = round2(goodsAmount * orderDiscount);
   const raw = round2(discountedAmount + Number(input.freightAmount || 0));
   const receivable = input.orderType === 'SALE' ? applyRoundingRule(raw, input.roundingRule) : raw;
@@ -285,7 +288,7 @@ export function toSalesItemPayload(line: OrderLine, enableLineDiscount = true) {
     unitRate: line.unitRate,
     qty: round2(Number(line.qty)),
     unitPrice: round2(Number(line.unitPrice)),
-    discountPercent: enableLineDiscount ? Number(line.discountPercent || 100) : 100,
+    discountPercent: enableLineDiscount ? (Number.isFinite(Number(line.discountPercent)) ? Number(line.discountPercent) : 100) : 100,
     remark: line.remark || null,
   };
 }

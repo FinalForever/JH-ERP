@@ -1,4 +1,5 @@
 import { FundFlowType, OrderStatus, type PrismaClient } from '@/generated/prisma/client';
+import { formatBusinessDate } from '@/lib/business-date';
 import { round2 } from '@/lib/money';
 
 /**
@@ -305,7 +306,7 @@ export async function loadSupplierStatement(
     rawEntries.push({
       id: order.id,
       sortKey: `${order.orderDate.toISOString()}_${order.createdAt.toISOString()}`,
-      bizDate: order.orderDate.toISOString().slice(0, 10),
+      bizDate: formatBusinessDate(order.orderDate),
       docNo: order.orderNo,
       docType: '进货入库单',
       items: order.items.map((item) => ({
@@ -332,7 +333,7 @@ export async function loadSupplierStatement(
     rawEntries.push({
       id: purchaseReturn.id,
       sortKey: `${purchaseReturn.orderDate.toISOString()}_${purchaseReturn.createdAt.toISOString()}`,
-      bizDate: purchaseReturn.orderDate.toISOString().slice(0, 10),
+      bizDate: formatBusinessDate(purchaseReturn.orderDate),
       docNo: purchaseReturn.returnNo,
       docType: '采购退货单',
       items: [...purchaseReturn.items]
@@ -362,7 +363,7 @@ export async function loadSupplierStatement(
     rawEntries.push({
       id: flow.id,
       sortKey: `${flow.bizDate.toISOString()}_${flow.createdAt.toISOString()}`,
-      bizDate: flow.bizDate.toISOString().slice(0, 10),
+      bizDate: formatBusinessDate(flow.bizDate),
       docNo: flow.flowNo,
       docType: '付款单',
       items: [],

@@ -158,23 +158,30 @@ export async function PATCH(req: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
 
   const d = parsed.data;
-  const existingSup = await prisma.supplier.findUnique({ where: { id: d.id } });
-  const nameChanged = existingSup ? existingSup.name !== d.name : true;
   let supplier: Awaited<ReturnType<typeof prisma.supplier.update>>;
   try {
     supplier = await prisma.$transaction(async (tx) => {
-      if (!existingSup || normalizeUniqueName(existingSup.name) !== normalizeUniqueName(d.name)) {
+      // v2.1.90：存在性与「是否改名」都在事务内、锁之后重读判定。
+      // 旧代码用事务外快照算 nameChanged：并发下改名判定可能过期，供应商被并发删除时还会
+      // 直接落到 `tx.supplier.update` 抛 Prisma P2025 → 500（前端只看到「服务器错误」）。
+      // 锁序按全库统一：咨询锁 → 历史进货单（主单据）→ suppliers 行；快照说不改名、锁定后却发现
+      // 名字变了（并发改名），不在这里倒序补锁，直接让客户端重试。
+      const snapshot = await tx.supplier.findUnique({ where: { id: d.id }, select: { name: true } });
+      if (!snapshot) throw new Error('SUPPLIER_NOT_FOUND');
+      const mayRename = normalizeUniqueName(snapshot.name) !== normalizeUniqueName(d.name);
+      if (mayRename) {
         const lockName = 'jh-erp:supplier-name-unique';
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
+        await lockPurchaseOrdersOfSupplier(tx, d.id);
+      }
+      await lockSuppliers(tx, [d.id]);
+      const existingSup = await tx.supplier.findUnique({ where: { id: d.id } });
+      if (!existingSup) throw new Error('SUPPLIER_NOT_FOUND');
+      const nameChanged = normalizeUniqueName(existingSup.name) !== normalizeUniqueName(d.name);
+      if (nameChanged && !mayRename) throw new Error('SUPPLIER_RENAME_RETRY');
+      if (nameChanged) {
         const otherNames = await tx.supplier.findMany({ where: { id: { not: d.id } }, select: { name: true } });
         if (hasNameConflict(d.name, otherNames.map((item) => item.name))) throw new Error('SUPPLIER_NAME_DUPLICATE');
-      }
-      if (nameChanged) {
-        // v2.1.87：改名要回写历史进货单的 supplierName。按全库统一锁序（主单据 → 往来方），
-        // 先把该供应商的历史进货单按 id 升序锁齐，再锁 suppliers 行；旧写法「先改 supplier、再 updateMany 进货单」
-        // 与进货改单/作废的「先 purchase_orders、后 suppliers」相反，一边改名一边改单会 AB/BA 死锁。
-        await lockPurchaseOrdersOfSupplier(tx, d.id);
-        await lockSuppliers(tx, [d.id]);
       }
       const saved = await tx.supplier.update({
         where: { id: d.id },
@@ -200,6 +207,12 @@ export async function PATCH(req: NextRequest) {
   } catch (err) {
     if (err instanceof Error && err.message === 'SUPPLIER_NAME_DUPLICATE') {
       return NextResponse.json({ error: '该供应商名称已被使用，不能重复保存' }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'SUPPLIER_NOT_FOUND') {
+      return NextResponse.json({ error: '供应商不存在或已被其他操作删除，请刷新后重试' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'SUPPLIER_RENAME_RETRY') {
+      return NextResponse.json({ error: '供应商名称在保存过程中被其他操作修改，请刷新后重试' }, { status: 409 });
     }
     throw err;
   }

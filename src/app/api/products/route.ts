@@ -15,6 +15,7 @@ import { pageIdsBySortKey, PRODUCT_CACHED_SORT_FIELDS } from '@/lib/search-cache
 import { assertBarcodesAvailable, BarcodeDataIntegrityError, BarcodeTakenError } from '@/lib/barcode-guard';
 import { normalizeBarcode } from '@/lib/barcode-normalize';
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
+import { stripPurchasePrice } from '@/lib/product-purchase-prices';
 import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { readJsonBody } from '@/lib/request-json';
@@ -196,7 +197,8 @@ const createProductSchema = z.object({
         })).max(MAX_AUX_UNITS, `规格辅助单位最多 ${MAX_AUX_UNITS} 个`).optional().nullable(),
         initialStock: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格期初库存须符合 Decimal(12,2) 精度范围').default(0),
         initialCost: z.number().refine((v) => isNonNegativeDecimal(v, 14, 4), '规格期初成本须符合 Decimal(14,4) 精度范围').default(0),
-        stockQty: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格库存须符合 Decimal(12,2) 精度范围').default(0),
+        // v2.1.90：不要 .default(0)——否则 `v.stockQty ?? v.initialStock ?? 0` 永远拿到 0，只填「期初库存」的规格库存被吞成 0
+        stockQty: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格库存须符合 Decimal(12,2) 精度范围').optional(),
         isDisabled: z.boolean().default(false),
         sortOrder: z.number().int().default(0),
       })
@@ -230,23 +232,24 @@ export async function POST(req: NextRequest) {
   if (hasForbiddenNegativeStock(initialStockValues, allowNegativeStock)) {
     return NextResponse.json({ error: input.hasMultiSpec ? '规格库存不能为负数' : '商品库存不能为负数' }, { status: 400 });
   }
+  const isAdmin = auth.user.role === UserRole.ADMIN;
   const d = {
     ...input,
     barcode: normalizeBarcode(input.barcode),
-    multiUnits: input.multiUnits?.map((unit) => ({
-      ...unit,
-      barcode: normalizeBarcode(unit.barcode) || undefined,
-    })),
+    multiUnits: input.multiUnits?.map((unit) => {
+      const normalized = { ...unit, barcode: normalizeBarcode(unit.barcode) || undefined };
+      // v2.1.90：非管理员提交的辅单位进货价一律剔除（改由管理员维护，见 src/lib/product-purchase-prices.ts）
+      return isAdmin ? normalized : (stripPurchasePrice(normalized) as typeof normalized);
+    }),
     variants: input.variants?.map((variant) => ({
       ...variant,
       barcode: normalizeBarcode(variant.barcode),
-      subPrices: variant.subPrices?.map((unit) => ({
-        ...unit,
-        barcode: normalizeBarcode(unit.barcode) || undefined,
-      })),
+      subPrices: variant.subPrices?.map((unit) => {
+        const normalized = { ...unit, barcode: normalizeBarcode(unit.barcode) || undefined };
+        return isAdmin ? normalized : (stripPurchasePrice(normalized) as typeof normalized);
+      }),
     })),
   };
-  const isAdmin = auth.user.role === UserRole.ADMIN;
   const barcode = d.barcode && d.barcode.length > 0 ? d.barcode : null;
   const firstVariant = d.hasMultiSpec ? d.variants?.[0] : undefined;
   const parentCostPrice = isAdmin

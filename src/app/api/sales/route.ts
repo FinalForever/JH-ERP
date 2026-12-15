@@ -1,4 +1,5 @@
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { formatBusinessDate } from '@/lib/business-date';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptResultDeep } from '@/lib/crypto-field';
 import { recordCustomerSalePrice } from '@/lib/customer-price';
@@ -333,7 +334,7 @@ export async function GET(req: NextRequest) {
     const lines = exportRows
       .map((r) =>
         [
-          r.orderDate.toISOString().slice(0, 10),
+          formatBusinessDate(r.orderDate),
           csvText(r.orderNo),
           csvText(r.orderType),
           csvText(r.customerName),

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getFallbackUploadDir, getUploadDir, isSafeUploadFilename } from './upload';
 import { getPrismaForSchema, isValidTenantSchema } from './prisma';
 import { deleteImageVariantCache } from './image-variants';
+import { getUploadReferenceCandidates, normalizeUploadReference } from './upload-reference.mjs';
 
 /**
  * v2.1.30：上传文件引用检查只看真正保存上传地址的列（与 upload-access.ts 的读授权完全一致），
@@ -21,24 +22,35 @@ export const UPLOAD_REFERENCE_TABLES = [
   'system_settings',
 ] as const;
 
+/**
+ * v2.1.90：图片变体引用（`/api/uploads/<uuid>.png?w=320`）也要算引用。
+ *
+ * 旧写法只比对规范地址 `$1`，图片被「按宽度取过」之后库里存的可能是带 `?w=` 的变体地址，
+ * 于是源文件看起来「无引用」被删掉，而变体缓存/页面仍在引用它（裂图）。
+ * 现在 `$1` 是该文件的**全部合法地址形式**（`getUploadReferenceCandidates`），
+ * 数组列用 `&&`（overlap）、单值列用 `= ANY($1::text[])`。
+ */
 export function uploadReferenceSql(schema: string): string {
   const s = `"${schema}"`;
   return `SELECT (
-       EXISTS (SELECT 1 FROM ${s}."products" WHERE $1 = ANY("images"))
-    OR EXISTS (SELECT 1 FROM ${s}."product_variants" WHERE "image" = $1)
-    OR EXISTS (SELECT 1 FROM ${s}."sales_orders" WHERE $1 = ANY("attachments"))
-    OR EXISTS (SELECT 1 FROM ${s}."purchase_orders" WHERE $1 = ANY("attachments"))
-    OR EXISTS (SELECT 1 FROM ${s}."fund_flows" WHERE $1 = ANY("attachments"))
-    OR EXISTS (SELECT 1 FROM ${s}."system_settings" WHERE "shop_logo_url" = $1 OR "shop_stamp_url" = $1)
+       EXISTS (SELECT 1 FROM ${s}."products" WHERE "images" && $1::text[])
+    OR EXISTS (SELECT 1 FROM ${s}."product_variants" WHERE "image" = ANY($1::text[]))
+    OR EXISTS (SELECT 1 FROM ${s}."sales_orders" WHERE "attachments" && $1::text[])
+    OR EXISTS (SELECT 1 FROM ${s}."purchase_orders" WHERE "attachments" && $1::text[])
+    OR EXISTS (SELECT 1 FROM ${s}."fund_flows" WHERE "attachments" && $1::text[])
+    OR EXISTS (SELECT 1 FROM ${s}."system_settings" WHERE "shop_logo_url" = ANY($1::text[]) OR "shop_stamp_url" = ANY($1::text[]))
     OR EXISTS (SELECT 1 FROM ${s}."print_templates" WHERE strpos("layout_json"::text, $2) > 0)
   ) AS found`;
 }
 
 export function parseOwnedUploadUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const match = /^\/api\/uploads\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:jpg|png|webp|pdf))$/i.exec(value);
-  if (!match || !isSafeUploadFilename(match[1])) return null;
-  return match[1];
+  // v2.1.90：复用 normalizeUploadReference——带 `?w=<width>` 的合法图片变体地址也算本地上传文件，
+  // 仍然只接受本站 uploads 目录下的 UUID 文件名（外部地址、路径穿越、未知参数一律 null）。
+  const canonical = normalizeUploadReference(value, 'attachment');
+  if (!canonical) return null;
+  const filename = canonical.slice(canonical.lastIndexOf('/') + 1);
+  return isSafeUploadFilename(filename) ? filename : null;
 }
 
 export function collectProductImageUrls(images: unknown, variants: unknown): unknown[] {
@@ -130,6 +142,9 @@ export async function removeUploadIfUnreferenced(
 ): Promise<'removed' | 'referenced' | 'skipped'> {
   if (!isValidTenantSchema(tenantSchema) || !isSafeUploadFilename(filename)) return 'skipped';
   const url = `/api/uploads/${filename}`;
+  // v2.1.90：候选引用 = 规范地址 + 所有合法图片变体地址（`?w=`），少一种就会误删仍在被引用的文件
+  const referenceCandidates = getUploadReferenceCandidates(url, 'attachment');
+  if (referenceCandidates.length === 0) return 'referenced';
   const prisma = getPrismaForSchema(tenantSchema);
   return prisma.$transaction(async (tx) => {
     await tx.$executeRawUnsafe("SET LOCAL lock_timeout = '3s'");
@@ -142,7 +157,7 @@ export async function removeUploadIfUnreferenced(
     if (existing.length !== UPLOAD_REFERENCE_TABLES.length) return 'skipped';
     const tableList = UPLOAD_REFERENCE_TABLES.map((table) => `"${tenantSchema}"."${table}"`).join(', ');
     await tx.$executeRawUnsafe(`LOCK TABLE ${tableList} IN SHARE MODE`);
-    const found = await tx.$queryRawUnsafe<Array<{ found: boolean }>>(uploadReferenceSql(tenantSchema), url, url);
+    const found = await tx.$queryRawUnsafe<Array<{ found: boolean }>>(uploadReferenceSql(tenantSchema), referenceCandidates, url);
     if (found[0]?.found !== false) return 'referenced';
     await disposeUploadFile(tenantSchema, filename, action);
     return 'removed';

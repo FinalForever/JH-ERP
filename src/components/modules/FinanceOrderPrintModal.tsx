@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import { escapeHtmlText } from '@/lib/html-escape';
 import Image from 'next/image';
 import { Printer, Copy, ImageDown, FileDown, X } from 'lucide-react';
 import { SystemSettings, fmtMoney, toChineseMoney } from '@/lib/types';
@@ -103,7 +104,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       const doc = iframe.contentDocument;
       if (doc) {
         doc.open();
-        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${order.flowNo}</title><style${getDocumentCspNonceAttribute()}>
+        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(order.flowNo)}</title><style${getDocumentCspNonceAttribute()}>
           *{box-sizing:border-box;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
           body{background:#fff;color:#111;padding:12mm;}
           table{width:100%;border-collapse:collapse;font-size:12px;}

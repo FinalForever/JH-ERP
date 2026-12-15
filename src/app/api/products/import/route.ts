@@ -327,7 +327,7 @@ export async function POST(req: NextRequest) {
 
     // 预加载现有商品
     const existingList = await prisma.product.findMany({
-      select: { id: true, name: true, spec: true, skuCode: true, brand: true, specLabel: true, barcode: true, hasMultiSpec: true, multiUnits: true, variants: { select: { id: true, specName: true, skuCode: true, barcode: true, subPrices: true } } },
+      select: { id: true, name: true, spec: true, skuCode: true, brand: true, specLabel: true, barcode: true, hasMultiSpec: true, isActive: true, multiUnits: true, variants: { select: { id: true, specName: true, skuCode: true, barcode: true, subPrices: true } } },
     });
     const byBarcode = new Map<string, string>();
     const barcodeOwners = new Map<string, { id: string; name: string; specName: string | null; skuCode: string | null; brand: string | null; hasMultiSpec: boolean; isVariant: boolean; role: 'main' | 'sub' }>();
@@ -596,6 +596,15 @@ export async function POST(req: NextRequest) {
       if (existingId) {
         if (duplicateMode === 'update' && existingId !== 'PENDING') {
           const oldProduct = existingList.find((product) => product.id === existingId);
+          // v2.1.90：覆盖更新不得踩到软删除档案与多规格商品（后者会把父表 stockQty 直接改掉，父子恒等式当场破）
+          if (oldProduct && oldProduct.isActive === false) {
+            rowErrors.push(`第 ${r} 行「${name}」命中已删除的商品档案，不能覆盖更新；请先在商品档案中恢复后再导入`);
+            continue;
+          }
+          if (oldProduct?.hasMultiSpec) {
+            rowErrors.push(`第 ${r} 行「${name}」命中同名多规格商品，单规格行不能覆盖多规格商品；请按规格分行导入或先调整商品形态`);
+            continue;
+          }
           const incomingSubUnits = multiUnits || [];
           const providedSubUnitPrices = new Set<string>();
           if (hasValue(row, 'purchasePriceSub') && subUnit) providedSubUnitPrices.add(subUnit);
@@ -701,7 +710,7 @@ export async function POST(req: NextRequest) {
     byMultiParent.clear();
     usedBarcodes.clear();
     const currentProducts = await tx.product.findMany({
-      select: { id: true, name: true, spec: true, skuCode: true, brand: true, specLabel: true, barcode: true, hasMultiSpec: true, multiUnits: true, variants: { select: { id: true, specName: true, skuCode: true, barcode: true, subPrices: true } } },
+      select: { id: true, name: true, spec: true, skuCode: true, brand: true, specLabel: true, barcode: true, hasMultiSpec: true, isActive: true, multiUnits: true, variants: { select: { id: true, specName: true, skuCode: true, barcode: true, subPrices: true } } },
     });
     for (const product of currentProducts) {
       assertProductBarcodeValuesReadable(product);
@@ -760,6 +769,35 @@ export async function POST(req: NextRequest) {
     if (lockedProductIds.length > 0) {
       const existingVariants = await tx.productVariant.findMany({ where: { productId: { in: lockedProductIds } }, select: { id: true } });
       await lockProductVariants(tx, existingVariants.map((variant) => variant.id));
+    }
+
+    // v2.1.90 覆盖更新前的形态与软删除闸门（在锁齐 products / product_variants 之后、任何写入之前）：
+    //   1. 单规格行命中 hasMultiSpec 商品：旧代码只改父表 stockQty，父子库存恒等式当场被破；
+    //   2. 多规格分组命中单规格商品：旧代码无守卫把 hasMultiSpec 强行翻成 true，孤儿库存无人可对；
+    //   3. 两种情况都可能踩到 is_active = false 的软删除商品：改写价格/库存、新增规格、写库存流水，
+    //      全落在一个列表里看不见的档案上。一律整批拒绝（事务回滚，不部分写入）。
+    if (duplicateMode === 'update') {
+      const productStateById = new Map(currentProducts.map((product) => [product.id, product]));
+      for (const item of toUpdateList) {
+        const state = productStateById.get(item.id);
+        if (!state) continue;
+        if (!state.isActive) {
+          throw new Error(`商品“${state.name}”已删除，不能覆盖更新；请先在商品档案中恢复后再导入`);
+        }
+        if (state.hasMultiSpec) {
+          throw new Error(`商品“${state.name}”是多规格商品，表格里的单规格行不能覆盖它；请按规格分行导入或先调整商品形态`);
+        }
+      }
+      for (const existingProdId of multiExistingIds.values()) {
+        const state = productStateById.get(existingProdId);
+        if (!state) continue;
+        if (!state.isActive) {
+          throw new Error(`商品“${state.name}”已删除，不能覆盖更新；请先在商品档案中恢复后再导入`);
+        }
+        if (!state.hasMultiSpec) {
+          throw new Error(`商品“${state.name}”是单规格商品，表格里的多规格分组不能覆盖它；请先在商品档案中调整形态`);
+        }
+      }
     }
 
     let updatedCount = 0;

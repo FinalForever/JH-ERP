@@ -15,6 +15,7 @@ import { canAccessHistoricalExport, type HistoricalExportMetadata } from '@/lib/
 import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/product-search';
 import { isItemMasterFilterTermTooLong, resolveTaxCodeProductIds } from '@/lib/item-master-filters';
 import { resolveLineTaxCode } from '@/lib/line-tax-code';
+import { formatBusinessDate } from '@/lib/business-date';
 
 export interface SalesExportColDef {
   key: string;
@@ -418,7 +419,7 @@ export async function GET(req: NextRequest) {
             }
             switch (col.key) {
               case 'seq': rowObj[col.key] = orderSeq; break;
-              case 'orderDate': rowObj[col.key] = o.orderDate.toISOString().slice(0, 10); break;
+              case 'orderDate': rowObj[col.key] = formatBusinessDate(o.orderDate); break;
               case 'invoiceStatus': rowObj[col.key] = o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'; break;
               case 'orderNo': rowObj[col.key] = o.orderNo; break;
               case 'orderType': rowObj[col.key] = typeMap[o.orderType]; break;

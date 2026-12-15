@@ -68,8 +68,10 @@ export async function createTenantDeviceSession(schema: string, userId: string, 
   return db.$transaction(async (tx) => {
     await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockKey})) IS NULL AS locked`;
     if (reusableId) {
+      // v2.1.90：只允许「仍在有效期内」的会话免校验原地续期。旧代码不判 expiresAt，
+      // 已过期但未清理的记录也能被续上，等于绕过下面的并发设备上限（current >= limit）。
       const reused = await tx.deviceSession.updateMany({
-        where: { id: reusableId, userId, deviceType, revokedAt: null },
+        where: { id: reusableId, userId, deviceType, revokedAt: null, expiresAt: { gt: now } },
         data: {
           deviceName: describeDevice(userAgent), userAgent, ipAddress, lastSeenAt: now,
           expiresAt: new Date(now.getTime() + 12 * 60 * 60 * 1000),

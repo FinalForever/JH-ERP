@@ -124,14 +124,17 @@ test('供应商改名：先按 id 升序锁历史进货单，再锁 suppliers，
   assert.match(suppliersRoute, /import \{ lockPurchaseOrdersOfSupplier, lockSuppliers \} from '@\/lib\/row-locks';/);
 });
 
-test('设置里改默认零售/批发客户名：同样先锁销售单、再按 id 升序锁两行 customers', () => {
-  const orderLock = indexOfOrFail(settingsRoute, 'await lockSalesOrdersOfCustomer(tx, item.row!.id);', '销售单行锁');
+test('设置里改默认零售/批发客户名：一条 SQL 锁齐两个客户的历史销售单，再按 id 升序锁 customers', () => {
+  // v2.1.90：改用 `lockSalesOrdersOfCustomers`（单条 customer_id IN (...) ORDER BY id FOR UPDATE），
+  // 两个默认客户同时改名时不再按客户逐条锁（逐条时并发顺序相反会 AB/BA 死锁）。
+  const orderLock = indexOfOrFail(settingsRoute, 'await lockSalesOrdersOfCustomers(tx, renamingCustomers.map((item) => item.row!.id));', '销售单行锁（多客户一次锁齐）');
   const customerLock = indexOfOrFail(settingsRoute, 'await lockCustomers(tx, renamingCustomers.map((item) => item.row!.id));', '客户行锁');
   const orderSyncStart = indexOfOrFail(settingsRoute, 'await tx.salesOrder.updateMany({', '同步历史单据客户名');
 
   assert.ok(orderLock < customerLock, '主单据必须在往来方之前锁');
   assert.ok(customerLock < orderSyncStart, '同步历史销售单必须在锁到客户行之后');
-  assert.match(settingsRoute, /import \{ lockCustomers, lockSalesOrdersOfCustomer \} from '@\/lib\/row-locks';/);
+  assert.match(settingsRoute, /import \{ lockCustomers, lockSalesOrdersOfCustomers \} from '@\/lib\/row-locks';/);
+  assert.doesNotMatch(settingsRoute, /for \(const item of renamingCustomers\) await lockSalesOrdersOfCustomer\(/, '不再按客户逐条锁');
 });
 
 test('客户导入更新模式：按 id 升序排序后一次 lockCustomers 锁齐再更新', () => {

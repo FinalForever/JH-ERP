@@ -9,7 +9,7 @@ import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security
 import { calcPaymentStatus, round2 } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { assertConfiguredOrderUnit } from '@/lib/order-units';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
@@ -17,7 +17,7 @@ import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
 import { lockFundAccounts, lockProductVariants, lockProducts, lockSuppliers, sortedUniqueIds } from '@/lib/row-locks';
-import { purchaseSupplierSwitchBlockReason } from '@/lib/party-document-guards';
+import { purchaseSupplierSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
 import { hasActivePurchaseReturnOffset, PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE } from '@/lib/purchase-return-offset';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
@@ -253,6 +253,9 @@ export async function PUT(
   const permissionError = requirePermission(auth.user, 'purchases.edit');
   if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
+
+  // v2.1.90：无 sensitive.customerAddress 权限时，备注一律保留数据库旧值（前端看到的是脱敏空值）
+  const canWritePurchaseRemark = hasPermission(auth.user, 'sensitive.customerAddress');
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
@@ -502,6 +505,18 @@ export async function PUT(
       }
 
       // 4. 写入新明细并重新计算入库、加权成本与应付账款
+      // v2.1.90：无 sensitive.customerAddress 权限时，明细备注沿用原明细（按 商品+规格 依次匹配），新增行置 null。
+      const preservedPurchaseRemarks = new Map<string, string[]>();
+      for (const item of existing.items) {
+        const key = `${item.productId}|${item.variantId ?? ''}`;
+        const queue = preservedPurchaseRemarks.get(key) ?? [];
+        if (item.remark) queue.push(item.remark);
+        preservedPurchaseRemarks.set(key, queue);
+      }
+      const takePreservedPurchaseRemark = (row: { productId?: string | null; variantId?: string | null }) => {
+        const queue = preservedPurchaseRemarks.get(`${row.productId ?? ''}|${row.variantId ?? ''}`);
+        return queue && queue.length > 0 ? queue.shift()! : null;
+      };
       const itemsData = d.items.map((row, idx) => ({
         lineNo: idx + 1,
         productId: row.productId,
@@ -514,7 +529,7 @@ export async function PUT(
         qty: round2(row.qty),
         unitPrice: round2(row.unitPrice),
         amount: round2(row.qty * row.unitPrice),
-        remark: row.remark || null,
+        remark: canWritePurchaseRemark ? (row.remark || null) : takePreservedPurchaseRemark(row),
       }));
 
       const totalQty = round2(itemsData.reduce((s, r) => s + r.qty, 0));
@@ -551,7 +566,7 @@ export async function PUT(
           unpaidAmount,
           paymentStatus,
           accountId,
-          remark: d.remark || null,
+          remark: canWritePurchaseRemark ? (d.remark || null) : (existing.remark || null),
           items: { create: itemsData },
         },
         include: { items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, variants: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } } } }, account: { select: { id: true, name: true } } },
@@ -704,6 +719,10 @@ export async function PATCH(
       if (existingAllocations > 0) throw new Error('该单已有按单付款核销，请先作废相关付款单后再作废进货单');
 
       await lockSuppliers(tx, [existing.supplierId]);
+      // v2.1.90：作废会按本单未付金额回减供应商应付；供应商已软删除且本次确实会改动余额时拒绝
+      const lockedSupplier = await tx.supplier.findUnique({ where: { id: existing.supplierId }, select: { isActive: true } });
+      const voidPartyBlock = voidPartyBlockReason('supplier', lockedSupplier, -round2(Number(existing.unpaidAmount)));
+      if (voidPartyBlock) throw new Error(voidPartyBlock);
       const prodIds = sortedUniqueIds(existing.items.map((i) => i.productId));
       await lockProducts(tx, prodIds);
       const productStates = new Map<string, boolean>();

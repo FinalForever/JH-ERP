@@ -9,7 +9,7 @@ import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import {
   AllocationRetryError,
   type AllocationKind,
@@ -22,6 +22,7 @@ import {
   withAllocationRetry,
 } from '@/lib/payment-allocation';
 import { lockFundAccounts, lockFundFlows } from '@/lib/row-locks';
+import { voidPartyBlockReason } from '@/lib/party-document-guards';
 import { readJsonBody } from '@/lib/request-json';
 
 interface AccountSplit {
@@ -263,6 +264,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
+  // v2.1.90：无 sensitive.customerAddress 权限时，备注保留数据库旧值（前端拿到的是脱敏空值）
+  const canWriteFlowRemark = hasPermission(auth.user, 'sensitive.customerAddress');
+
   const { id } = await params;
   enterTenantSchema(auth.user.tenantSchema);
   const jsonBody = await readJsonBody(req);
@@ -455,7 +459,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
             salespersonId: d.salespersonId ?? existing.salespersonId,
             salespersonName: d.salespersonName?.trim() ?? existing.salespersonName,
             bizDate,
-            remark: d.remark?.trim() ?? null,
+            remark: canWriteFlowRemark ? (d.remark?.trim() ?? null) : (existing.remark ?? null),
             ...(d.attachments !== undefined ? { attachments: d.attachments } : {}),
           },
           include: flowDetailInclude,
@@ -586,6 +590,22 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
           if (!existing) throw new Error('单据不存在');
           if (existing.status === OrderStatus.VOIDED) throw new Error('该单据已作废');
           assertSameLockTargets(lockTargetsOf(existing), snapshotTargets);
+
+          // v2.1.90：作废收付款单会把已结算金额加回客户欠款 / 供应商应付；
+          // 往来方已软删除且本次确实会改动余额时拒绝（不改动余额的单据不受影响）。
+          // 往来方行已在上面经 `lockAllocationParty` 按统一锁序锁住，这里读到的是锁后的 `is_active`。
+          const voidSettledAmount = round2(
+            Number(existing.amount) + Number(existing.discountAmount || 0) + Number(existing.prepayDeduct || 0)
+          );
+          if (existing.flowType === FundFlowType.CUSTOMER_RECEIPT && existing.customerId) {
+            const lockedCustomer = await tx.customer.findUnique({ where: { id: existing.customerId }, select: { isActive: true } });
+            const voidPartyBlock = voidPartyBlockReason('customer', lockedCustomer, voidSettledAmount);
+            if (voidPartyBlock) throw new Error(voidPartyBlock);
+          } else if (existing.flowType === FundFlowType.SUPPLIER_PAYMENT && existing.supplierId) {
+            const lockedSupplier = await tx.supplier.findUnique({ where: { id: existing.supplierId }, select: { isActive: true } });
+            const voidPartyBlock = voidPartyBlockReason('supplier', lockedSupplier, voidSettledAmount);
+            if (voidPartyBlock) throw new Error(voidPartyBlock);
+          }
 
           await rollbackFlowEffects(tx, existing, { accountBalances });
 

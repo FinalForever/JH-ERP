@@ -8,6 +8,8 @@ import { writeAuditLog } from '@/lib/audit';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { readJsonBody } from '@/lib/request-json';
+import { Prisma } from '@/generated/prisma/client';
+import { safeErrorMessage } from '@/lib/api-error';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -57,6 +59,28 @@ const createUserSchema = z.object({
   customRoleId: z.string().optional().nullable(),
 });
 
+class UserRouteError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+    this.name = 'UserRouteError';
+  }
+}
+
+/** 业务错误按状态码返回；唯一键/外键冲突不再是 500 */
+function userRouteErrorResponse(err: unknown): NextResponse {
+  if (err instanceof UserRouteError) {
+    return NextResponse.json({ error: err.message }, { status: err.status });
+  }
+  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+    return NextResponse.json({ error: '该登录用户名已存在' }, { status: 409 });
+  }
+  if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
+    return NextResponse.json({ error: '指定的角色不存在' }, { status: 400 });
+  }
+  console.error('Users route error:', err);
+  return NextResponse.json({ error: safeErrorMessage(err, '操作失败') }, { status: 500 });
+}
+
 export async function POST(req: NextRequest) {
   // 用户创建及管理员角色分配都必须先通过管理员二次验证。
   const auth = await requireElevatedAdmin();
@@ -72,54 +96,63 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
 
-  const existing = await prisma.user.findUnique({ where: { username: parsed.data.username } });
-  if (existing) {
-    return NextResponse.json({ error: '该登录用户名已存在' }, { status: 409 });
-  }
-
-  let resolvedRole: UserRole = parsed.data.role;
-  let resolvedRoleLabel: string | null = null;
-  let resolvedCustomRoleId: string | null = null;
-
-  if (parsed.data.customRoleId) {
-    const roleDef = await prisma.roleDefinition.findUnique({ where: { id: parsed.data.customRoleId } });
-    if (!roleDef) {
-      return NextResponse.json({ error: '指定的角色不存在' }, { status: 400 });
-    }
-    resolvedRole = roleDef.baseRole;
-    resolvedRoleLabel = roleDef.name;
-    resolvedCustomRoleId = roleDef.id;
-  }
-
   const passwordHash = await hashPassword(parsed.data.password);
-  const created = await prisma.user.create({
-    data: {
-      username: parsed.data.username,
-      name: parsed.data.name,
-      phone: parsed.data.phone || null,
-      email: parsed.data.email || null,
-      passwordHash,
-      role: resolvedRole,
-      roleLabel: resolvedRoleLabel,
-      customRoleId: resolvedCustomRoleId,
-    },
-    select: { id: true, username: true, name: true, phone: true, email: true, role: true, roleLabel: true, customRoleId: true, isActive: true, createdAt: true },
-  });
 
-  await writeAuditLog({
-    userId: auth.user.userId,
-    username: auth.user.username,
-    action: 'PERMISSION_CHANGE',
-    entityType: 'User',
-    entityId: created.id,
-    ipAddress: getClientIp(req),
-    summary: `新增子用户 ${created.username} (${created.name})，角色: ${created.roleLabel || created.role}`,
-  });
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      // v2.1.90：角色查询与建号放进同一事务，按「roles FOR UPDATE → users FOR UPDATE」取锁。
+      // 旧代码在事务外读 roleDefinition，角色在「读」与「建号」之间被改 baseRole 或删除时，
+      // 账号会带着过期的角色落库（或把外键失败报成 500）。现在以锁后读到的 baseRole/name 为准。
+      let resolvedRole: UserRole = parsed.data.role;
+      let resolvedRoleLabel: string | null = null;
+      let resolvedCustomRoleId: string | null = null;
 
-  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
-    detail: `新增子用户 ${created.username}`, operator: auth.user.name,
-  });
-  return NextResponse.json({ user: created }, { status: 201 });
+      if (parsed.data.customRoleId) {
+        await tx.$queryRaw`SELECT id FROM roles WHERE id = ${parsed.data.customRoleId} FOR UPDATE`;
+        const roleDef = await tx.roleDefinition.findUnique({ where: { id: parsed.data.customRoleId } });
+        if (!roleDef) throw new UserRouteError(400, '指定的角色不存在');
+        resolvedRole = roleDef.baseRole;
+        resolvedRoleLabel = roleDef.name;
+        resolvedCustomRoleId = roleDef.id;
+      }
+
+      // 锁住同名账号（不存在时锁不到行），把「查重 → 建号」放进同一把锁，避免并发建出同名账号
+      await tx.$queryRaw`SELECT id FROM users WHERE username = ${parsed.data.username} FOR UPDATE`;
+      const existing = await tx.user.findUnique({ where: { username: parsed.data.username }, select: { id: true } });
+      if (existing) throw new UserRouteError(409, '该登录用户名已存在');
+
+      return tx.user.create({
+        data: {
+          username: parsed.data.username,
+          name: parsed.data.name,
+          phone: parsed.data.phone || null,
+          email: parsed.data.email || null,
+          passwordHash,
+          role: resolvedRole,
+          roleLabel: resolvedRoleLabel,
+          customRoleId: resolvedCustomRoleId,
+        },
+        select: { id: true, username: true, name: true, phone: true, email: true, role: true, roleLabel: true, customRoleId: true, isActive: true, createdAt: true },
+      });
+    });
+
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'PERMISSION_CHANGE',
+      entityType: 'User',
+      entityId: created.id,
+      ipAddress: getClientIp(req),
+      summary: `新增子用户 ${created.username} (${created.name})，角色: ${created.roleLabel || created.role}`,
+    });
+
+    void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
+      detail: `新增子用户 ${created.username}`, operator: auth.user.name,
+    });
+    return NextResponse.json({ user: created }, { status: 201 });
+  } catch (err) {
+    return userRouteErrorResponse(err);
+  }
 }
 
 const updateUserSchema = z.object({
@@ -152,119 +185,146 @@ export async function PATCH(req: NextRequest) {
   }
 
   const { id, isActive, role, name, phone, email, roleLabel, customRoleId, newPassword } = parsed.data;
-  const targetUser = await prisma.user.findUnique({
-    where: { id },
-    select: { id: true, username: true, role: true },
-  });
-  if (!targetUser) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+  const passwordHash = newPassword ? await hashPassword(newPassword) : undefined;
 
-  let customRoleDefinition: { id: string; baseRole: UserRole; name: string } | null = null;
-  if (customRoleId) {
-    customRoleDefinition = await prisma.roleDefinition.findUnique({
-      where: { id: customRoleId },
-      select: { id: true, baseRole: true, name: true },
-    });
-    if (!customRoleDefinition) return NextResponse.json({ error: '指定的角色不存在' }, { status: 400 });
-  }
-  const resultingRole = customRoleDefinition?.baseRole || role || targetUser.role;
-  // v2.1.85：管理员不能把自己降级。直接改 `role: 'STAFF'`、或通过 `customRoleId` 绑到一个 baseRole 为 STAFF 的
-  // 自定义角色，最终生效的都是 `resultingRole`；只要它不再是 ADMIN 就拦下。否则改完的瞬间这个账号就失去管理员权限，
-  // 而「管理员不能管理其他管理员」的规则又让其他管理员无法把它改回来，账套可能永久没有管理员。
-  if (id === auth.user.userId && resultingRole !== 'ADMIN') {
-    return NextResponse.json({ error: '不能降级当前正在使用的管理员账号' }, { status: 400 });
-  }
-  if (id !== auth.user.userId && targetUser.role === 'ADMIN') {
-    return NextResponse.json({ error: '账套管理员不能管理其他管理员账号' }, { status: 403 });
-  }
-  if (newPassword && (id === auth.user.userId || targetUser.role !== 'STAFF' || resultingRole !== 'STAFF')) {
-    return NextResponse.json({ error: '强制重设密码仅适用于当前账套内的员工账号；本人请使用「密码与安全」' }, { status: 403 });
-  }
-  if (isActive !== undefined && id !== auth.user.userId && (targetUser.role !== 'STAFF' || resultingRole !== 'STAFF')) {
-    return NextResponse.json({ error: '停用或启用操作仅适用于当前账套内的员工账号' }, { status: 403 });
-  }
-  if (id === auth.user.userId && isActive === false) {
-    return NextResponse.json({ error: '不能停用当前正在使用的管理员账号' }, { status: 400 });
-  }
-
-  const data: Record<string, unknown> = {};
-  const accessChanged = isActive !== undefined || role !== undefined || customRoleId !== undefined;
-  if (isActive !== undefined) data.isActive = isActive;
-  if (role !== undefined) data.role = role;
-  if (name !== undefined) data.name = name;
-  if (phone !== undefined) data.phone = phone || null;
-  if (email !== undefined) data.email = email || null;
-  if (roleLabel !== undefined) data.roleLabel = roleLabel || null;
-  if (customRoleId !== undefined) {
-    if (customRoleId) {
-      data.customRoleId = customRoleDefinition!.id;
-      data.role = customRoleDefinition!.baseRole;
-      data.roleLabel = customRoleDefinition!.name;
-    } else {
-      data.customRoleId = null;
-    }
-  }
-  if (newPassword) data.passwordHash = await hashPassword(newPassword);
-  if (newPassword || accessChanged) data.sessionVersion = { increment: 1 };
-
-  const updated = await prisma.$transaction(async (tx) => {
-    const saved = await tx.user.update({
-      where: { id },
-      data,
-      select: { id: true, username: true, name: true, phone: true, email: true, role: true, roleLabel: true, customRoleId: true, isActive: true, totpEnabled: true },
-    });
-      if (typeof name === 'string' && name.trim()) {
-      const cleanName = name.trim();
-      await Promise.all([
-        tx.salesOrder.updateMany({ where: { salespersonId: id }, data: { salespersonName: cleanName } }),
-        tx.salesOrder.updateMany({ where: { creatorId: id }, data: { creatorName: cleanName } }),
-        tx.purchaseOrder.updateMany({ where: { creatorId: id }, data: { creatorName: cleanName } }),
-        tx.fundFlow.updateMany({ where: { salespersonId: id }, data: { salespersonName: cleanName } }),
-        tx.fundFlow.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } }),
-        tx.inventoryLog.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } }),
-        tx.stocktakeOrder.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } }),
-      ]);
-    }
-    if (newPassword || accessChanged) {
-      await tx.deviceSession.updateMany({
-        where: { userId: id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-    }
-    return saved;
-  });
-
-  if (newPassword && auth.user.tenantId) {
-    try {
-      const tenant = await publicPrisma.tenant.findUnique({
-        where: { id: auth.user.tenantId },
-        select: { accountCode: true, email: true },
-      });
-      if (tenant) {
-        const lockKeys = [
-          `user:${tenant.accountCode.toLowerCase()}:${targetUser.username.toLowerCase()}`,
-          ...(tenant.email ? [`user:${tenant.email.toLowerCase()}:${targetUser.username.toLowerCase()}`] : []),
-        ];
-        await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: lockKeys } } }).catch(() => {});
+  try {
+    const updated = await prisma.$transaction(async (tx) => {
+      // v2.1.90：角色与目标用户都在事务内按「roles FOR UPDATE → users FOR UPDATE」加锁后重读，
+      // 判定用的是锁后的 baseRole / name / role，而不是事务外的快照（改角色与改用户并发时不再 TOCTOU）。
+      let customRoleDefinition: { id: string; baseRole: UserRole; name: string } | null = null;
+      if (customRoleId) {
+        await tx.$queryRaw`SELECT id FROM roles WHERE id = ${customRoleId} FOR UPDATE`;
+        customRoleDefinition = await tx.roleDefinition.findUnique({
+          where: { id: customRoleId },
+          select: { id: true, baseRole: true, name: true },
+        });
+        if (!customRoleDefinition) throw new UserRouteError(400, '指定的角色不存在');
       }
-    } catch {
-      // Password/session changes have already committed; a public lockout cleanup failure must not undo them.
+      const lockedTarget = (await tx.$queryRaw<Array<{ id: string; username: string; role: UserRole }>>`
+        SELECT id, username, role FROM users WHERE id = ${id} FOR UPDATE
+      `)[0];
+      if (!lockedTarget) throw new UserRouteError(404, '用户不存在');
+      const targetUser = lockedTarget;
+
+      const resultingRole = customRoleDefinition?.baseRole || role || targetUser.role;
+      // v2.1.85：管理员不能把自己降级。直接改 `role: 'STAFF'`、或通过 `customRoleId` 绑到一个 baseRole 为 STAFF 的
+      // 自定义角色，最终生效的都是 `resultingRole`；只要它不再是 ADMIN 就拦下。否则改完的瞬间这个账号就失去管理员权限，
+      // 而「管理员不能管理其他管理员」的规则又让其他管理员无法把它改回来，账套可能永久没有管理员。
+      if (id === auth.user.userId && resultingRole !== 'ADMIN') {
+        throw new UserRouteError(400, '不能降级当前正在使用的管理员账号');
+      }
+      if (id !== auth.user.userId && targetUser.role === 'ADMIN') {
+        throw new UserRouteError(403, '账套管理员不能管理其他管理员账号');
+      }
+      if (newPassword && (id === auth.user.userId || targetUser.role !== 'STAFF' || resultingRole !== 'STAFF')) {
+        throw new UserRouteError(403, '强制重设密码仅适用于当前账套内的员工账号；本人请使用「密码与安全」');
+      }
+      if (isActive !== undefined && id !== auth.user.userId && (targetUser.role !== 'STAFF' || resultingRole !== 'STAFF')) {
+        throw new UserRouteError(403, '停用或启用操作仅适用于当前账套内的员工账号');
+      }
+      if (id === auth.user.userId && isActive === false) {
+        throw new UserRouteError(400, '不能停用当前正在使用的管理员账号');
+      }
+
+      const data: Record<string, unknown> = {};
+      const accessChanged = isActive !== undefined || role !== undefined || customRoleId !== undefined;
+      if (isActive !== undefined) data.isActive = isActive;
+      if (role !== undefined) data.role = role;
+      if (name !== undefined) data.name = name;
+      if (phone !== undefined) data.phone = phone || null;
+      if (email !== undefined) data.email = email || null;
+      if (roleLabel !== undefined) data.roleLabel = roleLabel || null;
+      if (customRoleId !== undefined) {
+        if (customRoleId) {
+          data.customRoleId = customRoleDefinition!.id;
+          data.role = customRoleDefinition!.baseRole;
+          data.roleLabel = customRoleDefinition!.name;
+        } else {
+          data.customRoleId = null;
+        }
+      }
+      if (passwordHash) data.passwordHash = passwordHash;
+      if (passwordHash || accessChanged) data.sessionVersion = { increment: 1 };
+
+      // 改名前先把受影响的「历史主单据」按全库锁序锁齐：sales_orders → purchase_orders → fund_flows，
+      // 每张表都按 id 升序（`ORDER BY id FOR UPDATE`）。旧代码先改 users 再 `Promise.all` 无序扫 7 张表，
+      // 与开单/改单/作废的「先锁单据、后写」正好相反，同一账号一边改名一边开单会 AB/BA 死锁。
+      const renameTarget = typeof name === 'string' && name.trim() ? name.trim() : null;
+      if (renameTarget) {
+        await tx.$queryRaw`
+          SELECT id FROM sales_orders WHERE salesperson_id = ${id} OR creator_id = ${id} ORDER BY id FOR UPDATE
+        `;
+        await tx.$queryRaw`
+          SELECT id FROM purchase_orders WHERE creator_id = ${id} ORDER BY id FOR UPDATE
+        `;
+        await tx.$queryRaw`
+          SELECT id FROM fund_flows WHERE salesperson_id = ${id} OR operator_id = ${id} ORDER BY id FOR UPDATE
+        `;
+      }
+
+      const saved = await tx.user.update({
+        where: { id },
+        data,
+        select: { id: true, username: true, name: true, phone: true, email: true, role: true, roleLabel: true, customRoleId: true, isActive: true, totpEnabled: true },
+      });
+
+      if (renameTarget) {
+        const cleanName = renameTarget;
+        await tx.salesOrder.updateMany({ where: { salespersonId: id }, data: { salespersonName: cleanName } });
+        await tx.salesOrder.updateMany({ where: { creatorId: id }, data: { creatorName: cleanName } });
+        await tx.purchaseOrder.updateMany({ where: { creatorId: id }, data: { creatorName: cleanName } });
+        await tx.purchaseReturn.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } });
+        await tx.fundFlow.updateMany({ where: { salespersonId: id }, data: { salespersonName: cleanName } });
+        await tx.fundFlow.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } });
+        await tx.inventoryLog.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } });
+        await tx.stocktakeOrder.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } });
+        await tx.customerOpeningDebt.updateMany({ where: { operatorId: id }, data: { operatorName: cleanName } });
+      }
+
+      if (passwordHash || accessChanged) {
+        await tx.deviceSession.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+      return saved;
+    });
+
+    if (newPassword && auth.user.tenantId && updated.username) {
+      try {
+        const tenant = await publicPrisma.tenant.findUnique({
+          where: { id: auth.user.tenantId },
+          select: { accountCode: true, email: true },
+        });
+        if (tenant) {
+          const lockKeys = [
+            `user:${tenant.accountCode.toLowerCase()}:${updated.username.toLowerCase()}`,
+            ...(tenant.email ? [`user:${tenant.email.toLowerCase()}:${updated.username.toLowerCase()}`] : []),
+          ];
+          await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: lockKeys } } }).catch(() => {});
+        }
+      } catch {
+        // Password/session changes have already committed; a public lockout cleanup failure must not undo them.
+      }
     }
+
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'PERMISSION_CHANGE',
+      entityType: 'User',
+      entityId: updated.id,
+      ipAddress: getClientIp(req),
+      summary: `修改用户 ${updated.username} (启用=${updated.isActive}, 角色=${updated.roleLabel || updated.role}${newPassword ? ', 已重置密码' : ''})`,
+    });
+
+    void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
+      detail: `修改用户 ${updated.username}${newPassword ? '并重置密码' : ''}`, operator: auth.user.name,
+    });
+    return NextResponse.json({ user: updated });
+  } catch (err) {
+    return userRouteErrorResponse(err);
   }
-
-  await writeAuditLog({
-    userId: auth.user.userId,
-    username: auth.user.username,
-    action: 'PERMISSION_CHANGE',
-    entityType: 'User',
-    entityId: updated.id,
-    ipAddress: getClientIp(req),
-    summary: `修改用户 ${updated.username} (启用=${updated.isActive}, 角色=${updated.roleLabel || updated.role}${newPassword ? ', 已重置密码' : ''})`,
-  });
-
-  void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
-    detail: `修改用户 ${updated.username}${newPassword ? '并重置密码' : ''}`, operator: auth.user.name,
-  });
-  return NextResponse.json({ user: updated });
 }
 
 export async function DELETE(req: NextRequest) {
