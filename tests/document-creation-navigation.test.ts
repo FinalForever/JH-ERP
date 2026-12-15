@@ -212,9 +212,11 @@ test('采购/进货创建成功后按返回 ID 进入详情；失败时保留原
   assert.ok(purchasesSource.includes("loadDocumentDetailById('/api/purchases', savedOrder.id, savedOrder)"));
   assert.ok(purchasesSource.includes('setViewingOrder(detail)'));
   assert.ok(purchasesSource.includes("setMode('view')"));
-  const purchaseFailure = purchasesSource.indexOf("if (!res.ok) {");
-  const purchaseFailureReturn = purchasesSource.indexOf("text: d.error || '进货入库单保存失败'", purchaseFailure);
-  const purchaseViewTransition = purchasesSource.indexOf("setMode('view')", purchaseFailure);
+  // v2.1.79：列表加载也判断 res.ok，文件里多处出现 `if (!res.ok) {`；
+  // 这里按保存失败的具体文案锚定保存分支，避免与列表加载的错误分支混淆
+  const purchaseFailureReturn = purchasesSource.indexOf("text: d.error || '进货入库单保存失败'");
+  const purchaseFailure = purchasesSource.lastIndexOf('if (!res.ok) {', purchaseFailureReturn);
+  const purchaseViewTransition = purchasesSource.indexOf("setMode('view')", purchaseFailureReturn);
   assert.ok(purchaseFailure >= 0 && purchaseFailureReturn > purchaseFailure);
   assert.ok(purchaseViewTransition > purchaseFailureReturn);
 });

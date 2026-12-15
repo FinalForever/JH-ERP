@@ -84,9 +84,39 @@ interface CacheState<T> {
   refreshing: Promise<void> | null;
 }
 
-const productCaches = new Map<string, CacheState<ProductSearchEntry>>();
-const customerCaches = new Map<string, CacheState<CustomerSearchEntry>>();
-const supplierCaches = new Map<string, CacheState<SupplierSearchEntry>>();
+interface CustomerRankCacheEntry {
+  version: string;
+  rank: Map<string, number>;
+}
+
+/**
+ * 缓存状态必须挂在 `globalThis` 上（与 prisma.ts 的连接池同一做法）：
+ * Next.js 生产构建会把本模块打进多个路由 chunk，各自一份模块作用域。若各 chunk 自己 new Map，
+ * 写入路由（新增/修改商品、客户、供应商）的写后失效与查询路由的应存数据就会分家：
+ * 查询路由按指纹自行同步尚能兜住新鲜度，但 `invalidateSearchCache`（备份恢复 / 账套销毁）
+ * 只能清到当前 chunk 那份，其他 chunk 的解密明文会留在进程里继续被返回。
+ */
+interface SearchCacheRegistry {
+  productCaches: Map<string, CacheState<ProductSearchEntry>>;
+  customerCaches: Map<string, CacheState<CustomerSearchEntry>>;
+  supplierCaches: Map<string, CacheState<SupplierSearchEntry>>;
+  customerRankCache: Map<string, CustomerRankCacheEntry>;
+}
+
+const globalForSearchCache = globalThis as unknown as {
+  __jhErpSearchCache?: SearchCacheRegistry;
+};
+
+const searchCacheRegistry = (globalForSearchCache.__jhErpSearchCache ??= {
+  productCaches: new Map<string, CacheState<ProductSearchEntry>>(),
+  customerCaches: new Map<string, CacheState<CustomerSearchEntry>>(),
+  supplierCaches: new Map<string, CacheState<SupplierSearchEntry>>(),
+  customerRankCache: new Map<string, CustomerRankCacheEntry>(),
+});
+
+const productCaches = searchCacheRegistry.productCaches;
+const customerCaches = searchCacheRegistry.customerCaches;
+const supplierCaches = searchCacheRegistry.supplierCaches;
 
 function lower(value: unknown): string {
   return String(value ?? '').trim().toLocaleLowerCase();
@@ -395,16 +425,18 @@ export function limitIds<T extends { id: string; updatedAt: Date }>(rows: T[], m
   return { ids: sorted.slice(0, max).map((r) => r.id), truncated: true };
 }
 
-/** 测试/运维用：清空指定账套缓存 */
+/** 测试/运维用：清空指定账套缓存（客户名次缓存的键也含账套，必须一起清，否则备份恢复后可能命中旧名次） */
 export function invalidateSearchCache(schema?: string) {
   if (schema) {
     productCaches.delete(schema);
     customerCaches.delete(schema);
     supplierCaches.delete(schema);
+    customerRankCache.delete(schema);
   } else {
     productCaches.clear();
     customerCaches.clear();
     supplierCaches.clear();
+    customerRankCache.clear();
   }
 }
 
@@ -451,7 +483,7 @@ export async function pageIdsBySortKey(
 const sortCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
 /** v1.37：客户名称排名（销售单按客户名排序用），按缓存版本惰性重建 */
-const customerRankCache = new Map<string, { version: string; rank: Map<string, number> }>();
+const customerRankCache = searchCacheRegistry.customerRankCache;
 export async function customerNameRanks(schema: string): Promise<Map<string, number>> {
   const state = await ensureFresh(customerCaches, schema, refreshCustomers);
   const version = `${state.maxUpdatedAt}:${state.count}:${state.loadedAt}:${state.rows.size}`;

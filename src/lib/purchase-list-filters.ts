@@ -1,4 +1,5 @@
 import type { CurrentUser } from '@/lib/types';
+import { canFilterSensitiveRemark } from '@/lib/list-remark-permission';
 
 /**
  * 采购列表「高级查询」的筛选项。
@@ -44,13 +45,14 @@ export function emptyPurchaseListFilterState(): PurchaseListFilterState {
  *
  * 前端据此隐藏单据备注与行备注输入框：没有权限时服务端会直接丢弃该条件，留着输入框只会让用户
  * 以为筛选生效（列表其实没过滤）。
+ *
+ * 判定本体在 `src/lib/list-remark-permission.ts`：销售列表用同一份判定（销售/采购两个列表的备注
+ * 门控必须与同一个服务端权限对应，不能各写一套）。
  */
 export function canFilterPurchaseItemRemark(
   user?: Pick<CurrentUser, 'role' | 'permissions' | 'isSuperAdmin'> | null,
 ): boolean {
-  if (!user || user.isSuperAdmin) return false;
-  if (user.role === 'ADMIN') return true;
-  return user.permissions?.['sensitive.customerAddress'] === true;
+  return canFilterSensitiveRemark(user);
 }
 
 /**

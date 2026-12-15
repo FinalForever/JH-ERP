@@ -419,6 +419,8 @@ export function PurchasesView({
   const initialCreateOrderDate = useRef('');
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  // 列表加载失败（503 检索索引已刷新 / 400 条件超长等）：保留当前列表并如实提示，不能静默清空
+  const [listError, setListError] = useState<string | null>(null);
 
   const [activeRowIdx, setActiveRowIdx] = useState<number | null>(null);
   const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
@@ -449,12 +451,23 @@ export function PurchasesView({
       filters: submittedOrderFilters,
       canViewRemark: canFilterPurchaseItemRemark(currentUser),
     });
-    const res = await fetch(`/api/purchases?${params}`);
-    const d = await res.json();
-    setItems(d.items || []);
-    setTotal(d.total || 0);
-    setTotalPages(d.totalPages || 1);
-    setSummary(d.summary || { payableAmount: 0, paidAmount: 0, unpaidAmount: 0 });
+    try {
+      const res = await fetch(`/api/purchases?${params}`);
+      const d = await res.json().catch(() => null);
+      // 非 2xx 一律如实告知并保留已加载的列表：
+      // 503「检索索引已刷新，请重试」/ 400「筛选条件超长」/ 403 都不等于「没有符合条件的单据」
+      if (!res.ok) {
+        setListError(d?.error || '加载失败，请重试');
+        return;
+      }
+      setListError(null);
+      setItems(d?.items || []);
+      setTotal(d?.total || 0);
+      setTotalPages(d?.totalPages || 1);
+      setSummary(d?.summary || { payableAmount: 0, paidAmount: 0, unpaidAmount: 0 });
+    } catch {
+      setListError('网络异常，加载失败，请重试');
+    }
   }, [page, pageSize, submittedOrderFilters, currentUser]);
 
   /** 提交当前草稿条件（顶部搜索框与高级查询面板共用；只读已提交条件，不随输入即时请求） */
@@ -2128,6 +2141,15 @@ export function PurchasesView({
             </div>
           </div>
 
+          {listError && (
+            <div role="alert" className="flex items-center gap-2 px-3 py-2 border-b border-red-200 bg-red-50 text-xs text-red-700">
+              <span className="flex-1 break-all">{listError}</span>
+              <button type="button" onClick={() => void loadOrders()} className="shrink-0 underline hover:text-red-800">
+                重试
+              </button>
+            </div>
+          )}
+
           <div className="flex-1 min-w-0 overflow-auto">
             <div className="w-full overflow-x-auto overscroll-x-contain">
             <table className="erp-list-table min-w-[900px] w-full text-left border-collapse text-xs">
@@ -2148,7 +2170,7 @@ export function PurchasesView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {items.length === 0 ? (
-                  <tr><td colSpan={11} className="py-10 text-center text-slate-400">暂无符合条件的进货入库单</td></tr>
+                  <tr><td colSpan={11} className="py-10 text-center text-slate-400">{listError ? '加载失败，请点上方的「重试」' : '暂无符合条件的进货入库单'}</td></tr>
                 ) : (
                   items.map((r, idx) => {
                     const isVoided = r.status === 'VOIDED';

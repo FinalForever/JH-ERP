@@ -24,6 +24,8 @@ import { PrintOrderModal } from '@/components/PrintOrderModal';
 import { ProductThumb } from '@/components/ProductThumb';
 import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
 import { openApiDownload } from '@/lib/mobile-bridge';
+import { canFilterSensitiveRemark } from '@/lib/list-remark-permission';
+import { buildSalesOrderFilterParams, type SalesListFilterState } from '@/lib/sales-list-filters';
 
 interface SalesOrderListViewProps {
   currentUser: CurrentUser;
@@ -91,23 +93,6 @@ const DEFAULT_EXPORT_COLS = [
 
 const EXPORT_COLS_STORAGE_KEY = 'erp_sales_export_cols_v1';
 
-function buildSalesOrderFilterParams(filters: {
-  startDate: string;
-  endDate: string;
-  hideVoided: boolean;
-  q: string;
-  adv: Record<string, string>;
-}) {
-  const params = new URLSearchParams({ hideVoided: filters.hideVoided ? '1' : '0' });
-  if (filters.q.trim()) params.set('q', filters.q.trim());
-  if (filters.startDate) params.set('startDate', filters.startDate);
-  if (filters.endDate) params.set('endDate', filters.endDate);
-  Object.entries(filters.adv).forEach(([key, value]) => {
-    if (value.trim()) params.set(key, value.trim());
-  });
-  return params;
-}
-
 export function SalesOrderListView({
   currentUser,
   settings,
@@ -117,6 +102,8 @@ export function SalesOrderListView({
   onEditOrder,
 }: SalesOrderListViewProps) {
   const canExportSales = currentUser.role === 'ADMIN' || currentUser.permissions?.['sales.export'] === true;
+  // 备注是密文列，服务端按 sensitive.customerAddress 丢弃条件：无权限时不渲染输入框、也不下发参数
+  const canViewRemark = canFilterSensitiveRemark(currentUser);
   const [items, setItems] = useState<SalesOrderRow[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -124,6 +111,9 @@ export function SalesOrderListView({
   const [totalPages, setTotalPages] = useState(1);
   const [summary, setSummary] = useState({ receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0 });
   const [loading, setLoading] = useState(false);
+  // 列表加载失败（503 检索索引已刷新 / 400 条件超长 / 403 权限不足等）：保留当前列表并如实提示，
+  // 不能把失败当成「没有符合条件的单据」而静默清空
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [initialDateRange] = useState(() => getDateRangeForLastDays(30));
   const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'orderDate', direction: 'desc' });
 
@@ -156,7 +146,7 @@ export function SalesOrderListView({
     remark: '',
     itemRemark: '',
   });
-  const [appliedFilters, setAppliedFilters] = useState({
+  const [appliedFilters, setAppliedFilters] = useState<SalesListFilterState>({
     startDate: initialDateRange.startDate,
     endDate: initialDateRange.endDate,
     hideVoided: true,
@@ -289,7 +279,7 @@ export function SalesOrderListView({
 
   const buildParams = useCallback(
     (p = page, ps = pageSize) => {
-      const params = buildSalesOrderFilterParams(appliedFilters);
+      const params = buildSalesOrderFilterParams(appliedFilters, canViewRemark);
       params.set('orderType', fixedOrderType);
       params.set('sortBy', sort.key);
       params.set('sortDir', sort.direction);
@@ -297,18 +287,27 @@ export function SalesOrderListView({
       params.set('pageSize', String(ps));
       return params;
     },
-    [page, pageSize, appliedFilters, fixedOrderType, sort]
+    [page, pageSize, appliedFilters, fixedOrderType, sort, canViewRemark]
   );
 
   const fetchOrders = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch(`/api/sales?${buildParams()}`);
-      const data = await res.json();
-      setItems(data.items || []);
-      setTotal(data.total || 0);
-      setTotalPages(data.totalPages || 1);
-      setSummary(data.summary || { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0 });
+      // 503（检索索引已刷新，请重试）/ 400（筛选条件超长）/ 403 等非 2xx 一律如实告知，
+      // 并保留已加载的列表：清空成「暂无符合条件的单据」会让用户以为数据被删了
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setLoadError(data?.error || '加载失败，请重试');
+        return;
+      }
+      setLoadError(null);
+      setItems(data?.items || []);
+      setTotal(data?.total || 0);
+      setTotalPages(data?.totalPages || 1);
+      setSummary(data?.summary || { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0 });
+    } catch {
+      setLoadError('网络异常，加载失败，请重试');
     } finally {
       setLoading(false);
     }
@@ -327,7 +326,10 @@ export function SalesOrderListView({
 
   function submitQuery() {
     const nextFilters = { startDate, endDate, hideVoided, q, adv: { ...adv } };
-    if (buildSalesOrderFilterParams(nextFilters).toString() !== buildSalesOrderFilterParams(appliedFilters).toString()) setCheckedIds([]);
+    if (
+      buildSalesOrderFilterParams(nextFilters, canViewRemark).toString() !==
+      buildSalesOrderFilterParams(appliedFilters, canViewRemark).toString()
+    ) setCheckedIds([]);
     setAppliedFilters(nextFilters);
     setPage(1);
     setQueryVersion((version) => version + 1);
@@ -701,28 +703,32 @@ export function SalesOrderListView({
                   <option value="INVOICED">已开票</option>
                 </select>
               </label>
-              <label className="flex items-center gap-1.5">
-                <span className="w-14 text-right text-slate-600 shrink-0">商品备注</span>
-                <input
-                  placeholder="明细行备注关键字"
-                  value={adv.itemRemark}
-                  onChange={(e) => setAdv({ ...adv, itemRemark: e.target.value })}
-                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
-                />
-              </label>
+              {canViewRemark && (
+                <label className="flex items-center gap-1.5">
+                  <span className="w-14 text-right text-slate-600 shrink-0">商品备注</span>
+                  <input
+                    placeholder="明细行备注关键字"
+                    value={adv.itemRemark}
+                    onChange={(e) => setAdv({ ...adv, itemRemark: e.target.value })}
+                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  />
+                </label>
+              )}
             </div>
 
             {/* 第 3 行：单据备注 / 快递单号 / 单据类型 + 右侧 清空 / 查询 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-center">
-              <label className="flex items-center gap-1.5">
-                <span className="w-14 text-right text-slate-600 shrink-0">单据备注</span>
-                <input
-                  placeholder="单据备注关键字"
-                  value={adv.remark}
-                  onChange={(e) => setAdv({ ...adv, remark: e.target.value })}
-                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
-                />
-              </label>
+              {canViewRemark && (
+                <label className="flex items-center gap-1.5">
+                  <span className="w-14 text-right text-slate-600 shrink-0">单据备注</span>
+                  <input
+                    placeholder="单据备注关键字"
+                    value={adv.remark}
+                    onChange={(e) => setAdv({ ...adv, remark: e.target.value })}
+                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  />
+                </label>
+              )}
               <label className="flex items-center gap-1.5">
                 <span className="w-14 text-right text-slate-600 shrink-0">快递单号</span>
                 <input
@@ -855,6 +861,16 @@ export function SalesOrderListView({
         </div>
       </div>
 
+      {/* 列表加载失败提示：503/400 等非 2xx 不再静默清空列表（保留上次成功的结果，提示可重试） */}
+      {loadError && (
+        <div role="alert" className="flex items-center gap-2 px-3 py-2 border-y border-red-200 bg-red-50 text-xs text-red-700">
+          <span className="flex-1 break-all">{loadError}</span>
+          <button type="button" onClick={() => void fetchOrders()} className="shrink-0 underline hover:text-red-800">
+            重试
+          </button>
+        </div>
+      )}
+
       {/* 列表主表格（含左侧复选框多选，对标图 26/27） */}
       <div className="flex-1 min-w-0 max-w-full overflow-auto overscroll-x-contain">
         <table className="erp-list-table w-full min-w-[1050px] sm:min-w-0 text-left border-collapse text-xs">
@@ -889,7 +905,7 @@ export function SalesOrderListView({
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={13} className="py-10 text-center text-slate-400">暂无符合条件的销售单据</td>
+                <td colSpan={13} className="py-10 text-center text-slate-400">{loadError ? '加载失败，请点上方的「重试」' : '暂无符合条件的销售单据'}</td>
               </tr>
             ) : (
               items.map((o, idx) => {

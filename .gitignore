@@ -48,3 +48,6 @@ backup/rclone.conf
 *.keystore
 *.jks
 *.xcuserstate
+
+# 多 chunk 单例测试的临时模块副本（运行时创建、跑完删除；万一中断也不进仓库）
+/tests/.chunk-instances/

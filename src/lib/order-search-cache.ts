@@ -872,9 +872,31 @@ interface RegistryEntry {
 }
 
 /** LRU 只记录「账套 + 分类」，每个分区的行数据都在自己的 store 里，不会跨界读写 */
-const registry = new Map<string, RegistryEntry>();
-const salesStores = new Map<string, OrderIndexStore<SalesOrderIndexEntry>>();
-const purchaseStores = new Map<string, OrderIndexStore<PurchaseOrderIndexEntry>>();
+interface OrderSearchCacheRegistry {
+  registry: Map<string, RegistryEntry>;
+  salesStores: Map<string, OrderIndexStore<SalesOrderIndexEntry>>;
+  purchaseStores: Map<string, OrderIndexStore<PurchaseOrderIndexEntry>>;
+}
+
+/**
+ * 注册表与 store 表必须挂在 `globalThis` 上：Next.js 生产构建会把本模块打进多个路由 chunk，
+ * 各自一份模块作用域。若各 chunk 自己 new Map，列表路由建的索引与其写后失效登记在 A chunk，
+ * 而 `invalidateOrderSearchCache`（备份恢复 / 账套销毁）与导出路由命中 B chunk 时清不到真正的
+ * 那份缓存：解密后的明文会留在进程里继续被返回，内存也不受 LRU 上限约束。
+ */
+const globalForOrderSearchCache = globalThis as unknown as {
+  __jhErpOrderSearchCache?: OrderSearchCacheRegistry;
+};
+
+const orderSearchCacheRegistry = (globalForOrderSearchCache.__jhErpOrderSearchCache ??= {
+  registry: new Map<string, RegistryEntry>(),
+  salesStores: new Map<string, OrderIndexStore<SalesOrderIndexEntry>>(),
+  purchaseStores: new Map<string, OrderIndexStore<PurchaseOrderIndexEntry>>(),
+});
+
+const registry = orderSearchCacheRegistry.registry;
+const salesStores = orderSearchCacheRegistry.salesStores;
+const purchaseStores = orderSearchCacheRegistry.purchaseStores;
 
 function registryKey(kind: OrderIndexKind, schema: string): string {
   return `${kind}:${schema}`;

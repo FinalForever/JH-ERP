@@ -36,18 +36,41 @@ export const MAX_TRACKED_IDS = 4096;
 /** 溢出标记表的账套上限：被淘汰的超上限账套仍会因指纹/行数变化重读（只影响缓存新鲜度） */
 const MAX_OVERFLOW_SCHEMAS = 64;
 
-const states = new Map<string, SchemaDirtyState>();
-
 interface OverflowState {
   sales: boolean;
   purchase: boolean;
 }
 
+/**
+ * 登记表状态必须挂在 `globalThis` 上（与 prisma.ts 的连接池同一做法）：
+ * Next.js 生产构建会把同一模块打进多个路由 chunk，各自有一份模块作用域。
+ * 若登记表、事务计数是模块级变量，写入路由（写单/作废）登记在 A chunk，
+ * 查询路由（列表/导出）读的是 B chunk 的空表——写后失效静默失效，列表与导出让用户
+ * 看到修改前/已删除的旧命中；更糟的是事务计数不共享，查询方会在 COMMIT 前销账。
+ */
+interface OrderIndexDirtyRegistry {
+  states: Map<string, SchemaDirtyState>;
+  overflow: Map<string, OverflowState>;
+  openTransactions: Map<string, number>;
+}
+
+const globalForOrderIndex = globalThis as unknown as {
+  __jhErpOrderIndexDirty?: OrderIndexDirtyRegistry;
+};
+
+const dirtyRegistry = (globalForOrderIndex.__jhErpOrderIndexDirty ??= {
+  states: new Map<string, SchemaDirtyState>(),
+  overflow: new Map<string, OverflowState>(),
+  openTransactions: new Map<string, number>(),
+});
+
+const states = dirtyRegistry.states;
+
 /** 登记表槽位被淘汰、但当时还有未销账的写入 → 该账套本分类下一次查询必须全量重载 */
-const overflow = new Map<string, OverflowState>();
+const overflow = dirtyRegistry.overflow;
 
 /** 正在执行中的事务计数：提交前不允许并发查询把登记提前销账 */
-const openTransactions = new Map<string, number>();
+const openTransactions = dirtyRegistry.openTransactions;
 
 function markOverflow(schema: string, kinds: OrderIndexKind[]): void {
   if (kinds.length === 0) return;
@@ -77,6 +100,37 @@ export function endOrderIndexTransaction(schema: string): void {
   if (!current) return;
   if (current <= 1) openTransactions.delete(schema);
   else openTransactions.set(schema, current - 1);
+}
+
+/**
+ * 执行一次 Prisma 事务调用，并让「提交前不销账」的保护覆盖到事务真正结束。
+ *
+ * 两个要点：
+ *  1. 交互式事务的回调返回**不等于**结束：Prisma 之后才发出 `COMMIT` 并等待数据库确认，
+ *     在回调里 `endOrderIndexTransaction` 会让并发查询在提交前销账（它读不到未提交的写入），
+ *     提交后这次写入就再也不会进索引。因此计数只在**整个事务 Promise 结算**后释放。
+ *  2. 解除必须挂在 Promise 上而不是只靠 try/catch：异步建事务被 reject（连接池排队超时、
+ *     租户角色握手失败等）时回调根本没执行，计数不释放就会永久泄漏，该账套此后永不销账。
+ *
+ * 数组形式（`$transaction([...])`）与交互式形式共用本函数：两者都在提交完成后才结算。
+ */
+export function trackOrderIndexTransaction<T>(schema: string, run: () => T | Promise<T>): Promise<T> {
+  beginOrderIndexTransaction(schema);
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    endOrderIndexTransaction(schema);
+  };
+  let result: T | Promise<T>;
+  try {
+    result = run();
+  } catch (error) {
+    // 同步抛错（参数校验失败等）：回调不会执行，立即释放，避免计数泄漏
+    finish();
+    throw error;
+  }
+  return Promise.resolve(result).finally(finish);
 }
 
 function emptyState(): DirtyState {

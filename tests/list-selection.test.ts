@@ -59,7 +59,7 @@ test('销售单、销售退货单与报价单共用跨页选择；当前页全�
   assert.match(sales, /isPageFullySelected\(currentPageIds, checkedIds\)/);
   assert.match(sales, /setCheckedIds\(\(previous\) => togglePageSelection\(previous, currentPageIds\)\)/);
   assert.match(sales, /setCheckedIds\(\(previous\) => toggleRowSelection\(previous, id\)\)/);
-  assert.match(sales, /buildSalesOrderFilterParams\(nextFilters\)\.toString\(\) !== buildSalesOrderFilterParams\(appliedFilters\)\.toString\(\)/);
+  // v2.1.79：参数构造函数多带一个备注权限参数（无权限时不下发 remark / itemRemark）\n  assert.match(sales, /buildSalesOrderFilterParams\(nextFilters, canViewRemark\)\.toString\(\) !== buildSalesOrderFilterParams\(appliedFilters, canViewRemark\)\.toString\(\)/);
   assert.match(sales, /value="RETURN">销售退货单/);
   assert.match(sales, /value="QUOTE">报价单/);
   assert.match(sales, /checked=\{isChecked\}/);

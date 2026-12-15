@@ -20,10 +20,10 @@ test('customer and sales list requests use submitted criteria, not draft input e
   assert.match(customers, /const effectiveOnlyDebtors = canEditCustomerDebt && onlyDebtors/);
   assert.doesNotMatch(customers, /onKeyDown=.*loadCustomers/);
 
-  assert.match(sales, /buildSalesOrderFilterParams\(appliedFilters\)/);
+  assert.match(sales, /buildSalesOrderFilterParams\(appliedFilters, canViewRemark\)/);
   assert.match(sales, /const nextFilters = \{ startDate, endDate, hideVoided, q, adv: \{ \.\.\.adv \} \}/);
   assert.match(sales, /setAppliedFilters\(nextFilters\)/);
-  assert.match(sales, /buildSalesOrderFilterParams\(nextFilters\)/);
+  assert.match(sales, /buildSalesOrderFilterParams\(nextFilters, canViewRemark\)/);
   assert.doesNotMatch(sales, /onKeyDown=.*fetchOrders/);
   assert.doesNotMatch(sales, /\/api\/customers\?page=1&pageSize=100.*q=/);
 });

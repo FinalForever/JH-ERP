@@ -102,7 +102,7 @@ test('supplier id fan-out is capped and reports truncation instead of silently d
 });
 
 test('search cache registers suppliers in the same fingerprint/incremental scheme as products and customers', () => {
-  assert.match(searchCacheSource, /const supplierCaches = new Map<string, CacheState<SupplierSearchEntry>>\(\)/);
+  // v2.1.79：缓存表现在挂在 globalThis 单例上（多 chunk 共享同一份），注册方式不变\n  assert.match(searchCacheSource, /supplierCaches: new Map<string, CacheState<SupplierSearchEntry>>\(\),/);\n  assert.match(searchCacheSource, /const supplierCaches = searchCacheRegistry\.supplierCaches;/);
   assert.match(searchCacheSource, /fingerprint\(schema, 'suppliers', client\)/);
   assert.match(searchCacheSource, /export async function getSupplierSearchRows\(schema: string, client\?: DbClient\)/);
   assert.match(searchCacheSource, /export async function searchSuppliers\(/);

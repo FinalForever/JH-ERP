@@ -26,7 +26,7 @@ import {
   sliceMatchPage,
   type SharedMatchCache,
 } from './encrypted-search';
-import { beginOrderIndexTransaction, endOrderIndexTransaction, noteOrderIndexWrite } from './order-index-dirty';
+import { noteOrderIndexWrite, trackOrderIndexTransaction } from './order-index-dirty';
 
 const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
@@ -474,37 +474,20 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
       return (firstArgument: unknown, ...remainingArguments: unknown[]) => {
         if (typeof firstArgument !== 'function') {
           // 数组形式的事务：提交期间同样不允许并发查询把写后失效登记提前销账
-          beginOrderIndexTransaction(safe);
-          try {
-            return Promise.resolve(value.call(target, firstArgument, ...remainingArguments))
-              .finally(() => endOrderIndexTransaction(safe));
-          } catch (error) {
-            endOrderIndexTransaction(safe);
-            throw error;
-          }
+          return trackOrderIndexTransaction(safe, () =>
+            value.call(target, firstArgument, ...remainingArguments),
+          );
         }
-        beginOrderIndexTransaction(safe);
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          endOrderIndexTransaction(safe);
-        };
+        // 交互式事务：只把「账套 + 事务客户端」包进异步上下文，不在这里结束事务计数。
+        // 回调返回后 Prisma 才发出 COMMIT 并等待数据库确认，提前 endOrderIndexTransaction 会让
+        // 并发查询在提交前把登记销账（它读不到未提交的写入），提交后这次写入就再也不会进索引。
+        // 计数由 trackOrderIndexTransaction 在整个事务 Promise 结算后释放，
+        // 异步建事务被 reject（连接池排队超时等，回调根本没执行）也不会永久泄漏。
         const wrapped = (tx: unknown) =>
-          encryptedWhereTransactionStorage.run({ schema: safe, tx }, async () => {
-            try {
-              return await firstArgument(tx);
-            } finally {
-              // 回调结束即提交（或回滚）：此刻之后才允许下一次查询销账
-              finish();
-            }
-          });
-        try {
-          return value.call(target, wrapped, ...remainingArguments);
-        } catch (error) {
-          finish();
-          throw error;
-        }
+          encryptedWhereTransactionStorage.run({ schema: safe, tx }, async () => firstArgument(tx));
+        return trackOrderIndexTransaction(safe, () =>
+          value.call(target, wrapped, ...remainingArguments),
+        );
       };
     },
   }) as unknown as PrismaClient;
