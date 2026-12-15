@@ -314,9 +314,22 @@ export class InMemoryPdfRenderScheduler implements PdfRenderScheduler {
   }
 }
 
-let sharedScheduler: PdfRenderScheduler | null = null;
+/**
+ * 调度器必须挂在 `globalThis` 上（v2.1.80，与 prisma 连接池、搜索缓存同一做法）：
+ * Next.js 生产构建会把本模块打进多个路由 chunk，每个 chunk 一份模块作用域。若单例是模块级
+ * 变量，各自会 new 一个调度器，`PDF_RENDER_CONCURRENCY` 的并发上限就被乘成了「每 chunk 一份」，
+ * 多份渲染同时跑会把 CPU 与内存峰值放大，排队与每用户限流也各算各的。
+ */
+const globalForPdfRenderScheduler = globalThis as unknown as {
+  __jhErpPdfRenderScheduler?: PdfRenderScheduler | null;
+};
+
 export function getPdfRenderScheduler(options?: Partial<PdfRenderLimiterOptions>): PdfRenderScheduler {
-  if (!sharedScheduler) sharedScheduler = new InMemoryPdfRenderScheduler(pdfRenderLimiterOptionsFromEnv());
-  if (options) sharedScheduler.configure(options);
-  return sharedScheduler;
+  let shared = globalForPdfRenderScheduler.__jhErpPdfRenderScheduler ?? null;
+  if (!shared) {
+    shared = new InMemoryPdfRenderScheduler(pdfRenderLimiterOptionsFromEnv());
+    globalForPdfRenderScheduler.__jhErpPdfRenderScheduler = shared;
+  }
+  if (options) shared.configure(options);
+  return shared;
 }

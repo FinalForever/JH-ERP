@@ -89,6 +89,9 @@ function markOverflow(schema: string, kinds: OrderIndexKind[]): void {
  * 事务开始 / 结束：事务内的写入在提交前就可被其他请求看到登记，
  * 若此时并发查询先读了库（读不到未提交数据）并把登记销账，提交后这次写入就再也不会进索引。
  * 所以在该账套有未结束事务时一律不销账，宁可多刷新一次。
+ *
+ * v2.1.80：计数同时是「提交代次」——快照会带走取得时的计数（见 `OrderIndexDirtySnapshot`），
+ * 使得「快照在事务内取、ack 在事务结束后才到」这个交错也能被识别（只检查 ack 时刻的计数会漏掉它）。
  */
 export function beginOrderIndexTransaction(schema: string): void {
   if (typeof schema !== 'string' || schema.length === 0) return;
@@ -187,24 +190,50 @@ export interface OrderIndexDirtySnapshot {
   version: number;
   full: boolean;
   ids: string[];
+  /**
+   * 取快照时该账套未结束的事务数（v2.1.80）。
+   *
+   * 事务提交窗口的代次（txEpoch）：>0 说明这份快照取得时还有事务没有 COMMIT，
+   * 随后从库里读到的数据可能早于那次提交（读不到未提交的写入）。`ackOrderIndexDirty`
+   * 因此会拒绝为这种快照销账——否则「事务结束」与「并发查询销账」交错时，这次写入
+   * 会被当成已进索引而永久丢失。用代次而不是只给 dirty 状态 `version += 1` 的原因：
+   * 登记槽位被 LRU 淘汰后只剩 overflow 标记（没有 state 可以加版本），代次仍能识别。
+   */
+  openTransactions: number;
 }
 
 /** 读取（不清空）当前登记：刷新成功后用 `ackOrderIndexDirty` 精确销账 */
 export function orderIndexDirtySnapshot(schema: string, kind: OrderIndexKind): OrderIndexDirtySnapshot {
   const state = states.get(schema);
   const version = state ? state[kind].version : 0;
+  const open = openTransactions.get(schema) ?? 0;
   // 槽位被淘汰前还有未销账写入：强制全量重载（宁可慢一次，也不丢这次变更）
-  if (overflow.get(schema)?.[kind]) return { version, full: true, ids: [] };
-  if (!state) return { version: 0, full: false, ids: [] };
+  if (overflow.get(schema)?.[kind]) return { version, full: true, ids: [], openTransactions: open };
+  if (!state) return { version: 0, full: false, ids: [], openTransactions: open };
   const target = state[kind];
-  return { version: target.version, full: target.full, ids: Array.from(target.ids) };
+  return { version: target.version, full: target.full, ids: Array.from(target.ids), openTransactions: open };
 }
 
 /**
  * 刷新成功后销账。刷新期间若又有写入（version 变化），保留登记让下一次查询再刷新一次，
  * 宁可多读一次数据库，也不返回过期命中。该账套还有未结束事务时不销账（提交前读到的库看不到这些写入）。
+ *
+ * v2.1.80：还要比对**取快照时的代次**（`snapshotOpenTransactions`）。只检查「ack 这一刻
+ * 有没有未结束事务」会漏掉这个交错：
+ *
+ *   Tx1 BEGIN → 写入并登记 → Q1 取快照（此时 Tx1 未结束）→ Q1 读库（读不到 Tx1 的写入）
+ *   → Tx1 COMMIT 并释放计数 → Q1 ack（此刻计数已归零）→ 登记被清掉，Tx1 的写入永远进不了索引。
+ *
+ * 拒绝这种快照的销账，下一次查询会重新取快照、读到已提交数据后再销账。
  */
-export function ackOrderIndexDirty(schema: string, kind: OrderIndexKind, version: number): void {
+export function ackOrderIndexDirty(
+  schema: string,
+  kind: OrderIndexKind,
+  version: number,
+  snapshotOpenTransactions = 0,
+): void {
+  // 快照取得时事务还没结束：那份读数的可见性早于 COMMIT，不能为它销账
+  if (snapshotOpenTransactions > 0) return;
   if ((openTransactions.get(schema) ?? 0) > 0) return;
   const state = states.get(schema);
   if (state && state[kind].version !== version) return;

@@ -479,24 +479,24 @@ test('明细数量变化触发全量重载（发现只改明细、不动父表�
 
 test('写后失效：按登记的单据 ID 定点重读，删除的单据从索引移除', async () => {
   const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }]);
-  let snapshot = { version: 0, full: false, ids: [] as string[] };
+  let snapshot = { version: 0, full: false, ids: [] as string[], openTransactions: 0 };
   let acked: number | null = null;
   const store = new OrderIndexStore<SalesOrderIndexEntry>({
     loader: fake.loader,
-    dirty: { snapshot: () => snapshot, ack: (version) => { acked = version; } },
+    dirty: { snapshot: () => snapshot, ack: (snapshotArg) => { acked = snapshotArg.version; } },
   });
   await store.ensure();
 
   // 只改明细：父表 updated_at 不变，只能靠写后失效发现
   fake.rows.set('b', { id: 'b', updatedAt: 1500 });
-  snapshot = { version: 5, full: false, ids: ['b'] };
+  snapshot = { version: 5, full: false, ids: ['b'], openTransactions: 0 };
   await store.ensure();
   assert.equal(fake.calls.byIds, 1);
   assert.equal(fake.calls.all, 1);
   assert.equal(acked, 5);
 
   // 删除：定点重读拿不到行 → 从索引移除，不再返回已删除单据
-  snapshot = { version: 6, full: false, ids: ['a'] };
+  snapshot = { version: 6, full: false, ids: ['a'], openTransactions: 0 };
   fake.rows.delete('a');
   await store.ensure();
   assert.equal(store.get('a'), undefined);
@@ -505,10 +505,10 @@ test('写后失效：按登记的单据 ID 定点重读，删除的单据从索�
 
 test('登记为全量时重载全表', async () => {
   const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }]);
-  let snapshot = { version: 1, full: false, ids: [] as string[] };
+  let snapshot = { version: 1, full: false, ids: [] as string[], openTransactions: 0 };
   const store = new OrderIndexStore<SalesOrderIndexEntry>({ loader: fake.loader, dirty: { snapshot: () => snapshot, ack: () => {} } });
   await store.ensure();
-  snapshot = { version: 2, full: true, ids: [] };
+  snapshot = { version: 2, full: true, ids: [], openTransactions: 0 };
   await store.ensure();
   assert.equal(fake.calls.all, 2);
 });

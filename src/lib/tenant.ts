@@ -22,6 +22,9 @@ import {
 } from './prisma-migrator';
 import { PRESET_ROLES } from './permissions';
 import { resolvePrismaRuntimePaths } from './prisma-cli-path';
+import { invalidateSearchCache } from './search-cache';
+import { invalidateOrderSearchCache } from './order-search-cache';
+import { clearOrderIndexDirty } from './order-index-dirty';
 import { getBuiltinDefaultTemplates } from './print-template';
 import { ensureAppEncryptionKeyBinding } from './encryption-key-binding';
 import {
@@ -294,7 +297,24 @@ export async function archiveTenantSchema(schemaName: string): Promise<void> {
     throw new Error('禁止删除主数据库空间');
   }
   await disconnectTenantPrisma(schemaName);
+  // 断开连接池之后、归档之前清空该账套在进程内的全部解密缓存（v2.1.80）：
+  // 商品/客户/供应商解密索引与单据解密索引都是按 schema 分区常驻的内存明文，归档后
+  // schema 已无法再读，但旧索引仍会被列表/搜索/导出命中，并把已归档账套的数据返回给
+  // 之后落在同一 schema 名上的请求；写后失效登记表也必须一起清，否则卡住的登记会让
+  // 同名的下次开通一直全量重载。
+  purgeTenantRuntimeCaches(schemaName);
   // v2.1.30：删除账套 = 归档（数据完整保留，运行账号无权访问）；物理删除只能由维护人员在受信主机上执行。
   if (schemaProvisionerEnabled()) await archiveTenantSchemaRemote(schemaName);
   else await archiveTenantSchemaAsMigrator(schemaName);
+}
+
+/**
+ * 释放一个账套在本进程内的全部解密缓存与写后失效登记（归档/销毁账套用；测试也直接调它）。
+ * `invalidateOrderSearchCache` 内部已经 `clearOrderIndexDirty(schema)`，这里再显式清一次，
+ * 避免以后有人单独改其中一个函数时漏掉「登记表也要跟着清」这条约定。
+ */
+export function purgeTenantRuntimeCaches(schemaName: string): void {
+  invalidateSearchCache(schemaName);
+  invalidateOrderSearchCache(schemaName);
+  clearOrderIndexDirty(schemaName);
 }

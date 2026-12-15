@@ -138,6 +138,24 @@ async function fingerprint(schema: string, table: 'products' | 'customers' | 'su
   return { m: row?.m ? new Date(row.m).getTime() : 0, c: Number(row?.c ?? 0) };
 }
 
+/**
+ * 是否需要整表重载而不是增量补行（v2.1.80）。
+ *
+ * 增量路径只读 `updated_at >= 水位` 的行，因此只要指纹的最大 updated_at **比缓存水位更旧**，
+ * 变了的那些行就永远读不到——全量备份导入、系统初始化后的回填都可能把旧 updated_at 的行
+ * 写回库中，而总行数未必减少（旧值 `fp.c < state.count` 抓不到这种情况）。
+ * 同样地：行数变多但最大 updated_at 没有前进时，新行一定带着「不新于水位」的时间戳，
+ * 增量查询按 `gte` 也读不全，一并走全量重载。
+ *
+ * `fp.m` 与 `state.maxUpdatedAt` 都是毫秒时间戳（number），比较类型一致。
+ */
+function needFullReload(fp: { m: number; c: number }, state: { count: number; maxUpdatedAt: number }): boolean {
+  if (state.count < 0) return true;
+  if (fp.c < state.count) return true;
+  if (fp.m < state.maxUpdatedAt) return true;
+  return fp.c > state.count && fp.m <= state.maxUpdatedAt;
+}
+
 function toProductEntry(p: {
   id: string; name: string | null; spec: string | null; pinyin: string | null; skuCode: string | null; barcode: string | null;
   brand: string | null; category: string | null; supplierName: string | null; weight: string | null; origin: string | null; taxCode: string | null; remark: string | null;
@@ -209,14 +227,14 @@ const supplierSelect = { id: true, name: true, pinyin: true, phone: true, contac
 
 async function refreshProducts(schema: string, state: CacheState<ProductSearchEntry>, client?: DbClient) {
   const db = client ?? getPrismaForSchema(schema);
-  const pool = getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'products', client);
   const now = Date.now();
-  const needFull = state.count < 0 || fp.c < state.count;
+  const needFull = needFullReload(fp, state);
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
-    void pool.product.findMany({ select: productSelect })
+    // 后台校正用共享客户端池；这里惰性取，避免每次刷新都建一个客户端句柄（也让事务内注入的 client 更干净）
+    void getPrismaForSchema(schema).product.findMany({ select: productSelect })
       .then((rows) => {
         state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
         // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
@@ -239,14 +257,13 @@ async function refreshProducts(schema: string, state: CacheState<ProductSearchEn
 
 async function refreshCustomers(schema: string, state: CacheState<CustomerSearchEntry>, client?: DbClient) {
   const db = client ?? getPrismaForSchema(schema);
-  const pool = getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'customers', client);
   const now = Date.now();
-  const needFull = state.count < 0 || fp.c < state.count;
+  const needFull = needFullReload(fp, state);
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
-    void pool.customer.findMany({ select: customerSelect })
+    void getPrismaForSchema(schema).customer.findMany({ select: customerSelect })
       .then((rows) => {
         state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
         // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
@@ -270,7 +287,7 @@ async function refreshSuppliers(schema: string, state: CacheState<SupplierSearch
   const db = client ?? getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'suppliers', client);
   const now = Date.now();
-  const needFull = state.count < 0 || fp.c < state.count;
+  const needFull = needFullReload(fp, state);
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;

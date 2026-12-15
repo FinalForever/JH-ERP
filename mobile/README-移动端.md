@@ -1,4 +1,4 @@
-# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.53；iOS Build 2 / Android Build 2；服务端 v2.1.79，最低兼容 App 2.1.38）
+# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.53；iOS Build 2 / Android Build 2；服务端 v2.1.80，最低兼容 App 2.1.38）
 
 本客户端采用 **Capacitor 9 + WKWebView**。自 Build 6 起，App 内置一套独立的**原生风格移动端界面**（`mobile/app`，Vite + React + TypeScript，hash 路由），不再打包电脑版 Next.js 静态导出；自建服务器只提供登录、业务数据和文件等 `/api` 接口，不负责下发 App 页面。界面只通过 `window.erpMobile` 调用原生能力；v2.1.15 起 Android 壳（`mobile/android`）实现了同名桥（`JHNative` 插件），与 iOS 共用同一套界面。
 
@@ -6,7 +6,7 @@
 - 首次打开填写服务器地址，可测试连接并随时切换；服务器须部署在根路径，不支持反向代理子路径。
 - 交付目标：iOS / iPadOS（未签名 IPA）与 Android 8.0 及以上（签名 APK，侧载安装）。
 - **版本轨道**：服务端与电脑版/Windows 使用服务端版本；iOS 与 Android App 仅在移动端功能有变化时升级。v2.1.53 优化多页图片导出：按页克隆并捕获，保持 2 倍 PNG 清晰度与页间虚线；在 Chromium 合成的 125 页/1000 项基准中，耗时由 55.8 秒降至 24.3 秒。移动端分享直接调用同一导出函数；同一 App 版本重建时递增末尾构建号。当前目标标签为 `ios-v2.1.53-2`、`android-v2.1.53-2`，Android 默认 versionCode 为 `2015302`。移动端 ZIP 通过 1 MiB Base64 分块传输；大文件的真机峰值内存仍未测量。服务器按 `MOBILE_APP_MIN_VERSION` 判定兼容；最低版本仍为 `2.1.38`。纯服务端后续修复不要求随之升级 App。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
-- **当前移动端版本**：v2.1.53 按 `sensitive.customerDebt` 权限隐藏客户「只看欠款」筛选，并在权限撤销时清空筛选状态；iOS Build 2、Android Build 2（默认 versionCode `2015302`）。服务端 v2.1.79 最低兼容 App 仍为 `2.1.38`。
+- **当前移动端版本**：v2.1.53 按 `sensitive.customerDebt` 权限隐藏客户「只看欠款」筛选，并在权限撤销时清空筛选状态；iOS Build 2、Android Build 2（默认 versionCode `2015302`）。服务端 v2.1.80 最低兼容 App 仍为 `2.1.38`。
 
 ## App 能力
 

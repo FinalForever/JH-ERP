@@ -15,6 +15,8 @@ import {
 } from '@/lib/backup-restore';
 
 import { BACKUP_IMPORT_ROUTE_MAX_BODY_BYTES, readFormDataWithLimit, RequestBodyTooLargeError } from '@/lib/request-body-limit';
+import { invalidateSearchCache } from '@/lib/search-cache';
+import { invalidateOrderSearchCache } from '@/lib/order-search-cache';
 
 export const runtime = 'nodejs';
 
@@ -225,6 +227,12 @@ export async function POST(req: NextRequest) {
       { status: tenantMismatch ? 403 : 400 },
     ), auth.user);
   }
+
+  // 事务提交成功后才能清缓存（v2.1.80）：导入是整表替换，商品/客户/供应商解密索引与单据解密
+  // 索引里还是导入前的行；备份带回来的 updated_at 往往比缓存水位旧，指纹看不出变化，增量刷新
+  // 补救不了。`invalidateOrderSearchCache` 内部同时清掉该账套的写后失效登记。
+  invalidateSearchCache(currentSchema);
+  invalidateOrderSearchCache(currentSchema);
 
   const restoredShopName = String(payload.data.systemSettings[0].shopName || '嘉恒进销存');
   await publicPrisma.tenant.updateMany({

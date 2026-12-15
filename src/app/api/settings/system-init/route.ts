@@ -7,6 +7,8 @@ import { writeAuditLog } from '@/lib/audit';
 import { getBuiltinDefaultTemplates } from '@/lib/print-template';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { invalidateSearchCache } from '@/lib/search-cache';
+import { invalidateOrderSearchCache } from '@/lib/order-search-cache';
 
 /**
  * 系统初始化（仅当前主账号管理员通过系统初始化页面门禁后可用）：
@@ -148,6 +150,13 @@ export async function POST(req: NextRequest) {
       summary: `管理员对当前主账号（${preservedOrgAccount}）执行了系统初始化，已清空业务数据、恢复初始系统设置${keepPrintTemplates ? '（已保留自定义打印模板）' : '并恢复默认打印模板'}`,
     }, tx);
   });
+
+  // 事务提交成功后清缓存（v2.1.80）：初始化清空了全部业务表并重建默认散客，商品/客户/供应商
+  // 解密索引与单据解密索引里还是清空前的行；指纹（max(updated_at), count(*)）在事务提交后
+  // 才发现变小，但首页渲染前的并发请求会先把旧索引行当成命中返回。
+  // `invalidateOrderSearchCache` 内部同时清掉该账套的写后失效登记。
+  invalidateSearchCache(currentSchema);
+  invalidateOrderSearchCache(currentSchema);
 
   // 同步当前主账号在全局注册表中的店铺名称（仅更新当前 schemaName，绝不影响其他主账号）
   await publicPrisma.tenant

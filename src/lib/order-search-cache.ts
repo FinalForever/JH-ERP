@@ -381,7 +381,8 @@ export interface OrderIndexStoreOptions<E> {
   /** 写后失效登记表（测试可注入假实现） */
   dirty?: {
     snapshot(): OrderIndexDirtySnapshot;
-    ack(version: number): void;
+    /** 必须把整份快照交回去：销账要校验快照代次（v2.1.80 的事务提交窗口） */
+    ack(snapshot: OrderIndexDirtySnapshot): void;
   };
 }
 
@@ -565,7 +566,7 @@ export class OrderIndexStore<E extends { id: string }> {
 
     const dirty = this.options.dirty
       ? this.options.dirty.snapshot()
-      : { version: 0, full: false, ids: [] as string[] };
+      : { version: 0, full: false, ids: [] as string[], openTransactions: 0 };
     // 父表没动但明细数变了 → 极可能是「只改明细」的写入（明细表无 updated_at），必须全量重载；
     // 父表本身有变化时走增量：变化过的单据会连同明细一起重读。
     const parentChanged = fp.maxUpdatedAt !== this.maxUpdatedAt || fp.count !== this.count;
@@ -623,7 +624,8 @@ export class OrderIndexStore<E extends { id: string }> {
     this.unavailableReason = null;
     // 行已按指纹重新提交：此前清空/降级造成的失效状态到此解除（否则一次失败后的恢复会永久 503）
     this.invalidatedFlag = false;
-    this.options.dirty?.ack(dirty.version);
+    // 交回整份快照：登记表据此校验版本与取快照时的提交代次，事务内的快照不被销账
+    this.options.dirty?.ack(dirty);
   }
 
   private scheduleBackgroundReload(): void {
@@ -969,7 +971,7 @@ export async function getSalesOrderIndexStore(
       loader: loaderOverride ?? createSalesLoader(safe),
       dirty: {
         snapshot: () => orderIndexDirtySnapshot(safe, 'sales'),
-        ack: (version) => ackOrderIndexDirty(safe, 'sales', version),
+        ack: (snapshot) => ackOrderIndexDirty(safe, 'sales', snapshot.version, snapshot.openTransactions),
       },
     });
     store = created;
@@ -995,7 +997,7 @@ export async function getPurchaseOrderIndexStore(
       loader: loaderOverride ?? createPurchaseLoader(safe),
       dirty: {
         snapshot: () => orderIndexDirtySnapshot(safe, 'purchase'),
-        ack: (version) => ackOrderIndexDirty(safe, 'purchase', version),
+        ack: (snapshot) => ackOrderIndexDirty(safe, 'purchase', snapshot.version, snapshot.openTransactions),
       },
     });
     store = created;

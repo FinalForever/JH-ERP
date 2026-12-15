@@ -80,6 +80,30 @@ test('账套代理的交互式 / 数组事务：COMMIT 后才解除防销账，�
     assert.deepEqual(duringArray.ids, ['tx-integration-3']);
     ackOrderIndexDirty(schema, 'purchase', third.version);
     assert.deepEqual(orderIndexDirtySnapshot(schema, 'purchase').ids, [], '数组事务结束后可以销账');
+
+    // ---------------------------------------------------------------- 4. 事务内取快照、COMMIT 后才销账（v2.1.80）
+    // 真实引擎上的提交窗口：并发查询在 Tx 未 COMMIT 时取得快照、读到提交前的数据，
+    // 而 ack 到达时事务已经结束。只比版本 / 只查「ack 这一刻有没有事务」都会误销账。
+    clearOrderIndexDirty(schema);
+    markOrderIndexDirty(schema, 'sales', ['tx-integration-4']);
+    const captured: { snapshot?: { version: number; openTransactions: number } } = {};
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 4 AS four`;
+      captured.snapshot = orderIndexDirtySnapshot(schema, 'sales');
+      assert.equal(captured.snapshot.openTransactions, 1, '事务内的快照必须带着未结束事务数');
+      return 'ok';
+    });
+    const snapshotInTransaction = captured.snapshot!;
+    ackOrderIndexDirty(schema, 'sales', snapshotInTransaction.version, snapshotInTransaction.openTransactions);
+    assert.deepEqual(
+      orderIndexDirtySnapshot(schema, 'sales').ids,
+      ['tx-integration-4'],
+      'COMMIT 后才到达的 ack 不能为一份提交前取得的快照销账（否则这次写入永远进不了索引）',
+    );
+    const afterCommit = orderIndexDirtySnapshot(schema, 'sales');
+    assert.equal(afterCommit.openTransactions, 0);
+    ackOrderIndexDirty(schema, 'sales', afterCommit.version, afterCommit.openTransactions);
+    assert.deepEqual(orderIndexDirtySnapshot(schema, 'sales').ids, [], '事务外重新取快照后可以销账');
   } finally {
     clearOrderIndexDirty(schema);
     await db.$disconnect().catch(() => {});

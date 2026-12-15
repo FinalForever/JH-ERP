@@ -208,22 +208,41 @@ export function parsePlatformRuntimeSettingsPatch(input: unknown): PlatformRunti
 }
 
 type LoadedRuntimeSettings = { settings: PlatformRuntimeSettings; proxySharedSecretHash: string | null; databaseUnavailable: boolean; generation: number };
-let cachedRuntimeSettings: { expiresAt: number; settings: PlatformRuntimeSettings; proxySharedSecretHash: string | null; databaseUnavailable: boolean } | null = null;
-let pendingRuntimeSettings: Promise<LoadedRuntimeSettings> | null = null;
-let runtimeSettingsGeneration = 0;
 
-export function invalidatePlatformRuntimeSettingsCache(): void {
-  runtimeSettingsGeneration += 1;
-  cachedRuntimeSettings = null;
-  pendingRuntimeSettings = null;
+/**
+ * 运行时设置缓存必须挂在 `globalThis` 上（v2.1.80，与 prisma 连接池、搜索缓存同一做法）：
+ * Next.js 生产构建会把本模块打进多个路由 chunk，每个 chunk 一份模块作用域。若缓存与代次
+ * 是模块级变量，平台设置在 A chunk 修改后由 B chunk 调 `invalidatePlatformRuntimeSettingsCache()`
+ * 只能清到 B 自己那份，A chunk 仍会用旧值返回 HTTP 白名单、PDF 并发与上传清理参数。
+ */
+interface PlatformRuntimeSettingsCache {
+  cached: { expiresAt: number; settings: PlatformRuntimeSettings; proxySharedSecretHash: string | null; databaseUnavailable: boolean } | null;
+  pending: Promise<LoadedRuntimeSettings> | null;
+  generation: number;
 }
 
-async function loadCachedPlatformRuntimeSettings(): Promise<NonNullable<typeof cachedRuntimeSettings>> {
+const globalForPlatformRuntimeSettings = globalThis as unknown as {
+  __jhErpPlatformRuntimeSettings?: PlatformRuntimeSettingsCache;
+};
+
+const runtimeSettingsCache = (globalForPlatformRuntimeSettings.__jhErpPlatformRuntimeSettings ??= {
+  cached: null,
+  pending: null,
+  generation: 0,
+});
+
+export function invalidatePlatformRuntimeSettingsCache(): void {
+  runtimeSettingsCache.generation += 1;
+  runtimeSettingsCache.cached = null;
+  runtimeSettingsCache.pending = null;
+}
+
+async function loadCachedPlatformRuntimeSettings(): Promise<NonNullable<PlatformRuntimeSettingsCache['cached']>> {
   const now = Date.now();
-  if (!cachedRuntimeSettings || cachedRuntimeSettings.expiresAt <= now) {
-    if (!pendingRuntimeSettings) {
-      const generation = runtimeSettingsGeneration;
-      pendingRuntimeSettings = (async () => {
+  if (!runtimeSettingsCache.cached || runtimeSettingsCache.cached.expiresAt <= now) {
+    if (!runtimeSettingsCache.pending) {
+      const generation = runtimeSettingsCache.generation;
+      runtimeSettingsCache.pending = (async () => {
         let row: PlatformRuntimeSettingsRow | null = null;
         let databaseUnavailable = false;
         try {
@@ -235,16 +254,18 @@ async function loadCachedPlatformRuntimeSettings(): Promise<NonNullable<typeof c
         return { settings: resolvePlatformRuntimeSettings(row, process.env), proxySharedSecretHash, databaseUnavailable, generation };
       })();
     }
-    const pending = pendingRuntimeSettings;
+    const pending = runtimeSettingsCache.pending;
     try {
       const loaded = await pending;
-      if (loaded.generation === runtimeSettingsGeneration) cachedRuntimeSettings = { expiresAt: Date.now() + 1_000, ...loaded };
+      if (loaded.generation === runtimeSettingsCache.generation) {
+        runtimeSettingsCache.cached = { expiresAt: Date.now() + 1_000, ...loaded };
+      }
     } finally {
-      if (pendingRuntimeSettings === pending) pendingRuntimeSettings = null;
+      if (runtimeSettingsCache.pending === pending) runtimeSettingsCache.pending = null;
     }
-    if (!cachedRuntimeSettings || cachedRuntimeSettings.expiresAt <= Date.now()) return loadCachedPlatformRuntimeSettings();
+    if (!runtimeSettingsCache.cached || runtimeSettingsCache.cached.expiresAt <= Date.now()) return loadCachedPlatformRuntimeSettings();
   }
-  return cachedRuntimeSettings!;
+  return runtimeSettingsCache.cached!;
 }
 
 export async function getPlatformRuntimeAccessSettings(options: { failClosedHttpOnDatabaseError?: boolean } = {}): Promise<{
