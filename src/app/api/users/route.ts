@@ -23,7 +23,8 @@ export async function GET(req: NextRequest) {
       select: { id: true, name: true, role: true },
       orderBy: { createdAt: 'asc' },
     });
-    return NextResponse.json({ items: users });
+    // v2.1.91：员工名单（姓名/角色）也不能被中间层缓存，离职/改名后要立刻生效
+    return NextResponse.json({ items: users }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
   const elevated = await requireElevatedAdmin();
@@ -46,7 +47,8 @@ export async function GET(req: NextRequest) {
     },
     orderBy: { createdAt: 'asc' },
   });
-  return NextResponse.json({ items: users });
+  // v2.1.91：完整员工列表含电话/邮箱/2FA 状态，必须禁止缓存（与 GET 选项模式同口径）
+  return NextResponse.json({ items: users }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 const createUserSchema = z.object({
@@ -246,9 +248,12 @@ export async function PATCH(req: NextRequest) {
       if (passwordHash) data.passwordHash = passwordHash;
       if (passwordHash || accessChanged) data.sessionVersion = { increment: 1 };
 
-      // 改名前先把受影响的「历史主单据」按全库锁序锁齐：sales_orders → purchase_orders → fund_flows，
+      // 改名前先把受影响的「历史主单据」按全库锁序锁齐：sales_orders → purchase_orders → purchase_returns → fund_flows，
       // 每张表都按 id 升序（`ORDER BY id FOR UPDATE`）。旧代码先改 users 再 `Promise.all` 无序扫 7 张表，
       // 与开单/改单/作废的「先锁单据、后写」正好相反，同一账号一边改名一边开单会 AB/BA 死锁。
+      // v2.1.91：改名同时 `updateMany` 改 `purchase_returns.operator_name`，但这里从未锁 `purchase_returns`——
+      // 采购退货建单/作废是「先锁 purchase_returns 行、后写」，改名事务持 fund_flows 锁再回头抢 purchase_returns，
+      // 与它形成反向等待。补在 purchase_orders 之后、fund_flows 之前，严格按锁序。
       const renameTarget = typeof name === 'string' && name.trim() ? name.trim() : null;
       if (renameTarget) {
         await tx.$queryRaw`
@@ -256,6 +261,9 @@ export async function PATCH(req: NextRequest) {
         `;
         await tx.$queryRaw`
           SELECT id FROM purchase_orders WHERE creator_id = ${id} ORDER BY id FOR UPDATE
+        `;
+        await tx.$queryRaw`
+          SELECT id FROM purchase_returns WHERE operator_id = ${id} ORDER BY id FOR UPDATE
         `;
         await tx.$queryRaw`
           SELECT id FROM fund_flows WHERE salesperson_id = ${id} OR operator_id = ${id} ORDER BY id FOR UPDATE
@@ -340,28 +348,46 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: '不能删除当前正在登录的管理员账号' }, { status: 400 });
   }
 
-  const target = await prisma.user.findUnique({ where: { id }, select: { id: true, username: true, name: true, role: true } });
-  if (!target) {
-    return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+  /**
+   * v2.1.91：角色校验与删除放进同一事务并对目标行 `FOR UPDATE` 锁后重读——
+   * 旧代码在事务外用快照判角色再 delete：并发下这个账号可能刚被改成管理员，
+   * 判定还是「STAFF」就把管理员删掉了；两人同时删同一账号时后一笔抛 P2025 变成 500。
+   * 统一走 `userRouteErrorResponse`（不存在 / 并发已删 → 404）。
+   */
+  let deleted: { id: string; username: string; name: string };
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string; username: string; name: string; role: string }>>`
+        SELECT id, username, name, role FROM users WHERE id = ${id} FOR UPDATE
+      `;
+      const row = locked[0]
+        ? locked[0]
+        : await tx.user.findUnique({ where: { id }, select: { id: true, username: true, name: true, role: true } });
+      if (!row) throw new UserRouteError(404, '用户不存在');
+      if (row.role !== 'STAFF') throw new UserRouteError(403, '账套管理员只能删除本账套员工账号，不能管理其他管理员账号');
+      await tx.user.delete({ where: { id } });
+      await writeAuditLog({
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'PERMISSION_CHANGE',
+        entityType: 'User',
+        entityId: id,
+        ipAddress: getClientIp(req),
+        summary: `删除用户账号 ${row.username} (${row.name})`,
+      }, tx);
+      return row;
+    });
+    deleted = result;
+  } catch (err) {
+    // 并发删除：目标行已不存在时 Prisma 抛 P2025 → 统一映射为 404
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      return NextResponse.json({ error: '用户不存在或已被其他操作删除，请刷新后重试' }, { status: 404 });
+    }
+    return userRouteErrorResponse(err);
   }
-  if (target.role !== 'STAFF') {
-    return NextResponse.json({ error: '账套管理员只能删除本账套员工账号，不能管理其他管理员账号' }, { status: 403 });
-  }
-
-  await prisma.user.delete({ where: { id } });
-
-  await writeAuditLog({
-    userId: auth.user.userId,
-    username: auth.user.username,
-    action: 'PERMISSION_CHANGE',
-    entityType: 'User',
-    entityId: id,
-    ipAddress: getClientIp(req),
-    summary: `删除用户账号 ${target.username} (${target.name})`,
-  });
 
   void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
-    detail: `删除用户账号 ${target.username}`, operator: auth.user.name,
+    detail: `删除用户账号 ${deleted.username}`, operator: auth.user.name,
   });
   return NextResponse.json({ ok: true });
 }

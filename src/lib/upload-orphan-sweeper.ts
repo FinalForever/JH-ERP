@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { publicPrisma } from './prisma';
+import { getPrismaForSchema, publicPrisma } from './prisma';
 import { parseOwnedUploadUrl, removeUploadIfUnreferenced, uploadRootsForSchema } from './product-image-orphan-cleanup';
 import { getPlatformRuntimeSettings, type PlatformRuntimeSettings } from './platform-runtime-settings';
 
@@ -35,19 +35,32 @@ export async function sweepSchemaUploads(
   const minAgeMs = uploadSettings.minAgeHours * HOUR;
   const trashMs = uploadSettings.trashDays * DAY;
   const result: SweepResult = { scanned: 0, trashed: 0, referenced: 0, skipped: 0, purged: 0 };
+
+  // v2.1.91：`.trash/` 到期清理由自己的时间预算，不占孤儿扫描预算（从前每删一个孤儿都先扣一次预算）。
+  result.purged += await purgeTrashUploads(schema, now, trashMs);
+
+  /**
+   * v2.1.91：先一次只读查询把本账套 7 张表的引用文件名全部拉回来，
+   * 在内存里与磁盘文件求差集；只有**没命中**的疑似孤儿才去走 `removeUploadIfUnreferenced`
+   * （那里仍有 LOCK TABLE SHARE + 终审，并发安全）。
+   * 旧实现每个文件都跑一次 7 张表、带 LOCK TABLE 的事务：一个 10 万文件的账套要开 10 万次锁表，
+   * 不仅慢，还会把开单/改单的写入卡在锁等待上。
+   */
+  const references = await collectReferencedUploadNames(schema).catch(() => null);
+  if (!references) {
+    // 表结构异常（老账套缺表）时宁可不清：误删仍是比“少清几回”严重得多的后果。
+    return result;
+  }
+
   const seen = new Set<string>();
   for (const root of uploadRootsForSchema(schema)) {
-    for (const name of await listFiles(path.join(root, '.trash'))) {
-      const target = path.join(root, '.trash', name);
-      const stat = await fs.stat(target).catch(() => null);
-      if (stat && now - stat.mtimeMs > trashMs) {
-        await fs.unlink(target).catch(() => undefined);
-        result.purged += 1;
-      }
-    }
     for (const name of await listFiles(root)) {
       if (seen.has(name) || !parseOwnedUploadUrl(`/api/uploads/${name}`)) continue;
       seen.add(name);
+      if (references.names.has(name) || references.layoutTexts.some((text) => text.includes(name))) {
+        result.referenced += 1;
+        continue;
+      }
       const stat = await fs.stat(path.join(root, name)).catch(() => null);
       if (!stat || now - stat.mtimeMs < minAgeMs) continue;
       if (budget.left <= 0) return result;
@@ -66,6 +79,51 @@ export async function sweepSchemaUploads(
   return result;
 }
 
+/** `.trash/` 中超过保留期的文件直接删除（不占孤儿扫描预算）。 */
+export async function purgeTrashUploads(schema: string, now = Date.now(), trashMs = 30 * DAY): Promise<number> {
+  let purged = 0;
+  for (const root of uploadRootsForSchema(schema)) {
+    for (const name of await listFiles(path.join(root, '.trash'))) {
+      const target = path.join(root, '.trash', name);
+      const stat = await fs.stat(target).catch(() => null);
+      if (stat && now - stat.mtimeMs > trashMs) {
+        await fs.unlink(target).catch(() => undefined);
+        purged += 1;
+      }
+    }
+  }
+  return purged;
+}
+
+/**
+ * 单次只读查询拉出本账套全部被引用的上传文件名，外加打印模板 `layout_json` 原文
+ * （模板里是自由布局 JSON，直接从拼接后的文本里搜文件名最稳）。
+ */
+export async function collectReferencedUploadNames(schema: string): Promise<{ names: Set<string>; layoutTexts: string[] }> {
+  const db = getPrismaForSchema(schema);
+  const s = `"${schema}"`;
+  const rows = await db.$queryRawUnsafe<Array<{ value: string | null }>>(`
+    SELECT DISTINCT value FROM (
+      SELECT unnest(COALESCE("images", ARRAY[]::text[])) AS value FROM ${s}."products"
+      UNION ALL SELECT "image" FROM ${s}."product_variants"
+      UNION ALL SELECT unnest(COALESCE("attachments", ARRAY[]::text[])) FROM ${s}."sales_orders"
+      UNION ALL SELECT unnest(COALESCE("attachments", ARRAY[]::text[])) FROM ${s}."purchase_orders"
+      UNION ALL SELECT unnest(COALESCE("attachments", ARRAY[]::text[])) FROM ${s}."fund_flows"
+      UNION ALL SELECT "shop_logo_url" FROM ${s}."system_settings"
+      UNION ALL SELECT "shop_stamp_url" FROM ${s}."system_settings"
+    ) refs WHERE value IS NOT NULL
+  `);
+  const names = new Set<string>();
+  for (const row of rows) {
+    const name = parseOwnedUploadUrl(row.value);
+    if (name) names.add(name);
+  }
+  const layoutRows = await db.$queryRawUnsafe<Array<{ text: string }>>(
+    `SELECT "layout_json"::text AS text FROM ${s}."print_templates" WHERE "layout_json" IS NOT NULL`,
+  );
+  return { names, layoutTexts: layoutRows.map((row) => row.text || '') };
+}
+
 export async function sweepAllUploadOrphans(): Promise<SweepResult> {
   const runtimeSettings = await getPlatformRuntimeSettings();
   if (!runtimeSettings.uploadCleanup.enabled) return { scanned: 0, trashed: 0, referenced: 0, skipped: 0, purged: 0 };
@@ -77,13 +135,21 @@ export async function sweepAllUploadOrphans(): Promise<SweepResult> {
   const total: SweepResult = { scanned: 0, trashed: 0, referenced: 0, skipped: 0, purged: 0 };
   const configuredBudget = Number(process.env.UPLOAD_ORPHAN_MAX_FILES_PER_RUN);
   const budget = { left: Number.isInteger(configuredBudget) && configuredBudget >= 1 ? configuredBudget : 500 };
-  for (const schema of schemas) {
+  // v2.1.91：轮转游标——上个月被预算耗尽的账套排在前面的话，后面的账套永远轮不到。
+  const ordered = schemas.length > 1
+    ? [...schemas.slice(schemaRotation % schemas.length), ...schemas.slice(0, schemaRotation % schemas.length)]
+    : schemas;
+  for (const schema of ordered) {
+    schemaRotation = (schemas.indexOf(schema) + 1) % schemas.length;
     const r = await sweepSchemaUploads(schema, Date.now(), budget, runtimeSettings);
     for (const key of Object.keys(total) as Array<keyof SweepResult>) total[key] += r[key];
     if (budget.left <= 0) break;
   }
   return total;
 }
+
+/** 跨轮次保留的账套轮转位置（每个账套都有机会拿到被前面的账套耗尽的预算）。 */
+let schemaRotation = 0;
 
 const SWEEPER_KEY = Symbol.for('jh-erp.upload-orphan-sweeper');
 

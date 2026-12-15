@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { CurrentUser, SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
+import { formatBusinessDate } from '@/lib/business-date';
 import { SortableColumnHeader } from '@/components/SortableColumnHeader';
 import { getDateRangeForLastDays, SortDirection } from '@/lib/list-sorting';
 import { PaginationBar } from '@/components/PaginationBar';
@@ -352,21 +353,43 @@ export function SalesOrderListView({
     setCheckedIds((previous) => toggleRowSelection(previous, id));
   }
 
+  /** 批量结果的统一上报：成功数 + 失败明细（单号），并把成功的 ID 从勾选集合里拿掉。 */
+  function reportBatchResult(action: string, failures: Array<{ id: string; message: string }>, succeededIds: string[]) {
+    if (succeededIds.length > 0) {
+      setCheckedIds((previous) => previous.filter((id) => !succeededIds.includes(id)));
+    }
+    if (failures.length > 0) {
+      const orderNoOf = (id: string) => items.find((row) => row.id === id)?.orderNo || id;
+      const detail = failures.slice(0, 8).map((item) => `${orderNoOf(item.id)}：${item.message}`).join('\n');
+      const more = failures.length > 8 ? `\n……共 ${failures.length} 张失败` : '';
+      appAlert(`批量${action}：成功 ${succeededIds.length} 张，失败 ${failures.length} 张\n${detail}${more}`);
+    }
+  }
+
   async function runBatchInvoice(status: 'INVOICED' | 'UNINVOICED') {
     setShowBatchMenu(false);
     if (checkedIds.length === 0) {
       appAlert('请先在左侧勾选要操作的单据');
       return;
     }
-    await Promise.all(
-      checkedIds.map((id) =>
-        fetch(`/api/sales/${id}`, {
+    const failures: Array<{ id: string; message: string }> = [];
+    const succeededIds: string[] = [];
+    for (const id of checkedIds) {
+      try {
+        const res = await fetch(`/api/sales/${id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ invoiceStatus: status }),
-        })
-      )
-    );
+        });
+        const d = await res.json().catch(() => ({}));
+        // v2.1.91：旧代码不看 res.ok，已作废单/无权限/报价单全部默默失败，列表刷新后像是「没生效」
+        if (res.ok) succeededIds.push(id);
+        else failures.push({ id, message: (d as { error?: string })?.error || `HTTP ${res.status}` });
+      } catch {
+        failures.push({ id, message: '网络错误' });
+      }
+    }
+    reportBatchResult(status === 'INVOICED' ? '开票' : '撤销开票', failures, succeededIds);
     fetchOrders();
   }
 
@@ -377,13 +400,23 @@ export function SalesOrderListView({
       return;
     }
     if (!(await appConfirm(`确定要批量作废选中的 ${checkedIds.length} 张单据吗？库存与客户欠款将在事务中自动回滚。`))) return;
+    const failures: Array<{ id: string; message: string }> = [];
+    const succeededIds: string[] = [];
     for (const id of checkedIds) {
-      await fetch(`/api/sales/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'void' }),
-      });
+      try {
+        const res = await fetch(`/api/sales/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'void' }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok) succeededIds.push(id);
+        else failures.push({ id, message: (d as { error?: string })?.error || `HTTP ${res.status}` });
+      } catch {
+        failures.push({ id, message: '网络错误' });
+      }
     }
+    reportBatchResult('作废', failures, succeededIds);
     fetchOrders();
   }
 
@@ -932,7 +965,7 @@ export function SalesOrderListView({
                       />
                     </td>
                     <td className="py-2 px-2 text-center text-slate-400">{(page - 1) * pageSize + idx + 1}</td>
-                    <td className="py-2 px-2 whitespace-nowrap">{o.orderDate.slice(0, 10)}</td>
+                    <td className="py-2 px-2 whitespace-nowrap">{formatBusinessDate(o.orderDate)}</td>
                     <td className="py-2.5 px-2 font-mono text-brand-600 font-medium whitespace-nowrap">
                       <button type="button" onClick={(e) => { e.stopPropagation(); onViewOrder(o); }} className="hover:underline">
                         {o.orderNo}

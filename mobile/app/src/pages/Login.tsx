@@ -215,15 +215,29 @@ export function LoginPage() {
       <form className="login-card" onSubmit={submit}>
         <div className="login-input">
           <Icon name="shop" size={20} className="muted" />
-          <input value={account} onChange={(e) => setAccount(e.target.value)} placeholder="主账号标识或绑定邮箱" autoCapitalize="off" autoCorrect="off" autoComplete="organization" />
+          <input value={account} onChange={(e) => {
+            setAccount(e.target.value);
+            // v2.1.91：用户开始改账号/用户名/密码就不再走生物识别凭据（旧值会覆盖手动输入）
+            setPendingBiometricLogin(null);
+            setRequireTotp(false);
+            setTotpCode('');
+          }} placeholder="主账号标识或绑定邮箱" autoCapitalize="off" autoCorrect="off" autoComplete="organization" />
         </div>
         <div className="login-input">
           <Icon name="user" size={20} className="muted" />
-          <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="用户名（如 admin）" autoCapitalize="off" autoCorrect="off" autoComplete="username" />
+          <input value={username} onChange={(e) => {
+            setUsername(e.target.value);
+            setPendingBiometricLogin(null);
+            setRequireTotp(false);
+            setTotpCode('');
+          }} placeholder="用户名（如 admin）" autoCapitalize="off" autoCorrect="off" autoComplete="username" />
         </div>
         <div className="login-input">
           <Icon name="gear" size={20} className="muted" />
-          <input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="密码" type={showPassword ? 'text' : 'password'} autoComplete="current-password" />
+          <input value={password} onChange={(e) => {
+            setPassword(e.target.value);
+            setPendingBiometricLogin(null);
+          }} placeholder="密码" type={showPassword ? 'text' : 'password'} autoComplete="current-password" />
           <button type="button" className="icon-btn" aria-label={showPassword ? '隐藏密码' : '显示密码'} onClick={() => setShowPassword((v) => !v)}>
             <Icon name={showPassword ? 'eye' : 'eyeOff'} size={20} />
           </button>

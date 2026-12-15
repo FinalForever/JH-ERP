@@ -39,6 +39,32 @@ export function parseBusinessDate(value?: string | null): Date {
 }
 
 /**
+ * 当前「业务月」（北京时间 UTC+8）的区间 —— v2.1.91
+ *
+ * 对账、客户对账单的默认区间过去用容器本地时区（`new Date().getFullYear()/getMonth()`），
+ * UTC 容器里月初 00:00–07:59 会被算成上个月；客户对账单的默认截止取「此刻」，当天已开的单据会被截掉。
+ * 这里统一按 UTC+8 当前年月算好一个整月，调用方直接用：
+ *   - `from` / `to`：`YYYY-MM-DD`（该月 1 日 / 该月最后一天），
+ *   - `startDate` / `endDate`：对应的北京时间边界（`00:00:00+08:00` / `23:59:59+08:00`）。
+ */
+export function currentBusinessMonth(now: Date = new Date()): {
+  year: number;
+  month: number;
+  from: string;
+  to: string;
+  startDate: Date;
+  endDate: Date;
+} {
+  const [year, month] = formatBusinessDate(now).slice(0, 7).split('-').map(Number);
+  // `Date.UTC(y, m, 0)` = 当月最后一天（m 是 1-based，传进去当 0-based 的下个月 0 号）
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const mm = String(month).padStart(2, '0');
+  const from = `${year}-${mm}-01`;
+  const to = `${year}-${mm}-${String(lastDay).padStart(2, '0')}`;
+  return { year, month, from, to, startDate: new Date(`${from}T00:00:00+08:00`), endDate: new Date(`${to}T23:59:59+08:00`) };
+}
+
+/**
  * 浏览器**本地时区**的 `YYYY-MM-DD`（前端日期输入框默认值，v2.1.90）。
  *
  * 前端过去用 `new Date().toISOString().slice(0, 10)`：那是 UTC 日期，北京时间凌晨 00:00–07:59

@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clearSessionCookie, getClientIp, getCurrentUser, revokePlatformAdminSession, SESSION_COOKIE_NAME } from '@/lib/auth';
+import { clearElevatedCookie, clearSessionCookie, clearSystemInitCookie, getClientIp, getCurrentUser, revokePlatformAdminSession, SESSION_COOKIE_NAME } from '@/lib/auth';
 import { getPrismaForSchema } from '@/lib/prisma';
 
 async function responseWithClearedCookies(body: { ok: boolean; error?: string }, status = 200) {
   const response = NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
   await clearSessionCookie(response);
+  // v2.1.91：退出登录只清会话 Cookie 时，提权 Cookie（改密/关闭 2FA 用）和系统初始化授权
+  // 会跟着浏览器一起活到过期——下一个人在同一个 Windows 客户端/浏览器上可能直接继承提权态。
+  await clearElevatedCookie(response);
+  await clearSystemInitCookie(response);
   return response;
 }
 

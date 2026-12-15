@@ -31,6 +31,11 @@ import { Prisma } from '@/generated/prisma/client';
  * 一律在事务开头先取，再按上表取行锁**。商品建档、商品导入、销售开单自动建品都是「先咨询锁 → 再行锁」，
  * 商品改档如果反过来「先 `products` 行锁 → 再咨询锁」，同一商品一边改档一边被开单引用时就会 AB/BA 死锁。
  * 单测 `tests/v2.1.84-lock-order-and-return-guards.test.ts` 全库巡检了这条顺序。
+ *
+ * v2.1.91 补充：`purchase_returns` 也属于「主单据」层，位置在 `purchase_orders` 之后、`fund_flows` 之前
+ * （采购退货建单/作废先锁退货单行、后写流水）。`PATCH /api/users` 员工改名要回写 `purchase_returns.operator_name`，
+ * 过去只锁了 `sales_orders → purchase_orders → fund_flows`，末尾漏掉退货单，旧写法会「持 fund_flows 锁回头抢
+ * purchase_returns」，与退货建单/作废反向等待。
  */
 
 /** 单条 SQL 里最多锁多少行，避免超长参数列表 */

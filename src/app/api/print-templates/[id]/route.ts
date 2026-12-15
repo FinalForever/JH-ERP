@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { safeErrorMessage } from '@/lib/api-error';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
-import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError } from '@/lib/print-template';
 import { readJsonBody } from '@/lib/request-json';
@@ -54,8 +55,11 @@ export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireAdmin();
+  // v2.1.91：与 POST /api/print-templates 同口径，需要 settings.print.manage
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'settings.print.manage');
+  if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
   try {
@@ -81,6 +85,17 @@ export async function PATCH(
       }
     }
     const updated = await prisma.$transaction(async (tx) => {
+      // v2.1.91：`isDefault` 的读改写必须持同一把咨询锁。
+      //   · 设为默认：先锁再清其他人的默认（原有行为）；
+      //   · 取消默认：锁后重读当前记录，若它仍是默认模板就拒绝——否则同一 docType 会变成「一个默认都没有」，
+      //     打印时取不到默认模板。
+      if (body.isDefault === true || body.isDefault === false) {
+        const defaultLockKey = `jh-erp:print-template-default:${existing.docType}`;
+        await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${defaultLockKey})) IS NULL AS locked`;
+        const lockedTemplate = await tx.printTemplate.findUnique({ where: { id }, select: { isDefault: true } });
+        if (!lockedTemplate) throw new Error('PRINT_TEMPLATE_NOT_FOUND');
+        if (body.isDefault === false && lockedTemplate.isDefault) throw new Error('PRINT_TEMPLATE_DEFAULT_KEEP');
+      }
       if (body.isDefault === true) {
         const defaultLockKey = `jh-erp:print-template-default:${existing.docType}`;
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${defaultLockKey})) IS NULL AS locked`;
@@ -138,6 +153,12 @@ export async function PATCH(
       },
     });
   } catch (err) {
+    if (err instanceof Error && err.message === 'PRINT_TEMPLATE_NOT_FOUND') {
+      return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'PRINT_TEMPLATE_DEFAULT_KEEP') {
+      return NextResponse.json({ error: '不能直接取消默认模板；请改把其他模板设为默认' }, { status: 400 });
+    }
     console.error('Update print template error:', err);
     // v2.1.90：与 POST 一致，500 响应不再回显原始 err.message
     return NextResponse.json({ error: safeErrorMessage(err, '更新打印模板失败，请重试') }, { status: 500 });
@@ -148,19 +169,43 @@ export async function DELETE(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const auth = await requireAdmin();
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'settings.print.manage');
+  if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
-  const existing = await prisma.printTemplate.findUnique({ where: { id } });
-  if (!existing) return NextResponse.json({ error: '模板不存在' }, { status: 404 });
-  if (existing.isDefault) {
-    return NextResponse.json({ error: '默认模板不可直接删除，请先将其他模板设为默认' }, { status: 400 });
+
+  /**
+   * v2.1.91：先读 `docType` → 取该 docType 的「默认模板」咨询锁 → 锁后重读 `isDefault` 再删。
+   * 旧代码「读一次 isDefault 就直接 delete」：另一笔请求刚把这张模板设成默认时，删除会照样执行，
+   * 同一 docType 的默认模板凭空消失（打印时又取不到默认模板）。
+   */
+  let deletedName = '';
+  try {
+    deletedName = await prisma.$transaction(async (tx) => {
+      const snapshot = await tx.printTemplate.findUnique({ where: { id }, select: { docType: true, name: true } });
+      if (!snapshot) throw new Error('PRINT_TEMPLATE_NOT_FOUND');
+      const defaultLockKey = `jh-erp:print-template-default:${snapshot.docType}`;
+      await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${defaultLockKey})) IS NULL AS locked`;
+      const locked = await tx.printTemplate.findUnique({ where: { id }, select: { isDefault: true, name: true } });
+      if (!locked) throw new Error('PRINT_TEMPLATE_NOT_FOUND');
+      if (locked.isDefault) throw new Error('PRINT_TEMPLATE_DELETE_DEFAULT');
+      await tx.printTemplate.delete({ where: { id } });
+      return locked.name;
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'PRINT_TEMPLATE_NOT_FOUND') {
+      return NextResponse.json({ error: '模板不存在' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'PRINT_TEMPLATE_DELETE_DEFAULT') {
+      return NextResponse.json({ error: '默认模板不可直接删除，请先将其他模板设为默认' }, { status: 400 });
+    }
+    throw err;
   }
 
-  await prisma.printTemplate.delete({ where: { id } });
   await writeAuditLog({
     userId: auth.user.userId,
     username: auth.user.username,
@@ -168,7 +213,7 @@ export async function DELETE(
     entityType: 'PrintTemplate',
     entityId: id,
     ipAddress: getClientIp(req),
-    summary: `删除打印模板「${existing.name}」`,
+    summary: `删除打印模板「${deletedName}」`,
   }).catch(() => {});
 
   return NextResponse.json({ ok: true });

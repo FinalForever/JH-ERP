@@ -11,6 +11,7 @@ import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
 import { hashPurchaseReturnIntent, isValidIdempotencyKey } from '@/lib/purchase-return-idempotency';
 import { safeErrorMessage } from '@/lib/api-error';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
+import { withReturnDisplayFields, type PurchaseReturnDisplaySource } from '@/lib/purchase-return-display';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { AllocationRetryError, withAllocationRetry } from '@/lib/payment-allocation';
@@ -108,10 +109,11 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'desc' }, skip, take,
     }),
     prisma.purchaseReturn.count({ where }),
-    prisma.purchaseReturn.aggregate({ where, _sum: { totalAmount: true, debtOffsetAmount: true, cashRefundAmount: true } }),
+    // v2.1.91：顶部汇总永远排除已作废退货单（列表在 `hideVoided=1` 时才过滤，汇总不能跟着漏）
+    prisma.purchaseReturn.aggregate({ where: { ...where, status: { not: OrderStatus.VOIDED } }, _sum: { totalAmount: true, debtOffsetAmount: true, cashRefundAmount: true } }),
   ]);
   return NextResponse.json(serializeForRole({
-    items,
+    items: items.map(withReturnDisplayFields),
     total,
     page,
     pageSize,
@@ -370,23 +372,24 @@ export async function POST(req: NextRequest) {
         userId: auth.user.userId, username: auth.user.username, action: 'CREATE', entityType: 'PurchaseReturn',
         entityId: created.id, ipAddress, summary: `创建供应商退货 ${returnNo}，金额 ${total}`,
       }, tx);
-      return { order: await tx.purchaseReturn.findUnique({ where: { id: created.id }, include: { items: true, allocations: true } }), replayed: false as const };
+      return { order: await tx.purchaseReturn.findUnique({ where: { id: created.id }, include: { items: true, allocations: true, supplier: { select: { name: true } }, sourcePurchaseOrder: { select: { orderNo: true } } } }), replayed: false as const };
     }));
 
     if (!result.replayed && result.order) {
-      const order = result.order as { returnNo?: string; totalAmount?: unknown; cashRefundAmount?: unknown };
+      const order = result.order as { returnNo?: string; totalAmount?: unknown; debtOffsetAmount?: unknown; cashRefundAmount?: unknown };
       void dispatchTenantNotification(auth.user.tenantSchema, 'purchase_return_created', {
-        docNo: order.returnNo, amount: order.totalAmount, refund: order.cashRefundAmount, operator: auth.user.name,
+        docNo: order.returnNo, amount: order.totalAmount, debtOffset: order.debtOffsetAmount, refund: order.cashRefundAmount, operator: auth.user.name,
       });
     }
-    return NextResponse.json(serializeForRole({ order: result.order, replayed: result.replayed }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
+    const createdOrder = result.order ? withReturnDisplayFields(result.order as PurchaseReturnDisplaySource) : result.order;
+    return NextResponse.json(serializeForRole({ order: createdOrder, replayed: result.replayed }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   } catch (error) {
     if (error instanceof IdempotencyConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
-    const existing = await prisma.purchaseReturn.findUnique({ where: { idempotencyKey }, include: { items: true, allocations: true } }).catch(() => null);
+    const existing = await prisma.purchaseReturn.findUnique({ where: { idempotencyKey }, include: { items: true, allocations: true, supplier: { select: { name: true } }, sourcePurchaseOrder: { select: { orderNo: true } } } }).catch(() => null);
     if (existing) {
       try {
         const replay = replayResponse(existing, requestHash);
-        if (replay) return NextResponse.json(serializeForRole({ order: replay, replayed: true }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
+        if (replay) return NextResponse.json(serializeForRole({ order: withReturnDisplayFields(replay as PurchaseReturnDisplaySource), replayed: true }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
       } catch (conflict) {
         if (conflict instanceof IdempotencyConflictError) return NextResponse.json({ error: conflict.message }, { status: 409 });
       }

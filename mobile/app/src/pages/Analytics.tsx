@@ -3,7 +3,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { Page, Amount, ErrorBox, Loading, Tabs } from '../components/ui.tsx';
 import { LineChart, type ChartPoint } from '../components/LineChart.tsx';
 import { addDays, daysBetween, quickRange, shanghaiDate, type QuickRange } from '../lib/format.ts';
-import type { ApiClient } from '../lib/api.ts';
+import { clearAnalyticsDailyCache, loadDailySales } from '../lib/daily-sales.ts';
 
 interface AnalyticsData {
   range: { startDate: string; endDate: string };
@@ -12,29 +12,8 @@ interface AnalyticsData {
   topProducts: Array<{ productId: string; productName: string; qty: number; amount: number; grossProfit?: number }>;
 }
 
-// 已结束的日期汇总不会再变化，按「日期」缓存，切换 7/30 天不重复请求
-const dailyCache = new Map<string, number>();
-
-/** 按天汇总销售额（逐日调用 /api/sales 列表汇总，限制并发，避免一次拉取全部明细）。 */
-export async function loadDailySales(api: ApiClient, days: string[], today = shanghaiDate()): Promise<ChartPoint[]> {
-  const values = new Map<string, number>();
-  const pending = days.filter((day) => {
-    if (day !== today && dailyCache.has(day)) { values.set(day, dailyCache.get(day)!); return false; }
-    return true;
-  });
-  let cursor = 0;
-  async function worker() {
-    while (cursor < pending.length) {
-      const day = pending[cursor++];
-      const data = await api.get<{ summary?: { receivableAmount?: number } }>('/api/sales', { orderType: 'SALE', status: 'COMPLETED', startDate: day, endDate: day, page: 1, pageSize: 20 });
-      const value = Number(data.summary?.receivableAmount || 0);
-      values.set(day, value);
-      if (day !== today) dailyCache.set(day, value);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(6, pending.length) }, worker));
-  return days.map((day) => ({ label: day.slice(5).replace('-', '/'), value: values.get(day) || 0 }));
-}
+// v2.1.91：逐日净销售额与缓存逻辑抽到 `lib/daily-sales.ts`（可单测、可在会话重置时清空）
+export { clearAnalyticsDailyCache, loadDailySales } from '../lib/daily-sales.ts';
 
 export function AnalyticsPage() {
   const { api, hideAmounts } = useApp();

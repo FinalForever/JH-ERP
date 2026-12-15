@@ -40,6 +40,24 @@ export function DesktopIdleLockGate() {
     const bridge = desktopBridge();
     if (!bridge) return;
     let active = true;
+    // v2.1.91：锁屏状态变更（尤其是被系统锁上时）要重新拉一次完整状态——
+    // 旧代码只把 locked 置 true，`status` 还是上一次（可能没开 PIN/Hello）的快照，
+    // 锁屏弹窗可能列出已经失效的解锁方式，或根本不显示 PIN 输入。
+    const refreshStatus = () => {
+      bridge.getIdleLockStatus().then((nextStatus) => {
+        if (!active) return;
+        setStatus(nextStatus);
+        setSupported(nextStatus.supported);
+        setLocked(nextStatus.locked);
+        setMode((previous) => {
+          if (previous === 'pin' && !nextStatus.hasPin) return nextStatus.hasHello ? 'hello' : 'password';
+          if (previous === 'hello' && !nextStatus.hasHello) return nextStatus.hasPin ? 'pin' : 'password';
+          return previous;
+        });
+      }).catch(() => {
+        // No local lock state is assumed when the desktop bridge is unavailable.
+      });
+    };
     const unsubscribe = bridge.onIdleLockState(({ locked: nextLocked }) => {
       if (!active) return;
       setLocked(Boolean(nextLocked));
@@ -47,6 +65,7 @@ export function DesktopIdleLockGate() {
       setPin('');
       setPassword('');
       if (!nextLocked) setWorking(false);
+      refreshStatus();
     });
     bridge.getIdleLockStatus().then((nextStatus) => {
       if (!active) return;

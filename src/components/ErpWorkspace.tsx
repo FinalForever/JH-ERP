@@ -237,7 +237,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
 
   function renderTabView(tab: OpenTab) {
     if (tab.key === 'home') {
-      return <DashboardView role={initialUser.role} onNavigate={(k) => openTab(k, undefined, undefined, tab.key)} />;
+      return <DashboardView currentUser={currentUser} onNavigate={(k) => openTab(k, undefined, undefined, tab.key)} />;
     }
     if (tab.key === 'products') {
       return (
@@ -260,6 +260,8 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
           mode={mode}
           productId={productId}
           role={currentUser.role}
+          canManagePurchasePrice={currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.purchasePrice'] === true}
+          canManageCostPrice={currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.costPrice'] === true}
           settings={settings}
           onSettingsUpdated={setSettings}
           onDirtyChange={(dirty) => updateTabUnsavedState(tab.key, dirty)}
@@ -276,7 +278,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
       return (
         <ProductDetailView
           productId={productId}
-          role={currentUser.role}
+          currentUser={currentUser}
           refreshKey={productRefresh}
           onBack={() => returnToProductList(tab.key)}
           onCopy={(product) => openProductCopy(product, tab.key)}
@@ -331,6 +333,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
           key={tab.key}
           order={tab.editingOrder}
           settings={settings}
+          currentUser={currentUser}
           onEdit={(ord) => openTab(`sales-edit-${ord.id}`, `修改 ${ord.orderNo}`, ord, tab.key)}
           onOpenHistory={() => openTab(salesListKey(tab.editingOrder?.orderType || 'SALE'), undefined, undefined, tab.key)}
           onOrderChanged={() => setSalesListRefresh((n) => n + 1)}
@@ -354,7 +357,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     }
     if (tab.key === 'customers') return <CustomersView currentUser={currentUser} settings={settings} />;
     if (tab.key === 'purchases') return <PurchasesView currentUser={currentUser} settings={settings} onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
-    if (tab.key === 'inventory') return <InventoryView onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
+    if (tab.key === 'inventory') return <InventoryView currentUser={currentUser} onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
     if (tab.key === 'finance') {
       return (
         <FinanceView
@@ -646,7 +649,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
       <QuickPriceModal
         open={quickPriceOpen}
         onClose={() => setQuickPriceOpen(false)}
-        role={initialUser.role}
+        currentUser={currentUser}
       />
     </div>
   );

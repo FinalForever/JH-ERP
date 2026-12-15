@@ -3,24 +3,39 @@ import { dispatchPlatformNotification } from '@/lib/notifications';
 import { verifyBackupAlertSignature } from '@/lib/backup-alert-signature';
 import { buildBackupAlertHttpResult } from '@/lib/backup-alert-response';
 import { publicPrisma } from '@/lib/prisma';
+import { readBodyTextWithLimit, RequestBodyTooLargeError } from '@/lib/request-body-limit';
 
 const noStore = { 'Cache-Control': 'no-store' };
+const BACKUP_ALERT_MAX_BODY_BYTES = 4096;
 
 export async function POST(request: NextRequest) {
   const secret = process.env.BACKUP_ALERT_SECRET || '';
-  const contentLength = Number(request.headers.get('content-length'));
-  // v2.1.58：请求体缺失/为空返回 400、超过 4KB 返回 413（客户端错误，不再报 5xx）；先于配置检查，不读取正文。
-  if (!Number.isInteger(contentLength) || contentLength < 1) {
+  /**
+   * v2.1.58：请求体缺失/为空返回 400、超过 4KB 返回 413（客户端错误，不再报 5xx）；先于配置检查。
+   * v2.1.91：体积上限改为**流式读取**——旧写法只看 `Content-Length`：
+   *   · 不带 `Content-Length` 的 chunked 请求直接被判 400（合法的告警脚本会失败）；
+   *   · 伪造一个小的 `Content-Length` 再发大包，`request.text()` 就把整个正文读进内存（限流失效）。
+   * 现在先用 `declaredLengthExceeds` 拒绝声明超限的请求，再按 4096 字节边读边计数，超限立刻取消。
+   */
+  if (request.headers.get('content-length') === null && !request.body) {
     return NextResponse.json({ error: '备份告警请求体不能为空' }, { status: 400, headers: noStore });
   }
-  if (contentLength > 4096) {
-    return NextResponse.json({ error: '备份告警请求体过大' }, { status: 413, headers: noStore });
+  let body: string;
+  try {
+    body = await readBodyTextWithLimit(request, BACKUP_ALERT_MAX_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '备份告警请求体过大' }, { status: 413, headers: noStore });
+    }
+    return NextResponse.json({ error: '备份告警请求体读取失败' }, { status: 400, headers: noStore });
+  }
+  if (body.length === 0) {
+    return NextResponse.json({ error: '备份告警请求体不能为空' }, { status: 400, headers: noStore });
   }
   // v2.1.58：少于 32 字符或仍是 .env.example 占位值时视为未配置（占位值是公开的，不能用来验签）。
   if (secret.length < 32 || /CHANGE_ME|REPLACE_WITH/i.test(secret)) {
     return NextResponse.json({ error: '备份告警入口未配置' }, { status: 503, headers: noStore });
   }
-  const body = await request.text();
   const timestamp = request.headers.get('x-jh-backup-timestamp');
   const nonce = request.headers.get('x-jh-backup-nonce');
   const signature = request.headers.get('x-jh-backup-signature');

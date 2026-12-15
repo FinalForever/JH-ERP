@@ -10,6 +10,7 @@ import { round2 } from '@/lib/money';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
+import { withReturnDisplayFields } from '@/lib/purchase-return-display';
 import { voidPartyBlockReason } from '@/lib/party-document-guards';
 
 const bodySchema = z.object({ action: z.literal('void') });
@@ -37,7 +38,7 @@ export async function GET(_req: NextRequest, ctx: RouteContext) {
   });
   if (!order) return NextResponse.json({ error: '采购退货单不存在' }, { status: 404 });
   return NextResponse.json({
-    order: serializeForRole(order, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS),
+    order: serializeForRole(withReturnDisplayFields(order), auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS),
   });
 }
 

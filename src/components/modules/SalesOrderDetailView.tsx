@@ -19,8 +19,10 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
+import { SalesOrderRow, SystemSettings, CurrentUser, fmtMoney } from '@/lib/types';
 import { loadDocumentDetailById } from '@/lib/document-navigation';
+import { formatBusinessDate } from '@/lib/business-date';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { PrintOrderModal } from '@/components/PrintOrderModal';
 import { ProductThumb } from '@/components/ProductThumb';
 import {
@@ -33,6 +35,8 @@ import {
 interface SalesOrderDetailViewProps {
   order: SalesOrderRow;
   settings: SystemSettings;
+  /** v2.1.91：按权限控制「修改 / 标记已开票 / 作废」（旧代码全员可见） */
+  currentUser: CurrentUser;
   onEdit: (order: SalesOrderRow) => void;
   onCopyToNew?: (order: SalesOrderRow) => void;
   onOpenHistory: () => void;
@@ -42,6 +46,7 @@ interface SalesOrderDetailViewProps {
 export function SalesOrderDetailView({
   order: initialOrder,
   settings,
+  currentUser,
   onEdit,
   onOpenHistory,
   onOrderChanged,
@@ -53,6 +58,9 @@ export function SalesOrderDetailView({
   const [showColModal, setShowColModal] = useState(false);
 
   const isVoided = order.status === 'VOIDED';
+  // v2.1.91：按钮显隐与服务端 403 口径对齐（sales.edit / sales.void）
+  const canEditOrder = hasUserPermission(currentUser, 'sales.edit');
+  const canVoidOrder = hasUserPermission(currentUser, 'sales.void');
   const titleMap = { SALE: '销售单', RETURN: '销售退货单', QUOTE: '报价单' };
   const hasAnyLineDiscount = order.items.some((i) => Number(i.discountPercent ?? 100) !== 100);
 
@@ -149,11 +157,15 @@ export function SalesOrderDetailView({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ invoiceStatus: next }),
     });
-    if (res.ok) {
-      const updated = { ...order, invoiceStatus: next as 'INVOICED' | 'UNINVOICED' };
-      setOrder(updated);
-      onOrderChanged(updated);
+    // v2.1.91：旧代码不看 res.ok，已作废/报价单/无权限时按钮点了毫无反应
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      await appAlert(d.error || '修改开票状态失败');
+      return;
     }
+    const updated = { ...order, invoiceStatus: next as 'INVOICED' | 'UNINVOICED' };
+    setOrder(updated);
+    onOrderChanged(updated);
   }
 
   async function handleVoid() {
@@ -163,14 +175,14 @@ export function SalesOrderDetailView({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'void' }),
     });
-    if (res.ok) {
-      const updated = { ...order, status: 'VOIDED' as const };
-      setOrder(updated);
-      onOrderChanged(updated);
-    } else {
-      const d = await res.json();
-      appAlert(d.error || '作废失败');
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      await appAlert(d.error || '作废失败');
+      return;
     }
+    const updated = { ...order, status: 'VOIDED' as const };
+    setOrder(updated);
+    onOrderChanged(updated);
   }
 
   function renderCellValue(col: SalesGridColumnPref, it: SalesOrderRow['items'][number]) {
@@ -216,12 +228,12 @@ export function SalesOrderDetailView({
       {/* 顶部操作栏 */}
       <div className="px-3 sm:px-5 py-2 sm:py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 sm:gap-3 bg-white">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-4 text-slate-700">
-          {!isVoided && (
+          {!isVoided && canEditOrder && (
             <button type="button" onClick={() => onEdit(order)} className="flex items-center gap-1 hover:text-brand-600">
               <Edit2 className="w-4 h-4 text-brand-500" /> 修改
             </button>
           )}
-          {!isVoided && (
+          {!isVoided && canVoidOrder && (
             <button type="button" onClick={handleVoid} className="flex items-center gap-1 hover:text-red-600">
               <Ban className="w-4 h-4 text-brand-500" /> 作废
             </button>
@@ -229,7 +241,7 @@ export function SalesOrderDetailView({
           <button type="button" onClick={onOpenHistory} className="flex items-center gap-1 hover:text-brand-600">
             <History className="w-4 h-4 text-brand-500" /> 查看历史单据
           </button>
-          {!isVoided && (
+          {!isVoided && canEditOrder && (
             <button type="button" onClick={toggleInvoice} className="flex items-center gap-1 hover:text-brand-600">
               <CheckCircle2 className="w-4 h-4 text-brand-500" />
               {order.invoiceStatus === 'INVOICED' ? '取消开票标记' : '标记已开票'}
@@ -294,7 +306,7 @@ export function SalesOrderDetailView({
         <div className="grid grid-cols-1 min-[420px]:grid-cols-2 md:grid-cols-4 gap-x-3 gap-y-1.5 sm:gap-3 text-sm text-slate-700 pt-1 sm:pt-2">
           <div>客户名称：<span className="font-medium text-slate-900">{order.customerName}</span></div>
           <div>业务员：<span>{order.salespersonName || '-'}</span></div>
-          <div>单据日期：<span className="font-mono">{order.orderDate.slice(0, 10)}</span></div>
+          <div>单据日期：<span className="font-mono">{formatBusinessDate(order.orderDate)}</span></div>
           <div>制单人：<span>{order.creatorName || '-'}</span></div>
         </div>
 

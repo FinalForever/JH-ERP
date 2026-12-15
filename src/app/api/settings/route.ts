@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { UserRole } from '@/generated/prisma/enums';
+import { hasPermission } from '@/lib/permissions';
+import { settingsPatchPermissionGap, settingsPatchPermissionMessage } from '@/lib/settings-patch-permissions';
 import { enterTenantSchema, getCurrentTenantSchema, prisma } from '@/lib/prisma';
-import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
+import { getClientIp, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { normalizeUniqueName } from '@/lib/name-identity';
@@ -34,7 +37,9 @@ export async function GET() {
 }
 
 export async function PATCH(req: NextRequest) {
-  const auth = await requireAdmin();
+  // v2.1.91：不再整条路由限定管理员——按字段分别校验 settings.edit / products.settings.edit，
+  // 主账号身份类字段仍只有管理员能改（见 settings-patch-permissions.ts）。
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
   enterTenantSchema(auth.user.tenantSchema);
 
@@ -45,6 +50,12 @@ export async function PATCH(req: NextRequest) {
   const validation = validateSettingsPatch(body);
   if (!validation.success) return NextResponse.json({ error: validation.error }, { status: 400 });
   const data = validation.data;
+  const permissionGap = settingsPatchPermissionGap(Object.keys(data), {
+    isAdmin: auth.user.role === UserRole.ADMIN,
+    settingsEdit: hasPermission(auth.user, 'settings.edit'),
+    productsSettingsEdit: hasPermission(auth.user, 'products.settings.edit'),
+  });
+  if (permissionGap) return NextResponse.json({ error: settingsPatchPermissionMessage(permissionGap) }, { status: 403 });
   if (data.salesPriceHintFields !== undefined) {
     const v = data.salesPriceHintFields;
     const fields = normalizeSalesPriceHintFields(v);
@@ -117,10 +128,12 @@ export async function PATCH(req: NextRequest) {
         // 先把这两个客户名下的销售单按 id 升序锁齐，再锁 customers 行（两行按 id 升序一次锁齐）。
         // 旧写法「先 customer.update、再 salesOrder.updateMany」与销售改单/作废的锁序相反，会 AB/BA 死锁；
         // 默认零售客户名下往往就是全店最多的单据，这里冲突概率最高。
+        // v2.1.91：这里用精确比较（`row.name !== nextName`）而不是 `normalizeUniqueName`——只改大小写/空白也要
+        // 回写历史销售单的 customerName，否则单据上还是旧写法；上面的重名查重仍走归一化口径。
         const renamingCustomers = [
           { row: walkIn, nextName: retailName },
           { row: wholesale, nextName: wholesaleName },
-        ].filter((item) => item.row && item.nextName && normalizeUniqueName(item.row.name) !== normalizeUniqueName(item.nextName!));
+        ].filter((item) => item.row && item.nextName && item.row.name !== item.nextName);
         if (renamingCustomers.length > 0) {
           // v2.1.90：两个默认客户可能同时改名——必须用**一条** `customer_id IN (...) ORDER BY id FOR UPDATE`
           // 一次锁齐，不能按客户分两条语句（分两条时并发顺序相反会 AB/BA 死锁）。
@@ -146,7 +159,7 @@ export async function PATCH(req: NextRequest) {
           : await tx.customer.create({
               data: { name: retailName, pinyin: toPinyinInitials(retailName), isDefaultWalkIn: true, creditLimit: 0, debtBalance: 0, isActive: true },
             });
-        if (previousName && normalizeUniqueName(previousName) !== normalizeUniqueName(retailName)) {
+        if (previousName && previousName !== retailName) {
           await tx.salesOrder.updateMany({ where: { customerId: savedCustomer.id }, data: { customerName: retailName } });
         }
       }
@@ -161,7 +174,7 @@ export async function PATCH(req: NextRequest) {
           : await tx.customer.create({
               data: { name: wholesaleName, pinyin: toPinyinInitials(wholesaleName), isDefaultWholesale: true, creditLimit: 0, debtBalance: 0, isActive: true },
             });
-        if (previousName && normalizeUniqueName(previousName) !== normalizeUniqueName(wholesaleName)) {
+        if (previousName && previousName !== wholesaleName) {
           await tx.salesOrder.updateMany({ where: { customerId: savedCustomer.id }, data: { customerName: wholesaleName } });
         }
       }

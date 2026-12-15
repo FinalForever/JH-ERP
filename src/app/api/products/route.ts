@@ -7,7 +7,7 @@ import { serializeForRole } from '@/lib/security';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { parsePagination } from '@/lib/money';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { hasDuplicateProductIdentities, productIdentityKey, productIdentityKeys } from '@/lib/product-identity';
 import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/product-search';
 import { findProductIdsByExactName, limitIds, PRODUCT_STRUCTURED_FILTER_FIELDS, searchProductsByFilters } from '@/lib/search-cache';
@@ -32,7 +32,11 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const { page, pageSize, skip, take } = parsePagination(sp);
   const isAdmin = auth.user.role === UserRole.ADMIN;
-  const filters = parseProductSearchFilters(sp, isAdmin);
+  // v2.1.91：进货价与备注的可见性统一按权限判定（与列/排序口径一致），不再硬编码管理员——
+  // 有 `sensitive.purchasePrice` 的员工也应该能用进货价区间筛选。
+  const canSeePurchasePrice = isAdmin || hasPermission(auth.user, 'sensitive.purchasePrice');
+  const canSeeRemark = isAdmin || hasPermission(auth.user, 'sensitive.customerAddress');
+  const filters = parseProductSearchFilters(sp, canSeePurchasePrice);
   // Keep the legacy brand parameter accepted for existing callers.
   if (!filters.brand) filters.brand = (sp.get('brand') || '').trim();
   // 加密文本条件先在进程内解密索引匹配，再把结果 ID 交给 SQL；避免分页和计数各自全表解密扫描。
@@ -70,8 +74,8 @@ export async function GET(req: NextRequest) {
   const sortDirection = sp.get('sortDir') === 'desc' ? 'desc' : 'asc';
   const sortableFields = new Set(['name', 'spec', 'barcode', 'skuCode', 'brand', 'category', 'stockQty', 'purchasePrice', 'wholesalePrice', 'retailPrice', 'customPrice', 'supplierName', 'weight', 'origin', 'taxCode', 'remark', 'updatedAt', 'createdAt']);
   let sortBy = sortableFields.has(requestedSortBy) ? requestedSortBy : '';
-  const canSortPurchasePrice = isAdmin || auth.user.permissions?.['sensitive.purchasePrice'] === true;
-  const canSortRemark = isAdmin || auth.user.permissions?.['sensitive.customerAddress'] === true;
+  const canSortPurchasePrice = canSeePurchasePrice;
+  const canSortRemark = canSeeRemark;
   if (sortBy === 'purchasePrice' && !canSortPurchasePrice) sortBy = '';
   if (sortBy === 'remark' && !canSortRemark) sortBy = '';
 
@@ -195,8 +199,10 @@ const createProductSchema = z.object({
           retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格辅助单位零售价须符合 Decimal(12,2) 精度').optional(),
           wholesalePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格辅助单位批发价须符合 Decimal(12,2) 精度').optional(),
         })).max(MAX_AUX_UNITS, `规格辅助单位最多 ${MAX_AUX_UNITS} 个`).optional().nullable(),
-        initialStock: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格期初库存须符合 Decimal(12,2) 精度范围').default(0),
-        initialCost: z.number().refine((v) => isNonNegativeDecimal(v, 14, 4), '规格期初成本须符合 Decimal(14,4) 精度范围').default(0),
+        // v2.1.91：不要 .default(0)——`initialStock` / `initialCost` 也是「没填就回落到 stockQty / purchasePrice」的候选，
+        // 默认值会把 `v.initialStock ?? v.stockQty ?? 0` 与 `v.initialCost ?? v.purchasePrice ?? 0` 永远短路成 0。
+        initialStock: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格期初库存须符合 Decimal(12,2) 精度范围').optional(),
+        initialCost: z.number().refine((v) => isNonNegativeDecimal(v, 14, 4), '规格期初成本须符合 Decimal(14,4) 精度范围').optional(),
         // v2.1.90：不要 .default(0)——否则 `v.stockQty ?? v.initialStock ?? 0` 永远拿到 0，只填「期初库存」的规格库存被吞成 0
         stockQty: z.number().refine((v) => isDecimalValue(v, 12, 2), '规格库存须符合 Decimal(12,2) 精度范围').optional(),
         isDisabled: z.boolean().default(false),
@@ -233,26 +239,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: input.hasMultiSpec ? '规格库存不能为负数' : '商品库存不能为负数' }, { status: 400 });
   }
   const isAdmin = auth.user.role === UserRole.ADMIN;
+  // v2.1.91：进货价与成本价拆成两个敏感权限，不再一律只看管理员
+  // （有 sensitive.purchasePrice 的采购员可以维护进货价，但没有 sensitive.costPrice 时成本仍写 0）
+  const canManagePurchasePrice = isAdmin || hasPermission(auth.user, 'sensitive.purchasePrice');
+  const canManageCostPrice = isAdmin || hasPermission(auth.user, 'sensitive.costPrice');
   const d = {
     ...input,
     barcode: normalizeBarcode(input.barcode),
     multiUnits: input.multiUnits?.map((unit) => {
       const normalized = { ...unit, barcode: normalizeBarcode(unit.barcode) || undefined };
       // v2.1.90：非管理员提交的辅单位进货价一律剔除（改由管理员维护，见 src/lib/product-purchase-prices.ts）
-      return isAdmin ? normalized : (stripPurchasePrice(normalized) as typeof normalized);
+      return canManagePurchasePrice ? normalized : (stripPurchasePrice(normalized) as typeof normalized);
     }),
     variants: input.variants?.map((variant) => ({
       ...variant,
       barcode: normalizeBarcode(variant.barcode),
       subPrices: variant.subPrices?.map((unit) => {
         const normalized = { ...unit, barcode: normalizeBarcode(unit.barcode) || undefined };
-        return isAdmin ? normalized : (stripPurchasePrice(normalized) as typeof normalized);
+        return canManagePurchasePrice ? normalized : (stripPurchasePrice(normalized) as typeof normalized);
       }),
     })),
   };
   const barcode = d.barcode && d.barcode.length > 0 ? d.barcode : null;
   const firstVariant = d.hasMultiSpec ? d.variants?.[0] : undefined;
-  const parentCostPrice = isAdmin
+  const parentCostPrice = canManageCostPrice
     ? firstVariant
       ? calculateWeightedVariantCost(
           (d.variants || []).map((variant) => ({
@@ -323,7 +333,7 @@ export async function POST(req: NextRequest) {
         specLabel: d.hasMultiSpec ? (d.specLabel || '规格') : null,
         hasMultiSpec: d.hasMultiSpec,
         images: d.images.slice(0, 5),
-        purchasePrice: isAdmin
+        purchasePrice: canManagePurchasePrice
           ? (d.hasMultiSpec && d.variants?.[0] ? d.variants[0].purchasePrice : d.purchasePrice)
           : 0,
         costPrice: parentCostPrice,
@@ -335,7 +345,7 @@ export async function POST(req: NextRequest) {
         initialStock: d.hasMultiSpec && d.variants && d.variants.length > 0
           ? Math.round(d.variants.reduce((s, v) => s + (v.initialStock || v.stockQty || 0), 0) * 100) / 100
           : d.initialStock,
-        initialCost: isAdmin ? (firstVariant ? parentCostPrice : d.initialCost) : 0,
+        initialCost: canManageCostPrice ? (firstVariant ? parentCostPrice : d.initialCost) : 0,
         stockQty: d.hasMultiSpec && d.variants && d.variants.length > 0
           ? Math.round(d.variants.reduce((s, v) => s + (v.stockQty ?? v.initialStock ?? 0), 0) * 100) / 100
           : d.initialStock,
@@ -348,12 +358,12 @@ export async function POST(req: NextRequest) {
                   taxCode: v.taxCode || d.taxCode || null,
                   barcode: v.barcode || null,
                   image: v.image || null,
-                  purchasePrice: isAdmin ? v.purchasePrice : 0,
+                  purchasePrice: canManagePurchasePrice ? v.purchasePrice : 0,
                   retailPrice: v.retailPrice,
                   wholesalePrice: v.wholesalePrice,
                   subPrices: v.subPrices ? (v.subPrices as Prisma.InputJsonValue) : Prisma.JsonNull,
                   initialStock: v.initialStock ?? v.stockQty ?? 0,
-                  initialCost: isAdmin ? (v.initialCost ?? v.purchasePrice ?? 0) : 0,
+                  initialCost: canManageCostPrice ? (v.initialCost ?? v.purchasePrice ?? 0) : 0,
                   stockQty: v.stockQty ?? v.initialStock ?? 0,
                   isDisabled: Boolean(v.isDisabled),
                   sortOrder: idx,
@@ -376,7 +386,7 @@ export async function POST(req: NextRequest) {
           changeQty: d.initialStock,
           beforeQty: 0,
           afterQty: d.initialStock,
-          unitCost: isAdmin ? (d.initialCost || d.purchasePrice) : 0,
+          unitCost: canManageCostPrice ? (d.initialCost || d.purchasePrice) : 0,
           bizType: InventoryBizType.INIT,
           operatorId: auth.user.userId,
           operatorName: auth.user.name,

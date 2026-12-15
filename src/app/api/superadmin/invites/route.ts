@@ -1,10 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@/generated/prisma/client';
 import { z } from 'zod';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { generateInviteCode, getInviteStatus, isValidInviteCodeFormat, maskInviteCode } from '@/lib/registration-invite';
 import { readJsonBody } from '@/lib/request-json';
+
+/**
+ * v2.1.91：邀请码接口的所有响应（含 400/404/409）都禁止缓存——旧版只有 GET 加了 no-store，
+ * 代理/浏览器可能缓存住「邀请码不存在」或 409 这类错误响应，重试时一直拿到旧结果。
+ */
+function noStoreJson(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+}
 
 /**
  * v1.52：注册邀请码管理（仅超级管理员）。每个邀请码可设有效期（截止时间）与可用次数。
@@ -44,24 +53,33 @@ export async function POST(req: NextRequest) {
   if (!jsonBody.ok) return jsonBody.response;
   const parsed = createSchema.safeParse(jsonBody.body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数有误' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '参数有误' }, 400);
   }
   const code = parsed.data.code || generateInviteCode();
   if (!isValidInviteCodeFormat(code)) {
-    return NextResponse.json({ error: '邀请码只能用 4~40 位字母、数字、- 或 _' }, { status: 400 });
+    return noStoreJson({ error: '邀请码只能用 4~40 位字母、数字、- 或 _' }, 400);
   }
   let expiresAt: Date | null = null;
   if (parsed.data.expiresAt) {
     expiresAt = new Date(parsed.data.expiresAt);
-    if (Number.isNaN(expiresAt.getTime())) return NextResponse.json({ error: '有效期格式不正确' }, { status: 400 });
-    if (expiresAt.getTime() <= Date.now()) return NextResponse.json({ error: '有效期必须晚于当前时间' }, { status: 400 });
+    if (Number.isNaN(expiresAt.getTime())) return noStoreJson({ error: '有效期格式不正确' }, 400);
+    if (expiresAt.getTime() <= Date.now()) return noStoreJson({ error: '有效期必须晚于当前时间' }, 400);
   }
   const exists = await publicPrisma.registrationInvite.findUnique({ where: { code } });
-  if (exists) return NextResponse.json({ error: '该邀请码已存在' }, { status: 409 });
+  if (exists) return noStoreJson({ error: '该邀请码已存在' }, 409);
 
-  const invite = await publicPrisma.registrationInvite.create({
-    data: { code, note: parsed.data.note, maxUses: parsed.data.maxUses ?? null, expiresAt, createdBy: auth.user.username },
-  });
+  let invite: Awaited<ReturnType<typeof publicPrisma.registrationInvite.create>>;
+  try {
+    invite = await publicPrisma.registrationInvite.create({
+      data: { code, note: parsed.data.note, maxUses: parsed.data.maxUses ?? null, expiresAt, createdBy: auth.user.username },
+    });
+  } catch (error) {
+    // 并发下「先查后建」之间被别的超管抢先建了同一条码：P2002 归一成 409，而不是 500。
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      return noStoreJson({ error: '该邀请码已存在' }, 409);
+    }
+    throw error;
+  }
   enterTenantSchema('public');
   await writeAuditLog({
     username: auth.user.username,
@@ -71,7 +89,7 @@ export async function POST(req: NextRequest) {
     ipAddress: getClientIp(req),
     summary: `超级管理员新建注册邀请码 ${maskInviteCode(code)}（记录 ${invite.id}，${invite.maxUses ? `可用 ${invite.maxUses} 次` : '不限次数'}，${expiresAt ? `有效期至 ${expiresAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}` : '永久有效'}）`,
   });
-  return NextResponse.json({ invite: serialize(invite) }, { status: 201 });
+  return noStoreJson({ invite: serialize(invite) }, 201);
 }
 
 const patchSchema = z.object({
@@ -88,7 +106,7 @@ export async function PATCH(req: NextRequest) {
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
   if (!jsonBody.ok) return jsonBody.response;
   const parsed = patchSchema.safeParse(jsonBody.body);
-  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数有误' }, { status: 400 });
+  if (!parsed.success) return noStoreJson({ error: parsed.error.issues[0]?.message || '参数有误' }, 400);
   const { id, ...rest } = parsed.data;
   const data: { isActive?: boolean; maxUses?: number | null; expiresAt?: Date | null; note?: string } = {};
   if (rest.isActive !== undefined) data.isActive = rest.isActive;
@@ -98,12 +116,12 @@ export async function PATCH(req: NextRequest) {
     if (rest.expiresAt === null || rest.expiresAt === '') data.expiresAt = null;
     else {
       const d = new Date(rest.expiresAt);
-      if (Number.isNaN(d.getTime())) return NextResponse.json({ error: '有效期格式不正确' }, { status: 400 });
+      if (Number.isNaN(d.getTime())) return noStoreJson({ error: '有效期格式不正确' }, 400);
       data.expiresAt = d;
     }
   }
   const existing = await publicPrisma.registrationInvite.findUnique({ where: { id } });
-  if (!existing) return NextResponse.json({ error: '邀请码不存在' }, { status: 404 });
+  if (!existing) return noStoreJson({ error: '邀请码不存在' }, 404);
   const invite = await publicPrisma.registrationInvite.update({ where: { id }, data });
   enterTenantSchema('public');
   await writeAuditLog({
@@ -114,7 +132,7 @@ export async function PATCH(req: NextRequest) {
     ipAddress: getClientIp(req),
     summary: `超级管理员修改注册邀请码 ${maskInviteCode(invite.code)}（记录 ${invite.id}）${rest.isActive !== undefined ? (rest.isActive ? '：启用' : '：停用') : ''}`,
   });
-  return NextResponse.json({ invite: serialize(invite) });
+  return noStoreJson({ invite: serialize(invite) });
 }
 
 export async function DELETE(req: NextRequest) {
@@ -122,8 +140,16 @@ export async function DELETE(req: NextRequest) {
   if (auth.error) return auth.error;
   const id = (req.nextUrl.searchParams.get('id') || '').trim();
   const existing = id ? await publicPrisma.registrationInvite.findUnique({ where: { id } }) : null;
-  if (!existing) return NextResponse.json({ error: '邀请码不存在' }, { status: 404 });
-  await publicPrisma.registrationInvite.delete({ where: { id } });
+  if (!existing) return noStoreJson({ error: '邀请码不存在' }, 404);
+  try {
+    await publicPrisma.registrationInvite.delete({ where: { id } });
+  } catch (error) {
+    // 查到之后被别的请求删掉了：P2025 归一成 404。
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return noStoreJson({ error: '邀请码不存在' }, 404);
+    }
+    throw error;
+  }
   enterTenantSchema('public');
   await writeAuditLog({
     username: auth.user.username,
@@ -133,5 +159,5 @@ export async function DELETE(req: NextRequest) {
     ipAddress: getClientIp(req),
     summary: `超级管理员删除注册邀请码 ${maskInviteCode(existing.code)}（记录 ${existing.id}，已使用 ${existing.usedCount} 次）`,
   });
-  return NextResponse.json({ ok: true });
+  return noStoreJson({ ok: true });
 }

@@ -7,6 +7,7 @@ import { ProductPicker } from '../components/pickers.tsx';
 import { describeError } from '../lib/api.ts';
 import { qty, shanghaiDate, shanghaiTime } from '../lib/format.ts';
 import type { OrderLine } from '../lib/order-lines.ts';
+import { stocktakeScanDelta } from '../lib/order-lines.ts';
 
 interface StocktakeOrder {
   id: string; orderNo: string; orderDate: string; operatorName?: string; remark?: string | null;
@@ -14,7 +15,7 @@ interface StocktakeOrder {
 }
 
 export function StocktakeListPage() {
-  const { api, navigate } = useApp();
+  const { api, navigate, can } = useApp();
   const list = usePagedList<StocktakeOrder>(async (page) => {
     const data = await api.get<{ items: StocktakeOrder[]; total: number; totalPages: number }>('/api/inventory', { tab: 'stocktakes', page, pageSize: 20 });
     return { items: data.items, total: data.total, totalPages: data.totalPages };
@@ -40,7 +41,7 @@ export function StocktakeListPage() {
       })}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      <Fab label="新建盘点" onClick={() => navigate('/stocktake/new')} />
+      {can('inventory.stocktake') && <Fab label="新建盘点" onClick={() => navigate('/stocktake/new')} />}
     </Page>
   );
 }
@@ -56,19 +57,22 @@ export function StocktakeEditorPage() {
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(false);
 
-  function addFromLine(line: OrderLine) {
+  function addFromLine(line: OrderLine, fromScan = false) {
+    // v2.1.91：扫码命中辅单位条码时按 `unitRate` 换算成主单位累加（1 箱 = 24 瓶则 +24），
+    // 手动从「选择商品」加入仍按 +1 主单位。
+    const delta = fromScan ? stocktakeScanDelta(line.unitRate) : 1;
     setLines((prev) => {
       const index = prev.findIndex((item) => item.productId === line.productId && (item.variantId || '') === (line.variantId || ''));
       if (index >= 0) {
         const next = [...prev];
-        next[index] = { ...next[index], actualQty: Math.round((next[index].actualQty + 1) * 100) / 100 };
-        toast(`${line.productName} 实盘 +1`);
+        next[index] = { ...next[index], actualQty: Math.round((next[index].actualQty + delta) * 100) / 100 };
+        toast(`${line.productName} 实盘 +${qty(delta)} ${next[index].unit}`);
         return next;
       }
-      return [{ key: line.key, productId: line.productId, variantId: line.variantId, name: line.productName, spec: line.spec, barcode: line.barcode, bookQty: Number(line.stockQty ?? 0), actualQty: 1, unit: line.unitOptions[0]?.unit || line.unit }, ...prev];
+      return [{ key: line.key, productId: line.productId, variantId: line.variantId, name: line.productName, spec: line.spec, barcode: line.barcode, bookQty: Number(line.stockQty ?? 0), actualQty: delta, unit: line.unitOptions[0]?.unit || line.unit }, ...prev];
     });
   }
-  const scan = useScanAdd({ source: 'products', mode: 'purchase', onAdd: (line) => addFromLine(line) });
+  const scan = useScanAdd({ source: 'products', mode: 'purchase', onAdd: (line) => addFromLine(line, true) });
 
   async function submit() {
     setSaving(true);
@@ -97,7 +101,7 @@ export function StocktakeEditorPage() {
         <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
         <ScanButton className="btn primary" label="扫码盘点" onScan={scan.handleCode} prompt="扫描商品条码，每扫一次实盘 +1" />
       </StickyBar>
-      <p className="sub" style={{ margin: '8px 4px' }}>每扫一次同一商品，实盘数量 +1；也可直接修改实盘数量。</p>
+      <p className="sub" style={{ margin: '8px 4px' }}>扫主单位条码每扫一次实盘 +1，扫辅单位条码按换算率折算成主单位累加；也可直接修改实盘数量。</p>
       {lines.map((line) => {
         const diff = Math.round((line.actualQty - line.bookQty) * 100) / 100;
         return (
@@ -130,7 +134,7 @@ export function StocktakeEditorPage() {
 interface AlertRow { id: string; name: string; sku_code?: string | null; spec?: string | null; primary_unit: string; stock_qty: number; min_stock: number }
 
 export function StockAlertsPage() {
-  const { api, navigate } = useApp();
+  const { api, navigate, can } = useApp();
   const list = usePagedList<AlertRow>(async (page) => {
     const data = await api.get<{ items: AlertRow[]; total: number; totalPages: number }>('/api/inventory', { tab: 'alerts', page, pageSize: 50 });
     return { items: data.items, total: data.total, totalPages: data.totalPages };
@@ -146,7 +150,7 @@ export function StockAlertsPage() {
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 70 }} />
-      <Fab label="去进货" icon="truck" onClick={() => navigate('/purchases/new')} />
+      {can('purchases.create') && <Fab label="去进货" icon="truck" onClick={() => navigate('/purchases/new')} />}
     </Page>
   );
 }

@@ -494,6 +494,15 @@ export async function GET(req: NextRequest) {
     const filters = parseProductSearchFilters(sp, canSearchPurchasePrice);
     if (!filters.brand) filters.brand = (sp.get('brand') || '').trim();
     const where = buildProductSearchWhere(filters, canSearchPurchasePrice) as Prisma.ProductWhereInput;
+    // v2.1.91：商品列表勾选后导出只导选中的（与销售单导出的 `ids` 同一口径）；
+    // 旧导出接口忽略勾选，全部按筛选条件导出。
+    const idsParam = (sp.get('ids') || '').trim();
+    if (idsParam.length > 40000) return NextResponse.json({ error: '勾选商品过多，请分批导出' }, { status: 400 });
+    const exportIds = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 2000) : [];
+    if (exportIds.length > 0) {
+      const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
+      where.AND = [...existingAnd, { id: { in: exportIds } }];
+    }
     if (filters.lowStockOnly) {
       const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM products

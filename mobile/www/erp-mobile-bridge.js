@@ -73,6 +73,7 @@
     }).catch(function () { return false; });
   }
   function clearAuthContext() {
+    clearImageBlobCache();
     authContext = { sessionToken: null, elevatedToken: null, systemInitToken: null };
     authContextPromise = Promise.resolve(authContext);
     return call(NATIVE, 'clearAuthContext').then(function () { return true; }).catch(function () { return false; });
@@ -115,6 +116,8 @@
     }
     return response.clone().json().then(function (data) {
       if ((pathname === '/api/auth/login' || pathname === '/api/superadmin/login') && data && data.mobileToken) {
+        // 换新会话（含换账号）后，旧令牌拉下来的图片 blob 全部作废，不能继续复用。
+        clearImageBlobCache();
         patch.sessionToken = data.mobileToken;
         patch.elevatedToken = data.mobileElevatedToken || null;
         patch.systemInitToken = null;
@@ -161,6 +164,22 @@
 
   // 通过 Authorization 拉取受保护图片，再以本地 blob URL 显示；不把会话令牌放进 URL/Referer。
   var imageBlobCache = new Map();
+  /**
+   * 清空图片缓存并释放所有已解析的 blob URL。
+   * 旧实现只增不减：退出登录 / 换账号 / 换服务器后，旧会话拉下来的图片与它们的 blob URL
+   * 会一直留在内存里（既泄内存，也可能让新会话复用旧身份拉到的图片）。
+   * 还在飞行的 Promise 解析后立即释放，不会变成没人回收的 blob URL。
+   */
+  function clearImageBlobCache() {
+    if (!imageBlobCache) return;
+    imageBlobCache.forEach(function (pending) {
+      if (!pending || typeof pending.then !== 'function') return;
+      pending.then(function (blobUrl) {
+        try { if (blobUrl) URL.revokeObjectURL(blobUrl); } catch (e) {}
+      }, function () {});
+    });
+    imageBlobCache.clear();
+  }
   var imageSrcDescriptor = typeof HTMLImageElement !== 'undefined' ? Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src') : null;
   function setImageSrcNative(image, value) {
     if (imageSrcDescriptor && imageSrcDescriptor.set) imageSrcDescriptor.set.call(image, value);
@@ -186,6 +205,9 @@
     blobPromise.then(function (blobUrl) {
       if (image.dataset.jhMobileImageSource === key) setImageSrcNative(image, blobUrl);
     }).catch(function () {
+      // v2.1.91：单次网络失败/401 不能让这张图永久卡死——失败的 Promise 必须从缓存里摘掉，
+      // 下一次渲染（重试、重新进入页面）才能重新拉取；旧写法把它留在 Map 里，永远拿到同一个 rejected Promise。
+      if (imageBlobCache.get(key) === blobPromise) imageBlobCache.delete(key);
       if (image.dataset.jhMobileImageSource === key) image.removeAttribute('src');
     });
     return true;
@@ -364,7 +386,11 @@
     getServerUrl: getServerUrl,
     saveServerUrl: function (url) {
       return call(NATIVE, 'saveServerUrl', { url: url }).then(function (result) {
-        if (result && result.ok) serverUrlPromise = Promise.resolve(String(result.url || url).replace(/\/$/, ''));
+        if (result && result.ok) {
+          // 换服务器后旧服务器地址下的图片缓存全部失效
+          clearImageBlobCache();
+          serverUrlPromise = Promise.resolve(String(result.url || url).replace(/\/$/, ''));
+        }
         return normalizeResult(result);
       }, fail);
     },

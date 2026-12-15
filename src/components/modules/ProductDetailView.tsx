@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import { ImageIcon } from 'lucide-react';
-import { ProductItem, ProductVariantItem, Role, fmtMoney } from '@/lib/types';
+import { ProductItem, ProductVariantItem, CurrentUser, fmtMoney } from '@/lib/types';
 import { getProductOrderUnitOptions, ProductOrderUnitOption } from '@/lib/order-units';
+import { hasUserPermission } from '@/lib/ui-permissions';
 
 /**
  * v1.39：商品查看页（独立工作区标签页）。
@@ -13,7 +14,8 @@ import { getProductOrderUnitOptions, ProductOrderUnitOption } from '@/lib/order-
 
 interface ProductDetailViewProps {
   productId: string;
-  role: Role;
+  /** v2.1.91：进货价/成本/复制/编辑按权限显示（旧代码只看 role === 'ADMIN'） */
+  currentUser: CurrentUser;
   refreshKey?: number;
   onBack: () => void;
   onCopy: (product: ProductItem) => void;
@@ -29,12 +31,15 @@ function money(value: number | null | undefined) {
   return fmtMoney(Number(value) || 0);
 }
 
-export function ProductDetailView({ productId, role, refreshKey = 0, onBack, onCopy, onEdit }: ProductDetailViewProps) {
+export function ProductDetailView({ productId, currentUser, refreshKey = 0, onBack, onCopy, onEdit }: ProductDetailViewProps) {
   const [product, setProduct] = useState<ProductItem | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [stockUnit, setStockUnit] = useState('');
-  const canSeePurchase = role === 'ADMIN';
+  const canSeePurchase = hasUserPermission(currentUser, 'sensitive.purchasePrice');
+  const canSeeCost = hasUserPermission(currentUser, 'sensitive.costPrice');
+  const canCopyProduct = hasUserPermission(currentUser, 'products.create');
+  const canEditProduct = hasUserPermission(currentUser, 'products.edit');
 
   useEffect(() => {
     let cancelled = false;
@@ -224,7 +229,7 @@ export function ProductDetailView({ productId, role, refreshKey = 0, onBack, onC
                 {p.hasMultiSpec && <th className={th}>{specHeader}</th>}
                 <th className={th}>单位</th>
                 <th className={th}>初始库存</th>
-                {canSeePurchase && <th className={th}>初始成本价</th>}
+                {canSeeCost && <th className={th}>初始成本价</th>}
               </tr>
             </thead>
             <tbody>
@@ -233,7 +238,7 @@ export function ProductDetailView({ productId, role, refreshKey = 0, onBack, onC
                   {p.hasMultiSpec && <td className={td}>{row.spec}</td>}
                   <td className={td}>{p.primaryUnit}</td>
                   <td className={td}>{fmtQty(row.initial)}</td>
-                  {canSeePurchase && <td className={td}>{money(row.cost)}</td>}
+                  {canSeeCost && <td className={td}>{money(row.cost)}</td>}
                 </tr>
               ))}
             </tbody>
@@ -249,8 +254,8 @@ export function ProductDetailView({ productId, role, refreshKey = 0, onBack, onC
 
       <div className="px-5 py-3 border-t border-slate-200 flex justify-center gap-3">
         <button type="button" onClick={onBack} className="px-6 py-1.5 rounded-sm border border-slate-300 text-slate-700 text-sm">返回列表</button>
-        <button type="button" onClick={() => onCopy(p)} className="px-6 py-1.5 rounded-sm border border-brand-500 text-brand-600 text-sm hover:bg-brand-50">复 制</button>
-        <button type="button" onClick={() => onEdit(p)} className="px-6 py-1.5 rounded-sm border border-brand-500 text-brand-600 text-sm hover:bg-brand-50">编 辑</button>
+        {canCopyProduct && <button type="button" onClick={() => onCopy(p)} className="px-6 py-1.5 rounded-sm border border-brand-500 text-brand-600 text-sm hover:bg-brand-50">复 制</button>}
+        {canEditProduct && <button type="button" onClick={() => onEdit(p)} className="px-6 py-1.5 rounded-sm border border-brand-500 text-brand-600 text-sm hover:bg-brand-50">编 辑</button>}
       </div>
     </div>
   );

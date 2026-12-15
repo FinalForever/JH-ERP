@@ -18,7 +18,7 @@ const settingsFieldSchemas = {
   shopName: z.string().max(200), shopAddress: z.string().max(1000), shopPhone: z.string().max(100),
   shopLogoUrl: z.union([z.null(), z.literal(''), z.string().refine(isValidImageUploadReference, 'Logo 必须使用本站上传的图片')]),
   shopStampUrl: z.union([z.null(), z.literal(''), z.string().refine(isValidImageUploadReference, '印章必须使用本站上传的图片')]),
-  defaultUnit: z.string().min(1).max(50), barcodePrefix: z.string().max(32),
+  defaultUnit: z.string().min(1).max(50), barcodePrefix: z.string().max(11),
   enableMultiUnit: z.boolean(), enableMultiSpec: z.boolean(), defaultLowStockAlert: z.boolean(),
   productFieldConfig: productFieldConfigSchema,
   defaultCustomerName: z.string().max(200), defaultWholesaleCustomerName: z.string().max(200),

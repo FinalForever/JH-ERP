@@ -38,8 +38,10 @@ function FlowCard({ row, hide }: { row: FlowRow; hide: boolean }) {
 
 /** 收付款单（客户收款 / 供应商付款）。 */
 export function FinanceOrdersPage() {
-  const { api, navigate, route, hideAmounts } = useApp();
+  const { api, navigate, route, hideAmounts, can } = useApp();
   const [kind, setKind] = useState<'RECEIPT' | 'PAYMENT'>(route.query.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT');
+  // v2.1.91：没有收/付款权限的员工不再看到能点进去却 403 的入口
+  const canCreateOrder = kind === 'RECEIPT' ? can('finance.collect') : can('finance.pay');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const list = usePagedList<FlowRow>(async (page) => {
@@ -64,7 +66,7 @@ export function FinanceOrdersPage() {
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      <Fab label={kind === 'RECEIPT' ? '收款' : '付款'} onClick={() => navigate('/finance/orders/new', { kind })} />
+      {canCreateOrder && <Fab label={kind === 'RECEIPT' ? '收款' : '付款'} onClick={() => navigate('/finance/orders/new', { kind })} />}
     </Page>
   );
 }
@@ -161,7 +163,7 @@ export function FinanceOrderEditorPage() {
 
 /** 日常收支（其他收入 / 其他支出）。 */
 export function DailyFinancePage() {
-  const { api, navigate, hideAmounts } = useApp();
+  const { api, navigate, hideAmounts, can } = useApp();
   const [type, setType] = useState<'OTHER_OUT' | 'OTHER_IN'>('OTHER_OUT');
   const [range, setRange] = useState<'thisMonth' | 'lastMonth' | 'today'>('thisMonth');
   const list = usePagedList<FlowRow>(async (page) => {
@@ -188,7 +190,7 @@ export function DailyFinancePage() {
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      <Fab label="记一笔" onClick={() => navigate('/finance/daily/new', { type })} />
+      {can('finance.record') && <Fab label="记一笔" onClick={() => navigate('/finance/daily/new', { type })} />}
     </Page>
   );
 }
@@ -352,7 +354,7 @@ export function ReconciliationPage() {
 interface LedgerEntry { id: string; seq: number; bizDate: string; docNo: string; docType: string; receivableAmount: number; receivedAmount: number; debtDelta: number; cumulativeDebt: number; remark?: string; items: Array<{ productName?: string; qty: number; amount: number }> }
 
 export function ReconciliationDetailPage() {
-  const { api, route, toast, hideAmounts } = useApp();
+  const { api, route, toast, hideAmounts, can } = useApp();
   const kind = route.params.kind === 'supplier' ? 'SUPPLIER' : 'CUSTOMER';
   const id = route.params.id;
   const [range, setRange] = useState<'thisMonth' | 'lastMonth'>(route.query.get('range') === 'lastMonth' ? 'lastMonth' : 'thisMonth');
@@ -373,7 +375,7 @@ export function ReconciliationDetailPage() {
   }
 
   return (
-    <Page title="对账单" backFallback="/reconciliation" right={data ? <button type="button" className="sub accent" onClick={exportExcel}>导出</button> : undefined}
+    <Page title="对账单" backFallback="/reconciliation" right={data && can('finance.export') ? <button type="button" className="sub accent" onClick={exportExcel}>导出</button> : undefined}
       header={(
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>

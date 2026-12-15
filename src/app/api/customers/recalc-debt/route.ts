@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
-import { getClientIp, requireAdmin } from '@/lib/auth';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
 
@@ -10,8 +11,11 @@ import { round2 } from '@/lib/money';
  * 按期初欠款单 + 有效销售单/退货单 − 未核销收款重新精确校准所有客户的累计欠款（清除没有单据支撑的欠款）
  */
 export async function POST(req: NextRequest) {
-  const auth = await requireAdmin();
+  // v2.1.91：校准欠款是「权限项」而不是管理员特权——`customers.recalcDebt` 与权限面板同名同义。
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'customers.recalcDebt');
+  if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
   // v1.37：?dryRun=1 只预览会被改动的客户（含改动前后金额），不写库
   const dryRun = req.nextUrl.searchParams.get('dryRun') === '1';

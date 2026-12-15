@@ -17,6 +17,7 @@ import { AttachmentUploader } from '@/components/AttachmentUploader';
 import { MobileScanButton } from '@/components/MobileScanButton';
 import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { hasForbiddenNegativeStock, toProductStockNumber } from '@/lib/product-stock-validation';
+import { generateUniqueBarcode } from '@/lib/barcode-generate';
 
 /**
  * v1.39：商品新增 / 修改 / 复制编辑页（独立工作区标签页）。
@@ -105,6 +106,9 @@ interface ProductEditorProps {
   mode: ProductEditorMode;
   productId?: string | null;
   role: Role;
+  /** v2.1.91：进货价与成本价分别按 sensitive.purchasePrice / sensitive.costPrice 授权（父组件判定） */
+  canManagePurchasePrice?: boolean;
+  canManageCostPrice?: boolean;
   settings: SystemSettings;
   onSettingsUpdated?: (next: SystemSettings) => void;
   onSaved: (product: { id: string; name: string }) => void;
@@ -112,8 +116,9 @@ interface ProductEditorProps {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function ProductEditor({ mode, productId, role, settings, onSettingsUpdated, onSaved, onCancel, onDirtyChange }: ProductEditorProps) {
-  const canSeePurchase = role === 'ADMIN';
+export function ProductEditor({ mode, productId, role, canManagePurchasePrice, canManageCostPrice, settings, onSettingsUpdated, onSaved, onCancel, onDirtyChange }: ProductEditorProps) {
+  const canSeePurchase = canManagePurchasePrice ?? role === 'ADMIN';
+  const canManageCost = canManageCostPrice ?? role === 'ADMIN';
   const isEdit = mode === 'edit';
   const multiUnitAllowed = settings.enableMultiUnit ?? true;
 
@@ -373,24 +378,31 @@ export function ProductEditor({ mode, productId, role, settings, onSettingsUpdat
   }
 
   function autoGenerateBarcodes() {
-    const prefix = settings.barcodePrefix || '690';
     const used = new Set<string>();
     rows.forEach((r) => Object.values(r.prices).forEach((c) => { if (c.barcode.trim()) used.add(c.barcode.trim()); }));
-    const gen = () => {
-      for (;;) {
-        const body = String(Math.floor(Math.random() * 1e12)).padStart(12, '0');
-        const code = (prefix + body).slice(0, 13);
-        if (!used.has(code)) {
-          used.add(code);
-          return code;
-        }
-      }
-    };
+    const slots = ['base', ...validAux.map((a) => a.slot)];
+    // v2.1.91：先把空条码要用的编码全部算好再看写状态——旧代码在状态 updater 里 `for (;;)` 生成，
+    // 前缀过长时永远跳不出来（编辑页卡死），且生成失败会污染 updater。这里重试封顶 1000 次，
+    // 用尽就让 `generateUniqueBarcode` 抛错，在外面弹出提示，表单不做任何改动。
+    const assigned = new Map<string, string>();
+    try {
+      rows.forEach((r) => {
+        slots.forEach((slot) => {
+          const cell = r.prices[slot] || emptyCell();
+          if (!cell.barcode.trim()) assigned.set(`${r.key}|${slot}`, generateUniqueBarcode(settings.barcodePrefix, used));
+        });
+      });
+    } catch (err) {
+      appAlert(err instanceof Error ? err.message : '自动生成条码失败，请手动填写');
+      return;
+    }
     applyToAllRows((r) => {
       const prices = { ...r.prices };
-      ['base', ...validAux.map((a) => a.slot)].forEach((slot) => {
+      slots.forEach((slot) => {
+        const code = assigned.get(`${r.key}|${slot}`);
+        if (!code) return;
         const cell = prices[slot] || emptyCell();
-        if (!cell.barcode.trim()) prices[slot] = { ...cell, barcode: gen() };
+        if (!cell.barcode.trim()) prices[slot] = { ...cell, barcode: code };
       });
       return { ...r, prices };
     });
@@ -1087,7 +1099,7 @@ export function ProductEditor({ mode, productId, role, settings, onSettingsUpdat
                     {hasMultiSpec && <th className={thCls}>{specHeader}</th>}
                     <th className={thCls}>单位</th>
                     <th className={thCls}>{isEdit ? '当前库存（可直接修改）' : '初始库存'}</th>
-                    {canSeePurchase && <th className="py-2 px-2 text-center font-semibold">{isEdit ? '成本价' : '初始成本'}</th>}
+                    {canManageCost && <th className="py-2 px-2 text-center font-semibold">{isEdit ? '成本价' : '初始成本'}</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -1098,7 +1110,7 @@ export function ProductEditor({ mode, productId, role, settings, onSettingsUpdat
                       <td className="p-1 border-r border-slate-200">
                         <input type="number" step="any" value={r.stockQty} onChange={(e) => updateRow(r.key, { stockQty: e.target.value })} aria-label={`${r.specName || form.name} 库存`} className={tdInput} />
                       </td>
-                      {canSeePurchase && (
+                      {canManageCost && (
                         <td className="p-1">
                           <input type="number" step="any" min="0" value={r.initialCost} onChange={(e) => updateRow(r.key, { initialCost: e.target.value })} aria-label={`${r.specName || form.name} 成本`} className={tdInput} />
                         </td>

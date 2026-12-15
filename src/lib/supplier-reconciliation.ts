@@ -1,4 +1,5 @@
 import { FundFlowType, OrderStatus, type PrismaClient } from '@/generated/prisma/client';
+import { sumSupplierReconTotals, type ReconTotalsEntry } from './reconciliation-totals';
 import { formatBusinessDate } from '@/lib/business-date';
 import { round2 } from '@/lib/money';
 
@@ -401,18 +402,8 @@ export async function loadSupplierStatement(
     };
   });
 
-  const totals = entries.reduce<SupplierStatementTotals>(
-    (acc, entry) => ({
-      qty: round2(acc.qty + entry.items.reduce((sum, item) => sum + item.qty, 0)),
-      goodsAmount: round2(acc.goodsAmount + entry.items.reduce((sum, item) => sum + item.amount, 0)),
-      freightAmount: round2(acc.freightAmount + entry.freightAmount),
-      discountAmount: round2(acc.discountAmount + entry.discountAmount),
-      receivableAmount: round2(acc.receivableAmount + entry.receivableAmount),
-      receivedAmount: round2(acc.receivedAmount + entry.receivedAmount),
-      debtDelta: round2(acc.debtDelta + entry.debtDelta),
-    }),
-    { qty: 0, goodsAmount: 0, freightAmount: 0, discountAmount: 0, receivableAmount: 0, receivedAmount: 0, debtDelta: 0 }
-  );
+  // v2.1.91：合计口径收敛到 `sumSupplierReconTotals`（采购退货单反向，见该文件注释）
+  const totals = sumSupplierReconTotals(entries as unknown as readonly ReconTotalsEntry[]);
 
   return { openingDebt, periodDebt, cumulativeDebt, entries, totals };
 }

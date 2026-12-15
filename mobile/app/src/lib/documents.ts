@@ -20,6 +20,7 @@ import {
 } from '../../../../src/lib/print-template.ts';
 import { fmtMoney, toChineseMoney, type SalesOrderRow } from '../../../../src/lib/types.ts';
 import { isImageReady } from './image-ready.ts';
+import { resolvePrintDebt } from '../../../../src/lib/print-debt.ts';
 import { printPdfBlob, sharePdfBlob, shareImageDataUrl, shareFileBlob, describeMobileResult } from './bridge.ts';
 
 export type DocKind = 'SALES_ORDER' | 'QUOTE' | 'PURCHASE_ORDER';
@@ -72,8 +73,8 @@ interface ShopInfo { shopName?: string; shopAddress?: string; shopPhone?: string
 
 /** 与 PrintOrderModal.renderContext 相同的变量映射。 */
 export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | null, customerDebt?: number): PrintRenderContext {
-  const prevDebt = Math.max(0, (customerDebt ?? order.unpaidAmount) - order.unpaidAmount);
-  const totalDebt = customerDebt ?? order.unpaidAmount;
+  // v2.1.91：此前欠款/累计欠款/抹零/结算账户与电脑端同一口径（退货单、草稿/报价单、预收款负数都算对）
+  const debt = resolvePrintDebt(order, customerDebt);
   const discountAmt = Math.max(0, order.goodsAmount - order.discountedAmount);
   return {
     shopLogoUrl: settings?.shopLogoUrl || null,
@@ -98,13 +99,13 @@ export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | nu
       discount_amount: fmtMoney(discountAmt),
       discounted_amount: fmtMoney(order.discountedAmount),
       freight_amount: fmtMoney(order.freightAmount),
-      rounding_amount: '0.00',
+      rounding_amount: fmtMoney(debt.roundingAmount),
       receivable_amount: fmtMoney(order.receivableAmount),
-      account_name: '',
+      account_name: debt.accountName,
       received_amount: fmtMoney(order.receivedAmount),
       unpaid_amount: fmtMoney(order.unpaidAmount),
-      previous_debt: fmtMoney(prevDebt),
-      total_debt: fmtMoney(totalDebt),
+      previous_debt: fmtMoney(debt.prevDebt),
+      total_debt: fmtMoney(debt.totalDebt),
       amount_upper: toChineseMoney(order.receivableAmount),
       order_remark: order.remark || '',
     },

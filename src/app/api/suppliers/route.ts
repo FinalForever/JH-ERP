@@ -7,7 +7,7 @@ import { parsePagination } from '@/lib/money';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
-import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
+import { hasNameConflict } from '@/lib/name-identity';
 import { safeErrorMessage } from '@/lib/api-error';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal } from '@/lib/decimal-validation';
@@ -168,7 +168,10 @@ export async function PATCH(req: NextRequest) {
       // 名字变了（并发改名），不在这里倒序补锁，直接让客户端重试。
       const snapshot = await tx.supplier.findUnique({ where: { id: d.id }, select: { name: true } });
       if (!snapshot) throw new Error('SUPPLIER_NOT_FOUND');
-      const mayRename = normalizeUniqueName(snapshot.name) !== normalizeUniqueName(d.name);
+      // v2.1.91：`mayRename` / `nameChanged` 是「要不要加单据锁并回写历史单据名」的判断，必须是精确比较——
+      // 只改大小写或首尾空白时 `normalizeUniqueName` 认为没变，于是跳过锁与回写，历史进货单还留着旧写法；
+      // 查重（`hasNameConflict`）继续用归一化口径，两者职责不同。
+      const mayRename = snapshot.name !== d.name;
       if (mayRename) {
         const lockName = 'jh-erp:supplier-name-unique';
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
@@ -177,7 +180,10 @@ export async function PATCH(req: NextRequest) {
       await lockSuppliers(tx, [d.id]);
       const existingSup = await tx.supplier.findUnique({ where: { id: d.id } });
       if (!existingSup) throw new Error('SUPPLIER_NOT_FOUND');
-      const nameChanged = normalizeUniqueName(existingSup.name) !== normalizeUniqueName(d.name);
+      // v2.1.91：已软删除的供应商不再接受改名/改联系人——档案在列表与对账里都看不到，
+      // 改了也只能从回收站恢复后才被发现；需要修改请先恢复档案。
+      if (!existingSup.isActive) throw new Error('SUPPLIER_DELETED');
+      const nameChanged = existingSup.name !== d.name;
       if (nameChanged && !mayRename) throw new Error('SUPPLIER_RENAME_RETRY');
       if (nameChanged) {
         const otherNames = await tx.supplier.findMany({ where: { id: { not: d.id } }, select: { name: true } });
@@ -210,6 +216,9 @@ export async function PATCH(req: NextRequest) {
     }
     if (err instanceof Error && err.message === 'SUPPLIER_NOT_FOUND') {
       return NextResponse.json({ error: '供应商不存在或已被其他操作删除，请刷新后重试' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'SUPPLIER_DELETED') {
+      return NextResponse.json({ error: '该供应商已删除，请先在供应商档案中恢复后再修改' }, { status: 400 });
     }
     if (err instanceof Error && err.message === 'SUPPLIER_RENAME_RETRY') {
       return NextResponse.json({ error: '供应商名称在保存过程中被其他操作修改，请刷新后重试' }, { status: 409 });

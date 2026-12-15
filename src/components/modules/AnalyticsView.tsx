@@ -11,6 +11,9 @@ function shanghaiDateString(date: Date) {
 
 interface AnalyticsData {
   isAdmin: boolean;
+  /** v2.1.91：后端按权限回传的可见标记（老响应没有这两个字段，前端按 role 兜底） */
+  canViewGrossProfit?: boolean;
+  canViewCost?: boolean;
   overview: {
     orderCount: number;
     totalQty: number;
@@ -35,6 +38,11 @@ export function AnalyticsView({ role }: { role: Role }) {
   const [submittedEndDate, setSubmittedEndDate] = useState(endDate);
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loadError, setLoadError] = useState('');
+  /**
+   * v2.1.91：毛利/成本按权限展示，不再硬编码「只有管理员」——与后端
+   * `sensitive.grossProfit` / `sensitive.costPrice` 判定一致（老响应用 role 兜底）。
+   */
+  const canViewGrossProfit = data ? (data.canViewGrossProfit ?? role === 'ADMIN') : role === 'ADMIN';
 
   const load = useCallback(async () => {
     const res = await fetchJson<AnalyticsData>(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`, undefined, '加载经营分析失败');
@@ -93,10 +101,10 @@ export function AnalyticsView({ role }: { role: Role }) {
           <div className="text-xs text-slate-500">区间新增挂账</div>
           <div className="text-xl font-bold font-mono text-red-600 mt-1">¥{fmtMoney(data.overview.unpaidAmount)}</div>
         </div>
-        {role === 'ADMIN' && (
+        {canViewGrossProfit && (
           <>
             <div className="bg-white p-3.5 rounded-lg border">
-              <div className="text-xs text-slate-500">销售毛利（仅老板可见）</div>
+              <div className="text-xs text-slate-500">销售毛利</div>
               <div className="text-xl font-bold font-mono text-emerald-700 mt-1">¥{fmtMoney(data.overview.grossProfit ?? 0)}</div>
             </div>
             <div className="bg-white p-3.5 rounded-lg border">
@@ -116,7 +124,7 @@ export function AnalyticsView({ role }: { role: Role }) {
                 <th className="py-2 px-3">商品名称</th>
                 <th className="py-2 px-2 text-right">销量</th>
                 <th className="py-2 px-2 text-right">销售额</th>
-                {role === 'ADMIN' && <th className="py-2 px-3 text-right">毛利</th>}
+                {canViewGrossProfit && <th className="py-2 px-3 text-right">毛利</th>}
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -125,7 +133,7 @@ export function AnalyticsView({ role }: { role: Role }) {
                   <td className="py-2 px-3 font-medium">{p.productName}</td>
                   <td className="py-2 px-2 text-right font-mono">{p.qty}</td>
                   <td className="py-2 px-2 text-right font-mono text-brand-600">¥{fmtMoney(p.amount)}</td>
-                  {role === 'ADMIN' && <td className="py-2 px-3 text-right font-mono text-emerald-600">¥{fmtMoney(p.grossProfit ?? 0)}</td>}
+                  {canViewGrossProfit && <td className="py-2 px-3 text-right font-mono text-emerald-600">¥{fmtMoney(p.grossProfit ?? 0)}</td>}
                 </tr>
               ))}
             </tbody>

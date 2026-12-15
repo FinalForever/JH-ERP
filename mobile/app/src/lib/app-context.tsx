@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createApiClient, type ApiClient } from './api.ts';
+import { resetSessionCaches } from './session-cache.ts';
 import { buildHash, resolveRoute, type ResolvedRoute } from './router.ts';
 import { bridge } from './bridge.ts';
 
@@ -88,7 +89,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const api = useMemo(() => createApiClient({
     onUnauthorized: () => {
       if (!userRef.current) return;
+      // v2.1.91：会话失效也按「换账号」处理——设置与模块级缓存不能留给下一个登录的人
       setUser(null);
+      setSettings(null);
+      resetSessionCaches();
       toast('登录已失效或设备已被下线，请重新登录');
       window.location.replace(buildHash('/login'));
     },
@@ -158,6 +162,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     try { await bridge()?.clearAuthContext?.(); } catch { /* ignore */ }
     setUser(null);
+    setSettings(null);
+    resetSessionCaches();
     navDepth.current = 0;
     window.location.replace(buildHash('/login'));
   }, [api]);

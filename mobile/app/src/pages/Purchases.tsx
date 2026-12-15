@@ -21,7 +21,7 @@ interface PurchaseRow {
 }
 
 export function PurchasesPage() {
-  const { api, navigate, hideAmounts } = useApp();
+  const { api, navigate, hideAmounts, can } = useApp();
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const [range, setRange] = useState<'' | 'today' | 'thisMonth' | 'lastMonth'>('');
@@ -67,7 +67,7 @@ export function PurchasesPage() {
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      <Fab label="进货" onClick={() => navigate('/purchases/new')} />
+      {can('purchases.create') && <Fab label="进货" onClick={() => navigate('/purchases/new')} />}
     </Page>
   );
 }
@@ -88,10 +88,13 @@ export function PurchaseDetailPage() {
   if (error) return <Page title="进货单" backFallback="/purchases"><ErrorBox error={error} onRetry={load} /></Page>;
   if (!order || !printable) return <Page title="进货单" backFallback="/purchases"><Loading /></Page>;
   const voided = order.status === 'VOIDED';
+  // v2.1.91：打印/导出权限与服务端 POST /api/export/pdf 的放行清单对齐
+  // （sales.pdf / sales.print / finance.export / finance.view / customers.statement / purchases.view）。
+  const canExportPdf = can('sales.pdf') || can('sales.print') || can('purchases.view');
 
   return (
     <Page title="进货单" backFallback="/purchases"
-      footer={!voided ? <div style={{ width: '100%' }}><DocumentActions order={printable} kind="PURCHASE_ORDER" canPdf={can('sales.pdf')} /></div> : undefined}>
+      footer={!voided ? <div style={{ width: '100%' }}><DocumentActions order={printable} kind="PURCHASE_ORDER" canPrint={canExportPdf} canPdf={canExportPdf} /></div> : undefined}>
       <div className={`status-banner ${voided ? 'voided' : ''}`}>
         <div className="row between"><span>应付金额</span><span className="tag" style={{ background: 'rgba(255,255,255,.25)', color: '#fff' }}>{voided ? '已作废' : PAYMENT_STATUS_LABELS[order.paymentStatus]}</span></div>
         <div className="big"><Amount value={order.payableAmount} hide={hideAmounts} /></div>
@@ -113,9 +116,14 @@ export function PurchaseDetailPage() {
             <div className="grow">
               <div>{item.productName}</div>
               <div className="sub">{[item.spec, item.barcode].filter(Boolean).join(' · ')}</div>
-              <div className="sub">{qty(item.qty)} {item.unit} × ¥{money(item.unitPrice)}</div>
+              <div className="sub">
+                {qty(item.qty)} {item.unit}
+                {item.unitPrice !== undefined && item.unitPrice !== null
+                  ? <> × <Amount value={item.unitPrice} hide={hideAmounts} /></>
+                  : null}
+              </div>
             </div>
-            <span className="num"><Amount value={item.amount} hide={hideAmounts} /></span>
+            <span className="num">{item.amount !== undefined && item.amount !== null ? <Amount value={item.amount} hide={hideAmounts} /> : '—'}</span>
           </div>
         ))}
       </section>

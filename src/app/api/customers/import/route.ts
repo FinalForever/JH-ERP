@@ -380,6 +380,14 @@ export async function POST(req: NextRequest) {
       try {
         await prisma.$transaction(async (tx) => {
           await lockCustomers(tx, sorted.map((item) => item.id));
+          // v2.1.91：`isActive` 的判定发生在事务外（`getCustomerSearchRows` 的快照），加锁前别人可能刚把客户软删除。
+          // 持锁重读一次，命中已删除档案就整批回滚——否则这批更新会写进客户列表里看不见的档案（"改了也没人知道"）。
+          const lockedRows = await tx.customer.findMany({
+            where: { id: { in: sorted.map((item) => item.id) } },
+            select: { id: true, name: true, isActive: true },
+          });
+          const deleted = lockedRows.find((row) => !row.isActive);
+          if (deleted) throw new Error(`客户「${deleted.name}」已删除，请先在客户档案中恢复后再导入`);
           // 同一事务内逐条更新（不在一个事务里并发 Promise.all）
           for (const item of sorted) await tx.customer.update({ where: { id: item.id }, data: item.data });
         }, { maxWait: 15_000, timeout: 60_000 });

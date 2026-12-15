@@ -55,7 +55,9 @@ export type RoleSerializationOptions = {
 };
 
 export const PURCHASE_SERIALIZATION_OPTIONS: RoleSerializationOptions = {
-  fieldPermissions: { unitPrice: 'sensitive.purchasePrice' },
+  // v2.1.91：明细行 `amount` 也要脱敏——只遮 `unitPrice` 时，任何人用 `amount / qty` 就能反推进货单价。
+  // 单据级合计（`payableAmount` / `totalAmount`）保持原口径（它本来就是单据金额，业务上必须可见）。
+  fieldPermissions: { unitPrice: 'sensitive.purchasePrice', amount: 'sensitive.purchasePrice' },
 };
 
 /**

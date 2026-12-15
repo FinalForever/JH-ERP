@@ -185,7 +185,8 @@ export function buildReconciliationStatementWorkbook(input: ReconciliationStatem
         hasProduct ? it.unit : '',
         hasProduct ? it.qty : '',
         hasProduct && canExportUnitPrice ? round2(it.unitPrice) : '',
-        hasProduct ? round2(it.amount) : '',
+        // v2.1.91：供应商对账明细的「行金额」与单价同属进货价口径，无 sensitive.purchasePrice 时不导出
+        hasProduct && canExportUnitPrice ? round2(it.amount) : '',
         isFirst ? round2(e.freightAmount) : null,
         isFirst ? round2(e.discountAmount) : null,
         isFirst ? round2(e.receivableAmount) : null,

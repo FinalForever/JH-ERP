@@ -17,7 +17,7 @@ import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
 import { lockFundAccounts, lockProductVariants, lockProducts, lockSuppliers, sortedUniqueIds } from '@/lib/row-locks';
-import { purchaseSupplierSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
+import { editPartyBalanceBlockReason, purchaseSupplierSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
 import { hasActivePurchaseReturnOffset, PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE } from '@/lib/purchase-return-offset';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
@@ -343,18 +343,31 @@ export async function PUT(
       ]);
       await lockProducts(tx, allProdIds);
       const productStates = new Map<string, boolean>();
+      // v2.1.91：一并读 `is_active`，用于拦截「本次改单新增的已软删除商品」（历史行保持兼容）。
+      const productActive = new Map<string, { isActive: boolean; name: string }>();
       for (const pid of allProdIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; has_multi_spec: boolean }>>`
-          SELECT id, has_multi_spec FROM products WHERE id = ${pid}
+        const rows = await tx.$queryRaw<Array<{ id: string; name: string; has_multi_spec: boolean; is_active: boolean }>>`
+          SELECT id, name, has_multi_spec, is_active FROM products WHERE id = ${pid}
         `;
-        if (rows[0]) productStates.set(pid, rows[0].has_multi_spec);
+        if (rows[0]) {
+          productStates.set(pid, rows[0].has_multi_spec);
+          productActive.set(pid, { isActive: rows[0].is_active, name: decryptField(rows[0].name) ?? pid });
+        }
+      }
+      const originalProductIds = new Set(existing.items.map((item) => item.productId));
+      for (const pid of allProdIds) {
+        if (originalProductIds.has(pid)) continue;
+        const state = productActive.get(pid);
+        if (state && state.isActive === false) {
+          throw new Error(`商品「${state.name}」已停用或删除，请先恢复档案后再加入单据`);
+        }
       }
       const unitProducts = await tx.product.findMany({
         where: { id: { in: allProdIds } },
         select: {
           id: true, primaryUnit: true, multiUnits: true, barcode: true,
           purchasePrice: true, retailPrice: true, wholesalePrice: true,
-          variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
+          variants: { select: { id: true, barcode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
         },
       });
       const unitProductMap = new Map(unitProducts.map((product) => [product.id, product]));
@@ -538,6 +551,13 @@ export async function PUT(
       if (paidAmount > payableAmount + 0.005) throw new Error('实付金额不能超过进货单应付金额');
       const unpaidAmount = round2(Math.max(0, payableAmount - paidAmount));
       const paymentStatus = calcPaymentStatus(payableAmount, paidAmount);
+      // v2.1.91：供应商未切换时不拦历史单据，但本次改单会按「回滚原应付 + 新单挂账」重写该供应商的
+      // payable_balance；供应商已软删除时这就是绕过作废闸门把余额写回已删除档案的入口。
+      // 只在净变动超过 0.005 时拦（全现结、金额不变的单据照常改数量与备注）。
+      if (newSup.id === existing.supplierId) {
+        const partyBlockReason = editPartyBalanceBlockReason('supplier', { isActive: newSup.isActive }, round2(-oldUnpaid + unpaidAmount));
+        if (partyBlockReason) throw new Error(partyBlockReason);
+      }
       const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : existing.orderDate;
 
       if (round2(paidAmount) > 0) {

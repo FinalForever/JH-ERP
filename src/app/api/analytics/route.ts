@@ -29,6 +29,13 @@ export async function GET(req: NextRequest) {
 
   const isAdmin = auth.user.role === UserRole.ADMIN;
   const canViewCustomerDebt = hasPermission(auth.user, 'customers.view') && hasPermission(auth.user, 'sensitive.customerDebt');
+  /**
+   * v2.1.91：毛利/毛利率与成本分别按 `sensitive.grossProfit`、`sensitive.costPrice` 判定，
+   * 不再只看 `role === 'ADMIN'`——被授了这两个权限的员工也需要看到对应数字，
+   * 而未授 `sensitive.costPrice` 的人不能借毛利接口拿到成本。
+   */
+  const canViewGrossProfit = isAdmin || hasPermission(auth.user, 'sensitive.grossProfit');
+  const canViewCost = isAdmin || hasPermission(auth.user, 'sensitive.costPrice');
 
   // v2.1.90：榜单与汇总都在 `src/lib/analytics-summary.ts` 里完成「全量聚合 → 扣退货 → 净额排序 → 取前 15」。
   // 全库加密模式下 productName / customerName 是随机 IV 密文，只能按 productId / customerId 聚合后回查解密名称。
@@ -65,15 +72,17 @@ export async function GET(req: NextRequest) {
   const payload = {
     range: { startDate: shanghaiDate(startDate), endDate: shanghaiDate(endDate) },
     isAdmin,
+    canViewGrossProfit,
+    canViewCost,
     overview: {
       orderCount: totals.orderCount,
       totalQty: totals.totalQty,
       salesAmount: salesTotal,
       receivedAmount: totals.receivedAmount,
       unpaidAmount: totals.unpaidAmount,
-      ...(isAdmin
+      ...(canViewCost ? { costAmount: totals.costAmount } : {}),
+      ...(canViewGrossProfit
         ? {
-            costAmount: totals.costAmount,
             grossProfit: profitTotal,
             profitMargin: salesTotal > 0 ? Number(((profitTotal / salesTotal) * 100).toFixed(2)) : 0,
           }
@@ -84,7 +93,8 @@ export async function GET(req: NextRequest) {
       productName: prodNameMap.get(row.productId) || '未知商品',
       qty: row.qty,
       amount: row.amount,
-      ...(isAdmin ? { costAmount: row.costAmount, grossProfit: row.grossProfit } : {}),
+      ...(canViewCost ? { costAmount: row.costAmount } : {}),
+      ...(canViewGrossProfit ? { grossProfit: row.grossProfit } : {}),
     })),
     topCustomers: rankedCustomers.map((row) => ({
       customerId: row.customerId,
@@ -93,7 +103,7 @@ export async function GET(req: NextRequest) {
       salesAmount: row.salesAmount,
       receivedAmount: row.receivedAmount,
       unpaidAmount: row.unpaidAmount,
-      ...(isAdmin ? { grossProfit: row.grossProfit } : {}),
+      ...(canViewGrossProfit ? { grossProfit: row.grossProfit } : {}),
     })),
     debtors,
   };

@@ -11,6 +11,8 @@ interface CustomerRow {
   isDefaultWalkIn?: boolean; isDefaultWholesale?: boolean; paymentTerms?: string | null; remark?: string | null;
   /** v2.1.23：false = 已停用（开单不可选） */
   isEnabled?: boolean;
+  /** v2.1.91：false = 已软删除（详情页不再给「开单」入口） */
+  isActive?: boolean;
 }
 interface SupplierRow { id: string; name: string; phone?: string | null; contact?: string | null; address?: string | null; payableBalance?: number; remark?: string | null }
 
@@ -131,7 +133,11 @@ export function CustomerDetailPage() {
         <div className="big">{customer.debtBalance === undefined ? '—' : <Amount value={customer.debtBalance} hide={hideAmounts} />}</div>
       </div>
       <div className="btn-row" style={{ marginTop: 12 }}>
-        <button type="button" className="btn blue" onClick={() => navigate('/sales/new', { customerId: customer.id, customerName: customer.name })}>开单</button>
+        {/* v2.1.91：已停用 / 已删除的客户不显示「开单」——服务端 `salesCreateCustomerBlockReason` 会直接拒绝，
+            列表页的「更多操作」也早已按 `isEnabled !== false` 隐藏，详情页漏了这一处。 */}
+        {customer.isEnabled !== false && customer.isActive !== false ? (
+          <button type="button" className="btn blue" onClick={() => navigate('/sales/new', { customerId: customer.id, customerName: customer.name })}>开单</button>
+        ) : null}
         <button type="button" className="btn primary" onClick={() => navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: customer.id, partyName: customer.name })}>收款</button>
         <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/customer/${customer.id}`)}>对账</button>
       </div>

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
-import { generateTotpSetup, getClientIp, requireAuth, verifyTotpCode, clearSessionCookie } from '@/lib/auth';
+import { generateTotpSetup, getClientIp, requireAuth, verifyTotpCode, clearSessionCookie, clearElevatedCookie, clearSystemInitCookie } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
 import { readJsonBody } from '@/lib/request-json';
@@ -116,5 +116,8 @@ export async function POST(req: NextRequest) {
   await clearSensitiveCredentialFailures(ip, credentialSubject);
   const response = NextResponse.json({ totpEnabled: false, requireRelogin: true }, { headers: { 'Cache-Control': 'no-store' } });
   await clearSessionCookie(response);
+  // v2.1.91：与 superadmin/security 的关闭 2FA 分支同口径，提权态与初始化授权一并清掉
+  await clearElevatedCookie(response);
+  await clearSystemInitCookie(response);
   return response;
 }

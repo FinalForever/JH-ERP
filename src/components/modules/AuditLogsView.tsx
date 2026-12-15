@@ -149,6 +149,10 @@ export function AuditLogsView() {
       setTotal(d.total || 0);
       setTotalPages(d.totalPages || 1);
       if (Array.isArray(d.operators)) setOperators(d.operators);
+    } catch {
+      // v2.1.91：网络中断/非 JSON 响应时旧代码会把异常抛到 finally 外，热屏上只有空表没有任何提示。
+      setError('加载操作日志失败，请稍后重试');
+      setItems([]);
     } finally {
       setLoading(false);
     }
@@ -164,6 +168,9 @@ export function AuditLogsView() {
     setStartDate('');
     setEndDate('');
     setQ('');
+    // v2.1.91：只清草稿输入不清已提交筛选，列表仍按旧条件显示，看起来像「清空无效」。
+    setSubmittedFilters({ category: '', userId: '', startDate: '', endDate: '', q: '' });
+    setPage(1);
   }
 
   function submitFilters() {

@@ -100,6 +100,14 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
   const isAdmin = user.role === 'ADMIN';
   const canViewAuditLogs = isAdmin || Boolean(user.permissions?.['settings.auditLogs.view']);
+  /**
+   * v2.1.91：设置页的可编辑状态按权限开放（与 `PATCH /api/settings` 的字段级校验一致）：
+   * 系统参数看 `settings.edit`，商品字段显示/自定义属性看 `products.settings.edit`；
+   * 主账号标识与邮箱仍只允许管理员修改（下表单独用 isAdmin 判定）。
+   */
+  const canEditSettings = isAdmin || Boolean(user.permissions?.['settings.edit']);
+  const canEditProductSettings = isAdmin || Boolean(user.permissions?.['products.settings.edit']);
+  const canEditAnySettings = canEditSettings || canEditProductSettings;
   const inAccountSecurity = sub === 'security';
 
   useEffect(() => {
@@ -411,20 +419,27 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     setSaving(true);
     setMsg('');
     const payload = patch ? { ...form, ...patch } : form;
-    const res = await fetch('/api/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const d = await res.json();
-    setSaving(false);
-    if (res.ok && d.settings) {
-      setForm(d.settings);
-      onSettingsUpdated(d.settings);
-      setMsg('配置已保存并立即生效');
-      setTimeout(() => setMsg(''), 2500);
-    } else {
-      setMsg(d.error || '保存失败');
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      // v2.1.91：网络中断/非 JSON 错误体时 `res.json()` 会抛错，旧代码没有 try/finally，
+      // `setSaving(false)` 永远不执行，保存按钮从此锁死。
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d.settings) {
+        setForm(d.settings);
+        onSettingsUpdated(d.settings);
+        setMsg('配置已保存并立即生效');
+        setTimeout(() => setMsg(''), 2500);
+      } else {
+        setMsg(d.error || '保存失败');
+      }
+    } catch {
+      setMsg('网络异常，配置保存失败，请重试');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -773,15 +788,15 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-600">店铺名称（打印单据抬头）</span>
-                  <input disabled={!isAdmin} value={form.shopName} onChange={(e) => setForm({ ...form, shopName: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                  <input disabled={!canEditAnySettings} value={form.shopName} onChange={(e) => setForm({ ...form, shopName: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-600">联系电话</span>
-                  <input disabled={!isAdmin} value={form.shopPhone} onChange={(e) => setForm({ ...form, shopPhone: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                  <input disabled={!canEditAnySettings} value={form.shopPhone} onChange={(e) => setForm({ ...form, shopPhone: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
                 </label>
                 <label className="md:col-span-2 space-y-1">
                   <span className="text-slate-600">店铺地址</span>
-                  <input disabled={!isAdmin} value={form.shopAddress} onChange={(e) => setForm({ ...form, shopAddress: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
+                  <input disabled={!canEditAnySettings} value={form.shopAddress} onChange={(e) => setForm({ ...form, shopAddress: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
                 </label>
                 <div className="md:col-span-2 space-y-1.5 pt-1">
                   <span className="text-slate-600 block">店铺 Logo（选填，上传后将显示在系统左上角顶栏，并可在打印模板中使用）</span>
@@ -833,16 +848,17 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
             <div className="grid grid-cols-2 gap-3 max-w-md">
               <label className="space-y-1">
                 <span>默认主单位</span>
-                <input disabled={!isAdmin} value={form.defaultUnit} onChange={(e) => setForm({ ...form, defaultUnit: e.target.value })} className="w-full h-8 px-2 border rounded-sm" />
+                <input disabled={!canEditAnySettings} value={form.defaultUnit} onChange={(e) => setForm({ ...form, defaultUnit: e.target.value })} className="w-full h-8 px-2 border rounded-sm" />
               </label>
               <label className="space-y-1">
                 <span>自动生成条码前缀</span>
-                <input disabled={!isAdmin} value={form.barcodePrefix} onChange={(e) => setForm({ ...form, barcodePrefix: e.target.value })} className="w-full h-8 px-2 border rounded-sm font-mono" />
+                <input disabled={!canEditAnySettings} value={form.barcodePrefix} maxLength={11} placeholder="690" onChange={(e) => setForm({ ...form, barcodePrefix: e.target.value })} className="w-full h-8 px-2 border rounded-sm font-mono" />
+                <span className="block text-xs text-slate-500">最多 11 位（13 位条码至少留 2 位随机数），留空默认 690</span>
               </label>
             </div>
-            <label className="flex items-center gap-2"><input type="checkbox" disabled={!isAdmin} checked={form.enableMultiUnit} onChange={(e) => setForm({ ...form, enableMultiUnit: e.target.checked })} className="accent-brand-500" /> 开启多单位换算（如 1箱=12件）</label>
-            <label className="flex items-center gap-2"><input type="checkbox" disabled={!isAdmin} checked={form.enableMultiSpec} onChange={(e) => setForm({ ...form, enableMultiSpec: e.target.checked })} className="accent-brand-500" /> 开启多规格管理</label>
-            <label className="flex items-center gap-2"><input type="checkbox" disabled={!isAdmin} checked={form.defaultLowStockAlert} onChange={(e) => setForm({ ...form, defaultLowStockAlert: e.target.checked })} className="accent-brand-500" /> 新增商品默认开启库存预警</label>
+            <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditAnySettings} checked={form.enableMultiUnit} onChange={(e) => setForm({ ...form, enableMultiUnit: e.target.checked })} className="accent-brand-500" /> 开启多单位换算（如 1箱=12件）</label>
+            <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditAnySettings} checked={form.enableMultiSpec} onChange={(e) => setForm({ ...form, enableMultiSpec: e.target.checked })} className="accent-brand-500" /> 开启多规格管理</label>
+            <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditAnySettings} checked={form.defaultLowStockAlert} onChange={(e) => setForm({ ...form, defaultLowStockAlert: e.target.checked })} className="accent-brand-500" /> 新增商品默认开启库存预警</label>
             {isAdmin && <button type="button" onClick={() => saveSettings()} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm">保存商品设置</button>}
           </div>
         )}
@@ -856,7 +872,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <label className="sm:w-36 text-slate-700 font-medium shrink-0">默认零售客户名称</label>
                 <input
-                  disabled={!isAdmin}
+                  disabled={!canEditAnySettings}
                   value={form.defaultCustomerName}
                   onChange={(e) => setForm({ ...form, defaultCustomerName: e.target.value })}
                   placeholder="例如：零售客户"
@@ -867,7 +883,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <label className="sm:w-36 text-slate-700 font-medium shrink-0">默认批发客户名称</label>
                 <input
-                  disabled={!isAdmin}
+                  disabled={!canEditAnySettings}
                   value={form.defaultWholesaleCustomerName ?? '批发客户'}
                   onChange={(e) => setForm({ ...form, defaultWholesaleCustomerName: e.target.value })}
                   placeholder="例如：批发客户"
@@ -878,7 +894,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <label className="sm:w-36 text-slate-700 font-medium shrink-0">默认账期</label>
                 <input
-                  disabled={!isAdmin}
+                  disabled={!canEditAnySettings}
                   value={form.defaultPaymentTerms}
                   onChange={(e) => setForm({ ...form, defaultPaymentTerms: e.target.value })}
                   placeholder="例如：月结30天、季结、15天"
@@ -890,7 +906,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 <label className="flex items-center gap-2 cursor-pointer text-slate-700">
                   <input
                     type="checkbox"
-                    disabled={!isAdmin}
+                    disabled={!canEditAnySettings}
                     checked={form.enableCreditLimitWarn}
                     onChange={(e) => setForm({ ...form, enableCreditLimitWarn: e.target.checked })}
                     className="accent-brand-500"
@@ -902,7 +918,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 <label className="flex items-center gap-2 cursor-pointer text-slate-700">
                   <input
                     type="checkbox"
-                    disabled={!isAdmin}
+                    disabled={!canEditAnySettings}
                     checked={form.showUnpaidSalesOrders ?? false}
                     onChange={(e) => setForm({ ...form, showUnpaidSalesOrders: e.target.checked })}
                     className="accent-brand-500"
@@ -944,7 +960,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                     <input
                       type="radio"
                       name="priceRefMode"
-                      disabled={!isAdmin}
+                      disabled={!canEditAnySettings}
                       checked={form.priceRefMode === val}
                       onChange={() => setForm({ ...form, priceRefMode: val })}
                       className="accent-brand-500"
@@ -954,7 +970,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 ))}
               </div>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.autoFillCustomerPrice} onChange={(e) => setForm({ ...form, autoFillCustomerPrice: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.autoFillCustomerPrice} onChange={(e) => setForm({ ...form, autoFillCustomerPrice: e.target.checked })} className="accent-brand-500" />
                 管理客户报价，并在销售时自动带出客户最新报价和折扣
               </label>
             </div>
@@ -962,30 +978,30 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
             <div className="space-y-3 pt-2 border-t">
               <div className="font-semibold text-slate-700">单据偏好设置</div>
               <label className="flex items-start gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.allowNegativeStock} onChange={(e) => setForm({ ...form, allowNegativeStock: e.target.checked })} className="accent-brand-500 mt-0.5" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.allowNegativeStock} onChange={(e) => setForm({ ...form, allowNegativeStock: e.target.checked })} className="accent-brand-500 mt-0.5" />
                 <div>
                   <div>允许负库存</div>
                   <div className="text-[11px] text-slate-400">勾选后，商品库存为负也可继续销售开单，适用于先卖货后补录进货单的批发场景</div>
                 </div>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.enableLineDiscount} onChange={(e) => setForm({ ...form, enableLineDiscount: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.enableLineDiscount} onChange={(e) => setForm({ ...form, enableLineDiscount: e.target.checked })} className="accent-brand-500" />
                 启用单行折扣
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.warnBelowPurchasePrice} onChange={(e) => setForm({ ...form, warnBelowPurchasePrice: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.warnBelowPurchasePrice} onChange={(e) => setForm({ ...form, warnBelowPurchasePrice: e.target.checked })} className="accent-brand-500" />
                 销售开单，价格低于进货价提醒
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.mergeSameProductOnScan} onChange={(e) => setForm({ ...form, mergeSameProductOnScan: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.mergeSameProductOnScan} onChange={(e) => setForm({ ...form, mergeSameProductOnScan: e.target.checked })} className="accent-brand-500" />
                 扫码商品条形码时，若商品相同时，进行合并（默认开）
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.defaultFullPayment} onChange={(e) => setForm({ ...form, defaultFullPayment: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.defaultFullPayment} onChange={(e) => setForm({ ...form, defaultFullPayment: e.target.checked })} className="accent-brand-500" />
                 销售/进货本次收付款默认全额（默认关，留空为 0 便于赊销挂账）
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.showProfitOnSalesOrder} onChange={(e) => setForm({ ...form, showProfitOnSalesOrder: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.showProfitOnSalesOrder} onChange={(e) => setForm({ ...form, showProfitOnSalesOrder: e.target.checked })} className="accent-brand-500" />
                 销售单显示商品毛利润（仅管理员生效，默认关）
               </label>
               <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3">
@@ -996,7 +1012,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                     <label key={key} className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        disabled={!isAdmin}
+                        disabled={!canEditAnySettings}
                         checked={(form.salesPriceHintFields ?? DEFAULT_SALES_PRICE_HINT_FIELDS).includes(key)}
                         onChange={(event) => {
                           const current = form.salesPriceHintFields ?? [...DEFAULT_SALES_PRICE_HINT_FIELDS];
@@ -1013,7 +1029,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 </div>
               </div>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.enableMultiSpecBatch} onChange={(e) => setForm({ ...form, enableMultiSpecBatch: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.enableMultiSpecBatch} onChange={(e) => setForm({ ...form, enableMultiSpecBatch: e.target.checked })} className="accent-brand-500" />
                 多规格商品支持批量选择（默认开）
               </label>
 
@@ -1027,7 +1043,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                     ['ROUND_YUAN', '四舍五入到元'],
                   ] as const).map(([val, lbl]) => (
                     <label key={val} className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input type="radio" name="roundingRule" disabled={!isAdmin} checked={form.roundingRule === val} onChange={() => setForm({ ...form, roundingRule: val })} className="accent-brand-500" />
+                      <input type="radio" name="roundingRule" disabled={!canEditAnySettings} checked={form.roundingRule === val} onChange={() => setForm({ ...form, roundingRule: val })} className="accent-brand-500" />
                       <span>{lbl}</span>
                     </label>
                   ))}
@@ -1035,11 +1051,11 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               </div>
 
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.autoCreateProduct} onChange={(e) => setForm({ ...form, autoCreateProduct: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.autoCreateProduct} onChange={(e) => setForm({ ...form, autoCreateProduct: e.target.checked })} className="accent-brand-500" />
                 开单时，支持自动新增商品（默认开）
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" disabled={!isAdmin} checked={form.priceIncludesTax} onChange={(e) => setForm({ ...form, priceIncludesTax: e.target.checked })} className="accent-brand-500" />
+                <input type="checkbox" disabled={!canEditAnySettings} checked={form.priceIncludesTax} onChange={(e) => setForm({ ...form, priceIncludesTax: e.target.checked })} className="accent-brand-500" />
                 开单时，商品价格包含税额（默认开）
               </label>
             </div>
@@ -1118,7 +1134,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-slate-700">价格小数位设置</span>
                   <select
-                    disabled={!isAdmin}
+                    disabled={!canEditAnySettings}
                     value={form.priceDecimals}
                     onChange={(e) => setForm({ ...form, priceDecimals: Number(e.target.value) })}
                     className="h-8 w-20 px-2 border rounded-sm bg-white"
@@ -1133,7 +1149,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-slate-700">数量小数位设置</span>
                   <select
-                    disabled={!isAdmin}
+                    disabled={!canEditAnySettings}
                     value={form.qtyDecimals}
                     onChange={(e) => setForm({ ...form, qtyDecimals: Number(e.target.value) })}
                     className="h-8 w-20 px-2 border rounded-sm bg-white"

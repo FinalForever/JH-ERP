@@ -4,6 +4,7 @@ import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { requirePermission } from '@/lib/permissions';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
+import { currentBusinessMonth } from '@/lib/business-date';
 import { loadCustomerStatement } from '@/lib/customer-statement';
 
 /**
@@ -42,8 +43,12 @@ export async function GET(
   const startDateValue = (sp.get('startDate') || '').trim();
   const endDateValue = (sp.get('endDate') || '').trim();
   if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
-  const startDate = startDateValue ? new Date(`${startDateValue}T00:00:00+08:00`) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-  const endDate = endDateValue ? new Date(`${endDateValue}T23:59:59+08:00`) : new Date();
+  // v2.1.91：默认区间 = 北京时间（UTC+8）当月的 1 日 00:00 ～ 该月最后一天 23:59:59（`currentBusinessMonth`）。
+  // 旧写法用容器本地时区（UTC 容器里月初 00:00–07:59 会算成上个月），且默认截止取「此刻」，
+  // 当天已开的单据会被截掉；口径与对账、报表统一。
+  const defaultRange = currentBusinessMonth();
+  const startDate = startDateValue ? new Date(`${startDateValue}T00:00:00+08:00`) : defaultRange.startDate;
+  const endDate = endDateValue ? new Date(`${endDateValue}T23:59:59+08:00`) : defaultRange.endDate;
 
   const [customer, settings] = await Promise.all([
     prisma.customer.findUnique({ where: { id } }),

@@ -1,6 +1,7 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
-import { localDateInputValue } from '@/lib/business-date';
+import { formatBusinessDate, localDateInputValue } from '@/lib/business-date';
+import { resolveDiscountPercent } from '@/lib/discount-percent';
 
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -29,6 +30,7 @@ import {
 import { AttachmentUploader } from '@/components/AttachmentUploader';
 import { MobileScanButton } from '@/components/MobileScanButton';
 import { PrintOrderModal } from '@/components/PrintOrderModal';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { ConflictCompareBanner, ConflictResolutionModal } from '@/components/ConflictResolutionModal';
 import {
   SalesGridColumnPref,
@@ -159,7 +161,7 @@ export function SalesOrderEditor({
 }: SalesOrderEditorProps) {
   const [orderType, setOrderType] = useState<'SALE' | 'RETURN' | 'QUOTE'>(editingOrder?.orderType || initialOrderType);
   const [orderDate, setOrderDate] = useState(() =>
-    editingOrder ? editingOrder.orderDate.slice(0, 10) : localDateInputValue()
+    editingOrder ? formatBusinessDate(editingOrder.orderDate) : localDateInputValue()
   );
   const initialNewOrderDate = useRef(orderDate);
   const initialNewAccountId = useRef('');
@@ -292,7 +294,7 @@ export function SalesOrderEditor({
         baseUnitPrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
         qty: String(it.qty),
         unitPrice: String(it.unitPrice),
-        discountPercent: String(it.discountPercent ?? 100),
+        discountPercent: String(resolveDiscountPercent(it.discountPercent)),
         remark: it.remark || '',
         brand: it.product?.brand || '',
         category: it.product?.category || '',
@@ -358,7 +360,9 @@ export function SalesOrderEditor({
   const [searchingProducts, setSearchingProducts] = useState(false);
   const [priceHintIdx, setPriceHintIdx] = useState<number | null>(null);
   const salesPriceHintFields = settings.salesPriceHintFields ?? DEFAULT_SALES_PRICE_HINT_FIELDS;
-  const visiblePriceHintFields = salesPriceHintFields.filter((field) => field !== 'purchasePrice' || user.role === 'ADMIN');
+  // v2.1.91：进货价参考与“低于进货价”预警统一按 sensitive.purchasePrice（旧代码只看 role === 'ADMIN'）
+  const canSeePurchasePrice = hasUserPermission(user, 'sensitive.purchasePrice');
+  const visiblePriceHintFields = salesPriceHintFields.filter((field) => field !== 'purchasePrice' || canSeePurchasePrice);
 
   useEffect(() => {
     if (!variantPicker) return;
@@ -381,6 +385,13 @@ export function SalesOrderEditor({
   const savingLock = useRef(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [printOrder, setPrintOrder] = useState<SalesOrderRow | null>(null);
+  /**
+   * v2.1.91：保存后打印用的客户实时欠款快照。
+   * 旧写法直接读 `selectedCustomer?.debtBalance`，但紧接着 `resetForm()` 会把客户换回零售客户，
+   * 打印出来的「此前欠款/累计欠款」变成新客户的值（甚至 0）。这里冻结接口返回的本单后欠款，
+   * 且刻意**不在 `resetForm()` 里清空**——重置表单不能影响已经冻结好的打印数据。
+   */
+  const [printCustomerDebt, setPrintCustomerDebt] = useState<number | undefined>(undefined);
   const [baseUpdatedAt, setBaseUpdatedAt] = useState<string>(editingOrder?.updatedAt || '');
   const [conflictState, setConflictState] = useState<{
     open: boolean;
@@ -452,7 +463,7 @@ export function SalesOrderEditor({
   const applyOrderToForm = useCallback((ord: SalesOrderRow) => {
     setFocusedRowKey(null);
     setOrderType(ord.orderType);
-    setOrderDate(ord.orderDate.slice(0, 10));
+    setOrderDate(formatBusinessDate(ord.orderDate));
     changeCustomerId(ord.customerId);
     if (ord.salespersonId) setSalespersonId(ord.salespersonId);
     setAccountId(ord.accountId || '');
@@ -471,7 +482,7 @@ export function SalesOrderEditor({
       baseUnitPrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
       qty: String(it.qty),
       unitPrice: String(it.unitPrice),
-      discountPercent: String(it.discountPercent ?? 100),
+      discountPercent: String(resolveDiscountPercent(it.discountPercent)),
       remark: it.remark || '',
       brand: it.product?.brand || '',
       category: it.product?.category || '',
@@ -484,7 +495,7 @@ export function SalesOrderEditor({
     const nextRows = ensureAtLeastEightRows(mapped);
     setRows(nextRows);
     setMobileVisibleRows(nextRows.length);
-    setDiscountPercent(String(ord.discountPercent ?? 100));
+    setDiscountPercent(String(resolveDiscountPercent(ord.discountPercent)));
     setFreightAmount(String(ord.freightAmount ?? ''));
     setReceivedInputUntracked(Number(ord.receivedAmount) > 0 ? String(ord.receivedAmount) : '');
     setDeliveryCompany(ord.deliveryCompany || '');
@@ -643,7 +654,8 @@ export function SalesOrderEditor({
       // v1.50：不再一次拉取全部客户（最多 5000），首屏只取默认客户 + 前 50 位，其余按关键词到服务端搜索
       fetch(`/api/customers?sort=picker&page=1&pageSize=${CUSTOMER_PICKER_RESULT_LIMIT}`).then((r) => r.json()),
       fetch('/api/users?options=1').then((r) => r.json()),
-      fetch('/api/finance?page=1&pageSize=20').then((r) => r.json()),
+      // v2.1.91：结算账户下拉框改用账户接口（销售员/仓管没有 `finance.view`，旧接口 403 导致拉不到账户）
+      fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
       editingOrder?.id
         ? fetch(`/api/sales/${editingOrder.id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
         : Promise.resolve(null),
@@ -692,7 +704,7 @@ export function SalesOrderEditor({
         applyOrderToForm(freshOrd);
       }
       setSalespeople(userData.items || []);
-      const accs = finData.accounts || [];
+      const accs = finData.items || [];
       setAccounts(accs);
       if (!editingOrder) {
         const defAcc = accs.find((a: { isDefault: boolean }) => a.isDefault) || accs[0];
@@ -714,11 +726,12 @@ export function SalesOrderEditor({
       if (!r.productName.trim()) continue;
       const q = Number(r.qty) || 0;
       const p = Number(r.unitPrice) || 0;
-      const d = settings.enableLineDiscount ? Number(r.discountPercent || 100) / 100 : 1;
+      const d = settings.enableLineDiscount ? resolveDiscountPercent(r.discountPercent) / 100 : 1;
       totalQty += q;
       goodsAmount += q * p * d;
     }
-    const orderDisc = Math.min(100, Math.max(0, Number(discountPercent) || 100)) / 100;
+    // v2.1.91：0% 是合法整单折扣（免单），`Number(discountPercent) || 100` 会把它吞回全价
+    const orderDisc = Math.min(100, Math.max(0, resolveDiscountPercent(discountPercent))) / 100;
     const discountedAmount = Math.round(goodsAmount * orderDisc * 100) / 100;
     const freight = Number(freightAmount) || 0;
     let receivable = Math.round((discountedAmount + freight) * 100) / 100;
@@ -825,7 +838,7 @@ export function SalesOrderEditor({
         priceFromCustomer: fromCustomer,
         qty: next[idx].qty || '1',
         unitPrice: String(startPrice),
-        discountPercent: String(customerPrice?.lastDiscount ?? 100),
+        discountPercent: String(resolveDiscountPercent(customerPrice?.lastDiscount)),
         purchasePrice: prod.purchasePrice,
         lastSalePrice: customerPrice?.lastSalePrice ?? null,
         historyMinPrice: customerPrice?.minSalePrice ?? null,
@@ -1093,7 +1106,7 @@ export function SalesOrderEditor({
           unitRate: r.unitRate || 1,
           qty: Number(r.qty),
           unitPrice: Number(r.unitPrice) || 0,
-          discountPercent: settings.enableLineDiscount ? Number(r.discountPercent || 100) : 100,
+          discountPercent: settings.enableLineDiscount ? resolveDiscountPercent(r.discountPercent) : 100,
           remark: r.remark || null,
         }));
 
@@ -1118,7 +1131,7 @@ export function SalesOrderEditor({
           customerId,
           salespersonId,
           salespersonName,
-          discountPercent: Number(discountPercent) || 100,
+          discountPercent: resolveDiscountPercent(discountPercent),
           freightAmount: Number(freightAmount) || 0,
           receivedAmount: isQuoteOrder ? 0 : isWalkInFullPay ? totals.receivable : (receivedInput.trim() === '' ? 0 : Number(receivedInput) || 0),
           accountId: isQuoteOrder ? null : accountId || null,
@@ -1176,6 +1189,9 @@ export function SalesOrderEditor({
         });
 
         if (openPrintAfter) {
+          const debt = (data.order as { customer?: { debtBalance?: unknown } | null } | null)?.customer?.debtBalance;
+          const debtNumber = debt === null || debt === undefined || debt === '' ? NaN : Number(debt);
+          setPrintCustomerDebt(Number.isFinite(debtNumber) ? debtNumber : undefined);
           setPrintOrder(data.order);
         }
 
@@ -1590,7 +1606,7 @@ export function SalesOrderEditor({
                       : '无记录'}
                   </div>
                 )}
-                {salesPriceHintFields.includes('purchasePrice') && user.role === 'ADMIN' && row.purchasePrice != null && (
+                {salesPriceHintFields.includes('purchasePrice') && canSeePurchasePrice && row.purchasePrice != null && (
                   <div className="text-amber-700">进货价：¥{fmtMoney(row.purchasePrice)}</div>
                 )}
               </div>
@@ -1889,11 +1905,11 @@ export function SalesOrderEditor({
               {rows.map((row, idx) => {
                 const q = Number(row.qty) || 0;
                 const p = Number(row.unitPrice) || 0;
-                const d = settings.enableLineDiscount ? Number(row.discountPercent || 100) / 100 : 1;
+                const d = settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) / 100 : 1;
                 const lineAmt = Math.round(q * p * d * 100) / 100;
                 const belowPurchase =
                   settings.warnBelowPurchasePrice &&
-                  user.role === 'ADMIN' &&
+                  canSeePurchasePrice &&
                   row.purchasePrice != null &&
                   row.purchasePrice > 0 &&
                   p > 0 &&
@@ -2088,9 +2104,9 @@ export function SalesOrderEditor({
                   {(() => {
                     const q = Number(row.qty) || 0;
                     const p = Number(row.unitPrice) || 0;
-                    const d = settings.enableLineDiscount ? Number(row.discountPercent || 100) / 100 : 1;
+                    const d = settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) / 100 : 1;
                     const lineAmt = Math.round(q * p * d * 100) / 100;
-                    const belowPurchase = settings.warnBelowPurchasePrice && user.role === 'ADMIN' && row.purchasePrice != null && row.purchasePrice > 0 && p > 0 && p < row.purchasePrice;
+                    const belowPurchase = settings.warnBelowPurchasePrice && canSeePurchasePrice && row.purchasePrice != null && row.purchasePrice > 0 && p > 0 && p < row.purchasePrice;
                     const showRemark = visibleColumns.some((c) => c.key === 'remark');
                     const showDiscount = Boolean(settings.enableLineDiscount);
                     const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
@@ -2503,7 +2519,7 @@ export function SalesOrderEditor({
                     <div>
                       <div className="font-medium text-brand-600">{dr.orderNo} · {dr.customerName}</div>
                       <div className="text-[11px] text-slate-400">
-                        {dr.orderDate.slice(0, 10)} · 共 {dr.items.length} 行商品 · ¥{fmtMoney(dr.receivableAmount)}
+                        {formatBusinessDate(dr.orderDate)} · 共 {dr.items.length} 行商品 · ¥{fmtMoney(dr.receivableAmount)}
                       </div>
                     </div>
                     <button
@@ -2511,7 +2527,7 @@ export function SalesOrderEditor({
                       onClick={() => {
                         changeCustomerId(dr.customerId);
                         setOrderType(dr.orderType);
-                        setOrderDate(dr.orderDate.slice(0, 10));
+                        setOrderDate(formatBusinessDate(dr.orderDate));
                         setRemark(dr.remark || '');
                         const loaded: GridRow[] = dr.items.map((it, i) => ({
                           rowKey: `draft_${i}_${it.id}`,
@@ -2528,7 +2544,7 @@ export function SalesOrderEditor({
                           baseUnitPrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
                           qty: String(it.qty),
                           unitPrice: String(it.unitPrice),
-                          discountPercent: String(it.discountPercent ?? 100),
+                          discountPercent: String(resolveDiscountPercent(it.discountPercent)),
                           remark: it.remark || '',
                         }));
                         const nextRows = ensureAtLeastEightRows(loaded);
@@ -2573,9 +2589,10 @@ export function SalesOrderEditor({
       <PrintOrderModal
         order={printOrder}
         settings={settings}
-        customerDebt={selectedCustomer?.debtBalance}
+        customerDebt={printCustomerDebt ?? selectedCustomer?.debtBalance}
         onClose={() => {
           setPrintOrder(null);
+          setPrintCustomerDebt(undefined);
           if (!continueAfterSave && printOrder) onSaved?.(printOrder);
         }}
       />

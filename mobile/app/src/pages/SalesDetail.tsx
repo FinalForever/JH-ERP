@@ -4,7 +4,7 @@ import { Page, Loading, ErrorBox, KV, Amount, ConfirmSheet } from '../components
 import { DocumentActions } from '../components/DocumentActions.tsx';
 import { describeError } from '../lib/api.ts';
 import { formatDiscountRate, orderDiscountInfo } from '../lib/order-summary.ts';
-import { INVOICE_STATUS_LABELS, ORDER_TYPE_LABELS, money, orderStatusText, qty, shanghaiDate } from '../lib/format.ts';
+import { INVOICE_STATUS_LABELS, ORDER_TYPE_LABELS, orderStatusText, qty, shanghaiDate } from '../lib/format.ts';
 import type { SalesOrderRow } from '../../../../src/lib/types.ts';
 
 type DetailOrder = SalesOrderRow & {
@@ -98,10 +98,17 @@ export function SalesDetailPage() {
             <div className="grow">
               <div>{item.productName}</div>
               <div className="sub">{[item.spec, item.barcode].filter(Boolean).join(' · ')}</div>
-              <div className="sub">{qty(item.qty)} {item.unit} × ¥{money(item.unitPrice)}{Number(item.discountPercent) !== 100 ? ` × ${item.discountPercent}%` : ''}</div>
+              <div className="sub">
+                {qty(item.qty)} {item.unit}
+                {/* v2.1.91：无 sensitive.purchasePrice 时接口会整段剔除明细单价/金额，不能再显示假 ¥0.00 */}
+                {item.unitPrice !== undefined && item.unitPrice !== null
+                  ? <> × <Amount value={item.unitPrice} hide={hideAmounts} /></>
+                  : null}
+                {Number(item.discountPercent) !== 100 ? ` × ${item.discountPercent}%` : ''}
+              </div>
               {item.remark ? <div className="sub">备注：{item.remark}</div> : null}
             </div>
-            <span className="num" style={{ fontWeight: 600 }}><Amount value={item.amount} hide={hideAmounts} /></span>
+            <span className="num" style={{ fontWeight: 600 }}>{item.amount !== undefined && item.amount !== null ? <Amount value={item.amount} hide={hideAmounts} /> : '—'}</span>
           </div>
         ))}
       </section>

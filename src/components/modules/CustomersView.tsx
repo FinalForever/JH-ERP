@@ -1,6 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
-import { localDateInputValue } from '@/lib/business-date';
+import { formatBusinessDate, localDateInputValue } from '@/lib/business-date';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
 import { CustomerItem, CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { buildCustomerCreatePayload, buildCustomerEditPayload, type CustomerEditForm } from '@/lib/customer-form-payload';
 import { PaginationBar } from '@/components/PaginationBar';
 import { RowMoreMenu, type RowMoreMenuItem } from '@/components/RowMoreMenu';
@@ -57,7 +58,18 @@ const DEFAULT_CUSTOMER_COLUMNS: TableColumnPref[] = [
 export function CustomersView({ currentUser, settings }: { currentUser: CurrentUser; settings?: SystemSettings }) {
   const canEditCustomerDebt = currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.customerDebt'] === true;
   const canExportCustomers = currentUser.role === 'ADMIN' || (currentUser.permissions?.['customers.export'] === true && currentUser.permissions?.['sensitive.customerDebt'] === true);
-  const canRecalcCustomerDebt = currentUser.role === 'ADMIN';
+  // v2.1.91：与后端 `POST /api/customers/recalc-debt` 同口径——拥有 `customers.recalcDebt` 即可（管理员天然拥有）
+  const canRecalcCustomerDebt = currentUser.role === 'ADMIN' || currentUser.permissions?.['customers.recalcDebt'] === true;
+  // v2.1.91：新增/导入/收款/对账/修改/删除按各自权限显示（旧代码对所有员工一律显示，点进去才 403）
+  const canCreateCustomer = hasUserPermission(currentUser, 'customers.create');
+  const canImportCustomers = hasUserPermission(currentUser, 'customers.import');
+  const canCollectCustomer = hasUserPermission(currentUser, 'finance.collect');
+  const canViewStatement = hasUserPermission(currentUser, 'customers.statement');
+  const canModifyCustomer = hasUserPermission(currentUser, 'customers.edit');
+  const canDeleteCustomer = hasUserPermission(currentUser, 'customers.delete');
+  const canSeeCustomerDebt = hasUserPermission(currentUser, 'sensitive.customerDebt');
+  // v2.1.91：待收金额按 sensitive.unpaidAmount（服务端已按同权限裁剪 unpaidOrders）
+  const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
   const defaultTerms = settings?.defaultPaymentTerms || '月结30天';
   const [items, setItems] = useState<CustomerItem[]>([]);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
@@ -197,10 +209,11 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     setSelectedOrderIds([]);
     const [ordersRes, finRes] = await Promise.all([
       fetch(`/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(c.id)}`).then((r) => r.json()),
-      fetch('/api/finance?page=1&pageSize=20').then((r) => r.json()),
+      // v2.1.91：同一缺陷的收款入口——只有 `finance.collect` 没有 `finance.view` 的员工原来取不到账户
+      fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
     ]);
     setUnpaidOrders(ordersRes.items || []);
-    const accs = finRes.accounts || [];
+    const accs = finRes.items || [];
     setAccounts(accs);
     if (accs[0]) setCollectAccountId(accs[0].id);
   }
@@ -245,10 +258,20 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   }
 
   async function loadStatement(c: CustomerItem, s = stmtStart, e = stmtEnd) {
+    /**
+     * v2.1.91：先判状态再渲染。旧代码 `const data = await res.json(); setStmtData(data)` 不管 HTTP 状态，
+     * 接口返回 400/403/404/500（或 HTML 错误页）时 `stmtData.shop.shopName` 直接抛异常，对账单弹窗白屏崩溃。
+     * 失败时给出明确提示并清掉本次的客户与数据，弹窗回到「未打开」状态。
+     */
+    const res = await fetchJson<NonNullable<typeof stmtData>>(`/api/customers/${c.id}/statement?startDate=${s}&endDate=${e}`, undefined, '加载对账单失败');
+    if (!res.ok || !res.data || !res.data.shop) {
+      await appAlert(res.ok ? '对账单数据不完整，请稍后重试' : res.error);
+      setStatementCustomer(null);
+      setStmtData(null);
+      return;
+    }
     setStatementCustomer(c);
-    const res = await fetch(`/api/customers/${c.id}/statement?startDate=${s}&endDate=${e}`);
-    const data = await res.json();
-    setStmtData(data);
+    setStmtData(res.data);
   }
 
   async function handleImportCustomers(e: React.FormEvent) {
@@ -336,9 +359,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     const isSystemDefault = Boolean(c.isDefaultWalkIn || c.isDefaultWholesale);
     const reason = '系统默认零售客户 / 批发客户不能删除或停用';
     return [
-      { key: 'edit', label: '修改', onSelect: () => openEditCustomer(c) },
-      { key: 'delete', label: '删除', danger: true, disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleDeleteCustomer(c) },
-      { key: 'toggle', label: c.isEnabled === false ? '启用' : '停用', disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleToggleCustomerEnabled(c) },
+      ...(canModifyCustomer ? [{ key: 'edit', label: '修改', onSelect: () => openEditCustomer(c) }] : []),
+      ...(canDeleteCustomer ? [{ key: 'delete', label: '删除', danger: true, disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleDeleteCustomer(c) }] : []),
+      ...(canModifyCustomer ? [{ key: 'toggle', label: c.isEnabled === false ? '启用' : '停用', disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleToggleCustomerEnabled(c) }] : []),
     ];
   }
 
@@ -377,11 +400,15 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(buildCustomerCreatePayload(newForm, canEditCustomerDebt)),
     });
-    if (res.ok) {
-      setShowNew(false);
-      setNewForm({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
-      loadCustomers();
+    // v2.1.91：旧代码只看 res.ok，重名/无权限/校验失败时点了「确定」毫无反应，用户只能反复重填
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      appAlert(d.error || '新增客户失败');
+      return;
     }
+    setShowNew(false);
+    setNewForm({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
+    loadCustomers();
   }
 
   /** 对账单汇总：新接口给全字段，旧响应（缓存/回滚版本）缺失时用默认值补齐，保证弹窗不空白 */
@@ -416,20 +443,20 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       <div className="p-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-between gap-2 sm:gap-3 text-xs min-w-0">
         {/* v2.1.16：手机上工具按钮横向换行排列（短文字），不再每个按钮独占一整行 */}
         <div data-mobile-toolbar className="flex flex-row flex-wrap items-center gap-2 sm:gap-3 min-w-0">
-          <button
+          {canCreateCustomer && <button
             type="button"
             onClick={() => setShowNew(true)}
             className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3.5 py-2 sm:py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium"
           >
             <Plus className="w-3.5 h-3.5" /> 新增客户
-          </button>
-          <button
+          </button>}
+          {canImportCustomers && <button
             type="button"
             onClick={() => { setImportResult(null); setImportFile(null); setShowImport(true); }}
             className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 font-medium"
           >
             <Upload className="w-3.5 h-3.5" /> 导入<span className="hidden sm:inline">客户 (.xlsx)</span>
-          </button>
+          </button>}
           {canExportCustomers && <a href={`/api/export/excel?type=customers${canEditCustomerDebt && appliedFilters.onlyDebtors ? '&onlyDebtors=1' : ''}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出<span className="hidden sm:inline"> Excel (.xlsx)</span></a>}
           {canRecalcCustomerDebt && <button
             type="button"
@@ -472,9 +499,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
             />
             <span>隐藏停用客户</span>
           </label>
-          <span className="px-2.5 py-1 rounded-sm bg-red-50 text-red-600 font-semibold">
+          {canSeeCustomerDebt && <span className="px-2.5 py-1 rounded-sm bg-red-50 text-red-600 font-semibold">
             当前筛选累计应收欠款：¥{fmtMoney(totalDebt)}
-          </span>
+          </span>}
           {checkedIds.length > 0 && (
             <span className="inline-flex items-center gap-2 px-2 py-1 rounded-sm bg-brand-50 text-brand-700">
               已勾选 {checkedIds.length} 个客户
@@ -529,7 +556,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                         contact: c.contact || '-', phone: c.phone || '-', address: c.address || '-',
                         paymentTerms: c.paymentTerms?.trim() || '未设置',
                         creditLimit: c.creditLimit > 0 ? `¥${fmtMoney(c.creditLimit)}` : '未设置',
-                        debtBalance: <span className={c.debtBalance > 0 ? 'font-bold text-red-600' : 'font-bold text-emerald-600'}>¥{fmtMoney(c.debtBalance)}</span>,
+                        debtBalance: canSeeCustomerDebt
+                          ? <span className={c.debtBalance > 0 ? 'font-bold text-red-600' : 'font-bold text-emerald-600'}>¥{fmtMoney(c.debtBalance)}</span>
+                          : <span>—</span>,
                         remark: c.remark || '-',
                       };
                       return <div key={col.key} className="min-w-0"><dt className="text-slate-500">{col.label}</dt><dd className="mt-0.5 text-slate-800 break-words">{values[col.key] ?? '-'}</dd></div>;
@@ -537,8 +566,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   </div>
                   <div className="mt-3 pt-2 border-t border-slate-100 grid grid-cols-4 gap-1 text-sm" data-customer-card-ops>
                     <button type="button" onClick={() => openCustomerView(c)} className="min-h-11 px-1 text-brand-600">查看</button>
-                    <button type="button" onClick={() => openCollect(c)} className="min-h-11 px-1 text-brand-600">收款</button>
-                    <button type="button" onClick={() => loadStatement(c)} className="min-h-11 px-1 text-brand-600">对账</button>
+                    {canCollectCustomer && <button type="button" onClick={() => openCollect(c)} className="min-h-11 px-1 text-brand-600">收款</button>}
+                    {canViewStatement && <button type="button" onClick={() => loadStatement(c)} className="min-h-11 px-1 text-brand-600">对账</button>}
                     <RowMoreMenu items={moreMenuItems(c)} ariaLabel={`客户 ${c.name} 更多操作`} buttonClassName="min-h-11 px-1 text-brand-600" />
                   </div>
                 </div>
@@ -685,7 +714,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                               c.debtBalance > 0 ? 'text-red-600' : 'text-emerald-600'
                             }`}
                           >
-                            ¥{fmtMoney(c.debtBalance)}
+                            {canSeeCustomerDebt ? `¥${fmtMoney(c.debtBalance)}` : '—'}
                           </td>
                         );
                       case 'remark':
@@ -705,8 +734,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   <td className="py-2.5 px-2 text-right">
                     <span className="erp-op-actions erp-op-links" data-customer-ops>
                       <button type="button" onClick={() => openCustomerView(c)} className="text-brand-600 hover:underline" aria-label={`查看客户 ${c.name} 详情`}>查看</button>
-                      <button type="button" onClick={() => openCollect(c)} className="text-brand-600 hover:underline" title="收款核销">收款</button>
-                      <button type="button" onClick={() => loadStatement(c)} className="text-brand-600 hover:underline" title="欠款对账单">对账</button>
+                      {canCollectCustomer && <button type="button" onClick={() => openCollect(c)} className="text-brand-600 hover:underline" title="收款核销">收款</button>}
+                      {canViewStatement && <button type="button" onClick={() => loadStatement(c)} className="text-brand-600 hover:underline" title="欠款对账单">对账</button>}
                       <RowMoreMenu items={moreMenuItems(c)} ariaLabel={`客户 ${c.name} 更多操作`} />
                     </span>
                   </td>
@@ -774,7 +803,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
               <button type="button" onClick={() => setCollectTarget(null)}><X className="w-4 h-4" /></button>
             </div>
             <div className="bg-red-50 text-red-700 px-3 py-2 rounded-sm">
-              当前累计欠款：<b>¥{fmtMoney(collectTarget.debtBalance)}</b>
+              当前累计欠款：<b>{canSeeCustomerDebt ? `¥${fmtMoney(collectTarget.debtBalance)}` : '—'}</b>
             </div>
             {unpaidOrders.length > 0 && (
               <div className="space-y-1">
@@ -794,7 +823,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                           className="accent-brand-500"
                         />
                         <span className="font-mono text-brand-600">{o.orderNo}</span>
-                        <span className="text-slate-400">{o.orderDate.slice(0, 10)}</span>
+                        <span className="text-slate-400">{formatBusinessDate(o.orderDate)}</span>
                       </span>
                       <span className="font-mono text-red-600 font-semibold">待收 ¥{fmtMoney(o.unpaidAmount)}</span>
                     </label>
@@ -893,7 +922,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.prepayDeduct ? `¥${fmtMoney(entry.prepayDeduct)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.kind === 'CASH_REFUND' ? `¥${fmtMoney(entry.receivedAmount + entry.discountAmount + entry.prepayDeduct)}` : '—'}</td>
                         <td className={`border py-1 px-1 text-right font-mono whitespace-nowrap ${entry.debtDelta > 0 ? 'text-red-600' : entry.debtDelta < 0 ? 'text-emerald-600' : 'text-slate-400'}`}>{entry.debtDelta > 0 ? `+¥${fmtMoney(entry.debtDelta)}` : entry.debtDelta < 0 ? `−¥${fmtMoney(Math.abs(entry.debtDelta))}` : '—'}</td>
-                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap font-semibold">¥{fmtMoney(entry.cumulativeDebt)}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap font-semibold">{canSeeCustomerDebt ? `¥${fmtMoney(entry.cumulativeDebt)}` : '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -925,7 +954,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   <tbody>
                     {stmtData.orders.map((o) => (
                       <tr key={o.id}>
-                        <td className="border py-1 px-2">{o.orderDate.slice(0, 10)}</td>
+                        <td className="border py-1 px-2">{formatBusinessDate(o.orderDate)}</td>
                         <td className="border py-1 px-2 font-mono">{o.orderNo}</td>
                         <td className="border py-1 px-2">{o.orderType === 'RETURN' ? '退货' : '销售'}</td>
                         <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
@@ -1045,7 +1074,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                     {([
                       ['客户名称', viewCustomer.name], ['联系人', viewCustomer.contact], ['联系电话', viewCustomer.phone], ['收货地址', viewCustomer.address],
                       ['账期', viewCustomer.paymentTerms], ['授信额度', Number(viewCustomer.creditLimit) > 0 ? `¥${fmtMoney(viewCustomer.creditLimit)}` : '未设置（不限）'],
-                      ['当前累计欠款', `¥${fmtMoney(viewCustomer.debtBalance)}`], ['客户状态', viewCustomer.isActive === false ? '已删除' : viewCustomer.isEnabled === false ? '已停用' : '正常'],
+                      ['当前累计欠款', canSeeCustomerDebt ? `¥${fmtMoney(viewCustomer.debtBalance)}` : '—'], ['客户状态', viewCustomer.isActive === false ? '已删除' : viewCustomer.isEnabled === false ? '已停用' : '正常'],
                       ['客户类型', viewCustomer.isDefaultWalkIn ? '默认散客' : viewCustomer.isDefaultWholesale ? '默认批发客户' : '普通客户'], ['备注', viewCustomer.remark],
                     ] as Array<[string, unknown]>).map(([label, value]) => <div key={label} className="rounded-sm bg-slate-50 px-3 py-2"><dt className="text-slate-500 mb-1">{label}</dt><dd className="text-slate-800 whitespace-pre-wrap break-words">{value == null || value === '' ? '—' : String(value)}</dd></div>)}
                   </dl>
@@ -1053,7 +1082,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                 {settings?.showUnpaidSalesOrders === true && (
                 <section>
                   <h4 className="font-semibold text-slate-700 mb-2">未结销售单（{viewCustomer.unpaidOrders?.length || 0}）</h4>
-                  {viewCustomer.unpaidOrders?.length ? <div className="overflow-auto border rounded-sm"><table className="w-full text-left"><thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-1.5">日期</th><th className="px-2 py-1.5">单号</th><th className="px-2 py-1.5 text-right">应收</th><th className="px-2 py-1.5 text-right">已收</th><th className="px-2 py-1.5 text-right">待收</th><th className="px-2 py-1.5">备注</th></tr></thead><tbody className="divide-y">{viewCustomer.unpaidOrders.map((order) => <tr key={order.id}><td className="px-2 py-1.5">{order.orderDate ? String(order.orderDate).slice(0, 10) : '—'}</td><td className="px-2 py-1.5 font-mono">{order.orderNo}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivableAmount)}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivedAmount)}</td><td className="px-2 py-1.5 text-right text-red-600">¥{fmtMoney(order.unpaidAmount)}</td><td className="px-2 py-1.5">{order.remark || '—'}</td></tr>)}</tbody></table></div> : <p className="text-slate-400">暂无未结销售单</p>}
+                  {viewCustomer.unpaidOrders?.length ? <div className="overflow-auto border rounded-sm"><table className="w-full text-left"><thead className="bg-slate-50 text-slate-500"><tr><th className="px-2 py-1.5">日期</th><th className="px-2 py-1.5">单号</th><th className="px-2 py-1.5 text-right">应收</th><th className="px-2 py-1.5 text-right">已收</th><th className="px-2 py-1.5 text-right">待收</th><th className="px-2 py-1.5">备注</th></tr></thead><tbody className="divide-y">{viewCustomer.unpaidOrders.map((order) => <tr key={order.id}><td className="px-2 py-1.5">{order.orderDate ? formatBusinessDate(order.orderDate) : '—'}</td><td className="px-2 py-1.5 font-mono">{order.orderNo}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivableAmount)}</td><td className="px-2 py-1.5 text-right">¥{fmtMoney(order.receivedAmount)}</td><td className="px-2 py-1.5 text-right text-red-600">{order.unpaidAmount != null && canSeeUnpaidAmount ? `¥${fmtMoney(order.unpaidAmount)}` : '***'}</td><td className="px-2 py-1.5">{order.remark || '—'}</td></tr>)}</tbody></table></div> : <p className="text-slate-400">暂无未结销售单</p>}
                 </section>
                 )}
               </>}

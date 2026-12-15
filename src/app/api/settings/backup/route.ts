@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -20,6 +21,12 @@ export async function POST(req: NextRequest) {
   try {
   enterTenantSchema(auth.user.tenantSchema);
 
+  /**
+   * v2.1.91：17 张表放进**同一个 RepeatableRead 事务**读取，拿到一致快照。
+   * 旧写法是 17 个独立查询（还并发发出）：导出期间有人开单/收款，就会出现「销售单读到了、它的明细没读到」
+   * 这类悬空外键，备份文件在恢复时直接报错，或者恢复出一份对不上账的数据。
+   * 事务内按顺序逐表读取（同一连接），避免并发查询把连接池与锁队列压满。
+   */
   const [
     systemSettings,
     printTemplates,
@@ -38,25 +45,29 @@ export async function POST(req: NextRequest) {
     paymentAllocations,
     docSequences,
     customerOpeningDebts,
-  ] = await Promise.all([
-    prisma.systemSetting.findMany(),
-    prisma.printTemplate.findMany(),
-    prisma.fundAccount.findMany(),
-    prisma.product.findMany(),
-    prisma.productVariant.findMany(),
-    prisma.customer.findMany(),
-    prisma.customerPrice.findMany(),
-    prisma.supplier.findMany(),
-    prisma.salesOrder.findMany({ include: { items: true } }),
-    prisma.purchaseOrder.findMany({ include: { items: true } }),
-    prisma.purchaseReturn.findMany({ include: { items: true, allocations: true } }),
-    prisma.inventoryLog.findMany(),
-    prisma.stocktakeOrder.findMany({ include: { items: true } }),
-    prisma.fundFlow.findMany(),
-    prisma.paymentAllocation.findMany(),
-    prisma.docSequence.findMany(),
-    prisma.customerOpeningDebt.findMany(),
-  ]);
+  ] = await prisma.$transaction(async (tx) => [
+    await tx.systemSetting.findMany(),
+    await tx.printTemplate.findMany(),
+    await tx.fundAccount.findMany(),
+    await tx.product.findMany(),
+    await tx.productVariant.findMany(),
+    await tx.customer.findMany(),
+    await tx.customerPrice.findMany(),
+    await tx.supplier.findMany(),
+    await tx.salesOrder.findMany({ include: { items: true } }),
+    await tx.purchaseOrder.findMany({ include: { items: true } }),
+    await tx.purchaseReturn.findMany({ include: { items: true, allocations: true } }),
+    await tx.inventoryLog.findMany(),
+    await tx.stocktakeOrder.findMany({ include: { items: true } }),
+    await tx.fundFlow.findMany(),
+    await tx.paymentAllocation.findMany(),
+    await tx.docSequence.findMany(),
+    await tx.customerOpeningDebt.findMany(),
+  ], {
+    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    maxWait: 15_000,
+    timeout: 120_000,
+  });
 
   const backupPayload = {
     meta: {

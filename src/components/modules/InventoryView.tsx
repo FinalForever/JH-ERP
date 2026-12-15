@@ -4,7 +4,8 @@ import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
-import { ProductItem } from '@/lib/types';
+import { CurrentUser, ProductItem } from '@/lib/types';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { PaginationBar } from '@/components/PaginationBar';
 import { MobileScanButton } from '@/components/MobileScanButton';
 
@@ -18,10 +19,14 @@ function formatShanghaiDateTime(value: unknown) {
 }
 
 export function InventoryView({
+  currentUser,
   onUnsavedChangesChange,
 }: {
+  /** v2.1.91：按 inventory.stocktake 决定是否显示「库存盘点调账」与提交表单 */
+  currentUser: CurrentUser;
   onUnsavedChangesChange?: (hasUnsavedChanges: boolean) => void;
 }) {
+  const canStocktake = hasUserPermission(currentUser, 'inventory.stocktake');
   const [tab, setTab] = useState<'logs' | 'alerts' | 'stocktake' | 'stocktake-detail'>('logs');
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [total, setTotal] = useState(0);
@@ -55,7 +60,7 @@ export function InventoryView({
   } | null>(null);
 
   const loadData = useCallback(async () => {
-    if (tab === 'stocktake') {
+    if (tab === 'stocktake' && canStocktake) {
       const params = new URLSearchParams({ page: '1', pageSize: '100' });
       if (productSearch.trim()) params.set('q', productSearch.trim());
       const res = await fetchJson<{ items?: ProductItem[] }>(`/api/products?${params.toString()}`, undefined, '加载商品列表失败');
@@ -90,7 +95,7 @@ export function InventoryView({
     setItems(d.items || []);
     setTotal(d.total || 0);
     setTotalPages(d.totalPages || 1);
-  }, [tab, page, pageSize, productSearch]);
+  }, [tab, page, pageSize, productSearch, canStocktake]);
 
   useEffect(() => {
     loadData();
@@ -143,7 +148,7 @@ export function InventoryView({
         {([
           ['logs', '库存变动流水'],
           ['alerts', '低库存预警'],
-          ['stocktake', '库存盘点调账'],
+          ...(canStocktake ? [['stocktake', '库存盘点调账'] as const] : []),
         ] as const).map(([k, label]) => (
           <button
             key={k}
@@ -182,7 +187,7 @@ export function InventoryView({
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-slate-700">
-            <div>盘点时间：<span className="font-mono">{stocktakeDetail.orderDate.slice(0, 16).replace('T', ' ')}</span></div>
+            <div>盘点时间：<span className="font-mono">{formatShanghaiDateTime(stocktakeDetail.orderDate)}</span></div>
             <div>盘点人：{stocktakeDetail.operatorName || '-'}</div>
             <div>备注：{stocktakeDetail.remark || '无'}</div>
           </div>
@@ -211,7 +216,7 @@ export function InventoryView({
             </table>
           </div>
         </div>
-      ) : tab === 'stocktake' ? (
+      ) : tab === 'stocktake' && canStocktake ? (
         <div className="p-3 sm:p-6 max-w-lg w-full">
           <form onSubmit={submitStocktake} className="space-y-4 text-xs bg-slate-50 p-4 rounded-sm border">
             <h3 className="font-semibold text-sm flex items-center gap-1.5">
@@ -312,7 +317,7 @@ export function InventoryView({
                 <thead className="bg-[#f2f5f9] text-slate-600 border-b">
                   <tr>
                     <th className="py-2 px-3">商品名称</th>
-                    <th className="py-2 px-2">条形码</th>
+                    <th className="py-2 px-2">条码 / 货号</th>
                     <th className="py-2 px-2">规格</th>
                     <th className="py-2 px-2 text-right">当前库存</th>
                     <th className="py-2 px-3 text-right">预警下限</th>
@@ -322,7 +327,7 @@ export function InventoryView({
                   {items.map((r) => (
                     <tr key={String(r.id)} className="hover:bg-red-50/40">
                       <td className="py-2 px-3 font-medium">{String(r.name)}</td>
-                      <td className="py-2 px-2 font-mono text-slate-500">{String(r.sku_code || '-')}</td>
+                      <td className="py-2 px-2 font-mono text-slate-500">{String(r.barcode || r.sku_code || '-')}</td>
                       <td className="py-2 px-2 text-slate-500">{String(r.spec || '-')}</td>
                       <td className="py-2 px-2 text-right font-mono font-bold text-red-600">
                         {String(r.stock_qty)} {String(r.primary_unit)}

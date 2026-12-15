@@ -46,7 +46,7 @@ const PRODUCT_SORT_KEYS: Record<string, string> = { name: 'name', spec: 'spec', 
 
 
 
-function buildDefaultProductColumns(role: Role): TableColumnPref[] {
+function buildDefaultProductColumns(role: Role, canSeePurchasePrice = role === 'ADMIN'): TableColumnPref[] {
   const cols: TableColumnPref[] = [
     { key: 'name', label: '商品名称', visible: true, widthPx: 230, minWidthPx: 140, align: 'left', locked: true },
     { key: 'spec', label: '规格', visible: true, widthPx: 110, minWidthPx: 70, align: 'left' },
@@ -55,7 +55,11 @@ function buildDefaultProductColumns(role: Role): TableColumnPref[] {
     { key: 'category', label: '商品类别', visible: true, widthPx: 100, minWidthPx: 70, align: 'left' },
     { key: 'stockQty', label: '当前库存', visible: true, widthPx: 100, minWidthPx: 80, align: 'right' },
   ];
-  if (role === 'ADMIN') {
+  /**
+   * v2.1.91：进货价的列、筛选与明细展示统一按 `sensitive.purchasePrice` 判定（管理员天然拥有），
+   * 与 `GET /api/products` 的过滤/排序口径一致；不再硬编码为只有管理员能看到。
+   */
+  if (canSeePurchasePrice) {
     cols.push({ key: 'purchasePrice', label: '进货价', visible: true, widthPx: 95, minWidthPx: 75, align: 'right' });
   }
   cols.push(
@@ -74,6 +78,8 @@ function buildDefaultProductColumns(role: Role): TableColumnPref[] {
 export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEditProduct, refreshKey = 0 }: ProductsViewProps) {
   const role = currentUser.role;
   const canExportProducts = currentUser.role === 'ADMIN' || currentUser.permissions?.['products.export'] === true;
+  // 与后端 `GET /api/products` 同一判定：管理员天然可见，其余看 `sensitive.purchasePrice`
+  const canSeePurchasePrice = currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.purchasePrice'] === true;
   const [items, setItems] = useState<ProductItem[]>([]);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
@@ -89,8 +95,8 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const allChecked = isPageFullySelected(currentPageIds, checkedIds);
 
   // 自定义商品列表列显示、顺序与列宽
-  const defaultProductCols = useMemo(() => buildDefaultProductColumns(role), [role]);
-  const [columns, setColumns] = useState<TableColumnPref[]>(() => buildDefaultProductColumns(role));
+  const defaultProductCols = useMemo(() => buildDefaultProductColumns(role, canSeePurchasePrice), [role, canSeePurchasePrice]);
+  const [columns, setColumns] = useState<TableColumnPref[]>(() => buildDefaultProductColumns(role, canSeePurchasePrice));
   const [showColModal, setShowColModal] = useState(false);
 
   useEffect(() => {
@@ -103,8 +109,8 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   }, []);
 
   const visibleColumns = useMemo(
-    () => columns.filter((c) => (c.locked || c.visible) && (role === 'ADMIN' || c.key !== 'purchasePrice')),
-    [columns, role]
+    () => columns.filter((c) => (c.locked || c.visible) && (canSeePurchasePrice || c.key !== 'purchasePrice')),
+    [columns, canSeePurchasePrice]
   );
 
   // Excel 导入弹窗
@@ -138,7 +144,13 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   }
 
   function clearProductSearchDraft() {
-    setSearchDraft(createEmptyProductSearchFilters());
+    // v2.1.91：「清空」旧代码只清草稿，列表仍按旧条件显示、勾选也留着，看起来像没清掉。
+    // 现在同步重置已应用条件、回到第 1 页、丢弃勾选，并立即重查全量列表。
+    const empty = createEmptyProductSearchFilters();
+    setSearchDraft(empty);
+    setAppliedSearch({ ...empty });
+    setCheckedIds([]);
+    setPage(1);
   }
 
   const loadProducts = useCallback(async () => {
@@ -223,10 +235,10 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             <Upload className="w-3.5 h-3.5" /> 导入商品 (.xlsx)
           </button>
           {canExportProducts && <a
-            href={`/api/export/excel?type=products&${buildProductSearchParams(appliedSearch).toString()}`}
+            href={`/api/export/excel?type=products&${buildProductSearchParams(appliedSearch).toString()}${checkedIds.length > 0 ? `&ids=${encodeURIComponent(checkedIds.join(','))}` : ''}`}
             className="flex items-center justify-center gap-1 min-h-11 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600 sm:min-h-0"
           >
-            <Download className="w-3.5 h-3.5" /> 导出 Excel (.xlsx)
+            <Download className="w-3.5 h-3.5" /> 导出 Excel (.xlsx){checkedIds.length > 0 ? `（已勾选 ${checkedIds.length} 个）` : ''}
           </a>}
           <button
             type="button"
@@ -300,7 +312,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
               ['stockMin', '库存下限'], ['stockMax', '库存上限'],
               ['retailMin', '零售价下限'], ['retailMax', '零售价上限'],
               ['wholesaleMin', '批发价下限'], ['wholesaleMax', '批发价上限'],
-              ...(role === 'ADMIN' ? [['purchaseMin', '进货价下限'], ['purchaseMax', '进货价上限']] : []),
+              ...(canSeePurchasePrice ? [['purchaseMin', '进货价下限'], ['purchaseMax', '进货价上限']] : []),
             ] as Array<[keyof ProductSearchFilters, string]>).map(([key, label]) => (
               <label key={key} className="flex items-center gap-2 min-w-0">
                 <span className="w-24 text-right text-slate-600 shrink-0">{label}</span>
@@ -596,7 +608,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             </div>
             <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-slate-100 pt-2 text-xs">
               <div className="min-w-0"><span className="text-slate-400">库存</span><div className={`mt-0.5 font-semibold ${p.stockQty <= p.minStock ? 'text-red-600' : 'text-slate-800'}`}>{p.stockQty} {p.primaryUnit}</div></div>
-              {role === 'ADMIN' && <div className="min-w-0"><span className="text-slate-400">进货价</span><div className="mt-0.5 font-mono text-amber-700">¥{fmtMoney(p.purchasePrice)}</div></div>}
+              {canSeePurchasePrice && <div className="min-w-0"><span className="text-slate-400">进货价</span><div className="mt-0.5 font-mono text-amber-700">¥{fmtMoney(p.purchasePrice)}</div></div>}
               <div className="min-w-0"><span className="text-slate-400">批发价</span><div className="mt-0.5 font-mono font-semibold text-brand-600">¥{fmtMoney(p.wholesalePrice)}</div></div>
               <div className="min-w-0"><span className="text-slate-400">零售价</span><div className="mt-0.5 font-mono text-slate-800">¥{fmtMoney(p.retailPrice)}</div></div>
               {p.brand && <div className="min-w-0"><span className="text-slate-400">品牌</span><div className="mt-0.5 text-slate-700 break-words">{p.brand}</div></div>}
@@ -703,7 +715,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
         title="自定义商品列表列显示与顺序"
         columns={columns}
         onChange={(next) => updateColumns(next, true)}
-        onReset={() => updateColumns(buildDefaultProductColumns(role), true)}
+        onReset={() => updateColumns(buildDefaultProductColumns(role, canSeePurchasePrice), true)}
         onClose={() => setShowColModal(false)}
       />
     </div>

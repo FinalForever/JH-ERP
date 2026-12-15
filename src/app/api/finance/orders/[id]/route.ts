@@ -325,9 +325,30 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         // ③ 往来方：原往来方 + 本次目标往来方，按 id 升序
         await lockAllocationParty(tx, kind, [snapshot.customerId, snapshot.supplierId, targetPartyId]);
         const partyRow = isReceipt
-          ? await tx.customer.findUnique({ where: { id: targetPartyId }, select: { id: true } })
-          : await tx.supplier.findUnique({ where: { id: targetPartyId }, select: { id: true } });
+          ? await tx.customer.findUnique({ where: { id: targetPartyId }, select: { id: true, isActive: true } })
+          : await tx.supplier.findUnique({ where: { id: targetPartyId }, select: { id: true, isActive: true } });
         if (!partyRow) throw new Error('往来单位不存在');
+        // v2.1.91：目标往来方已软删除时拒绝改单——收款/付款写回的欠款、应付会挂在列表里看不到的档案上。
+        if (partyRow.isActive === false) {
+          throw new Error(isReceipt ? '客户已删除，请先恢复客户档案后再修改收款单' : '供应商已删除，请先恢复供应商档案后再修改付款单');
+        }
+        // v2.1.91：原往来方已软删除且本次改单会把它名下的欠款/应付退回（换客户/换供应商或金额变化）时同样拒绝。
+        // 否则改单成为绕过作废闸门（`voidPartyBlockReason`）的入口：把余额写回已删除档案，复活「幽灵余额」。
+        // 判定沿用作废闸门同一口径（|变动| <= 0.005 视为没变），锁已握在手里。
+        const originalPartyId = isReceipt ? snapshot.customerId : snapshot.supplierId;
+        if (originalPartyId && originalPartyId !== targetPartyId) {
+          const originalParty = isReceipt
+            ? await tx.customer.findUnique({ where: { id: originalPartyId }, select: { isActive: true } })
+            : await tx.supplier.findUnique({ where: { id: originalPartyId }, select: { isActive: true } });
+          const oldTotalSettled = round2(
+            Number(snapshot.amount) + Number(snapshot.discountAmount || 0) + Number(snapshot.prepayDeduct || 0),
+          );
+          if (voidPartyBlockReason(isReceipt ? 'customer' : 'supplier', originalParty, oldTotalSettled)) {
+            throw new Error(isReceipt
+              ? '原收款客户已删除，请先恢复客户档案后再改单（本次改单会把金额退回该客户的欠款）'
+              : '原付款供应商已删除，请先恢复供应商档案后再改单（本次改单会把金额退回该供应商的应付）');
+          }
+        }
 
         // ④ 结算账户：旧账户 + 新账户，按 id 升序一次锁齐
         const newAccountIds = new Set(d.accountSplits.map((split) => split.accountId));
@@ -639,8 +660,18 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 
   // 行内修改备注或附件（对标详情页「备注：修改」与「上传附件」）
+  /**
+   * v2.1.91：备注与其他单据备注同属 `sensitive.customerAddress` 门禁的字段（`PUT` 早已这样处理）。
+   * 旧写法对行内修改完全不判权限：无该权限的员工可以把资金单据的备注清空/改写，
+   * 而他在界面上看到的备注本来就是脱敏后的空值——保存一次就把真实备注抹掉了。
+   * 只改附件、没碰备注的请求照常放行（不覆盖原 remark）。
+   */
+  const wantsRemark = typeof body.remark === 'string' || body.remark === null;
+  if (wantsRemark && !hasPermission(auth.user, 'sensitive.customerAddress')) {
+    return NextResponse.json({ error: '没有修改单据备注的权限；如需上传附件请只提交附件' }, { status: 403 });
+  }
   const updateData: Prisma.FundFlowUpdateInput = {};
-  if (typeof body.remark === 'string' || body.remark === null) {
+  if (wantsRemark) {
     updateData.remark = body.remark ? String(body.remark).slice(0, 500) : null;
   }
   if (Array.isArray(body.attachments)) {
@@ -653,17 +684,32 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     return NextResponse.json({ error: '没有可更新的备注或附件' }, { status: 400 });
   }
 
-  const updated = await prisma.$transaction(async (tx) => {
-    await lockFundFlows(tx, [id]);
-    const existing = await tx.fundFlow.findUnique({ where: { id }, select: { status: true } });
-    if (!existing) throw new Error('单据不存在');
-    if (existing.status === OrderStatus.VOIDED) throw new Error('已作废单据不可修改');
-    return tx.fundFlow.update({
-      where: { id },
-      data: updateData,
-      include: flowDetailInclude,
+  /**
+   * v2.1.91：事务补 try/catch —— 旧代码把「单据不存在」「已作废不可修改」直接抛出，
+   * 前端只看到 Next 默认的 500「服务器错误」。现在分别映射 404 / 400，其他异常用 safeErrorMessage 兜底。
+   */
+  let updated: Awaited<ReturnType<typeof prisma.fundFlow.update>>;
+  try {
+    updated = await prisma.$transaction(async (tx) => {
+      await lockFundFlows(tx, [id]);
+      const existing = await tx.fundFlow.findUnique({ where: { id }, select: { status: true } });
+      if (!existing) throw new Error('FINANCE_ORDER_NOT_FOUND');
+      if (existing.status === OrderStatus.VOIDED) throw new Error('FINANCE_ORDER_VOIDED');
+      return tx.fundFlow.update({
+        where: { id },
+        data: updateData,
+        include: flowDetailInclude,
+      });
     });
-  });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'FINANCE_ORDER_NOT_FOUND') {
+      return NextResponse.json({ error: '单据不存在' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'FINANCE_ORDER_VOIDED') {
+      return NextResponse.json({ error: '已作废单据不可修改' }, { status: 400 });
+    }
+    return NextResponse.json({ error: safeErrorMessage(err, '更新单据失败') }, { status: 400 });
+  }
 
   return NextResponse.json(serializeForRole({ order: updated }, auth.user.role, auth.user.permissions));
 }

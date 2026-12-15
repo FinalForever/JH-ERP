@@ -72,3 +72,25 @@ export function voidPartyBlockReason(
     ? '客户已删除，请先恢复客户档案后再作废相关单据'
     : '供应商已删除，请先恢复供应商档案后再作废相关单据';
 }
+
+/**
+ * 改单时对「当前往来方已软删除」的闸门 —— v2.1.91
+ *
+ * 修的是什么：`PUT /api/sales/[id]` / `PUT /api/purchases/[id]` 在往来方**未切换**时不拦历史单据（这是对的口径），
+ * 但改单会先回滚原单欠款/应付、再按新明细重新挂账。客户/供应商被软删除后，这一步把余额写回一份
+ * 列表与对账都看不到的档案：欠款/应付凭空出现，恢复档案前谁也不看。于是「作废」被闸门拦住，
+ * 「改金额 / 草稿单转正挂账」却成了绕过去的入口。
+ *
+ * 口径与 `voidPartyBlockReason` 一致：**只有本次改单真的会改动该往来方余额时**才拦（|净变动| > 0.005），
+ * 已结清全现结的单据照常改数量/备注。调用方必须已在事务内锁住往来方并重读 `isActive`。
+ */
+export function editPartyBalanceBlockReason(
+  kind: 'customer' | 'supplier',
+  party: { isActive: boolean } | null | undefined,
+  balanceDelta: number,
+): string | null {
+  if (!party || party.isActive) return null;
+  if (Math.abs(Number(balanceDelta) || 0) <= 0.005) return null;
+  // 客户与供应商同一套文案（提示语按「往来方」统称，前端原样弹）
+  return '往来方已删除，请先恢复档案后再修改单据金额或转正挂账';
+}

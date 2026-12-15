@@ -1,4 +1,5 @@
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { netSalesSummary, resolveSalesListSummaryMode, salesSummaryWhere, type SalesAmountSummary } from '@/lib/order-list-summary';
 import { formatBusinessDate } from '@/lib/business-date';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptResultDeep } from '@/lib/crypto-field';
@@ -360,7 +361,7 @@ export async function GET(req: NextRequest) {
     ? [{ orderDate: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }]
     : [{ [sortBy]: sortDirection } as Prisma.SalesOrderOrderByWithRelationInput, { createdAt: 'desc' }, { id: 'asc' }];
   const orderInclude = {
-    items: { orderBy: { lineNo: 'asc' as const }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, primaryUnit: true, multiUnits: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } } } } } },
+    items: { orderBy: { lineNo: 'asc' as const }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, primaryUnit: true, multiUnits: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, barcode: true, skuCode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } } } } } },
     customer: { select: { name: true } },
     account: { select: { id: true, name: true } },
   };
@@ -400,31 +401,40 @@ export async function GET(req: NextRequest) {
   let rows: SalesRowWithInclude[];
   let total: number;
   let summary: AmountSummary;
+  /**
+   * v2.1.91：表尾金额的口径与列表筛选解耦（见 `src/lib/order-list-summary.ts`）——
+   * 只算已完成单据；混合视图排除报价单、退货单按负数抵扣；单类型视图按该类型汇总。
+   */
+  const summaryMode = resolveSalesListSummaryMode(orderType);
+  const sumWhere = (where: Prisma.SalesOrderWhereInput, mode = summaryMode) => prisma.salesOrder.aggregate({
+    where: salesSummaryWhere(where, mode),
+    _sum: { receivableAmount: true, receivedAmount: true, unpaidAmount: true, grossProfit: true },
+  });
+  const summaryOf = (agg: { _sum: { receivableAmount?: unknown; receivedAmount?: unknown; unpaidAmount?: unknown; grossProfit?: unknown } }): SalesAmountSummary => ({
+    receivableAmount: Number(agg._sum.receivableAmount ?? 0),
+    receivedAmount: Number(agg._sum.receivedAmount ?? 0),
+    unpaidAmount: Number(agg._sum.unpaidAmount ?? 0),
+    grossProfit: Number(agg._sum.grossProfit ?? 0),
+  });
   if (scopedWhere) {
     // 常规路径（含命中集合 ≤ ORDER_INDEX_INLINE_MAX_IDS：总数/分页/排序交给数据库，排序语义与无筛选时完全一致）
-    const [pageRows, count, agg] = await Promise.all([
+    const [pageRows, count, aggForward, aggReturn] = await Promise.all([
       pageIdsPromise
         ? pageIdsPromise.then((ids) => loadPage(ids) as Promise<SalesRowWithInclude[]>)
         : loadSalesPage(scopedWhere),
       prisma.salesOrder.count({ where: scopedWhere }),
-      prisma.salesOrder.aggregate({
-        where: scopedWhere,
-        _sum: {
-          receivableAmount: true,
-          receivedAmount: true,
-          unpaidAmount: true,
-          grossProfit: true,
-        },
-      }),
+      sumWhere(scopedWhere),
+      summaryMode === 'mixed'
+        ? sumWhere(scopedWhere, 'return')
+        : Promise.resolve(null),
     ]);
     rows = pageRows;
     total = count;
-    summary = {
-      receivableAmount: agg._sum.receivableAmount ?? 0,
-      receivedAmount: agg._sum.receivedAmount ?? 0,
-      unpaidAmount: agg._sum.unpaidAmount ?? 0,
-      grossProfit: agg._sum.grossProfit ?? 0,
-    };
+    summary = netSalesSummary(
+      summaryOf(aggForward),
+      aggReturn ? summaryOf(aggReturn) : { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0, grossProfit: 0 },
+      summaryMode,
+    );
   } else {
     // 大命中集合（十万级全命中）：排序/分页在内存索引上完成，汇总由一次参数化 SUM 完成
     //（求和仍由 PostgreSQL 计算，与 aggregate 语义一致）；明文条件多于状态时先在 SQL 里求一次 id 交集。
@@ -455,7 +465,7 @@ export async function GET(req: NextRequest) {
     }
     rows = (await loadPage(ordered.slice(skip, skip + take))) as SalesRowWithInclude[];
     total = ids.length;
-    summary = await sumSalesOrderAmounts(searchSchema, ids);
+    summary = await sumSalesOrderAmounts(searchSchema, ids, summaryMode);
   }
 
   const items = rows;
@@ -465,9 +475,21 @@ export async function GET(req: NextRequest) {
     items: (o.items || []).map((it) => ({
       ...it,
       productName: it.product?.name || it.productName,
-      barcode: it.product?.barcode ?? it.barcode,
-      skuCode: it.product?.skuCode ?? it.skuCode,
-      spec: it.variantId ? it.spec : (it.product?.spec ?? it.spec),
+      /**
+       * v2.1.91：多规格明细优先取**该规格**的条码/货号/规格名。
+       * 旧代码一律用主商品字段：子规格的条码与货号被主商品的覆盖（打印、扫码、对账都对不上），
+       * 且 `product` 里带出的 `barcode` 也是主商品的，前端分辨不出是哪一件。
+       */
+      ...(() => {
+        const variant = it.variantId ? it.product?.variants.find((v) => v.id === it.variantId) : undefined;
+        const barcode = variant?.barcode ?? it.product?.barcode ?? it.barcode;
+        return {
+          barcode,
+          skuCode: variant?.skuCode ?? (it.variantId ? it.skuCode : it.product?.skuCode ?? it.skuCode),
+          spec: variant?.specName ?? (it.variantId ? it.spec : it.product?.spec ?? it.spec),
+          product: it.product ? { ...it.product, barcode, skuCode: variant?.skuCode ?? it.product.skuCode } : null,
+        };
+      })(),
     })),
   }));
 
@@ -876,14 +898,23 @@ export async function POST(req: NextRequest) {
         tx
       );
 
-      return order;
+      // v2.1.91：保存后马上打印的「累计欠款」要拿**本单入库后**的实时欠款（上面刚 increment 过）；
+      // 旧接口只回 order.items，前端只能用表单里重置前的客户对象，改单/退货/预收款时打印欠款全错。
+      // 同时带上结算账户名给打印模板的 `account_name`。
+      const freshCustomer = await tx.customer.findUnique({
+        where: { id: customer.id },
+        select: { id: true, name: true, debtBalance: true },
+      });
+      const freshAccount = accountId
+        ? await tx.fundAccount.findUnique({ where: { id: accountId }, select: { id: true, name: true } })
+        : null;
+      return { ...order, customer: freshCustomer, account: freshAccount };
     });
 
     void dispatchTenantNotification(auth.user.tenantSchema, 'sales_created', {
       docNo: created.orderNo, amount: created.receivableAmount, operator: auth.user.name,
     });
-    return NextResponse.json(serializeForRole({ order: created }, auth.user.role, auth.user.permissions), { status: 201 });
-  } catch (err) {
+    return NextResponse.json(serializeForRole({ order: created }, auth.user.role, auth.user.permissions), { status: 201 });  } catch (err) {
     const message = safeErrorMessage(err, '保存销售单失败');
     return NextResponse.json({ error: message }, { status: 400 });
   }

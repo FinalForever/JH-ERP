@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
 import { hashPassword } from '@/lib/password-hash';
 import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prisma';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
@@ -21,7 +22,7 @@ export async function GET(
   const { id } = await context.params;
   const tenant = await publicPrisma.tenant.findUnique({ where: { id } });
   if (!tenant) {
-    return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+    return noStoreJson({ error: '主账号不存在' }, { status: 404 });
   }
 
   const tp = getPrismaForSchema(tenant.schemaName);
@@ -42,7 +43,7 @@ export async function GET(
     },
   });
 
-  return NextResponse.json({
+  return noStoreJson({
     tenant: {
       id: tenant.id,
       accountCode: tenant.accountCode,
@@ -76,7 +77,7 @@ export async function PATCH(
   const { id } = await context.params;
   const tenant = await publicPrisma.tenant.findUnique({ where: { id } });
   if (!tenant) {
-    return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+    return noStoreJson({ error: '主账号不存在' }, { status: 404 });
   }
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
@@ -86,7 +87,7 @@ export async function PATCH(
   const userId = String(body.userId || '');
 
   if (!userId) {
-    return NextResponse.json({ error: '缺少目标用户 ID' }, { status: 400 });
+    return noStoreJson({ error: '缺少目标用户 ID' }, { status: 400 });
   }
 
   const tp = getPrismaForSchema(tenant.schemaName);
@@ -95,7 +96,7 @@ export async function PATCH(
     select: { id: true, username: true, name: true, role: true, isActive: true },
   });
   if (!targetUser) {
-    return NextResponse.json({ error: '目标用户不存在' }, { status: 404 });
+    return noStoreJson({ error: '目标用户不存在' }, { status: 404 });
   }
 
   const ip = getClientIp(req);
@@ -104,7 +105,7 @@ export async function PATCH(
   if (action === 'reset_password') {
     const newPassword = String(body.newPassword || '');
     if (!isValidAccountPassword(newPassword)) {
-      return NextResponse.json({ error: USER_PASSWORD_POLICY_ERROR }, { status: 400 });
+      return noStoreJson({ error: USER_PASSWORD_POLICY_ERROR }, { status: 400 });
     }
     const passwordHash = await hashPassword(newPassword);
     await tp.$transaction(async (tx) => {
@@ -135,7 +136,7 @@ export async function PATCH(
       summary: `超级管理员强制重置主账号 ${tenant.accountCode} 下用户 ${targetUser.username}（${targetUser.name}）的登录密码`,
     });
 
-    return NextResponse.json({ ok: true, message: `已强制修改 ${targetUser.username} 的密码并解除登录锁定` });
+    return noStoreJson({ ok: true, message: `已强制修改 ${targetUser.username} 的密码并解除登录锁定` });
   }
 
   // 2. 强制关闭/解绑 2FA 双重验证（找回丢失验证器的账号）
@@ -161,7 +162,7 @@ export async function PATCH(
       summary: `超级管理员强制解绑主账号 ${tenant.accountCode} 下用户 ${targetUser.username} 的 2FA 双重验证`,
     });
 
-    return NextResponse.json({ ok: true, message: `已强制解绑 ${targetUser.username} 的 2FA 双重验证` });
+    return noStoreJson({ ok: true, message: `已强制解绑 ${targetUser.username} 的 2FA 双重验证` });
   }
 
   // 3. 解除登录锁定
@@ -182,7 +183,7 @@ export async function PATCH(
       summary: `超级管理员解除主账号 ${tenant.accountCode} 下用户 ${targetUser.username} 的登录锁定`,
     });
 
-    return NextResponse.json({ ok: true, message: `已解除 ${targetUser.username} 的登录锁定状态` });
+    return noStoreJson({ ok: true, message: `已解除 ${targetUser.username} 的登录锁定状态` });
   }
 
   // 4. 启用 / 停用子账号
@@ -208,8 +209,8 @@ export async function PATCH(
       summary: `超级管理员${body.isActive ? '启用' : '停用'}主账号 ${tenant.accountCode} 下用户 ${targetUser.username}`,
     });
 
-    return NextResponse.json({ ok: true, message: `已${body.isActive ? '启用' : '停用'}账号 ${targetUser.username}` });
+    return noStoreJson({ ok: true, message: `已${body.isActive ? '启用' : '停用'}账号 ${targetUser.username}` });
   }
 
-  return NextResponse.json({ error: '无效的操作类型' }, { status: 400 });
+  return noStoreJson({ error: '无效的操作类型' }, { status: 400 });
 }

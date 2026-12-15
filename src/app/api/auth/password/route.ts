@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { hashPassword, verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
-import { clearSessionCookie, getClientIp, requireAuth, verifyTotpCode } from '@/lib/auth';
+import { clearElevatedCookie, clearSessionCookie, clearSystemInitCookie, getClientIp, requireAuth, verifyTotpCode } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
@@ -76,5 +76,8 @@ export async function POST(req: NextRequest) {
 
   const response = NextResponse.json({ ok: true, requireRelogin: true, message: '密码已修改，请使用新密码重新登录' }, { headers: { 'Cache-Control': 'no-store' } });
   await clearSessionCookie(response);
+  // v2.1.91：改密后会话全部失效，提权态与系统初始化授权也必须一起清（否则旧提权 Cookie 仍可改账号安全设置）
+  await clearElevatedCookie(response);
+  await clearSystemInitCookie(response);
   return response;
 }

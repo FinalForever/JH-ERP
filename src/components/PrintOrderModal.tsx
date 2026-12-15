@@ -45,6 +45,9 @@ import { PaperPrinterMappings, resolvePrinterForTemplate } from '@/lib/printer-r
 import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
 import { buildNativePrintLayout } from '@/lib/print-native-layout';
 import { type DesktopPrintEngine, type NativePrintBridge, inlineNativeLayoutImages } from '@/lib/print-native-bridge';
+import { resolvePrintDebt } from '@/lib/print-debt';
+import { formatBusinessDate } from '@/lib/business-date';
+import { resolveLineTaxCode } from '@/lib/line-tax-code';
 
 interface DesktopBridge {
   isDesktop?: boolean;
@@ -276,8 +279,8 @@ export function PrintOrderModal({
 
   const renderContext = useMemo<PrintRenderContext | null>(() => {
     if (!order) return null;
-    const prevDebt = Math.max(0, (customerDebt ?? order.unpaidAmount) - order.unpaidAmount);
-    const totalDebt = customerDebt ?? order.unpaidAmount;
+    // v2.1.91：此前欠款/累计欠款/抹零/结算账户统一走 `resolvePrintDebt`（与移动端同一口径）
+    const debt = resolvePrintDebt(order, customerDebt);
     const discountAmt = Math.max(0, order.goodsAmount - order.discountedAmount);
 
     return {
@@ -296,20 +299,20 @@ export function PrintOrderModal({
         receiver_name: order.receiverName || '',
         customer_remark: '',
         order_no: order.orderNo,
-        order_date: order.orderDate.slice(0, 10),
+        order_date: formatBusinessDate(order.orderDate),
         salesperson_name: order.salespersonName || '',
         creator_name: order.creatorName || '',
         discount_percent: `${order.discountPercent}%`,
         discount_amount: fmtMoney(discountAmt),
         discounted_amount: fmtMoney(order.discountedAmount),
         freight_amount: fmtMoney(order.freightAmount),
-        rounding_amount: '0.00',
+        rounding_amount: fmtMoney(debt.roundingAmount),
         receivable_amount: fmtMoney(order.receivableAmount),
-        account_name: '',
+        account_name: debt.accountName,
         received_amount: fmtMoney(order.receivedAmount),
         unpaid_amount: fmtMoney(order.unpaidAmount),
-        previous_debt: fmtMoney(prevDebt),
-        total_debt: fmtMoney(totalDebt),
+        previous_debt: fmtMoney(debt.prevDebt),
+        total_debt: fmtMoney(debt.totalDebt),
         amount_upper: toChineseMoney(order.receivableAmount),
         order_remark: order.remark || '',
       },
@@ -324,8 +327,9 @@ export function PrintOrderModal({
         supplierName: it.product?.supplierName || '',
         weight: it.product?.weight || '',
         origin: it.product?.origin || '',
-        taxCode: it.product?.taxCode || '',
-        imageUrl: it.product?.images?.[0] || '',
+        // v2.1.91：多规格单据的税收编码与图片要优先取**该规格**的（旧代码一律用主商品级字段）
+        taxCode: resolveLineTaxCode(it) || it.product?.taxCode || '',
+        imageUrl: (it.variantId ? it.product?.variants?.find((v) => v.id === it.variantId)?.image : null) || it.product?.images?.[0] || '',
         customAttrs: it.product?.customAttrs || {},
         unit: it.unit,
         qty: it.qty,

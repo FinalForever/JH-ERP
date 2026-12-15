@@ -176,17 +176,20 @@ export async function POST(req: NextRequest) {
     // 统一锁序（v2.1.82）：本路由不做按单核销，只有「往来方 → 资金账户」两级，
     // 仍严格落全库顺序（见 src/lib/row-locks.ts）：往来方先、账户后。
     if (d.flowType === 'CUSTOMER_RECEIPT' && d.customerId) {
-      const rows = await tx.$queryRaw<Array<{ id: string; debt_balance: number }>>`
-        SELECT id, debt_balance::float8 AS debt_balance FROM customers WHERE id = ${d.customerId} FOR UPDATE
+      const rows = await tx.$queryRaw<Array<{ id: string; debt_balance: number; is_active: boolean }>>`
+        SELECT id, is_active, debt_balance::float8 AS debt_balance FROM customers WHERE id = ${d.customerId} FOR UPDATE
       `;
       if (rows.length === 0) throw new Error('客户不存在');
+      // v2.1.91：软删除客户不再接受收款——写回的欠款挂在看不到的档案上，恢复后凭空多出一笔。
+      if (rows[0].is_active === false) throw new Error('客户已删除，请先恢复客户档案后再收款');
       assertSettlementWithinBalance('RECEIPT', amount, rows[0].debt_balance);
     }
     if (d.flowType === 'SUPPLIER_PAYMENT' && d.supplierId) {
-      const rows = await tx.$queryRaw<Array<{ id: string; payable_balance: number }>>`
-        SELECT id, payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${d.supplierId} FOR UPDATE
+      const rows = await tx.$queryRaw<Array<{ id: string; payable_balance: number; is_active: boolean }>>`
+        SELECT id, is_active, payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${d.supplierId} FOR UPDATE
       `;
       if (rows.length === 0) throw new Error('供应商不存在');
+      if (rows[0].is_active === false) throw new Error('供应商已删除，请先恢复供应商档案后再付款');
       assertSettlementWithinBalance('PAYMENT', amount, rows[0].payable_balance);
     }
 

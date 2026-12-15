@@ -1,3 +1,5 @@
+import { assertBarcodesAvailable } from './barcode-guard';
+import { normalizeBarcode } from './barcode-normalize';
 import { Prisma } from '@/generated/prisma/client';
 import { toPinyinInitials } from './pinyin';
 import { productIdentityKey } from './product-identity';
@@ -89,6 +91,24 @@ export async function resolveSalesOrderProductIds(
   const resolvedByIdentity = new Map<string, AutoCreatedProduct>();
   const productIds: string[] = [];
   const autoProducts: Array<AutoCreatedProduct | null> = [];
+  /**
+   * v2.1.91：自动建档前先把本单内会被写入的条码归一化，并校验：
+   *   · 同一张单里两行自动建档用同一个条码 → 直接报错（旧代码会建出两个同条码商品，扫码从此分不清）；
+   *   · 条码已被其他在用商品/辅单位/规格占用 → 报错（在已持有的商品身份咨询锁内查，避免并发建档写重）。
+   */
+  const newBarcodes: string[] = [];
+  const barcodeOwners = new Map<string, number>();
+  for (let idx = 0; idx < items.length; idx++) {
+    const row = items[idx];
+    if (row.productId) continue;
+    const code = row.barcode ? normalizeBarcode(row.barcode) : '';
+    if (!code) continue;
+    const previous = barcodeOwners.get(code);
+    if (previous !== undefined) throw new Error(`第 ${idx + 1} 行条码与第 ${previous} 行重复，不能为两个新商品使用同一条码`);
+    barcodeOwners.set(code, idx + 1);
+    newBarcodes.push(code);
+  }
+  if (newBarcodes.length > 0) await assertBarcodesAvailable(tx, newBarcodes);
 
   for (let idx = 0; idx < items.length; idx++) {
     const row = items[idx];
@@ -152,7 +172,7 @@ export async function resolveSalesOrderProductIds(
         pinyin: toPinyinInitials(row.productName),
         spec: row.spec || null,
         skuCode: row.skuCode || null,
-        barcode: row.barcode || null,
+        barcode: row.barcode ? normalizeBarcode(row.barcode) || null : null,
         primaryUnit: row.unit || '件',
         wholesalePrice: Number(row.unitPrice) || 0,
         retailPrice: Number(row.unitPrice) || 0,

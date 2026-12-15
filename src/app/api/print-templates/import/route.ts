@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
-import { getClientIp, requireAdmin } from '@/lib/auth';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError } from '@/lib/print-template';
 import { readJsonBody } from '@/lib/request-json';
@@ -32,8 +33,11 @@ const singleTemplateSchema = z.object({
  * 导入打印模板（支持单模板 JSON 或多模板合集 JSON，严格校验结构并自动避免同名冲突）
  */
 export async function POST(req: NextRequest) {
-  const auth = await requireAdmin();
+  // v2.1.91：导入打印模板同样需要 settings.print.manage
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'settings.print.manage');
+  if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
   const jsonBody = await readJsonBody(req, { allowArray: true });
@@ -78,6 +82,15 @@ export async function POST(req: NextRequest) {
   }
 
   const createdList = await prisma.$transaction(async (tx) => {
+    // v2.1.91：同一 docType 的「默认模板」并发写入统一用事务级咨询锁串行化，
+    // 锁名与 `POST /api/print-templates`、`PATCH /api/print-templates/[id]` 完全一致。
+    // 旧代码在导入事务里不加锁：两个导入请求（或导入与新建）交错时各自都看到「还没有默认模板」，
+    // 于是给同一 docType 各建一条 `isDefault: true`，打印时取哪条看排序。
+    // 按 docType 去重升序取锁，与全库「先咨询锁、再行锁」与固定取锁顺序的规矩一致。
+    for (const docType of Array.from(new Set(validated.map((item) => item.docType))).sort()) {
+      const defaultLockKey = `jh-erp:print-template-default:${docType}`;
+      await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${defaultLockKey})) IS NULL AS locked`;
+    }
     const existing = await tx.printTemplate.findMany({
       select: { name: true, docType: true, isDefault: true },
     });

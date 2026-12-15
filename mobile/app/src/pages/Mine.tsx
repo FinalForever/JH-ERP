@@ -183,7 +183,7 @@ export function MessagesPage() {
   }
   for (const debtor of data?.topDebtors || []) {
     const over = Number(debtor.creditLimit) > 0 && Number(debtor.debtBalance) > Number(debtor.creditLimit);
-    reminders.push({ key: `c${debtor.id}`, title: over ? '超出信用额度' : '客户欠款', text: `「${debtor.name}」欠款 ${hideAmounts ? '****' : `¥${Number(debtor.debtBalance).toFixed(2)}`}${over ? `，已超额度 ¥${Number(debtor.creditLimit).toFixed(2)}` : ''}`, path: `/customers/${debtor.id}`, tone: over ? 'red' : 'orange' });
+    reminders.push({ key: `c${debtor.id}`, title: over ? '超出信用额度' : '客户欠款', text: `「${debtor.name}」欠款 ${hideAmounts ? '****' : `¥${Number(debtor.debtBalance).toFixed(2)}`}${over ? `，已超额度 ${hideAmounts ? '****' : `¥${Number(debtor.creditLimit).toFixed(2)}`}` : ''}`, path: `/customers/${debtor.id}`, tone: over ? 'red' : 'orange' });
   }
   return (
     <Page title="消息中心" backFallback="/">

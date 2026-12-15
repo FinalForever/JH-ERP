@@ -2,14 +2,16 @@
 
 import { useEffect, useState } from 'react';
 import { FilePlus2, AlertTriangle, TrendingUp, Users, ArrowRight, RefreshCw } from 'lucide-react';
-import { Role, fmtMoney } from '@/lib/types';
+import { CurrentUser, fmtMoney } from '@/lib/types';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
 
 interface DashboardData {
   today: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
   month: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
-  totalReceivableDebt: number;
-  debtorCount: number;
+  /** v2.1.91：无 `sensitive.customerDebt` 时接口不带这两个字段 */
+  totalReceivableDebt?: number;
+  debtorCount?: number;
   topDebtors: Array<{ id: string; name: string; phone: string | null; debtBalance: number; creditLimit: number }>;
   lowStockProducts: Array<{ id: string; name: string; barcode?: string | null; stock_qty: number; min_stock: number; primary_unit: string }>;
   recentOrders: Array<{
@@ -25,11 +27,13 @@ interface DashboardData {
 }
 
 interface DashboardViewProps {
-  role: Role;
+  /** v2.1.91：毛利卡片按 sensitive.grossProfit（旧代码只看 role === 'ADMIN'） */
+  currentUser: CurrentUser;
   onNavigate: (tabKey: string) => void;
 }
 
-export function DashboardView({ role, onNavigate }: DashboardViewProps) {
+export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
+  const canSeeProfit = hasUserPermission(currentUser, 'sensitive.grossProfit');
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -139,22 +143,26 @@ export function DashboardView({ role, onNavigate }: DashboardViewProps) {
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-lg border border-slate-200">
-          <div className="text-xs text-slate-500">客户累计欠款总额</div>
-          <div className="text-2xl font-bold text-red-600 font-mono mt-1.5">¥{fmtMoney(data.totalReceivableDebt)}</div>
-          <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
-            <span>欠款客户数：{data.debtorCount} 家</span>
-            <button type="button" onClick={() => onNavigate('customers')} className="text-brand-600 hover:underline">
-              去催收对账 →
-            </button>
+        {/* v2.1.91：无 `sensitive.customerDebt` 权限时接口不下发 `totalReceivableDebt`，
+            旧代码照样渲染一张「￥0.00 / 欠款客户数： 家」的假卡片，看起来像客户都不欠钱。 */}
+        {data.totalReceivableDebt !== undefined && data.totalReceivableDebt !== null ? (
+          <div className="bg-white p-4 rounded-lg border border-slate-200">
+            <div className="text-xs text-slate-500">客户累计欠款总额</div>
+            <div className="text-2xl font-bold text-red-600 font-mono mt-1.5">¥{fmtMoney(data.totalReceivableDebt)}</div>
+            <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
+              <span>欠款客户数：{data.debtorCount ?? 0} 家</span>
+              <button type="button" onClick={() => onNavigate('customers')} className="text-brand-600 hover:underline">
+                去催收对账 →
+              </button>
+            </div>
           </div>
-        </div>
+        ) : null}
 
         <div className="bg-white p-4 rounded-lg border border-slate-200">
           <div className="text-xs text-slate-500">
-            {role === 'ADMIN' ? '本月估算毛利（仅老板可见）' : '低库存预警商品'}
+            {canSeeProfit ? '本月估算毛利（需毛利查看权限）' : '低库存预警商品'}
           </div>
-          {role === 'ADMIN' ? (
+          {canSeeProfit ? (
             <>
               <div className="text-2xl font-bold text-emerald-600 font-mono mt-1.5">
                 ¥{fmtMoney(data.month.grossProfit ?? 0)}

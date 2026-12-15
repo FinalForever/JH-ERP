@@ -8,7 +8,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { multiSpecParentKey, productIdentityKey, productIdentityKeys } from '@/lib/product-identity';
 import { normalizeBarcode } from '@/lib/barcode-normalize';
 import { assertBarcodeValuesReadable, BarcodeDataIntegrityError } from '@/lib/barcode-guard';
@@ -617,8 +617,10 @@ export async function POST(req: NextRequest) {
             ...(hasValue(row, 'spec') ? { spec } : {}),
             ...(hasValue(row, 'unit') ? { primaryUnit } : {}),
             ...(hasValue(row, 'subUnit') || hasValue(row, 'unitRate') || hasValue(row, 'subUnit2') || hasValue(row, 'unitRate2') ? { multiUnits: preservedMultiUnits.length ? (preservedMultiUnits as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
-            ...(hasValue(row, 'defaultSalesUnit') ? { defaultSalesUnit: defaultSalesUnit ?? primaryUnit } : {}),
-            ...(hasValue(row, 'defaultPurchaseUnit') ? { defaultPurchaseUnit: defaultPurchaseUnit ?? primaryUnit } : {}),
+            // v2.1.91：默认单位为空就存 null（与全库「主单位不重复记录」的约定一致），不再回填主单位——
+            // 否则导出再导入会把每件商品都写成「默认单位 = 主单位」，改主单位后默认单位变成过期值。
+            ...(hasValue(row, 'defaultSalesUnit') ? { defaultSalesUnit } : {}),
+            ...(hasValue(row, 'defaultPurchaseUnit') ? { defaultPurchaseUnit } : {}),
             ...(minStock !== null ? { minStock, stockAlertEnabled: true } : {}),
             ...(hasValue(row, 'wholesalePrice') ? { wholesalePrice } : {}),
             ...(hasValue(row, 'retailPrice') ? { retailPrice } : {}),
@@ -629,7 +631,8 @@ export async function POST(req: NextRequest) {
             ...(hasValue(row, 'brand') ? { brand } : {}),
             ...(hasValue(row, 'weight') ? { weight } : {}),
             ...(hasValue(row, 'origin') ? { origin } : {}),
-            ...(hasValue(row, 'remark') ? { remark } : {}),
+            // v2.1.91：商品备注属 `sensitive.customerAddress` 门禁字段，无权限的员工导入时不得覆盖既有隐藏备注
+            ...(hasValue(row, 'remark') && hasPermission(auth.user, 'sensitive.customerAddress') ? { remark } : {}),
           };
           if (isAdmin) {
             if (hasValue(row, 'purchasePrice')) upd.purchasePrice = purchasePrice;

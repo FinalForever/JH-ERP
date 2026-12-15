@@ -1,10 +1,11 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const Store = require('electron-store');
 const { normalizePrinterMappings, validatePrinterMappings } = require('./printer-profiles');
 const { isSetupFileUrl, isTrustedSender: isTrustedWebContentsSender } = require('./trusted-sender');
 const { loadUrlWithSetupFallback } = require('./navigation');
+const { PRINT_SANDBOX_PARTITION, PRINT_SANDBOX_CSP, hardenPrintHtml, isAllowedPrintSandboxRequest } = require('./print-sandbox');
 const { PRINT_CHROMIUM_SWITCHES, DEFAULT_PRINT_OPTIONS, normalizePrintOptions, validatePrintOptions, buildWebContentsPrintOptions, PRINT_BUNDLED_FONT_STACK, PRINT_STROKE_CSS, WAIT_FONTS_SCRIPT, bundledFontFaceCss } = require('./print-options');
 const { validateNativeLayout, buildNativeJob, runNativePrint } = require('./native-print');
 const childProcess = require('child_process');
@@ -32,6 +33,7 @@ const store = new Store({
 
 let mainWindow = null;
 let trustedOrigin = null;
+let printSandboxConfigured = false;
 let navigationGeneration = 0;
 const SERVER_NAVIGATION_TIMEOUT_MS = 15_000;
 const setupFilePath = path.join(__dirname, 'setup.html');
@@ -222,10 +224,22 @@ function loadServerPage(url) {
   );
 }
 function boundedNumber(v, fallback, min, max) { const n = Number(v ?? fallback); if (!Number.isFinite(n) || n < min || n > max) throw new Error('打印尺寸或份数超出允许范围'); return n; }
-function safeHtml(html) {
-  if (typeof html !== 'string' || html.length > 32 * 1024 * 1024) throw new Error('HTML 内容无效或过大');
-  if (/<\s*(script|style|iframe|object|embed|base|form)\b|\bon[a-z]+\s*=|\sstyle\s*=|javascript\s*:/i.test(html)) throw new Error('拒绝包含可执行内容或 inline styles 的打印数据');
-  return html;
+/**
+ * v2.1.91：离屏打印/导出窗口的沙箱（HTML 闸门、CSP、独立 partition + 请求拦截）。
+ * 规则与判定都在 `desktop/print-sandbox.js`，这里只把它接到 Electron 上；单测直接测那份纯函数。
+ */
+function ensurePrintSandboxSession() {
+  const sandboxSession = session.fromPartition(PRINT_SANDBOX_PARTITION);
+  if (printSandboxConfigured) return sandboxSession;
+  printSandboxConfigured = true;
+  // 只放行本次写入临时目录的打印 HTML，其余请求（任意本地文件、http(s) 外联）一律取消
+  sandboxSession.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: !isAllowedPrintSandboxRequest(details.url) });
+  });
+  // 离屏窗口不需要任何权限（摄像头/定位/剪贴板/通知…），也不允许下载外联
+  sandboxSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  sandboxSession.on('will-download', (event) => event.preventDefault());
+  return sandboxSession;
 }
 const safeCssProperties = new Set('align-content align-items align-self background-color background-image background-position background-repeat background-size border border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-left border-left-color border-left-style border-left-width border-radius border-right border-right-color border-right-style border-right-width border-style border-top border-top-color border-top-left-radius border-top-right-radius border-top-style border-top-width border-width box-shadow box-sizing bottom color cursor display flex flex-basis flex-direction flex-grow flex-shrink flex-wrap font-family font-size font-style font-variant font-weight gap height justify-content left letter-spacing line-height margin margin-bottom margin-left margin-right margin-top max-height max-width min-height min-width object-fit object-position opacity overflow overflow-wrap overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top pointer-events position right row-gap table-layout text-align text-decoration text-decoration-line text-overflow text-transform top transform transform-origin vertical-align white-space width word-break z-index'.split(/\s+/));
 function safeCss(css) {
@@ -410,8 +424,12 @@ function createWindow() {
   });
   mainWindow.webContents.on('will-navigate', (event, target) => {
     let allowed = false;
-    try { const u = new URL(target); allowed = (u.protocol === 'file:' && path.resolve(decodeURIComponent(u.pathname)) === path.resolve(path.join(__dirname, 'setup.html')))
-      || (!!trustedOrigin && u.origin === trustedOrigin); } catch {}
+    try {
+      const u = new URL(target);
+      // v2.1.91：与 did-finish-load / idle-lock 判断统一走 `isSetupFileUrl`（同一个 file URL 判定函数），
+      // 不再在路由回调里另写一份 `path.resolve(decodeURIComponent(u.pathname))`。
+      allowed = isSetupFileUrl(u, setupFilePath) || (!!trustedOrigin && u.origin === trustedOrigin);
+    } catch {}
     if (!allowed) event.preventDefault();
     if (isIdleLocked && target !== mainWindow.webContents.getURL()) {
       let currentUrl = '';
@@ -736,7 +754,7 @@ ipcMain.handle('print-html', async (event, payload) => {
     silent = true,
   } = payload || {};
 
-  safeHtml(html);
+  hardenPrintHtml(html);
   const safeStyleCss = safeCss(styleCss);
   const safeWidth = boundedNumber(widthMm, 241, 50, 500);
   const safeHeight = boundedNumber(heightMm, 139.7, 50, 1000);
@@ -745,6 +763,7 @@ ipcMain.handle('print-html', async (event, payload) => {
   if (!html) return { ok: false, error: '打印内容为空' };
   if (deviceName) store.set('lastPrinter', deviceName);
 
+  ensurePrintSandboxSession();
   const printWin = new BrowserWindow({
     show: false,
     width: Math.ceil(safeWidth * 3.78),
@@ -753,6 +772,8 @@ ipcMain.handle('print-html', async (event, payload) => {
       sandbox: true,
       nodeIntegration: false,
       contextIsolation: true,
+      // v2.1.91：独立 partition（无 cookie、无缓存），配合 ensurePrintSandboxSession 的请求拦截
+      partition: PRINT_SANDBOX_PARTITION,
     },
   });
 
@@ -762,6 +783,7 @@ ipcMain.handle('print-html', async (event, payload) => {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="${PRINT_SANDBOX_CSP}" />
   <style>
     ${bundledFontFaceCss(fs, BUNDLED_FONT_PATH)}
     ${safeStyleCss}
@@ -839,7 +861,7 @@ ipcMain.handle('print-native', async (event, payload) => {
 ipcMain.handle('export-pdf', async (event, payload) => {
   assertTrusted(event);
   const { html, styleCss = '', filename = '单据.pdf', widthMm = 210, heightMm = 297 } = payload || {};
-  safeHtml(html);
+  hardenPrintHtml(html);
   const safeStyleCss = safeCss(styleCss);
   const safeWidth = boundedNumber(widthMm, 210, 50, 500);
   const safeHeight = boundedNumber(heightMm, 297, 50, 1000);
@@ -853,11 +875,12 @@ ipcMain.handle('export-pdf', async (event, payload) => {
   });
   if (canceled || !filePath) return { ok: false, error: 'cancelled' };
 
+  ensurePrintSandboxSession();
   const pdfWin = new BrowserWindow({
     show: false,
     width: Math.ceil(safeWidth * 3.78),
     height: Math.ceil(safeHeight * 3.78),
-    webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true },
+    webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true, partition: PRINT_SANDBOX_PARTITION },
   });
 
   let cleanupPdfDoc = null;
@@ -866,6 +889,7 @@ ipcMain.handle('export-pdf', async (event, payload) => {
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="${PRINT_SANDBOX_CSP}" />
   <style>
     ${bundledFontFaceCss(fs, BUNDLED_FONT_PATH)}
     ${safeStyleCss}

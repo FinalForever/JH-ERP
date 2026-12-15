@@ -13,7 +13,8 @@
  */
 export interface LineTaxCodeProduct {
   taxCode?: string | null;
-  variants?: ReadonlyArray<{ id: string; taxCode?: string | null }> | null;
+  // `id` 允许为空：前端 `ProductVariantItem` 的 id 是可选字段（新建中的规格还没有 id）
+  variants?: ReadonlyArray<{ id?: string | null; taxCode?: string | null }> | null;
 }
 
 export interface LineTaxCodeSource {

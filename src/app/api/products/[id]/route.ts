@@ -75,6 +75,9 @@ export async function PATCH(
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
   const isAdmin = auth.user.role === UserRole.ADMIN;
+  // v2.1.91：进货价与成本价分开授权（有 sensitive.purchasePrice 就能改进货价，成本仍要 sensitive.costPrice）
+  const canManagePurchasePrice = isAdmin || hasPermission(auth.user, 'sensitive.purchasePrice');
+  const canManageCostPrice = isAdmin || hasPermission(auth.user, 'sensitive.costPrice');
 
   try {
     const jsonBody = await readJsonBody(req);
@@ -213,7 +216,7 @@ export async function PATCH(
       // 管理员只在请求里显式给了数字时才覆盖。旧代码整组写库，非管理员一保存就把辅单位进货价清空。
       const incomingUnits = Array.isArray(body.multiUnits) ? (body.multiUnits as UnitPriceLike[]) : null;
       const mergedUnits = incomingUnits
-        ? mergeSubUnitPurchasePrices(incomingUnits, existing.multiUnits, providedUnitPriceNames(incomingUnits), isAdmin)
+        ? mergeSubUnitPurchasePrices(incomingUnits, existing.multiUnits, providedUnitPriceNames(incomingUnits), canManagePurchasePrice)
         : incomingUnits;
       updateData.multiUnits = mergedUnits ? (mergedUnits as Prisma.InputJsonValue) : Prisma.JsonNull;
     }
@@ -243,7 +246,7 @@ export async function PATCH(
       if (firstV) {
         updateData.retailPrice = Number(firstV.retailPrice) || 0;
         updateData.wholesalePrice = Number(firstV.wholesalePrice) || 0;
-        if (isAdmin) {
+        if (canManagePurchasePrice) {
           updateData.purchasePrice = Number(firstV.purchasePrice) || 0;
         }
       }
@@ -262,8 +265,10 @@ export async function PATCH(
     // 与 DELETE 一致：软删除时释放主条码，允许后续复用
     if (body.isActive === false && existing.isActive) updateData.barcode = null;
 
-    if (isAdmin) {
-      if (typeof body.purchasePrice === 'number' && Number.isFinite(body.purchasePrice)) updateData.purchasePrice = body.purchasePrice;
+    if (canManagePurchasePrice && typeof body.purchasePrice === 'number' && Number.isFinite(body.purchasePrice)) {
+      updateData.purchasePrice = body.purchasePrice;
+    }
+    if (canManageCostPrice) {
       if (typeof body.costPrice === 'number' && Number.isFinite(body.costPrice)) updateData.costPrice = body.costPrice;
       if (typeof body.initialCost === 'number' && Number.isFinite(body.initialCost)) {
         updateData.initialCost = body.initialCost;
@@ -285,14 +290,10 @@ export async function PATCH(
     if (hasDuplicateProductIdentities(candidateIdentities)) {
       return NextResponse.json({ error: '商品内存在相同的名称、规格、型号和品牌，不能重复建立' }, { status: 409 });
     }
-    const otherSameNameProducts = await prisma.product.findMany({
-      where: { id: { not: id }, name: nextName },
-      select: { name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, variants: { select: { specName: true, skuCode: true } } },
-    });
-    const otherIdentityKeys = new Set(otherSameNameProducts.flatMap(productIdentityKeys));
-    if (candidateIdentities.some((identity) => otherIdentityKeys.has(productIdentityKey(identity)))) {
-      return NextResponse.json({ error: '已存在名称、规格、型号和品牌完全相同的商品，不能保存重复档案' }, { status: 409 });
-    }
+    // v2.1.91：事务外这一段 `where: { name: nextName }` 是密文条件——拦截器会改用连接池另取连接做**全表解密**
+    // （商品名每个都不同，SQL 里根本没有可比的值），既慢又白做一遍；紧随其后的事务内
+    // `findProductIdsByExactName`（走内存检索索引）已经做了同一件事，并基于持锁后的最新数据。
+    // 这里删掉重复的预检，重名统一交给事务内的身份锁 + 精确名匹配（错误码 PRODUCT_IDENTITY_DUPLICATE）。
 
     const oldImages = collectProductImageUrls(existing.images, existing.variants);
     const updated = await prisma.$transaction(async (tx) => {
@@ -318,7 +319,9 @@ export async function PATCH(
       if (candidateIdentities.some((identity) => concurrentKeys.has(productIdentityKey(identity)))) {
         throw new Error('PRODUCT_IDENTITY_DUPLICATE');
       }
-      // v1.38：条码查重移入身份锁内，并改为精确查询
+      // v1.38：条码查重移入身份锁内，并改为精确查询。
+      // v2.1.91：从回收站恢复商品（`isActive: true`、原 `false`）也走这一句——查重现在只看在用商品，
+      // 主条码在软删除时已清空，但辅单位/规格条码还在档案里，恢复时必须确认它们没有被别的在用商品接手。
       await assertBarcodesAvailable(tx, candidateBarcodes, id);
       const currentVariants = await tx.productVariant.findMany({ where: { productId: id }, select: { id: true, stockQty: true } });
       const retainedVariantIds = new Set<string>((incomingVariants || []).map((v: { id?: string }) => v.id).filter((value: string | undefined): value is string => Boolean(value)));
@@ -367,17 +370,13 @@ export async function PATCH(
             retailPrice: Number(v.retailPrice) || 0,
             wholesalePrice: Number(v.wholesalePrice) || 0,
             // v2.1.90：规格辅单位进货价同样按单位名合并（非管理员保留既有值，管理员只接受显式给值）
-            subPrices: mergeVariantSubPrices(v.subPrices, originalVariant?.subPrices, isAdmin),
+            subPrices: mergeVariantSubPrices(v.subPrices, originalVariant?.subPrices, canManagePurchasePrice),
             initialStock: Number(v.initialStock ?? v.stockQty) || 0,
             stockQty: Number(v.stockQty ?? originalVariant?.stockQty ?? 0),
             isDisabled: Boolean(v.isDisabled),
             sortOrder: idx,
-            ...(isAdmin
-              ? {
-                  purchasePrice: Number(v.purchasePrice) || 0,
-                  initialCost: Number(v.initialCost ?? v.purchasePrice) || 0,
-                }
-              : {}),
+            ...(canManagePurchasePrice ? { purchasePrice: Number(v.purchasePrice) || 0 } : {}),
+            ...(canManageCostPrice ? { initialCost: Number(v.initialCost ?? v.purchasePrice) || 0 } : {}),
           };
           if (v.id) {
             const existsV = await tx.productVariant.findFirst({ where: { id: v.id, productId: id }, select: { id: true, stockQty: true } });
@@ -417,7 +416,7 @@ export async function PATCH(
         });
         const totalVariantStock = parentVariants.reduce((sum, variant) => sum + Number(variant.stockQty), 0);
         updateData.stockQty = Math.round(totalVariantStock * 100) / 100;
-        if (isAdmin) {
+        if (canManageCostPrice) {
           const firstIncomingVariant = incomingVariants[0] as { initialCost?: number; purchasePrice?: number } | undefined;
           const zeroStockFallback = Number(firstIncomingVariant?.initialCost) ||
             Number(firstIncomingVariant?.purchasePrice) || Number(existing.purchasePrice) || 0;

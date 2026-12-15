@@ -155,18 +155,11 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
   }
 
-  const target = await prisma.roleDefinition.findUnique({ where: { id: parsed.data.id } });
-  if (!target) {
-    return NextResponse.json({ error: '角色不存在' }, { status: 404 });
-  }
-
-  const isBuiltInAdmin = target.isSystem && target.baseRole === 'ADMIN';
-  const nextName = isBuiltInAdmin ? target.name : (parsed.data.name ?? target.name);
-  const nextBaseRole = isBuiltInAdmin ? 'ADMIN' : (parsed.data.baseRole ?? target.baseRole);
-  const nextPerms = isBuiltInAdmin
-    ? buildPermissionMap(true)
-    : (parsed.data.permissions ?? (target.permissions as Record<string, boolean>));
-  const accessChanged = parsed.data.baseRole !== undefined || parsed.data.permissions !== undefined;
+  // v2.1.91：**所有**读取与字段计算都放进事务、在 `roles ... FOR UPDATE` 之后做。
+  // 旧代码先在事务外读一遍 `roleDefinition` 再算 `nextName` / `nextBaseRole` / `nextPerms` / `description`：
+  // 两个管理员同时改同一个角色时，后提交的那笔会用「改前快照」覆盖前一笔刚改的字段（部分更新互相覆盖），
+  // 而且 `target` 可能已被并发删除，事务里还在用它的旧值。
+  const isBuiltInAdminOf = (role: { isSystem: boolean; baseRole: 'ADMIN' | 'STAFF' }) => role.isSystem && role.baseRole === 'ADMIN';
 
   let updated: Awaited<ReturnType<typeof prisma.roleDefinition.update>>;
   try {
@@ -182,11 +175,19 @@ export async function PATCH(req: NextRequest) {
        * 启用中的管理员行要显式锁：两笔「不同角色各自 ADMIN→STAFF」并发时，后一笔会在这里排队，
        * 拿到锁后重新数，不会两边都以为「还剩别人」而把管理员清成 0。
        */
-      const lockedRole = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM roles WHERE id = ${target.id} FOR UPDATE`;
-      if (lockedRole.length === 0) throw new Error('ROLE_NOT_FOUND');
-      const lockedBaseRole = (
-        await tx.roleDefinition.findUnique({ where: { id: target.id }, select: { baseRole: true } })
-      )?.baseRole;
+      const lockedRoleRow = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM roles WHERE id = ${parsed.data.id} FOR UPDATE`;
+      if (lockedRoleRow.length === 0) throw new Error('ROLE_NOT_FOUND');
+      // 锁后重读整行：后续判定与写入只用这份最新数据
+      const target = await tx.roleDefinition.findUnique({ where: { id: parsed.data.id } });
+      if (!target) throw new Error('ROLE_NOT_FOUND');
+      const isBuiltInAdmin = isBuiltInAdminOf(target as { isSystem: boolean; baseRole: 'ADMIN' | 'STAFF' });
+      const nextName = isBuiltInAdmin ? target.name : (parsed.data.name ?? target.name);
+      const nextBaseRole = isBuiltInAdmin ? 'ADMIN' : (parsed.data.baseRole ?? target.baseRole);
+      const nextPerms = isBuiltInAdmin
+        ? buildPermissionMap(true)
+        : (parsed.data.permissions ?? (target.permissions as Record<string, boolean>));
+      const accessChanged = parsed.data.baseRole !== undefined || parsed.data.permissions !== undefined;
+      const lockedBaseRole = target.baseRole;
       if (lockedBaseRole === 'ADMIN' && nextBaseRole !== 'ADMIN') {
         const operator = await tx.user.findUnique({ where: { id: auth.user.userId }, select: { customRoleId: true } });
         if (operator?.customRoleId === target.id) throw new Error('ROLE_SELF_DEMOTION');

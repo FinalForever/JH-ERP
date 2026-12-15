@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
+import { registerSessionCacheReset } from '../lib/session-cache.ts';
 import { Page, SearchBar, Tabs, Sheet, Switch, Amount, ErrorBox, LoadMore, Fab, usePagedList } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { PartyPicker, type PartyOption } from '../components/pickers.tsx';
@@ -52,9 +53,15 @@ interface SalesRow {
 
 // 返回列表时保留筛选与搜索（内存态，不落盘）
 const memory: { tab: OrderType; q: string; filters: SalesFilters } = { tab: 'SALE', q: '', filters: EMPTY_SALES_FILTERS };
+// v2.1.91：登出/换账号时清空，避免把上一个账号的筛选条件带进新会话
+registerSessionCacheReset(() => {
+  memory.tab = 'SALE';
+  memory.q = '';
+  memory.filters = EMPTY_SALES_FILTERS;
+});
 
 export function SalesListPage() {
-  const { api, navigate, route, hideAmounts } = useApp();
+  const { api, navigate, route, hideAmounts, can } = useApp();
   const initialTab = (route.query.get('tab') as OrderType | null) || memory.tab;
   const [tab, setTab] = useState<OrderType>(['SALE', 'QUOTE', 'RETURN'].includes(initialTab) ? initialTab : 'SALE');
   const [draft, setDraft] = useState(memory.q);
@@ -109,7 +116,7 @@ export function SalesListPage() {
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      <Fab label="开单" onClick={() => navigate('/sales/new', { type: tab })} />
+      {can('sales.create') && <Fab label="开单" onClick={() => navigate('/sales/new', { type: tab })} />}
       {showFilter ? <SalesFilterSheet value={filters} onClose={() => setShowFilter(false)} onApply={(next) => { setFilters(next); setShowFilter(false); }} /> : null}
     </Page>
   );

@@ -4,7 +4,8 @@ import { invalidEnumQuery } from '@/lib/query-enum';
 import { z } from 'zod';
 import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
-import { getClientIp, requireAdmin, requireAuth } from '@/lib/auth';
+import { getClientIp, requireAuth } from '@/lib/auth';
+import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError, getBuiltinDefaultTemplates, getBuiltinThirdTemplates } from '@/lib/print-template';
 import { readJsonBody } from '@/lib/request-json';
@@ -99,8 +100,12 @@ const createTemplateSchema = z.object({
 });
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAdmin();
+  // v2.1.91：打印模板的写操作对齐 `settings.print.manage`（与「管理打印模板与印章」权限项一致），
+  // 不再用 `requireAdmin()` 把有该权限的员工挡在外面。
+  const auth = await requireAuth();
   if (auth.error) return auth.error;
+  const permissionError = requirePermission(auth.user, 'settings.print.manage');
+  if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
   try {

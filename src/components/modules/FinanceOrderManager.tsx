@@ -22,6 +22,7 @@ import {
   Check,
 } from 'lucide-react';
 import { CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
+import { formatBusinessDate } from '@/lib/business-date';
 import { ConflictCompareBanner, ConflictResolutionModal } from '@/components/ConflictResolutionModal';
 import { PaginationBar } from '@/components/PaginationBar';
 import { FinanceOrderDetail, FinanceOrderPrintModal } from '@/components/modules/FinanceOrderPrintModal';
@@ -109,6 +110,10 @@ export function FinanceOrderManager({
 }: Props) {
   const isReceipt = kind === 'RECEIPT';
   const canExportFinance = currentUser.role === 'ADMIN' || currentUser.permissions?.['finance.export'] === true;
+  // v2.1.91：收款单按 finance.collect、付款单按 finance.pay 控制「新增 / 修改 / 作废」
+  const canMutate = currentUser.role === 'ADMIN' || currentUser.permissions?.[kind === 'RECEIPT' ? 'finance.collect' : 'finance.pay'] === true;
+  // v2.1.91：按单核销要读「应收/已收/待核销」，与 GET /api/finance/unpaid-orders 的权限口径对齐
+  const canPickUnpaidDocs = currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.unpaidAmount'] === true;
   const docLabel = isReceipt ? '收款单' : '付款单';
   const partyLabel = isReceipt ? '客户' : '供应商';
   const amountLabel = isReceipt ? '收款金额' : '付款金额';
@@ -296,13 +301,16 @@ export function FinanceOrderManager({
     }
   }
 
+  /**
+   * v2.1.91：`loadList` 依赖的是 `submittedFilters`，所以表头排序必须同步进去并回到第 1 页，
+   * 否则点表头只改了展示态图标，列表顺序一条都不动。
+   */
   function toggleSort(col: 'bizDate' | 'flowNo' | 'amount') {
-    if (sortBy === col) {
-      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
-    } else {
-      setSortBy(col);
-      setSortDir('desc');
-    }
+    const nextSortDir = sortBy === col ? (sortDir === 'desc' ? 'asc' : 'desc') : 'desc';
+    setSortBy(col);
+    setSortDir(nextSortDir);
+    setSubmittedFilters((prev) => ({ ...prev, sortBy: col, sortDir: nextSortDir }));
+    setPage(1);
   }
 
   // 重置表单进入新增
@@ -368,7 +376,7 @@ export function FinanceOrderManager({
     );
     setPartySearch(party?.name || '');
     setSalespersonName(ord.salespersonName || currentUser.name);
-    setBizDate(ord.bizDate.slice(0, 10));
+    setBizDate(formatBusinessDate(ord.bizDate));
     setDiscountAmount(Number(ord.discountAmount || 0).toFixed(2));
     setRemark(ord.remark || '');
     setAttachments(ord.attachments || []);
@@ -527,8 +535,14 @@ export function FinanceOrderManager({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ attachments: nextAtt }),
           });
-          const d = await res.json();
-          if (res.ok && d.order) setDetailOrder(d.order);
+          // v2.1.91：旧代码不看 res.ok，保存附件失败（无权限/已作废/超限）时界面什么都不说，
+          // 缩略图也不出现，用户只能反复重传。
+          const d = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            await appAlert(d.error || '保存附件失败');
+            return;
+          }
+          if (d.order) setDetailOrder(d.order);
         }
       }
     } finally {
@@ -551,7 +565,7 @@ export function FinanceOrderManager({
     );
     setPartySearch(party?.name || '');
     setSalespersonName(ord.salespersonName || currentUser.name);
-    setBizDate(ord.bizDate.slice(0, 10));
+    setBizDate(formatBusinessDate(ord.bizDate));
     setDiscountAmount(Number(ord.discountAmount || 0).toFixed(2));
     setRemark(ord.remark || '');
     setAttachments(ord.attachments || []);
@@ -850,13 +864,13 @@ export function FinanceOrderManager({
 
         {/* 操作按钮栏 */}
         <div className="px-4 py-2 border-b border-slate-200 flex items-center justify-between text-xs">
-          <button
+          {canMutate && <button
             type="button"
             onClick={openCreateForm}
             className="flex items-center gap-1 px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium shadow-xs"
           >
             <Plus className="w-3.5 h-3.5" /> 新增{docLabel}
-          </button>
+          </button>}
 
           {canExportFinance && <button
             type="button"
@@ -917,7 +931,7 @@ export function FinanceOrderManager({
                   return (
                     <tr key={item.id} className={`hover:bg-slate-50 ${isVoided ? 'opacity-50 line-through' : ''}`}>
                       <td className="py-2 px-3 text-center text-slate-500">{(page - 1) * pageSize + idx + 1}</td>
-                      <td className="py-2 px-2 whitespace-nowrap">{item.bizDate.slice(0, 10)}</td>
+                      <td className="py-2 px-2 whitespace-nowrap">{formatBusinessDate(item.bizDate)}</td>
                       <td className="py-2 px-2 font-mono whitespace-nowrap">
                         <button
                           type="button"
@@ -966,9 +980,9 @@ export function FinanceOrderManager({
                         </button>
                         {!isVoided && (
                           <>
-                            <button type="button" onClick={() => openEditForm(item.id)} className="text-brand-600 hover:underline">
+                            {canMutate && <button type="button" onClick={() => openEditForm(item.id)} className="text-brand-600 hover:underline">
                               修改
-                            </button>
+                            </button>}
                             <button
                               type="button"
                               onClick={() => setPrintModal({ order: item, mode: 'share' })}
@@ -976,13 +990,13 @@ export function FinanceOrderManager({
                             >
                               分享
                             </button>
-                            <button
+                            {canMutate && <button
                               type="button"
                               onClick={() => handleVoid(item.id, item.flowNo)}
                               className="text-rose-600 hover:underline"
                             >
                               作废
-                            </button>
+                            </button>}
                           </>
                         )}
                       </span></td>
@@ -1064,7 +1078,7 @@ export function FinanceOrderManager({
             >
               <ArrowLeft className="w-3.5 h-3.5" /> 返回列表
             </button>
-            {!isVoided && (
+            {!isVoided && canMutate && (
               <>
                 <button
                   type="button"
@@ -1123,7 +1137,7 @@ export function FinanceOrderManager({
             </div>
             <div>
               <span className="text-slate-500">单据日期：</span>
-              <span>{detailOrder.bizDate.slice(0, 10)}</span>
+              <span>{formatBusinessDate(detailOrder.bizDate)}</span>
             </div>
             <div>
               <span className="text-slate-500">业务员：</span>
@@ -1164,7 +1178,7 @@ export function FinanceOrderManager({
                       return (
                         <tr key={a.id}>
                           <td className="py-2 px-3 text-center text-slate-500">{idx + 1}</td>
-                          <td className="py-2 px-3">{doc?.orderDate?.slice(0, 10) || '-'}</td>
+                          <td className="py-2 px-3">{doc?.orderDate ? formatBusinessDate(doc.orderDate) : '-'}</td>
                           <td className="py-2 px-3 font-mono text-slate-800">{doc?.orderNo || '-'}</td>
                           <td className="py-2 px-3 text-right font-mono">{fmtMoney(tot)}</td>
                           <td className="py-2 px-3 text-right font-mono">{fmtMoney(paid)}</td>
@@ -1438,13 +1452,13 @@ export function FinanceOrderManager({
         {selectedParty && (
           <div className="space-y-2.5">
             <div>
-              <button
+              {canPickUnpaidDocs && <button
                 type="button"
                 onClick={openUnpaidPicker}
                 className="px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium shadow-xs"
               >
                 选择欠款单据
-              </button>
+              </button>}
             </div>
 
             <div className="border border-slate-200 rounded-sm overflow-hidden">
@@ -1472,7 +1486,7 @@ export function FinanceOrderManager({
                     selectedAllocs.map((row, idx) => (
                       <tr key={row.id} className="hover:bg-slate-50">
                         <td className="py-2 px-3 text-center text-slate-500">{idx + 1}</td>
-                        <td className="py-2 px-3">{row.orderDate.slice(0, 10)}</td>
+                        <td className="py-2 px-3">{formatBusinessDate(row.orderDate)}</td>
                         <td className="py-2 px-3 font-mono text-slate-800">{row.orderNo}</td>
                         <td className="py-2 px-3 text-right font-mono">{fmtMoney(row.totalAmount)}</td>
                         <td className="py-2 px-3 text-right font-mono">{fmtMoney(row.paidAmount)}</td>
@@ -1827,7 +1841,7 @@ export function FinanceOrderManager({
                             />
                           </td>
                           <td className="py-2 px-2 text-center text-slate-500">{idx + 1}</td>
-                          <td className="py-2 px-2">{doc.orderDate.slice(0, 10)}</td>
+                          <td className="py-2 px-2">{formatBusinessDate(doc.orderDate)}</td>
                           <td className="py-2 px-2 font-mono text-slate-800">{doc.orderNo}</td>
                           <td className="py-2 px-2 text-right font-mono">{fmtMoney(doc.totalAmount)}</td>
                           <td className="py-2 px-2 text-right font-mono">{fmtMoney(doc.paidAmount)}</td>

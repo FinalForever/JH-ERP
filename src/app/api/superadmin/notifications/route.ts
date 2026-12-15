@@ -23,16 +23,22 @@ export async function PATCH(req: NextRequest) {
   const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'platform');
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
   const effectiveSmtpHost = parsed.data.notificationSmtpHost === undefined ? current.notificationSmtpHost : parsed.data.notificationSmtpHost;
+  const effectiveSmtpEnabled = parsed.data.notificationEmailEnabled ?? current.notificationEmailEnabled;
   const smtpHostChanged = parsed.data.notificationSmtpHost !== undefined && parsed.data.notificationSmtpHost !== current.notificationSmtpHost;
-  const smtpNewlyEnabled = parsed.data.notificationEmailEnabled === true && current.notificationEmailEnabled !== true;
+  const smtpNewlyEnabled = effectiveSmtpEnabled === true && current.notificationEmailEnabled !== true;
   if ((smtpHostChanged || smtpNewlyEnabled) && effectiveSmtpHost) {
     const dnsError = await validateSmtpDns(effectiveSmtpHost);
     if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
   }
   const effectiveWebhook = parsed.data.notificationWebhookUrl === undefined ? current.notificationWebhookUrl : parsed.data.notificationWebhookUrl;
+  /**
+   * v2.1.91：与账套通知配置同一口径——按「本次 PATCH 之后 webhook 是否开启」判定，
+   * 不再只看请求体里有没有带 `notificationWebhookEnabled`（只改 URL 时旧写法会整段跳过 DNS/内网地址校验）。
+   */
+  const effectiveWebhookEnabled = parsed.data.notificationWebhookEnabled ?? current.notificationWebhookEnabled;
   const webhookChanged = parsed.data.notificationWebhookUrl !== undefined && parsed.data.notificationWebhookUrl !== current.notificationWebhookUrl;
-  const webhookNewlyEnabled = parsed.data.notificationWebhookEnabled === true && current.notificationWebhookEnabled !== true;
-  if ((webhookChanged || webhookNewlyEnabled) && parsed.data.notificationWebhookEnabled === true && effectiveWebhook) {
+  const webhookNewlyEnabled = effectiveWebhookEnabled === true && current.notificationWebhookEnabled !== true;
+  if ((webhookChanged || webhookNewlyEnabled) && effectiveWebhookEnabled === true && effectiveWebhook) {
     const dnsError = await validateWebhookDns(effectiveWebhook);
     if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
   }

@@ -261,6 +261,16 @@ export function fmtMoney(val: number | string | null | undefined, decimals = 2):
   });
 }
 
+/**
+ * 敏感金额展示：v2.1.91 —— 无 `sensitive.purchasePrice` 时服务端下发的明细行 `unitPrice` / `amount`
+ * 会被整体剔除（不是 0），展示层要显示“\*\*\*”而不是 ¥0.00（更不能显示 NaN）。
+ */
+export function fmtMaskedMoney(val: number | string | null | undefined, decimals = 2): string {
+  if (val === undefined || val === null || val === '') return '***';
+  const num = Number(val);
+  return Number.isFinite(num) ? fmtMoney(num, decimals) : '***';
+}
+
 export function toChineseMoney(n: number): string {
   const fraction = ['角', '分'];
   const digit = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'];

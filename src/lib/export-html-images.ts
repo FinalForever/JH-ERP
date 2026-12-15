@@ -71,12 +71,21 @@ export async function inlineSameOriginUploadImages(
   const images = Array.from(doc.body.querySelectorAll<HTMLImageElement>('img'));
   const replacements = new Map<HTMLImageElement, string>();
   let totalBytes = 0;
+  // v2.1.91：同一张图在单据里常被重复引用（同一商品多行、表头/表尾各一张印章）。
+  // 按 `url.href` 缓存已拉取的 data URI，重复引用不重复请求、也不重复计入 16MB 上限。
+  const cache = new Map<string, { dataUrl: string; byteLength: number }>();
 
   for (const image of images) {
     const src = image.getAttribute('src') || '';
     const url = resolveSameOriginUploadImageUrl(src, origin);
     if (!url) continue;
+    const cached = cache.get(url.href);
+    if (cached) {
+      replacements.set(image, cached.dataUrl);
+      continue;
+    }
     const result = await fetchAuthorizedUploadImageDataUrl(url, origin, fetcher);
+    cache.set(url.href, { dataUrl: result.dataUrl, byteLength: result.byteLength });
     totalBytes += result.byteLength;
     if (totalBytes > MAX_TOTAL_UPLOAD_IMAGE_BYTES) {
       throw new Error('单据图片总量超过 16MB，请减少图片后重试；未生成 PDF');

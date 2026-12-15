@@ -10,6 +10,7 @@ import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
+import { formatBusinessDate } from '@/lib/business-date';
 
 export interface FinanceOrderDetail {
   id: string;
@@ -118,6 +119,10 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       setTimeout(() => {
         if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
       }, 1500);
+    } catch (e) {
+      // v2.1.91：旧代码只写 finally，PDF 导出失败/被拦截时控制台报错但界面没有任何提示，
+      // 点击“打印”看着像没反应。
+      setTip(e instanceof Error && e.name === 'AbortError' ? '' : e instanceof Error && e.message ? `打印失败：${e.message}` : '打印失败，请重试');
     } finally {
       setBusy(null);
     }
@@ -256,7 +261,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
               </div>
               <div>
                 <span className="text-slate-500">单据日期：</span>
-                <span>{order.bizDate.slice(0, 10)}</span>
+                <span>{formatBusinessDate(order.bizDate)}</span>
               </div>
               <div>
                 <span className="text-slate-500">类型：</span>
@@ -309,7 +314,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
                       return (
                         <tr key={a.id}>
                           <td className="border border-slate-400 py-1.5 px-2 text-center">{idx + 1}</td>
-                          <td className="border border-slate-400 py-1.5 px-2">{doc?.orderDate?.slice(0, 10) || '-'}</td>
+                          <td className="border border-slate-400 py-1.5 px-2">{doc?.orderDate ? formatBusinessDate(doc.orderDate) : '-'}</td>
                           <td className="border border-slate-400 py-1.5 px-2 font-mono">{doc?.orderNo || '-'}</td>
                           <td className="border border-slate-400 py-1.5 px-2 text-right font-mono">{fmtMoney(totalAmt)}</td>
                           <td className="border border-slate-400 py-1.5 px-2 text-right font-mono">{fmtMoney(paidAmt)}</td>

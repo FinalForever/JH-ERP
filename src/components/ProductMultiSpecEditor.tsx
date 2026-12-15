@@ -92,6 +92,9 @@ const PRESET_SPEC_LABELS = ['尺寸', '型号', '容量', '颜色', '规格'];
 
 interface Props {
   role: Role;
+  /** v2.1.91：进货价按 sensitive.purchasePrice、成本按 sensitive.costPrice（父组件判定；缺省时退回管理员） */
+  canManagePurchasePrice?: boolean;
+  canManageCostPrice?: boolean;
   isNew: boolean;
   specLabel: string;
   onSpecLabelChange: (val: string) => void;
@@ -110,6 +113,8 @@ interface Props {
 
 export function ProductMultiSpecEditor({
   role,
+  canManagePurchasePrice,
+  canManageCostPrice,
   isNew,
   specLabel,
   onSpecLabelChange,
@@ -128,6 +133,8 @@ export function ProductMultiSpecEditor({
   const [specInput, setSpecInput] = useState('');
   const [enableSpecImage, setEnableSpecImage] = useState(() => variants.some((v) => Boolean(v.image)));
   const [priceUnitMode, setPriceUnitMode] = useState<'main' | 'sub'>('main');
+  const canEditPurchasePrice = canManagePurchasePrice ?? role === 'ADMIN';
+  const canEditCostPrice = canManageCostPrice ?? role === 'ADMIN';
   const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
 
   const hasSubUnit = enableMultiUnit && Boolean(subUnitName.trim()) && subUnitRate > 0;
@@ -407,7 +414,7 @@ export function ProductMultiSpecEditor({
                     <Sparkles className="w-3 h-3" /> 自动生成
                   </button>
                 </th>
-                {role === 'ADMIN' && (
+                {canEditPurchasePrice && (
                   <th className="py-2 px-2 text-center w-24">
                     <div>进货价</div>
                     <button
@@ -460,7 +467,7 @@ export function ProductMultiSpecEditor({
             <tbody className="divide-y divide-slate-200">
               {variants.length === 0 ? (
                 <tr>
-                  <td colSpan={role === 'ADMIN' ? 8 : 7} className="py-6 text-center text-slate-400">
+                  <td colSpan={canEditPurchasePrice ? 8 : 7} className="py-6 text-center text-slate-400">
                     请先在上方添加规格值
                   </td>
                 </tr>
@@ -487,7 +494,7 @@ export function ProductMultiSpecEditor({
                         className="w-full h-7 px-2 text-center font-mono focus:outline-hidden focus:bg-brand-50"
                       />
                     </td>
-                    {role === 'ADMIN' && (
+                    {canEditPurchasePrice && (
                       <td className="p-1">
                         <input
                           type="number"
@@ -602,7 +609,7 @@ export function ProductMultiSpecEditor({
                 <th className="py-2 px-3 text-center">
                   {isNew ? '初始库存' : '当前库存（可直接修改）'}
                 </th>
-                {role === 'ADMIN' && (
+                {canEditCostPrice && (
                   <th className="py-2 px-3 text-center">
                     <div>初始/当前成本</div>
                     <button
@@ -619,7 +626,7 @@ export function ProductMultiSpecEditor({
             <tbody className="divide-y divide-slate-200">
               {variants.length === 0 ? (
                 <tr>
-                  <td colSpan={role === 'ADMIN' ? 4 : 3} className="py-6 text-center text-slate-400">
+                  <td colSpan={canEditCostPrice ? 4 : 3} className="py-6 text-center text-slate-400">
                     请先在上方添加规格值
                   </td>
                 </tr>
@@ -637,7 +644,7 @@ export function ProductMultiSpecEditor({
                         className="w-full h-7 text-center font-mono focus:outline-hidden focus:bg-brand-50"
                       />
                     </td>
-                    {role === 'ADMIN' && (
+                    {canEditCostPrice && (
                       <td className="p-1">
                         <input
                           type="number"

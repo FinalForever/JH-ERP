@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
+import { registerSessionCacheReset } from '../lib/session-cache.ts';
 import { readBoolPref } from '../lib/app-prefs.ts';
 import { Page, SearchBar, Tabs, Amount, ErrorBox, LoadMore, Loading, Thumb, KV, Sheet, usePagedList } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -28,6 +29,16 @@ const SORTS = [
 const memory = { q: '', category: '', sort: '', knownCategories: new Set<string>() };
 /** 已见过的商品分类（列表与新增商品的分类选择共用） */
 export const knownCategories = memory.knownCategories;
+/**
+ * v2.1.91：模块级筛选在登出/换账号时必须清空——否则新账号一进商品列表就套着上一个账号的
+ * 搜索词、分类与「已见分类」，看起来像数据串了。
+ */
+registerSessionCacheReset(() => {
+  memory.q = '';
+  memory.category = '';
+  memory.sort = '';
+  memory.knownCategories.clear();
+});
 
 /** 商品列表；也作为「库存查询」（mode=inventory，突出库存与低库存筛选）。 */
 export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inventory' }) {

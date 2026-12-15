@@ -1,5 +1,6 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
-import { NextRequest, NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
+import { NextRequest } from 'next/server';
 import { hashPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
@@ -27,11 +28,11 @@ import { readJsonBody } from '@/lib/request-json';
 export async function GET() {
   const count = await publicPrisma.platformAdmin.count();
   if (count > 0) {
-    return NextResponse.json({ initialized: true }, { headers: { 'Cache-Control': 'no-store' } });
+    return noStoreJson({ initialized: true }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
   const setup = await generateTotpSetup('platform-admin', '嘉恒进销存·超级管理台');
-  return NextResponse.json(
+  return noStoreJson(
     {
       initialized: false,
       totpSetup: {
@@ -69,7 +70,7 @@ export async function POST(req: NextRequest) {
   // 严格检查：仅当尚无超级管理员时允许一次性初始化
   const existingCount = await publicPrisma.platformAdmin.count();
   if (existingCount > 0) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: '平台超级管理员已完成初始化，禁止重复创建' },
       { status: 403 }
     );
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest) {
   const body = jsonBody.body;
   const parsed = setupSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
 
   const { username, name, password, enableTotp, totpSecret, totpCode } = parsed.data;
@@ -89,7 +90,7 @@ export async function POST(req: NextRequest) {
   let finalTotpSecret: string | null = null;
   if (enableTotp) {
     if (!totpSecret || !totpCode || !verifyTotpCode(totpCode, totpSecret)) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: '2FA 动态口令校验失败，请核对手机验证器 6 位数字后重试' },
         { status: 400 }
       );
@@ -123,10 +124,10 @@ export async function POST(req: NextRequest) {
     }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 15_000 });
   } catch (error) {
     if (error instanceof Error && error.message === 'BOOTSTRAP_ALREADY_DONE') {
-      return NextResponse.json({ error: '平台超级管理员已完成初始化，禁止重复创建' }, { status: 403 });
+      return noStoreJson({ error: '平台超级管理员已完成初始化，禁止重复创建' }, { status: 403 });
     }
     if (isBootstrapContention(error)) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: '另一个超级管理员初始化请求正在处理，请稍后刷新页面查看结果' },
         { status: 409, headers: { 'Retry-After': '3' } },
       );
@@ -155,7 +156,7 @@ export async function POST(req: NextRequest) {
   });
   // F3：初始化同样只给普通会话令牌；提权令牌只能由重认证接口在验证密码（+ TOTP）后下发。
 
-  const res = NextResponse.json(
+  const res = noStoreJson(
     {
       ok: true,
       admin: {

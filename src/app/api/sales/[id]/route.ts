@@ -14,7 +14,7 @@ import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
-import { salesCustomerSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
+import { editPartyBalanceBlockReason, salesCustomerSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -37,7 +37,7 @@ export async function GET(
   const order = await prisma.salesOrder.findUnique({
     where: { id },
     include: {
-      items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, primaryUnit: true, multiUnits: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } } } } } },
+      items: { orderBy: { lineNo: 'asc' }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, primaryUnit: true, multiUnits: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, variants: { select: { id: true, barcode: true, skuCode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } } } } } },
       customer: { select: { id: true, name: true, phone: true, address: true, debtBalance: true } },
       account: { select: { id: true, name: true } },
     },
@@ -50,9 +50,21 @@ export async function GET(
     items: (order.items || []).map((it) => ({
       ...it,
       productName: it.product?.name || it.productName,
-      barcode: it.product?.barcode ?? it.barcode,
-      skuCode: it.product?.skuCode ?? it.skuCode,
-      spec: it.variantId ? it.spec : (it.product?.spec ?? it.spec),
+      /**
+       * v2.1.91：多规格明细优先取**该规格**的条码/货号/规格名。
+       * 旧代码一律用主商品字段：子规格的条码与货号被主商品的覆盖（打印、扫码、对账都对不上），
+       * 且 `product` 里带出的 `barcode` 也是主商品的，前端分辨不出是哪一件。
+       */
+      ...(() => {
+        const variant = it.variantId ? it.product?.variants.find((v) => v.id === it.variantId) : undefined;
+        const barcode = variant?.barcode ?? it.product?.barcode ?? it.barcode;
+        return {
+          barcode,
+          skuCode: variant?.skuCode ?? (it.variantId ? it.skuCode : it.product?.skuCode ?? it.skuCode),
+          spec: variant?.specName ?? (it.variantId ? it.spec : it.product?.spec ?? it.spec),
+          product: it.product ? { ...it.product, barcode, skuCode: variant?.skuCode ?? it.product.skuCode } : null,
+        };
+      })(),
     })),
   };
   return NextResponse.json(serializeForRole({ order: syncedOrder }, auth.user.role, auth.user.permissions));
@@ -296,8 +308,24 @@ export async function PATCH(
     return NextResponse.json({ error: '不支持的单据状态操作' }, { status: 400 });
   }
 
-  const existing = await prisma.salesOrder.findUnique({ where: { id }, select: { id: true, updatedAt: true } });
+  /**
+   * v2.1.91：开票/打印标记也要看单据状态与类型——
+   *   · 已作废单据的标记不能再改（旧代码照样写库，作废单还能被标成「已开票」）；
+   *   · 报价单没有开票概念，`invoiceStatus` 一律拒绝；
+   *   · 标记确实变化时写审计日志（这两资本来就是财务/税务凭证的附属信息，必须留痕）。
+   */
+  const existing = await prisma.salesOrder.findUnique({ where: { id }, select: { id: true, updatedAt: true, status: true, orderType: true, orderNo: true, invoiceStatus: true, printStatus: true } });
   if (!existing) return NextResponse.json({ error: '单据不存在' }, { status: 404 });
+  if (existing.status === 'VOIDED') {
+    return NextResponse.json({ error: '已作废单据不能再修改开票或打印状态' }, { status: 400 });
+  }
+  const changingInvoice = (body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED') && body.invoiceStatus !== existing.invoiceStatus;
+  if (body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED') {
+    if (existing.orderType === 'QUOTE') {
+      return NextResponse.json({ error: '报价单没有开票状态，不能修改开票标记' }, { status: 400 });
+    }
+  }
+  const changingPrint = (body.printStatus === 'PRINTED' || body.printStatus === 'UNPRINTED') && body.printStatus !== existing.printStatus;
 
   const updateData: Record<string, unknown> = {
     // 仅切换开票/打印标记不推进 updatedAt，避免单人打印/标记开票后误触发改单并发冲突
@@ -311,6 +339,21 @@ export async function PATCH(
   }
 
   const updated = await prisma.salesOrder.update({ where: { id }, data: updateData });
+  if (changingInvoice || changingPrint) {
+    const changes = [
+      changingInvoice ? `开票状态 ${existing.invoiceStatus} → ${body.invoiceStatus}` : '',
+      changingPrint ? `打印状态 ${existing.printStatus} → ${body.printStatus}` : '',
+    ].filter(Boolean).join('，');
+    await writeAuditLog({
+      userId: auth.user.userId,
+      username: auth.user.username,
+      action: 'ORDER_STATUS_CHANGE',
+      entityType: 'SalesOrder',
+      entityId: id,
+      ipAddress: ip,
+      summary: `修改单据 ${existing.orderNo} 的${changes}`,
+    }).catch(() => {});
+  }
   return NextResponse.json(serializeForRole({ order: updated }, auth.user.role, auth.user.permissions));
 }
 
@@ -447,10 +490,10 @@ export async function PUT(
       ]);
       await lockProductVariants(tx, variantIds);
 
-      const stockMap = new Map<string, { name: string; qty: number; cost: number; hasMultiSpec: boolean; unitConfig: { primaryUnit: string; multiUnits: unknown; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number } }>();
+      const stockMap = new Map<string, { name: string; qty: number; cost: number; hasMultiSpec: boolean; isActive: boolean; unitConfig: { primaryUnit: string; multiUnits: unknown; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number } }>();
       for (const pid of allProdIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean; primary_unit: string; multi_units: unknown; barcode: string | null; retail_price: number; wholesale_price: number }>>`
-          SELECT id, name, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec, primary_unit, multi_units, barcode, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price
+        const rows = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean; is_active: boolean; primary_unit: string; multi_units: unknown; barcode: string | null; retail_price: number; wholesale_price: number }>>`
+          SELECT id, name, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec, is_active, primary_unit, multi_units, barcode, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price
           FROM products WHERE id = ${pid}
         `;
         if (rows[0]) {
@@ -459,8 +502,20 @@ export async function PUT(
             qty: rows[0].stock_qty,
             cost: rows[0].cost_price || rows[0].purchase_price || 0,
             hasMultiSpec: rows[0].has_multi_spec,
+            isActive: rows[0].is_active,
             unitConfig: { primaryUnit: rows[0].primary_unit, multiUnits: rows[0].multi_units, barcode: rows[0].barcode, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price },
           });
+        }
+      }
+      // v2.1.91：本次改单**新增**的商品（原单明细里没有的 productId）不能是已软删除的商品——否则库存与成本
+      // 落在列表、选择器和对账单都看不到的档案上，与「自动建品撞库命中已删除商品」是同一类问题。
+      // 原单本就有的历史商品行保持兼容（改数量/备注不拦），新旧按 productId 区分。
+      const originalProductIds = new Set(oldOrder.items.map((item) => item.productId));
+      for (const pid of allProdIds) {
+        if (originalProductIds.has(pid)) continue;
+        const state = stockMap.get(pid);
+        if (state && state.isActive === false) {
+          throw new Error(`商品「${state.name}」已停用或删除，请先恢复档案后再加入单据`);
         }
       }
       const variantMap = new Map<string, { productId: string; specName: string; qty: number; cost: number; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number; subPrices: unknown }>();
@@ -618,6 +673,20 @@ export async function PUT(
         requestedReceivedAmount: Number(d.receivedAmount ?? 0),
       });
       const { receivedAmount, unpaidAmount, paymentStatus } = settlement;
+      // v2.1.91：客户未切换时不拦历史单据（v2.1.88 的口径），但如果本次改单会让该客户的欠款净变动——
+      // 草稿单转正挂账（unpaidAmount !== 0）、或金额变化导致未收余额变化——余额就被写回一份已删除档案。
+      // 作废有 `voidPartyBlockReason` 闸门，改金额不能成为绕过它的入口。净变动 = 回滚原单欠款 + 新单挂账。
+      if (newCustomerId === oldOrder.customerId) {
+        const postsOldLedger = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+        const oldUnpaidForGuard = postsOldLedger ? round2(Number(oldOrder.unpaidAmount)) : 0;
+        const rollbackDebtDelta = oldUnpaidForGuard === 0 ? 0 : (oldOrder.orderType === 'RETURN' ? oldUnpaidForGuard : -oldUnpaidForGuard);
+        const postsNewLedgerForGuard = newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+        const applyDebtDelta = postsNewLedgerForGuard && unpaidAmount !== 0
+          ? (oldOrder.orderType === 'RETURN' ? -unpaidAmount : unpaidAmount)
+          : 0;
+        const partyBlockReason = editPartyBalanceBlockReason('customer', { isActive: newCust.isActive }, round2(rollbackDebtDelta + applyDebtDelta));
+        if (partyBlockReason) throw new Error(partyBlockReason);
+      }
       const totalCost = round2(resolvedItems.reduce((s: number, r: { costAmount: number }) => s + r.costAmount, 0));
       const totalProfit = round2(receivableAmount - freightAmount - totalCost);
       // v2.1.81：按「旧流水回滚 + 新流水入账/出账」的净变动校验每个受影响账户最终余额 >= 0
@@ -803,7 +872,16 @@ export async function PUT(
         tx
       );
 
-      return { conflict: false as const, order: saved };
+      // v2.1.91：改单后打印要的是重算后的实时欠款与结算账户名（与 POST /api/sales 同一口径）
+      const freshCustomer = await tx.customer.findUnique({
+        where: { id: newCust.id },
+        select: { id: true, name: true, debtBalance: true },
+      });
+      const freshAccount = newAccountId
+        ? await tx.fundAccount.findUnique({ where: { id: newAccountId }, select: { id: true, name: true } })
+        : null;
+
+      return { conflict: false as const, order: { ...saved, customer: freshCustomer, account: freshAccount } };
     });
 
     if (txResult.conflict) {

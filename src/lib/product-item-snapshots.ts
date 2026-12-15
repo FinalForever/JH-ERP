@@ -43,17 +43,27 @@ export async function syncProductItemSnapshots(
     salesData.productName = change.rename.to;
     purchaseData.productName = change.rename.to;
   }
-  if (change.barcodeChange) salesData.barcode = change.barcodeChange.to;
-  if (change.skuCodeChange) {
-    salesData.skuCode = change.skuCodeChange.to;
-    purchaseData.skuCode = change.skuCodeChange.to;
-  }
+  /**
+   * v2.1.91：条码与货号是**主档案（无规格）**的属性，只回写 `variantId: null` 的明细行，
+   * 与 `specChange` 同口径。旧代码把它们混进全量 `salesData` / `purchaseData`：
+   * 改主档案条码/货号（或软删除主商品清空条码）时，会把**历史多规格明细**的条码/货号一起覆盖/清空，
+   * 那些行本应保留各自规格当时的条码与货号。商品改名仍然覆盖全部明细行（名称属于主档案）。
+   */
+  const barcodeData: Prisma.SalesOrderItemUpdateManyMutationInput = change.barcodeChange ? { barcode: change.barcodeChange.to } : {};
+  const skuCodeData: Prisma.SalesOrderItemUpdateManyMutationInput = change.skuCodeChange ? { skuCode: change.skuCodeChange.to } : {};
 
   if (Object.keys(salesData).length > 0) {
     await tx.salesOrderItem.updateMany({ where: { productId }, data: salesData });
   }
   if (Object.keys(purchaseData).length > 0) {
     await tx.purchaseOrderItem.updateMany({ where: { productId }, data: purchaseData });
+  }
+  if (Object.keys(barcodeData).length > 0) {
+    await tx.salesOrderItem.updateMany({ where: { productId, variantId: null }, data: barcodeData });
+  }
+  if (Object.keys(skuCodeData).length > 0) {
+    await tx.salesOrderItem.updateMany({ where: { productId, variantId: null }, data: skuCodeData });
+    await tx.purchaseOrderItem.updateMany({ where: { productId, variantId: null }, data: skuCodeData });
   }
 
   if (change.rename) {

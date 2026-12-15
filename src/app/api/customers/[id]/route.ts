@@ -34,7 +34,10 @@ export async function GET(
     select: { showUnpaidSalesOrders: true },
   });
   // v2.1.30：未结销售单含单号与欠款金额，除开关外还要求销售查看或收款权限。
-  const canSeeUnpaidOrders = hasPermission(auth.user, 'sales.view') || hasPermission(auth.user, 'finance.collect');
+  // v2.1.91：还要 `sensitive.unpaidAmount`——否则没有该权限的人用「应收 − 实收」即可反推欠款，
+  // 与收付款单/对账表的脱敏口径矛盾。
+  const canSeeUnpaidOrders = (hasPermission(auth.user, 'sales.view') || hasPermission(auth.user, 'finance.collect'))
+    && hasPermission(auth.user, 'sensitive.unpaidAmount');
   const unpaidOrders = settings?.showUnpaidSalesOrders === true && canSeeUnpaidOrders
     ? await prisma.salesOrder.findMany({
         where: {
@@ -88,6 +91,22 @@ export async function PATCH(
       if (!isDecimalInRange(lastDiscount, 0, 100, 5, 2)) return NextResponse.json({ error: '折扣必须在 0 到 100 之间且最多两位小数' }, { status: 400 });
       // v1.37：可按规格设置专属价（variantId 为空表示单规格商品）
       const variantKey = body.variantId ? String(body.variantId) : '';
+      // v2.1.91：专属价写入前校验客户与商品都还在用——旧代码直接 upsert，
+      // 已软删除的客户/商品也能被写进 customer_prices，之后「恢复档案」时会带出一份来历不明的价格。
+      const priceCustomer = await prisma.customer.findUnique({ where: { id }, select: { isActive: true } });
+      if (!priceCustomer || priceCustomer.isActive !== true) {
+        return NextResponse.json({ error: '客户不存在或已删除，请先恢复档案' }, { status: 400 });
+      }
+      const priceProduct = await prisma.product.findUnique({ where: { id: String(body.productId) }, select: { id: true, isActive: true } });
+      if (!priceProduct || priceProduct.isActive !== true) {
+        return NextResponse.json({ error: '商品不存在或已删除，请先恢复档案' }, { status: 400 });
+      }
+      if (variantKey) {
+        const priceVariant = await prisma.productVariant.findUnique({ where: { id: variantKey }, select: { productId: true } });
+        if (!priceVariant || priceVariant.productId !== String(body.productId)) {
+          return NextResponse.json({ error: '规格不存在或不属于该商品' }, { status: 400 });
+        }
+      }
       const cp = await prisma.customerPrice.upsert({
         where: { customerId_productId_variantKey: { customerId: id, productId: String(body.productId), variantKey } },
         update: {
@@ -101,6 +120,15 @@ export async function PATCH(
           customPrice: Number(body.customPrice ?? 0),
           lastDiscount: Number(body.lastDiscount ?? 100),
         },
+      });
+      await writeAuditLog({
+        userId: auth.user.userId,
+        username: auth.user.username,
+        action: 'CUSTOMER_PRICE_UPDATE',
+        entityType: 'CustomerPrice',
+        entityId: cp.id,
+        ipAddress: getClientIp(req),
+        summary: `设置客户专属价：客户 ${id}，商品 ${String(body.productId)}${variantKey ? `（规格 ${variantKey}）` : ''}，专属价 ¥${Number(cp.customPrice).toFixed(2)}，折扣 ${Number(cp.lastDiscount)}%`,
       });
       return NextResponse.json(serializeForRole({ customerPrice: cp }, auth.user.role, auth.user.permissions));
     }
@@ -154,7 +182,11 @@ export async function PATCH(
     }
 
     const nextName = typeof data.name === 'string' ? data.name : '';
-    const nameChanged = nextName.length > 0 && nextName !== existing.name;
+    // v2.1.91：事务外的 `nameChanged` 只用来决定「开始改名前要不要先锁历史销售单」，
+    // 真正的判定与写回都在锁住 customers 行之后按锁定行重算（参照 v2.1.90 的 `PATCH /api/suppliers`）。
+    // 旧写法用事务外快照算 `nameChanged`：快照说不改名、锁定后才发现名字已被并发改掉时，
+    // 既不会回写历史销售单（单据名与档案名对不上），也不会报冲突——静默留下不一致的数据。
+    const snapshotNameChanged = nextName.length > 0 && nextName !== existing.name;
     const updated = await prisma.$transaction(async (tx) => {
       if (typeof data.name === 'string' && normalizeUniqueName(data.name) !== normalizeUniqueName(existing.name)) {
         const lockName = 'jh-erp:customer-name-unique';
@@ -162,22 +194,27 @@ export async function PATCH(
         const otherNames = await tx.customer.findMany({ where: { id: { not: id } }, select: { name: true } });
         if (hasNameConflict(data.name, otherNames.map((item) => item.name))) throw new Error('CUSTOMER_NAME_DUPLICATE');
       }
-      if (nameChanged) {
+      const preLock = await tx.customer.findUnique({ where: { id }, select: { name: true } });
+      if (!preLock) throw new Error('CUSTOMER_NOT_FOUND');
+      const mayRename = snapshotNameChanged || (nextName.length > 0 && nextName !== preLock.name);
+      if (mayRename) {
         // v2.1.87：改名要回写历史销售单的 customerName。按全库统一锁序（主单据 → 往来方），
         // 先把该客户的历史销售单按 id 升序锁齐，再锁 customers 行；旧写法「先改 customer、再 updateMany 销售单」
         // 与销售改单/作废的「先 sales_orders、后 customers」相反，同一客户一边改名一边改单会 AB/BA 死锁。
         await lockSalesOrdersOfCustomer(tx, id);
-        await lockCustomers(tx, [id]);
       }
+      await lockCustomers(tx, [id]);
+      const locked = await tx.customer.findUnique({ where: { id } });
+      if (!locked) throw new Error('CUSTOMER_NOT_FOUND');
       if (softDeleteChange === 'delete') {
-        // v2.1.85：按全库统一锁序（咨询锁 → customers 行）锁住这一行，持锁重读余额后再判闸门。
-        // v2.1.87：改名分支已锁过同一行（它排在历史销售单之后），这里不再重复取锁。
-        if (!nameChanged) await lockCustomers(tx, [id]);
-        const locked = await tx.customer.findUnique({ where: { id } });
-        if (!locked) throw new Error('客户不存在或已被其他操作删除，请刷新后重试');
         const blockReason = customerSoftDeleteBlockReason(locked);
         if (blockReason) throw new Error(blockReason);
       }
+      // v2.1.91：改名的最终判定基于「锁住的行」（快照与 `preLock` 都只是加锁前的普通读）。
+      // 快照/预读都说不改名、锁后却发现名字变了（并发改名）：此刻倒序补锁 sales_orders 会与
+      // 「先 sales_orders、后 customers」相反，直接让前端刷新重试。
+      const nameChanged = nextName.length > 0 && nextName !== locked.name;
+      if (nameChanged && !mayRename) throw new Error('CUSTOMER_NAME_CHANGED_RETRY');
       const saved = await tx.customer.update({ where: { id }, data });
       if (nameChanged) {
         await tx.salesOrder.updateMany({
@@ -208,6 +245,12 @@ export async function PATCH(
   } catch (err) {
     if (err instanceof Error && err.message === 'CUSTOMER_NAME_DUPLICATE') {
       return NextResponse.json({ error: '该客户名称已被使用，不能重复保存' }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'CUSTOMER_NOT_FOUND') {
+      return NextResponse.json({ error: '客户不存在或已被其他操作删除，请刷新后重试' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'CUSTOMER_NAME_CHANGED_RETRY') {
+      return NextResponse.json({ error: '客户名称在保存过程中被其他操作修改，请刷新后重试' }, { status: 409 });
     }
     return NextResponse.json(
       { error: safeErrorMessage(err, '修改客户失败') },

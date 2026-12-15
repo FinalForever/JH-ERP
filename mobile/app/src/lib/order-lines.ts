@@ -82,9 +82,36 @@ export interface OrderLine {
 }
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/**
+ * v2.1.91：盘点扫码的累加量（主单位）。
+ * 扫到辅单位条码（1 箱 = 24 瓶）时，条码解析出的单位是「箱」，`buildLine` 把该单位的换算率放进 `unitRate`；
+ * 盘点实盘一律按主单位记账，所以一次扫描应累加 `unitRate` 个主单位，而不是固定 +1。
+ * 主单位条码（换算率 1）或换算率异常（非正数 / 非数字）时按 1 个主单位处理。
+ */
+export function stocktakeScanDelta(unitRate: unknown): number {
+  const rate = Number(unitRate);
+  if (!Number.isFinite(rate) || rate <= 0) return 1;
+  return round2(rate);
+}
 const finite = (v: unknown): number | null => { const n = Number(v); return v === null || v === undefined || v === '' || !Number.isFinite(n) ? null : n; };
 const optionalPrice = (v: unknown) => { const n = finite(v); return n !== null && n >= 0 ? n : null; };
 const positive = (v: number | null | undefined) => (v !== null && v !== undefined && v > 0 ? v : null);
+
+/**
+ * 折扣率解析（v2.1.91）：只在「确实没有折扣数据」时回退 100，合法的 `0` / `'0'`（整单/整行免单）原样保留。
+ *
+ * 两种旧写法都错：
+ *   · `Number(value) || 100` —— 把合法的 `0`（免单）吞回 100；
+ *   · `Number.isFinite(Number(value))` —— `Number(null) === 0`、`Number('') === 0`、`Number('   ') === 0`
+ *     都被判成「有限数」，于是「没有折扣数据」变成 0%（免费），这是 v2.1.90 引入的回归。
+ */
+export function resolveDiscountPercent(value: unknown): number {
+  if (value === null || value === undefined) return 100;
+  if (typeof value === 'string' && value.trim() === '') return 100;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 100;
+}
 
 function asUnitOption(value: unknown): UnitOption | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -181,8 +208,9 @@ export function buildLine(
         ? Number(customerPrice.customPrice)
         : Number(variant?.wholesalePrice || variant?.retailPrice || product.wholesalePrice || product.retailPrice || 0);
     fromCustomer = useHistory || customerPrice?.customPrice != null;
-    // v2.1.90：`|| 100` 会把合法的 0%（免单折扣）吞回 100%，必须只用 ?? + isFinite 兜底
-    discountPercent = Number.isFinite(Number(customerPrice?.lastDiscount)) ? Number(customerPrice?.lastDiscount) : 100;
+    // v2.1.91：统一走 `resolveDiscountPercent`——0% 是合法折扣（免单）必须保留，
+    // 而客户档案没有「上次折扣」时（null/空串）必须回退 100%，不能落成 0%（免费）。
+    discountPercent = resolveDiscountPercent(customerPrice?.lastDiscount);
     unitPrice = unitOption.rate === 1
       ? round2(basePrice)
       : fromCustomer ? round2(basePrice * unitOption.rate) : salesUnitPrice(unitOption, basePrice);
@@ -241,7 +269,7 @@ export function addOrMergeLine(lines: OrderLine[], line: OrderLine, scannedCode:
 
 export function lineAmount(line: OrderLine, enableLineDiscount = true): number {
   const discount = enableLineDiscount
-    ? (Number.isFinite(Number(line.discountPercent)) ? Number(line.discountPercent) : 100) / 100
+    ? resolveDiscountPercent(line.discountPercent) / 100
     : 1;
   return round2(Number(line.qty || 0) * Number(line.unitPrice || 0) * discount);
 }
@@ -257,7 +285,7 @@ export function applyRoundingRule(amount: number, rule?: string | null): number 
 export function salesTotals(lines: OrderLine[], input: { orderType: 'SALE' | 'RETURN' | 'QUOTE'; discountPercent?: number; freightAmount?: number; enableLineDiscount?: boolean; roundingRule?: string | null }) {
   const totalQty = round2(lines.reduce((sum, line) => sum + Number(line.qty || 0), 0));
   const goodsAmount = round2(lines.reduce((sum, line) => sum + lineAmount(line, input.enableLineDiscount !== false), 0));
-  const orderDiscount = Math.min(100, Math.max(0, Number.isFinite(Number(input.discountPercent)) ? Number(input.discountPercent) : 100)) / 100;
+  const orderDiscount = Math.min(100, Math.max(0, resolveDiscountPercent(input.discountPercent))) / 100;
   const discountedAmount = round2(goodsAmount * orderDiscount);
   const raw = round2(discountedAmount + Number(input.freightAmount || 0));
   const receivable = input.orderType === 'SALE' ? applyRoundingRule(raw, input.roundingRule) : raw;
@@ -288,7 +316,7 @@ export function toSalesItemPayload(line: OrderLine, enableLineDiscount = true) {
     unitRate: line.unitRate,
     qty: round2(Number(line.qty)),
     unitPrice: round2(Number(line.unitPrice)),
-    discountPercent: enableLineDiscount ? (Number.isFinite(Number(line.discountPercent)) ? Number(line.discountPercent) : 100) : 100,
+    discountPercent: enableLineDiscount ? resolveDiscountPercent(line.discountPercent) : 100,
     remark: line.remark || null,
   };
 }

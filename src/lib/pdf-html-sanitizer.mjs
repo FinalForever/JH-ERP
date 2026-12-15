@@ -2,6 +2,7 @@
 // 修复 N1：解析前线性预扫描（体积 / 元素数 / 嵌套深度上限），序列化改为显式栈的非递归实现，
 // 并在序列化时只对 <img src> 收集本地附件引用，不再对整段 HTML 做字符串替换（修复旧 I1）。
 import { parseFragment } from 'parse5';
+import { IMAGE_VARIANT_WIDTHS } from './upload-reference.mjs';
 
 export const PDF_HTML_DEFAULT_LIMITS = Object.freeze({
   /** 净化前 HTML 字符数上限（请求体另有字节上限）。 */
@@ -38,7 +39,13 @@ const DROP_SUBTREE_TAGS = new Set([
   'style', 'svg', 'template', 'textarea', 'track', 'video',
 ]);
 const VOID_TAGS = new Set(['br', 'col', 'hr', 'img']);
-const SAFE_UPLOAD_SRC = /^\/api\/uploads\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:jpg|png|webp))$/i;
+// v2.1.91：图片引用白名单与全站统一（`src/lib/upload-reference.mjs`）。上传接口会生成
+// `/api/uploads/<uuid>.jpg?w=320` 这类缩略图变体，旧正则只认不带查询串的规范地址，
+// 于是打印页里用变体地址的图片在净化时因「没有安全 src」被整张丢弃，PDF 里也从未被内联。
+// 现在允许同一份白名单宽度（`IMAGE_VARIANT_WIDTHS`），但仍只捕获规范文件名交给 `export/pdf` 取原图。
+const UPLOAD_VARIANT_SUFFIX = String.raw`(?:\?w=(?:${IMAGE_VARIANT_WIDTHS.join('|')}))?`;
+const UPLOAD_FILE_SOURCE = String.raw`\/api\/uploads\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:jpg|png|webp))`;
+const SAFE_UPLOAD_SRC = new RegExp(`^${UPLOAD_FILE_SOURCE}${UPLOAD_VARIANT_SUFFIX}$`, 'i');
 const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/]+={0,2}$/i;
 const SAFE_ATTRIBUTES = new Set(['alt', 'class', 'colspan', 'dir', 'height', 'id', 'lang', 'rowspan', 'scope', 'src', 'title', 'width']);
 
@@ -262,7 +269,8 @@ export function sanitizePdfHtmlDetailed(html, limits = {}) {
 }
 
 const IMG_TAG = /<img\b[^>]*>/g;
-const IMG_UPLOAD_SRC_ATTR = / src="\/api\/uploads\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:jpg|png|webp))"/i;
+// v2.1.91：`src` 允许带 `?w=<白名单宽度>`，替换时仍只用规范文件名 `fname` 取原图
+const IMG_UPLOAD_SRC_ATTR = new RegExp(` src="${UPLOAD_FILE_SOURCE}${UPLOAD_VARIANT_SUFFIX}"`, 'i');
 
 /**
  * 只替换已净化 HTML 中真实 <img> 标签的 src 属性。净化输出里文本的 `<`、`>` 已转义，

@@ -4,20 +4,20 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
-import { formatBusinessDate } from '@/lib/business-date';
+import { currentBusinessMonth, formatBusinessDate } from '@/lib/business-date';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { businessDateSchema } from '@/lib/input-bounds';
 import { loadSupplierDebtMovements, loadSupplierStatement, type ReconLedgerEntry } from '@/lib/supplier-reconciliation';
+import { sumCustomerReconTotals } from '@/lib/reconciliation-totals';
 
 export type { ReconDetailItemLine, ReconLedgerEntry } from '@/lib/supplier-reconciliation';
 
 function defaultMonthRange(): { from: string; to: string } {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = now.getMonth() + 1;
-  const lastDay = new Date(y, m, 0).getDate();
-  const mm = String(m).padStart(2, '0');
-  return { from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(lastDay).padStart(2, '0')}` };
+  // v2.1.91：默认区间按北京时间（UTC+8）当前年月（`currentBusinessMonth`），不再用容器本地时区。
+  // 旧写法 `new Date().getFullYear()/getMonth()` 在 UTC 容器里月初 00:00–07:59 仍算上个月，
+  // 默认对账区间会整月错开（期末单据也被截在上个月最后一天）。
+  const { from, to } = currentBusinessMonth();
+  return { from, to };
 }
 
 /**
@@ -390,18 +390,8 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    const totals = entries.reduce(
-      (acc, e) => ({
-        qty: round2(acc.qty + e.items.reduce((s, it) => s + it.qty, 0)),
-        goodsAmount: round2(acc.goodsAmount + e.items.reduce((s, it) => s + it.amount, 0)),
-        freightAmount: round2(acc.freightAmount + e.freightAmount),
-        discountAmount: round2(acc.discountAmount + e.discountAmount),
-        receivableAmount: round2(acc.receivableAmount + e.receivableAmount),
-        receivedAmount: round2(acc.receivedAmount + e.receivedAmount),
-        debtDelta: round2(acc.debtDelta + e.debtDelta),
-      }),
-      { qty: 0, goodsAmount: 0, freightAmount: 0, discountAmount: 0, receivableAmount: 0, receivedAmount: 0, debtDelta: 0 }
-    );
+    // v2.1.91：合计口径收敛到 `sumCustomerReconTotals`（退货单反向，见该文件注释）
+    const totals = sumCustomerReconTotals(entries);
 
     return NextResponse.json(
       serializeForRole(

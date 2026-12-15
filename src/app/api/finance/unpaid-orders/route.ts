@@ -33,6 +33,9 @@ export async function GET(req: NextRequest) {
   if (!kind) return NextResponse.json({ error: '单据类型无效' }, { status: 400 });
   const permissionError = requirePermission(auth.user, unpaidOrderPermission(kind));
   if (permissionError) return permissionError;
+  // v2.1.91：待核销单据就是「应收 − 已收」，没有 `sensitive.unpaidAmount` 的人不能借此看欠款明细
+  const unpaidPermissionError = requirePermission(auth.user, 'sensitive.unpaidAmount');
+  if (unpaidPermissionError) return unpaidPermissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
   const partyId = sp.get('partyId') || '';

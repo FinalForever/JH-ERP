@@ -1,6 +1,7 @@
 'use client';
 
 import { appAlert } from '@/lib/app-dialog';
+import { formatBusinessDate } from '@/lib/business-date';
 import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { PaginationBar } from '@/components/PaginationBar';
 import { FinanceOrderManager } from '@/components/modules/FinanceOrderManager';
 import { ReconciliationView } from '@/components/modules/ReconciliationView';
@@ -133,6 +135,12 @@ export function FinanceView({
   useEffect(() => {
     loadAccounts();
   }, [loadAccounts]);
+
+  // v2.1.91：资金操作按钮按权限显示（旧代码全员可见，点进去才 403）
+  const canCollectFinance = hasUserPermission(currentUser, 'finance.collect');
+  const canPayFinance = hasUserPermission(currentUser, 'finance.pay');
+  const canRecordFinance = hasUserPermission(currentUser, 'finance.record');
+  const canManageAccount = hasUserPermission(currentUser, 'finance.account.manage');
 
   // 新增账户弹窗
   const [accModalOpen, setAccModalOpen] = useState(false);
@@ -428,7 +436,7 @@ export function FinanceView({
                 <div className="text-2xl font-bold font-mono mt-1">¥{fmtMoney(totalBalance)}</div>
               </div>
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch gap-2">
-                <button
+                {canCollectFinance && <button
                   type="button"
                   onClick={() => {
                     setSection('receipts');
@@ -438,8 +446,8 @@ export function FinanceView({
                   className="min-h-11 px-3 py-2 sm:py-1.5 rounded-sm bg-emerald-500 hover:bg-emerald-600 text-white font-medium flex items-center gap-1"
                 >
                   <ArrowDownCircle className="w-3.5 h-3.5" /> 新增收款单
-                </button>
-                <button
+                </button>}
+                {canPayFinance && <button
                   type="button"
                   onClick={() => {
                     setSection('payments');
@@ -449,8 +457,8 @@ export function FinanceView({
                   className="min-h-11 px-3 py-2 sm:py-1.5 rounded-sm bg-amber-500 hover:bg-amber-600 text-white font-medium flex items-center gap-1"
                 >
                   <ArrowUpCircle className="w-3.5 h-3.5" /> 新增付款单
-                </button>
-                <button
+                </button>}
+                {canRecordFinance && <button
                   type="button"
                   onClick={() => {
                     setFromAccId(accounts[0]?.id || '');
@@ -463,14 +471,14 @@ export function FinanceView({
                   className="min-h-11 px-3 py-2 sm:py-1.5 rounded-sm bg-white/15 hover:bg-white/25 text-white font-medium flex items-center gap-1"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5" /> 账户转账
-                </button>
-                <button
+                </button>}
+                {canManageAccount && <button
                   type="button"
                   onClick={() => setAccModalOpen(true)}
                   className="min-h-11 px-3 py-2 sm:py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1"
                 >
                   <Plus className="w-3.5 h-3.5" /> 新增账户
-                </button>
+                </button>}
               </div>
             </div>
 
@@ -496,6 +504,9 @@ export function FinanceView({
                       type="button"
                       onClick={() => {
                         setFlowAccFilter(acc.id);
+                        // v2.1.91：流水列表按 `submittedFlowFilters` 查询，只改 `flowAccFilter`（草稿态）
+                        // 切过去还是上一个账户（或全部）的流水，看起来像「点了没反应」。
+                        setSubmittedFlowFilters((prev) => ({ ...prev, accountId: acc.id }));
                         setSection('flows');
                         setFlowPage(1);
                       }}
@@ -514,7 +525,7 @@ export function FinanceView({
         {section === 'transfers' && (
           <div className="flex flex-col h-full text-xs">
             <div className="px-3 sm:px-4 py-2.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <button
+              {canRecordFinance && <button
                 type="button"
                 onClick={() => {
                   setFromAccId(accounts[0]?.id || '');
@@ -527,7 +538,7 @@ export function FinanceView({
                 className="min-h-11 flex items-center justify-center gap-1 px-3.5 py-2 sm:py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" /> 新增账户转账
-              </button>
+              </button>}
               <span className="text-slate-500 leading-relaxed">支持现金、微信、支付宝、银行卡之间内部调拨，自动生成一出一入两条流水</span>
             </div>
             <div className="flex-1 min-w-0 overflow-auto">
@@ -537,7 +548,7 @@ export function FinanceView({
                 ) : transfers.map((t) => (
                   <article key={t.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                     <div className="flex items-start justify-between gap-3"><span className="font-mono text-brand-600 break-all">{t.transferNo}</span><span className="shrink-0 font-mono font-semibold">¥{fmtMoney(t.amount)}</span></div>
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-slate-600"><span>日期：{t.bizDate.slice(0, 10)}</span><span>经办人：{t.operatorName}</span><span className="text-rose-600">转出：{t.fromAccount?.name}</span><span className="text-emerald-600">转入：{t.toAccount?.name || '-'}</span></div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-slate-600"><span>日期：{formatBusinessDate(t.bizDate)}</span><span>经办人：{t.operatorName}</span><span className="text-rose-600">转出：{t.fromAccount?.name}</span><span className="text-emerald-600">转入：{t.toAccount?.name || '-'}</span></div>
                     {t.remark && <div className="border-t border-slate-100 pt-2 text-slate-500 break-words">{t.remark}</div>}
                   </article>
                 ))}
@@ -563,7 +574,7 @@ export function FinanceView({
                   ) : (
                     transfers.map((t) => (
                       <tr key={t.id} className="hover:bg-slate-50">
-                        <td className="py-2 px-3">{t.bizDate.slice(0, 10)}</td>
+                        <td className="py-2 px-3">{formatBusinessDate(t.bizDate)}</td>
                         <td className="py-2 px-2 font-mono text-brand-600">{t.transferNo}</td>
                         <td className="py-2 px-2 text-rose-600 font-medium">{t.fromAccount?.name}</td>
                         <td className="py-2 px-2 text-emerald-600 font-medium">{t.toAccount?.name || '-'}</td>
@@ -593,7 +604,7 @@ export function FinanceView({
           <div className="flex flex-col h-full text-xs">
             <div className="px-3 sm:px-4 py-3 sm:py-2.5 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-3 min-w-0">
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch gap-2 min-w-0">
-                {section === 'other-in' && (
+                {section === 'other-in' && canRecordFinance && (
                   <button
                     type="button"
                     onClick={() => {
@@ -609,7 +620,7 @@ export function FinanceView({
                     <Plus className="w-3.5 h-3.5" /> 新增其他收入
                   </button>
                 )}
-                {section === 'other-out' && (
+                {section === 'other-out' && canRecordFinance && (
                   <button
                     type="button"
                     onClick={() => {
@@ -694,7 +705,7 @@ export function FinanceView({
                 ) : flows.map((f) => (
                   <article key={f.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                     <div className="flex items-start justify-between gap-3"><span className="font-mono text-brand-600 break-all">{f.flowNo}</span><span className={`shrink-0 font-mono font-bold ${f.direction === 'IN' ? 'text-emerald-600' : 'text-rose-600'}`}>{f.direction === 'IN' ? '+' : '-'}¥{fmtMoney(f.amount)}</span></div>
-                    <div className="text-slate-600">{FLOW_TYPE_LABELS[f.flowType] || f.flowType} · {f.bizDate.slice(0, 10)}</div>
+                    <div className="text-slate-600">{FLOW_TYPE_LABELS[f.flowType] || f.flowType} · {formatBusinessDate(f.bizDate)}</div>
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-slate-600"><span>账户：{f.account?.name}</span><span>往来：{f.customer?.name || f.supplier?.name || f.category || '-'}</span><span>经办人：{f.operatorName}</span></div>
                     {f.remark && <div className="border-t border-slate-100 pt-2 text-slate-500 break-words">{f.remark}</div>}
                   </article>
@@ -727,7 +738,7 @@ export function FinanceView({
                   ) : (
                     flows.map((f) => (
                       <tr key={f.id} className="hover:bg-slate-50">
-                        <td className="py-2 px-3">{f.bizDate.slice(0, 10)}</td>
+                        <td className="py-2 px-3">{formatBusinessDate(f.bizDate)}</td>
                         <td className="py-2 px-2 font-mono text-brand-600">{f.flowNo}</td>
                         <td className="py-2 px-2 text-slate-600">{FLOW_TYPE_LABELS[f.flowType] || f.flowType}</td>
                         <td className="py-2 px-2">{f.account?.name}</td>

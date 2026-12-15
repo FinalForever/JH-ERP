@@ -1,4 +1,5 @@
 import { safeErrorMessage } from '@/lib/api-error';
+import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
 import { decryptResultDeep } from '@/lib/crypto-field';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -27,9 +28,9 @@ export async function GET(req: NextRequest) {
 
   if (tab === 'alerts') {
     const rows = await prisma.$queryRaw<
-      Array<{ id: string; name: string; sku_code: string | null; spec: string | null; primary_unit: string; stock_qty: number; min_stock: number }>
+      Array<{ id: string; name: string; barcode: string | null; sku_code: string | null; spec: string | null; primary_unit: string; stock_qty: number; min_stock: number }>
     >`
-      SELECT id, name, sku_code, spec, primary_unit, stock_qty::float8 AS stock_qty, min_stock::float8 AS min_stock
+      SELECT id, name, barcode, sku_code, spec, primary_unit, stock_qty::float8 AS stock_qty, min_stock::float8 AS min_stock
       FROM products
       WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
       ORDER BY stock_qty ASC
@@ -96,7 +97,15 @@ const stocktakeSchema = z.object({
       z.object({
         productId: z.string().min(1),
         variantId: z.string().optional().nullable(),
-        actualQty: z.number().min(0, '盘点库存不能为负数'),
+        /**
+         * v2.1.91：盘点数量必须是非负、最多两位小数、且不超过 Decimal(12,2) 上限的有限数字。
+         * 旧写法只有 `min(0)`：`1e12` 这类值会越过数据库精度报错成 500，`0.005` 又被静默四舍五入。
+         */
+        actualQty: z
+          .number()
+          .min(0, '盘点库存不能为负数')
+          .max(9_999_999_999.99, '盘点库存超出允许范围')
+          .refine((value) => Number.isFinite(value) && hasAtMostDecimalPlaces(value, 2), '盘点库存最多支持两位小数'),
         remark: z.string().optional().nullable(),
       })
     )

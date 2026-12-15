@@ -74,7 +74,7 @@ export function QuickPricePage() {
                 {product.purchasePrice !== undefined ? <span>进货 <Amount value={product.purchasePrice} hide={hideAmounts} /></span> : null}
               </div>
               <div className="price-line"><span>库存 {qty(product.stockQty)} {product.primaryUnit}</span>
-                {product.historyMinPrice != null ? <span>历史成交 ¥{Number(product.historyMinPrice).toFixed(2)} ~ ¥{Number(product.historyMaxPrice ?? product.historyMinPrice).toFixed(2)}</span> : null}
+                {product.historyMinPrice != null ? <span>历史成交 <Amount value={product.historyMinPrice} hide={hideAmounts} /> ~ <Amount value={product.historyMaxPrice ?? product.historyMinPrice} hide={hideAmounts} /></span> : null}
               </div>
             </div>
           </button>
@@ -84,9 +84,9 @@ export function QuickPricePage() {
                 <div key={index} className="row between sub">
                   <span>{row.label || '客户价'}</span>
                   <span>
-                    {row.record?.lastSalePrice != null ? <>上次 <b className="danger">¥{Number(row.record.lastSalePrice).toFixed(2)}</b></> : null}
-                    {row.record?.customPrice != null ? <> · 专属价 ¥{Number(row.record.customPrice).toFixed(2)}</> : null}
-                    {row.record?.minSalePrice != null ? <> · 区间 ¥{Number(row.record.minSalePrice).toFixed(2)}~{Number(row.record.maxSalePrice ?? row.record.minSalePrice).toFixed(2)}</> : null}
+                    {row.record?.lastSalePrice != null ? <>上次 <b className="danger"><Amount value={row.record.lastSalePrice} hide={hideAmounts} /></b></> : null}
+                    {row.record?.customPrice != null ? <> · 专属价 <Amount value={row.record.customPrice} hide={hideAmounts} /></> : null}
+                    {row.record?.minSalePrice != null ? <> · 区间 <Amount value={row.record.minSalePrice} hide={hideAmounts} />~<Amount value={row.record.maxSalePrice ?? row.record.minSalePrice} hide={hideAmounts} /></> : null}
                   </span>
                 </div>
               ))}

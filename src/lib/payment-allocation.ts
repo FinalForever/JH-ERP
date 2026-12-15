@@ -222,13 +222,18 @@ export async function validateLockedAllocations(
   totalSettled: number,
 ): Promise<ValidatedAllocation[]> {
   const partyRows = kind === 'RECEIPT'
-    ? await tx.$queryRaw<Array<{ id: string; outstanding_balance: number }>>`
-        SELECT id, debt_balance::float8 AS outstanding_balance FROM customers WHERE id = ${partyId}
+    ? await tx.$queryRaw<Array<{ id: string; outstanding_balance: number; is_active: boolean }>>`
+        SELECT id, is_active, debt_balance::float8 AS outstanding_balance FROM customers WHERE id = ${partyId}
       `
-    : await tx.$queryRaw<Array<{ id: string; outstanding_balance: number }>>`
-        SELECT id, payable_balance::float8 AS outstanding_balance FROM suppliers WHERE id = ${partyId}
+    : await tx.$queryRaw<Array<{ id: string; outstanding_balance: number; is_active: boolean }>>`
+        SELECT id, is_active, payable_balance::float8 AS outstanding_balance FROM suppliers WHERE id = ${partyId}
       `;
   if (partyRows.length === 0) throw new Error(kind === 'RECEIPT' ? '客户不存在' : '供应商不存在');
+  // v2.1.91：软删除（`is_active = false`）的客户/供应商不在列表里、也不参与对账，
+  // 但旧判定只看余额，收款/付款照样能把欠款/应付写回已删除档案（冲出一截谁都不看的余额）。
+  if (partyRows[0].is_active === false) {
+    throw new Error(kind === 'RECEIPT' ? '客户已删除，请先恢复客户档案后再收款' : '供应商已删除，请先恢复供应商档案后再付款');
+  }
   assertSettlementWithinBalance(kind, totalSettled, partyRows[0].outstanding_balance);
 
   for (const allocation of normalized) {

@@ -121,8 +121,14 @@ export function ProductPicker({ source, customerId, onPick, onClose, title = '�
 
   function choose(product: LineProduct, code: string | null) {
     const active = (product.variants || []).filter((variant) => !variant.isDisabled);
-    if (product.hasMultiSpec && active.length > 0) {
-      setVariantOf({ product, code });
+    // v2.1.91：多规格商品的规格全部停用时，旧代码会落到 `done(product, null, code)`，
+    // 以 `variantId: null` 塞进一张子规格全停用的商品，库存/价格对不上任何一行；直接拦住。
+    if (product.hasMultiSpec) {
+      if (active.length > 0) {
+        setVariantOf({ product, code });
+        return;
+      }
+      toast('该商品暂无可用规格');
       return;
     }
     done(product, null, code);
@@ -213,10 +219,10 @@ export function OptionSheet<T extends string>({ title, options, value, onPick, o
 export interface AccountOption { id: string; name: string; type?: string; balance?: number; isDefault?: boolean }
 export interface UserOption { id: string; name: string; role?: string }
 
-/** 结算账户（无资金查看权限时尝试从流水接口读取账户列表，与电脑版进货页一致）。 */
+/** 结算账户（无资金查看权限的销售员/仓管也能取：账户接口按单据权限放行，不带余额）。 */
 export async function loadAccounts(api: ReturnType<typeof useApp>['api']): Promise<AccountOption[]> {
   try {
-    const data = await api.get<{ items: AccountOption[] }>('/api/finance/accounts');
+    const data = await api.get<{ items: AccountOption[] }>('/api/finance/accounts?options=1');
     return data.items || [];
   } catch {
     try {

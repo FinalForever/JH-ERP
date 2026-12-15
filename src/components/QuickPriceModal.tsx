@@ -2,21 +2,24 @@
 
 import { useEffect, useState } from 'react';
 import { Search, X } from 'lucide-react';
-import { CustomerItem, ProductItem, Role, fmtMoney } from '@/lib/types';
+import { CustomerItem, CurrentUser, ProductItem, fmtMoney } from '@/lib/types';
+import { hasUserPermission } from '@/lib/ui-permissions';
 
 interface QuickPriceModalProps {
   open: boolean;
   onClose: () => void;
-  role: Role;
+  currentUser: CurrentUser;
 }
 
-export function QuickPriceModal({ open, onClose, role }: QuickPriceModalProps) {
+export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalProps) {
   const [q, setQ] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [customers, setCustomers] = useState<CustomerItem[]>([]);
   const [items, setItems] = useState<ProductItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [hasQueried, setHasQueried] = useState(false);
+  // v2.1.91：进货价列按 sensitive.purchasePrice（旧代码只看 role === 'ADMIN'）
+  const canSeePurchase = hasUserPermission(currentUser, 'sensitive.purchasePrice');
 
   useEffect(() => {
     if (!open) return;
@@ -63,6 +66,8 @@ export function QuickPriceModal({ open, onClose, role }: QuickPriceModalProps) {
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
+            // v2.1.91：回车直接查询（旧代码只能点按钮，扫码枪回车后没反应）
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void submitQuickPriceSearch(); } }}
             placeholder="输入商品名称、拼音首字母（如 zt）、规格或扫条形码..."
             className="flex-1 min-w-[220px] h-9 px-3 border border-slate-300 rounded-sm bg-white text-sm focus:border-brand-500 focus:outline-hidden"
           />
@@ -100,7 +105,7 @@ export function QuickPriceModal({ open, onClose, role }: QuickPriceModalProps) {
                 <th className="py-2 px-2 text-right">零售价</th>
                 {customerId && <th className="py-2 px-2 text-right text-brand-600">该客户上次价</th>}
                 <th className="py-2 px-2 text-right">历史最低 / 最高</th>
-                {role === 'ADMIN' && <th className="py-2 px-2 text-right text-amber-700">进货价(仅老板)</th>}
+                {canSeePurchase && <th className="py-2 px-2 text-right text-amber-700">进货价(仅老板)</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -148,7 +153,7 @@ export function QuickPriceModal({ open, onClose, role }: QuickPriceModalProps) {
                         ? `¥${fmtMoney(p.historyMinPrice)} ~ ¥${fmtMoney(p.historyMaxPrice)}`
                         : '-'}
                     </td>
-                    {role === 'ADMIN' && (
+                    {canSeePurchase && (
                       <td className="py-2 px-2 text-right font-mono text-amber-700">
                         ¥{fmtMoney(p.purchasePrice)}
                       </td>

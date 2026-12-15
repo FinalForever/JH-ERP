@@ -1235,17 +1235,35 @@ export interface PurchaseOrderAmountSummary {
  * 大命中集合的汇总：一次参数化 SQL（`id = ANY($1::text[])`）在数据库里求和，
  * 与 Prisma `aggregate` 的 Decimal 求和语义一致（sum 由 PostgreSQL 计算，不由 JS 累加）。
  */
-export async function sumSalesOrderAmounts(schema: string, ids: readonly string[]): Promise<SalesOrderAmountSummary> {
+export async function sumSalesOrderAmounts(
+  schema: string,
+  ids: readonly string[],
+  mode: 'mixed' | 'quote' | 'return' | 'sale-only' = 'mixed',
+): Promise<SalesOrderAmountSummary> {
   if (ids.length === 0) return { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0, grossProfit: 0 };
   const db = getPrismaForSchema(requireValidTenantSchema(schema));
-  const rows = await db.$queryRaw<Array<{ receivable: unknown; received: unknown; unpaid: unknown; gross: unknown }>>`
-    SELECT COALESCE(SUM(receivable_amount), 0)::text AS receivable,
-           COALESCE(SUM(received_amount), 0)::text AS received,
-           COALESCE(SUM(unpaid_amount), 0)::text AS unpaid,
-           COALESCE(SUM(gross_profit), 0)::text AS gross
-    FROM sales_orders
-    WHERE id = ANY(${[...ids]}::text[])
-  `;
+  /**
+   * v2.1.91：与 `src/lib/order-list-summary.ts` 同一口径（列表表尾金额只算已完成单据）：
+   *   · 混合视图：排除报价单，退货单金额按负数计入（`SUM(CASE WHEN order_type = 'RETURN' THEN -x ELSE x END)`）；
+   *   · 单类型视图（QUOTE / RETURN / SALE）：只汇总该类型，正负照原值。
+   */
+  const typeFilter = mode === 'quote'
+    ? `AND order_type = 'QUOTE'`
+    : mode === 'return'
+      ? `AND order_type = 'RETURN'`
+      : mode === 'sale-only'
+        ? `AND order_type = 'SALE'`
+        : `AND order_type <> 'QUOTE'`;
+  const sign = (column: string) => (mode === 'mixed' ? `CASE WHEN order_type = 'RETURN' THEN -${column} ELSE ${column} END` : column);
+  const rows = await db.$queryRawUnsafe<Array<{ receivable: unknown; received: unknown; unpaid: unknown; gross: unknown }>>(
+    `SELECT COALESCE(SUM(${sign('receivable_amount')}), 0)::text AS receivable,
+            COALESCE(SUM(${sign('received_amount')}), 0)::text AS received,
+            COALESCE(SUM(${sign('unpaid_amount')}), 0)::text AS unpaid,
+            COALESCE(SUM(${sign('gross_profit')}), 0)::text AS gross
+     FROM sales_orders
+     WHERE id = ANY($1::text[]) AND status = 'COMPLETED' ${typeFilter}`,
+    [...ids],
+  );
   const row = rows[0];
   return {
     receivableAmount: numeric(row?.receivable ?? 0),
@@ -1263,7 +1281,7 @@ export async function sumPurchaseOrderAmounts(schema: string, ids: readonly stri
            COALESCE(SUM(paid_amount), 0)::text AS paid,
            COALESCE(SUM(unpaid_amount), 0)::text AS unpaid
     FROM purchase_orders
-    WHERE id = ANY(${[...ids]}::text[])
+    WHERE id = ANY(${[...ids]}::text[]) AND status <> 'VOIDED'
   `;
   const row = rows[0];
   return {

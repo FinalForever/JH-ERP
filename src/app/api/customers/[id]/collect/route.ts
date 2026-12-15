@@ -116,9 +116,11 @@ export async function POST(
         await lockCustomers(tx, [customerId]);
         const customer = await tx.customer.findUnique({
           where: { id: customerId },
-          select: { id: true, name: true, debtBalance: true },
+          select: { id: true, name: true, debtBalance: true, isActive: true },
         });
         if (!customer) throw new Error('客户不存在');
+        // v2.1.91：软删除客户不接受快捷收款（写回的欠款挂在已删除档案上，恢复后凭空多出一笔）。
+        if (customer.isActive === false) throw new Error('客户已删除，请先恢复客户档案后再收款');
         assertSettlementWithinBalance('RECEIPT', payAmount, Number(customer.debtBalance));
 
         // 第五步：锁收款账户（全库锁序第 3 级：资金账户）

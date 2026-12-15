@@ -9,7 +9,7 @@ import { requireAuth, type SessionUser } from '@/lib/auth';
 import { forEachWithConcurrency } from '@/lib/async-concurrency';
 import { isSafeUploadFilename, readUploadedFile } from '@/lib/upload';
 import { canReadUploadedFile } from '@/lib/upload-access';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission } from '@/lib/permissions';
 import {
   buildPdfCsp,
   PdfHtmlLimitError,
@@ -206,7 +206,14 @@ export async function POST(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
   const runtimeSettings = await getPlatformRuntimeSettings();
-  const permissionError0 = requirePermission(auth.user, 'sales.pdf');
+  /**
+   * v2.1.91：这个接口是所有模块共用的 PDF 渲染出口（销售单、进货单、对账单、财务报表…），
+   * 旧代码只认 `sales.pdf`：被授了「财务导出」「客户对账单」「进货查看」但没被授销售 PDF 的员工，
+   * 在对应页面点「导出 PDF」一律 403。改为相关权限任一即可。
+   */
+  const permissionError0 = requireAnyPermission(auth.user, [
+    'sales.pdf', 'sales.print', 'finance.export', 'finance.view', 'customers.statement', 'purchases.view',
+  ]);
   if (permissionError0) return permissionError0;
   const tenantSchema = auth.user.tenantSchema;
   enterTenantSchema(tenantSchema);

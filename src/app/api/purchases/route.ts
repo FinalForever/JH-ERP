@@ -1,4 +1,5 @@
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { purchaseSummaryWhere } from '@/lib/order-list-summary';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptResultDeep } from '@/lib/crypto-field';
 import { NextRequest, NextResponse } from 'next/server';
@@ -146,8 +147,9 @@ export async function GET(req: NextRequest) {
     const [pageRows, count, agg] = await Promise.all([
       loadPurchasePage(where),
       prisma.purchaseOrder.count({ where }),
+      // v2.1.91：表尾金额永远排除已作废单据（取消「隐藏已作废」也不会把作废金额算进来）
       prisma.purchaseOrder.aggregate({
-        where,
+        where: purchaseSummaryWhere(where),
         _sum: { payableAmount: true, paidAmount: true, unpaidAmount: true },
       }),
     ]);
@@ -301,7 +303,7 @@ export async function POST(req: NextRequest) {
         select: {
           id: true, primaryUnit: true, multiUnits: true, barcode: true,
           purchasePrice: true, retailPrice: true, wholesalePrice: true,
-          variants: { select: { id: true, barcode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
+          variants: { select: { id: true, barcode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
         },
       });
       const unitProductMap = new Map(unitProducts.map((product) => [product.id, product]));

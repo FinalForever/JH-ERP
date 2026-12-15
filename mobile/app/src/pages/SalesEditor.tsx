@@ -4,7 +4,7 @@ import { Page, Field, Loading, ErrorBox, Switch, ConfirmSheet } from '../compone
 import { Icon } from '../components/Icon.tsx';
 import { LineItemsEditor, PriceInput } from '../components/LineItems.tsx';
 import { OptionSheet, PartyPicker, loadAccounts, loadUsers, type AccountOption, type PartyOption, type UserOption } from '../components/pickers.tsx';
-import { getUnitOptions, newLineKey, salesTotals, toSalesItemPayload, validateLines, type OrderLine, type UnitOption } from '../lib/order-lines.ts';
+import { getUnitOptions, newLineKey, resolveDiscountPercent, salesTotals, toSalesItemPayload, validateLines, type OrderLine, type UnitOption } from '../lib/order-lines.ts';
 import { describeError } from '../lib/api.ts';
 import { money, shanghaiDate } from '../lib/format.ts';
 import { useOrderEntryStyle, writeOrderEntryStyle } from '../lib/app-prefs.ts';
@@ -102,8 +102,9 @@ export function SalesEditorPage() {
         setOrderDate(shanghaiDate(order.orderDate));
         setSalesperson(order.salespersonId ? { id: order.salespersonId, name: order.salespersonName } : null);
         setLinesState(order.items.map((item) => lineFromOrderItem(item, settings?.enableMultiUnit !== false)));
-        // v2.1.90：0% 是合法折扣（整单免单），不能被 `|| 100` 改回 100%
-        setDiscountPercent(Number.isFinite(Number(order.discountPercent)) ? Number(order.discountPercent) : 100);
+        // v2.1.90：0% 是合法折扣（整单免单），不能被 `|| 100` 改回 100%；
+        // v2.1.91：`Number.isFinite(Number(null))` 为 true，旧字段缺失时会被读成 0%（整单免单），改走统一解析
+        setDiscountPercent(resolveDiscountPercent(order.discountPercent));
         setFreight(Number(order.freightAmount) || 0);
         setReceived(Number(order.receivedAmount) || 0);
         setAccountId(order.accountId);
@@ -244,7 +245,7 @@ export function SalesEditorPage() {
               className={`we-input num ${isQuote ? 'ro' : walkInSale ? 'paid' : ''}`}
               placeholder={isQuote ? '报价单不收款' : walkInSale ? '零售客户货款全收' : '留空即 0 (全额赊销挂账)'}
               value={isQuote ? 0 : walkInSale ? totals.receivable : received ?? (autoReceived || null)}
-              onChange={(v) => { setReceived(v); setDirty(true); }} />
+              onChange={(v) => { setReceived(v ?? 0); setDirty(true); }} />
             {!isQuote ? (
               <select className="we-input" aria-label="结算账户" value={accountId || ''} onChange={(e) => setAccountId(e.target.value || null)}>
                 {accounts.length === 0 ? <option value="">无结算账户</option> : null}

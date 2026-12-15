@@ -356,8 +356,11 @@ export async function POST(req: NextRequest) {
     // 2. 预加载现有单号、客户、商品
     const [existingOrders, existingCustomers, existingProducts] = await Promise.all([
       prisma.salesOrder.findMany({ where: { orderNo: { in: groups.map((g) => g.orderNo) } }, select: { orderNo: true } }),
-      prisma.customer.findMany({ select: { id: true, name: true, isDefaultWalkIn: true } }),
+      // v2.1.91：已软删除客户/商品不能进入导入的匹配集合——旧代码把它们一并预加载，
+      // 「同名客户」会命中回收站档案、条码查重也会被停用商品占用，导致导入静默挂账到幽灵档案。
+      prisma.customer.findMany({ where: { isActive: true }, select: { id: true, name: true, isDefaultWalkIn: true } }),
       prisma.product.findMany({
+        where: { isActive: true },
         select: {
           id: true, name: true, spec: true, skuCode: true, brand: true, barcode: true, costPrice: true, purchasePrice: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true,
           variants: { select: { id: true, specName: true, skuCode: true, barcode: true, initialCost: true, purchasePrice: true, subPrices: true } },
@@ -507,12 +510,15 @@ export async function POST(req: NextRequest) {
 
           const batchCustomerNames = Array.from(new Set(batch.map((group) => group.customerName)));
           // v1.38：客户名为密文，`where: { name: { in } }` 会被拦截器改为连接池上的全表解密（每批一次），改为在本事务内经检索索引解析 ID
-          const wantedNames = new Set(batchCustomerNames);
+          // v2.1.91：批内刷新按归一化客户名匹配（与全流程 `customerMap` / 撞库键同一口径）。
+          // 旧写法拿原始字符串比：表格里「客户A 」与系统里已提交的「客户A」大小写/首尾空格不同时匹配不上，
+          // 这一批就会按「新客户」再建一份同名档案（`normalizeUniqueName` 查重之后才把它当作重复）。
+          const wantedKeys = new Set(batchCustomerNames.map(normalizeUniqueName));
           const matchedCustomerIds = (await getCustomerSearchRows(auth.user.tenantSchema, tx))
-            .filter((row) => wantedNames.has(row.name))
+            .filter((row) => row.isActive === true && wantedKeys.has(normalizeUniqueName(row.name)))
             .map((row) => row.id);
           const currentCustomers = matchedCustomerIds.length
-            ? await tx.customer.findMany({ where: { id: { in: matchedCustomerIds } }, select: { id: true, name: true, isDefaultWalkIn: true } })
+            ? await tx.customer.findMany({ where: { id: { in: matchedCustomerIds }, isActive: true }, select: { id: true, name: true, isDefaultWalkIn: true } })
             : [];
           for (const customer of currentCustomers) {
             const key = normalizeUniqueName(customer.name);
@@ -527,6 +533,7 @@ export async function POST(req: NextRequest) {
             // project the rows in this transaction, let the Prisma field layer decrypt them, then
             // compare only in process memory. This also sees products committed since the cache load.
             const barcodeProducts = await tx.product.findMany({
+              where: { isActive: true },
               select: {
                 id: true, name: true, spec: true, skuCode: true, brand: true, barcode: true, costPrice: true, purchasePrice: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true,
                 variants: { select: { id: true, specName: true, skuCode: true, barcode: true, initialCost: true, purchasePrice: true, subPrices: true } },

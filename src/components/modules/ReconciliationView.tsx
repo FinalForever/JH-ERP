@@ -13,7 +13,7 @@ import {
   Share2,
   X,
 } from 'lucide-react';
-import { CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
+import { CurrentUser, SystemSettings, fmtMoney, fmtMaskedMoney } from '@/lib/types';
 import { PaginationBar } from '@/components/PaginationBar';
 import { copyElementPngToClipboard, saveElementPngToFile } from '@/lib/share-image';
 import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
@@ -132,8 +132,14 @@ function getPeriodDates(preset: string): { from: string; to: string } {
 }
 
 export function ReconciliationView({ kind, currentUser, settings, onQuickSettle }: Props) {
-  const canExportFinance = currentUser.role === 'ADMIN' || currentUser.permissions?.['finance.export'] === true;
+  const canExportFinanceRole = (user: CurrentUser) => user.role === 'ADMIN' || user.permissions?.['finance.export'] === true;
   const isCustomer = kind === 'CUSTOMER';
+  // v2.1.91：导出要同时具备 finance.export 与对应往来方欠款的敏感权限（导出的是欠款明细）；
+  // 快捷键「收款/付款」按 finance.collect / finance.pay（旧代码只要 onQuickSettle 存在就显示）。
+  const canExportFinance = canExportFinanceRole(currentUser) && (isCustomer
+    ? (currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.customerDebt'] === true)
+    : (currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.supplierDebt'] === true));
+  const canQuickSettle = currentUser.role === 'ADMIN' || currentUser.permissions?.[isCustomer ? 'finance.collect' : 'finance.pay'] === true;
   const partyLabel = isCustomer ? '客户' : '供应商';
   const docTitle = isCustomer ? '客户对账单' : '供应商对账单';
 
@@ -223,8 +229,24 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     }
   }, [selectedPartyId, loadSummary]);
 
+  /**
+   * v2.1.91：选中往来方就自动加载明细。
+   * 旧代码只在「查询」按钮里调 `loadDetail`，从汇总表点「对账」或直接在下拉框换人时，
+   * 明细区一直停在「加载对账单中…」，必须再点一次查询才有数据。
+   * 已按同一往来方查过就保留原来的明细区间，换人则用上方日期框的当前值，与「查询」按钮同口径。
+   */
+  useEffect(() => {
+    if (!selectedPartyId) return;
+    const from = appliedDetailFilters.partyId === selectedPartyId ? appliedDetailFilters.dateFrom : dateFrom;
+    const to = appliedDetailFilters.partyId === selectedPartyId ? appliedDetailFilters.dateTo : dateTo;
+    setAppliedDetailFilters({ partyId: selectedPartyId, dateFrom: from, dateTo: to });
+    void loadDetail(selectedPartyId, from, to);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPartyId]);
+
   const loadDetail = useCallback(
     async (pid: string, from: string, to: string) => {
+      if (!pid) return;
       setDetailLoading(true);
       try {
         const sp = new URLSearchParams({ kind, partyId: pid, dateFrom: from, dateTo: to });
@@ -260,13 +282,16 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     }
   }
 
+  /**
+   * v2.1.91：排序要进 `appliedFilters` 才会真正重查——旧代码只改 `sortBy` / `sortDir` 两个展示态，
+   * `loadSummary` 依赖的是 `appliedFilters`，点表头看不出任何变化（表尾合计也不跟着换）。
+   */
   function toggleSort(col: 'periodDebt' | 'cumulativeDebt') {
-    if (sortBy === col) {
-      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
-    } else {
-      setSortBy(col);
-      setSortDir('desc');
-    }
+    const nextSortDir = sortBy === col ? (sortDir === 'desc' ? 'asc' : 'desc') : 'desc';
+    setSortBy(col);
+    setSortDir(nextSortDir);
+    setAppliedFilters((prev) => ({ ...prev, sortBy: col, sortDir: nextSortDir }));
+    setPage(1);
   }
 
   function exportSummaryExcel() {
@@ -721,7 +746,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          {onQuickSettle && (
+          {onQuickSettle && canQuickSettle && (
             <button
               type="button"
               onClick={onQuickSettle}
@@ -855,10 +880,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                               <td className="py-1.5 px-2 border-r border-slate-200 text-center">{hasProd ? it.unit : ''}</td>
                               <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono">{hasProd ? it.qty : ''}</td>
                               <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono">
-                                {hasProd ? fmtMoney(it.unitPrice) : ''}
+                                {hasProd ? fmtMaskedMoney(it.unitPrice) : ''}
                               </td>
                               <td className="py-1.5 px-2 border-r border-slate-200 text-right font-mono">
-                                {hasProd ? fmtMoney(it.amount) : ''}
+                                {hasProd ? fmtMaskedMoney(it.amount) : ''}
                               </td>
                             </>
                           )}

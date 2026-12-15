@@ -1,5 +1,6 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
-import { NextRequest, NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
+import { NextRequest } from 'next/server';
 import { verifyPassword, verifyPasswordForUnknownAccount } from '@/lib/password-hash';
 import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -31,7 +32,7 @@ export async function POST(req: NextRequest) {
   const jsonBody = await readJsonBody(req);
   if (!jsonBody.ok) return jsonBody.response;
   const parsed = unlockSchema.safeParse(jsonBody.body);
-  if (!parsed.success) return NextResponse.json({ error: '账号或密码错误' }, { status: 400 });
+  if (!parsed.success) return noStoreJson({ error: '账号或密码错误' }, { status: 400 });
   const { account, username, password } = parsed.data;
 
   try {
@@ -42,13 +43,13 @@ export async function POST(req: NextRequest) {
     if (auth.user.isSuperAdmin || !tenant || !tenant.isActive
       || auth.user.tenantSchema !== tenant.schemaName
       || auth.user.username.toLowerCase() !== username.toLowerCase()) {
-      return NextResponse.json({ error: '当前会话与账套账号不匹配，请重新登录' }, { status: 403 });
+      return noStoreJson({ error: '当前会话与账套账号不匹配，请重新登录' }, { status: 403 });
     }
 
     const normalizedUsername = auth.user.username.toLowerCase();
     const lockKey = `${account.toLowerCase()}:${normalizedUsername}`;
     const lock = await checkLoginLockout(ip, lockKey);
-    if (lock.locked) return NextResponse.json({ error: `登录失败次数过多，请 ${lock.remainingMin} 分钟后重试` }, { status: 429 });
+    if (lock.locked) return noStoreJson({ error: `登录失败次数过多，请 ${lock.remainingMin} 分钟后重试` }, { status: 429 });
 
     enterTenantSchema(tenant.schemaName);
     const user = await prisma.user.findUnique({
@@ -60,14 +61,14 @@ export async function POST(req: NextRequest) {
     else await verifyPasswordForUnknownAccount(password);
     if (!validPassword) {
       const failure = await recordLoginFailure(ip, lockKey);
-      return NextResponse.json({ error: failure.lockedNow ? loginLockedMessage(failure) : '账号或密码错误' }, { status: 401 });
+      return noStoreJson({ error: failure.lockedNow ? loginLockedMessage(failure) : '账号或密码错误' }, { status: 401 });
     }
 
     await clearLoginFailures(ip, lockKey);
-    return NextResponse.json({ verified: true });
+    return noStoreJson({ verified: true });
   } catch (error) {
     if (isLoginAttemptBusyError(error)) return loginAttemptBusyResponse();
     console.error('Desktop unlock password verification failed:', error);
-    return NextResponse.json({ error: '无法连接账套服务器，请使用本机 PIN/Windows Hello 或稍后重试' }, { status: 503 });
+    return noStoreJson({ error: '无法连接账套服务器，请使用本机 PIN/Windows Hello 或稍后重试' }, { status: 503 });
   }
 }
