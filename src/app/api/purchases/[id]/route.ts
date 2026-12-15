@@ -17,6 +17,7 @@ import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
 import { lockFundAccounts, lockProductVariants, lockProducts, lockSuppliers, sortedUniqueIds } from '@/lib/row-locks';
+import { hasActivePurchaseReturnOffset, PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE } from '@/lib/purchase-return-offset';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
 type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
@@ -306,6 +307,12 @@ export async function PUT(
       if (!existing) throw new Error('进货单不存在');
       if (existing.status === OrderStatus.VOIDED) throw new Error('已作废的进货单不可修改');
       if (await tx.purchaseReturn.count({ where: { sourcePurchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } } })) throw new Error('该进货单已有有效退货，不能修改');
+      // v2.1.86：本单还可能是「别人退货单的 FIFO 冲抵对象」——对同供应商另一张进货单退货时，
+      // 冲减的是供应商应付，按日期最早的未付单据逐张分摊（purchaseReturnDebtAllocation）。
+      // 这些分摊已经把本单的 payableAmount/unpaidAmount 改小，本单再改单会按新明细重算应付，
+      // 把分摊抹掉，而退货单作废时又会把 allocation.amount 加回来 —— 应付账款凭空多出一笔。
+      // 上面那条只看 sourcePurchaseOrderId 的校验查不到这种「他单退货冲本单」的关系。
+      if (await hasActivePurchaseReturnOffset(tx, existing.id)) throw new Error(PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE);
       const existingAllocations = await tx.paymentAllocation.count({ where: { purchaseOrderId: existing.id } });
       if (existingAllocations > 0) throw new Error('该单已有按单付款核销，请先作废或调整相关付款单后再改单');
 
@@ -681,6 +688,10 @@ export async function PATCH(
       if (!existing) throw new Error('进货单不存在');
       if (existing.status === OrderStatus.VOIDED) throw new Error('该进货单已作废');
       if (await tx.purchaseReturn.count({ where: { sourcePurchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } } })) throw new Error('该进货单已有有效退货，不能作废');
+      // v2.1.86：同改单——本单若已被别的采购退货单 FIFO 冲抵过应付，作废会按「已被冲小的」
+      // unpaidAmount 回减供应商应付，而退货单里仍留着指向本单的 allocation，日后作废退货单又会
+      // 把 allocation.amount 加回本单与供应商——同一笔钱减一次、补一次，账就不平了。
+      if (await hasActivePurchaseReturnOffset(tx, existing.id)) throw new Error(PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE);
       const existingAllocations = await tx.paymentAllocation.count({ where: { purchaseOrderId: existing.id } });
       if (existingAllocations > 0) throw new Error('该单已有按单付款核销，请先作废相关付款单后再作废进货单');
 
