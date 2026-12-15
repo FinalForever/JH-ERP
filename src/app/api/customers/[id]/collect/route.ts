@@ -1,5 +1,4 @@
 import { safeErrorMessage } from '@/lib/api-error';
-import { decryptResultDeep } from '@/lib/crypto-field';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType } from '@/generated/prisma/enums';
@@ -10,7 +9,14 @@ import { calcPaymentStatus, round2 } from '@/lib/money';
 import { writeAuditLog } from '@/lib/audit';
 import { serializeForRole } from '@/lib/security';
 import { requirePermission } from '@/lib/permissions';
-import { assertSettlementWithinBalance, lockAllocationOrderRows } from '@/lib/payment-allocation';
+import {
+  AllocationRetryError,
+  assertSettlementWithinBalance,
+  lockAllocationOrderRows,
+  planFifoAllocations,
+  withAllocationRetry,
+} from '@/lib/payment-allocation';
+import { lockCustomers, lockFundAccounts, sortedUniqueIds } from '@/lib/row-locks';
 import { readJsonBody } from '@/lib/request-json';
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 
@@ -28,6 +34,11 @@ const collectSchema = z.object({
 
 /**
  * 客户单笔/批量收款核销（PostgreSQL 事务 + 行级锁原子更新客户累计欠款、单据待收与账户余额）
+ *
+ * v2.1.82 锁序收口：老代码是「先锁客户 → 再查/锁销售单 → 最后锁账户」，与销售改单/作废的
+ * 「先锁销售单 → 再锁客户」相反，同一客户一边收款核销、一边改单作废会 AB/BA 死锁。
+ * 现在的顺序是「销售单（按 id 升序）→ 客户 → 收款账户」，与全库统一锁序一致；
+ * 「按日期 FIFO 选单」的读→锁窗口用「加锁后复查候选集 + 整笔重试」消除倒序取锁的可能。
  */
 export async function POST(
   req: NextRequest,
@@ -53,141 +64,149 @@ export async function POST(
   const { accountId, amount, bizDate, remark, orderIds } = parsed.data;
   const payAmount = round2(amount);
   const ip = getClientIp(req);
+  const selectedOrderIds = sortedUniqueIds(orderIds ?? []);
 
   try {
-    const result = await prisma.$transaction(async (tx) => {
-      // 行级锁锁定客户与收款账户
-      const lockedCustomers = await tx.$queryRaw<Array<{ id: string; name: string; debt_balance: number }>>`
-        SELECT id, name, debt_balance::float8 AS debt_balance
-        FROM customers WHERE id = ${customerId} FOR UPDATE
-      `;
-      if (lockedCustomers.length === 0) throw new Error('客户不存在');
-      const cust = decryptResultDeep(lockedCustomers)[0];
-      assertSettlementWithinBalance('RECEIPT', payAmount, Number(cust.debt_balance));
-
-      const selectedOrderIds = orderIds && orderIds.length > 0 ? orderIds : [];
-      await lockAllocationOrderRows(tx, 'RECEIPT', selectedOrderIds);
-
-      // 查询待核销销售单并按日期先后顺序核销
-      const targetOrders = await tx.salesOrder.findMany({
-        where: {
+    const result = await withAllocationRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const unpaidOrderWhere = {
           customerId,
-          status: 'COMPLETED',
-          orderType: 'SALE',
+          status: 'COMPLETED' as const,
+          orderType: 'SALE' as const,
           unpaidAmount: { gt: 0 },
-          ...(selectedOrderIds.length > 0 ? { id: { in: selectedOrderIds } } : {}),
-        },
-        orderBy: { orderDate: 'asc' },
-      });
-      if (selectedOrderIds.length > 0 && targetOrders.length !== selectedOrderIds.length) {
-        throw new Error('所选销售单不属于该客户、未完成或已结清');
-      }
+        };
 
-      // v1.36：指定单据核销后仍有余额时，余额继续按日期 FIFO 核销该客户其余欠款单，
-      // 避免「客户累计欠款」与「单据待收合计」长期不一致（旧版余额不落到任何单据）。
-      if (selectedOrderIds.length > 0) {
-        const selectedUnpaid = round2(targetOrders.reduce((sum, o) => sum + Number(o.unpaidAmount), 0));
-        if (payAmount > selectedUnpaid) {
-          const others = await tx.salesOrder.findMany({
-            where: { customerId, status: 'COMPLETED', orderType: 'SALE', unpaidAmount: { gt: 0 }, id: { notIn: selectedOrderIds } },
-            orderBy: { orderDate: 'asc' },
-            select: { id: true },
-          });
-          if (others.length > 0) {
-            await lockAllocationOrderRows(tx, 'RECEIPT', others.map((o) => o.id));
-            const lockedOthers = await tx.salesOrder.findMany({
-              where: { id: { in: others.map((o) => o.id) }, unpaidAmount: { gt: 0 } },
-              orderBy: { orderDate: 'asc' },
-            });
-            targetOrders.push(...lockedOthers);
+        // 第一步：先读候选（不加锁），拿到要锁的单据 id
+        const candidates = await tx.salesOrder.findMany({
+          where: unpaidOrderWhere,
+          orderBy: [{ orderDate: 'asc' }, { id: 'asc' }],
+          select: { id: true },
+        });
+        if (selectedOrderIds.length > 0) {
+          const candidateIds = new Set(candidates.map((order) => order.id));
+          if (selectedOrderIds.some((orderId) => !candidateIds.has(orderId))) {
+            throw new Error('所选销售单不属于该客户、未完成或已结清');
           }
         }
-      }
-      const lockedAccounts = await tx.$queryRaw<Array<{ id: string; name: string; is_active: boolean }>>`
-        SELECT id, name, is_active FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
-      `;
-      if (!lockedAccounts[0]?.is_active) throw new Error('收款账户不存在或已停用');
 
-      const dateObj = bizDate ? new Date(bizDate) : new Date();
-      const flowNo = await generateDocNo(tx, 'SKD', dateObj);
+        // 第二步：按 id 升序一次锁齐所有候选单据（全库锁序第 1 级：主单据）
+        await lockAllocationOrderRows(tx, 'RECEIPT', candidates.map((order) => order.id));
 
-      const fundFlow = await tx.fundFlow.create({
-        data: {
-          flowNo,
-          flowType: FundFlowType.CUSTOMER_RECEIPT,
-          status: 'COMPLETED',
-          direction: FundDirection.IN,
-          accountId,
-          amount: payAmount,
-          receiptMode: targetOrders.length > 0 ? 'BY_ORDER' : 'DIRECT',
-          customerId,
-          bizDate: dateObj,
-          operatorId: auth.user.userId,
-          operatorName: auth.user.name,
-          remark: remark || `客户 ${cust.name} 欠款核销收款`,
-        },
-      });
+        // 第三步：加锁后复查候选集合。集合变大说明并发新增/恢复了欠款单，
+        // 继续锁会变成「先锁大 id、再锁小 id」的倒序取锁 → 放弃本事务，由外层重跑一次干净的单向加锁。
+        const targetOrders = await tx.salesOrder.findMany({
+          where: unpaidOrderWhere,
+          orderBy: [{ orderDate: 'asc' }, { id: 'asc' }],
+        });
+        const lockedOrderIds = new Set(candidates.map((order) => order.id));
+        if (targetOrders.some((order) => !lockedOrderIds.has(order.id))) throw new AllocationRetryError();
 
-      let remaining = payAmount;
-      const allocatedNos: string[] = [];
+        // 第四步：锁客户（全库锁序第 2 级：往来方）——必须在单据之后
+        await lockCustomers(tx, [customerId]);
+        const customer = await tx.customer.findUnique({
+          where: { id: customerId },
+          select: { id: true, name: true, debtBalance: true },
+        });
+        if (!customer) throw new Error('客户不存在');
+        assertSettlementWithinBalance('RECEIPT', payAmount, Number(customer.debtBalance));
 
-      for (const order of targetOrders) {
-        if (remaining <= 0) break;
-        const unpaid = round2(Number(order.unpaidAmount));
-        const apply = round2(Math.min(remaining, unpaid));
-        if (apply <= 0) continue;
+        // 第五步：锁收款账户（全库锁序第 3 级：资金账户）
+        const lockedAccountIds = await lockFundAccounts(tx, [accountId]);
+        const account = lockedAccountIds.length > 0
+          ? await tx.fundAccount.findUnique({ where: { id: accountId }, select: { id: true, name: true, isActive: true } })
+          : null;
+        if (!account?.isActive) throw new Error('收款账户不存在或已停用');
 
-        const newReceived = round2(Number(order.receivedAmount) + apply);
-        const newUnpaid = round2(Number(order.receivableAmount) - newReceived);
-        const newStatus = calcPaymentStatus(Number(order.receivableAmount), newReceived);
+        // 第六步：已持锁，按单据日期 FIFO 生成核销计划（金额与顺序都在这里定死）。
+        // 指定了单据时先吃指定单，余额再按日期滚到该客户其余欠款单（v1.36 的「余额不落空」规则）。
+        const selectedSet = new Set(selectedOrderIds);
+        const allocationOrder = selectedOrderIds.length > 0
+          ? [
+              ...targetOrders.filter((order) => selectedSet.has(order.id)),
+              ...targetOrders.filter((order) => !selectedSet.has(order.id)),
+            ]
+          : targetOrders;
+        const plan = planFifoAllocations(
+          allocationOrder.map((order) => ({ id: order.id, orderNo: order.orderNo, unpaidAmount: order.unpaidAmount })),
+          payAmount
+        );
 
-        await tx.salesOrder.update({
-          where: { id: order.id },
+        const dateObj = bizDate ? new Date(bizDate) : new Date();
+        const flowNo = await generateDocNo(tx, 'SKD', dateObj);
+
+        const fundFlow = await tx.fundFlow.create({
           data: {
-            receivedAmount: newReceived,
-            unpaidAmount: Math.max(0, newUnpaid),
-            paymentStatus: newStatus,
+            flowNo,
+            flowType: FundFlowType.CUSTOMER_RECEIPT,
+            status: 'COMPLETED',
+            direction: FundDirection.IN,
+            accountId,
+            amount: payAmount,
+            receiptMode: plan.items.length > 0 ? 'BY_ORDER' : 'DIRECT',
+            customerId,
+            bizDate: dateObj,
+            operatorId: auth.user.userId,
+            operatorName: auth.user.name,
+            remark: remark || `客户 ${customer.name} 欠款核销收款`,
           },
         });
 
-        await tx.paymentAllocation.create({
-          data: {
-            fundFlowId: fundFlow.id,
-            salesOrderId: order.id,
-            amount: apply,
-          },
+        const allocatedNos: string[] = [];
+        for (const item of plan.items) {
+          const order = targetOrders.find((row) => row.id === item.orderId);
+          if (!order) throw new AllocationRetryError();
+
+          const newReceived = round2(Number(order.receivedAmount) + item.amount);
+          const newUnpaid = round2(Math.max(0, Number(order.receivableAmount) - newReceived));
+          const newStatus = calcPaymentStatus(Number(order.receivableAmount), newReceived);
+
+          await tx.salesOrder.update({
+            where: { id: order.id },
+            data: {
+              receivedAmount: newReceived,
+              unpaidAmount: Math.max(0, newUnpaid),
+              paymentStatus: newStatus,
+            },
+          });
+
+          await tx.paymentAllocation.create({
+            data: {
+              fundFlowId: fundFlow.id,
+              salesOrderId: order.id,
+              amount: item.amount,
+            },
+          });
+
+          allocatedNos.push(`${order.orderNo}(¥${item.amount})`);
+        }
+
+        // 原子扣减客户累计欠款 + 增加资金账户余额
+        const updatedCustomer = await tx.customer.update({
+          where: { id: customerId },
+          data: { debtBalance: { decrement: payAmount } },
         });
 
-        allocatedNos.push(`${order.orderNo}(¥${apply})`);
-        remaining = round2(remaining - apply);
-      }
+        await tx.fundAccount.update({
+          where: { id: accountId },
+          data: { balance: { increment: payAmount } },
+        });
 
-      // 原子扣减客户累计欠款 + 增加资金账户余额
-      const updatedCustomer = await tx.customer.update({
-        where: { id: customerId },
-        data: { debtBalance: { decrement: payAmount } },
-      });
+        await writeAuditLog(
+          {
+            userId: auth.user.userId,
+            username: auth.user.username,
+            action: 'PAYMENT_CREATE',
+            entityType: 'FundFlow',
+            entityId: fundFlow.id,
+            ipAddress: ip,
+            summary: `客户 ${customer.name} 收款核销 ¥${payAmount}（单号 ${flowNo}），核销明细: ${allocatedNos.join(', ') || '冲抵往来欠款'}`,
+          },
+          tx
+        );
 
-      await tx.fundAccount.update({
-        where: { id: accountId },
-        data: { balance: { increment: payAmount } },
-      });
-
-      await writeAuditLog(
-        {
-          userId: auth.user.userId,
-          username: auth.user.username,
-          action: 'PAYMENT_CREATE',
-          entityType: 'FundFlow',
-          entityId: fundFlow.id,
-          ipAddress: ip,
-          summary: `客户 ${cust.name} 收款核销 ¥${payAmount}（单号 ${flowNo}），核销明细: ${allocatedNos.join(', ') || '冲抵往来欠款'}`,
-        },
-        tx
-      );
-
-      return { fundFlow, customer: updatedCustomer, allocatedNos };
-    });
+        return { fundFlow, customer: updatedCustomer, allocatedNos };
+      })
+    );
 
     return NextResponse.json(serializeForRole(result, auth.user.role, auth.user.permissions), { status: 201 });
   } catch (err) {

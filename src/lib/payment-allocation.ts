@@ -1,6 +1,27 @@
 import { OrderStatus } from '@/generated/prisma/enums';
 import type { Prisma } from '@/generated/prisma/client';
 import { round2 } from '@/lib/money';
+import { lockCustomers, lockPurchaseOrders, lockSalesOrders, lockSuppliers, sortedUniqueIds } from '@/lib/row-locks';
+
+/**
+ * 收付款核销链路的统一锁序（v2.1.82）
+ *
+ *   1. 核销单据：sales_orders（收款）/ purchase_orders（付款），去重后按 `id` 升序一次锁齐
+ *   2. 往来方：customers / suppliers，按 `id` 升序
+ *   3. fund_accounts：按 `id` 升序（由调用方在 2 之后、写流水之前取齐）
+ *   4. fund_flows：资金单据本身（只在改单/作废时锁，且永远最后）
+ *
+ * 和 `src/lib/row-locks.ts` 的全库顺序完全一致：销售/进货的改单与作废都是「先锁单据、
+ * 再锁往来方、再锁商品/规格、最后锁账户与流水」。核销链路老代码是「先锁往来方、
+ * 再锁单据」的反向顺序，同一个客户一边收款核销、一边被改单作废时会互相等待成
+ * AB/BA 死锁（40P01），整单回滚。因此这里所有导出函数都只按上面的顺序取锁。
+ *
+ * 「按日期 FIFO 自动核销」还有一层时序问题：候选单据要先查出来才知道锁哪些行，
+ * 而「查」和「锁」之间可能有并发写入。做法是先读候选 → 按 `id` 升序一次锁齐 →
+ * 加锁后复查候选集，若集合变大就抛 `AllocationRetryError` 放弃本次事务、由
+ * `withAllocationRetry` 重跑一次干净的「单向加锁」，绝不出现「先锁大 id、再锁小 id」
+ * 的倒序取锁。
+ */
 
 export interface AllocationRequest {
   orderId: string;
@@ -9,8 +30,48 @@ export interface AllocationRequest {
 
 export type ValidatedAllocation = AllocationRequest;
 
+/** 核销单据的归属：收款看销售单，付款看进货单 */
+export type AllocationKind = 'RECEIPT' | 'PAYMENT';
+
+/** 候选集在「读 → 锁」之间发生变化时的可重试错误（放弃事务后重跑） */
+export class AllocationRetryError extends Error {
+  constructor(message = '核销单据状态在加锁过程中发生变化，请重试') {
+    super(message);
+    this.name = 'AllocationRetryError';
+  }
+}
+
+/** Prisma / PostgreSQL 的可重试并发错误：写冲突、序列化失败、死锁 */
+const RETRYABLE_DB_CODES = new Set(['P2034', '40001', '40P01']);
+
+export function isRetryableAllocationError(error: unknown): boolean {
+  if (error instanceof AllocationRetryError) return true;
+  const record = error as { code?: unknown; meta?: { code?: unknown } } | null;
+  for (const code of [record?.code, record?.meta?.code]) {
+    if (typeof code === 'string' && RETRYABLE_DB_CODES.has(code)) return true;
+  }
+  return false;
+}
+
+/**
+ * 事务级重试：只重跑可重试的并发错误。
+ * 事务本身是原子的，重跑不会留下半笔账；默认 3 次，仍失败就把最后一个错误抛给调用方。
+ */
+export async function withAllocationRetry<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableAllocationError(error) || attempt === attempts - 1) throw error;
+    }
+  }
+  throw lastError;
+}
+
 export function assertSettlementWithinBalance(
-  kind: 'RECEIPT' | 'PAYMENT',
+  kind: AllocationKind,
   settledAmount: number,
   outstandingBalance: number,
 ): void {
@@ -29,30 +90,14 @@ export function assertSettlementWithinBalance(
   }
 }
 
-export async function lockAllocationOrderRows(
-  tx: Prisma.TransactionClient,
-  kind: 'RECEIPT' | 'PAYMENT',
-  orderIds: readonly string[],
-): Promise<void> {
-  for (const orderId of [...new Set(orderIds)].sort()) {
-    const locked = kind === 'RECEIPT'
-      ? await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM sales_orders WHERE id = ${orderId} FOR UPDATE`
-      : await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM purchase_orders WHERE id = ${orderId} FOR UPDATE`;
-    if (locked.length === 0) throw new Error('核销单据不存在');
-  }
-}
-
 /**
- * Lock the party first, then allocation orders in deterministic order. Validate ownership,
- * state, uniqueness, outstanding balance, party-level balance, and settlement consistency.
+ * 纯校验（不加锁、不读库）：金额规范化、单据不重复、按单核销合计必须等于结算总额。
+ * 放在取锁之前，参数错误不必先去抢占行锁。
  */
-export async function lockAndValidateAllocations(
-  tx: Prisma.TransactionClient,
-  kind: 'RECEIPT' | 'PAYMENT',
-  partyId: string,
+export function normalizeAllocations(
   allocations: readonly AllocationRequest[],
   totalSettled: number,
-): Promise<ValidatedAllocation[]> {
+): AllocationRequest[] {
   const normalized = allocations.map((allocation) => ({
     orderId: allocation.orderId,
     amount: round2(Number(allocation.amount)),
@@ -75,17 +120,66 @@ export async function lockAndValidateAllocations(
     }
   }
 
+  return normalized;
+}
+
+/** 锁核销单据（第 1 级）：去重后按 id 升序、分块一次锁齐 */
+export async function lockAllocationOrderRows(
+  tx: Prisma.TransactionClient,
+  kind: AllocationKind,
+  orderIds: ReadonlyArray<string | null | undefined>,
+): Promise<string[]> {
+  const ids = sortedUniqueIds(orderIds);
+  if (ids.length === 0) return [];
+  return kind === 'RECEIPT' ? lockSalesOrders(tx, ids) : lockPurchaseOrders(tx, ids);
+}
+
+/** 锁往来方（第 2 级）：收款的客户 / 付款的供应商 */
+export async function lockAllocationParty(
+  tx: Prisma.TransactionClient,
+  kind: AllocationKind,
+  partyIds: ReadonlyArray<string | null | undefined>,
+): Promise<string[]> {
+  const ids = sortedUniqueIds(partyIds);
+  if (ids.length === 0) return [];
+  return kind === 'RECEIPT' ? lockCustomers(tx, ids) : lockSuppliers(tx, ids);
+}
+
+/**
+ * 统一锁序的前两级：核销单据 → 往来方。
+ * 只落这两级锁时用它；后面还要锁资金账户的调用方，在它返回之后接着 lockFundAccounts。
+ */
+export async function lockAllocationTargets(
+  tx: Prisma.TransactionClient,
+  kind: AllocationKind,
+  partyId: string,
+  orderIds: ReadonlyArray<string | null | undefined>,
+): Promise<void> {
+  await lockAllocationOrderRows(tx, kind, orderIds);
+  // 往来方不存在时这里锁不到行，交给随后的 validateLockedAllocations 报「客户/供应商不存在」
+  await lockAllocationParty(tx, kind, [partyId]);
+}
+
+/**
+ * 已持有行锁之后的校验：往来方余额、单据归属/状态/未结余额。
+ * 必须在 `lockAllocationTargets`（或等价的取锁顺序）之后调用，否则读到的是没锁住的值。
+ */
+export async function validateLockedAllocations(
+  tx: Prisma.TransactionClient,
+  kind: AllocationKind,
+  partyId: string,
+  normalized: readonly AllocationRequest[],
+  totalSettled: number,
+): Promise<ValidatedAllocation[]> {
   const partyRows = kind === 'RECEIPT'
     ? await tx.$queryRaw<Array<{ id: string; outstanding_balance: number }>>`
-        SELECT id, debt_balance::float8 AS outstanding_balance FROM customers WHERE id = ${partyId} FOR UPDATE
+        SELECT id, debt_balance::float8 AS outstanding_balance FROM customers WHERE id = ${partyId}
       `
     : await tx.$queryRaw<Array<{ id: string; outstanding_balance: number }>>`
-        SELECT id, payable_balance::float8 AS outstanding_balance FROM suppliers WHERE id = ${partyId} FOR UPDATE
+        SELECT id, payable_balance::float8 AS outstanding_balance FROM suppliers WHERE id = ${partyId}
       `;
   if (partyRows.length === 0) throw new Error(kind === 'RECEIPT' ? '客户不存在' : '供应商不存在');
-  assertSettlementWithinBalance(kind, settled, partyRows[0].outstanding_balance);
-
-  await lockAllocationOrderRows(tx, kind, normalized.map((allocation) => allocation.orderId));
+  assertSettlementWithinBalance(kind, totalSettled, partyRows[0].outstanding_balance);
 
   for (const allocation of normalized) {
     if (kind === 'RECEIPT') {
@@ -105,5 +199,56 @@ export async function lockAndValidateAllocations(
     }
   }
 
-  return normalized;
+  return normalized.map((allocation) => ({ orderId: allocation.orderId, amount: allocation.amount }));
+}
+
+/**
+ * 建单路径的便捷入口：纯校验 → 锁单据 → 锁往来方 → 校验。
+ * 调用方随后按全库顺序锁 fund_accounts，再写账户、往来账与流水。
+ */
+export async function lockAndValidateAllocations(
+  tx: Prisma.TransactionClient,
+  kind: AllocationKind,
+  partyId: string,
+  allocations: readonly AllocationRequest[],
+  totalSettled: number,
+): Promise<ValidatedAllocation[]> {
+  const normalized = normalizeAllocations(allocations, totalSettled);
+  await lockAllocationTargets(tx, kind, partyId, normalized.map((allocation) => allocation.orderId));
+  return validateLockedAllocations(tx, kind, partyId, normalized, totalSettled);
+}
+
+export interface FifoAllocationPlanItem {
+  orderId: string;
+  orderNo: string;
+  amount: number;
+}
+
+export class AllocationPlanError extends Error {}
+
+/**
+ * 按单据日期 FIFO 生成核销计划（纯函数，不改库）：
+ * 传入的 orders 必须已按「单据日期升序、id 升序」排好，计划逐单吃满未结额直到本次收款用完。
+ * 返回的 items 顺序就是写库顺序，合计不会超过 payAmount，也不会超过任一单据的未结额。
+ */
+export function planFifoAllocations(
+  orders: ReadonlyArray<{ id: string; orderNo: string; unpaidAmount: number | { toString(): string } }>,
+  payAmount: number,
+): { items: FifoAllocationPlanItem[]; allocated: number; remaining: number } {
+  let remaining = round2(Number(payAmount));
+  if (!Number.isFinite(remaining) || remaining <= 0) throw new AllocationPlanError('收款金额必须是有效的正数');
+
+  const items: FifoAllocationPlanItem[] = [];
+  for (const order of orders) {
+    if (remaining <= 0) break;
+    const unpaid = round2(Number(order.unpaidAmount));
+    if (!Number.isFinite(unpaid) || unpaid <= 0) continue;
+    const apply = round2(Math.min(remaining, unpaid));
+    if (apply <= 0) continue;
+    items.push({ orderId: order.id, orderNo: order.orderNo, amount: apply });
+    remaining = round2(remaining - apply);
+  }
+
+  const allocated = round2(items.reduce((sum, item) => sum + item.amount, 0));
+  return { items, allocated, remaining };
 }

@@ -12,6 +12,7 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { lockAndValidateAllocations } from '@/lib/payment-allocation';
+import { lockFundAccounts } from '@/lib/row-locks';
 import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
@@ -206,6 +207,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const created = await prisma.$transaction(async (tx) => {
+      // 统一锁序（v2.1.82）：核销单据（按 id 升序）→ 往来方 → 资金账户。
       const validAllocs = await lockAndValidateAllocations(
         tx,
         d.kind,
@@ -214,10 +216,11 @@ export async function POST(req: NextRequest) {
         totalSettled,
       );
 
+      const lockedAccountIds = await lockFundAccounts(tx, d.accountSplits.map((split) => split.accountId));
       const lockedAccounts = new Map<string, { id: string; is_active: boolean; balance: number }>();
-      for (const accountId of [...new Set(d.accountSplits.map((split) => split.accountId))].sort()) {
+      for (const accountId of lockedAccountIds) {
         const rows = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
-          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
+          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId}
         `;
         if (!rows[0]?.is_active) throw new Error('所选结算账户不存在或已停用');
         lockedAccounts.set(accountId, rows[0]);

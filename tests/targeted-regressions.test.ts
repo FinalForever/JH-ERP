@@ -48,9 +48,15 @@ test('document sequence: normal imported suffix continues from its maximum', asy
 });
 
 function allocationTx(orderType: string) {
+  /** v2.1.82：锁行走 row-locks 的 `Prisma.sql` 对象形式，这里两种形式都支持 */
+  const sqlText = (arg: unknown): string => {
+    if (Array.isArray(arg)) return (arg as string[]).join(' ');
+    const strings = (arg as { strings?: readonly string[] } | null)?.strings;
+    return Array.isArray(strings) ? strings.join(' ') : String(arg);
+  };
   return {
-    $queryRaw: async (strings: TemplateStringsArray) => {
-      const sql = strings.join(' ').toLowerCase();
+    $queryRaw: async (arg: unknown) => {
+      const sql = sqlText(arg).toLowerCase();
       if (sql.includes('sales_orders')) return [{ id: 'order-1' }];
       if (sql.includes('customers')) return [{ id: 'customer-1', outstanding_balance: 100 }];
       return [];

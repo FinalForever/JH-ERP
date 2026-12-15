@@ -1,13 +1,14 @@
 import { Prisma } from '@/generated/prisma/client';
 
 /**
- * 全库统一的单据行锁顺序（v2.1.81）：
+ * 全库统一的单据行锁顺序（v2.1.82）：
  *
  *   主单据（sales_orders / purchase_orders / …）
  *   → customers / suppliers（单据往来方，二者互斥、不会同时出现）
  *   → products
  *   → product_variants
  *   → fund_accounts
+ *   → fund_flows（资金单据本身，永远最后锁）
  *
  * 同一张表的多行一律**去重后按 `id` 升序**加锁，同一个 `SELECT` 里用 `ORDER BY id`
  * 保证 PostgreSQL 在 `LockRows` 阶段就按索引顺序取锁（Sort 在 LockRows 之下）。
@@ -16,13 +17,30 @@ import { Prisma } from '@/generated/prisma/client';
  * 「商品/规格」和「资金账户」。两单只要有一处顺序相反（比如 A 先锁 fund_accounts 再锁
  * products，B 先锁 products 再锁 fund_accounts），并发时就会互相等待成死锁（40P01），
  * 事务被数据库整单回滚，用户看到的是「保存失败」。把顺序写进一个地方，新增路由只需按序调用。
+ *
+ * v2.1.82 补充：收付款核销链路（收款/付款单建单、改单、作废，客户快捷收款）过去是
+ * 「先锁往来方 → 再锁核销单据」，与销售/进货的「先锁单据 → 再锁往来方」正好相反，
+ * 同一客户既有核销又有改单时会 AB/BA 死锁。现在这些链路也按上面这张表取锁，
+ * 并把 `sales_orders` / `purchase_orders` / `fund_flows` 纳入本模块的白名单。
+ *
+ * 为什么 `fund_flows` 排在最后：销售/进货作废、转账、收付款单都会写资金流水，
+ * 而写流水的那一步永远发生在单据、往来方、商品、账户之后；谁把 `fund_flows` 提到前面，
+ * 就会和「已持有单据/账户锁、正在写流水」的事务形成反向等待。
  */
 
 /** 单条 SQL 里最多锁多少行，避免超长参数列表 */
 const LOCK_CHUNK_SIZE = 200;
 
 /** 受这个模块管理的表名（白名单，防止把外部输入拼进 SQL） */
-type LockableTable = 'customers' | 'suppliers' | 'products' | 'product_variants' | 'fund_accounts';
+type LockableTable =
+  | 'sales_orders'
+  | 'purchase_orders'
+  | 'customers'
+  | 'suppliers'
+  | 'products'
+  | 'product_variants'
+  | 'fund_accounts'
+  | 'fund_flows';
 
 /** 去重 + 去掉空值 + 按 id 升序；调用方拿到的一定是可复用的稳定顺序 */
 export function sortedUniqueIds(ids: ReadonlyArray<string | null | undefined>): string[] {
@@ -40,6 +58,16 @@ async function lockRows(tx: Prisma.TransactionClient, table: LockableTable, ids:
     await tx.$queryRaw(Prisma.sql`SELECT id FROM ${Prisma.raw(table)} WHERE id IN (${Prisma.join(chunk)}) ORDER BY id FOR UPDATE`);
   }
   return ordered;
+}
+
+/** 锁 sales_orders（销售主单据），返回去重排序后的 id 列表 */
+export function lockSalesOrders(tx: Prisma.TransactionClient, ids: ReadonlyArray<string | null | undefined>) {
+  return lockRows(tx, 'sales_orders', ids);
+}
+
+/** 锁 purchase_orders（进货主单据），返回去重排序后的 id 列表 */
+export function lockPurchaseOrders(tx: Prisma.TransactionClient, ids: ReadonlyArray<string | null | undefined>) {
+  return lockRows(tx, 'purchase_orders', ids);
 }
 
 /** 锁 customers（往来方），返回去重排序后的 id 列表 */
@@ -65,4 +93,9 @@ export function lockProductVariants(tx: Prisma.TransactionClient, ids: ReadonlyA
 /** 锁 fund_accounts，返回去重排序后的 id 列表 */
 export function lockFundAccounts(tx: Prisma.TransactionClient, ids: ReadonlyArray<string | null | undefined>) {
   return lockRows(tx, 'fund_accounts', ids);
+}
+
+/** 锁 fund_flows（资金单据，全库最后一级），返回去重排序后的 id 列表 */
+export function lockFundFlows(tx: Prisma.TransactionClient, ids: ReadonlyArray<string | null | undefined>) {
+  return lockRows(tx, 'fund_flows', ids);
 }

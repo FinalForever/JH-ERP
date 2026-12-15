@@ -10,7 +10,16 @@ import { serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
-import { lockAllocationOrderRows, lockAndValidateAllocations } from '@/lib/payment-allocation';
+import {
+  AllocationRetryError,
+  type AllocationKind,
+  lockAllocationOrderRows,
+  lockAllocationParty,
+  normalizeAllocations,
+  validateLockedAllocations,
+  withAllocationRetry,
+} from '@/lib/payment-allocation';
+import { lockFundAccounts, lockFundFlows } from '@/lib/row-locks';
 import { readJsonBody } from '@/lib/request-json';
 
 interface AccountSplit {
@@ -30,6 +39,46 @@ function extractSplits(flow: { accountId: string; amount: Prisma.Decimal | numbe
   return [{ accountId: flow.accountId, amount: round2(Number(flow.amount)) }];
 }
 
+/**
+ * 一张资金单据在「锁序」上占用哪些行：往来方、关联核销单据、结算账户。
+ * 改单/作废都是「先按快照算出锁集 → 按全库顺序锁齐 → 锁资金单据本身 → 复查快照」，
+ * 复查不一致说明并发改了这张单（换客户、换账户、换核销单据），抛可重试错误重跑一次。
+ */
+function lockTargetsOf(flow: {
+  customerId: string | null;
+  supplierId: string | null;
+  accountId: string;
+  amount: Prisma.Decimal | number;
+  accountSplits: unknown;
+  allocations: Array<{ salesOrderId: string | null; purchaseOrderId: string | null }>;
+}): { party: string; orders: string; accounts: string } {
+  const orderIds = [...new Set(
+    flow.allocations
+      .map((allocation) => allocation.salesOrderId || allocation.purchaseOrderId)
+      .filter((orderId): orderId is string => Boolean(orderId))
+  )].sort();
+  const accountIds = [...new Set(extractSplits(flow).map((split) => split.accountId))].sort();
+  return {
+    party: flow.customerId || flow.supplierId || '',
+    orders: orderIds.join(','),
+    accounts: accountIds.join(','),
+  };
+}
+
+function assertSameLockTargets(
+  snapshot: ReturnType<typeof lockTargetsOf>,
+  locked: ReturnType<typeof lockTargetsOf>,
+): void {
+  if (snapshot.party !== locked.party || snapshot.orders !== locked.orders || snapshot.accounts !== locked.accounts) {
+    throw new AllocationRetryError('单据在加锁过程中被并发修改，请重试');
+  }
+}
+
+/**
+ * 回滚一张资金单据的账务影响。
+ * v2.1.82：行锁由调用方按统一锁序取齐（单据 → 往来方 → 账户 → 资金单据），
+ * 这里只用已锁定的余额做事，不再自己取锁，避免在持锁后又去锁更低级的表。
+ */
 async function rollbackFlowEffects(
   tx: Prisma.TransactionClient,
   existing: {
@@ -44,7 +93,8 @@ async function rollbackFlowEffects(
     customerId: string | null;
     supplierId: string | null;
     allocations: Array<{ id: string; salesOrderId: string | null; purchaseOrderId: string | null; amount: Prisma.Decimal }>;
-  }
+  },
+  locked: { accountBalances: Map<string, number> }
 ) {
   const isReceipt = existing.flowType === FundFlowType.CUSTOMER_RECEIPT;
   const isSupplierPayment = existing.flowType === FundFlowType.SUPPLIER_PAYMENT;
@@ -66,32 +116,18 @@ async function rollbackFlowEffects(
     throw new Error('收付款单关联对象类型异常，已拒绝作废');
   }
   const oldSplits = extractSplits(existing);
-  const allocationOrderIds = existing.allocations
-    .map((allocation) => allocation.salesOrderId || allocation.purchaseOrderId)
-    .filter((orderId): orderId is string => Boolean(orderId));
-  if (existing.customerId) {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM customers WHERE id = ${existing.customerId} FOR UPDATE`;
-    if (rows.length === 0) throw new Error('原收款客户不存在，无法回滚');
-  }
-  if (existing.supplierId) {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM suppliers WHERE id = ${existing.supplierId} FOR UPDATE`;
-    if (rows.length === 0) throw new Error('原付款供应商不存在，无法回滚');
-  }
-  await lockAllocationOrderRows(tx, isReceipt ? 'RECEIPT' : isSupplierPayment ? 'PAYMENT' : 'RECEIPT', allocationOrderIds);
-  const lockedBalances = new Map<string, number>();
-  for (const accountId of [...new Set(oldSplits.map((split) => split.accountId))].sort()) {
-    const rows = await tx.$queryRaw<Array<{ id: string; balance: number }>>`SELECT id, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE`;
-    if (rows.length === 0) throw new Error('原结算账户不存在，无法回滚');
-    lockedBalances.set(accountId, Number(rows[0].balance));
-  }
 
-  // 1. 回滚各资金账户余额
+  // 1. 回滚各资金账户余额（余额已在调用方按 id 升序锁齐）
   for (const sp of oldSplits) {
     if (sp.amount > 0) {
+      const current = locked.accountBalances.get(sp.accountId);
+      if (current === undefined) throw new Error('原结算账户不存在，无法回滚');
       if (existing.direction === 'IN') {
-        const projected = round2((lockedBalances.get(sp.accountId) || 0) - sp.amount);
+        const projected = round2(current - sp.amount);
         if (projected < 0) throw new Error('账户现有余额不足以撤销该入账资金，未回滚任何账目');
-        lockedBalances.set(sp.accountId, projected);
+        locked.accountBalances.set(sp.accountId, projected);
+      } else {
+        locked.accountBalances.set(sp.accountId, round2(current + sp.amount));
       }
       await tx.fundAccount.update({
         where: { id: sp.accountId },
@@ -116,7 +152,7 @@ async function rollbackFlowEffects(
     });
   }
 
-  // 3. 回滚核销单据的已收/已付与未收/未付
+  // 3. 回滚核销单据的已收/已付与未收/未付（单据行已在调用方锁齐）
   for (const alloc of existing.allocations) {
     const amt = round2(Number(alloc.amount));
     if (alloc.salesOrderId) {
@@ -148,6 +184,22 @@ async function rollbackFlowEffects(
 
   await tx.paymentAllocation.deleteMany({ where: { fundFlowId: existing.id } });
 }
+
+const flowDetailInclude = {
+  account: { select: { id: true, name: true, type: true } },
+  customer: { select: { id: true, name: true, debtBalance: true, phone: true } },
+  supplier: { select: { id: true, name: true, payableBalance: true, phone: true } },
+  allocations: {
+    include: {
+      salesOrder: {
+        select: { id: true, orderNo: true, orderDate: true, receivableAmount: true, receivedAmount: true, unpaidAmount: true },
+      },
+      purchaseOrder: {
+        select: { id: true, orderNo: true, orderDate: true, payableAmount: true, paidAmount: true, unpaidAmount: true },
+      },
+    },
+  },
+} satisfies Prisma.FundFlowInclude;
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = await requireAuth();
@@ -238,214 +290,196 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!forceOverwrite && Number.isNaN(Date.parse(expectedUpdatedAt))) return NextResponse.json({ error: 'expectedUpdatedAt 无效' }, { status: 400 });
 
   try {
-    const txResult = await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM fund_flows WHERE id = ${id} FOR UPDATE`;
-      const existing = await tx.fundFlow.findUnique({
-        where: { id },
-        include: {
-          account: { select: { id: true, name: true, type: true } },
-          customer: { select: { id: true, name: true, debtBalance: true, phone: true } },
-          supplier: { select: { id: true, name: true, payableBalance: true, phone: true } },
-          allocations: {
-            include: {
-              salesOrder: {
-                select: { id: true, orderNo: true, orderDate: true, receivableAmount: true, receivedAmount: true, unpaidAmount: true },
-              },
-              purchaseOrder: {
-                select: { id: true, orderNo: true, orderDate: true, payableAmount: true, paidAmount: true, unpaidAmount: true },
-              },
-            },
-          },
-        },
-      });
-      if (!existing) throw new Error('单据不存在');
-      if (existing.status === OrderStatus.VOIDED) throw new Error('已作废单据不能修改');
-      if (existing.flowType !== FundFlowType.CUSTOMER_RECEIPT && existing.flowType !== FundFlowType.SUPPLIER_PAYMENT) {
-        throw new Error('仅支持修改收款单或付款单');
-      }
+    /**
+     * 统一锁序（v2.1.82）：
+     *   ① 不加锁读快照，算出这次会碰到哪些行；
+     *   ② 核销单据（旧 + 新，按 id 升序）→ ③ 往来方（旧 + 新）→ ④ 结算账户（旧 + 新）→ ⑤ 资金单据本身；
+     *   ⑥ 锁到资金单据后复查快照，若并发改过单就重跑（`withAllocationRetry`）。
+     * 老代码是「先锁资金单据 → 往来方 → 核销单据 → 账户」，与销售/进货作废会 AB/BA 死锁。
+     */
+    const txResult = await withAllocationRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const snapshot = await tx.fundFlow.findUnique({ where: { id }, include: { allocations: true } });
+        if (!snapshot) throw new Error('单据不存在');
+        if (snapshot.status === OrderStatus.VOIDED) throw new Error('已作废单据不能修改');
+        if (snapshot.flowType !== FundFlowType.CUSTOMER_RECEIPT && snapshot.flowType !== FundFlowType.SUPPLIER_PAYMENT) {
+          throw new Error('仅支持修改收款单或付款单');
+        }
 
-      const actualUpdatedAt = existing.updatedAt.toISOString();
-      if (!forceOverwrite && expectedUpdatedAt !== actualUpdatedAt) {
-        return { conflict: true as const, latestUpdatedAt: actualUpdatedAt, latestOrder: existing };
-      }
+        const isReceipt = snapshot.flowType === FundFlowType.CUSTOMER_RECEIPT;
+        const kind: AllocationKind = isReceipt ? 'RECEIPT' : 'PAYMENT';
+        const targetCustomerId = isReceipt ? d.customerId || snapshot.customerId : null;
+        const targetSupplierId = !isReceipt ? d.supplierId || snapshot.supplierId : null;
+        const targetPartyId = targetCustomerId || targetSupplierId;
+        if (!targetPartyId) throw new Error(isReceipt ? '请选择收款客户' : '请选择付款供应商');
 
-      const isReceipt = existing.flowType === FundFlowType.CUSTOMER_RECEIPT;
-      const totalPayAmount = round2(d.accountSplits.reduce((s, sp) => s + Number(sp.amount || 0), 0));
-      const discountAmount = round2(d.discountAmount || 0);
-      const prepayDeduct = round2(d.prepayDeduct || 0);
-      const totalSettled = round2(totalPayAmount + discountAmount + prepayDeduct);
-      if (prepayDeduct > 0) throw new Error('预存抵扣暂无可校验的余额来源，不能抵扣');
-      if (round2(totalPayAmount + discountAmount) !== totalSettled) throw new Error('结算金额拆分不一致');
-      if (round2(d.accountSplits.reduce((sum, split) => sum + round2(Number(split.amount)), 0)) !== totalPayAmount) throw new Error('账户拆分合计与实收/实付金额不一致');
-      if (totalSettled <= 0) throw new Error('结算金额必须大于 0');
-      if (new Set(d.accountSplits.map((split) => split.accountId)).size !== d.accountSplits.length) {
-        throw new Error('结算账户不能重复');
-      }
+        const newAllocations = (d.allocations || []).filter((allocation) => Number(allocation.amount) > 0);
+        const snapshotSplits = extractSplits(snapshot);
+        const snapshotTargets = lockTargetsOf(snapshot);
 
-      const targetCustomerId = isReceipt ? d.customerId || existing.customerId : null;
-      const targetSupplierId = !isReceipt ? d.supplierId || existing.supplierId : null;
-      const targetPartyId = targetCustomerId || targetSupplierId;
-      if (!targetPartyId) throw new Error(isReceipt ? '请选择收款客户' : '请选择付款供应商');
+        // ② 核销单据：旧核销单据 + 本次要核销的单据，去重按 id 升序
+        await lockAllocationOrderRows(tx, kind, [
+          ...snapshot.allocations.map((allocation) => allocation.salesOrderId || allocation.purchaseOrderId),
+          ...newAllocations.map((allocation) => allocation.orderId),
+        ]);
 
-      const newAllocations = (d.allocations || []).filter((allocation) => Number(allocation.amount) > 0);
-      const partyIds = [...new Set([existing.customerId, existing.supplierId, targetPartyId].filter((value): value is string => Boolean(value)))].sort();
-      for (const partyId of partyIds) {
-        const rows = isReceipt
-          ? await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM customers WHERE id = ${partyId} FOR UPDATE`
-          : await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM suppliers WHERE id = ${partyId} FOR UPDATE`;
-        if (rows.length === 0) throw new Error('往来单位不存在');
-      }
+        // ③ 往来方：原往来方 + 本次目标往来方，按 id 升序
+        await lockAllocationParty(tx, kind, [snapshot.customerId, snapshot.supplierId, targetPartyId]);
+        const partyRow = isReceipt
+          ? await tx.customer.findUnique({ where: { id: targetPartyId }, select: { id: true } })
+          : await tx.supplier.findUnique({ where: { id: targetPartyId }, select: { id: true } });
+        if (!partyRow) throw new Error('往来单位不存在');
 
-      const oldOrderIds = existing.allocations
-        .map((allocation) => allocation.salesOrderId || allocation.purchaseOrderId)
-        .filter((orderId): orderId is string => Boolean(orderId));
-      await lockAllocationOrderRows(tx, isReceipt ? 'RECEIPT' : 'PAYMENT', [
-        ...oldOrderIds,
-        ...newAllocations.map((allocation) => allocation.orderId),
-      ]);
+        // ④ 结算账户：旧账户 + 新账户，按 id 升序一次锁齐
+        const newAccountIds = new Set(d.accountSplits.map((split) => split.accountId));
+        const accountIds = await lockFundAccounts(tx, [...snapshotSplits.map((split) => split.accountId), ...newAccountIds]);
+        const lockedBalance = new Map<string, number>();
+        for (const accountId of accountIds) {
+          const rows = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
+            SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId}
+          `;
+          if (rows.length === 0) throw new Error('结算账户不存在');
+          if (newAccountIds.has(accountId) && !rows[0].is_active) throw new Error('所选结算账户已停用');
+          lockedBalance.set(accountId, Number(rows[0].balance));
+        }
 
-      const oldSplits = extractSplits(existing);
-      const newAccountIds = new Set(d.accountSplits.map((split) => split.accountId));
-      const accountIds = [...new Set([...oldSplits.map((split) => split.accountId), ...newAccountIds])].sort();
-      const lockedBalance = new Map<string, number>();
-      for (const accountId of accountIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; is_active: boolean; balance: number }>>`
-          SELECT id, is_active, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE
-        `;
-        if (rows.length === 0) throw new Error('结算账户不存在');
-        if (newAccountIds.has(accountId) && !rows[0].is_active) throw new Error('所选结算账户已停用');
-        lockedBalance.set(accountId, Number(rows[0].balance));
-      }
+        // ⑤ 资金单据本身最后锁
+        await lockFundFlows(tx, [id]);
+        const existing = await tx.fundFlow.findUnique({ where: { id }, include: flowDetailInclude });
+        if (!existing) throw new Error('单据不存在');
+        if (existing.status === OrderStatus.VOIDED) throw new Error('已作废单据不能修改');
+        // ⑥ 复查：并发换过客户/账户/核销单据时快照作废，整笔重跑
+        assertSameLockTargets(lockTargetsOf(existing), snapshotTargets);
 
-      // 先完整回滚旧单据的账务与核销影响
-      await rollbackFlowEffects(tx, existing);
+        const actualUpdatedAt = existing.updatedAt.toISOString();
+        if (!forceOverwrite && expectedUpdatedAt !== actualUpdatedAt) {
+          return { conflict: true as const, latestUpdatedAt: actualUpdatedAt, latestOrder: existing };
+        }
 
-      const validAllocs = await lockAndValidateAllocations(
-        tx,
-        isReceipt ? 'RECEIPT' : 'PAYMENT',
-        targetPartyId,
-        newAllocations,
-        totalSettled,
-      );
+        const totalPayAmount = round2(d.accountSplits.reduce((s, sp) => s + Number(sp.amount || 0), 0));
+        const discountAmount = round2(d.discountAmount || 0);
+        const prepayDeduct = round2(d.prepayDeduct || 0);
+        const totalSettled = round2(totalPayAmount + discountAmount + prepayDeduct);
+        if (prepayDeduct > 0) throw new Error('预存抵扣暂无可校验的余额来源，不能抵扣');
+        if (round2(totalPayAmount + discountAmount) !== totalSettled) throw new Error('结算金额拆分不一致');
+        if (round2(d.accountSplits.reduce((sum, split) => sum + round2(Number(split.amount)), 0)) !== totalPayAmount) throw new Error('账户拆分合计与实收/实付金额不一致');
+        if (totalSettled <= 0) throw new Error('结算金额必须大于 0');
+        if (new Set(d.accountSplits.map((split) => split.accountId)).size !== d.accountSplits.length) {
+          throw new Error('结算账户不能重复');
+        }
 
-      // 重新应用新账户收付款
-      const enrichedSplits: Array<{ accountId: string; accountName: string; amount: number }> = [];
-      for (const sp of d.accountSplits) {
-        const amt = round2(sp.amount);
-        const acc = await tx.fundAccount.findUnique({ where: { id: sp.accountId } });
-        if (!acc || !acc.isActive) throw new Error('所选结算账户不存在或已停用');
-        if (amt > 0) {
-          if (!isReceipt) {
-            const projected = round2((lockedBalance.get(acc.id) || 0) + (oldSplits.find((old) => old.accountId === acc.id)?.amount || 0) - amt);
-            if (projected < 0) throw new Error('付款金额超过锁定后的账户可用余额');
+        const normalized = normalizeAllocations(newAllocations, totalSettled);
+
+        // 先完整回滚旧单据的账务与核销影响（全部行锁已按统一顺序握在手里）
+        await rollbackFlowEffects(tx, existing, { accountBalances: lockedBalance });
+
+        const validAllocs = await validateLockedAllocations(tx, kind, targetPartyId, normalized, totalSettled);
+
+        // 重新应用新账户收付款
+        const enrichedSplits: Array<{ accountId: string; accountName: string; amount: number }> = [];
+        for (const sp of d.accountSplits) {
+          const amt = round2(sp.amount);
+          const acc = await tx.fundAccount.findUnique({ where: { id: sp.accountId } });
+          if (!acc || !acc.isActive) throw new Error('所选结算账户不存在或已停用');
+          if (amt > 0) {
+            if (!isReceipt) {
+              const projected = round2((lockedBalance.get(acc.id) || 0) + (snapshotSplits.find((old) => old.accountId === acc.id)?.amount || 0) - amt);
+              if (projected < 0) throw new Error('付款金额超过锁定后的账户可用余额');
+            }
+            await tx.fundAccount.update({
+              where: { id: acc.id },
+              data: { balance: isReceipt ? { increment: amt } : { decrement: amt } },
+            });
           }
-          await tx.fundAccount.update({
-            where: { id: acc.id },
-            data: { balance: isReceipt ? { increment: amt } : { decrement: amt } },
+          enrichedSplits.push({ accountId: acc.id, accountName: acc.name, amount: amt });
+        }
+        const primaryAccId = enrichedSplits.find((s) => s.amount > 0)?.accountId || enrichedSplits[0].accountId;
+
+        if (isReceipt && targetCustomerId) {
+          await tx.customer.update({
+            where: { id: targetCustomerId },
+            data: { debtBalance: { decrement: totalSettled } },
+          });
+        } else if (!isReceipt && targetSupplierId) {
+          await tx.supplier.update({
+            where: { id: targetSupplierId },
+            data: { payableBalance: { decrement: totalSettled } },
           });
         }
-        enrichedSplits.push({ accountId: acc.id, accountName: acc.name, amount: amt });
-      }
-      const primaryAccId = enrichedSplits.find((s) => s.amount > 0)?.accountId || enrichedSplits[0].accountId;
 
-      if (isReceipt && targetCustomerId) {
-        await tx.customer.update({
-          where: { id: targetCustomerId },
-          data: { debtBalance: { decrement: totalSettled } },
-        });
-      } else if (!isReceipt && targetSupplierId) {
-        await tx.supplier.update({
-          where: { id: targetSupplierId },
-          data: { payableBalance: { decrement: totalSettled } },
-        });
-      }
+        const receiptMode = validAllocs.length > 0 ? 'BY_ORDER' : 'DIRECT';
 
-      const receiptMode = validAllocs.length > 0 ? 'BY_ORDER' : 'DIRECT';
-
-      for (const alloc of validAllocs) {
-        if (isReceipt) {
-          const so = await tx.salesOrder.findUnique({ where: { id: alloc.orderId } });
-          if (!so) throw new Error('核销销售单不存在');
-          const allocAmt = alloc.amount;
-          const newReceived = round2(Number(so.receivedAmount) + allocAmt);
-          const newUnpaid = round2(Math.max(0, Number(so.receivableAmount) - newReceived));
-          const newStatus =
-            newUnpaid <= 0.005 ? PaymentStatus.PAID : newReceived > 0 ? PaymentStatus.PARTIAL : PaymentStatus.UNPAID;
-          await tx.salesOrder.update({
-            where: { id: so.id },
-            data: { receivedAmount: newReceived, unpaidAmount: newUnpaid, paymentStatus: newStatus },
-          });
-          await tx.paymentAllocation.create({
-            data: { fundFlowId: existing.id, salesOrderId: so.id, amount: allocAmt },
-          });
-        } else {
-          const po = await tx.purchaseOrder.findUnique({ where: { id: alloc.orderId } });
-          if (!po) throw new Error('核销进货单不存在');
-          const allocAmt = alloc.amount;
-          const newPaid = round2(Number(po.paidAmount) + allocAmt);
-          const newUnpaid = round2(Math.max(0, Number(po.payableAmount) - newPaid));
-          const newStatus =
-            newUnpaid <= 0.005 ? PaymentStatus.PAID : newPaid > 0 ? PaymentStatus.PARTIAL : PaymentStatus.UNPAID;
-          await tx.purchaseOrder.update({
-            where: { id: po.id },
-            data: { paidAmount: newPaid, unpaidAmount: newUnpaid, paymentStatus: newStatus },
-          });
-          await tx.paymentAllocation.create({
-            data: { fundFlowId: existing.id, purchaseOrderId: po.id, amount: allocAmt },
-          });
+        for (const alloc of validAllocs) {
+          if (isReceipt) {
+            const so = await tx.salesOrder.findUnique({ where: { id: alloc.orderId } });
+            if (!so) throw new Error('核销销售单不存在');
+            const allocAmt = alloc.amount;
+            const newReceived = round2(Number(so.receivedAmount) + allocAmt);
+            const newUnpaid = round2(Math.max(0, Number(so.receivableAmount) - newReceived));
+            const newStatus =
+              newUnpaid <= 0.005 ? PaymentStatus.PAID : newReceived > 0 ? PaymentStatus.PARTIAL : PaymentStatus.UNPAID;
+            await tx.salesOrder.update({
+              where: { id: so.id },
+              data: { receivedAmount: newReceived, unpaidAmount: newUnpaid, paymentStatus: newStatus },
+            });
+            await tx.paymentAllocation.create({
+              data: { fundFlowId: existing.id, salesOrderId: so.id, amount: allocAmt },
+            });
+          } else {
+            const po = await tx.purchaseOrder.findUnique({ where: { id: alloc.orderId } });
+            if (!po) throw new Error('核销进货单不存在');
+            const allocAmt = alloc.amount;
+            const newPaid = round2(Number(po.paidAmount) + allocAmt);
+            const newUnpaid = round2(Math.max(0, Number(po.payableAmount) - newPaid));
+            const newStatus =
+              newUnpaid <= 0.005 ? PaymentStatus.PAID : newPaid > 0 ? PaymentStatus.PARTIAL : PaymentStatus.UNPAID;
+            await tx.purchaseOrder.update({
+              where: { id: po.id },
+              data: { paidAmount: newPaid, unpaidAmount: newUnpaid, paymentStatus: newStatus },
+            });
+            await tx.paymentAllocation.create({
+              data: { fundFlowId: existing.id, purchaseOrderId: po.id, amount: allocAmt },
+            });
+          }
         }
-      }
 
-      const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : existing.bizDate;
-      const saved = await tx.fundFlow.update({
-        where: { id: existing.id },
-        data: {
-          accountId: primaryAccId,
-          accountSplits: enrichedSplits,
-          amount: totalPayAmount,
-          discountAmount,
-          prepayDeduct,
-          receiptMode,
-          customerId: targetCustomerId,
-          supplierId: targetSupplierId,
-          salespersonId: d.salespersonId ?? existing.salespersonId,
-          salespersonName: d.salespersonName?.trim() ?? existing.salespersonName,
-          bizDate,
-          remark: d.remark?.trim() ?? null,
-          ...(d.attachments !== undefined ? { attachments: d.attachments } : {}),
-        },
-        include: {
-          account: { select: { id: true, name: true, type: true } },
-          customer: { select: { id: true, name: true, debtBalance: true, phone: true } },
-          supplier: { select: { id: true, name: true, payableBalance: true, phone: true } },
-          allocations: {
-            include: {
-              salesOrder: {
-                select: { id: true, orderNo: true, orderDate: true, receivableAmount: true, receivedAmount: true, unpaidAmount: true },
-              },
-              purchaseOrder: {
-                select: { id: true, orderNo: true, orderDate: true, payableAmount: true, paidAmount: true, unpaidAmount: true },
-              },
-            },
+        const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : existing.bizDate;
+        const saved = await tx.fundFlow.update({
+          where: { id: existing.id },
+          data: {
+            accountId: primaryAccId,
+            accountSplits: enrichedSplits,
+            amount: totalPayAmount,
+            discountAmount,
+            prepayDeduct,
+            receiptMode,
+            customerId: targetCustomerId,
+            supplierId: targetSupplierId,
+            salespersonId: d.salespersonId ?? existing.salespersonId,
+            salespersonName: d.salespersonName?.trim() ?? existing.salespersonName,
+            bizDate,
+            remark: d.remark?.trim() ?? null,
+            ...(d.attachments !== undefined ? { attachments: d.attachments } : {}),
           },
-        },
-      });
+          include: flowDetailInclude,
+        });
 
-      await writeAuditLog(
-        {
-          userId: auth.user.userId,
-          username: auth.user.username,
-          action: isReceipt ? 'RECEIPT_UPDATE' : 'PAYMENT_UPDATE',
-          entityType: 'FundFlow',
-          entityId: existing.id,
-          ipAddress: ip,
-          summary: `修改${isReceipt ? '收款单' : '付款单'} ${existing.flowNo}，金额 ¥${totalPayAmount}，优惠 ¥${discountAmount}${forceOverwrite ? '（强制覆盖并发冲突版本）' : ''}`,
-        },
-        tx
-      );
+        await writeAuditLog(
+          {
+            userId: auth.user.userId,
+            username: auth.user.username,
+            action: isReceipt ? 'RECEIPT_UPDATE' : 'PAYMENT_UPDATE',
+            entityType: 'FundFlow',
+            entityId: existing.id,
+            ipAddress: ip,
+            summary: `修改${isReceipt ? '收款单' : '付款单'} ${existing.flowNo}，金额 ¥${totalPayAmount}，优惠 ¥${discountAmount}${forceOverwrite ? '（强制覆盖并发冲突版本）' : ''}`,
+          },
+          tx
+        );
 
-      return { conflict: false as const, order: saved };
-    });
+        return { conflict: false as const, order: saved };
+      })
+    );
 
     if (txResult.conflict) {
       return NextResponse.json(
@@ -490,65 +524,95 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   if (body.action === 'VOID') {
     try {
-      const voided = await prisma.$transaction(async (tx) => {
-        await tx.$queryRaw`SELECT id FROM fund_flows WHERE id = ${id} FOR UPDATE`;
-        const existing = await tx.fundFlow.findUnique({
-          where: { id },
-          include: { allocations: true },
-        });
-        if (!existing) throw new Error('单据不存在');
-        if (existing.status === OrderStatus.VOIDED) throw new Error('该单据已作废');
+      const voided = await withAllocationRetry(() =>
+        prisma.$transaction(async (tx) => {
+          // 统一锁序（v2.1.82）：核销单据 → 往来方 → 资金账户 → 资金单据本身。
+          const snapshot = await tx.fundFlow.findUnique({ where: { id }, include: { allocations: true } });
+          if (!snapshot) throw new Error('单据不存在');
+          if (snapshot.status === OrderStatus.VOIDED) throw new Error('该单据已作废');
 
-        if (existing.flowType === FundFlowType.TRANSFER) {
-          if (!existing.transferGroupNo) throw new Error('转账缺少配对编号，已拒绝单边作废');
-          const pairRows = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM fund_flows WHERE transfer_group_no = ${existing.transferGroupNo} ORDER BY id FOR UPDATE`;
-          const pair = await tx.fundFlow.findMany({ where: { transferGroupNo: existing.transferGroupNo } });
-          const outs = pair.filter((f) => f.flowType === FundFlowType.TRANSFER && f.direction === 'OUT' && f.status === OrderStatus.COMPLETED);
-          const ins = pair.filter((f) => f.flowType === FundFlowType.TRANSFER && f.direction === 'IN' && f.status === OrderStatus.COMPLETED);
-          if (pairRows.length !== 2 || pair.length !== 2 || outs.length !== 1 || ins.length !== 1 || outs[0].accountId === ins[0].accountId || round2(Number(outs[0].amount)) !== round2(Number(ins[0].amount))) {
-            throw new Error('转账配对异常（必须恰有一条已完成转出和转入，账户不同且金额一致），已拒绝作废');
+          if (snapshot.flowType === FundFlowType.TRANSFER) {
+            if (!snapshot.transferGroupNo) throw new Error('转账缺少配对编号，已拒绝单边作废');
+            const pairSnapshot = await tx.fundFlow.findMany({ where: { transferGroupNo: snapshot.transferGroupNo } });
+            const outSnapshot = pairSnapshot.filter((f) => f.flowType === FundFlowType.TRANSFER && f.direction === 'OUT' && f.status === OrderStatus.COMPLETED);
+            const inSnapshot = pairSnapshot.filter((f) => f.flowType === FundFlowType.TRANSFER && f.direction === 'IN' && f.status === OrderStatus.COMPLETED);
+            if (pairSnapshot.length !== 2 || outSnapshot.length !== 1 || inSnapshot.length !== 1 || outSnapshot[0].accountId === inSnapshot[0].accountId || round2(Number(outSnapshot[0].amount)) !== round2(Number(inSnapshot[0].amount))) {
+              throw new Error('转账配对异常（必须恰有一条已完成转出和转入，账户不同且金额一致），已拒绝作废');
+            }
+            if (snapshot.id !== outSnapshot[0].id && snapshot.id !== inSnapshot[0].id) throw new Error('转账配对记录不一致');
+
+            // 账户（按 id 升序）先于资金单据
+            await lockFundAccounts(tx, [outSnapshot[0].accountId, inSnapshot[0].accountId]);
+            await lockFundFlows(tx, [outSnapshot[0].id, inSnapshot[0].id]);
+            const pair = await tx.fundFlow.findMany({ where: { transferGroupNo: snapshot.transferGroupNo } });
+            const outs = pair.filter((f) => f.flowType === FundFlowType.TRANSFER && f.direction === 'OUT' && f.status === OrderStatus.COMPLETED);
+            const ins = pair.filter((f) => f.flowType === FundFlowType.TRANSFER && f.direction === 'IN' && f.status === OrderStatus.COMPLETED);
+            if (pair.length !== 2 || outs.length !== 1 || ins.length !== 1) throw new AllocationRetryError('转账配对在加锁过程中发生变化，请重试');
+            const outFlow = outs[0], inFlow = ins[0];
+            if (outFlow.accountId === inFlow.accountId || round2(Number(outFlow.amount)) !== round2(Number(inFlow.amount))) {
+              throw new Error('转账配对异常（必须恰有一条已完成转出和转入，账户不同且金额一致），已拒绝作废');
+            }
+            if (outFlow.id !== outSnapshot[0].id || inFlow.id !== inSnapshot[0].id) throw new AllocationRetryError('转账配对在加锁过程中发生变化，请重试');
+
+            const balances = new Map<string, number>();
+            for (const accountId of [outFlow.accountId, inFlow.accountId].sort()) {
+              const rows = await tx.$queryRaw<Array<{ balance: number }>>`SELECT balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId}`;
+              if (!rows.length) throw new Error('转账账户不存在，已拒绝作废');
+              balances.set(accountId, Number(rows[0].balance));
+            }
+            const amount = round2(Number(outFlow.amount));
+            if (round2(balances.get(inFlow.accountId)! - amount) < 0) throw new Error('转入账户余额不足以撤销转账，未作废任何一侧');
+            await tx.fundAccount.update({ where: { id: outFlow.accountId }, data: { balance: { increment: amount } } });
+            await tx.fundAccount.update({ where: { id: inFlow.accountId }, data: { balance: { decrement: amount } } });
+            const now = new Date();
+            const changed = await tx.fundFlow.updateMany({ where: { id: { in: [outFlow.id, inFlow.id] }, status: OrderStatus.COMPLETED }, data: { status: OrderStatus.VOIDED, voidedAt: now, updatedAt: now } });
+            if (changed.count !== 2) throw new Error('转账配对状态发生变化，已回滚作废');
+            await writeAuditLog({ userId: auth.user.userId, username: auth.user.username, action: 'FINANCE_ORDER_VOID', entityType: 'FundFlow', entityId: outFlow.id, ipAddress: ip, summary: `作废转账 ${snapshot.transferGroupNo}，已同时撤销转出与转入` }, tx);
+            return { ...snapshot, status: OrderStatus.VOIDED, voidedAt: now, updatedAt: now };
           }
-          const outFlow = outs[0], inFlow = ins[0];
-          if (existing.id !== outFlow.id && existing.id !== inFlow.id) throw new Error('转账配对记录不一致');
-          const balances = new Map<string, number>();
-          for (const accountId of [outFlow.accountId, inFlow.accountId].sort()) {
-            const rows = await tx.$queryRaw<Array<{ balance: number }>>`SELECT balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId} FOR UPDATE`;
-            if (!rows.length) throw new Error('转账账户不存在，已拒绝作废');
-            balances.set(accountId, Number(rows[0].balance));
+
+          const kind: AllocationKind = snapshot.flowType === FundFlowType.SUPPLIER_PAYMENT ? 'PAYMENT' : 'RECEIPT';
+          const snapshotTargets = lockTargetsOf(snapshot);
+
+          await lockAllocationOrderRows(tx, kind, snapshot.allocations.map((allocation) => allocation.salesOrderId || allocation.purchaseOrderId));
+          await lockAllocationParty(tx, kind, [snapshot.customerId, snapshot.supplierId]);
+          const accountIds = await lockFundAccounts(tx, extractSplits(snapshot).map((split) => split.accountId));
+          const accountBalances = new Map<string, number>();
+          for (const accountId of accountIds) {
+            const rows = await tx.$queryRaw<Array<{ id: string; balance: number }>>`SELECT id, balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId}`;
+            if (rows.length === 0) throw new Error('原结算账户不存在，无法回滚');
+            accountBalances.set(accountId, Number(rows[0].balance));
           }
-          const amount = round2(Number(outFlow.amount));
-          if (round2(balances.get(inFlow.accountId)! - amount) < 0) throw new Error('转入账户余额不足以撤销转账，未作废任何一侧');
-          await tx.fundAccount.update({ where: { id: outFlow.accountId }, data: { balance: { increment: amount } } });
-          await tx.fundAccount.update({ where: { id: inFlow.accountId }, data: { balance: { decrement: amount } } });
-          const now = new Date();
-          const changed = await tx.fundFlow.updateMany({ where: { id: { in: [outFlow.id, inFlow.id] }, status: OrderStatus.COMPLETED }, data: { status: OrderStatus.VOIDED, voidedAt: now, updatedAt: now } });
-          if (changed.count !== 2) throw new Error('转账配对状态发生变化，已回滚作废');
-          await writeAuditLog({ userId: auth.user.userId, username: auth.user.username, action: 'FINANCE_ORDER_VOID', entityType: 'FundFlow', entityId: outFlow.id, ipAddress: ip, summary: `作废转账 ${existing.transferGroupNo}，已同时撤销转出与转入` }, tx);
-          return { ...existing, status: OrderStatus.VOIDED, voidedAt: now, updatedAt: now };
-        }
 
-        await rollbackFlowEffects(tx, existing);
+          await lockFundFlows(tx, [id]);
+          const existing = await tx.fundFlow.findUnique({ where: { id }, include: { allocations: true } });
+          if (!existing) throw new Error('单据不存在');
+          if (existing.status === OrderStatus.VOIDED) throw new Error('该单据已作废');
+          assertSameLockTargets(lockTargetsOf(existing), snapshotTargets);
 
-        const updated = await tx.fundFlow.update({
-          where: { id: existing.id },
-          data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
-        });
+          await rollbackFlowEffects(tx, existing, { accountBalances });
 
-        await writeAuditLog(
-          {
-            userId: auth.user.userId,
-            username: auth.user.username,
-            action: 'FINANCE_ORDER_VOID',
-            entityType: 'FundFlow',
-            entityId: existing.id,
-            ipAddress: ip,
-            summary: `作废资金单据 ${existing.flowNo}，已自动回滚账户余额、往来欠款与关联单据核销状态`,
-          },
-          tx
-        );
+          const updated = await tx.fundFlow.update({
+            where: { id: existing.id },
+            data: { status: OrderStatus.VOIDED, voidedAt: new Date() },
+          });
 
-        return updated;
-      });
+          await writeAuditLog(
+            {
+              userId: auth.user.userId,
+              username: auth.user.username,
+              action: 'FINANCE_ORDER_VOID',
+              entityType: 'FundFlow',
+              entityId: existing.id,
+              ipAddress: ip,
+              summary: `作废资金单据 ${existing.flowNo}，已自动回滚账户余额、往来欠款与关联单据核销状态`,
+            },
+            tx
+          );
+
+          return updated;
+        })
+      );
 
       return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));
     } catch (err) {
@@ -573,29 +637,15 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 
   const updated = await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM fund_flows WHERE id = ${id} FOR UPDATE`;
+    await lockFundFlows(tx, [id]);
     const existing = await tx.fundFlow.findUnique({ where: { id }, select: { status: true } });
     if (!existing) throw new Error('单据不存在');
     if (existing.status === OrderStatus.VOIDED) throw new Error('已作废单据不可修改');
     return tx.fundFlow.update({
       where: { id },
       data: updateData,
-      include: {
-        account: { select: { id: true, name: true, type: true } },
-        customer: { select: { id: true, name: true, debtBalance: true, phone: true } },
-        supplier: { select: { id: true, name: true, payableBalance: true, phone: true } },
-        allocations: {
-          include: {
-            salesOrder: {
-              select: { id: true, orderNo: true, orderDate: true, receivableAmount: true, receivedAmount: true, unpaidAmount: true },
-            },
-            purchaseOrder: {
-              select: { id: true, orderNo: true, orderDate: true, payableAmount: true, paidAmount: true, unpaidAmount: true },
-            },
-          },
-        },
-      },
-  });
+      include: flowDetailInclude,
+    });
   });
 
   return NextResponse.json(serializeForRole({ order: updated }, auth.user.role, auth.user.permissions));

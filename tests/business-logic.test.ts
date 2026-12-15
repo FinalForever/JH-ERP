@@ -105,9 +105,15 @@ function mockAllocationTx(options: {
   partyBalance?: number;
   order?: Record<string, unknown> | null;
 } = {}) {
+  /** v2.1.82：核销锁行改走 row-locks 的 `Prisma.sql` 对象形式，两种调用形式都要能读出 SQL 文本 */
+  const sqlText = (arg: unknown): string => {
+    if (Array.isArray(arg)) return (arg as string[]).join(' ');
+    const strings = (arg as { strings?: readonly string[] } | null)?.strings;
+    return Array.isArray(strings) ? strings.join(' ') : String(arg);
+  };
   return {
-    $queryRaw: async (strings: TemplateStringsArray) => {
-      const sql = strings.join(' ').toLowerCase();
+    $queryRaw: async (arg: unknown) => {
+      const sql = sqlText(arg).toLowerCase();
       if (sql.includes('sales_orders') || sql.includes('purchase_orders')) return [{ id: 'order-1' }];
       if (sql.includes('customers')) return options.partyExists === false ? [] : [{ id: 'party-1', outstanding_balance: options.partyBalance ?? 100 }];
       if (sql.includes('suppliers')) return options.partyExists === false ? [] : [{ id: 'party-1', outstanding_balance: options.partyBalance ?? 100 }];

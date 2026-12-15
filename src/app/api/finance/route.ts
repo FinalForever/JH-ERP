@@ -161,6 +161,8 @@ export async function POST(req: NextRequest) {
 
   try {
     const created = await prisma.$transaction(async (tx) => {
+    // 统一锁序（v2.1.82）：本路由不做按单核销，只有「往来方 → 资金账户」两级，
+    // 仍严格落全库顺序（见 src/lib/row-locks.ts）：往来方先、账户后。
     if (d.flowType === 'CUSTOMER_RECEIPT' && d.customerId) {
       const rows = await tx.$queryRaw<Array<{ id: string; debt_balance: number }>>`
         SELECT id, debt_balance::float8 AS debt_balance FROM customers WHERE id = ${d.customerId} FOR UPDATE
