@@ -3,6 +3,144 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.91（2026-12-15）
+- 服务端与 Windows 客户端升至 `2.1.91`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版共 **102 项**修复，横跨后端并发/权限、报表口径、前端与移动端交互、桌面端加固与打印输出。
+- **权限模型的一次集中收口**：多处「只认 `role === 'ADMIN'`」改为按真实权限键判定（`sensitive.purchasePrice` / `sensitive.costPrice` / `sensitive.grossProfit` / `sensitive.customerDebt` / `sensitive.supplierDebt` / `sensitive.unpaidAmount` / `sales.edit` / `sales.void` / `purchases.*` / `customers.*` / `finance.*` / `inventory.stocktake` / `suppliers.manage` / `products.create|edit`），接口与界面的显隐、脱敏、403 判定三处对齐；无对应权限时一律不返回、不渲染「¥0.00」这种假金额。
+
+### 一、102 项修复清单（按项号）
+
+**后端：软删除 / 并发 / 锁序**
+1. [高] 移动端 0% 折扣被 `Number(...) || 100` 吞成全额；抽出 `resolveDiscountPercent`，`null`/空串回退 100、合法 `0` 保留（`mobile/app/src/lib/order-lines.ts`、`SalesEditor.tsx`）。
+2. [中] `POST /api/customers/import` 锁后重读 `isActive`，批次内命中已删客户直接回滚。
+3. [低] `PATCH /api/users` 改名补 `purchase_returns` 锁，严格 `sales_orders → purchase_orders → purchase_returns → fund_flows`。
+4. [高] 收付款单建单/改单/快捷收款拦截软删除往来方（`payment-allocation.ts`、`finance/route.ts`、`customers/[id]/collect`、`finance/orders/[id]`）。
+5. [中] 通知配置局部 PATCH 用 `effectiveWebhookEnabled`，防绕过 DNS/SSRF 校验。
+10. [高] 销售/进货改单拦截「当前往来方已软删且本单造成余额净变动」（含草稿转正挂账）。
+11. [中] 销售/进货改单拦截本次**新增**的已软删除商品（历史行不误拦）。
+14. [中] `PATCH /api/customers/[id]` 快照、咨询锁、行锁、锁后重读 `nameChanged` 与 404 全搬进事务。
+16. [高] 账套备份排除 `device_sessions`，恢复后统一吊销历史设备会话。
+18. [中] `POST /api/sales` 锁后复核 `products.is_active` 与 `product_variants.is_disabled`。
+22. [高] 条码查重 4 段 SQL 过滤 `is_active`，商品从回收站恢复时重新校验条码。
+23. [中] 账套备份改为 `RepeatableRead` 一致性快照事务。
+31. [高] 超管运行时设置防自锁判定与 `src/proxy.ts` 对齐（白名单为空即视为守卫开启）。
+33. [中] 打印模板 `DELETE` 取 `docType` 咨询锁并锁后重读；`PATCH` 禁取消唯一默认模板。
+34. [低] `PATCH /api/roles` 读取与字段计算全部移入事务 `FOR UPDATE` 之后。
+37. [中] `PUT /api/finance/accounts` 禁设停用账户为默认、禁直接取消唯一默认账户。
+38. [低] `PATCH /api/suppliers` 锁后重读 `isActive`。
+39. [低] 删除未挂载遗留组件 `src/components/modules/TenantManager.tsx`（死代码）。
+55. [中] 销售自动建品条码归一化、单内去重、持锁查全库唯一。
+56. [中] 商品快照 `barcodeChange` / `skuCodeChange` 只更新 `variantId: null` 的行，不再覆写多规格明细。
+57. [中] `DELETE /api/users` 移入事务 `FOR UPDATE` 并统一错误映射（P2025 → 404）。
+88. [高] 销售导入预加载与批内重查全部过滤 `isActive: true`（客户/商品），杜绝挂账到回收站档案或被停用商品占条码。
+102. [低] 客户专属价 upsert 前校验客户/商品 `isActive` 与规格归属，保存后写 `CUSTOMER_PRICE_UPDATE` 审计。
+
+**后端：权限 / 脱敏 / 缓存头**
+7. [中] 服务端 PDF 清洗器放行合法 `?w=<width>` 图片变体参数。
+19. [中] `finance/route.ts` 先 `readJsonBody` 再按 `flowType` 判权限（去掉无上限 `req.clone().json()`）。
+20. [中] `auth/login` 三个响应补 `private, no-store, max-age=0`，租户登录清 `elevated` Cookie。
+21. [中] `settings/backup` 与 `export/excel` 敏感下载补 `no-store`。
+24. [中] 销售导入批内刷新客户按 `normalizeUniqueName` 匹配（+ 第 88 项的 `isActive` 条件）。
+25. [低] 删除商品改档事务外的密文 `name` 全表扫描预检。
+27. [高] `GET/POST /api/purchases/returns` 补齐 `returnAmount` / `supplierName` / `sourceOrderNo` / `totalQty` 展示字段。
+29. [中] `sensitive.purchasePrice` 把明细行 `amount` 一并脱敏（防 `amount/qty` 反推单价），对账导出同步。
+32. [中] 打印模板 4 个写接口改用 `settings.print.manage`。
+41. [中] 超管初始化、桌面解锁、设备会话、账套用户 4 处接口统一 `no-store`。
+42. [中] `POST /api/internal/backup-alert` 改流式 4096 字节限长（先体积、再配置、再验签）。
+43. [中] `quick-price` 的 `limit` 非数字回退 15；盘点 `actualQty` 补非负、两位小数与 `Decimal(12,2)` 上限。
+45. [中] `PATCH /api/finance/orders/[id]` 行内备注补 `sensitive.customerAddress` 写保护与事务错误映射。
+46. [中] `createProductSchema` 的 `variants[].initialStock/initialCost` 去掉 `.default(0)`，回落到 `stockQty` / `purchasePrice`。
+47. [中] `GET /api/purchases/returns` 汇总排除 `VOIDED`；`POST` 通知补 `debtOffset`。
+48. [中] `POST /api/products/import` 备注按 `sensitive.customerAddress` 保护；默认单位保留 `null`。
+49. [低] `GET /api/products` 与商品列表的进货价区间筛选改 `sensitive.purchasePrice`。
+53. [中] `customers/recalc-debt` 与 `PATCH /api/settings` 改按 `customers.recalcDebt` / `settings.edit` / `products.settings.edit` 分字段授权。
+54. [低] `PATCH /api/sales/[id]` 开票/打印状态拦截 `VOIDED`、报价单拒改开票并写审计。
+58. [中] `POST /api/export/pdf` 放行打印与导出模块权限（`sales.pdf`/`sales.print`/`finance.export`/`finance.view`/`customers.statement`/`purchases.view`）。
+83. [中] `auth/logout`、`auth/password`、`auth/2fa`（关闭分支）清会话时一并清 `elevated` 与 `system-init` Cookie。
+87. [低] 超管邀请码 `POST/PATCH/DELETE` 全部 `no-store`，`P2002` → 409、`P2025` → 404。
+92. [低] 打印明细 `taxCode` 走 `resolveLineTaxCode`（规格优先）、`imageUrl` 优先规格图；`order_date` 走 `formatBusinessDate`（sales/purchases 查询补 `variants.image` / `taxCode`）。
+97. [低] `GET /api/users` 选项模式与完整列表统一 `Cache-Control: no-store`。
+98. [中] `GET /api/customers/[id]` 的 `unpaidOrders` 追加 `sensitive.unpaidAmount`。
+99. [中] `GET /api/finance/unpaid-orders` 校验 `sensitive.unpaidAmount`，前端无权限隐藏按单核销入口。
+101. [中] 商品新建/编辑的进货价与成本价改按 `sensitive.purchasePrice` / `sensitive.costPrice`（含辅单位、规格、期初成本、盘点流水成本），编辑器透传权限布尔值。
+
+**数据口径：报表 / 日期 / 汇总**
+8. [中] 对账与客户对账单默认月度区间改用 UTC+8。
+17. [中] 进货原生 SQL 解密 `product_variants.spec_name`，不再透出密文。
+28. [高] Web 端整单 0% 折扣被 `|| 100` 吞成全价（统一 `resolveDiscountPercent`）。
+30. [中] 采购退货与财务视图 ISO 日期改东八区格式化。
+35. [高] 对账单明细 `totals` 对退货单按 `-1` 计入（与应收/欠款口径一致）。
+36. [中] 客户对账单加载校验 `res.ok`，失败不再白屏。
+50. [高] 销售/进货列表表尾汇总口径：销售只算已完成、混合视图排除报价单、退货取负；进货固定排除作废。
+51. [中] 销售列表/详情按 `variantId` 同步条码、货号、规格名（不再被主商品覆盖）。
+52. [中] 分析与仪表盘的毛利/成本字段按 `sensitive.grossProfit` / `sensitive.costPrice`。
+59. [中] 对账明细进入/切换往来方自动加载；对账与收付款单表头排序进已提交筛选并回第 1 页。
+63. [高] 打印「此前欠款 / 累计欠款」改用接口返回的本单后实时欠款并冻结快照；`prevDebt` 只在已完成单据反推，预收款负数不抹零；`rounding_amount` / `account_name` 不再写死（新增 `src/lib/print-debt.ts`，电脑端与移动端共用）。
+89. [中] 进货打印明细条码按规格优先；进货单 4 处业务日期改 `formatBusinessDate`。
+100. [中] 开单页/销售列表/客户页 8 处 `orderDate.slice(0, 10)` 改 `formatBusinessDate`。
+
+**前端：权限门禁与交互**
+12. [中] 桌面端 `print-html` / `export-pdf` 隐藏窗口加严格 CSP 与网络拦截（`desktop/print-sandbox.js`）。
+13. [中] 桌面端 `will-navigate` 改用 `isSetupFileUrl`（Windows 路径大小写/URI 编码）。
+15. [低] 供应商与店铺改名区分「查重归一」与「精确改名同步」。
+26. [低] 移动端客户详情对已停用客户隐藏「开单」。
+40. [中] 移动端模块级缓存登出/401 清空（`session-cache.ts`），分析页趋势改 `SALE − RETURN` 净额（`daily-sales.ts`）。
+44. [低] 移动端快捷价格页与「我的」页金额按 `hideAmounts` 遮盖。
+60. [中] 移动端清空「本次实收」按 0 记账，不再回弹全额。
+61. [中] 移动端盘点扫辅单位条码按 `unitRate` 换算主单位累加（新增 `stocktakeScanDelta`）。
+62. [中] 商品自动生成条码防死循环（前缀截 11 位、重试封顶 1000 次、用尽抛错），设置页与校验同步收紧到 11 位（新增 `src/lib/barcode-generate.ts`）。
+64. [中] 销售列表批量开票/作废逐条校验 `res.ok`、汇总失败明细、成功的移出勾选。
+65. [中] 资金账户「查看流水」同步已提交筛选并立即重查。
+66. [中] 移动端选品拦截规格全停用的多规格商品。
+67. [低] 仪表盘无 `sensitive.customerDebt` 时不渲染假「¥0.00」欠款卡片。
+68. [高] 结算账户接口放宽为单据权限可读（无 `finance.view` 只给 `id/name/type/isDefault`），开单页/进货页/客户收款/移动端均改走 `/api/finance/accounts?options=1`，内置销售员与仓管不再拉不到账户。
+69. [中] 移动端登录手改账号/用户名/密码即清生物识别凭据与 TOTP 态。
+70. [中] `SettingsView.saveSettings` 补 `try/catch/finally`，网络异常也能复位保存按钮。
+71. [中] 商品「清空」同步重置已应用条件/页码/勾选；`export/excel` 商品导出支持 `ids` 过滤，勾选导出真正生效。
+72. [低] 收付款单详情附件保存校验 `res.ok` 并提示，已作废单据隐藏上传入口。
+73. [中] 桌面锁屏状态变更后重拉 `getIdleLockStatus`，按最新 `hasPin/hasHello` 校正解锁方式。
+74. [中] 操作日志「重置」同步已提交筛选与页码，`load()` 补 `catch`。
+75. [中] 盘点详情时间走东八区格式化；低库存预警补查并展示条码/货号。
+76. [中] 销售单详情「修改/作废/标记已开票」按 `sales.edit` / `sales.void` 显示，接口失败有提示，单据日期走业务日期。
+77. [中] 商品详情进货价/成本/复制/编辑按对应权限（新增 `src/lib/ui-permissions.ts`，与服务端 `hasPermission` 同口径）。
+78. [中] 上传孤儿清理改为「一次只读查询批量差集 + 仅疑似孤儿终审」，`.trash/` 到期清理独立、租户轮转游标。
+79. [中] 快速查价输入框回车即查询，进货价列按 `sensitive.purchasePrice`。
+80. [中] 移动端收款/付款、记一笔、新建盘点、去进货、进货、开单与对账导出按各自权限显示。
+81. [中] 收付款单打印补 `catch` 提示，单据/核销明细日期走业务日期。
+82. [低] 开单页进货价参考与低于进货价预警、仪表盘毛利卡片按敏感权限。
+84. [中] PDF 导出内联图片按 `url.href` 去重缓存，重复引用不重复拉取、不重复计 16MB 上限。
+85. [中] 移动端进货单打印权限与服务端 `export/pdf` 放行清单对齐。
+86. [中] 移动端进货/销售详情单价走 `<Amount>`，脱敏为 `undefined` 时显示 `—` 而不是假 `¥0.00`。
+90. [中] 进货页新增/修改/作废/供应商维护按权限，应付欠款与进货价按敏感权限隐藏或显示 `—`。
+91. [中] 客户页新增/导入/收款/对账/修改/删除按权限，创建客户失败弹错，欠款相关金额按 `sensitive.customerDebt` 隐藏。
+93. [中] 资金页收款/付款/转账/账户/其他收支按钮按权限显示。
+94. [中] 收付款单新增/修改/作废按 `finance.collect` / `finance.pay`，7 处业务日期改 `formatBusinessDate`。
+95. [中] 对账导出改为「`finance.export` + 对应往来方欠款敏感权限」，快捷收款/付款按 `finance.collect` / `finance.pay`。
+96. [中] 库存盘点调账标签页与提交表单按 `inventory.stocktake`（工作区透传当前用户）。
+6. [中] 移动端桥接层 `imageBlobCache` 清理与失败自愈（`revokeObjectURL` + 失败删除缓存项）。
+9. [低] 打印模板导入补 `docType` 咨询锁，避免并发产生多个默认模板。
+
+### 二、验证（全部实跑）
+
+| 项目 | 结果 |
+|---|---|
+| `npm run typecheck` | 0 错误（TS 7.0.2 + Prisma 生成） |
+| `npm run lint` | 0 错误；2 条既有警告（`SettingsView` 的 `window.location.assign`，非本版引入） |
+| TS 单测（`--test-concurrency=1`，213 个文件） | **1178 项 = 1148 通过 + 30 跳过 + 0 失败**（跳过的 30 项是需要真库 `TEST_DATABASE_URL` 的集成用例，见下一行） |
+| Node `.mjs` 单测 | **179 项 = 178 通过 + 1 跳过 + 0 失败**（跳过项需 `/usr/bin/unzip`） |
+| PGlite 真库集成（全新库，PostgreSQL 19 / PGlite 0.6.1 WASM） | **27 个集成文件 / 30 个用例全部通过，0 跳过 0 失败**；跑完经 socket 直查 14 张核心表全部 0 残留，临时库目录删除 |
+| 反向破坏验证 | 本轮新增/修改的每一组用例都做过「改回旧写法 → 对应用例必须失败 → 恢复 → 全绿」：第 59–62（7 处）、63–72（12 处）、73–77（6 处）、78–82（8 处）、83–87（5 处）、92–97（7 处）、98–102（6 处） |
+| `npm run build` | **本机容器未能完成**：容器 `RLIMIT_DATA` 上限 2GB，webpack 服务端编译阶段反复 OOM（`NewSpace::EnsureCurrentCapacity` / Rust `std::bad_alloc` / 8KB 分配失败）。已试过 `--max-old-space-size`（1024–2560）、`--max-semi-space-size`（1/4/8/16）、`MALLOC_ARENA_MAX=1`、`RAYON_NUM_THREADS=1`、`UV_THREADPOOL_SIZE=1`、关闭 webpack 独立 worker 与 `webpackMemoryOptimizations`，均在约 0.6–1.0GB RSS 处被杀；未改动任何源码，`next.config.ts` 保持与 `main` 一致。构建请在有 ≥4GB 可用内存的机器上执行 `npm ci && npm run build` |
+
+### 三、已知边界（本版明确取舍）
+1. `barcodePrefix` 服务端上限由 32 收紧到 11：**已存超长前缀的账套**下次保存系统设置会被校验拒绝，需先把前缀改短（`ProductEditor` 与移动端生成器本来就会截断，历史条码不受影响）。
+2. 11 位前缀下 13 位条码只剩 2 位随机位（100 个候选）：单个表单内空条码超过 100 个时「自动生成」会提示「编码已用尽，请缩短前缀或手动填写」，不再卡死。
+3. 权限口径由「管理员独占」改为「ADMIN 或对应敏感权限」：内置销售员/仓管若需要看进货价、成本、毛利、客户/供应商欠款或待收金额，需在角色里勾选相应敏感权限；否则相关金额一律不返回/显示 `—`/`***`。
+4. 未结销售单（客户详情）与待核销单据（收付款单「选择欠款单据」）现在都要求 `sensitive.unpaidAmount`；没有该权限的员工会看到空列表/看不到入口，这是有意收紧（否则可用「应收 − 实收」反推欠款）。
+5. 打印「此前欠款」在**没有**实时欠款可用的极少数路径下按 `-unpaidAmount`（退货）反推，可能与真实历史欠款有偏差；正常保存后打印均由接口回传实时欠款。
+6. 上传孤儿清理改为批量差集后，若账套缺表（老库结构异常）整轮跳过不清，宁可少清也不误删；`.trash/` 仍按保留期独立清理。
+7. 邀请码 `P2002/P2025` 映射依赖 Prisma 错误类型，已在真库上验证两码确实抛出。
+8. 生产构建未在本机完成（见上表），其余校验均基于当前工作区源码。
+
 ## v2.1.90（2026-12-15）
 - 服务端与 Windows 客户端升至 `2.1.90`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`（移动端仅修正 0% 折扣处理，随下次 App 包发布生效）。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版共 30 项修复，全部在 PGlite（PostgreSQL 19.0 / PGlite 0.6.1 WASM）全新库上做过真库集成回归与反向破坏验证。
 
