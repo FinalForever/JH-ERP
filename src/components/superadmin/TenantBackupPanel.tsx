@@ -156,34 +156,42 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
 
   async function submitRestore(password: string, totpCode: string): Promise<string | null> {
     if (!restoreTarget) return null;
-    const res = await fetch('/api/superadmin/backups', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'restore', backupId: restoreTarget.id, targetTenantId: restoreTo, password, totpCode }),
-    });
-    const r = await res.json().catch(() => ({}));
-    if (!res.ok) return r.error || '恢复失败';
-    const target = rows.find((t) => t.id === restoreTo);
-    setRestoreTarget(null);
-    appAlert(`已恢复到账套 ${target?.accountCode || ''}：写回 ${r.rowCount} 行数据，补回 ${r.attachmentsRestored} 个附件。恢复前的数据已另存为一份「超管恢复前自动备份」；该账套所有员工需要重新登录。`);
-    await load();
-    onChanged?.();
-    return null;
+    try {
+      const res = await fetch('/api/superadmin/backups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'restore', backupId: restoreTarget.id, targetTenantId: restoreTo, password, totpCode }),
+      });
+      const r = await res.json().catch(() => ({}));
+      if (!res.ok) return r.error || '恢复失败';
+      const target = rows.find((t) => t.id === restoreTo);
+      setRestoreTarget(null);
+      appAlert(`已恢复到账套 ${target?.accountCode || ''}：写回 ${r.rowCount} 行数据，补回 ${r.attachmentsRestored} 个附件。恢复前的数据已另存为一份「超管恢复前自动备份」；该账套所有员工需要重新登录。`);
+      await load();
+      onChanged?.();
+      return null;
+    } catch {
+      return '恢复失败：网络错误，请检查连接后重试（恢复可能未执行，请刷新列表确认）';
+    }
   }
 
   async function submitDelete(password: string, totpCode: string): Promise<string | null> {
     if (!deleteTarget) return null;
-    const res = await fetch('/api/superadmin/backups', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'delete', backupId: deleteTarget.id, password, totpCode }),
-    });
-    const r = await res.json().catch(() => ({}));
-    if (!res.ok) return r.error || '删除失败';
-    setDeleteTarget(null);
-    await load();
-    onChanged?.();
-    return null;
+    try {
+      const res = await fetch('/api/superadmin/backups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', backupId: deleteTarget.id, password, totpCode }),
+      });
+      const r = await res.json().catch(() => ({}));
+      if (!res.ok) return r.error || '删除失败';
+      setDeleteTarget(null);
+      await load();
+      onChanged?.();
+      return null;
+    } catch {
+      return '删除失败：网络错误，请检查连接后重试（删除可能未执行，请刷新列表确认）';
+    }
   }
 
   function openRestore(b: BackupRow) {

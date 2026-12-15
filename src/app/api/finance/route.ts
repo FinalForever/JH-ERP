@@ -118,7 +118,7 @@ export async function GET(req: NextRequest) {
 const createFlowSchema = z.object({
   flowType: z.enum(['CUSTOMER_RECEIPT', 'SUPPLIER_PAYMENT', 'OTHER_IN', 'OTHER_OUT']),
   accountId: z.string().min(1, '请选择资金账户'),
-  amount: z.number().positive('金额必须大于 0'),
+  amount: z.number().finite().positive('金额必须大于 0').max(9_999_999_999.99, '金额超出可处理范围'),
   customerId: z.string().optional().nullable(),
   supplierId: z.string().optional().nullable(),
   category: z.string().max(60).optional().nullable(),

@@ -16,6 +16,7 @@ import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/produc
 import { isItemMasterFilterTermTooLong, resolveTaxCodeProductIds } from '@/lib/item-master-filters';
 import { resolveLineTaxCode } from '@/lib/line-tax-code';
 import { formatBusinessDate } from '@/lib/business-date';
+import { sanitizeSpreadsheetRow } from '@/lib/spreadsheet-text';
 
 export interface SalesExportColDef {
   key: string;
@@ -219,6 +220,7 @@ export async function GET(req: NextRequest) {
           headers: {
             'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(downloadFile)}`,
+            'Cache-Control': 'private, no-store, max-age=0',
             'X-Content-Type-Options': 'nosniff',
           },
         });
@@ -318,7 +320,7 @@ export async function GET(req: NextRequest) {
         ? {
             orderDate: {
               ...(startDate ? { gte: new Date(`${startDate}T00:00:00+08:00`) } : {}),
-              ...(endDate ? { lte: new Date(`${endDate}T23:59:59+08:00`) } : {}),
+              ...(endDate ? { lte: new Date(`${endDate}T23:59:59.999+08:00`) } : {}),
             },
           }
         : {}),
@@ -462,7 +464,7 @@ export async function GET(req: NextRequest) {
             }
           }
         }
-        const addedRow = sheet.addRow(rowObj);
+        const addedRow = sheet.addRow(sanitizeSpreadsheetRow(rowObj));
         addedRow.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
         addedRow.eachCell({ includeEmpty: true }, (cell) => {
           cell.border = thinBorder;
@@ -540,7 +542,7 @@ export async function GET(req: NextRequest) {
       ...(canViewRemark ? ['sensitive.customerAddress'] : []),
     ];
     for (const p of products) {
-      sheet.addRow({
+      sheet.addRow(sanitizeSpreadsheetRow({
         name: p.name,
         spec: p.spec || '',
         taxCode: p.taxCode || '',
@@ -555,7 +557,7 @@ export async function GET(req: NextRequest) {
         wholesalePrice: Number(p.wholesalePrice),
         retailPrice: Number(p.retailPrice),
         ...(canViewRemark ? { remark: p.remark || '' } : {}),
-      });
+      }));
     }
 
     sheet.getRow(1).font = { bold: true };
@@ -605,7 +607,7 @@ export async function GET(req: NextRequest) {
     for (const c of customers) {
       const debt = Number(c.debtBalance);
       totalDebt += debt;
-      sheet.addRow({
+      sheet.addRow(sanitizeSpreadsheetRow({
         name: c.name,
         ...(hasPermission(auth.user, 'sensitive.customerPhone') ? { contact: c.contact || '' } : {}),
         ...(hasPermission(auth.user, 'sensitive.customerPhone') ? { phone: c.phone || '' } : {}),
@@ -613,7 +615,7 @@ export async function GET(req: NextRequest) {
         creditLimit: Number(c.creditLimit),
         ...(hasPermission(auth.user, 'sensitive.customerDebt') ? { debtBalance: debt } : {}),
         ...(hasPermission(auth.user, 'sensitive.customerAddress') ? { remark: c.remark || '' } : {}),
-      });
+      }));
     }
     if (hasPermission(auth.user, 'sensitive.customerDebt')) sheet.addRow({ name: '合计', debtBalance: Math.round(totalDebt * 100) / 100 }).font = { bold: true };
     sheet.getRow(1).font = { bold: true };
@@ -643,6 +645,7 @@ export async function GET(req: NextRequest) {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'Cache-Control': 'private, no-store, max-age=0',
       'X-Content-Type-Options': 'nosniff',
     },
   });

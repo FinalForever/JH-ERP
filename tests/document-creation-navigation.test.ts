@@ -164,7 +164,8 @@ test('创建详情使用准确的单据 ID 回载客户、金额、明细与单�
 
 test('销售保存失败时表单不转换；成功回调只接收已创建的响应单据', () => {
   const failedResponse = salesEditorSource.indexOf("if (!res.ok) {");
-  const errorReturn = salesEditorSource.indexOf("setToast({ type: 'err', text: data.error || '保存失败' });", failedResponse);
+  // v2.1.92：保存失败提示带上 HTTP 状态码（清单 9.14 两处保存 res.json() 兜底），锚定文案仍取 保存失败
+  const errorReturn = salesEditorSource.indexOf('text: data.error || `保存失败（HTTP ${res.status}）`', failedResponse);
   const successCallback = salesEditorSource.indexOf('onSaved?.(data.order)');
   const formReset = salesEditorSource.indexOf('resetForm();', failedResponse);
   assert.ok(failedResponse >= 0 && errorReturn > failedResponse);
@@ -214,7 +215,7 @@ test('采购/进货创建成功后按返回 ID 进入详情；失败时保留原
   assert.ok(purchasesSource.includes("setMode('view')"));
   // v2.1.79：列表加载也判断 res.ok，文件里多处出现 `if (!res.ok) {`；
   // 这里按保存失败的具体文案锚定保存分支，避免与列表加载的错误分支混淆
-  const purchaseFailureReturn = purchasesSource.indexOf("text: d.error || '进货入库单保存失败'");
+  const purchaseFailureReturn = purchasesSource.indexOf('text: d.error || `进货入库单保存失败（HTTP ${res.status}）`');
   const purchaseFailure = purchasesSource.lastIndexOf('if (!res.ok) {', purchaseFailureReturn);
   const purchaseViewTransition = purchasesSource.indexOf("setMode('view')", purchaseFailureReturn);
   assert.ok(purchaseFailure >= 0 && purchaseFailureReturn > purchaseFailure);
@@ -228,7 +229,7 @@ test('其他正式收付款单保存成功后继续进入对应单据详情，�
   assert.ok(financeSource.includes("setMode('detail')"));
   assert.ok(financeSource.includes("kind: 'RECEIPT' | 'PAYMENT'"));
   assert.ok(errorBranch >= 0);
-  assert.ok(financeSource.includes('if (!res.ok) {\n          setFormError(d.error || \'保存失败\');\n          return;\n        }'));
+  assert.ok(financeSource.includes('if (!res.ok) {\n          setFormError(d.error || `保存失败（HTTP ${res.status}）`);\n          return;\n        }'));
 });
 
 test('库存盘点创建成功后展示保存响应中的盘点单详情，失败不离开盘点表单', () => {

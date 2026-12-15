@@ -19,7 +19,7 @@ import { AllocationRetryError, withAllocationRetry } from '@/lib/payment-allocat
 const schema = z.object({
   sourcePurchaseOrderId: z.string().min(1),
   accountId: z.string().nullable().optional(),
-  remark: z.string().nullable().optional(),
+  remark: z.string().trim().max(500).nullable().optional(),
   items: z.array(z.object({ sourcePurchaseOrderItemId: z.string().min(1), qty: z.number().positive() })).min(1),
 }).superRefine((data, ctx) => {
   const seen = new Set<string>();

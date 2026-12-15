@@ -17,12 +17,18 @@ export function calculateWeightedVariantCost(
   variants: readonly VariantCostInput[],
   zeroStockFallback = 0
 ): number {
-  const totalStock = variants.reduce((sum, variant) => sum + Number(variant.stockQty || 0), 0);
+  // v2.1.91：只对正库存规格加权。负库存规格计入会使分母趋近 0 或分子变负，
+  // 父商品 costPrice 算出负数或暴涨；全部无正库存时沿用零库存回退（调用方传入的
+  // 最近进货价/原成本），与既有零库存口径一致。
+  let totalStock = 0;
+  let totalValue = 0;
+  for (const variant of variants) {
+    const qty = Number(variant.stockQty || 0);
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    totalStock += qty;
+    totalValue += qty * effectiveVariantCost(variant);
+  }
   if (totalStock <= 0) return Math.round((Number(zeroStockFallback) || 0) * 100) / 100;
 
-  const totalValue = variants.reduce(
-    (sum, variant) => sum + Number(variant.stockQty || 0) * effectiveVariantCost(variant),
-    0
-  );
   return Math.round((totalValue / totalStock) * 100) / 100;
 }

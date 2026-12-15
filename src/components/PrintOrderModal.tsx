@@ -281,6 +281,23 @@ export function PrintOrderModal({
     if (!order) return null;
     // v2.1.91：此前欠款/累计欠款/抹零/结算账户统一走 `resolvePrintDebt`（与移动端同一口径）
     const debt = resolvePrintDebt(order, customerDebt);
+    // 无 sensitive.unpaidAmount / sensitive.customerDebt 时服务端把 unpaidAmount / debtBalance
+    // 整体剔除（undefined），与「字段为 0＝真无欠款」不同：未知就印「—」，绝不能经
+    // resolvePrintDebt / fmtMoney 归零成假的 0.00 欠款。模板欠款栏是复合文本行
+    // （如「本单欠款:{{unpaid_amount}} 累计欠款:{{total_debt}}」），变量置空只会留下
+    // 光秃秃的标签，故未知值统一输出「—」。
+    // 注意 customerDebt 是可选 prop：列表/详情/进货等调用方不传时与被剥离同为 undefined，
+    // 无法区分，此时只要 unpaidAmount 已知就保留 resolvePrintDebt 的既有反推口径；
+    // 只有两者都未知时累计/此前欠款才算未知。unpaidAmount 被剥离而实时欠款已知时，
+    // 累计照实印、本单与此前欠款印「—」（此前＝累计−本单，本单未知则此前也未知）。
+    const isKnownMoney = (value: unknown) =>
+      value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value));
+    const unpaidKnown = isKnownMoney(order.unpaidAmount);
+    const liveDebtKnown = isKnownMoney(
+      customerDebt ?? (order as { customer?: { debtBalance?: unknown } | null }).customer?.debtBalance
+    );
+    const totalDebtKnown = liveDebtKnown || unpaidKnown;
+    const prevDebtKnown = unpaidKnown || (order.status !== 'COMPLETED' && liveDebtKnown);
     const discountAmt = Math.max(0, order.goodsAmount - order.discountedAmount);
 
     return {
@@ -310,9 +327,9 @@ export function PrintOrderModal({
         receivable_amount: fmtMoney(order.receivableAmount),
         account_name: debt.accountName,
         received_amount: fmtMoney(order.receivedAmount),
-        unpaid_amount: fmtMoney(order.unpaidAmount),
-        previous_debt: fmtMoney(debt.prevDebt),
-        total_debt: fmtMoney(debt.totalDebt),
+        unpaid_amount: unpaidKnown ? fmtMoney(order.unpaidAmount) : '—',
+        previous_debt: prevDebtKnown ? fmtMoney(debt.prevDebt) : '—',
+        total_debt: totalDebtKnown ? fmtMoney(debt.totalDebt) : '—',
         amount_upper: toChineseMoney(order.receivableAmount),
         order_remark: order.remark || '',
       },
@@ -344,14 +361,26 @@ export function PrintOrderModal({
   if (!order || !activeTemplate || !renderContext) return null;
   const templatesReady = templatesForOrderKey === templateKey;
 
-  async function markPrinted() {
-    if (!order || docTypeOverride === 'PURCHASE_ORDER') return;
-    await fetch(`/api/sales/${order.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ printStatus: 'PRINTED' }),
-    }).catch(() => {});
-    onPrinted?.(order.id);
+  /** 标记已打印：只有服务端确认成功才回调 onPrinted，失败返回 false 让调用方提示，不伪造已打印状态 */
+  async function markPrinted(): Promise<boolean> {
+    if (!order || docTypeOverride === 'PURCHASE_ORDER') return true;
+    try {
+      const res = await fetch(`/api/sales/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ printStatus: 'PRINTED' }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        console.warn('标记已打印失败', d?.error || `HTTP ${res.status}`);
+        return false;
+      }
+      onPrinted?.(order.id);
+      return true;
+    } catch (err) {
+      console.warn('标记已打印失败', err);
+      return false;
+    }
   }
 
   /**
@@ -373,7 +402,7 @@ export function PrintOrderModal({
       if (mobileBridge) {
         const pdf = await requestPdfExport({ html: exportSnapshot.html, styleCss: exportSnapshot.styleCss, filename: `${getOrderDocLabel()}_${order!.orderNo}.pdf`, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm }, undefined, (delayMs) => setTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`));
         const result = await mobileBridge.printPdf({ base64: await blobToBase64(pdf), jobName: `${getOrderDocLabel()}_${order!.orderNo}` });
-        if (result.ok) { await markPrinted(); setTip('已发送至 AirPrint'); }
+        if (result.ok) { const marked = await markPrinted(); setTip(marked ? '已发送至 AirPrint' : '已发送至 AirPrint，但「已打印」标记保存失败，单据仍显示未打印'); }
         else if (result.error === 'cancelled') setTip('');
         else if (result.error) setTip(`打印失败：${result.error}`);
         return;
@@ -385,8 +414,8 @@ export function PrintOrderModal({
           const layout = await inlineNativeLayoutImages(buildNativePrintLayout(activeTemplate, renderContext!, { mode: 'hardware_print', printFont, bold: printBold }));
           const res = await desktopBridge.printNative({ layout, deviceName: selectedPrinter, copies, docName: `${getOrderDocLabel()}_${order!.orderNo}` });
           if (res.ok) {
-            await markPrinted();
-            setTip(`已用 Windows 原生打印发送至「${res.printer || selectedPrinter || '默认打印机'}」（${copies} 份）`);
+            const marked = await markPrinted();
+            setTip(`已用 Windows 原生打印发送至「${res.printer || selectedPrinter || '默认打印机'}」（${copies} 份）${marked ? '' : '，但「已打印」标记保存失败，单据仍显示未打印'}`);
             return;
           }
           nativeFallbackNote = `Windows 原生打印失败（${res.error || '未知错误'}），已改用浏览器（Chromium）打印。`;
@@ -408,8 +437,8 @@ export function PrintOrderModal({
           printFont,
         });
         if (res.ok) {
-          await markPrinted();
-          setTip(`${nativeFallbackNote}已发送至打印机「${selectedPrinter || '默认打印机'}」（${copies} 份）`);
+          const marked = await markPrinted();
+          setTip(`${nativeFallbackNote}已发送至打印机「${selectedPrinter || '默认打印机'}」（${copies} 份）${marked ? '' : '，但「已打印」标记保存失败，单据仍显示未打印'}`);
         } else if (res.error && res.error !== 'cancelled') {
           setTip(`${nativeFallbackNote}打印失败：${res.error}`);
         }
@@ -430,7 +459,8 @@ export function PrintOrderModal({
         await new Promise((r) => setTimeout(r, 120));
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
-        await markPrinted();
+        const marked = await markPrinted();
+        if (!marked) setTip('已打开打印，但「已打印」标记保存失败，单据仍显示未打印');
         setTimeout(() => { if (iframe.parentNode) document.body.removeChild(iframe); }, 1000);
       }
     } catch (err) {

@@ -1,6 +1,7 @@
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { netSalesSummary, resolveSalesListSummaryMode, salesSummaryWhere, type SalesAmountSummary } from '@/lib/order-list-summary';
 import { formatBusinessDate } from '@/lib/business-date';
+import { sanitizeSpreadsheetText } from '@/lib/spreadsheet-text';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptResultDeep } from '@/lib/crypto-field';
 import { recordCustomerSalePrice } from '@/lib/customer-price';
@@ -162,7 +163,7 @@ export async function GET(req: NextRequest) {
   if (startDate || endDate) {
     where.orderDate = {};
     if (startDate) where.orderDate.gte = new Date(`${startDate}T00:00:00+08:00`);
-    if (endDate) where.orderDate.lte = new Date(`${endDate}T23:59:59+08:00`);
+    if (endDate) where.orderDate.lte = new Date(`${endDate}T23:59:59.999+08:00`);
   }
 
   if (q) {
@@ -326,11 +327,7 @@ export async function GET(req: NextRequest) {
       summary: `导出销售单 CSV，共 ${exportRows.length} 条记录`,
     });
     const canExportRemark = canViewRemark;
-    const csvText = (value: unknown) => {
-      const text = String(value ?? '');
-      const safe = /^[-=+@\t\r]/.test(text) ? `'${text}` : text;
-      return `"${safe.replace(/"/g, '""')}"`;
-    };
+    const csvText = (value: unknown) => `"${sanitizeSpreadsheetText(value).replace(/"/g, '""')}"`;
     const header = '业务日期,单据编号,单据类型,客户,应收金额,实收金额,待收金额,收款状态,开票状态,打印状态,备注\n';
     const lines = exportRows
       .map((r) =>
@@ -353,6 +350,8 @@ export async function GET(req: NextRequest) {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': `attachment; filename="sales-orders-${Date.now()}.csv"`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
@@ -423,7 +422,8 @@ export async function GET(req: NextRequest) {
         ? pageIdsPromise.then((ids) => loadPage(ids) as Promise<SalesRowWithInclude[]>)
         : loadSalesPage(scopedWhere),
       prisma.salesOrder.count({ where: scopedWhere }),
-      sumWhere(scopedWhere),
+      // 混合视图正向合计只算 SALE，退货另行 aggReturn 抵扣；若正向也用 mixed（含 RETURN）再减退货等于没扣
+      sumWhere(scopedWhere, summaryMode === 'mixed' ? 'sale-only' : summaryMode),
       summaryMode === 'mixed'
         ? sumWhere(scopedWhere, 'return')
         : Promise.resolve(null),
@@ -520,7 +520,7 @@ const orderItemSchema = z.object({
   unit: z.string().default('件'),
   unitRate: z.number().positive().default(1),
   qty: z.number().positive('数量必须大于 0'),
-  unitPrice: z.number().min(0, '单价不能为负'),
+  unitPrice: z.number().finite().min(0, '单价不能为负').max(9_999_999_999.99, '单价超出可处理范围'),
   discountPercent: z.number().min(0).max(100).default(100),
   remark: z.string().optional().nullable(),
 });
@@ -533,8 +533,8 @@ const createOrderSchema = z.object({
   salespersonId: z.string().optional().nullable(),
   salespersonName: z.string().optional(),
   discountPercent: z.number().min(0).max(100).default(100),
-  freightAmount: z.number().min(0).default(0),
-  receivedAmount: z.number().min(0).default(0),
+  freightAmount: z.number().finite().min(0).max(9_999_999_999.99, '运费超出可处理范围').default(0),
+  receivedAmount: z.number().finite().min(0).max(9_999_999_999.99, '实收金额超出可处理范围').default(0),
   accountId: z.string().optional().nullable(),
   deliveryCompany: z.string().optional().nullable(),
   trackingNo: z.string().optional().nullable(),

@@ -7,6 +7,8 @@ import { UserRole } from '@/generated/prisma/enums';
 const STAFF_FORBIDDEN_FIELDS = new Set([
   'purchasePrice',
   'costPrice',
+  'stockCostBefore',
+  'purchasePriceBefore',
   'initialCost',
   'unitCost',
   'costAmount',
@@ -47,6 +49,7 @@ const SENSITIVE_FIELD_PERMISSIONS: Record<string, string> = {
   purchasePrice: 'sensitive.purchasePrice', initialCost: 'sensitive.costPrice', unitCost: 'sensitive.costPrice',
   costPrice: 'sensitive.costPrice', grossProfit: 'sensitive.grossProfit', profitMargin: 'sensitive.grossProfit',
   totalCost: 'sensitive.costPrice', totalProfit: 'sensitive.grossProfit', costAmount: 'sensitive.costPrice',
+  stockCostBefore: 'sensitive.costPrice', purchasePriceBefore: 'sensitive.purchasePrice',
 };
 
 export type RoleSerializationOptions = {

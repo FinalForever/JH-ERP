@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
-import { Page, Field, Loading, ErrorBox, Switch, ConfirmSheet } from '../components/ui.tsx';
+import { Page, Field, Loading, ErrorBox, Switch, ConfirmSheet, Amount } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { LineItemsEditor, PriceInput } from '../components/LineItems.tsx';
 import { OptionSheet, PartyPicker, loadAccounts, loadUsers, type AccountOption, type PartyOption, type UserOption } from '../components/pickers.tsx';
@@ -12,6 +12,7 @@ import { WebHeadRow, WebLineRows, WebNumberInput, WebPartyCombo } from '../compo
 
 type OrderType = 'SALE' | 'RETURN' | 'QUOTE';
 const TYPE_TITLES: Record<OrderType, string> = { SALE: '销售单', RETURN: '销售退货单', QUOTE: '报价单' };
+const TYPE_CREATE_PERMISSIONS: Record<OrderType, string> = { SALE: 'sales.create', RETURN: 'sales.return.create', QUOTE: 'sales.quote.create' };
 
 interface ExistingOrder {
   id: string; orderNo: string; orderType: OrderType; status: string; orderDate: string; updatedAt: string;
@@ -39,10 +40,12 @@ export function lineFromOrderItem(item: any, enableMultiUnit = true): OrderLine 
 }
 
 export function SalesEditorPage() {
-  const { api, route, navigate, back, user, settings, toast } = useApp();
+  const { api, route, navigate, back, user, settings, toast, can, hideAmounts } = useApp();
   const editId = route.params.id || null;
   const initialType = (route.query.get('type') as OrderType) || 'SALE';
-  const [orderType, setOrderType] = useState<OrderType>(['SALE', 'RETURN', 'QUOTE'].includes(initialType) ? initialType : 'SALE');
+  const requestedType: OrderType = ['SALE', 'RETURN', 'QUOTE'].includes(initialType) ? initialType : 'SALE';
+  const allowedTypes = (['SALE', 'RETURN', 'QUOTE'] as const).filter((t) => can(TYPE_CREATE_PERMISSIONS[t]));
+  const [orderType, setOrderType] = useState<OrderType>(editId || allowedTypes.includes(requestedType) ? requestedType : allowedTypes[0] || requestedType);
   const [customer, setCustomer] = useState<PartyOption | null>(null);
   const [orderDate, setOrderDate] = useState(shanghaiDate());
   const [salesperson, setSalesperson] = useState<{ id: string; name: string } | null>(user ? { id: user.id, name: user.name } : null);
@@ -173,6 +176,12 @@ export function SalesEditorPage() {
     </button>
   );
 
+  const typeOptions: Array<{ value: OrderType; label: string; sub?: string }> = ([
+    { value: 'SALE', label: '销售单' }, { value: 'RETURN', label: '销售退货单' }, { value: 'QUOTE', label: '报价单', sub: '不扣库存、不产生欠款' },
+  ] as Array<{ value: OrderType; label: string; sub?: string }>).filter((option) => allowedTypes.includes(option.value));
+  if (editId ? !can('sales.edit') : allowedTypes.length === 0) {
+    return <Page title={editId ? '编辑单据' : TYPE_TITLES[orderType]} backFallback="/sales"><div className="empty">权限不足</div></Page>;
+  }
   if (loading) return <Page title="编辑单据"><Loading /></Page>;
   if (loadError) return <Page title="编辑单据"><ErrorBox error={loadError} /></Page>;
 
@@ -191,14 +200,14 @@ export function SalesEditorPage() {
             <div className="we-actions">
               <button type="button" className="we-btn" onClick={resetForm} disabled={Boolean(editId)}>清空</button>
               {!editId || existing?.status === 'DRAFT' ? <button type="button" className="we-btn" disabled={saving} onClick={() => save('DRAFT')}>挂单</button> : null}
-              <button type="button" className="we-btn outline" disabled={saving} onClick={() => save('COMPLETED', true)}>存并打印</button>
+              {can('sales.print') ? <button type="button" className="we-btn outline" disabled={saving} onClick={() => save('COMPLETED', true)}>存并打印</button> : null}
               <button type="button" className="we-btn solid" disabled={saving} onClick={() => save('COMPLETED')}>{saving ? '保存中...' : '保存'}</button>
             </div>
           </div>
         )}>
         <div className="we-top">
           <div className="we-types">
-            {(['SALE', 'RETURN', 'QUOTE'] as const).map((t) => (
+            {(editId ? [orderType] : allowedTypes).map((t) => (
               <button key={t} type="button" disabled={Boolean(editId)} className={orderType === t ? 'on' : ''} onClick={() => setOrderType(t)}>{TYPE_TITLES[t]}</button>
             ))}
           </div>
@@ -213,7 +222,7 @@ export function SalesEditorPage() {
               onPick={(party) => { setCustomer(party); setReceived(null); setDirty(true); }} />
           </WebHeadRow>
           {customer && customer.debtBalance !== undefined ? (
-            <div className="we-head-tag"><span className={Number(customer.debtBalance) > 0 ? 'we-tag red' : 'we-tag'}>累计欠款：¥{money(customer.debtBalance)}</span></div>
+            <div className="we-head-tag"><span className={Number(customer.debtBalance) > 0 ? 'we-tag red' : 'we-tag'}>累计欠款：<Amount value={customer.debtBalance} hide={hideAmounts} /></span></div>
           ) : null}
           <WebHeadRow label="业务员">
             <select className="we-input" aria-label="业务员" value={salesperson?.id || ''} onChange={(e) => { const found = users.find((item) => item.id === e.target.value); if (found) { setSalesperson({ id: found.id, name: found.name }); setDirty(true); } }}>
@@ -276,7 +285,7 @@ export function SalesEditorPage() {
         <>
           <div className="grow">
             <div className="sub">共 {lines.length} 种 · {money(totals.totalQty, 0)} 件</div>
-            <div className="totals"><span className="sum num">¥{money(totals.receivable)}</span></div>
+            <div className="totals"><span className="sum num"><Amount value={totals.receivable} hide={hideAmounts} /></span></div>
           </div>
           {!editId || existing?.status === 'DRAFT' ? (
             <button type="button" className="btn gray" disabled={saving} onClick={() => save('DRAFT')}>存草稿</button>
@@ -303,7 +312,7 @@ export function SalesEditorPage() {
         <Field label="整单折扣率%"><PriceInput value={discountPercent} onChange={(v) => { setDiscountPercent(Math.min(100, v)); setDirty(true); }} /></Field>
         {totals.goodsAmount - totals.discountedAmount > 0.004 ? <Field label="整单优惠"><span className="value num danger">-¥{money(totals.goodsAmount - totals.discountedAmount)}</span></Field> : null}
         <Field label="运费"><PriceInput value={freight} onChange={(v) => { setFreight(v); setDirty(true); }} /></Field>
-        <Field label={orderType === 'RETURN' ? '应退金额' : '应收金额'}><span className="value num danger" style={{ fontWeight: 700 }}>¥{money(totals.receivable)}</span></Field>
+        <Field label={orderType === 'RETURN' ? '应退金额' : '应收金额'}><span className="value num danger" style={{ fontWeight: 700 }}><Amount value={totals.receivable} hide={hideAmounts} /></span></Field>
         {orderType !== 'QUOTE' ? (
           <>
             <Field label={receivedLabel}>
@@ -328,7 +337,7 @@ export function SalesEditorPage() {
 
       {sheet === 'type' ? (
         <OptionSheet title="切换单据类型" value={orderType} onClose={() => setSheet('')} onPick={(value) => setOrderType(value)}
-          options={[{ value: 'SALE', label: '销售单' }, { value: 'RETURN', label: '销售退货单' }, { value: 'QUOTE', label: '报价单', sub: '不扣库存、不产生欠款' }]} />
+          options={typeOptions} />
       ) : null}
       {sheet === 'customer' ? (
         <PartyPicker kind="customer" selectedId={customer?.id} onClose={() => setSheet('')}

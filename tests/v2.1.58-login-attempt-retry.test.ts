@@ -72,6 +72,7 @@ test('v2.1.58 计数事务设置 maxWait/timeout 并包在重试里；所有调�
   assert.match(lib, /FOR UPDATE/);
   for (const file of ['src/lib/sensitive-credential-guard.ts', 'src/app/api/auth/login/route.ts', 'src/app/api/auth/desktop-unlock/route.ts', 'src/lib/superadmin-reauth.ts', 'src/app/api/tenants/register/route.ts']) {
     const src = read(file);
-    assert.match(src, /isLoginAttemptBusyError\([a-z]+\)\) return loginAttemptBusyResponse\(\)/, file);
+    // v2.1.92：部分调用点把 503 响应再包 withNoStore，繁忙映射语义不变
+    assert.match(src, /isLoginAttemptBusyError\([a-z]+\)\) return (?:withNoStore\()?loginAttemptBusyResponse\(\)/, file);
   }
 });

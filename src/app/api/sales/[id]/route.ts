@@ -80,7 +80,7 @@ const updateItemSchema = z.object({
   unit: z.string().optional(),
   unitRate: z.number().positive().optional(),
   qty: z.number().positive('数量必须大于 0'),
-  unitPrice: z.number().min(0, '单价不能为负'),
+  unitPrice: z.number().finite().min(0, '单价不能为负').max(9_999_999_999.99, '单价超出可处理范围'),
   discountPercent: z.number().min(0).max(100).optional(),
   remark: z.string().optional().nullable(),
 });
@@ -93,8 +93,8 @@ const updateOrderSchema = z.object({
   salespersonId: z.string().optional().nullable(),
   salespersonName: z.string().optional(),
   discountPercent: z.number().min(0).max(100).optional(),
-  freightAmount: z.number().min(0).optional(),
-  receivedAmount: z.number().min(0).optional(),
+  freightAmount: z.number().finite().min(0).max(9_999_999_999.99, '运费超出可处理范围').optional(),
+  receivedAmount: z.number().finite().min(0).max(9_999_999_999.99, '实收金额超出可处理范围').optional(),
   accountId: z.string().optional().nullable(),
   deliveryCompany: z.string().optional().nullable(),
   trackingNo: z.string().optional().nullable(),
@@ -518,13 +518,13 @@ export async function PUT(
           throw new Error(`商品「${state.name}」已停用或删除，请先恢复档案后再加入单据`);
         }
       }
-      const variantMap = new Map<string, { productId: string; specName: string; qty: number; cost: number; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number; subPrices: unknown }>();
+      const variantMap = new Map<string, { productId: string; specName: string; qty: number; cost: number; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number; subPrices: unknown; isDisabled: boolean }>();
       for (const variantId of variantIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number; retail_price: number; wholesale_price: number; barcode: string | null; sub_prices: unknown }>>`
-          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price, barcode, sub_prices
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number; retail_price: number; wholesale_price: number; barcode: string | null; sub_prices: unknown; is_disabled: boolean }>>`
+          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price, barcode, sub_prices, is_disabled
           FROM product_variants WHERE id = ${variantId}
         `;
-        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, barcode: decryptField(rows[0].barcode) ?? null, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices });
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, barcode: decryptField(rows[0].barcode) ?? null, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices, isDisabled: rows[0].is_disabled });
       }
 
       // v2.1.81：资金账户——旧流水涉及账户 + 新账户合并去重后按 id 升序一次锁齐（在 products/product_variants 之后）。
@@ -538,6 +538,9 @@ export async function PUT(
         ? await tx.fundAccount.findMany({ where: { id: { in: lockedAccountIds } }, select: { id: true, name: true, isActive: true, balance: true } })
         : [];
       const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
+      // 本次改单新增的规格不能是已停用规格（原单已有规格即使已停用也允许保留，不堵存量单据改单；
+      // 销售退货单 RETURN 豁免，与新建销售单口径一致）
+      const originalVariantIds = new Set(oldOrder.items.map((item) => item.variantId).filter((id): id is string => Boolean(id)));
       for (const [idx, row] of normalizedItems.entries()) {
         const state = stockMap.get(row.productId);
         if (!state) throw new Error(`第 ${idx + 1} 行商品不存在`);
@@ -545,6 +548,9 @@ export async function PUT(
         if (!state.hasMultiSpec && row.variantId) throw new Error(`第 ${idx + 1} 行单规格商品不能关联多规格变体`);
         const variant = row.variantId ? variantMap.get(row.variantId) : null;
         if (row.variantId && variant?.productId !== row.productId) throw new Error(`第 ${idx + 1} 行商品与所选规格不匹配`);
+        if (row.variantId && oldOrder.orderType !== 'RETURN' && !originalVariantIds.has(row.variantId) && variant?.isDisabled) {
+          throw new Error(`第 ${idx + 1} 行商品规格「${variant.specName}」已停用，请先启用后再加入单据`);
+        }
         const unit = row.unit?.trim() || state.unitConfig.primaryUnit || '件';
         const unitRate = Number(row.unitRate ?? 1);
         const oldLine = oldOrder.items.find((item) => item.productId === row.productId && (item.variantId || null) === (row.variantId || null) && item.unit === unit && Math.abs(Number(item.unitRate) - unitRate) < 0.0001);

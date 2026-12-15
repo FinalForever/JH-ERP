@@ -51,6 +51,9 @@ export function SuperAdminReauthDialog({
         setError(err);
         setTotpCode('');
       }
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : '验证失败，请检查服务器连接');
+      setTotpCode('');
     } finally {
       setBusy(false);
     }

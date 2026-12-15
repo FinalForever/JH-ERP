@@ -182,6 +182,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [pwdForm, setPwdForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [savingSelf, setSavingSelf] = useState(false);
+  const [quickActionUserId, setQuickActionUserId] = useState<string | null>(null);
+  const [togglingSelf2fa, setTogglingSelf2fa] = useState(false);
 
   function flash(msg: string) {
     setNotice(msg);
@@ -192,25 +194,35 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     setLoadingTenants(true);
     try {
       const res = await fetch('/api/tenants', { cache: 'no-store' });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (res.ok) {
         setTenants(d.tenants || []);
         setAllowReg(Boolean(d.platformSetting?.allowPublicRegistration));
         setRequireInvite(Boolean(d.platformSetting?.requireInviteCode));
+      } else {
+        appAlert(d.error || '读取主账号列表失败');
       }
+    } catch {
+      appAlert('读取主账号列表失败，请检查服务器连接');
     } finally {
       setLoadingTenants(false);
     }
   }, []);
 
   const loadSecurity = useCallback(async () => {
-    const res = await fetch('/api/superadmin/security', { cache: 'no-store' });
-    const d = await res.json();
-    if (res.ok) {
+    try {
+      const res = await fetch('/api/superadmin/security', { cache: 'no-store' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '读取安全信息失败');
+        return;
+      }
       if (d.admin?.name) setAdminName(d.admin.name);
       setTotpEnabled(Boolean(d.admin?.totpEnabled));
       setTotpSetup(d.totpSetup || null);
       setAuditLogs(d.auditLogs || []);
+    } catch {
+      appAlert('读取安全信息失败，请检查服务器连接');
     }
   }, []);
 
@@ -245,13 +257,15 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           requireInviteCode: requireInvite,
         }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
         appAlert(d.error || '保存失败');
         return;
       }
       flash(allowReg ? '已开启登录页自主注册入口' : '已关闭登录页自主注册入口');
       loadSecurity();
+    } catch {
+      appAlert('保存失败，请检查服务器连接');
     } finally {
       setSavingSwitch(false);
     }
@@ -273,7 +287,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           adminPassword: createForm.adminPassword,
         }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
         appAlert(d.error || '创建主账号失败');
         return;
@@ -290,42 +304,52 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       flash(`主账号 ${d.tenant.accountCode} 创建成功（独立数据库空间：${d.tenant.schemaName}）`);
       await loadTenants();
       loadSecurity();
+    } catch {
+      appAlert('创建主账号失败，请检查服务器连接');
     } finally {
       setCreating(false);
     }
   }
 
   async function toggleTenant(t: TenantRow) {
-    const res = await fetch('/api/tenants', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: t.id, isActive: !t.isActive }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '操作失败');
-      return;
+    try {
+      const res = await fetch('/api/tenants', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: t.id, isActive: !t.isActive }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '操作失败');
+        return;
+      }
+      flash(`${t.isActive ? '已停用' : '已启用'}主账号 ${t.accountCode}`);
+      await loadTenants();
+      loadSecurity();
+    } catch {
+      appAlert('操作失败，请检查服务器连接');
     }
-    flash(`${t.isActive ? '已停用' : '已启用'}主账号 ${t.accountCode}`);
-    await loadTenants();
-    loadSecurity();
   }
 
   async function editTenantRemark(t: TenantRow) {
     const next = await appPrompt(`给账套「${t.accountCode}（${t.shopName}）」写备注（最多 200 字，只有超级管理员能看到；留空即清除）`, t.remark || '');
     if (next === null || next === undefined) return;
-    const res = await fetch('/api/tenants', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'remark', id: t.id, remark: next }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      appAlert(d.error || '保存备注失败');
-      return;
+    try {
+      const res = await fetch('/api/tenants', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'remark', id: t.id, remark: next }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '保存备注失败');
+        return;
+      }
+      flash(`已更新 ${t.accountCode} 的备注`);
+      await loadTenants();
+    } catch {
+      appAlert('保存备注失败，请检查服务器连接');
     }
-    flash(`已更新 ${t.accountCode} 的备注`);
-    await loadTenants();
   }
 
   function deleteTenant(t: TenantRow) {
@@ -338,18 +362,22 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     const t = deleteTarget;
     if (!t) return null;
     if (deleteConfirmCode.trim() !== t.accountCode) return `请输入主账号标识「${t.accountCode}」确认删除`;
-    const res = await fetch('/api/tenants', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: t.id, confirmAccountCode: deleteConfirmCode.trim(), password, totpCode, keepFinalBackup }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) return d.error || '删除失败';
-    setDeleteTarget(null);
-    flash(`已删除主账号 ${t.accountCode} 及其独立数据库${d.finalBackupId ? '，最终备份已保留在「账套备份与恢复」' : ''}`);
-    await loadTenants();
-    loadSecurity();
-    return null;
+    try {
+      const res = await fetch('/api/tenants', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: t.id, confirmAccountCode: deleteConfirmCode.trim(), password, totpCode, keepFinalBackup }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) return d.error || '删除失败';
+      setDeleteTarget(null);
+      flash(`已删除主账号 ${t.accountCode} 及其独立数据库${d.finalBackupId ? '，最终备份已保留在「账套备份与恢复」' : ''}`);
+      await loadTenants();
+      loadSecurity();
+      return null;
+    } catch {
+      return '删除失败，请检查服务器连接';
+    }
   }
 
   async function openTenantUsers(t: TenantRow) {
@@ -359,12 +387,14 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     setLoadingUsers(true);
     try {
       const res = await fetch(`/api/tenants/${t.id}/users`, { cache: 'no-store' });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (res.ok) {
         setTenantUsers(d.users || []);
       } else {
         appAlert(d.error || '读取账号列表失败');
       }
+    } catch {
+      appAlert('读取账号列表失败，请检查服务器连接');
     } finally {
       setLoadingUsers(false);
     }
@@ -388,7 +418,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           newPassword: newPasswordInput,
         }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
         appAlert(d.error || '密码重置失败');
         return;
@@ -397,31 +427,40 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       setResetTarget(null);
       setNewPasswordInput('');
       loadSecurity();
+    } catch {
+      appAlert('密码重置失败，请检查服务器连接');
     } finally {
       setResettingPwd(false);
     }
   }
 
   async function handleUserQuickAction(u: TenantUserRow, action: 'reset_2fa' | 'unlock_login' | 'toggle_active') {
-    if (!inspectTenant) return;
-    if (action === 'reset_2fa' && !(await appConfirm(`确认强制解绑「${u.username}」的 2FA 双重验证吗？`))) return;
-    const res = await fetch(`/api/tenants/${inspectTenant.id}/users`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action,
-        userId: u.id,
-        ...(action === 'toggle_active' ? { isActive: !u.isActive } : {}),
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '操作失败');
-      return;
+    if (!inspectTenant || quickActionUserId) return;
+    setQuickActionUserId(u.id);
+    try {
+      if (action === 'reset_2fa' && !(await appConfirm(`确认强制解绑「${u.username}」的 2FA 双重验证吗？`))) return;
+      const res = await fetch(`/api/tenants/${inspectTenant.id}/users`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          userId: u.id,
+          ...(action === 'toggle_active' ? { isActive: !u.isActive } : {}),
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '操作失败');
+        return;
+      }
+      flash(d.message || '操作成功');
+      await openTenantUsers(inspectTenant);
+      loadSecurity();
+    } catch {
+      appAlert('操作失败，请检查服务器连接');
+    } finally {
+      setQuickActionUserId(null);
     }
-    flash(d.message || '操作成功');
-    await openTenantUsers(inspectTenant);
-    loadSecurity();
   }
 
   async function handleUpdateSelfPassword(e: React.FormEvent) {
@@ -441,7 +480,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           ...(totpEnabled ? { totpCode } : {}),
         }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
         appAlert(d.error || '修改密码失败');
         return;
@@ -454,6 +493,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       }
       flash('超级管理员密码已更新');
       loadSecurity();
+    } catch {
+      appAlert('修改密码失败，请检查服务器连接');
     } finally {
       setTotpCode('');
       setSavingSelf(false);
@@ -461,31 +502,40 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   }
 
   async function handleToggleSelf2fa(action: 'enable' | 'disable') {
+    if (togglingSelf2fa) return;
     if (!totpPassword) {
       appAlert('请输入当前登录密码');
       return;
     }
-    const res = await fetch('/api/superadmin/security', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, currentPassword: totpPassword, secret: totpSetup?.secret, code: totpCode }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
+    setTogglingSelf2fa(true);
+    try {
+      const res = await fetch('/api/superadmin/security', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, currentPassword: totpPassword, secret: totpSetup?.secret, code: totpCode }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setTotpPassword('');
+        appAlert(d.error || '2FA 操作失败');
+        return;
+      }
+      setTotpCode('');
       setTotpPassword('');
-      appAlert(d.error || '2FA 操作失败');
-      return;
+      if (action === 'disable' && d.requireRelogin) {
+        // v2.1.90：关闭 2FA 会失效全部平台会话并清 Cookie，直接停在旧页面会只剩 401
+        flash('已关闭超级管理员 2FA 双重验证，请重新登录');
+        window.setTimeout(() => navigateWithFullReload('/login'), 1200);
+        return;
+      }
+      flash(action === 'enable' ? '已开启超级管理员 2FA 双重验证' : '已关闭超级管理员 2FA 双重验证');
+      await loadSecurity();
+    } catch {
+      setTotpPassword('');
+      appAlert('2FA 操作失败，请检查服务器连接');
+    } finally {
+      setTogglingSelf2fa(false);
     }
-    setTotpCode('');
-    setTotpPassword('');
-    if (action === 'disable' && d.requireRelogin) {
-      // v2.1.90：关闭 2FA 会失效全部平台会话并清 Cookie，直接停在旧页面会只剩 401
-      flash('已关闭超级管理员 2FA 双重验证，请重新登录');
-      window.setTimeout(() => navigateWithFullReload('/login'), 1200);
-      return;
-    }
-    flash(action === 'enable' ? '已开启超级管理员 2FA 双重验证' : '已关闭超级管理员 2FA 双重验证');
-    await loadSecurity();
   }
 
   return (
@@ -911,10 +961,11 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                       />
                       <button
                         type="button"
+                        disabled={togglingSelf2fa}
                         onClick={() => handleToggleSelf2fa('disable')}
-                        className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-sm font-medium"
+                        className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-sm font-medium disabled:opacity-50"
                       >
-                        关闭 2FA
+                        {togglingSelf2fa ? '处理中...' : '关闭 2FA'}
                       </button>
                     </div>
                   </div>
@@ -943,10 +994,11 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                         />
                         <button
                           type="button"
+                          disabled={togglingSelf2fa}
                           onClick={() => handleToggleSelf2fa('enable')}
-                          className="px-4 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium"
+                          className="px-4 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50"
                         >
-                          开启 2FA
+                          {togglingSelf2fa ? '处理中...' : '开启 2FA'}
                         </button>
                       </div>
                     </div>
@@ -1249,8 +1301,9 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                             </button>
                             <button
                               type="button"
+                              disabled={quickActionUserId === u.id}
                               onClick={() => handleUserQuickAction(u, 'unlock_login')}
-                              className="text-brand-600 hover:underline inline-flex items-center gap-0.5"
+                              className="text-brand-600 hover:underline inline-flex items-center gap-0.5 disabled:opacity-50"
                               title="清除连续输错密码导致的 15 分钟锁定"
                             >
                               <Unlock className="w-3 h-3" /> 解锁
@@ -1258,16 +1311,18 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                             {u.totpEnabled && (
                               <button
                                 type="button"
+                                disabled={quickActionUserId === u.id}
                                 onClick={() => handleUserQuickAction(u, 'reset_2fa')}
-                                className="text-amber-600 hover:underline"
+                                className="text-amber-600 hover:underline disabled:opacity-50"
                               >
                                 解绑2FA
                               </button>
                             )}
                             <button
                               type="button"
+                              disabled={quickActionUserId === u.id}
                               onClick={() => handleUserQuickAction(u, 'toggle_active')}
-                              className="text-slate-600 hover:underline"
+                              className="text-slate-600 hover:underline disabled:opacity-50"
                             >
                               {u.isActive ? '停用' : '启用'}
                             </button>

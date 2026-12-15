@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     ? new Date(`${sp.get('startDate')}T00:00:00+08:00`)
     : new Date(`${shanghaiToday.slice(0, 7)}-01T00:00:00+08:00`);
   const endDate = sp.get('endDate')
-    ? new Date(`${sp.get('endDate')}T23:59:59+08:00`)
+    ? new Date(`${sp.get('endDate')}T23:59:59.999+08:00`)
     : now;
 
   const isAdmin = auth.user.role === UserRole.ADMIN;

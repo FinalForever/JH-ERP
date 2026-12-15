@@ -89,11 +89,11 @@ test('v2.1.91 商品改名：事务外不再用密文 where 查同名商品', ()
 test('v2.1.91 移动端客户详情：停用或已删除客户不显示「开单」', () => {
   const source = read('mobile/app/src/pages/Parties.tsx');
   const detail = source.slice(source.indexOf('export function CustomerDetailPage'), source.length);
-  assert.match(detail, /\{customer\.isEnabled !== false && customer\.isActive !== false \? \(/);
+  assert.match(detail, /\{can\('sales\.create'\) && customer\.isEnabled !== false && customer\.isActive !== false \? \(/);
   assert.match(detail, /className="btn blue"[\s\S]{0,160}开单<\/button>/);
   assert.match(detail, /已停用 \/ 已删除的客户不显示「开单」/);
   // 与列表页「更多操作」的口径一致
-  assert.match(source, /\{menuFor\.isEnabled !== false \? <button type="button" className="option"/);
+  assert.match(source, /\{can\('sales\.create'\) && menuFor\.isEnabled !== false \? <button type="button" className="option"/);
   // 类型上补了 isActive（否则 detail 的 customer.isActive 编译不过；移动端 tsc 在 build:mobile-ui 里跑）
   assert.match(source, /isActive\?: boolean;/);
 });

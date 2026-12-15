@@ -3,12 +3,13 @@
 import { useEffect, useState } from 'react';
 import { FilePlus2, AlertTriangle, TrendingUp, Users, ArrowRight, RefreshCw } from 'lucide-react';
 import { CurrentUser, fmtMoney } from '@/lib/types';
-import { hasUserPermission } from '@/lib/ui-permissions';
+import { hasAnyUserPermission, hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
 
 interface DashboardData {
-  today: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
-  month: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
+  /** 无 sensitive.unpaidAmount 时接口不下发 unpaidAmount（undefined），不能渲染成假 ¥0.00 */
+  today: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount?: number; grossProfit?: number };
+  month: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount?: number; grossProfit?: number };
   /** v2.1.91：无 `sensitive.customerDebt` 时接口不带这两个字段 */
   totalReceivableDebt?: number;
   debtorCount?: number;
@@ -34,6 +35,14 @@ interface DashboardViewProps {
 
 export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
   const canSeeProfit = hasUserPermission(currentUser, 'sensitive.grossProfit');
+  // v2.1.91：快捷入口与卡片按细粒度权限门控（与 permissions.ts 导航口径、/api/dashboard 数据口径一致），
+  // 无权限时隐藏按钮、卡片明确提示无权限，不再渲染「暂无客户欠款/库存充足」的失真空态。
+  const canQuickCreateSales = hasAnyUserPermission(currentUser, ['sales.create', 'sales.return.create', 'sales.quote.create']);
+  const canViewCustomers = hasUserPermission(currentUser, 'customers.view');
+  const canCollectCustomer = hasUserPermission(currentUser, 'finance.collect');
+  const canSeeCustomerDebt = canViewCustomers && hasUserPermission(currentUser, 'sensitive.customerDebt');
+  const canViewInventory = hasUserPermission(currentUser, 'inventory.view');
+  const canSeeInventoryData = canViewInventory || hasUserPermission(currentUser, 'analytics.view');
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -101,22 +110,26 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
           <p className="text-xs text-slate-500 mt-0.5">批发销售与赊销挂账实时汇总（所有统计均基于 PostgreSQL 事务账本）</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('sales-new')}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium shadow-xs"
-          >
-            <FilePlus2 className="w-4 h-4" />
-            快捷开单 (销售单)
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('customers')}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium"
-          >
-            <Users className="w-4 h-4" />
-            客户欠款核销
-          </button>
+          {canQuickCreateSales && (
+            <button
+              type="button"
+              onClick={() => onNavigate('sales-new')}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium shadow-xs"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              快捷开单 (销售单)
+            </button>
+          )}
+          {canViewCustomers && canCollectCustomer && (
+            <button
+              type="button"
+              onClick={() => onNavigate('customers')}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium"
+            >
+              <Users className="w-4 h-4" />
+              客户欠款核销
+            </button>
+          )}
         </div>
       </div>
 
@@ -130,7 +143,7 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
           <div className="text-2xl font-bold text-slate-800 font-mono mt-1.5">¥{fmtMoney(data.today.salesAmount)}</div>
           <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
             <span>今日实收：<b className="text-emerald-600">¥{fmtMoney(data.today.receivedAmount)}</b></span>
-            <span>今日待收：<b className="text-red-500">¥{fmtMoney(data.today.unpaidAmount)}</b></span>
+            {data.today.unpaidAmount !== undefined && data.today.unpaidAmount !== null && <span>今日待收：<b className="text-red-500">¥{fmtMoney(data.today.unpaidAmount)}</b></span>}
           </div>
         </div>
 
@@ -139,7 +152,7 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
           <div className="text-2xl font-bold text-brand-600 font-mono mt-1.5">¥{fmtMoney(data.month.salesAmount)}</div>
           <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
             <span>本月实收：<b className="text-emerald-600">¥{fmtMoney(data.month.receivedAmount)}</b></span>
-            <span>本月待收：<b className="text-red-500">¥{fmtMoney(data.month.unpaidAmount)}</b></span>
+            {data.month.unpaidAmount !== undefined && data.month.unpaidAmount !== null && <span>本月待收：<b className="text-red-500">¥{fmtMoney(data.month.unpaidAmount)}</b></span>}
           </div>
         </div>
 
@@ -151,9 +164,11 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
             <div className="text-2xl font-bold text-red-600 font-mono mt-1.5">¥{fmtMoney(data.totalReceivableDebt)}</div>
             <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
               <span>欠款客户数：{data.debtorCount ?? 0} 家</span>
-              <button type="button" onClick={() => onNavigate('customers')} className="text-brand-600 hover:underline">
-                去催收对账 →
-              </button>
+              {canViewCustomers && (
+                <button type="button" onClick={() => onNavigate('customers')} className="text-brand-600 hover:underline">
+                  去催收对账 →
+                </button>
+              )}
             </div>
           </div>
         ) : null}
@@ -169,18 +184,22 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
               </div>
               <div className="text-[11px] text-slate-500 mt-2 flex justify-between">
                 <span>今日毛利：¥{fmtMoney(data.today.grossProfit ?? 0)}</span>
-                <span>预警商品：{data.lowStockProducts.length} 个</span>
+                {canSeeInventoryData && <span>预警商品：{data.lowStockProducts.length} 个</span>}
               </div>
             </>
-          ) : (
+          ) : canSeeInventoryData ? (
             <>
               <div className="text-2xl font-bold text-amber-600 font-mono mt-1.5">{data.lowStockProducts.length} 种</div>
-              <div className="text-[11px] text-slate-500 mt-2">
-                <button type="button" onClick={() => onNavigate('inventory')} className="text-brand-600 hover:underline">
-                  查看库存预警清单 →
-                </button>
-              </div>
+              {canViewInventory && (
+                <div className="text-[11px] text-slate-500 mt-2">
+                  <button type="button" onClick={() => onNavigate('inventory')} className="text-brand-600 hover:underline">
+                    查看库存预警清单 →
+                  </button>
+                </div>
+              )}
             </>
+          ) : (
+            <div className="text-sm text-slate-400 mt-2">暂无查看权限</div>
           )}
         </div>
       </div>
@@ -190,16 +209,20 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
         <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
           <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
             <span className="font-semibold text-slate-700 text-xs">客户欠款排行榜 (Top 10)</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('customers')}
-              className="text-xs text-brand-600 flex items-center gap-0.5 hover:underline"
-            >
-              全部客户 <ArrowRight className="w-3 h-3" />
-            </button>
+            {canViewCustomers && (
+              <button
+                type="button"
+                onClick={() => onNavigate('customers')}
+                className="text-xs text-brand-600 flex items-center gap-0.5 hover:underline"
+              >
+                全部客户 <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
           </div>
           <div className="divide-y divide-slate-100">
-            {data.topDebtors.length === 0 ? (
+            {!canSeeCustomerDebt ? (
+              <div className="p-6 text-center text-slate-400 text-xs">暂无查看权限</div>
+            ) : data.topDebtors.length === 0 ? (
               <div className="p-6 text-center text-slate-400 text-xs">暂无客户欠款</div>
             ) : (
               data.topDebtors.map((c, idx) => (
@@ -235,16 +258,20 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
               <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
               低库存预警提醒
             </span>
-            <button
-              type="button"
-              onClick={() => onNavigate('inventory')}
-              className="text-xs text-brand-600 flex items-center gap-0.5 hover:underline"
-            >
-              进入库存 <ArrowRight className="w-3 h-3" />
-            </button>
+            {canViewInventory && (
+              <button
+                type="button"
+                onClick={() => onNavigate('inventory')}
+                className="text-xs text-brand-600 flex items-center gap-0.5 hover:underline"
+              >
+                进入库存 <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
           </div>
           <div className="divide-y divide-slate-100">
-            {data.lowStockProducts.length === 0 ? (
+            {!canSeeInventoryData ? (
+              <div className="p-6 text-center text-slate-400 text-xs">暂无查看权限</div>
+            ) : data.lowStockProducts.length === 0 ? (
               <div className="p-6 text-center text-slate-400 text-xs">库存充足，暂无预警商品</div>
             ) : (
               data.lowStockProducts.map((p) => (

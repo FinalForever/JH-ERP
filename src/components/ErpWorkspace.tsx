@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { CurrentUser, SalesOrderRow, SystemSettings } from '@/lib/types';
 import { hasModuleAccess } from '@/lib/permissions';
+import { hasAnyUserPermission, hasUserPermission } from '@/lib/ui-permissions';
 import { canCloseWorkspaceTab, replaceSalesCreationTabWithDetail } from '@/lib/document-navigation';
 import { insertWorkspaceTab } from '@/lib/workspace-tabs';
 import { QuickPriceModal } from '@/components/QuickPriceModal';
@@ -233,6 +234,14 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     { key: 'settings', label: '设置', icon: Settings },
   ].filter((item) => hasModuleAccess(item.key === 'sales-return-list' || item.key === 'sales-quote-list' ? 'sales-list' : item.key, currentUser.role, currentUser.permissions));
 
+  const canQuickCreateSales = hasAnyUserPermission(currentUser, ['sales.create', 'sales.return.create', 'sales.quote.create']);
+  const mobileNavItems = [
+    ...(canQuickCreateSales ? [{ key: 'sales-new', label: '开单', icon: FilePlus2 }] : []),
+    { key: 'sales-list', label: '单据', icon: FileText },
+    { key: 'products', label: '商品', icon: Package },
+    { key: 'customers', label: '客户', icon: Users },
+  ];
+
   const activeTab = tabs.find((t) => t.key === activeKey) || tabs[0];
 
   function renderTabView(tab: OpenTab) {
@@ -262,6 +271,8 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
           role={currentUser.role}
           canManagePurchasePrice={currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.purchasePrice'] === true}
           canManageCostPrice={currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.costPrice'] === true}
+          canEditFieldConfig={hasUserPermission(currentUser, 'products.settings.edit')}
+          canViewSuppliers={hasUserPermission(currentUser, 'suppliers.view')}
           settings={settings}
           onSettingsUpdated={setSettings}
           onDirtyChange={(dirty) => updateTabUnsavedState(tab.key, dirty)}
@@ -292,7 +303,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
       return (
         <SalesOrderEditor
           key={tab.key}
-          user={initialUser}
+          user={currentUser}
           settings={settings}
           initialOrderType={newOrderType}
           onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)}
@@ -312,7 +323,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
       return (
         <SalesOrderEditor
           key={tab.key}
-          user={initialUser}
+          user={currentUser}
           settings={settings}
           editingOrder={tab.editingOrder}
           onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)}
@@ -410,7 +421,8 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
-          {/* 顶部“快速查价”胶囊按钮 */}
+          {/* 顶部“快速查价”胶囊按钮（v2.1.91：无 sales.quickPrice.view 不显示，避免点开才 403） */}
+          {hasUserPermission(currentUser, 'sales.quickPrice.view') && (
           <button
             type="button"
             onClick={() => setQuickPriceOpen(true)}
@@ -420,6 +432,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
             <Search className="w-3.5 h-3.5 text-brand-600" />
             <span className="hidden min-[390px]:inline">快速查价</span>
           </button>
+          )}
 
           <div className="hidden sm:flex items-center gap-1.5 text-xs text-slate-200 pl-2 border-l border-white/15">
             <span className="px-1.5 py-0.5 rounded-sm bg-brand-500/20 text-brand-200 text-[10px]">
@@ -540,15 +553,17 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
             );
           })}
 
-          <div className="mt-auto px-2 pt-2 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={() => openTab('sales-new')}
-              className="w-full py-2 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium flex items-center justify-center gap-1 shadow-xs"
-            >
-              <FilePlus2 className="w-3.5 h-3.5" /> 快捷开单
-            </button>
-          </div>
+          {canQuickCreateSales && (
+            <div className="mt-auto px-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => openTab('sales-new')}
+                className="w-full py-2 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium flex items-center justify-center gap-1 shadow-xs"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" /> 快捷开单
+              </button>
+            </div>
+          )}
         </aside>
 
         {/* 移动端抽屉菜单（补充其余模块） */}
@@ -620,13 +635,8 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
       </div>
 
       {/* 手机端自动折叠为底部 4 个高频 Tab：开单 / 单据 / 商品 / 客户 */}
-      <nav className="md:hidden h-[calc(3.5rem+env(safe-area-inset-bottom))] bg-white border-t border-slate-200 grid grid-cols-4 shrink-0 pb-[env(safe-area-inset-bottom)]">
-        {[
-          { key: 'sales-new', label: '开单', icon: FilePlus2 },
-          { key: 'sales-list', label: '单据', icon: FileText },
-          { key: 'products', label: '商品', icon: Package },
-          { key: 'customers', label: '客户', icon: Users },
-        ].map((item) => {
+      <nav className="md:hidden h-[calc(3.5rem+env(safe-area-inset-bottom))] bg-white border-t border-slate-200 grid shrink-0 pb-[env(safe-area-inset-bottom)]" style={{ gridTemplateColumns: `repeat(${mobileNavItems.length}, minmax(0, 1fr))` }}>
+        {mobileNavItems.map((item) => {
           const Icon = item.icon;
           const active = activeKey === item.key;
           return (

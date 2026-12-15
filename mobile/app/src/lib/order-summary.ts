@@ -6,6 +6,8 @@
  * 进货单没有整单折扣字段，不显示折扣信息。
  */
 
+import { shanghaiDate } from './format.ts';
+
 const round2 = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
 
 export interface DiscountInfo {
@@ -66,7 +68,7 @@ export function orderTextSummary(order: SummaryOrder, options: { label: string; 
   if (options.shopName) lines.push(`【${options.shopName}】${options.label}`);
   else lines.push(`【${options.label}】`);
   lines.push(`单号：${order.orderNo}`);
-  lines.push(`日期：${String(order.orderDate).slice(0, 10)}`);
+  lines.push(`日期：${shanghaiDate(order.orderDate)}`);
   lines.push(`${options.partyLabel || '客户'}：${order.customerName}`);
   lines.push('—— 商品明细 ——');
   order.items.forEach((item, index) => {

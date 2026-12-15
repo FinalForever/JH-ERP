@@ -16,6 +16,10 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const permissionError = requirePermission(auth.user, 'customers.recalcDebt');
   if (permissionError) return permissionError;
+  // dryRun 预览会返回每家客户改动前/后的欠款金额、正式执行返回欠款总额，
+  // 与对账/欠款导出同口径：还必须有 sensitive.customerDebt，校准权限本身不含查看欠款。
+  const sensitivePermissionError = requirePermission(auth.user, 'sensitive.customerDebt');
+  if (sensitivePermissionError) return sensitivePermissionError;
   enterTenantSchema(auth.user.tenantSchema);
   // v1.37：?dryRun=1 只预览会被改动的客户（含改动前后金额），不写库
   const dryRun = req.nextUrl.searchParams.get('dryRun') === '1';

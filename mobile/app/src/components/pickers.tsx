@@ -90,7 +90,16 @@ export function ProductPicker({ source, customerId, onPick, onClose, title = '�
   title?: string;
   multiple?: boolean;
 }) {
-  const { api, toast } = useApp();
+  const { api, toast, can, hideAmounts } = useApp();
+  // v2.1.91：采购模式进货价按 sensitive.purchasePrice；无权限/后端剔除（undefined）显示 ***，
+  // 不再 purchasePrice ?? 0 假 ¥0.00；销售价同样接入 hideAmounts 脱敏。
+  const canSeePurchasePrice = can('sensitive.purchasePrice');
+  const priceNode = (purchasePrice: number | null | undefined, salePrice: number | null | undefined) => (
+    source === 'purchase'
+      ? (canSeePurchasePrice && purchasePrice !== undefined && purchasePrice !== null
+        ? <Amount value={purchasePrice} hide={hideAmounts} /> : '***')
+      : <Amount value={salePrice ?? 0} hide={hideAmounts} />
+  );
   const [q, setQ] = useState('');
   const [items, setItems] = useState<LineProduct[]>([]);
   const [loading, setLoading] = useState(false);
@@ -173,7 +182,7 @@ export function ProductPicker({ source, customerId, onPick, onClose, title = '�
             </div>
           </div>
           <div style={{ textAlign: 'right', fontSize: 13 }}>
-            <div className="danger">¥{Number(source === 'purchase' ? product.purchasePrice ?? 0 : product.wholesalePrice || product.retailPrice || 0).toFixed(2)}</div>
+            <div className="danger">{priceNode(product.purchasePrice, product.wholesalePrice || product.retailPrice)}</div>
             <div className="muted">库存 {fmtQty(product.stockQty)}</div>
           </div>
           {product.hasMultiSpec ? <span className="tag gray">多规格</span> : null}
@@ -188,7 +197,7 @@ export function ProductPicker({ source, customerId, onPick, onClose, title = '�
                 <div className="sub">{[variant.skuCode, variant.barcode].filter(Boolean).join(' · ')}</div>
               </div>
               <div style={{ textAlign: 'right', fontSize: 13 }}>
-                <div className="danger">¥{Number(source === 'purchase' ? variant.purchasePrice ?? 0 : variant.wholesalePrice || variant.retailPrice || 0).toFixed(2)}</div>
+                <div className="danger">{priceNode(variant.purchasePrice, variant.wholesalePrice || variant.retailPrice)}</div>
                 <div className="muted">库存 {fmtQty(variant.stockQty)}</div>
               </div>
             </button>

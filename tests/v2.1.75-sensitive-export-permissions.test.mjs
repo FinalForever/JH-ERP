@@ -47,7 +47,8 @@ test('v2.1.75：商品 Excel 无 sensitive.customerAddress 时不写备注表头
 
 test('v2.1.75：商品、收付款、对账和销售 Web 导出入口按各自模块权限显示', () => {
   const products = read('src/components/modules/ProductsView.tsx');
-  assert.match(products, /canExportProducts = currentUser\.role === 'ADMIN' \|\| currentUser\.permissions\?\.\['products\.export'\] === true/);
+  // v2.1.92：商品导出按钮改按 hasUserPermission('products.export') 判定（与接口权限键一致）
+  assert.match(products, /canExportProducts = hasUserPermission\(currentUser, 'products\.export'\)/);
   assert.match(products, /canExportProducts && <a/);
   assert.match(read('src/components/ErpWorkspace.tsx'), /<ProductsView[\s\S]*?currentUser=\{currentUser\}/);
 
@@ -61,7 +62,7 @@ test('v2.1.75：商品、收付款、对账和销售 Web 导出入口按各自�
   assert.equal((financeView.match(/currentUser=\{currentUser\}/g) || []).length, 4);
 
   const sales = read('src/components/modules/SalesOrderListView.tsx');
-  assert.match(sales, /canExportSales = currentUser\.role === 'ADMIN' \|\| currentUser\.permissions\?\.\['sales\.export'\] === true/);
+  assert.match(sales, /const canExportSales = hasUserPermission\(currentUser, 'sales\.export'\)/);
   assert.equal((sales.match(/canExportSales && <button/g) || []).length, 3);
   assert.match(read('src/components/ErpWorkspace.tsx'), /<SalesOrderListView[\s\S]*?currentUser=\{currentUser\}/);
 });

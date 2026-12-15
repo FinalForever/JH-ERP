@@ -3,7 +3,7 @@ import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_B
 import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
 import { addRangeValidation } from '@/lib/import-helpers';
 import ExcelJS from 'exceljs';
-import { InventoryBizType, Prisma, UserRole } from '@/generated/prisma/client';
+import { InventoryBizType, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { toPinyinInitials } from '@/lib/pinyin';
@@ -143,6 +143,8 @@ export async function GET(req: NextRequest) {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('商品导入标准模板（支持多规格）.xlsx')}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
     },
   });
 }
@@ -199,7 +201,10 @@ export async function POST(req: NextRequest) {
   if (permissionError1) return permissionError1;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const isAdmin = auth.user.role === UserRole.ADMIN;
+  // 进货价与成本价拆成两个敏感权限（hasPermission 对 ADMIN 恒真，与商品新建/编辑口径一致）：
+  // 有 sensitive.purchasePrice 可维护进货价，有 sensitive.costPrice 才可维护成本，互不代偿。
+  const canWritePurchasePrice = hasPermission(auth.user, 'sensitive.purchasePrice');
+  const canWriteCostPrice = hasPermission(auth.user, 'sensitive.costPrice');
   const ip = getClientIp(req);
 
   try {
@@ -424,17 +429,17 @@ export async function POST(req: NextRequest) {
 
     const buildSubUnits = (x: { subUnit: string | null; subRate: number; subBarcode: string | null; purchasePriceSub: number; wholesalePriceSub: number; retailPriceSub: number; subUnit2: string | null; subRate2: number; subBarcode2: string | null; purchasePriceSub2: number; wholesalePriceSub2: number; retailPriceSub2: number }) => {
       const list: Array<{ unit: string; rate: number; barcode?: string; purchasePrice?: number; wholesalePrice?: number; retailPrice?: number }> = [];
-      if (x.subUnit && x.subRate > 0) list.push({ unit: x.subUnit, rate: x.subRate, barcode: x.subBarcode || undefined, purchasePrice: isAdmin ? x.purchasePriceSub : undefined, wholesalePrice: x.wholesalePriceSub || undefined, retailPrice: x.retailPriceSub || undefined });
-      if (x.subUnit2 && x.subRate2 > 0) list.push({ unit: x.subUnit2, rate: x.subRate2, barcode: x.subBarcode2 || undefined, purchasePrice: isAdmin ? x.purchasePriceSub2 : undefined, wholesalePrice: x.wholesalePriceSub2 || undefined, retailPrice: x.retailPriceSub2 || undefined });
+      if (x.subUnit && x.subRate > 0) list.push({ unit: x.subUnit, rate: x.subRate, barcode: x.subBarcode || undefined, purchasePrice: canWritePurchasePrice ? x.purchasePriceSub : undefined, wholesalePrice: x.wholesalePriceSub || undefined, retailPrice: x.retailPriceSub || undefined });
+      if (x.subUnit2 && x.subRate2 > 0) list.push({ unit: x.subUnit2, rate: x.subRate2, barcode: x.subBarcode2 || undefined, purchasePrice: canWritePurchasePrice ? x.purchasePriceSub2 : undefined, wholesalePrice: x.wholesalePriceSub2 || undefined, retailPrice: x.retailPriceSub2 || undefined });
       return list;
     };
 
-    const mergeSubUnitPurchasePrices = <T extends { unit?: unknown; purchasePrice?: unknown }>(incoming: T[], existing: unknown, providedUnits: Set<string>, admin: boolean): T[] => {
+    const mergeSubUnitPurchasePrices = <T extends { unit?: unknown; purchasePrice?: unknown }>(incoming: T[], existing: unknown, providedUnits: Set<string>, canWritePurchasePrice: boolean): T[] => {
       const oldList = Array.isArray(existing) ? existing as Array<{ unit?: unknown; purchasePrice?: unknown; index?: unknown }> : [];
       return incoming.map((unit) => {
         const name = String(unit.unit ?? '').trim();
         const old = oldList.find((item) => String(item.unit ?? '').trim() === name);
-        const explicitlyProvided = admin && providedUnits.has(name);
+        const explicitlyProvided = canWritePurchasePrice && providedUnits.has(name);
         const purchasePrice = explicitlyProvided
           ? unit.purchasePrice
           : old?.purchasePrice;
@@ -450,7 +455,7 @@ export async function POST(req: NextRequest) {
       wholesalePriceSub2: number;
       retailPriceSub2: number;
     };
-    const mergeSubUnitPricesByIndex = (existing: unknown, values: SubUnitPriceValues, providedFields: Set<string>, admin: boolean): unknown[] => {
+    const mergeSubUnitPricesByIndex = (existing: unknown, values: SubUnitPriceValues, providedFields: Set<string>, canWritePurchasePrice: boolean): unknown[] => {
       const oldList: unknown[] = Array.isArray(existing) ? existing : [];
       const fieldPrefixes = [
         ['purchasePrice', 'purchasePriceSub'],
@@ -463,7 +468,7 @@ export async function POST(req: NextRequest) {
         const suffix = index === 0 ? '' : '2';
         for (const [field, prefix] of fieldPrefixes) {
           const key = `${prefix}${suffix}`;
-          if (providedFields.has(key) && (field !== 'purchasePrice' || admin)) {
+          if (providedFields.has(key) && (field !== 'purchasePrice' || canWritePurchasePrice)) {
             next[field] = values[key as keyof SubUnitPriceValues];
           }
         }
@@ -495,21 +500,21 @@ export async function POST(req: NextRequest) {
       const subBarcode = normalizeBarcode(colIdx.barcodeSub ? cellText(row.getCell(colIdx.barcodeSub).value) : '');
 
       const { primaryUnit, subUnit, subRate, subUnit2, subRate2, defaultSalesUnit, defaultPurchaseUnit } = parseUnitInfo(row, r);
-      const purchasePrice = isAdmin ? num(row, 'purchasePrice', '进货价（主单位）', r) : 0;
+      const purchasePrice = canWritePurchasePrice ? num(row, 'purchasePrice', '进货价（主单位）', r) : 0;
       const wholesalePrice = num(row, 'wholesalePrice', '批发价（主单位）', r);
       const retailPrice = num(row, 'retailPrice', '零售价（主单位）', r);
       const customPrice = num(row, 'customPrice', '自定义价', r);
-      const purchasePriceSub = isAdmin ? num(row, 'purchasePriceSub', '进货价（辅单位）', r) : 0;
+      const purchasePriceSub = canWritePurchasePrice ? num(row, 'purchasePriceSub', '进货价（辅单位）', r) : 0;
       const wholesalePriceSub = num(row, 'wholesalePriceSub', '批发价（辅单位）', r);
       const retailPriceSub = num(row, 'retailPriceSub', '零售价（辅单位）', r);
-      const purchasePriceSub2 = isAdmin ? num(row, 'purchasePriceSub2', '进货价（辅单位2）', r) : 0;
+      const purchasePriceSub2 = canWritePurchasePrice ? num(row, 'purchasePriceSub2', '进货价（辅单位2）', r) : 0;
       const wholesalePriceSub2 = num(row, 'wholesalePriceSub2', '批发价（辅单位2）', r);
       const retailPriceSub2 = num(row, 'retailPriceSub2', '零售价（辅单位2）', r);
       const subBarcode2 = normalizeBarcode(colIdx.barcodeSub2 ? cellText(row.getCell(colIdx.barcodeSub2).value) : '');
       const stockQty = num(row, 'stockQty', '库存', r, Number.NEGATIVE_INFINITY);
       const minStockRaw = colIdx.minStock ? cellText(row.getCell(colIdx.minStock).value) : '';
       const minStock = minStockRaw ? num(row, 'minStock', '预警下限', r) : null;
-      const rawCost = isAdmin ? num(row, 'costPrice', '成本', r) : 0;
+      const rawCost = canWriteCostPrice ? num(row, 'costPrice', '成本', r) : 0;
       if (/示例.*(可修改|可删除)|（(单|多)规格示例）/.test(name)) continue; // 模板自带示例行
       const costPrice = rawCost || purchasePrice;
       const category = colIdx.category ? cellText(row.getCell(colIdx.category).value) || null : null;
@@ -609,7 +614,7 @@ export async function POST(req: NextRequest) {
           const providedSubUnitPrices = new Set<string>();
           if (hasValue(row, 'purchasePriceSub') && subUnit) providedSubUnitPrices.add(subUnit);
           if (hasValue(row, 'purchasePriceSub2') && subUnit2) providedSubUnitPrices.add(subUnit2);
-          const preservedMultiUnits = mergeSubUnitPurchasePrices(incomingSubUnits, oldProduct?.multiUnits, providedSubUnitPrices, isAdmin);
+          const preservedMultiUnits = mergeSubUnitPurchasePrices(incomingSubUnits, oldProduct?.multiUnits, providedSubUnitPrices, canWritePurchasePrice);
           const upd: Prisma.ProductUpdateInput = {
             taxCode: taxCode ?? undefined,
             barcode: rawBarcode ?? undefined,
@@ -634,10 +639,8 @@ export async function POST(req: NextRequest) {
             // v2.1.91：商品备注属 `sensitive.customerAddress` 门禁字段，无权限的员工导入时不得覆盖既有隐藏备注
             ...(hasValue(row, 'remark') && hasPermission(auth.user, 'sensitive.customerAddress') ? { remark } : {}),
           };
-          if (isAdmin) {
-            if (hasValue(row, 'purchasePrice')) upd.purchasePrice = purchasePrice;
-            if (hasValue(row, 'costPrice')) upd.costPrice = rawCost;
-          }
+          if (canWritePurchasePrice && hasValue(row, 'purchasePrice')) upd.purchasePrice = purchasePrice;
+          if (canWriteCostPrice && hasValue(row, 'costPrice')) upd.costPrice = rawCost;
           toUpdateSingleMap.set(existingId, upd);
         } else {
           skipped++;
@@ -676,9 +679,9 @@ export async function POST(req: NextRequest) {
         spec,
         hasMultiSpec: false,
         images: [],
-        purchasePrice: isAdmin ? purchasePrice : 0,
-        costPrice: isAdmin ? costPrice : 0,
-        initialCost: isAdmin ? costPrice : 0,
+        purchasePrice: canWritePurchasePrice ? purchasePrice : 0,
+        costPrice: canWriteCostPrice ? costPrice : 0,
+        initialCost: canWriteCostPrice ? costPrice : 0,
         wholesalePrice,
         retailPrice,
         customPrice,
@@ -851,12 +854,12 @@ export async function POST(req: NextRequest) {
         skuCode: x.skuCode,
         taxCode: x.taxCode,
         barcode: x.barcode,
-        purchasePrice: isAdmin ? x.purchasePrice : 0,
+        purchasePrice: canWritePurchasePrice ? x.purchasePrice : 0,
         retailPrice: x.retailPrice,
         wholesalePrice: x.wholesalePrice,
         subPrices: buildSubUnits(x).length ? (buildSubUnits(x) as Prisma.InputJsonValue) : Prisma.JsonNull,
         initialStock: x.stockQty,
-        initialCost: isAdmin ? x.costPrice : 0,
+        initialCost: canWriteCostPrice ? x.costPrice : 0,
         stockQty: x.stockQty,
         isDisabled: false,
         sortOrder: idx,
@@ -885,7 +888,7 @@ export async function POST(req: NextRequest) {
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultSalesUnit')) ? { defaultSalesUnit: groupDefaults.defaultSalesUnit ?? first.primaryUnit } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultPurchaseUnit')) ? { defaultPurchaseUnit: groupDefaults.defaultPurchaseUnit ?? first.primaryUnit } : {}),
                 ...(groupMinStock !== null ? { minStock: groupMinStock, stockAlertEnabled: true } : {}),
-                ...(isAdmin && rows.some((x) => hasValue(ws.getRow(x.rowNo), 'purchasePrice')) ? { purchasePrice: first.purchasePrice } : {}),
+                ...(canWritePurchasePrice && rows.some((x) => hasValue(ws.getRow(x.rowNo), 'purchasePrice')) ? { purchasePrice: first.purchasePrice } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'wholesalePrice')) ? { wholesalePrice: first.wholesalePrice } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'retailPrice')) ? { retailPrice: first.retailPrice } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'stockQty')) ? { stockQty: totalStock } : {}),
@@ -910,18 +913,18 @@ export async function POST(req: NextRequest) {
                 if (providedSubUnitPriceFields.has('purchasePriceSub2') && row.subUnit2) providedSubUnitPrices.add(row.subUnit2);
                 const incomingSubPrices = buildSubUnits(row);
                 const preservedSubPrices = subUnitMappingProvided
-                  ? mergeSubUnitPurchasePrices(incomingSubPrices, old.subPrices, providedSubUnitPrices, isAdmin)
-                  : mergeSubUnitPricesByIndex(old.subPrices, row, providedSubUnitPriceFields, isAdmin);
+                  ? mergeSubUnitPurchasePrices(incomingSubPrices, old.subPrices, providedSubUnitPrices, canWritePurchasePrice)
+                  : mergeSubUnitPricesByIndex(old.subPrices, row, providedSubUnitPriceFields, canWritePurchasePrice);
                 const shouldUpdateSubPrices = subUnitMappingProvided || (providedSubUnitPriceFields.size > 0 && Array.isArray(old.subPrices) && old.subPrices.length > 0);
                 const patch = {
                   ...(hasValue(ws.getRow(row.rowNo), 'skuCode') ? { skuCode: v.skuCode } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'taxCode') || hasValue(ws.getRow(row.rowNo), 'legacyCode') ? { taxCode: v.taxCode } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'barcodeMain') || hasValue(ws.getRow(row.rowNo), 'barcode') ? { barcode: v.barcode } : {}),
-                  ...(isAdmin && hasValue(ws.getRow(row.rowNo), 'purchasePrice') ? { purchasePrice: v.purchasePrice } : {}),
+                  ...(canWritePurchasePrice && hasValue(ws.getRow(row.rowNo), 'purchasePrice') ? { purchasePrice: v.purchasePrice } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'wholesalePrice') ? { wholesalePrice: v.wholesalePrice } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'retailPrice') ? { retailPrice: v.retailPrice } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'stockQty') ? { stockQty: v.stockQty } : {}),
-                  ...(isAdmin && hasValue(ws.getRow(row.rowNo), 'costPrice') ? { initialCost: row.costPrice } : {}),
+                  ...(canWriteCostPrice && hasValue(ws.getRow(row.rowNo), 'costPrice') ? { initialCost: row.costPrice } : {}),
                   ...(shouldUpdateSubPrices ? { subPrices: preservedSubPrices.length ? (preservedSubPrices as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
                 };
                 const savedVariant = await tx.productVariant.update({ where: { id: old.id }, data: patch, select: { stockQty: true } });
@@ -944,7 +947,7 @@ export async function POST(req: NextRequest) {
               where: { id: existingProdId },
               data: {
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'stockQty')) ? { stockQty: remainingStock } : {}),
-                ...(isAdmin && rows.some((x) => hasValue(ws.getRow(x.rowNo), 'costPrice') || hasValue(ws.getRow(x.rowNo), 'purchasePrice')) ? {
+                ...(canWriteCostPrice && rows.some((x) => hasValue(ws.getRow(x.rowNo), 'costPrice') || (canWritePurchasePrice && hasValue(ws.getRow(x.rowNo), 'purchasePrice'))) ? {
                   costPrice: calculateWeightedVariantCost(
                     remaining.map((variant) => ({
                       stockQty: Number(variant.stockQty),
@@ -986,9 +989,9 @@ export async function POST(req: NextRequest) {
           spec: specSummary,
           hasMultiSpec: true,
           images: [],
-          purchasePrice: isAdmin ? first.purchasePrice : 0,
-          costPrice: isAdmin ? multiSpecParentCost : 0,
-          initialCost: isAdmin ? multiSpecParentCost : 0,
+          purchasePrice: canWritePurchasePrice ? first.purchasePrice : 0,
+          costPrice: canWriteCostPrice ? multiSpecParentCost : 0,
+          initialCost: canWriteCostPrice ? multiSpecParentCost : 0,
           wholesalePrice: first.wholesalePrice,
           retailPrice: first.retailPrice,
           customPrice: first.customPrice,

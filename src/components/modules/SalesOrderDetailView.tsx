@@ -61,6 +61,9 @@ export function SalesOrderDetailView({
   // v2.1.91：按钮显隐与服务端 403 口径对齐（sales.edit / sales.void）
   const canEditOrder = hasUserPermission(currentUser, 'sales.edit');
   const canVoidOrder = hasUserPermission(currentUser, 'sales.void');
+  const canInvoiceOrder = hasUserPermission(currentUser, 'sales.invoice');
+  const canPrintOrder = hasUserPermission(currentUser, 'sales.print');
+  const canShareOrder = hasUserPermission(currentUser, 'sales.pdf');
   const titleMap = { SALE: '销售单', RETURN: '销售退货单', QUOTE: '报价单' };
   const hasAnyLineDiscount = order.items.some((i) => Number(i.discountPercent ?? 100) !== 100);
 
@@ -152,37 +155,44 @@ export function SalesOrderDetailView({
 
   async function toggleInvoice() {
     const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
-    const res = await fetch(`/api/sales/${order.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ invoiceStatus: next }),
-    });
-    // v2.1.91：旧代码不看 res.ok，已作废/报价单/无权限时按钮点了毫无反应
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      await appAlert(d.error || '修改开票状态失败');
-      return;
+    try {
+      const res = await fetch(`/api/sales/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoiceStatus: next }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        await appAlert(d.error || '修改开票状态失败');
+        return;
+      }
+      const updated = { ...order, invoiceStatus: next as 'INVOICED' | 'UNINVOICED' };
+      setOrder(updated);
+      onOrderChanged(updated);
+    } catch {
+      await appAlert('修改开票状态失败，请检查服务器连接');
     }
-    const updated = { ...order, invoiceStatus: next as 'INVOICED' | 'UNINVOICED' };
-    setOrder(updated);
-    onOrderChanged(updated);
   }
 
   async function handleVoid() {
     if (!(await appConfirm(`确定要作废单据 ${order.orderNo} 吗？系统将在事务中自动回滚库存与客户欠款。`))) return;
-    const res = await fetch(`/api/sales/${order.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'void' }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      await appAlert(d.error || '作废失败');
-      return;
+    try {
+      const res = await fetch(`/api/sales/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'void' }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        await appAlert(d.error || '作废失败');
+        return;
+      }
+      const updated = { ...order, status: 'VOIDED' as const };
+      setOrder(updated);
+      onOrderChanged(updated);
+    } catch {
+      await appAlert('作废失败，请检查服务器连接');
     }
-    const updated = { ...order, status: 'VOIDED' as const };
-    setOrder(updated);
-    onOrderChanged(updated);
   }
 
   function renderCellValue(col: SalesGridColumnPref, it: SalesOrderRow['items'][number]) {
@@ -241,7 +251,7 @@ export function SalesOrderDetailView({
           <button type="button" onClick={onOpenHistory} className="flex items-center gap-1 hover:text-brand-600">
             <History className="w-4 h-4 text-brand-500" /> 查看历史单据
           </button>
-          {!isVoided && canEditOrder && (
+          {!isVoided && order.orderType !== 'QUOTE' && canInvoiceOrder && (
             <button type="button" onClick={toggleInvoice} className="flex items-center gap-1 hover:text-brand-600">
               <CheckCircle2 className="w-4 h-4 text-brand-500" />
               {order.invoiceStatus === 'INVOICED' ? '取消开票标记' : '标记已开票'}
@@ -250,7 +260,7 @@ export function SalesOrderDetailView({
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
+          {canShareOrder && <button
             type="button"
             onClick={() => {
               setPrintMode('share');
@@ -259,8 +269,8 @@ export function SalesOrderDetailView({
             className="px-4 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-700 flex items-center gap-1.5"
           >
             <Share2 className="w-4 h-4" /> 分享
-          </button>
-          <button
+          </button>}
+          {canPrintOrder && <button
             type="button"
             onClick={() => {
               setPrintMode('print');
@@ -274,7 +284,7 @@ export function SalesOrderDetailView({
                 已打印
               </span>
             )}
-          </button>
+          </button>}
         </div>
       </div>
 

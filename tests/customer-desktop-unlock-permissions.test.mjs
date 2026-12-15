@@ -16,7 +16,7 @@ test('客户导出入口同时要求导出和客户欠款敏感权限，欠款�
 test('桌面解锁将大小写不敏感匹配绑定到会话用户ID与规范化用户名锁定键', () => {
   const route = read('src/app/api/auth/desktop-unlock/route.ts');
   assert.match(route, /auth\.user\.username\.toLowerCase\(\) !== username\.toLowerCase\(\)/);
-  assert.match(route, /const normalizedUsername = auth\.user\.username\.toLowerCase\(\);\s*const lockKey = `\$\{account\.toLowerCase\(\)\}:\$\{normalizedUsername\}`/);
+  assert.match(route, /const normalizedUsername = auth\.user\.username\.toLowerCase\(\);[\s\S]*?const lockKey = `\$\{tenant\.accountCode\.toLowerCase\(\)\}:\$\{normalizedUsername\}`/);
   assert.match(route, /prisma\.user\.findUnique\(\{\s*where: \{ id: auth\.user\.userId \}/);
   assert.doesNotMatch(route, /prisma\.user\.findUnique\(\{\s*where: \{ username \}/);
 });

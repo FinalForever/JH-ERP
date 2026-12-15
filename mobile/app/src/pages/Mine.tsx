@@ -72,8 +72,8 @@ export function MinePage() {
 }
 
 export function ShopPage() {
-  const { settings, navigate, user } = useApp();
-  const isAdmin = user?.role === 'ADMIN';
+  const { settings, navigate, can } = useApp();
+  const canEditShop = can('settings.edit');
   return (
     <Page title="店铺管理" backFallback="/mine">
       <section className="card">
@@ -87,8 +87,8 @@ export function ShopPage() {
         <KV k="扫码合并相同商品" v={settings?.mergeSameProductOnScan ? '是' : '否'} />
         <KV k="开单默认全额收款" v={settings?.defaultFullPayment ? '是' : '否'} />
       </section>
-      {isAdmin ? <button type="button" className="btn primary block" style={{ marginTop: 14 }} onClick={() => navigate('/settings/shop')}><Icon name="edit" size={18} />编辑店铺信息</button> : null}
-      <p className="sub center" style={{ marginTop: 12 }}>{isAdmin ? '打印模板与业务参数请在电脑版「设置」中修改' : '店铺信息仅管理员（老板）可修改'}</p>
+      {canEditShop ? <button type="button" className="btn primary block" style={{ marginTop: 14 }} onClick={() => navigate('/settings/shop')}><Icon name="edit" size={18} />编辑店铺信息</button> : null}
+      <p className="sub center" style={{ marginTop: 12 }}>{canEditShop ? '打印模板与业务参数请在电脑版「设置」中修改' : '店铺信息仅有修改设置权限的人员可修改'}</p>
       <button type="button" className="btn ghost block" style={{ marginTop: 12 }} onClick={() => navigate('/staff')}>查看员工</button>
     </Page>
   );
@@ -404,8 +404,9 @@ function BiometricLoginSettings() {
 }
 
 export function SettingsPage() {
-  const { api, hideAmounts, setHideAmounts, user, settings, navigate } = useApp();
-  const isAdmin = user?.role === 'ADMIN';
+  const { api, hideAmounts, setHideAmounts, user, settings, navigate, can } = useApp();
+  const canEditShop = can('settings.edit');
+  const canViewAuditLogs = can('settings.auditLogs.view');
   const [showStockLog, setShowStockLog] = useState(() => readBoolPref('showProductStockLog'));
   const toggleStockLog = (value: boolean) => { setShowStockLog(value); writeBoolPref('showProductStockLog', value); };
   const { style: entryStyle, persistence: entryStylePersistence } = useOrderEntryStyleStatus();
@@ -429,14 +430,18 @@ export function SettingsPage() {
   }, [api]);
   return (
     <Page title="设置" backFallback="/mine">
-      {isAdmin ? (
+      {canEditShop || canViewAuditLogs ? (
         <div className="form">
-          <div className="field clickable" role="button" onClick={() => navigate('/settings/shop')}>
-            <span className="label">店铺信息</span><span className="value sub ellipsis">{settings?.shopName || ''}</span><Icon name="chevron" size={16} className="muted" />
-          </div>
-          <div className="field clickable" role="button" onClick={() => navigate('/settings/audit-logs')}>
-            <span className="label">操作日志</span><span className="value sub ellipsis">谁在何时做了什么</span><Icon name="chevron" size={16} className="muted" />
-          </div>
+          {canEditShop ? (
+            <div className="field clickable" role="button" onClick={() => navigate('/settings/shop')}>
+              <span className="label">店铺信息</span><span className="value sub ellipsis">{settings?.shopName || ''}</span><Icon name="chevron" size={16} className="muted" />
+            </div>
+          ) : null}
+          {canViewAuditLogs ? (
+            <div className="field clickable" role="button" onClick={() => navigate('/settings/audit-logs')}>
+              <span className="label">操作日志</span><span className="value sub ellipsis">谁在何时做了什么</span><Icon name="chevron" size={16} className="muted" />
+            </div>
+          ) : null}
         </div>
       ) : null}
       <div className="day-head">显示设置</div>

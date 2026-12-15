@@ -237,8 +237,9 @@ test('settings route: registry is written first, conflicts map to 409/400, and a
   assert.doesNotMatch(settingsRoute, /publicPrisma\.tenant[\s\S]{0,120}\.catch\(\(\) => \{\}\)/);
   assert.doesNotMatch(settingsRoute, /tenantPatch/);
   assert.match(settingsRoute, /registrySync = await syncTenantRegistryIdentity\(schemaName, \{/);
-  assert.match(settingsRoute, /if \(err instanceof TenantIdentityConflictError\) return NextResponse\.json\(\{ error: err\.message \}, \{ status: 409 \}\)/);
-  assert.match(settingsRoute, /if \(err instanceof TenantIdentityInputError\) return NextResponse\.json\(\{ error: err\.message \}, \{ status: 400 \}\)/);
+  // v2.1.92：settings 路由统一改 noStoreJson（清单 8.9 敏感响应补 no-store），状态码与响应体未变
+  assert.match(settingsRoute, /if \(err instanceof TenantIdentityConflictError\) return noStoreJson\(\{ error: err\.message \}, \{ status: 409 \}\)/);
+  assert.match(settingsRoute, /if \(err instanceof TenantIdentityInputError\) return noStoreJson\(\{ error: err\.message \}, \{ status: 400 \}\)/);
   assert.match(settingsRoute, /if \(registrySync\) await revertTenantRegistryIdentity\(schemaName, registrySync\)/);
   assert.ok(tenantRegistrySyncSource.includes('FOR UPDATE'), '补偿回滚必须在同一事务内加锁读取当前身份');
   // 注册表写入必须发生在账套内设置事务之前

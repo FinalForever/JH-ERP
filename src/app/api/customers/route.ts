@@ -15,6 +15,7 @@ import { CUSTOMER_CACHED_SORT_FIELDS, limitIds, listCustomerNames, pageIdsBySort
 import { appendCustomerIdTieBreaker, buildCustomerSearchWhere, CUSTOMER_SEARCH_ID_FAST_PATH_LIMIT } from '@/lib/customer-search.mjs';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal } from '@/lib/decimal-validation';
+import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -183,7 +184,8 @@ const createCustomerSchema = z.object({
   address: z.string().trim().max(200).optional().nullable(),
   creditLimit: z.number().refine((value) => isNonNegativeDecimal(value, 12, 2), '信用额度必须为非负且符合 Decimal(12,2) 精度范围').default(0),
   // v1.37：期初欠款（负数=期初预收），会生成一张期初欠款单留痕，一键校准会计入它
-  debtBalance: z.number().min(-99999999).max(99999999).default(0),
+  debtBalance: z.number().finite('期初欠款必须是有效数字').min(-99999999).max(99999999)
+    .refine((value) => hasAtMostDecimalPlaces(value, 2), '期初欠款最多支持两位小数').default(0),
   paymentTerms: z.string().trim().max(50).optional().nullable(),
   remark: z.string().trim().max(500).optional().nullable(),
 });
@@ -220,6 +222,8 @@ export async function POST(req: NextRequest) {
       const existingNames = await listCustomerNames(auth.user.tenantSchema, tx);
       if (hasNameConflict(d.name, existingNames)) throw new Error('CUSTOMER_NAME_DUPLICATE');
 
+      // v2.1.91：主表欠款、审计日志、期初欠款单统一用同一取整口径，避免分差。
+      const openingAmount = round2(d.debtBalance);
       const created = await tx.customer.create({
         data: {
           name: d.name,
@@ -228,7 +232,7 @@ export async function POST(req: NextRequest) {
           contact: d.contact || null,
           address: d.address || null,
           creditLimit: d.creditLimit,
-          debtBalance: d.debtBalance,
+          debtBalance: openingAmount,
           paymentTerms: d.paymentTerms || null,
           remark: d.remark || null,
         },
@@ -240,9 +244,8 @@ export async function POST(req: NextRequest) {
         entityType: 'Customer',
         entityId: created.id,
         ipAddress: getClientIp(req),
-        summary: `新建客户：${created.name}（期初欠款 ¥${d.debtBalance}）`,
+        summary: `新建客户：${created.name}（期初欠款 ¥${openingAmount}）`,
       }, tx);
-      const openingAmount = round2(d.debtBalance);
       if (openingAmount !== 0) {
         const bizDate = new Date();
         const docNo = await generateDocNo(tx, 'QCQ', bizDate);

@@ -1,7 +1,7 @@
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { purchaseSummaryWhere } from '@/lib/order-list-summary';
 import { safeErrorMessage } from '@/lib/api-error';
-import { decryptResultDeep } from '@/lib/crypto-field';
+import { decryptField, decryptResultDeep } from '@/lib/crypto-field';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
@@ -120,7 +120,7 @@ export async function GET(req: NextRequest) {
       ? {
           orderDate: {
             ...(startDate ? { gte: new Date(`${startDate}T00:00:00+08:00`) } : {}),
-            ...(endDate ? { lte: new Date(`${endDate}T23:59:59+08:00`) } : {}),
+            ...(endDate ? { lte: new Date(`${endDate}T23:59:59.999+08:00`) } : {}),
           },
         }
       : {}),
@@ -238,7 +238,7 @@ export async function GET(req: NextRequest) {
 const purchaseSchema = z.object({
   supplierId: z.string().min(1, '请选择供应商'),
   orderDate: optionalBusinessDateSchema,
-  paidAmount: z.number().min(0).default(0),
+  paidAmount: z.number().finite().min(0).max(9_999_999_999.99, '实付金额超出可处理范围').default(0),
   accountId: z.string().optional().nullable(),
   remark: z.string().optional().nullable(),
   items: z
@@ -252,7 +252,7 @@ const purchaseSchema = z.object({
         unit: z.string().default('件'),
         unitRate: z.number().positive().default(1),
         qty: z.number().positive(),
-        unitPrice: z.number().min(0),
+        unitPrice: z.number().finite().min(0).max(9_999_999_999.99, '单价超出可处理范围'),
         remark: z.string().optional().nullable(),
       })
     )
@@ -315,8 +315,10 @@ export async function POST(req: NextRequest) {
           FROM product_variants WHERE id = ${variantId} FOR UPDATE
         `;
         if (rows.length === 0) throw new Error(`商品规格不存在：${variantId}`);
-        if (rows[0].is_disabled) throw new Error(`商品规格已停用，不能新建进货单：${rows[0].spec_name}`);
-        variants.set(variantId, { productId: rows[0].product_id, specName: rows[0].spec_name, stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
+        // 原生 SQL 读回的 spec_name 是密文，先解密再报错/落明细 spec，否则密文会被当明文再加密一层写回
+        const specName = decryptField(rows[0].spec_name) ?? '';
+        if (rows[0].is_disabled) throw new Error(`商品规格已停用，不能新建进货单：${specName}`);
+        variants.set(variantId, { productId: rows[0].product_id, specName, stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
       }
       for (const [idx, row] of d.items.entries()) {
         const product = productStates.get(row.productId);

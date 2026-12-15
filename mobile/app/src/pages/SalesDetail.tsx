@@ -18,6 +18,8 @@ export function SalesDetailPage() {
   const [order, setOrder] = useState<DetailOrder | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [confirmVoid, setConfirmVoid] = useState(false);
+  // v2.1.91：开票标记/作废防重锁——连点或关掉确认框重开都不能重复提交
+  const [actionLoading, setActionLoading] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -31,7 +33,8 @@ export function SalesDetailPage() {
   useEffect(() => { void load(); }, [load]);
 
   async function toggleInvoice() {
-    if (!order) return;
+    if (!order || actionLoading) return;
+    setActionLoading(true);
     try {
       const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
       await api.patch(`/api/sales/${order.id}`, { invoiceStatus: next });
@@ -39,11 +42,14 @@ export function SalesDetailPage() {
       void load();
     } catch (err) {
       toast(describeError(err));
+    } finally {
+      setActionLoading(false);
     }
   }
 
   async function voidOrder() {
-    if (!order) return;
+    if (!order || actionLoading) return;
+    setActionLoading(true);
     try {
       await api.patch(`/api/sales/${order.id}`, { action: 'void' });
       toast('单据已作废');
@@ -51,6 +57,8 @@ export function SalesDetailPage() {
       void load();
     } catch (err) {
       toast(describeError(err, '作废失败'));
+    } finally {
+      setActionLoading(false);
     }
   }
 
@@ -128,10 +136,10 @@ export function SalesDetailPage() {
 
       {!voided ? (
         <div className="btn-row" style={{ marginTop: 14 }}>
-          {can('sales.invoice') && order.orderType === 'SALE' ? (
-            <button type="button" className="btn gray" onClick={toggleInvoice}>{order.invoiceStatus === 'INVOICED' ? '取消开票标记' : '标记已开票'}</button>
+          {can('sales.invoice') && order.orderType !== 'QUOTE' ? (
+            <button type="button" className="btn gray" disabled={actionLoading} onClick={toggleInvoice}>{order.invoiceStatus === 'INVOICED' ? '取消开票标记' : '标记已开票'}</button>
           ) : null}
-          {can('sales.void') ? <button type="button" className="btn danger" onClick={() => setConfirmVoid(true)}>作废</button> : null}
+          {can('sales.void') ? <button type="button" className="btn danger" disabled={actionLoading} onClick={() => setConfirmVoid(true)}>作废</button> : null}
         </div>
       ) : null}
       <div style={{ height: 24 }} />

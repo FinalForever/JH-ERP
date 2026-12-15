@@ -31,6 +31,6 @@ test('日期过滤列表与导出路由使用统一查询校验并在非法输�
   for (const path of routes) {
     const source = read(path);
     assert.match(source, /firstInvalidBusinessDateQueryParam\(sp, \['(?:startDate|dateFrom)'/i, path);
-    assert.match(source, /return NextResponse\.json\(\{ error: '日期无效' \}, \{ status: 400 \}\)/, path);
+    assert.match(source, /return (?:NextResponse\.json|noStoreJson)\(\{ error: '日期无效' \}, \{ status: 400 \}\)/, path);
   }
 });

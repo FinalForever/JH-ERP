@@ -48,7 +48,7 @@ export async function GET(
   // 当天已开的单据会被截掉；口径与对账、报表统一。
   const defaultRange = currentBusinessMonth();
   const startDate = startDateValue ? new Date(`${startDateValue}T00:00:00+08:00`) : defaultRange.startDate;
-  const endDate = endDateValue ? new Date(`${endDateValue}T23:59:59+08:00`) : defaultRange.endDate;
+  const endDate = endDateValue ? new Date(`${endDateValue}T23:59:59.999+08:00`) : defaultRange.endDate;
 
   const [customer, settings] = await Promise.all([
     prisma.customer.findUnique({ where: { id } }),

@@ -22,6 +22,7 @@ import {
   Check,
 } from 'lucide-react';
 import { CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { formatBusinessDate } from '@/lib/business-date';
 import { ConflictCompareBanner, ConflictResolutionModal } from '@/components/ConflictResolutionModal';
 import { PaginationBar } from '@/components/PaginationBar';
@@ -31,7 +32,8 @@ interface AccountItem {
   id: string;
   name: string;
   type: string;
-  balance: number;
+  /** 无 sensitive.accountBalance 时接口剥离 balance（undefined） */
+  balance?: number;
   isDefault?: boolean;
 }
 
@@ -56,6 +58,8 @@ interface UnpaidDocItem {
 
 interface SelectedAlloc extends UnpaidDocItem {
   allocateAmount: string;
+  /** 无 sensitive.unpaidAmount 时接口剥离 unpaidAmount：标记缺失，余额推算展示 *** 而非假 0 */
+  unpaidAmountMissing?: boolean;
 }
 
 interface Props {
@@ -114,6 +118,9 @@ export function FinanceOrderManager({
   const canMutate = currentUser.role === 'ADMIN' || currentUser.permissions?.[kind === 'RECEIPT' ? 'finance.collect' : 'finance.pay'] === true;
   // v2.1.91：按单核销要读「应收/已收/待核销」，与 GET /api/finance/unpaid-orders 的权限口径对齐
   const canPickUnpaidDocs = currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.unpaidAmount'] === true;
+  // v2.1.91：未结金额按 sensitive.unpaidAmount、往来欠款按 sensitive.customerDebt/supplierDebt 展示（无权限/字段缺失不显示假 0.00）
+  const canViewUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
+  const canViewPartyDebt = hasUserPermission(currentUser, isReceipt ? 'sensitive.customerDebt' : 'sensitive.supplierDebt');
   const docLabel = isReceipt ? '收款单' : '付款单';
   const partyLabel = isReceipt ? '客户' : '供应商';
   const amountLabel = isReceipt ? '收款金额' : '付款金额';
@@ -124,6 +131,8 @@ export function FinanceOrderManager({
 
   // 视图模式：list | detail | form
   const [mode, setMode] = useState<'list' | 'detail' | 'form'>(initialView === 'create' ? 'form' : 'list');
+  const [voidingId, setVoidingId] = useState<string | null>(null);
+  const [savingDetailRemark, setSavingDetailRemark] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBaseUpdatedAt, setEditingBaseUpdatedAt] = useState<string>('');
   const [conflictState, setConflictState] = useState<{
@@ -337,22 +346,37 @@ export function FinanceOrderManager({
 
   // 打开详情
   async function openDetail(id: string) {
-    const res = await fetch(`/api/finance/orders/${id}`);
-    const d = await res.json();
-    if (d.order) {
+    try {
+      const res = await fetch(`/api/finance/orders/${id}`);
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.order) {
+        appAlert(d.error || '加载单据详情失败，请重试');
+        return;
+      }
       setDetailOrder(d.order);
       setDetailRemarkDraft(d.order.remark || '');
       setEditingDetailRemark(false);
       setMode('detail');
+    } catch {
+      appAlert('加载单据详情失败，请检查服务器连接');
     }
   }
 
   // 打开编辑
   async function openEditForm(id: string) {
-    const res = await fetch(`/api/finance/orders/${id}`);
-    const d = await res.json();
-    const ord: FinanceOrderDetail | undefined = d.order;
-    if (!ord) return;
+    let ord: FinanceOrderDetail;
+    try {
+      const res = await fetch(`/api/finance/orders/${id}`);
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.order) {
+        appAlert(d.error || '加载单据详情失败，请重试');
+        return;
+      }
+      ord = d.order;
+    } catch {
+      appAlert('加载单据详情失败，请检查服务器连接');
+      return;
+    }
     if (ord.status === 'VOIDED') {
       appAlert('已作废单据不可修改');
       return;
@@ -391,7 +415,8 @@ export function FinanceOrderManager({
       const doc = isReceipt ? a.salesOrder : a.purchaseOrder;
       const totalAmt = isReceipt ? Number(a.salesOrder?.receivableAmount ?? 0) : Number(a.purchaseOrder?.payableAmount ?? 0);
       const paidAfter = isReceipt ? Number(a.salesOrder?.receivedAmount ?? 0) : Number(a.purchaseOrder?.paidAmount ?? 0);
-      const unpaidAfter = Number(doc?.unpaidAmount ?? 0);
+      const unpaidAmountMissing = doc?.unpaidAmount == null;
+      const unpaidAfter = unpaidAmountMissing ? 0 : Number(doc?.unpaidAmount ?? 0);
       const allocAmt = Number(a.amount || 0);
       return {
         id: (isReceipt ? a.salesOrderId : a.purchaseOrderId) || a.id,
@@ -401,6 +426,7 @@ export function FinanceOrderManager({
         totalAmount: totalAmt,
         paidAmount: Math.max(0, paidAfter - allocAmt),
         unpaidAmount: unpaidAfter + allocAmt,
+        unpaidAmountMissing,
         remark: '',
         allocateAmount: allocAmt.toFixed(2),
       };
@@ -578,7 +604,8 @@ export function FinanceOrderManager({
       const doc = isReceipt ? a.salesOrder : a.purchaseOrder;
       const totalAmt = isReceipt ? Number(a.salesOrder?.receivableAmount ?? 0) : Number(a.purchaseOrder?.payableAmount ?? 0);
       const paidAfter = isReceipt ? Number(a.salesOrder?.receivedAmount ?? 0) : Number(a.purchaseOrder?.paidAmount ?? 0);
-      const unpaidAfter = Number(doc?.unpaidAmount ?? 0);
+      const unpaidAmountMissing = doc?.unpaidAmount == null;
+      const unpaidAfter = unpaidAmountMissing ? 0 : Number(doc?.unpaidAmount ?? 0);
       const allocAmt = Number(a.amount || 0);
       return {
         id: (isReceipt ? a.salesOrderId : a.purchaseOrderId) || a.id,
@@ -588,6 +615,7 @@ export function FinanceOrderManager({
         totalAmount: totalAmt,
         paidAmount: Math.max(0, paidAfter - allocAmt),
         unpaidAmount: unpaidAfter + allocAmt,
+        unpaidAmountMissing,
         remark: '',
         allocateAmount: allocAmt.toFixed(2),
       };
@@ -652,7 +680,7 @@ export function FinanceOrderManager({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        const d = await res.json();
+        const d = await res.json().catch(() => ({}));
         if (res.status === 409 && d.conflict) {
           setMyFinSnapshot({
             selectedParty,
@@ -676,7 +704,7 @@ export function FinanceOrderManager({
           return;
         }
         if (!res.ok) {
-          setFormError(d.error || '保存失败');
+          setFormError(d.error || `保存失败（HTTP ${res.status}）`);
           return;
         }
         setConflictState(null);
@@ -723,39 +751,56 @@ export function FinanceOrderManager({
 
   // 作废单据
   async function handleVoid(id: string, flowNo: string) {
+    if (voidingId) return;
     if (!(await appConfirm(`确认作废${docLabel} ${flowNo}？\n作废后将自动回滚结算账户余额、${partyLabel}欠款及关联单据的核销状态。`))) {
       return;
     }
-    const res = await fetch(`/api/finance/orders/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'VOID' }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '作废失败');
-      return;
-    }
-    onAccountsChanged?.();
-    if (mode === 'detail') {
-      await openDetail(id);
-    } else {
-      await loadList();
+    setVoidingId(id);
+    try {
+      const res = await fetch(`/api/finance/orders/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'VOID' }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '作废失败');
+        return;
+      }
+      onAccountsChanged?.();
+      if (mode === 'detail') {
+        await openDetail(id);
+      } else {
+        await loadList();
+      }
+    } catch {
+      appAlert('作废失败，请检查服务器连接');
+    } finally {
+      setVoidingId(null);
     }
   }
 
   // 详情页保存行内备注
   async function saveDetailRemark() {
-    if (!detailOrder) return;
-    const res = await fetch(`/api/finance/orders/${detailOrder.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ remark: detailRemarkDraft }),
-    });
-    const d = await res.json();
-    if (res.ok && d.order) {
+    if (!detailOrder || !canMutate || savingDetailRemark) return;
+    setSavingDetailRemark(true);
+    try {
+      const res = await fetch(`/api/finance/orders/${detailOrder.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ remark: detailRemarkDraft }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.order) {
+        appAlert(d.error || '保存备注失败');
+        return;
+      }
       setDetailOrder(d.order);
       setEditingDetailRemark(false);
+    } catch {
+      appAlert('保存备注失败，请检查服务器连接');
+    } finally {
+      setSavingDetailRemark(false);
     }
   }
 
@@ -775,7 +820,7 @@ export function FinanceOrderManager({
   }, [parties, partySearch]);
 
   const allocTotals = useMemo(() => {
-    return selectedAllocs.reduce(
+    const totals = selectedAllocs.reduce(
       (acc, a) => ({
         totalAmount: acc.totalAmount + a.totalAmount,
         paidAmount: acc.paidAmount + a.paidAmount,
@@ -784,11 +829,12 @@ export function FinanceOrderManager({
       }),
       { totalAmount: 0, paidAmount: 0, unpaidAmount: 0, allocateAmount: 0 }
     );
+    return { ...totals, unpaidAmountMissing: selectedAllocs.some((a) => a.unpaidAmountMissing) };
   }, [selectedAllocs]);
 
   const partyDebtValue = selectedParty
-    ? Number(isReceipt ? selectedParty.debtBalance ?? 0 : selectedParty.payableBalance ?? 0)
-    : 0;
+    ? (isReceipt ? selectedParty.debtBalance : selectedParty.payableBalance)
+    : undefined;
 
   // ==================== 视图 1：列表页（对标 44.png & 45.png） ====================
   if (mode === 'list') {
@@ -992,10 +1038,11 @@ export function FinanceOrderManager({
                             </button>
                             {canMutate && <button
                               type="button"
+                              disabled={voidingId === item.id}
                               onClick={() => handleVoid(item.id, item.flowNo)}
-                              className="text-rose-600 hover:underline"
+                              className="text-rose-600 hover:underline disabled:opacity-50"
                             >
-                              作废
+                              {voidingId === item.id ? '作废中...' : '作废'}
                             </button>}
                           </>
                         )}
@@ -1059,11 +1106,12 @@ export function FinanceOrderManager({
         return {
           total: acc.total + tot,
           paid: acc.paid + paid,
-          unpaid: acc.unpaid + Number(doc?.unpaidAmount ?? 0),
+          unpaid: acc.unpaid + (typeof doc?.unpaidAmount === 'number' ? doc.unpaidAmount : 0),
+          unpaidMissing: acc.unpaidMissing || doc?.unpaidAmount == null,
           alloc: acc.alloc + Number(a.amount || 0),
         };
       },
-      { total: 0, paid: 0, unpaid: 0, alloc: 0 }
+      { total: 0, paid: 0, unpaid: 0, unpaidMissing: false, alloc: 0 }
     );
 
     return (
@@ -1089,10 +1137,11 @@ export function FinanceOrderManager({
                 </button>
                 <button
                   type="button"
+                  disabled={voidingId === detailOrder.id}
                   onClick={() => handleVoid(detailOrder.id, detailOrder.flowNo)}
-                  className="flex items-center gap-1 text-slate-700 hover:text-rose-600"
+                  className="flex items-center gap-1 text-slate-700 hover:text-rose-600 disabled:opacity-50"
                 >
-                  <Ban className="w-3.5 h-3.5" /> 作废
+                  <Ban className="w-3.5 h-3.5" /> {voidingId === detailOrder.id ? '作废中...' : '作废'}
                 </button>
               </>
             )}
@@ -1145,7 +1194,7 @@ export function FinanceOrderManager({
             </div>
             <div>
               <span className="text-slate-500">制单时间：</span>
-              <span>{new Date(detailOrder.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
+              <span>{new Date(detailOrder.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}</span>
             </div>
             <div>
               <span className="text-slate-500">制单人：</span>
@@ -1182,7 +1231,7 @@ export function FinanceOrderManager({
                           <td className="py-2 px-3 font-mono text-slate-800">{doc?.orderNo || '-'}</td>
                           <td className="py-2 px-3 text-right font-mono">{fmtMoney(tot)}</td>
                           <td className="py-2 px-3 text-right font-mono">{fmtMoney(paid)}</td>
-                          <td className="py-2 px-3 text-right font-mono">{fmtMoney(doc?.unpaidAmount ?? 0)}</td>
+                          <td className="py-2 px-3 text-right font-mono">{canViewUnpaidAmount && doc?.unpaidAmount != null ? fmtMoney(doc.unpaidAmount) : '***'}</td>
                           <td className="py-2 px-3 text-right font-mono font-semibold text-slate-900">{fmtMoney(a.amount)}</td>
                         </tr>
                       );
@@ -1193,7 +1242,7 @@ export function FinanceOrderManager({
                       <td colSpan={3} className="py-2 px-3">合计</td>
                       <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocSum.total)}</td>
                       <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocSum.paid)}</td>
-                      <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocSum.unpaid)}</td>
+                      <td className="py-2 px-3 text-right font-mono">{canViewUnpaidAmount && !allocSum.unpaidMissing ? fmtMoney(allocSum.unpaid) : '***'}</td>
                       <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocSum.alloc)}</td>
                     </tr>
                   </tfoot>
@@ -1237,10 +1286,11 @@ export function FinanceOrderManager({
                   />
                   <button
                     type="button"
+                    disabled={savingDetailRemark}
                     onClick={saveDetailRemark}
-                    className="px-2.5 py-1 rounded-sm bg-brand-500 text-white"
+                    className="px-2.5 py-1 rounded-sm bg-brand-500 text-white disabled:opacity-50"
                   >
-                    保存
+                    {savingDetailRemark ? '保存中...' : '保存'}
                   </button>
                   <button
                     type="button"
@@ -1253,7 +1303,7 @@ export function FinanceOrderManager({
               ) : (
                 <>
                   <span className="text-slate-700">{detailOrder.remark || '无'}</span>
-                  {!isVoided && (
+                  {!isVoided && canMutate && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1393,7 +1443,8 @@ export function FinanceOrderManager({
                     <div className="px-3 py-2 text-slate-400">未找到匹配{partyLabel}</div>
                   ) : (
                     filteredParties.map((p) => {
-                      const bal = Number(isReceipt ? p.debtBalance ?? 0 : p.payableBalance ?? 0);
+                      const balRaw = isReceipt ? p.debtBalance : p.payableBalance;
+                      const bal = canViewPartyDebt && typeof balRaw === 'number' ? balRaw : 0;
                       return (
                         <button
                           key={p.id}
@@ -1422,7 +1473,7 @@ export function FinanceOrderManager({
             {selectedParty && (
               <div className="text-slate-700">
                 <span className="text-slate-500">{isReceipt ? '客户欠款：' : '应付欠款：'}</span>
-                <span className="font-mono font-semibold text-rose-600">{fmtMoney(partyDebtValue)}</span>
+                <span className="font-mono font-semibold text-rose-600">{canViewPartyDebt && typeof partyDebtValue === 'number' ? fmtMoney(partyDebtValue) : '—'}</span>
               </div>
             )}
           </div>
@@ -1490,13 +1541,13 @@ export function FinanceOrderManager({
                         <td className="py-2 px-3 font-mono text-slate-800">{row.orderNo}</td>
                         <td className="py-2 px-3 text-right font-mono">{fmtMoney(row.totalAmount)}</td>
                         <td className="py-2 px-3 text-right font-mono">{fmtMoney(row.paidAmount)}</td>
-                        <td className="py-2 px-3 text-right font-mono">{fmtMoney(row.unpaidAmount)}</td>
+                        <td className="py-2 px-3 text-right font-mono">{canViewUnpaidAmount && !row.unpaidAmountMissing ? fmtMoney(row.unpaidAmount) : '***'}</td>
                         <td className="py-1.5 px-3 text-right">
                           <input
                             type="number"
                             step="0.01"
                             min="0"
-                            max={row.unpaidAmount}
+                            max={canViewUnpaidAmount && !row.unpaidAmountMissing ? row.unpaidAmount : undefined}
                             value={row.allocateAmount}
                             onChange={(e) => {
                               const val = e.target.value;
@@ -1532,7 +1583,7 @@ export function FinanceOrderManager({
                     <td colSpan={3} className="py-2 px-3">合计</td>
                     <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocTotals.totalAmount)}</td>
                     <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocTotals.paidAmount)}</td>
-                    <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocTotals.unpaidAmount)}</td>
+                    <td className="py-2 px-3 text-right font-mono">{canViewUnpaidAmount && !allocTotals.unpaidAmountMissing ? fmtMoney(allocTotals.unpaidAmount) : '***'}</td>
                     <td className="py-2 px-3 text-right font-mono">{fmtMoney(allocTotals.allocateAmount)}</td>
                     <td />
                   </tr>

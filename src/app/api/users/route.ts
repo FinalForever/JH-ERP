@@ -10,6 +10,7 @@ import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/passwo
 import { readJsonBody } from '@/lib/request-json';
 import { Prisma } from '@/generated/prisma/client';
 import { safeErrorMessage } from '@/lib/api-error';
+import { decryptField } from '@/lib/crypto-field';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -360,8 +361,10 @@ export async function DELETE(req: NextRequest) {
       const locked = await tx.$queryRaw<Array<{ id: string; username: string; name: string; role: string }>>`
         SELECT id, username, name, role FROM users WHERE id = ${id} FOR UPDATE
       `;
+      // 原生 SQL 读回的 name 是密文，写审计前先解密；Prisma 路径已自动解密。
+      // decryptField 对明文会抛错（严格加密模式、非幂等），所以只对原生 SQL 路径解密。
       const row = locked[0]
-        ? locked[0]
+        ? { ...locked[0], name: decryptField(locked[0].name) ?? '' }
         : await tx.user.findUnique({ where: { id }, select: { id: true, username: true, name: true, role: true } });
       if (!row) throw new UserRouteError(404, '用户不存在');
       if (row.role !== 'STAFF') throw new UserRouteError(403, '账套管理员只能删除本账套员工账号，不能管理其他管理员账号');

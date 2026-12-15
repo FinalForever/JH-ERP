@@ -78,14 +78,14 @@ test('v2.1.91 移动端：收款/付款、记一笔、新建盘点、去进货�
   assert.match(finance, /const canCreateOrder = kind === 'RECEIPT' \? can\('finance\.collect'\) : can\('finance\.pay'\);/, '收/付款按对应权限');
   assert.match(finance, /\{canCreateOrder && <Fab label=\{kind === 'RECEIPT' \? '收款' : '付款'\}/, '收付款入口受限');
   assert.match(finance, /\{can\('finance\.record'\) && <Fab label="记一笔"/, '记一笔按 finance.record');
-  assert.match(finance, /right=\{data && can\('finance\.export'\) \? <button type="button" className="sub accent" onClick=\{exportExcel\}>导出<\/button> : undefined\}/, '对账导出按 finance.export');
+  assert.match(finance, /right=\{data && can\('finance\.export'\) && can\(kind === 'CUSTOMER' \? 'sensitive\.customerDebt' : 'sensitive\.supplierDebt'\) \? <button type="button" className="sub accent" onClick=\{exportExcel\}>导出<\/button> : undefined\}/, '对账导出按 finance.export + 往来欠款权限');
 
   const inventory = codeOnly(read('mobile/app/src/pages/Inventory.tsx'));
   assert.match(inventory, /\{can\('inventory\.stocktake'\) && <Fab label="新建盘点"/, '新建盘点按 inventory.stocktake');
   assert.match(inventory, /\{can\('purchases\.create'\) && <Fab label="去进货"/, '去进货按 purchases.create');
 
   assert.match(codeOnly(read('mobile/app/src/pages/Purchases.tsx')), /\{can\('purchases\.create'\) && <Fab label="进货"/, '进货按 purchases.create');
-  assert.match(codeOnly(read('mobile/app/src/pages/SalesList.tsx')), /\{can\('sales\.create'\) && <Fab label="开单"/, '开单按 sales.create');
+  assert.match(codeOnly(read('mobile/app/src/pages/SalesList.tsx')), /\{can\(tab === 'RETURN' \? 'sales\.return\.create' : tab === 'QUOTE' \? 'sales\.quote\.create' : 'sales\.create'\) && <Fab label="开单"/, '开单按 Tab 对应创建权限');
 });
 
 // ================================================================ 81. 收付款打印

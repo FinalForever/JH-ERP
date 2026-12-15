@@ -56,7 +56,15 @@ export async function GET(req: NextRequest) {
   const existingAllocMap = new Map<string, number>();
   if (excludeFlowId) {
     const allocs = await prisma.paymentAllocation.findMany({
-      where: { fundFlowId: excludeFlowId },
+      where: {
+        fundFlowId: excludeFlowId,
+        // v2.1.91：只把「未作废、且往来方与本次查询一致」的本单核销额加回余额；
+        // 已作废单的核销本就不该再抬高未结余额，串到其他往来方的单也不能借此虚高。
+        fundFlow: {
+          status: { not: OrderStatus.VOIDED },
+          ...(kind === 'RECEIPT' ? { customerId: partyId } : { supplierId: partyId }),
+        },
+      },
     });
     for (const a of allocs) {
       const oid = kind === 'RECEIPT' ? a.salesOrderId : a.purchaseOrderId;
@@ -93,7 +101,7 @@ export async function GET(req: NextRequest) {
         const back = existingAllocMap.get(o.id) || 0;
         const totalAmount = round2(Number(o.receivableAmount));
         const paidAmount = round2(Math.max(0, Number(o.receivedAmount) - back));
-        const unpaidAmount = round2(Math.max(0, Number(o.unpaidAmount) + back));
+        const unpaidAmount = round2(Math.min(totalAmount, Math.max(0, Number(o.unpaidAmount) + back)));
         return {
           id: o.id,
           orderNo: o.orderNo,
@@ -133,7 +141,7 @@ export async function GET(req: NextRequest) {
         const back = existingAllocMap.get(o.id) || 0;
         const totalAmount = round2(Number(o.payableAmount));
         const paidAmount = round2(Math.max(0, Number(o.paidAmount) - back));
-        const unpaidAmount = round2(Math.max(0, Number(o.unpaidAmount) + back));
+        const unpaidAmount = round2(Math.min(totalAmount, Math.max(0, Number(o.unpaidAmount) + back)));
         return {
           id: o.id,
           orderNo: o.orderNo,

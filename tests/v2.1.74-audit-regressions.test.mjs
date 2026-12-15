@@ -30,7 +30,9 @@ test('v2.1.74 #2：raw SQL 返回的库存预警与多规格信息均解密后�
 test('v2.1.74 #3：CSV 备注按权限导出并防公式前缀，Excel 毛利和备注按字段权限', () => {
   const csv = read('src/app/api/sales/route.ts');
   assert.match(csv, /const canExportRemark = canViewRemark/);
-  assert.match(csv, /\/\^\[-=\+@\\t\\r\]\//);
+  // v2.1.92：公式前缀转义抽到 src/lib/spreadsheet-text.ts（sanitizeSpreadsheetText），销售 CSV 改为复用
+  assert.match(csv, /import \{ sanitizeSpreadsheetText \} from '@\/lib\/spreadsheet-text'/);
+  assert.match(read('src/lib/spreadsheet-text.ts'), /\/\^\[-=\+@\\t\\r\]\//);
   assert.match(csv, /csvText\(canExportRemark \? r\.remark : ''\)/);
 
   const excel = read('src/app/api/export/excel/route.ts');

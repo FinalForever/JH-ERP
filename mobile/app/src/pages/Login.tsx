@@ -269,7 +269,7 @@ export function LoginPage() {
                       <div style={{ fontWeight: 700 }}>{session.deviceName}</div>
                       <div>{session.username} · {session.userName || '未设置姓名'}</div>
                       <div style={{ overflowWrap: 'anywhere' }}>IP {session.ipAddress}</div>
-                      <div>最近活动 {new Date(session.lastSeenAt).toLocaleString('zh-CN')}</div>
+                      <div>最近活动 {new Date(session.lastSeenAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</div>
                       {recoveryConfirmId === session.id ? (
                         <div style={{ marginTop: 8, padding: 8, borderRadius: 6, background: '#fef2f2', color: '#991b1b' }}>
                           <div>确认撤销这台设备？对方将需要重新登录。</div>

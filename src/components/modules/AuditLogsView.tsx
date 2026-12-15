@@ -91,13 +91,13 @@ const ACTION_META: Record<string, { label: string; badge: string }> = {
 };
 
 function formatDateTime(iso: string) {
-  try {
-    const d = new Date(iso);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  } catch {
-    return iso.slice(0, 19).replace('T', ' ');
-  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 19).replace('T', ' ');
+  // 固定东八区展示，不随浏览器本地时区漂移
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(d).replaceAll('/', '-');
 }
 
 export function AuditLogsView() {

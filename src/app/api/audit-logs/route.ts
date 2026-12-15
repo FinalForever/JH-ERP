@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
@@ -14,16 +15,16 @@ import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
  */
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const permissionError0 = requirePermission(auth.user, 'settings.auditLogs.view');
-  if (permissionError0) return permissionError0;
+  if (permissionError0) return withNoStore(permissionError0);
   enterTenantSchema(auth.user.tenantSchema);
 
   const canView =
     auth.user.role === 'ADMIN' ||
     Boolean(auth.user.permissions?.['settings.auditLogs.view']);
   if (!canView) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: '无权查看操作日志，仅管理员或经管理员授权的人员可访问' },
       { status: 403 }
     );
@@ -37,7 +38,7 @@ export async function GET(req: NextRequest) {
   const q = (sp.get('q') || '').trim().toLowerCase();
   const startDate = (sp.get('startDate') || '').trim();
   const endDate = (sp.get('endDate') || '').trim();
-  if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
+  if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return noStoreJson({ error: '日期无效' }, { status: 400 });
 
   const where: Prisma.AuditLogWhereInput = {};
   if (action) {
@@ -90,7 +91,7 @@ export async function GET(req: NextRequest) {
       };
     }));
 
-    return NextResponse.json({
+    return noStoreJson({
       items: slice,
       total,
       page,
@@ -111,7 +112,7 @@ export async function GET(req: NextRequest) {
     prisma.auditLog.count({ where }),
   ]);
 
-  return NextResponse.json({
+  return noStoreJson({
     items: await Promise.all(items.map(async (l) => {
       const u = l.userId ? userMap.get(l.userId) : undefined;
       return {

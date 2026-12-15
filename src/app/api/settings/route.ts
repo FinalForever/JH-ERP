@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { UserRole } from '@/generated/prisma/enums';
 import { hasPermission } from '@/lib/permissions';
 import { settingsPatchPermissionGap, settingsPatchPermissionMessage } from '@/lib/settings-patch-permissions';
@@ -23,7 +24,7 @@ import {
 
 export async function GET() {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   const settings = await prisma.systemSetting.upsert({
@@ -33,33 +34,33 @@ export async function GET() {
     select: SYSTEM_SETTINGS_PUBLIC_SELECT,
   });
 
-  return NextResponse.json({ settings: serializeSystemSettingsForClient(settings) });
+  return noStoreJson({ settings: serializeSystemSettingsForClient(settings) });
 }
 
 export async function PATCH(req: NextRequest) {
   // v2.1.91：不再整条路由限定管理员——按字段分别校验 settings.edit / products.settings.edit，
   // 主账号身份类字段仍只有管理员能改（见 settings-patch-permissions.ts）。
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const validation = validateSettingsPatch(body);
-  if (!validation.success) return NextResponse.json({ error: validation.error }, { status: 400 });
+  if (!validation.success) return noStoreJson({ error: validation.error }, { status: 400 });
   const data = validation.data;
   const permissionGap = settingsPatchPermissionGap(Object.keys(data), {
     isAdmin: auth.user.role === UserRole.ADMIN,
     settingsEdit: hasPermission(auth.user, 'settings.edit'),
     productsSettingsEdit: hasPermission(auth.user, 'products.settings.edit'),
   });
-  if (permissionGap) return NextResponse.json({ error: settingsPatchPermissionMessage(permissionGap) }, { status: 403 });
+  if (permissionGap) return noStoreJson({ error: settingsPatchPermissionMessage(permissionGap) }, { status: 403 });
   if (data.salesPriceHintFields !== undefined) {
     const v = data.salesPriceHintFields;
     const fields = normalizeSalesPriceHintFields(v);
-    if (!fields) return NextResponse.json({ error: '开单价格提示字段配置无效' }, { status: 400 });
+    if (!fields) return noStoreJson({ error: '开单价格提示字段配置无效' }, { status: 400 });
     data.salesPriceHintFields = fields;
   }
 
@@ -82,8 +83,8 @@ export async function PATCH(req: NextRequest) {
         shopName: typeof data.shopName === 'string' ? data.shopName : undefined,
       });
     } catch (err) {
-      if (err instanceof TenantIdentityConflictError) return NextResponse.json({ error: err.message }, { status: 409 });
-      if (err instanceof TenantIdentityInputError) return NextResponse.json({ error: err.message }, { status: 400 });
+      if (err instanceof TenantIdentityConflictError) return noStoreJson({ error: err.message }, { status: 409 });
+      if (err instanceof TenantIdentityInputError) return noStoreJson({ error: err.message }, { status: 400 });
       throw err;
     }
   }
@@ -194,7 +195,7 @@ export async function PATCH(req: NextRequest) {
     // 账套内保存失败时，注册表必须回到原值，否则两库身份再次分叉。
     if (registrySync) await revertTenantRegistryIdentity(schemaName, registrySync);
     if (err instanceof Error && err.message === 'CUSTOMER_NAME_DUPLICATE') {
-      return NextResponse.json({ error: '默认客户名称与现有客户名称重复，不能保存' }, { status: 409 });
+      return noStoreJson({ error: '默认客户名称与现有客户名称重复，不能保存' }, { status: 409 });
     }
     throw err;
   }
@@ -202,5 +203,5 @@ export async function PATCH(req: NextRequest) {
   void dispatchTenantNotification(auth.user.tenantSchema, 'settings_changed', {
     detail: `更新配置项：${formatSystemSettingLabels(Object.keys(data))}`, operator: auth.user.name,
   });
-  return NextResponse.json({ settings: serializeSystemSettingsForClient(updated) });
+  return noStoreJson({ settings: serializeSystemSettingsForClient(updated) });
 }

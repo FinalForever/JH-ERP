@@ -22,9 +22,10 @@ type SheetKind = '' | 'category' | 'unit' | 'alert' | 'supplier' | 'multiSpecHel
  * 多规格商品的规格、条码与价格不在 App 内编辑（开关置灰，提示请在电脑端设置）。
  */
 export function ProductEditorPage() {
-  const { api, route, navigate, back, toast, user, settings, can } = useApp();
+  const { api, route, navigate, back, toast, settings, can } = useApp();
   const id = route.params.id || null;
-  const isAdmin = user?.role === 'ADMIN';
+  const canWritePurchasePrice = can('sensitive.purchasePrice');
+  const canWriteCostPrice = can('sensitive.costPrice');
   const [loaded, setLoaded] = useState(!id);
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
@@ -78,7 +79,7 @@ export function ProductEditorPage() {
     if (invalid) { toast(invalid); return; }
     setSaving(true);
     try {
-      const payload = buildProductPayload(form, { isAdmin, editing: Boolean(id), hasMultiSpec });
+      const payload = buildProductPayload(form, { canWritePurchasePrice, canWriteCostPrice, editing: Boolean(id), hasMultiSpec });
       if (id) {
         await api.patch(`/api/products/${id}`, payload);
         setDirty(false);
@@ -171,7 +172,7 @@ export function ProductEditorPage() {
         <>
           <div className="section-title">价格（¥）</div>
           <div className="form">
-            {isAdmin ? <Field label="进货价"><PriceInput value={form.purchasePrice} placeholder="0.00" onChange={(v) => set({ purchasePrice: v })} /></Field> : null}
+            {canWritePurchasePrice ? <Field label="进货价"><PriceInput value={form.purchasePrice} placeholder="0.00" onChange={(v) => set({ purchasePrice: v })} /></Field> : null}
             <Field label="零售价"><PriceInput value={form.retailPrice} placeholder="0.00" onChange={(v) => set({ retailPrice: v })} /></Field>
             <Field label="批发价"><PriceInput value={form.wholesalePrice} placeholder="0.00" onChange={(v) => set({ wholesalePrice: v })} /></Field>
           </div>
@@ -185,7 +186,7 @@ export function ProductEditorPage() {
         {!id && singleSpec ? (
           <>
             <Field label="初始库存"><PriceInput value={form.initialStock} placeholder="0" onChange={(v) => set({ initialStock: v })} /></Field>
-            {isAdmin ? <Field label="初始成本"><PriceInput value={form.initialCost} placeholder="0.00" onChange={(v) => set({ initialCost: v })} /></Field> : null}
+            {canWriteCostPrice ? <Field label="初始成本"><PriceInput value={form.initialCost} placeholder="0.00" onChange={(v) => set({ initialCost: v })} /></Field> : null}
           </>
         ) : stockQty !== null ? (
           <Field label="当前库存"><span className="value">{qty(stockQty)} {form.primaryUnit}</span></Field>
@@ -194,7 +195,7 @@ export function ProductEditorPage() {
           <span className="value">{form.stockAlertEnabled ? `低于 ${qty(form.minStock)} 提醒` : <span className="muted">去设置</span>}</span>
         </Field>
       </div>
-      {!id && isAdmin && singleSpec ? <p className="sub" style={{ margin: '6px 6px 0' }}>初始成本不填时按进货价计算</p> : null}
+      {!id && canWriteCostPrice && singleSpec ? <p className="sub" style={{ margin: '6px 6px 0' }}>初始成本不填时按进货价计算</p> : null}
 
       <div className="form">
         <div className="field stack">

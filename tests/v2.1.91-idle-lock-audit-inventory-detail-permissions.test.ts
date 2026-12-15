@@ -83,7 +83,8 @@ test('v2.1.91 销售单详情：「修改 / 作废 / 标记已开票」按 sales
   assert.match(code, /const canVoidOrder = hasUserPermission\(currentUser, 'sales\.void'\);/, '作废按 sales.void');
   assert.match(code, /\{!isVoided && canEditOrder && \(/, '修改按钮受限');
   assert.match(code, /\{!isVoided && canVoidOrder && \(/, '作废按钮受限');
-  assert.match(code, /\{!isVoided && canEditOrder && \(\s*\n\s*<button type="button" onClick=\{toggleInvoice\}/, '开票标记受限');
+  assert.match(code, /const canInvoiceOrder = hasUserPermission\(currentUser, 'sales\.invoice'\);/, '开票按 sales.invoice');
+  assert.match(code, /\{!isVoided && order\.orderType !== 'QUOTE' && canInvoiceOrder && \(/, '开票标记受限且排除报价单');
 
   const toggle = code.slice(code.indexOf('async function toggleInvoice()'), code.indexOf('async function handleVoid()'));
   assert.match(toggle, /const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);/, '开票容忍非 JSON');

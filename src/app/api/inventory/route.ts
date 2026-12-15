@@ -91,7 +91,7 @@ export async function GET(req: NextRequest) {
 }
 
 const stocktakeSchema = z.object({
-  remark: z.string().optional().nullable(),
+  remark: z.string().trim().max(500).optional().nullable(),
   items: z
     .array(
       z.object({
@@ -106,7 +106,7 @@ const stocktakeSchema = z.object({
           .min(0, '盘点库存不能为负数')
           .max(9_999_999_999.99, '盘点库存超出允许范围')
           .refine((value) => Number.isFinite(value) && hasAtMostDecimalPlaces(value, 2), '盘点库存最多支持两位小数'),
-        remark: z.string().optional().nullable(),
+        remark: z.string().trim().max(500).optional().nullable(),
       })
     )
     .min(1, '请至少盘点一个商品')
@@ -148,7 +148,7 @@ export async function POST(req: NextRequest) {
     // 两张并发盘点单若按各自明细顺序加锁（商品 A→B 与 B→A）会互相等待成死锁。
     // 与 sales/route.ts、purchases/route.ts 的加锁顺序保持一致。
     type LockedProduct = { id: string; name: string; stock_qty: number; cost_price: number; has_multi_spec: boolean; is_active: boolean };
-    type LockedVariant = { id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number };
+    type LockedVariant = { id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number; is_disabled: boolean };
     const lockedProducts = new Map<string, LockedProduct>();
     for (const productId of [...new Set(parsed.data.items.map((row) => row.productId))].sort()) {
       // v2.1.89：一并读回 is_active——软删除（已删除）的商品不能盘点，否则盘盈盘亏会记在一份
@@ -166,11 +166,13 @@ export async function POST(req: NextRequest) {
     const lockedVariants = new Map<string, LockedVariant>();
     for (const variantId of [...new Set(parsed.data.items.map((row) => row.variantId).filter((id): id is string => Boolean(id)))].sort()) {
       const variants = await tx.$queryRaw<LockedVariant[]>`
-        SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price
+        SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, is_disabled
         FROM product_variants WHERE id = ${variantId} FOR UPDATE
       `;
       const variant = decryptResultDeep(variants)[0];
       if (!variant) throw new Error(`商品规格不存在：${variantId}`);
+      // 已停用规格不能盘点（与主商品已删除同口径），否则盈亏记在选择器里看不到的规格上
+      if (variant.is_disabled) throw new Error(`商品规格“${variant.spec_name}”已停用，不能盘点；请先启用该规格后再盘点`);
       lockedVariants.set(variantId, variant);
     }
 

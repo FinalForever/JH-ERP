@@ -171,7 +171,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const can = useCallback((key: string) => {
     if (!user) return false;
     if (user.role === 'ADMIN') return true;
-    if (!user.permissions) return true;
+    // v2.1.91：默认拒绝。旧写法在 permissions 缺失时恒返回 true，一旦接口漏下发权限表，
+    // 移动端全部细粒度门控静默失效；现在 /api/auth/me 已补齐 permissions，缺失即视为无权。
+    if (!user.permissions) return false;
     return user.permissions[key] === true;
   }, [user]);
 

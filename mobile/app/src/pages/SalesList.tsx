@@ -116,7 +116,7 @@ export function SalesListPage() {
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      {can('sales.create') && <Fab label="开单" onClick={() => navigate('/sales/new', { type: tab })} />}
+      {can(tab === 'RETURN' ? 'sales.return.create' : tab === 'QUOTE' ? 'sales.quote.create' : 'sales.create') && <Fab label="开单" onClick={() => navigate('/sales/new', { type: tab })} />}
       {showFilter ? <SalesFilterSheet value={filters} onClose={() => setShowFilter(false)} onApply={(next) => { setFilters(next); setShowFilter(false); }} /> : null}
     </Page>
   );
@@ -129,7 +129,9 @@ function StatusTag({ row }: { row: SalesRow }) {
 }
 
 export function SalesFilterSheet({ value, onApply, onClose }: { value: SalesFilters; onApply: (filters: SalesFilters) => void; onClose: () => void }) {
-  const { api } = useApp();
+  const { api, can } = useApp();
+  // v2.1.91：无 customers.view 不渲染「客户」筛选项（PartyPicker 会拉客户列表）
+  const canViewCustomers = can('customers.view');
   const [draft, setDraft] = useState<SalesFilters>(value);
   const [facets, setFacets] = useState<{ salespeople: string[]; creators: string[] }>({ salespeople: [], creators: [] });
   const [pickCustomer, setPickCustomer] = useState(false);
@@ -151,7 +153,7 @@ export function SalesFilterSheet({ value, onApply, onClose }: { value: SalesFilt
     <Sheet title="筛选" onClose={onClose} full footer={(
       <>
         <button type="button" className="btn gray" onClick={() => setDraft(EMPTY_SALES_FILTERS)}>清空条件</button>
-        <button type="button" className="btn primary" onClick={() => onApply(draft)}>确定</button>
+        <button type="button" className="btn primary" onClick={() => onApply(canViewCustomers ? draft : { ...draft, customer: null })}>确定</button>
       </>
     )}>
       <div className="filter-label">单据日期</div>
@@ -166,11 +168,15 @@ export function SalesFilterSheet({ value, onApply, onClose }: { value: SalesFilt
         <input type="date" value={draft.endDate} onChange={(e) => set({ endDate: e.target.value })} aria-label="结束日期" />
       </div>
 
-      <div className="filter-label">客户</div>
-      <button type="button" className="input row between" onClick={() => setPickCustomer(true)}>
-        <span className={draft.customer ? '' : 'muted'}>{draft.customer?.name || '全部客户'}</span>
-        {draft.customer ? <span className="accent" onClick={(e) => { e.stopPropagation(); set({ customer: null }); }}>清除</span> : <Icon name="chevron" size={16} className="muted" />}
-      </button>
+      {canViewCustomers ? (
+        <>
+          <div className="filter-label">客户</div>
+          <button type="button" className="input row between" onClick={() => setPickCustomer(true)}>
+            <span className={draft.customer ? '' : 'muted'}>{draft.customer?.name || '全部客户'}</span>
+            {draft.customer ? <span className="accent" onClick={(e) => { e.stopPropagation(); set({ customer: null }); }}>清除</span> : <Icon name="chevron" size={16} className="muted" />}
+          </button>
+        </>
+      ) : null}
 
       <div className="filter-label">业务员</div>
       <div className="chips">
@@ -206,7 +212,7 @@ export function SalesFilterSheet({ value, onApply, onClose }: { value: SalesFilt
         <span className="filter-label" style={{ margin: 0 }}>隐藏作废单据</span>
         <Switch on={draft.hideVoided} onChange={(on) => set({ hideVoided: on })} label="隐藏作废单据" />
       </div>
-      {pickCustomer ? (
+      {canViewCustomers && pickCustomer ? (
         <PartyPicker kind="customer" selectedId={draft.customer?.id} onClose={() => setPickCustomer(false)}
           onPick={(party: PartyOption) => { set({ customer: { id: party.id, name: party.name } }); setPickCustomer(false); }} />
       ) : null}

@@ -12,7 +12,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { looksLikeBarcode, resolveBarcode, type ScanSource } from '../lib/scan.ts';
 import { addOrMergeLine, changeLineUnit, lineAmount, type LineMode, type LineProduct, type LineVariant, type OrderLine } from '../lib/order-lines.ts';
 import { useScanAdd } from './LineItems.tsx';
-import { ScanButton } from './ui.tsx';
+import { Amount, ScanButton } from './ui.tsx';
 import { Icon } from './Icon.tsx';
 import { money } from '../lib/format.ts';
 import type { PartyOption } from './pickers.tsx';
@@ -61,7 +61,7 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
   onPick: (party: PartyOption) => void;
   placeholder: string;
 }) {
-  const { api } = useApp();
+  const { api, can, hideAmounts } = useApp();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [items, setItems] = useState<PartyOption[]>([]);
@@ -100,13 +100,16 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
           {loading && items.length === 0 ? <div className="we-pop-hint">正在搜索…</div> : null}
           {!loading && items.length === 0 ? <div className="we-pop-hint">{kind === 'customer' ? '没有匹配客户' : '没有匹配供应商'}</div> : null}
           {items.map((item) => {
-            const debt = Number(kind === 'customer' ? item.debtBalance : item.payableBalance) || 0;
+            // v2.1.91：欠款按 sensitive.customerDebt / sensitive.supplierDebt，后端剔除时为 undefined；
+            // 无权限/undefined 不显示（不假 0），有权限时接入 hideAmounts 脱敏。
+            const debt = kind === 'customer' ? item.debtBalance : item.payableBalance;
+            const canSeeDebt = can(kind === 'customer' ? 'sensitive.customerDebt' : 'sensitive.supplierDebt');
             return (
               <button type="button" role="option" aria-selected={value?.id === item.id} key={item.id} className={`we-pop-item ${value?.id === item.id ? 'on' : ''}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { onPick(item); setOpen(false); setQ(''); }}>
                 <span className="ellipsis">{item.name}</span>
-                {debt > 0 ? <span className="we-debt">{kind === 'customer' ? '欠' : '应付'} ¥{money(debt)}</span> : null}
+                {canSeeDebt && debt !== undefined && Number(debt) > 0 ? <span className="we-debt">{kind === 'customer' ? '欠' : '应付'} <Amount value={debt} hide={hideAmounts} /></span> : null}
               </button>
             );
           })}
@@ -134,7 +137,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   /** 进货单网页卡片左侧显示行号 */
   showIndex?: boolean;
 }) {
-  const { api, settings, toast } = useApp();
+  const { api, settings, toast, can, hideAmounts } = useApp();
   const [visibleRows, setVisibleRows] = useState(1);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [queries, setQueries] = useState<Record<string, string>>({});
@@ -206,8 +209,20 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     }
   }
 
-  const priceOf = (product: LineProduct) => Number(source === 'purchase' ? product.purchasePrice ?? 0 : product.customerPrice?.lastSalePrice ?? product.wholesalePrice ?? product.retailPrice ?? 0);
-  const variantPrice = (variant: LineVariant) => Number(source === 'purchase' ? variant.purchasePrice ?? 0 : variant.wholesalePrice || variant.retailPrice || 0);
+  // v2.1.91：采购单价按 sensitive.purchasePrice，无权限/undefined 显示 ***（不假 ¥0.00）；
+  // 销售单价与采购单价都接入 hideAmounts 脱敏，不再明文 money()。
+  const canSeePurchasePrice = can('sensitive.purchasePrice');
+  const priceOf = (product: LineProduct): number | null | undefined => (source === 'purchase'
+    ? product.purchasePrice
+    : product.customerPrice?.lastSalePrice ?? product.wholesalePrice ?? product.retailPrice ?? 0);
+  const variantPrice = (variant: LineVariant): number | null | undefined => (source === 'purchase'
+    ? variant.purchasePrice
+    : variant.wholesalePrice || variant.retailPrice || 0);
+  const priceNode = (price: number | null | undefined) => (
+    source === 'purchase' && (!canSeePurchasePrice || price === undefined || price === null)
+      ? '***'
+      : <Amount value={price ?? 0} hide={hideAmounts} />
+  );
 
   function renderSuggestions(key: string) {
     if (activeKey !== key) return null;
@@ -229,7 +244,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
                     <button type="button" role="option" aria-selected={false} key={variant.id || variant.specName} className="we-suggest-item"
                       onMouseDown={(e) => e.preventDefault()} onClick={() => choose(key, product, variant)}>
                       <span><b>{variant.specName}</b><small>型号:{variant.skuCode || '-'} · 库存:{variant.stockQty ?? 0}{product.primaryUnit || ''}</small></span>
-                      <span className="we-price">¥{money(variantPrice(variant))}</span>
+                      <span className="we-price">{priceNode(variantPrice(variant))}</span>
                     </button>
                   ))}
                 </div>
@@ -247,7 +262,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
             <button type="button" role="option" aria-selected={false} key={product.id} className="we-suggest-item"
               onMouseDown={(e) => e.preventDefault()} onClick={() => choose(key, product, null)}>
               <span>{product.name} ({product.spec || product.primaryUnit || '件'})</span>
-              <span className="we-price">¥{money(priceOf(product))}</span>
+              <span className="we-price">{priceNode(priceOf(product))}</span>
             </button>
           );
         })}

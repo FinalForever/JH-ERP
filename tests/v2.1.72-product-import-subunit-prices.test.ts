@@ -45,16 +45,16 @@ test('未提供单位映射时按现有辅单位索引更新其它价格，并�
 test('单规格覆盖更新按辅单位名合并旧进货价；非管理员及管理员缺省值保留，显式 0 可写入', () => {
   assert.match(route, /const mergeSubUnitPurchasePrices = <T extends \{ unit\?: unknown; purchasePrice\?: unknown \}>/);
   assert.match(route, /oldList\.find\(\(item\) => String\(item\.unit \?\? ''\)\.trim\(\) === name\)/);
-  assert.match(route, /const explicitlyProvided = admin && providedUnits\.has\(name\)/);
+  assert.match(route, /const explicitlyProvided = canWritePurchasePrice && providedUnits\.has\(name\)/);
   assert.match(route, /const purchasePrice = explicitlyProvided\s*\? unit\.purchasePrice\s*:\s*old\?\.purchasePrice/);
-  assert.match(route, /mergeSubUnitPurchasePrices\(incomingSubUnits, oldProduct\?\.multiUnits, providedSubUnitPrices, isAdmin\)/);
+  assert.match(route, /mergeSubUnitPurchasePrices\(incomingSubUnits, oldProduct\?\.multiUnits, providedSubUnitPrices, canWritePurchasePrice\)/);
   assert.match(route, /if \(hasValue\(row, 'purchasePriceSub'\) && subUnit\) providedSubUnitPrices\.add\(subUnit\)/);
-  assert.match(route, /purchasePrice: isAdmin \? x\.purchasePriceSub : undefined/);
+  assert.match(route, /purchasePrice: canWritePurchasePrice \? x\.purchasePriceSub : undefined/);
 });
 
 test('多规格覆盖更新将旧 subPrices 进货价合并，辅单位价列为空时也保留旧 JSON 价格', () => {
-  assert.match(route, /mergeSubUnitPurchasePrices\(incomingSubPrices, old\.subPrices, providedSubUnitPrices, isAdmin\)/);
-  assert.match(route, /subUnitMappingProvided\s*\?\s*mergeSubUnitPurchasePrices\([\s\S]*?:\s*mergeSubUnitPricesByIndex\(old\.subPrices, row, providedSubUnitPriceFields, isAdmin\)/);
+  assert.match(route, /mergeSubUnitPurchasePrices\(incomingSubPrices, old\.subPrices, providedSubUnitPrices, canWritePurchasePrice\)/);
+  assert.match(route, /subUnitMappingProvided\s*\?\s*mergeSubUnitPurchasePrices\([\s\S]*?:\s*mergeSubUnitPricesByIndex\(old\.subPrices, row, providedSubUnitPriceFields, canWritePurchasePrice\)/);
   assert.match(route, /const shouldUpdateSubPrices = subUnitMappingProvided \|\| \(providedSubUnitPriceFields\.size > 0 && Array\.isArray\(old\.subPrices\) && old\.subPrices\.length > 0\)/);
   assert.match(route, /providedSubUnitPriceFields\.has\('purchasePriceSub'\) && row\.subUnit/);
   assert.match(route, /providedSubUnitPriceFields\.has\('purchasePriceSub2'\) && row\.subUnit2/);
@@ -63,8 +63,8 @@ test('多规格覆盖更新将旧 subPrices 进货价合并，辅单位价列为
 });
 
 test('新建非管理员商品不写辅单位进货价，宽价和零售价构造逻辑保持原状', () => {
-  assert.match(route, /purchasePrice: isAdmin \? x\.purchasePriceSub : undefined/);
+  assert.match(route, /purchasePrice: canWritePurchasePrice \? x\.purchasePriceSub : undefined/);
   assert.match(route, /wholesalePrice: x\.wholesalePriceSub \|\| undefined/);
   assert.match(route, /retailPrice: x\.retailPriceSub \|\| undefined/);
-  assert.match(route, /purchasePrice: isAdmin \? x\.purchasePriceSub2 : undefined/);
+  assert.match(route, /purchasePrice: canWritePurchasePrice \? x\.purchasePriceSub2 : undefined/);
 });

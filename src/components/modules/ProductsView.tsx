@@ -27,6 +27,7 @@ import { SortableColumnHeader } from '@/components/SortableColumnHeader';
 import { SortDirection } from '@/lib/list-sorting';
 import { buildProductSearchParams, createEmptyProductSearchFilters, ProductSearchFilters } from '@/lib/product-search';
 import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
+import { hasUserPermission } from '@/lib/ui-permissions';
 
 interface ProductsViewProps {
   currentUser: CurrentUser;
@@ -77,7 +78,11 @@ function buildDefaultProductColumns(role: Role, canSeePurchasePrice = role === '
 
 export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEditProduct, refreshKey = 0 }: ProductsViewProps) {
   const role = currentUser.role;
-  const canExportProducts = currentUser.role === 'ADMIN' || currentUser.permissions?.['products.export'] === true;
+  const canExportProducts = hasUserPermission(currentUser, 'products.export');
+  const canCreateProduct = hasUserPermission(currentUser, 'products.create');
+  const canImportProducts = hasUserPermission(currentUser, 'products.import');
+  const canEditProduct = hasUserPermission(currentUser, 'products.edit');
+  const canDeleteProduct = hasUserPermission(currentUser, 'products.delete');
   // 与后端 `GET /api/products` 同一判定：管理员天然可见，其余看 `sensitive.purchasePrice`
   const canSeePurchasePrice = currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.purchasePrice'] === true;
   const [items, setItems] = useState<ProductItem[]>([]);
@@ -119,6 +124,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<{ created: number; createdMultiProducts?: number; createdVariants?: number; updated: number; skipped: number; warnings: string[] } | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   function updateSearchDraft<K extends keyof ProductSearchFilters>(key: K, value: ProductSearchFilters[K]) {
     setSearchDraft((previous) => ({ ...previous, [key]: value }));
@@ -188,27 +194,37 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
       fd.append('file', importFile);
       fd.append('mode', importMode);
       const res = await fetch('/api/products/import', { method: 'POST', body: fd });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        appAlert(d.error || '导入失败');
+        appAlert(d.error || `导入失败（HTTP ${res.status}）`);
         return;
       }
       setImportResult(d);
       setImportFile(null);
       loadProducts();
+    } catch {
+      appAlert('导入失败，请检查服务器连接');
     } finally {
       setImporting(false);
     }
   }
 
   async function handleDeleteProduct(p: ProductItem) {
-    if (!(await appConfirm(`确定要删除商品「${p.name}」吗？删除后历史销售单仍会保留记录，不会影响旧账目。`))) return;
-    const res = await fetch(`/api/products/${p.id}`, { method: 'DELETE' });
-    if (res.ok) {
-      loadProducts();
-    } else {
-      const d = await res.json().catch(() => ({}));
-      appAlert(d.error || '删除商品失败');
+    if (deletingId) return;
+    setDeletingId(p.id);
+    try {
+      if (!(await appConfirm(`确定要删除商品「${p.name}」吗？删除后历史销售单仍会保留记录，不会影响旧账目。`))) return;
+      const res = await fetch(`/api/products/${p.id}`, { method: 'DELETE' });
+      if (res.ok) {
+        loadProducts();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        appAlert(d.error || '删除商品失败');
+      }
+    } catch {
+      appAlert('删除商品失败，请检查服务器连接');
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -216,14 +232,14 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
     <div className="flex flex-col h-full bg-white">
       <div className="p-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <button
+          {canCreateProduct && <button
             type="button"
             onClick={onCreateProduct}
             className="flex items-center justify-center gap-1 min-h-11 px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium sm:min-h-0"
           >
             <Plus className="w-3.5 h-3.5" /> 新增商品
-          </button>
-          <button
+          </button>}
+          {canImportProducts && <button
             type="button"
             onClick={() => {
               setImportResult(null);
@@ -233,7 +249,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             className="flex items-center justify-center gap-1 min-h-11 px-3 py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium sm:min-h-0"
           >
             <Upload className="w-3.5 h-3.5" /> 导入商品 (.xlsx)
-          </button>
+          </button>}
           {canExportProducts && <a
             href={`/api/export/excel?type=products&${buildProductSearchParams(appliedSearch).toString()}${checkedIds.length > 0 ? `&ids=${encodeURIComponent(checkedIds.join(','))}` : ''}`}
             className="flex items-center justify-center gap-1 min-h-11 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600 sm:min-h-0"
@@ -560,20 +576,21 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
                     >
                       <Eye className="w-3.5 h-3.5" /> 查看
                     </button>
-                    <button
+                    {canEditProduct && <button
                       type="button"
                       onClick={() => onEditProduct(p)}
                       className="text-brand-600 hover:underline inline-flex items-center gap-0.5"
                     >
                       <Edit2 className="w-3.5 h-3.5" /> 编辑
-                    </button>
-                    <button
+                    </button>}
+                    {canDeleteProduct && <button
                       type="button"
+                      disabled={deletingId === p.id}
                       onClick={() => handleDeleteProduct(p)}
-                      className="text-red-500 hover:underline inline-flex items-center gap-0.5"
+                      className="text-red-500 hover:underline inline-flex items-center gap-0.5 disabled:opacity-50"
                     >
                       <Trash2 className="w-3.5 h-3.5" /> 删除
-                    </button>
+                    </button>}
                     </span>
                   </td>
                 </tr>
@@ -617,8 +634,8 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             </div>
             <div className="flex gap-2 border-t border-slate-100 pt-2">
               <button type="button" onClick={() => onViewProduct(p)} aria-label={`查看商品 ${p.name}`} className="flex-1 min-h-11 rounded-sm border border-slate-300 text-slate-700 inline-flex items-center justify-center gap-1"><Eye className="w-4 h-4" />查看</button>
-              <button type="button" onClick={() => onEditProduct(p)} className="flex-1 min-h-11 rounded-sm border border-brand-200 text-brand-700 inline-flex items-center justify-center gap-1"><Edit2 className="w-4 h-4" />编辑</button>
-              <button type="button" onClick={() => handleDeleteProduct(p)} className="flex-1 min-h-11 rounded-sm border border-red-200 text-red-600 inline-flex items-center justify-center gap-1"><Trash2 className="w-4 h-4" />删除</button>
+              {canEditProduct && <button type="button" onClick={() => onEditProduct(p)} className="flex-1 min-h-11 rounded-sm border border-brand-200 text-brand-700 inline-flex items-center justify-center gap-1"><Edit2 className="w-4 h-4" />编辑</button>}
+              {canDeleteProduct && <button type="button" disabled={deletingId === p.id} onClick={() => handleDeleteProduct(p)} className="flex-1 min-h-11 rounded-sm border border-red-200 text-red-600 inline-flex items-center justify-center gap-1 disabled:opacity-50"><Trash2 className="w-4 h-4" />删除</button>}
             </div>
           </article>
         ))}

@@ -173,9 +173,9 @@ export default function LoginPage() {
           ...(requireTotp ? { totpCode: totpCode.trim() } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error || '登录失败');
+        setError(data.error || '登录失败（HTTP ' + res.status + '）');
         if (data.requireTotp) setRequireTotp(true);
         if (
           res.status === 409
@@ -275,9 +275,9 @@ export default function LoginPage() {
           totpCode: saSetupForm.enableTotp ? saSetupForm.totpCode.trim() : undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error || '初始化超级管理员失败');
+        setError(data.error || '初始化超级管理员失败（HTTP ' + res.status + '）');
         return;
       }
       navigateWithFullReload('/');
@@ -304,9 +304,9 @@ export default function LoginPage() {
           ...(saRequireTotp ? { totpCode: saTotpCode.trim() } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error || '超级管理员登录失败');
+        setError(data.error || '超级管理员登录失败（HTTP ' + res.status + '）');
         if (data.requireTotp) setSaRequireTotp(true);
         return;
       }
@@ -341,9 +341,9 @@ export default function LoginPage() {
           inviteCode: regForm.inviteCode.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error || '注册失败');
+        setError(data.error || '注册失败（HTTP ' + res.status + '）');
         return;
       }
       setAccount(data.accountCode || regForm.accountCode.trim());
@@ -420,7 +420,7 @@ export default function LoginPage() {
                         <div className="min-w-0 text-[11px] leading-4 text-slate-700">
                           <div className="truncate font-semibold">{session.deviceName}</div>
                           <div className="truncate">{session.username} · {session.userName || '未设置姓名'}</div>
-                          <div className="truncate text-slate-500">IP {session.ipAddress} · 最近活动 {new Date(session.lastSeenAt).toLocaleString('zh-CN')}</div>
+                          <div className="truncate text-slate-500">IP {session.ipAddress} · 最近活动 {new Date(session.lastSeenAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</div>
                           {recoveryConfirmId === session.id && (
                             <div className="mt-2 rounded bg-red-50 p-2 text-red-800">
                               <div>确认撤销这台设备？对方将需要重新登录。</div>

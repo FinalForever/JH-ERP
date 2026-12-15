@@ -20,7 +20,9 @@ import {
 } from '../../../../src/lib/print-template.ts';
 import { fmtMoney, toChineseMoney, type SalesOrderRow } from '../../../../src/lib/types.ts';
 import { isImageReady } from './image-ready.ts';
+import { shanghaiDate } from './format.ts';
 import { resolvePrintDebt } from '../../../../src/lib/print-debt.ts';
+import { resolveLineTaxCode } from '../../../../src/lib/line-tax-code.ts';
 import { printPdfBlob, sharePdfBlob, shareImageDataUrl, shareFileBlob, describeMobileResult } from './bridge.ts';
 
 export type DocKind = 'SALES_ORDER' | 'QUOTE' | 'PURCHASE_ORDER';
@@ -71,10 +73,27 @@ export async function loadTemplates(api: ApiClient, kind: DocKind): Promise<Prin
 
 interface ShopInfo { shopName?: string; shopAddress?: string; shopPhone?: string; shopLogoUrl?: string | null; shopStampUrl?: string | null }
 
+/** 金额是否真实下发：undefined/null/''/NaN 都算「被剥离或缺失」，与真 0 严格区分。 */
+function isKnownAmount(value: unknown): boolean {
+  if (value === undefined || value === null || value === '') return false;
+  return Number.isFinite(Number(value));
+}
+
 /** 与 PrintOrderModal.renderContext 相同的变量映射。 */
 export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | null, customerDebt?: number): PrintRenderContext {
   // v2.1.91：此前欠款/累计欠款/抹零/结算账户与电脑端同一口径（退货单、草稿/报价单、预收款负数都算对）
   const debt = resolvePrintDebt(order, customerDebt);
+  // v2.1.91：无 sensitive.unpaidAmount / sensitive.customerDebt 时后端整段剔除
+  // unpaidAmount 与 customer.debtBalance（undefined，进货单映射后为 NaN），
+  // 打印不能归零印假「0.00」欠款——未知一律输出「—」，真 0 照常印 0.00。
+  const unpaidKnown = isKnownAmount(order.unpaidAmount);
+  const orderCustomer = (order as SalesOrderRow & { customer?: { debtBalance?: unknown } | null }).customer;
+  const customerDebtKnown = isKnownAmount(customerDebt) || isKnownAmount(orderCustomer?.debtBalance);
+  // 销售单恒带 customer 对象：对象在而 debtBalance 缺失＝被权限剥离，累计欠款不可反推；
+  // 无 customer 对象（进货单映射）才沿用 resolvePrintDebt 按本单欠款反推的回退口径。
+  const customerDebtStripped = !customerDebtKnown && orderCustomer != null;
+  const previousDebtText = unpaidKnown && !customerDebtStripped ? fmtMoney(debt.prevDebt) : '—';
+  const totalDebtText = customerDebtKnown || (unpaidKnown && !customerDebtStripped) ? fmtMoney(debt.totalDebt) : '—';
   const discountAmt = Math.max(0, order.goodsAmount - order.discountedAmount);
   return {
     shopLogoUrl: settings?.shopLogoUrl || null,
@@ -92,7 +111,7 @@ export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | nu
       receiver_name: order.receiverName || '',
       customer_remark: '',
       order_no: order.orderNo,
-      order_date: String(order.orderDate).slice(0, 10),
+      order_date: shanghaiDate(order.orderDate),
       salesperson_name: order.salespersonName || '',
       creator_name: order.creatorName || '',
       discount_percent: `${order.discountPercent}%`,
@@ -103,9 +122,9 @@ export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | nu
       receivable_amount: fmtMoney(order.receivableAmount),
       account_name: debt.accountName,
       received_amount: fmtMoney(order.receivedAmount),
-      unpaid_amount: fmtMoney(order.unpaidAmount),
-      previous_debt: fmtMoney(debt.prevDebt),
-      total_debt: fmtMoney(debt.totalDebt),
+      unpaid_amount: unpaidKnown ? fmtMoney(order.unpaidAmount) : '—',
+      previous_debt: previousDebtText,
+      total_debt: totalDebtText,
       amount_upper: toChineseMoney(order.receivableAmount),
       order_remark: order.remark || '',
     },
@@ -120,8 +139,10 @@ export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | nu
       supplierName: it.product?.supplierName || '',
       weight: it.product?.weight || '',
       origin: it.product?.origin || '',
-      taxCode: it.product?.taxCode || '',
-      imageUrl: it.product?.images?.[0] || '',
+      // v2.1.91：多规格单据的税收编码与图片优先取该规格的（与电脑端 PrintOrderModal 同口径；
+      // 规格在 product.variants 里按 variantId 匹配，图片字段名为 image），无值回退主商品。
+      taxCode: resolveLineTaxCode(it) || it.product?.taxCode || '',
+      imageUrl: (it.variantId ? it.product?.variants?.find((v) => v.id === it.variantId)?.image : null) || it.product?.images?.[0] || '',
       customAttrs: it.product?.customAttrs || {},
       unit: it.unit,
       qty: Number(it.qty),
@@ -145,7 +166,8 @@ export function purchaseToPrintable(po: any): SalesOrderRow {
     receiverName: null, receiverPhone: null, remark: po.remark, attachments: [],
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     items: (po.items || []).map((it: any) => ({
-      id: it.id, lineNo: it.lineNo, productId: it.productId, productName: it.productName, spec: it.spec, skuCode: it.skuCode,
+      // v2.1.91：带上 variantId，多规格进货行打印才能取该规格的税收编码/图片
+      id: it.id, lineNo: it.lineNo, productId: it.productId, variantId: it.variantId ?? null, productName: it.productName, spec: it.spec, skuCode: it.skuCode,
       barcode: it.barcode || it.product?.barcode || null, unit: it.unit, unitRate: Number(it.unitRate || 1), qty: Number(it.qty), unitPrice: Number(it.unitPrice),
       discountPercent: 100, amount: Number(it.amount), remark: it.remark, product: it.product || null,
     })),

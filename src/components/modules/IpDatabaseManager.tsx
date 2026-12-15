@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { appConfirm } from '@/lib/app-dialog';
+import { formatBusinessDate } from '@/lib/business-date';
 
 export type IpDbKind = 'geocn' | 'geolite2-city' | 'ip2region-v4' | 'ip2region-v6';
 export type IpSourceId = 'geocn' | 'geolite2' | 'ip2region';
@@ -44,7 +45,8 @@ const SOURCE_KINDS: Record<IpSourceId, IpDbKind[]> = { geocn: ['geocn'], geolite
 const DEFAULT_MAX = 200 * 1024 * 1024;
 
 const fmtSize = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`);
-const fmtDate = (iso: string | null) => (iso ? iso.slice(0, 10) : '—');
+// v2.1.91：构建日期按 Asia/Shanghai 展示（旧代码 iso.slice(0, 10) 取 UTC 日期，凌晨构建会差一天）；无效日期兜底 —
+const fmtDate = (iso: string | null) => (iso ? formatBusinessDate(iso) || '—' : '—');
 
 /** 纯逻辑：↑↓ 调整查询顺序 */
 export function moveIpSource(order: IpSourceId[], index: number, dir: -1 | 1): IpSourceId[] {

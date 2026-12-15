@@ -1,6 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { z } from 'zod';
-import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/lib/password-policy';
+import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prisma';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -15,7 +16,7 @@ import { readJsonBody } from '@/lib/request-json';
  */
 export async function GET() {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   const platformSetting = await ensurePlatformBootstrap();
   const tenants = await publicPrisma.tenant.findMany({
@@ -35,7 +36,7 @@ export async function GET() {
     })
   );
 
-  return NextResponse.json({
+  return noStoreJson({
     platformSetting: {
       allowPublicRegistration: platformSetting.allowPublicRegistration,
       requireInviteCode: platformSetting.requireInviteCode,
@@ -50,19 +51,19 @@ const createTenantSchema = z.object({
   shopName: z.string().trim().min(1, '请输入企业或店铺名称').max(60),
   adminUsername: z.string().trim().min(2, '管理员用户名至少 2 个字符').max(32).default('admin'),
   adminName: z.string().trim().min(1, '请输入管理员姓名').max(32).default('管理员'),
-  adminPassword: z.string().min(8, '初始密码至少 8 位').max(64).refine(isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR),
+  adminPassword: z.string().refine(isValidAccountPassword, USER_PASSWORD_POLICY_ERROR),
 });
 
 export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   const parsed = createTenantSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
 
   try {
@@ -76,10 +77,10 @@ export async function POST(req: NextRequest) {
       ipAddress: getClientIp(req),
       summary: `超级管理员开通新主账号 ${tenant.accountCode}（${tenant.shopName}），独立数据库空间: ${tenant.schemaName}`,
     });
-    return NextResponse.json({ tenant }, { status: 201 });
+    return noStoreJson({ tenant }, { status: 201 });
   } catch (err) {
     const status = publicTenantHttpStatus(err);
-    return NextResponse.json(
+    return noStoreJson(
       { error: publicTenantErrorMessage(err, '创建主账号失败') },
       { status, ...(status === 503 ? { headers: { 'Retry-After': '5' } } : {}) }
     );
@@ -88,11 +89,11 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   await ensurePlatformBootstrap();
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
 
   // 1. 更新平台注册开关与邀请码
@@ -120,13 +121,13 @@ export async function PATCH(req: NextRequest) {
       summary: `超级管理员更新自主注册开关：${allowPublicRegistration ? '已开启' : '已关闭'}${requireInviteCode ? '（须使用邀请码）' : '（无需邀请码）'}`,
     });
 
-    return NextResponse.json({ platformSetting: updated });
+    return noStoreJson({ platformSetting: updated });
   }
 
   // v1.52：修改账套备注（仅超管可见）
   if (body.action === 'remark') {
     const target = await publicPrisma.tenant.findUnique({ where: { id: String(body.id || '') } });
-    if (!target) return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+    if (!target) return noStoreJson({ error: '主账号不存在' }, { status: 404 });
     const remark = String(body.remark ?? '').trim().slice(0, 200);
     const updated = await publicPrisma.tenant.update({ where: { id: target.id }, data: { remark } });
     enterTenantSchema('public');
@@ -138,17 +139,17 @@ export async function PATCH(req: NextRequest) {
       ipAddress: getClientIp(req),
       summary: `超级管理员修改主账号 ${target.accountCode} 的备注：${remark || '（清空）'}`,
     });
-    return NextResponse.json({ tenant: updated });
+    return noStoreJson({ tenant: updated });
   }
 
   // 2. 停用 / 启用指定主账号
   if (body.id && typeof body.isActive === 'boolean') {
     const target = await publicPrisma.tenant.findUnique({ where: { id: String(body.id) } });
     if (!target) {
-      return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+      return noStoreJson({ error: '主账号不存在' }, { status: 404 });
     }
     if (target.isOwner && !body.isActive) {
-      return NextResponse.json({ error: '不能停用平台初始主账套' }, { status: 400 });
+      return noStoreJson({ error: '不能停用平台初始主账套' }, { status: 400 });
     }
     const updated = await publicPrisma.tenant.update({
       where: { id: target.id },
@@ -165,33 +166,33 @@ export async function PATCH(req: NextRequest) {
       summary: `超级管理员${body.isActive ? '启用' : '停用'}主账号 ${updated.accountCode}`,
     });
 
-    return NextResponse.json({ tenant: updated });
+    return noStoreJson({ tenant: updated });
   }
 
-  return NextResponse.json({ error: '无效的操作请求' }, { status: 400 });
+  return noStoreJson({ error: '无效的操作请求' }, { status: 400 });
 }
 
 export async function DELETE(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   const id = String(body.id || req.nextUrl.searchParams.get('id') || '').trim();
   if (!id) {
-    return NextResponse.json({ error: '缺少主账号 ID' }, { status: 400 });
+    return noStoreJson({ error: '缺少主账号 ID' }, { status: 400 });
   }
 
   const target = await publicPrisma.tenant.findUnique({ where: { id } });
   if (!target) {
-    return NextResponse.json({ error: '主账号不存在' }, { status: 404 });
+    return noStoreJson({ error: '主账号不存在' }, { status: 404 });
   }
   if (target.isOwner || target.schemaName === 'public') {
-    return NextResponse.json({ error: '禁止删除平台初始主账套（public）' }, { status: 400 });
+    return noStoreJson({ error: '禁止删除平台初始主账套（public）' }, { status: 400 });
   }
   if (String(body.confirmAccountCode || '').trim() !== target.accountCode) {
-    return NextResponse.json({ error: '请输入要删除的主账号标识以确认' }, { status: 400 });
+    return noStoreJson({ error: '请输入要删除的主账号标识以确认' }, { status: 400 });
   }
 
   // v1.52：删除账套必须验证超级管理员密码，已开启 2FA 时还要动态口令
@@ -203,7 +204,7 @@ export async function DELETE(req: NextRequest) {
     totpCode: body.totpCode,
     actionLabel: '删除账套',
   });
-  if (reauthError) return reauthError;
+  if (reauthError) return withNoStore(reauthError);
 
   // 默认在删除前保留一份最终备份（超级管理员可在「账套备份」里恢复到新账套或删除）
   const keepFinalBackup = body.keepFinalBackup !== false;
@@ -217,7 +218,7 @@ export async function DELETE(req: NextRequest) {
       finalBackupId = b.id;
     } catch (err) {
       console.error('[ERP][TENANT-BACKUP] 删除前最终备份失败：', err instanceof Error ? err.message : err);
-      return NextResponse.json({ error: '删除前的最终备份失败，已取消删除。可取消勾选「保留最终备份」后再删除。' }, { status: 500 });
+      return noStoreJson({ error: '删除前的最终备份失败，已取消删除。可取消勾选「保留最终备份」后再删除。' }, { status: 500 });
     }
   }
 
@@ -235,5 +236,5 @@ export async function DELETE(req: NextRequest) {
     summary: `超级管理员（已验证密码${body.totpCode ? '与 2FA' : ''}）删除主账号 ${target.accountCode} 并归档其独立数据库空间 ${target.schemaName}（数据保留，物理删除需维护人员处理）${finalBackupId ? '，已保留最终备份' : '，未保留备份'}`,
   });
 
-  return NextResponse.json({ ok: true, finalBackupId });
+  return noStoreJson({ ok: true, finalBackupId });
 }

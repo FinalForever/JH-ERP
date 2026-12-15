@@ -7,18 +7,18 @@ import { shopSettingsPatch, type ShopForm } from '../lib/shop-settings.ts';
 
 /**
  * 店铺信息（设置 → 店铺信息）：店铺名称、联系电话、店铺地址、店铺 Logo（与电脑版一致，不提供印章）。
- * 与电脑版「设置 → 基础设置 · 店铺信息」相同，调用 PATCH /api/settings（服务器 requireAdmin：仅管理员 / 老板）。
- * /api/auth/me 不返回细粒度权限：入口只对 ADMIN 显示；其他情况服务器返回 403 时提示「权限不足」。
+ * 与电脑版「设置 → 基础设置 · 店铺信息」相同，调用 PATCH /api/settings。
+ * 入口与本页门禁按细粒度权限 settings.edit（管理员 can() 恒为 true）；服务器返回 403 时提示「权限不足」。
  */
 export function ShopEditPage() {
-  const { api, settings, user, setSession, toast, back } = useApp();
+  const { api, settings, user, setSession, toast, back, can } = useApp();
   const initial = useMemo<ShopForm>(() => ({
     shopName: settings?.shopName || '', shopPhone: settings?.shopPhone || '', shopAddress: settings?.shopAddress || '',
     shopLogoUrl: settings?.shopLogoUrl || null,
   }), [settings]);
   const [form, setForm] = useState<ShopForm>(initial);
   const [saving, setSaving] = useState(false);
-  const [denied, setDenied] = useState(user?.role !== 'ADMIN');
+  const [denied, setDenied] = useState(!can('settings.edit'));
   const [leave, setLeave] = useState(false);
   const patch = shopSettingsPatch(initial, form);
   const dirty = Object.keys(patch).length > 0;
@@ -35,7 +35,7 @@ export function ShopEditPage() {
       toast('店铺信息已保存');
       back('/settings');
     } catch (err) {
-      if (err instanceof ApiError && err.status === 403) { setDenied(true); toast('权限不足：仅管理员（老板）可修改店铺信息'); }
+      if (err instanceof ApiError && err.status === 403) { setDenied(true); toast('权限不足：仅有修改设置权限的人员可修改店铺信息'); }
       else toast(describeError(err, '保存失败'));
     } finally {
       setSaving(false);
@@ -45,7 +45,7 @@ export function ShopEditPage() {
   return (
     <Page title="店铺信息" plain backFallback="/settings" onBack={() => (dirty && !denied ? setLeave(true) : back('/settings'))}
       right={!denied ? <button type="button" className="header-text-btn" disabled={saving} onClick={save}>{saving ? '保存中' : '保存'}</button> : undefined}>
-      {denied ? <div className="error-box">权限不足：店铺信息仅管理员（老板）可修改，请联系管理员。</div> : null}
+      {denied ? <div className="error-box">权限不足：店铺信息仅有修改设置权限的人员可修改，请联系管理员。</div> : null}
       <div className="form">
         <Field label="店铺名称" required><input value={form.shopName} maxLength={60} disabled={denied} placeholder="打印单据抬头" onChange={(e) => set({ shopName: e.target.value })} /></Field>
         <Field label="联系电话"><input value={form.shopPhone} maxLength={40} disabled={denied} inputMode="tel" placeholder="请输入" onChange={(e) => set({ shopPhone: e.target.value })} /></Field>

@@ -7,45 +7,49 @@ export const FUNCTION_GROUPS = [
   {
     title: '销售',
     items: [
-      { label: '销售', icon: 'receipt', path: '/sales', color: '#3f8cff' },
-      { label: '商品', icon: 'box', path: '/products', color: '#00b4c8' },
-      { label: '客户', icon: 'users', path: '/customers', color: '#f59e0b' },
-      { label: '报价', icon: 'doc', path: '/sales?tab=QUOTE', color: '#8b5cf6' },
-      { label: '商品查价', icon: 'tag', path: '/quick-price', color: '#14b8a6' },
+      { label: '销售', icon: 'receipt', path: '/sales', color: '#3f8cff', permission: 'sales.view' },
+      { label: '商品', icon: 'box', path: '/products', color: '#00b4c8', permission: 'products.view' },
+      { label: '客户', icon: 'users', path: '/customers', color: '#f59e0b', permission: 'customers.view' },
+      { label: '报价', icon: 'doc', path: '/sales?tab=QUOTE', color: '#8b5cf6', permission: 'sales.view' },
+      { label: '商品查价', icon: 'tag', path: '/quick-price', color: '#14b8a6', permission: 'sales.quickPrice.view' },
     ],
   },
   {
     title: '进货',
     items: [
-      { label: '进货', icon: 'truck', path: '/purchases', color: '#6366f1' },
-      { label: '供应商', icon: 'shop', path: '/suppliers', color: '#0ea5e9' },
+      { label: '进货', icon: 'truck', path: '/purchases', color: '#6366f1', permission: 'purchases.view' },
+      { label: '供应商', icon: 'shop', path: '/suppliers', color: '#0ea5e9', permission: 'suppliers.view' },
     ],
   },
   {
     title: '库存',
     items: [
-      { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9' },
-      { label: '盘点', icon: 'layers', path: '/stocktake', color: '#10b981' },
-      { label: '库存预警', icon: 'alert', path: '/stock-alerts', color: '#ef4444' },
+      { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'inventory.view' },
+      { label: '盘点', icon: 'layers', path: '/stocktake', color: '#10b981', permission: 'inventory.stocktake' },
+      { label: '库存预警', icon: 'alert', path: '/stock-alerts', color: '#ef4444', permission: 'inventory.view' },
     ],
   },
   {
     title: '资金',
     items: [
-      { label: '收付款', icon: 'wallet', path: '/finance/orders', color: '#10b981' },
-      { label: '日常收支', icon: 'money', path: '/finance/daily', color: '#f97316' },
-      { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57' },
-      { label: '资金流水', icon: 'swap', path: '/finance/flows', color: '#3b82f6' },
-      { label: '账户', icon: 'bank', path: '/finance/accounts', color: '#64748b' },
+      { label: '收付款', icon: 'wallet', path: '/finance/orders', color: '#10b981', permission: 'finance.view' },
+      { label: '日常收支', icon: 'money', path: '/finance/daily', color: '#f97316', permission: 'finance.view' },
+      { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view' },
+      { label: '资金流水', icon: 'swap', path: '/finance/flows', color: '#3b82f6', permission: 'finance.view' },
+      { label: '账户', icon: 'bank', path: '/finance/accounts', color: '#64748b', permission: 'finance.view' },
     ],
   },
 ] as const;
 
 export function FunctionsPage() {
-  const { navigate } = useApp();
+  const { navigate, can } = useApp();
+  const groups = FUNCTION_GROUPS
+    .map((group) => ({ ...group, items: group.items.filter((item) => can(item.permission)) }))
+    .filter((group) => group.items.length > 0);
   return (
     <Page title="功能列表" backFallback="/">
-      {FUNCTION_GROUPS.map((group) => (
+      {groups.length === 0 ? <div className="empty">暂无可用功能</div> : null}
+      {groups.map((group) => (
         <section key={group.title} className="card">
           <div className="card-title">{group.title}</div>
           <div className="grid">

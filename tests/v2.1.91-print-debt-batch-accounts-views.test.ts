@@ -98,8 +98,8 @@ test('v2.1.91 打印欠款：电脑端与移动端都走同一份 resolvePrintDe
   assert.match(modal, /const debt = resolvePrintDebt\(order, customerDebt\);/, '电脑端打印走统一口径');
   assert.match(modal, /rounding_amount: fmtMoney\(debt\.roundingAmount\)/);
   assert.match(modal, /account_name: debt\.accountName/);
-  assert.match(modal, /previous_debt: fmtMoney\(debt\.prevDebt\)/);
-  assert.match(modal, /total_debt: fmtMoney\(debt\.totalDebt\)/);
+  assert.match(modal, /previous_debt: prevDebtKnown \? fmtMoney\(debt\.prevDebt\) : '—'/, '欠款字段被脱敏剥离时印 — 不印假 0.00');
+  assert.match(modal, /total_debt: totalDebtKnown \? fmtMoney\(debt\.totalDebt\) : '—'/);
   assert.doesNotMatch(modal, /Math\.max\(0, \(customerDebt/, '不再把负数累计欠款抹平');
 
   const mobile = codeOnly(read('mobile/app/src/lib/documents.ts'));

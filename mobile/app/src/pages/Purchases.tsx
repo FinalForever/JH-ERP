@@ -13,8 +13,9 @@ import { useOrderEntryStyle, writeOrderEntryStyle } from '../lib/app-prefs.ts';
 import { WebHeadRow, WebLineRows, WebNumberInput, WebPartyCombo } from '../components/WebEntry.tsx';
 
 interface PurchaseRow {
-  id: string; orderNo: string; status: string; orderDate: string; supplierId: string; supplierName: string; payableAmount: number; paidAmount: number;
-  unpaidAmount: number; paymentStatus: string; totalQty: number; creatorName?: string; remark?: string | null; accountId?: string | null;
+  id: string; orderNo: string; status: string; orderDate: string; supplierId: string; supplierName: string;
+  // v2.1.91：unpaidAmount 无 sensitive.unpaidAmount 时后端整段剔除（undefined），不能当 0 渲染
+  payableAmount?: number; paidAmount?: number; unpaidAmount?: number; paymentStatus: string; totalQty: number; creatorName?: string; remark?: string | null; accountId?: string | null;
   account?: { id: string; name: string } | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   items: any[];
@@ -30,7 +31,10 @@ export function PurchasesPage() {
     const data = await api.get<{ items: PurchaseRow[]; total: number; totalPages: number; summary: { payableAmount: number } }>('/api/purchases', { q, page, pageSize: 20, ...dates });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
   }, [q, range]);
-  const summary = list.extra as { payableAmount: number } | null;
+  const summary = list.extra as { payableAmount?: number } | null;
+  // v2.1.91：应付/已付按 sensitive.supplierDebt（查看供应商应付）、未付按 sensitive.unpaidAmount；
+  // 无权限或字段被后端剔除（undefined）时显示 ***，不渲染假 ¥0.00（hideAmounts 另行脱敏）。
+  const canSeePayable = can('sensitive.supplierDebt');
 
   return (
     <Page title="进货单" backFallback="/" header={(
@@ -43,7 +47,7 @@ export function PurchasesPage() {
         </div>
         <div className="summary">
           <span>共 <b>{list.total}</b> 笔</span><span className="sep" />
-          <span>合计 <b><Amount value={summary?.payableAmount ?? 0} hide={hideAmounts} /></b></span>
+          <span>合计 <b>{canSeePayable && summary?.payableAmount !== undefined ? <Amount value={summary.payableAmount} hide={hideAmounts} /> : '***'}</b></span>
         </div>
       </>
     )}>
@@ -55,7 +59,7 @@ export function PurchasesPage() {
             <button key={row.id} type="button" className="list-card" onClick={() => navigate(`/purchases/${row.id}`)}>
               <div className="row between">
                 <span className="title ellipsis grow">{row.supplierName}</span>
-                <span className="amount"><Amount value={row.payableAmount} hide={hideAmounts} /></span>
+                <span className="amount">{canSeePayable && row.payableAmount !== undefined ? <Amount value={row.payableAmount} hide={hideAmounts} /> : '***'}</span>
               </div>
               <div className="row between meta">
                 <span>{row.orderNo} · {qty(row.totalQty)} 件</span>
@@ -78,6 +82,8 @@ export function PurchaseDetailPage() {
   const [order, setOrder] = useState<PurchaseRow | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [confirmVoid, setConfirmVoid] = useState(false);
+  // v2.1.91：作废防重锁——ConfirmSheet 只禁用自身确认按钮，关框重开仍可重复提交，故页面层再锁
+  const [voiding, setVoiding] = useState(false);
   const load = useCallback(async () => {
     setError(null);
     try { setOrder((await api.get<{ order: PurchaseRow }>(`/api/purchases/${id}`)).order); } catch (err) { setError(err); }
@@ -91,13 +97,15 @@ export function PurchaseDetailPage() {
   // v2.1.91：打印/导出权限与服务端 POST /api/export/pdf 的放行清单对齐
   // （sales.pdf / sales.print / finance.export / finance.view / customers.statement / purchases.view）。
   const canExportPdf = can('sales.pdf') || can('sales.print') || can('purchases.view');
+  const canSeePayable = can('sensitive.supplierDebt');
+  const canSeeUnpaid = can('sensitive.unpaidAmount');
 
   return (
     <Page title="进货单" backFallback="/purchases"
       footer={!voided ? <div style={{ width: '100%' }}><DocumentActions order={printable} kind="PURCHASE_ORDER" canPrint={canExportPdf} canPdf={canExportPdf} /></div> : undefined}>
       <div className={`status-banner ${voided ? 'voided' : ''}`}>
         <div className="row between"><span>应付金额</span><span className="tag" style={{ background: 'rgba(255,255,255,.25)', color: '#fff' }}>{voided ? '已作废' : PAYMENT_STATUS_LABELS[order.paymentStatus]}</span></div>
-        <div className="big"><Amount value={order.payableAmount} hide={hideAmounts} /></div>
+        <div className="big">{canSeePayable && order.payableAmount !== undefined ? <Amount value={order.payableAmount} hide={hideAmounts} /> : '***'}</div>
         <div className="sub" style={{ color: 'rgba(255,255,255,.9)' }}>{order.orderNo}</div>
       </div>
       <section className="card">
@@ -105,8 +113,8 @@ export function PurchaseDetailPage() {
         <KV k="单据日期" v={shanghaiDate(order.orderDate)} />
         <KV k="制单人" v={order.creatorName || '—'} />
         {order.account ? <KV k="结算账户" v={order.account.name} /> : null}
-        <KV k="已付" v={<Amount value={order.paidAmount} hide={hideAmounts} />} />
-        <KV k="未付" v={<Amount value={order.unpaidAmount} hide={hideAmounts} />} />
+        <KV k="已付" v={canSeePayable && order.paidAmount !== undefined ? <Amount value={order.paidAmount} hide={hideAmounts} /> : '***'} />
+        <KV k="未付" v={canSeeUnpaid && order.unpaidAmount !== undefined ? <Amount value={order.unpaidAmount} hide={hideAmounts} /> : '***'} />
         {order.remark ? <KV k="备注" v={order.remark} /> : null}
       </section>
       <section className="card">
@@ -127,14 +135,17 @@ export function PurchaseDetailPage() {
           </div>
         ))}
       </section>
-      {!voided && can('purchases.void') ? <button type="button" className="btn danger block" style={{ marginTop: 14 }} onClick={() => setConfirmVoid(true)}>作废进货单</button> : null}
+      {!voided && can('purchases.void') ? <button type="button" className="btn danger block" style={{ marginTop: 14 }} disabled={voiding} onClick={() => setConfirmVoid(true)}>作废进货单</button> : null}
       <div style={{ height: 24 }} />
       {confirmVoid ? (
         <ConfirmSheet title="作废进货单" danger confirmText="确认作废" onClose={() => setConfirmVoid(false)}
           message={`作废后将回滚该单入库库存与应付，确定作废 ${order.orderNo} 吗？`}
           onConfirm={async () => {
+            if (voiding) return;
+            setVoiding(true);
             try { await api.patch(`/api/purchases/${order.id}`, { action: 'void' }); toast('已作废'); setConfirmVoid(false); void load(); }
             catch (err) { toast(describeError(err, '作废失败')); }
+            finally { setVoiding(false); }
           }} />
       ) : null}
     </Page>
@@ -142,7 +153,10 @@ export function PurchaseDetailPage() {
 }
 
 export function PurchaseEditorPage() {
-  const { api, route, navigate, toast } = useApp();
+  const { api, route, navigate, toast, hideAmounts, can } = useApp();
+  // v2.1.91：移动端只有 /purchases/new（新建）走本页、无编辑已有采购单的路由，
+  // 故入口按 purchases.create 门控（与后端 POST /api/purchases 一致），不涉及 purchases.edit。
+  const canCreate = can('purchases.create');
   const [supplier, setSupplier] = useState<PartyOption | null>(() => {
     const id = route.query.get('supplierId');
     return id ? { id, name: route.query.get('supplierName') || '' } : null;
@@ -160,10 +174,12 @@ export function PurchaseEditorPage() {
   const total = useMemo(() => Math.round(lines.reduce((sum, line) => sum + Number(line.qty || 0) * Number(line.unitPrice || 0), 0) * 100) / 100, [lines]);
 
   useEffect(() => {
+    if (!canCreate) return;
     void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((item) => item.isDefault)?.id || list[0]?.id || null); });
-  }, [api]);
+  }, [api, canCreate]);
 
   async function save() {
+    if (!canCreate) { toast('权限不足'); return; }
     if (!supplier) { toast('请选择供应商'); return; }
     const invalid = validateLines(lines);
     if (invalid) { toast(invalid); return; }
@@ -182,6 +198,10 @@ export function PurchaseEditorPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (!canCreate) {
+    return <Page title="进货单" plain backFallback="/purchases"><div className="empty">权限不足</div></Page>;
   }
 
   if (entryStyle === 'compact') {
@@ -208,7 +228,7 @@ export function PurchaseEditorPage() {
             <WebPartyCombo kind="supplier" value={supplier} placeholder="搜索全部供应商..." onPick={setSupplier} />
           </WebHeadRow>
           {supplier && supplier.payableBalance !== undefined ? (
-            <div className="we-head-tag"><span className="we-tag">当前应付欠款：¥{money(supplier.payableBalance)}</span></div>
+            <div className="we-head-tag"><span className="we-tag">当前应付欠款：<Amount value={supplier.payableBalance} hide={hideAmounts} /></span></div>
           ) : null}
           <WebHeadRow label="单据日期">
             <input type="date" className="we-input" aria-label="单据日期" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
@@ -239,7 +259,7 @@ export function PurchaseEditorPage() {
     <Page title="进货单" plain backFallback="/purchases"
       footer={(
         <>
-          <div className="grow"><div className="sub">共 {lines.length} 种</div><div className="totals"><span className="sum num">¥{money(total)}</span></div></div>
+          <div className="grow"><div className="sub">共 {lines.length} 种</div><div className="totals"><span className="sum num"><Amount value={total} hide={hideAmounts} /></span></div></div>
           <button type="button" className="btn primary" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存入库'}</button>
         </>
       )}>
@@ -249,7 +269,7 @@ export function PurchaseEditorPage() {
       </div>
       <LineItemsEditor lines={lines} setLines={setLines} mode="purchase" source="purchase" priceLabel="进货价" />
       <div className="form">
-        <Field label="应付金额"><span className="value num danger" style={{ fontWeight: 700 }}>¥{money(total)}</span></Field>
+        <Field label="应付金额"><span className="value num danger" style={{ fontWeight: 700 }}><Amount value={total} hide={hideAmounts} /></span></Field>
         <Field label="本单实付"><PriceInput value={paid} onChange={setPaid} /><button type="button" className="chip" style={{ flex: 'none' }} onClick={() => setPaid(total)}>全额</button></Field>
         {paid > 0 ? <Field label="结算账户" onClick={() => setSheet('account')}><span className="value">{accounts.find((a) => a.id === accountId)?.name || <span className="muted">请选择</span>}</span></Field> : null}
         <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>

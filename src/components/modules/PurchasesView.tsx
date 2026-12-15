@@ -291,8 +291,14 @@ export function PurchasesView({
   const canEditPurchase = hasUserPermission(currentUser, 'purchases.edit');
   const canVoidPurchase = hasUserPermission(currentUser, 'purchases.void');
   const canManageSuppliers = hasUserPermission(currentUser, 'suppliers.manage');
+  const canViewSuppliers = hasUserPermission(currentUser, 'suppliers.view');
   const canSeeSupplierDebt = hasUserPermission(currentUser, 'sensitive.supplierDebt');
+  // 单据未付金额 unpaidAmount 服务端按 sensitive.unpaidAmount 剥离（与供应商应付余额 payableBalance 的 sensitive.supplierDebt 是两个键）
+  const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
   const canSeePurchasePrice = hasUserPermission(currentUser, 'sensitive.purchasePrice');
+  const [voidingOrderId, setVoidingOrderId] = useState<string | null>(null);
+  const [savingSupplier, setSavingSupplier] = useState(false);
+  const [deletingSupplierId, setDeletingSupplierId] = useState<string | null>(null);
 
   function updateColumns(next: SalesGridColumnPref[]) {
     setColumns(next);
@@ -531,7 +537,10 @@ export function PurchasesView({
 
   async function loadEditorBaseData(selectSupplierId?: string, selectAccountId?: string | null) {
     const [supRes, finRes] = await Promise.all([
-      fetch('/api/suppliers?page=1&pageSize=100').then((r) => r.json()),
+      // v2.1.91：无 suppliers.view 时不拉供应商（接口 403）；请求失败兜底为空列表，不拖垮结算账户加载
+      canViewSuppliers
+        ? fetch('/api/suppliers?page=1&pageSize=100').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] }))
+        : Promise.resolve({ items: [] }),
       // v2.1.91：仓管没有 `finance.view`，旧的 `/api/finance` 会 403，结算账户下拉框为空
       fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
     ]);
@@ -555,14 +564,22 @@ export function PurchasesView({
   }
 
   async function loadEditorSuppliers(q: string, page: number) {
-    const params = new URLSearchParams({ page: String(page), pageSize: '100' });
-    if (q.trim()) params.set('q', q.trim());
-    const res = await fetch(`/api/suppliers?${params}`);
-    const data = await res.json();
-    if (!res.ok) return;
-    setAllSuppliers(data.items || []);
-    setEditorSupplierPage(data.page || page);
-    setEditorSupplierTotalPages(data.totalPages || 1);
+    try {
+      const params = new URLSearchParams({ page: String(page), pageSize: '100' });
+      if (q.trim()) params.set('q', q.trim());
+      const res = await fetch(`/api/suppliers?${params}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        // 加载失败保留原供应商列表，只提示，不清空下拉框
+        setToast({ type: 'err', text: data.error || '供应商列表加载失败，请重试' });
+        return;
+      }
+      setAllSuppliers(data.items || []);
+      setEditorSupplierPage(data.page || page);
+      setEditorSupplierTotalPages(data.totalPages || 1);
+    } catch {
+      setToast({ type: 'err', text: '供应商列表加载失败，请检查服务器连接' });
+    }
   }
 
   async function openCreateOrder() {
@@ -587,10 +604,18 @@ export function PurchasesView({
   }
 
   async function openViewOrder(order: PurchaseRow) {
-    const res = await fetch(`/api/purchases/${order.id}`);
-    const d = await res.json();
-    setViewingOrder(d.order || order);
-    setMode('view');
+    try {
+      const res = await fetch(`/api/purchases/${order.id}`);
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.order) {
+        appAlert(d.error || '加载进货单详情失败，请重试');
+        return;
+      }
+      setViewingOrder(d.order);
+      setMode('view');
+    } catch {
+      appAlert('加载进货单详情失败，请检查服务器连接');
+    }
   }
 
   async function openEditOrder(order: PurchaseRow) {
@@ -601,9 +626,19 @@ export function PurchasesView({
     setActiveRowIdx(null);
     setSuggestions([]);
     setActiveSuggestionIdx(-1);
-    const res = await fetch(`/api/purchases/${order.id}`);
-    const d = await res.json();
-    const target: PurchaseRow = d.order || order;
+    let target: PurchaseRow;
+    try {
+      const res = await fetch(`/api/purchases/${order.id}`);
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.order) {
+        appAlert(d.error || '加载进货单详情失败，请重试');
+        return;
+      }
+      target = d.order;
+    } catch {
+      appAlert('加载进货单详情失败，请检查服务器连接');
+      return;
+    }
     if (target.status === 'VOIDED') {
       appAlert('已作废的进货单不可修改');
       return;
@@ -650,21 +685,29 @@ export function PurchasesView({
   }
 
   async function handleVoidOrder(order: PurchaseRow) {
+    if (voidingOrderId) return;
     if (!(await appConfirm(`确定要作废进货单 ${order.orderNo} 吗？系统将在事务中自动回滚入库库存、供应商应付账款与付款资金流水。`))) return;
-    const res = await fetch(`/api/purchases/${order.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'void' }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      appAlert(d.error || '作废进货单失败');
-      return;
+    setVoidingOrderId(order.id);
+    try {
+      const res = await fetch(`/api/purchases/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'void' }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '作废进货单失败');
+        return;
+      }
+      if (mode === 'view') {
+        setMode('list');
+      }
+      loadOrders();
+    } catch {
+      appAlert('作废进货单失败，请检查服务器连接');
+    } finally {
+      setVoidingOrderId(null);
     }
-    if (mode === 'view') {
-      setMode('list');
-    }
-    loadOrders();
   }
 
   function searchProductsForRow(idx: number, keyword: string) {
@@ -935,7 +978,7 @@ export function PurchasesView({
           ...(isEdit ? { expectedUpdatedAt: editingBaseUpdatedAt || undefined, forceOverwrite } : {}),
         }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (res.status === 409 && d.conflict) {
         setMyPurchaseSnapshot({
           supplierId,
@@ -955,7 +998,7 @@ export function PurchasesView({
         return;
       }
       if (!res.ok) {
-        setToast({ type: 'err', text: d.error || '进货入库单保存失败' });
+        setToast({ type: 'err', text: d.error || `进货入库单保存失败（HTTP ${res.status}）` });
         return;
       }
       const savedOrder = d.order as PurchaseRow | undefined;
@@ -996,44 +1039,59 @@ export function PurchasesView({
 
   async function handleSaveSupplier(e: React.FormEvent) {
     e.preventDefault();
-    if (!supModal) return;
-    const isEdit = supModal.mode === 'edit' && supModal.id;
-    const res = await fetch('/api/suppliers', {
-      method: isEdit ? 'PATCH' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...(isEdit ? { id: supModal.id } : {}),
-        name: supModal.name.trim(),
-        contact: supModal.contact.trim() || null,
-        phone: supModal.phone.trim() || null,
-        address: supModal.address.trim() || null,
-        remark: supModal.remark.trim() || null,
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '保存供应商失败');
-      return;
-    }
-    const createdId = d.supplier?.id;
-    setSupModal(null);
-    if (mode === 'create' || mode === 'edit') {
-      await loadEditorBaseData(createdId, accountId);
-    }
-    if (subTab === 'suppliers') {
-      await loadSuppliers();
+    if (!supModal || savingSupplier) return;
+    setSavingSupplier(true);
+    try {
+      const isEdit = supModal.mode === 'edit' && supModal.id;
+      const res = await fetch('/api/suppliers', {
+        method: isEdit ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(isEdit ? { id: supModal.id } : {}),
+          name: supModal.name.trim(),
+          contact: supModal.contact.trim() || null,
+          phone: supModal.phone.trim() || null,
+          address: supModal.address.trim() || null,
+          remark: supModal.remark.trim() || null,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '保存供应商失败');
+        return;
+      }
+      const createdId = d.supplier?.id;
+      setSupModal(null);
+      if (mode === 'create' || mode === 'edit') {
+        await loadEditorBaseData(createdId, accountId);
+      }
+      if (subTab === 'suppliers') {
+        await loadSuppliers();
+      }
+    } catch {
+      appAlert('保存供应商失败，请检查服务器连接');
+    } finally {
+      setSavingSupplier(false);
     }
   }
 
   async function handleDeleteSupplier(s: SupplierItem) {
+    if (deletingSupplierId) return;
     if (!(await appConfirm(`确定要删除供应商「${s.name}」吗？`))) return;
-    const res = await fetch(`/api/suppliers?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '删除失败');
-      return;
+    setDeletingSupplierId(s.id);
+    try {
+      const res = await fetch(`/api/suppliers?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '删除失败');
+        return;
+      }
+      loadSuppliers();
+    } catch {
+      appAlert('删除供应商失败，请检查服务器连接');
+    } finally {
+      setDeletingSupplierId(null);
     }
-    loadSuppliers();
   }
 
   function renderViewCell(col: SalesGridColumnPref, it: PurchaseOrderItemRow) {
@@ -1347,8 +1405,8 @@ export function PurchasesView({
               </button>
             )}
             {!isVoided && canVoidPurchase && (
-              <button type="button" onClick={() => handleVoidOrder(viewingOrder)} className="flex items-center gap-1 hover:text-red-600">
-                <Ban className="w-4 h-4 text-red-500" /> 作废
+              <button type="button" disabled={voidingOrderId === viewingOrder.id} onClick={() => handleVoidOrder(viewingOrder)} className="flex items-center gap-1 hover:text-red-600 disabled:opacity-50">
+                <Ban className="w-4 h-4 text-red-500" /> {voidingOrderId === viewingOrder.id ? '作废中...' : '作废'}
               </button>
             )}
           </div>
@@ -1501,7 +1559,7 @@ export function PurchasesView({
             <div className="flex flex-wrap gap-6">
               <span>应付金额：<b className="text-base font-mono text-brand-600">¥{fmtMoney(viewingOrder.payableAmount)}</b></span>
               <span>本次实付：<b className="font-mono text-emerald-600">¥{fmtMoney(viewingOrder.paidAmount)}</b></span>
-              <span>挂应付欠款：<b className="font-mono text-red-600">¥{fmtMoney(viewingOrder.unpaidAmount)}</b></span>
+              <span>挂应付欠款：<b className="font-mono text-red-600">{canSeeUnpaidAmount && viewingOrder.unpaidAmount != null ? `¥${fmtMoney(viewingOrder.unpaidAmount)}` : '***'}</b></span>
             </div>
             <div>备注：<span className="text-slate-600">{viewingOrder.remark || '无'}</span></div>
           </div>
@@ -1982,7 +2040,7 @@ export function PurchasesView({
                 </label>
                 <div className="flex justify-end gap-2 pt-2 border-t">
                   <button type="button" onClick={() => setSupModal(null)} className="px-4 py-1.5 border rounded-sm">取消</button>
-                  <button type="submit" className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium">保存供应商</button>
+                  <button type="submit" disabled={savingSupplier} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">{savingSupplier ? '保存中...' : '保存供应商'}</button>
                 </div>
               </div>
             </form>
@@ -2032,7 +2090,7 @@ export function PurchasesView({
           <RotateCcw className="w-4 h-4" /> 采购退货
         </button>
       </div>
-      {subTab === 'returns' ? <PurchaseReturnManager /> : subTab === 'orders' ? (
+      {subTab === 'returns' ? <PurchaseReturnManager currentUser={currentUser} /> : subTab === 'orders' ? (
         <>
           <div className="p-3 border-b border-slate-200 space-y-2.5 min-w-0">
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
@@ -2219,7 +2277,7 @@ export function PurchasesView({
                         <td className="py-2 px-2 text-right font-mono">{r.totalQty}</td>
                         <td className="py-2 px-2 text-right font-mono">{fmtMoney(r.payableAmount)}</td>
                         <td className="py-2 px-2 text-right font-mono text-emerald-600">{fmtMoney(r.paidAmount)}</td>
-                        <td className="py-2 px-2 text-right font-mono text-red-600 font-medium">{fmtMoney(r.unpaidAmount)}</td>
+                        <td className="py-2 px-2 text-right font-mono text-red-600 font-medium">{canSeeUnpaidAmount && r.unpaidAmount != null ? fmtMoney(r.unpaidAmount) : '***'}</td>
                         <td className="py-2 px-2">
                           {r.paymentStatus === 'PAID' ? (
                             <span className="text-emerald-600">已结清</span>
@@ -2238,7 +2296,7 @@ export function PurchasesView({
                               <>
                                 {canEditPurchase && <button type="button" onClick={() => openEditOrder(r)} className="hover:underline">修改</button>}
                                 <button type="button" onClick={() => { setPrintMode('share'); setPrintTarget(r); }} className="hover:underline">分享</button>
-                                {canVoidPurchase && <button type="button" onClick={() => handleVoidOrder(r)} className="text-red-500 hover:underline">作废</button>}
+                                {canVoidPurchase && <button type="button" disabled={voidingOrderId === r.id} onClick={() => handleVoidOrder(r)} className="text-red-500 hover:underline disabled:opacity-50">{voidingOrderId === r.id ? '作废中...' : '作废'}</button>}
                               </>
                             )}
                           </span>
@@ -2253,7 +2311,7 @@ export function PurchasesView({
                   <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
                   <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.payableAmount)}</td>
                   <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.paidAmount)}</td>
-                  <td className="py-2 px-2 text-right font-mono text-red-600">{fmtMoney(summary.unpaidAmount)}</td>
+                  <td className="py-2 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>
                   <td colSpan={2} />
                   <td />
                 </tr>
@@ -2407,10 +2465,11 @@ export function PurchasesView({
                             </button>
                             <button
                               type="button"
+                              disabled={deletingSupplierId === s.id}
                               onClick={() => handleDeleteSupplier(s)}
-                              className="text-red-500 hover:underline"
+                              className="text-red-500 hover:underline disabled:opacity-50"
                             >
-                              删除
+                              {deletingSupplierId === s.id ? '删除中...' : '删除'}
                             </button>
                           </>
                         ) : '—'}
@@ -2478,7 +2537,7 @@ export function PurchasesView({
               </label>
               <div className="flex justify-end gap-2 pt-2 border-t">
                 <button type="button" onClick={() => setSupModal(null)} className="px-4 py-1.5 border rounded-sm">取消</button>
-                <button type="submit" className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium">保存供应商</button>
+                <button type="submit" disabled={savingSupplier} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">{savingSupplier ? '保存中...' : '保存供应商'}</button>
               </div>
             </div>
           </form>

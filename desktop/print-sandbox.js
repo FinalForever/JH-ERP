@@ -15,6 +15,7 @@
  */
 const path = require('path');
 const os = require('os');
+const { fileURLToPath } = require('node:url');
 
 const PRINT_SANDBOX_PARTITION = 'jh-print-sandbox';
 const PRINT_SANDBOX_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src file: data:";
@@ -34,19 +35,31 @@ function hardenPrintHtml(html) {
 }
 
 /** 本次允许的临时打印文件路径（用于判断 webRequest 是否放行） */
-function printSandboxTempDir() {
-  return path.resolve(os.tmpdir());
+function printSandboxTempDir(platform = process.platform) {
+  const pathApi = platform === 'win32' ? path.win32 : path;
+  return pathApi.resolve(os.tmpdir());
 }
 
 /** 只放行系统临时目录下的 jh-erp-print-<uuid>.html；其他一切（含任意本地文件、外联）都拒绝 */
-function isAllowedPrintSandboxRequest(rawUrl) {
+function isAllowedPrintSandboxRequest(rawUrl, platform = process.platform) {
   let target;
   try { target = new URL(String(rawUrl || '')); } catch { return false; }
   if (target.protocol !== 'file:') return false;
+  const pathApi = platform === 'win32' ? path.win32 : path;
   let filePath;
-  try { filePath = path.resolve(decodeURIComponent(target.pathname)); } catch { return false; }
-  if (path.dirname(filePath) !== printSandboxTempDir()) return false;
-  return PRINT_SANDBOX_TMP_PATTERN.test(path.basename(filePath));
+  try {
+    filePath = pathApi.resolve(fileURLToPath(
+      target,
+      platform === 'win32' ? { windows: true } : undefined,
+    ));
+  } catch { return false; }
+  const dir = pathApi.dirname(filePath);
+  const tempDir = printSandboxTempDir(platform);
+  const sameDir = platform === 'win32'
+    ? dir.toLowerCase() === tempDir.toLowerCase()
+    : dir === tempDir;
+  if (!sameDir) return false;
+  return PRINT_SANDBOX_TMP_PATTERN.test(pathApi.basename(filePath));
 }
 
 module.exports = {

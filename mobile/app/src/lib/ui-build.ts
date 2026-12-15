@@ -22,7 +22,7 @@ export function describeUiBuild(ui: UiBuildInfo = UI_BUILD): string {
   let at = '';
   if (ui.builtAtMs || ui.builtAt) {
     const date = new Date(ui.builtAtMs || ui.builtAt);
-    at = Number.isNaN(date.getTime()) ? ui.builtAt : date.toLocaleString('zh-CN', { hour12: false });
+    at = Number.isNaN(date.getTime()) ? ui.builtAt : date.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' });
   }
   return [ui.commit.slice(0, 7), at].filter(Boolean).join(' · ');
 }

@@ -5,6 +5,7 @@ import { GET as getReconciliation } from '../route';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
+import { sanitizeSpreadsheetText } from '@/lib/spreadsheet-text';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import {
   buildReconciliationStatementWorkbook,
@@ -91,8 +92,8 @@ export async function GET(req: NextRequest) {
     items.forEach((it, idx) => {
       const row = ws.addRow([
         idx + 1,
-        it.name,
-        it.category || '未分类',
+        sanitizeSpreadsheetText(it.name),
+        sanitizeSpreadsheetText(it.category || '未分类'),
         round2(it.openingDebt),
         round2(it.periodDebt),
         round2(it.cumulativeDebt),
@@ -133,6 +134,7 @@ export async function GET(req: NextRequest) {
         'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(rawFilename)}`,
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
@@ -164,6 +166,7 @@ export async function GET(req: NextRequest) {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(rawFilename)}`,
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }

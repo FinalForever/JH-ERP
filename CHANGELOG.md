@@ -3,6 +3,66 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.92（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.1.92`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是一份 **137 项**「查缺补漏」审查清单的集中收口（清单基于 v2.1.91 交付，版本号随本次发布递增为 `2.1.92`），覆盖后端并发与写入闸门、权限口径、响应缓存头、导出安全、前端与移动端交互、桌面端与 iOS 桥接。
+
+### 一、137 项按主题收口
+
+**① 权限门禁：从「仅管理员」改为真实权限键（占比最大的一类）**
+- Web 与移动端大量按钮/入口/接口由 `role === 'ADMIN'` 改为真实权限键（`sensitive.purchasePrice` / `costPrice` / `grossProfit` / `customerDebt` / `supplierDebt` / `unpaidAmount`、`sales.create|edit|void|invoice|print|import|quickPrice.view`、`purchases.*`、`customers.*`、`finance.*`、`inventory.stocktake`、`products.create|edit|settings.edit`、`settings.edit|auditLogs.view|print.manage|users.manage`、`suppliers.manage`），无权限时一律不返回、不渲染「¥0.00」假金额，改显示 `***` 或 `—`（销售/进货/对账/财务/打印/仪表盘/移动端合计 30 余处）。
+- **移动端 `can()` 整体失效修复（高危）**：`GET /api/auth/me` 与账套登录响应补回 `permissions` 与 `roleLabel`，移动端 `can()` 改为缺 `permissions` 时默认拒绝（ADMIN 仍先行放行），Web 壳 `MobileBootstrap` 同步受益。
+- 商品批量导入、商品编辑与移动端商品编辑的进货价/成本价改按 `sensitive.purchasePrice` / `sensitive.costPrice` 分别判定；系统设置保存按分区权限过滤提交字段（非管理员剔除 `orgAccount` / `orgEmail`）。
+- `GET /api/customers/recalc-debt` 入口补 `sensitive.customerDebt`（`dryRun` 与正式执行同时收紧）；快捷查价 `limit` 未传/空白/非数字回退 15 并保持 5–30 钳位。
+
+**② 并发、锁序与写入闸门**
+- `PUT /api/finance/accounts` 行锁提前到读目标之前（advisory lock 保持最前、与 POST 同序）。
+- 盘点、销售/进货改单拦停用规格（原单已有放行、`RETURN` 豁免）；进货新建规格名先解密再报错/写明细，避免密文落库。
+- `PATCH /api/settings` 先写全局注册表再写账套事务，唯一约束冲突 409 / 格式错误 400，账套事务失败按写入前值补偿回滚。
+- `finance/unpaid-orders` 加 `fundFlow` 非作废与往来方核对，`unpaidAmount` 钳制 `[0, totalAmount]`；删员工审计只对原生 SQL 路径解密（该函数非幂等）。
+
+**③ 敏感响应的缓存头与错误映射**
+- `auth/login` 22 处响应、审计日志/角色/设置/账套/通知（超管与账套）统一 `noStoreJson` / `withNoStore`；备份、销售 CSV、Excel 导出补 `no-store`（CSV 另加 `nosniff`），三处导入模板下载补安全头。
+
+**④ 导出安全：公式注入与数值边界**
+- 新增 `src/lib/spreadsheet-text.ts`（`sanitizeSpreadsheetText` / `sanitizeSpreadsheetRow`）：Excel 导出、对账导出汇总与明细、销售 CSV 统一转义（`=` `+` `-` `@`、制表符或回车开头的文本加单引号前缀），数值列保持数值类型。
+- 8 处写接口的金额/单价/运费/优惠/预收抵扣补 `.finite()` 与 `.max(9_999_999_999.99)`；销售/进货单价 schema 补 `.finite()`；客户导入小数位校验改 `hasAtMostDecimalPlaces(n,2)`；销售导入行级与合计金额补上限；新建客户 `debtBalance` 补有限值/两位小数并统一 `round2`；进货/退货/盘点备注与供应商电话/联系人/地址/备注补长度上限；超管新建账套初始密码改用统一密码策略。
+
+**⑤ 前端与移动端健壮性**
+- 30 余处补 `res.json().catch()`、`res.ok` 校验与 `try-catch`，失败提示带 HTTP 状态码；成对补防重复提交锁与按钮禁用（商品删除、客户删除/停用/校准、采购作废、收付款单提交/作废、邀请码、账套备份、超管二次验证等）。
+- 打印不再「吞错误伪造已打印」：`markPrinted` 返回是否保存成功，失败提示「已打印标记保存失败」；打印模板写操作按 `settings.print.manage` 门控；多规格明细按 `variantId` 取规格税码与图片；打印「此前欠款/累计欠款」缺值印 `—`（真 0 照印 `0.00`），`PrintOrderModal` 的 `unpaidAmount` 改可选、缺失整列隐藏。
+- 业务日期统一 `formatBusinessDate`（Asia/Shanghai）：销售列表日期快捷预设、操作日志、设备会话、收付款单打印制单时间、IP 库构建日期、登录踢出弹窗、移动端登录时间、导出历史等；截止日期补 `.999`。
+- 移动端：功能列表/首页按权限过滤、客户与供应商菜单门控、开单页单据类型按 `sales.create` / `return.create` / `quote.create` 过滤、盘点/进货/财务各新建页入口校验、待核销与对账双 Tab 按欠款权限构建、金额统一走 `<Amount>` 脱敏、保存并打印按 `sales.print`。
+
+**⑥ 桌面端与 iOS**
+- `desktop/print-sandbox.js` 改 `fileURLToPath` + `path.win32` + 大小写不敏感比对（恢复 Windows 打印/PDF）；`print-html` / `print-native` 的 `lastPrinter` 移到打印成功回调之后写入。
+- `desktop/main.js` 的 `will-redirect` 与 `will-navigate` 同口径拒绝跨源重定向；iOS `JHNativePlugin.swift` 的 `testServer` 绑定禁重定向 delegate。
+- 登录防爆破 `lockKey` 归一化为 `${accountCode.toLowerCase()}:${username.toLowerCase()}`（主账号与绑定邮箱共用同一计数桶），桌面解锁同步；计数事务 `maxWait 10s / timeout 15s` 包在重试里，繁忙统一映射 503。
+
+**⑦ 其它**
+- 系统初始化清空并重插默认打印模板时把 `printThirdSeededAt` 置 `null`，让三等分模板回到「未补建」状态、由既有种子逻辑补建。
+- 删除死代码 `TenantManager`；对账分页补有限数校验回退。
+
+### 二、测试资产适配（断言语义不变，逐条核对新源码）
+
+`tests/document-creation-navigation.test.ts`（保存失败提示带 HTTP 状态码）、`tests/mobile-business-integration.test.ts`（`markPrinted` 返回布尔）、`tests/product-import-update-preserve.test.ts`、`tests/v2.1.72-product-import-subunit-prices.test.ts`、`tests/product-structured-cache.test.ts`、`tests/settings-tenant-registry-sync.test.ts`、`tests/v2.0.8-input-bounds.test.ts`、`tests/v2.1.23-customer-ops-and-disable.test.ts`、`tests/v2.1.35-smtp-usability.test.ts`、`tests/v2.1.55-login-empty-body.test.ts`、`tests/v2.1.58-login-attempt-retry.test.ts`、`tests/v2.1.58-mobile-version-policy.test.mjs`（版本号 2.1.92）、`tests/v2.1.74-audit-regressions.test.mjs`、`tests/v2.1.75-sensitive-export-permissions.test.mjs`。
+
+### 三、验证（本机实跑）
+
+| 项目 | 结果 |
+|---|---|
+| `npm run typecheck` | **0 错误**（TS 7.0.2 + Prisma 生成）。首次运行报 1 处 `src/components/modules/FinanceView.tsx:378` 类型错误（新增的按权限过滤标签经 `.filter()` 后 `key` 被推断为 `string`），改为先按 `FinanceSection` 注解数组再过滤，纯类型修正、行为不变 |
+| `npm run lint` | **0 错误**；2 条既有警告（`SettingsView` 的 `window.location.assign`，非本版引入） |
+| TS 单测（`--test-concurrency=1`，213 个文件） | **1178 项 = 1148 通过 + 30 跳过 + 0 失败**（分 3 批执行；单批一次跑完时本机 `RLIMIT_DATA` 2GB 会让 esbuild 服务被杀、个别文件整文件报错，单独或分批复跑均 0 失败） |
+| Node `.mjs` 单测 | **179 项 = 178 通过 + 1 跳过 + 0 失败** |
+| 真库集成 | **未在本机执行**：容器内只有 PostgreSQL 客户端、无服务端；跳过的 30 项正是需要 `TEST_DATABASE_URL` 的集成用例，建议在 VPS 上整轮回归 |
+| Windows 桌面 / iOS App | **未实机验证**：`desktop/print-sandbox.js` 已用 node 跑 win32/posix 放行与拒绝用例；iOS Swift 改动未经 Xcode 编译 |
+| `npm run build` | 未执行（本机 `RLIMIT_DATA` 2GB，上一版已记录 webpack 编译阶段 OOM），请在 ≥4GB 可用内存的机器上执行 `npm ci && npm run build` |
+
+### 四、已知边界
+1. 本版由第三方交付的修复包直接并入：`typecheck` 与全量单测由本次发布补齐并修正（见上表），E2E、真机、Windows/iOS 构建仍需在 VPS 与实机复核。
+2. 修复包「清单外发现（只记录未修）」仍然存在，本版未扩围处理：对账导出 lib 层错误响应无 `no-store`、`FinanceOrderManager` 详情核销表仍有脱敏假 0、移动端若干 `hideAmounts` 残留、Web 少数入口仍缺细分门控等。
+3. 权限口径继续收紧：内置销售员/仓管若需要看进货价、成本、毛利、客户/供应商欠款或待收金额，需在角色里勾选对应敏感权限，否则金额不返回、界面显示 `—`/`***`。
+
 ## v2.1.91（2026-12-15）
 - 服务端与 Windows 客户端升至 `2.1.91`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版共 **102 项**修复，横跨后端并发/权限、报表口径、前端与移动端交互、桌面端加固与打印输出。
 - **权限模型的一次集中收口**：多处「只认 `role === 'ADMIN'`」改为按真实权限键判定（`sensitive.purchasePrice` / `sensitive.costPrice` / `sensitive.grossProfit` / `sensitive.customerDebt` / `sensitive.supplierDebt` / `sensitive.unpaidAmount` / `sales.edit` / `sales.void` / `purchases.*` / `customers.*` / `finance.*` / `inventory.stocktake` / `suppliers.manage` / `products.create|edit`），接口与界面的显隐、脱敏、403 判定三处对齐；无对应权限时一律不返回、不渲染「¥0.00」这种假金额。

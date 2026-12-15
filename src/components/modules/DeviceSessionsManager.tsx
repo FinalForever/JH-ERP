@@ -24,7 +24,8 @@ const input = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outli
 const card = 'rounded-xl border border-slate-200 bg-white p-4 sm:p-5';
 function formatDate(value: string) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
+  // 固定东八区展示，不随浏览器本地时区漂移
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hourCycle: 'h23' });
 }
 
 export function DeviceSessionsManager() {

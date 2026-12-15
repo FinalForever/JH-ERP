@@ -23,7 +23,8 @@ test('mobile PDF export shares server-generated PDF; order print marks printed o
   assert.match(pdf, /fetch\('\/api\/export\/pdf'/);
   assert.match(pdf, /bridge\.sharePdf/);
   assert.match(print, /mobileBridge\.printPdf/);
-  assert.match(print, /if \(result\.ok\) \{ await markPrinted\(\)/);
+  // v2.1.92：markPrinted 改为返回是否保存成功（失败时提示「已打印标记保存失败」），仍在 bridge 成功后才调用
+  assert.match(print, /if \(result\.ok\) \{ const marked = await markPrinted\(\)/);
 });
 
 test('mobile bridge captures server token field names and renewed system-init response header', () => {

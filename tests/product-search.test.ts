@@ -101,7 +101,7 @@ test('product list input updates drafts only and search buttons submit applied f
   assert.match(productView, /\[page, pageSize, appliedSearch, sort, refreshKey\]/);
   assert.match(productView, /params.set\('sortBy', sort.key\)/);
   assert.doesNotMatch(productView, /onKeyDown=\{\(e\) => e\.key === 'Enter' && loadProducts\(\)\}/);
-  assert.match(productApi, /buildProductSearchWhere\(filters, isAdmin\)/);
+  assert.match(productApi, /buildProductSearchWhere\(filters, canSeePurchasePrice\)/);
   assert.match(exportApi, /buildProductSearchWhere\(filters, canSearchPurchasePrice\)/);
   assert.match(exportApi, /\{ header: '税收分类编码', key: 'taxCode'/);
   assert.match(exportApi, /taxCode: p\.taxCode \|\| ''/);

@@ -440,7 +440,9 @@ function createWindow() {
     }
   });
   mainWindow.webContents.on('will-redirect', (event, target) => {
-    if (!isIdleLocked) return;
+    // v2.1.91 第 13 轮：所有状态（含未锁定）均拦截跨源重定向，与 will-navigate 口径一致；
+    // 同源 301/302/307 不受影响。trustedOrigin 未设定（setup 阶段）时 origin 必不相等，
+    // 重定向一律拒绝，setup 本地页流程不依赖 HTTP 重定向。
     try {
       if (new URL(target).origin !== trustedOrigin) event.preventDefault();
     } catch { event.preventDefault(); }
@@ -761,7 +763,7 @@ ipcMain.handle('print-html', async (event, payload) => {
   const safeCopies = boundedNumber(copies, 1, 1, 20);
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   if (!html) return { ok: false, error: '打印内容为空' };
-  if (deviceName) store.set('lastPrinter', deviceName);
+  // v2.1.91：lastPrinter 只在打印成功回调后写入，失败/取消不记住这台打印机（见下方回调）。
 
   ensurePrintSandboxSession();
   const printWin = new BrowserWindow({
@@ -813,6 +815,7 @@ ipcMain.handle('print-html', async (event, payload) => {
           store.get('printOptions'),
         ),
         (success, failureReason) => {
+          if (success && deviceName) store.set('lastPrinter', deviceName);
           if (!success && failureReason && failureReason !== 'cancelled') {
             dialog.showErrorBox('打印失败', failureReason);
           }
@@ -838,7 +841,7 @@ ipcMain.handle('print-native', async (event, payload) => {
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   const safeLayout = validateNativeLayout(layout);
   const safeCopies = boundedNumber(copies, 1, 1, 20);
-  if (deviceName) store.set('lastPrinter', deviceName);
+  // v2.1.91：lastPrinter 只在原生打印确认成功后写入（与 print-html 同口径），失败不记住这台打印机。
   const job = buildNativeJob({
     layout: safeLayout,
     deviceName,
@@ -849,7 +852,9 @@ ipcMain.handle('print-native', async (event, payload) => {
     docName: typeof docName === 'string' ? docName.slice(0, 120) : '',
   });
   try {
-    return await runNativePrint(job, { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print') });
+    const result = await runNativePrint(job, { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print') });
+    if (result && result.ok && deviceName) store.set('lastPrinter', deviceName);
+    return result;
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   }

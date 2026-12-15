@@ -34,7 +34,8 @@ interface AccountItem {
   id: string;
   name: string;
   type: string;
-  balance: number;
+  /** 无 sensitive.accountBalance 时接口剥离 balance（undefined），不能渲染成假 ¥0.00 */
+  balance?: number;
   isDefault?: boolean;
 }
 
@@ -120,7 +121,7 @@ export function FinanceView({
 
   // 全局账户列表
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
-  const [totalBalance, setTotalBalance] = useState(0);
+  const [totalBalance, setTotalBalance] = useState<number | undefined>(undefined);
 
   const loadAccounts = useCallback(async () => {
     const res = await fetchJson<{ items?: AccountItem[]; totalBalance?: number }>('/api/finance/accounts', undefined, '加载资金账户失败');
@@ -129,7 +130,7 @@ export function FinanceView({
       return;
     }
     setAccounts(res.data.items || []);
-    setTotalBalance(Number(res.data.totalBalance || 0));
+    setTotalBalance(typeof res.data.totalBalance === 'number' ? res.data.totalBalance : undefined);
   }, []);
 
   useEffect(() => {
@@ -141,6 +142,19 @@ export function FinanceView({
   const canPayFinance = hasUserPermission(currentUser, 'finance.pay');
   const canRecordFinance = hasUserPermission(currentUser, 'finance.record');
   const canManageAccount = hasUserPermission(currentUser, 'finance.account.manage');
+  // v2.1.91：账户余额 / 客户欠款 / 供应商欠款按 sensitive.* 判定（无权限时接口已剥离字段，前端也不能展示假 0）
+  const canViewAccountBalance = hasUserPermission(currentUser, 'sensitive.accountBalance');
+  const canViewCustomerDebt = hasUserPermission(currentUser, 'sensitive.customerDebt');
+  const canViewSupplierDebt = hasUserPermission(currentUser, 'sensitive.supplierDebt');
+
+  // 当前对账子标签被权限过滤掉时落到可见的第一个（都无权则落到资金流水）
+  useEffect(() => {
+    if (section === 'customer-recon' && !canViewCustomerDebt) {
+      setSection(canViewSupplierDebt ? 'supplier-recon' : 'flows');
+    } else if (section === 'supplier-recon' && !canViewSupplierDebt) {
+      setSection(canViewCustomerDebt ? 'customer-recon' : 'flows');
+    }
+  }, [section, canViewCustomerDebt, canViewSupplierDebt]);
 
   // 新增账户弹窗
   const [accModalOpen, setAccModalOpen] = useState(false);
@@ -148,6 +162,7 @@ export function FinanceView({
   const [newAccType, setNewAccType] = useState<'CASH' | 'WECHAT' | 'ALIPAY' | 'BANK'>('BANK');
   const [newAccBalance, setNewAccBalance] = useState('0');
   const [newAccDefault, setNewAccDefault] = useState(false);
+  const [creatingAccount, setCreatingAccount] = useState(false);
 
   useEffect(() => {
     if (section !== 'receipts' && section !== 'payments') setHasUnsavedOrderForm(false);
@@ -155,26 +170,34 @@ export function FinanceView({
 
   async function handleCreateAccount(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch('/api/finance/accounts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: newAccName,
-        type: newAccType,
-        balance: Number(newAccBalance) || 0,
-        isDefault: newAccDefault,
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '新增账户失败');
-      return;
+    if (creatingAccount) return;
+    setCreatingAccount(true);
+    try {
+      const res = await fetch('/api/finance/accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newAccName,
+          type: newAccType,
+          balance: Number(newAccBalance) || 0,
+          isDefault: newAccDefault,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '新增账户失败');
+        return;
+      }
+      setAccModalOpen(false);
+      setNewAccName('');
+      setNewAccBalance('0');
+      setNewAccDefault(false);
+      loadAccounts();
+    } catch {
+      appAlert('新增账户失败，请检查服务器连接');
+    } finally {
+      setCreatingAccount(false);
     }
-    setAccModalOpen(false);
-    setNewAccName('');
-    setNewAccBalance('0');
-    setNewAccDefault(false);
-    loadAccounts();
   }
 
   // 转账状态
@@ -188,6 +211,7 @@ export function FinanceView({
   const [transferAmt, setTransferAmt] = useState('');
   const [transferDate, setTransferDate] = useState(getTodayStr());
   const [transferRemark, setTransferRemark] = useState('');
+  const [creatingTransfer, setCreatingTransfer] = useState(false);
 
   const loadTransfers = useCallback(async () => {
     const res = await fetchJson<{ items?: TransferItem[]; total?: number; totalPages?: number }>(`/api/finance/transfers?page=${transferPage}&pageSize=20`, undefined, '加载转账记录失败');
@@ -206,27 +230,35 @@ export function FinanceView({
 
   async function handleCreateTransfer(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch('/api/finance/transfers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fromAccountId: fromAccId,
-        toAccountId: toAccId,
-        amount: Number(transferAmt),
-        bizDate: transferDate,
-        remark: transferRemark,
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '转账失败');
-      return;
+    if (creatingTransfer) return;
+    setCreatingTransfer(true);
+    try {
+      const res = await fetch('/api/finance/transfers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fromAccountId: fromAccId,
+          toAccountId: toAccId,
+          amount: Number(transferAmt),
+          bizDate: transferDate,
+          remark: transferRemark,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '转账失败');
+        return;
+      }
+      setTransferModalOpen(false);
+      setTransferAmt('');
+      setTransferRemark('');
+      loadAccounts();
+      loadTransfers();
+    } catch {
+      appAlert('转账失败，请检查服务器连接');
+    } finally {
+      setCreatingTransfer(false);
     }
-    setTransferModalOpen(false);
-    setTransferAmt('');
-    setTransferRemark('');
-    loadAccounts();
-    loadTransfers();
   }
 
   // 资金流水 / 其他收入 / 其他支出状态
@@ -256,6 +288,7 @@ export function FinanceView({
   const [otherAmount, setOtherAmount] = useState('');
   const [otherDate, setOtherDate] = useState(getTodayStr());
   const [otherRemark, setOtherRemark] = useState('');
+  const [creatingOtherFlow, setCreatingOtherFlow] = useState(false);
 
   const hasUnsavedFinancialForm = hasUnsavedOrderForm ||
     (transferModalOpen && (
@@ -309,33 +342,40 @@ export function FinanceView({
 
   async function handleCreateOtherFlow(e: React.FormEvent) {
     e.preventDefault();
-    if (!otherModal) return;
-    const res = await fetch('/api/finance', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        flowType: otherModal,
-        accountId: otherAccId || accounts[0]?.id,
-        category: otherCategory || (otherModal === 'OTHER_IN' ? '其他收入' : '日常费用'),
-        amount: Number(otherAmount),
-        bizDate: otherDate,
-        remark: otherRemark,
-      }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '保存失败');
-      return;
+    if (!otherModal || creatingOtherFlow) return;
+    setCreatingOtherFlow(true);
+    try {
+      const res = await fetch('/api/finance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          flowType: otherModal,
+          accountId: otherAccId || accounts[0]?.id,
+          category: otherCategory || (otherModal === 'OTHER_IN' ? '其他收入' : '日常费用'),
+          amount: Number(otherAmount),
+          bizDate: otherDate,
+          remark: otherRemark,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '保存失败');
+        return;
+      }
+      setOtherModal(null);
+      setOtherAmount('');
+      setOtherCategory('');
+      setOtherRemark('');
+      loadAccounts();
+      loadFlows();
+    } catch {
+      appAlert('保存失败，请检查服务器连接');
+    } finally {
+      setCreatingOtherFlow(false);
     }
-    setOtherModal(null);
-    setOtherAmount('');
-    setOtherCategory('');
-    setOtherRemark('');
-    loadAccounts();
-    loadFlows();
   }
 
-  const navGroups: Array<{
+  const navGroupsAll: Array<{
     group: string;
     tabs: Array<{ key: FinanceSection; label: string }>;
   }> = [
@@ -358,12 +398,13 @@ export function FinanceView({
     {
       group: '对账',
       tabs: [
-        { key: 'customer-recon', label: '客户对账' },
-        { key: 'supplier-recon', label: '供应商对账' },
+        ...(canViewCustomerDebt ? [{ key: 'customer-recon' as FinanceSection, label: '客户对账' }] : []),
+        ...(canViewSupplierDebt ? [{ key: 'supplier-recon' as FinanceSection, label: '供应商对账' }] : []),
         { key: 'flows', label: '资金流水' },
       ],
     },
   ];
+  const navGroups = navGroupsAll.filter((grp) => grp.tabs.length > 0);
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -433,7 +474,7 @@ export function FinanceView({
             <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-between gap-3 p-3 sm:p-4 rounded-xl bg-gradient-to-r from-[#0d2247] to-[#1a3a6e] text-white shadow-xs">
               <div>
                 <div className="text-slate-300 text-xs">全部资金账户总余额</div>
-                <div className="text-2xl font-bold font-mono mt-1">¥{fmtMoney(totalBalance)}</div>
+                <div className="text-2xl font-bold font-mono mt-1">{canViewAccountBalance && typeof totalBalance === 'number' ? `¥${fmtMoney(totalBalance)}` : '—'}</div>
               </div>
               <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch gap-2">
                 {canCollectFinance && <button
@@ -497,7 +538,7 @@ export function FinanceView({
                       {ACCOUNT_TYPE_LABELS[acc.type] || acc.type}
                     </span>
                   </div>
-                  <div className="text-xl font-bold font-mono text-slate-900">¥{fmtMoney(acc.balance)}</div>
+                  <div className="text-xl font-bold font-mono text-slate-900">{canViewAccountBalance && typeof acc.balance === 'number' ? `¥${fmtMoney(acc.balance)}` : '—'}</div>
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px]">
                     <span className="text-slate-400">{acc.isDefault ? '默认结算账户' : '可用账户'}</span>
                     <button
@@ -785,28 +826,28 @@ export function FinanceView({
         )}
 
         {/* 6. 客户对账 / 供应商对账（对标图 51 & 52） */}
-        {section === 'customer-recon' && (
+        {section === 'customer-recon' && canViewCustomerDebt && (
           <ReconciliationView
             kind="CUSTOMER"
             currentUser={currentUser}
             settings={settings}
-            onQuickSettle={() => {
+            onQuickSettle={canCollectFinance ? () => {
               setSection('receipts');
               setOrderInitialView('create');
               setOrderViewKey((n) => n + 1);
-            }}
+            } : undefined}
           />
         )}
-        {section === 'supplier-recon' && (
+        {section === 'supplier-recon' && canViewSupplierDebt && (
           <ReconciliationView
             kind="SUPPLIER"
             currentUser={currentUser}
             settings={settings}
-            onQuickSettle={() => {
+            onQuickSettle={canPayFinance ? () => {
               setSection('payments');
               setOrderInitialView('create');
               setOrderViewKey((n) => n + 1);
-            }}
+            } : undefined}
           />
         )}
       </div>
@@ -867,8 +908,8 @@ export function FinanceView({
               <button type="button" onClick={() => setAccModalOpen(false)} className="px-3.5 py-1.5 border rounded-sm">
                 取消
               </button>
-              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium">
-                保存账户
+              <button type="submit" disabled={creatingAccount} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
+                {creatingAccount ? '保存中...' : '保存账户'}
               </button>
             </div>
           </form>
@@ -894,7 +935,7 @@ export function FinanceView({
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}（余额 ¥{fmtMoney(a.balance)}）
+                    {canViewAccountBalance && typeof a.balance === 'number' ? `${a.name}（余额 ¥${fmtMoney(a.balance)}）` : a.name}
                   </option>
                 ))}
               </select>
@@ -908,7 +949,7 @@ export function FinanceView({
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}（余额 ¥{fmtMoney(a.balance)}）
+                    {canViewAccountBalance && typeof a.balance === 'number' ? `${a.name}（余额 ¥${fmtMoney(a.balance)}）` : a.name}
                   </option>
                 ))}
               </select>
@@ -949,8 +990,8 @@ export function FinanceView({
               <button type="button" onClick={() => setTransferModalOpen(false)} className="px-3.5 py-1.5 border rounded-sm">
                 取消
               </button>
-              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium">
-                确认转账
+              <button type="submit" disabled={creatingTransfer} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
+                {creatingTransfer ? '转账中...' : '确认转账'}
               </button>
             </div>
           </form>
@@ -1026,8 +1067,8 @@ export function FinanceView({
               <button type="button" onClick={() => setOtherModal(null)} className="px-3.5 py-1.5 border rounded-sm">
                 取消
               </button>
-              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium">
-                保存入账
+              <button type="submit" disabled={creatingOtherFlow} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
+                {creatingOtherFlow ? '保存中...' : '保存入账'}
               </button>
             </div>
           </form>

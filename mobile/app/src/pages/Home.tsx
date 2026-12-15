@@ -12,19 +12,19 @@ interface Dashboard {
 }
 
 export const HOME_GRID = [
-  { label: '销售', icon: 'receipt', path: '/sales', color: '#3f8cff' },
-  { label: '商品', icon: 'box', path: '/products', color: '#00b4c8' },
-  { label: '客户', icon: 'users', path: '/customers', color: '#f59e0b' },
-  { label: '进货', icon: 'truck', path: '/purchases', color: '#6366f1' },
-  { label: '收付款', icon: 'wallet', path: '/finance/orders', color: '#10b981' },
-  { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57' },
-  { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9' },
-  { label: '日常收支', icon: 'money', path: '/finance/daily', color: '#f97316' },
-  { label: '全部', icon: 'grid', path: '/functions', color: '#64748b' },
+  { label: '销售', icon: 'receipt', path: '/sales', color: '#3f8cff', permission: 'sales.view' },
+  { label: '商品', icon: 'box', path: '/products', color: '#00b4c8', permission: 'products.view' },
+  { label: '客户', icon: 'users', path: '/customers', color: '#f59e0b', permission: 'customers.view' },
+  { label: '进货', icon: 'truck', path: '/purchases', color: '#6366f1', permission: 'purchases.view' },
+  { label: '收付款', icon: 'wallet', path: '/finance/orders', color: '#10b981', permission: 'finance.view' },
+  { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view' },
+  { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'inventory.view' },
+  { label: '日常收支', icon: 'money', path: '/finance/daily', color: '#f97316', permission: 'finance.view' },
+  { label: '全部', icon: 'grid', path: '/functions', color: '#64748b', permission: '' },
 ] as const;
 
 export function HomePage() {
-  const { api, navigate, settings, hideAmounts, setHideAmounts } = useApp();
+  const { api, navigate, settings, hideAmounts, setHideAmounts, can } = useApp();
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
@@ -44,6 +44,11 @@ export function HomePage() {
 
   const block = data ? data[scope] : null;
   const lowStock = data?.lowStockProducts?.length || 0;
+  // 数据卡片按所属模块权限显隐（与服务器 /api/dashboard 口径一致：经营分析或销售查看可见销售数据）
+  const canViewKpi = can('analytics.view') || can('sales.view');
+  const canCreateSale = can('sales.create');
+  const canQuickPrice = can('sales.quickPrice.view');
+  const gridItems = HOME_GRID.filter((item) => !item.permission || can(item.permission));
 
   return (
     <Page tabbar back={false} header={(
@@ -57,6 +62,7 @@ export function HomePage() {
         </button>
       </div>
     )}>
+      {canViewKpi ? (
       <section className="card">
         <div className="card-title">
           <span className="row">
@@ -71,7 +77,7 @@ export function HomePage() {
             <button type="button" className={`chip ${scope === 'month' ? 'active' : ''}`} onClick={() => setScope('month')}>本月</button>
           </span>
         </div>
-        <div className="kpi" onClick={() => navigate('/analytics')} role="button">
+        <div className="kpi" onClick={() => { if (can('analytics.view')) navigate('/analytics'); }} role="button">
           <div>
             <div className="label">销售额</div>
             <div className="value"><Amount value={block?.salesAmount} hide={hideAmounts} /></div>
@@ -89,21 +95,29 @@ export function HomePage() {
         </div>
         <ErrorBox error={error} onRetry={load} />
       </section>
+      ) : null}
 
+      {canCreateSale || canQuickPrice ? (
       <div className="big-tiles">
+        {canCreateSale ? (
         <button type="button" className="big-tile" onClick={() => navigate('/sales/new')}>
           <div><div className="t">销售开单</div><div className="s">扫码 / 选商品快速开单</div></div>
           <Icon name="receipt" size={34} />
         </button>
+        ) : null}
+        {canQuickPrice ? (
         <button type="button" className="big-tile teal" onClick={() => navigate('/quick-price')}>
           <div><div className="t">商品查价</div><div className="s">价格 · 库存 · 客户历史价</div></div>
           <Icon name="tag" size={34} />
         </button>
+        ) : null}
       </div>
+      ) : null}
 
+      {gridItems.length > 0 ? (
       <section className="card">
         <div className="grid">
-          {HOME_GRID.map((item) => (
+          {gridItems.map((item) => (
             <button key={item.path} type="button" className="grid-item" onClick={() => navigate(item.path)}>
               <span className="grid-icon" style={{ background: item.color }}><Icon name={item.icon} size={24} /></span>
               {item.label}
@@ -111,8 +125,9 @@ export function HomePage() {
           ))}
         </div>
       </section>
+      ) : null}
 
-      {lowStock > 0 ? (
+      {can('inventory.view') && lowStock > 0 ? (
         <button type="button" className="list-card row" style={{ marginTop: 12 }} onClick={() => navigate('/stock-alerts')}>
           <Icon name="alert" className="danger" />
           <span className="grow">有 {lowStock}{lowStock >= 10 ? '+' : ''} 个商品库存低于预警值</span>
@@ -120,7 +135,7 @@ export function HomePage() {
         </button>
       ) : null}
 
-      {data?.recentOrders && data.recentOrders.length > 0 ? (
+      {(can('sales.view') || can('analytics.view')) && data?.recentOrders && data.recentOrders.length > 0 ? (
         <section className="card">
           <div className="card-title">最近单据<button type="button" className="sub" onClick={() => navigate('/sales')}>全部 ›</button></div>
           {data.recentOrders.slice(0, 5).map((order) => (

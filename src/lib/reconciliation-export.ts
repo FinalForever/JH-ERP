@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { round2 } from '@/lib/money';
+import { sanitizeSpreadsheetText } from '@/lib/spreadsheet-text';
 
 /**
  * 客户/供应商对账单明细的 Excel 渲染（v2.1.87 从 `api/finance/reconciliation/export` 抽出来，
@@ -104,7 +105,7 @@ export function buildReconciliationStatementWorkbook(input: ReconciliationStatem
 
   // Row 2: 客户名称 / 日期 / 单位
   const r2 = ws.addRow([
-    `${isCustomer ? '客户名称' : '供应商名称'}：${party.name}`,
+    sanitizeSpreadsheetText(`${isCustomer ? '客户名称' : '供应商名称'}：${party.name}`),
     null,
     `日期：${dateFrom} -- ${dateTo}`,
     null, null, null, null, null, null, null, null, null, null, null, null,
@@ -178,11 +179,11 @@ export function buildReconciliationStatementWorkbook(input: ReconciliationStatem
       const row = ws.addRow([
         isFirst ? e.seq : null,
         isFirst ? e.bizDate : null,
-        isFirst ? e.docNo : null,
+        isFirst ? sanitizeSpreadsheetText(e.docNo) : null,
         isFirst ? e.docType : null,
-        hasProduct ? it.productName : '',
-        hasProduct ? it.spec : '',
-        hasProduct ? it.unit : '',
+        hasProduct ? sanitizeSpreadsheetText(it.productName) : '',
+        hasProduct ? sanitizeSpreadsheetText(it.spec) : '',
+        hasProduct ? sanitizeSpreadsheetText(it.unit) : '',
         hasProduct ? it.qty : '',
         hasProduct && canExportUnitPrice ? round2(it.unitPrice) : '',
         // v2.1.91：供应商对账明细的「行金额」与单价同属进货价口径，无 sensitive.purchasePrice 时不导出
@@ -193,7 +194,7 @@ export function buildReconciliationStatementWorkbook(input: ReconciliationStatem
         isFirst ? round2(e.receivedAmount) : null,
         isFirst ? round2(e.debtDelta) : null,
         isFirst ? round2(e.cumulativeDebt) : null,
-        isFirst ? e.remark : null,
+        isFirst ? sanitizeSpreadsheetText(e.remark) : null,
       ]);
 
       row.eachCell((cell, col) => {

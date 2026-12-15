@@ -27,6 +27,7 @@ import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/
 import { openApiDownload } from '@/lib/mobile-bridge';
 import { canFilterSensitiveRemark } from '@/lib/list-remark-permission';
 import { buildSalesOrderFilterParams, type SalesListFilterState } from '@/lib/sales-list-filters';
+import { hasUserPermission } from '@/lib/ui-permissions';
 
 interface SalesOrderListViewProps {
   currentUser: CurrentUser;
@@ -102,9 +103,21 @@ export function SalesOrderListView({
   onViewOrder,
   onEditOrder,
 }: SalesOrderListViewProps) {
-  const canExportSales = currentUser.role === 'ADMIN' || currentUser.permissions?.['sales.export'] === true;
+  const canExportSales = hasUserPermission(currentUser, 'sales.export');
+  const canEditSales = hasUserPermission(currentUser, 'sales.edit');
+  const canVoidSales = hasUserPermission(currentUser, 'sales.void');
+  // 批量开票走 PATCH /api/sales/[id] 的 invoiceStatus，后端校验的是 sales.invoice（与详情页一致）
+  const canInvoiceSales = hasUserPermission(currentUser, 'sales.invoice');
+  const canImportSales = hasUserPermission(currentUser, 'sales.import');
+  const canPrintSales = hasUserPermission(currentUser, 'sales.print');
+  const canShareSales = hasUserPermission(currentUser, 'sales.pdf');
+  // 待收金额服务端按 sensitive.unpaidAmount 剥离：无权限时字段为 undefined，不能显示假 0.00
+  const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
+  const hasBatchAction = canExportSales || canInvoiceSales || canVoidSales;
   // 备注是密文列，服务端按 sensitive.customerAddress 丢弃条件：无权限时不渲染输入框、也不下发参数
   const canViewRemark = canFilterSensitiveRemark(currentUser);
+  // 高级查询的客户下拉走 GET /api/customers，后端校验 customers.view：无权限不拉取、不渲染客户筛选
+  const canViewCustomers = hasUserPermission(currentUser, 'customers.view');
   const [items, setItems] = useState<SalesOrderRow[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -222,6 +235,7 @@ export function SalesOrderListView({
         if (Array.isArray(d.creators)) setCreatorOptions(d.creators);
       })
       .catch(() => {});
+    if (!canViewCustomers) return;
     fetch('/api/customers?page=1&pageSize=100&includeDisabled=1')
       .then((r) => r.json())
       .then((d) => {
@@ -230,51 +244,41 @@ export function SalesOrderListView({
         }
       })
       .catch(() => {});
-  }, [showAdvanced]);
+  }, [showAdvanced, canViewCustomers]);
 
   function applyDatePreset(preset: typeof datePreset) {
     setDatePreset(preset);
-    const now = new Date();
-    const fmt = (d: Date) => {
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
-    };
+    // v2.1.91：快捷区间按 Asia/Shanghai 业务日期算（formatBusinessDate），不用浏览器本地时区——
+    // 海外/异地时区设备在北京时间凌晨选「今日」会差一天。日期加减在 YYYY-MM-DD 上用 UTC 算术，避免时区漂移。
+    const today = formatBusinessDate(new Date());
+    const [year, month, day] = today.split('-').map(Number);
+    const fmtUtc = (d: Date) => d.toISOString().slice(0, 10);
+    const shiftDays = (days: number) => fmtUtc(new Date(Date.UTC(year, month - 1, day + days)));
     if (preset === 'all') {
       setStartDate('');
       setEndDate('');
     } else if (preset === 'today') {
-      const s = fmt(now);
-      setStartDate(s);
-      setEndDate(s);
+      setStartDate(today);
+      setEndDate(today);
     } else if (preset === 'yesterday') {
-      const y = new Date(now);
-      y.setDate(y.getDate() - 1);
-      const s = fmt(y);
+      const s = shiftDays(-1);
       setStartDate(s);
       setEndDate(s);
     } else if (preset === 'last7') {
-      const s = new Date(now);
-      s.setDate(s.getDate() - 6);
-      setStartDate(fmt(s));
-      setEndDate(fmt(now));
+      setStartDate(shiftDays(-6));
+      setEndDate(today);
     } else if (preset === 'last30') {
-      const s = new Date(now);
-      s.setDate(s.getDate() - 29);
-      setStartDate(fmt(s));
-      setEndDate(fmt(now));
+      setStartDate(shiftDays(-29));
+      setEndDate(today);
     } else if (preset === 'thisMonth') {
-      setStartDate(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`);
-      setEndDate(fmt(now));
+      setStartDate(`${today.slice(0, 7)}-01`);
+      setEndDate(today);
     } else if (preset === 'lastMonth') {
-      const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const last = new Date(now.getFullYear(), now.getMonth(), 0);
-      setStartDate(fmt(first));
-      setEndDate(fmt(last));
+      setStartDate(fmtUtc(new Date(Date.UTC(year, month - 2, 1))));
+      setEndDate(fmtUtc(new Date(Date.UTC(year, month - 1, 0))));
     } else if (preset === 'thisYear') {
-      setStartDate(`${now.getFullYear()}-01-01`);
-      setEndDate(fmt(now));
+      setStartDate(`${year}-01-01`);
+      setEndDate(today);
     }
   }
 
@@ -495,14 +499,16 @@ export function SalesOrderListView({
       fd.append('file', importFile);
       fd.append('applyLedger', applyLedger ? '1' : '0');
       const res = await fetch('/api/sales/import', { method: 'POST', body: fd });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        appAlert(d.error || '导入失败');
+        appAlert(d.error || `导入失败（HTTP ${res.status}）`);
         return;
       }
       setImportResult(d);
       if (!d.partial) setImportFile(null);
       fetchOrders();
+    } catch {
+      appAlert('导入失败，请检查服务器连接');
     } finally {
       setImporting(false);
     }
@@ -510,28 +516,39 @@ export function SalesOrderListView({
 
   async function toggleInvoice(order: SalesOrderRow) {
     const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
-    const res = await fetch(`/api/sales/${order.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ invoiceStatus: next }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetch(`/api/sales/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoiceStatus: next }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        appAlert(d.error || '修改开票状态失败');
+        return;
+      }
       setItems((prev) => prev.map((o) => (o.id === order.id ? { ...o, invoiceStatus: next } : o)));
+    } catch {
+      appAlert('修改开票状态失败，请检查服务器连接');
     }
   }
 
   async function handleVoid(order: SalesOrderRow) {
     if (!(await appConfirm(`确定要作废单据 ${order.orderNo} 吗？系统将在事务中自动回滚库存与客户欠款。`))) return;
-    const res = await fetch(`/api/sales/${order.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'void' }),
-    });
-    if (res.ok) {
-      fetchOrders();
-    } else {
-      const d = await res.json();
-      appAlert(d.error || '作废失败');
+    try {
+      const res = await fetch(`/api/sales/${order.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'void' }),
+      });
+      if (res.ok) {
+        fetchOrders();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        appAlert(d.error || '作废失败');
+      }
+    } catch {
+      appAlert('作废失败，请检查服务器连接');
     }
   }
 
@@ -636,6 +653,7 @@ export function SalesOrderListView({
                                     className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
+              {canViewCustomers && (
               <div className="flex items-center gap-1.5 relative">
                 <span className="w-14 text-right text-slate-600 shrink-0">客户</span>
                 <div className="flex-1 min-w-0 relative">
@@ -681,6 +699,7 @@ export function SalesOrderListView({
                   )}
                 </div>
               </div>
+              )}
             </div>
 
             {/* 第 2 行：业务员 / 制单人 / 收款状态 / 开票状态 / 商品备注 */}
@@ -833,7 +852,7 @@ export function SalesOrderListView({
               <Plus className="w-3.5 h-3.5" /> 新增{fixedOrderType === 'RETURN' ? '销售退货单' : fixedOrderType === 'QUOTE' ? '报价单' : '销售单'}
             </button>
 
-            <div className="relative">
+            {hasBatchAction && <div className="relative">
               <button
                 type="button"
                 onClick={() => setShowBatchMenu((v) => !v)}
@@ -847,18 +866,18 @@ export function SalesOrderListView({
                   {canExportSales && <button type="button" onClick={() => openExportModal(true)} className="w-full px-3 py-2 text-left hover:bg-brand-50">
                     导出选中单据 (.xlsx)
                   </button>}
-                  <button type="button" onClick={() => runBatchInvoice('INVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                  {canInvoiceSales && <button type="button" onClick={() => runBatchInvoice('INVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
                     批量标记已开票
-                  </button>
-                  <button type="button" onClick={() => runBatchInvoice('UNINVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                  </button>}
+                  {canInvoiceSales && <button type="button" onClick={() => runBatchInvoice('UNINVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
                     批量取消开票
-                  </button>
-                  <button type="button" onClick={runBatchVoid} className="w-full px-3 py-2 text-left text-red-600 hover:bg-red-50">
+                  </button>}
+                  {canVoidSales && <button type="button" onClick={runBatchVoid} className="w-full px-3 py-2 text-left text-red-600 hover:bg-red-50">
                     批量作废单据
-                  </button>
+                  </button>}
                 </div>
               )}
-            </div>
+            </div>}
 
             {checkedIds.length > 0 && (
               <span className="text-xs text-brand-600 font-medium">
@@ -868,13 +887,13 @@ export function SalesOrderListView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            {canImportSales && <button
               type="button"
               onClick={() => { setImportResult(null); setImportFile(null); setShowImport(true); }}
               className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium"
             >
               <Upload className="w-3.5 h-3.5" /> 导入销售单 (.xlsx)
-            </button>
+            </button>}
             {canExportSales && <button
               type="button"
               onClick={() => openExportModal(false)}
@@ -977,7 +996,7 @@ export function SalesOrderListView({
                     <td className="py-2 px-2 font-medium text-slate-800">{o.customerName}</td>
                     <td className="py-2 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
                     <td className="py-2 px-2 text-right font-mono text-emerald-600">{o.orderType === 'QUOTE' ? '—' : fmtMoney(o.receivedAmount)}</td>
-                    <td className="py-2 px-2 text-right font-mono font-medium text-red-600">{o.orderType === 'QUOTE' ? '—' : fmtMoney(o.unpaidAmount)}</td>
+                    <td className="py-2 px-2 text-right font-mono font-medium text-red-600">{o.orderType === 'QUOTE' ? '—' : canSeeUnpaidAmount && o.unpaidAmount != null ? fmtMoney(o.unpaidAmount) : '***'}</td>
                     <td className="py-2 px-2">
                       {o.orderType === 'QUOTE' ? (
                         <span className="text-sky-700">报价单</span>
@@ -1006,9 +1025,9 @@ export function SalesOrderListView({
                         <button type="button" onClick={() => onViewOrder(o)} className="hover:underline">查看</button>
                         {!isVoided && (
                           <>
-                            <button type="button" onClick={() => onEditOrder(o)} className="hover:underline">修改</button>
-                            <button type="button" onClick={() => { setPrintModalMode('share'); setPrintOrder(o); }} className="hover:underline">分享</button>
-                            <button type="button" onClick={() => handleVoid(o)} className="text-red-500 hover:underline">作废</button>
+                            {canEditSales && <button type="button" onClick={() => onEditOrder(o)} className="hover:underline">修改</button>}
+                            {canShareSales && <button type="button" onClick={() => { setPrintModalMode('share'); setPrintOrder(o); }} className="hover:underline">分享</button>}
+                            {canVoidSales && <button type="button" onClick={() => handleVoid(o)} className="text-red-500 hover:underline">作废</button>}
                           </>
                         )}
                       </span>
@@ -1023,7 +1042,7 @@ export function SalesOrderListView({
               <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
               <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.receivableAmount)}</td>
               <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.receivedAmount)}</td>
-              <td className="py-2 px-2 text-right font-mono text-red-600">{fmtMoney(summary.unpaidAmount)}</td>
+              <td className="py-2 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>
               <td colSpan={4} />
               <td />
             </tr>
@@ -1059,9 +1078,9 @@ export function SalesOrderListView({
                   <span className="font-semibold text-slate-700">
                     {selectedOrder.orderNo} · {selectedOrder.customerName}（共 {selectedOrder.items.length} 行）
                   </span>
-                  <button type="button" onClick={() => { setPrintModalMode('print'); setPrintOrder(selectedOrder); }} className="text-brand-600 flex items-center gap-1 hover:underline">
+                  {canPrintSales && <button type="button" onClick={() => { setPrintModalMode('print'); setPrintOrder(selectedOrder); }} className="text-brand-600 flex items-center gap-1 hover:underline">
                     <Printer className="w-3.5 h-3.5" /> 打印此单
-                  </button>
+                  </button>}
                 </div>
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-slate-100 text-slate-600">
@@ -1298,7 +1317,7 @@ export function SalesOrderListView({
                       exportRecords.map((rec) => (
                         <tr key={rec.filename} className="hover:bg-slate-50">
                           <td className="py-2 px-3 font-mono text-slate-700">{rec.filename}</td>
-                          <td className="py-2 px-3 text-slate-500">{new Date(rec.exportedAt).toLocaleString('zh-CN', { hour12: false })}</td>
+                          <td className="py-2 px-3 text-slate-500">{new Date(rec.exportedAt).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}</td>
                           <td className="py-2 px-3 text-emerald-600">导出成功</td>
                           <td className="py-2 px-3 text-right">
                             <a href={`/api/export/excel?download=${encodeURIComponent(rec.filename)}`} className="text-brand-600 hover:underline font-medium">

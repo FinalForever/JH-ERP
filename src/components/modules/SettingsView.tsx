@@ -15,6 +15,8 @@ import { AuditLogsView } from '@/components/modules/AuditLogsView';
 import { NotificationCenter } from '@/components/modules/NotificationCenter';
 import { DeviceSessionsManager } from '@/components/modules/DeviceSessionsManager';
 import { DEFAULT_SALES_PRICE_HINT_FIELDS, SALES_PRICE_HINT_OPTIONS } from '@/lib/sales-price-hint';
+import { hasUserPermission } from '@/lib/ui-permissions';
+import { ADMIN_ONLY_SETTINGS_FIELDS, PRODUCT_SETTINGS_FIELDS, SETTINGS_EDITABLE_PRODUCT_FIELDS } from '@/lib/settings-patch-permissions';
 
 interface SettingsViewProps {
   user: CurrentUser;
@@ -108,6 +110,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const canEditSettings = isAdmin || Boolean(user.permissions?.['settings.edit']);
   const canEditProductSettings = isAdmin || Boolean(user.permissions?.['products.settings.edit']);
   const canEditAnySettings = canEditSettings || canEditProductSettings;
+  // 打印模板写操作与后端 settings.print.manage 对齐（管理员天然拥有）；无此权限时只读查看模板列表
+  const canManagePrintTemplates = isAdmin || hasUserPermission(user, 'settings.print.manage');
   const inAccountSecurity = sub === 'security';
 
   useEffect(() => {
@@ -415,10 +419,26 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   }
 
   async function saveSettings(patch?: Partial<SystemSettings>) {
-    if (!isAdmin) return;
+    if (!canEditAnySettings) return;
     setSaving(true);
     setMsg('');
-    const payload = patch ? { ...form, ...patch } : form;
+    // 只提交当前用户有权限修改的字段（与 PATCH /api/settings 的字段级校验对齐，整表提交会被后端 403）：
+    // 非管理员剔除主账号字段；只有 settings.edit 时剔除商品专属字段（下列 5 个系统级开关
+    // allowNegativeStock/priceDecimals/qtyDecimals/mergeSameProductOnScan/autoCreateProduct
+    // 后端已放宽为 settings.edit 也可改，不剔除）；只有 products.settings.edit 时只提交商品字段（含这 5 个）。
+    const payload: Record<string, unknown> = { ...(patch ? { ...form, ...patch } : form) };
+    if (!isAdmin) {
+      for (const field of ADMIN_ONLY_SETTINGS_FIELDS) delete payload[field];
+    }
+    if (!canEditSettings) {
+      for (const field of Object.keys(payload)) {
+        if (!(PRODUCT_SETTINGS_FIELDS as readonly string[]).includes(field)) delete payload[field];
+      }
+    } else if (!canEditProductSettings) {
+      for (const field of PRODUCT_SETTINGS_FIELDS) {
+        if (!(SETTINGS_EDITABLE_PRODUCT_FIELDS as readonly string[]).includes(field)) delete payload[field];
+      }
+    }
     try {
       const res = await fetch('/api/settings', {
         method: 'PATCH',
@@ -649,9 +669,9 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
       {/* 右侧配置内容区 */}
       <div className="flex-1 min-w-0 min-h-0 w-full overflow-auto p-3 sm:p-6 space-y-5 sm:space-y-6 text-xs">
-        {!isAdmin && (
+        {!canEditAnySettings && (
           <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm">
-            当前为员工账号；店铺设置、系统设置和员工权限仅限管理员（老板）操作，个人密码与安全验证可在「账号与安全」中自行管理。
+            当前账号没有修改系统设置的权限，设置仅供查看；个人密码与安全验证可在「账号与安全」中自行管理。
           </div>
         )}
 
@@ -800,7 +820,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 </label>
                 <div className="md:col-span-2 space-y-1.5 pt-1">
                   <span className="text-slate-600 block">店铺 Logo（选填，上传后将显示在系统左上角顶栏，并可在打印模板中使用）</span>
-                  {isAdmin ? (
+                  {canEditSettings ? (
                     <AttachmentUploader
                       urls={form.shopLogoUrl ? [form.shopLogoUrl] : []}
                       onChange={(urls) => setForm({ ...form, shopLogoUrl: urls[0] || null })}
@@ -814,7 +834,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                   )}
                 </div>
               </div>
-              {isAdmin && (
+              {canEditSettings && (
                 <div className="flex flex-wrap items-center gap-3">
                   <button type="button" disabled={saving} onClick={() => saveSettings()} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium">
                     保存店铺信息
@@ -826,7 +846,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               )}
             </section>
 
-            {isAdmin && (
+            {canViewAuditLogs && (
               <section className="pt-4 border-t flex items-center justify-between">
                 <span className="text-slate-600">查看全员单据、商品、资金及敏感设置操作记录</span>
                 <button
@@ -859,7 +879,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
             <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditAnySettings} checked={form.enableMultiUnit} onChange={(e) => setForm({ ...form, enableMultiUnit: e.target.checked })} className="accent-brand-500" /> 开启多单位换算（如 1箱=12件）</label>
             <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditAnySettings} checked={form.enableMultiSpec} onChange={(e) => setForm({ ...form, enableMultiSpec: e.target.checked })} className="accent-brand-500" /> 开启多规格管理</label>
             <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditAnySettings} checked={form.defaultLowStockAlert} onChange={(e) => setForm({ ...form, defaultLowStockAlert: e.target.checked })} className="accent-brand-500" /> 新增商品默认开启库存预警</label>
-            {isAdmin && <button type="button" onClick={() => saveSettings()} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm">保存商品设置</button>}
+            {canEditProductSettings && <button type="button" onClick={() => saveSettings()} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm">保存商品设置</button>}
           </div>
         )}
 
@@ -928,7 +948,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               </div>
             </div>
 
-            {isAdmin && (
+            {canEditSettings && (
               <button
                 type="button"
                 disabled={saving}
@@ -1060,7 +1080,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
               </label>
             </div>
 
-            {isAdmin && (
+            {canEditAnySettings && (
               <button type="button" disabled={saving} onClick={() => saveSettings()} className="px-6 py-2 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium">
                 {saving ? '保存中...' : '保存单据设置'}
               </button>
@@ -1077,13 +1097,12 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
             {/* 可视化打印模板中心 */}
             <section className="pt-2">
-              {isAdmin ? (
-                <PrintTemplatesManager shopLogoUrl={form.shopLogoUrl} shopStampUrl={form.shopStampUrl} />
-              ) : (
-                <div className="p-4 bg-slate-50 border rounded-sm text-slate-500">
-                  打印模板设计与纸张边距配置仅限管理员操作。
+              {!canManagePrintTemplates && (
+                <div className="mb-3 p-3 bg-slate-50 border rounded-sm text-slate-500">
+                  当前账号没有「管理打印模板与印章」权限，打印模板仅供查看，不能新增、编辑、设为默认或删除。
                 </div>
               )}
+              <PrintTemplatesManager shopLogoUrl={form.shopLogoUrl} shopStampUrl={form.shopStampUrl} canManagePrintTemplates={canManagePrintTemplates} />
             </section>
             <PaperPrinterSettings />
           </div>
@@ -1160,7 +1179,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 <div className="text-[11px] text-slate-400">开单数量及库存支持的小数位数</div>
               </div>
             </div>
-            {isAdmin && (
+            {canEditAnySettings && (
               <button type="button" disabled={saving} onClick={() => saveSettings()} className="px-6 py-2 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium">
                 保存通用设置
               </button>

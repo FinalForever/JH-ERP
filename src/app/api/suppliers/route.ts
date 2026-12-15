@@ -69,11 +69,11 @@ export async function GET(req: NextRequest) {
 
 const createSupplierSchema = z.object({
   name: z.string().trim().min(1, '供应商名称不能为空').max(100),
-  phone: z.string().optional().nullable(),
-  contact: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
+  phone: z.string().trim().max(32).optional().nullable(),
+  contact: z.string().trim().max(50).optional().nullable(),
+  address: z.string().trim().max(200).optional().nullable(),
   payableBalance: z.number().refine((value) => isNonNegativeDecimal(value, 12, 2), '初始应付金额必须为非负且符合 Decimal(12,2) 精度范围').default(0),
-  remark: z.string().optional().nullable(),
+  remark: z.string().trim().max(500).optional().nullable(),
 });
 
 export async function POST(req: NextRequest) {
@@ -137,10 +137,10 @@ export async function POST(req: NextRequest) {
 const updateSupplierSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1, '供应商名称不能为空').max(100),
-  phone: z.string().optional().nullable(),
-  contact: z.string().optional().nullable(),
-  address: z.string().optional().nullable(),
-  remark: z.string().optional().nullable(),
+  phone: z.string().trim().max(32).optional().nullable(),
+  contact: z.string().trim().max(50).optional().nullable(),
+  address: z.string().trim().max(200).optional().nullable(),
+  remark: z.string().trim().max(500).optional().nullable(),
 });
 
 export async function PATCH(req: NextRequest) {

@@ -109,6 +109,10 @@ interface ProductEditorProps {
   /** v2.1.91：进货价与成本价分别按 sensitive.purchasePrice / sensitive.costPrice 授权（父组件判定） */
   canManagePurchasePrice?: boolean;
   canManageCostPrice?: boolean;
+  /** 字段显示配置（productFieldConfig）后端按 products.settings.edit 校验（父组件判定） */
+  canEditFieldConfig?: boolean;
+  /** 供应商下拉走 GET /api/suppliers，后端校验 suppliers.view（父组件判定）；未传时仅 ADMIN 拉取 */
+  canViewSuppliers?: boolean;
   settings: SystemSettings;
   onSettingsUpdated?: (next: SystemSettings) => void;
   onSaved: (product: { id: string; name: string }) => void;
@@ -116,9 +120,11 @@ interface ProductEditorProps {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
-export function ProductEditor({ mode, productId, role, canManagePurchasePrice, canManageCostPrice, settings, onSettingsUpdated, onSaved, onCancel, onDirtyChange }: ProductEditorProps) {
+export function ProductEditor({ mode, productId, role, canManagePurchasePrice, canManageCostPrice, canEditFieldConfig, canViewSuppliers, settings, onSettingsUpdated, onSaved, onCancel, onDirtyChange }: ProductEditorProps) {
   const canSeePurchase = canManagePurchasePrice ?? role === 'ADMIN';
   const canManageCost = canManageCostPrice ?? role === 'ADMIN';
+  const canEditFieldCfg = canEditFieldConfig ?? role === 'ADMIN';
+  const canViewSupplierOptions = canViewSuppliers ?? role === 'ADMIN';
   const isEdit = mode === 'edit';
   const multiUnitAllowed = settings.enableMultiUnit ?? true;
 
@@ -303,13 +309,14 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   }, [mode, productId]);
 
   useEffect(() => {
-    if (fieldCfg.supplierName && suppliers.length === 0) {
+    // v2.1.91：无 suppliers.view 时不拉供应商下拉（接口 403）；失败静默保留空建议，供应商名仍可手填
+    if (fieldCfg.supplierName && canViewSupplierOptions && suppliers.length === 0) {
       fetch('/api/suppliers?page=1&pageSize=100')
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : { items: [] }))
         .then((d) => setSuppliers(d.items || []))
         .catch(() => {});
     }
-  }, [fieldCfg.supplierName, suppliers.length]);
+  }, [fieldCfg.supplierName, canViewSupplierOptions, suppliers.length]);
 
   const activeAux = useMemo(
     () => (enableMultiUnit && multiUnitAllowed ? auxUnits : []),
@@ -641,14 +648,16 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ productFieldConfig: draftCfg }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        appAlert(d.error || '仅管理员可保存商品字段配置');
+        appAlert(d.error || `保存商品字段配置失败（HTTP ${res.status}）`);
         return;
       }
       setFieldCfg(draftCfg);
       if (d.settings) onSettingsUpdated?.(d.settings);
       setShowFieldDrawer(false);
+    } catch {
+      appAlert('保存商品字段配置失败，请检查服务器连接');
     } finally {
       setSavingCfg(false);
     }
@@ -717,6 +726,7 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
             </button>
           ))}
         </div>
+        {canEditFieldCfg && (
         <div className="text-xs text-slate-500">
           支持更多功能，
           <button
@@ -730,6 +740,7 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
             点击设置
           </button>
         </div>
+        )}
       </div>
 
       <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-auto px-6 py-5 space-y-8 text-xs">

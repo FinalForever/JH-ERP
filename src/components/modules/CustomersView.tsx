@@ -129,6 +129,12 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const [collectAccountId, setCollectAccountId] = useState('');
   const [collectAmount, setCollectAmount] = useState('');
   const [collectRemark, setCollectRemark] = useState('');
+  const [collectSubmitting, setCollectSubmitting] = useState(false);
+  const [recalcSubmitting, setRecalcSubmitting] = useState(false);
+  const [createSubmitting, setCreateSubmitting] = useState(false);
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(null);
+  const [togglingCustomerId, setTogglingCustomerId] = useState<string | null>(null);
 
   // 对账单弹窗
   const [statementCustomer, setStatementCustomer] = useState<CustomerItem | null>(null);
@@ -154,7 +160,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       debtDelta: number; cumulativeDebt: number; remark: string;
     }>;
     totals?: { receivableAmount: number; receivedAmount: number; discountAmount: number; prepayDeduct: number; cashRefund: number; debtDelta: number };
-    orders: Array<{ id: string; orderNo: string; orderDate: string; orderType: string; receivableAmount: number; receivedAmount: number; unpaidAmount: number }>;
+    orders: Array<{ id: string; orderNo: string; orderDate: string; orderType: string; receivableAmount: number; receivedAmount: number; unpaidAmount?: number }>;
     receipts: Array<{ id: string; flowNo: string; bizDate: string; amount: number; account: { name: string }; remark: string | null }>;
   } | null>(null);
 
@@ -207,12 +213,19 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     setCollectAmount(c.debtBalance > 0 ? String(c.debtBalance) : '');
     setCollectRemark('');
     setSelectedOrderIds([]);
+    setUnpaidOrders([]);
     const [ordersRes, finRes] = await Promise.all([
-      fetch(`/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(c.id)}`).then((r) => r.json()),
+      // v2.1.91：无 `sensitive.unpaidAmount` 时接口必 403，直接跳过请求；单个请求失败（403/网络抖动）
+      // 只降级为空列表，不能拖垮收款账户列表的独立加载。
+      canSeeUnpaidAmount
+        ? fetch(`/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(c.id)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
       // v2.1.91：同一缺陷的收款入口——只有 `finance.collect` 没有 `finance.view` 的员工原来取不到账户
       fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
     ]);
-    setUnpaidOrders(ordersRes.items || []);
+    setUnpaidOrders(ordersRes?.items || []);
     const accs = finRes.items || [];
     setAccounts(accs);
     if (accs[0]) setCollectAccountId(accs[0].id);
@@ -237,24 +250,31 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
 
   async function submitCollect(e: React.FormEvent) {
     e.preventDefault();
-    if (!collectTarget) return;
-    const res = await fetch(`/api/customers/${collectTarget.id}/collect`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        accountId: collectAccountId,
-        amount: Number(collectAmount),
-        remark: collectRemark || undefined,
-        orderIds: selectedOrderIds.length > 0 ? selectedOrderIds : undefined,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      appAlert(data.error || '收款核销失败');
-      return;
+    if (!collectTarget || collectSubmitting) return;
+    setCollectSubmitting(true);
+    try {
+      const res = await fetch(`/api/customers/${collectTarget.id}/collect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountId: collectAccountId,
+          amount: Number(collectAmount),
+          remark: collectRemark || undefined,
+          orderIds: selectedOrderIds.length > 0 ? selectedOrderIds : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(data.error || '收款核销失败');
+        return;
+      }
+      setCollectTarget(null);
+      loadCustomers();
+    } catch {
+      appAlert('收款核销失败，请检查服务器连接');
+    } finally {
+      setCollectSubmitting(false);
     }
-    setCollectTarget(null);
-    loadCustomers();
   }
 
   async function loadStatement(c: CustomerItem, s = stmtStart, e = stmtEnd) {
@@ -284,13 +304,15 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       fd.append('file', importFile);
       fd.append('mode', importMode);
       const res = await fetch('/api/customers/import', { method: 'POST', body: fd });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) { appAlert(d.error || '导入失败'); return; }
       setImportResult(d);
       const notes = [d.error, ...((d.warnings as string[] | undefined) || []).slice(0, 10)].filter(Boolean);
       if (notes.length) appAlert(notes.join('\n'));
       setImportFile(null);
       loadCustomers();
+    } catch {
+      appAlert('导入失败，请检查服务器连接');
     } finally {
       setImporting(false);
     }
@@ -298,47 +320,70 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
 
   async function handleSaveEditCustomer(e: React.FormEvent) {
     e.preventDefault();
-    if (!editCustomer) return;
-    const res = await fetch(`/api/customers/${editCustomer.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildCustomerEditPayload(editCustomer, canEditCustomerDebt)),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      appAlert(d.error || '保存客户修改失败');
-      return;
+    if (!editCustomer || editSubmitting) return;
+    setEditSubmitting(true);
+    try {
+      const res = await fetch(`/api/customers/${editCustomer.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildCustomerEditPayload(editCustomer, canEditCustomerDebt)),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '保存客户修改失败');
+        return;
+      }
+      setEditCustomer(null);
+      loadCustomers();
+    } catch {
+      appAlert('保存客户修改失败，请检查服务器连接');
+    } finally {
+      setEditSubmitting(false);
     }
-    setEditCustomer(null);
-    loadCustomers();
   }
 
   async function handleDeleteCustomer(c: CustomerItem) {
-    if (!(await appConfirm(`确定要删除客户「${c.name}」吗？`))) return;
-    const res = await fetch(`/api/customers/${c.id}`, { method: 'DELETE' });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      appAlert(d.error || '删除客户失败');
-      return;
+    if (deletingCustomerId) return;
+    setDeletingCustomerId(c.id);
+    try {
+      if (!(await appConfirm(`确定要删除客户「${c.name}」吗？`))) return;
+      const res = await fetch(`/api/customers/${c.id}`, { method: 'DELETE' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '删除客户失败');
+        return;
+      }
+      loadCustomers();
+    } catch {
+      appAlert('删除客户失败，请检查服务器连接');
+    } finally {
+      setDeletingCustomerId(null);
     }
-    loadCustomers();
   }
 
   // v2.1.23：停用 / 启用（停用后客户仍在列表显示，但开单时不能选择）
   async function handleToggleCustomerEnabled(c: CustomerItem) {
+    if (togglingCustomerId) return;
     const enabling = c.isEnabled === false;
-    if (!enabling && !(await appConfirm(`确定要停用客户「${c.name}」吗？停用后开单时不能再选择该客户，历史单据、欠款与收款不受影响，可随时启用。`))) return;
-    const res = await fetch(`/api/customers/${c.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ isEnabled: enabling }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      appAlert(d.error || (enabling ? '启用客户失败' : '停用客户失败'));
-      return;
+    setTogglingCustomerId(c.id);
+    try {
+      if (!enabling && !(await appConfirm(`确定要停用客户「${c.name}」吗？停用后开单时不能再选择该客户，历史单据、欠款与收款不受影响，可随时启用。`))) return;
+      const res = await fetch(`/api/customers/${c.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isEnabled: enabling }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || (enabling ? '启用客户失败' : '停用客户失败'));
+        return;
+      }
+      loadCustomers();
+    } catch {
+      appAlert(`${enabling ? '启用' : '停用'}客户失败，请检查服务器连接`);
+    } finally {
+      setTogglingCustomerId(null);
     }
-    loadCustomers();
   }
 
   function openEditCustomer(c: CustomerItem) {
@@ -360,55 +405,69 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     const reason = '系统默认零售客户 / 批发客户不能删除或停用';
     return [
       ...(canModifyCustomer ? [{ key: 'edit', label: '修改', onSelect: () => openEditCustomer(c) }] : []),
-      ...(canDeleteCustomer ? [{ key: 'delete', label: '删除', danger: true, disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleDeleteCustomer(c) }] : []),
-      ...(canModifyCustomer ? [{ key: 'toggle', label: c.isEnabled === false ? '启用' : '停用', disabled: isSystemDefault, disabledReason: reason, onSelect: () => handleToggleCustomerEnabled(c) }] : []),
+      ...(canDeleteCustomer ? [{ key: 'delete', label: deletingCustomerId === c.id ? '删除中...' : '删除', danger: true, disabled: isSystemDefault || deletingCustomerId === c.id, disabledReason: deletingCustomerId === c.id ? '正在删除该客户' : reason, onSelect: () => handleDeleteCustomer(c) }] : []),
+      ...(canModifyCustomer ? [{ key: 'toggle', label: togglingCustomerId === c.id ? '处理中...' : c.isEnabled === false ? '启用' : '停用', disabled: isSystemDefault || togglingCustomerId === c.id, disabledReason: togglingCustomerId === c.id ? '正在处理该客户' : reason, onSelect: () => handleToggleCustomerEnabled(c) }] : []),
     ];
   }
 
   async function handleRecalcDebt() {
-    // v1.37：先预览会被改动的客户，再确认执行
-    const preview = await fetch('/api/customers/recalc-debt?dryRun=1', { method: 'POST' });
-    const p = await preview.json().catch(() => ({}));
-    if (!preview.ok) {
-      appAlert(p.error || '预览校准结果失败');
-      return;
+    if (recalcSubmitting) return;
+    setRecalcSubmitting(true);
+    try {
+      // v1.37：先预览会被改动的客户，再确认执行
+      const preview = await fetch('/api/customers/recalc-debt?dryRun=1', { method: 'POST' });
+      const p = await preview.json().catch(() => ({}));
+      if (!preview.ok) {
+        appAlert(p.error || '预览校准结果失败');
+        return;
+      }
+      if (!p.changedCount) {
+        appAlert('所有客户的累计欠款都与单据一致，无需校准。');
+        return;
+      }
+      const sample = (p.changes || [])
+        .slice(0, 15)
+        .map((c: { name: string; before: number; after: number }) => `${c.name || '（未命名）'}：¥${fmtMoney(c.before)} → ¥${fmtMoney(c.after)}`)
+        .join('\n');
+      const more = p.changedCount > 15 ? `\n……共 ${p.changedCount} 家` : '';
+      if (!(await appConfirm(`将按「期初欠款单 + 有效销售/退货单 − 未核销收款」重算欠款，以下客户的欠款会被改动：\n\n${sample}${more}\n\n没有单据支撑的欠款（例如 v1.37 之前新建客户时直接填写、未生成期初欠款单的金额）会被清除。是否继续？`))) return;
+      const res = await fetch('/api/customers/recalc-debt', { method: 'POST' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '重算欠款失败');
+        return;
+      }
+      appAlert(`校准完成！共调整 ${d.updatedCount} 家；当前有欠款客户 ${d.debtorCount} 家，实际累计应收欠款：¥${fmtMoney(d.totalDebt)}`);
+      loadCustomers();
+    } catch {
+      appAlert('校准欠款失败，请检查服务器连接');
+    } finally {
+      setRecalcSubmitting(false);
     }
-    if (!p.changedCount) {
-      appAlert('所有客户的累计欠款都与单据一致，无需校准。');
-      return;
-    }
-    const sample = (p.changes || [])
-      .slice(0, 15)
-      .map((c: { name: string; before: number; after: number }) => `${c.name || '（未命名）'}：¥${fmtMoney(c.before)} → ¥${fmtMoney(c.after)}`)
-      .join('\n');
-    const more = p.changedCount > 15 ? `\n……共 ${p.changedCount} 家` : '';
-    if (!(await appConfirm(`将按「期初欠款单 + 有效销售/退货单 − 未核销收款」重算欠款，以下客户的欠款会被改动：\n\n${sample}${more}\n\n没有单据支撑的欠款（例如 v1.37 之前新建客户时直接填写、未生成期初欠款单的金额）会被清除。是否继续？`))) return;
-    const res = await fetch('/api/customers/recalc-debt', { method: 'POST' });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      appAlert(d.error || '重算欠款失败');
-      return;
-    }
-    appAlert(`校准完成！共调整 ${d.updatedCount} 家；当前有欠款客户 ${d.debtorCount} 家，实际累计应收欠款：¥${fmtMoney(d.totalDebt)}`);
-    loadCustomers();
   }
-
   async function handleCreateCustomer(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch('/api/customers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildCustomerCreatePayload(newForm, canEditCustomerDebt)),
-    });
-    // v2.1.91：旧代码只看 res.ok，重名/无权限/校验失败时点了「确定」毫无反应，用户只能反复重填
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      appAlert(d.error || '新增客户失败');
-      return;
+    if (createSubmitting) return;
+    setCreateSubmitting(true);
+    try {
+      const res = await fetch('/api/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildCustomerCreatePayload(newForm, canEditCustomerDebt)),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '新增客户失败');
+        return;
+      }
+      setShowNew(false);
+      setNewForm({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
+      loadCustomers();
+    } catch {
+      appAlert('新增客户失败，请检查服务器连接');
+    } finally {
+      setCreateSubmitting(false);
     }
-    setShowNew(false);
-    setNewForm({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
-    loadCustomers();
   }
 
   /** 对账单汇总：新接口给全字段，旧响应（缓存/回滚版本）缺失时用默认值补齐，保证弹窗不空白 */
@@ -460,6 +519,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
           {canExportCustomers && <a href={`/api/export/excel?type=customers${canEditCustomerDebt && appliedFilters.onlyDebtors ? '&onlyDebtors=1' : ''}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出<span className="hidden sm:inline"> Excel (.xlsx)</span></a>}
           {canRecalcCustomerDebt && <button
             type="button"
+            disabled={recalcSubmitting}
             onClick={handleRecalcDebt}
             title="按数据库实际销售单据重新计算所有客户累计欠款"
             className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-amber-400 text-amber-700 bg-amber-50 hover:bg-amber-100 font-medium"
@@ -555,7 +615,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                       const values: Record<string, React.ReactNode> = {
                         contact: c.contact || '-', phone: c.phone || '-', address: c.address || '-',
                         paymentTerms: c.paymentTerms?.trim() || '未设置',
-                        creditLimit: c.creditLimit > 0 ? `¥${fmtMoney(c.creditLimit)}` : '未设置',
+                        creditLimit: canSeeCustomerDebt && c.creditLimit != null ? (c.creditLimit > 0 ? `¥${fmtMoney(c.creditLimit)}` : '未设置') : '—',
                         debtBalance: canSeeCustomerDebt
                           ? <span className={c.debtBalance > 0 ? 'font-bold text-red-600' : 'font-bold text-emerald-600'}>¥{fmtMoney(c.debtBalance)}</span>
                           : <span>—</span>,
@@ -699,7 +759,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                       case 'creditLimit':
                         return (
                           <td key={col.key} className="py-2.5 px-2.5 text-right font-mono text-slate-600 truncate">
-                            {c.creditLimit > 0 ? (
+                            {!canSeeCustomerDebt || c.creditLimit == null ? (
+                              '—'
+                            ) : c.creditLimit > 0 ? (
                               `¥${fmtMoney(c.creditLimit)}`
                             ) : (
                               <span className="text-slate-400">未设置</span>
@@ -788,7 +850,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setShowNew(false)} className="px-3 py-1.5 border rounded-sm">取消</button>
-              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm">保存</button>
+              <button type="submit" disabled={createSubmitting} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm disabled:opacity-50">{createSubmitting ? '保存中...' : '保存'}</button>
             </div>
           </form>
         </div>
@@ -825,7 +887,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                         <span className="font-mono text-brand-600">{o.orderNo}</span>
                         <span className="text-slate-400">{formatBusinessDate(o.orderDate)}</span>
                       </span>
-                      <span className="font-mono text-red-600 font-semibold">待收 ¥{fmtMoney(o.unpaidAmount)}</span>
+                      <span className="font-mono text-red-600 font-semibold">{canSeeUnpaidAmount && o.unpaidAmount != null ? `待收 ¥${fmtMoney(o.unpaidAmount)}` : '待收 —'}</span>
                     </label>
                   ))}
                 </div>
@@ -846,7 +908,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
             <input placeholder="收款备注（如微信转账截图核对）" value={collectRemark} onChange={(e) => setCollectRemark(e.target.value)} className="w-full h-8 px-2 border rounded-sm" />
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setCollectTarget(null)} className="px-3 py-1.5 border rounded-sm">取消</button>
-              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium">确认收款并核销</button>
+              <button type="submit" disabled={collectSubmitting} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">{collectSubmitting ? '提交中...' : '确认收款并核销'}</button>
             </div>
           </form>
         </div>
@@ -959,7 +1021,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                         <td className="border py-1 px-2">{o.orderType === 'RETURN' ? '退货' : '销售'}</td>
                         <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
                         <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivedAmount)}</td>
-                        <td className="border py-1 px-2 text-right font-mono text-red-600">{fmtMoney(o.unpaidAmount)}</td>
+                        <td className="border py-1 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && o.unpaidAmount != null ? fmtMoney(o.unpaidAmount) : '***'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1052,8 +1114,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
               <input value={editCustomer.remark} onChange={(e) => setEditCustomer({ ...editCustomer, remark: e.target.value })} className="w-full h-8 px-2.5 border rounded-sm" />
             </label>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setEditCustomer(null)} className="px-3 py-1.5 border rounded-sm">取消</button>
-              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium">保存修改</button>
+              <button type="button" disabled={editSubmitting} onClick={() => setEditCustomer(null)} className="px-3 py-1.5 border rounded-sm disabled:opacity-50">取消</button>
+              <button type="submit" disabled={editSubmitting} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">{editSubmitting ? '保存中...' : '保存修改'}</button>
             </div>
           </form>
         </div>
@@ -1073,7 +1135,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {([
                       ['客户名称', viewCustomer.name], ['联系人', viewCustomer.contact], ['联系电话', viewCustomer.phone], ['收货地址', viewCustomer.address],
-                      ['账期', viewCustomer.paymentTerms], ['授信额度', Number(viewCustomer.creditLimit) > 0 ? `¥${fmtMoney(viewCustomer.creditLimit)}` : '未设置（不限）'],
+                      ['账期', viewCustomer.paymentTerms], ['授信额度', canSeeCustomerDebt && viewCustomer.creditLimit != null ? (Number(viewCustomer.creditLimit) > 0 ? `¥${fmtMoney(viewCustomer.creditLimit)}` : '未设置（不限）') : '—'],
                       ['当前累计欠款', canSeeCustomerDebt ? `¥${fmtMoney(viewCustomer.debtBalance)}` : '—'], ['客户状态', viewCustomer.isActive === false ? '已删除' : viewCustomer.isEnabled === false ? '已停用' : '正常'],
                       ['客户类型', viewCustomer.isDefaultWalkIn ? '默认散客' : viewCustomer.isDefaultWholesale ? '默认批发客户' : '普通客户'], ['备注', viewCustomer.remark],
                     ] as Array<[string, unknown]>).map(([label, value]) => <div key={label} className="rounded-sm bg-slate-50 px-3 py-2"><dt className="text-slate-500 mb-1">{label}</dt><dd className="text-slate-800 whitespace-pre-wrap break-words">{value == null || value === '' ? '—' : String(value)}</dd></div>)}

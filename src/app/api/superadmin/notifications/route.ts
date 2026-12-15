@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
@@ -8,27 +9,27 @@ import { readJsonBody } from '@/lib/request-json';
 
 export async function GET() {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const row = await publicPrisma.platformSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
-  return NextResponse.json({ config: serializeNotificationConfig(row as unknown as StoredNotificationConfig, 'platform') });
+  return noStoreJson({ config: serializeNotificationConfig(row as unknown as StoredNotificationConfig, 'platform') });
 }
 
 export async function PATCH(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   const current = await publicPrisma.platformSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
   const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'platform');
-  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  if (!parsed.ok) return noStoreJson({ error: parsed.error }, { status: 400 });
   const effectiveSmtpHost = parsed.data.notificationSmtpHost === undefined ? current.notificationSmtpHost : parsed.data.notificationSmtpHost;
   const effectiveSmtpEnabled = parsed.data.notificationEmailEnabled ?? current.notificationEmailEnabled;
   const smtpHostChanged = parsed.data.notificationSmtpHost !== undefined && parsed.data.notificationSmtpHost !== current.notificationSmtpHost;
   const smtpNewlyEnabled = effectiveSmtpEnabled === true && current.notificationEmailEnabled !== true;
   if ((smtpHostChanged || smtpNewlyEnabled) && effectiveSmtpHost) {
     const dnsError = await validateSmtpDns(effectiveSmtpHost);
-    if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
+    if (dnsError) return noStoreJson({ error: dnsError }, { status: 400 });
   }
   const effectiveWebhook = parsed.data.notificationWebhookUrl === undefined ? current.notificationWebhookUrl : parsed.data.notificationWebhookUrl;
   /**
@@ -40,7 +41,7 @@ export async function PATCH(req: NextRequest) {
   const webhookNewlyEnabled = effectiveWebhookEnabled === true && current.notificationWebhookEnabled !== true;
   if ((webhookChanged || webhookNewlyEnabled) && effectiveWebhookEnabled === true && effectiveWebhook) {
     const dnsError = await validateWebhookDns(effectiveWebhook);
-    if (dnsError) return NextResponse.json({ error: dnsError }, { status: 400 });
+    if (dnsError) return noStoreJson({ error: dnsError }, { status: 400 });
   }
   const update = { ...parsed.data } as Record<string, unknown>;
   if (update.notificationEvents) update.notificationEvents = update.notificationEvents as Prisma.InputJsonValue;
@@ -50,5 +51,5 @@ export async function PATCH(req: NextRequest) {
     username: auth.user.username, action: 'PLATFORM_NOTIFICATION_SETTINGS_UPDATE', entityType: 'PlatformSetting', entityId: '1',
     ipAddress: getClientIp(req), summary: '超级管理员更新平台通知渠道、事件或模板配置（未记录凭据）',
   });
-  return NextResponse.json({ config: serializeNotificationConfig(saved as unknown as StoredNotificationConfig, 'platform') });
+  return noStoreJson({ config: serializeNotificationConfig(saved as unknown as StoredNotificationConfig, 'platform') });
 }

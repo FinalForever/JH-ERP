@@ -11,8 +11,9 @@ test('商品导入更新：缺省数值列不写回，显式 0 仍被识别为�
   for (const key of ['wholesalePrice', 'retailPrice', 'customPrice', 'stockQty']) {
     assert.ok(route.includes(`hasValue(row, '${key}')`), `${key} 应只在有非空输入时加入更新 payload`);
   }
-  assert.match(route, /if \(hasValue\(row, 'purchasePrice'\)\) upd\.purchasePrice = purchasePrice/);
-  assert.match(route, /if \(hasValue\(row, 'costPrice'\)\) upd\.costPrice = rawCost/);
+  // v2.1.92：覆盖更新进货价/成本价额外受 sensitive.purchasePrice / sensitive.costPrice 门控（清单 2.2）
+  assert.match(route, /if \(canWritePurchasePrice && hasValue\(row, 'purchasePrice'\)\) upd\.purchasePrice = purchasePrice/);
+  assert.match(route, /if \(canWriteCostPrice && hasValue\(row, 'costPrice'\)\) upd\.costPrice = rawCost/);
 });
 
 test('商品导入更新：未提供主单位或辅单位映射时保留原档案', () => {
@@ -23,7 +24,8 @@ test('商品导入更新：未提供主单位或辅单位映射时保留原档�
 
 test('商品 Excel 导入创建仍保留缺省主单位“件”和数值 0 默认行为', () => {
   assert.match(route, /let primaryUnit = rawUnit \|\| '件'/);
-  assert.match(route, /purchasePrice: isAdmin \? purchasePrice : 0/);
+  // v2.1.92：创建时写价改由 sensitive.purchasePrice 判定，不再是 role === 'ADMIN'
+  assert.match(route, /purchasePrice: canWritePurchasePrice \? purchasePrice : 0/);
   assert.match(route, /stockQty,\n        initialStock: stockQty/);
 });
 

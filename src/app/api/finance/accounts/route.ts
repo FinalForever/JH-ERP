@@ -155,7 +155,17 @@ export async function PUT(req: NextRequest) {
         const names = await tx.fundAccount.findMany({ where: { id: { not: d.id } }, select: { name: true } });
         if (hasNameConflict(d.name, names.map((item) => item.name))) throw new Error('FUND_ACCOUNT_NAME_DUPLICATE');
       }
-      // v2.1.90：先确认目标账户存在（旧代码直接 update，账户不存在时抛 Prisma P2025 → 500，前端只看到「服务器错误」）
+      // 行锁提前到读 target 之前：旧写法先无锁读 isActive/isDefault 再校验、仅设默认时才加锁，
+      // 并发下校验看到的是过期快照（目标刚被停用/刚成为默认，校验仍按旧值放行）。
+      // 改名 advisory lock 仍在最前（与 POST 同序：咨询锁 → 行锁），不引入反向等待；
+      // 涉及默认账户（isDefault 有传）按 id 升序锁全表，否则只锁目标行，持锁后再读再校验。
+      if (d.isDefault !== undefined) {
+        const accountIds = (await tx.fundAccount.findMany({ select: { id: true }, orderBy: { id: 'asc' } })).map((row) => row.id);
+        await lockFundAccounts(tx, accountIds);
+      } else {
+        await lockFundAccounts(tx, [d.id]);
+      }
+      // 确认目标账户存在（旧代码直接 update，账户不存在时抛 Prisma P2025 → 500，前端只看到「服务器错误」）
       const target = await tx.fundAccount.findUnique({ where: { id: d.id }, select: { id: true, isActive: true, isDefault: true } });
       if (!target) throw new Error('FUND_ACCOUNT_NOT_FOUND');
       /**
@@ -166,10 +176,8 @@ export async function PUT(req: NextRequest) {
        */
       if (d.isDefault === true && target.isActive === false) throw new Error('FUND_ACCOUNT_DEFAULT_INACTIVE');
       if (d.isDefault === false && target.isDefault) throw new Error('FUND_ACCOUNT_DEFAULT_KEEP');
-      // 切换默认账户与 POST 同一锁序：按 id 升序锁齐全部资金账户，再取消旧默认
+      // 切换默认账户：全表行锁已在读 target 前按 id 升序取齐，这里直接取消旧默认，不再重复加锁
       if (d.isDefault) {
-        const accountIds = (await tx.fundAccount.findMany({ select: { id: true }, orderBy: { id: 'asc' } })).map((row) => row.id);
-        await lockFundAccounts(tx, accountIds);
         await tx.fundAccount.updateMany({ data: { isDefault: false } });
       }
       const updated = await tx.fundAccount.update({

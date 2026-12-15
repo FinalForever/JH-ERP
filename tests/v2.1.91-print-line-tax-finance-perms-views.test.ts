@@ -70,7 +70,7 @@ test('v2.1.91 收付款单：新增/修改/作废按 finance.collect / finance.p
   assert.ok(code.indexOf('{canMutate && <button') < code.indexOf('新增{docLabel}'), '新增按钮在守卫内');
   assert.match(code, /\{!isVoided && canMutate && \(/, '详情顶栏修改/作废受限');
   assert.match(code, /\{canMutate && <button type="button" onClick=\{\(\) => openEditForm\(item\.id\)\}/, '行内修改受限');
-  assert.match(code, /\{canMutate && <button\s*\n\s*type="button"\s*\n\s*onClick=\{\(\) => handleVoid\(item\.id, item\.flowNo\)\}/, '行内作废受限');
+  assert.match(code, /\{canMutate && <button\s*\n\s*type="button"[\s\S]*?onClick=\{\(\) => handleVoid\(item\.id, item\.flowNo\)\}/, '行内作废受限');
   assert.doesNotMatch(code, /\.slice\(0, 10\)/, '业务日期不再 UTC 切片');
   assert.match(code, /setBizDate\(formatBusinessDate\(ord\.bizDate\)\);/, '表单日期');
   assert.match(code, /doc\?\.orderDate\s*\?\s*formatBusinessDate\(doc\.orderDate\)\s*:\s*'-'/, '核销单据日期');

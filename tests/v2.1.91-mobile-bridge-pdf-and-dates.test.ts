@@ -263,7 +263,7 @@ test('v2.1.91 currentBusinessMonth：按北京时间取当月，月初凌晨不�
   assert.equal(earlyMonth.year, 2026);
   assert.equal(earlyMonth.month, 12);
   assert.equal(earlyMonth.startDate.toISOString(), '2026-11-30T16:00:00.000Z', '当月 1 日 00:00+08:00');
-  assert.equal(earlyMonth.endDate.toISOString(), '2026-12-31T15:59:59.000Z', '该月最后一天 23:59:59+08:00');
+  assert.equal(earlyMonth.endDate.toISOString(), '2026-12-31T15:59:59.999Z', '该月最后一天 23:59:59.999+08:00');
 
   // UTC 2026-12-31 16:30 = 北京时间 2027-01-01 00:30：跨年也要算到 1 月
   const newYear = currentBusinessMonth(new Date('2026-12-31T16:30:00Z'));

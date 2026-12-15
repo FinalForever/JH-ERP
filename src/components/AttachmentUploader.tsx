@@ -40,6 +40,8 @@ export function AttachmentUploader({
         return;
       }
       onChange([...urls, ...result.urls].slice(0, maxCount));
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : '附件上传失败，请检查服务器连接');
     } finally {
       setUploading(false);
     }

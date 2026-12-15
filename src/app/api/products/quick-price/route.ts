@@ -28,9 +28,11 @@ export async function GET(req: NextRequest) {
   const productIds = purchaseScope
     ? []
     : [...new Set((sp.get('productIds') || '').split(',').map((id) => id.trim()).filter(Boolean))].slice(0, 30);
-  // v2.1.91：先判有限数再钳位——`parseInt('abc')` 是 NaN，`Math.max(5, NaN)` 仍是 NaN，
-  // 旧写法会把 NaN 直接交给 Prisma 的 `take`（500）。非数字回退默认 15。
-  const parsedLimit = Number(sp.get('limit') ?? '');
+  // 先判有限数再钳位——`parseInt('abc')` 是 NaN，`Math.max(5, NaN)` 仍是 NaN，
+  // 旧写法会把 NaN 直接交给 Prisma 的 `take`（500）。未传/空白/非数字一律回退默认 15
+  // （注意 Number('') 是 0 而非 NaN，未传时不能让它钳到下限 5）。
+  const rawLimit = sp.get('limit')?.trim();
+  const parsedLimit = rawLimit ? Number(rawLimit) : NaN;
   const limit = Number.isFinite(parsedLimit) ? Math.min(30, Math.max(5, Math.trunc(parsedLimit))) : 15;
   const suggestionMode = purchaseScope || sp.get('mode') === 'suggest';
   // 开单联想不聚合全局历史价，也不返回历史价弹窗才用到的库存警戒值；弹窗仍使用默认完整模式。

@@ -20,6 +20,7 @@ import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { getMobileBridge } from '@/lib/mobile-bridge';
 import { appAlert } from '@/lib/app-dialog';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
 
@@ -65,7 +66,7 @@ interface UnpaidRow {
   orderDate: string;
   receivableAmount: number;
   receivedAmount: number;
-  unpaidAmount: number;
+  unpaidAmount?: number;
   remark: string;
 }
 
@@ -140,6 +141,9 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     ? (currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.customerDebt'] === true)
     : (currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.supplierDebt'] === true));
   const canQuickSettle = currentUser.role === 'ADMIN' || currentUser.permissions?.[isCustomer ? 'finance.collect' : 'finance.pay'] === true;
+  const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
+  // v2.1.91：明细页往来方切换下拉走档案接口，后端校验 customers.view / suppliers.view；无权限不拉取（明细本身走对账接口，不受影响）
+  const canViewPartyArchive = hasUserPermission(currentUser, isCustomer ? 'customers.view' : 'suppliers.view');
   const partyLabel = isCustomer ? '客户' : '供应商';
   const docTitle = isCustomer ? '客户对账单' : '供应商对账单';
 
@@ -264,14 +268,17 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
   );
 
   useEffect(() => {
-    if (selectedPartyId) {
+    if (selectedPartyId && canViewPartyArchive) {
       const endpoint = isCustomer ? '/api/customers?pageSize=200&includeDisabled=1' : '/api/suppliers?pageSize=200';
       fetch(endpoint)
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : { items: [] }))
         .then((d) => setAllParties((d.items || []).map((x: { id: string; name: string }) => ({ id: x.id, name: x.name }))))
         .catch(() => {});
+    } else if (selectedPartyId) {
+      // 无档案查看权限：跳过请求且不报错，下拉为空（明细渲染不依赖 allParties）
+      setAllParties([]);
     }
-  }, [selectedPartyId, isCustomer]);
+  }, [selectedPartyId, isCustomer, canViewPartyArchive]);
 
   function handlePresetChange(preset: typeof periodPreset) {
     setPeriodPreset(preset);
@@ -974,14 +981,14 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                   <th className="py-2 px-3">单据编号</th>
                   <th className="py-2 px-3 text-right">{isCustomer ? '应收金额' : '应付金额'}</th>
                   <th className="py-2 px-3 text-right">{isCustomer ? '已收金额' : '已付金额'}</th>
-                  <th className="py-2 px-3 text-right">{isCustomer ? '未收欠款' : '未付欠款'}</th>
+                  {canSeeUnpaidAmount && <th className="py-2 px-3 text-right">{isCustomer ? '未收欠款' : '未付欠款'}</th>}
                   <th className="py-2 px-3">备注</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {detail.unpaidOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-12 text-center text-slate-400">当前无未结清欠款单据</td>
+                    <td colSpan={canSeeUnpaidAmount ? 7 : 6} className="py-12 text-center text-slate-400">当前无未结清欠款单据</td>
                   </tr>
                 ) : (
                   detail.unpaidOrders.map((u, i) => (
@@ -991,7 +998,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                       <td className="py-2 px-3 font-mono text-brand-600">{u.orderNo}</td>
                       <td className="py-2 px-3 text-right font-mono">{fmtMoney(u.receivableAmount)}</td>
                       <td className="py-2 px-3 text-right font-mono text-emerald-600">{fmtMoney(u.receivedAmount)}</td>
-                      <td className="py-2 px-3 text-right font-mono font-semibold text-rose-600">{fmtMoney(u.unpaidAmount)}</td>
+                      {canSeeUnpaidAmount && <td className="py-2 px-3 text-right font-mono font-semibold text-rose-600">{u.unpaidAmount === undefined || u.unpaidAmount === null ? '***' : fmtMoney(u.unpaidAmount)}</td>}
                       <td className="py-2 px-3 text-slate-500">{u.remark}</td>
                     </tr>
                   ))
@@ -1006,9 +1013,9 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                   <td className="py-2 px-3 text-right font-mono text-emerald-600">
                     {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.receivedAmount, 0))}
                   </td>
-                  <td className="py-2 px-3 text-right font-mono text-rose-600">
-                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.unpaidAmount, 0))}
-                  </td>
+                  {canSeeUnpaidAmount && <td className="py-2 px-3 text-right font-mono text-rose-600">
+                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + Number(u.unpaidAmount ?? 0), 0))}
+                  </td>}
                   <td />
                 </tr>
               </tfoot>

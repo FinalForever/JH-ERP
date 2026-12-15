@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireElevatedAdmin } from '@/lib/auth';
@@ -45,7 +46,7 @@ async function ensurePresetRoles() {
 
 export async function GET() {
   const auth = await requireElevatedAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   await ensurePresetRoles();
@@ -57,7 +58,7 @@ export async function GET() {
     orderBy: [{ isSystem: 'desc' }, { createdAt: 'asc' }],
   });
 
-  return NextResponse.json({
+  return noStoreJson({
     items: roles.map((r) => ({
       id: r.id,
       name: r.name,
@@ -79,18 +80,18 @@ const createRoleSchema = z.object({
 
 export async function POST(req: NextRequest) {
   const auth = await requireElevatedAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   await ensurePresetRoles();
 
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = createRoleSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
   }
 
   let created: Awaited<ReturnType<typeof prisma.roleDefinition.create>>;
@@ -122,7 +123,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (err) {
     if (err instanceof Error && err.message === 'ROLE_NAME_DUPLICATE') {
-      return NextResponse.json({ error: '该角色名称已存在，不能重复创建' }, { status: 409 });
+      return noStoreJson({ error: '该角色名称已存在，不能重复创建' }, { status: 409 });
     }
     throw err;
   }
@@ -130,7 +131,7 @@ export async function POST(req: NextRequest) {
   void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `新增角色「${created.name}」`, operator: auth.user.name,
   });
-  return NextResponse.json({ role: created }, { status: 201 });
+  return noStoreJson({ role: created }, { status: 201 });
 }
 
 const updateRoleSchema = z.object({
@@ -143,16 +144,16 @@ const updateRoleSchema = z.object({
 
 export async function PATCH(req: NextRequest) {
   const auth = await requireElevatedAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateRoleSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
   }
 
   // v2.1.91：**所有**读取与字段计算都放进事务、在 `roles ... FOR UPDATE` 之后做。
@@ -242,16 +243,16 @@ export async function PATCH(req: NextRequest) {
     });
   } catch (err) {
     if (err instanceof Error && err.message === 'ROLE_NAME_DUPLICATE') {
-      return NextResponse.json({ error: '该角色名称已被使用，不能重复保存' }, { status: 409 });
+      return noStoreJson({ error: '该角色名称已被使用，不能重复保存' }, { status: 409 });
     }
     if (err instanceof Error && err.message === 'ROLE_NOT_FOUND') {
-      return NextResponse.json({ error: '角色不存在' }, { status: 404 });
+      return noStoreJson({ error: '角色不存在' }, { status: 404 });
     }
     if (err instanceof Error && err.message === 'ROLE_SELF_DEMOTION') {
-      return NextResponse.json({ error: '不能把当前正在使用的管理员角色降级为普通员工' }, { status: 400 });
+      return noStoreJson({ error: '不能把当前正在使用的管理员角色降级为普通员工' }, { status: 400 });
     }
     if (err instanceof Error && err.message === 'ROLE_LAST_ADMIN') {
-      return NextResponse.json(
+      return noStoreJson(
         { error: '该角色关联着账套里最后一个启用中的管理员，降级后账套将没有管理员；请先指定其他管理员' },
         { status: 400 }
       );
@@ -262,17 +263,17 @@ export async function PATCH(req: NextRequest) {
   void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `更新角色「${updated.name}」的权限配置`, operator: auth.user.name,
   });
-  return NextResponse.json({ role: updated });
+  return noStoreJson({ role: updated });
 }
 
 export async function DELETE(req: NextRequest) {
   const auth = await requireElevatedAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   const id = (req.nextUrl.searchParams.get('id') || '').trim();
   if (!id) {
-    return NextResponse.json({ error: '缺少角色 ID' }, { status: 400 });
+    return noStoreJson({ error: '缺少角色 ID' }, { status: 400 });
   }
 
   const deletion = await prisma.$transaction(async (tx) => {
@@ -298,10 +299,10 @@ export async function DELETE(req: NextRequest) {
     return { state: 'deleted' as const, roleName: target.name };
   });
 
-  if (deletion.state === 'missing') return NextResponse.json({ error: '角色不存在' }, { status: 404 });
-  if (deletion.state === 'system') return NextResponse.json({ error: '系统内置角色不可删除，但可编辑权限' }, { status: 400 });
+  if (deletion.state === 'missing') return noStoreJson({ error: '角色不存在' }, { status: 404 });
+  if (deletion.state === 'system') return noStoreJson({ error: '系统内置角色不可删除，但可编辑权限' }, { status: 400 });
   if (deletion.state === 'bound') {
-    return NextResponse.json({
+    return noStoreJson({
       error: `角色「${deletion.roleName}」仍绑定 ${deletion.boundUserCount} 个用户，请先迁移成员后再删除`,
       boundUserCount: deletion.boundUserCount,
     }, { status: 409 });
@@ -310,5 +311,5 @@ export async function DELETE(req: NextRequest) {
   void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `删除自定义角色「${deletion.roleName}」`, operator: auth.user.name,
   });
-  return NextResponse.json({ ok: true });
+  return noStoreJson({ ok: true });
 }

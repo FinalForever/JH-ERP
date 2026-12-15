@@ -45,6 +45,7 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [busyId, setBusyId] = useState('');
   const [form, setForm] = useState({ code: '', note: '', validity: '7', customEnd: '', unlimited: false, maxUses: '1' });
 
   const load = useCallback(async () => {
@@ -100,24 +101,46 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
   }
 
   async function patch(row: InviteRow, data: Record<string, unknown>) {
-    const res = await fetch('/api/superadmin/invites', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: row.id, ...data }),
-    });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) appAlert(d.error || '操作失败');
-    await load();
-    onChanged?.();
+    if (busyId) return;
+    setBusyId(row.id);
+    try {
+      const res = await fetch('/api/superadmin/invites', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: row.id, ...data }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '操作失败');
+        return;
+      }
+      await load();
+      onChanged?.();
+    } catch {
+      appAlert('操作失败，请检查网络连接后重试');
+    } finally {
+      setBusyId('');
+    }
   }
 
   async function remove(row: InviteRow) {
+    if (busyId) return;
     if (!(await appConfirm(`确认删除邀请码「${row.code}」吗？已用它注册的账套不受影响。`))) return;
-    const res = await fetch(`/api/superadmin/invites?id=${encodeURIComponent(row.id)}`, { method: 'DELETE' });
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) appAlert(d.error || '删除失败');
-    await load();
-    onChanged?.();
+    setBusyId(row.id);
+    try {
+      const res = await fetch(`/api/superadmin/invites?id=${encodeURIComponent(row.id)}`, { method: 'DELETE' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '删除失败');
+        return;
+      }
+      await load();
+      onChanged?.();
+    } catch {
+      appAlert('删除失败，请检查网络连接后重试');
+    } finally {
+      setBusyId('');
+    }
   }
 
   async function copy(code: string) {
@@ -245,10 +268,10 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
                     <td className="py-2 px-3 font-mono whitespace-nowrap">{formatTime(row.expiresAt)}</td>
                     <td className="py-2 px-3">{row.note || '-'}</td>
                     <td className="py-2 px-2 text-right"><span className="erp-op-actions">
-                      <button type="button" onClick={() => patch(row, { isActive: !row.isActive })} className="text-amber-600 hover:underline">
-                        {row.isActive ? '停用' : '启用'}
+                      <button type="button" disabled={busyId === row.id} onClick={() => patch(row, { isActive: !row.isActive })} className="text-amber-600 hover:underline disabled:opacity-50">
+                        {busyId === row.id ? '处理中...' : row.isActive ? '停用' : '启用'}
                       </button>
-                      <button type="button" onClick={() => remove(row)} className="text-red-600 hover:underline">
+                      <button type="button" disabled={busyId === row.id} onClick={() => remove(row)} className="text-red-600 hover:underline disabled:opacity-50">
                         删除
                       </button>
                     </span></td>

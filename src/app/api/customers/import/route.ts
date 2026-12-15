@@ -15,6 +15,7 @@ import { requirePermission } from '@/lib/permissions';
 import { normalizeUniqueName } from '@/lib/name-identity';
 import { generateDocNo } from '@/lib/sequence';
 import { lockCustomers } from '@/lib/row-locks';
+import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 
@@ -122,6 +123,8 @@ export async function GET(req: NextRequest) {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('客户导入标准模板.xlsx')}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
     },
   });
 }
@@ -217,7 +220,7 @@ export async function POST(req: NextRequest) {
       if (!Number.isFinite(n)) { rowErrors.push(`第 ${rowNo} 行「${label}」不是数字：${raw}`); return 0; }
       if (opts.min !== undefined && n < opts.min) { rowErrors.push(`第 ${rowNo} 行「${label}」不能小于 ${opts.min}：${raw}`); return 0; }
       if (opts.max !== undefined && Math.abs(n) > opts.max) { rowErrors.push(`第 ${rowNo} 行「${label}」超出范围：${raw}`); return 0; }
-      if (Math.round(n * 100) !== Math.round(n * 1000) / 10) { rowErrors.push(`第 ${rowNo} 行「${label}」最多两位小数：${raw}`); return 0; }
+      if (!hasAtMostDecimalPlaces(n, 2)) { rowErrors.push(`第 ${rowNo} 行「${label}」最多两位小数：${raw}`); return 0; }
       return Math.round(n * 100) / 100;
     };
 

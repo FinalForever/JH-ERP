@@ -20,26 +20,37 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
   const [hasQueried, setHasQueried] = useState(false);
   // v2.1.91：进货价列按 sensitive.purchasePrice（旧代码只看 role === 'ADMIN'）
   const canSeePurchase = hasUserPermission(currentUser, 'sensitive.purchasePrice');
+  // v2.1.91：无 customers.view 时不拉客户列表、不显示客户筛选（接口会 403）
+  const canViewCustomers = hasUserPermission(currentUser, 'customers.view');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !canViewCustomers) return;
     fetch('/api/customers?page=1&pageSize=50&includeDisabled=1')
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => setCustomers(d.items || []))
       .catch(() => {});
-  }, [open]);
+  }, [open, canViewCustomers]);
 
   async function submitQuickPriceSearch() {
     setHasQueried(true);
     setLoading(true);
+    setError('');
     try {
       const params = new URLSearchParams({ q: q.trim(), limit: '20' });
-      if (customerId) params.set('customerId', customerId);
+      if (customerId && canViewCustomers) params.set('customerId', customerId);
       const response = await fetch(`/api/products/quick-price?${params}`);
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        // v2.1.91：403 等失败要明示，不能静默显示「未找到匹配商品」
+        setItems([]);
+        setError(data.error || (response.status === 403 ? '权限不足：没有快速查价权限，请联系管理员' : `查询失败（${response.status}），请重试`));
+        return;
+      }
       setItems(data.items || []);
     } catch {
       setItems([]);
+      setError('查询失败，请检查网络连接后重试');
     } finally {
       setLoading(false);
     }
@@ -80,6 +91,7 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
           >
             <Search className="w-4 h-4" />
           </button>
+          {canViewCustomers && (
           <select
             value={customerId}
             onChange={(e) => setCustomerId(e.target.value)}
@@ -92,7 +104,12 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
               </option>
             ))}
           </select>
+          )}
         </div>
+
+        {error && (
+          <div className="px-4 py-2 bg-red-50 border-b border-red-200 text-red-700 text-xs">{error}</div>
+        )}
 
         <div className="max-h-[65vh] overflow-auto">
           <table className="w-full text-left border-collapse text-xs">
@@ -103,7 +120,7 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
                 <th className="py-2 px-2 text-right">当前库存</th>
                 <th className="py-2 px-2 text-right">批发价</th>
                 <th className="py-2 px-2 text-right">零售价</th>
-                {customerId && <th className="py-2 px-2 text-right text-brand-600">该客户上次价</th>}
+                {customerId && canViewCustomers && <th className="py-2 px-2 text-right text-brand-600">该客户上次价</th>}
                 <th className="py-2 px-2 text-right">历史最低 / 最高</th>
                 {canSeePurchase && <th className="py-2 px-2 text-right text-amber-700">进货价(仅老板)</th>}
               </tr>
@@ -118,7 +135,7 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
               ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-slate-400">
-                    {hasQueried ? '未找到匹配商品' : '输入条件后点击放大镜查询'}
+                    {error ? '查询未成功，请按上方提示处理后重试' : hasQueried ? '未找到匹配商品' : '输入条件后点击放大镜查询'}
                   </td>
                 </tr>
               ) : (
@@ -139,7 +156,7 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
                       ¥{fmtMoney(p.wholesalePrice)}
                     </td>
                     <td className="py-2 px-2 text-right font-mono">¥{fmtMoney(p.retailPrice)}</td>
-                    {customerId && (
+                    {customerId && canViewCustomers && (
                       <td className="py-2 px-2 text-right font-mono font-bold text-brand-700">
                         {p.customerPrice?.lastSalePrice != null
                           ? `¥${fmtMoney(p.customerPrice.lastSalePrice)}`

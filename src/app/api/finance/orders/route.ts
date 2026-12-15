@@ -137,12 +137,12 @@ export async function GET(req: NextRequest) {
 
 const splitSchema = z.object({
   accountId: z.string().min(1, '请选择结算账户'),
-  amount: z.number().min(0, '金额不能为负数'),
+  amount: z.number().finite().min(0, '金额不能为负数').max(9_999_999_999.99, '金额超出可处理范围'),
 });
 
 const allocSchema = z.object({
   orderId: z.string().min(1),
-  amount: z.number().positive('核销金额必须大于 0'),
+  amount: z.number().finite().positive('核销金额必须大于 0').max(9_999_999_999.99, '核销金额超出可处理范围'),
 });
 
 const createOrderSchema = z.object({
@@ -152,8 +152,8 @@ const createOrderSchema = z.object({
   bizDate: optionalBusinessDateSchema,
   salespersonId: z.string().optional().nullable(),
   salespersonName: z.string().max(50).optional().nullable(),
-  discountAmount: z.number().min(0).default(0),
-  prepayDeduct: z.number().min(0).default(0),
+  discountAmount: z.number().finite().min(0).max(9_999_999_999.99, '优惠金额超出可处理范围').default(0),
+  prepayDeduct: z.number().finite().min(0).max(9_999_999_999.99, '预存抵扣金额超出可处理范围').default(0),
   accountSplits: z.array(splitSchema).min(1, '请至少选择一个结算账户'),
   allocations: z.array(allocSchema).optional().default([]),
   remark: z.string().max(500).optional().nullable(),

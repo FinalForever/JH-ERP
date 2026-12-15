@@ -8,7 +8,7 @@ import { clearAnalyticsDailyCache, loadDailySales } from '../lib/daily-sales.ts'
 interface AnalyticsData {
   range: { startDate: string; endDate: string };
   isAdmin: boolean;
-  overview: { orderCount: number; totalQty: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; costAmount?: number; grossProfit?: number; profitMargin?: number };
+  overview: { orderCount: number; totalQty: number; salesAmount: number; receivedAmount: number; unpaidAmount?: number; costAmount?: number; grossProfit?: number; profitMargin?: number };
   topProducts: Array<{ productId: string; productName: string; qty: number; amount: number; grossProfit?: number }>;
 }
 
@@ -60,7 +60,7 @@ export function AnalyticsPage() {
   const otherIn = other?.totalIn ?? 0;
   const otherOut = other?.totalOut ?? 0;
   const income = overview ? Number(overview.salesAmount) + otherIn : 0;
-  const expense = overview ? Number(overview.costAmount ?? 0) + otherOut : 0;
+  const expense = overview?.costAmount !== undefined ? Number(overview.costAmount) + otherOut : undefined;
   const profit = overview?.grossProfit !== undefined ? Number(overview.grossProfit) + otherIn - otherOut : undefined;
   const trendTotal = trend?.reduce((sum, p) => sum + p.value, 0) ?? 0;
 
@@ -93,11 +93,11 @@ export function AnalyticsPage() {
             </div>
             <div className="kpi" style={{ marginTop: 12 }}>
               <div><div className="label">总收入</div><div className="value" style={{ fontSize: 18 }}><Amount value={income} hide={hideAmounts} /></div><div className="hint">销售额 + 其他收入</div></div>
-              <div><div className="label">总支出</div><div className="value" style={{ fontSize: 18 }}>{overview?.costAmount === undefined && !other ? <span className="muted">—</span> : <Amount value={expense} hide={hideAmounts} />}</div><div className="hint">销售成本 + 其他支出</div></div>
+              <div><div className="label">总支出</div><div className="value" style={{ fontSize: 18 }}>{expense === undefined ? <span className="muted">***</span> : <Amount value={expense} hide={hideAmounts} />}</div><div className="hint">销售成本 + 其他支出</div></div>
             </div>
             <div className="kpi" style={{ marginTop: 12 }}>
               <div><div className="label">已收款</div><div className="value" style={{ fontSize: 18 }}><Amount value={overview?.receivedAmount} hide={hideAmounts} /></div></div>
-              <div><div className="label">未收款</div><div className="value" style={{ fontSize: 18 }}><Amount value={overview?.unpaidAmount} hide={hideAmounts} /></div></div>
+              <div><div className="label">未收款</div><div className="value" style={{ fontSize: 18 }}>{overview?.unpaidAmount === undefined ? <span className="muted">***</span> : <Amount value={overview.unpaidAmount} hide={hideAmounts} />}</div></div>
             </div>
           </>
         )}

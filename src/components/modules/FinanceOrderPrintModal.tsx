@@ -44,7 +44,8 @@ export interface FinanceOrderDetail {
       orderDate: string;
       receivableAmount: number;
       receivedAmount: number;
-      unpaidAmount: number;
+      // v2.1.91：无 sensitive.unpaidAmount 时接口序列化会剔除该字段（undefined），不是 0
+      unpaidAmount?: number;
     } | null;
     purchaseOrder?: {
       id: string;
@@ -52,7 +53,7 @@ export interface FinanceOrderDetail {
       orderDate: string;
       payableAmount: number;
       paidAmount: number;
-      unpaidAmount: number;
+      unpaidAmount?: number;
     } | null;
   }>;
 }
@@ -83,6 +84,11 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       : [{ accountId: order.account.id, accountName: order.account.name, amount: Number(order.amount) }];
 
   const totalAllocated = order.allocations.reduce((s, a) => s + Number(a.amount || 0), 0);
+  // v2.1.91：未结金额被脱敏（字段缺失）时整列隐藏，避免打印假 0.00 误导对账
+  const canSeeUnpaidAmount = order.allocations.some((a) => {
+    const doc = isReceipt ? a.salesOrder : a.purchaseOrder;
+    return doc != null && typeof doc.unpaidAmount === 'number';
+  });
 
   async function handlePrint() {
     if (!sheetRef.current) return;
@@ -285,7 +291,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
               </div>
               <div>
                 <span className="text-slate-500">制单时间：</span>
-                <span>{new Date(order.createdAt).toLocaleString('zh-CN', { hour12: false })}</span>
+                <span>{new Date(order.createdAt).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })}</span>
               </div>
             </div>
 
@@ -301,7 +307,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
                       <th className="border border-slate-400 py-1.5 px-2 text-left">单据编号</th>
                       <th className="border border-slate-400 py-1.5 px-2 text-right">{isReceipt ? '应收金额' : '应付金额'}</th>
                       <th className="border border-slate-400 py-1.5 px-2 text-right">{isReceipt ? '已收金额' : '已付金额'}</th>
-                      <th className="border border-slate-400 py-1.5 px-2 text-right">{isReceipt ? '未收金额' : '未付金额'}</th>
+                      {canSeeUnpaidAmount && <th className="border border-slate-400 py-1.5 px-2 text-right">{isReceipt ? '未收金额' : '未付金额'}</th>}
                       <th className="border border-slate-400 py-1.5 px-2 text-right">{isReceipt ? '本次收款' : '本次付款'}</th>
                     </tr>
                   </thead>
@@ -310,7 +316,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
                       const doc = isReceipt ? a.salesOrder : a.purchaseOrder;
                       const totalAmt = isReceipt ? a.salesOrder?.receivableAmount ?? 0 : a.purchaseOrder?.payableAmount ?? 0;
                       const paidAmt = isReceipt ? a.salesOrder?.receivedAmount ?? 0 : a.purchaseOrder?.paidAmount ?? 0;
-                      const unpaidAmt = doc?.unpaidAmount ?? 0;
+                      const unpaidAmt = doc?.unpaidAmount;
                       return (
                         <tr key={a.id}>
                           <td className="border border-slate-400 py-1.5 px-2 text-center">{idx + 1}</td>
@@ -318,13 +324,13 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
                           <td className="border border-slate-400 py-1.5 px-2 font-mono">{doc?.orderNo || '-'}</td>
                           <td className="border border-slate-400 py-1.5 px-2 text-right font-mono">{fmtMoney(totalAmt)}</td>
                           <td className="border border-slate-400 py-1.5 px-2 text-right font-mono">{fmtMoney(paidAmt)}</td>
-                          <td className="border border-slate-400 py-1.5 px-2 text-right font-mono">{fmtMoney(unpaidAmt)}</td>
+                          {canSeeUnpaidAmount && <td className="border border-slate-400 py-1.5 px-2 text-right font-mono">{typeof unpaidAmt === 'number' ? fmtMoney(unpaidAmt) : '—'}</td>}
                           <td className="border border-slate-400 py-1.5 px-2 text-right font-mono font-semibold">{fmtMoney(a.amount)}</td>
                         </tr>
                       );
                     })}
                     <tr className="font-semibold bg-slate-50">
-                      <td colSpan={6} className="border border-slate-400 py-1.5 px-2 text-right">核销合计</td>
+                      <td colSpan={canSeeUnpaidAmount ? 6 : 5} className="border border-slate-400 py-1.5 px-2 text-right">核销合计</td>
                       <td className="border border-slate-400 py-1.5 px-2 text-right font-mono">{fmtMoney(totalAllocated)}</td>
                     </tr>
                   </tbody>

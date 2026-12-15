@@ -36,5 +36,13 @@ export async function GET() {
   });
   const settings = rawSettings ? serializeSystemSettingsForClient(rawSettings) : null;
 
-  return NextResponse.json({ user: user ? { ...user, isSuperAdmin: false } : null, settings }, { headers: { 'Cache-Control': 'no-store' } });
+  // v2.1.91：user 必须带上 requireAuth 已算好的 permissions 与 roleLabel。旧响应漏掉这两项，
+  // 移动端（及 MobileBootstrap 的 Web 壳）拿到的 STAFF user.permissions 恒为 undefined，
+  // 前端细粒度权限门控整体失效（can(...) 恒真），只能靠后端 403 兜底。
+  return NextResponse.json({
+    user: user
+      ? { ...user, roleLabel: auth.user.roleLabel ?? null, permissions: auth.user.permissions ?? null, isSuperAdmin: false }
+      : null,
+    settings,
+  }, { headers: { 'Cache-Control': 'no-store' } });
 }

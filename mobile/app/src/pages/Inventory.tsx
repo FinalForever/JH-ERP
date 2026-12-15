@@ -50,7 +50,7 @@ interface CountLine { key: string; productId: string; variantId: string | null; 
 
 /** 新建盘点：扫码 / 选商品逐个录入实盘数量，提交后服务器按差异生成盘盈盘亏流水。 */
 export function StocktakeEditorPage() {
-  const { api, navigate, toast } = useApp();
+  const { api, navigate, toast, can } = useApp();
   const [lines, setLines] = useState<CountLine[]>([]);
   const [remark, setRemark] = useState('');
   const [picking, setPicking] = useState(false);
@@ -89,6 +89,11 @@ export function StocktakeEditorPage() {
   }
 
   const diffCount = lines.filter((line) => Math.abs(line.actualQty - line.bookQty) > 0.0001).length;
+  // v2.1.91：编辑页入口门禁（与列表页 Fab 同口径）；hooks 已全部执行、无数据加载 effect，
+  // 无权限直接渲染提示，不渲染表单/扫码/提交入口
+  if (!can('inventory.stocktake')) {
+    return <Page title="新建盘点" plain backFallback="/stocktake"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="新建盘点" plain backFallback="/stocktake"
       footer={(

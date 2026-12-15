@@ -159,7 +159,12 @@ export function SalesOrderEditor({
   onUnsavedChangesChange,
   onOpenHistory,
 }: SalesOrderEditorProps) {
-  const [orderType, setOrderType] = useState<'SALE' | 'RETURN' | 'QUOTE'>(editingOrder?.orderType || initialOrderType);
+  // 新建时单据类型按细分权限过滤（与后端 sales.create / sales.return.create / sales.quote.create 对齐）；
+  // 编辑已有单据时类型锁定，仍展示全部类型（disabled），不因缺少新建权限隐藏当前类型
+  const createPermissionByType = { SALE: 'sales.create', RETURN: 'sales.return.create', QUOTE: 'sales.quote.create' } as const;
+  const allowedOrderTypes = (['SALE', 'RETURN', 'QUOTE'] as const).filter((t) => hasUserPermission(user, createPermissionByType[t]));
+  const effectiveInitialOrderType = allowedOrderTypes.includes(initialOrderType) ? initialOrderType : (allowedOrderTypes[0] ?? initialOrderType);
+  const [orderType, setOrderType] = useState<'SALE' | 'RETURN' | 'QUOTE'>(editingOrder?.orderType || effectiveInitialOrderType);
   const [orderDate, setOrderDate] = useState(() =>
     editingOrder ? formatBusinessDate(editingOrder.orderDate) : localDateInputValue()
   );
@@ -362,6 +367,15 @@ export function SalesOrderEditor({
   const salesPriceHintFields = settings.salesPriceHintFields ?? DEFAULT_SALES_PRICE_HINT_FIELDS;
   // v2.1.91：进货价参考与“低于进货价”预警统一按 sensitive.purchasePrice（旧代码只看 role === 'ADMIN'）
   const canSeePurchasePrice = hasUserPermission(user, 'sensitive.purchasePrice');
+  const canSeeCustomerDebt = hasUserPermission(user, 'sensitive.customerDebt');
+  const canQuickCreateCustomer = hasUserPermission(user, 'customers.create');
+  const canPrintSalesOrder = hasUserPermission(user, 'sales.print');
+  useEffect(() => {
+    if (!editingOrder && allowedOrderTypes.length > 0 && !allowedOrderTypes.includes(orderType)) {
+      setOrderType(allowedOrderTypes[0]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingOrder, orderType, user]);
   const visiblePriceHintFields = salesPriceHintFields.filter((field) => field !== 'purchasePrice' || canSeePurchasePrice);
 
   useEffect(() => {
@@ -376,6 +390,8 @@ export function SalesOrderEditor({
   }, [variantPicker, activeVariantIdx]);
 
   const [showNewCustomer, setShowNewCustomer] = useState(false);
+  const [quickCustomerSubmitting, setQuickCustomerSubmitting] = useState(false);
+  const [quickCustomerError, setQuickCustomerError] = useState('');
   const [newCustName, setNewCustName] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
   const [drafts, setDrafts] = useState<SalesOrderRow[]>([]);
@@ -637,7 +653,7 @@ export function SalesOrderEditor({
     Boolean(customerId && initialNewCustomerId.current && customerId !== initialNewCustomerId.current) ||
     Boolean(salespersonId && salespersonId !== user.id) ||
     Boolean(accountId && initialNewAccountId.current && accountId !== initialNewAccountId.current) ||
-    orderType !== initialOrderType || orderDate !== initialNewOrderDate.current ||
+    orderType !== effectiveInitialOrderType || orderDate !== initialNewOrderDate.current ||
     discountPercent !== '100' || Boolean(freightAmount.trim()) || Boolean(receivedInput.trim()) ||
     Boolean(deliveryCompany.trim()) || Boolean(trackingNo.trim()) || Boolean(deliveryAddress.trim()) ||
     Boolean(receiverName.trim()) || Boolean(receiverPhone.trim()) || Boolean(remark.trim()) ||
@@ -652,8 +668,9 @@ export function SalesOrderEditor({
     let cancelled = false;
     Promise.all([
       // v1.50：不再一次拉取全部客户（最多 5000），首屏只取默认客户 + 前 50 位，其余按关键词到服务端搜索
-      fetch(`/api/customers?sort=picker&page=1&pageSize=${CUSTOMER_PICKER_RESULT_LIMIT}`).then((r) => r.json()),
-      fetch('/api/users?options=1').then((r) => r.json()),
+      // v2.1.91：客户/业务员任一请求失败（403/5xx/非 JSON）只兜底为空列表，不拖垮整组初始化（账户/原单据照常加载）
+      fetch(`/api/customers?sort=picker&page=1&pageSize=${CUSTOMER_PICKER_RESULT_LIMIT}`).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
+      fetch('/api/users?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
       // v2.1.91：结算账户下拉框改用账户接口（销售员/仓管没有 `finance.view`，旧接口 403 导致拉不到账户）
       fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
       editingOrder?.id
@@ -1154,7 +1171,7 @@ export function SalesOrderEditor({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.status === 409 && data.conflict) {
           setMyLocalSnapshot(captureLocalSnapshot());
           setLatestOrderCache(data.latestOrder || null);
@@ -1169,7 +1186,7 @@ export function SalesOrderEditor({
           return;
         }
         if (!res.ok) {
-          setToast({ type: 'err', text: data.error || '保存失败' });
+          setToast({ type: 'err', text: data.error || `保存失败（HTTP ${res.status}）` });
           return;
         }
         if (data.order?.updatedAt) {
@@ -1253,36 +1270,56 @@ export function SalesOrderEditor({
         handleSave('COMPLETED', false);
       } else if (e.altKey && (e.key === 'd' || e.key === 'D')) {
         e.preventDefault();
-        handleSave('COMPLETED', true);
+        // 无 sales.print 时按钮已隐藏，快捷键同样不触发（不降级为普通保存，避免误存）
+        if (canPrintSalesOrder) handleSave('COMPLETED', true);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave]);
+  }, [handleSave, canPrintSalesOrder]);
 
   async function handleQuickCreateCustomer(e: React.FormEvent) {
     e.preventDefault();
-    if (!newCustName.trim()) return;
-    const res = await fetch('/api/customers', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: newCustName.trim(), phone: newCustPhone.trim() || null }),
-    });
-    const data = await res.json();
-    if (res.ok && data.customer) {
+    if (!newCustName.trim() || quickCustomerSubmitting) return;
+    setQuickCustomerSubmitting(true);
+    setQuickCustomerError('');
+    try {
+      const res = await fetch('/api/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newCustName.trim(), phone: newCustPhone.trim() || null }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.customer) {
+        setQuickCustomerError(data.error || '新建客户失败');
+        return;
+      }
       setCustomers((prev) => [data.customer, ...prev]);
       changeCustomerId(data.customer.id);
       setNewCustName('');
       setNewCustPhone('');
       setShowNewCustomer(false);
+    } catch {
+      setQuickCustomerError('新建客户失败，请检查服务器连接');
+    } finally {
+      setQuickCustomerSubmitting(false);
     }
   }
 
   async function loadDrafts() {
-    const res = await fetch('/api/sales?status=DRAFT&page=1&pageSize=20');
-    const data = await res.json();
-    setDrafts(data.items || []);
-    setShowDraftsModal(true);
+    try {
+      const res = await fetch('/api/sales?status=DRAFT&page=1&pageSize=20');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        // 失败不覆盖已有挂单列表、不打开弹窗，避免把失败误报成「暂无挂单」
+        setToast({ type: 'err', text: data.error || '加载挂单失败，请重试' });
+        return;
+      }
+      setDrafts(data.items || []);
+      setShowDraftsModal(true);
+    } catch {
+      setToast({ type: 'err', text: '加载挂单失败，请检查服务器连接' });
+    }
   }
 
   function renderHeaderCell(col: SalesGridColumnPref) {
@@ -1670,7 +1707,7 @@ export function SalesOrderEditor({
       {/* 顶部标题区 */}
       <div className="px-3 sm:px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['SALE', 'RETURN', 'QUOTE'] as const).map((t) => (
+          {(editingOrder ? (['SALE', 'RETURN', 'QUOTE'] as const) : allowedOrderTypes).map((t) => (
             <button
               key={t}
               type="button"
@@ -1821,7 +1858,7 @@ export function SalesOrderEditor({
                       className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-brand-50 ${activeCustomerIndex === index ? 'bg-brand-50' : ''}`}
                     >
                       <span className="truncate">{customer.name}</span>
-                      {customer.debtBalance > 0 && <span className="ml-2 shrink-0 text-red-600">欠 ¥{fmtMoney(customer.debtBalance)}</span>}
+                      {canSeeCustomerDebt && customer.debtBalance !== undefined && customer.debtBalance !== null && customer.debtBalance > 0 && <span className="ml-2 shrink-0 text-red-600">欠 ¥{fmtMoney(customer.debtBalance)}</span>}
                     </button>
                   ))}
                 </div>
@@ -1833,15 +1870,15 @@ export function SalesOrderEditor({
               </div>
             )}
           </div>
-          <button
+          {canQuickCreateCustomer && <button
             type="button"
-            onClick={() => setShowNewCustomer(true)}
+            onClick={() => { setQuickCustomerError(''); setShowNewCustomer(true); }}
             className="h-11 sm:h-8 px-2 rounded-sm border border-slate-300 text-xs text-brand-600 hover:border-brand-500 flex items-center gap-0.5"
           >
             <Plus className="w-3.5 h-3.5" />
             新建
-          </button>
-          {selectedCustomer && (
+          </button>}
+          {selectedCustomer && canSeeCustomerDebt && selectedCustomer.debtBalance !== undefined && selectedCustomer.debtBalance !== null && (
             <span
               className={`text-xs px-2 py-0.5 rounded-sm ${
                 selectedCustomer.debtBalance > 0
@@ -2397,10 +2434,10 @@ export function SalesOrderEditor({
           <button type="button" disabled={saving} onClick={() => handleSave('DRAFT', false)} className="min-h-11 min-w-0 px-1 sm:px-3.5 py-1.5 rounded-sm border border-slate-300 text-slate-700 hover:border-brand-500 text-xs whitespace-nowrap">
             挂单
           </button>
-          <button type="button" disabled={saving} onClick={() => handleSave('COMPLETED', true)} title="保存并打印(Alt+D)" className="min-h-11 min-w-0 px-1 sm:px-3 py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium whitespace-nowrap">
+          {canPrintSalesOrder && <button type="button" disabled={saving} onClick={() => handleSave('COMPLETED', true)} title="保存并打印(Alt+D)" className="min-h-11 min-w-0 px-1 sm:px-3 py-1.5 rounded-sm border border-brand-500 text-brand-600 hover:bg-brand-50 text-xs font-medium whitespace-nowrap">
             <span className="sm:hidden">存并打印</span>
             <span className="hidden sm:inline">保存并打印(Alt+D)</span>
-          </button>
+          </button>}
           <button type="button" disabled={saving} onClick={() => handleSave('COMPLETED', false)} title="保存(Alt+S)" className="min-h-11 min-w-0 px-1 sm:px-5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium shadow-xs disabled:opacity-60 whitespace-nowrap">
             {saving ? '保存中...' : <><span className="sm:hidden">保存</span><span className="hidden sm:inline">保存(Alt+S)</span></>}
           </button>
@@ -2492,11 +2529,12 @@ export function SalesOrderEditor({
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
           <form onSubmit={handleQuickCreateCustomer} className="bg-white rounded-lg shadow-xl w-full max-w-sm p-4 space-y-3">
             <h3 className="font-semibold text-sm">快速新建客户</h3>
+            {quickCustomerError && <div role="alert" className="px-3 py-2 rounded-sm border border-red-200 bg-red-50 text-red-700 text-xs">{quickCustomerError}</div>}
             <input required autoFocus placeholder="客户名称*" value={newCustName} onChange={(e) => setNewCustName(e.target.value)} className="w-full h-9 px-3 border border-slate-300 rounded-sm text-xs" />
             <input placeholder="联系电话" value={newCustPhone} onChange={(e) => setNewCustPhone(e.target.value)} className="w-full h-9 px-3 border border-slate-300 rounded-sm text-xs" />
             <div className="flex justify-end gap-2 pt-1">
               <button type="button" onClick={() => setShowNewCustomer(false)} className="px-3 py-1.5 border rounded-sm text-xs">取消</button>
-              <button type="submit" className="px-4 py-1.5 bg-brand-500 text-white rounded-sm text-xs">保存并选用</button>
+              <button type="submit" disabled={quickCustomerSubmitting} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm text-xs disabled:opacity-50">{quickCustomerSubmitting ? '保存中...' : '保存并选用'}</button>
             </div>
           </form>
         </div>

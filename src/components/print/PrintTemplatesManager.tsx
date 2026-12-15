@@ -73,7 +73,7 @@ function downloadSingleTemplateJson(t: PrintTemplateRecord) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoUrl?: string | null; shopStampUrl?: string | null }) {
+export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrintTemplates = false }: { shopLogoUrl?: string | null; shopStampUrl?: string | null; canManagePrintTemplates?: boolean }) {
   const [templates, setTemplates] = useState<PrintTemplateRecord[]>([]);
   const [editing, setEditing] = useState<PrintTemplateRecord | null>(null);
   const [loading, setLoading] = useState(true);
@@ -89,12 +89,18 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
     setLoading(true);
     try {
       const res = await fetch('/api/print-templates', { cache: 'no-store' });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || `加载打印模板失败（HTTP ${res.status}）`);
+        return;
+      }
       setTemplates(d.items || []);
       // v2.1.58：服务端会跳过无法识别的旧格式模板，这里提示管理员。
       if (Number(d.invalidCount) > 0) {
         setNotice(`有 ${Number(d.invalidCount)} 个打印模板格式无效，已在列表中隐藏；请重新创建对应模板。`);
       }
+    } catch {
+      appAlert('加载打印模板失败，请检查服务器连接');
     } finally {
       setLoading(false);
     }
@@ -132,23 +138,36 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
   }
 
   async function setDefault(id: string) {
-    await fetch(`/api/print-templates/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ isDefault: true }),
-    });
-    load();
+    try {
+      const res = await fetch(`/api/print-templates/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isDefault: true }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '设为默认模板失败');
+        return;
+      }
+      await load();
+    } catch {
+      appAlert('设为默认模板失败，请检查服务器连接');
+    }
   }
 
   async function deleteTpl(id: string) {
     if (!(await appConfirm('确认删除该打印模板吗？'))) return;
-    const res = await fetch(`/api/print-templates/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
-      const d = await res.json();
-      appAlert(d.error || '删除失败');
-      return;
+    try {
+      const res = await fetch(`/api/print-templates/${id}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        appAlert(d.error || '删除失败');
+        return;
+      }
+      await load();
+    } catch {
+      appAlert('删除打印模板失败，请检查服务器连接');
     }
-    load();
   }
 
   function handleExportOne(t: PrintTemplateRecord) {
@@ -281,15 +300,22 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
                                 : 'border-slate-200 bg-white hover:border-brand-400 text-slate-700'
                             }`}
                           >
-                            <button
-                              type="button"
-                              onClick={() => setEditing(t)}
-                              className="flex items-center gap-1 hover:underline"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              <span>{t.name}</span>
-                              {t.isDefault && <span className="text-[10px]">(默认)</span>}
-                            </button>
+                            {canManagePrintTemplates ? (
+                              <button
+                                type="button"
+                                onClick={() => setEditing(t)}
+                                className="flex items-center gap-1 hover:underline"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>{t.name}</span>
+                                {t.isDefault && <span className="text-[10px]">(默认)</span>}
+                              </button>
+                            ) : (
+                              <span className="flex items-center gap-1">
+                                <span>{t.name}</span>
+                                {t.isDefault && <span className="text-[10px]">(默认)</span>}
+                              </span>
+                            )}
                             <span className="w-px h-3 bg-slate-200 mx-0.5" />
                             <button
                               type="button"
@@ -299,7 +325,7 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
                             >
                               <Download className="w-3 h-3" /> 导出
                             </button>
-                            {!t.isDefault && (
+                            {canManagePrintTemplates && !t.isDefault && (
                               <>
                                 <button
                                   type="button"
@@ -321,21 +347,21 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
                             )}
                           </div>
                         ))}
-                        <button
+                        {canManagePrintTemplates && <button
                           type="button"
                           onClick={() => openNewTemplate(dt)}
                           className="px-3 py-1.5 rounded-sm border border-dashed border-slate-300 hover:border-brand-500 text-slate-500 hover:text-brand-600 flex items-center gap-1"
                         >
                           <Plus className="w-3.5 h-3.5" /> 新建
-                        </button>
-                        <button
+                        </button>}
+                        {canManagePrintTemplates && <button
                           type="button"
                           disabled={importing}
                           onClick={() => triggerImport(dt)}
                           className="px-2.5 py-1.5 rounded-sm border border-dashed border-brand-300 hover:border-brand-500 text-brand-600 hover:bg-brand-50/60 flex items-center gap-1 disabled:opacity-50"
                         >
                           <Upload className="w-3 h-3" /> 导入
-                        </button>
+                        </button>}
                       </div>
                     </td>
                   </tr>
@@ -416,7 +442,7 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl }: { shopLogoU
         </div>
       )}
 
-      {editing && (
+      {canManagePrintTemplates && editing && (
         <PrintTemplateEditor
           initialTemplate={editing}
           shopLogoUrl={shopLogoUrl}

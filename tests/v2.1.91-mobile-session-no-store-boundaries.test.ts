@@ -139,12 +139,13 @@ test('v2.1.91 备份告警：4096 字节流式读取，顺序仍是体积 → �
 test('v2.1.91 价格联想 limit：非数字回退 15，绝不把 NaN 交给 Prisma', () => {
   const source = read('src/app/api/products/quick-price/route.ts');
   const code = codeOnly(source);
-  assert.match(code, /const parsedLimit = Number\(sp\.get\('limit'\) \?\? ''\);/);
+  assert.match(code, /const rawLimit = sp\.get\('limit'\)\?\.trim\(\);/);
+  assert.match(code, /const parsedLimit = rawLimit \? Number\(rawLimit\) : NaN;/);
   assert.match(code, /const limit = Number\.isFinite\(parsedLimit\) \? Math\.min\(30, Math\.max\(5, Math\.trunc\(parsedLimit\)\)\) : 15;/);
   assert.doesNotMatch(code, /Math\.min\(30, Math\.max\(5, parseInt\(/);
   // 行为等价性：NaN 会被判非有限
   assert.equal(Number.isFinite(Number('abc')), false);
-  assert.equal(Number.isFinite(Number('')), true, "空串是 0，但路由用 ?? '' 后仍走有限分支 → 钳到 5");
+  assert.equal(Number.isFinite(Number('')), true, "空串是 0，路由先 trim 判空、未传/空白回退默认 15，不再钳到 5");
 });
 
 test('v2.1.91 盘点 actualQty：非负、两位小数、Decimal(12,2) 上限', () => {

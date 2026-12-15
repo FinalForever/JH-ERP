@@ -182,17 +182,21 @@ export function RolePermissionsManager({
 
   async function toggleUserActive(u: ManagedUser) {
     if (u.isActive && !(await appConfirm(`确定停用员工「${u.name}（${u.username}）」吗？停用后将立即拒绝登录并撤销其现有设备会话。`))) return;
-    const res = await fetch('/api/users', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: u.id, isActive: !u.isActive }),
-    });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '操作失败');
-      return;
+    try {
+      const res = await fetch('/api/users', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: u.id, isActive: !u.isActive }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '操作失败');
+        return;
+      }
+      await loadAll();
+    } catch {
+      appAlert('操作失败，请检查服务器连接');
     }
-    await loadAll();
   }
 
   function openPasswordReset(u: ManagedUser) {
@@ -232,14 +236,18 @@ export function RolePermissionsManager({
 
   async function deleteUser(u: ManagedUser) {
     if (!(await appConfirm(`确定要删除用户「${u.name} (${u.username})」吗？删除后该账号将无法登录。`))) return;
-    const res = await fetch(`/api/users?id=${encodeURIComponent(u.id)}`, { method: 'DELETE' });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '删除失败');
-      return;
+    try {
+      const res = await fetch(`/api/users?id=${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '删除失败');
+        return;
+      }
+      flash(`已删除用户 ${u.username}`);
+      await loadAll();
+    } catch {
+      appAlert('删除用户失败，请检查服务器连接');
     }
-    flash(`已删除用户 ${u.username}`);
-    await loadAll();
   }
 
   function setPermsBatch(keys: string[], checked: boolean) {
@@ -286,14 +294,18 @@ export function RolePermissionsManager({
 
   async function handleDeleteRole(r: RoleItem) {
     if (!(await appConfirm(`确定要删除自定义角色「${r.name}」吗？`))) return;
-    const res = await fetch(`/api/roles?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
-    const d = await res.json();
-    if (!res.ok) {
-      appAlert(d.error || '删除失败');
-      return;
+    try {
+      const res = await fetch(`/api/roles?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        appAlert(d.error || '删除失败');
+        return;
+      }
+      flash(`已删除角色「${r.name}」`);
+      await loadAll();
+    } catch {
+      appAlert('删除角色失败，请检查服务器连接');
     }
-    flash(`已删除角色「${r.name}」`);
-    await loadAll();
   }
 
   // 若正在编辑/新增角色，展示完整三段式权限矩阵（对标图 35 & 36）

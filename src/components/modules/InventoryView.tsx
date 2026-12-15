@@ -42,6 +42,7 @@ export function InventoryView({
   const [stVariantId, setStVariantId] = useState('');
   const [stActual, setStActual] = useState('');
   const [stRemark, setStRemark] = useState('');
+  const [submittingStocktake, setSubmittingStocktake] = useState(false);
   const initialStocktakeProduct = useRef<{ id: string; variantId: string; quantity: number } | null>(null);
   const selectedProduct = products.find((product) => product.id === stProdId);
   const selectedVariant = selectedProduct?.hasMultiSpec
@@ -113,12 +114,14 @@ export function InventoryView({
 
   async function submitStocktake(e: React.FormEvent) {
     e.preventDefault();
+    if (submittingStocktake) return;
     if (!selectedProduct) {
       appAlert('请先搜索并选择盘点商品');
       return;
     }
     const variantLabel = selectedVariant ? ` / ${selectedVariant.specName}` : '';
     if (!(await appConfirm(`确认提交库存盘点？\n商品：${selectedProduct.name}${variantLabel}\n账面库存：${bookQuantity}\n实盘库存：${stActual}\n提交后将立即调整库存并记录盘点流水。`))) return;
+    setSubmittingStocktake(true);
     try {
       const res = await fetch('/api/inventory', {
         method: 'POST',
@@ -139,6 +142,8 @@ export function InventoryView({
       }
     } catch {
       appAlert('盘点保存失败，请检查服务器连接；当前表单已保留');
+    } finally {
+      setSubmittingStocktake(false);
     }
   }
 
@@ -304,8 +309,8 @@ export function InventoryView({
               onChange={(e) => setStRemark(e.target.value)}
               className="w-full h-11 sm:h-8 px-2 border rounded-sm bg-white"
             />
-            <button type="submit" className="w-full sm:w-auto min-h-11 px-5 py-2 bg-brand-500 text-white rounded-sm font-medium">
-              确认提交盘点并更新库存
+            <button type="submit" disabled={submittingStocktake} className="w-full sm:w-auto min-h-11 px-5 py-2 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
+              {submittingStocktake ? '提交中...' : '确认提交盘点并更新库存'}
             </button>
           </form>
         </div>

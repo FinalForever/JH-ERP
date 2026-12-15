@@ -151,7 +151,8 @@ test('platform SMTP settings validate DNS before persistence and test sends stil
   const dnsCheckIndex = platformRoute.indexOf('await validateSmtpDns(effectiveSmtpHost)');
   const saveIndex = platformRoute.indexOf('publicPrisma.platformSetting.update');
   assert.ok(dnsCheckIndex > 0 && saveIndex > dnsCheckIndex);
-  assert.match(platformRoute, /if \(dnsError\) return NextResponse\.json\(\{ error: dnsError \}, \{ status: 400 \}\)/);
+  // v2.1.92：平台通知路由统一 noStoreJson（清单 7.7/8.9），状态码与响应体未变
+  assert.match(platformRoute, /if \(dnsError\) return noStoreJson\(\{ error: dnsError \}, \{ status: 400 \}\)/);
 
   const superAdminTestRoute = readFileSync('src/app/api/superadmin/notifications/test/route.ts', 'utf8');
   assert.match(superAdminTestRoute, /sendTestNotification\(config, '平台', channel\)/);

@@ -8,6 +8,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
 import { formatBusinessDate } from '@/lib/business-date';
 import { hasPermission, requirePermission } from '@/lib/permissions';
+import { sanitizeSpreadsheetRow } from '@/lib/spreadsheet-text';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -112,7 +113,7 @@ export async function GET(req: NextRequest) {
       totalPrepay = round2(totalPrepay + prep);
     }
 
-    ws.addRow({
+    ws.addRow(sanitizeSpreadsheetRow({
       idx: idx + 1,
       bizDate: formatBusinessDate(r.bizDate),
       flowNo: r.flowNo,
@@ -126,7 +127,7 @@ export async function GET(req: NextRequest) {
       salesperson: r.salespersonName || r.operatorName,
       status: r.status === OrderStatus.VOIDED ? '已作废' : '正常',
       remark: canViewRemark ? r.remark || '' : '',
-    });
+    }));
   });
 
   const sumRow = ws.addRow({
@@ -154,6 +155,7 @@ export async function GET(req: NextRequest) {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename*=UTF-8''${filename}`,
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }

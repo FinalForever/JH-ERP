@@ -24,8 +24,9 @@ test('更多 menu: 修改 删除 停用/启用; default customers cannot be dele
   const view = read('src/components/modules/CustomersView.tsx');
   const menu = view.slice(view.indexOf('function moreMenuItems'), view.indexOf('function moreMenuItems') + 900);
   assert.match(menu, /label: '修改'/);
-  assert.match(menu, /label: '删除', danger: true, disabled: isSystemDefault/);
-  assert.match(menu, /label: c\.isEnabled === false \? '启用' : '停用', disabled: isSystemDefault/);
+  // v2.1.92：删除/停用按钮加了进行中态与权限门控（清单 9.16/9.17 防重），系统默认客户仍禁用
+  assert.match(menu, /label: deletingCustomerId === c\.id \? '删除中\.\.\.' : '删除', danger: true, disabled: isSystemDefault/);
+  assert.match(menu, /label: togglingCustomerId === c\.id \? '处理中\.\.\.' : c\.isEnabled === false \? '启用' : '停用', disabled: isSystemDefault/);
   assert.match(menu, /const isSystemDefault = Boolean\(c\.isDefaultWalkIn \|\| c\.isDefaultWholesale\)/);
   assert.match(view, /JSON\.stringify\(\{ isEnabled: enabling \}\)/);
   assert.match(view, /已停用/);

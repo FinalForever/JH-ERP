@@ -167,7 +167,7 @@ test('商品表单校验与提交字段：只提交服务器支持的字段，�
   assert.match(validateProductForm({ ...form, remark: 'a'.repeat(REMARK_MAX + 1) }), /备注不能超过 200/);
   assert.match(validateProductForm({ ...form, retailPrice: -1 }), /不能为负数/);
 
-  const admin = buildProductPayload(form, { isAdmin: true, editing: false, hasMultiSpec: false });
+  const admin = buildProductPayload(form, { canWritePurchasePrice: true, canWriteCostPrice: true, editing: false, hasMultiSpec: false });
   assert.equal(admin.name, '可乐');
   assert.equal(admin.barcode, '690');
   assert.equal(admin.purchasePrice, 2);
@@ -181,13 +181,13 @@ test('商品表单校验与提交字段：只提交服务器支持的字段，�
   const server = read('../../src/app/api/products/route.ts');
   for (const key of allowed) assert.match(server, new RegExp(`\\b${key}: z\\.`), `服务器缺少字段 ${key}`);
 
-  const staff = buildProductPayload(form, { isAdmin: false, editing: false, hasMultiSpec: false });
+  const staff = buildProductPayload(form, { canWritePurchasePrice: false, canWriteCostPrice: false, editing: false, hasMultiSpec: false });
   assert.equal('purchasePrice' in staff, false);
   assert.equal(staff.initialCost, 0);
-  const edit = buildProductPayload(form, { isAdmin: true, editing: true, hasMultiSpec: false });
+  const edit = buildProductPayload(form, { canWritePurchasePrice: true, canWriteCostPrice: true, editing: true, hasMultiSpec: false });
   assert.equal('initialStock' in edit, false);
   assert.equal(edit.primaryUnit, '个');
-  const multi = buildProductPayload(form, { isAdmin: true, editing: true, hasMultiSpec: true });
+  const multi = buildProductPayload(form, { canWritePurchasePrice: true, canWriteCostPrice: true, editing: true, hasMultiSpec: true });
   for (const key of ['barcode', 'retailPrice', 'purchasePrice', 'primaryUnit', 'spec']) assert.equal(key in multi, false, key);
   assert.equal(remarkCounter(''), '0/200');
   assert.ok(COMMON_UNITS.includes('台'));
@@ -257,5 +257,5 @@ test('店铺信息：只提交有变化的字段；入口仅管理员可见；40
   assert.match(page, /status === 403/);
   assert.match(page, /权限不足/);
   const mine = read('../app/src/pages/Mine.tsx');
-  assert.match(mine, /isAdmin \? \(\s*<div className="form">[\s\S]*navigate\('\/settings\/shop'\)/);
+  assert.match(mine, /canEditShop \|\| canViewAuditLogs \? \([\s\S]*navigate\('\/settings\/shop'\)/);
 });

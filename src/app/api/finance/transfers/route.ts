@@ -90,7 +90,7 @@ export async function GET(req: NextRequest) {
 const transferSchema = z.object({
   fromAccountId: z.string().min(1, '请选择转出账户'),
   toAccountId: z.string().min(1, '请选择转入账户'),
-  amount: z.number().positive('转账金额必须大于 0'),
+  amount: z.number().finite().positive('转账金额必须大于 0').max(9_999_999_999.99, '转账金额超出可处理范围'),
   bizDate: optionalBusinessDateSchema,
   remark: z.string().max(300).optional().nullable(),
 });

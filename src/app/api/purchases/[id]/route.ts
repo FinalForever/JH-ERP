@@ -218,7 +218,7 @@ export async function GET(
 const updatePurchaseSchema = z.object({
   supplierId: z.string().min(1, '请选择供应商'),
   orderDate: optionalBusinessDateSchema,
-  paidAmount: z.number().min(0).default(0),
+  paidAmount: z.number().finite().min(0).max(9_999_999_999.99, '实付金额超出可处理范围').default(0),
   accountId: z.string().optional().nullable(),
   remark: z.string().optional().nullable(),
   items: z
@@ -232,7 +232,7 @@ const updatePurchaseSchema = z.object({
         unit: z.string().default('件'),
         unitRate: z.number().positive().default(1),
         qty: z.number().positive(),
-        unitPrice: z.number().min(0),
+        unitPrice: z.number().finite().min(0).max(9_999_999_999.99, '单价超出可处理范围'),
         remark: z.string().optional().nullable(),
       })
     )
@@ -378,13 +378,13 @@ export async function PUT(
         ...d.items.map((item) => item.variantId),
       ]);
       await lockProductVariants(tx, variantIds);
-      const variantMap = new Map<string, { productId: string; specName: string; stockQty: number; purchasePrice: number; initialCost: number }>();
+      const variantMap = new Map<string, { productId: string; specName: string; stockQty: number; purchasePrice: number; initialCost: number; isDisabled: boolean }>();
       for (const variantId of variantIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; purchase_price: number; initial_cost: number }>>`
-          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; purchase_price: number; initial_cost: number; is_disabled: boolean }>>`
+          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, purchase_price::float8 AS purchase_price, initial_cost::float8 AS initial_cost, is_disabled
           FROM product_variants WHERE id = ${variantId}
         `;
-        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost });
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', stockQty: rows[0].stock_qty, purchasePrice: rows[0].purchase_price, initialCost: rows[0].initial_cost, isDisabled: rows[0].is_disabled });
       }
 
       // v2.1.81：资金账户——旧流水涉及账户与新账户合并去重后按 id 升序一次锁齐（在 products/product_variants 之后）。
@@ -403,12 +403,17 @@ export async function PUT(
         : [];
       const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
       const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
+      // 本次改单新增的规格不能是已停用规格（原单已有规格即使已停用也允许保留，不堵存量单据改单）
+      const originalVariantIds = new Set(existing.items.map((item) => item.variantId).filter((id): id is string => Boolean(id)));
       for (const [idx, row] of d.items.entries()) {
         const multi = productStates.get(row.productId);
         if (multi === undefined) throw new Error(`第 ${idx + 1} 行商品不存在`);
         if (multi && !row.variantId) throw new Error(`第 ${idx + 1} 行是多规格商品，必须选择具体规格后入库`);
         if (!multi && row.variantId) throw new Error(`第 ${idx + 1} 行单规格商品不能关联多规格变体`);
         if (row.variantId && variantMap.get(row.variantId)?.productId !== row.productId) throw new Error(`第 ${idx + 1} 行商品与所选规格不匹配`);
+        if (row.variantId && !originalVariantIds.has(row.variantId) && variantMap.get(row.variantId)?.isDisabled) {
+          throw new Error(`第 ${idx + 1} 行商品规格「${variantMap.get(row.variantId)?.specName}」已停用，请先启用后再加入单据`);
+        }
         const unitProduct = unitProductMap.get(row.productId);
         if (!unitProduct) throw new Error(`第 ${idx + 1} 行商品单位配置不存在`);
         const unitVariant = row.variantId ? unitProduct.variants.find((variant) => variant.id === row.variantId) : null;

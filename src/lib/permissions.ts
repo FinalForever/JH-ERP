@@ -404,15 +404,38 @@ export function hasModuleAccess(
   if (!permissions || Object.keys(permissions).length === 0) return false;
   if (navKey === 'home') return true;
   if (navKey === 'products') return Boolean(permissions['products.view']);
-  if (navKey === 'sales-list' || navKey === 'sales-new') {
-    return Boolean(permissions['sales.view'] || permissions['sales.create']);
+  // v2.1.91：列表入口与开单入口分开聚合——只有退货/报价开单权的用户也要能进对应列表与开单页；
+  // sales-list 保留 sales.create，避免只有开单权的用户升级后突然看不到销售单列表。
+  if (navKey === 'sales-list') {
+    return Boolean(
+      permissions['sales.view'] || permissions['sales.create'] ||
+      permissions['sales.return.create'] || permissions['sales.quote.create']
+    );
+  }
+  if (navKey === 'sales-new') {
+    return Boolean(
+      permissions['sales.create'] || permissions['sales.return.create'] || permissions['sales.quote.create']
+    );
   }
   if (navKey === 'customers') return Boolean(permissions['customers.view']);
   if (navKey === 'purchases') return Boolean(permissions['purchases.view'] || permissions['suppliers.view']);
   if (navKey === 'inventory') return Boolean(permissions['inventory.view']);
-  if (navKey === 'finance') return Boolean(permissions['finance.view'] || permissions['finance.collect']);
+  if (navKey === 'finance') {
+    return Boolean(
+      permissions['finance.view'] || permissions['finance.collect'] || permissions['finance.pay'] ||
+      permissions['finance.record'] || permissions['finance.account.manage']
+    );
+  }
   if (navKey === 'analytics') return Boolean(permissions['analytics.view']);
-  if (navKey === 'settings') return Boolean(permissions['settings.view'] || permissions['settings.edit'] || permissions['settings.auditLogs.view']);
+  if (navKey === 'settings') {
+    // 权限目录里没有 settings.product.edit / settings.roles.manage：
+    // 商品字段设置是 products.settings.edit，员工与角色合用 settings.users.manage。
+    return Boolean(
+      permissions['settings.view'] || permissions['settings.edit'] || permissions['settings.auditLogs.view'] ||
+      permissions['products.settings.edit'] || permissions['settings.users.manage'] ||
+      permissions['settings.print.manage']
+    );
+  }
   return true;
 }
 

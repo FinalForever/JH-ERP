@@ -139,6 +139,15 @@ export async function POST(req: NextRequest) {
       await tx.printTemplate.createMany({
         data: getBuiltinDefaultTemplates(),
       });
+      // v2.1.91 第 13 轮：三等分模板与新账套开通时一致，不在初始化事务内直接插入，
+      // 而是把种子标记重置为 null，回到「未补建」状态；下次打开打印模板页时
+      // GET /api/print-templates 会按既有种子逻辑补建内置三等分模板并写回时间戳。
+      // 若不重置，旧 printThirdSeededAt 仍在，thirdAlreadySeeded 恒为 true，三等分模板永久丢失。
+      // keepPrintTemplates 时模板未动，种子标记也保持原样，避免把用户已删除的三等分模板加回来。
+      await tx.systemSetting.update({
+        where: { id: 1 },
+        data: { printThirdSeededAt: null },
+      });
     }
 
     await writeAuditLog({

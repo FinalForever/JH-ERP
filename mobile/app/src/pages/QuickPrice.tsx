@@ -11,7 +11,10 @@ type PriceProduct = LineProduct & { historyMinPrice?: number | null; historyMaxP
 
 /** 商品查价：名称/条码检索（含扫码），显示零售/批发/进货价、库存、指定客户的上次成交价与历史区间。 */
 export function QuickPricePage() {
-  const { api, route, navigate, hideAmounts } = useApp();
+  const { api, route, navigate, hideAmounts, can } = useApp();
+  // v2.1.91：入口门禁与功能页/Home 入口同口径；客户历史价还要能看客户才给选客户入口。
+  const canView = can('sales.quickPrice.view');
+  const canViewCustomers = can('customers.view');
   const [draft, setDraft] = useState(route.query.get('q') || '');
   const [q, setQ] = useState(route.query.get('q') || '');
   const [customer, setCustomer] = useState<PartyOption | null>(null);
@@ -23,10 +26,11 @@ export function QuickPricePage() {
   const seq = useRef(0);
 
   useEffect(() => {
+    if (!canView) return;
     const id = ++seq.current;
     setLoading(true);
     setError(null);
-    void api.get<{ items: PriceProduct[] }>('/api/products/quick-price', { q, limit: 20, customerId: customer?.id }).then((data) => {
+    void api.get<{ items: PriceProduct[] }>('/api/products/quick-price', { q, limit: 20, customerId: canViewCustomers ? customer?.id : undefined }).then((data) => {
       if (id !== seq.current) return;
       const list = data.items || [];
       // 条码精确命中的商品置顶（规则与扫码枪回车一致）
@@ -40,7 +44,7 @@ export function QuickPricePage() {
         setItems(list);
       }
     }).catch((err) => { if (id === seq.current) setError(err); }).finally(() => { if (id === seq.current) setLoading(false); });
-  }, [api, q, customer]);
+  }, [api, q, customer, canView, canViewCustomers]);
 
   const priceRows = (product: PriceProduct) => {
     const records: Array<{ label: string; record: PriceRecord | null | undefined }> = product.hasMultiSpec
@@ -49,13 +53,20 @@ export function QuickPricePage() {
     return records.filter((item) => item.record && (item.record.lastSalePrice != null || item.record.customPrice != null));
   };
 
+  // hooks 已全部执行；无权限直接渲染提示，不渲染检索/选客户入口（与 Inventory/ProductEditor 同写法）
+  if (!canView) {
+    return <Page title="商品查价" plain backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
+
   return (
     <Page title="商品查价" backFallback="/" header={(
       <>
         <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} onScan={(code) => { const c = normalizeScanText(code) || code; setDraft(c); setQ(c); }} placeholder="名称 / 规格 / 条码 / 货号 / 简拼" />
-        <button type="button" className="chip" style={{ marginTop: 8 }} onClick={() => setPicking(true)}>
-          <Icon name="users" size={16} />&nbsp;{customer ? `客户：${customer.name}` : '选择客户查看历史成交价'}
-        </button>
+        {canViewCustomers ? (
+          <button type="button" className="chip" style={{ marginTop: 8 }} onClick={() => setPicking(true)}>
+            <Icon name="users" size={16} />&nbsp;{customer ? `客户：${customer.name}` : '选择客户查看历史成交价'}
+          </button>
+        ) : null}
       </>
     )}>
       <ErrorBox error={error} />
@@ -78,7 +89,7 @@ export function QuickPricePage() {
               </div>
             </div>
           </button>
-          {customer ? (
+          {canViewCustomers && customer ? (
             <div style={{ marginTop: 8, borderTop: '1px dashed var(--line)', paddingTop: 8 }}>
               {priceRows(product).length === 0 ? <div className="sub">该客户暂无成交记录</div> : priceRows(product).map((row, index) => (
                 <div key={index} className="row between sub">
@@ -94,7 +105,7 @@ export function QuickPricePage() {
           ) : null}
         </div>
       ))}
-      {picking ? <PartyPicker kind="customer" selectedId={customer?.id} onClose={() => setPicking(false)} onPick={(party) => { setCustomer(party); setPicking(false); }} /> : null}
+      {canViewCustomers && picking ? <PartyPicker kind="customer" selectedId={customer?.id} onClose={() => setPicking(false)} onPick={(party) => { setCustomer(party); setPicking(false); }} /> : null}
     </Page>
   );
 }

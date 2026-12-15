@@ -131,7 +131,7 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
         <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
           <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/products/${menuFor.id}`); }}>查看详情</button>
           {can('products.edit') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/products/${menuFor.id}/edit`); }}>编辑商品</button> : null}
-          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/quick-price', { q: menuFor.barcode || menuFor.name }); }}>查价（客户历史价）</button>
+          {can('sales.quickPrice.view') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/quick-price', { q: menuFor.barcode || menuFor.name }); }}>查价（客户历史价）</button> : null}
         </Sheet>
       ) : null}
     </Page>
@@ -148,20 +148,23 @@ export function ProductDetailPage() {
   const [error, setError] = useState<unknown>(null);
   // 设置 → 显示设置「商品详情显示库存流水」（本机偏好，默认关闭）
   const [showStockLog] = useState(() => readBoolPref('showProductStockLog'));
+  // v2.1.91：本机偏好不能替代权限——无 inventory.view 时不请求 /api/inventory、也不渲染流水区
+  const canViewInventory = can('inventory.view');
+  const showStockLogSection = showStockLog && canViewInventory;
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const data = await api.get<{ product: ProductRow }>(`/api/products/${id}`);
       setProduct(data.product);
-      if (showStockLog) {
+      if (showStockLog && canViewInventory) {
         api.get<{ items: InventoryLog[] }>('/api/inventory', { tab: 'logs', productId: id, page: 1, pageSize: 20 })
           .then((res) => setLogs(res.items || [])).catch(() => setLogs([]));
       }
     } catch (err) {
       setError(err);
     }
-  }, [api, id, showStockLog]);
+  }, [api, id, showStockLog, canViewInventory]);
   useEffect(() => { void load(); }, [load]);
 
   if (error) return <Page title="商品详情" backFallback="/products"><ErrorBox error={error} onRetry={load} /></Page>;
@@ -208,7 +211,7 @@ export function ProductDetailPage() {
           ))}
         </section>
       ) : null}
-      {showStockLog ? (
+      {showStockLogSection ? (
       <section className="card">
         <div className="card-title">库存流水 <small>最近 20 条</small></div>
         {logs === null ? <Loading /> : logs.length === 0 ? <div className="empty">暂无库存流水或无查看权限</div> : logs.map((log) => (

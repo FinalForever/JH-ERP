@@ -19,13 +19,14 @@ interface AnalyticsData {
     totalQty: number;
     salesAmount: number;
     receivedAmount: number;
-    unpaidAmount: number;
+    /** 无 sensitive.unpaidAmount 时后端不下发（undefined），不能渲染成假 ¥0.00 */
+    unpaidAmount?: number;
     costAmount?: number;
     grossProfit?: number;
     profitMargin?: number;
   };
   topProducts: Array<{ productId: string; productName: string; qty: number; amount: number; grossProfit?: number }>;
-  topCustomers: Array<{ customerId: string; customerName: string; orderCount: number; salesAmount: number; unpaidAmount: number; grossProfit?: number }>;
+  topCustomers: Array<{ customerId: string; customerName: string; orderCount: number; salesAmount: number; unpaidAmount?: number; grossProfit?: number }>;
 }
 
 export function AnalyticsView({ role }: { role: Role }) {
@@ -43,6 +44,8 @@ export function AnalyticsView({ role }: { role: Role }) {
    * `sensitive.grossProfit` / `sensitive.costPrice` 判定一致（老响应用 role 兜底）。
    */
   const canViewGrossProfit = data ? (data.canViewGrossProfit ?? role === 'ADMIN') : role === 'ADMIN';
+  // 待收金额被脱敏时后端不下发 unpaidAmount：与毛利同风格，整卡/整列隐藏，而不是显示假 ¥0.00
+  const canViewUnpaidAmount = data?.overview.unpaidAmount !== undefined && data?.overview.unpaidAmount !== null;
 
   const load = useCallback(async () => {
     const res = await fetchJson<AnalyticsData>(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`, undefined, '加载经营分析失败');
@@ -97,10 +100,12 @@ export function AnalyticsView({ role }: { role: Role }) {
           <div className="text-xs text-slate-500">区间实收</div>
           <div className="text-xl font-bold font-mono text-emerald-600 mt-1">¥{fmtMoney(data.overview.receivedAmount)}</div>
         </div>
-        <div className="bg-white p-3.5 rounded-lg border">
-          <div className="text-xs text-slate-500">区间新增挂账</div>
-          <div className="text-xl font-bold font-mono text-red-600 mt-1">¥{fmtMoney(data.overview.unpaidAmount)}</div>
-        </div>
+        {canViewUnpaidAmount && (
+          <div className="bg-white p-3.5 rounded-lg border">
+            <div className="text-xs text-slate-500">区间新增挂账</div>
+            <div className="text-xl font-bold font-mono text-red-600 mt-1">¥{fmtMoney(data.overview.unpaidAmount)}</div>
+          </div>
+        )}
         {canViewGrossProfit && (
           <>
             <div className="bg-white p-3.5 rounded-lg border">
@@ -148,7 +153,7 @@ export function AnalyticsView({ role }: { role: Role }) {
                 <th className="py-2 px-3">客户名称</th>
                 <th className="py-2 px-2 text-right">单数</th>
                 <th className="py-2 px-2 text-right">销售额</th>
-                <th className="py-2 px-3 text-right">区间待收</th>
+                {canViewUnpaidAmount && <th className="py-2 px-3 text-right">区间待收</th>}
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -157,7 +162,7 @@ export function AnalyticsView({ role }: { role: Role }) {
                   <td className="py-2 px-3 font-medium">{c.customerName}</td>
                   <td className="py-2 px-2 text-right font-mono">{c.orderCount}</td>
                   <td className="py-2 px-2 text-right font-mono text-brand-600">¥{fmtMoney(c.salesAmount)}</td>
-                  <td className="py-2 px-3 text-right font-mono text-red-600">¥{fmtMoney(c.unpaidAmount)}</td>
+                  {canViewUnpaidAmount && <td className="py-2 px-3 text-right font-mono text-red-600">{c.unpaidAmount === undefined || c.unpaidAmount === null ? '***' : `¥${fmtMoney(c.unpaidAmount)}`}</td>}
                 </tr>
               ))}
             </tbody>

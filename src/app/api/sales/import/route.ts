@@ -51,10 +51,17 @@ function cellNum(val: ExcelJS.CellValue, label = '数值'): number {
   return n;
 }
 
+// v2.1.91：数量与金额列均为 Decimal(12,2)，导入预校验必须先拦超限值，
+// 否则误填的条码/手机号等超长数字会进批量事务触发 numeric overflow 整批 500。
+const SALES_IMPORT_MAX_DECIMAL = 9_999_999_999.99;
+
 function validateSalesImportLine(input: { qty: number; unitPrice: number; discountPercent: number; amount: number }) {
   const { qty, unitPrice, discountPercent, amount } = input;
   if (![qty, unitPrice, discountPercent, amount].every(Number.isFinite)) throw new Error('明细金额包含无效数值');
   if (qty <= 0 || unitPrice < 0 || discountPercent < 0 || discountPercent > 100 || amount < 0) throw new Error('明细数量、单价、折扣或金额超出允许范围');
+  for (const [label, value] of [['明细数量', qty], ['明细单价', unitPrice], ['明细金额', amount]] as const) {
+    if (value > SALES_IMPORT_MAX_DECIMAL) throw new Error(`${label}超出可处理范围（最大 ${SALES_IMPORT_MAX_DECIMAL}），请检查是否误填条码/手机号等超长数字`);
+  }
   if (!hasAtMostDecimalPlaces(qty, 2)) throw new Error('明细数量最多支持两位小数');
   if (Math.abs(unitPrice * 100 - Math.round(unitPrice * 100)) > 1e-7 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7) throw new Error('明细单价和金额最多支持两位小数');
   const calculated = round2(qty * unitPrice * discountPercent / 100);
@@ -66,6 +73,9 @@ function validateSalesImportTotals(input: { goodsAmount: number; discountPercent
   const { goodsAmount, discountPercent, discountedAmount, freightAmount, receivableAmount, receivedAmount } = input;
   if (![goodsAmount, discountPercent, discountedAmount, freightAmount, receivableAmount, receivedAmount].every(Number.isFinite)) throw new Error('单据金额包含无效数值');
   if (discountPercent < 0 || discountPercent > 100 || discountedAmount < 0 || freightAmount < 0 || receivableAmount < 0 || receivedAmount < 0) throw new Error('整单折扣、折后金额、运费、应收及实收必须在有效范围内');
+  for (const [label, value] of [['商品金额', goodsAmount], ['折后金额', discountedAmount], ['运费', freightAmount], ['应收金额', receivableAmount], ['实收金额', receivedAmount]] as const) {
+    if (value > SALES_IMPORT_MAX_DECIMAL) throw new Error(`${label}超出可处理范围（最大 ${SALES_IMPORT_MAX_DECIMAL}），请检查是否误填条码/手机号等超长数字`);
+  }
   for (const [label, value] of [['折后金额', discountedAmount], ['运费', freightAmount], ['应收金额', receivableAmount], ['实收金额', receivedAmount]] as const) {
     if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-7) throw new Error(`${label}最多支持两位小数`);
   }
@@ -181,6 +191,8 @@ export async function GET(req: NextRequest) {
     headers: {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent('销售单导入标准示例模板.xlsx')}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
     },
   });
 }

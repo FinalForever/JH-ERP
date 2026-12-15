@@ -72,7 +72,8 @@ test('q and structured filters are combined in one cache matcher, while inactive
 test('products API clears cache-backed encrypted text predicates before building SQL and bounds broad-filter fallback', () => {
   const cacheSearch = productApi.indexOf('searchProductsByFilters(');
   const clearFilter = productApi.indexOf("filters[field] = '';");
-  const buildWhere = productApi.indexOf('buildProductSearchWhere(filters, isAdmin)');
+  // v2.1.92：与 parseProductSearchFilters 同口径传 canSeePurchasePrice（旧写法误传 isAdmin）
+  const buildWhere = productApi.indexOf('buildProductSearchWhere(filters, canSeePurchasePrice)');
   assert.ok(cacheSearch >= 0);
   assert.ok(cacheSearch > clearFilter);
   assert.ok(buildWhere > clearFilter);

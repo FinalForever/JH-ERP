@@ -45,7 +45,7 @@ export function parseBusinessDate(value?: string | null): Date {
  * UTC 容器里月初 00:00–07:59 会被算成上个月；客户对账单的默认截止取「此刻」，当天已开的单据会被截掉。
  * 这里统一按 UTC+8 当前年月算好一个整月，调用方直接用：
  *   - `from` / `to`：`YYYY-MM-DD`（该月 1 日 / 该月最后一天），
- *   - `startDate` / `endDate`：对应的北京时间边界（`00:00:00+08:00` / `23:59:59+08:00`）。
+ *   - `startDate` / `endDate`：对应的北京时间边界（`00:00:00+08:00` / `23:59:59.999+08:00`）。
  */
 export function currentBusinessMonth(now: Date = new Date()): {
   year: number;
@@ -61,7 +61,7 @@ export function currentBusinessMonth(now: Date = new Date()): {
   const mm = String(month).padStart(2, '0');
   const from = `${year}-${mm}-01`;
   const to = `${year}-${mm}-${String(lastDay).padStart(2, '0')}`;
-  return { year, month, from, to, startDate: new Date(`${from}T00:00:00+08:00`), endDate: new Date(`${to}T23:59:59+08:00`) };
+  return { year, month, from, to, startDate: new Date(`${from}T00:00:00+08:00`), endDate: new Date(`${to}T23:59:59.999+08:00`) };
 }
 
 /**

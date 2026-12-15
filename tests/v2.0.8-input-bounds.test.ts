@@ -25,9 +25,9 @@ test('v2.0.8-input-bounds: 单据服务端创建/修改 schema 使用日期边�
 });
 test('v2.0.8-input-bounds: 销售/进货单价 schema 明确拒绝负值，数值 schema 拒绝非有限值', () => {
   for (const file of ['src/app/api/sales/route.ts','src/app/api/sales/[id]/route.ts','src/app/api/purchases/route.ts','src/app/api/purchases/[id]/route.ts']) {
-    assert.match(readFileSync(join(process.cwd(), file), 'utf8'), /unitPrice:\s*z\.number\(\)\.min\(0/);
+    // v2.1.92：单价 schema 统一补 .finite()（清单 10 轮「数值 schema 拒绝非有限值」），负值仍由 min(0) 拒绝
+    assert.match(readFileSync(join(process.cwd(), file), 'utf8'), /unitPrice:\s*z\.number\(\)\.finite\(\)\.min\(0/);
   }
-  // zod 的 z.number() 接受有限 number；由 schema 级 min(0) 同时拒绝 NaN/Infinity 与负单价。
 });
 
 test('销售导入拒绝会被数据库舍入为零的超精度数量', () => {

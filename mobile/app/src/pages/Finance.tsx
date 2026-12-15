@@ -72,8 +72,12 @@ export function FinanceOrdersPage() {
 }
 
 export function FinanceOrderEditorPage() {
-  const { api, route, navigate, toast, hideAmounts } = useApp();
+  const { api, route, navigate, toast, hideAmounts, can } = useApp();
   const kind: 'RECEIPT' | 'PAYMENT' = route.query.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';
+  // v2.1.91：入口按 finance.collect / finance.pay 门控；待核销单据（未结金额）仅
+  // sensitive.unpaidAmount 才拉取（与后端 /api/finance/unpaid-orders 一致）。
+  const canCreate = can(kind === 'RECEIPT' ? 'finance.collect' : 'finance.pay');
+  const canSeeUnpaid = can('sensitive.unpaidAmount');
   const presetId = route.query.get('partyId');
   const [party, setParty] = useState<PartyOption | null>(presetId ? { id: presetId, name: route.query.get('partyName') || '' } : null);
   const [amount, setAmount] = useState(0);
@@ -88,13 +92,16 @@ export function FinanceOrderEditorPage() {
   const [saving, setSaving] = useState(false);
   const label = kind === 'RECEIPT' ? '收款' : '付款';
 
-  useEffect(() => { void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); }); }, [api]);
   useEffect(() => {
-    if (!party) { setOrders(null); return; }
+    if (!canCreate) return;
+    void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); });
+  }, [api, canCreate]);
+  useEffect(() => {
+    if (!canCreate || !canSeeUnpaid || !party) { setOrders(null); setSelected(new Set()); return; }
     setOrders(null);
     setSelected(new Set());
     void api.get<{ items: UnpaidOrder[] }>('/api/finance/unpaid-orders', { kind, partyId: party.id }).then((data) => setOrders(data.items || [])).catch(() => setOrders([]));
-  }, [api, kind, party]);
+  }, [api, kind, party, canCreate, canSeeUnpaid]);
 
   const settled = round2(amount + discount);
   const allocations = useMemo(() => (orders ? autoAllocate(orders, selected, settled) : []), [orders, selected, settled]);
@@ -102,6 +109,7 @@ export function FinanceOrderEditorPage() {
   const selectedUnpaid = round2((orders || []).filter((o) => selected.has(o.id)).reduce((sum, o) => sum + Number(o.unpaidAmount), 0));
 
   async function save() {
+    if (!canCreate) { toast('权限不足'); return; }
     if (!party) { toast(`请选择${kind === 'RECEIPT' ? '客户' : '供应商'}`); return; }
     if (!accountId) { toast('请选择结算账户'); return; }
     if (settled <= 0) { toast(`${label}金额与优惠金额不能同时为 0`); return; }
@@ -121,6 +129,10 @@ export function FinanceOrderEditorPage() {
     }
   }
 
+  if (!canCreate) {
+    return <Page title={`新建${label}单`} plain backFallback="/finance/orders"><div className="empty">权限不足</div></Page>;
+  }
+
   return (
     <Page title={`新建${label}单`} plain backFallback="/finance/orders"
       footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : `确认${label}`}</button>}>
@@ -134,7 +146,7 @@ export function FinanceOrderEditorPage() {
         <Field label="日期"><input type="date" value={bizDate} onChange={(e) => setBizDate(e.target.value)} /></Field>
         <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>
       </div>
-      {party ? (
+      {party && canSeeUnpaid ? (
         <section className="card">
           <div className="card-title">按单核销 <small>不勾选则直接冲减总欠款</small></div>
           {orders === null ? <Loading /> : orders.length === 0 ? <div className="empty">没有未结清的单据</div> : orders.map((order) => {
@@ -142,15 +154,15 @@ export function FinanceOrderEditorPage() {
             return (
               <button key={order.id} type="button" className={`option ${selected.has(order.id) ? 'selected' : ''}`}
                 onClick={() => setSelected((prev) => { const next = new Set(prev); if (next.has(order.id)) next.delete(order.id); else next.add(order.id); return next; })}>
-                <div className="grow"><div>{order.orderNo}</div><div className="sub">{shanghaiDate(order.orderDate)} · 单据 ¥{money(order.totalAmount)}</div></div>
-                <div style={{ textAlign: 'right' }}><div className="danger">未结 ¥{money(order.unpaidAmount)}</div>{alloc ? <div className="sub accent">本次核销 ¥{money(alloc.amount)}</div> : null}</div>
+                <div className="grow"><div>{order.orderNo}</div><div className="sub">{shanghaiDate(order.orderDate)} · 单据 <Amount value={order.totalAmount} hide={hideAmounts} /></div></div>
+                <div style={{ textAlign: 'right' }}><div className="danger">未结 <Amount value={order.unpaidAmount} hide={hideAmounts} /></div>{alloc ? <div className="sub accent">本次核销 <Amount value={alloc.amount} hide={hideAmounts} /></div> : null}</div>
               </button>
             );
           })}
           {orders && orders.length > 0 ? (
             <div className="row between" style={{ marginTop: 10 }}>
               <button type="button" className="chip" onClick={() => { setSelected(new Set(orders.map((o) => o.id))); if (!amount) setAmount(round2(orders.reduce((s, o) => s + Number(o.unpaidAmount), 0))); }}>全选并带出金额</button>
-              <span className="sub">已勾选未结 ¥{money(selectedUnpaid)}</span>
+              <span className="sub">已勾选未结 <Amount value={selectedUnpaid} hide={hideAmounts} /></span>
             </div>
           ) : null}
         </section>
@@ -201,7 +213,9 @@ const CATEGORY_PRESETS: Record<'OTHER_IN' | 'OTHER_OUT', string[]> = {
 };
 
 export function DailyFinanceEditorPage() {
-  const { api, route, navigate, toast } = useApp();
+  const { api, route, navigate, toast, can } = useApp();
+  // v2.1.91：入口按 finance.record 门控（与日常收支列表「记一笔」入口一致）。
+  const canRecord = can('finance.record');
   const [type, setType] = useState<'OTHER_OUT' | 'OTHER_IN'>(route.query.get('type') === 'OTHER_IN' ? 'OTHER_IN' : 'OTHER_OUT');
   const [amount, setAmount] = useState(0);
   const [category, setCategory] = useState('');
@@ -211,9 +225,13 @@ export function DailyFinanceEditorPage() {
   const [remark, setRemark] = useState('');
   const [sheet, setSheet] = useState(false);
   const [saving, setSaving] = useState(false);
-  useEffect(() => { void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); }); }, [api]);
+  useEffect(() => {
+    if (!canRecord) return;
+    void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); });
+  }, [api, canRecord]);
 
   async function save() {
+    if (!canRecord) { toast('权限不足'); return; }
     if (!(amount > 0)) { toast('金额必须大于 0'); return; }
     if (!accountId) { toast('请选择资金账户'); return; }
     setSaving(true);
@@ -226,6 +244,10 @@ export function DailyFinanceEditorPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (!canRecord) {
+    return <Page title="记一笔" plain backFallback="/finance/daily"><div className="empty">权限不足</div></Page>;
   }
 
   return (
@@ -316,12 +338,19 @@ export function AccountsPage() {
 interface ReconRow { id: string; name: string; phone?: string; openingDebt: number; periodDebt: number; cumulativeDebt: number }
 
 export function ReconciliationPage() {
-  const { api, navigate, hideAmounts } = useApp();
-  const [kind, setKind] = useState<'CUSTOMER' | 'SUPPLIER'>('CUSTOMER');
+  const { api, navigate, hideAmounts, can } = useApp();
+  // v2.1.91：客户/供应商对账 Tab 按 sensitive.customerDebt / sensitive.supplierDebt 动态构建
+  // （与后端 /api/finance/reconciliation 的敏感权限一致），初始取首个有权类型。
+  const tabOptions = ([
+    can('sensitive.customerDebt') ? { value: 'CUSTOMER', label: '客户对账' } : null,
+    can('sensitive.supplierDebt') ? { value: 'SUPPLIER', label: '供应商对账' } : null,
+  ] as const).filter((option): option is { value: 'CUSTOMER' | 'SUPPLIER'; label: string } => option !== null);
+  const [kind, setKind] = useState<'CUSTOMER' | 'SUPPLIER'>(tabOptions[0]?.value ?? 'CUSTOMER');
   const [range, setRange] = useState<'thisMonth' | 'lastMonth'>('thisMonth');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const list = usePagedList<ReconRow>(async (page) => {
+    if (tabOptions.length === 0) return { items: [], total: 0, totalPages: 1, extra: null };
     const r = quickRange(range);
     const data = await api.get<{ items: ReconRow[]; total: number; totalPages: number; summary: { cumulativeDebt: number; periodDebt: number } }>('/api/finance/reconciliation', { kind, dateFrom: r.startDate, dateTo: r.endDate, q, page, pageSize: 20 });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
@@ -330,20 +359,21 @@ export function ReconciliationPage() {
   return (
     <Page title="对账" backFallback="/" header={(
       <>
-        <Tabs value={kind} onChange={setKind} options={[{ value: 'CUSTOMER', label: '客户对账' }, { value: 'SUPPLIER', label: '供应商对账' }]} />
+        {tabOptions.length > 0 ? <Tabs value={kind} onChange={setKind} options={tabOptions} /> : null}
         <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder="名称 / 电话" />
         <div className="row" style={{ marginTop: 8, gap: 8 }}>
           <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>
           <button type="button" className={`chip ${range === 'lastMonth' ? 'active' : ''}`} onClick={() => setRange('lastMonth')}>上月</button>
         </div>
-        <div className="summary"><span>本期新增 <b><Amount value={summary?.periodDebt ?? 0} hide={hideAmounts} /></b></span><span className="sep" /><span>累计欠款 <b className="danger"><Amount value={summary?.cumulativeDebt ?? 0} hide={hideAmounts} /></b></span></div>
+        {tabOptions.length > 0 ? <div className="summary"><span>本期新增 <b><Amount value={summary?.periodDebt ?? 0} hide={hideAmounts} /></b></span><span className="sep" /><span>累计欠款 <b className="danger"><Amount value={summary?.cumulativeDebt ?? 0} hide={hideAmounts} /></b></span></div> : null}
       </>
     )}>
+      {tabOptions.length === 0 ? <div className="empty">权限不足</div> : null}
       <ErrorBox error={list.error} onRetry={list.reload} />
       {list.items.map((row) => (
         <button key={row.id} type="button" className="list-card" onClick={() => navigate(`/reconciliation/${kind === 'CUSTOMER' ? 'customer' : 'supplier'}/${row.id}`, { range })}>
           <div className="row between"><span className="title ellipsis grow">{row.name}</span><span className="amount danger"><Amount value={row.cumulativeDebt} hide={hideAmounts} /></span></div>
-          <div className="row between meta"><span>期初 ¥{money(row.openingDebt)}</span><span>本期 ¥{money(row.periodDebt)}</span></div>
+          <div className="row between meta"><span>期初 <Amount value={row.openingDebt} hide={hideAmounts} /></span><span>本期 <Amount value={row.periodDebt} hide={hideAmounts} /></span></div>
         </button>
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
@@ -375,7 +405,7 @@ export function ReconciliationDetailPage() {
   }
 
   return (
-    <Page title="对账单" backFallback="/reconciliation" right={data && can('finance.export') ? <button type="button" className="sub accent" onClick={exportExcel}>导出</button> : undefined}
+    <Page title="对账单" backFallback="/reconciliation" right={data && can('finance.export') && can(kind === 'CUSTOMER' ? 'sensitive.customerDebt' : 'sensitive.supplierDebt') ? <button type="button" className="sub accent" onClick={exportExcel}>导出</button> : undefined}
       header={(
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>

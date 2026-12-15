@@ -3,8 +3,8 @@
  *
  * 服务器字段来源：prisma Product 模型 + src/app/api/products/route.ts createProductSchema
  * 与 src/app/api/products/[id]/route.ts PATCH。只提交服务器真实支持的字段：
- * name、skuCode、category、images（≤5）、primaryUnit、barcode、spec、purchasePrice（仅管理员生效）、
- * retailPrice、wholesalePrice、initialStock / initialCost（仅新增；初始成本仅管理员生效）、
+ * name、skuCode、category、images（≤5）、primaryUnit、barcode、spec、purchasePrice（仅有 sensitive.purchasePrice 权限时提交）、
+ * retailPrice、wholesalePrice、initialStock / initialCost（仅新增；初始成本仅有 sensitive.costPrice 权限时生效）、
  * stockAlertEnabled、minStock、remark（服务器上限 500，App 限 200）、supplierName、brand、weight、origin、taxCode。
  * 多规格商品的规格 / 条码 / 价格不在 App 内编辑（请在电脑端设置）。
  */
@@ -77,7 +77,7 @@ export function validateProductForm(form: ProductForm): string | null {
 const optional = (value: string) => (value.trim() ? value.trim() : null);
 
 /** 组装提交给服务器的请求体。编辑多规格商品只提交基础资料，不覆盖规格价格与条码。 */
-export function buildProductPayload(form: ProductForm, options: { isAdmin: boolean; editing: boolean; hasMultiSpec: boolean }): Record<string, unknown> {
+export function buildProductPayload(form: ProductForm, options: { canWritePurchasePrice: boolean; canWriteCostPrice: boolean; editing: boolean; hasMultiSpec: boolean }): Record<string, unknown> {
   const base: Record<string, unknown> = {
     name: form.name.trim(),
     skuCode: optional(form.skuCode),
@@ -101,14 +101,14 @@ export function buildProductPayload(form: ProductForm, options: { isAdmin: boole
     retailPrice: form.retailPrice,
     wholesalePrice: form.wholesalePrice,
   };
-  if (options.isAdmin) single.purchasePrice = form.purchasePrice;
+  if (options.canWritePurchasePrice) single.purchasePrice = form.purchasePrice;
   if (options.editing) return single;
   return {
     ...single,
     hasMultiSpec: false,
     initialStock: form.initialStock,
     // 初始成本留空时按进货价计（与电脑版一致：initialCost || purchasePrice）
-    initialCost: options.isAdmin ? (form.initialCost || form.purchasePrice || 0) : 0,
+    initialCost: options.canWriteCostPrice ? (form.initialCost || form.purchasePrice || 0) : 0,
   };
 }
 

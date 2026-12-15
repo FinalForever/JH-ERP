@@ -65,7 +65,9 @@ export async function GET(req: NextRequest) {
       cachedIds = matched.ids;
     }
   }
-  const where = buildProductSearchWhere(filters, isAdmin) as Prisma.ProductWhereInput;
+  // v2.1.91：与 parseProductSearchFilters 同口径传 canSeePurchasePrice，旧写法误传 isAdmin，
+  // 有 sensitive.purchasePrice 的非管理员员工的进货价区间条件会在这里被静默丢弃。
+  const where = buildProductSearchWhere(filters, canSeePurchasePrice) as Prisma.ProductWhereInput;
   if (cachedIds) {
     const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
     where.AND = [...existingAnd, { id: { in: cachedIds } }];

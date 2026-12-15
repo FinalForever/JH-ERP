@@ -1,5 +1,6 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { verifyPassword, verifyPasswordForUnknownAccount } from '@/lib/password-hash';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
@@ -75,18 +76,18 @@ export async function POST(req: NextRequest) {
   const ip = getClientIp(req);
   // v2.1.23：按 IP 的全局（跨 worker / 实例共享）限流，PostgreSQL 原子计数
   const limited = await enforceAuthRateLimit(ip);
-  if (limited) return limited;
+  if (limited) return withNoStore(limited);
   try {
     // v2.1.55：空正文 / 非 JSON（如经反代转发的无 Content-Length POST）按请求格式错误 400 处理，不再落入 500
     const jsonBody = await readJsonBody(req, { errorMessage: '请求格式错误' });
-    if (!jsonBody.ok) return jsonBody.response;
+    if (!jsonBody.ok) return withNoStore(jsonBody.response);
     const body: unknown = jsonBody.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
+      return noStoreJson({ error: '请求格式错误' }, { status: 400 });
     }
     const parsed = loginSchema.safeParse(body);
     if (!parsed.success) {
-      return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+      return noStoreJson({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
     }
 
     const { loginType, account, username, password, totpCode } = parsed.data;
@@ -98,7 +99,7 @@ export async function POST(req: NextRequest) {
       await ensurePlatformBootstrap();
       const saCount = await publicPrisma.platformAdmin.count();
       if (saCount === 0) {
-        return NextResponse.json(
+        return noStoreJson(
           { error: '平台超级管理员尚未初始化，请刷新页面完成首次超管设置' },
           { status: 400 }
         );
@@ -107,7 +108,7 @@ export async function POST(req: NextRequest) {
 
       const lock = await checkLoginLockout(ip, lockKey);
       if (lock.locked) {
-        return NextResponse.json(
+        return noStoreJson(
           { error: `登录失败次数过多，账号或当前 IP 已被锁定，请 ${lock.remainingMin} 分钟后重试` },
           { status: 429 }
         );
@@ -121,7 +122,7 @@ export async function POST(req: NextRequest) {
         await verifyPasswordForUnknownAccount(password);
         const fail = await recordLoginFailure(ip, lockKey);
         notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username, ip, req, reason: '账号不存在或已停用', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
-        return NextResponse.json(
+        return noStoreJson(
           { error: fail.lockedNow ? loginLockedMessage(fail) : '超级管理员账号或密码错误' },
           { status: 401 }
         );
@@ -139,26 +140,26 @@ export async function POST(req: NextRequest) {
           ipAddress: ip,
           summary: `超级管理员密码错误，累计失败 ${fail.failCount} 次`,
         });
-        return NextResponse.json(
+        return noStoreJson(
           { error: fail.lockedNow ? loginLockedMessage(fail) : '超级管理员账号或密码错误' },
           { status: 401 }
         );
       }
 
       if (sa.totpEnabled && (!sa.totpSecret || isDecryptionErrorValue(sa.totpSecret))) {
-        return NextResponse.json(
+        return noStoreJson(
           { error: '双重验证密钥数据损坏，登录已拒绝，请联系管理员处理。', requireTotp: true },
           { status: 401 },
         );
       }
       if (sa.totpEnabled) {
         if (!totpCode) {
-          return NextResponse.json({ requireTotp: true, message: '请输入 6 位双重验证动态口令' }, { status: 200 });
+          return noStoreJson({ requireTotp: true, message: '请输入 6 位双重验证动态口令' }, { status: 200 });
         }
         if (!verifyTotpCode(totpCode, sa.totpSecret!)) {
           const fail = await recordLoginFailure(ip, lockKey);
           notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: '平台超管', username: sa.username, ip, req, reason: 'TOTP 动态口令错误', loginMethod: '密码 + TOTP 双重验证' });
-          return NextResponse.json(
+          return noStoreJson(
             { error: fail.lockedNow ? loginLockedMessage(fail) : '双重验证动态口令错误', requireTotp: true },
             { status: 401 }
           );
@@ -191,7 +192,7 @@ export async function POST(req: NextRequest) {
       const location = await lookupIpLocation(ip);
       await dispatchPlatformNotification('login_success', { username: sa.username, name: isDecryptionErrorValue(sa.name) ? sa.username : sa.name, ip, location, loginMethod: sa.totpEnabled ? '密码 + TOTP 双重验证' : '密码', device: describeDevice(req.headers.get('user-agent') || '') });
 
-      const res = NextResponse.json({
+      const res = noStoreJson({
         ...(isTrustedMobileRequest(req.headers) ? { mobileToken: token } : {}),
         user: {
           id: sa.id,
@@ -210,34 +211,38 @@ export async function POST(req: NextRequest) {
 
     // ==================== 分支 B：业务主账号三行登录 ====================
     if (!account) {
-      return NextResponse.json({ error: '请输入主账号或邮箱' }, { status: 400 });
+      return noStoreJson({ error: '请输入主账号或邮箱' }, { status: 400 });
     }
 
-    const lockKey = `${account.toLowerCase()}:${username}`;
+    // 1. 根据第 1 行「主账号/邮箱」定位独立隔离的 PostgreSQL Schema
+    const tenant = await findTenantByAccount(account);
 
-    // 1. 校验防爆破锁定状态
+    // v2.1.91 第 13 轮：防爆破 lockKey 归一化到 tenant.accountCode 且用户名统一小写。
+    // 主账号与绑定邮箱两种输入定位到同一租户时共用同一计数桶，避免交替输入使
+    // 锁定前试错次数翻倍；与 desktop-unlock 的 username 小写口径保持一致。
+    // 租户不存在时回退原始输入（已小写），失败记录口径不变。
+    const lockKey = `${(tenant?.accountCode || account).toLowerCase()}:${username.toLowerCase()}`;
+
+    // 2. 校验防爆破锁定状态（仍在任何密码校验之前，锁定语义与时序防护不变）
     const lock = await checkLoginLockout(ip, lockKey);
     if (lock.locked) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: `登录失败次数过多，账号或当前 IP 已被锁定，请 ${lock.remainingMin} 分钟后重试` },
         { status: 429 }
       );
     }
-
-    // 2. 根据第 1 行「主账号/邮箱」定位独立隔离的 PostgreSQL Schema
-    const tenant = await findTenantByAccount(account);
     if (!tenant) {
       await verifyPasswordForUnknownAccount(password);
       const fail = await recordLoginFailure(ip, lockKey);
       notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account, username, ip, req, reason: '主账号/邮箱或用户名错误', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
-      return NextResponse.json(
+      return noStoreJson(
         { error: fail.lockedNow ? loginLockedMessage(fail) : '主账号/邮箱、用户名或密码错误' },
         { status: 401 }
       );
     }
     if (!tenant.isActive) {
       await verifyPasswordForUnknownAccount(password);
-      return NextResponse.json({ error: '该主账号已被平台超级管理员停用' }, { status: 403 });
+      return noStoreJson({ error: '该主账号已被平台超级管理员停用' }, { status: 403 });
     }
 
     // 切换到该主账号专属 Schema，后续所有数据库操作均物理隔离在该 Schema 内
@@ -259,7 +264,7 @@ export async function POST(req: NextRequest) {
         ipAddress: ip,
         summary: `登录失败（账号不存在或已停用），累计失败 ${fail.failCount} 次`,
       });
-      return NextResponse.json(
+      return noStoreJson(
         { error: fail.lockedNow ? loginLockedMessage(fail) : '主账号/邮箱、用户名或密码错误' },
         { status: 401 }
       );
@@ -278,7 +283,7 @@ export async function POST(req: NextRequest) {
         ipAddress: ip,
         summary: `密码错误，累计失败 ${fail.failCount} 次`,
       });
-      return NextResponse.json(
+      return noStoreJson(
         { error: fail.lockedNow ? loginLockedMessage(fail) : '主账号/邮箱、用户名或密码错误' },
         { status: 401 }
       );
@@ -286,14 +291,14 @@ export async function POST(req: NextRequest) {
 
     // 3. 若开启了 TOTP 双重验证，要求输入 6 位验证码
     if (user.totpEnabled && (!user.totpSecret || isDecryptionErrorValue(user.totpSecret))) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: '双重验证密钥数据损坏，登录已拒绝，请联系管理员处理。', requireTotp: true },
         { status: 401 },
       );
     }
     if (user.totpEnabled) {
       if (!totpCode) {
-        return NextResponse.json({ requireTotp: true, message: '请输入 6 位双重验证动态口令' }, { status: 200 });
+        return noStoreJson({ requireTotp: true, message: '请输入 6 位双重验证动态口令' }, { status: 200 });
       }
       if (!verifyTotpCode(totpCode, user.totpSecret!)) {
         const fail = await recordLoginFailure(ip, lockKey);
@@ -307,7 +312,7 @@ export async function POST(req: NextRequest) {
           ipAddress: ip,
           summary: `2FA 动态口令验证失败，累计失败 ${fail.failCount} 次`,
         });
-        return NextResponse.json(
+        return noStoreJson(
           { error: fail.lockedNow ? loginLockedMessage(fail) : '双重验证动态口令错误', requireTotp: true },
           { status: 401 }
         );
@@ -338,7 +343,7 @@ export async function POST(req: NextRequest) {
               current: err.current,
             }, getJwtSecret())
           : null;
-        return NextResponse.json({
+        return noStoreJson({
           error: err.message,
           deviceType: err.deviceType,
           limit: err.limit,
@@ -375,13 +380,16 @@ export async function POST(req: NextRequest) {
       location: await lookupIpLocation(ip), loginMethod: user.totpEnabled ? '密码 + TOTP 双重验证' : '密码', device: deviceSession.deviceName,
     });
 
-    const res = NextResponse.json({
+    const res = noStoreJson({
       ...(isMobileAppLogin ? { mobileToken: token } : {}),
       user: {
         id: user.id,
         username: user.username,
         name: user.name,
         role: user.role,
+        // v2.1.91：与 /api/auth/me 同口径下发细粒度权限与角色名，移动端 can(...) 依赖它做门控。
+        roleLabel: user.customRole?.name || user.roleLabel || null,
+        permissions: (user.customRole?.permissions as Record<string, boolean> | null) ?? null,
         isSuperAdmin: false,
         totpEnabled: user.totpEnabled,
       },
@@ -393,8 +401,8 @@ export async function POST(req: NextRequest) {
     return res;
   } catch (err) {
     // v2.1.58：失败计数事务繁忙 → 503 + Retry-After
-    if (isLoginAttemptBusyError(err)) return loginAttemptBusyResponse();
+    if (isLoginAttemptBusyError(err)) return withNoStore(loginAttemptBusyResponse());
     console.error('Login error:', err);
-    return NextResponse.json({ error: '登录服务异常，请稍后重试' }, { status: 500 });
+    return noStoreJson({ error: '登录服务异常，请稍后重试' }, { status: 500 });
   }
 }

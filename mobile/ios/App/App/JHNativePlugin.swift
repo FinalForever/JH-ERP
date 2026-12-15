@@ -111,7 +111,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             configuration.timeoutIntervalForRequest = 8
             configuration.timeoutIntervalForResource = 10
             configuration.waitsForConnectivity = false
-            let session = URLSession(configuration: configuration)
+            // v2.1.91 第 13 轮：与 Android setInstanceFollowRedirects(false) 一致，禁用 HTTP
+            // 重定向跟随，避免反代 301/302/307 跳转到其他域名/路径时误判为可用服务器，
+            // 也避免把 X-JH-Client 请求头带到跳转目标。delegate 由 session 强引用，
+            // 任务结束时 finishTasksAndInvalidate 释放，不会提前销毁。
+            let session = URLSession(configuration: configuration, delegate: NoRedirectDelegate.shared, delegateQueue: nil)
             var request = URLRequest(url: healthURL)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("jh-mobile-ios/\(Self.appVersion)", forHTTPHeaderField: "X-JH-Client")
@@ -857,5 +861,21 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         default:
             return urlError.localizedDescription
         }
+    }
+}
+
+/// 禁用 HTTP 重定向跟随的 URLSession 任务代理（testServer 连通测试专用）。
+/// 返回 completionHandler(nil) 表示不跟随 301/302/307，原始 3xx 响应直接交给
+/// completion handler，与 Android 端 setInstanceFollowRedirects(false) 行为一致。
+/// 无状态单例，可被并发 session 安全共用。
+final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    static let shared = NoRedirectDelegate()
+
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
