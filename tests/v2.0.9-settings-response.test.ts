@@ -39,7 +39,9 @@ test('settings response keeps the exact UI allowlist and omits credentials and f
 test('/api/settings reads remain authenticated and GET/PATCH responses both project through the allowlist', () => {
   const route = readFileSync('src/app/api/settings/route.ts', 'utf8');
   assert.match(route, /export async function GET\(\)[\s\S]*?requireAuth\(\)/);
-  assert.match(route, /export async function PATCH\(req: NextRequest\)[\s\S]*?requireAdmin\(\)/);
+  // v2.1.91：PATCH 改为 requireAuth + 字段级 settings.edit / products.settings.edit 校验（主账号类字段仍仅管理员）
+  assert.match(route, /export async function PATCH\(req: NextRequest\)[\s\S]*?requireAuth\(\)/);
+  assert.match(route, /settingsPatchPermissionGap\(Object\.keys\(data\)/);
   assert.match(route, /select: SYSTEM_SETTINGS_PUBLIC_SELECT/);
   assert.match(route, /serializeSystemSettingsForClient\(settings\)/);
   assert.match(route, /serializeSystemSettingsForClient\(updated\)/);

@@ -115,13 +115,17 @@ test('v2.1.58 数据库角色口令为占位值时授权脚本拒绝执行（不
   assert.match(read('backup/backup.sh'), /BACKUP_ENCRYPTION_KEY 仍是 \.env\.example 中的占位值/);
 });
 
-test('v2.1.58 备份告警入口：空请求体 400、超过 4KB 413，均先于配置检查；仅未配置时 503', () => {
+test('v2.1.58/v2.1.91 备份告警入口：空请求体 400、超过 4KB 413，均先于配置检查；仅未配置时 503', () => {
   const route = read('src/app/api/internal/backup-alert/route.ts');
-  const empty = route.indexOf('contentLength < 1');
-  const large = route.indexOf('contentLength > 4096');
+  // v2.1.91：体积上限改为按 4096 字节流式读取（readBodyTextWithLimit），不再只看 Content-Length。
+  // 顺序：读正文（超限在 catch 里 413）→ 空体 400 → 未配置 503 → 验签 401。
+  const readBody = route.indexOf('readBodyTextWithLimit(request, BACKUP_ALERT_MAX_BODY_BYTES)');
+  const tooLarge = route.indexOf('err instanceof RequestBodyTooLargeError');
+  const empty = route.indexOf('if (body.length === 0)');
   const unconfigured = route.indexOf('secret.length < 32');
-  assert.ok(empty > 0 && large > empty && unconfigured > large);
-  assert.match(route.slice(empty, large), /status: 400/);
-  assert.match(route.slice(large, unconfigured), /status: 413/);
-  assert.match(route.slice(unconfigured, route.indexOf('request.text()')), /status: 503/);
+  const signature = route.indexOf('verifyBackupAlertSignature(');
+  assert.ok(readBody > 0 && tooLarge > readBody && empty > tooLarge && unconfigured > empty && signature > unconfigured);
+  assert.match(route.slice(tooLarge, empty), /status: 413/);
+  assert.match(route.slice(empty, unconfigured), /status: 400/);
+  assert.match(route.slice(unconfigured, signature), /status: 503/);
 });

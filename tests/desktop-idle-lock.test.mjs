@@ -147,7 +147,8 @@ test('desktop unlock rejects missing sessions and binds password checks to the a
   assert.match(route, /findTenantByAccount\(account\)/);
   assert.match(route, /if \(user\?\.isActive\) validPassword = await verifyPassword\(password, user\.passwordHash\)/);
   assert.match(route, /else await verifyPasswordForUnknownAccount\(password\)/);
-  assert.match(route, /return NextResponse\.json\(\{ verified: true \}\)/);
+  // v2.1.91：所有返回统一走 noStoreJson（禁缓存）
+  assert.match(route, /return noStoreJson\(\{ verified: true \}\)/);
   assert.doesNotMatch(route, /NextResponse\.cookies|deviceSession\.create|new SignJWT/);
 });
 

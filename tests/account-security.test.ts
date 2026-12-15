@@ -121,7 +121,8 @@ test('员工密码重设和停用仅可作用于当前账套 STAFF，且不会�
   assert.match(usersRoute, /hasOwnProperty\.call\(body, 'password'\)[\s\S]*status: 400/);
   assert.match(usersRoute, /请使用 newPassword/);
   assert.match(usersRoute, /isActive !== undefined && id !== auth\.user\.userId && \(targetUser\.role !== 'STAFF' \|\| resultingRole !== 'STAFF'\)/);
-  assert.match(usersRoute, /target\.role !== 'STAFF'/);
+  // v2.1.91：删除路径在事务内 FOR UPDATE 后以 `row.role` 判定（同一语义）
+  assert.match(usersRoute, /(?:target|row)\.role !== 'STAFF'/);
   assert.match(usersRoute, /deviceSession\.updateMany[\s\S]*revokedAt: new Date\(\)/);
   assert.match(usersRoute, /publicPrisma\.loginAttempt\.deleteMany/);
   assert.doesNotMatch(usersRoute, /select:\s*\{[^}]*passwordHash/);

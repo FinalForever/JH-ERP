@@ -22,7 +22,8 @@ test('v2.0.8-encrypted-barcode: ProductVariant 与 SalesOrderItem 条码均为�
 
 test('v2.0.8-encrypted-barcode: 销售导入不将密文条码用于数据库 where，解密投影后内存映射匹配', () => {
   assert.doesNotMatch(salesImport, /barcode:\s*\{\s*in:/);
-  assert.match(salesImport, /const barcodeProducts = await tx\.product\.findMany\(\{\s*select:/);
+  // v2.1.91（第 88 项）：查询前多了 `where: { isActive: true }`，仍然必须是解密投影后内存匹配
+  assert.match(salesImport, /const barcodeProducts = await tx\.product\.findMany\(\{\s*where: \{ isActive: true \},\s*select:/);
   assert.match(salesImport, /registerExistingProduct\(product, productByIdentity, productByBarcode, productLoose\)/);
   const barcodeMap = new Map([[normalizeBarcode(decryptField(encryptField('6901234567890')!)!)!, 'product-1']]);
   assert.equal(barcodeMap.get(normalizeBarcode('6901234567890')!), 'product-1');

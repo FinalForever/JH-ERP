@@ -53,5 +53,6 @@ test('Windows PDF path embeds upload images before IPC; a failed fetch is surfac
   assert.match(exportImages, /credentials: 'same-origin'/);
   assert.match(exportImages, /redirect: 'error'/);
   assert.match(exportImages, /读取单据图片失败.*未生成 PDF/);
-  assert.match(main, /safeHtml\(html\)/);
+  // v2.1.91：HTML 闸门抽到 desktop/print-sandbox.js 的 hardenPrintHtml（CSP + 请求拦截同一套规则）
+  assert.match(main, /hardenPrintHtml\(html\)/);
 });

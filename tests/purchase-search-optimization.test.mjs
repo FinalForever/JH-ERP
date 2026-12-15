@@ -65,7 +65,8 @@ test('purchase route resolves the keyword through the decrypted caches instead o
 
   // 计数、合计与本页数据必须使用同一个 where
   assert.match(purchaseRoute, /prisma\.purchaseOrder\.count\(\{ where \}\)/);
-  assert.match(purchaseRoute, /prisma\.purchaseOrder\.aggregate\(\{\s*where,/);
+  // v2.1.91：汇总固定排除已作废（purchaseSummaryWhere 包装原 where）
+  assert.match(purchaseRoute, /prisma\.purchaseOrder\.aggregate\(\{\s*where: purchaseSummaryWhere\(where\),/);
   // v2.1.77：排序条件抽成常量（大小命中集合路径共用），语义仍是 orderDate desc / createdAt desc / id asc
   assert.match(purchaseRoute, /const orderBy: Prisma\.PurchaseOrderOrderByWithRelationInput\[\] = \[\{ orderDate: 'desc' \}, \{ createdAt: 'desc' \}, \{ id: 'asc' \}\]/);
 });

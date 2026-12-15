@@ -12,7 +12,6 @@ const LIST_FILES = [
   'src/components/modules/FinanceOrderManager.tsx',
   'src/components/modules/ReconciliationView.tsx',
   'src/components/modules/RolePermissionsManager.tsx',
-  'src/components/modules/TenantManager.tsx',
   'src/components/superadmin/InviteCodePanel.tsx',
   'src/components/superadmin/TenantBackupPanel.tsx',
   'src/components/SuperAdminWorkspace.tsx',

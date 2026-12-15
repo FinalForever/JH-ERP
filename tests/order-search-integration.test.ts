@@ -252,12 +252,14 @@ test('order decrypted index matches the legacy decrypt-scan path on a real datab
 
     // ---------------------------------------------------------------------------------------
     // 3. 汇总金额：一次参数化 SUM 与 Prisma aggregate 一致
+    //    v2.1.91（第 50 项）起表尾汇总口径改为「只算已完成、排除报价单、退货单取负」，
+    //    所以对照的 aggregate 也必须带上同一组条件（旧断言是全量求和，口径已变）。
     // ---------------------------------------------------------------------------------------
     const partialIds = (await matchSalesOrderIds('public', { remark: `${token} 批量备注` } as never)) ?? [];
     assert.ok(partialIds.length > 100);
     const indexedSummary = await sumSalesOrderAmounts('public', partialIds);
     const prismaSummary = await prisma.salesOrder.aggregate({
-      where: { id: { in: partialIds } },
+      where: { id: { in: partialIds }, status: 'COMPLETED', orderType: { not: 'QUOTE' } },
       _sum: { receivableAmount: true, receivedAmount: true, unpaidAmount: true, grossProfit: true },
     });
     assert.equal(indexedSummary.receivableAmount, Number(prismaSummary._sum.receivableAmount ?? 0));
@@ -267,6 +269,28 @@ test('order decrypted index matches the legacy decrypt-scan path on a real datab
     assert.deepEqual(await sumSalesOrderAmounts('public', []), {
       receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0, grossProfit: 0,
     });
+
+    // v2.1.91（第 50 项）：混合视图 = SALE − RETURN 且排除 QUOTE；单类型视图只算该类型
+    const scopeBase = { orderDate: new Date('2026-12-10T12:00:00+08:00'), customerId: customer.id, customerName: customer.name, creatorId: user.id, creatorName: user.name, totalQty: 1, receivedAmount: 0, paymentStatus: 'UNPAID' as const, invoiceStatus: 'UNINVOICED' as const, printStatus: 'UNPRINTED' as const };
+    const scopeSaleId = `${token}-scope-sale`;
+    const scopeReturnId = `${token}-scope-return`;
+    const scopeQuoteId = `${token}-scope-quote`;
+    const scopeVoidId = `${token}-scope-void`;
+    createdOrderIds.push(scopeSaleId, scopeReturnId, scopeQuoteId, scopeVoidId);
+    await prisma.salesOrder.createMany({
+      data: [
+        { ...scopeBase, id: scopeSaleId, orderNo: `XSS${token.slice(-6)}`, orderType: 'SALE', status: 'COMPLETED', receivableAmount: 500, unpaidAmount: 200, grossProfit: 50 },
+        { ...scopeBase, id: scopeReturnId, orderNo: `XSR${token.slice(-6)}`, orderType: 'RETURN', status: 'COMPLETED', receivableAmount: 300, unpaidAmount: 300, grossProfit: 90 },
+        { ...scopeBase, id: scopeQuoteId, orderNo: `XSQ${token.slice(-6)}`, orderType: 'QUOTE', status: 'COMPLETED', receivableAmount: 1000, unpaidAmount: 1000, grossProfit: 400 },
+        { ...scopeBase, id: scopeVoidId, orderNo: `XSV${token.slice(-6)}`, orderType: 'SALE', status: 'VOIDED', receivableAmount: 700, unpaidAmount: 700, grossProfit: 70 },
+      ] as never,
+    });
+    const scopeIds = [scopeSaleId, scopeReturnId, scopeQuoteId, scopeVoidId];
+    const mixed = await sumSalesOrderAmounts('public', scopeIds);
+    assert.deepEqual(mixed, { receivableAmount: 200, receivedAmount: 0, unpaidAmount: -100, grossProfit: -40 }, '混合视图：SALE − RETURN，排除报价与作废');
+    assert.equal((await sumSalesOrderAmounts('public', scopeIds, 'quote')).receivableAmount, 1000, '报价单视图只算报价单');
+    assert.equal((await sumSalesOrderAmounts('public', scopeIds, 'return')).receivableAmount, 300, '退货视图只算退货单（原值）');
+    assert.equal((await sumSalesOrderAmounts('public', scopeIds, 'sale-only')).receivableAmount, 500, '销售视图只算销售单');
 
     // ---------------------------------------------------------------------------------------
     // 4. 排序：内存排序与真实 ORDER BY 逐字段一致（含枚举、金额、空备注）

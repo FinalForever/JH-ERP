@@ -20,7 +20,8 @@ test('PATCH 在备注或附件更新分支之前按流水类型执行授权', ()
  const patch = edit.slice(edit.indexOf('export async function PATCH'));
  assert.match(patch, /requirePermission\(auth\.user, getPatchPermission\(existingFlow\?\.flowType\)\)/);
  assert.ok(patch.indexOf('requirePermission(auth.user, getPatchPermission(existingFlow?.flowType))') < patch.indexOf('// 行内修改备注或附件'));
- assert.match(patch, /if \(typeof body\.remark === 'string' \|\| body\.remark === null\)/);
+ // v2.1.91：remark 判定收敛成 `wantsRemark`（同一判定，另加 sensitive.customerAddress 门禁）
+ assert.match(patch, /const wantsRemark = typeof body\.remark === 'string' \|\| body\.remark === null;/);
  assert.match(patch, /if \(Array\.isArray\(body\.attachments\)\)/);
 });
 test('客户收款核销只接受SALE销售单，拒绝退货单', () => assert.match(allocation, /order\.orderType !== 'SALE'/));

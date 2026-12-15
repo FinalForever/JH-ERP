@@ -135,7 +135,8 @@ test('v2.1.85/v2.1.90 PATCH /api/users：角色与目标用户都在事务内加
 test('v2.1.85 PATCH /api/roles：锁序为 咨询锁 → roles 行锁 → users 行锁', () => {
   const patch = functionBody(rolesRoute, 'export async function PATCH(req: NextRequest)', 'PATCH /api/roles');
   const advisory = indexOfOrFail(patch, 'pg_advisory_xact_lock(hashtext(${lockName}))', '角色名咨询锁');
-  const roleLock = indexOfOrFail(patch, 'SELECT id FROM roles WHERE id = ${target.id} FOR UPDATE', 'roles 行锁');
+  // v2.1.91：角色读取移入事务，行锁按请求 id 加锁（target 在锁后重读）
+  const roleLock = indexOfOrFail(patch, 'SELECT id FROM roles WHERE id = ${parsed.data.id} FOR UPDATE', 'roles 行锁');
   const userLock = indexOfOrFail(patch, "SELECT id FROM users WHERE role = 'ADMIN' AND is_active = true ORDER BY id FOR UPDATE", 'users 行锁');
   assert.ok(advisory < roleLock, '咨询锁必须先于 roles 行锁（v2.1.84 全库锁序）');
   assert.ok(roleLock < userLock, 'roles 行锁必须先于 users 行锁（沿 row-locks.ts 的表序）');
@@ -203,7 +204,8 @@ test('v2.1.85 供应商软删除：事务内 lockSuppliers 持锁重读，负应
   const schemaStart = indexOfOrFail(suppliersRoute, 'const updateSupplierSchema = z.object({', 'updateSupplierSchema');
   const schemaEnd = indexOfOrFail(suppliersRoute, 'export async function PATCH', 'PATCH 起点');
   assert.ok(!suppliersRoute.slice(schemaStart, schemaEnd).includes('isActive'), '供应商 PATCH 不接受 isActive，软删除只走 DELETE');
-  assert.ok(!patch.includes('isActive'), 'PATCH 里没有软删除分支，不必加锁');
+  // v2.1.91：PATCH 仍不接受 isActive 入参（软删除只走 DELETE），但会读锁定行的 isActive 拦「改已删除供应商」
+  assert.ok(!/body\.isActive/.test(patch), 'PATCH 不接受 isActive 入参');
 });
 
 test('v2.1.85 往来方软删除闸门：正负余额都拦，|余额| <= 0.005 才放行', () => {

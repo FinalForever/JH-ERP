@@ -253,7 +253,8 @@ test('v2.1.90 资金账户默认切换：POST/PUT 先按 id 升序锁齐账户�
     assert.ok(segment.indexOf('await tx.fundAccount.updateMany({ data: { isDefault: false } })') >= 0, '取消旧默认必须在取锁之后');
   }
   assert.match(source, /const accountIds = \(await tx\.fundAccount\.findMany\(\{ select: \{ id: true \}, orderBy: \{ id: 'asc' \} \}\)\)\.map\(\(row\) => row\.id\)/);
-  assert.match(source, /const target = await tx\.fundAccount\.findUnique\(\{ where: \{ id: d\.id \}, select: \{ id: true \} \}\)[\s\S]{0,160}FUND_ACCOUNT_NOT_FOUND/);
+  // v2.1.91：读取目标账户时一并带 isActive / isDefault，用于默认账户两道边界
+  assert.match(source, /const target = await tx\.fundAccount\.findUnique\(\{ where: \{ id: d\.id \}, select: \{ id: true, isActive: true, isDefault: true \} \}\)[\s\S]{0,160}FUND_ACCOUNT_NOT_FOUND/);
   assert.match(source, /FUND_ACCOUNT_NOT_FOUND[\s\S]{0,160}status: 404/);
 });
 
@@ -291,7 +292,9 @@ test('v2.1.90 采购退货：退款走真实的 finance.pay 权限，并拒软�
 
 test('v2.1.90 非管理员进货价：新建剔除、改档按单位名合并、规格盘点流水成本回退既有成本', () => {
   const post = read('src/app/api/products/route.ts');
-  assert.match(post, /return isAdmin \? normalized : \(stripPurchasePrice\(normalized\) as typeof normalized\)/);
+  // v2.1.91（第 101 项）：改为按 sensitive.purchasePrice 判定，没有该权限才剔除进货价
+  assert.match(post, /const canManagePurchasePrice = isAdmin \|\| hasPermission\(auth\.user, 'sensitive\.purchasePrice'\);/);
+  assert.match(post, /return canManagePurchasePrice \? normalized : \(stripPurchasePrice\(normalized\) as typeof normalized\)/);
   assert.match(post, /import \{ stripPurchasePrice \} from '@\/lib\/product-purchase-prices'/);
   // 规格库存 default(0) 会把「只填期初库存」吞成 0
   assert.match(post, /stockQty: z\.number\(\)\.refine\(\(v\) => isDecimalValue\(v, 12, 2\), '规格库存须符合 Decimal\(12,2\) 精度范围'\)\.optional\(\)/);
@@ -299,8 +302,8 @@ test('v2.1.90 非管理员进货价：新建剔除、改档按单位名合并、
   assert.match(post, /v\.stockQty \?\? v\.initialStock \?\? 0/, '缺省时仍回退到期初库存');
 
   const patch = read('src/app/api/products/[id]/route.ts');
-  assert.match(patch, /mergeSubUnitPurchasePrices\(incomingUnits, existing\.multiUnits, providedUnitPriceNames\(incomingUnits\), isAdmin\)/);
-  assert.match(patch, /mergeVariantSubPrices\(v\.subPrices, originalVariant\?\.subPrices, isAdmin\)/);
+  assert.match(patch, /mergeSubUnitPurchasePrices\(incomingUnits, existing\.multiUnits, providedUnitPriceNames\(incomingUnits\), canManagePurchasePrice\)/);
+  assert.match(patch, /mergeVariantSubPrices\(v\.subPrices, originalVariant\?\.subPrices, canManagePurchasePrice\)/);
   assert.match(patch, /unitCost: Number\(vData\.initialCost \|\| vData\.purchasePrice \|\| originalVariant\?\.initialCost \|\| originalVariant\?\.purchasePrice \|\| 0\)/, '非管理员的规格盘点流水不能记成 0 成本');
 });
 
@@ -548,7 +551,10 @@ test('v2.1.90 上传孤儿清理把 ?w= 图片变体也算引用', async () => {
 test('v2.1.90 移动端开单保留 0% 折扣（不再被 || 100 吞掉）', async () => {
   const orderLines = read('mobile/app/src/lib/order-lines.ts');
   assert.doesNotMatch(orderLines, /discountPercent \|\| 100|Number\(line\.discountPercent \|\| 100\)|Number\(input\.discountPercent \?\? 100\) \|\| 100/, '不能再用 || 100 兜底折扣');
-  assert.match(orderLines, /Number\.isFinite\(Number\(line\.discountPercent\)\)/);
+  // v2.1.91：v2.1.90 的 `Number.isFinite(Number(x))` 兜底会把 null / '' 当成 0%（见 v2.1.91 用例），
+  // 统一改走 `resolveDiscountPercent`；这里只钉「0% 是合法折扣」，数值行为由 v2.1.91 用例覆盖。
+  assert.match(orderLines, /export function resolveDiscountPercent\(value: unknown\): number/);
+  assert.match(orderLines, /discountPercent = resolveDiscountPercent\(customerPrice\?\.lastDiscount\);/);
   const editor = read('mobile/app/src/pages/SalesEditor.tsx');
   assert.doesNotMatch(editor, /Number\(order\.discountPercent\) \|\| 100/);
 

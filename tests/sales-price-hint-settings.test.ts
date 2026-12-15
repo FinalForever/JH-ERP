@@ -34,12 +34,14 @@ test('settings UI exposes all existing hint rows and saves selections through th
   assert.match(settingsRoute, /开单价格提示字段配置无效/);
 });
 
-test('sales tooltip follows configured fields, preserves admin-only purchase price and uses a light theme', () => {
+test('sales tooltip follows configured fields, preserves permission-gated purchase price and uses a light theme', () => {
   assert.match(salesEditor, /salesPriceHintFields\.includes\('wholesalePrice'\)/);
   assert.match(salesEditor, /salesPriceHintFields\.includes\('retailPrice'\)/);
   assert.match(salesEditor, /salesPriceHintFields\.includes\('lastSalePrice'\)/);
   assert.match(salesEditor, /salesPriceHintFields\.includes\('historyRange'\)/);
-  assert.match(salesEditor, /salesPriceHintFields\.includes\('purchasePrice'\) && user\.role === 'ADMIN'/);
+  // v2.1.91（第 82 项）：进货价提示改按 sensitive.purchasePrice，不再是 role === 'ADMIN'
+  assert.match(salesEditor, /salesPriceHintFields\.includes\('purchasePrice'\) && canSeePurchasePrice/);
+  assert.match(salesEditor, /const canSeePurchasePrice = hasUserPermission\(user, 'sensitive\.purchasePrice'\);/);
   assert.match(salesEditor, /bg-sky-50/);
   assert.doesNotMatch(salesEditor, /w-52 bg-slate-800 text-white/);
 });
