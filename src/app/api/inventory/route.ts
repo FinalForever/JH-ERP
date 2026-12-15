@@ -12,6 +12,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { stocktakeProductBlockReason } from '@/lib/master-data-write-guards';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -137,16 +138,21 @@ export async function POST(req: NextRequest) {
     // 先按确定性顺序（去重 + 排序）一次性取得行锁，再逐行处理：
     // 两张并发盘点单若按各自明细顺序加锁（商品 A→B 与 B→A）会互相等待成死锁。
     // 与 sales/route.ts、purchases/route.ts 的加锁顺序保持一致。
-    type LockedProduct = { id: string; name: string; stock_qty: number; cost_price: number; has_multi_spec: boolean };
+    type LockedProduct = { id: string; name: string; stock_qty: number; cost_price: number; has_multi_spec: boolean; is_active: boolean };
     type LockedVariant = { id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number };
     const lockedProducts = new Map<string, LockedProduct>();
     for (const productId of [...new Set(parsed.data.items.map((row) => row.productId))].sort()) {
+      // v2.1.89：一并读回 is_active——软删除（已删除）的商品不能盘点，否则盘盈盘亏会记在一份
+      // 列表/开单/对账里都看不到的档案上（旧代码只看商品存不存在）。
       const locked = await tx.$queryRaw<LockedProduct[]>`
-        SELECT id, name, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, has_multi_spec
+        SELECT id, name, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, has_multi_spec, is_active
         FROM products WHERE id = ${productId} FOR UPDATE
       `;
       if (locked.length === 0) throw new Error(`商品不存在：${productId}`);
-      lockedProducts.set(productId, decryptResultDeep(locked)[0]);
+      const lockedProduct = decryptResultDeep(locked)[0];
+      const stocktakeBlockReason = stocktakeProductBlockReason({ name: lockedProduct.name, isActive: lockedProduct.is_active });
+      if (stocktakeBlockReason) throw new Error(stocktakeBlockReason);
+      lockedProducts.set(productId, lockedProduct);
     }
     const lockedVariants = new Map<string, LockedVariant>();
     for (const variantId of [...new Set(parsed.data.items.map((row) => row.variantId).filter((id): id is string => Boolean(id)))].sort()) {

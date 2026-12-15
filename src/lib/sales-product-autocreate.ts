@@ -74,6 +74,8 @@ export async function acquireProductIdentityLock(tx: Prisma.TransactionClient): 
  *  2. 未开启「自动新增商品」直接报错；
  *  3. 同一张单内按 `productIdentityKey`（名称+规格+货号+品牌）去重，同一个新商品只建一个档案；
  *  4. 撞库：同名同规格的单规格商品直接复用；同名且命中多规格商品的某个规格时报错，要求先选规格；
+ *     v2.1.89：命中已软删除（`is_active = false`）的档案不复用，直接报错要求先恢复——
+ *     商品名索引里含已删除档案，静默复用会把新单据挂到一份列表里看不到的商品上；
  *  5. 其余才 `tx.product.create`。
  *
  * 必须在持有 `jh-erp:product-identity-unique` 的事务内调用（`acquireProductIdentityLock`），
@@ -113,7 +115,7 @@ export async function resolveSalesOrderProductIds(
     const sameNameProducts = await tx.product.findMany({
       where: { id: { in: await findProductIdsByExactName(schema, row.productName, tx) } },
       select: {
-        id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true,
+        id: true, name: true, spec: true, skuCode: true, brand: true, hasMultiSpec: true, isActive: true,
         costPrice: true, purchasePrice: true, primaryUnit: true, multiUnits: true, barcode: true,
         retailPrice: true, wholesalePrice: true,
         variants: { select: { id: true, specName: true, skuCode: true } },
@@ -122,6 +124,9 @@ export async function resolveSalesOrderProductIds(
     const singleMatch = sameNameProducts.find((product) => !product.hasMultiSpec
       && productIdentityKey({ name: product.name, spec: product.spec, skuCode: product.skuCode, brand: product.brand }) === identityKey);
     if (singleMatch) {
+      // v2.1.89：商品名索引里也含已软删除（is_active = false）的档案，命中后不能静默复用，
+      // 否则新单据会把明细挂到一份已删除的商品上（商品列表里看不到，库存/成本全挂在空档案上）。
+      if (!singleMatch.isActive) throw new Error(`第 ${line} 行商品“${row.productName}”已停用或删除，请先在商品档案中恢复后再使用`);
       const entry: AutoCreatedProduct = {
         productId: singleMatch.id,
         product: singleMatch,
@@ -133,10 +138,13 @@ export async function resolveSalesOrderProductIds(
       autoProducts.push(entry);
       continue;
     }
-    const variantMatch = sameNameProducts.some((product) => product.hasMultiSpec && product.variants.some((variant) =>
+    const variantMatchProduct = sameNameProducts.find((product) => product.hasMultiSpec && product.variants.some((variant) =>
       productIdentityKey({ name: product.name, spec: variant.specName, skuCode: variant.skuCode ?? product.skuCode, brand: product.brand }) === identityKey
     ));
-    if (variantMatch) throw new Error(`第 ${line} 行商品“${row.productName}”已存在于多规格商品档案，请先选择商品并指定具体规格/型号`);
+    if (variantMatchProduct) {
+      if (!variantMatchProduct.isActive) throw new Error(`第 ${line} 行商品“${row.productName}”已停用或删除，请先在商品档案中恢复后再使用`);
+      throw new Error(`第 ${line} 行商品“${row.productName}”已存在于多规格商品档案，请先选择商品并指定具体规格/型号`);
+    }
 
     const newProduct = await tx.product.create({
       data: {

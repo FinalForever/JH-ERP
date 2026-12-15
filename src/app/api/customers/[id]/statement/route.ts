@@ -1,13 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { FundDirection } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { requirePermission } from '@/lib/permissions';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
+import { loadCustomerStatement } from '@/lib/customer-statement';
+
+/**
+ * 欠款余额类字段需 `sensitive.customerDebt`（与 `serializeForRole` 对 `currentDebtBalance`
+ * 的处理同口径）：`customers.statement` 可以只给「看单据流水」的人，期初/期末/每行结余
+ * 属于客户欠款余额，未授权时同样剔除，不能因为新增字段把旧边界放宽。
+ */
+const STATEMENT_DEBT_FIELD_PERMISSIONS = {
+  openingDebt: 'sensitive.customerDebt',
+  periodDebt: 'sensitive.customerDebt',
+  closingDebt: 'sensitive.customerDebt',
+  cumulativeDebt: 'sensitive.customerDebt',
+} as const;
 
 /**
  * 按日期区间生成客户欠款对账单
+ *
+ * v2.1.89：口径统一到 `src/lib/customer-statement.ts`（与 `finance/reconciliation` 同一套结算规则）。
+ * 旧实现只取 `direction = IN && amount > 0` 的收款流水，全额抹零（`amount = 0, discount_amount > 0`）、
+ * 纯预收抵扣（`amount = 0, prepay_deduct > 0`）与退货现金退款（`SALE_REFUND`，`direction = OUT`）
+ * 三种流水在对账单上整行消失，本期收款与客户欠款余额永远差一截。
  */
 export async function GET(
   req: NextRequest,
@@ -28,42 +45,22 @@ export async function GET(
   const startDate = startDateValue ? new Date(`${startDateValue}T00:00:00+08:00`) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
   const endDate = endDateValue ? new Date(`${endDateValue}T23:59:59+08:00`) : new Date();
 
-  const [customer, settings, orders, receipts] = await Promise.all([
+  const [customer, settings] = await Promise.all([
     prisma.customer.findUnique({ where: { id } }),
     prisma.systemSetting.findUnique({ where: { id: 1 } }),
-    prisma.salesOrder.findMany({
-      where: {
-        customerId: id,
-        status: 'COMPLETED',
-        orderType: { in: ['SALE', 'RETURN'] },
-        orderDate: { gte: startDate, lte: endDate },
-      },
-      include: { items: true },
-      orderBy: { orderDate: 'asc' },
-    }),
-    prisma.fundFlow.findMany({
-      where: {
-        customerId: id,
-        flowType: { in: ['CUSTOMER_RECEIPT', 'SALE_RECEIPT'] },
-        status: 'COMPLETED',
-        direction: FundDirection.IN,
-        amount: { gt: 0 },
-        bizDate: { gte: startDate, lte: endDate },
-      },
-      include: { account: { select: { name: true } } },
-      orderBy: { bizDate: 'asc' },
-    }),
   ]);
-
   if (!customer) return NextResponse.json({ error: '客户不存在' }, { status: 404 });
 
-  const periodSales = orders
-    .filter((o) => o.orderType === 'SALE')
-    .reduce((acc, o) => acc + Number(o.receivableAmount), 0);
-  const periodReturns = orders
-    .filter((o) => o.orderType === 'RETURN')
-    .reduce((acc, o) => acc + Number(o.receivableAmount), 0);
-  const periodReceived = receipts.reduce((acc, r) => acc + Number(r.amount), 0);
+  const loaded = await loadCustomerStatement(prisma, {
+    customerId: customer.id,
+    startDt: startDate,
+    endDt: endDate,
+    currentDebtBalance: customer.debtBalance,
+  });
+  if (!loaded) return NextResponse.json({ error: '客户不存在' }, { status: 404 });
+
+  const { statement, orders, flows } = loaded;
+  const { summary, entries, totals } = statement;
 
   return NextResponse.json(
     serializeForRole(
@@ -76,17 +73,18 @@ export async function GET(
         },
         customer,
         range: { startDate: startDate.toISOString(), endDate: endDate.toISOString() },
-        summary: {
-          periodSales,
-          periodReturns,
-          periodReceived,
-          currentDebtBalance: customer.debtBalance,
-        },
+        // 字段保持向后兼容（periodSales / periodReturns / periodReceived / currentDebtBalance 仍在），
+        // 新增期初、期末、抹零、预收抵扣与现金退款，前端可以按新口径排一张闭合的流水账。
+        summary,
+        entries,
+        totals,
         orders,
-        receipts,
+        // 旧字段：收款流水列表（现在也包含退货现金退款，带 flowType 供调用方区分）
+        receipts: flows,
       },
       auth.user.role,
-      auth.user.permissions
+      auth.user.permissions,
+      { fieldPermissions: STATEMENT_DEBT_FIELD_PERMISSIONS }
     )
   );
 }

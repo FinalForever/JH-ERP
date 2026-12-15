@@ -127,7 +127,20 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const stmtPrintRef = useRef<HTMLDivElement>(null);
   const [stmtData, setStmtData] = useState<{
     shop: { shopName: string; shopPhone: string; shopAddress: string };
-    summary: { periodSales: number; periodReturns: number; periodReceived: number; currentDebtBalance: number };
+    summary: {
+      periodSales: number; periodReturns: number; periodReceived: number; currentDebtBalance: number;
+      /** v2.1.89 新增（旧响应没有这些字段，前端已做兼容） */
+      periodReceivedCash?: number; periodDiscount?: number; periodPrepayDeduct?: number;
+      periodCashRefund?: number; periodOpeningDoc?: number; openingDebt?: number; periodDebt?: number; closingDebt?: number;
+    };
+    /** v2.1.89 新增：统一的流水账明细（销售/退货/收款/现金退款/期初欠款单） */
+    entries?: Array<{
+      id: string; seq: number; bizDate: string; docNo: string; docType: string;
+      kind: 'SALE' | 'RETURN' | 'RECEIPT' | 'CASH_REFUND' | 'OPENING';
+      receivableAmount: number; receivedAmount: number; discountAmount: number; prepayDeduct: number;
+      debtDelta: number; cumulativeDebt: number; remark: string;
+    }>;
+    totals?: { receivableAmount: number; receivedAmount: number; discountAmount: number; prepayDeduct: number; cashRefund: number; debtDelta: number };
     orders: Array<{ id: string; orderNo: string; orderDate: string; orderType: string; receivableAmount: number; receivedAmount: number; unpaidAmount: number }>;
     receipts: Array<{ id: string; flowNo: string; bizDate: string; amount: number; account: { name: string }; remark: string | null }>;
   } | null>(null);
@@ -369,6 +382,33 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       loadCustomers();
     }
   }
+
+  /** 对账单汇总：新接口给全字段，旧响应（缓存/回滚版本）缺失时用默认值补齐，保证弹窗不空白 */
+  function summarizeStatement(data: typeof stmtData) {
+    const summary = data?.summary;
+    const currentDebtBalance = Number(summary?.currentDebtBalance ?? 0);
+    const periodSales = Number(summary?.periodSales ?? 0);
+    const periodReturns = Number(summary?.periodReturns ?? 0);
+    const periodReceived = Number(summary?.periodReceived ?? 0);
+    const periodCashRefund = Number(summary?.periodCashRefund ?? 0);
+    const periodOpeningDoc = Number(summary?.periodOpeningDoc ?? 0);
+    const periodDebt = Number(summary?.periodDebt ?? (periodSales - periodReturns - periodReceived + periodCashRefund + periodOpeningDoc));
+    return {
+      periodSales,
+      periodReturns,
+      periodReceived,
+      currentDebtBalance,
+      periodReceivedCash: Number(summary?.periodReceivedCash ?? periodReceived),
+      periodDiscount: Number(summary?.periodDiscount ?? 0),
+      periodPrepayDeduct: Number(summary?.periodPrepayDeduct ?? 0),
+      periodCashRefund,
+      periodOpeningDoc,
+      openingDebt: Number(summary?.openingDebt ?? (currentDebtBalance - periodDebt)),
+      periodDebt,
+      closingDebt: Number(summary?.closingDebt ?? currentDebtBalance),
+    };
+  }
+  const stmtSummary = summarizeStatement(stmtData);
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -785,7 +825,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       {/* 客户欠款对账单弹窗（支持打印） */}
       {statementCustomer && stmtData && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-lg shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-lg shadow-2xl w-full max-w-5xl max-h-[85vh] flex flex-col overflow-hidden">
             <div className="px-4 py-2.5 bg-slate-800 text-white flex flex-wrap items-center justify-between gap-2 text-xs no-print">
               <span className="font-semibold">客户欠款对账单 · {statementCustomer.name}</span>
               <div className="flex items-center gap-2">
@@ -807,36 +847,94 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   对账客户：<b>{statementCustomer.name}</b> | 周期：{stmtStart} 至 {stmtEnd}
                 </div>
               </div>
+              {/* v2.1.89：期初 / 本期销售 / 本期退货 / 本期收款（含抹零、预收） / 本期现金退款 / 期末 */}
               <div className="grid grid-cols-4 gap-2 bg-slate-50 p-3 rounded-sm border text-center">
-                <div><div className="text-slate-500">本期销售</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtData.summary.periodSales)}</div></div>
-                <div><div className="text-slate-500">本期退货</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtData.summary.periodReturns)}</div></div>
-                <div><div className="text-slate-500">本期收款</div><div className="font-mono font-bold text-sm text-emerald-600">¥{fmtMoney(stmtData.summary.periodReceived)}</div></div>
-                <div><div className="text-slate-500">当前累计欠款</div><div className="font-mono font-bold text-sm text-red-600">¥{fmtMoney(stmtData.summary.currentDebtBalance)}</div></div>
+                <div><div className="text-slate-500">期初欠款</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtSummary.openingDebt)}</div></div>
+                <div><div className="text-slate-500">本期销售</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtSummary.periodSales)}</div></div>
+                <div><div className="text-slate-500">本期退货</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtSummary.periodReturns)}</div></div>
+                <div><div className="text-slate-500">本期收款（含抹零/预收）</div><div className="font-mono font-bold text-sm text-emerald-600">¥{fmtMoney(stmtSummary.periodReceived)}</div></div>
+                <div><div className="text-slate-500">其中：抹零</div><div className="font-mono text-xs">¥{fmtMoney(stmtSummary.periodDiscount)}</div></div>
+                <div><div className="text-slate-500">其中：预收抵扣</div><div className="font-mono text-xs">¥{fmtMoney(stmtSummary.periodPrepayDeduct)}</div></div>
+                <div><div className="text-slate-500">本期现金退款</div><div className="font-mono text-xs text-amber-700">¥{fmtMoney(stmtSummary.periodCashRefund)}</div></div>
+                <div><div className="text-slate-500">期末欠款</div><div className="font-mono font-bold text-sm text-red-600">¥{fmtMoney(stmtSummary.closingDebt)}</div></div>
               </div>
-              <table className="w-full border-collapse border text-xs">
-                <thead className="bg-slate-100">
-                  <tr>
-                    <th className="border py-1.5 px-2">日期</th>
-                    <th className="border py-1.5 px-2">单号</th>
-                    <th className="border py-1.5 px-2">类型</th>
-                    <th className="border py-1.5 px-2 text-right">应收</th>
-                    <th className="border py-1.5 px-2 text-right">实收</th>
-                    <th className="border py-1.5 px-2 text-right">待收</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {stmtData.orders.map((o) => (
-                    <tr key={o.id}>
-                      <td className="border py-1 px-2">{o.orderDate.slice(0, 10)}</td>
-                      <td className="border py-1 px-2 font-mono">{o.orderNo}</td>
-                      <td className="border py-1 px-2">{o.orderType === 'RETURN' ? '退货' : '销售'}</td>
-                      <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
-                      <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivedAmount)}</td>
-                      <td className="border py-1 px-2 text-right font-mono text-red-600">{fmtMoney(o.unpaidAmount)}</td>
+              <div className="text-slate-600 leading-5 bg-slate-50 border rounded-sm px-3 py-2">
+                结算口径：期初 ¥{fmtMoney(stmtSummary.openingDebt)} ＋ 本期销售 ¥{fmtMoney(stmtSummary.periodSales)} － 本期退货 ¥{fmtMoney(stmtSummary.periodReturns)} － 本期收款 ¥{fmtMoney(stmtSummary.periodReceived)}（含抹零 ¥{fmtMoney(stmtSummary.periodDiscount)}、预收抵扣 ¥{fmtMoney(stmtSummary.periodPrepayDeduct)}）＋ 本期现金退款 ¥{fmtMoney(stmtSummary.periodCashRefund)}{stmtSummary.periodOpeningDoc ? ` ＋ 本期期初欠款单 ¥${fmtMoney(stmtSummary.periodOpeningDoc)}` : ''} ＝ 期末 ¥{fmtMoney(stmtSummary.closingDebt)}
+                {Math.abs(stmtSummary.currentDebtBalance - stmtSummary.closingDebt) > 0.005 && (
+                  <span className="block text-slate-500">客户当前累计欠款 ¥{fmtMoney(stmtSummary.currentDebtBalance)}（期末之后还有单据，故高于/低于期末）</span>
+                )}
+              </div>
+              {stmtData.entries ? (
+                <table className="w-full border-collapse border text-[11px]">
+                  <thead className="bg-slate-100">
+                    <tr>
+                      <th className="border py-1.5 px-1">日期</th>
+                      <th className="border py-1.5 px-1">单号</th>
+                      <th className="border py-1.5 px-1">类型</th>
+                      <th className="border py-1.5 px-1 text-right">应收</th>
+                      <th className="border py-1.5 px-1 text-right">实收</th>
+                      <th className="border py-1.5 px-1 text-right">抹零</th>
+                      <th className="border py-1.5 px-1 text-right">预收抵扣</th>
+                      <th className="border py-1.5 px-1 text-right">现金退款</th>
+                      <th className="border py-1.5 px-1 text-right">欠款增减</th>
+                      <th className="border py-1.5 px-1 text-right">结余</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {stmtData.entries.map((entry) => (
+                      <tr key={entry.id} className={entry.kind === 'CASH_REFUND' ? 'bg-amber-50' : entry.kind === 'OPENING' ? 'bg-slate-50' : undefined}>
+                        <td className="border py-1 px-1 whitespace-nowrap">{entry.bizDate}</td>
+                        <td className="border py-1 px-1 font-mono whitespace-nowrap">{entry.docNo}</td>
+                        <td className="border py-1 px-1 whitespace-nowrap">{entry.docType}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.receivableAmount ? `¥${fmtMoney(entry.receivableAmount)}` : '—'}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{(entry.kind === 'RECEIPT' || entry.kind === 'CASH_REFUND') && entry.receivedAmount ? `¥${fmtMoney(entry.receivedAmount)}` : '—'}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.discountAmount ? `¥${fmtMoney(entry.discountAmount)}` : '—'}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.prepayDeduct ? `¥${fmtMoney(entry.prepayDeduct)}` : '—'}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.kind === 'CASH_REFUND' ? `¥${fmtMoney(entry.receivedAmount + entry.discountAmount + entry.prepayDeduct)}` : '—'}</td>
+                        <td className={`border py-1 px-1 text-right font-mono whitespace-nowrap ${entry.debtDelta > 0 ? 'text-red-600' : entry.debtDelta < 0 ? 'text-emerald-600' : 'text-slate-400'}`}>{entry.debtDelta > 0 ? `+¥${fmtMoney(entry.debtDelta)}` : entry.debtDelta < 0 ? `−¥${fmtMoney(Math.abs(entry.debtDelta))}` : '—'}</td>
+                        <td className="border py-1 px-1 text-right font-mono whitespace-nowrap font-semibold">¥{fmtMoney(entry.cumulativeDebt)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot className="bg-slate-100 font-semibold">
+                    <tr>
+                      <td className="border py-1.5 px-1" colSpan={3}>本期合计（{stmtData.entries.length} 笔）</td>
+                      <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.receivableAmount ?? 0)}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.receivedAmount ?? 0)}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.discountAmount ?? 0)}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.prepayDeduct ?? 0)}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.cashRefund ?? 0)}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono">{fmtMoney(stmtSummary.periodDebt)}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono text-red-600">¥{fmtMoney(stmtSummary.closingDebt)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              ) : (
+                <table className="w-full border-collapse border text-xs">
+                  <thead className="bg-slate-100">
+                    <tr>
+                      <th className="border py-1.5 px-2">日期</th>
+                      <th className="border py-1.5 px-2">单号</th>
+                      <th className="border py-1.5 px-2">类型</th>
+                      <th className="border py-1.5 px-2 text-right">应收</th>
+                      <th className="border py-1.5 px-2 text-right">实收</th>
+                      <th className="border py-1.5 px-2 text-right">待收</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {stmtData.orders.map((o) => (
+                      <tr key={o.id}>
+                        <td className="border py-1 px-2">{o.orderDate.slice(0, 10)}</td>
+                        <td className="border py-1 px-2 font-mono">{o.orderNo}</td>
+                        <td className="border py-1 px-2">{o.orderType === 'RETURN' ? '退货' : '销售'}</td>
+                        <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
+                        <td className="border py-1 px-2 text-right font-mono">{fmtMoney(o.receivedAmount)}</td>
+                        <td className="border py-1 px-2 text-right font-mono text-red-600">{fmtMoney(o.unpaidAmount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
             </div>
           </div>
         </div>

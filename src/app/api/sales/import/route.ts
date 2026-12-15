@@ -21,6 +21,7 @@ import { getCustomerSearchRows } from '@/lib/search-cache';
 import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
 import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
 import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
+import { ledgerCustomerBlockReason, ledgerProductBlockReason } from '@/lib/master-data-write-guards';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
@@ -717,6 +718,30 @@ export async function POST(req: NextRequest) {
           const batchVariantIds = sortedUniqueIds(prepared.flatMap((entry) => entry.resolvedItems.map((item) => item.variantId)));
           await lockProductVariants(tx, batchVariantIds);
           const batchAccountIds = await lockFundAccounts(tx, prepared.map((entry) => entry.ledgerAccountId));
+
+          // v2.1.89：勾选「同步扣库存/欠款」时，本批落的单据会真的动库存与客户欠款，
+          // 因此不允许挂到已软删除（is_active = false）的客户/商品档案上——
+          // 档案在列表与对账里都看不到，账就凭空少一笔。持锁后重读 is_active 再判定。
+          // 纯历史归档（applyLedger = false）不扣库存/欠款，保持兼容，仍可导入已删除品项。
+          if (applyLedger) {
+            const lockedCustomers = prepared.length > 0
+              ? await tx.customer.findMany({
+                  where: { id: { in: sortedUniqueIds(prepared.map((entry) => entry.customerId)) } },
+                  select: { id: true, name: true, isActive: true },
+                })
+              : [];
+            for (const customer of lockedCustomers) {
+              const blockReason = ledgerCustomerBlockReason(customer);
+              if (blockReason) throw new Error(blockReason);
+            }
+            const lockedProducts = batchProductIds.length > 0
+              ? await tx.product.findMany({ where: { id: { in: batchProductIds } }, select: { id: true, name: true, isActive: true } })
+              : [];
+            for (const product of lockedProducts) {
+              const blockReason = ledgerProductBlockReason(product);
+              if (blockReason) throw new Error(blockReason);
+            }
+          }
 
           // 锁后一次性读出库存与账户余额，第二遍全部基于内存值推进（不再逐行取锁）
           const ledgerSetting = applyLedger
