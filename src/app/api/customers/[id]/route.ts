@@ -10,6 +10,7 @@ import { buildCustomerSensitiveTextPatch, customerSoftDeleteBlockReason, validat
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal, isDecimalInRange } from '@/lib/decimal-validation';
+import { lockCustomers } from '@/lib/row-locks';
 
 export async function GET(
   _req: NextRequest,
@@ -134,8 +135,8 @@ export async function PATCH(
       const deletePermissionError = requirePermission(auth.user, 'customers.delete');
       if (deletePermissionError) return deletePermissionError;
       if (body.isActive === false) {
-        const blockReason = customerSoftDeleteBlockReason(existing);
-        if (blockReason) return NextResponse.json({ error: blockReason }, { status: 400 });
+        // v2.1.85：欠款/默认客户的实际判定移到事务内、拿到客户行锁之后再做（见下方 $transaction），
+        // 这里只标记意图；否则「读余额 → 写 isActive」之间进来的收款会把余额改掉，删除会基于过期快照放行。
         softDeleteChange = 'delete';
       } else {
         softDeleteChange = 'restore';
@@ -158,6 +159,14 @@ export async function PATCH(
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
         const otherNames = await tx.customer.findMany({ where: { id: { not: id } }, select: { name: true } });
         if (hasNameConflict(data.name, otherNames.map((item) => item.name))) throw new Error('CUSTOMER_NAME_DUPLICATE');
+      }
+      if (softDeleteChange === 'delete') {
+        // v2.1.85：按全库统一锁序（咨询锁 → customers 行）锁住这一行，持锁重读余额后再判闸门。
+        await lockCustomers(tx, [id]);
+        const locked = await tx.customer.findUnique({ where: { id } });
+        if (!locked) throw new Error('客户不存在或已被其他操作删除，请刷新后重试');
+        const blockReason = customerSoftDeleteBlockReason(locked);
+        if (blockReason) throw new Error(blockReason);
       }
       const saved = await tx.customer.update({ where: { id }, data });
       if (typeof data.name === 'string' && data.name !== existing.name) {
@@ -213,16 +222,23 @@ export async function DELETE(
   if (!existing) {
     return NextResponse.json({ error: '客户不存在' }, { status: 404 });
   }
-  // v2.1.25：DELETE 与 PATCH {isActive:false} 共用同一组业务校验（默认客户、未结欠款）
-  const blockReason = customerSoftDeleteBlockReason(existing);
-  if (blockReason) {
-    return NextResponse.json({ error: blockReason }, { status: 400 });
+  // v2.1.25：DELETE 与 PATCH {isActive:false} 共用同一组业务校验（默认客户、未结欠款）；
+  // v2.1.85：判定必须在事务内、拿到 `lockCustomers` 行锁并重读之后做，避免并发收款/开单把余额改在判定之后。
+  try {
+    await prisma.$transaction(async (tx) => {
+      await lockCustomers(tx, [id]);
+      const locked = await tx.customer.findUnique({ where: { id } });
+      if (!locked) throw new Error('客户不存在或已被其他操作删除，请刷新后重试');
+      const blockReason = customerSoftDeleteBlockReason(locked);
+      if (blockReason) throw new Error(blockReason);
+      await tx.customer.update({
+        where: { id },
+        data: { isActive: false },
+      });
+    });
+  } catch (err) {
+    return NextResponse.json({ error: safeErrorMessage(err, '删除客户失败') }, { status: 400 });
   }
-
-  await prisma.customer.update({
-    where: { id },
-    data: { isActive: false },
-  });
 
   await writeAuditLog({
     userId: auth.user.userId,

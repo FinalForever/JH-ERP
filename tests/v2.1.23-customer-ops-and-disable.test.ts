@@ -74,7 +74,9 @@ test('API: list excludes disabled customers unless includeDisabled=1; PATCH guar
   assert.match(item, /系统默认零售客户\/批发客户不能停用或删除/);
   // v2.1.25（N3）：PATCH 改 isActive（软删除标记）必须具备 customers.delete 权限并通过与 DELETE 相同的校验
   assert.match(item, /if \(typeof body\.isActive === 'boolean' && body\.isActive !== existing\.isActive\) \{\s*const deletePermissionError = requirePermission\(auth\.user, 'customers\.delete'\);/);
-  assert.match(item, /customerSoftDeleteBlockReason\(existing\)/);
+  // v2.1.85：欠款判定改为事务内经 `lockCustomers` 持锁重读后再算（旧写法用事务外的 existing 快照）
+  assert.match(item, /customerSoftDeleteBlockReason\(locked\)/);
+  assert.match(item, /await lockCustomers\(tx, \[id\]\);/);
 });
 
 test('开单 cannot pick disabled customers: web editor + mobile pickers use the default (enabled-only) list; server rejects', () => {

@@ -78,13 +78,62 @@ interface AuditLogRow {
   createdAt: string;
 }
 
-function generateStrongTempPassword(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$%';
-  let out = '';
-  for (let i = 0; i < 12; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
+const TEMP_PASSWORD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const TEMP_PASSWORD_LOWER = 'abcdefghjkmnpqrstuvwxyz';
+const TEMP_PASSWORD_DIGITS = '23456789';
+const TEMP_PASSWORD_SYMBOLS = '!@#$%';
+/** 15 个字母 + 8 个数字 + 5 个符号，共 56 个可选字符；去掉了易混的 I/O/0/1/l/o */
+const TEMP_PASSWORD_CHARS = TEMP_PASSWORD_UPPER + TEMP_PASSWORD_LOWER + TEMP_PASSWORD_DIGITS + TEMP_PASSWORD_SYMBOLS;
+export const TEMP_PASSWORD_LENGTH = 12;
+
+/** 取 CSPRNG（浏览器 `window.crypto`，Node 20+ 的 `globalThis.crypto`）；拿不到就报错，绝不退回 Math.random。 */
+function webCryptoApi(): Crypto {
+  const api = typeof window !== 'undefined' ? window.crypto : globalThis.crypto;
+  if (!api || typeof api.getRandomValues !== 'function') {
+    throw new Error('当前环境不支持安全随机数（crypto.getRandomValues），无法生成临时密码');
+  }
+  return api;
+}
+
+/**
+ * v2.1.85：临时密码改用 `crypto.getRandomValues` 生成，不再用 `Math.random()`。
+ *
+ * `Math.random()` 是可预测的伪随机（V8 的 xorshift128+，拿到少量输出就能推算出后续序列），而这个串会进
+ * 剪贴板、被截图发微信、写进值班记录，等于是给超管账号设的新密码——谁预测到就能直接登进去。
+ * 采样用拒绝采样（rejection sampling）兜掉取模偏置：`0x100000000 % 56 !== 0` 时直接 `% 56` 会让前几个字符
+ * 出现概率略高；只接受 `< floor(2^32 / 56) * 56` 的取值，分布才是平的。
+ * 另外固定抽一枚大写/小写/数字/符号再洗牌，保证生成结果一定满足「至少一个字母和一个数字」的密码策略。
+ */
+function randomInts(count: number, max: number): number[] {
+  const api = webCryptoApi();
+  const limit = Math.floor(0x100000000 / max) * max;
+  const buffer = new Uint32Array(1);
+  const out: number[] = [];
+  while (out.length < count) {
+    api.getRandomValues(buffer);
+    if (buffer[0] < limit) out.push(buffer[0] % max);
   }
   return out;
+}
+
+function pickRandom(pool: string): string {
+  return pool[randomInts(1, pool.length)[0]];
+}
+
+export function generateStrongTempPassword(): string {
+  const chars = [
+    pickRandom(TEMP_PASSWORD_UPPER),
+    pickRandom(TEMP_PASSWORD_LOWER),
+    pickRandom(TEMP_PASSWORD_DIGITS),
+    pickRandom(TEMP_PASSWORD_SYMBOLS),
+  ];
+  while (chars.length < TEMP_PASSWORD_LENGTH) chars.push(pickRandom(TEMP_PASSWORD_CHARS));
+  // Fisher–Yates 洗牌（同样用 CSPRNG），避免固定位置永远是某一类字符
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = randomInts(1, i + 1)[0];
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
 }
 
 export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) {

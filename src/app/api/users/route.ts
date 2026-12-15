@@ -167,6 +167,12 @@ export async function PATCH(req: NextRequest) {
     if (!customRoleDefinition) return NextResponse.json({ error: '指定的角色不存在' }, { status: 400 });
   }
   const resultingRole = customRoleDefinition?.baseRole || role || targetUser.role;
+  // v2.1.85：管理员不能把自己降级。直接改 `role: 'STAFF'`、或通过 `customRoleId` 绑到一个 baseRole 为 STAFF 的
+  // 自定义角色，最终生效的都是 `resultingRole`；只要它不再是 ADMIN 就拦下。否则改完的瞬间这个账号就失去管理员权限，
+  // 而「管理员不能管理其他管理员」的规则又让其他管理员无法把它改回来，账套可能永久没有管理员。
+  if (id === auth.user.userId && resultingRole !== 'ADMIN') {
+    return NextResponse.json({ error: '不能降级当前正在使用的管理员账号' }, { status: 400 });
+  }
   if (id !== auth.user.userId && targetUser.role === 'ADMIN') {
     return NextResponse.json({ error: '账套管理员不能管理其他管理员账号' }, { status: 403 });
   }

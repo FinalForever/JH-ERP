@@ -173,6 +173,32 @@ export async function PATCH(req: NextRequest) {
     updated = await prisma.$transaction(async (tx) => {
       const lockName = 'jh-erp:role-name-unique';
       await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
+      /**
+       * v2.1.85：角色的 `baseRole` 会批量下发给成员（`role: saved.baseRole`），把 ADMIN 改成 STAFF 等于
+       * 把该角色上所有管理员降成员工。所以在事务内按全库锁序（咨询锁 → `roles` 行锁 → `users` 行锁）
+       * 把要判定的行锁齐，再拒掉两种情形：
+       *   ① 当前操作人自己绑着这个角色（自己把自己降级，改完就再也改不回来）；
+       *   ② 改完账套里没有启用中的 ADMIN 用户（账套永久失去管理员，只能改库恢复）。
+       * 启用中的管理员行要显式锁：两笔「不同角色各自 ADMIN→STAFF」并发时，后一笔会在这里排队，
+       * 拿到锁后重新数，不会两边都以为「还剩别人」而把管理员清成 0。
+       */
+      const lockedRole = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM roles WHERE id = ${target.id} FOR UPDATE`;
+      if (lockedRole.length === 0) throw new Error('ROLE_NOT_FOUND');
+      const lockedBaseRole = (
+        await tx.roleDefinition.findUnique({ where: { id: target.id }, select: { baseRole: true } })
+      )?.baseRole;
+      if (lockedBaseRole === 'ADMIN' && nextBaseRole !== 'ADMIN') {
+        const operator = await tx.user.findUnique({ where: { id: auth.user.userId }, select: { customRoleId: true } });
+        if (operator?.customRoleId === target.id) throw new Error('ROLE_SELF_DEMOTION');
+        const activeAdminRows = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM users WHERE role = 'ADMIN' AND is_active = true ORDER BY id FOR UPDATE
+        `;
+        const boundUserIds = new Set(
+          (await tx.user.findMany({ where: { customRoleId: target.id }, select: { id: true } })).map((user) => user.id)
+        );
+        const remainingAdmins = activeAdminRows.filter((row) => !boundUserIds.has(row.id)).length;
+        if (remainingAdmins < 1) throw new Error('ROLE_LAST_ADMIN');
+      }
       const names = await tx.roleDefinition.findMany({ where: { id: { not: target.id } }, select: { name: true } });
       if (hasNameConflict(nextName, names.map((item) => item.name))) throw new Error('ROLE_NAME_DUPLICATE');
       const saved = await tx.roleDefinition.update({
@@ -216,6 +242,18 @@ export async function PATCH(req: NextRequest) {
   } catch (err) {
     if (err instanceof Error && err.message === 'ROLE_NAME_DUPLICATE') {
       return NextResponse.json({ error: '该角色名称已被使用，不能重复保存' }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'ROLE_NOT_FOUND') {
+      return NextResponse.json({ error: '角色不存在' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'ROLE_SELF_DEMOTION') {
+      return NextResponse.json({ error: '不能把当前正在使用的管理员角色降级为普通员工' }, { status: 400 });
+    }
+    if (err instanceof Error && err.message === 'ROLE_LAST_ADMIN') {
+      return NextResponse.json(
+        { error: '该角色关联着账套里最后一个启用中的管理员，降级后账套将没有管理员；请先指定其他管理员' },
+        { status: 400 }
+      );
     }
     throw err;
   }

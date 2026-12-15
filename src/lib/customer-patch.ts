@@ -1,4 +1,5 @@
 import { isNonNegativeDecimal } from './decimal-validation';
+import { BALANCE_SETTLED_EPSILON } from './money';
 
 /**
  * v2.1.25：客户 PATCH 的类型校验与软删除闸门（修复 N3、N11）。
@@ -91,8 +92,15 @@ export function customerSoftDeleteBlockReason(existing: CustomerDeleteTarget): s
     return '系统默认零售客户/批发客户不可删除，可在设置中改名';
   }
   const debt = Number(existing.debtBalance);
-  if (!Number.isFinite(debt) || debt !== 0) {
-    return `该客户尚有未结清欠款 ¥${(Number.isFinite(debt) ? debt : 0).toFixed(2)}，请先核销结清后再删除`;
+  if (!Number.isFinite(debt)) {
+    return '该客户欠款数据异常，无法确认是否结清，已拒绝删除';
+  }
+  // v2.1.85：欠款按「分」量级的容差判定（|余额| <= 0.005 才算结清），与收付款的清算判断同一口径；
+  // 负数同样是「没结清」——那是客户预付/多付留下的余额，删档后无处可退，必须先把账面冲平。
+  if (Math.abs(debt) > BALANCE_SETTLED_EPSILON) {
+    return debt > 0
+      ? `该客户尚有未结清欠款 ¥${debt.toFixed(2)}，请先核销结清后再删除`
+      : `该客户账面欠款为 ¥${debt.toFixed(2)}（预付/多付余额），请先冲平后再删除`;
   }
   return null;
 }

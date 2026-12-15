@@ -4,6 +4,12 @@ export function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * v2.1.85：往来方余额「已结清」容差——`Math.abs(余额) <= 0.005` 视为结清（即分位精度上没有尾差）。
+ * 客户欠款、供应商应付（含负数的预付/多付）软删除闸门与收付款清算判断共用这一个常量。
+ */
+export const BALANCE_SETTLED_EPSILON = 0.005;
+
 export function applyRoundingRule(amount: number, rule: RoundingRule): number {
   const safe = round2(amount);
   switch (rule) {

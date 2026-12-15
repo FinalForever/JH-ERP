@@ -8,8 +8,11 @@ import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
+import { safeErrorMessage } from '@/lib/api-error';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal } from '@/lib/decimal-validation';
+import { lockSuppliers } from '@/lib/row-locks';
+import { supplierSoftDeleteBlockReason } from '@/lib/supplier-soft-delete';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -218,14 +221,23 @@ export async function DELETE(req: NextRequest) {
 
   const existing = await prisma.supplier.findUnique({ where: { id } });
   if (!existing) return NextResponse.json({ error: '供应商不存在' }, { status: 404 });
-  if (Number(existing.payableBalance) > 0) {
-    return NextResponse.json({ error: `该供应商尚有 ¥${Number(existing.payableBalance).toFixed(2)} 应付欠款，结清后再删除` }, { status: 400 });
+  // v2.1.85：旧代码只拦 `payableBalance > 0`，负应付（预付/多付）会直接放行；而且判定用的是事务外读的余额。
+  // 现在先按全库统一锁序 `lockSuppliers` 锁住该行，持锁重读后按 |应付| <= 0.005 判，正负两个方向都拦。
+  try {
+    await prisma.$transaction(async (tx) => {
+      await lockSuppliers(tx, [id]);
+      const locked = await tx.supplier.findUnique({ where: { id } });
+      if (!locked) throw new Error('供应商不存在或已被其他操作删除，请刷新后重试');
+      const blockReason = supplierSoftDeleteBlockReason(locked);
+      if (blockReason) throw new Error(blockReason);
+      await tx.supplier.update({
+        where: { id },
+        data: { isActive: false },
+      });
+    });
+  } catch (err) {
+    return NextResponse.json({ error: safeErrorMessage(err, '删除供应商失败') }, { status: 400 });
   }
-
-  await prisma.supplier.update({
-    where: { id },
-    data: { isActive: false },
-  });
 
   await writeAuditLog({
     userId: auth.user.userId,

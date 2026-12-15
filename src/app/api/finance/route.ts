@@ -14,6 +14,7 @@ import { hasPermission, requirePermission } from '@/lib/permissions';
 import { assertSettlementWithinBalance } from '@/lib/payment-allocation';
 import { readJsonBody } from '@/lib/request-json';
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { flowPartyMismatchReason, normalizeFlowParty } from '@/lib/fund-flow-party';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -156,6 +157,17 @@ export async function POST(req: NextRequest) {
   if (d.flowType === 'SUPPLIER_PAYMENT' && !d.supplierId) {
     return NextResponse.json({ error: '付款单必须选择供应商' }, { status: 400 });
   }
+  /**
+   * v2.1.85：按 flowType 严格校验往来方，不接受错配的 customerId / supplierId（规则见 `flowPartyMismatchReason`）。
+   *
+   * `PATCH /api/finance/orders/[id]`（作废）的 `rollbackFlowEffects` 会明确拒绝三类流水：
+   *   其他收支带客户/供应商、收款单带供应商、付款单带客户。旧代码却允许 POST 写进这种组合，结果这条流水一旦落库就
+   * 永久作废不了——账户余额、欠款都退不回来，只能改数据库。所以在写入前就拒掉，不让脏数据进库。
+   */
+  const mismatchedParty = flowPartyMismatchReason(d.flowType as FundFlowType, { customerId: d.customerId, supplierId: d.supplierId });
+  if (mismatchedParty) {
+    return NextResponse.json({ error: mismatchedParty }, { status: 400 });
+  }
   const isIn = d.flowType === 'CUSTOMER_RECEIPT' || d.flowType === 'OTHER_IN';
   const ip = getClientIp(req);
 
@@ -222,8 +234,8 @@ export async function POST(req: NextRequest) {
         accountId: d.accountId,
         accountSplits: [{ accountId: acc.id, accountName: acc.name, amount }],
         amount,
-        customerId: d.customerId || null,
-        supplierId: d.supplierId || null,
+        // v2.1.85：落库时按类型再归零一次，保证任何写法都不可能写出「作废不了」的错配流水。
+        ...normalizeFlowParty(d.flowType as FundFlowType, { customerId: d.customerId, supplierId: d.supplierId }),
         category: d.category || null,
         bizDate,
         operatorId: auth.user.userId,

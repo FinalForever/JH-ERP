@@ -58,7 +58,8 @@ test('N3: soft-delete (isActive:false) applies the same business checks as DELET
   assert.match(String(customerSoftDeleteBlockReason({ isDefaultWalkIn: true, isDefaultWholesale: false, debtBalance: 0 })), /默认/);
   assert.match(String(customerSoftDeleteBlockReason({ isDefaultWalkIn: false, isDefaultWholesale: true, debtBalance: 0 })), /默认/);
   assert.equal(customerSoftDeleteBlockReason({ isDefaultWalkIn: false, isDefaultWholesale: false, debtBalance: 500 }), '该客户尚有未结清欠款 ¥500.00，请先核销结清后再删除');
-  assert.match(String(customerSoftDeleteBlockReason({ isDefaultWalkIn: false, isDefaultWholesale: false, debtBalance: -0.5 })), /欠款 ¥-0\.50/);
+  // v2.1.85：负数欠款（客户预付/多付）文案改为「账面欠款为 ¥-0.50（预付/多付余额）」，不再说「尚有欠款 -0.50」
+  assert.match(String(customerSoftDeleteBlockReason({ isDefaultWalkIn: false, isDefaultWholesale: false, debtBalance: -0.5 })), /账面欠款为 ¥-0\.50（预付\/多付余额）/);
   assert.equal(customerSoftDeleteBlockReason({ isDefaultWalkIn: false, isDefaultWholesale: false, debtBalance: { toString: () => '0' } }), null);
 });
 
@@ -69,10 +70,11 @@ test('N3: customer & product PATCH require the delete permission to change the s
   assert.match(patch, /validateCustomerPatchBody\(body\)/);
   assert.ok(patch.indexOf('validateCustomerPatchBody(body)') < patch.indexOf('body.upsertPrice'), 'type validation happens first');
   assert.match(patch, /requirePermission\(auth\.user, 'customers\.delete'\)/);
-  assert.match(patch, /customerSoftDeleteBlockReason\(existing\)/);
+  // v2.1.85：判定改成事务内持锁重读后做（PATCH 与 DELETE 都不再用事务外的 existing 快照）
+  assert.match(patch, /await lockCustomers\(tx, \[id\]\);\s*const locked = await tx\.customer\.findUnique\(\{ where: \{ id \} \}\);\s*if \(!locked\)[\s\S]{0,200}customerSoftDeleteBlockReason\(locked\)/);
   assert.match(patch, /softDeleteChange === 'delete' \? 'CUSTOMER_DELETE' : 'CUSTOMER_UPDATE'/);
   assert.doesNotMatch(patch, /if \(typeof body\.isActive === 'boolean'\) data\.isActive = body\.isActive;/);
-  assert.match(del, /customerSoftDeleteBlockReason\(existing\)/);
+  assert.match(del, /customerSoftDeleteBlockReason\(locked\)/);
   // 停用 / 启用（isEnabled）保持原语义：只需 customers.edit，默认客户不能停用
   assert.match(patch, /requirePermission\(auth\.user, 'customers\.edit'\)/);
   assert.match(patch, /if \(!body\.isEnabled && \(existing\.isDefaultWalkIn \|\| existing\.isDefaultWholesale\)\)/);
