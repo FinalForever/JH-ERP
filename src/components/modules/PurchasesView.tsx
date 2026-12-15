@@ -25,6 +25,14 @@ import {
   X,
 } from 'lucide-react';
 import { ProductItem, ProductVariantItem, SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
+import type { CurrentUser } from '@/lib/types';
+import {
+  buildPurchaseListParams,
+  canFilterPurchaseItemRemark,
+  emptyPurchaseListFilterState,
+  EMPTY_PURCHASE_LIST_ADVANCED_FILTERS,
+  type PurchaseListFilterState,
+} from '@/lib/purchase-list-filters';
 import { PaginationBar } from '@/components/PaginationBar';
 import { MobileScanButton } from '@/components/MobileScanButton';
 import { PrintOrderModal } from '@/components/PrintOrderModal';
@@ -246,9 +254,12 @@ function toPrintableOrder(po: PurchaseRow): SalesOrderRow {
 
 export function PurchasesView({
   settings,
+  currentUser,
   onUnsavedChangesChange,
 }: {
   settings?: SystemSettings;
+  /** 当前登录用户：仅用于按权限决定是否展示「行备注」筛选（与服务端 canViewRemark 同一判定） */
+  currentUser?: CurrentUser;
   onUnsavedChangesChange?: (hasUnsavedChanges: boolean) => void;
 }) {
   const [subTab, setSubTab] = useState<'orders' | 'suppliers' | 'returns'>('orders');
@@ -340,7 +351,12 @@ export function PurchasesView({
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [hideVoided, setHideVoided] = useState(true);
-  const [submittedOrderFilters, setSubmittedOrderFilters] = useState({ q: '', startDate: '', endDate: '', hideVoided: true });
+  // v2.1.77：采购列表补齐明细行筛选（商品名称 / 规格 / 货号 / 行备注），
+  // 与销售列表一致：输入框只改草稿状态，点「查询」才提交到 submittedOrderFilters。
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [adv, setAdv] = useState({ ...EMPTY_PURCHASE_LIST_ADVANCED_FILTERS });
+  const canViewRemark = canFilterPurchaseItemRemark(currentUser);
+  const [submittedOrderFilters, setSubmittedOrderFilters] = useState<PurchaseListFilterState>(() => emptyPurchaseListFilterState());
 
   const [selectedOrder, setSelectedOrder] = useState<PurchaseRow | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -427,21 +443,36 @@ export function PurchasesView({
   }, [hasUnsavedCreateContent, onUnsavedChangesChange]);
 
   const loadOrders = useCallback(async () => {
-    const params = new URLSearchParams({
-      page: String(page),
-      pageSize: String(pageSize),
-      hideVoided: submittedOrderFilters.hideVoided ? '1' : '0',
+    const params = buildPurchaseListParams({
+      page,
+      pageSize,
+      filters: submittedOrderFilters,
+      canViewRemark: canFilterPurchaseItemRemark(currentUser),
     });
-    if (submittedOrderFilters.q.trim()) params.set('q', submittedOrderFilters.q.trim());
-    if (submittedOrderFilters.startDate) params.set('startDate', submittedOrderFilters.startDate);
-    if (submittedOrderFilters.endDate) params.set('endDate', submittedOrderFilters.endDate);
     const res = await fetch(`/api/purchases?${params}`);
     const d = await res.json();
     setItems(d.items || []);
     setTotal(d.total || 0);
     setTotalPages(d.totalPages || 1);
     setSummary(d.summary || { payableAmount: 0, paidAmount: 0, unpaidAmount: 0 });
-  }, [page, pageSize, submittedOrderFilters]);
+  }, [page, pageSize, submittedOrderFilters, currentUser]);
+
+  /** 提交当前草稿条件（顶部搜索框与高级查询面板共用；只读已提交条件，不随输入即时请求） */
+  const submitOrderFilters = useCallback(() => {
+    setPage(1);
+    setSubmittedOrderFilters({ q: orderQ, startDate, endDate, hideVoided, adv: { ...adv } });
+  }, [orderQ, startDate, endDate, hideVoided, adv]);
+
+  /** 清空：草稿与已提交条件一起归零，并立即重新加载列表 */
+  const resetOrderFilters = useCallback(() => {
+    setOrderQ('');
+    setStartDate('');
+    setEndDate('');
+    setHideVoided(true);
+    setAdv({ ...EMPTY_PURCHASE_LIST_ADVANCED_FILTERS });
+    setPage(1);
+    setSubmittedOrderFilters(emptyPurchaseListFilterState());
+  }, []);
 
   const loadSuppliers = useCallback(async () => {
     const params = new URLSearchParams({ page: String(supPage), pageSize: String(supPageSize) });
@@ -1978,22 +2009,95 @@ export function PurchasesView({
                   <span>隐藏作废单据</span>
                 </label>
               </div>
-              <div className="flex w-full sm:w-auto min-w-0">
-                <input
-                  value={orderQ}
-                  onChange={(e) => setOrderQ(e.target.value)}
-                  placeholder="进货单号 / 供应商 / 商品"
-                  className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
-                />
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+                <div className="flex w-full sm:w-auto min-w-0">
+                  <input
+                    value={orderQ}
+                    onChange={(e) => setOrderQ(e.target.value)}
+                    placeholder="进货单号 / 供应商 / 商品"
+                    className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={submitOrderFilters}
+                    title="按当前条件查询"
+                    className="min-h-11 sm:min-h-0 px-3 bg-brand-500 text-white rounded-r flex items-center justify-center shrink-0"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => { setPage(1); setSubmittedOrderFilters({ q: orderQ, startDate, endDate, hideVoided }); }}
-                  className="min-h-11 sm:min-h-0 px-3 bg-brand-500 text-white rounded-r flex items-center justify-center shrink-0"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="text-left text-slate-600 hover:text-brand-600 flex items-center gap-0.5 min-h-11 sm:min-h-0"
                 >
-                  <Search className="w-3.5 h-3.5" />
+                  高级查询
+                  {showAdvanced ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
               </div>
             </div>
+
+            {showAdvanced && (
+              <div className="p-3 bg-slate-50/80 rounded-sm border border-slate-200 space-y-2.5 text-xs">
+                {/* 采购明细行筛选：商品名称解析为商品 ID，规格 / 货号 / 行备注为密文列，按同一行明细求交集 */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <label className="flex items-center gap-1.5">
+                    <span className="w-14 text-right text-slate-600 shrink-0">商品名称</span>
+                    <input
+                      placeholder="商品名称 / 简拼 / 条码"
+                      value={adv.productName}
+                      onChange={(e) => setAdv({ ...adv, productName: e.target.value })}
+                      className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span className="w-14 text-right text-slate-600 shrink-0">规格</span>
+                    <input
+                      placeholder="请输入规格搜索"
+                      value={adv.spec}
+                      onChange={(e) => setAdv({ ...adv, spec: e.target.value })}
+                      className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span className="w-14 text-right text-slate-600 shrink-0">货号</span>
+                    <input
+                      placeholder="请输入货号"
+                      value={adv.skuCode}
+                      onChange={(e) => setAdv({ ...adv, skuCode: e.target.value })}
+                      className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                    />
+                  </label>
+                  {canViewRemark && (
+                    <label className="flex items-center gap-1.5">
+                      <span className="w-14 text-right text-slate-600 shrink-0">行备注</span>
+                      <input
+                        placeholder="明细行备注关键字"
+                        value={adv.itemRemark}
+                        onChange={(e) => setAdv({ ...adv, itemRemark: e.target.value })}
+                        className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                      />
+                    </label>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={resetOrderFilters}
+                    className="min-h-11 sm:min-h-0 px-4 h-11 sm:h-8 border border-slate-300 hover:border-brand-500 rounded-sm bg-white text-slate-700"
+                  >
+                    清空
+                  </button>
+                  <button
+                    type="button"
+                    onClick={submitOrderFilters}
+                    className="min-h-11 sm:min-h-0 px-5 h-11 sm:h-8 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium"
+                  >
+                    查询
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div data-mobile-toolbar className="flex flex-row flex-wrap items-stretch sm:items-center gap-2">
               <button

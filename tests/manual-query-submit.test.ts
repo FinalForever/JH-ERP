@@ -30,7 +30,8 @@ test('customer and sales list requests use submitted criteria, not draft input e
 
 test('purchase, reconciliation, and finance list queries are submitted explicitly', () => {
   assert.match(purchases, /submittedOrderFilters/);
-  assert.match(purchases, /setSubmittedOrderFilters\(\{ q: orderQ, startDate, endDate, hideVoided \}\)/);
+  assert.match(purchases, /setSubmittedOrderFilters\(\{ q: orderQ, startDate, endDate, hideVoided, adv: \{ \.\.\.adv \} \}\)/);
+  assert.match(purchases, /onClick=\{submitOrderFilters\}/);
   assert.match(purchases, /submittedSupQ/);
   assert.doesNotMatch(purchases, /onKeyDown=.*loadOrders|onKeyDown=.*loadSuppliers/);
 

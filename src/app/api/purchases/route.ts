@@ -76,10 +76,10 @@ export async function GET(req: NextRequest) {
     }) as Prisma.PurchaseOrderWhereInput;
   }
 
-  // v2.1.78：备注筛选（密文列）交给进程内已解密索引解析成精确单据 ID 集合，不再整表逐行解密。
+  // v2.1.77：备注筛选（密文列）交给进程内已解密索引解析成精确单据 ID 集合，不再整表逐行解密。
   // 没有权限时条件被彻底丢弃（与旧路径一致，不形成「搜得到/搜不到」的盲注侧信道）；
   // 索引不可用时 match* 返回 null，退回原有逐行解密路径。
-  // v2.1.79：采购明细的规格 / 货号 / 行备注（及商品名称）也接入同一索引。
+  // 采购明细的规格 / 货号 / 行备注（及商品名称）也接入同一索引。
   let itemProductIds: string[] | null = null;
   if (productName) {
     const products = limitIds(await searchProducts(auth.user.tenantSchema, productName));

@@ -12,6 +12,7 @@ import {
   filterSalesOrderIdsByStatus,
   getSalesOrderIndexStore,
   MAX_FILTER_TERM_LENGTH,
+  ORDER_INDEX_MAX_SCHEMAS,
   OrderIndexStore,
   orderSearchCacheStats,
   invalidateOrderSearchCache,
@@ -678,32 +679,39 @@ test('增量合并后仍守住明细上限', async () => {
 // P1：多账套 LRU 淘汰必须释放 store 引用，不得在进程内累积
 // ---------------------------------------------------------------------------------------------
 
-test('超过 2 个账套时 LRU 淘汰同时释放 store 引用（Map 大小与驻留行数有界）', async () => {
+test(`超过 ${ORDER_INDEX_MAX_SCHEMAS} 个分区时 LRU 淘汰同时释放 store 引用（Map 大小与驻留行数有界）`, async () => {
   invalidateOrderSearchCache();
-  const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }, { id: 'c', updatedAt: 3000 }]);
+  const schemas = Array.from({ length: ORDER_INDEX_MAX_SCHEMAS + 3 }, (_, index) => `jh_t_lru_${index}`);
   const loaderFactory = () => fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }, { id: 'c', updatedAt: 3000 }]).loader;
+  const rowsPerSchema = 3;
 
-  // 依次访问 5 个账套：只有最后 2 个分区允许常驻
-  for (let index = 0; index < 5; index += 1) {
-    await getSalesOrderIndexStore(`jh_t_lru_${index}`, loaderFactory());
+  // 每个账套只建销售分区：依次访问 MAX+3 个账套，只有最后一个之后累计 MAX 个分区允许常驻
+  for (const schema of schemas) {
+    await getSalesOrderIndexStore(schema, loaderFactory());
   }
   const stats = orderSearchCacheStats().filter((entry) => entry.kind === 'sales');
-  assert.equal(stats.length, 2, '注册表 / store Map 不得随账套数无限累积');
-  assert.ok(stats.every((entry) => entry.rows === 3), '驻留分区只保留自身行数');
-  assert.equal(stats.reduce((sum, entry) => sum + entry.rows, 0), 6, '驻留行数受账套上限约束');
+  assert.equal(stats.length, ORDER_INDEX_MAX_SCHEMAS, '注册表 / store Map 不得随账套数无限累积');
+  assert.ok(stats.every((entry) => entry.rows === rowsPerSchema), '驻留分区只保留自身行数');
+  assert.equal(stats.reduce((sum, entry) => sum + entry.rows, 0), ORDER_INDEX_MAX_SCHEMAS * rowsPerSchema, '驻留行数受账套上限约束');
+  // 最久未用的 3 个账套已被淘汰，最近 MAX 个仍在
+  const resident = new Set(stats.map((entry) => entry.schema));
+  for (const evicted of schemas.slice(0, 3)) assert.equal(resident.has(evicted), false, `${evicted} 应被 LRU 淘汰`);
+  for (const kept of schemas.slice(3)) assert.equal(resident.has(kept), true, `${kept} 应仍在常驻分区`);
 
-  // 再次访问被淘汰的账套：重新建分区（旧的 store 已不再被 Map 引用）
-  const revived = await getSalesOrderIndexStore('jh_t_lru_0', loaderFactory());
+  // 再次访问被淘汰的账套：重新建分区（旧的 store 已不再被 Map 引用），并淘汰最久未用的登记
+  const revived = await getSalesOrderIndexStore(schemas[0], loaderFactory());
   assert.ok(revived);
   const after = orderSearchCacheStats().filter((entry) => entry.kind === 'sales');
-  assert.equal(after.length, 2);
-  assert.ok(after.some((entry) => entry.schema === 'jh_t_lru_0'), '被淘汰的账套重新使用时会重新注册');
+  assert.equal(after.length, ORDER_INDEX_MAX_SCHEMAS);
+  assert.ok(after.some((entry) => entry.schema === schemas[0]), '被淘汰的账套重新使用时会重新注册');
 
   // 淘汰时在途请求仍持有完整快照（不被中途清空）
-  const inFlight = await getSalesOrderIndexStore('jh_t_lru_3', loaderFactory());
-  await getSalesOrderIndexStore('jh_t_lru_4', loaderFactory());
-  await getSalesOrderIndexStore('jh_t_lru_2', loaderFactory());
-  assert.equal(inFlight?.size, 3, '在途请求持有的 store 不能被 LRU 中途清空');
+  const inFlight = await getSalesOrderIndexStore('jh_t_lru_inflight', loaderFactory());
+  for (let index = 0; index < ORDER_INDEX_MAX_SCHEMAS; index += 1) {
+    await getSalesOrderIndexStore(`jh_t_lru_pressure_${index}`, loaderFactory());
+  }
+  assert.equal(orderSearchCacheStats().filter((entry) => entry.kind === 'sales').length, ORDER_INDEX_MAX_SCHEMAS);
+  assert.equal(inFlight?.size, rowsPerSchema, '在途请求持有的 store 不能被 LRU 中途清空');
 
   invalidateOrderSearchCache();
   assert.equal(orderSearchCacheStats().length, 0);

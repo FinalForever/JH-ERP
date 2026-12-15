@@ -9,7 +9,7 @@ import {
 } from '@/lib/order-index-dirty';
 
 /**
- * 单据/明细的进程内解密检索索引（v2.1.78）
+ * 单据/明细的进程内解密检索索引（v2.1.77）
  *
  * 背景：`SalesOrder.remark`/`trackingNo`、`SalesOrderItem.spec`/`skuCode`/`barcode`/`remark`、
  * `PurchaseOrder.remark` 都是 AES-256-GCM 随机 IV 密文列（`enc:v1:` 前缀），SQL 无法对它们
@@ -43,8 +43,12 @@ import {
 
 /** 定期全量校正间隔（后台进行，不阻塞当前请求） */
 const FULL_RELOAD_MS = 30 * 60 * 1000;
-/** 常驻索引的账套上限（每个账套分 sales / purchase 两个分区，各自独立） */
-export const ORDER_INDEX_MAX_SCHEMAS = 2;
+/**
+ * 常驻索引的分区上限（每个账套分 sales / purchase 两个分区，各自独立）。
+ * 16 个分区 ≈ 8 个活跃账套同时保留销售与进货索引；超出后按 LRU 淘汰最久未用的分区，
+ * 被淘汰账套下一次查询重新建索引（不会返回错误结果），单账套仍有 150,000 单 / 400,000 明细上限。
+ */
+export const ORDER_INDEX_MAX_SCHEMAS = 16;
 /** 单个账套可建索引的单据上限：十万级留足余量，超出则退回原路径（保护内存） */
 export const ORDER_INDEX_MAX_ORDERS = 150_000;
 /** 单个账套可建索引的明细上限 */

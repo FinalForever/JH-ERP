@@ -353,7 +353,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
       );
     }
     if (tab.key === 'customers') return <CustomersView currentUser={currentUser} settings={settings} />;
-    if (tab.key === 'purchases') return <PurchasesView settings={settings} onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
+    if (tab.key === 'purchases') return <PurchasesView currentUser={currentUser} settings={settings} onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
     if (tab.key === 'inventory') return <InventoryView onUnsavedChangesChange={(dirty) => updateTabUnsavedState(tab.key, dirty)} />;
     if (tab.key === 'finance') {
       return (
