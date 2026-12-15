@@ -10,6 +10,7 @@ import { formatSystemSettingAuditSummary, formatSystemSettingLabels } from '@/li
 import { normalizeSalesPriceHintFields } from '@/lib/sales-price-hint';
 import { readJsonBody } from '@/lib/request-json';
 import { validateSettingsPatch } from '@/lib/settings-validation';
+import { lockCustomers, lockSalesOrdersOfCustomer } from '@/lib/row-locks';
 import {
   TenantIdentityConflictError,
   TenantIdentityInputError,
@@ -110,6 +111,19 @@ export async function PATCH(req: NextRequest) {
         if ((retailName && unchangedNames.some((name) => normalizeUniqueName(name) === normalizeUniqueName(retailName))) ||
             (wholesaleName && unchangedNames.some((name) => normalizeUniqueName(name) === normalizeUniqueName(wholesaleName)))) {
           throw new Error('CUSTOMER_NAME_DUPLICATE');
+        }
+
+        // v2.1.87：默认客户改名要回写历史销售单的 customerName。按全库统一锁序（主单据 → 往来方）：
+        // 先把这两个客户名下的销售单按 id 升序锁齐，再锁 customers 行（两行按 id 升序一次锁齐）。
+        // 旧写法「先 customer.update、再 salesOrder.updateMany」与销售改单/作废的锁序相反，会 AB/BA 死锁；
+        // 默认零售客户名下往往就是全店最多的单据，这里冲突概率最高。
+        const renamingCustomers = [
+          { row: walkIn, nextName: retailName },
+          { row: wholesale, nextName: wholesaleName },
+        ].filter((item) => item.row && item.nextName && normalizeUniqueName(item.row.name) !== normalizeUniqueName(item.nextName!));
+        if (renamingCustomers.length > 0) {
+          for (const item of renamingCustomers) await lockSalesOrdersOfCustomer(tx, item.row!.id);
+          await lockCustomers(tx, renamingCustomers.map((item) => item.row!.id));
         }
       }
 

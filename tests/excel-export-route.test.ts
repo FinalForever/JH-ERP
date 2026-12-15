@@ -70,8 +70,10 @@ test('customer XLSX hides contact and remark columns without their matching perm
 
 test('supplier reconciliation XLSX hides purchase unit prices without purchase-price permission', () => {
   const reconciliationExport = readFileSync('src/app/api/finance/reconciliation/export/route.ts', 'utf8');
+  // v2.1.87：明细渲染移到 src/lib/reconciliation-export.ts（真库集成测试渲染的是同一份代码），权限判定仍在路由
+  const reconciliationExportRenderer = readFileSync('src/lib/reconciliation-export.ts', 'utf8');
   assert.match(reconciliationExport, /const canExportUnitPrice = isCustomer \|\| hasPermission\(auth\.user, 'sensitive\.purchasePrice'\)/);
-  assert.match(reconciliationExport, /hasProduct && canExportUnitPrice \? round2\(it\.unitPrice\) : ''/);
+  assert.match(reconciliationExportRenderer, /hasProduct && canExportUnitPrice \? round2\(it\.unitPrice\) : ''/);
   const staffWithoutPermission = { role: 'STAFF', permissions: { 'sensitive.supplierDebt': true } } as never;
   const staffWithPermission = { role: 'STAFF', permissions: { 'sensitive.supplierDebt': true, 'sensitive.purchasePrice': true } } as never;
   assert.equal(hasPermission(staffWithoutPermission, 'sensitive.purchasePrice'), false);

@@ -6,6 +6,9 @@ import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security
 import { round2 } from '@/lib/money';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { businessDateSchema } from '@/lib/input-bounds';
+import { loadSupplierDebtMovements, loadSupplierStatement, type ReconLedgerEntry } from '@/lib/supplier-reconciliation';
+
+export type { ReconDetailItemLine, ReconLedgerEntry } from '@/lib/supplier-reconciliation';
 
 function defaultMonthRange(): { from: string; to: string } {
   const now = new Date();
@@ -14,31 +17,6 @@ function defaultMonthRange(): { from: string; to: string } {
   const lastDay = new Date(y, m, 0).getDate();
   const mm = String(m).padStart(2, '0');
   return { from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(lastDay).padStart(2, '0')}` };
-}
-
-export interface ReconDetailItemLine {
-  productName: string;
-  spec: string;
-  unit: string;
-  qty: number;
-  unitPrice: number;
-  amount: number;
-}
-
-export interface ReconLedgerEntry {
-  id: string;
-  seq: number;
-  bizDate: string;
-  docNo: string;
-  docType: string;
-  items: ReconDetailItemLine[];
-  freightAmount: number;
-  discountAmount: number;
-  receivableAmount: number;
-  receivedAmount: number;
-  debtDelta: number;
-  cumulativeDebt: number;
-  remark: string;
 }
 
 /**
@@ -474,62 +452,14 @@ export async function GET(req: NextRequest) {
       });
 
       const ids = filteredSuppliers.map((s) => s.id);
-      const [periodPurchases, afterPurchases, periodFlows, afterFlows] = ids.length
-        ? await Promise.all([
-            prisma.purchaseOrder.findMany({
-              where: { supplierId: { in: ids }, status: OrderStatus.COMPLETED, orderDate: { gte: startDt, lte: endDt } },
-              select: { supplierId: true, payableAmount: true },
-            }),
-            prisma.purchaseOrder.findMany({
-              where: { supplierId: { in: ids }, status: OrderStatus.COMPLETED, orderDate: { gt: endDt } },
-              select: { supplierId: true, payableAmount: true },
-            }),
-            prisma.fundFlow.findMany({
-              where: {
-                supplierId: { in: ids },
-                status: { not: OrderStatus.VOIDED },
-                flowType: { in: [FundFlowType.PURCHASE_PAYMENT, FundFlowType.SUPPLIER_PAYMENT] },
-                bizDate: { gte: startDt, lte: endDt },
-              },
-              select: { supplierId: true, amount: true, discountAmount: true, prepayDeduct: true },
-            }),
-            prisma.fundFlow.findMany({
-              where: {
-                supplierId: { in: ids },
-                status: { not: OrderStatus.VOIDED },
-                flowType: { in: [FundFlowType.PURCHASE_PAYMENT, FundFlowType.SUPPLIER_PAYMENT] },
-                bizDate: { gt: endDt },
-              },
-              select: { supplierId: true, amount: true, discountAmount: true, prepayDeduct: true },
-            }),
-          ])
-        : [[], [], [], []];
-
-      const periodMap = new Map<string, number>();
-      const afterMap = new Map<string, number>();
-
-      for (const p of periodPurchases) {
-        periodMap.set(p.supplierId, round2((periodMap.get(p.supplierId) || 0) + Number(p.payableAmount)));
-      }
-      for (const f of periodFlows) {
-        if (!f.supplierId) continue;
-        const settled = Number(f.amount) + Number(f.discountAmount || 0) + Number(f.prepayDeduct || 0);
-        periodMap.set(f.supplierId, round2((periodMap.get(f.supplierId) || 0) - settled));
-      }
-      for (const p of afterPurchases) {
-        afterMap.set(p.supplierId, round2((afterMap.get(p.supplierId) || 0) + Number(p.payableAmount)));
-      }
-      for (const f of afterFlows) {
-        if (!f.supplierId) continue;
-        const settled = Number(f.amount) + Number(f.discountAmount || 0) + Number(f.prepayDeduct || 0);
-        afterMap.set(f.supplierId, round2((afterMap.get(f.supplierId) || 0) - settled));
-      }
+      // v2.1.87：进货单原应付（还原退货已冲减的部分）+ 采购退货冲抵计入本期/之后，口径见 src/lib/supplier-reconciliation.ts
+      const movements = await loadSupplierDebtMovements(prisma, { supplierIds: ids, startDt, endDt });
 
       let rows = filteredSuppliers.map((s) => {
         const currentDebt = round2(Number(s.payableBalance));
-        const afterDelta = round2(afterMap.get(s.id) || 0);
+        const afterDelta = round2(movements.after.get(s.id) || 0);
         const cumulativeDebt = round2(currentDebt - afterDelta);
-        const periodDebt = round2(periodMap.get(s.id) || 0);
+        const periodDebt = round2(movements.period.get(s.id) || 0);
         const openingDebt = round2(cumulativeDebt - periodDebt);
         return {
           id: s.id,
@@ -577,118 +507,21 @@ export async function GET(req: NextRequest) {
     const supplier = await prisma.supplier.findUnique({ where: { id: partyId } });
     if (!supplier) return NextResponse.json({ error: '供应商不存在' }, { status: 404 });
 
-    const [periodOrders, afterOrders, periodFlows, afterFlows, unpaidOrders] = await Promise.all([
-      prisma.purchaseOrder.findMany({
-        where: { supplierId: partyId, status: OrderStatus.COMPLETED, orderDate: { gte: startDt, lte: endDt } },
-        include: {
-          items: { orderBy: { lineNo: 'asc' } },
-          fundFlows: { where: { status: { not: OrderStatus.VOIDED }, flowType: FundFlowType.PURCHASE_PAYMENT } },
-        },
-        orderBy: [{ orderDate: 'asc' }, { createdAt: 'asc' }],
-      }),
-      prisma.purchaseOrder.findMany({
-        where: { supplierId: partyId, status: OrderStatus.COMPLETED, orderDate: { gt: endDt } },
-        select: { payableAmount: true },
-      }),
-      prisma.fundFlow.findMany({
-        where: {
-          supplierId: partyId,
-          status: { not: OrderStatus.VOIDED },
-          flowType: FundFlowType.SUPPLIER_PAYMENT,
-          bizDate: { gte: startDt, lte: endDt },
-        },
-        include: { account: { select: { name: true } } },
-        orderBy: [{ bizDate: 'asc' }, { createdAt: 'asc' }],
-      }),
-      prisma.fundFlow.findMany({
-        where: {
-          supplierId: partyId,
-          status: { not: OrderStatus.VOIDED },
-          flowType: { in: [FundFlowType.PURCHASE_PAYMENT, FundFlowType.SUPPLIER_PAYMENT] },
-          bizDate: { gt: endDt },
-        },
-        select: { amount: true, discountAmount: true, prepayDeduct: true },
+    // v2.1.87：对账单流水（含采购退货单行、进货单原应付还原）由 src/lib/supplier-reconciliation.ts 统一口径生成，
+    // 期末由「供应商当前应付 − 期末之后变动」反推，因此任意区间都恒等于 suppliers.payable_balance。
+    const [statement, unpaidOrders] = await Promise.all([
+      loadSupplierStatement(prisma, {
+        supplierId: supplier.id,
+        startDt,
+        endDt,
+        payableBalance: Number(supplier.payableBalance),
       }),
       prisma.purchaseOrder.findMany({
         where: { supplierId: partyId, status: OrderStatus.COMPLETED, unpaidAmount: { gt: 0 } },
         orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }],
       }),
     ]);
-
-    let afterDelta = 0;
-    for (const p of afterOrders) afterDelta = round2(afterDelta + Number(p.payableAmount));
-    for (const f of afterFlows) {
-      afterDelta = round2(afterDelta - (Number(f.amount) + Number(f.discountAmount || 0) + Number(f.prepayDeduct || 0)));
-    }
-    const cumulativeDebt = round2(Number(supplier.payableBalance) - afterDelta);
-
-    const rawEntries: Array<Omit<ReconLedgerEntry, 'seq' | 'cumulativeDebt'> & { sortKey: string }> = [];
-    for (const o of periodOrders) {
-      const immediatePaid = round2(o.fundFlows.reduce((s, fl) => s + Number(fl.amount), 0));
-      const payable = round2(Number(o.payableAmount));
-      rawEntries.push({
-        id: o.id,
-        sortKey: `${o.orderDate.toISOString()}_${o.createdAt.toISOString()}`,
-        bizDate: o.orderDate.toISOString().slice(0, 10),
-        docNo: o.orderNo,
-        docType: '进货入库单',
-        items: o.items.map((it) => ({
-          productName: it.productName,
-          spec: it.spec || '',
-          unit: it.unit,
-          qty: Number(it.qty),
-          unitPrice: round2(Number(it.unitPrice)),
-          amount: round2(Number(it.amount)),
-        })),
-        freightAmount: 0,
-        discountAmount: 0,
-        receivableAmount: payable,
-        receivedAmount: immediatePaid,
-        debtDelta: round2(payable - immediatePaid),
-        remark: o.remark || '',
-      });
-    }
-    for (const f of periodFlows) {
-      const disc = round2(Number(f.discountAmount || 0));
-      const paid = round2(Number(f.amount));
-      const prep = round2(Number(f.prepayDeduct || 0));
-      rawEntries.push({
-        id: f.id,
-        sortKey: `${f.bizDate.toISOString()}_${f.createdAt.toISOString()}`,
-        bizDate: f.bizDate.toISOString().slice(0, 10),
-        docNo: f.flowNo,
-        docType: '付款单',
-        items: [],
-        freightAmount: 0,
-        discountAmount: disc,
-        receivableAmount: 0,
-        receivedAmount: paid,
-        debtDelta: -round2(paid + disc + prep),
-        remark: f.remark || `结算账户：${f.account.name}`,
-      });
-    }
-    rawEntries.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
-
-    const periodDebt = round2(rawEntries.reduce((s, r) => s + r.debtDelta, 0));
-    const openingDebt = round2(cumulativeDebt - periodDebt);
-    let running = openingDebt;
-    const entries: ReconLedgerEntry[] = rawEntries.map((r, idx) => {
-      running = round2(running + r.debtDelta);
-      return { ...r, seq: idx + 1, cumulativeDebt: running };
-    });
-
-    const totals = entries.reduce(
-      (acc, e) => ({
-        qty: round2(acc.qty + e.items.reduce((s, it) => s + it.qty, 0)),
-        goodsAmount: round2(acc.goodsAmount + e.items.reduce((s, it) => s + it.amount, 0)),
-        freightAmount: round2(acc.freightAmount + e.freightAmount),
-        discountAmount: round2(acc.discountAmount + e.discountAmount),
-        receivableAmount: round2(acc.receivableAmount + e.receivableAmount),
-        receivedAmount: round2(acc.receivedAmount + e.receivedAmount),
-        debtDelta: round2(acc.debtDelta + e.debtDelta),
-      }),
-      { qty: 0, goodsAmount: 0, freightAmount: 0, discountAmount: 0, receivableAmount: 0, receivedAmount: 0, debtDelta: 0 }
-    );
+    const { openingDebt, periodDebt, cumulativeDebt, entries, totals } = statement;
 
     return NextResponse.json(
       serializeForRole(

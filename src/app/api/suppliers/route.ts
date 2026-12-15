@@ -11,7 +11,7 @@ import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { safeErrorMessage } from '@/lib/api-error';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal } from '@/lib/decimal-validation';
-import { lockSuppliers } from '@/lib/row-locks';
+import { lockPurchaseOrdersOfSupplier, lockSuppliers } from '@/lib/row-locks';
 import { supplierSoftDeleteBlockReason } from '@/lib/supplier-soft-delete';
 
 export async function GET(req: NextRequest) {
@@ -159,6 +159,7 @@ export async function PATCH(req: NextRequest) {
 
   const d = parsed.data;
   const existingSup = await prisma.supplier.findUnique({ where: { id: d.id } });
+  const nameChanged = existingSup ? existingSup.name !== d.name : true;
   let supplier: Awaited<ReturnType<typeof prisma.supplier.update>>;
   try {
     supplier = await prisma.$transaction(async (tx) => {
@@ -167,6 +168,13 @@ export async function PATCH(req: NextRequest) {
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
         const otherNames = await tx.supplier.findMany({ where: { id: { not: d.id } }, select: { name: true } });
         if (hasNameConflict(d.name, otherNames.map((item) => item.name))) throw new Error('SUPPLIER_NAME_DUPLICATE');
+      }
+      if (nameChanged) {
+        // v2.1.87：改名要回写历史进货单的 supplierName。按全库统一锁序（主单据 → 往来方），
+        // 先把该供应商的历史进货单按 id 升序锁齐，再锁 suppliers 行；旧写法「先改 supplier、再 updateMany 进货单」
+        // 与进货改单/作废的「先 purchase_orders、后 suppliers」相反，一边改名一边改单会 AB/BA 死锁。
+        await lockPurchaseOrdersOfSupplier(tx, d.id);
+        await lockSuppliers(tx, [d.id]);
       }
       const saved = await tx.supplier.update({
         where: { id: d.id },
@@ -181,7 +189,7 @@ export async function PATCH(req: NextRequest) {
             : {}),
         },
       });
-      if (!existingSup || existingSup.name !== d.name) {
+      if (nameChanged) {
         await tx.purchaseOrder.updateMany({
           where: { supplierId: d.id },
           data: { supplierName: d.name },

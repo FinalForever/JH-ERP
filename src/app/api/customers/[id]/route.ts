@@ -10,7 +10,7 @@ import { buildCustomerSensitiveTextPatch, customerSoftDeleteBlockReason, validat
 import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal, isDecimalInRange } from '@/lib/decimal-validation';
-import { lockCustomers } from '@/lib/row-locks';
+import { lockCustomers, lockSalesOrdersOfCustomer } from '@/lib/row-locks';
 
 export async function GET(
   _req: NextRequest,
@@ -153,6 +153,8 @@ export async function PATCH(
       data.isEnabled = body.isEnabled;
     }
 
+    const nextName = typeof data.name === 'string' ? data.name : '';
+    const nameChanged = nextName.length > 0 && nextName !== existing.name;
     const updated = await prisma.$transaction(async (tx) => {
       if (typeof data.name === 'string' && normalizeUniqueName(data.name) !== normalizeUniqueName(existing.name)) {
         const lockName = 'jh-erp:customer-name-unique';
@@ -160,19 +162,27 @@ export async function PATCH(
         const otherNames = await tx.customer.findMany({ where: { id: { not: id } }, select: { name: true } });
         if (hasNameConflict(data.name, otherNames.map((item) => item.name))) throw new Error('CUSTOMER_NAME_DUPLICATE');
       }
+      if (nameChanged) {
+        // v2.1.87：改名要回写历史销售单的 customerName。按全库统一锁序（主单据 → 往来方），
+        // 先把该客户的历史销售单按 id 升序锁齐，再锁 customers 行；旧写法「先改 customer、再 updateMany 销售单」
+        // 与销售改单/作废的「先 sales_orders、后 customers」相反，同一客户一边改名一边改单会 AB/BA 死锁。
+        await lockSalesOrdersOfCustomer(tx, id);
+        await lockCustomers(tx, [id]);
+      }
       if (softDeleteChange === 'delete') {
         // v2.1.85：按全库统一锁序（咨询锁 → customers 行）锁住这一行，持锁重读余额后再判闸门。
-        await lockCustomers(tx, [id]);
+        // v2.1.87：改名分支已锁过同一行（它排在历史销售单之后），这里不再重复取锁。
+        if (!nameChanged) await lockCustomers(tx, [id]);
         const locked = await tx.customer.findUnique({ where: { id } });
         if (!locked) throw new Error('客户不存在或已被其他操作删除，请刷新后重试');
         const blockReason = customerSoftDeleteBlockReason(locked);
         if (blockReason) throw new Error(blockReason);
       }
       const saved = await tx.customer.update({ where: { id }, data });
-      if (typeof data.name === 'string' && data.name !== existing.name) {
+      if (nameChanged) {
         await tx.salesOrder.updateMany({
           where: { customerId: id },
-          data: { customerName: data.name },
+          data: { customerName: nextName },
         });
       }
       return saved;

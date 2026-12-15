@@ -14,6 +14,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { normalizeUniqueName } from '@/lib/name-identity';
 import { generateDocNo } from '@/lib/sequence';
+import { lockCustomers } from '@/lib/row-locks';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 
@@ -367,10 +368,14 @@ export async function POST(req: NextRequest) {
     const toUpdate = Array.from(toUpdateMap.entries()).map(([id, data]) => ({ id, data }));
     for (let i = 0; i < toUpdate.length; i += BATCH) {
       const batch = toUpdate.slice(i, i + BATCH);
+      // v2.1.87：按 `id` 升序排序后一次性 `lockCustomers` 锁齐再逐条更新。
+      // 旧写法按 Map 插入顺序（表格行序）逐条 `customer.update`，与并发开单/改档的升序锁序相反，会 AB/BA 死锁。
+      const sorted = [...batch].sort((left, right) => left.id.localeCompare(right.id));
       try {
         await prisma.$transaction(async (tx) => {
+          await lockCustomers(tx, sorted.map((item) => item.id));
           // 同一事务内逐条更新（不在一个事务里并发 Promise.all）
-          for (const item of batch) await tx.customer.update({ where: { id: item.id }, data: item.data });
+          for (const item of sorted) await tx.customer.update({ where: { id: item.id }, data: item.data });
         }, { maxWait: 15_000, timeout: 60_000 });
         updatedCount += batch.length;
       } catch (err) {

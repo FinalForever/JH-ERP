@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
             AND s.order_type IN ('SALE', 'RETURN')
         ), 0)
         - COALESCE((
-          SELECT ROUND(SUM(GREATEST(0, f.amount + COALESCE(f.discount_amount, 0) - COALESCE((
+          SELECT ROUND(SUM(GREATEST(0, f.amount + COALESCE(f.discount_amount, 0) + COALESCE(f.prepay_deduct, 0) - COALESCE((
             SELECT SUM(a.amount) FROM payment_allocations a WHERE a.fund_flow_id = f.id
           ), 0)))::numeric, 2)
           FROM fund_flows f

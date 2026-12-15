@@ -104,3 +104,23 @@ export function lockFundAccounts(tx: Prisma.TransactionClient, ids: ReadonlyArra
 export function lockFundFlows(tx: Prisma.TransactionClient, ids: ReadonlyArray<string | null | undefined>) {
   return lockRows(tx, 'fund_flows', ids);
 }
+
+/**
+ * 锁某个客户名下的**全部历史销售单**（按 `id` 升序）。
+ *
+ * 用途：客户改名要把 `sales_orders.customer_name` 一起改（`updateMany`），按全库锁序
+ * 「主单据 → customers」，这批单据必须在 `lockCustomers` **之前**锁齐。
+ * 旧写法直接 `customer.update` 再 `salesOrder.updateMany`，等于「先持 customers 行锁 → 去改 sales_orders」，
+ * 与销售改单/作废的「先 sales_orders、后 customers」正好相反：同一客户一边改名一边改单就会 AB/BA 死锁（40P01）。
+ *
+ * `ORDER BY id FOR UPDATE` 写在同一条 SQL 里，PostgreSQL 在 `LockRows` 阶段按 id 顺序取锁
+ * （`Sort` 在 `LockRows` 之下）；`WHERE customer_id = $1` 命中 `(customer_id, order_date)` 索引前缀。
+ */
+export function lockSalesOrdersOfCustomer(tx: Prisma.TransactionClient, customerId: string) {
+  return tx.$queryRaw(Prisma.sql`SELECT id FROM sales_orders WHERE customer_id = ${customerId} ORDER BY id FOR UPDATE`);
+}
+
+/** 锁某个供应商名下的**全部历史进货单**（按 `id` 升序）。用途与 `lockSalesOrdersOfCustomer` 对称，必须在 `lockSuppliers` 之前调用。 */
+export function lockPurchaseOrdersOfSupplier(tx: Prisma.TransactionClient, supplierId: string) {
+  return tx.$queryRaw(Prisma.sql`SELECT id FROM purchase_orders WHERE supplier_id = ${supplierId} ORDER BY id FOR UPDATE`);
+}
