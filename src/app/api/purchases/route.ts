@@ -11,7 +11,6 @@ import { limitIds, searchProducts, searchSuppliers } from '@/lib/search-cache';
 import {
   buildPurchaseOrderMatchCriteria,
   filterPurchaseOrderIdsByStatus,
-  getPurchaseOrderIndexStore,
   ORDER_INDEX_INLINE_MAX_IDS,
   resolvePurchaseOrderMatch,
   sortPurchaseOrderIdsInIndexOrder,
@@ -91,7 +90,7 @@ export async function GET(req: NextRequest) {
     searchTruncated = searchTruncated || products.truncated;
     itemProductIds = products.ids;
   }
-  // v2.1.77：条码 → 商品 ID（商品自身条码或其任一规格条码命中即算）。
+  // v2.1.78：条码 → 商品 ID（商品自身条码或其任一规格条码命中即算）。
   // 与商品名称同属「同一行明细」的条件，两个一起给出时取交集；解析结果直接进入下面共用的
   // itemProductIds，密文索引路径与逐行解密降级路径因此拿到同一个商品 ID 集合。
   if (barcode) {
@@ -162,9 +161,18 @@ export async function GET(req: NextRequest) {
   } else {
     // 大命中集合：状态以外的明文条件先在 SQL 里求一次 id 交集，排序/分页在内存索引上完成，
     // 汇总由一次参数化 SUM 完成（求和仍由 PostgreSQL 计算）。
-    const store = indexMatch?.store ?? await getPurchaseOrderIndexStore(auth.user.tenantSchema);
+    //
+    // 只认本次请求 `resolvePurchaseOrderMatch` 交回的索引快照（与销售列表同一口径）：
+    // 旧代码在 `indexMatch?.store` 之外又 `await getPurchaseOrderIndexStore()` 重取一份，
+    // 拿不到时还用未排序的 ids 直接分页——分页顺序与数据库语义不一致、且两份额外的快照
+    // 可能来自不同生命周期。快照缺失 / 已被清空或淘汰（invalidated）/ 排序结果条数对不上，
+    // 一律 503 让客户端重试。
+    const store = indexMatch?.store ?? null;
+    if (!store || store.invalidated) {
+      return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
+    }
     let ids: string[];
-    if (store && !q && !startDate && !endDate) {
+    if (!q && !startDate && !endDate) {
       // 只剩状态条件（列表默认 hideVoided）：状态已在索引里，不必再扫一遍回 ID
       ids = filterPurchaseOrderIdsByStatus(store, matchedOrderIds, {
         notEquals: hideVoided ? 'VOIDED' : undefined,
@@ -174,7 +182,11 @@ export async function GET(req: NextRequest) {
       const allowed = new Set(plain.map((row) => row.id));
       ids = matchedOrderIds.filter((id) => allowed.has(id));
     }
-    const ordered = store ? sortPurchaseOrderIdsInIndexOrder(store, ids) : ids;
+    const ordered = sortPurchaseOrderIdsInIndexOrder(store, ids);
+    if (!store || store.invalidated || ordered.length !== ids.length) {
+      // 快照在本次请求中途被清空/淘汰：缺少排序键的命中会被默默丢掉，总数与金额因此与页对不上
+      return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
+    }
     const pageIds = ordered.slice(skip, skip + take);
     items = pageIds.length
       ? await prisma.purchaseOrder.findMany({ where: { id: { in: pageIds } }, include: orderInclude }).then((found) => {

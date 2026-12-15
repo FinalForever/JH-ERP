@@ -14,6 +14,7 @@ import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/pe
 import { canAccessHistoricalExport, type HistoricalExportMetadata } from '@/lib/export-access';
 import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/product-search';
 import { isItemMasterFilterTermTooLong, resolveTaxCodeProductIds } from '@/lib/item-master-filters';
+import { resolveLineTaxCode } from '@/lib/line-tax-code';
 
 export interface SalesExportColDef {
   key: string;
@@ -370,7 +371,14 @@ export async function GET(req: NextRequest) {
           orderBy: { lineNo: 'asc' },
           include: {
             product: {
-              select: { brand: true, category: true, taxCode: true },
+              // v2.1.78：税收编码按「规格优先、商品回退」导出（见 src/lib/line-tax-code.ts）。
+              // 明细与规格之间只有 variantId，没有 Prisma 关联，所以必须随行带出规格的编码。
+              select: {
+                brand: true,
+                category: true,
+                taxCode: true,
+                variants: { select: { id: true, taxCode: true } },
+              },
             },
           },
         },
@@ -441,7 +449,8 @@ export async function GET(req: NextRequest) {
               case 'skuCode': rowObj[col.key] = it.skuCode || ''; break;
               case 'brand': rowObj[col.key] = it.product?.brand || ''; break;
               case 'category': rowObj[col.key] = it.product?.category || ''; break;
-              case 'taxCode': rowObj[col.key] = it.product?.taxCode || ''; break;
+              // 规格编码优先、规格没填时回退商品编码（销售明细表没有 taxCode 列，见 line-tax-code.ts）
+              case 'taxCode': rowObj[col.key] = resolveLineTaxCode(it); break;
               case 'unit': rowObj[col.key] = it.unit; break;
               case 'qty': rowObj[col.key] = Number(it.qty); break;
               case 'unitPrice': rowObj[col.key] = unitPrice; break;

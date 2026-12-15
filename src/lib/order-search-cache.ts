@@ -419,11 +419,34 @@ export class OrderIndexStore<E extends { id: string }> {
   private backgroundReload: Promise<void> | null = null;
   private unavailableReason: string | null = null;
   private unavailableUntil = 0;
+  /**
+   * 快照失效标记（v2.1.78）：行被清空（`release` / 加载失败 / 超上限）或被 LRU 淘汰后置 `true`，
+   * 一次成功的加载提交后恢复 `false`。
+   *
+   * 在途请求拿到的是 store **对象引用**而不是行快照：若不标失效，路由只能在清空前后「行数变少」
+   * 时才发现问题；而「仅状态条件」分支的命中集合完全由索引派生（清空后过滤结果退化成空集合，
+   * 0 条命中与 0 条排序结果长度相同），CSV 导出分支也没有条数比较，都会静默返回少行/空行的数据。
+   * 路由因此改为：`!store || store.invalidated || 排序结果条数 !== 命中条数` 一律 503 让客户端重试。
+   */
+  private invalidatedFlag = false;
 
   constructor(private readonly options: OrderIndexStoreOptions<E>) {}
 
   private now(): number {
     return (this.options.now ?? Date.now)();
+  }
+
+  /** 这份快照的行是否已被清空 / 已被淘汰（在途请求必须据此放弃，不能继续用它的排序键） */
+  get invalidated(): boolean {
+    return this.invalidatedFlag;
+  }
+
+  /**
+   * 标记失效但保留行（LRU 淘汰用）：被淘汰的分区不再被刷新与写后同步维护，
+   * 在途请求读到的仍是完整快照，但路由会据此选择「重试而不是相信它」。
+   */
+  markInvalidated(): void {
+    this.invalidatedFlag = true;
   }
 
   get size(): number {
@@ -470,7 +493,7 @@ export class OrderIndexStore<E extends { id: string }> {
     this.rows.delete(id);
   }
 
-  /** 释放内存（账套销毁 / 测试清理）：调用后此 store 不再返回任何行 */
+  /** 释放内存（账套销毁 / 测试清理）：调用后此 store 不再返回任何行，并标记失效 */
   release(): void {
     this.rows = new Map();
     this.residentItems = 0;
@@ -480,6 +503,7 @@ export class OrderIndexStore<E extends { id: string }> {
     this.loadedAt = 0;
     this.lastFullReloadAt = 0;
     this.stateGeneration += 1;
+    this.invalidatedFlag = true;
   }
 
   /** 等待进行中的刷新与后台校正结束（运维 / 测试观察用） */
@@ -522,6 +546,7 @@ export class OrderIndexStore<E extends { id: string }> {
     this.loadedAt = 0;
     this.lastFullReloadAt = 0;
     this.stateGeneration += 1;
+    this.invalidatedFlag = true;
     this.unavailableReason = err instanceof Error ? `load-failed:${err.name}` : 'load-failed';
     this.unavailableUntil = this.now() + (this.options.failureCooldownMs ?? FAILURE_COOLDOWN_MS);
   }
@@ -596,6 +621,8 @@ export class OrderIndexStore<E extends { id: string }> {
     this.itemCount = fp.itemCount;
     this.loadedAt = now;
     this.unavailableReason = null;
+    // 行已按指纹重新提交：此前清空/降级造成的失效状态到此解除（否则一次失败后的恢复会永久 503）
+    this.invalidatedFlag = false;
     this.options.dirty?.ack(dirty.version);
   }
 
@@ -615,6 +642,7 @@ export class OrderIndexStore<E extends { id: string }> {
         this.maxUpdatedAt = Math.min(this.maxUpdatedAt, startWatermark);
         this.lastFullReloadAt = this.now();
         this.stateGeneration += 1;
+        this.invalidatedFlag = false;
       })
       .catch(() => {
         // 校正失败不影响现有索引：继续用增量结果，下一个周期再试
@@ -852,8 +880,8 @@ function registryKey(kind: OrderIndexKind, schema: string): string {
   return `${kind}:${schema}`;
 }
 
-function storeMapFor(kind: OrderIndexKind): Map<string, { release(): void }> {
-  return (kind === 'sales' ? salesStores : purchaseStores) as unknown as Map<string, { release(): void }>;
+function storeMapFor(kind: OrderIndexKind): Map<string, { release(): void; markInvalidated(): void }> {
+  return (kind === 'sales' ? salesStores : purchaseStores) as unknown as Map<string, { release(): void; markInvalidated(): void }>;
 }
 
 /**
@@ -861,7 +889,9 @@ function storeMapFor(kind: OrderIndexKind): Map<string, { release(): void }> {
  *  - `clearRows: false`（LRU 淘汰）：丢掉注册表与 store Map 里的引用，但不就地清空——
  *    正在使用这个快照的在途请求仍持有 store 对象，能拿到完整数据，最后一个引用释放后由 GC 回收，
  *    避免“请求中途被清空导致结果变少”；同时保证超过 ORDER_INDEX_MAX_SCHEMAS 时不会在进程内无限累积。
- *  - `clearRows: true`（账套销毁 / 测试清理）：立即清空解密内容。
+ *    这类分区此后不再被刷新与写后同步维护，因此同时打上 `invalidated` 标记，
+ *    让路由选择「重试」而不是相信一个已停止维护的快照。
+ *  - `clearRows: true`（账套销毁 / 测试清理）：立即清空解密内容（`release()` 自带失效标记）。
  */
 function dropEntry(key: string, { clearRows }: { clearRows: boolean }): void {
   const entry = registry.get(key);
@@ -870,7 +900,10 @@ function dropEntry(key: string, { clearRows }: { clearRows: boolean }): void {
   const stores = storeMapFor(entry.kind);
   const store = stores.get(entry.schema);
   if (!store) return;
+  // 两种淘汰都要标失效：清空时行已经没了；LRU 保留行只是为了让在途请求读完不崩溃，
+  // 但这个分区已不再被刷新与写后同步维护，路由必须据此重试而不是继续相信它。
   if (clearRows) store.release();
+  else store.markInvalidated();
   // 关键：淘汰时也必须删掉 Map 引用。只删注册表而把 store 留在 Map 里，
   // 会让被淘汰账套的解密行永久驻留（每个新账套再叠一份），上限形同虚设。
   stores.delete(entry.schema);

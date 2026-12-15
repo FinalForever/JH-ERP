@@ -85,7 +85,11 @@ test('GitHub Release asset parser returns the upstream URL, SHA-256 and exact si
 });
 
 test('official single-test image includes the Python runtime required by the release package test', () => {
-  assert.match(read('Dockerfile.test'), /apk add --no-cache bash libc6-compat openssl python3/);
+  // v2.1.78：镜像同时补上 curl / unzip（GeoLite 下载与打包权限用例依赖），这里按包名逐项断言
+  const testImagePackages = (read('Dockerfile.test').match(/apk add --no-cache ([^\n]+)/)?.[1] ?? '').split(/\s+/);
+  for (const pkg of ['bash', 'libc6-compat', 'curl', 'openssl', 'python3', 'unzip']) {
+    assert.ok(testImagePackages.includes(pkg), `官方单测镜像缺少 ${pkg}`);
+  }
   assert.match(read('tests/release-package-permissions.test.mjs'), /spawnSync\('python3'/);
 });
 

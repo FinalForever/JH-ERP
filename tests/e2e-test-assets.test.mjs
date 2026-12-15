@@ -76,7 +76,11 @@ test('双实例 E2E 将账套表写入租户 schema，平台表与邀请码计�
 });
 
 test('官方单测镜像安装 bash，超管 E2E 运行说明要求服务端 30 秒轮询', () => {
-  assert.match(testDockerfile, /apk add --no-cache bash libc6-compat openssl python3/);
+  // v2.1.78：镜像同时装 curl / unzip，GeoLite 与打包权限用例在官方镜像里不再跳过
+  const testImagePackages = (testDockerfile.match(/apk add --no-cache ([^\n]+)/)?.[1] ?? '').split(/\s+/);
+  for (const pkg of ['bash', 'libc6-compat', 'curl', 'openssl', 'python3', 'unzip']) {
+    assert.ok(testImagePackages.includes(pkg), `官方单测镜像缺少 ${pkg}`);
+  }
   assert.match(readFileSync('tests/release-package-permissions.test.mjs', 'utf8'), /spawnSync\('python3'/);
   assert.match(superadmin, /服务端需设置 TENANT_BACKUP_CHECK_INTERVAL_MS=30000/);
   assert.match(install, /TENANT_BACKUP_CHECK_INTERVAL_MS=30000/);

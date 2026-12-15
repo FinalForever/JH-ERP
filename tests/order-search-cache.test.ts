@@ -753,9 +753,126 @@ test(`超过 ${ORDER_INDEX_MAX_SCHEMAS} 个分区时 LRU 淘汰同时释放 stor
   }
   assert.equal(orderSearchCacheStats().filter((entry) => entry.kind === 'sales').length, ORDER_INDEX_MAX_SCHEMAS);
   assert.equal(inFlight?.size, rowsPerSchema, '在途请求持有的 store 不能被 LRU 中途清空');
+  // v2.1.78：行保留下来是为了让在途请求「读完不崩」，但这个分区已不再被刷新与写后同步维护，
+  // 因此必须打上失效标记，让路由选择「重试」而不是相信一个已停止维护的快照
+  assert.equal(inFlight?.invalidated, true, '被 LRU 淘汰的分区必须标失效');
 
   invalidateOrderSearchCache();
   assert.equal(orderSearchCacheStats().length, 0);
+});
+
+// ---------------------------------------------------------------------------------------------
+// v2.1.78：快照失效标记（invalidated）——清空 / 淘汰 / 加载失败置位，成功提交后解除
+// ---------------------------------------------------------------------------------------------
+
+test('invalidated：清空或加载失败后置位，一次成功加载提交后解除', async () => {
+  const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }]);
+  const store = new OrderIndexStore<SalesOrderIndexEntry>({ loader: fake.loader });
+  assert.equal(store.invalidated, false, '新建的 store 尚未失效');
+  assert.equal(await store.ensure(), true);
+  assert.equal(store.invalidated, false);
+
+  store.release();
+  assert.equal(store.invalidated, true, 'release 后必须置失效（在途请求不能继续相信这份快照）');
+  assert.equal(store.size, 0);
+  // 同一对象再次加载成功 = 行按指纹重新提交，失效必须解除；否则一次失败/降级后的恢复会永久 503
+  assert.equal(await store.ensure(), true);
+  assert.equal(store.invalidated, false, '成功提交新行后失效标记必须解除');
+  assert.equal(store.size, 1);
+
+  // 加载失败 → 失效；冷却结束后的成功加载 → 解除
+  let failOnce = true;
+  const flakyLoader: OrderIndexLoader<SalesOrderIndexEntry> = {
+    fingerprint: async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('boom');
+      }
+      return { maxUpdatedAt: 1000, count: 1, itemCount: 1 };
+    },
+    loadAll: async () => [{ id: 'a' } as unknown as SalesOrderIndexEntry],
+    loadSince: async () => [],
+    loadByIds: async () => [],
+  };
+  let clock = 0;
+  const flaky = new OrderIndexStore<SalesOrderIndexEntry>({ loader: flakyLoader, now: () => clock, failureCooldownMs: 500 });
+  assert.equal(await flaky.ensure(), false);
+  assert.equal(flaky.invalidated, true, '加载失败即失效（已解密行也已清空）');
+  clock += 600;
+  assert.equal(await flaky.ensure(), true);
+  assert.equal(flaky.invalidated, false, '冷却后的成功加载必须解除失效，否则恢复后永远 503');
+});
+
+test('invalidateOrderSearchCache：在途请求持有的 store 在备份恢复后被标失效', async () => {
+  invalidateOrderSearchCache();
+  const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }]);
+  const inFlight = await getSalesOrderIndexStore('jh_t_invalid', fake.loader);
+  assert.ok(inFlight);
+  assert.equal(inFlight.invalidated, false);
+  assert.equal(inFlight.size, 2);
+
+  // 整表覆盖后的备份恢复：注册表清掉、行清空，并且在途请求手里的对象也被标失效
+  invalidateOrderSearchCache('jh_t_invalid');
+  assert.equal(inFlight.invalidated, true, '在途 store 必须能看出快照已作废');
+  assert.equal(inFlight.size, 0);
+  assert.equal(orderSearchCacheStats().filter((entry) => entry.schema === 'jh_t_invalid').length, 0);
+
+  // 其他账套不受影响（按 schema 分区）
+  const other = await getSalesOrderIndexStore('jh_t_invalid_other', fake.loader);
+  assert.ok(other);
+  invalidateOrderSearchCache('jh_t_invalid');
+  assert.equal(other.invalidated, false, '清理一个账套不得影响其他账套的在途快照');
+  invalidateOrderSearchCache();
+});
+
+test('v2.1.78：大命中集合只认本次请求的索引快照，快照失效或排序条数不符一律 503', () => {
+  const squash = (text: string) => text.replace(/\s+/g, ' ');
+  const sales = readFileSync('src/app/api/sales/route.ts', 'utf8');
+  const purchases = readFileSync('src/app/api/purchases/route.ts', 'utf8');
+  const salesFlat = squash(sales);
+  const purchaseFlat = squash(purchases);
+
+  // 销售：只接受 resolveSalesOrderMatch 交回的同一份快照，且已被清空/淘汰也不算数
+  assert.ok(
+    salesFlat.includes('indexMatch && !indexMatch.store.invalidated && indexMatch.store.size > 0 ? indexMatch.store : null'),
+    'bigMatchStore 必须是本次请求的快照，且排除失效/空快照',
+  );
+  // 列表分支：缺失 / 失效 / 排序条数不符，三条都要 503
+  assert.ok(
+    salesFlat.includes('if (!bigMatchStore || bigMatchStore.invalidated || ordered.length !== ids.length) {'),
+    '列表分支缺少统一的 503 守卫',
+  );
+  assert.ok(
+    salesFlat.includes("error: '检索索引已刷新，请重试' }, { status: 503 });"),
+    '列表/导出分支必须返回同一句 503 提示',
+  );
+  // CSV 导出分支：与列表同一份快照，且不允许「少行的 CSV」
+  const csvStart = sales.indexOf("if (sp.get('export') === 'csv')");
+  const csvEnd = sales.indexOf('const orderBy: Prisma.SalesOrderOrderByWithRelationInput[] = sortCustomerInMemory');
+  assert.ok(csvStart > 0 && csvEnd > csvStart, 'CSV 导出分支必须存在');
+  const csv = squash(sales.slice(csvStart, csvEnd));
+  assert.ok(csv.includes('if (!bigMatchStore || bigMatchStore.invalidated) {'), 'CSV 导出必须校验快照失效');
+  assert.ok(csv.includes('if (ordered.length !== ids.length) {'), 'CSV 导出必须校验排序条数与命中条数一致');
+  assert.equal((csv.match(/检索索引已刷新/g) ?? []).length, 2, 'CSV 导出分支的两处异常都必须返回同一句 503 提示');
+  assert.ok(csv.includes('exportRows = await fetchRowsInIdOrder('), 'CSV 导出仍走分块回查');
+
+  // 采购：不再重取另一份 store，也不再返回未排序 ids
+  const purchaseImportEnd = purchases.indexOf("from '@/lib/order-search-cache'");
+  assert.ok(purchaseImportEnd > 0);
+  assert.equal(
+    purchases.slice(Math.max(0, purchaseImportEnd - 400), purchaseImportEnd).includes('getPurchaseOrderIndexStore'),
+    false,
+    '采购路由不得再从注册表重取一份索引快照',
+  );
+  assert.equal(
+    purchaseFlat.includes('store ? sortPurchaseOrderIdsInIndexOrder(store, ids) : ids'),
+    false,
+    '没有 store 时直接返回未排序 ids 的写法必须删掉',
+  );
+  assert.ok(purchaseFlat.includes('const store = indexMatch?.store ?? null;'));
+  assert.ok(purchaseFlat.includes("if (!store || store.invalidated) { return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 }); }"), '采购大命中分支必须在开头校验快照');
+  assert.ok(purchaseFlat.includes('if (!store || store.invalidated || ordered.length !== ids.length) {'));
+  assert.ok(purchaseFlat.includes('const ordered = sortPurchaseOrderIdsInIndexOrder(store, ids);'), '排序必须无条件在本次快照上完成');
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -935,7 +1052,8 @@ test('列表路由的分支守卫：命中集合为空 / 索引不可用 / 仅�
     assert.ok(statusOnly.includes(guard), `仅状态快捷路径缺少守卫 ${guard}`);
   }
   assert.ok(squash(sales).includes("notEquals: !status && hideVoided ? 'VOIDED' : undefined"));
-  assert.ok(squash(purchases).includes('if (store && !q && !startDate && !endDate)'));
+  // v2.1.78：采购大命中集合的快照已在分支开头校验（缺失/失效直接 503），这里只判明文条件
+  assert.ok(squash(purchases).includes('if (!q && !startDate && !endDate)'));
 });
 
 test('登记表：超过 8 个账套时被淘汰的未销账登记转为全量重载（不静默丢变更）', () => {

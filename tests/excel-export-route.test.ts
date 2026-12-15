@@ -14,6 +14,16 @@ test('Excel export keeps sales unit price independent from purchase-price permis
   assert.doesNotMatch(route, /finalCols\.some\(\(c\) => c\.key === 'unitPrice'\).*sensitive\.purchasePrice/);
 });
 
+test('sales XLSX tax-code column prefers the line variant code and falls back to the product code', () => {
+  // v2.1.78：规格编码优先、商品编码回退（销售明细表没有 taxCode 列，明细与规格间只有 variantId）
+  assert.match(route, /import \{ resolveLineTaxCode \} from '@\/lib\/line-tax-code';/);
+  assert.match(route, /variants: \{ select: \{ id: true, taxCode: true \} \}/);
+  assert.match(route, /case 'taxCode': rowObj\[col\.key\] = resolveLineTaxCode\(it\); break;/);
+  assert.doesNotMatch(route, /case 'taxCode': rowObj\[col\.key\] = it\.product\?\.taxCode/);
+  // 商品级才读 taxCode、不带 variants 的旧 select 不能再出现（否则规格编码读不到）
+  assert.doesNotMatch(route, /select: \{ brand: true, category: true, taxCode: true \}/);
+});
+
 test('customer XLSX hides contact and remark columns without their matching permissions', async () => {
   assert.match(route, /hasPermission\(auth\.user, 'sensitive\.customerPhone'\) \? \[\{ header: '联系人', key: 'contact'/);
   assert.match(route, /hasPermission\(auth\.user, 'sensitive\.customerAddress'\) \? \[\{ header: '备注', key: 'remark'/);

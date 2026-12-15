@@ -273,11 +273,11 @@ export async function GET(req: NextRequest) {
    * 所以这条路径一定有 store；旧代码却在 `indexMatch` 之外又去 `getSalesOrderIndexStore()` 重取一次，
    * 并在拿不到时用**未受 matchedOrderIds 约束的 where** 算 count/aggregate——那会把命中集合之外的
    * 单据算进总数与汇总金额（列表只有命中页、金额却是全量口径）。这里改为只认这次请求的快照，
-   * 快照缺失或被中途清空（例如备份恢复后的 `invalidateOrderSearchCache`）就明确报错让客户端重试，
+   * 快照缺失、已被清空或已被 LRU 淘汰（`invalidated`，见 order-search-cache.ts）就明确报错让客户端重试，
    * 宁可一次重试，也不返回口径不一致的列表与金额。
    */
   const bigMatchStore = matchedOrderIds !== null && matchedOrderIds.length > ORDER_INDEX_INLINE_MAX_IDS
-    ? (indexMatch && indexMatch.store.size > 0 ? indexMatch.store : null)
+    ? (indexMatch && !indexMatch.store.invalidated && indexMatch.store.size > 0 ? indexMatch.store : null)
     : null;
   if (scopedWhere === null && !bigMatchStore) {
     return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
@@ -298,9 +298,17 @@ export async function GET(req: NextRequest) {
     if (scopedWhere) {
       exportRows = await prisma.salesOrder.findMany({ where: scopedWhere, orderBy: exportOrderBy });
     } else {
-      // 大命中集合：先在内存索引上排序，再分块回查（不生成超长 IN 列表）
+      // 大命中集合：先在内存索引上排序，再分块回查（不生成超长 IN 列表）。
+      // 只认本次请求交回的同一份快照：它在导出途中被清空或淘汰时排序结果会少行，
+      // 于是 CSV 与列表的筛选条件/条数就对不上——同样 503 让客户端重试，不交出少行的表格。
       const { ids } = await resolveLargeMatch();
-      const ordered = sortSalesOrderIdsInIndexOrder(bigMatchStore!, ids, { field: 'orderDate', direction: 'desc' });
+      if (!bigMatchStore || bigMatchStore.invalidated) {
+        return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
+      }
+      const ordered = sortSalesOrderIdsInIndexOrder(bigMatchStore, ids, { field: 'orderDate', direction: 'desc' });
+      if (ordered.length !== ids.length) {
+        return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
+      }
       exportRows = await fetchRowsInIdOrder(
         (chunk) => prisma.salesOrder.findMany({ where: { id: { in: chunk } } }),
         ordered,
@@ -438,8 +446,9 @@ export async function GET(req: NextRequest) {
       direction: sortDirection,
       customerRankOf: ranks && customerIdOf ? (orderId) => ranks.get(customerIdOf.get(orderId) ?? '') : undefined,
     });
-    if (ordered.length !== ids.length) {
-      // 快照在本次请求中途被清空/重建：排序列缺失会把部分命中默默丢掉，
+    if (!bigMatchStore || bigMatchStore.invalidated || ordered.length !== ids.length) {
+      // 快照在本次请求中途被清空/淘汰（备份恢复的 invalidateOrderSearchCache、LRU 淘汰、超上限降级）：
+      // 排序列缺失会把部分命中默默丢掉，`plainStatusOnly` 的命中集合本身由索引派生、还会整段退化成空集合，
       // 于是「页与总数/汇总」对不上。此时宁可让客户端重试，也不返回不一致的一页。
       return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
     }

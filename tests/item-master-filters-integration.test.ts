@@ -29,6 +29,7 @@ test('item master filters (sales taxCode / purchase barcode) and purchase remark
   const { buildPurchaseItemWhere, buildPurchaseRemarkWhere } = await import('../src/lib/purchase-search.mjs');
   const { invalidateSearchCache } = await import('../src/lib/search-cache');
   const { resolveBarcodeProductIds, resolveTaxCodeProductIds } = await import('../src/lib/item-master-filters');
+  const { resolveLineTaxCode } = await import('../src/lib/line-tax-code');
 
   const prisma = getPrismaForSchema('public');
   const token = `tax_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -301,6 +302,77 @@ test('item master filters (sales taxCode / purchase barcode) and purchase remark
       select: { id: true },
     });
     assert.deepEqual(emptyRows, [], '编码零命中必须零行');
+
+    // ---------------------------------------------------------------------------------------
+    // 4.5 销售 Excel 导出的税收编码列：真库读出行后「规格编码优先、商品编码回退」
+    //    （商品级编码是密文、规格级是明文；明细与规格间只有 variantId，没有关联）
+    // ---------------------------------------------------------------------------------------
+    // 额外造一个「商品级有编码 + 一个没填编码的规格」的商品，专门验证回退分支
+    const fallbackProductId = `${token}-p12`;
+    await prisma.product.create({
+      data: {
+        id: fallbackProductId,
+        name: `${token} 商品 12`,
+        pinyin: 'sp',
+        taxCode: 'TAX-E-001',
+        hasMultiSpec: true,
+        stockQty: 0,
+        variants: {
+          create: [{ id: `${fallbackProductId}-v0`, specName: '规格-0', skuCode: 'TAXSKU-12-V0', taxCode: null, stockQty: 0 }],
+        },
+      },
+    });
+    productIds.push(fallbackProductId);
+
+    const exportOrderId = `${token}-so-export`;
+    createdOrderIds.push(exportOrderId);
+    await prisma.salesOrder.create({
+      data: {
+        id: exportOrderId,
+        orderNo: `TAXEXP${token.slice(-6)}`,
+        orderType: 'SALE',
+        status: 'DRAFT',
+        orderDate: new Date(Date.UTC(2026, 5, 2)),
+        customerId: customer.id,
+        customerName: customer.name,
+        salespersonId: user.id,
+        salespersonName: user.name,
+        creatorId: user.id,
+        creatorName: user.name,
+        totalQty: 3,
+        receivableAmount: 30,
+        unpaidAmount: 30,
+        paymentStatus: 'UNPAID',
+        items: {
+          create: [
+            // 规格有编码、商品级编码为空 → 用规格编码
+            { lineNo: 1, productId: `${token}-p1`, variantId: `${token}-p1-v0`, productName: '导出行1', spec: '规格-0', unit: '件', unitRate: 1, qty: 1, unitPrice: 10, amount: 10 },
+            // 规格存在但没填编码 → 回退商品编码
+            { lineNo: 2, productId: fallbackProductId, variantId: `${fallbackProductId}-v0`, productName: '导出行2', spec: '规格-0', unit: '件', unitRate: 1, qty: 1, unitPrice: 10, amount: 10 },
+            // 单规格商品（明细不带 variantId）→ 商品编码
+            { lineNo: 3, productId: `${token}-p0`, productName: '导出行3', unit: '件', unitRate: 1, qty: 1, unitPrice: 10, amount: 10 },
+          ],
+        },
+      },
+    });
+    // 与 /api/export/excel 的 sales 分支完全相同的读取口径
+    const exportRows = await prisma.salesOrder.findMany({
+      where: { id: exportOrderId },
+      include: {
+        items: {
+          orderBy: { lineNo: 'asc' },
+          include: { product: { select: { taxCode: true, variants: { select: { id: true, taxCode: true } } } } },
+        },
+      },
+    });
+    assert.equal(exportRows.length, 1);
+    assert.deepEqual(
+      exportRows[0].items.map((item) => resolveLineTaxCode(item)),
+      ['TAX-A-002', 'TAX-E-001', 'TAX-A-001'],
+      '导出税收编码：规格编码优先，规格没填编码时回退商品编码（密文商品编码读出后必须已解密）',
+    );
+    // 对照：只看商品级编码会让第一行空白（这是本次要修的回归）
+    assert.equal(exportRows[0].items[0].product?.taxCode ?? '', '', '第一行的商品级编码为空，只有规格带编码');
 
     // ---------------------------------------------------------------------------------------
     // 5. 采购单「单据备注」：索引路径与回填路径一致，无权限时两边都不生效
