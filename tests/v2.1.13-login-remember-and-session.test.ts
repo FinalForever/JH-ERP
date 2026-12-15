@@ -12,6 +12,7 @@ const source = (path: string) => readFileSync(path, 'utf8');
 const loginPage = source('src/app/login/page.tsx');
 const loginRoute = source('src/app/api/auth/login/route.ts');
 const setupRoute = source('src/app/api/superadmin/setup/route.ts');
+const reauthRoute = source('src/app/api/auth/reauth/route.ts');
 const auth = source('src/lib/auth.ts');
 const sessionGuard = source('src/lib/use-session-guard.ts');
 const superAdminWorkspace = source('src/components/SuperAdminWorkspace.tsx');
@@ -63,15 +64,21 @@ test('only tenant login exposes remember credentials, saves after authentication
   assert.doesNotMatch(superAdminForm, /记住|saveTenantLogin|loadSavedTenantLogin/);
 });
 
-test('superadmin login and first-time setup use session-only cookies while tenant login keeps its default lifetime', () => {
+test('superadmin login and first-time setup issue session-only cookies and never pre-issue elevation', () => {
   const platformBranch = loginRoute.match(/if \(loginType === 'superadmin'\) \{([\s\S]*?)\/\/ ==================== 分支 B/)?.[1] || '';
   const tenantBranch = loginRoute.match(/\/\/ ==================== 分支 B[\s\S]*$/)?.[0] || '';
   assert.match(platformBranch, /setSessionCookie\(res, token, \{ sessionOnly: true \}\)/);
-  assert.match(platformBranch, /setElevatedCookie\(res, elevatedToken, \{ sessionOnly: true \}\)/);
   assert.match(tenantBranch, /setSessionCookie\(res, token\)/);
   assert.doesNotMatch(tenantBranch, /sessionOnly/);
   assert.match(setupRoute, /setSessionCookie\(res, token, \{ sessionOnly: true \}\)/);
-  assert.match(setupRoute, /setElevatedCookie\(res, elevatedToken, \{ sessionOnly: true \}\)/);
+
+  // F3：登录与初始化不得下发提权令牌；提权只由重认证接口在验证密码（+ TOTP）后签发
+  assert.doesNotMatch(platformBranch, /signElevatedToken|setElevatedCookie|mobileElevatedToken/);
+  assert.doesNotMatch(loginRoute, /signElevatedToken|setElevatedCookie|mobileElevatedToken/);
+  assert.doesNotMatch(setupRoute, /signElevatedToken|setElevatedCookie/);
+  assert.match(reauthRoute, /const token = await signElevatedToken\(/);
+  assert.match(reauthRoute, /if \(!totpCode\) \{/);
+  assert.match(reauthRoute, /setElevatedCookie\(res, token, \{ maxAge: ttlSeconds \}\)/);
 
   assert.match(auth, /options\.sessionOnly \? \{\} : \{ maxAge: 60 \* 60 \* 12 \}/);
   assert.match(auth, /options\.sessionOnly \? \{\} : \{ maxAge: options\.maxAge \?\? 60 \* 15 \}/);

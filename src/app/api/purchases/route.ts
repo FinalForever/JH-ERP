@@ -4,7 +4,7 @@ import { decryptResultDeep } from '@/lib/crypto-field';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
-import { buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
+import { buildPurchaseItemWhere, buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
 import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
 import { limitIds, searchProducts, searchSuppliers } from '@/lib/search-cache';
 import {
@@ -40,6 +40,11 @@ export async function GET(req: NextRequest) {
   const { page, pageSize, skip, take } = parsePagination(sp);
   const q = (sp.get('q') || '').trim();
   const remark = (sp.get('remark') || '').trim();
+  // 高级查询：采购明细的规格 / 货号 / 行备注，以及商品名称（与它们构成「同一行明细」的 AND 条件）
+  const spec = (sp.get('spec') || '').trim();
+  const skuCode = (sp.get('skuCode') || '').trim();
+  const itemRemark = (sp.get('itemRemark') || '').trim();
+  const productName = (sp.get('productName') || '').trim();
   const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
   const hideVoided = sp.get('hideVoided') !== '0';
   const startDate = (sp.get('startDate') || '').trim();
@@ -74,13 +79,27 @@ export async function GET(req: NextRequest) {
   // v2.1.78：备注筛选（密文列）交给进程内已解密索引解析成精确单据 ID 集合，不再整表逐行解密。
   // 没有权限时条件被彻底丢弃（与旧路径一致，不形成「搜得到/搜不到」的盲注侧信道）；
   // 索引不可用时 match* 返回 null，退回原有逐行解密路径。
-  const criteriaResult = buildPurchaseOrderMatchCriteria({ remark, canViewRemark });
+  // v2.1.79：采购明细的规格 / 货号 / 行备注（及商品名称）也接入同一索引。
+  let itemProductIds: string[] | null = null;
+  if (productName) {
+    const products = limitIds(await searchProducts(auth.user.tenantSchema, productName));
+    searchTruncated = searchTruncated || products.truncated;
+    itemProductIds = products.ids;
+  }
+  const criteriaResult = productName && itemProductIds?.length === 0
+    ? null
+    : buildPurchaseOrderMatchCriteria({ remark, itemRemark, spec, skuCode, productIds: itemProductIds, canViewRemark });
   if (criteriaResult && 'error' in criteriaResult) {
     return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
   }
   const encryptedCriteria = criteriaResult?.criteria ?? null;
   const indexMatch = encryptedCriteria ? await resolvePurchaseOrderMatch(auth.user.tenantSchema, encryptedCriteria) : null;
   const matchedOrderIds = indexMatch ? indexMatch.ids : null;
+  // 索引不可用（含商品名称零命中）：完整回填密文条件，交回原有逐行解密路径；
+  // 索引可用时明细条件已按「同一行明细」在索引里求过交集，不再重复下传 SQL。
+  const fallbackItemWhere = matchedOrderIds === null
+    ? buildPurchaseItemWhere({ spec, skuCode, itemRemark, productIds: itemProductIds, canViewRemark }) as Prisma.PurchaseOrderItemWhereInput
+    : null;
 
   const baseWhere: Prisma.PurchaseOrderWhereInput = {
     ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
@@ -95,6 +114,8 @@ export async function GET(req: NextRequest) {
     ...searchWhere,
     // 降级路径保留原有密文备注条件（索引可用时备注已在 matchedOrderIds 里）
     ...(matchedOrderIds === null ? (buildPurchaseRemarkWhere(remark, canViewRemark) as Prisma.PurchaseOrderWhereInput) : {}),
+    // 同上：明细密文条件（规格/货号/行备注/商品 ID）在索引不可用时必须完整保留，不能静默丢弃
+    ...(fallbackItemWhere && Object.keys(fallbackItemWhere).length > 0 ? { items: { some: fallbackItemWhere } } : {}),
   };
 
   const orderInclude = { items: { orderBy: { lineNo: 'asc' as const }, include: { product: { select: { name: true, spec: true, skuCode: true, barcode: true, brand: true, category: true, supplierName: true, weight: true, origin: true, taxCode: true, images: true, customAttrs: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true, purchasePrice: true, variants: { orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }] } } } } }, supplier: { select: { name: true } }, account: { select: { id: true, name: true } } };

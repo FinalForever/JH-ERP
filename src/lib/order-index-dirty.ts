@@ -29,12 +29,55 @@ interface SchemaDirtyState {
   purchase: DirtyState;
 }
 
-/** 追踪的账套上限：超出后淘汰最久未登记的账套（只影响缓存新鲜度，不影响正确性） */
+/** 追踪的账套上限：超出后淘汰最久未登记的账套；淘汰前把未销账的登记转成"必须全量重载"标记，不静默丢变更 */
 const MAX_TRACKED_SCHEMAS = 8;
 /** 单个账套登记的 ID 上限：超出即降级为全量重载，避免无界增长 */
 export const MAX_TRACKED_IDS = 4096;
+/** 溢出标记表的账套上限：被淘汰的超上限账套仍会因指纹/行数变化重读（只影响缓存新鲜度） */
+const MAX_OVERFLOW_SCHEMAS = 64;
 
 const states = new Map<string, SchemaDirtyState>();
+
+interface OverflowState {
+  sales: boolean;
+  purchase: boolean;
+}
+
+/** 登记表槽位被淘汰、但当时还有未销账的写入 → 该账套本分类下一次查询必须全量重载 */
+const overflow = new Map<string, OverflowState>();
+
+/** 正在执行中的事务计数：提交前不允许并发查询把登记提前销账 */
+const openTransactions = new Map<string, number>();
+
+function markOverflow(schema: string, kinds: OrderIndexKind[]): void {
+  if (kinds.length === 0) return;
+  const entry = overflow.get(schema) ?? { sales: false, purchase: false };
+  for (const kind of kinds) entry[kind] = true;
+  overflow.delete(schema);
+  overflow.set(schema, entry);
+  while (overflow.size > MAX_OVERFLOW_SCHEMAS) {
+    const oldest = overflow.keys().next();
+    if (oldest.done) break;
+    overflow.delete(oldest.value);
+  }
+}
+
+/**
+ * 事务开始 / 结束：事务内的写入在提交前就可被其他请求看到登记，
+ * 若此时并发查询先读了库（读不到未提交数据）并把登记销账，提交后这次写入就再也不会进索引。
+ * 所以在该账套有未结束事务时一律不销账，宁可多刷新一次。
+ */
+export function beginOrderIndexTransaction(schema: string): void {
+  if (typeof schema !== 'string' || schema.length === 0) return;
+  openTransactions.set(schema, (openTransactions.get(schema) ?? 0) + 1);
+}
+
+export function endOrderIndexTransaction(schema: string): void {
+  const current = openTransactions.get(schema);
+  if (!current) return;
+  if (current <= 1) openTransactions.delete(schema);
+  else openTransactions.set(schema, current - 1);
+}
 
 function emptyState(): DirtyState {
   return { version: 0, full: false, ids: new Set() };
@@ -53,7 +96,15 @@ function stateFor(schema: string): SchemaDirtyState {
   while (states.size > MAX_TRACKED_SCHEMAS) {
     const oldest = states.keys().next();
     if (oldest.done) break;
-    states.delete(oldest.value);
+    const evictedSchema = oldest.value;
+    const evicted = states.get(evictedSchema);
+    // 静默丢掉未销账的登记会让那个账套的索引错过这次写入（明细级写入没有 updated_at 可依靠），
+    // 所以淘汰前把尚欠的部分标成「必须全量重载」。
+    const pendingKinds: OrderIndexKind[] = [];
+    if (evicted && (evicted.sales.full || evicted.sales.ids.size > 0)) pendingKinds.push('sales');
+    if (evicted && (evicted.purchase.full || evicted.purchase.ids.size > 0)) pendingKinds.push('purchase');
+    if (pendingKinds.length > 0) markOverflow(evictedSchema, pendingKinds);
+    states.delete(evictedSchema);
   }
   return created;
 }
@@ -87,6 +138,9 @@ export interface OrderIndexDirtySnapshot {
 /** 读取（不清空）当前登记：刷新成功后用 `ackOrderIndexDirty` 精确销账 */
 export function orderIndexDirtySnapshot(schema: string, kind: OrderIndexKind): OrderIndexDirtySnapshot {
   const state = states.get(schema);
+  const version = state ? state[kind].version : 0;
+  // 槽位被淘汰前还有未销账写入：强制全量重载（宁可慢一次，也不丢这次变更）
+  if (overflow.get(schema)?.[kind]) return { version, full: true, ids: [] };
   if (!state) return { version: 0, full: false, ids: [] };
   const target = state[kind];
   return { version: target.version, full: target.full, ids: Array.from(target.ids) };
@@ -94,21 +148,34 @@ export function orderIndexDirtySnapshot(schema: string, kind: OrderIndexKind): O
 
 /**
  * 刷新成功后销账。刷新期间若又有写入（version 变化），保留登记让下一次查询再刷新一次，
- * 宁可多读一次数据库，也不返回过期命中。
+ * 宁可多读一次数据库，也不返回过期命中。该账套还有未结束事务时不销账（提交前读到的库看不到这些写入）。
  */
 export function ackOrderIndexDirty(schema: string, kind: OrderIndexKind, version: number): void {
+  if ((openTransactions.get(schema) ?? 0) > 0) return;
   const state = states.get(schema);
+  if (state && state[kind].version !== version) return;
+  const over = overflow.get(schema);
+  if (over?.[kind]) {
+    over[kind] = false;
+    if (!over.sales && !over.purchase) overflow.delete(schema);
+  }
   if (!state) return;
   const target = state[kind];
-  if (target.version !== version) return;
   target.full = false;
   target.ids.clear();
 }
 
 /** 测试/账套销毁用：丢弃登记 */
 export function clearOrderIndexDirty(schema?: string): void {
-  if (schema) states.delete(schema);
-  else states.clear();
+  if (schema) {
+    states.delete(schema);
+    overflow.delete(schema);
+    openTransactions.delete(schema);
+    return;
+  }
+  states.clear();
+  overflow.clear();
+  openTransactions.clear();
 }
 
 /** 与受索引模型对应的分类（大小写不敏感地接受 Prisma 模型名） */

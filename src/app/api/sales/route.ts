@@ -41,6 +41,7 @@ import {
   type SalesOrderSortField,
 } from '@/lib/order-search-cache';
 import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
+import { buildSalesEncryptedWhereFallback } from '@/lib/sales-encrypted-where';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
@@ -187,7 +188,6 @@ export async function GET(req: NextRequest) {
   if (productName) {
     const prod = limitIds(await searchProducts(searchSchema, productName));
     searchTruncated = searchTruncated || prod.truncated;
-    itemConditions.productId = { in: prod.ids };
     itemProductIds = prod.ids;
   }
 
@@ -195,9 +195,13 @@ export async function GET(req: NextRequest) {
   // **精确**（不截断）的单据 ID 集合，不再把整表读进内存逐行解密。
   // 没有密文条件时返回 null；索引不可用（超内存预算 / 加载失败）时 match* 返回 null，
   // 此时退回原有的逐行解密路径，宁可慢一次也不返回错误结果。
-  const criteriaResult = buildSalesOrderMatchCriteria({
-    remark, itemRemark, trackingNo, spec, skuCode, barcode, productIds: itemProductIds, canViewRemark,
-  });
+  // 商品名称没匹配到商品（itemProductIds 为空数组）时同样不用索引：让下面的回填把
+  // `productId IN ()` 交给旧路径，零行结果与旧路径完全一致（不允许退化成「不带该条件」）。
+  const criteriaResult = productName && itemProductIds?.length === 0
+    ? null
+    : buildSalesOrderMatchCriteria({
+        remark, itemRemark, trackingNo, spec, skuCode, barcode, productIds: itemProductIds, canViewRemark,
+      });
   if (criteriaResult && 'error' in criteriaResult) {
     return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
   }
@@ -207,19 +211,22 @@ export async function GET(req: NextRequest) {
   // 明细级密文条件（规格/货号/条码/行备注，连同商品名称）已在索引里按「同一行明细」求过交集
   const indexCoversItemFilter = Boolean(encryptedCriteria?.item);
 
-  if (!indexCoversItemFilter) {
-    if (!matchedOrderIds) {
-      // 索引不可用的降级路径：保持原有密文条件（备注/快递单号/明细密文字段）逐行解密语义
-      if (trackingNo) where.trackingNo = { contains: trackingNo, mode: 'insensitive' };
-      if (remark && canViewRemark) where.remark = { contains: remark, mode: 'insensitive' };
-      if (spec) itemConditions.spec = { contains: spec, mode: 'insensitive' };
-      if (skuCode) itemConditions.skuCode = { contains: skuCode, mode: 'insensitive' };
-      if (barcode) itemConditions.barcode = { contains: barcode, mode: 'insensitive' };
-      if (itemRemark && canViewRemark) itemConditions.remark = { contains: itemRemark, mode: 'insensitive' };
-    }
+  if (!matchedOrderIds) {
+    // P1 修复：只要索引没有给出命中集合（与是否存在明细条件无关）就完整回填密文条件，
+    // 交回原有逐行解密路径。旧代码把这个回填套在「索引未覆盖明细条件」里，
+    // 于是「索引不可用 + 明细条件」会静默丢掉 spec / skuCode / barcode / itemRemark，
+    // 列表、总数、汇总与 CSV 导出全部多返回数据。
+    const fallback = buildSalesEncryptedWhereFallback({
+      remark, itemRemark, trackingNo, spec, skuCode, barcode, canViewRemark, productIds: itemProductIds,
+    });
+    Object.assign(where, fallback.order);
+    Object.assign(itemConditions, fallback.item);
+  }
+
+  if (!indexCoversItemFilter || matchedOrderIds === null) {
     if (Object.keys(itemConditions).length > 0) {
       // 只有「商品名称」一个条件时，把命中单据解析成 id IN (...)（(product_id, order_id) 复合索引）；
-      // 其余条件（规格/货号/条码/行备注）是密文列，属于上面的降级路径，仍需逐行解密。
+      // 其余条件（规格/货号/条码/行备注）是密文列，属于上面的回填路径，仍需逐行解密。
       const resolved = itemProductIds && Object.keys(itemConditions).length === 1
         ? await resolveOrderIdsByProducts(prisma.salesOrderItem, itemProductIds)
         : { ids: [], truncated: true };

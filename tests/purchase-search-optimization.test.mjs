@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '../src/lib/purchase-search.mjs';
+import { buildPurchaseItemWhere, buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '../src/lib/purchase-search.mjs';
 
 const purchaseRoute = readFileSync('src/app/api/purchases/route.ts', 'utf8');
 const salesRoute = readFileSync('src/app/api/sales/route.ts', 'utf8');
@@ -79,6 +79,34 @@ test('purchase and sales lists resolve matched order ids once instead of running
   assert.match(salesRoute, /id: \{ in: matchedOrders\.ids \}/, '销售综合关键字解析后使用主键 IN');  assert.match(salesRoute, /resolveOrderIdsByProducts\(prisma\.salesOrderItem, itemProductIds\)/, '销售高级商品筛选同样只解析一次');
   assert.match(salesRoute, /items: \{ some: \{ productId: \{ in: prod\.ids \} \} \}/);
   assert.match(salesRoute, /if \(itemProductIds && !resolved\.truncated\) where\.id = \{ in: resolved\.ids \};/);
+});
+
+test('purchase item filters keep the legacy decrypt path intact when the index is unavailable', () => {
+  assert.deepEqual(
+    buildPurchaseItemWhere({ spec: ' 不锈钢 ', skuCode: 'SKU-1', itemRemark: '划痕', productIds: ['p1'], canViewRemark: true }),
+    {
+      productId: { in: ['p1'] },
+      spec: { contains: '不锈钢', mode: 'insensitive' },
+      skuCode: { contains: 'SKU-1', mode: 'insensitive' },
+      remark: { contains: '划痕', mode: 'insensitive' },
+    },
+  );
+  assert.deepEqual(buildPurchaseItemWhere({ itemRemark: '划痕', canViewRemark: false }), {}, '无敏感权限时不生成行备注条件');
+  assert.deepEqual(buildPurchaseItemWhere({ productIds: [] }), { productId: { in: [] } }, '商品名称零命中必须保留空 IN');
+  assert.deepEqual(buildPurchaseItemWhere({ spec: '   ', skuCode: '' }), {});
+  // 采购明细表没有条码列：不接受 barcode，否则只会得到永远零命中的假结果
+  assert.deepEqual(buildPurchaseItemWhere({ barcode: '6901' }), {});
+});
+
+test('purchase list resolves item-level encrypted filters through the index with a full fallback', () => {
+  assert.match(purchaseRoute, /const spec = \(sp\.get\('spec'\) \|\| ''\)\.trim\(\)/);
+  assert.match(purchaseRoute, /const skuCode = \(sp\.get\('skuCode'\) \|\| ''\)\.trim\(\)/);
+  assert.match(purchaseRoute, /const itemRemark = \(sp\.get\('itemRemark'\) \|\| ''\)\.trim\(\)/);
+  assert.match(purchaseRoute, /buildPurchaseOrderMatchCriteria\(\{ remark, itemRemark, spec, skuCode, productIds: itemProductIds, canViewRemark \}\)/);
+  assert.match(purchaseRoute, /const fallbackItemWhere = matchedOrderIds === null/);
+  assert.match(purchaseRoute, /items: \{ some: fallbackItemWhere \}/);
+  // 商品名称零命中时不走索引，让旧路径得到零行
+  assert.match(purchaseRoute, /productName && itemProductIds\?\.length === 0/);
 });
 
 test('purchase list placeholder no longer promises remark search', () => {

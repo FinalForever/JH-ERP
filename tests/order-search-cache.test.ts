@@ -10,6 +10,7 @@ import {
   filterPurchaseOrderIdsByStatus,
   filterSalesOrderEntries,
   filterSalesOrderIdsByStatus,
+  getSalesOrderIndexStore,
   MAX_FILTER_TERM_LENGTH,
   OrderIndexStore,
   orderSearchCacheStats,
@@ -22,9 +23,12 @@ import {
   type PurchaseOrderIndexEntry,
   type SalesOrderIndexEntry,
 } from '../src/lib/order-search-cache';
+import { buildSalesEncryptedWhereFallback } from '../src/lib/sales-encrypted-where';
 import {
   ackOrderIndexDirty,
+  beginOrderIndexTransaction,
   clearOrderIndexDirty,
+  endOrderIndexTransaction,
   markOrderIndexDirty,
   noteOrderIndexWrite,
   orderIndexDirtySnapshot,
@@ -62,7 +66,10 @@ function salesEntry(index: number, overrides: Partial<SalesOrderIndexEntry> = {}
       },
     ],
   });
-  return { ...entry, ...overrides };
+  // 覆盖 remark 时同步 NULL 标记：夹具里 remark: '' 表示存了空字符串，不是 NULL
+  const merged = { ...entry, ...overrides };
+  if (overrides.remark !== undefined && overrides.remarkNull === undefined) merged.remarkNull = false;
+  return merged;
 }
 
 function purchaseEntry(index: number, overrides: Partial<PurchaseOrderIndexEntry> = {}): PurchaseOrderIndexEntry {
@@ -205,6 +212,10 @@ test('明细条件必须在同一行明细上同时成立（等价于 items.some
   assert.equal(hit({ item: { productIds: ['p-a'], remark: '划痕' } }), false);
   assert.equal(hit({ item: { skuCode: 'sku-b', spec: '蓝' } }), true);
   assert.equal(hit({ item: { barcode: '999' } }), false);
+  // 商品名称零命中（空 productIds）必须是零行，不能退化成「不带这个条件」
+  assert.equal(hit({ item: { productIds: [], spec: '蓝色' } }), false);
+  assert.deepEqual(filterSalesOrderEntries([entry], { item: { productIds: [] } }), []);
+  assert.deepEqual(filterPurchaseOrderEntries([purchaseEntry(3)], { item: { productIds: [] } }), []);
 });
 
 test('命中集合精确不截断：2 万单全命中/半命中都完整返回', () => {
@@ -284,17 +295,56 @@ test('按各排序字段排序：方向、并列时的 createdAt desc / id asc �
   );
 });
 
-test('备注排序：空备注按 NULL 处理（asc 在后、desc 在前）', () => {
+test('备注排序：存了空字符串的备注排在最前（不是 NULL），NULL 按 NULLS LAST', () => {
+  // PostgreSQL 默认语义：ASC → 空字符串比任何非空文本都小，NULL 最后；DESC 完全相反（NULL 最先）
   const rows = [
-    salesEntry(0, { remark: 'b 备注' }),
-    salesEntry(1, { remark: '' }),
-    salesEntry(2, { remark: 'a 备注' }),
+    salesEntry(0, { remark: 'b 备注', remarkNull: false }),
+    salesEntry(1, { remark: '', remarkNull: false }),
+    salesEntry(2, { remark: 'a 备注', remarkNull: false }),
+    salesEntry(3, { remark: '', remarkNull: true }),
   ];
   const store = new FixedStore(rows);
   const ids = rows.map((r) => r.id);
-  assert.deepEqual(sortSalesOrderIdsInIndexOrder(store, ids, { field: 'remark', direction: 'asc' }), [rows[2].id, rows[0].id, rows[1].id]);
-  assert.deepEqual(sortSalesOrderIdsInIndexOrder(store, ids, { field: 'remark', direction: 'desc' }), [rows[1].id, rows[0].id, rows[2].id]);
+  assert.deepEqual(
+    sortSalesOrderIdsInIndexOrder(store, ids, { field: 'remark', direction: 'asc' }),
+    [rows[1].id, rows[2].id, rows[0].id, rows[3].id],
+    '空串 → a → b → NULL',
+  );
+  assert.deepEqual(
+    sortSalesOrderIdsInIndexOrder(store, ids, { field: 'remark', direction: 'desc' }),
+    [rows[3].id, rows[0].id, rows[2].id, rows[1].id],
+    'NULL → b → a → 空串',
+  );
+
+  // 条目构造必须把 NULL 与空串区分开（解密失败视为 NULL，同样永不命中非空条件）
+  const nullEntry = toSalesOrderIndexEntry({ ...nullRow(), remark: null });
+  const emptyEntry = toSalesOrderIndexEntry({ ...nullRow(), remark: '' });
+  assert.equal(nullEntry.remarkNull, true);
+  assert.equal(emptyEntry.remarkNull, false);
+  assert.equal(nullEntry.remark, '');
+  assert.equal(emptyEntry.remark, '');
+  const brokenEntry = toSalesOrderIndexEntry({ ...nullRow(), remark: `${DECRYPTION_ERROR_MARKER} enc:v1:bad` });
+  assert.equal(brokenEntry.remarkNull, true, '解密失败按 NULL 处理');
 });
+
+function nullRow() {
+  return {
+    id: 'o-null',
+    orderNo: 'XSD-NULL',
+    orderDate: new Date('2026-12-15T00:00:00Z'),
+    createdAt: new Date('2026-12-15T00:00:00Z'),
+    status: 'COMPLETED',
+    orderType: 'SALE',
+    paymentStatus: 'UNPAID',
+    invoiceStatus: 'UNINVOICED',
+    printStatus: 'UNPRINTED',
+    receivableAmount: 0,
+    receivedAmount: 0,
+    unpaidAmount: 0,
+    trackingNo: null,
+    items: [],
+  };
+}
 
 test('枚举字段按定义顺序排序（与 PostgreSQL enum 比较一致）', () => {
   const rows = [
@@ -506,6 +556,160 @@ test('加载失败：清空索引、进入冷却，避免每个请求重复重�
 });
 
 // ---------------------------------------------------------------------------------------------
+// P1：增量刷新不再重置全量校正计时（30 分钟）
+// ---------------------------------------------------------------------------------------------
+
+test('每 10 分钟查询一次也要跨过 30 分钟触发后台全量校正（增量刷新不得重置计时）', async () => {
+  let clock = 1_000_000;
+  const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }]);
+  const store = new OrderIndexStore<SalesOrderIndexEntry>({
+    loader: fake.loader,
+    now: () => clock,
+    fullReloadMs: 30 * 60 * 1000,
+  });
+  await store.ensure();
+  assert.equal(fake.calls.all, 1);
+  assert.equal(store.status().lastFullReloadAt, clock);
+
+  // 每 10 分钟查询一次（无变化 → 每次都是增量刷新），前两次都不应该做全量校正
+  for (let minutes = 10; minutes <= 20; minutes += 10) {
+    clock = 1_000_000 + minutes * 60 * 1000;
+    await store.ensure();
+    await store.whenIdle();
+    assert.equal(fake.calls.all, 1, `${minutes} 分钟时不应全量校正`);
+  }
+
+  // 30 分钟整：后台全量校正触发，且计时基准是上一次全量加载
+  clock = 1_000_000 + 30 * 60 * 1000;
+  await store.ensure();
+  await store.whenIdle();
+  assert.equal(fake.calls.all, 2, '跨过全量校正间隔必须重新加载全表');
+  assert.equal(store.status().lastFullReloadAt, clock, '校正成功后才前进计时');
+
+  // 再跨一个周期：仍然会触发（计时没有被增量刷新重置）
+  clock += 31 * 60 * 1000;
+  await store.ensure();
+  await store.whenIdle();
+  assert.equal(fake.calls.all, 3);
+});
+
+test('后台全量校正期间有新写入：丢弃过期快照，不覆盖较新的增量状态', async () => {
+  let clock = 5_000_000;
+  const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }]);
+  let releaseBackground: (() => void) | null = null;
+  let backgroundPending = false;
+  const loader: OrderIndexLoader<SalesOrderIndexEntry> = {
+    ...fake.loader,
+    loadAll: async () => {
+      fake.calls.all += 1;
+      if (backgroundPending) {
+        backgroundPending = false;
+        await new Promise<void>((resolve) => { releaseBackground = resolve; });
+        return [{ id: 'stale-only', updatedAt: 1 } as unknown as SalesOrderIndexEntry];
+      }
+      return Array.from(fake.rows.values()).map((row) => ({ id: row.id, updatedAt: row.updatedAt } as unknown as SalesOrderIndexEntry));
+    },
+  };
+  const store = new OrderIndexStore<SalesOrderIndexEntry>({ loader, now: () => clock, fullReloadMs: 1000 });
+  await store.ensure();
+  assert.deepEqual(Array.from(store.values()).map((r) => r.id).sort(), ['a', 'b']);
+
+  // 触发后台校正（加载卡住），期间又发生一次增量提交
+  clock += 2000;
+  backgroundPending = true;
+  await store.ensure();
+  fake.rows.set('c', { id: 'c', updatedAt: 3000 });
+  await store.ensure();
+  assert.ok(store.get('c'), '增量写入应已进入索引');
+
+  // 后台快照现在才返回（已过期）：必须丢弃，不能把 c 挤掉、也不能引入 stale-only
+  releaseBackground!();
+  await store.whenIdle();
+  assert.deepEqual(Array.from(store.values()).map((r) => r.id).sort(), ['a', 'b', 'c']);
+});
+
+// ---------------------------------------------------------------------------------------------
+// P1：接近容量上限时并发新增 / 增量刷新不得突破限制
+// ---------------------------------------------------------------------------------------------
+
+test('增量合并后仍守住单据上限：超过上限立即降级并清空', async () => {
+  const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }]);
+  const store = new OrderIndexStore<SalesOrderIndexEntry>({ loader: fake.loader, maxOrders: 2, maxItems: 100 });
+  assert.equal(await store.ensure(), true);
+  assert.equal(store.size, 2);
+
+  // 指纹尚未看到新行（并发写入发生在指纹之后），但增量重读会带回第三行
+  fake.rows.set('c', { id: 'c', updatedAt: 3000 });
+  const originalFingerprint = fake.loader.fingerprint;
+  fake.loader.fingerprint = async () => ({ ...(await originalFingerprint()), count: 2 });
+  assert.equal(await store.ensure(), false, '合并后越限必须降级为不可用');
+  assert.equal(store.status().unavailableReason, 'size-limit');
+  assert.equal(store.size, 0, '降级时不保留部分索引');
+});
+
+test('增量合并后仍守住明细上限', async () => {
+  type Row = { id: string; updatedAt: number; items: Array<{ productId: string }> };
+  const rows = new Map<string, Row>([['a', { id: 'a', updatedAt: 1000, items: [{ productId: 'p1' }, { productId: 'p2' }] }]]);
+  let reportedItems = 2;
+  const build = (row: Row) => row as unknown as SalesOrderIndexEntry;
+  const loader: OrderIndexLoader<SalesOrderIndexEntry> = {
+    fingerprint: async () => ({
+      maxUpdatedAt: Math.max(...Array.from(rows.values()).map((row) => row.updatedAt)),
+      count: 1,
+      itemCount: reportedItems,
+    }),
+    loadAll: async () => Array.from(rows.values()).map(build),
+    loadSince: async (since: number) => Array.from(rows.values()).filter((row) => row.updatedAt >= since).map(build),
+    loadByIds: async (ids: readonly string[]) => ids.filter((id) => rows.has(id)).map((id) => build(rows.get(id)!)),
+  };
+  const store = new OrderIndexStore<SalesOrderIndexEntry>({ loader, maxOrders: 100, maxItems: 3 });
+  assert.equal(await store.ensure(), true);
+  assert.equal(store.itemRows, 2);
+
+  // 并发新增一张带 2 行明细的单据：指纹（并发前的快照）还没算进去，合并后会到 4 行 > 3
+  rows.set('b', { id: 'b', updatedAt: 3000, items: [{ productId: 'p3' }, { productId: 'p4' }] });
+  assert.equal(await store.ensure(), false);
+  assert.equal(store.status().unavailableReason, 'size-limit');
+  assert.equal(store.itemRows, 0);
+  reportedItems = 2;
+});
+
+// ---------------------------------------------------------------------------------------------
+// P1：多账套 LRU 淘汰必须释放 store 引用，不得在进程内累积
+// ---------------------------------------------------------------------------------------------
+
+test('超过 2 个账套时 LRU 淘汰同时释放 store 引用（Map 大小与驻留行数有界）', async () => {
+  invalidateOrderSearchCache();
+  const fake = fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }, { id: 'c', updatedAt: 3000 }]);
+  const loaderFactory = () => fakeLoader([{ id: 'a', updatedAt: 1000 }, { id: 'b', updatedAt: 2000 }, { id: 'c', updatedAt: 3000 }]).loader;
+
+  // 依次访问 5 个账套：只有最后 2 个分区允许常驻
+  for (let index = 0; index < 5; index += 1) {
+    await getSalesOrderIndexStore(`jh_t_lru_${index}`, loaderFactory());
+  }
+  const stats = orderSearchCacheStats().filter((entry) => entry.kind === 'sales');
+  assert.equal(stats.length, 2, '注册表 / store Map 不得随账套数无限累积');
+  assert.ok(stats.every((entry) => entry.rows === 3), '驻留分区只保留自身行数');
+  assert.equal(stats.reduce((sum, entry) => sum + entry.rows, 0), 6, '驻留行数受账套上限约束');
+
+  // 再次访问被淘汰的账套：重新建分区（旧的 store 已不再被 Map 引用）
+  const revived = await getSalesOrderIndexStore('jh_t_lru_0', loaderFactory());
+  assert.ok(revived);
+  const after = orderSearchCacheStats().filter((entry) => entry.kind === 'sales');
+  assert.equal(after.length, 2);
+  assert.ok(after.some((entry) => entry.schema === 'jh_t_lru_0'), '被淘汰的账套重新使用时会重新注册');
+
+  // 淘汰时在途请求仍持有完整快照（不被中途清空）
+  const inFlight = await getSalesOrderIndexStore('jh_t_lru_3', loaderFactory());
+  await getSalesOrderIndexStore('jh_t_lru_4', loaderFactory());
+  await getSalesOrderIndexStore('jh_t_lru_2', loaderFactory());
+  assert.equal(inFlight?.size, 3, '在途请求持有的 store 不能被 LRU 中途清空');
+
+  invalidateOrderSearchCache();
+  assert.equal(orderSearchCacheStats().length, 0);
+});
+
+// ---------------------------------------------------------------------------------------------
 // 写后失效登记表
 // ---------------------------------------------------------------------------------------------
 
@@ -595,10 +799,55 @@ test('路由把敏感权限传入条件构造函数（静态兜底：备注条�
   assert.match(sales, /buildSalesOrderMatchCriteria\(\{[\s\S]{0,240}?canViewRemark/);
   assert.match(sales, /const indexMatch = encryptedCriteria \? await resolveSalesOrderMatch\(searchSchema, encryptedCriteria\) : null/);
   const purchases = readFileSync('src/app/api/purchases/route.ts', 'utf8');
-  assert.match(purchases, /buildPurchaseOrderMatchCriteria\(\{ remark, canViewRemark \}\)/);
+  assert.match(purchases, /buildPurchaseOrderMatchCriteria\(\{ remark, itemRemark, spec, skuCode, productIds: itemProductIds, canViewRemark \}\)/);
   assert.match(purchases, /await resolvePurchaseOrderMatch\(auth\.user\.tenantSchema, encryptedCriteria\)/);
-  // 备注条件只能由构造函数产生：路由里不得再把 remark 直接写进密文 where（降级路径除外）
-  assert.equal((sales.match(/where\.remark = /g) ?? []).length, 1);
+  // 备注条件只能由构造函数 / 回填函数产生：路由里不得再把 remark 直接写进密文 where
+  assert.equal((sales.match(/where\.remark = /g) ?? []).length, 0);
+  assert.doesNotMatch(sales, /itemConditions\.remark = /);
+  assert.match(sales, /buildSalesEncryptedWhereFallback\(/);
+  assert.match(purchases, /buildPurchaseItemWhere\(/);
+});
+
+test('索引不可用时完整回填密文条件（P1：明细条件不得被静默丢弃）', () => {
+  const full = buildSalesEncryptedWhereFallback({
+    remark: ' 催货 ', itemRemark: ' 划痕 ', trackingNo: 'SF1', spec: '不锈钢', skuCode: 'SKU-1', barcode: '6901',
+    canViewRemark: true, productIds: ['p1', 'p2'],
+  });
+  assert.deepEqual(full.order, {
+    remark: { contains: '催货', mode: 'insensitive' },
+    trackingNo: { contains: 'SF1', mode: 'insensitive' },
+  });
+  assert.deepEqual(full.item, {
+    productId: { in: ['p1', 'p2'] },
+    spec: { contains: '不锈钢', mode: 'insensitive' },
+    skuCode: { contains: 'SKU-1', mode: 'insensitive' },
+    barcode: { contains: '6901', mode: 'insensitive' },
+    remark: { contains: '划痕', mode: 'insensitive' },
+  });
+
+  // 只看规格 / 货号 / 条码 / 行备注：一个都不能少
+  const itemOnly = buildSalesEncryptedWhereFallback({
+    remark: '', itemRemark: '行备注', trackingNo: '', spec: '规格', skuCode: 'SKU', barcode: '69', canViewRemark: true,
+  });
+  assert.deepEqual(Object.keys(itemOnly.item).sort(), ['barcode', 'remark', 'skuCode', 'spec']);
+  assert.deepEqual(itemOnly.order, {});
+
+  // 无敏感备注权限：备注 / 行备注条件彻底丢弃（与旧路径「筛选被忽略」一致），其余条件保留
+  const denied = buildSalesEncryptedWhereFallback({
+    remark: '催货', itemRemark: '行备注', trackingNo: '', spec: '不锈钢', skuCode: '', barcode: '', canViewRemark: false,
+  });
+  assert.deepEqual(denied.order, {});
+  assert.deepEqual(denied.item, { spec: { contains: '不锈钢', mode: 'insensitive' } });
+
+  // 商品名称零命中：必须保留空 IN（退化成「不带这个条件」会多返回数据）
+  const noProduct = buildSalesEncryptedWhereFallback({
+    remark: '', itemRemark: '', trackingNo: '', spec: '', skuCode: '', barcode: '', canViewRemark: true, productIds: [],
+  });
+  assert.deepEqual(noProduct.item, { productId: { in: [] } });
+  // 没有使用商品名称条件时不生成 productId（否则会被误当成零行）
+  assert.deepEqual(buildSalesEncryptedWhereFallback({
+    remark: '', itemRemark: '', trackingNo: '', spec: '', skuCode: '', barcode: '', canViewRemark: true,
+  }).item, {});
 });
 
 test('列表路由的分支守卫：命中集合为空 / 索引不可用 / 仅状态条件', () => {
@@ -610,11 +859,24 @@ test('列表路由的分支守卫：命中集合为空 / 索引不可用 / 仅�
   assert.ok(squash(sales).includes('matchedOrderIds.length <= ORDER_INDEX_INLINE_MAX_IDS ? { AND: [where, { id: { in: matchedOrderIds } }] }'));
   assert.ok(squash(purchases).includes('{ AND: [baseWhere, { id: { in: matchedOrderIds } }] }'));
 
-  // 索引不可用时必须回到带密文条件的旧 where（不能默默放弃筛选）
-  const fallback = sales.slice(sales.indexOf('if (!matchedOrderIds) {'), sales.indexOf('if (!matchedOrderIds) {') + 1200);
-  assert.ok(fallback.includes('where.remark = { contains: remark, mode: \'insensitive\' }'));
-  assert.ok(fallback.includes('itemConditions.remark = { contains: itemRemark, mode: \'insensitive\' }'));
+  // 索引不可用时必须回到带密文条件的旧 where（不能默默放弃筛选）：
+  // 回填的调用点只能由 !matchedOrderIds 守卫，不能再套在「索引未覆盖明细条件」里
+  assert.equal(sales.includes('if (!indexCoversItemFilter) {'), false, '回填不得再被 !indexCoversItemFilter 包住');
+  const fallbackStart = sales.indexOf('if (!matchedOrderIds) {');
+  assert.ok(fallbackStart > 0);
+  const fallback = sales.slice(fallbackStart, fallbackStart + 900);
+  assert.ok(fallback.includes('buildSalesEncryptedWhereFallback({'));
+  assert.ok(fallback.includes('Object.assign(where, fallback.order)'));
+  assert.ok(fallback.includes('Object.assign(itemConditions, fallback.item)'));
   assert.ok(squash(purchases).includes('matchedOrderIds === null ? (buildPurchaseRemarkWhere(remark, canViewRemark)'));
+  assert.ok(squash(purchases).includes('...(fallbackItemWhere && Object.keys(fallbackItemWhere).length > 0 ? { items: { some: fallbackItemWhere } } : {})'));
+  // 商品名称零命中时不用索引，走旧路径得到零行（不得退化成不筛选）
+  assert.ok(squash(sales).includes('const criteriaResult = productName && itemProductIds?.length === 0 ? null : buildSalesOrderMatchCriteria({'));
+  assert.ok(squash(purchases).includes('const criteriaResult = productName && itemProductIds?.length === 0 ? null : buildPurchaseOrderMatchCriteria({'));
+
+  // CSV 导出与列表共用同一个 where（scopedWhere 由 where 派生），条件保留才不会被导出多返回
+  assert.ok(squash(sales).includes('const scopedWhere: Prisma.SalesOrderWhereInput | null = matchedOrderIds === null ? where :'));
+  assert.ok(squash(sales).includes('exportRows = await prisma.salesOrder.findMany({ where: scopedWhere, orderBy: exportOrderBy })'));
 
   // 「仅状态条件」快捷路径必须把每一条明文条件都排除在外，且不能用于客户名排序
   const statusOnly = squash(sales.slice(sales.indexOf('const plainStatusOnly'), sales.indexOf('const plainStatusOnly') + 500));
@@ -624,4 +886,34 @@ test('列表路由的分支守卫：命中集合为空 / 索引不可用 / 仅�
   }
   assert.ok(squash(sales).includes("notEquals: !status && hideVoided ? 'VOIDED' : undefined"));
   assert.ok(squash(purchases).includes('if (store && !q && !startDate && !endDate)'));
+});
+
+test('登记表：超过 8 个账套时被淘汰的未销账登记转为全量重载（不静默丢变更）', () => {
+  clearOrderIndexDirty();
+  for (let index = 0; index < 9; index += 1) {
+    markOrderIndexDirty(`jh_t_dirty_${index}`, 'sales', [`o-${index}`]);
+  }
+  // 第一个账套的槽位已被淘汰，但它的写入不能就这样消失：下一次查询必须全量重载
+  const evicted = orderIndexDirtySnapshot('jh_t_dirty_0', 'sales');
+  assert.equal(evicted.full, true);
+  assert.deepEqual(evicted.ids, []);
+  // 销账后恢复正常（不会永久强制全量）
+  ackOrderIndexDirty('jh_t_dirty_0', 'sales', evicted.version);
+  assert.equal(orderIndexDirtySnapshot('jh_t_dirty_0', 'sales').full, false);
+  // 还在表里的账套不受影响
+  assert.deepEqual(orderIndexDirtySnapshot('jh_t_dirty_8', 'sales').ids, ['o-8']);
+  clearOrderIndexDirty();
+});
+
+test('事务未结束时不允许并发查询把写后失效登记提前销账', () => {
+  clearOrderIndexDirty('jh_t_tx');
+  markOrderIndexDirty('jh_t_tx', 'sales', ['o1']);
+  const snapshot = orderIndexDirtySnapshot('jh_t_tx', 'sales');
+  beginOrderIndexTransaction('jh_t_tx');
+  ackOrderIndexDirty('jh_t_tx', 'sales', snapshot.version);
+  assert.deepEqual(orderIndexDirtySnapshot('jh_t_tx', 'sales').ids, ['o1'], '提交前销账会让这次写入永远进不了索引');
+  endOrderIndexTransaction('jh_t_tx');
+  ackOrderIndexDirty('jh_t_tx', 'sales', snapshot.version);
+  assert.deepEqual(orderIndexDirtySnapshot('jh_t_tx', 'sales').ids, [], '事务结束后可以正常销账');
+  clearOrderIndexDirty('jh_t_tx');
 });

@@ -26,7 +26,7 @@ import {
   sliceMatchPage,
   type SharedMatchCache,
 } from './encrypted-search';
-import { noteOrderIndexWrite } from './order-index-dirty';
+import { beginOrderIndexTransaction, endOrderIndexTransaction, noteOrderIndexWrite } from './order-index-dirty';
 
 const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
@@ -473,14 +473,38 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
 
       return (firstArgument: unknown, ...remainingArguments: unknown[]) => {
         if (typeof firstArgument !== 'function') {
-          return value.call(target, firstArgument, ...remainingArguments);
+          // 数组形式的事务：提交期间同样不允许并发查询把写后失效登记提前销账
+          beginOrderIndexTransaction(safe);
+          try {
+            return Promise.resolve(value.call(target, firstArgument, ...remainingArguments))
+              .finally(() => endOrderIndexTransaction(safe));
+          } catch (error) {
+            endOrderIndexTransaction(safe);
+            throw error;
+          }
         }
-        return value.call(
-          target,
-          (tx: unknown) =>
-            encryptedWhereTransactionStorage.run({ schema: safe, tx }, () => firstArgument(tx)),
-          ...remainingArguments,
-        );
+        beginOrderIndexTransaction(safe);
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          endOrderIndexTransaction(safe);
+        };
+        const wrapped = (tx: unknown) =>
+          encryptedWhereTransactionStorage.run({ schema: safe, tx }, async () => {
+            try {
+              return await firstArgument(tx);
+            } finally {
+              // 回调结束即提交（或回滚）：此刻之后才允许下一次查询销账
+              finish();
+            }
+          });
+        try {
+          return value.call(target, wrapped, ...remainingArguments);
+        } catch (error) {
+          finish();
+          throw error;
+        }
       };
     },
   }) as unknown as PrismaClient;

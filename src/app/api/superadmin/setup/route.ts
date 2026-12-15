@@ -6,12 +6,11 @@ import { isPasswordWithinBcryptLimit, PASSWORD_TOO_MANY_BYTES_ERROR } from '@/li
 import { UserRole } from '@/generated/prisma/enums';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import {
+  clearElevatedCookie,
   createPlatformAdminSession,
   generateTotpSetup,
   getClientIp,
-  setElevatedCookie,
   setSessionCookie,
-  signElevatedToken,
   signSessionToken,
   verifyTotpCode,
 } from '@/lib/auth';
@@ -154,7 +153,7 @@ export async function POST(req: NextRequest) {
     sessionVersion: created.sessionVersion,
     sessionId: await createPlatformAdminSession(created.id),
   });
-  const elevatedToken = await signElevatedToken({ userId: created.id, tenantSchema: 'public', sessionVersion: created.sessionVersion });
+  // F3：初始化同样只给普通会话令牌；提权令牌只能由重认证接口在验证密码（+ TOTP）后下发。
 
   const res = NextResponse.json(
     {
@@ -169,6 +168,6 @@ export async function POST(req: NextRequest) {
     { status: 201 }
   );
   await setSessionCookie(res, token, { sessionOnly: true });
-  await setElevatedCookie(res, elevatedToken, { sessionOnly: true });
+  await clearElevatedCookie(res);
   return res;
 }

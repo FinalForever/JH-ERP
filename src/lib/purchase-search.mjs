@@ -38,6 +38,28 @@ export function buildPurchaseSearchWhere(query, { supplierIds = [], productIds =
 }
 
 /**
+ * 采购单明细条件（规格 / 货号 / 行备注 / 商品 ID）的旧路径回填。
+ * 只有「已解密索引不可用」时才用得到：这些列都是密文，SQL 无法直接 LIKE，
+ * 交给 Prisma 扩展逐行解密过滤（`items: { some: ... }` 保持「同一行明细」语义）。
+ *
+ * 商品 ID 用 `!== null` 判断：空数组是有意义的（商品名称没匹配到任何商品 → 零行）。
+ * 采购明细表没有条码列，所以不接受 barcode（否则只会得到永远零命中的假结果）。
+ *
+ * @param {{ spec?: unknown; skuCode?: unknown; itemRemark?: unknown; productIds?: string[] | null; canViewRemark?: boolean }} input
+ */
+export function buildPurchaseItemWhere({ spec = '', skuCode = '', itemRemark = '', productIds = null, canViewRemark = false } = {}) {
+  const item = {};
+  if (productIds !== null && productIds !== undefined) item.productId = { in: [...productIds] };
+  const specTerm = String(spec ?? '').trim();
+  const skuTerm = String(skuCode ?? '').trim();
+  const remarkTerm = String(itemRemark ?? '').trim();
+  if (specTerm) item.spec = containsInsensitive(specTerm);
+  if (skuTerm) item.skuCode = containsInsensitive(skuTerm);
+  if (remarkTerm && canViewRemark) item.remark = containsInsensitive(remarkTerm);
+  return item;
+}
+
+/**
  * 备注高级筛选：仅对具备敏感备注查看权限的账号生效（与销售单一致）。
  * 备注是密文列，此条件由密文检索层解密后精确匹配，只在用户显式使用该筛选时执行。
  *

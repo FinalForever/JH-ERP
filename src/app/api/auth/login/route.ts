@@ -7,6 +7,7 @@ import { enterTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
 import { ensurePlatformBootstrap, findTenantByAccount } from '@/lib/tenant';
 import {
   checkLoginLockout,
+  clearElevatedCookie,
   clearLoginFailures,
   browserDeviceSessionCookieName,
   createPlatformAdminSession,
@@ -15,9 +16,7 @@ import {
   recordLoginFailure,
   loginLockedMessage,
   setBrowserDeviceSessionCookie,
-  setElevatedCookie,
   setSessionCookie,
-  signElevatedToken,
   signSessionToken,
   verifyTotpCode,
 } from '@/lib/auth';
@@ -178,7 +177,8 @@ export async function POST(req: NextRequest) {
         sessionVersion: sa.sessionVersion,
         sessionId,
       });
-      const elevatedToken = await signElevatedToken({ userId: sa.id, tenantSchema: 'public', sessionVersion: sa.sessionVersion });
+      // F3：登录只签发普通会话令牌。提权令牌不在登录时预发，
+      // 只在重认证接口校验密码（+ TOTP）通过后下发，避免一次登录就把敏感操作窗口开到会话终点。
 
       await writeAuditLog({
         username: sa.username,
@@ -192,7 +192,7 @@ export async function POST(req: NextRequest) {
       await dispatchPlatformNotification('login_success', { username: sa.username, name: isDecryptionErrorValue(sa.name) ? sa.username : sa.name, ip, location, loginMethod: sa.totpEnabled ? '密码 + TOTP 双重验证' : '密码', device: describeDevice(req.headers.get('user-agent') || '') });
 
       const res = NextResponse.json({
-        ...(isTrustedMobileRequest(req.headers) ? { mobileToken: token, mobileElevatedToken: elevatedToken } : {}),
+        ...(isTrustedMobileRequest(req.headers) ? { mobileToken: token } : {}),
         user: {
           id: sa.id,
           username: sa.username,
@@ -203,7 +203,8 @@ export async function POST(req: NextRequest) {
         },
       });
       await setSessionCookie(res, token, { sessionOnly: true });
-      await setElevatedCookie(res, elevatedToken, { sessionOnly: true });
+      // 同时清掉可能残留的旧提权 Cookie：升级前登录拿到的提权令牌不能继续沿用
+      await clearElevatedCookie(res);
       return res;
     }
 

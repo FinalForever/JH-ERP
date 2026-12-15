@@ -89,6 +89,11 @@ export interface SalesOrderIndexEntry {
   unpaidAmount: number;
   /** 已解密备注（小写）；空串表示无/无法解密，永不匹配非空条件 */
   remark: string;
+  /**
+   * 备注原始值是否为 NULL（或无法解密）：排序时必须与「存了空字符串」区分，
+   * 否则 `remark = ''` 的行会被当成 NULL 排到 PostgreSQL 的 NULLS LAST 之外。
+   */
+  remarkNull: boolean;
   /** 已解密快递单号（小写） */
   trackingNo: string;
   items: OrderItemIndexEntry[];
@@ -244,32 +249,33 @@ export function buildSalesOrderMatchCriteria(input: SalesOrderMatchInput): Crite
   return { criteria };
 }
 
-/** 采购单密文筛选条件：备注（及预留的明细条件）同样受敏感字段权限约束 */
+/**
+ * 采购单密文筛选条件：备注与明细条件（规格 / 货号 / 行备注）同样受敏感字段权限约束。
+ *
+ * 采购明细表（purchase_order_items）没有条码列，因此这里不接受 barcode：
+ * 若接受了，索引里每条明细的条码都是空串，只会得到「永远零命中」的假结果。
+ */
 export function buildPurchaseOrderMatchCriteria(input: {
   remark?: string;
   spec?: string;
   skuCode?: string;
-  barcode?: string;
   itemRemark?: string;
   productIds?: readonly string[] | null;
   canViewRemark: boolean;
 }): CriteriaBuildResult<PurchaseOrderMatchCriteria> {
   const remark = input.canViewRemark ? input.remark : '';
   const itemRemark = input.canViewRemark ? input.itemRemark : '';
-  const terms = collectTerms([remark, itemRemark, input.spec, input.skuCode, input.barcode]);
+  const terms = collectTerms([remark, itemRemark, input.spec, input.skuCode]);
   if (terms.some((term) => term.length > MAX_FILTER_TERM_LENGTH)) return { error: 'term-too-long' };
-  if (terms.length === 0) return null;
-
   const item: OrderItemFilter = {};
   const spec = normalizeTerm(input.spec);
   const skuCode = normalizeTerm(input.skuCode);
-  const barcode = normalizeTerm(input.barcode);
   const lineRemark = normalizeTerm(itemRemark);
   if (spec) item.spec = spec;
   if (skuCode) item.skuCode = skuCode;
-  if (barcode) item.barcode = barcode;
   if (lineRemark) item.remark = lineRemark;
   if (input.productIds && input.productIds.length > 0) item.productIds = input.productIds;
+  if (terms.length === 0) return null;
 
   const criteria: PurchaseOrderMatchCriteria = {
     ...(normalizeTerm(remark) ? { remark } : {}),
@@ -290,9 +296,10 @@ function compileItemFilter(filter: OrderItemFilter | undefined): ItemMatcher | n
   const skuCode = normalizeTerm(filter.skuCode);
   const barcode = normalizeTerm(filter.barcode);
   const remark = normalizeTerm(filter.remark);
-  const productIds = filter.productIds && filter.productIds.length > 0 ? new Set(filter.productIds) : null;
+  const productIds = filter.productIds ? new Set(filter.productIds) : null;
   if (!spec && !skuCode && !barcode && !remark && !productIds) return null;
   return (item) => {
+    // 空集合（商品名称没匹配到任何商品）必须零命中，不能退化成「不带这个条件」
     if (productIds && !productIds.has(item.productId)) return false;
     if (spec && !item.spec.includes(spec)) return false;
     if (skuCode && !item.skuCode.includes(skuCode)) return false;
@@ -359,6 +366,8 @@ export interface OrderIndexStoreOptions<E> {
   maxItems?: number;
   fullReloadMs?: number;
   failureCooldownMs?: number;
+  /** 可注入时钟（测试用；生产默认 Date.now） */
+  now?: () => number;
   /** 写后失效登记表（测试可注入假实现） */
   dirty?: {
     snapshot(): OrderIndexDirtySnapshot;
@@ -368,17 +377,34 @@ export interface OrderIndexStoreOptions<E> {
 
 export interface OrderIndexStoreStatus {
   rows: number;
+  /** 常驻明细行数（容量上限按它判定） */
+  items: number;
+  /** 最近一次刷新成功的时间 */
   loadedAt: number;
+  /** 最近一次全量加载 / 后台全量校正成功的时间（30 分钟校正计时用） */
+  lastFullReloadAt: number;
   maxUpdatedAt: number;
   unavailableReason: string | null;
 }
 
+/** 索引条目的明细行数（容量上限按明细数判定） */
+function itemCountOf(entry: unknown): number {
+  const items = (entry as { items?: unknown } | null)?.items;
+  return Array.isArray(items) ? items.length : 0;
+}
+
 export class OrderIndexStore<E extends { id: string }> {
   private rows = new Map<string, E>();
+  /** 常驻明细行数：增量合并后也要守住明细上限，所以随行列增删实时维护 */
+  private residentItems = 0;
   private maxUpdatedAt = 0;
   private count = -1;
   private itemCount = -1;
   private loadedAt = 0;
+  /** 只由「全量加载成功 / 后台全量校正成功」前进；增量刷新绝不重置它 */
+  private lastFullReloadAt = 0;
+  /** 数据状态版本：全量提交、有变化的增量提交、释放都会前进（后台校正据此丢弃过期快照） */
+  private stateGeneration = 0;
   private refreshing: Promise<void> | null = null;
   private backgroundReload: Promise<void> | null = null;
   private unavailableReason: string | null = null;
@@ -386,8 +412,17 @@ export class OrderIndexStore<E extends { id: string }> {
 
   constructor(private readonly options: OrderIndexStoreOptions<E>) {}
 
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
   get size(): number {
     return this.rows.size;
+  }
+
+  /** 常驻明细行数 */
+  get itemRows(): number {
+    return this.residentItems;
   }
 
   values(): IterableIterator<E> {
@@ -401,19 +436,47 @@ export class OrderIndexStore<E extends { id: string }> {
   status(): OrderIndexStoreStatus {
     return {
       rows: this.rows.size,
+      items: this.residentItems,
       loadedAt: this.loadedAt,
+      lastFullReloadAt: this.lastFullReloadAt,
       maxUpdatedAt: this.maxUpdatedAt,
       unavailableReason: this.unavailableReason,
     };
   }
 
+  /** 写入/替换一行，同时维护明细计数 */
+  private put(entry: E): void {
+    const previous = this.rows.get(entry.id);
+    if (previous) this.residentItems -= itemCountOf(previous);
+    this.rows.set(entry.id, entry);
+    this.residentItems += itemCountOf(entry);
+  }
+
+  /** 删除一行（已删除单据不能继续留在索引里），同时维护明细计数 */
+  private drop(id: string): void {
+    const previous = this.rows.get(id);
+    if (!previous) return;
+    this.residentItems -= itemCountOf(previous);
+    this.rows.delete(id);
+  }
+
   /** 释放内存（账套销毁 / 测试清理）：调用后此 store 不再返回任何行 */
   release(): void {
     this.rows = new Map();
+    this.residentItems = 0;
     this.count = -1;
     this.itemCount = -1;
     this.maxUpdatedAt = 0;
     this.loadedAt = 0;
+    this.lastFullReloadAt = 0;
+    this.stateGeneration += 1;
+  }
+
+  /** 等待进行中的刷新与后台校正结束（运维 / 测试观察用） */
+  async whenIdle(): Promise<void> {
+    while (this.refreshing || this.backgroundReload) {
+      await Promise.allSettled([this.refreshing, this.backgroundReload]);
+    }
   }
 
   /**
@@ -421,7 +484,7 @@ export class OrderIndexStore<E extends { id: string }> {
    * 返回 false 表示当前不可用（超上限 / 加载失败冷却中），调用方必须退回原有精确路径。
    */
   async ensure(): Promise<boolean> {
-    const now = Date.now();
+    const now = this.now();
     if (this.unavailableUntil > now) return false;
     if (this.unavailableUntil !== 0) {
       this.unavailableUntil = 0;
@@ -442,17 +505,20 @@ export class OrderIndexStore<E extends { id: string }> {
   private fail(err: unknown): void {
     // 失败即降级：清掉已解密内容，交给旧路径；只记录错误类别，不记录任何业务值
     this.rows = new Map();
+    this.residentItems = 0;
     this.count = -1;
     this.itemCount = -1;
     this.maxUpdatedAt = 0;
     this.loadedAt = 0;
+    this.lastFullReloadAt = 0;
+    this.stateGeneration += 1;
     this.unavailableReason = err instanceof Error ? `load-failed:${err.name}` : 'load-failed';
-    this.unavailableUntil = Date.now() + (this.options.failureCooldownMs ?? FAILURE_COOLDOWN_MS);
+    this.unavailableUntil = this.now() + (this.options.failureCooldownMs ?? FAILURE_COOLDOWN_MS);
   }
 
   private async refresh(): Promise<void> {
     const { loader, maxOrders = ORDER_INDEX_MAX_ORDERS, maxItems = ORDER_INDEX_MAX_ITEMS } = this.options;
-    const now = Date.now();
+    const now = this.now();
     const fp = await loader.fingerprint();
 
     if (fp.count > maxOrders || fp.itemCount > maxItems) {
@@ -470,33 +536,49 @@ export class OrderIndexStore<E extends { id: string }> {
     const parentChanged = fp.maxUpdatedAt !== this.maxUpdatedAt || fp.count !== this.count;
     const needFull = this.count < 0 || fp.count < this.count || dirty.full || (fp.itemCount !== this.itemCount && !parentChanged);
 
-    if (!needFull && this.loadedAt > 0 && now - this.loadedAt > (this.options.fullReloadMs ?? FULL_RELOAD_MS)) {
-      // 定期全量校正放后台：期间继续用增量结果，不阻塞当前请求
-      this.loadedAt = now;
+    if (!needFull && this.lastFullReloadAt > 0 && now - this.lastFullReloadAt >= (this.options.fullReloadMs ?? FULL_RELOAD_MS)) {
+      // 定期全量校正放后台：期间继续用增量结果，不阻塞当前请求。
+      // 计时用 lastFullReloadAt（只有全量加载成功才前进），不能拿「最近一次刷新」来算，
+      // 否则每次增量刷新都把计时重置，30 分钟校正永远不会触发。
+      this.lastFullReloadAt = now;
       this.scheduleBackgroundReload();
     }
 
     if (needFull) {
       const entries = await loader.loadAll();
-      const rows = new Map<string, E>();
-      for (const entry of entries) rows.set(entry.id, entry);
-      this.rows = rows;
+      this.rows = new Map();
+      this.residentItems = 0;
+      for (const entry of entries) this.put(entry);
+      this.lastFullReloadAt = now;
+      this.stateGeneration += 1;
     } else {
+      let changed = false;
       if (dirty.ids.length > 0) {
         const patched = await loader.loadByIds(dirty.ids);
         const seen = new Set<string>();
         for (const entry of patched) {
-          this.rows.set(entry.id, entry);
+          this.put(entry);
           seen.add(entry.id);
         }
         // 重读不到的（已删除）从索引里移除，避免返回已删除单据
-        for (const id of dirty.ids) if (!seen.has(id)) this.rows.delete(id);
+        for (const id of dirty.ids) if (!seen.has(id)) this.drop(id);
+        changed = true;
       }
       if (this.maxUpdatedAt > 0 && fp.maxUpdatedAt > this.maxUpdatedAt) {
         // 用 >= 水位防止同一毫秒内的多次更新被漏掉
-        const changed = await loader.loadSince(this.maxUpdatedAt);
-        for (const entry of changed) this.rows.set(entry.id, entry);
+        const changedRows = await loader.loadSince(this.maxUpdatedAt);
+        for (const entry of changedRows) this.put(entry);
+        if (changedRows.length > 0) changed = true;
       }
+      if (changed) this.stateGeneration += 1;
+    }
+
+    // 增量合并后也必须守住上限：并发新增/增量刷新不能把常驻行数带过 150,000 单 / 400,000 明细；
+    // 一旦越过就主动降级（清空 + 返回不可用），让路由回到原有精确路径，而不是继续增长。
+    if (this.rows.size > maxOrders || this.residentItems > maxItems) {
+      this.release();
+      this.unavailableReason = 'size-limit';
+      return;
     }
 
     this.maxUpdatedAt = fp.maxUpdatedAt;
@@ -509,20 +591,26 @@ export class OrderIndexStore<E extends { id: string }> {
 
   private scheduleBackgroundReload(): void {
     if (this.backgroundReload) return;
+    const generation = this.stateGeneration;
     const startWatermark = this.maxUpdatedAt;
     this.backgroundReload = this.options.loader
       .loadAll()
       .then((entries) => {
-        const rows = new Map<string, E>();
-        for (const entry of entries) rows.set(entry.id, entry);
-        this.rows = rows;
+        // 加载期间若有更新的全量/增量提交或索引被释放，丢弃这份旧快照，不覆盖新状态
+        if (generation !== this.stateGeneration) return;
+        this.rows = new Map();
+        this.residentItems = 0;
+        for (const entry of entries) this.put(entry);
         // 水位回退到加载开始前：加载期间发生的写入由下一次查询增量补齐
         this.maxUpdatedAt = Math.min(this.maxUpdatedAt, startWatermark);
-        this.backgroundReload = null;
+        this.lastFullReloadAt = this.now();
+        this.stateGeneration += 1;
       })
       .catch(() => {
+        // 校正失败不影响现有索引：继续用增量结果，下一个周期再试
+      })
+      .finally(() => {
         this.backgroundReload = null;
-        this.loadedAt = 0;
       });
   }
 }
@@ -619,6 +707,7 @@ export function toSalesOrderIndexEntry(row: SalesRow): SalesOrderIndexEntry {
     receivedAmount: numeric(row.receivedAmount),
     unpaidAmount: numeric(row.unpaidAmount),
     remark: textLower(row.remark),
+    remarkNull: row.remark === null || row.remark === undefined || isDecryptionErrorValue(row.remark),
     trackingNo: textLower(row.trackingNo),
     items: (row.items ?? []).map(toItemEntry),
   };
@@ -739,8 +828,9 @@ function createPurchaseLoader(schema: string): OrderIndexLoader<PurchaseOrderInd
 // ---------------------------------------------------------------------------------------------
 
 interface RegistryEntry {
+  kind: OrderIndexKind;
+  schema: string;
   lastUsed: number;
-  release(): void;
 }
 
 /** LRU 只记录「账套 + 分类」，每个分区的行数据都在自己的 store 里，不会跨界读写 */
@@ -752,16 +842,28 @@ function registryKey(kind: OrderIndexKind, schema: string): string {
   return `${kind}:${schema}`;
 }
 
+function storeMapFor(kind: OrderIndexKind): Map<string, { release(): void }> {
+  return (kind === 'sales' ? salesStores : purchaseStores) as unknown as Map<string, { release(): void }>;
+}
+
 /**
  * 从注册表移除一个分区。
- *  - `clearRows: false`（LRU 淘汰）：只丢引用，不就地清空——正在使用这个快照的请求
- *    仍能拿到完整数据，最后一个引用释放后由 GC 回收，避免“请求中途被清空导致结果变少”；
+ *  - `clearRows: false`（LRU 淘汰）：丢掉注册表与 store Map 里的引用，但不就地清空——
+ *    正在使用这个快照的在途请求仍持有 store 对象，能拿到完整数据，最后一个引用释放后由 GC 回收，
+ *    避免“请求中途被清空导致结果变少”；同时保证超过 ORDER_INDEX_MAX_SCHEMAS 时不会在进程内无限累积。
  *  - `clearRows: true`（账套销毁 / 测试清理）：立即清空解密内容。
  */
 function dropEntry(key: string, { clearRows }: { clearRows: boolean }): void {
   const entry = registry.get(key);
-  if (entry && clearRows) entry.release();
+  if (!entry) return;
   registry.delete(key);
+  const stores = storeMapFor(entry.kind);
+  const store = stores.get(entry.schema);
+  if (!store) return;
+  if (clearRows) store.release();
+  // 关键：淘汰时也必须删掉 Map 引用。只删注册表而把 store 留在 Map 里，
+  // 会让被淘汰账套的解密行永久驻留（每个新账套再叠一份），上限形同虚设。
+  stores.delete(entry.schema);
 }
 
 function enforceSchemaLimit(keepKey: string): void {
@@ -789,13 +891,17 @@ function touch(key: string): void {
  * 销售单索引：返回 null 表示本次不能使用索引（超上限 / 加载失败冷却中），
  * 调用方必须退回原有路径——宁可慢，也不返回错误结果。
  */
-export async function getSalesOrderIndexStore(schema: string): Promise<OrderIndexStore<SalesOrderIndexEntry> | null> {
+export async function getSalesOrderIndexStore(
+  schema: string,
+  /** 测试注入的加载器；生产调用不传，永远用真实数据库加载器 */
+  loaderOverride?: OrderIndexLoader<SalesOrderIndexEntry>,
+): Promise<OrderIndexStore<SalesOrderIndexEntry> | null> {
   const safe = requireValidTenantSchema(schema);
   const key = registryKey('sales', safe);
   let store = salesStores.get(safe);
   if (!store) {
     const created = new OrderIndexStore<SalesOrderIndexEntry>({
-      loader: createSalesLoader(safe),
+      loader: loaderOverride ?? createSalesLoader(safe),
       dirty: {
         snapshot: () => orderIndexDirtySnapshot(safe, 'sales'),
         ack: (version) => ackOrderIndexDirty(safe, 'sales', version),
@@ -803,14 +909,7 @@ export async function getSalesOrderIndexStore(schema: string): Promise<OrderInde
     });
     store = created;
     salesStores.set(safe, created);
-    registry.set(key, {
-      lastUsed: Date.now(),
-      release: () => {
-        created.release();
-        salesStores.delete(safe);
-        registry.delete(key);
-      },
-    });
+    registry.set(key, { kind: 'sales', schema: safe, lastUsed: Date.now() });
   }
   touch(key);
   enforceSchemaLimit(key);
@@ -818,13 +917,17 @@ export async function getSalesOrderIndexStore(schema: string): Promise<OrderInde
   return ready ? store : null;
 }
 
-export async function getPurchaseOrderIndexStore(schema: string): Promise<OrderIndexStore<PurchaseOrderIndexEntry> | null> {
+export async function getPurchaseOrderIndexStore(
+  schema: string,
+  /** 测试注入的加载器；生产调用不传，永远用真实数据库加载器 */
+  loaderOverride?: OrderIndexLoader<PurchaseOrderIndexEntry>,
+): Promise<OrderIndexStore<PurchaseOrderIndexEntry> | null> {
   const safe = requireValidTenantSchema(schema);
   const key = registryKey('purchase', safe);
   let store = purchaseStores.get(safe);
   if (!store) {
     const created = new OrderIndexStore<PurchaseOrderIndexEntry>({
-      loader: createPurchaseLoader(safe),
+      loader: loaderOverride ?? createPurchaseLoader(safe),
       dirty: {
         snapshot: () => orderIndexDirtySnapshot(safe, 'purchase'),
         ack: (version) => ackOrderIndexDirty(safe, 'purchase', version),
@@ -832,14 +935,7 @@ export async function getPurchaseOrderIndexStore(schema: string): Promise<OrderI
     });
     store = created;
     purchaseStores.set(safe, created);
-    registry.set(key, {
-      lastUsed: Date.now(),
-      release: () => {
-        created.release();
-        purchaseStores.delete(safe);
-        registry.delete(key);
-      },
-    });
+    registry.set(key, { kind: 'purchase', schema: safe, lastUsed: Date.now() });
   }
   touch(key);
   enforceSchemaLimit(key);
@@ -913,20 +1009,27 @@ function compareNumbers(a: number, b: number, direction: 1 | -1): number {
   return a < b ? -direction : direction;
 }
 
-/** 文本比较：空串视为 NULL，与 PostgreSQL 默认的「ASC 时 NULL 在后、DESC 时 NULL 在前」一致 */
-function compareText(a: string, b: string, direction: 1 | -1): number {
-  const aNull = a === '';
-  const bNull = b === '';
-  if (aNull || bNull) {
-    if (aNull && bNull) return 0;
-    const nullFirst = direction === -1;
-    return aNull === nullFirst ? -1 : 1;
-  }
-  if (a === b) return 0;
-  return a < b ? -direction : direction;
+/**
+ * 文本比较：`isNull` 为真的行按 PostgreSQL 默认的 NULLS LAST 语义排序
+ * （ASC 时 NULL 在后、DESC 时 NULL 在前）。空字符串不是 NULL——它比任何非空文本都小，
+ * 因此不能把 `remark = ''` 与 `remark IS NULL` 混为一谈。
+ */
+interface TextKey {
+  value: string;
+  isNull: boolean;
 }
 
-function sortValue(entry: SalesOrderIndexEntry, spec: OrderSortSpec): { kind: 'number'; value: number } | { kind: 'text'; value: string } {
+function compareText(a: TextKey, b: TextKey, direction: 1 | -1): number {
+  if (a.isNull || b.isNull) {
+    if (a.isNull && b.isNull) return 0;
+    const nullFirst = direction === -1;
+    return a.isNull === nullFirst ? -1 : 1;
+  }
+  if (a.value === b.value) return 0;
+  return a.value < b.value ? -direction : direction;
+}
+
+function sortValue(entry: SalesOrderIndexEntry, spec: OrderSortSpec): { kind: 'number'; value: number } | ({ kind: 'text' } & TextKey) {
   switch (spec.field) {
     case 'orderDate':
       return { kind: 'number', value: entry.orderDate };
@@ -945,9 +1048,10 @@ function sortValue(entry: SalesOrderIndexEntry, spec: OrderSortSpec): { kind: 'n
     case 'printStatus':
       return { kind: 'number', value: rankOf(PRINT_STATUS_RANK, entry.printStatus) };
     case 'orderNo':
-      return { kind: 'text', value: entry.orderNo };
+      return { kind: 'text', value: entry.orderNo, isNull: false };
     case 'remark':
-      return { kind: 'text', value: entry.remark };
+      // 存了空字符串的备注（不是 NULL）排在最前，NULL 按 NULLS LAST 处理
+      return { kind: 'text', value: entry.remark, isNull: entry.remarkNull };
     case 'customerName':
       // 客户名排序由 customerRankOf 处理（见 sortSalesOrderIdsInIndexOrder）
       return { kind: 'number', value: 0 };
@@ -979,9 +1083,11 @@ export function sortSalesOrderIdsInIndexOrder(
     } else {
       const left = sortValue(a, spec);
       const right = sortValue(b, spec);
-      cmp = left.kind === 'number' && right.kind === 'number'
-        ? compareNumbers(left.value, right.value, direction)
-        : compareText(String(left.value), String(right.value), direction);
+      if (left.kind === 'number' && right.kind === 'number') {
+        cmp = compareNumbers(left.value, right.value, direction);
+      } else if (left.kind === 'text' && right.kind === 'text') {
+        cmp = compareText(left, right, direction);
+      }
     }
     if (cmp !== 0) return cmp;
     const created = compareNumbers(a.createdAt, b.createdAt, -1);
@@ -1132,6 +1238,7 @@ export function invalidateOrderSearchCache(schema?: string): void {
   if (schema) {
     dropEntry(registryKey('sales', schema), { clearRows: true });
     dropEntry(registryKey('purchase', schema), { clearRows: true });
+    // 备份恢复后调用：即使注册表里已没有该账套（被 LRU 淘汰过），也要确保分区引用全部丢掉
     salesStores.delete(schema);
     purchaseStores.delete(schema);
     clearOrderIndexDirty(schema);

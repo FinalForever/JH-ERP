@@ -80,7 +80,9 @@ test('sender rejects a mismatched TLS mode before opening any connection and rep
 
 test('blank sender is sent as the login account with a display name', async () => {
   let from: unknown;
-  await sendSmtpNotification(config(), 'subject', 'body', () => ({ sendMail: async (m) => { from = m.from; }, close: () => undefined }));
+  // 注入可控 DNS：单测不依赖外网解析，沙箱/离线环境也能稳定跑（生产仍用真实 lookup）
+  const resolver = async () => [{ address: '8.8.8.8', family: 4 }];
+  await sendSmtpNotification(config(), 'subject', 'body', () => ({ sendMail: async (m) => { from = m.from; }, close: () => undefined }), resolver);
   assert.deepEqual(from, { name: '嘉恒进销存', address: 'owner@qq.com' });
 });
 

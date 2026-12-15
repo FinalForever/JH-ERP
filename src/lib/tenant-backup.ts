@@ -9,6 +9,7 @@ import { deriveSubKey } from '@/lib/crypto-field';
 import { getPrismaForSchema, isValidTenantSchema, publicPrisma } from '@/lib/prisma';
 import { getFallbackUploadDir, getUploadDir, isSafeUploadFilename } from '@/lib/upload';
 import { invalidateSearchCache } from '@/lib/search-cache';
+import { invalidateOrderSearchCache } from '@/lib/order-search-cache';
 
 /**
  * v1.52：账套（租户 Schema）级全量备份与恢复，只有平台超级管理员可见可用。
@@ -604,6 +605,9 @@ export async function restoreTenantBackup(opts: {
       }
     }
     invalidateSearchCache(targetSchema);
+    // 备份恢复是整表覆盖：内存里的单据解密索引（备注/快递单号/规格/货号/条码/行备注）
+    // 已经与恢复后的数据完全不一致，必须整体丢弃，下一次查询重新全量加载。
+    invalidateOrderSearchCache(targetSchema);
     return { preRestoreBackupId: pre.id, rowCount, attachmentsRestored };
   });
 }

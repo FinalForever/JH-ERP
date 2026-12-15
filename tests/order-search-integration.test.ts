@@ -23,10 +23,12 @@ test('order decrypted index matches the legacy decrypt-scan path on a real datab
     matchPurchaseOrderIds,
     matchSalesOrderIds,
     getSalesOrderIndexStore,
+    OrderIndexStore,
     sortPurchaseOrderIdsInIndexOrder,
     sortSalesOrderIdsInIndexOrder,
     sumPurchaseOrderAmounts,
     sumSalesOrderAmounts,
+    toSalesOrderIndexEntry,
     orderSearchCacheStats,
   } = await import('../src/lib/order-search-cache');
 
@@ -172,7 +174,7 @@ test('order decrypted index matches the legacy decrypt-scan path on a real datab
           qty: 1,
           unitPrice: 5,
           amount: 5,
-          remark: null,
+          remark: index % 4 === 0 ? `${token} 采购行备注 ${index}` : null,
         });
       }
       await prisma.purchaseOrderItem.createMany({ data: items as never });
@@ -283,6 +285,47 @@ test('order decrypted index matches the legacy decrypt-scan path on a real datab
       }
     }
 
+    // 备注排序的 NULL / 空串语义：PostgreSQL 默认 ASC 是「空串最小、NULL 最后」，索引必须一致
+    const plaintextOrder = await prisma.$queryRaw<Array<{ v: string | null }>>`
+      SELECT v FROM (VALUES ('b'::text), (''::text), (NULL::text)) AS t(v) ORDER BY v ASC
+    `;
+    assert.deepEqual(plaintextOrder.map((row) => row.v), ['', 'b', null], '确认 PostgreSQL 默认 NULLS LAST');
+    const remarkEntry = (id: string, remark: string | null) => toSalesOrderIndexEntry({
+      id,
+      orderNo: `XSD-REMARK-${id}`,
+      orderDate: new Date('2026-12-15T00:00:00Z'),
+      createdAt: new Date('2026-12-15T00:00:00Z'),
+      status: 'COMPLETED',
+      orderType: 'SALE',
+      paymentStatus: 'UNPAID',
+      invoiceStatus: 'UNINVOICED',
+      printStatus: 'UNPRINTED',
+      receivableAmount: 0,
+      receivedAmount: 0,
+      unpaidAmount: 0,
+      trackingNo: null,
+      remark,
+      items: [],
+    });
+    const remarkEntries = [remarkEntry('r-b', 'b'), remarkEntry('r-empty', ''), remarkEntry('r-null', null)];
+    type RemarkEntry = ReturnType<typeof toSalesOrderIndexEntry>;
+    const remarkStore = new OrderIndexStore<RemarkEntry>({
+      loader: { fingerprint: async () => ({ maxUpdatedAt: 0, count: 0, itemCount: 0 }), loadAll: async () => [], loadSince: async () => [], loadByIds: async () => [] },
+    });
+    const remarkRowsById = (remarkStore as unknown as { rows: Map<string, RemarkEntry> }).rows;
+    for (const entry of remarkEntries) remarkRowsById.set(entry.id, entry);
+    const remarkIds = remarkEntries.map((entry) => entry.id);
+    assert.deepEqual(
+      sortSalesOrderIdsInIndexOrder(remarkStore, remarkIds, { field: 'remark', direction: 'asc' }),
+      ['r-empty', 'r-b', 'r-null'],
+      '索引的备注排序必须与 PostgreSQL「空串 < 文本 < NULL」一致',
+    );
+    assert.deepEqual(
+      sortSalesOrderIdsInIndexOrder(remarkStore, remarkIds, { field: 'remark', direction: 'desc' }),
+      ['r-null', 'r-b', 'r-empty'],
+      'DESC 时 NULL 在前',
+    );
+
     // ---------------------------------------------------------------------------------------
     // 5. 写后即时一致：新建 / 修改 / 作废 / 删除
     // ---------------------------------------------------------------------------------------
@@ -332,6 +375,43 @@ test('order decrypted index matches the legacy decrypt-scan path on a real datab
     assert.ok(purchaseMatched);
     const legacyPurchase = await legacyPurchaseIds({ remark: includes(`${token} 采购对账备注`) });
     assert.deepEqual([...purchaseMatched].sort(), legacyPurchase, '采购备注命中集合必须与旧路径一致');
+
+    // v2.1.79：采购明细条件（规格 / 货号 / 行备注 / 与商品名称组合）必须与旧路径逐项一致
+    const purchaseItemCases: Array<{ label: string; criteria: Record<string, unknown>; legacy: Record<string, unknown> }> = [
+      { label: '采购规格', criteria: { item: { spec: '规格-3' } }, legacy: { items: { some: { spec: includes('规格-3') } } } },
+      { label: '采购货号', criteria: { item: { skuCode: 'pku-123' } }, legacy: { items: { some: { skuCode: includes('pku-123') } } } },
+      {
+        label: '采购行备注',
+        criteria: { item: { remark: `${token} 采购行备注` } },
+        legacy: { items: { some: { remark: includes(`${token} 采购行备注`) } } },
+      },
+      {
+        label: '采购商品名称 + 规格（同一行）',
+        criteria: { item: { productIds: [products[3]], spec: '规格-3' } },
+        legacy: { items: { some: { productId: products[3], spec: includes('规格-3') } } },
+      },
+      {
+        label: '采购备注 + 规格（跨父子）',
+        criteria: { remark: `${token} 采购对账备注`, item: { spec: '规格-3' } },
+        legacy: { remark: includes(`${token} 采购对账备注`), items: { some: { spec: includes('规格-3') } } },
+      },
+      { label: '采购商品名称零命中', criteria: { item: { productIds: [], spec: '规格-3' } }, legacy: { items: { some: { spec: includes('规格-3'), productId: { in: [] } } } } },
+    ];
+    for (const testCase of purchaseItemCases) {
+      const indexed = await matchPurchaseOrderIds('public', testCase.criteria as never);
+      assert.ok(indexed, `${testCase.label}：索引必须可用`);
+      const expected = await legacyPurchaseIds(testCase.legacy);
+      assert.deepEqual([...indexed].sort(), expected, `${testCase.label}：命中集合必须与旧路径一致`);
+    }
+
+    // 明细行备注改写（明细表无 updated_at）后立即可搜：靠写后失效登记发现
+    const purchaseItemTarget = createdPurchaseIds[5];
+    await prisma.purchaseOrderItem.updateMany({ where: { orderId: purchaseItemTarget }, data: { remark: `${token} 改后采购行备注` } });
+    assert.deepEqual(
+      await matchPurchaseOrderIds('public', { item: { remark: `${token} 改后采购行备注` } } as never),
+      [purchaseItemTarget],
+      '采购明细改写后新行备注立即可搜',
+    );
     const purchaseSummary = await sumPurchaseOrderAmounts('public', purchaseMatched);
     const purchaseAggregate = await prisma.purchaseOrder.aggregate({
       where: { id: { in: purchaseMatched } },

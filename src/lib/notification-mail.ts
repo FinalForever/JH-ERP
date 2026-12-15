@@ -128,15 +128,21 @@ function assertSmtpReady(config: NotificationMailConfig): { host: string; sender
   return { host: config.notificationSmtpHost, sender, to: config.notificationEmailTo };
 }
 
-/** Sends plain-text notifications only; non-implicit-TLS SMTP must negotiate STARTTLS. */
+/**
+ * Sends plain-text notifications only; non-implicit-TLS SMTP must negotiate STARTTLS.
+ *
+ * `resolver` 只用于测试/离线环境注入可控 DNS：生产默认仍是真实 lookup，SSRF 防护（只允许公网地址、
+ * 解析结果整体校验后再钉住连接目标）完全不变，单元测试也不应该依赖外网 DNS 才能跑。
+ */
 export async function sendSmtpNotification(
   config: NotificationMailConfig,
   subject: string,
   text: string,
   transportFactory: SmtpTransportFactory = createSmtpTransport,
+  resolver?: SmtpDnsResolver,
 ): Promise<void> {
   const ready = assertSmtpReady(config);
-  const pinnedAddresses = await resolvePublicSmtpAddresses(ready.host);
+  const pinnedAddresses = await resolvePublicSmtpAddresses(ready.host, resolver);
   const recipients = ready.to.split(/[;,\n]+/).map((value) => value.trim()).filter(Boolean);
   if (recipients.length === 0) throw new Error('SMTP 收件人配置不完整');
 
