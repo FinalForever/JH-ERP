@@ -13,7 +13,7 @@ const TRGM_INDEXES = [
 ];
 
 /**
- * 单据解密检索索引的增量指纹索引（v2.1.78）
+ * 单据解密检索索引的增量指纹索引（v2.1.77）
  *
  * 索引每次查询前执行 `max(updated_at) + count(*)` 指纹 SQL；没有 updated_at 索引时
  * `max(updated_at)` 要全表扫描，十万单上就是每次搜索多出几毫秒到几十毫秒。

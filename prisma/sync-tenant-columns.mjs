@@ -74,7 +74,7 @@ async function main() {
         const result = await ensureOrderSearchIndexes(indexClient, schemaName, { trgmReady });
         created += result.created;
         for (const warning of result.warnings) console.warn(`[ERP][WARN] ${warning}`);
-        // v2.1.78：单据解密检索索引的 max(updated_at) 指纹需要 updated_at 索引（与 pg_trgm 无关）
+        // v2.1.77：单据解密检索索引的 max(updated_at) 指纹需要 updated_at 索引（与 pg_trgm 无关）
         const updatedAt = await ensureOrderUpdatedAtIndexes(indexClient, schemaName);
         for (const warning of updatedAt.warnings) console.warn(`[ERP][WARN] ${warning}`);
       }

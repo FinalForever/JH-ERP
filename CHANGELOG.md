@@ -3,6 +3,17 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.77（2026-12-15）
+- 服务端与 Windows 客户端升至 `2.1.77`；本版没有移动端功能变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App `2.1.38`。
+- 单据检索索引的 LRU 分区上限由 `2` 调大到 `16`（`ORDER_INDEX_MAX_SCHEMAS`）：约 8 个活跃账套可同时常驻销售与进货两套索引。此前只保留 2 个分区，第 3 个账套一被访问就把别的账套挤掉，多账套轮换使用时反复冷启动重建（此前的实测：10 万单冷启动约 11 秒）。单账套上限不变（150,000 单 / 400,000 明细），超出按 LRU 淘汰最久未用的分区并在下次查询时重建；被淘汰分区在途请求仍持有完整快照，不会拿到变少的结果。`tests/order-search-cache.test.ts` 的 LRU 用例改为直接导入该常量：依次访问「上限 + 3」个分区后断言常驻分区数恰为上限、驻留行数有界、最久未用的 3 个被淘汰、被淘汰账套再次访问会重新注册、在途快照不被中途清空。
+- 采购列表网页界面补齐明细筛选（此前只有「进货单号/供应商/商品」综合关键字与日期）：高级查询里新增 **商品名称、规格、货号、行备注** 四个输入，参数由新增的 `src/lib/purchase-list-filters.ts`（`buildPurchaseListParams`）统一构造后下发给 `GET /api/purchases?productName=&spec=&skuCode=&itemRemark=`，与销售列表同构；仍为提交式查询（点放大镜或面板里的「查询」才请求，输入不触发请求），「清空」把日期、关键字与四个明细条件一起归零并立即重新加载。采购列表没有列表级导出（只有单据 PDF / 分享），不涉及导出条件。
+- **行备注按 `sensitive.customerAddress` 门控**：无权限时界面不渲染行备注输入框，`buildPurchaseListParams` 也不下发 `itemRemark`（权限被撤销后残留的输入状态同样不会发出去），服务端 `canViewRemark` 判定不变——三处一致，不会出现「输入了却没过滤」的死筛选。判定与 `hasPermission` 完全一致：ADMIN 全权、STAFF 看显式权限、平台超管不是账套用户。
+- **不加条码筛选**：`PurchaseOrderItem` 没有条码列，加上只会得到永远零命中的假结果；路由与界面都刻意不提供 `barcode`（真库复核：带 `barcode=6901` 的结果与不带条件完全相同）。
+- 版本号统一到 `2.1.77`：`package.json`、`package-lock.json`、`desktop/package.json`、`desktop/package-lock.json`、`INSTALL.md`、`AI-AGENT-HANDOFF.md`、`mobile/README-移动端.md`（只写服务端版本，App 仍 `2.1.53`）与版本一致性单测。代码内此前标注为 v2.1.78 / v2.1.79 的补丁标记统一归并为本版 `v2.1.77`（这些功能此前未发版，随本版发布）。
+- 验收（本机，PGlite / PostgreSQL 19 WASM 真实库 + Next.js 生产 standalone）：`npm run typecheck` 0 错误；`npm run lint` 0 错误 + 2 条既有警告（`SettingsView` 的 `window.location.assign`）；`npm run test:unit` 通过——TypeScript 834 项＝829 通过 + 5 跳过，Node 179 项＝178 通过 + 1 跳过（本机缺 `/usr/bin/unzip`），0 失败；`npm run build` 生产构建通过。全新 PGlite 库（`db push` 后）跑 `tests/order-search-integration.test.ts` 与 `tests/encrypted-search-integration.test.ts` 2/2 通过，单据/明细清理后残留 0，随后删除该临时库。
+- 实测（同一套 PGlite + 生产构建；库内 100,001 张进货单 / 100,004 行明细 + 本轮 3 张验收单，接口耗时含 HTTP 与响应序列化）：界面生成的查询串（`productName`+`spec`+`itemRemark`，首查含索引冷启动）6.86s → 命中 1 单、应付 ¥20；`productName=验收煎锅A` 0.47s → 2 单；`spec=32cm` 0.071s → 1 单；`skuCode=SUP-28` 0.058s → 1 单；`itemRemark=批次二` 0.057s → 1 单；`itemRemark=批次`（前缀）0.054s → 3 单；无筛选基线 0.086s → 100,004 单。权限复核：管理员带 `itemRemark` 命中 1 单；「仓管」角色（有 `purchases.view`、无 `sensitive.customerAddress`）带 `itemRemark` 返回 100,004 单（条件被服务端丢弃，与界面隐藏一致），同一账号 `spec=32cm` 正常过滤到 1 单，响应行内不含备注字段。验证用的验收单据、商品、供应商、员工与临时库均已删除（进货单 / 明细 / 商品回到 100,001 / 100,004 / 14,004，`v2177*` 用户 0）。
+- 数据库角色 schema 仍为 `8`，无新增必需环境变量。
+
 ## v2.1.76（2026-12-14）
 - 服务端与 Windows 客户端升至 `2.1.76`；本版没有移动端功能变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App `2.1.38`。
 - 修复设置页修改主账号标识、登录邮箱或店名后全局账套注册表（`public.tenants`）与账套设置不一致：改为先在公共库事务中获取与开通账套同一把 advisory 锁并排除本账套查重，再写注册表，最后写账套设置；标识/邮箱冲突返回 409 且账套内不落任何修改，格式非法返回 400，账套事务失败时按写入前的值补偿回滚注册表，移除原先静默吞错的更新。

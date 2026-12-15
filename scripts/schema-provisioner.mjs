@@ -171,7 +171,7 @@ async function provision(schemaName) {
       const trgmReady = await ensureTrgmExtension(c);
       const result = await ensureOrderSearchIndexes(c, schemaName, { trgmReady });
       for (const warning of result.warnings) console.warn('[ERP][PROVISIONER][WARN]', warning);
-      // v2.1.78：解密检索索引的 max(updated_at) 指纹需要 updated_at 索引
+      // v2.1.77：解密检索索引的 max(updated_at) 指纹需要 updated_at 索引
       const updatedAt = await ensureOrderUpdatedAtIndexes(c, schemaName);
       for (const warning of updatedAt.warnings) console.warn('[ERP][PROVISIONER][WARN]', warning);
     }).catch((err) => console.warn('[ERP][PROVISIONER][WARN] 单据号模糊搜索索引未建立（不影响开通）：', err?.message || err));

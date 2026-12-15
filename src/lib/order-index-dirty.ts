@@ -1,5 +1,5 @@
 /**
- * 单据解密检索索引的「写后失效」登记表（v2.1.78）
+ * 单据解密检索索引的「写后失效」登记表（v2.1.77）
  *
  * 背景：销售单/采购单的内存解密索引在父表之外还索引明细行，而 `SalesOrderItem` /
  * `PurchaseOrderItem` 没有 `updated_at`，只靠 `max(updated_at) + count(*)` 指纹

@@ -1,7 +1,7 @@
 import type { Prisma } from '@/generated/prisma/client';
 
 /**
- * 销售单密文筛选条件的「旧路径」回填（v2.1.79）
+ * 销售单密文筛选条件的「旧路径」回填（v2.1.77）
  *
  * 备注、行备注、快递单号、规格、货号、条码都是 AES-256-GCM 密文列（`enc:v1:` 前缀），SQL 无法
  * 直接 LIKE。正常情况下这些条件由进程内已解密索引（order-search-cache.ts）解析成精确的单据 ID

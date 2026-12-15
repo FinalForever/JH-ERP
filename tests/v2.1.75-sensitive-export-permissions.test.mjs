@@ -24,7 +24,7 @@ test('v2.1.75：财务收付款、资金流水、未结单据和采购备注搜�
 
 test('v2.1.75：销售订单备注与行备注筛选/导出均要求敏感权限', () => {
   const sales = read('src/app/api/sales/route.ts');
-  // v2.1.79：备注 / 行备注的密文条件集中到唯一的回填函数，是否生效仍由 canViewRemark 兜底
+  // v2.1.77：备注 / 行备注的密文条件集中到唯一的回填函数，是否生效仍由 canViewRemark 兜底
   assert.match(sales, /buildSalesEncryptedWhereFallback\(\{[\s\S]{0,200}?canViewRemark/);
   const fallbackSource = read('src/lib/sales-encrypted-where.ts');
   assert.match(fallbackSource, /if \(remark && input\.canViewRemark\) order\.remark/);

@@ -376,7 +376,7 @@ test('order decrypted index matches the legacy decrypt-scan path on a real datab
     const legacyPurchase = await legacyPurchaseIds({ remark: includes(`${token} 采购对账备注`) });
     assert.deepEqual([...purchaseMatched].sort(), legacyPurchase, '采购备注命中集合必须与旧路径一致');
 
-    // v2.1.79：采购明细条件（规格 / 货号 / 行备注 / 与商品名称组合）必须与旧路径逐项一致
+    // v2.1.77：采购明细条件（规格 / 货号 / 行备注 / 与商品名称组合）必须与旧路径逐项一致
     const purchaseItemCases: Array<{ label: string; criteria: Record<string, unknown>; legacy: Record<string, unknown> }> = [
       { label: '采购规格', criteria: { item: { spec: '规格-3' } }, legacy: { items: { some: { spec: includes('规格-3') } } } },
       { label: '采购货号', criteria: { item: { skuCode: 'pku-123' } }, legacy: { items: { some: { skuCode: includes('pku-123') } } } },
