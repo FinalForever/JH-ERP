@@ -257,7 +257,7 @@ test('店铺信息不再有印章（与电脑版一致），只提交名称/电�
   assert.doesNotMatch(settings, /label[^\n]*印章/);
 });
 
-test('商品详情库存流水：本机开关，默认关闭，关闭时不请求流水', () => {
+test('商品详情库存流水：本机开关默认关闭；关闭或无 inventory.view 权限时不请求流水', () => {
   const mem = new Map();
   const store = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => mem.set(k, v) };
   assert.equal(readBoolPref('showProductStockLog', store), false);
@@ -269,8 +269,12 @@ test('商品详情库存流水：本机开关，默认关闭，关闭时不请�
   assert.equal(readBoolPref('showProductStockLog', null), false);
   const detail = read('../app/src/pages/Products.tsx');
   assert.match(detail, /readBoolPref\('showProductStockLog'\)/);
-  assert.match(detail, /if \(showStockLog\) \{\s*api\.get/);
-  assert.match(detail, /\{showStockLog \? \(/);
+  // v2.1.91：本机偏好不能替代权限，流水请求与渲染需同时满足本机开关与 inventory.view
+  assert.match(detail, /const canViewInventory = can\('inventory\.view'\)/);
+  assert.match(detail, /const showStockLogSection = showStockLog && canViewInventory/);
+  assert.match(detail, /if \(showStockLog && canViewInventory\) \{\s*api\.get/);
+  assert.doesNotMatch(detail, /if \(showStockLog\) \{\s*api\.get/);
+  assert.match(detail, /\{showStockLogSection \? \(/);
   const settings = read('../app/src/pages/Mine.tsx');
   assert.match(settings, /商品详情显示库存流水/);
   assert.match(settings, /writeBoolPref\('showProductStockLog', value\)/);

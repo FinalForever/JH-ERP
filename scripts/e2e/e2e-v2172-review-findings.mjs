@@ -184,22 +184,31 @@ async function main() {
   check('创建测试角色前通过管理员密码二次验证', reauth.status === 200 && reauth.body?.elevated === true, details(reauth));
   if (reauth.status !== 200 || reauth.body?.elevated !== true) throw new Error('管理员二次验证失败');
 
-  const payOnly = await createRoleAndStaff(admin, 'payonly', { 'finance.pay': true });
-  const collectOnly = await createRoleAndStaff(admin, 'collectonly', { 'finance.collect': true });
+  // v2.1.91 起 GET /api/finance/unpaid-orders 除 kind 对应的 finance.pay / finance.collect 外
+  // 还要求 sensitive.unpaidAmount（待核销单据就是「应收 − 已收」，无该权限不得借此反推欠款）。
+  // 因此按权限拆成两组角色：带未结金额权限的验证按 kind 的放行与互斥，
+  // 仅有 finance.pay 的最小角色单独验证「无 sensitive.unpaidAmount 必须 403」。
+  const payOnly = await createRoleAndStaff(admin, 'payonly', { 'finance.pay': true, 'sensitive.unpaidAmount': true });
+  const collectOnly = await createRoleAndStaff(admin, 'collectonly', { 'finance.collect': true, 'sensitive.unpaidAmount': true });
+  const payNoUnpaid = await createRoleAndStaff(admin, 'paynounpaid', { 'finance.pay': true });
 
   const paymentAllowed = await payOnly.call('GET', `/api/finance/unpaid-orders?kind=PAYMENT&partyId=${encodeURIComponent(supplierId)}`);
   const paymentDenied = await payOnly.call('GET', `/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(debtorId)}`);
-  check('仅有 finance.pay 的员工可查付款未结单据', paymentAllowed.status === 200 && (paymentAllowed.body?.items || []).length > 0, details(paymentAllowed));
-  check('仅有 finance.pay 的员工不能查收款未结单据', paymentDenied.status === 403, details(paymentDenied));
+  check('具备 finance.pay 与 sensitive.unpaidAmount 的员工可查付款未结单据', paymentAllowed.status === 200 && (paymentAllowed.body?.items || []).length > 0, details(paymentAllowed));
+  check('仅有 finance.pay 而无 finance.collect 的员工不能查收款未结单据', paymentDenied.status === 403, details(paymentDenied));
   const receiptAllowed = await collectOnly.call('GET', `/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(debtorId)}`);
   const receiptDenied = await collectOnly.call('GET', `/api/finance/unpaid-orders?kind=PAYMENT&partyId=${encodeURIComponent(supplierId)}`);
-  check('仅有 finance.collect 的员工可查收款未结单据', receiptAllowed.status === 200 && (receiptAllowed.body?.items || []).length > 0, details(receiptAllowed));
-  check('仅有 finance.collect 的员工不能查付款未结单据', receiptDenied.status === 403, details(receiptDenied));
+  check('具备 finance.collect 与 sensitive.unpaidAmount 的员工可查收款未结单据', receiptAllowed.status === 200 && (receiptAllowed.body?.items || []).length > 0, details(receiptAllowed));
+  check('仅有 finance.collect 而无 finance.pay 的员工不能查付款未结单据', receiptDenied.status === 403, details(receiptDenied));
+  const paymentDeniedByUnpaidPermission = await payNoUnpaid.call('GET', `/api/finance/unpaid-orders?kind=PAYMENT&partyId=${encodeURIComponent(supplierId)}`);
+  check('仅有 finance.pay 而无 sensitive.unpaidAmount 的员工查付款未结单据返回 403', paymentDeniedByUnpaidPermission.status === 403, details(paymentDeniedByUnpaidPermission));
 
   const logoutPay = await payOnly.call('POST', '/api/auth/logout');
   const logoutCollect = await collectOnly.call('POST', '/api/auth/logout');
+  const logoutPayNoUnpaid = await payNoUnpaid.call('POST', '/api/auth/logout');
   check('财务权限断言完成后注销 pay-only 测试员工', logoutPay.status === 200 && logoutPay.body?.ok === true, details(logoutPay));
   check('财务权限断言完成后注销 collect-only 测试员工', logoutCollect.status === 200 && logoutCollect.body?.ok === true, details(logoutCollect));
+  check('财务权限断言完成后注销无未结金额权限的测试员工', logoutPayNoUnpaid.status === 200 && logoutPayNoUnpaid.body?.ok === true, details(logoutPayNoUnpaid));
   const reauthAgain = await admin.call('POST', '/api/auth/reauth', { password: TENANT_ADMIN_PASSWORD });
   check('继续创建测试角色前刷新管理员密码二次验证', reauthAgain.status === 200 && reauthAgain.body?.elevated === true, details(reauthAgain));
   if (reauthAgain.status !== 200 || reauthAgain.body?.elevated !== true) throw new Error('管理员二次验证刷新失败');

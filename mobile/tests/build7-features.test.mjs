@@ -241,14 +241,23 @@ test('图片上传：multipart 不手动设置 Content-Type；压缩尺寸与文
 
 // ---------------------------------------------------------------- 店铺信息
 
-test('店铺信息：只提交有变化的字段；入口仅管理员可见；403 显示权限不足', () => {
+test('店铺信息：只提交有变化的字段；入口按 settings.edit 门控（不再限管理员）；403 显示权限不足', () => {
   const initial = { shopName: '嘉恒', shopPhone: '1', shopAddress: '', shopLogoUrl: null };
   assert.deepEqual(shopSettingsPatch(initial, { ...initial }), {});
   assert.deepEqual(shopSettingsPatch(initial, { ...initial, shopName: ' 嘉恒二店 ', shopLogoUrl: '/api/uploads/l.png' }), { shopName: '嘉恒二店', shopLogoUrl: '/api/uploads/l.png' });
   const server = read('../../src/app/api/settings/route.ts');
   const validation = read('../../src/lib/settings-validation.ts');
   for (const key of ['shopName', 'shopAddress', 'shopPhone', 'shopLogoUrl']) assert.match(validation, new RegExp(`\\b${key}:\\s*z\\.`));
-  assert.match(server, /export async function PATCH[\s\S]*requireAdmin\(\)/);
+  // v2.1.91 起 PATCH /api/settings 不再整条路由 requireAdmin()：店铺信息等字段按 settings.edit 校验，
+  // 主账号身份与安全类字段仍仅管理员，见 src/lib/settings-patch-permissions.ts。
+  assert.match(server, /export async function PATCH[\s\S]*requireAuth\(\)/);
+  assert.doesNotMatch(server, /export async function PATCH[\s\S]*requireAdmin\(\)/);
+  assert.match(server, /settingsPatchPermissionGap\(Object\.keys\(data\)/);
+  assert.match(server, /hasPermission\(auth\.user, 'settings\.edit'\)/);
+  assert.match(server, /settingsPatchPermissionMessage\(permissionGap\)[\s\S]{0,80}status: 403/);
+  const patchPermissions = read('../../src/lib/settings-patch-permissions.ts');
+  assert.match(patchPermissions, /required: 'settings\.edit'/);
+  assert.match(patchPermissions, /ADMIN_ONLY_SETTINGS_FIELDS/);
   assert.match(server, /validateSettingsPatch\(body\)/);
   assert.ok(ROUTE_PATTERNS.includes('/settings/shop'));
   assert.equal(resolveRoute('#/settings/shop').pattern, '/settings/shop');
@@ -257,5 +266,6 @@ test('店铺信息：只提交有变化的字段；入口仅管理员可见；40
   assert.match(page, /status === 403/);
   assert.match(page, /权限不足/);
   const mine = read('../app/src/pages/Mine.tsx');
+  assert.match(mine, /const canEditShop = can\('settings\.edit'\)/);
   assert.match(mine, /canEditShop \|\| canViewAuditLogs \? \([\s\S]*navigate\('\/settings\/shop'\)/);
 });

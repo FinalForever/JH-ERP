@@ -245,7 +245,9 @@ async function main() {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(adminWorkbookResponse.bytes);
     const remarkCell = workbook.worksheets[0]?.getCell(2, 2);
-    xlsxRemarkIsText = remarkCell?.value === formulaRemark && typeof remarkCell.value === 'string';
+    // v2.1.91 公式注入防护：以 `=` 开头的文本统一加单引号前缀（src/lib/spreadsheet-text.ts），
+    // 导出单元格为 `'=HYPERLINK...` 纯文本，不再是原值 `=HYPERLINK...`。
+    xlsxRemarkIsText = remarkCell?.value === `'${formulaRemark}` && typeof remarkCell.value === 'string';
   }
   check('ExcelJS 销售导出将公式前缀备注保存为字符串单元格', adminWorkbookResponse.status === 200 && xlsxRemarkIsText, `HTTP ${adminWorkbookResponse.status} contentType=${adminWorkbookResponse.contentType}`);
 
@@ -261,6 +263,9 @@ async function main() {
     'sales.view': true, 'sales.export': true, 'products.export': true,
     'finance.view': true, 'finance.export': true, 'finance.collect': true,
     'finance.pay': true, 'purchases.view': true, 'sensitive.customerAddress': true,
+    // v2.1.91 起 /api/finance/unpaid-orders 还需 sensitive.unpaidAmount，否则 403；
+    // 本角色只为验证「有备注权限」这一个变量，补上该权限才能走到备注筛选分支。
+    'sensitive.unpaidAmount': true,
   });
   const restrictedCsv = await salesExporter.loggedIn.call('GET', `/api/sales?export=csv&customerId=${encodeURIComponent(customerId)}`);
   check('無 customerAddress 權限員工的 CSV 不含銷售單備註', restrictedCsv.status === 200 && !String(restrictedCsv.body || '').includes('HYPERLINK'), info(restrictedCsv));
