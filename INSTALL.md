@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.1.95
+# 嘉恒进销存（JH-ERP）部署指南 v2.1.96
 
-本指南只针对 **v2.1.95 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.1.96 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.1.95；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.1.96；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -315,7 +315,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.1.95**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录 **不再被挂载**，升级前必须先按下一条把里面搬进命名卷）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；若从 v2.1.72 或更早版本直接升级，provisioner 会应用此前版本的备份策略列迁移并同步 schema，backup 容器会校验策略、兼容旧监控状态并保存 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 容器运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。v2.1.95 不改变数据库角色 schema 版本（仍为 `8`）或 `.env` 必填项，不涉及表结构与索引变更；从 v2.1.94 升级无需额外配置或迁移。本版是 31 项全仓审查清单剩余 **15 项**的收口（Web / 移动端 11 项中危 + 4 项低危，逐条说明见 CHANGELOG v2.1.95）：Web 侧备份恢复、客户收款核销、新增资金账户、内部转账、其他收支、销售单导入与单笔/批量开票作废、收付款单作废、进货单作废、盘点提交、打印模板保存、商品保存、员工与角色写操作全部补上同步 `useRef` 防重入锁（锁在确认框之前拿、`finally` 释放，双击或回车连发不会重复提交）；10 处列表与弹窗的异步查询统一改 `AbortController` + 递增序号，只让最新一次请求写回数据与加载态；超管查看主账号用户列表同样加了序号与中断；邀请码「指定截止时间」改为按东八区显式拼偏移量解析并校验非法值（网页在海外时区或服务器为 UTC 时，旧的 `new Date(datetime-local)` 会把截止时间差出八小时）；设置页二次密码验证补网络异常提示；移动端启动会话探测在 401/403 时清空账套设置、模块缓存与原生令牌，确认框与盘点提交补同步防重入，收付款单/日常收支保存后按 `finance.view` 决定跳列表还是回首页，供应商编辑页加 `alive` 取消标志并在 id 变更时重置加载态，客户详情加序号守卫，单据分享预览按「内容代次」丢弃旧单据的在途结果，商品分类弹窗先判 `products.view` 再请求。
+**从旧版本升级到 v2.1.96**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录 **不再被挂载**，升级前必须先按下一条把里面搬进命名卷）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；若从 v2.1.72 或更早版本直接升级，provisioner 会应用此前版本的备份策略列迁移并同步 schema，backup 容器会校验策略、兼容旧监控状态并保存 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 容器运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。v2.1.96 不改变数据库角色 schema 版本（仍为 `8`）或 `.env` 必填项，不涉及表结构与索引变更；从 v2.1.95 升级无需额外配置或迁移。本版收口新一批全仓 21 项审查清单（1 项高危 + 14 项中危 + 6 项低危，逐条说明见 CHANGELOG v2.1.96）：高危是 `parseCidrList` 的前缀解析——尾随 `/`（`Number("") === 0`）、`0x0`、`1e1` 会被静默当成 `/0`，把「只放行这一台」放大成「放行整个网络」；后端补了销售开单持锁后复查商品停用/规格停用、商品档案与 Excel 导入的 `Decimal(12,2)`/`Decimal(12,4)` 汇总库存与调账差值上限（超限回 400 而不是 PostgreSQL 22003 → 500）、账套备份删除改用 `deleteMany` + `count`（并发删除不再抛 P2025 变 500）且轮换失败不拖垮整轮；Web 与移动端共 20 处写操作补同步 `useRef` 闩（确认型操作的锁在 `appConfirm` **之前**拿），收付款单据详情/编辑、待核销弹窗与往来单位列表补序号 + `AbortController`，客户编辑页补加载序号；双端原生 `unescapeCssEscapes` 处理「反斜杠 + 非十六进制」并在 CSS 清洗前剥离注释（`ur\l(`、`u/**/rl(` 不再绕过 `url()` 规则），打印内联图片白名单从 `data:image/` 收窄到位图（剔除 `data:image/svg+xml`），Android `shareFile`/`printPdf` 的 base64 解码移入 io 队列（不再卡住界面）。
 
 **数据库改为命名卷（不再挂载 `./data/pg18` 目录）**：v2.1.79 起 `db` 服务挂载命名卷 `pg18_data`，宿主机上的 `./data/pg18` 不再被读取。直接拿新 `docker-compose.yaml` 重新部署会得到一个 **空库**（旧数据仍在磁盘上，没有丢失，但应用看不到）。已有部署要先停 db、建卷、把旧目录内容原样搬进卷，再重新部署：
 

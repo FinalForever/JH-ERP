@@ -71,5 +71,6 @@ test('安全中心 PATCH 改密：正确 TOTP 才清除失败计数；未启用 
   assert.match(patch.slice(totpCheck, clear), /verifyTotpCode\(totpCode, sa\.totpSecret\)/);
   assert.match(patch.slice(totpCheck, clear), /recordSensitiveCredentialFailure\(ip, credentialSubject\)/);
   assert.match(ui, /\.\.\.\(totpEnabled \? \{ totpCode \} : \{\}\)/);
-  assert.match(ui, /setTotpCode\(''\);\s*setSavingSelf\(false\)/);
+  // v2.1.96：finally 里先复位同步闩再收尾（superAdminBusyRef 见 v2.1.96-backend-web-locks.test.ts #19）
+  assert.match(ui, /setTotpCode\(''\);\s*superAdminBusyRef\.current = false;\s*setSavingSelf\(false\)/);
 });

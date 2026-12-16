@@ -57,6 +57,8 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   // v2.1.91：确认弹窗（appConfirm）期间的防重入状态，与 saving 分开——saving 要等确认后才置位
   const [confirming, setConfirming] = useState(false);
   const confirmingRef = useRef(false);
+  // v2.1.96：作废的同步闩（见 voidReturn）
+  const voidingRef = useRef(false);
   const [voidingId, setVoidingId] = useState<string | null>(null);
 
   // v2.1.93：列表加载加中止/序号守卫。快速翻页、作法后刷新与切页同时发生时，先发出的旧请求可能
@@ -176,7 +178,10 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
     } finally { confirmingRef.current = false; setConfirming(false); }
   }
   async function voidReturn(record: PurchaseReturn) {
-    if (voidingId) return;
+    // v2.1.96：`voidingId` 是 state，setState 要等下一次渲染——双击「作废」或确认框开着时再点一次，
+    // 同一个 tick 里两次都能过 `if (voidingId) return`，作废请求会发两轮（库存与欠款回滚两遍）。
+    if (voidingRef.current) return;
+    voidingRef.current = true;
     setVoidingId(record.id);
     try {
       if (!(await appConfirm(`确定作废退货单 ${record.returnNo}？此操作将回滚该单对应的退货库存、欠款抵扣及退款资金影响。`, { danger: true }))) return;
@@ -184,7 +189,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
       if (!res.ok) { await appAlert(data.error || '作废采购退货失败'); return; }
       await loadList();
     } catch { await appAlert('作废采购退货失败，请检查服务器连接'); }
-    finally { setVoidingId(null); }
+    finally { voidingRef.current = false; setVoidingId(null); }
   }
   const inputClass = 'h-9 rounded-sm border border-slate-300 bg-white px-2.5 text-sm focus:border-brand-500 focus:outline-hidden';
 

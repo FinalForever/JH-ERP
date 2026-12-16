@@ -94,7 +94,8 @@ test('v2.1.93 #11 Android printHtml：长度上限 + 标签净化 + 禁网 + 只
   assert.match(body, /public WebResourceResponse shouldInterceptRequest\(WebView view, String url\)/, '覆写旧签名');
   assert.match(body, /allowInlinePrintResource\(request == null \? null : request\.getUrl\(\)\) \? null : blockedPrintResource\(\)/, '只放行白名单内的子资源');
   assert.match(java, /static String sanitizePrintHtml\(String html\) \{[\s\S]*?<script[\s\S]*?<iframe[\s\S]*?<meta[\s\S]*?<link[\s\S]*?on\[a-z\][\s\S]*?javascript\|vbscript[\s\S]*?data:image\//, '净化覆盖 script/iframe/meta/link/on* 事件/伪协议/外链');
-  assert.match(java, /static boolean allowInlinePrintResource\(Uri uri\) \{[\s\S]*?"data"\.equalsIgnoreCase\(scheme\)\) return value\.startsWith\("data:image\/"\);/, '只承认 data:image/');
+  // v2.1.96：data: 由裸前缀 `data:image/` 收窄到位图白名单（见 v2.1.96-mobile-native-locks.test.mjs #16）
+  assert.match(java, /static boolean allowInlinePrintResource\(Uri uri\) \{[\s\S]*?"data"\.equalsIgnoreCase\(scheme\)\) return isInlineBitmapDataUrl\(value\);/, '只承认位图 data URL');
   assert.match(java, /static WebResourceResponse blockedPrintResource\(\) \{[\s\S]*?new WebResourceResponse\("text\/plain", "utf-8", new ByteArrayInputStream\(new byte\[0\]\)\)/, '其余请求返回空响应');
   assert.doesNotMatch(body, /loadDataWithBaseURL\([^)]*ServerStore/, '打印页不再带服务器 baseUrl');
 });
@@ -104,12 +105,12 @@ test('v2.1.93 #12 Android：8 个敏感原生方法都校验来源页面（requi
   const methods = ['openServerSettings', 'shareFile', 'beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml'];
   for (const name of methods) {
     const body = javaMethod(java, name);
-    assert.match(body, /requireBundledPage\(call, \(\) -> [\w]+(Internal)?\(call\)\)|requireBundledPage\(call, \(\) -> \{/, `${name} 必须校验来源`);
+    assert.match(body, /requireBundledPage\(call, \(\) -> [\w]+(Internal)?\(call\)\)|requireBundledPage\(call, \(\) -> \{|requireBundledPage\(call, \(\) -> io\.execute\(/, `${name} 必须校验来源`);
   }
   // openServerSettings / shareFile 直接在守卫里完成，其余方法公开入口只做校验、委托给 Internal 实现
-  for (const name of ['openServerSettings', 'shareFile']) {
-    assert.match(javaMethod(java, name), /requireBundledPage\(call, \(\) -> \{/, `${name} 在守卫闭包内执行`);
-  }
+  // v2.1.96：shareFile 把 base64 解码也搬进了守卫闭包里的 io 队列
+  assert.match(javaMethod(java, 'openServerSettings'), /requireBundledPage\(call, \(\) -> \{/, 'openServerSettings 在守卫闭包内执行');
+  assert.match(javaMethod(java, 'shareFile'), /requireBundledPage\(call, \(\) -> io\.execute\(\(\) -> \{/, 'shareFile 在守卫闭包内的 io 队列里执行');
   for (const name of ['beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml']) {
     const body = javaMethod(java, name);
     assert.match(body, new RegExp(`requireBundledPage\\(call, \\(\\) -> ${name}Internal\\(call\\)\\);`), `${name} 委托给 ${name}Internal`);
@@ -147,8 +148,8 @@ test('v2.1.93 #13 Swift printHtml：长度上限、危险标签/外链净化与�
   assert.match(body, /config\.defaultWebpagePreferences\.allowsContentJavaScript = false/, '关掉 JavaScript');
   assert.match(body, /webView\.navigationDelegate = navGuard/, '挂导航代理');
   assert.match(body, /controller\.printFormatter = webView\.viewPrintFormatter\(\)/, '净化后的页面交给打印');
-  // v2.1.94：data: 收紧为 data:image/（见 v2.1.94-b2-mobile-native.test.mjs #11）
-  assert.match(swift, /final class PrintNavigationGuard: NSObject, WKNavigationDelegate \{[\s\S]*?case \.some\("about"\): return true[\s\S]*?case \.some\("data"\): return url\.absoluteString\.lowercased\(\)\.hasPrefix\("data:image\/"\)[\s\S]*?decisionHandler\(isAllowed[\s\S]*?: \.cancel\)/, '导航只放行 about: 与 data:image/');
+  // v2.1.94：data: 收紧为 data:image/；v2.1.96 再收窄到位图白名单（剔除 data:image/svg+xml）
+  assert.match(swift, /final class PrintNavigationGuard: NSObject, WKNavigationDelegate \{[\s\S]*?case \.some\("about"\): return true[\s\S]*?case \.some\("data"\): return JHNativePlugin\.isInlineBitmapDataUrl\(url\.absoluteString\)[\s\S]*?decisionHandler\(isAllowed[\s\S]*?: \.cancel\)/, '导航只放行 about: 与位图 data URL');
   assert.match(swift, /compileContentRuleList\(forIdentifier: "jh-print-offline"/, '编译离线内容规则表');
   assert.match(swift, /url-filter/, '规则表带 url-filter');
   assert.match(swift, /\[a-zA-Z\]\[a-zA-Z0-9\+\.[-]\]\*:\/\//, '规则表按 scheme 匹配所有 http(s) 资源');

@@ -88,6 +88,17 @@ public class JHNativePlugin extends Plugin {
     private static final int MAX_FILE_BYTES = 64 * 1024 * 1024;
     /** v2.1.93：printHtml 的 HTML 上限（打印只排版文字与内联图片，超过这个量级一定不是正常单据） */
     private static final int MAX_PRINT_HTML_CHARS = 1_000_000;
+    /**
+     * v2.1.96：打印内联图片只认**位图** data URL。
+     * `data:image/svg+xml` 是带脚本的文档（SVG 里可以写 <script> 与 on* 事件），
+     * 旧写法按 `data:image/` 前缀整类放行，等于把一段可执行内容递给了离屏 WebView。
+     * 正则里的白名单与这个前缀表必须同时改（两处都在这一个文件里）。
+     */
+    private static final String[] INLINE_BITMAP_DATA_URL_PREFIXES = {
+        "data:image/png;", "data:image/png,", "data:image/jpeg;", "data:image/jpeg,",
+        "data:image/jpg;", "data:image/jpg,", "data:image/gif;", "data:image/gif,",
+        "data:image/webp;", "data:image/webp,", "data:image/bmp;", "data:image/bmp,",
+    };
     private static final long MAX_ZIP_TRANSFER_BYTES = 1024L * 1024L * 1024L;
     private static final int MAX_ZIP_CHUNK_BYTES = 1024 * 1024;
     /** v2.1.93：同时进行的 ZIP 分享会话上限（每个最多 1 GiB 临时文件） */
@@ -768,33 +779,31 @@ public class JHNativePlugin extends Plugin {
     @PluginMethod
     public void shareFile(PluginCall call) {
         // v2.1.93：分享任意文件到系统分享面板只供 App 内置界面使用（服务器页面不得借此把内容递给任意 App）
-        requireBundledPage(call, () -> {
+        requireBundledPage(call, () -> io.execute(() -> {
+            // v2.1.96：base64 解码（上限 64 MiB）是 CPU 活，旧代码在调用线程上做——分享一张大图
+            // 就足以把整个界面卡住。现在与写盘同一条 io 单线程队列，解码完再回主线程调起分享。
+            // v2.1.94：写盘与 cleanupOldShares() 也必须在 io 队列里（cleanupOldShares 会淘汰空闲 ZIP 会话
+            // 并删临时目录，与分块写入并发时会删掉另一个正在写的 ZIP）。
             byte[] data = decodeFile(call);
             if (data == null) return;
             String mimeType = call.getString("mimeType", "application/octet-stream");
             String filename = safeFilename(call.getString("filename", "单据"), extensionFor(mimeType));
             String title = call.getString("title", filename);
-            // v2.1.94：旧代码在调用线程（WebView 桥线程）上同步调 cleanupOldShares() 并按 base64
-            // 上限 64 MiB 写盘：一次分享足以卡住整个页面，而且 cleanupOldShares 会把 zipShareTransfers
-            // 里空闲超时的会话删掉、同时删除它们的临时目录——与 io 线程上的分块写入/完成校验并发跑，
-            // 可能把另一个正在写的 ZIP 删掉。现在与其它文件操作一样入 io 单线程队列（与 ZIP 会话同一线程）。
-            io.execute(() -> {
-                File directory = new File(new File(getContext().getCacheDir(), "jh-share"), UUID.randomUUID().toString());
-                File file = new File(directory, filename);
-                try {
-                    cleanupOldShares();
-                    if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
-                    try (OutputStream out = new FileOutputStream(file)) {
-                        out.write(data);
-                    }
-                } catch (Exception e) {
-                    deleteShareDirectory(directory);
-                    resolveError(call, "写入临时文件失败：" + e.getMessage());
-                    return;
+            File directory = new File(new File(getContext().getCacheDir(), "jh-share"), UUID.randomUUID().toString());
+            File file = new File(directory, filename);
+            try {
+                cleanupOldShares();
+                if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
+                try (OutputStream out = new FileOutputStream(file)) {
+                    out.write(data);
                 }
-                presentSharedFile(call, file, directory, mimeType, title);
-            });
-        });
+            } catch (Exception e) {
+                deleteShareDirectory(directory);
+                resolveError(call, "写入临时文件失败：" + e.getMessage());
+                return;
+            }
+            presentSharedFile(call, file, directory, mimeType, title);
+        }));
     }
 
     @PluginMethod
@@ -1045,14 +1054,18 @@ public class JHNativePlugin extends Plugin {
     }
 
     private void printPdfInternal(PluginCall call) {
-        byte[] data = decodeFile(call);
-        if (data == null) return;
-        if (data.length < 5 || !new String(data, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
-            resolveError(call, "PDF 数据无效，无法打印");
-            return;
-        }
-        String jobName = call.getString("jobName", "嘉恒进销存");
-        main.post(() -> startPrint(call, jobName, new PdfBytesAdapter(data, jobName)));
+        // v2.1.96：base64 解码与 `%PDF-` 头校验都放到 io 线程（旧代码在调用线程上解码最大 64 MiB、逐字节判头），
+        // 完成后再回主线程调起打印面板（PrintManager 必须在主线程）。
+        io.execute(() -> {
+            byte[] data = decodeFile(call);
+            if (data == null) return;
+            if (data.length < 5 || !new String(data, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
+                resolveError(call, "PDF 数据无效，无法打印");
+                return;
+            }
+            String jobName = call.getString("jobName", "嘉恒进销存");
+            main.post(() -> startPrint(call, jobName, new PdfBytesAdapter(data, jobName)));
+        });
     }
 
     @PluginMethod
@@ -1230,6 +1243,9 @@ public class JHNativePlugin extends Plugin {
         // v2.1.94：先把 CSS 十六进制转义还原（`\75rl(...)` 在 CSS 里就是 `url(...)`），再走同一套规则——
         // 还原后拼出来的 url(/image-set( 会被下面的规则连地址一起清掉。
         String cleaned = unescapeCssEscapes(html);
+        // v2.1.96：接着剥离 CSS 注释。注释在 CSS 里等同于不存在，`u/**/rl(...)` 浏览器会当成 `url(...)`，
+        // 而下面的规则是按字面 string 匹配的——不先把注释删掉，这类写法一波就过。
+        cleaned = cleaned.replaceAll("(?s)/\\*.*?\\*/", "");
         cleaned = cleaned
             .replaceAll("(?is)<script\\b[^>]*>.*?</script\\s*>", "")
             .replaceAll("(?is)<script\\b[^>]*/?>", "")
@@ -1255,14 +1271,14 @@ public class JHNativePlugin extends Plugin {
         cleaned = cleaned.replaceAll("(?i)(?<![\\w-])data\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "data=\"\"");
         // 所有 URL 型属性（src/href/srcset/background/poster/action/formaction）只保留锚点与 data:image/，
         // 引号值与无引号值都要覆盖——`src=https://evil/x.png` 不带引号，旧正则完全没碰。
-        cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!\\s*(?:\"\\s*(?:#|data:image/)|'\\s*(?:#|data:image/)))(\"[^\"]*\"|'[^']*')", "$1=\"\"");
-        cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/)([^\\s>\"']+)", "$1=\"\"");
+        cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!\\s*(?:\"\\s*(?:#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])|'\\s*(?:#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])))(\"[^\"]*\"|'[^']*')", "$1=\"\"");
+        cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])([^\\s>\"']+)", "$1=\"\"");
         // CSS：@import 会把外部样式表整份拉进来
         // v2.1.94：尾分号改为可选——`<style>@import "x.css"</style>` 这种末尾不分号的写法旧规则漏掉。
         cleaned = cleaned.replaceAll("(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;?", "");
         // v2.1.94：image-set() 与 url() 同性质（可带外部地址），一并清掉
         cleaned = cleaned.replaceAll("(?i)image-set\\s*\\([^)]*\\)", "none");
-        cleaned = cleaned.replaceAll("(?i)url\\s*\\(\\s*['\"]?(?!#|data:image/)[^)]*['\"]?\\s*\\)", "none");
+        cleaned = cleaned.replaceAll("(?i)url\\s*\\(\\s*['\"]?(?!#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])[^)]*['\"]?\\s*\\)", "none");
         return cleaned;
     }
 
@@ -1293,8 +1309,12 @@ public class JHNativePlugin extends Plugin {
                 digits++;
             }
             if (digits == 0) {
-                out.append(ch);
-                i++;
+                // v2.1.96：CSS 里反斜杠可以转义**任意**字符（`ur\l(` 就是 `url(`）。旧写法把反斜杠原样输出，
+                // 而下面的规则是按字面 `url(` 匹配的，浏览器解转义后拼出的 url( 就绕过了全部清洗。
+                // 除换行（CSS 续行符，整对丢掉）外，一律去掉反斜杠、输出它后面的字面字符。
+                char escaped = value.charAt(i + 1);
+                if (escaped != '\n' && escaped != '\r' && escaped != '\f') out.append(escaped);
+                i += 2;
                 continue;
             }
             if (j < value.length() && Character.isWhitespace(value.charAt(j))) j++;
@@ -1304,14 +1324,24 @@ public class JHNativePlugin extends Plugin {
         return out.toString();
     }
 
-    /** v2.1.93：打印离屏页只允许内联 data: 图片与 about:blank，其余（http/https/file/content/blob…）一律拒绝。 */
+    /** v2.1.93：打印离屏页只允许内联位图与 about:blank，其余（http/https/file/content/blob…）一律拒绝。 */
     static boolean allowInlinePrintResource(Uri uri) {
         if (uri == null) return false;
         String scheme = uri.getScheme();
         if (scheme == null) return false;
         String value = uri.toString().toLowerCase(Locale.ROOT);
-        if ("data".equalsIgnoreCase(scheme)) return value.startsWith("data:image/");
+        // v2.1.96：`data:image/` 收窄到位图白名单（剔除 data:image/svg+xml）
+        if ("data".equalsIgnoreCase(scheme)) return isInlineBitmapDataUrl(value);
         if ("about".equalsIgnoreCase(scheme)) return value.startsWith("about:blank");
+        return false;
+    }
+
+    /** v2.1.96：是否位图 data URL（png/jpeg/jpg/gif/webp/bmp + `;` 或 `,`） */
+    static boolean isInlineBitmapDataUrl(String value) {
+        String lower = value.toLowerCase(Locale.ROOT);
+        for (String prefix : INLINE_BITMAP_DATA_URL_PREFIXES) {
+            if (lower.startsWith(prefix)) return true;
+        }
         return false;
     }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { ShieldAlert, X } from 'lucide-react';
 
 /**
@@ -32,9 +32,13 @@ export function SuperAdminReauthDialog({
   const [totpCode, setTotpCode] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // v2.1.96：`busy` 是 state，setState 要等下一次渲染才生效——回车连发或双击「确认」能在同一 tick 里进两次，
+  // 同一组密码会向服务端发两遍，重设密码/删账套这类操作就重了。入口先判同步 ref。
+  const busyRef = useRef(false);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busyRef.current) return;
     if (!password) {
       setError('请输入超级管理员登录密码');
       return;
@@ -43,6 +47,7 @@ export function SuperAdminReauthDialog({
       setError('请输入 6 位 2FA 动态口令');
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     setError('');
     try {
@@ -55,6 +60,7 @@ export function SuperAdminReauthDialog({
       setError(err instanceof Error && err.message ? err.message : '验证失败，请检查服务器连接');
       setTotpCode('');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

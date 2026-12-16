@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, Field, Loading, ErrorBox, Switch, ScanButton, Sheet, ConfirmSheet } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -36,6 +36,8 @@ export function ProductEditorPage() {
   const [loaded, setLoaded] = useState(!id);
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  // v2.1.96：保存的同步闩（同一 tick 连点两下「保存」会建出两个同名商品或多个规格）
+  const savingRef = useRef(false);
   const [hasMultiSpec, setHasMultiSpec] = useState(false);
   const [variantCount, setVariantCount] = useState(0);
   const [stockQty, setStockQty] = useState<number | null>(null);
@@ -83,9 +85,10 @@ export function ProductEditorPage() {
   }
 
   async function save() {
-    if (saving) return;
+    if (savingRef.current) return;
     const invalid = validateProductForm(form);
     if (invalid) { toast(invalid); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
       const payload = buildProductPayload(form, { canWritePurchasePrice, canWriteCostPrice, editing: Boolean(id), hasMultiSpec });
@@ -106,6 +109,7 @@ export function ProductEditorPage() {
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

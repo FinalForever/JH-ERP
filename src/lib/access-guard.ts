@@ -74,7 +74,15 @@ export function parseCidrList(raw: string | undefined | null): Cidr[] {
   for (const piece of text.split(/[\s,;]+/)) {
     const item = piece.trim();
     if (!item) continue;
-    const [addr, bitsRaw] = item.split('/');
+    // v2.1.96：前缀位数的「分段数」与「纯十进制格式」都必须先判，再交给 Number。
+    // 旧写法直接 `item.split('/')` 后 `Number(bitsRaw)`：
+    //   · `10.0.0.0/` 的 bitsRaw 是空串，`Number('') === 0` → 单机地址被静默放大成 /0（整个网络）；
+    //   · `1e1`（=10）、`0x0`（=0）这类非十进制写法也能过 `Number.isInteger`，
+    //     于是表单里一次手误就把「只放行这一台」变成「放行所有明文 HTTP 来源」。
+    const parts = item.split('/');
+    if (parts.length > 2) continue;
+    const [addr, bitsRaw] = parts;
+    if (bitsRaw !== undefined && !/^\d{1,3}$/.test(bitsRaw)) continue;
     const ip = normalizeIp(addr);
     const v4 = parseV4(ip);
     if (v4 !== null) {
@@ -102,7 +110,10 @@ export function isValidCidrList(raw: string): boolean {
   const items = raw.split(/[\s,;]+/).filter(Boolean);
   if (items.length > 64) return false;
   for (const item of items) {
-    if (item.split('/').length > 2 || parseCidrList(item).length !== 1) return false;
+    if (item.split('/').length > 2) return false;
+    // v2.1.96：`10.0.0.0/`、`10.0.0.0/0x0`、`10.0.0.0/1e1` 现在解析不出 CIDR（见 parseCidrList），
+    // 因此这里恒为 false——保存时就被拒，不会等到运行期才变成 /0。
+    if (parseCidrList(item).length !== 1) return false;
   }
   return true;
 }

@@ -16,6 +16,7 @@ import { assertBarcodeValuesReadable, BarcodeDataIntegrityError } from '@/lib/ba
 import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { lockProductVariants, lockProducts } from '@/lib/row-locks';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -376,7 +377,10 @@ export async function POST(req: NextRequest) {
     // v1.51：逐行严格校验，任何一行有错整份拒绝（不再把填错的数字静默当 0、把缺换算率的辅单位静默丢掉）
     const rowErrors: string[] = [];
     const hasValue = (row: ExcelJS.Row, key: string): boolean => Boolean(colIdx[key] && cellText(row.getCell(colIdx[key]).value) !== '');
-    const num = (row: ExcelJS.Row, key: string, label: string, r: number, min = 0): number => {
+    // v2.1.96：列上限跟 prisma 的 Decimal(12,2) 对齐。旧写法只判有限与下限，
+    // 表格里写 99999999999（11 位）能过校验，一路带到 `product.create` 才由 PostgreSQL 抛 22003 → 整份 500，
+    // 而用户看到的只是「导入失败」，不知道是哪一行。
+    const num = (row: ExcelJS.Row, key: string, label: string, r: number, min = 0, max = MAX_DECIMAL_12_2): number => {
       if (!colIdx[key]) return 0;
       const raw = cellText(row.getCell(colIdx[key]).value);
       const text = raw.replace(/[,，\s¥￥]/g, '');
@@ -384,13 +388,18 @@ export async function POST(req: NextRequest) {
       const n = Number(text);
       if (!Number.isFinite(n)) { rowErrors.push(`第 ${r} 行「${label}」不是数字：${raw}`); return 0; }
       if (n < min) { rowErrors.push(`第 ${r} 行「${label}」不能小于 ${min}：${raw}`); return 0; }
+      if (n > max) { rowErrors.push(`第 ${r} 行「${label}」超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）：${raw}`); return 0; }
       return Math.round(n * 100) / 100;
     };
+    // v2.1.96：换算率是 Decimal(12,4) 列（上限 99,999,999.9999）。旧写法只判 `n > 0`，
+    // `1e12` 这种能进到 `multiUnits` 的 JSON，单位换算一旦参与开单就变成 22003。
     const parseRate = (raw: string) => {
       if (!raw) return 0;
       const m = raw.match(/=\s*([\d.]+)/);
       const n = m ? Number(m[1]) : Number(raw.replace(/[,，\s]/g, ''));
-      return Number.isFinite(n) && n > 0 ? n : -1;
+      if (!Number.isFinite(n) || n <= 0) return -1;
+      if (exceedsDecimalLimit(n, MAX_DECIMAL_12_4)) return -1;
+      return n;
     };
 
     function parseUnitInfo(row: ExcelJS.Row, r: number) {
@@ -408,10 +417,10 @@ export async function POST(req: NextRequest) {
       const subUnit2Raw = colIdx.subUnit2 ? cellText(row.getCell(colIdx.subUnit2).value) : '';
       let subUnit2: string | null = subUnit2Raw || null;
       let subRate2 = parseRate(colIdx.unitRate2 ? cellText(row.getCell(colIdx.unitRate2).value) : '');
-      if (subRate < 0) rowErrors.push(`第 ${r} 行「换算率」应为大于 0 的数字（如 6 或 1套=6节）：${rawRate}`);
+      if (subRate < 0) rowErrors.push(`第 ${r} 行「换算率」应为大于 0 且不超过 ${MAX_DECIMAL_12_4_TEXT} 的数字（如 6 或 1套=6节）：${rawRate}`);
       if (subUnit && subRate === 0) rowErrors.push(`第 ${r} 行填了辅单位「${subUnit}」但没有填换算率`);
       if (!subUnit && subRate > 0) rowErrors.push(`第 ${r} 行填了换算率但没有填辅单位`);
-      if (subRate2 < 0) rowErrors.push(`第 ${r} 行「换算率2」应为大于 0 的数字`);
+      if (subRate2 < 0) rowErrors.push(`第 ${r} 行「换算率2」应为大于 0 且不超过 ${MAX_DECIMAL_12_4_TEXT} 的数字`);
       if (subUnit2 && subRate2 === 0) rowErrors.push(`第 ${r} 行填了辅单位2「${subUnit2}」但没有填换算率2`);
       if (subUnit2 && !subUnit) rowErrors.push(`第 ${r} 行填了辅单位2，请先填辅单位（第一个）`);
       const names = [primaryUnit, subUnit, subUnit2].filter(Boolean) as string[];
@@ -691,6 +700,15 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // v2.1.96：多规格父档案的汇总库存（Decimal(12,2)）要在入库前先算一遍。单行库存各自合规、
+    // 合计却能溢出（几十个规格都填接近上限的值）；旧代码到 `product.create` 才由 PostgreSQL 抛 22003，
+    // 整份导入 500、也不说哪一行。这里按组汇总，把问题行的行号写进 rowErrors（同一份 400 提示）。
+    for (const rows of multiSpecGroups.values()) {
+      const groupStock = Math.round(rows.reduce((sum, row) => sum + row.stockQty, 0) * 100) / 100;
+      if (exceedsDecimalLimit(groupStock, MAX_DECIMAL_12_2)) {
+        rowErrors.push(`第 ${rows[0].rowNo} 行开始的商品「${rows[0].name}」多规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请拆成多个商品或调小库存`);
+      }
+    }
     if (rowErrors.length) {
       return NextResponse.json({ error: `表格有 ${rowErrors.length} 处问题，未导入任何商品，请修改后重新上传：${rowErrors.slice(0, 20).join('；')}${rowErrors.length > 20 ? '……' : ''}`, rowErrors }, { status: 400 });
     }
@@ -859,6 +877,10 @@ export async function POST(req: NextRequest) {
       const groupMinStock = rows.find((x) => x.minStock !== null)?.minStock ?? null;
 
       const totalStock = Math.round(rows.reduce((s, x) => s + x.stockQty, 0) * 100) / 100;
+      // v2.1.96：入库前的汇总校验外再兜一道（事务内、写库前），保证不会因父档案汇总库存溢出把整份导入变成 500
+      if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) {
+        throw new Error(`商品「${first.name}」多规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请拆成多个商品或调小库存`);
+      }
       const specSummary = Array.from(new Set(rows.map((x) => x.specName))).join(' / ').slice(0, 120);
 
       const variantPayloads = rows.map((x, idx) => ({
@@ -958,6 +980,11 @@ export async function POST(req: NextRequest) {
             }
             const remaining = await tx.productVariant.findMany({ where: { productId: existingProdId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
             const remainingStock = Math.round(remaining.reduce((n, v) => n + Number(v.stockQty), 0) * 100) / 100;
+            // v2.1.96：覆盖更新多规格时，汇总库存是「库里现有规格 + 本次改后值」的合计，与文件里那几行已经没关系了。
+            // 超限时 `product.update` 会在事务里抛 22003；提前拦下才能给出可行动的 400 提示。
+            if (exceedsDecimalLimit(remainingStock, MAX_DECIMAL_12_2)) {
+              throw new Error(`商品「${prodName}」多规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存后再导入`);
+            }
             await tx.product.update({
               where: { id: existingProdId },
               data: {

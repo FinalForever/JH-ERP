@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, DatabaseBackup, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { SuperAdminReauthDialog } from './SuperAdminReauthDialog';
@@ -74,6 +74,8 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [loading, setLoading] = useState(true);
   const [busyTenant, setBusyTenant] = useState('');
+  // v2.1.96：保存策略/立即备份的同步闩（state 要等下一次渲染才生效，同一 tick 的第二次点击拦不住）
+  const busyTenantRef = useRef(false);
   const [filter, setFilter] = useState('all');
   const [restoreTarget, setRestoreTarget] = useState<BackupRow | null>(null);
   const [restoreTo, setRestoreTo] = useState('');
@@ -116,16 +118,19 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
   const hasDeleted = backups.some((b) => b.tenantDeleted);
 
   async function savePolicy(t: PolicyRow) {
-    if (busyTenant) return;
-    const d = drafts[t.id];
-    const intervalHours = Number(d.intervalHours);
-    const keepCount = Number(d.keepCount);
-    if (keepCount < t.policy.keepCount) {
-      const autoCount = backups.filter((b) => b.schemaName === t.schemaName && b.kind === 'AUTO').length;
-      if (autoCount > keepCount && !(await appConfirm(`保留份数从 ${t.policy.keepCount} 改为 ${keepCount}，会立即删除最早的 ${autoCount - keepCount} 份定时备份，确定吗？`))) return;
-    }
-    setBusyTenant(t.id);
+    // v2.1.96：`busyTenant` 是 state，setState 还没生效时同一个 tick 里能连进两次——而且旧代码的锁在
+    // `await appConfirm` 之后，确认框开着时能再弹一个，两个都确认就是两次 PATCH（保留份数改两次、立即删备份）。
+    if (busyTenantRef.current) return;
+    busyTenantRef.current = true;
     try {
+      const d = drafts[t.id];
+      const intervalHours = Number(d.intervalHours);
+      const keepCount = Number(d.keepCount);
+      if (keepCount < t.policy.keepCount) {
+        const autoCount = backups.filter((b) => b.schemaName === t.schemaName && b.kind === 'AUTO').length;
+        if (autoCount > keepCount && !(await appConfirm(`保留份数从 ${t.policy.keepCount} 改为 ${keepCount}，会立即删除最早的 ${autoCount - keepCount} 份定时备份，确定吗？`))) return;
+      }
+      setBusyTenant(t.id);
       const res = await fetch('/api/superadmin/backups', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -142,12 +147,15 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
       // v2.1.93：网络中断/非 JSON 响应要有明确提示，旧代码只有 finally
       appAlert('保存备份策略失败，请检查服务器连接');
     } finally {
+      busyTenantRef.current = false;
       setBusyTenant('');
     }
   }
 
   async function runNow(t: PolicyRow) {
-    if (busyTenant) return;
+    // v2.1.96：手动备份是重操作（整库导出+打包），同一账套双击两次会跑两遍、生成两份自动备份之外的副本
+    if (busyTenantRef.current) return;
+    busyTenantRef.current = true;
     setBusyTenant(t.id);
     try {
       const res = await fetch('/api/superadmin/backups', {
@@ -166,6 +174,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
     } catch {
       appAlert('手动备份请求未能完成，请刷新列表确认是否已经生成备份');
     } finally {
+      busyTenantRef.current = false;
       setBusyTenant('');
     }
   }

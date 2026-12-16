@@ -204,12 +204,13 @@ test('v2.1.93-2 #7 多规格商品规格全停用时提示并无可用规格，�
 // ================================================================ 8. 防重入与防竞态
 
 test('v2.1.93-2 #8 五处保存函数首行防重入', () => {
+  // v2.1.96：state 判定 `if (saving) return` 换成同步 `if (savingRef.current) return`
   const cases = [
-    ['../app/src/pages/Purchases.tsx', /async function save\(\) \{\s*\n\s*if \(saving\) return;\s*\n\s*if \(saving\) return;|async function save\(\) \{\s*\n\s*if \(saving\) return;/, 'PurchaseEditorPage'],
-    ['../app/src/pages/Finance.tsx', /if \(saving\) return;\s*\n\s*if \(!canCreate\)/, 'FinanceOrderEditorPage'],
-    ['../app/src/pages/Finance.tsx', /if \(saving\) return;\s*\n\s*if \(!canRecord\)/, 'DailyFinanceEditorPage'],
-    ['../app/src/pages/Parties.tsx', /async function save\(\) \{\s*\n\s*if \(saving\) return;\s*\n\s*if \(readOnly\) return;/, 'CustomerEditorPage'],
-    ['../app/src/pages/Parties.tsx', /async function save\(\) \{\s*\n\s*if \(saving\) return;\s*\n\s*const readOnly = !can\('suppliers\.manage'\);\s*\n\s*if \(readOnly\) return;/, 'SupplierEditorPage'],
+    ['../app/src/pages/Purchases.tsx', /async function save\(\) \{\s*\n\s*if \(savingRef\.current\) return;/, 'PurchaseEditorPage'],
+    ['../app/src/pages/Finance.tsx', /if \(savingRef\.current\) return;\s*\n\s*if \(!canCreate\)/, 'FinanceOrderEditorPage'],
+    ['../app/src/pages/Finance.tsx', /if \(savingRef\.current\) return;\s*\n\s*if \(!canRecord\)/, 'DailyFinanceEditorPage'],
+    ['../app/src/pages/Parties.tsx', /async function save\(\) \{\s*\n\s*if \(savingRef\.current\) return;\s*\n\s*if \(readOnly\) return;/, 'CustomerEditorPage'],
+    ['../app/src/pages/Parties.tsx', /async function save\(\) \{\s*\n\s*if \(savingRef\.current\) return;\s*\n\s*const readOnly = !can\('suppliers\.manage'\);\s*\n\s*if \(readOnly\) return;/, 'SupplierEditorPage'],
   ];
   for (const [file, pattern, label] of cases) {
     assert.match(codeOnly(read(file)), pattern, `${label} 保存防重入`);
@@ -245,8 +246,9 @@ test('v2.1.93-2 #9 客户编辑页加载失败渲染可重试的 ErrorBox，不�
   const parties = codeOnly(read('../app/src/pages/Parties.tsx'));
   const editor = parties.slice(parties.indexOf('export function CustomerEditorPage'), parties.indexOf('export function SuppliersPage'));
   assert.match(editor, /const \[loadError, setLoadError\] = useState<unknown>\(null\);/, '有 loadError 状态');
-  assert.match(editor, /const load = useCallback\(async \(\) => \{[\s\S]*?catch \(err\) \{\s*\n\s*setLoadError\(err\);/, 'load 捕获错误');
-  assert.match(editor, /finally \{\s*\n\s*setLoaded\(true\);/, '无论成败都结束 loading');
+  // v2.1.96：catch / finally 里先校验加载序号（换 id 或卸载后不再 setState）
+  assert.match(editor, /const load = useCallback\(async \(\) => \{[\s\S]*?catch \(err\) \{\s*\n\s*if \(seq !== loadSeq\.current\) return;\s*\n\s*setLoadError\(err\);/, 'load 捕获错误');
+  assert.match(editor, /finally \{\s*\n\s*if \(seq === loadSeq\.current\) setLoaded\(true\);/, '无论成败都结束 loading（仅最新请求）');
   assert.match(editor, /if \(loadError\) return <Page title=\{id \? '编辑客户' : '新增客户'\} backFallback="\/customers"><ErrorBox error=\{loadError\} onRetry=\{load\} \/><\/Page>;/, '失败时可重试');
   assert.doesNotMatch(editor, /\.catch\(\(err\) => toast\(describeError\(err\)\)\);/, '不再只 toast 一下就卡住');
 });

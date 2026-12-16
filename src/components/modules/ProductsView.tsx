@@ -125,6 +125,8 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const [importing, setImporting] = useState(false);
   /** v2.1.94：导入的同步防重入闩（`importing` 是异步 state，拦不住同一个 tick 里的第二次提交） */
   const importBusyRef = useRef(false);
+  // v2.1.96：删除商品的同步闩（见 handleDeleteProduct）
+  const deletingRef = useRef(false);
   /** v2.1.95：商品列表的请求序号 + AbortController（只让最新一次请求写回列表与加载态） */
   const productListSeq = useRef(0);
   const productListAbortRef = useRef<AbortController | null>(null);
@@ -226,10 +228,12 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   }
 
   async function handleDeleteProduct(p: ProductItem) {
-    if (deletingId) return;
-    setDeletingId(p.id);
+    // v2.1.96：`deletingId` 是 state，同一 tick 连点两次都能过——改判同步 ref，且锁在 appConfirm 之前拿。
+    if (deletingRef.current) return;
+    deletingRef.current = true;
     try {
       if (!(await appConfirm(`确定要删除商品「${p.name}」吗？删除后历史销售单仍会保留记录，不会影响旧账目。`))) return;
+      setDeletingId(p.id);
       const res = await fetch(`/api/products/${p.id}`, { method: 'DELETE' });
       if (res.ok) {
         loadProducts();
@@ -240,6 +244,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
     } catch {
       appAlert('删除商品失败，请检查服务器连接');
     } finally {
+      deletingRef.current = false;
       setDeletingId(null);
     }
   }

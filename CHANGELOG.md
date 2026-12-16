@@ -3,6 +3,51 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.96（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.1.96`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **21 项**全仓审查清单（高危 1 + 中危 14 + 低危 6）。21 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.96-backend-web-locks.test.ts` 21 项、`mobile/tests/v2.1.96-mobile-native-locks.test.mjs` 11 项），并做了 9 处反向破坏验证（改回旧写法后对应用例逐一转红、恢复即全绿）。
+
+### 一、高危（1 项）
+
+1. **明文 HTTP 来源白名单会被一条手误放大成「全放行」**（`src/lib/access-guard.ts`）：`parseCidrList` 先判分段数（`parts.length > 2` 直接跳过）并校验前缀必须是 1–3 位纯十进制（`/^\d{1,3}$/`），`isValidCidrList` 同口径。旧写法直接把 `item.split('/')` 的第二段交给 `Number()`：`10.0.0.0/` 的第二段是空串而 `Number('') === 0`，`0x0`、`1e1` 也都能过 `Number.isInteger`——管理员在「允许明文 HTTP 的来源」里写 `10.0.0.0/`（想只放行一台），保存后实际变成 `/0`，整段网络（含公网）都能走明文；保存时的 `isValidCidrList` 也只查分段数，拦不住。
+
+### 二、中危（14 项）
+
+2. **销售开单持锁后复查商品停用与规格停用**（`src/app/api/sales/route.ts`）：锁定行的 `SELECT` 补读 `is_active`，非退货单在持锁后 `is_active !== true` 直接拒绝；规格的 `is_disabled` 同样在持锁后复查。事务外那段校验看的是打开表单时的快照，中间另一位员工把商品软删除或停用某个规格，旧代码照样出库、写流水、记客户历史价，货就挂在一个已删除的档案上。退货单不拦（只进库存）。
+3. **商品档案的汇总库存与调账差值拦 `Decimal(12,2)` 上限**（`src/app/api/products/[id]/route.ts`）：引入 `MAX_DECIMAL_12_2` / `exceedsDecimalLimit`，在事务外的预估汇总（`sumStock`，回 400）、持锁后重算（`totalVariantStock`）与写 `InventoryLog.changeQty` 之前（调账差值）各拦一道。单规格库存各自合规、合计却能溢出（几十个规格都填接近上限的值），旧代码到 `product.update` 才由 PostgreSQL 抛 `22003`，整个事务回滚、接口 500，前端只说「保存失败」。
+4. **Excel 商品导入按列上限校验**（`src/app/api/products/import/route.ts`）：`num()` 增加 `max = MAX_DECIMAL_12_2` 参数（超限行写进 `rowErrors`，与其它行错误一起回 400 并指出行号与列名），`parseRate()` 限制不超过 `MAX_DECIMAL_12_4`，多规格汇总库存按组校验两次——入库前按 `multiSpecGroups` 汇总写进 `rowErrors`，事务内 `totalStock` / 覆盖更新的 `remainingStock` 再兜一道。旧写法只判「有限、非负」，表格里写 11 位数能一路带到 `product.create` 才 22003，整份导入 500 且不说是哪一行。
+5. **账套备份删除与轮换的并发语义**（`src/lib/tenant-backup.ts`）：`deleteTenantBackup` 锁内改用 `deleteMany({ where: { id } })` 并在 `count === 0`（另一实例/另一请求刚删过同一行）时返回 `null`，不再抛 P2025 变 500；`rotateAutoBackups` 只统计 `deleteTenantBackup` 返回非 `null` 的次数；`runDueTenantBackups` 给轮换单独加 `try/catch`，一个账套轮换失败（锁被占满、磁盘只读）不再冲出 for 循环、拖垮同一轮后面所有账套的备份。
+6. **双端 `unescapeCssEscapes` 处理「反斜杠 + 非十六进制」并在清洗前剥离 CSS 注释**（`mobile/android/.../JHNativePlugin.java`、`mobile/ios/App/App/JHNativePlugin.swift`）：`digits == 0` 分支改为丢掉反斜杠、输出它后面那个字面字符（换行是 CSS 续行符，整对丢掉）；`sanitizePrintHtmlPass` 在转义还原之后、标签/URL 规则之前先 `replaceAll("(?s)/\\*.*?\\*/", "")`。CSS 里反斜杠可以转义任意字符、注释等同于不存在——`ur\l(`、`u/**/rl(` 在浏览器里都是 `url(`，而旧代码按字面匹配 `url(`，这两类写法能整段绕过打印净化的外链拦截。
+7. **超管二次验证弹窗补同步闩**（`src/components/superadmin/SuperAdminReauthDialog.tsx`）：新增 `busyRef`，入口先判 ref，校验通过后立刻置 `true`，`finally` 复位。旧代码只靠 `busy` state，回车连发或双击「确认」能在同一个 tick 里进两次，同一组密码发两遍（删除账套、恢复/删除备份、重设密码这类操作就重了）。
+8. **收付款单据详情/编辑、待核销弹窗与往来单位列表补竞态守卫**（`src/components/modules/FinanceOrderManager.tsx`）：`openDetail` 与 `openEditForm` 共用 `detailSeq` + `detailAbortRef`（含 `AbortError` 分支），`fetchUnpaidDocs` 用 `unpaidSeq` + `unpaidAbortRef`，`loadParties` 用 `partiesSeq` + `partiesAbortRef`，只有最新请求能写回数据、错误与 loading。旧代码三处都是裸 `fetch`：列表里先点 A 再点 B，A 的慢响应后回来会把面板写成 A——编辑 B 时改的其实是 A 的单据。
+9. **采购退货作废补同步闩**（`src/components/modules/PurchaseReturnManager.tsx`）：`voidReturn` 新增 `voidingRef`，在 `appConfirm` 之前上锁、`finally` 释放。旧代码只判 `voidingId` state，双击「作废」或确认框开着再点一次，同一个 tick 里两次都能过——作废两轮，库存与欠款抵扣回滚两遍。
+10. **进货页的供应商建档/修改/删除补同步闩**（`src/components/modules/PurchasesView.tsx`）：新增 `supplierBusyRef`，`handleSaveSupplier` 与 `handleDeleteSupplier`（`appConfirm` 之前）入口加锁、`finally` 释放。旧代码判的是 `savingSupplier` / `deletingSupplierId` state，而且删除是「先 await 确认、回来才上锁」——双击保存会建出两个同名供应商，确认框开着时还能再弹一个。
+11. **账套备份面板的保存策略与立即备份补同步闩**（`src/components/superadmin/TenantBackupPanel.tsx`）：新增 `busyTenantRef`，`savePolicy`（`appConfirm` 之前）与 `runNow` 入口加锁、`finally` 释放。手动备份是整库导出+打包的重操作，双击会跑两遍、多生成副本；保存策略连点则会把保留份数改两次并触发两次立即删除。
+12. **客户建/改/删/停用与欠款重算补同步锁**（`src/components/modules/CustomersView.tsx`）：`createCustomerBusyRef` / `editCustomerBusyRef` / `deleteCustomerBusyRef` / `toggleCustomerBusyRef` / `recalcDebtBusyRef`，删除与停用的锁放在 `appConfirm` 之前。旧代码五处判的都是 state（删除/停用还是「先 await 确认、回来才 set」），双击保存会建出两家同名客户、两个都确认的确认框会发两次 DELETE/PATCH，欠款重算则会把校准跑两遍。
+13. **员工账号停用/重设密码补同步闩**（`src/components/modules/EmployeeAccountSecurityManager.tsx`）：新增 `actionBusyRef`，`toggleActive` 在 `appConfirm` 之前上锁，`resetPassword` 在校验通过后上锁，`finally` 复位。旧代码只判 `savingId` state，双击「停用」发两次 PATCH（撤销两次设备会话），重设密码同理。
+14. **移动端客户编辑页补加载序号**（`mobile/app/src/pages/Parties.tsx`）：新增 `loadSeq`，卸载时自增作废在途请求，`load()` 入口立即 `setLoaded(false)` + `setLoadError(null)`，表单、错误与 `setLoaded(true)` 三处都比对序号。旧代码卸载后异步回来照样 setState，`id` 变了也不作废旧请求——A 的档案晚回来会盖掉 B 的表单，保存一次就把 A 的字段写到 B 上。
+15. **移动端五个开单/建档页补同步 `savingRef`**（`SalesEditor.tsx`、`Purchases.tsx`、`Finance.tsx`（收付款单与「记一笔」各一个）、`ProductEditor.tsx`、`Parties.tsx`（客户与供应商））：入口改判 ref 并在 `finally` 复位。旧代码只判 `saving` state，双击「保存」或回车连发能在同一 tick 里进两次——开单会 POST 两遍（库存与欠款各扣/加一次）、建品会建出两个同名商品。
+
+### 三、低危（6 项）
+
+16. **双端打印内联图片白名单收窄到位图**（`JHNativePlugin.java` / `JHNativePlugin.swift`）：`data:image/` 前缀改为 `data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,]`（三条 URL 属性/`url()` 规则与直接判定函数一起改，Java 用前缀表 `isInlineBitmapDataUrl`、Swift 同样；导航代理与 `allowInlinePrintResource` 都改判位图）。`data:image/` 前缀仍然包含 `data:image/svg+xml`——SVG 是带脚本的文档（可写 `<script>` 与 `on*`），按前缀放行等于把一段可执行内容递给离屏 WebView。
+17. **Android `shareFile` 与 `printPdf` 的 base64 解码移入 io 队列**（`JHNativePlugin.java`）：两处都在 `io.execute(...)` 里解码（`printPdfInternal` 连 `%PDF-` 头校验一起搬过去），完成后再回主线程调起分享/打印面板。旧代码在调用线程（主线程）上同步解码最大 64 MiB 的 base64，分享一张大图或打印一份 PDF 就足以把整个界面卡住。
+18. **邀请码新建与行操作补同步闩**（`src/components/superadmin/InviteCodePanel.tsx`）：`createBusyRef`（新建）、`rowBusyRef`（补发/停用/删除共用），删除的锁在 `appConfirm` 之前拿。旧代码只判 `creating` / `busyId` state，连点两次能生成两个邀请码，确认框开着时还能再弹一个并删两次。
+19. **Web 其余写操作补同步 `useRef(false)` 锁**：商品删除（`ProductsView.tsx`，锁在 `appConfirm` 之前）、销售单编辑器快速建客户（`SalesOrderEditor.tsx`）、打印模板设为默认与删除（`PrintTemplatesManager.tsx`，删除的锁在确认框之前）、超管控制台四处写操作（`SuperAdminWorkspace.tsx`：强制改密、主账号快捷操作（锁在确认框之前）、改自己的密码、开关 2FA）、设备会话管理（`DeviceSessionsManager.tsx`：保存限额与踢下线，并给「确认踢下线」按钮同步绑定 `disabled`）。旧代码这些都是 state 判定，其中 `setDefault` / `revoke` / `handleUserQuickAction` 连判定都没有或判定在确认框之后。
+20. **移动端客户/供应商保存成功后按权限跳转**（`mobile/app/src/pages/Parties.tsx`）：保存成功后先判 `can('customers.view')` / `can('suppliers.view')`，无查看权时 `back('/')` 而不是跳详情/列表页。保存走 `customers.create|edit`、`customers.manage` 这类写权限，而详情与列表要读 `GET /api/customers/:id`、`GET /api/suppliers`（要 `*.view`）——只有写权限的员工旧代码一律被送到 403，看起来像「没保存上」。
+21. **移动端图片上传按最新列表合并**（`mobile/app/src/components/ImageUploader.tsx`）：新增 `urlsRef`（每次渲染同步 props），剩余额度与上传完成后的合并都读 `urlsRef.current`，合并后回写 ref。旧代码闭包里拿的是点击那一刻的 `urls`，上传期间用户删掉一张图，完成时 `onChange([...urls, ...added])` 会把删掉的图又写回去。
+
+### 四、验证（v2.1.96 本机实跑）
+
+- `npm run typecheck`：0 错误（`tsc --noEmit -p .`）。
+- `npm run lint`：0 错误，2 条既有 warning（`SettingsView.tsx` 的 `window.location.assign`，本版未触碰）。
+- 全品 TS 单测：**225 个测试文件逐个单进程**跑通（本机 `RLIMIT_DATA` 2 GB，整批跑会被内核杀掉 esbuild 服务而出现大面积假失败，故分四批、每文件单独成进程），累计 **1276 项用例通过、0 失败**；新增 `tests/v2.1.96-backend-web-locks.test.ts`（21 项）覆盖第 1–5、7、8、11、12、13、18、19 项，其中第 1 项是运行时断言（`parseCidrList` / `isValidCidrList` 对 `/`、`/0x0`、`/1e1`、`/+8`、`/ 8`、`::1/` 六类写法一律解析不出 CIDR、保存时被拒，而 `10.0.0.0/24`、`::1/128`、显式 `/0` 与空串照旧合法）。
+- Node `.mjs` 单测：179 项 = 178 通过 + 1 跳过，0 失败（`tests/v2.1.58-mobile-version-policy.test.mjs` 的版本轨道对齐到 2.1.96 / App 2.1.53）。
+- `mobile` 单测：**185 项全通过**；新增 `mobile/tests/v2.1.96-mobile-native-locks.test.mjs`（11 项）覆盖第 6、14–17、20、21 项。第 6、16 项从 Java 源码抽出真正随包发布的清理规则、用同一套语义（转义还原 → 剥注释 → 规则链，循环到不动点）跑攻击字符串：`ur\l(https://…)`、`u/**/rl(https://…)`、`\75rl(https://…)` 里的地址全部删净，`data:image/png|jpeg|webp|bmp[;,]` 保留、`data:image/svg+xml` 清空、页内锚点保留。`mobile` `tsc -p app/tsconfig.json` 0 错误。
+- **反向破坏验证（9 处）**：把 9 处修复逐处改回旧写法——去掉 `parseCidrList` 的十进制前缀校验、销售开单去掉 `is_active` 复查、商品汇总库存的上限判断改成 `Number.MAX_VALUE`、备份删除改回 `delete`、超管二次验证去掉 ref 判定、客户新增改回 `createSubmitting` state 判定、Android 反斜杠分支改回原样输出、iOS 导航代理改回 `hasPrefix("data:image/")`、移动端客户编辑页去掉 `loadSeq` ——对应用例逐一转红（web 6 处、mobile 3 处），恢复后 web 21 项与 mobile 11 项全绿。
+- 因为改了断言对象，同步更新了 6 处旧回归：`v2.1.93-medium-batch1` 的邀请码 `creating` → `createBusyRef.current`、`v2.1.55-superadmin-2fa` 的 `setTotpCode('')` 与 `setSavingSelf(false)` 之间容许 `superAdminBusyRef` 复位、`v2.1.93-high-risk-mobile` 与 `v2.1.93-batch3-print-sanitize` 与 `v2.1.94-b2-mobile-native` 的 iOS 导航代理断言改成 `isInlineBitmapDataUrl`、`v2.1.93-medium-batch2` 的五处保存防重入与客户编辑页 `catch`/`finally` 断言、`v2.1.94-mobile-native` 的供应商 `savingRef` 断言。
+- **未在本机执行**：真机（Android/iOS）、Windows 客户端实机、E2E、真实 PostgreSQL 多进程并发压测、生产构建（本机 `RLIMIT_DATA` 2 GB 仍会 OOM）。移动端的修复要等下一次打 App 包才在设备上生效（App 版本仍是 2.1.53 Build 2）。
+
 ## v2.1.95（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.95`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 31 项审查清单剩下的 **15 项**（第 1–11 项 Web/移动端中危 + 4 项低危）。15 项逐条先对源码核实，均成立、无跳项，修完补了回归单测（`tests/v2.1.95-web-locks-race.test.ts` 12 项、`mobile/tests/v2.1.95-mobile-locks-race.test.mjs` 8 项）并做了反向破坏验证。

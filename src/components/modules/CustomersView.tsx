@@ -148,6 +148,13 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [deletingCustomerId, setDeletingCustomerId] = useState<string | null>(null);
   const [togglingCustomerId, setTogglingCustomerId] = useState<string | null>(null);
+  // v2.1.96：客户建/改/删/停用与欠款重算的同步闩。这些入口旧代码只判 state（甚至先 await appConfirm 再上锁），
+  // 同一 tick 的两次提交都能进去——双击保存会建出两家同名客户、确认框开着时能再弹一个框。
+  const createCustomerBusyRef = useRef(false);
+  const editCustomerBusyRef = useRef(false);
+  const deleteCustomerBusyRef = useRef(false);
+  const toggleCustomerBusyRef = useRef(false);
+  const recalcDebtBusyRef = useRef(false);
 
   // 对账单弹窗
   const [statementCustomer, setStatementCustomer] = useState<CustomerItem | null>(null);
@@ -354,7 +361,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
 
   async function handleSaveEditCustomer(e: React.FormEvent) {
     e.preventDefault();
-    if (!editCustomer || editSubmitting) return;
+    if (!editCustomer || editCustomerBusyRef.current) return;
+    editCustomerBusyRef.current = true;
     setEditSubmitting(true);
     try {
       const res = await fetch(`/api/customers/${editCustomer.id}`, {
@@ -372,15 +380,18 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } catch {
       appAlert('保存客户修改失败，请检查服务器连接');
     } finally {
+      editCustomerBusyRef.current = false;
       setEditSubmitting(false);
     }
   }
 
   async function handleDeleteCustomer(c: CustomerItem) {
-    if (deletingCustomerId) return;
-    setDeletingCustomerId(c.id);
+    // v2.1.96：锁在 `appConfirm` 之前拿（旧代码先 await 确认、回来才 setDeletingCustomerId）
+    if (deleteCustomerBusyRef.current) return;
+    deleteCustomerBusyRef.current = true;
     try {
       if (!(await appConfirm(`确定要删除客户「${c.name}」吗？`))) return;
+      setDeletingCustomerId(c.id);
       const res = await fetch(`/api/customers/${c.id}`, { method: 'DELETE' });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -391,17 +402,20 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } catch {
       appAlert('删除客户失败，请检查服务器连接');
     } finally {
+      deleteCustomerBusyRef.current = false;
       setDeletingCustomerId(null);
     }
   }
 
   // v2.1.23：停用 / 启用（停用后客户仍在列表显示，但开单时不能选择）
   async function handleToggleCustomerEnabled(c: CustomerItem) {
-    if (togglingCustomerId) return;
+    // v2.1.96：同样在 `appConfirm` 之前上锁
+    if (toggleCustomerBusyRef.current) return;
+    toggleCustomerBusyRef.current = true;
     const enabling = c.isEnabled === false;
-    setTogglingCustomerId(c.id);
     try {
       if (!enabling && !(await appConfirm(`确定要停用客户「${c.name}」吗？停用后开单时不能再选择该客户，历史单据、欠款与收款不受影响，可随时启用。`))) return;
+      setTogglingCustomerId(c.id);
       const res = await fetch(`/api/customers/${c.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -416,6 +430,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } catch {
       appAlert(`${enabling ? '启用' : '停用'}客户失败，请检查服务器连接`);
     } finally {
+      toggleCustomerBusyRef.current = false;
       setTogglingCustomerId(null);
     }
   }
@@ -445,7 +460,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   }
 
   async function handleRecalcDebt() {
-    if (recalcSubmitting) return;
+    if (recalcDebtBusyRef.current) return;
+    recalcDebtBusyRef.current = true;
     setRecalcSubmitting(true);
     try {
       // v1.37：先预览会被改动的客户，再确认执行
@@ -476,12 +492,14 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } catch {
       appAlert('校准欠款失败，请检查服务器连接');
     } finally {
+      recalcDebtBusyRef.current = false;
       setRecalcSubmitting(false);
     }
   }
   async function handleCreateCustomer(e: React.FormEvent) {
     e.preventDefault();
-    if (createSubmitting) return;
+    if (createCustomerBusyRef.current) return;
+    createCustomerBusyRef.current = true;
     setCreateSubmitting(true);
     try {
       const res = await fetch('/api/customers', {
@@ -500,6 +518,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } catch {
       appAlert('新增客户失败，请检查服务器连接');
     } finally {
+      createCustomerBusyRef.current = false;
       setCreateSubmitting(false);
     }
   }

@@ -392,6 +392,8 @@ export function SalesOrderEditor({
 
   const [showNewCustomer, setShowNewCustomer] = useState(false);
   const [quickCustomerSubmitting, setQuickCustomerSubmitting] = useState(false);
+  // v2.1.96：快速建客户也要同步闩，否则回车连发能 POST 出两个同名客户（state 判定挡不住同一 tick）
+  const quickCustomerBusyRef = useRef(false);
   const [quickCustomerError, setQuickCustomerError] = useState('');
   const [newCustName, setNewCustName] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
@@ -1281,7 +1283,8 @@ export function SalesOrderEditor({
 
   async function handleQuickCreateCustomer(e: React.FormEvent) {
     e.preventDefault();
-    if (!newCustName.trim() || quickCustomerSubmitting) return;
+    if (!newCustName.trim() || quickCustomerBusyRef.current) return;
+    quickCustomerBusyRef.current = true;
     setQuickCustomerSubmitting(true);
     setQuickCustomerError('');
     try {
@@ -1303,6 +1306,7 @@ export function SalesOrderEditor({
     } catch {
       setQuickCustomerError('新建客户失败，请检查服务器连接');
     } finally {
+      quickCustomerBusyRef.current = false;
       setQuickCustomerSubmitting(false);
     }
   }

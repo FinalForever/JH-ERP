@@ -263,8 +263,8 @@ test('v2.1.94-b2 #11 iOS 打印规则表 Fail-Closed，导航代理只放行 dat
     swift,
     /Self\.installOfflineContentRules\(on: config, then: start\) \{ \[weak self\] message in\s*\n\s*self\?\.printWebView = nil\s*\n\s*self\?\.printNavigationGuard = nil\s*\n\s*call\.resolve\(\["ok": false, "error": message\]\)/,
   );
-  // 导航代理：data: 只放 data:image/
-  assert.match(swift, /case \.some\("data"\): return url\.absoluteString\.lowercased\(\)\.hasPrefix\("data:image\/"\)/);
+  // 导航代理：data: 只放位图 data URL（v2.1.96 从 data:image/ 再收窄，剔除 data:image/svg+xml）
+  assert.match(swift, /case \.some\("data"\): return JHNativePlugin\.isInlineBitmapDataUrl\(url\.absoluteString\)/);
   assert.doesNotMatch(swift, /case \.some\("about"\), \.some\("data"\): return true/, '旧的整个 data: 放行已移除');
 });
 

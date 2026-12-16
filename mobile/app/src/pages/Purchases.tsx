@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, SearchBar, Amount, ErrorBox, LoadMore, Loading, KV, Field, Fab, ConfirmSheet, usePagedList } from '../components/ui.tsx';
 import { LineItemsEditor, PriceInput } from '../components/LineItems.tsx';
@@ -183,6 +183,8 @@ export function PurchaseEditorPage() {
   const [remark, setRemark] = useState('');
   const [sheet, setSheet] = useState<'' | 'supplier' | 'account'>('');
   const [saving, setSaving] = useState(false);
+  // v2.1.96：保存的同步闩（同一 tick 连点两下会建出两张进货单，库存入库两次）
+  const savingRef = useRef(false);
   const [formSeq, setFormSeq] = useState(0);
   const entryStyle = useOrderEntryStyle();
   // v2.1.93：逐行 round2 后累加（purchaseOrderTotal），与后端 payableAmount 同口径，消除 ±0.01 尾差
@@ -194,13 +196,14 @@ export function PurchaseEditorPage() {
   }, [api, canCreate]);
 
   async function save() {
-    if (saving) return;
+    if (savingRef.current) return;
     if (!canCreate) { toast('权限不足'); return; }
     if (!supplier) { toast('请选择供应商'); return; }
     const invalid = validateLines(lines);
     if (invalid) { toast(invalid); return; }
     if (paid > total + 0.005) { toast('实付金额不能超过应付金额'); return; }
     if (paid > 0 && !accountId) { toast('请选择结算账户'); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
       const data = await api.post<{ order: { id: string } }>('/api/purchases', {
@@ -214,6 +217,7 @@ export function PurchaseEditorPage() {
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

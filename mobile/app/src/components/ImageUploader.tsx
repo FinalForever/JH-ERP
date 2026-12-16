@@ -12,10 +12,15 @@ import { Icon } from './Icon.tsx';
 export function ImageUploader({ urls, onChange, max = 5, keepPng = false, label = '添加图片' }: { urls: string[]; onChange: (urls: string[]) => void; max?: number; keepPng?: boolean; label?: string }) {
   const { api, toast } = useApp();
   const input = useRef<HTMLInputElement>(null);
+  // v2.1.96：`urls` 是 props，异步上传期间可能已经变了（用户又删了一张/父组件换了数据），
+  // 剩余额度与合并都读这个 ref 的最新值——旧代码闭包里拿的是点击那一刻的 urls，
+  // 上传完成后 `onChange([...urls, ...added])` 会把期间删掉的图又写回去。
+  const urlsRef = useRef(urls);
+  urlsRef.current = urls;
   const [uploading, setUploading] = useState(0);
 
   async function handleFiles(list: FileList | null) {
-    const files = Array.from(list || []).slice(0, Math.max(0, max - urls.length));
+    const files = Array.from(list || []).slice(0, Math.max(0, max - urlsRef.current.length));
     if (input.current) input.current.value = '';
     if (files.length === 0) return;
     setUploading(files.length);
@@ -31,7 +36,11 @@ export function ImageUploader({ urls, onChange, max = 5, keepPng = false, label 
         setUploading((count) => Math.max(0, count - 1));
       }
     }
-    if (added.length) onChange([...urls, ...added].slice(0, max));
+    if (added.length) {
+      const merged = [...urlsRef.current, ...added].slice(0, max);
+      urlsRef.current = merged;
+      onChange(merged);
+    }
   }
 
   return (

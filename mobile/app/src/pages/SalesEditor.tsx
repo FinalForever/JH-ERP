@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, Field, Loading, ErrorBox, Switch, ConfirmSheet, Amount } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -59,6 +59,9 @@ export function SalesEditorPage() {
   const [loading, setLoading] = useState(Boolean(editId));
   const [loadError, setLoadError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
+  // v2.1.96：保存的同步闩。`saving` 是 state，setState 要等下一次渲染——双击/回车连发能在同一个 tick
+  // 里进两次 save()，同一张单会 POST 两遍（库存与欠款各扣/加一次）。
+  const savingRef = useRef(false);
   const [sheet, setSheet] = useState<'' | 'type' | 'customer' | 'salesperson' | 'account' | 'leave'>('');
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
@@ -143,12 +146,13 @@ export function SalesEditorPage() {
   }
 
   async function save(status: 'COMPLETED' | 'DRAFT', print = false) {
-    if (saving) return;
+    if (savingRef.current) return;
     if (!customer) { toast('请选择客户'); return; }
     const invalid = validateLines(lines);
     if (invalid) { toast(invalid); return; }
     if (receivedAmount > totals.receivable + 0.005) { toast(orderType === 'RETURN' ? '退款金额不能超过应退金额' : '实收金额不能超过应收金额'); return; }
     if (status === 'COMPLETED' && orderType !== 'QUOTE' && receivedAmount > 0 && !accountId) { toast('请选择结算账户'); return; }
+    savingRef.current = true;
     setSaving(true);
     const payload = {
       orderType, status, orderDate, customerId: customer.id,
@@ -174,6 +178,7 @@ export function SalesEditorPage() {
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

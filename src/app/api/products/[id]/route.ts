@@ -19,7 +19,7 @@ import { hasForbiddenNegativeStock, toFiniteProductStockNumber } from '@/lib/pro
 import { cleanupProductImageUploads, collectProductImageUrls } from '@/lib/product-image-orphan-cleanup';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal, isDecimalValue } from '@/lib/decimal-validation';
-import { MAX_DECIMAL_12_4 } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { isValidImageUploadReference } from '@/lib/upload-reference.mjs';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
@@ -266,6 +266,11 @@ export async function PATCH(
       const sumStock = Math.round(
         incomingVariants.reduce((s: number, v: { stockQty?: number }) => s + (Number(v.stockQty) || 0), 0) * 100
       ) / 100;
+      // v2.1.96：多规格汇总库存也是 Decimal(12,2) 列。单规格各自合规、合计却可以溢出
+      // （几十个规格都填接近上限的值），旧代码到 `product.update` 才由 PostgreSQL 抛 22003 → 500。
+      if (exceedsDecimalLimit(sumStock, MAX_DECIMAL_12_2)) {
+        return NextResponse.json({ error: `多规格汇总库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存` }, { status: 400 });
+      }
       updateData.stockQty = sumStock;
     }
     if (Array.isArray(body.images)) updateData.images = body.images.slice(0, 5);
@@ -436,6 +441,10 @@ export async function PATCH(
           select: { stockQty: true, initialCost: true, purchasePrice: true },
         });
         const totalVariantStock = parentVariants.reduce((sum, variant) => sum + Number(variant.stockQty), 0);
+        // v2.1.96：持锁重算出来的汇总库存同样要拦上限（并发写入后各规格库存之和可能已超限）
+        if (exceedsDecimalLimit(totalVariantStock, MAX_DECIMAL_12_2)) {
+          throw new Error(`多规格汇总库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存`);
+        }
         updateData.stockQty = Math.round(totalVariantStock * 100) / 100;
         if (canManageCostPrice) {
           const firstIncomingVariant = incomingVariants[0] as { initialCost?: number; purchasePrice?: number } | undefined;
@@ -486,6 +495,11 @@ export async function PATCH(
 
       if (hasStockChange && !(body.hasMultiSpec === true && incomingVariants?.length)) {
         const diff = Math.round((body.stockQty - oldStock) * 100) / 100;
+        // v2.1.96：调账差值写进 `InventoryLog.changeQty`（Decimal(12,2)）。超限时 PostgreSQL 抛 22003，
+        // 事务整体回滚、接口 500，前端只看到「保存失败」；提前拦下才能给出「请分批盘点」这类可行动提示。
+        if (exceedsDecimalLimit(Math.abs(diff), MAX_DECIMAL_12_2) || exceedsDecimalLimit(body.stockQty, MAX_DECIMAL_12_2)) {
+          throw new Error(`库存调整量超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请分批盘点`);
+        }
         await tx.inventoryLog.create({
           data: {
             productId: id,

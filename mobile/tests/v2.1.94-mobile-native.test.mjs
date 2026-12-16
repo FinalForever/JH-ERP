@@ -95,7 +95,8 @@ test('v2.1.94 #21 SupplierEditorPage 加载失败/记录不存在时阻断表单
   // v2.1.95：catch 里先判 alive（卸载后不再 setState），再记错误
   assert.match(editor, /catch \(err\) \{\s*\n\s*if \(!alive\) return;\s*\n\s*setLoadError\(err\);/, '加载失败记错误而不是只 toast');
   assert.match(editor, /if \(loadError\) return <Page title=\{id \? '供应商资料' : '新增供应商'\} backFallback="\/suppliers"><ErrorBox error=\{loadError\} \/><\/Page>;/);
-  assert.match(editor, /if \(saving\) return;\s*\n\s*const readOnly = !can\('suppliers\.manage'\);\s*\n\s*if \(readOnly\) return;/, 'save() 首个判断后立刻拦只读');
+  // v2.1.96：state 判定换成同步 ref（`if (saving) return` 挡不住同一 tick 的连点）
+  assert.match(editor, /if \(savingRef\.current\) return;\s*\n\s*const readOnly = !can\('suppliers\.manage'\);\s*\n\s*if \(readOnly\) return;/, 'save() 首个判断后立刻拦只读');
   // 供应商列表没有单条接口，检索也必须把「找不到」当错误
   assert.match(editor, /let found = false;/);
 });

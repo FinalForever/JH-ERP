@@ -67,6 +67,21 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// 旧代码不限并发，连点几次就能把设备临时目录吃满（或被当成存储型 DoS 手段）
     private static let maxConcurrentZipTransfers = 2
     private static let zipTransferIdleTimeout: TimeInterval = 5 * 60
+    /// v2.1.96：打印内联图片只认**位图** data URL（png/jpeg/jpg/gif/webp/bmp + `;` 或 `,`）。
+    /// `data:image/svg+xml` 是带脚本的文档（SVG 里可以写 <script> 与 on* 事件），
+    /// 按 `data:image/` 前缀放行等于把一段可执行内容递给离屏 WebView。
+    /// 下面的正则白名单与这张前缀表必须同时改。
+    static let inlineBitmapDataUrlPrefixes = [
+        "data:image/png;", "data:image/png,", "data:image/jpeg;", "data:image/jpeg,",
+        "data:image/jpg;", "data:image/jpg,", "data:image/gif;", "data:image/gif,",
+        "data:image/webp;", "data:image/webp,", "data:image/bmp;", "data:image/bmp,",
+    ]
+
+    static func isInlineBitmapDataUrl(_ value: String) -> Bool {
+        let lower = value.lowercased()
+        return inlineBitmapDataUrlPrefixes.contains { lower.hasPrefix($0) }
+    }
+
     /// v2.1.93：printHtml 的 HTML 上限（打印只排版文字与内联图片，超过这个量级一定不是正常单据）
     static let maxPrintHtmlChars = 1_000_000
     /// v2.1.93：printHtml 的离屏排版 WebView 需在打印面板存活期间保持强引用，否则会被回收
@@ -90,7 +105,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             case .some("about"): return true
             // v2.1.94：`data:` 收窄到 `data:image/`——data:text/html 或 data:image/svg+xml 这种带脚本的文档
             // 不再被导航代理放行（旧写法整个 data: 都放过）。
-            case .some("data"): return url.absoluteString.lowercased().hasPrefix("data:image/")
+            // v2.1.96：再收窄到**位图**白名单（png/jpeg/jpg/gif/webp/bmp）。`data:image/` 这个前缀
+            // 仍然包含 `data:image/svg+xml`——SVG 是带脚本的文档，按前缀放行等于把可执行内容递给离屏 WebView。
+            case .some("data"): return JHNativePlugin.isInlineBitmapDataUrl(url.absoluteString)
             default: return false
             }
         }
@@ -969,6 +986,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         // v2.1.94：先把 CSS 十六进制转义还原（`\75rl(...)` 在 CSS 里就是 `url(...)`），再走同一套规则——
         // 还原后拼出来的 url(/image-set( 会被下面的规则连地址一起清掉。
         var cleaned = unescapeCssEscapes(html)
+        // v2.1.96：接着剥离 CSS 注释。注释在 CSS 里等同于不存在，`u/**/rl(...)` 浏览器会当成 `url(...)`，
+        // 而下面的规则是按字面 string 匹配的——不先把注释删掉，这类写法一波就过。
+        cleaned = cleaned.replacingOccurrences(of: "(?s)/\\*.*?\\*/", with: "", options: .regularExpression)
         let tagPatterns = [
             "(?is)<script\\b[^>]*>.*?</script\\s*>",
             "(?is)<script\\b[^>]*/?>",
@@ -1008,11 +1028,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         // 所有 URL 型属性（src/href/srcset/background/poster/action/formaction）只保留锚点与 data:image/，
         // 引号值与无引号值都要覆盖——`src=https://evil/x.png` 不带引号，旧正则完全没碰。
         cleaned = cleaned.replacingOccurrences(
-            of: "(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!\\s*(?:\"\\s*(?:#|data:image/)|'\\s*(?:#|data:image/)))(\"[^\"]*\"|'[^']*')",
+            of: "(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!\\s*(?:\"\\s*(?:#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])|'\\s*(?:#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])))(\"[^\"]*\"|'[^']*')",
             with: "$1=\"\"", options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
-            of: "(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/)([^\\s>\"']+)",
+            of: "(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])([^\\s>\"']+)",
             with: "$1=\"\"", options: .regularExpression
         )
         // CSS：@import 会把外部样式表整份拉进来（还能再 @import 与被拦截的 url() 之外的东西）。
@@ -1027,7 +1047,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             with: "none", options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
-            of: "(?i)url\\s*\\(\\s*[\"']?(?!#|data:image/)[^)]*[\"']?\\s*\\)",
+            of: "(?i)url\\s*\\(\\s*[\"']?(?!#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])[^)]*[\"']?\\s*\\)",
             with: "none", options: .regularExpression
         )
         return cleaned
@@ -1057,8 +1077,14 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 digits += 1
             }
             if digits == 0 {
-                out.unicodeScalars.append(scalar)
-                i += 1
+                // v2.1.96：CSS 里反斜杠可以转义**任意**字符（`ur\l(` 就是 `url(`）。旧写法把反斜杠原样输出，
+                // 而下面的规则是按字面 `url(` 匹配的，浏览器解转义后拼出的 url( 就绕过了全部清洗。
+                // 除换行（CSS 续行符，整对丢掉）外，一律去掉反斜杠、输出它后面的字面字符。
+                let escaped = scalars[i + 1]
+                if escaped != "\n", escaped != "\r", escaped != "\u{0C}" {
+                    out.unicodeScalars.append(escaped)
+                }
+                i += 2
                 continue
             }
             if j < scalars.count, isCssWhitespace(scalars[j]) { j += 1 }

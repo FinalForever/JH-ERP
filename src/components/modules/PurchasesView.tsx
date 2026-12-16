@@ -308,6 +308,8 @@ export function PurchasesView({
   const supplierListSeq = useRef(0);
   const supplierListAbortRef = useRef<AbortController | null>(null);
   const editorSupplierSeq = useRef(0);
+  // v2.1.96：供应商建档/修改/删除共用的同步闩（见 handleSaveSupplier / handleDeleteSupplier）
+  const supplierBusyRef = useRef(false);
   const [savingSupplier, setSavingSupplier] = useState(false);
   const [deletingSupplierId, setDeletingSupplierId] = useState<string | null>(null);
 
@@ -1091,7 +1093,9 @@ export function PurchasesView({
 
   async function handleSaveSupplier(e: React.FormEvent) {
     e.preventDefault();
-    if (!supModal || savingSupplier) return;
+    // v2.1.96：`savingSupplier` 是 state，同一 tick 的两次提交拦不住——双击「保存」会 POST 出两个同名供应商。
+    if (!supModal || supplierBusyRef.current) return;
+    supplierBusyRef.current = true;
     setSavingSupplier(true);
     try {
       const isEdit = supModal.mode === 'edit' && supModal.id;
@@ -1123,15 +1127,19 @@ export function PurchasesView({
     } catch {
       appAlert('保存供应商失败，请检查服务器连接');
     } finally {
+      supplierBusyRef.current = false;
       setSavingSupplier(false);
     }
   }
 
   async function handleDeleteSupplier(s: SupplierItem) {
-    if (deletingSupplierId) return;
-    if (!(await appConfirm(`确定要删除供应商「${s.name}」吗？`))) return;
-    setDeletingSupplierId(s.id);
+    // v2.1.96：确认框之前就上锁。旧代码先 `await appConfirm` 再 setDeletingSupplierId，
+    // 确认框开着时能弹出第二个框，两个都确认就是两次 DELETE。
+    if (supplierBusyRef.current) return;
+    supplierBusyRef.current = true;
     try {
+      if (!(await appConfirm(`确定要删除供应商「${s.name}」吗？`))) return;
+      setDeletingSupplierId(s.id);
       const res = await fetch(`/api/suppliers?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1142,6 +1150,7 @@ export function PurchasesView({
     } catch {
       appAlert('删除供应商失败，请检查服务器连接');
     } finally {
+      supplierBusyRef.current = false;
       setDeletingSupplierId(null);
     }
   }

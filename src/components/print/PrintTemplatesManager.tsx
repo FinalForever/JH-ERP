@@ -80,6 +80,8 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
   const [importing, setImporting] = useState(false);
   // v2.1.93：导入是批量写操作，防重入（连点两次会重复提交同一批模板）
   const importingRef = useRef(false);
+  // v2.1.96：设为默认/删除模板的同步闩（见 setDefault / deleteTpl）
+  const templateBusyRef = useRef(false);
   const [notice, setNotice] = useState('');
   const [importTargetDocType, setImportTargetDocType] = useState<PrintDocType | null>(null);
   // 若导入文件内含多个模板，弹窗让用户自主勾选需要导入的单个/指定模板，不强制全量导入
@@ -140,6 +142,9 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
   }
 
   async function setDefault(id: string) {
+    // v2.1.96：设为默认与删除都补同步闩（旧代码 setDefault 无任何判定，deleteTpl 先 await appConfirm 才动）
+    if (templateBusyRef.current) return;
+    templateBusyRef.current = true;
     try {
       const res = await fetch(`/api/print-templates/${id}`, {
         method: 'PATCH',
@@ -154,12 +159,16 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
       await load();
     } catch {
       appAlert('设为默认模板失败，请检查服务器连接');
+    } finally {
+      templateBusyRef.current = false;
     }
   }
 
   async function deleteTpl(id: string) {
-    if (!(await appConfirm('确认删除该打印模板吗？'))) return;
+    if (templateBusyRef.current) return;
+    templateBusyRef.current = true;
     try {
+      if (!(await appConfirm('确认删除该打印模板吗？'))) return;
       const res = await fetch(`/api/print-templates/${id}`, { method: 'DELETE' });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
@@ -169,6 +178,8 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
       await load();
     } catch {
       appAlert('删除打印模板失败，请检查服务器连接');
+    } finally {
+      templateBusyRef.current = false;
     }
   }
 

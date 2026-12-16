@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Plus, RefreshCw } from 'lucide-react';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { formatBusinessDateTime, parseBusinessDateTimeLocal } from '@/lib/business-date';
@@ -47,6 +47,9 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [busyId, setBusyId] = useState('');
+  // v2.1.96：新建与行操作的同步闩（state 判定挡不住同一 tick 的连点）
+  const createBusyRef = useRef(false);
+  const rowBusyRef = useRef(false);
   const [form, setForm] = useState({ code: '', note: '', validity: '7', customEnd: '', unlimited: false, maxUses: '1' });
 
   const load = useCallback(async () => {
@@ -77,7 +80,8 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
   async function create(e: React.FormEvent) {
     e.preventDefault();
     // v2.1.93：邀请码创建是写操作，防重入（连点两次会生成两个码）。
-    if (creating) return;
+    // v2.1.96：`creating` 是 state，同一 tick 连点两次都能过——改判同步 ref。
+    if (createBusyRef.current) return;
     let expiresAt: string | null = null;
     if (form.validity === 'custom') {
       if (!form.customEnd) {
@@ -100,6 +104,7 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
       appAlert('可用次数至少 1 次');
       return;
     }
+    createBusyRef.current = true;
     setCreating(true);
     try {
       const res = await fetch('/api/superadmin/invites', {
@@ -118,12 +123,14 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
     } catch {
       appAlert('新建邀请码失败，请检查服务器连接');
     } finally {
+      createBusyRef.current = false;
       setCreating(false);
     }
   }
 
   async function patch(row: InviteRow, data: Record<string, unknown>) {
-    if (busyId) return;
+    if (rowBusyRef.current) return;
+    rowBusyRef.current = true;
     setBusyId(row.id);
     try {
       const res = await fetch('/api/superadmin/invites', {
@@ -141,15 +148,19 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
     } catch {
       appAlert('操作失败，请检查网络连接后重试');
     } finally {
+      rowBusyRef.current = false;
       setBusyId('');
     }
   }
 
   async function remove(row: InviteRow) {
-    if (busyId) return;
-    if (!(await appConfirm(`确认删除邀请码「${row.code}」吗？已用它注册的账套不受影响。`))) return;
-    setBusyId(row.id);
+    // v2.1.96：锁在 `appConfirm` 之前拿。旧代码先 await 确认、回来才 setBusyId，
+    // 确认框开着时能再弹一个，两个都确认就是两次 DELETE。
+    if (rowBusyRef.current) return;
+    rowBusyRef.current = true;
     try {
+      if (!(await appConfirm(`确认删除邀请码「${row.code}」吗？已用它注册的账套不受影响。`))) return;
+      setBusyId(row.id);
       const res = await fetch(`/api/superadmin/invites?id=${encodeURIComponent(row.id)}`, { method: 'DELETE' });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -161,6 +172,7 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
     } catch {
       appAlert('删除失败，请检查网络连接后重试');
     } finally {
+      rowBusyRef.current = false;
       setBusyId('');
     }
   }

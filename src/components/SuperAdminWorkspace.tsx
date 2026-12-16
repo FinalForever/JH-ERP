@@ -190,6 +190,9 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   const [savingSelf, setSavingSelf] = useState(false);
   const [quickActionUserId, setQuickActionUserId] = useState<string | null>(null);
   const [togglingSelf2fa, setTogglingSelf2fa] = useState(false);
+  // v2.1.96：超管控制台四个写操作（强制改密、主账号快捷操作、改自己的密码、开关 2FA）共用的同步闩。
+  // 旧代码判的都是 state，而且 `handleUserQuickAction` 先 await appConfirm 才 set，同一 tick 的第二次点击照样发出去。
+  const superAdminBusyRef = useRef(false);
 
   function flash(msg: string) {
     setNotice(msg);
@@ -423,10 +426,13 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   async function handleForceResetPassword(e: React.FormEvent) {
     e.preventDefault();
     if (!inspectTenant || !resetTarget) return;
+    // v2.1.96：同步闩。旧代码只看 `resettingPwd` state，回车连发能发两次重置
+    if (superAdminBusyRef.current) return;
     if (newPasswordInput.length < 8) {
       appAlert('新密码至少 8 位');
       return;
     }
+    superAdminBusyRef.current = true;
     setResettingPwd(true);
     try {
       const res = await fetch(`/api/tenants/${inspectTenant.id}/users`, {
@@ -450,15 +456,17 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     } catch {
       appAlert('密码重置失败，请检查服务器连接');
     } finally {
+      superAdminBusyRef.current = false;
       setResettingPwd(false);
     }
   }
 
   async function handleUserQuickAction(u: TenantUserRow, action: 'reset_2fa' | 'unlock_login' | 'toggle_active') {
-    if (!inspectTenant || quickActionUserId) return;
-    setQuickActionUserId(u.id);
+    if (!inspectTenant || superAdminBusyRef.current) return;
+    superAdminBusyRef.current = true;
     try {
       if (action === 'reset_2fa' && !(await appConfirm(`确认强制解绑「${u.username}」的 2FA 双重验证吗？`))) return;
+      setQuickActionUserId(u.id);
       const res = await fetch(`/api/tenants/${inspectTenant.id}/users`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -479,16 +487,19 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     } catch {
       appAlert('操作失败，请检查服务器连接');
     } finally {
+      superAdminBusyRef.current = false;
       setQuickActionUserId(null);
     }
   }
 
   async function handleUpdateSelfPassword(e: React.FormEvent) {
     e.preventDefault();
+    if (superAdminBusyRef.current) return;
     if (pwdForm.newPassword !== pwdForm.confirmPassword) {
       appAlert('两次输入的新密码不一致');
       return;
     }
+    superAdminBusyRef.current = true;
     setSavingSelf(true);
     try {
       const res = await fetch('/api/superadmin/security', {
@@ -517,16 +528,18 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       appAlert('修改密码失败，请检查服务器连接');
     } finally {
       setTotpCode('');
+      superAdminBusyRef.current = false;
       setSavingSelf(false);
     }
   }
 
   async function handleToggleSelf2fa(action: 'enable' | 'disable') {
-    if (togglingSelf2fa) return;
+    if (superAdminBusyRef.current) return;
     if (!totpPassword) {
       appAlert('请输入当前登录密码');
       return;
     }
+    superAdminBusyRef.current = true;
     setTogglingSelf2fa(true);
     try {
       const res = await fetch('/api/superadmin/security', {
@@ -554,6 +567,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       setTotpPassword('');
       appAlert('2FA 操作失败，请检查服务器连接');
     } finally {
+      superAdminBusyRef.current = false;
       setTogglingSelf2fa(false);
     }
   }

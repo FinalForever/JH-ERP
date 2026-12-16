@@ -90,6 +90,8 @@ export function FinanceOrderEditorPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [sheet, setSheet] = useState<'' | 'party' | 'account'>('');
   const [saving, setSaving] = useState(false);
+  // v2.1.96：收付款保存的同步闩（state 判定挡不住同一 tick 的连点，会建出两张收/付款单、核销两遍）
+  const savingRef = useRef(false);
   const label = kind === 'RECEIPT' ? '收款' : '付款';
   // v2.1.93：收付款页来回换客户/供应商时，旧的未结单据响应不能盖到新客户头上
   const unpaidSeq = useRef(0);
@@ -114,7 +116,7 @@ export function FinanceOrderEditorPage() {
   const selectedUnpaid = round2((orders || []).filter((o) => selected.has(o.id)).reduce((sum, o) => sum + Number(o.unpaidAmount), 0));
 
   async function save() {
-    if (saving) return;
+    if (savingRef.current) return;
     if (!canCreate) { toast('权限不足'); return; }
     if (!party) { toast(`请选择${kind === 'RECEIPT' ? '客户' : '供应商'}`); return; }
     if (!accountId) { toast('请选择结算账户'); return; }
@@ -126,6 +128,7 @@ export function FinanceOrderEditorPage() {
         : `按单核销时，勾选单据的未结金额（¥${money(selectedUnpaid)}）需不少于${label}+优惠合计`);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       await api.post('/api/finance/orders', {
@@ -140,6 +143,7 @@ export function FinanceOrderEditorPage() {
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -240,16 +244,19 @@ export function DailyFinanceEditorPage() {
   const [remark, setRemark] = useState('');
   const [sheet, setSheet] = useState(false);
   const [saving, setSaving] = useState(false);
+  // v2.1.96：记一笔的同步闩（同一 tick 连点两下会多记一笔收支）
+  const savingRef = useRef(false);
   useEffect(() => {
     if (!canRecord) return;
     void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); });
   }, [api, canRecord]);
 
   async function save() {
-    if (saving) return;
+    if (savingRef.current) return;
     if (!canRecord) { toast('权限不足'); return; }
     if (!(amount > 0)) { toast('金额必须大于 0'); return; }
     if (!accountId) { toast('请选择资金账户'); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
       await api.post('/api/finance', { flowType: type, accountId, amount, category: category || null, bizDate, remark: remark || null });
@@ -260,6 +267,7 @@ export function DailyFinanceEditorPage() {
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

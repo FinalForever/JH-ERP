@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { appConfirm } from '@/lib/app-dialog';
 
 interface StaffUser {
@@ -21,6 +21,9 @@ export function EmployeeAccountSecurityManager() {
   const [target, setTarget] = useState<StaffUser | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  // v2.1.96：停用/重设密码的同步闩。旧代码只靠 `savingId` state（`toggleActive` 还先 await appConfirm 才上锁）——
+  // 双击「停用」能发两次 PATCH，重设密码同理。
+  const actionBusyRef = useRef(false);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -48,10 +51,12 @@ export function EmployeeAccountSecurityManager() {
   }
 
   async function toggleActive(user: StaffUser) {
-    if (user.isActive && !(await appConfirm(`确定停用员工「${user.name}（${user.username}）」吗？停用后将立即拒绝登录并撤销其现有设备会话。`))) return;
-    setSavingId(user.id);
-    setError('');
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     try {
+      if (user.isActive && !(await appConfirm(`确定停用员工「${user.name}（${user.username}）」吗？停用后将立即拒绝登录并撤销其现有设备会话。`))) return;
+      setSavingId(user.id);
+      setError('');
       const response = await fetch('/api/users', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -64,17 +69,19 @@ export function EmployeeAccountSecurityManager() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '状态更新失败');
     } finally {
+      actionBusyRef.current = false;
       setSavingId('');
     }
   }
 
   async function resetPassword(event: React.FormEvent) {
     event.preventDefault();
-    if (!target) return;
+    if (!target || actionBusyRef.current) return;
     if (newPassword !== confirmPassword) {
       setError('两次输入的新密码不一致');
       return;
     }
+    actionBusyRef.current = true;
     setSavingId(target.id);
     setError('');
     try {
@@ -93,6 +100,7 @@ export function EmployeeAccountSecurityManager() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '重设密码失败');
     } finally {
+      actionBusyRef.current = false;
       setSavingId('');
     }
   }

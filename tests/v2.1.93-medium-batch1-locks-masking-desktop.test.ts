@@ -215,7 +215,8 @@ test('v2.1.93 #12 Web 异步写操作补齐 catch 与防重入守卫', () => {
   assert.match(backupPanel, /appAlert\('手动备份请求未能完成，请刷新列表确认是否已经生成备份'\);/);
 
   const invites = codeOnly(read('src/components/superadmin/InviteCodePanel.tsx'));
-  assert.match(invites, /if \(creating\) return;/);
+  // v2.1.96：state 判定换成同步 ref（`if (creating) return` 拦不住同一 tick 的第二次提交）
+  assert.match(invites, /if \(createBusyRef\.current\) return;/);
   assert.match(invites, /appAlert\('新建邀请码失败，请检查服务器连接'\);/);
 
   const roles = codeOnly(read('src/components/modules/RolePermissionsManager.tsx'));

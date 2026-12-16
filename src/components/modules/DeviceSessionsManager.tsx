@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Laptop, Loader2, RefreshCw, Smartphone, UserX } from 'lucide-react';
 
 type Session = {
@@ -38,6 +38,8 @@ export function DeviceSessionsManager() {
   const [confirmSession, setConfirmSession] = useState<Session | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  // v2.1.96：保存限额 / 踢下线的同步闩（state 判定挡不住同一 tick 的连点）
+  const busyRef = useRef(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -61,11 +63,14 @@ export function DeviceSessionsManager() {
 
   async function saveLimits(event: React.FormEvent) {
     event.preventDefault();
+    // v2.1.96：同步闩。旧代码只看 `saving` state，同一 tick 能发两次 PATCH
+    if (busyRef.current) return;
     const values = { pc: Number(pc), mobile: Number(mobile) };
     if (!Number.isInteger(values.pc) || values.pc < 1 || values.pc > 100 || !Number.isInteger(values.mobile) || values.mobile < 1 || values.mobile > 100) {
       setError('设备限额必须为 1 至 100 的整数。');
       return;
     }
+    busyRef.current = true;
     setSaving(true);
     setError('');
     setNotice('');
@@ -80,11 +85,16 @@ export function DeviceSessionsManager() {
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : '保存限额失败');
     } finally {
+      busyRef.current = false;
       setSaving(false);
     }
   }
 
   async function revoke(session: Session) {
+    // v2.1.96：踢下线也是写操作。确认框里的「确认踢下线」按钮现在同时绑 disabled（见下方 JSX），
+    // 入口再加同步闩——旧代码完全没有任何判定，双击就发两次 DELETE。
+    if (busyRef.current) return;
+    busyRef.current = true;
     setConfirmSession(null);
     setRemoving(session.id);
     setError('');
@@ -98,6 +108,7 @@ export function DeviceSessionsManager() {
     } catch (revokeError) {
       setError(revokeError instanceof Error ? revokeError.message : '撤销会话失败');
     } finally {
+      busyRef.current = false;
       setRemoving('');
     }
   }
@@ -158,7 +169,7 @@ export function DeviceSessionsManager() {
           <p id="device-revoke-description" className="mt-2 text-sm text-slate-600">确定让 {confirmSession.userName || confirmSession.username} 的设备“{confirmSession.deviceName || confirmSession.deviceType}”立即下线吗？该设备需要重新登录。</p>
           <div className="mt-5 flex justify-end gap-2">
             <button type="button" onClick={() => setConfirmSession(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm">取消</button>
-            <button type="button" onClick={() => void revoke(confirmSession)} className="rounded-lg bg-rose-700 px-4 py-2 text-sm font-medium text-white">确认踢下线</button>
+            <button type="button" disabled={removing !== ''} onClick={() => void revoke(confirmSession)} className="rounded-lg bg-rose-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">确认踢下线</button>
           </div>
         </section>
       </div>}

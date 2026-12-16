@@ -603,7 +603,11 @@ export async function deleteTenantBackup(id: string): Promise<{ schemaName: stri
   const backup = await publicPrisma.tenantBackup.findUnique({ where: { id } });
   if (!backup) return null;
   return withTenantBackupLock(backup.schemaName, async () => {
-    await publicPrisma.tenantBackup.delete({ where: { id } });
+    // v2.1.96：锁内改用 deleteMany 并看 count。旧代码 `delete({ where: { id } })` 在另一实例/另一个请求
+    // 刚删过同一行时抛 P2025，整个操作变成 500；而 rotateAutoBackups 又把「抛错」和「删成功」都算进
+    // 返回值，日志上的「已轮换 N 份」与实际不符。
+    const removed = await publicPrisma.tenantBackup.deleteMany({ where: { id } });
+    if (removed.count === 0) return null;
     await fs.unlink(backupFilePath(backup.schemaName, backup.fileName)).catch(() => undefined);
     await fs.unlink(manifestPath(backup.schemaName, backup.fileName)).catch(() => undefined);
     await garbageCollectAttachments(backup.schemaName);
@@ -619,8 +623,13 @@ export async function rotateAutoBackups(schema: string, keepCount: number): Prom
     select: { id: true },
   });
   const extra = autos.slice(Math.max(1, keepCount));
-  for (const b of extra) await deleteTenantBackup(b.id);
-  return extra.length;
+  // v2.1.96：只统计真的删掉的（锁内被别的请求先删时 deleteTenantBackup 返回 null），
+  // 旧写法把 null 也计入，日志与实际删除数对不上。
+  let removed = 0;
+  for (const b of extra) {
+    if (await deleteTenantBackup(b.id)) removed += 1;
+  }
+  return removed;
 }
 
 // ---------- 恢复 ----------
@@ -833,7 +842,14 @@ export async function runDueTenantBackups(now = new Date()): Promise<number> {
     });
     if (!backup) continue;
     // 轮换放在锁外：删除单份备份会各自取该账套的锁，嵌套取锁会卡住进程内队列。
-    await rotateAutoBackups(tenant.schemaName, backup.keepCount);
+    // v2.1.96：轮换失败不能拖垮「这一轮所有账套的备份」——旧代码没有 try/catch，一个账套的删除抛错
+    // （锁被占满、磁盘只读…）就直接冲出 for 循环，后面的账套这一轮备份也不做了，`ran` 还少记。
+    try {
+      const rotated = await rotateAutoBackups(tenant.schemaName, backup.keepCount);
+      if (rotated > 0) console.log(`[ERP][TENANT-BACKUP] 账套 ${tenant.accountCode} 轮换删除 ${rotated} 份定时备份`);
+    } catch (err) {
+      console.error(`[ERP][TENANT-BACKUP] 账套 ${tenant.accountCode} 定时备份轮换失败：${err instanceof Error ? err.message : String(err)}`);
+    }
     ran += 1;
   }
   return ran;

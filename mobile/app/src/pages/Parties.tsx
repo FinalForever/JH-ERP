@@ -178,7 +178,7 @@ export function CustomerDetailPage() {
 }
 
 export function CustomerEditorPage() {
-  const { api, route, navigate, toast, can, hideAmounts } = useApp();
+  const { api, route, navigate, back, toast, can, hideAmounts } = useApp();
   const id = route.params.id || null;
   // v2.1.91：对齐 SupplierEditorPage 的 readOnly 模式——编辑需 customers.edit、新建需 customers.create，
   // 无权限时输入只读、隐藏保存按钮（删除按钮仍按 customers.delete 独立门控）
@@ -193,20 +193,31 @@ export function CustomerEditorPage() {
   // v2.1.91：删除防重锁（删除按钮已按 customers.delete 门控）；关确认框重开也不能重复提交
   const [deleting, setDeleting] = useState(false);
   const [isDefaultCustomer, setIsDefaultCustomer] = useState(false);
+  // v2.1.96：保存的同步闩（`saving` 是 state，同一 tick 连点两下「保存」会 PATCH 两次）
+  const savingRef = useRef(false);
+  // v2.1.96：加载序号。旧代码卸载后异步回来照样 setState，`id` 变了也不作废旧请求——
+  // A 的档案晚回来会盖掉 B 的表单，保存一次就把 A 的字段写到 B 上。
+  const loadSeq = useRef(0);
   const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
+
+  useEffect(() => () => { loadSeq.current += 1; }, []);
 
   /** 读取客户档案：成功填表，失败记 loadError（页面给可重试的 ErrorBox），无论成败都结束 loading。 */
   const load = useCallback(async () => {
     if (!id) { setLoaded(true); return; }
+    const seq = ++loadSeq.current;
+    setLoaded(false);
     setLoadError(null);
     try {
       const { customer } = await api.get<{ customer: CustomerRow }>(`/api/customers/${id}`);
+      if (seq !== loadSeq.current) return;
       setForm({ name: customer.name, phone: customer.phone || '', contact: customer.contact || '', address: customer.address || '', creditLimit: Number(customer.creditLimit ?? 0), debtBalance: 0, paymentTerms: customer.paymentTerms || '', remark: customer.remark || '' });
       setIsDefaultCustomer(Boolean(customer.isDefaultWalkIn || customer.isDefaultWholesale));
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setLoadError(err);
     } finally {
-      setLoaded(true);
+      if (seq === loadSeq.current) setLoaded(true);
     }
   }, [api, id]);
 
@@ -216,24 +227,31 @@ export function CustomerEditorPage() {
   }, [id, load]);
 
   async function save() {
-    if (saving) return;
+    if (savingRef.current) return;
     if (readOnly) return;
     if (!form.name.trim()) { toast('请输入客户名称'); return; }
+    savingRef.current = true;
     setSaving(true);
     const body = buildCustomerEditorPayload(form, can('sensitive.customerDebt'), !id);
+    // v2.1.96：保存走的是 customers.create / customers.edit，而保存后跳的详情页要读 GET /api/customers/:id
+    // （要 customers.view）。只看不到详情页的员工旧代码被送到 403，看起来像「没保存上」。
+    const canViewCustomers = can('customers.view');
     try {
       if (id) {
         await api.patch(`/api/customers/${id}`, body);
         toast('客户已保存');
-        navigate(`/customers/${id}`, undefined, { replace: true });
+        if (canViewCustomers) navigate(`/customers/${id}`, undefined, { replace: true });
+        else back('/');
       } else {
         const data = await api.post<{ customer: { id: string } }>('/api/customers', body);
         toast('客户已新增');
-        navigate(`/customers/${data.customer.id}`, undefined, { replace: true });
+        if (canViewCustomers) navigate(`/customers/${data.customer.id}`, undefined, { replace: true });
+        else back('/');
       }
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -312,7 +330,7 @@ export function SuppliersPage() {
 }
 
 export function SupplierEditorPage() {
-  const { api, route, navigate, toast, can, hideAmounts } = useApp();
+  const { api, route, navigate, back, toast, can, hideAmounts } = useApp();
   const id = route.params.id || null;
   const [form, setForm] = useState({ name: '', phone: '', contact: '', address: '', payableBalance: 0, remark: '' });
   const [loaded, setLoaded] = useState(!id);
@@ -321,6 +339,8 @@ export function SupplierEditorPage() {
   // 旧代码只 toast 一下（网络失败）或什么都不说（记录不存在），页面依旧渲染一张空白表单，
   // 保存一次就把空白值写成供应商名称。
   const [loadError, setLoadError] = useState<unknown>(null);
+  // v2.1.96：保存的同步闩（state 判定挡不住同一 tick 的连点）
+  const savingRef = useRef(false);
   const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
 
   useEffect(() => {
@@ -362,10 +382,11 @@ export function SupplierEditorPage() {
   }, [api, id]);
 
   async function save() {
-    if (saving) return;
+    if (savingRef.current) return;
     const readOnly = !can('suppliers.manage');
     if (readOnly) return;
     if (!form.name.trim()) { toast('请输入供应商名称'); return; }
+    savingRef.current = true;
     setSaving(true);
     const canEditDebt = can('sensitive.supplierDebt');
     const body = buildSupplierEditorPayload(form, canEditDebt, !id);
@@ -373,10 +394,14 @@ export function SupplierEditorPage() {
       if (id) await api.patch('/api/suppliers', { id, ...body });
       else await api.post('/api/suppliers', body);
       toast('供应商已保存');
-      navigate('/suppliers', undefined, { replace: true });
+      // v2.1.96：保存用 suppliers.manage，列表页读 GET /api/suppliers（要 suppliers.view）。
+      // 只管理不查看的员工旧代码一律被跳到列表页，落地就是一片 403。
+      if (can('suppliers.view')) navigate('/suppliers', undefined, { replace: true });
+      else back('/');
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

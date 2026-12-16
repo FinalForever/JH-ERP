@@ -131,6 +131,15 @@ export function FinanceOrderManager({
   const voidingRef = useRef(false);
   const listSeq = useRef(0);
   const listAbortRef = useRef<AbortController | null>(null);
+  // v2.1.96：打开详情/编辑共用一组序号与中止控制器。旧代码两处都是裸 `fetch`，在单据列表里
+  // 先点 A 再马上点 B，A 的慢响应后回来会把面板写成 A——编辑 B 时改的其实是 A 的数据。
+  const detailSeq = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  // v2.1.96：待核销单据弹窗与往来单位列表也各自需要序号守卫（旧代码后到先写的竞态同上）
+  const unpaidSeq = useRef(0);
+  const unpaidAbortRef = useRef<AbortController | null>(null);
+  const partiesSeq = useRef(0);
+  const partiesAbortRef = useRef<AbortController | null>(null);
   const [savingDetailRemark, setSavingDetailRemark] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBaseUpdatedAt, setEditingBaseUpdatedAt] = useState<string>('');
@@ -290,7 +299,12 @@ export function FinanceOrderManager({
     const endpoint = isReceipt
       ? `/api/customers?pageSize=100&includeDisabled=1&q=${encodeURIComponent(search)}`
       : `/api/suppliers?pageSize=100&q=${encodeURIComponent(search)}`;
-    const res = await fetchJson<{ items?: PartyItem[] }>(endpoint, undefined, isReceipt ? '加载客户列表失败' : '加载供应商列表失败');
+    const seq = ++partiesSeq.current;
+    partiesAbortRef.current?.abort();
+    const controller = new AbortController();
+    partiesAbortRef.current = controller;
+    const res = await fetchJson<{ items?: PartyItem[] }>(endpoint, { signal: controller.signal }, isReceipt ? '加载客户列表失败' : '加载供应商列表失败');
+    if (seq !== partiesSeq.current) return;
     if (!res.ok) {
       appAlert(res.error);
       return;
@@ -353,9 +367,14 @@ export function FinanceOrderManager({
 
   // 打开详情
   async function openDetail(id: string) {
+    const seq = ++detailSeq.current;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
     try {
-      const res = await fetch(`/api/finance/orders/${id}`);
+      const res = await fetch(`/api/finance/orders/${id}`, { signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (seq !== detailSeq.current) return;
       if (!res.ok || !d.order) {
         appAlert(d.error || '加载单据详情失败，请重试');
         return;
@@ -364,7 +383,8 @@ export function FinanceOrderManager({
       setDetailRemarkDraft(d.order.remark || '');
       setEditingDetailRemark(false);
       setMode('detail');
-    } catch {
+    } catch (err) {
+      if (seq !== detailSeq.current || (err instanceof Error && err.name === 'AbortError')) return;
       appAlert('加载单据详情失败，请检查服务器连接');
     }
   }
@@ -372,18 +392,25 @@ export function FinanceOrderManager({
   // 打开编辑
   async function openEditForm(id: string) {
     let ord: FinanceOrderDetail;
+    const seq = ++detailSeq.current;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
     try {
-      const res = await fetch(`/api/finance/orders/${id}`);
+      const res = await fetch(`/api/finance/orders/${id}`, { signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (seq !== detailSeq.current) return;
       if (!res.ok || !d.order) {
         appAlert(d.error || '加载单据详情失败，请重试');
         return;
       }
       ord = d.order;
-    } catch {
+    } catch (err) {
+      if (seq !== detailSeq.current || (err instanceof Error && err.name === 'AbortError')) return;
       appAlert('加载单据详情失败，请检查服务器连接');
       return;
     }
+    if (seq !== detailSeq.current) return;
     if (ord.status === 'VOIDED') {
       appAlert('已作废单据不可修改');
       return;
@@ -458,6 +485,10 @@ export function FinanceOrderManager({
     dt = '',
     rmk = ''
   ) {
+    const seq = ++unpaidSeq.current;
+    unpaidAbortRef.current?.abort();
+    const controller = new AbortController();
+    unpaidAbortRef.current = controller;
     setPickerLoading(true);
     try {
       const sp = new URLSearchParams({ kind, partyId });
@@ -467,14 +498,15 @@ export function FinanceOrderManager({
       if (rmk.trim()) sp.set('remark', rmk.trim());
       if (editingId) sp.set('excludeFlowId', editingId);
 
-      const res = await fetchJson<{ items?: UnpaidDocItem[] }>(`/api/finance/unpaid-orders?${sp}`, undefined, '加载待核销单据失败');
+      const res = await fetchJson<{ items?: UnpaidDocItem[] }>(`/api/finance/unpaid-orders?${sp}`, { signal: controller.signal }, '加载待核销单据失败');
+      if (seq !== unpaidSeq.current) return;
       if (!res.ok) {
         appAlert(res.error);
         return;
       }
       setUnpaidDocs(res.data.items || []);
     } finally {
-      setPickerLoading(false);
+      if (seq === unpaidSeq.current) setPickerLoading(false);
     }
   }
 

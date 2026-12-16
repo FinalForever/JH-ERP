@@ -810,11 +810,17 @@ export async function POST(req: NextRequest) {
         };
 
         for (const pid of uniqueProdIds) {
-          // 行锁已在建单前按统一顺序取齐（见 postsLedger 处的 lockProducts），这里只读当前值
-          const lockedProds = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; has_multi_spec: boolean }>>`
-            SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec FROM products WHERE id = ${pid}
+          // 行锁已在建单前按统一顺序取齐（见 postsLedger 处的 lockProducts），这里只读当前值。
+          // v2.1.96：连 `is_active` 一起读回来——事务外那段校验看的是打开表单时的快照，
+          // 中间另一位员工可能刚把商品软删除；只改库存与写流水而不复查，就会把货“卖”到一个已删除的档案上。
+          const lockedProds = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; has_multi_spec: boolean; is_active: boolean }>>`
+            SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec, is_active FROM products WHERE id = ${pid}
           `;
           if (lockedProds.length === 0) continue;
+          // 退货单只进库存（不扣库存、不校验停用），非退货单持锁后必须仍是启用状态
+          if (d.orderType !== 'RETURN' && lockedProds[0].is_active !== true) {
+            throw new Error(`商品“${lockedProds[0].name}”已停用，不能新建销售单`);
+          }
           let currentQty = lockedProds[0].stock_qty;
           const hasMultiSpec = lockedProds[0].has_multi_spec;
 
@@ -828,6 +834,11 @@ export async function POST(req: NextRequest) {
                 SELECT id, product_id, stock_qty::float8 AS stock_qty, is_disabled FROM product_variants WHERE id = ${item.variantId}
               `;
               if (!variants[0] || variants[0].product_id !== pid) throw new Error(`商品“${item.productName}”与所选规格不匹配`);
+              // v2.1.96：规格停用同样要在持锁后复查。事务外只看打开表单时的 `is_disabled`，
+              // 中间停用掉的规格旧代码会照样出库（非退货单）。
+              if (d.orderType !== 'RETURN' && variants[0].is_disabled === true) {
+                throw new Error(`规格“${item.spec || item.productName}”已停用，不能新建销售单`);
+              }
               const beforeQty = variants[0].stock_qty;
               const afterQty = round2(beforeQty + delta);
               if (!allowNeg && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”当前库存 ${beforeQty}，不允许负库存出库`);
