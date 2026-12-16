@@ -178,42 +178,74 @@ async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promis
 
 type TenantBackupLockOutcome<T> = { acquired: true; value: T } | { acquired: false };
 
+/** 统一成去重后按字典序排好的账套列表：固定取锁顺序，避免 A→B 与 B→A 互相等锁死锁 */
+function normalizeLockSchemas(schemas: string | readonly string[]): string[] {
+  const list = [...new Set((Array.isArray(schemas) ? schemas : [schemas as string]).filter(Boolean))].sort();
+  if (list.length === 0) throw new Error('缺少账套标识');
+  return list;
+}
+
 async function runWithTenantBackupLocks<T>(
-  schema: string,
+  schemas: string | readonly string[],
   fn: () => Promise<T>,
   options: { waitMs: number; skipIfBusy: boolean },
 ): Promise<TenantBackupLockOutcome<T>> {
-  assertSchema(schema);
-  if (options.skipIfBusy && schemaLocks.has(schema)) return { acquired: false };
-  const prev = schemaLocks.get(schema) || Promise.resolve();
+  const list = normalizeLockSchemas(schemas);
+  for (const schema of list) assertSchema(schema);
+  if (options.skipIfBusy && list.some((schema) => schemaLocks.has(schema))) return { acquired: false };
+  // 进程内串行化：按排好序的账套列表整体排队（读旧队尾 + 写新队尾必须在同一个同步段内完成，
+  // 中间不能 await，否则两个多账套操作可能各自拿到对方的队尾形成环）
+  const prev = Promise.all(list.map((schema) => schemaLocks.get(schema) || Promise.resolve()));
   const run = prev.catch(() => undefined).then(async (): Promise<TenantBackupLockOutcome<T>> => {
-    const release = await acquireTenantBackupDbLock(schema, options.waitMs);
-    if (!release) {
-      if (options.skipIfBusy) return { acquired: false };
-      throw new Error('该账套正在执行另一个备份或恢复操作，请稍后再试');
-    }
+    const deadline = Date.now() + Math.max(0, options.waitMs);
+    const locks: TenantBackupDbLock[] = [];
     try {
-      // 锁握在一条闲置的独占连接上，连接可能在中途断掉。前后各查一次：
+      for (const schema of list) {
+        // 多个账套共用同一个等待预算（不是每个都等满一个整窗口）
+        const lock = await acquireTenantBackupDbLock(schema, Math.max(0, deadline - Date.now()));
+        if (!lock) {
+          if (options.skipIfBusy) return { acquired: false };
+          throw new Error('该账套正在执行另一个备份或恢复操作，请稍后再试');
+        }
+        locks.push(lock);
+      }
+      // 锁握在闲置的独占连接上，连接可能在中途断掉。前后各查一次：
       // 断了就让本次操作以错误结束，不把「其实没有锁保护」的结果当成成功写回去。
-      release.assertLockAlive();
+      for (const lock of locks) lock.assertLockAlive();
       const value = await fn();
-      release.assertLockAlive();
+      for (const lock of locks) lock.assertLockAlive();
       return { acquired: true, value };
     } finally {
-      await release().catch((err) => console.warn('[ERP][TENANT-BACKUP] 释放备份锁失败：', err instanceof Error ? err.message : err));
+      for (const lock of [...locks].reverse()) {
+        await lock().catch((err) => console.warn('[ERP][TENANT-BACKUP] 释放备份锁失败：', err instanceof Error ? err.message : err));
+      }
     }
   });
   const tail = run.catch(() => undefined);
-  schemaLocks.set(schema, tail);
+  for (const schema of list) schemaLocks.set(schema, tail);
   try {
     return await run;
   } finally {
-    if (schemaLocks.get(schema) === tail) schemaLocks.delete(schema);
+    for (const schema of list) {
+      if (schemaLocks.get(schema) === tail) schemaLocks.delete(schema);
+    }
   }
 }
 
 export async function withTenantBackupLock<T>(schema: string, fn: () => Promise<T>): Promise<T> {
   const outcome = await runWithTenantBackupLocks(schema, fn, { waitMs: BACKUP_LOCK_WAIT_MS, skipIfBusy: false });
+  if (!outcome.acquired) throw new Error('该账套正在执行另一个备份或恢复操作，请稍后再试');
+  return outcome.value;
+}
+
+/**
+ * 同时持有多个账套的锁（v2.1.94）：跨账套恢复要同时碰「源账套」与「目标账套」——
+ * 源账套的附件要被拷出来，而删除备份/定时备份会 `garbageCollectAttachments` 删掉源账套目录里
+ * 没被引用的附件；只锁目标账套时，边拷边删就会恢复出一份缺附件的账。取锁顺序固定为账套名
+ * 字典序，A→B 与 B→A 同时发起也不会互相等成死锁。
+ */
+export async function withTenantBackupLocks<T>(schemas: readonly string[], fn: () => Promise<T>): Promise<T> {
+  const outcome = await runWithTenantBackupLocks(schemas, fn, { waitMs: BACKUP_LOCK_WAIT_MS, skipIfBusy: false });
   if (!outcome.acquired) throw new Error('该账套正在执行另一个备份或恢复操作，请稍后再试');
   return outcome.value;
 }
@@ -621,7 +653,11 @@ export async function restoreTenantBackup(opts: {
   // 先完整解密校验，避免对一个坏文件开始覆盖数据
   const { meta, chunks } = await readBackupContent(backup.schemaName, backup.fileName);
 
-  return withTenantBackupLock(targetSchema, async () => {
+  // v2.1.94：跨账套恢复同时持「源账套 + 目标账套」的锁（内部按账套名字典序取，不会与反向恢复互相死锁）。
+  // 只锁目标账套时，这期间对源账套删备份/定时备份的 `garbageCollectAttachments` 会把下面正要拷的
+  // 附件删掉；同账套恢复就是一个锁，行为不变。
+  const lockSchemas = backup.schemaName === targetSchema ? [targetSchema] : [targetSchema, backup.schemaName];
+  return withTenantBackupLocks(lockSchemas, async () => {
     const pre = await createTenantBackupUnlocked(opts.target, {
       kind: 'PRE_RESTORE',
       createdBy: opts.createdBy,

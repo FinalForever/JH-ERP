@@ -9,19 +9,21 @@ import { round2 } from '@/lib/money';
 import { formatBusinessDate } from '@/lib/business-date';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { sanitizeSpreadsheetRow } from '@/lib/spreadsheet-text';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  // v2.1.94：收付款导出的错误分支同样带账套信息，统一 no-store（旧代码只给成功的大文件写头）
+  if (auth.error) return withNoStore(auth.error);
   const permissionError = requirePermission(auth.user, 'finance.export');
-  if (permissionError) return permissionError;
+  if (permissionError) return withNoStore(permissionError);
   enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
   const kind = sp.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';
   const dateFrom = (sp.get('dateFrom') || '').trim();
   const dateTo = (sp.get('dateTo') || '').trim();
-  if (firstInvalidBusinessDateQueryParam(sp, ['dateFrom', 'dateTo'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
+  if (firstInvalidBusinessDateQueryParam(sp, ['dateFrom', 'dateTo'])) return noStoreJson({ error: '日期无效' }, { status: 400 });
   const q = (sp.get('q') || '').trim();
   const hideVoided = sp.get('hideVoided') !== 'false';
   const isReceipt = kind === 'RECEIPT';

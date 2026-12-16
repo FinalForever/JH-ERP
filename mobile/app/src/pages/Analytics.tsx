@@ -31,27 +31,48 @@ export function AnalyticsPage() {
   // v2.1.93：趋势图逐日读的是 GET /api/sales（要 sales.view）。无权限时旧代码仍会发 2×7/30 个请求，
   // 每个都是 403——既浪费流量又在审计日志里刷一串失败，直接不发。
   const canViewSales = can('sales.view');
+  // v2.1.94：其他收支读 GET /api/finance（finance.view）、进货统计读 GET /api/purchases（purchases.view）。
+  // 旧代码无条件发这两个请求，没权限的员工每次切区间都吃两个 403；进货金额还属供应商应付敏感项
+  // （sensitive.supplierDebt），没有该权限时只显示笔数、金额一律 `***`。
+  const canViewFinance = can('finance.view');
+  const canViewPurchases = can('purchases.view');
+  const canSeeSupplierDebt = can('sensitive.supplierDebt');
 
   const load = useCallback(async () => {
     // v2.1.93：切换时间范围、连续点日期时旧慢响应不能覆盖新状态（序号不一致的一律丢弃）
     const id = ++loadSeq.current;
     setError(null);
     setData(null);
-    try {
-      const next = await api.get<AnalyticsData>('/api/analytics', { startDate: dates.startDate, endDate: dates.endDate });
-      if (id === loadSeq.current) setData(next);
-    } catch (err) {
-      if (id === loadSeq.current) setError(err);
-    }
-    api.get<{ summary: { totalIn: number; totalOut: number } }>('/api/finance', { dateFrom: dates.startDate, dateTo: dates.endDate, page: 1, pageSize: 20, flowType: 'OTHER_OUT' })
-      .then(async (out) => {
-        const inc = await api.get<{ summary: { totalIn: number } }>('/api/finance', { dateFrom: dates.startDate, dateTo: dates.endDate, page: 1, pageSize: 20, flowType: 'OTHER_IN' });
+    // v2.1.94：这里必须**同步**清空两路附加统计。旧代码只在请求失败时清，切区间后到新响应回来之前，
+    // 利润卡会拿「新销售额 + 旧区间的其他收支」混算——数字看着像真的，但两个区间都不是。
+    setOther(null);
+    setPurchase(null);
+    // v2.1.94：三路请求并行发出（旧代码财务路要等 analytics 回来才发，且 OTHER_OUT→OTHER_IN 串行），
+    // 每路都在落状态前比对最新序号。
+    const analytics = (async () => {
+      try {
+        const next = await api.get<AnalyticsData>('/api/analytics', { startDate: dates.startDate, endDate: dates.endDate });
+        if (id === loadSeq.current) setData(next);
+      } catch (err) {
+        if (id === loadSeq.current) setError(err);
+      }
+    })();
+    const finance = !canViewFinance ? Promise.resolve() : (async () => {
+      try {
+        const [out, inc] = await Promise.all([
+          api.get<{ summary: { totalIn: number; totalOut: number } }>('/api/finance', { dateFrom: dates.startDate, dateTo: dates.endDate, page: 1, pageSize: 20, flowType: 'OTHER_OUT' }),
+          api.get<{ summary: { totalIn: number; totalOut: number } }>('/api/finance', { dateFrom: dates.startDate, dateTo: dates.endDate, page: 1, pageSize: 20, flowType: 'OTHER_IN' }),
+        ]);
         if (id === loadSeq.current) setOther({ totalIn: Number(inc.summary.totalIn || 0), totalOut: Number(out.summary.totalOut || 0) });
-      }).catch(() => { if (id === loadSeq.current) setOther(null); });
-    api.get<{ total: number; summary: { payableAmount: number } }>('/api/purchases', { startDate: dates.startDate, endDate: dates.endDate, page: 1, pageSize: 20 })
+      } catch {
+        if (id === loadSeq.current) setOther(null);
+      }
+    })();
+    const purchases = !canViewPurchases ? Promise.resolve() : api.get<{ total: number; summary: { payableAmount: number } }>('/api/purchases', { startDate: dates.startDate, endDate: dates.endDate, page: 1, pageSize: 20 })
       .then((res) => { if (id === loadSeq.current) setPurchase({ count: res.total, amount: Number(res.summary.payableAmount || 0) }); })
       .catch(() => { if (id === loadSeq.current) setPurchase(null); });
-  }, [api, dates.startDate, dates.endDate]);
+    await Promise.all([analytics, finance, purchases]);
+  }, [api, dates.startDate, dates.endDate, canViewFinance, canViewPurchases]);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
@@ -103,8 +124,8 @@ export function AnalyticsPage() {
               <div><div className="label">销售额</div><div className="value"><Amount value={overview?.salesAmount} hide={hideAmounts} /></div><div className="hint">{overview?.orderCount ?? 0} 笔（已扣退货）</div></div>
             </div>
             <div className="kpi" style={{ marginTop: 12 }}>
-              <div><div className="label">总收入</div><div className="value" style={{ fontSize: 18 }}><Amount value={income} hide={hideAmounts} /></div><div className="hint">销售额 + 其他收入</div></div>
-              <div><div className="label">总支出</div><div className="value" style={{ fontSize: 18 }}>{expense === undefined ? <span className="muted">***</span> : <Amount value={expense} hide={hideAmounts} />}</div><div className="hint">销售成本 + 其他支出</div></div>
+              <div><div className="label">总收入</div><div className="value" style={{ fontSize: 18 }}><Amount value={income} hide={hideAmounts} /></div><div className="hint">{canViewFinance ? '销售额 + 其他收入' : '销售额（无查看资金权限，未含其他收入）'}</div></div>
+              <div><div className="label">总支出</div><div className="value" style={{ fontSize: 18 }}>{expense === undefined ? <span className="muted">***</span> : <Amount value={expense} hide={hideAmounts} />}</div><div className="hint">{canViewFinance ? '销售成本 + 其他支出' : '销售成本（无查看资金权限，未含其他支出）'}</div></div>
             </div>
             <div className="kpi" style={{ marginTop: 12 }}>
               <div><div className="label">已收款</div><div className="value" style={{ fontSize: 18 }}><Amount value={overview?.receivedAmount} hide={hideAmounts} /></div></div>
@@ -134,10 +155,11 @@ export function AnalyticsPage() {
         <div className="card-title">进货统计</div>
         {purchase ? (
           <div className="kpi">
-            <div><div className="label">进货金额</div><div className="value" style={{ fontSize: 20 }}><Amount value={purchase.amount} hide={hideAmounts} /></div></div>
+            {/* v2.1.94：进货金额属供应商应付口径，无 sensitive.supplierDebt 时只展示单数、金额脱敏 */}
+            <div><div className="label">进货金额</div><div className="value" style={{ fontSize: 20 }}>{canSeeSupplierDebt ? <Amount value={purchase.amount} hide={hideAmounts} /> : <span className="muted">***</span>}</div></div>
             <div><div className="label">进货单数</div><div className="value" style={{ fontSize: 20 }}>{purchase.count}</div></div>
           </div>
-        ) : <div className="sub">暂无数据或无进货查看权限</div>}
+        ) : <div className="sub">{canViewPurchases ? '暂无数据' : '没有「查看进货」权限，无法显示进货统计'}</div>}
       </section>
 
       <section className="card">

@@ -45,7 +45,9 @@ export const FUNCTION_GROUPS: readonly FunctionGroup[] = [
       { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'products.view' },
       // v2.1.93：盘点列表读 GET /api/inventory（要 inventory.view），新建盘点（POST）只要
       // inventory.stocktake——旧入口只判 stocktake，只有盘点权限的员工进列表就是一串 403
-      { label: '盘点', icon: 'layers', path: '/stocktake', color: '#10b981', permission: 'inventory.stocktake', requiresAny: ['inventory.view', 'inventory.stocktake'] },
+      // v2.1.94：可见性完全交给 requiresAny：只要「查看库存」或「盘点」任一即可。旧写法主权限
+      // 仍钉在 inventory.stocktake 上，只有 inventory.view 的员工（能看盘点列表但不能新建）看不到入口。
+      { label: '盘点', icon: 'layers', path: '/stocktake', color: '#10b981', permission: '', requiresAny: ['inventory.stocktake', 'inventory.view'] },
       { label: '库存预警', icon: 'alert', path: '/stock-alerts', color: '#ef4444', permission: 'inventory.view' },
     ],
   },

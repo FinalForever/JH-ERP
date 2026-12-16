@@ -3,6 +3,48 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.94（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.1.94`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口全仓 35 项审查清单里最后的 **19 项**：第 17–24 项（移动端 5 + Android/iOS 原生 3 中危）与全部 **11 项低危**。逐条先对着源码核实（19 项全部成立，无跳项），再改、再补回归单测，并做了反向破坏验证（把修复逐处改回旧写法，新单测必须转红）。
+
+### 一、移动端中危（第 17–21 项）
+
+17. **「盘点」入口可见性只由 `requiresAny` 决定**（`mobile/app/src/pages/Functions.tsx`）：主权限由 `inventory.stocktake` 改为空字符串，`requiresAny: ['inventory.stocktake', 'inventory.view']`。旧写法主权限钉在 `inventory.stocktake` 上，只有「查看库存」权限的员工（能看历史盘点单、不能新建）在功能列表里看不到盘点入口，`canSeeEntry` 的 `requiresAny` 形同虚设。
+18. **经营分析按权限门控请求、进货金额脱敏**（`mobile/app/src/pages/Analytics.tsx`）：其他收支读 `GET /api/finance`（要 `finance.view`）、进货统计读 `GET /api/purchases`（要 `purchases.view`），旧代码每次切区间都无条件发这两个请求，没权限的员工吃两个 403；进货金额属供应商应付口径，缺 `sensitive.supplierDebt` 时只显示单数、金额显示 `***`。无 `finance.view` 时「总收入/总支出」的说明改为「销售额/销售成本（无查看资金权限，未含其他收支）」，不再把不含其他收支的销售额标成「销售额 + 其他收入」。
+19. **切换统计区间不再跨区间混算利润**（`mobile/app/src/pages/Analytics.tsx`）：`load()` 开头**同步**执行 `setOther(null); setPurchase(null);`（旧代码只在请求失败时清），并让 analytics / finance / purchases 三路并行发出、统一受最新请求序号约束。旧代码财务路要等 analytics 回来才发、`OTHER_OUT → OTHER_IN` 还串行，且新销售额会与旧区间的其他收支相加——利润卡的分子分母来自两个区间。
+20. **会话失效与超管退出统一清原生上下文**（`mobile/app/src/lib/app-context.tsx`、`mobile/app/src/App.tsx`）：401 回调与超管「退出」按钮的 `.finally()` 都调用 `bridge()?.clearAuthContext?.()`。桥内的 `clearAuthContext` 同时清 `imageBlobCache`，而旧代码只有 `logout()` 走这条路：设备被下线或令牌过期后，原生层保存的 `mobileToken`/`elevatedToken` 与旧账号的图片 blob 缓存留在手机上。
+21. **供应商编辑页对齐客户编辑页**（`mobile/app/src/pages/Parties.tsx`）：新增 `loadError` 状态，加载失败（网络/403）或按列表检索 20 页仍找不到记录时，用 `<ErrorBox>` 阻断表单渲染并给出「该供应商不存在或已被删除」；`save()` 入口在防重入之后立刻 `if (readOnly) return;`。旧代码失败只 toast 一下、`loaded` 永远不置 true（页面卡在 Loading）或直接渲染空白表单，保存一次就把空值写成供应商名称。
+
+### 二、Android / iOS 原生中危（第 22–24 项）
+
+22. **WebView 证书错误严格判定**（`mobile/android/app/src/main/java/com/jherp/mobile/MainActivity.java`）：`onReceivedSslError` 改为 `error.hasError(SSL_UNTRUSTED) && !hasError(SSL_EXPIRED|SSL_IDMISMATCH|SSL_NOTYETVALID|SSL_DATE_INVALID|SSL_INVALID)` 才可能放行，并对 `error.getUrl()` 判空（空 URL 直接 cancel）。旧写法只看 `getPrimaryError() == SSL_UNTRUSTED`，证书过期/域名不匹配/尚未生效的「混合错误」里 primaryError 可能仍是 UNTRUSTED，于是内网地址上的过期或不匹配证书被一并放行。
+23. **双端不再把数字主机名当内网**（`mobile/android/app/src/main/java/com/jherp/mobile/ServerStore.java`、`mobile/ios/App/App/ServerStore.swift`）：`isLocalNetworkHost` 的「无点主机名」分支排除纯十进制 `^\d+$` 与十六进制 `^0x[0-9a-f]+$`。`2130706433`、`0x7f000001` 是 `127.0.0.1` 的另一种写法，`Uri.parse` / Foundation `URL` 都不归一化；旧代码一律当局域网主机，明文 http 与自签证书豁免因此能落到实际指向公网的数字主机名上（JS 侧 `new URL()` 会归一化，故 `server-url.js` 不需改）。
+24. **分享文件与 ZIP 会话并发安全**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：`shareFile` 的 `cleanupOldShares()` 与文件写盘整体迁入 `io.execute(...)`，`zipShareTransfers` 改用 `ConcurrentHashMap`。旧代码在调用线程上同步清理并按 64 MiB 上限写盘（一次分享卡住整个页面），而 `cleanupOldShares` 会淘汰空闲 ZIP 会话并删其临时目录——与 io 线程上的分块写入/完成校验并发，可能删掉另一个正在写的 ZIP。
+
+### 三、低危 11 项（第 25–35 项）
+
+25. **7 个接口的成功与全部早退错误响应统一 `Cache-Control: no-store`**（`src/app/api/settings/system-init/access/activity`、`export/excel`、`export/pdf`、`finance/orders/export`、`settings/backup`、`settings/backup/import`、`uploads/[filename]`）：共 49 处响应点改走 `noStoreJson(...)` / `withNoStore(auth.error)`，不再有裸 `NextResponse.json`。旧代码只给成功的大文件响应写头，401/403/404/413 的正文（含账套信息、权限缺口说明、备份文件限制）可被浏览器或中间代理缓存给下一个使用者。
+26. **跨账套恢复同时锁源账套与目标账套**（`src/lib/tenant-backup.ts`）：新增 `withTenantBackupLocks(schemas, fn)`，账套列表去重后按**字典序**取 advisory lock（A→B 与 B→A 同时发起不会互相等成死锁），进程内串行化也按整张列表排队，取锁失败时把已拿到的锁反序全部释放。`restoreTenantBackup` 在跨账套时锁 `[目标, 源]`。旧代码只锁目标账套：恢复期间对源账套删除备份或定时备份触发的 `garbageCollectAttachments` 会删掉正在被拷贝的附件，恢复出一份缺附件的账套。同账套恢复退化为单锁，行为不变。
+27. **邀请码面板补失败提示 + 北京时间**（`src/components/superadmin/InviteCodePanel.tsx`、`src/lib/business-date.ts`）：`load()` 在 `!res.ok` 时清空列表并提示「读取邀请码列表失败（HTTP xxx）」（旧代码只在 `res.ok` 时写列表，失败静默，看着像「邀请码全没了」）；有效期改用新增的 `formatBusinessDateTime`（UTC+8 拼 `YYYY-MM-DD HH:mm`），不再用浏览器本地时区的 `getFullYear()/getHours()`。
+28. **Web 4 处异步提交补同步防重入锁**：`SalesOrderDetailView`（开票状态切换、作废共用一个 `orderBusyRef`）、`ProductsView` 与 `CustomersView`（导入各一个 `importBusyRef`）、`SuperAdminWorkspace`（新建主账号、启用/停用一个 `tenantBusyRef`）。这些函数原来只靠 `useState` 的 busy 标志，`setState` 要等下一次渲染才生效，双击或回车连发能在同一个 tick 里再进一次——重复建号会多建一套数据库空间，重复导入会让商品/客户重复建档。
+29. **Web 两处列表加载丢过期响应**（`src/components/modules/AnalyticsView.tsx`、`src/components/modules/FinanceView.tsx`）：分别加 `loadSeq` / `flowSeq` 自增序号，落状态前比对，过期响应连错误提示一起丢弃。旧代码连续改区间或切页时，先发出的慢响应后回来会覆盖新数据。
+30. **打印合计行不再印 `¥***`**（`src/components/print/PrintRenderer.tsx`）：新增 `yuanText()`，脱敏值 `***` 不前置 `¥`。旧代码在 `receivable_amount` 为空、合计金额因权限被剔除（NaN）时输出 `¥***`。
+31. **商品编辑页先判权限再请求**（`mobile/app/src/pages/ProductEditor.tsx`）：`useEffect` 在 `!id || !can('products.view')` 时直接返回；保存后只有 `products.view` 才跳商品详情/列表（无权限时新增后回首页、编辑后留在原页）；条码查重（读 `/api/products`）与「条码已存在」确认框的「打开该商品」同样按权限短路；权限判断整体挪到 `!loaded` 之前，避免无权限时永久卡在 Loading 或发一个注定 403 的详情请求。
+32. **紧凑开单「存并打印」要求 `sales.print` + `sales.view`**（`mobile/app/src/pages/SalesEditor.tsx`）：该按钮保存后要跳 `/sales/:id?print=1`（读销售详情），只有打印权限、没有销售查看权限的员工点下去会先建单再吃 403。
+33. **确认框提交中不可关闭 + 设备下线防重入**（`mobile/app/src/components/ui.tsx`、`mobile/app/src/pages/Mine.tsx`）：`ConfirmSheet` 在 `busy` 时拦截遮罩点击、右上角关闭与 Android 返回键（`Sheet` 的三个关闭入口统一走 `close()`），取消按钮同时禁用；在线设备「强制下线」补 `kickBusyRef` 同步锁。
+34. **核销超额提示不再泄露金额**（`mobile/app/src/pages/Finance.tsx`）：`hideAmounts` 为真时提示里不带 `¥xxx` 具体数字。旧代码在「隐藏金额」打开后仍把勾选单据的未结金额拼进 toast。
+35. **桌面打印设置写入补锁定态校验**（`desktop/main.js`）：`save-print-options` 与 `save-printer-mappings` 在 `assertTrusted(event)` 之后再 `assertClientUnlocked()`。旧的闲置锁只挡住了界面，解锁遮罩下的主窗口仍可通过预加载桥发 IPC 改写打印选项与打印机映射。
+
+### 四、验证（v2.1.94 本机实跑）
+
+- `npm run typecheck`：0 错误（`tsc --noEmit -p .`，Prisma Client 重新生成）。
+- `npm run lint`：0 错误，2 条既有 warning（`SettingsView.tsx` 的 `window.location.assign`，本版未触碰）。
+- 全量 TS 单测：221 个测试文件**逐个单进程**跑通（本机 `RLIMIT_DATA` 2 GB，整批跑会被内核杀掉 esbuild 服务而出现大面积假失败，故按批拆分并每文件单独成进程），**0 失败**；新增 `tests/v2.1.94-low-risk-19.test.ts`（10 项）覆盖第 25–30、35 项，其中 `formatBusinessDateTime` 与多账套取锁语义是真跑逻辑断言。
+- Node `.mjs` 单测：179 项 = 178 通过 + 1 跳过，0 失败（含 `tests/v2.1.58-mobile-version-policy.test.mjs` 的版本轨道对齐到 2.1.94 / App 2.1.53）。
+- `mobile` 单测：156 项全通过（新增 `mobile/tests/v2.1.94-mobile-native.test.mjs` 12 项，覆盖第 17–24、31–34 项）；`mobile` `tsc -p app/tsconfig.json` 0 错误。
+- **反向破坏验证**：把 5 处修复逐处改回旧写法（activity 路由裸 `NextResponse.json`、打印合计 `¥${...}`、跨账套只锁目标账套、盘点入口旧 `permission`、`zipShareTransfers` 回 `HashMap`），对应用例逐一转红；改回后全绿。
+- 因为改了断言对象，同步更新了 5 处 v2.1.93 旧回归（Swift 无点主机名分支、盘点入口 `permission`、`SupplierEditorPage` 保存首行、`MainActivity` 的 `primaryError` 判定、`tenant-backup` 的 `release.assertLockAlive`）与 2 处 no-store 断言（`excel-export-route`、`item-master-filters`）。
+- **未在本机执行**：真机（Android/iOS）、Windows 客户端实机、E2E、真实 PostgreSQL 多进程并发压测、生产构建（本机 `RLIMIT_DATA` 2 GB 仍会 OOM）。移动端的修复要等下一次打 App 包才在设备上生效（App 版本仍是 2.1.53 Build 2）。
 ## v2.1.93（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版先收口 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题），随后又在同一版本内收口全仓审查清单里的 **13 项高危**（见第九节），再接着收口同一清单里**中危的前 16 项**（后端 6 + Web 6 + Electron 4，见第十一节）、**中危第二批 13 项**（见第十二节）与**低危最后 11 项**（见第十三节），随后又接住审查方新出的 35 项清单，收口其中**5 项高危 + 11 项后端/Web 中危**（见第十四节）；全部先按源码逐条核实、再改、再补回归单测。
 

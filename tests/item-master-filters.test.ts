@@ -167,7 +167,7 @@ test('销售列表界面：税收编码输入框绑定 taxCode，货号输入框
 
 test('销售导出与列表同一条件：Excel 导出也按税收编码过滤', () => {
   assert.match(exportRoute, /const advTaxCode = \(sp\.get\('taxCode'\) \|\| ''\)\.trim\(\)/);
-  assert.match(exportRoute, /if \(isItemMasterFilterTermTooLong\(advTaxCode\)\) return NextResponse\.json\(\{ error: '查询条件过长' \}, \{ status: 400 \}\)/);
+  assert.match(exportRoute, /if \(isItemMasterFilterTermTooLong\(advTaxCode\)\) return noStoreJson\(\{ error: '查询条件过长' \}, \{ status: 400 \}\)/);
   assert.match(exportRoute, /const taxCodeProductIds = await resolveTaxCodeProductIds\(auth\.user\.tenantSchema, advTaxCode\)/);
   assert.match(exportRoute, /advItemWhere\.productId = \{ in: taxCodeProductIds\.ids \}/);
 });

@@ -295,10 +295,14 @@ export function Thumb({ src, size = 56 }: { src?: string | null; size?: number }
 
 export function ConfirmSheet({ title, message, confirmText = '确定', danger, onConfirm, onClose }: { title: string; message: ReactNode; confirmText?: string; danger?: boolean; onConfirm: () => void | Promise<void>; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
+  // v2.1.94：提交中不能关掉确认框。旧代码 busy 只禁了确定按钮，点远罩/右上角 ✕/Android 返回键
+  // 依旧会 onClose（调用方通常拿它当「取消」，例如销售单作废弹窗就把状态回退），一次慢请求
+  // 期间关两次框看起来什么都没发生，下一次点又重复提交。
+  const close = () => { if (busy) return; onClose(); };
   return (
-    <Sheet title={title} onClose={onClose} footer={(
+    <Sheet title={title} onClose={close} footer={(
       <>
-        <button type="button" className="btn gray" onClick={onClose}>取消</button>
+        <button type="button" className="btn gray" onClick={close} disabled={busy}>取消</button>
         <button type="button" className={`btn ${danger ? 'danger' : 'primary'}`} disabled={busy}
           onClick={async () => { setBusy(true); try { await onConfirm(); } finally { setBusy(false); } }}>{confirmText}</button>
       </>

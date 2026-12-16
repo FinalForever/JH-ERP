@@ -5,6 +5,7 @@ import { requireAuth } from '@/lib/auth';
 import { getOrCreateImageVariant, parseImageVariantWidth, selectImageVariantFormat } from '@/lib/image-variants';
 import { isSafeUploadFilename, readUploadedFile } from '@/lib/upload';
 import { canReadUploadedFile } from '@/lib/upload-access';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 
 const MIME_MAP: Record<string, string> = {
   '.jpg': 'image/jpeg',
@@ -21,29 +22,31 @@ export async function GET(
   context: { params: Promise<{ filename: string }> }
 ) {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  // v2.1.94：附件读取的所有错误分支（鉴权、账套无效、非法文件名、无权访问、尺寸不支持）统一 no-store，
+  // 旧代码只给成功响应写头，404/403 正文可能被缓存给下一个使用者
+  if (auth.error) return withNoStore(auth.error);
 
   const tenantSchema = auth.user.tenantSchema;
   if (!isValidTenantSchema(tenantSchema)) {
-    return NextResponse.json({ error: '当前账套无效' }, { status: 403 });
+    return noStoreJson({ error: '当前账套无效' }, { status: 403 });
   }
   enterTenantSchema(tenantSchema);
 
   const { filename } = await context.params;
   if (!isSafeUploadFilename(filename)) {
-    return NextResponse.json({ error: '非法文件名' }, { status: 400 });
+    return noStoreJson({ error: '非法文件名' }, { status: 400 });
   }
   if (!(await canReadUploadedFile(auth.user, tenantSchema, filename))) {
-    return NextResponse.json({ error: '文件不存在或无权访问' }, { status: 404 });
+    return noStoreJson({ error: '文件不存在或无权访问' }, { status: 404 });
   }
 
   const widthParamPresent = req.nextUrl.searchParams.has('w');
   const requestedWidth = parseImageVariantWidth(req.nextUrl.searchParams.get('w'));
   if (widthParamPresent && requestedWidth === null) {
-    return NextResponse.json({ error: '不支持的图片尺寸' }, { status: 400 });
+    return noStoreJson({ error: '不支持的图片尺寸' }, { status: 400 });
   }
   if (requestedWidth !== null && filename.toLowerCase().endsWith('.pdf')) {
-    return NextResponse.json({ error: 'PDF 附件不支持图片变体' }, { status: 415 });
+    return noStoreJson({ error: 'PDF 附件不支持图片变体' }, { status: 415 });
   }
 
   try {
@@ -78,6 +81,6 @@ export async function GET(
     }
     return new NextResponse(new Uint8Array(body), { status: 200, headers });
   } catch {
-    return NextResponse.json({ error: '文件不存在' }, { status: 404 });
+    return noStoreJson({ error: '文件不存在' }, { status: 404 });
   }
 }

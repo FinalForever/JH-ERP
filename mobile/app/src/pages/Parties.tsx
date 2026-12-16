@@ -309,32 +309,42 @@ export function SupplierEditorPage() {
   const [form, setForm] = useState({ name: '', phone: '', contact: '', address: '', payableBalance: 0, remark: '' });
   const [loaded, setLoaded] = useState(!id);
   const [saving, setSaving] = useState(false);
+  // v2.1.94：对齐 CustomerEditorPage——加载失败或记录不存在时用 loadError 阻断表单渲染，
+  // 旧代码只 toast 一下（网络失败）或什么都不说（记录不存在），页面依旧渲染一张空白表单，
+  // 保存一次就把空白值写成供应商名称。
+  const [loadError, setLoadError] = useState<unknown>(null);
   const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
 
   useEffect(() => {
     if (!id) return;
     // 供应商接口没有单条查询，按列表检索后取匹配 ID
     void (async () => {
+      setLoadError(null);
       try {
+        let found = false;
         for (let page = 1; page <= 20; page += 1) {
           const data = await api.get<{ items: SupplierRow[]; totalPages: number }>('/api/suppliers', { page, pageSize: 100 });
-          const found = data.items.find((item) => item.id === id);
-          if (found) {
-            setForm({ name: found.name, phone: found.phone || '', contact: found.contact || '', address: found.address || '', payableBalance: Number(found.payableBalance ?? 0), remark: found.remark || '' });
+          const hit = data.items.find((item) => item.id === id);
+          if (hit) {
+            setForm({ name: hit.name, phone: hit.phone || '', contact: hit.contact || '', address: hit.address || '', payableBalance: Number(hit.payableBalance ?? 0), remark: hit.remark || '' });
+            found = true;
             break;
           }
           if (page >= data.totalPages) break;
         }
+        if (!found) setLoadError(new Error('该供应商不存在或已被删除'));
       } catch (err) {
-        toast(describeError(err));
+        setLoadError(err);
       } finally {
         setLoaded(true);
       }
     })();
-  }, [api, id, toast]);
+  }, [api, id]);
 
   async function save() {
     if (saving) return;
+    const readOnly = !can('suppliers.manage');
+    if (readOnly) return;
     if (!form.name.trim()) { toast('请输入供应商名称'); return; }
     setSaving(true);
     const canEditDebt = can('sensitive.supplierDebt');
@@ -352,6 +362,7 @@ export function SupplierEditorPage() {
   }
 
   if (!loaded) return <Page title="供应商"><Loading /></Page>;
+  if (loadError) return <Page title={id ? '供应商资料' : '新增供应商'} backFallback="/suppliers"><ErrorBox error={loadError} /></Page>;
   const readOnly = !can('suppliers.manage');
   return (
     <Page title={id ? '供应商资料' : '新增供应商'} plain backFallback="/suppliers"

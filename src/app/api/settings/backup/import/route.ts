@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { createProtectiveBackupForSchema } from '@/lib/tenant-backup';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
@@ -17,6 +17,7 @@ import {
 import { BACKUP_IMPORT_ROUTE_MAX_BODY_BYTES, readFormDataWithLimit, RequestBodyTooLargeError } from '@/lib/request-body-limit';
 import { invalidateSearchCache } from '@/lib/search-cache';
 import { invalidateOrderSearchCache } from '@/lib/order-search-cache';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 
 export const runtime = 'nodejs';
 
@@ -85,10 +86,11 @@ async function createManyBatched(delegate: unknown, rows: BackupRow[]): Promise<
 /** 仅限已通过系统初始化页面门禁的当前业务账套管理员导入；数据清理和恢复必须在同一事务中原子完成。 */
 export async function POST(req: NextRequest) {
   const auth = await requireSystemInitAccess();
-  if (auth.error) return auth.error;
+  // v2.1.94：导入的所有响应（门禁失败、参数错误、租户不匹配、事务失败、成功）统一 no-store
+  if (auth.error) return withNoStore(auth.error);
   try {
   if (auth.user.isSuperAdmin) {
-    return NextResponse.json({ error: '平台超级管理员不能导入业务账套备份，请登录对应业务主账号操作' }, { status: 403 });
+    return noStoreJson({ error: '平台超级管理员不能导入业务账套备份，请登录对应业务主账号操作' }, { status: 403 });
   }
   enterTenantSchema(auth.user.tenantSchema);
 
@@ -98,27 +100,27 @@ export async function POST(req: NextRequest) {
     form = await readFormDataWithLimit(req, BACKUP_IMPORT_ROUTE_MAX_BODY_BYTES);
   } catch (error) {
     if (error instanceof RequestBodyTooLargeError) {
-      return renewSystemInitAccessCookie(NextResponse.json({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
+      return renewSystemInitAccessCookie(noStoreJson({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
     }
-    return renewSystemInitAccessCookie(NextResponse.json({ error: '无法读取上传内容，请选择全量备份 JSON 文件' }, { status: 400 }), auth.user);
+    return renewSystemInitAccessCookie(noStoreJson({ error: '无法读取上传内容，请选择全量备份 JSON 文件' }, { status: 400 }), auth.user);
   }
   const file = form.get('backupFile');
   if (!(file instanceof File) || file.size === 0) {
-    return renewSystemInitAccessCookie(NextResponse.json({ error: '请选择需要恢复的全量备份 JSON 文件' }, { status: 400 }), auth.user);
+    return renewSystemInitAccessCookie(noStoreJson({ error: '请选择需要恢复的全量备份 JSON 文件' }, { status: 400 }), auth.user);
   }
   if (file.size > MAX_FULL_BACKUP_BYTES) {
-    return renewSystemInitAccessCookie(NextResponse.json({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
+    return renewSystemInitAccessCookie(noStoreJson({ error: '备份文件超过 100 MB，已拒绝导入' }, { status: 413 }), auth.user);
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(await file.text());
   } catch {
-    return renewSystemInitAccessCookie(NextResponse.json({ error: 'JSON 文件无法解析，备份可能已损坏' }, { status: 400 }), auth.user);
+    return renewSystemInitAccessCookie(noStoreJson({ error: 'JSON 文件无法解析，备份可能已损坏' }, { status: 400 }), auth.user);
   }
   const validation = validateFullBackupPayload(parsed);
   if (!validation.ok) {
-    return renewSystemInitAccessCookie(NextResponse.json({ error: validation.error }, { status: 400 }), auth.user);
+    return renewSystemInitAccessCookie(noStoreJson({ error: validation.error }, { status: 400 }), auth.user);
   }
   const payload: FullBackupPayload = validation.payload;
 
@@ -131,7 +133,7 @@ export async function POST(req: NextRequest) {
     await createProtectiveBackupForSchema(currentSchema, 'PRE_IMPORT', auth.user.username, '账套管理员导入 JSON 备份前');
   } catch (err) {
     console.error('[ERP][TENANT-BACKUP] 导入前自动备份失败：', err instanceof Error ? err.message : err);
-    return renewSystemInitAccessCookie(NextResponse.json({ error: '导入前自动保留当前数据失败，已取消导入，请联系平台管理员检查备份目录' }, { status: 500 }), auth.user);
+    return renewSystemInitAccessCookie(noStoreJson({ error: '导入前自动保留当前数据失败，已取消导入，请联系平台管理员检查备份目录' }, { status: 500 }), auth.user);
   }
   try {
     await prisma.$transaction(async (tx) => {
@@ -222,7 +224,7 @@ export async function POST(req: NextRequest) {
     }, { maxWait: 15_000, timeout: 300_000 });
   } catch (error) {
     const tenantMismatch = error instanceof Error && error.message === 'BACKUP_TENANT_MISMATCH';
-    return renewSystemInitAccessCookie(NextResponse.json(
+    return renewSystemInitAccessCookie(noStoreJson(
       { error: tenantMismatch ? '该备份属于其他账套，与当前账号不匹配，已拒绝恢复' : '全量备份恢复失败，事务已回滚，当前数据未变更。请确认备份完整且兼容当前系统版本。' },
       { status: tenantMismatch ? 403 : 400 },
     ), auth.user);
@@ -240,13 +242,13 @@ export async function POST(req: NextRequest) {
     data: { shopName: restoredShopName },
   }).catch(() => {});
 
-  return renewSystemInitAccessCookie(NextResponse.json({
+  return renewSystemInitAccessCookie(noStoreJson({
     ok: true,
     message: '全量备份恢复成功，当前账套业务数据与系统设置已替换。',
     counts: importedCounts,
   }), auth.user);
   } catch {
-    return renewSystemInitAccessCookie(NextResponse.json(
+    return renewSystemInitAccessCookie(noStoreJson(
       { error: '全量备份处理失败；若恢复事务已经启动，其变更将按事务结果完整提交或回滚。' },
       { status: 500 },
     ), auth.user);

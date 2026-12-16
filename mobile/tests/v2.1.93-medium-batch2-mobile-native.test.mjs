@@ -63,9 +63,10 @@ test('v2.1.93-2 #1 客户/供应商的对账按钮同口径：finance.view 且�
 
 test('v2.1.93-2 #2 盘点入口 inventory.view || inventory.stocktake，列表无 inventory.view 时不发请求', () => {
   const functions = codeOnly(read('../app/src/pages/Functions.tsx'));
+  // v2.1.94：可见性完全交给 requiresAny（旧写法主权限钉在 inventory.stocktake 上，只有 inventory.view 的人看不到入口）
   assert.match(
     functions,
-    /\{ label: '盘点', icon: 'layers', path: '\/stocktake', color: '#10b981', permission: 'inventory\.stocktake', requiresAny: \['inventory\.view', 'inventory\.stocktake'\] \}/,
+    /\{ label: '盘点', icon: 'layers', path: '\/stocktake', color: '#10b981', permission: '', requiresAny: \['inventory\.stocktake', 'inventory\.view'\] \}/,
     '入口按「库存查看或盘点」放行'
   );
   const inventory = codeOnly(read('../app/src/pages/Inventory.tsx'));
@@ -208,7 +209,7 @@ test('v2.1.93-2 #8 五处保存函数首行防重入', () => {
     ['../app/src/pages/Finance.tsx', /if \(saving\) return;\s*\n\s*if \(!canCreate\)/, 'FinanceOrderEditorPage'],
     ['../app/src/pages/Finance.tsx', /if \(saving\) return;\s*\n\s*if \(!canRecord\)/, 'DailyFinanceEditorPage'],
     ['../app/src/pages/Parties.tsx', /async function save\(\) \{\s*\n\s*if \(saving\) return;\s*\n\s*if \(readOnly\) return;/, 'CustomerEditorPage'],
-    ['../app/src/pages/Parties.tsx', /async function save\(\) \{\s*\n\s*if \(saving\) return;\s*\n\s*if \(!form\.name\.trim\(\)\) \{ toast\('请输入供应商名称'\)/, 'SupplierEditorPage'],
+    ['../app/src/pages/Parties.tsx', /async function save\(\) \{\s*\n\s*if \(saving\) return;\s*\n\s*const readOnly = !can\('suppliers\.manage'\);\s*\n\s*if \(readOnly\) return;/, 'SupplierEditorPage'],
   ];
   for (const [file, pattern, label] of cases) {
     assert.match(codeOnly(read(file)), pattern, `${label} 保存防重入`);
@@ -298,10 +299,17 @@ test('v2.1.93-2 #11 Android：公网 HTTPS 不再信任用户 CA，局域网自�
   assert.match(nsc, /<domain includeSubdomains="true">local<\/domain>/, '*.local 主机名');
 
   const main = codeOnly(read(javaPath + 'MainActivity.java'));
+  // v2.1.94：只放行「单纯 UNTRUSTED」——过期/域名不匹配/尚未生效/格式非法任何一个成立都拒绝
   assert.match(
     main,
-    /boolean untrustedCertificate = error != null && error\.getPrimaryError\(\) == SslError\.SSL_UNTRUSTED;[\s\S]{0,300}?ServerStore\.isLocalNetworkHost\(url\.getHost\(\)\)\) \{\s*\n\s*handler\.proceed\(\);/,
-    '只有局域网地址的自签名证书放行'
+    /boolean onlyUntrusted = error\.hasError\(SslError\.SSL_UNTRUSTED\)[\s\S]{0,600}?!error\.hasError\(SslError\.SSL_EXPIRED\)[\s\S]{0,400}?!error\.hasError\(SslError\.SSL_IDMISMATCH\)[\s\S]{0,400}?!error\.hasError\(SslError\.SSL_NOTYETVALID\)[\s\S]{0,400}?!error\.hasError\(SslError\.SSL_DATE_INVALID\)[\s\S]{0,400}?!error\.hasError\(SslError\.SSL_INVALID\)/,
+    '混合错误（过期/域名不匹配/尚未生效）不再被一并放行'
+  );
+  assert.match(main, /String rawUrl = error\.getUrl\(\);/, 'getUrl() 判空');
+  assert.match(
+    main,
+    /if \(onlyUntrusted && host != null && !host\.isEmpty\(\) && ServerStore\.isLocalNetworkHost\(host\)\) \{\s*\n\s*handler\.proceed\(\);/,
+    '只有局域网地址的单纯自签名证书放行'
   );
   assert.match(main, /handler\.cancel\(\);/, '其余证书错误一律取消');
 

@@ -124,6 +124,8 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
     const totalOrderAmount = sumKnownAmounts(context.items.map((item) => item.amount));
     // v2.1.93：明细金额被权限剔除（NaN）时，小计/合计不能印成 ¥0.00，统一给 ***
     const maskedSum = (value: number) => (Number.isFinite(value) ? `¥${fmtMoney(value)}` : MASKED_MONEY_TEXT);
+    // v2.1.94：脱敏文本不能前置 ¥（旧代码在 `receivable_amount` 为空、合计又是 NaN 时印成 `¥***`）
+    const yuanText = (text: string) => (text === MASKED_MONEY_TEXT ? MASKED_MONEY_TEXT : `¥${text}`);
     const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
     const tableMeasureRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const [measuredTableHeights, setMeasuredTableHeights] = useState<Record<number, number>>({});
@@ -445,9 +447,7 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
                                       ? `合计（金额大写）：${pageVars.amount_upper || (Number.isFinite(totalOrderAmount) ? toChineseMoney(totalOrderAmount) : MASKED_MONEY_TEXT)}`
                                       : '合计',
                                     orderQty,
-                                    pageVars.receivable_amount === MASKED_MONEY_TEXT
-                                      ? MASKED_MONEY_TEXT
-                                      : `¥${pageVars.receivable_amount || printMoneyText(totalOrderAmount)}`,
+                                    yuanText(pageVars.receivable_amount || printMoneyText(totalOrderAmount)),
                                     `（总数量：${orderQty}）`,
                                     tableRowVAlign(tableEl, 'total')
                                   )}

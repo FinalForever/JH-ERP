@@ -29,6 +29,10 @@ export function ProductEditorPage() {
   // v2.1.93：供应商选择器读 GET /api/suppliers（要 suppliers.view）；无权限时只展示已填写的供应商名称，
   // 不再弹一个必定 403 的选择器
   const canViewSuppliers = can('suppliers.view');
+  // v2.1.94：详情接口读 GET /api/products/:id（要 products.view），保存后跳转的详情/列表页同样要它。
+  // 只有建/改商品权限、没有查看权限的员工（深链、旧书签、功能入口变更）旧代码会发一个 403 请求，
+  // 保存成功后再跳到一个 403 的页面。现在先判权限：不请求、不跳转。
+  const canViewProducts = can('products.view');
   const [loaded, setLoaded] = useState(!id);
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
@@ -46,7 +50,7 @@ export function ProductEditorPage() {
   const set = (patch: Partial<ProductForm>) => { setDirty(true); setForm((prev) => ({ ...prev, ...patch })); };
 
   useEffect(() => {
-    if (!id) return;
+    if (!id || !canViewProducts) return;
     let alive = true;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     api.get<{ product: any }>(`/api/products/${id}`).then(({ product }) => {
@@ -60,14 +64,16 @@ export function ProductEditorPage() {
       setLoaded(true);
     }).catch((err) => { if (alive) setError(err); });
     return () => { alive = false; };
-  }, [api, id]);
+  }, [api, id, canViewProducts]);
 
   /** 扫码 / 输入条码：已有商品使用该条码时提示并可打开它；否则填入条码。 */
   async function applyBarcode(raw: string, source: 'scan' | 'row') {
     const code = normalizeScanText(raw) || raw.trim();
     if (!code) return;
     try {
-      const existing = await findProductByBarcode(api, code, id);
+      // v2.1.94：查重读 GET /api/products（要 products.view）；无权限时跳过查重，直接录入条码，
+      // 不再让每次扫码弹一个「条码查询失败」
+      const existing = canViewProducts ? await findProductByBarcode(api, code, id) : null;
       if (existing) { setDuplicate({ ...existing, code }); return; }
     } catch (err) {
       toast(`条码查询失败：${describeError(err)}`);
@@ -87,12 +93,15 @@ export function ProductEditorPage() {
         await api.patch(`/api/products/${id}`, payload);
         setDirty(false);
         toast('商品已保存');
-        navigate(`/products/${id}`, undefined, { replace: true });
+        // v2.1.94：无 products.view 时留在当前页（旧代码无条件跳 /products/:id 换 403）
+        if (canViewProducts) navigate(`/products/${id}`, undefined, { replace: true });
       } else {
         const data = await api.post<{ product: { id: string } }>('/api/products', payload);
         setDirty(false);
         toast('商品已新增');
-        navigate(`/products/${data.product.id}`, undefined, { replace: true });
+        // v2.1.94：无 products.view 时不跳详情/列表（两者都要该权限，跳过去就是 403），留在当前页
+        if (canViewProducts) navigate(`/products/${data.product.id}`, undefined, { replace: true });
+        else back('/');
       }
     } catch (err) {
       toast(describeError(err, '保存失败'));
@@ -111,11 +120,14 @@ export function ProductEditorPage() {
   const canScan = bridge() !== null;
   const singleSpec = !hasMultiSpec;
 
-  if (error) return <Page title={title} backIcon="close" backFallback="/products"><ErrorBox error={error} /></Page>;
-  if (!loaded) return <Page title={title} backIcon="close" backFallback="/products"><Loading /></Page>;
+  // v2.1.94：权限判断放到最前面（旧代码在 `!loaded` 之后）：没有建/改权限时直接提示，
+  // 不必等（也不会发）详情请求；有建/改权限但没有 products.view 时，详情请求被跳过，
+  // 不能让页面永久卡在 <Loading />。
   if (id ? !can('products.edit') : !can('products.create')) {
     return <Page title={title} backIcon="close" backFallback="/products"><div className="empty">权限不足</div></Page>;
   }
+  if (error) return <Page title={title} backIcon="close" backFallback="/products"><ErrorBox error={error} /></Page>;
+  if (!loaded && canViewProducts) return <Page title={title} backIcon="close" backFallback="/products"><Loading /></Page>;
 
   return (
     <Page title={title} plain backIcon="close" onBack={close}
@@ -255,9 +267,15 @@ export function ProductEditorPage() {
           onConfirm={() => { setSheet(''); back('/products'); }} />
       ) : null}
       {duplicate ? (
-        <ConfirmSheet title="条码已存在" confirmText="打开该商品" onClose={() => setDuplicate(null)}
-          onConfirm={() => { const target = duplicate.id; setDuplicate(null); navigate(`/products/${target}`, undefined, { replace: !dirty }); }}
-          message={<>条码 <b>{duplicate.code}</b> 已被商品「{duplicate.name}{duplicate.specName ? ` · ${duplicate.specName}` : ''}」使用，同一条码不能重复建档。<br />是否打开该商品？</>} />
+        <ConfirmSheet title="条码已存在" confirmText={canViewProducts ? '打开该商品' : '知道了'}
+          onClose={() => setDuplicate(null)}
+          onConfirm={() => {
+            const target = duplicate.id;
+            setDuplicate(null);
+            // v2.1.94：没有 products.view 时不能跳商品详情（跳过去就是 403），只关闭提示
+            if (canViewProducts) navigate(`/products/${target}`, undefined, { replace: !dirty });
+          }}
+          message={<>条码 <b>{duplicate.code}</b> 已被商品「{duplicate.name}{duplicate.specName ? ` · ${duplicate.specName}` : ''}」使用，同一条码不能重复建档。<br />{canViewProducts ? '是否打开该商品？' : '换一个条码后再保存。'}</>} />
       ) : null}
     </Page>
   );

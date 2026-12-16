@@ -149,7 +149,8 @@ test('v2.1.93-b3 #8 备份锁连接：keepAlive + error 监听置位，关键步
   assert.match(code, /connectionTimeoutMillis: 20_000, statement_timeout: 30_000, keepAlive: true/, '独占连接开 keepAlive');
   assert.match(code, /client\.on\('error', \(error\) => \{\s*\n\s*lockLostError = error instanceof Error/, 'error 必须先挂监听，避免 ERR_UNHANDLED_ERROR');
   assert.match(code, /if \(lockLostError\) throw new Error\(`备份锁连接已断开/, '锁状态复查函数');
-  assert.match(code, /release\.assertLockAlive\(\);\s*\n\s*const value = await fn\(\);\s*\n\s*release\.assertLockAlive\(\);/, '操作前后各查一次');
+  // v2.1.94：改为多账套锁列表（跨账套恢复同时持源与目标账套），前后各查一次锁仍在
+  assert.match(code, /for \(const lock of locks\) lock\.assertLockAlive\(\);\s*\n\s*const value = await fn\(\);\s*\n\s*for \(const lock of locks\) lock\.assertLockAlive\(\);/, '操作前后各查一次');
   assert.match(code, /if \(!lockLostError\) await client\.query\('SELECT pg_advisory_unlock/, '连接已断时不再发解锁查询');
 });
 

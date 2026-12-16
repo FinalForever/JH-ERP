@@ -98,6 +98,9 @@ final class ServerStore {
     }
 
     private static final Pattern IPV4 = Pattern.compile("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$");
+    /** v2.1.94：纯十进制（2130706433）与十六进制（0x7f000001）主机名不能被当成「无点局域网主机名」 */
+    private static final Pattern DECIMAL_HOST = Pattern.compile("^\\d+$");
+    private static final Pattern HEX_HOST = Pattern.compile("^0x[0-9a-f]+$");
 
     /** 与 server-url.js isLocalNetworkHost 一致：私网 IP、.local、localhost、无点主机名、IPv6 ULA/链路本地。 */
     static boolean isLocalNetworkHost(String hostname) {
@@ -105,7 +108,12 @@ final class ServerStore {
         String host = hostname.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
         if (host.isEmpty()) return false;
         if (host.equals("localhost") || host.endsWith(".local")) return true;
-        if (!host.contains(".") && !host.contains(":")) return true;
+        if (!host.contains(".") && !host.contains(":")) {
+            // v2.1.94：无点主机名（局域网 DNS）放行，但纯数字/0x 十六进制形式其实是 IPv4 的另一种写法
+            // （2130706433 / 0x7f000001 = 127.0.0.1），Uri.parse 不会把它归一化；旧代码一律当内网主机，
+            // 于是明文 http 与自签证书都会对「实际指向公网地址」的数字主机名放行。
+            return !DECIMAL_HOST.matcher(host).matches() && !HEX_HOST.matcher(host).matches();
+        }
         Matcher m = IPV4.matcher(host);
         if (m.matches()) {
             int a = Integer.parseInt(m.group(1));

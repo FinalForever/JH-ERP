@@ -4,7 +4,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Eye, Edit2, Trash2, Download, Upload, X, Settings, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
 import {
   ColumnConfigModal,
@@ -123,6 +123,8 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
   const [importing, setImporting] = useState(false);
+  /** v2.1.94：导入的同步防重入闩（`importing` 是异步 state，拦不住同一个 tick 里的第二次提交） */
+  const importBusyRef = useRef(false);
   const [importResult, setImportResult] = useState<{ created: number; createdMultiProducts?: number; createdVariants?: number; updated: number; skipped: number; warnings: string[] } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -187,6 +189,10 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   async function handleImportExcel(e: React.FormEvent) {
     e.preventDefault();
     if (!importFile) return;
+    // v2.1.94：`importing` 是 state，setState 要等到下一次渲染才生效，回车键连发/双击能在同一个 tick
+    // 里再进来一次，同一个文件被导入两遍（商品重复建档）。用 ref 做同步闩。
+    if (importBusyRef.current) return;
+    importBusyRef.current = true;
     setImporting(true);
     setImportResult(null);
     try {
@@ -205,6 +211,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
     } catch {
       appAlert('导入失败，请检查服务器连接');
     } finally {
+      importBusyRef.current = false;
       setImporting(false);
     }
   }

@@ -4,6 +4,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { projectSystemSettingsForBackup, type BackupRow } from '@/lib/backup-restore';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 
 function makeTimestamp(): string {
   const now = new Date();
@@ -17,7 +18,8 @@ function makeTimestamp(): string {
  */
 export async function POST(req: NextRequest) {
   const auth = await requireSystemInitAccess();
-  if (auth.error) return auth.error;
+  // v2.1.94：门禁失败与生成失败的分支同样带初始化会话状态，统一 no-store
+  if (auth.error) return withNoStore(auth.error);
   try {
   enterTenantSchema(auth.user.tenantSchema);
 
@@ -129,7 +131,7 @@ export async function POST(req: NextRequest) {
   });
   return renewSystemInitAccessCookie(response, auth.user);
   } catch {
-    return renewSystemInitAccessCookie(NextResponse.json(
+    return renewSystemInitAccessCookie(noStoreJson(
       { error: '全量备份生成失败，请检查后重试。' },
       { status: 500 },
     ), auth.user);

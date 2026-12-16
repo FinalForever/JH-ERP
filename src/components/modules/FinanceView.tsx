@@ -3,7 +3,7 @@
 import { appAlert } from '@/lib/app-dialog';
 import { formatBusinessDate } from '@/lib/business-date';
 import { fetchJson } from '@/lib/client-fetch';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Plus,
   Wallet,
@@ -265,6 +265,8 @@ export function FinanceView({
   const [flows, setFlows] = useState<FlowItem[]>([]);
   const [flowTotal, setFlowTotal] = useState(0);
   const [flowPage, setFlowPage] = useState(1);
+  /** v2.1.94：资金流水的请求序号，只有最新一次请求能写列表与合计（丢过期响应） */
+  const flowSeq = useRef(0);
   const [flowPageSize, setFlowPageSize] = useState(20);
   const [flowTotalPages, setFlowTotalPages] = useState(1);
   const [flowSummary, setFlowSummary] = useState({ totalIn: 0, totalOut: 0, netAmount: 0 });
@@ -310,6 +312,8 @@ export function FinanceView({
   }, [hasUnsavedFinancialForm, onUnsavedChangesChange]);
 
   const loadFlows = useCallback(async () => {
+    // v2.1.94：切页/改筛选时旧慢响应可能后回来，把新页的流水与合计覆盖成旧页。序号比对丢过期响应。
+    const id = ++flowSeq.current;
     const sp = new URLSearchParams({
       page: String(flowPage),
       pageSize: String(flowPageSize),
@@ -323,6 +327,7 @@ export function FinanceView({
     if (submittedFlowFilters.q.trim()) sp.set('q', submittedFlowFilters.q.trim());
 
     const res = await fetchJson<{ items?: FlowItem[]; total?: number; totalPages?: number; summary?: { totalIn: number; totalOut: number; netAmount: number } }>(`/api/finance?${sp}`, undefined, '加载资金流水失败');
+    if (id !== flowSeq.current) return;
     if (!res.ok) {
       appAlert(res.error);
       return;

@@ -1,7 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm, appPrompt } from '@/lib/app-dialog';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { navigateWithFullReload } from '@/lib/full-page-navigation';
 import { useSessionGuard } from '@/lib/use-session-guard';
 import Image from 'next/image';
@@ -156,6 +156,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   // 手动添加主账号弹窗
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
+  /** v2.1.94：新建主账号与启用/停用的同步防重入锁键（同一账套/同一表单只允许一个在飞） */
+  const tenantBusyRef = useRef(false);
   const [createForm, setCreateForm] = useState({
     accountCode: '',
     email: '',
@@ -273,6 +275,9 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
 
   async function handleCreateTenant(e: React.FormEvent) {
     e.preventDefault();
+    // v2.1.94：`creating` 是异步 state，回车+点击能在同一个 tick 里发两次 POST，建出两个账套/两套数据库
+    if (tenantBusyRef.current) return;
+    tenantBusyRef.current = true;
     setCreating(true);
     try {
       const res = await fetch('/api/tenants', {
@@ -307,11 +312,14 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     } catch {
       appAlert('创建主账号失败，请检查服务器连接');
     } finally {
+      tenantBusyRef.current = false;
       setCreating(false);
     }
   }
 
   async function toggleTenant(t: TenantRow) {
+    if (tenantBusyRef.current) return;
+    tenantBusyRef.current = true;
     try {
       const res = await fetch('/api/tenants', {
         method: 'PATCH',
@@ -328,6 +336,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       loadSecurity();
     } catch {
       appAlert('操作失败，请检查服务器连接');
+    } finally {
+      tenantBusyRef.current = false;
     }
   }
 

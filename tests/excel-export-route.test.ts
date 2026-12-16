@@ -83,9 +83,10 @@ test('supplier reconciliation XLSX hides purchase unit prices without purchase-p
 test('customer export requires debt permission and denies a STAFF user with an actual 403 response', async () => {
   const branch = route.slice(route.indexOf("} else if (type === 'customers')"), route.indexOf("  } else {\n    return NextResponse.json({ error: '不支持的导出类型'", route.indexOf("} else if (type === 'customers')")));
   assert.match(branch, /requirePermission\(auth\.user, 'sensitive\.customerDebt'\)/);
-  assert.match(branch, /if \(sensitivePermissionError\) return sensitivePermissionError;[\s\S]*?prisma\.customer\.findMany/);
+  assert.match(branch, /if \(sensitivePermissionError\) return withNoStore\(sensitivePermissionError\);[\s\S]*?prisma\.customer\.findMany/);
   assert.match(branch, /sensitivePermissions = \[\s*\/\/[\s\S]*?'sensitive\.customerDebt'/);
-  assert.match(route, /const permissionError = requirePermission\(auth\.user, requiredPermission\);\s*if \(permissionError\) return permissionError;/);
+  // v2.1.94：导出接口的错误分支统一补 no-store（旧代码只给成功响应写头）
+  assert.match(route, /const permissionError = requirePermission\(auth\.user, requiredPermission\);\s*if \(permissionError\) return withNoStore\(permissionError\);/);
   const response = requirePermission({ role: 'STAFF', permissions: { 'customers.export': true } } as never, 'sensitive.customerDebt');
   assert.ok(response);
   assert.equal(response.status, 403);

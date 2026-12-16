@@ -23,6 +23,7 @@ import { readBodyTextWithLimit, RequestBodyTooLargeError } from '@/lib/request-b
 import { getPlatformRuntimeSettings } from '@/lib/platform-runtime-settings';
 import { createCspNonce } from '@/lib/csp-policy';
 import { PRINT_BUNDLED_FONT_STACK, PRINT_CRISP_CSS, PRINT_LAYOUT_CSS, pdfPageCss, printBundledFontFaceCss, printSheetSizeCss } from '@/lib/print-layout';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 
 // v2.1.21：内置打印字体以 data: URL 内联（PDF 文档 CSP 只允许 font-src data:），服务器进程内缓存
 let bundledFontCssCache: string | null = null;
@@ -202,9 +203,10 @@ function runChromiumProcess(chromiumBin: string, args: string[], signal: AbortSi
  * 使用无头 Chromium + Noto CJK 中文字体将单据 HTML 渲染为真正的矢量 PDF（文字可选可复制、线条锐利、精确毫米纸张尺寸）
  */
 export async function POST(req: NextRequest) {
-  if (req.signal.aborted) return new NextResponse(null, { status: 499 });
+  if (req.signal.aborted) return new NextResponse(null, { status: 499, headers: { 'Cache-Control': 'no-store' } });
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  // v2.1.94：PDF 导出的错误分支（鉴权/权限/参数/渲染失败）同样带账套信息，统一 no-store
+  if (auth.error) return withNoStore(auth.error);
   const runtimeSettings = await getPlatformRuntimeSettings();
   /**
    * v2.1.91：这个接口是所有模块共用的 PDF 渲染出口（销售单、进货单、对账单、财务报表…），
@@ -214,7 +216,7 @@ export async function POST(req: NextRequest) {
   const permissionError0 = requireAnyPermission(auth.user, [
     'sales.pdf', 'sales.print', 'finance.export', 'finance.view', 'customers.statement', 'purchases.view',
   ]);
-  if (permissionError0) return permissionError0;
+  if (permissionError0) return withNoStore(permissionError0);
   const tenantSchema = auth.user.tenantSchema;
   enterTenantSchema(tenantSchema);
 
@@ -225,20 +227,20 @@ export async function POST(req: NextRequest) {
     const parsed: unknown = text ? JSON.parse(text) : {};
     body = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
   } catch (err) {
-    if (req.signal.aborted) return new NextResponse(null, { status: 499 });
+    if (req.signal.aborted) return new NextResponse(null, { status: 499, headers: { 'Cache-Control': 'no-store' } });
     if (err instanceof RequestBodyTooLargeError) {
-      return NextResponse.json({ error: `导出内容过大（超过 ${Math.round(err.limitBytes / 1024 / 1024)}MB），请减少单次导出的页数或图片` }, { status: 413 });
+      return noStoreJson({ error: `导出内容过大（超过 ${Math.round(err.limitBytes / 1024 / 1024)}MB），请减少单次导出的页数或图片` }, { status: 413 });
     }
     body = {};
   }
-  if (req.signal.aborted) return new NextResponse(null, { status: 499 });
+  if (req.signal.aborted) return new NextResponse(null, { status: 499, headers: { 'Cache-Control': 'no-store' } });
   enterTenantSchema(tenantSchema);
   const rawHtml = typeof body.html === 'string' ? body.html : '';
   let safeStyleCss = '';
   try {
     safeStyleCss = sanitizePdfStyleSheet(typeof body.styleCss === 'string' ? body.styleCss : '');
   } catch {
-    return NextResponse.json({ error: 'PDF 导出样式无效或包含不允许的 CSS' }, { status: 400 });
+    return noStoreJson({ error: 'PDF 导出样式无效或包含不允许的 CSS' }, { status: 400 });
   }
   const widthMm = Math.max(40, Math.min(500, Number(body.widthMm) || 210));
   const heightMm = Math.max(40, Math.min(500, Number(body.heightMm) || 297));
@@ -246,12 +248,12 @@ export async function POST(req: NextRequest) {
   const filename = rawFilename.endsWith('.pdf') ? rawFilename : `${rawFilename}.pdf`;
 
   if (!rawHtml) {
-    return NextResponse.json({ error: '导出内容为空' }, { status: 400 });
+    return noStoreJson({ error: '导出内容为空' }, { status: 400 });
   }
 
   const chromiumBin = await findChromiumBin();
   if (!chromiumBin) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: '当前运行环境未检测到 Chromium 渲染引擎，请使用 Docker 镜像部署或通过 Windows 客户端导出矢量 PDF' },
       { status: 503 }
     );
@@ -272,12 +274,12 @@ export async function POST(req: NextRequest) {
         : err.reason === 'queue_timeout'
           ? 'PDF 导出等待超时，请稍后重试'
           : '当前 PDF 导出任务较多，请稍后重试';
-      return NextResponse.json(
+      return noStoreJson(
         { error: message, code: err.reason },
         { status: 429, headers: { 'Retry-After': String(err.retryAfterSeconds), 'Cache-Control': 'no-store' } },
       );
     }
-    if (err instanceof PdfRenderAbortedError || req.signal.aborted) return new NextResponse(null, { status: 499 });
+    if (err instanceof PdfRenderAbortedError || req.signal.aborted) return new NextResponse(null, { status: 499, headers: { 'Cache-Control': 'no-store' } });
     throw err;
   }
 
@@ -287,9 +289,9 @@ export async function POST(req: NextRequest) {
       return await sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, filename, chromiumBin, user: auth.user, tenantSchema, sanitizeTimeoutMs: runtimeSettings.pdf.sanitizeTimeoutMs, signal: deadline.signal });
   } catch (err) {
     if (deadline.didTimeout()) {
-      return NextResponse.json({ error: 'PDF 渲染超时，请减少单次导出的页数或图片后分批导出', code: 'PDF_RENDER_TIMEOUT' }, { status: 504, headers: { 'Cache-Control': 'no-store' } });
+      return noStoreJson({ error: 'PDF 渲染超时，请减少单次导出的页数或图片后分批导出', code: 'PDF_RENDER_TIMEOUT' }, { status: 504, headers: { 'Cache-Control': 'no-store' } });
     }
-    if (err instanceof PdfRenderAbortedError || req.signal.aborted) return new NextResponse(null, { status: 499 });
+    if (err instanceof PdfRenderAbortedError || req.signal.aborted) return new NextResponse(null, { status: 499, headers: { 'Cache-Control': 'no-store' } });
     throw err;
   } finally {
     deadline.dispose();
@@ -323,13 +325,13 @@ async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, 
         : err.code === 'too_many_elements'
           ? '单据内容元素过多，请减少单次导出的页数'
           : '导出内容过大，请减少单次导出的页数';
-      return NextResponse.json({ error: message }, { status: err.code === 'too_large' ? 413 : 400 });
+      return noStoreJson({ error: message }, { status: err.code === 'too_large' ? 413 : 400 });
     }
     if (err instanceof PdfSanitizeTimeoutError) {
-      return NextResponse.json({ error: '单据内容处理超时，请减少单次导出的页数或图片后分批导出', code: 'PDF_RENDER_TIMEOUT' }, { status: 504, headers: { 'Cache-Control': 'no-store' } });
+      return noStoreJson({ error: '单据内容处理超时，请减少单次导出的页数或图片后分批导出', code: 'PDF_RENDER_TIMEOUT' }, { status: 504, headers: { 'Cache-Control': 'no-store' } });
     }
     console.error('PDF HTML sanitize failed:', err);
-    return NextResponse.json({ error: '服务端矢量 PDF 生成失败，请稍后重试' }, { status: 500 });
+    return noStoreJson({ error: '服务端矢量 PDF 生成失败，请稍后重试' }, { status: 500 });
   }
   throwIfAborted(signal);
   const safeHtml = await inlineLocalUploadImages(sanitized.html, sanitized.uploadRefs, user, tenantSchema, signal);
@@ -424,7 +426,7 @@ async function sanitizeAndRenderPdf({ rawHtml, safeStyleCss, widthMm, heightMm, 
   } catch (err) {
     if (signal.aborted) throw new PdfRenderAbortedError();
     console.error('Vector PDF export failed:', err);
-    return NextResponse.json(
+    return noStoreJson(
       { error: '服务端矢量 PDF 生成失败，请稍后重试' },
       { status: 500 }
     );

@@ -115,6 +115,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
   const [importing, setImporting] = useState(false);
+  /** v2.1.94：客户导入的同步防重入闩（`importing` 是异步 state，同一个 tick 里的第二次提交拦不住） */
+  const importBusyRef = useRef(false);
   const [importResult, setImportResult] = useState<{ created: number; updated: number; skipped: number } | null>(null);
   const [newForm, setNewForm] = useState({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
 
@@ -297,6 +299,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   async function handleImportCustomers(e: React.FormEvent) {
     e.preventDefault();
     if (!importFile) return;
+    if (importBusyRef.current) return;
+    importBusyRef.current = true;
     setImporting(true);
     setImportResult(null);
     try {
@@ -314,6 +318,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } catch {
       appAlert('导入失败，请检查服务器连接');
     } finally {
+      importBusyRef.current = false;
       setImporting(false);
     }
   }

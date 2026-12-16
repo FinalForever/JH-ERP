@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, Plus, RefreshCw } from 'lucide-react';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { formatBusinessDateTime } from '@/lib/business-date';
 
 interface InviteRow {
   id: string;
@@ -35,9 +36,9 @@ const VALIDITY_OPTIONS = [
 
 function formatTime(iso: string | null): string {
   if (!iso) return '永久';
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // v2.1.94：有效期统一按 Asia/Shanghai（UTC+8）展示。旧代码用 `getFullYear()/getMonth()/getHours()`，
+  // 取的是浏览器本地时区：海外电脑或改了时区的机器上，同一张邀请码过期时间能差一小时到一天。
+  return formatBusinessDateTime(iso);
 }
 
 /** v1.52：注册邀请码列表（有效期 + 次数限制） */
@@ -53,7 +54,14 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
     try {
       const res = await fetch('/api/superadmin/invites', { cache: 'no-store' });
       const d = await res.json().catch(() => ({}));
-      if (res.ok) setInvites(d.invites || []);
+      // v2.1.94：「刷新」按钮就在旁边，接口 401/403/500 时旧代码只在 res.ok 时写列表，失败一片空白
+      // 也不提示——看着像「邀请码全没了」。现在失败也把原因说清楚。
+      if (!res.ok) {
+        setInvites([]);
+        appAlert(d.error || `读取邀请码列表失败（HTTP ${res.status}）`);
+        return;
+      }
+      setInvites(d.invites || []);
     } catch {
       // v2.1.93：读取失败要有提示，旧代码只有 finally
       appAlert('读取邀请码列表失败，请检查服务器连接');

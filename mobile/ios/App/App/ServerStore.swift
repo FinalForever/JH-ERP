@@ -73,7 +73,12 @@ final class ServerStore: ObservableObject {
         }
         if host.isEmpty { return false }
         if host == "localhost" || host.hasSuffix(".local") { return true }
-        if !host.contains(".") && !host.contains(":") { return true }
+        if !host.contains(".") && !host.contains(":") {
+            // v2.1.94：纯十进制（2130706433）与 0x 十六进制（0x7f000001）主机名是 IPv4 的另一种写法，
+            // Foundation 的 URL 不会把它归一化；旧代码当「无点局域网主机名」一律放行，实际指向公网地址的
+            // 数字主机名因此拿到明文 http 与自签证书的豁免（Android 侧同改）。
+            return !isNumericIPv4Host(host)
+        }
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         if parts.count == 4 {
             var numbers: [Int] = []
@@ -92,6 +97,14 @@ final class ServerStore: ObservableObject {
             return host.hasPrefix("fd") || host.hasPrefix("fc") || host.hasPrefix("fe80") || host == "::1"
         }
         return false
+    }
+
+    /// v2.1.94：纯十进制（`^\d+$`）或十六进制（`^0x[0-9a-f]+$`）主机名——IPv4 的另一种写法，不算局域网主机名。
+    private static func isNumericIPv4Host(_ host: String) -> Bool {
+        if !host.isEmpty && host.allSatisfy({ $0 >= "0" && $0 <= "9" }) { return true }
+        guard host.hasPrefix("0x") else { return false }
+        let body = host.dropFirst(2)
+        return !body.isEmpty && body.allSatisfy { ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") }
     }
 
     /// 明文 HTTP 仅允许局域网地址；公网必须 HTTPS（与 Android ServerStore.cleartextPolicyError 同口径）。

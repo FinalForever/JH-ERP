@@ -119,7 +119,13 @@ export function FinanceOrderEditorPage() {
     if (!party) { toast(`请选择${kind === 'RECEIPT' ? '客户' : '供应商'}`); return; }
     if (!accountId) { toast('请选择结算账户'); return; }
     if (settled <= 0) { toast(`${label}金额与优惠金额不能同时为 0`); return; }
-    if (selected.size > 0 && allocatedTotal !== settled) { toast(`按单核销时，勾选单据的未结金额（¥${money(selectedUnpaid)}）需不少于${label}+优惠合计`); return; }
+    if (selected.size > 0 && allocatedTotal !== settled) {
+      // v2.1.94：「隐藏金额」打开时不能再把未结金额拼进提示（否则一 toast 就把真实金额露了）
+      toast(hideAmounts
+        ? `按单核销时，勾选单据的未结金额需不少于${label}+优惠合计`
+        : `按单核销时，勾选单据的未结金额（¥${money(selectedUnpaid)}）需不少于${label}+优惠合计`);
+      return;
+    }
     setSaving(true);
     try {
       await api.post('/api/finance/orders', {

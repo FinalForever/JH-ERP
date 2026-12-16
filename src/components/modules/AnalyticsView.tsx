@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { appAlert } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
 import { Role, fmtMoney } from '@/lib/types';
@@ -39,6 +39,8 @@ export function AnalyticsView({ role }: { role: Role }) {
   const [submittedEndDate, setSubmittedEndDate] = useState(endDate);
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [loadError, setLoadError] = useState('');
+  /** v2.1.94：列表/分析的请求序号，只有最新一次请求能写状态（丢过期响应） */
+  const loadSeq = useRef(0);
   /**
    * v2.1.91：毛利/成本按权限展示，不再硬编码「只有管理员」——与后端
    * `sensitive.grossProfit` / `sensitive.costPrice` 判定一致（老响应用 role 兜底）。
@@ -48,7 +50,11 @@ export function AnalyticsView({ role }: { role: Role }) {
   const canViewUnpaidAmount = data?.overview.unpaidAmount !== undefined && data?.overview.unpaidAmount !== null;
 
   const load = useCallback(async () => {
+    // v2.1.94：连续改区间再点「查询」时，先发出的慢响应可能后回来，把新区间的图覆盖成旧区间。
+    // 自增序号 + 落状态前比对，丢过期响应（错误提示也不弹，否则连续切换会弹一串）。
+    const id = ++loadSeq.current;
     const res = await fetchJson<AnalyticsData>(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`, undefined, '加载经营分析失败');
+    if (id !== loadSeq.current) return;
     if (!res.ok) {
       // 保留上一次成功的统计结果，只提示错误
       setLoadError(res.error);

@@ -3,7 +3,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import { getImageVariantUrl } from '@/lib/image-variant-url';
 import {
@@ -56,6 +56,8 @@ export function SalesOrderDetailView({
   const [printMode, setPrintMode] = useState<'print' | 'share' | 'pdf'>('print');
   const [columns, setColumns] = useState<SalesGridColumnPref[]>(() => buildDefaultSalesGridColumns(settings));
   const [showColModal, setShowColModal] = useState(false);
+  /** v2.1.94：开票 / 作废的同步防重入锁（同一个 tick 连点两下只能发一次 PATCH） */
+  const orderBusyRef = useRef(false);
 
   const isVoided = order.status === 'VOIDED';
   // v2.1.91：按钮显隐与服务端 403 口径对齐（sales.edit / sales.void）
@@ -157,6 +159,10 @@ export function SalesOrderDetailView({
   }
 
   async function toggleInvoice() {
+    // v2.1.94：开票状态与作废都是 PATCH 同一张单据，双击/回车连发会发两次请求。
+    // `setState` 是异步的，光靠按钮 disabled 拦不住同一个 tick 里的第二次点击，所以用 ref 做同步锁。
+    if (orderBusyRef.current) return;
+    orderBusyRef.current = true;
     const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
     try {
       const res = await fetch(`/api/sales/${order.id}`, {
@@ -174,12 +180,16 @@ export function SalesOrderDetailView({
       onOrderChanged(updated);
     } catch {
       await appAlert('修改开票状态失败，请检查服务器连接');
+    } finally {
+      orderBusyRef.current = false;
     }
   }
 
   async function handleVoid() {
-    if (!(await appConfirm(`确定要作废单据 ${order.orderNo} 吗？系统将在事务中自动回滚库存与客户欠款。`))) return;
+    if (orderBusyRef.current) return;
+    orderBusyRef.current = true;
     try {
+      if (!(await appConfirm(`确定要作废单据 ${order.orderNo} 吗？系统将在事务中自动回滚库存与客户欠款。`))) return;
       const res = await fetch(`/api/sales/${order.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -195,6 +205,8 @@ export function SalesOrderDetailView({
       onOrderChanged(updated);
     } catch {
       await appAlert('作废失败，请检查服务器连接');
+    } finally {
+      orderBusyRef.current = false;
     }
   }
 

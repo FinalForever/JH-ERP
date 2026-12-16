@@ -53,12 +53,12 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -96,7 +96,7 @@ public class JHNativePlugin extends Plugin {
     private static final long ZIP_SHARE_IDLE_TIMEOUT_MS = 5 * 60 * 1000L;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Map<String, ZipShareTransfer> zipShareTransfers = new HashMap<>();
+    private final Map<String, ZipShareTransfer> zipShareTransfers = new ConcurrentHashMap<>();
     /** printHtml 的离屏 WebView 需在打印期间保持引用，避免被回收 */
     private WebView printWebView;
 
@@ -774,19 +774,26 @@ public class JHNativePlugin extends Plugin {
             String mimeType = call.getString("mimeType", "application/octet-stream");
             String filename = safeFilename(call.getString("filename", "单据"), extensionFor(mimeType));
             String title = call.getString("title", filename);
-            File directory = new File(new File(getContext().getCacheDir(), "jh-share"), UUID.randomUUID().toString());
-            File file = new File(directory, filename);
-            try {
-                cleanupOldShares();
-                if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
-                try (OutputStream out = new FileOutputStream(file)) {
-                    out.write(data);
+            // v2.1.94：旧代码在调用线程（WebView 桥线程）上同步调 cleanupOldShares() 并按 base64
+            // 上限 64 MiB 写盘：一次分享足以卡住整个页面，而且 cleanupOldShares 会把 zipShareTransfers
+            // 里空闲超时的会话删掉、同时删除它们的临时目录——与 io 线程上的分块写入/完成校验并发跑，
+            // 可能把另一个正在写的 ZIP 删掉。现在与其它文件操作一样入 io 单线程队列（与 ZIP 会话同一线程）。
+            io.execute(() -> {
+                File directory = new File(new File(getContext().getCacheDir(), "jh-share"), UUID.randomUUID().toString());
+                File file = new File(directory, filename);
+                try {
+                    cleanupOldShares();
+                    if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
+                    try (OutputStream out = new FileOutputStream(file)) {
+                        out.write(data);
+                    }
+                } catch (Exception e) {
+                    deleteShareDirectory(directory);
+                    resolveError(call, "写入临时文件失败：" + e.getMessage());
+                    return;
                 }
-            } catch (Exception e) {
-                resolveError(call, "写入临时文件失败：" + e.getMessage());
-                return;
-            }
-            presentSharedFile(call, file, directory, mimeType, title);
+                presentSharedFile(call, file, directory, mimeType, title);
+            });
         });
     }
 

@@ -765,6 +765,9 @@ ipcMain.handle('get-print-options', async (event) => {
 
 ipcMain.handle('save-print-options', async (event, options) => {
   assertTrusted(event);
+  // v2.1.94：锁定态（闲置锁/员工离开）下不允许写设置——旧代码只判了 assertTrusted，
+  // 解锁界面遮住的主窗口仍可通过预加载桥发 IPC 改写打印选项。
+  assertClientUnlocked();
   const normalized = validatePrintOptions(options);
   store.set('printOptions', normalized);
   return { ok: true, printOptions: normalized };
@@ -772,6 +775,7 @@ ipcMain.handle('save-print-options', async (event, options) => {
 
 ipcMain.handle('save-printer-mappings', async (event, mappings) => {
   assertTrusted(event);
+  assertClientUnlocked();
   if (!mainWindow || mainWindow.isDestroyed()) throw new Error('打印机列表暂不可用，请稍后重试');
   const printers = await mainWindow.webContents.getPrintersAsync();
   const availableNames = printers.map((printer) => printer.name);

@@ -93,6 +93,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setUser(null);
       setSettings(null);
       resetSessionCaches();
+      // v2.1.94：会话失效（设备被下线/令牌过期）与主动登出必须走同一套清理：旧代码只在 `logout()` 里
+      // 调 `clearAuthContext()`，401 分支把原生层保存的 mobileToken/elevatedToken 与图片 blob 缓存
+      // 留在设备上——换账号登录后同一台手机还能用旧令牌拉旧账号的图片，退出去再进来也还在。
+      try { void bridge()?.clearAuthContext?.(); } catch { /* 桥不可用时（普通浏览器预览）忽略 */ }
       toast('登录已失效或设备已被下线，请重新登录');
       window.location.replace(buildHash('/login'));
     },

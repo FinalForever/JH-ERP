@@ -69,9 +69,26 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-            Uri url = error == null ? null : Uri.parse(error.getUrl());
-            boolean untrustedCertificate = error != null && error.getPrimaryError() == SslError.SSL_UNTRUSTED;
-            if (untrustedCertificate && url != null && ServerStore.isLocalNetworkHost(url.getHost())) {
+            // v2.1.94：只放行「证书由本机局域网自签」这一种情况。旧写法只看 primaryError == SSL_UNTRUSTED，
+            // 混合错误（同时过期/域名不匹配/尚未生效）也会被放过；现在要求 UNTRUSTED 成立且其它错误一个都没有。
+            // 另外 error.getUrl() 可能为 null，旧代码 Uri.parse 前只判了 error，null URL 会被当成空主机名处理。
+            if (error == null) {
+                handler.cancel();
+                return;
+            }
+            boolean onlyUntrusted = error.hasError(SslError.SSL_UNTRUSTED)
+                && !error.hasError(SslError.SSL_EXPIRED)
+                && !error.hasError(SslError.SSL_IDMISMATCH)
+                && !error.hasError(SslError.SSL_NOTYETVALID)
+                && !error.hasError(SslError.SSL_DATE_INVALID)
+                && !error.hasError(SslError.SSL_INVALID);
+            String rawUrl = error.getUrl();
+            String host = null;
+            if (rawUrl != null && !rawUrl.isEmpty()) {
+                Uri url = Uri.parse(rawUrl);
+                host = url == null ? null : url.getHost();
+            }
+            if (onlyUntrusted && host != null && !host.isEmpty() && ServerStore.isLocalNetworkHost(host)) {
                 handler.proceed();
                 return;
             }

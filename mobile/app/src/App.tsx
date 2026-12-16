@@ -1,7 +1,7 @@
 import { useEffect, type ReactElement } from 'react';
 import { useApp } from './lib/app-context.tsx';
 import { guardRoute, type RoutePattern } from './lib/router.ts';
-import { isNativeApp, openServerSettings } from './lib/bridge.ts';
+import { bridge, isNativeApp, openServerSettings } from './lib/bridge.ts';
 import { LoginPage } from './pages/Login.tsx';
 import { HomePage } from './pages/Home.tsx';
 import { FunctionsPage } from './pages/Functions.tsx';
@@ -96,7 +96,14 @@ export function App() {
       <div className="login-wrap">
         <div className="login-card center">
           <p>平台超级管理员请使用电脑版管理控制台。</p>
-          <button type="button" className="btn primary block" onClick={() => { void fetch('/api/auth/logout', { method: 'POST' }).finally(() => window.location.reload()); }}>退出</button>
+          <button type="button" className="btn primary block" onClick={() => {
+            // v2.1.94：超管退出同样要清原生层令牌与图片缓存（旧代码只发一个 logout 请求就 reload，
+            // 设备上的 mobileToken 与 imageBlobCache 原样留着）
+            void fetch('/api/auth/logout', { method: 'POST' }).finally(async () => {
+              try { await bridge()?.clearAuthContext?.(); } catch { /* 桥不可用时忽略 */ }
+              window.location.reload();
+            });
+          }}>退出</button>
         </div>
       </div>
     );

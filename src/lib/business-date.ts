@@ -21,6 +21,15 @@ export function formatBusinessDate(date: Date | string | number): string {
   return new Date(value.getTime() + BUSINESS_TZ_OFFSET_MS).toISOString().slice(0, 10);
 }
 
+/** 把 UTC 时间戳格式化成北京时间的 `YYYY-MM-DD HH:mm`（与 `formatBusinessDate` 同一时区口径）。 */
+export function formatBusinessDateTime(date: Date | string | number): string {
+  const value = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(value.getTime())) return '';
+  const shifted = new Date(value.getTime() + BUSINESS_TZ_OFFSET_MS);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${shifted.toISOString().slice(0, 10)} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`;
+}
+
 /** 是否是「只有日期」的 `YYYY-MM-DD` 业务日期（与 `input-bounds.businessDateSchema` 一致） */
 export function isBusinessDateOnly(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);

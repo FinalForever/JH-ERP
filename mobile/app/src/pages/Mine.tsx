@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, KV, Loading, ErrorBox, Amount, ConfirmSheet, Switch } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -123,6 +123,9 @@ export function DevicesPage() {
   const [data, setData] = useState<{ sessions: DeviceSession[]; limits: { pc: number; mobile: number }; counts: { pc: number; mobile: number } } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [kick, setKick] = useState<DeviceSession | null>(null);
+  // v2.1.94：强制下线的同步防重入锁（DELETE /api/device-sessions/:id 双击会发两次，
+  // 第二次拿到的会话已不存在，弹一个无关的错误）
+  const kickBusyRef = useRef(false);
   const load = useCallback(async () => {
     setError(null);
     try { setData(await api.get('/api/device-sessions')); } catch (err) { setError(err); }
@@ -157,8 +160,11 @@ export function DevicesPage() {
         <ConfirmSheet title="强制下线" danger confirmText="下线" onClose={() => setKick(null)}
           message={`确定让「${kick.userName}」的设备「${kick.deviceName}」下线吗？该设备需重新登录。`}
           onConfirm={async () => {
+            if (kickBusyRef.current) return;
+            kickBusyRef.current = true;
             try { await api.del(`/api/device-sessions/${kick.id}`); toast('已下线'); setKick(null); void load(); }
             catch (err) { toast(describeError(err)); }
+            finally { kickBusyRef.current = false; }
           }} />
       ) : null}
     </Page>

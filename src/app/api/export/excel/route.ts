@@ -17,6 +17,7 @@ import { isItemMasterFilterTermTooLong, resolveTaxCodeProductIds } from '@/lib/i
 import { resolveLineTaxCode } from '@/lib/line-tax-code';
 import { formatBusinessDate } from '@/lib/business-date';
 import { sanitizeSpreadsheetRow } from '@/lib/spreadsheet-text';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 
 export interface SalesExportColDef {
   key: string;
@@ -151,7 +152,8 @@ async function cleanupOldExports(dir: string) {
  */
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  // v2.1.94：导出的错误分支同样带着账套/权限缺口说明，统一走 no-store（旧代码只给成功响应写头）
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
@@ -159,7 +161,7 @@ export async function GET(req: NextRequest) {
   // 1. 查询导出记录（保留 30 天，同时兼容挂载目录与容器内降级目录）
   if (sp.get('history') === '1') {
     const historyPermissionError = requireAnyPermission(auth.user, ['sales.export', 'products.export', 'customers.export']);
-    if (historyPermissionError) return historyPermissionError;
+    if (historyPermissionError) return withNoStore(historyPermissionError);
     const seen = new Map<string, { filename: string; exportedAt: string; size: number }>();
     for (const dir of getExportDirs()) {
       try {
@@ -187,7 +189,7 @@ export async function GET(req: NextRequest) {
       }
     }
     const records = Array.from(seen.values()).sort((a, b) => (a.exportedAt < b.exportedAt ? 1 : -1));
-    return NextResponse.json(
+    return noStoreJson(
       { items: records.slice(0, 100) },
       { headers: { 'Cache-Control': 'no-store' } }
     );
@@ -197,14 +199,14 @@ export async function GET(req: NextRequest) {
   const downloadFile = sp.get('download');
   if (downloadFile) {
     if (!/^[\u4e00-\u9fa5a-zA-Z0-9._-]+\.xlsx$/.test(downloadFile) || downloadFile.includes('..')) {
-      return NextResponse.json({ error: '非法文件名' }, { status: 400 });
+      return noStoreJson({ error: '非法文件名' }, { status: 400 });
     }
     const filePermission = downloadFile.startsWith('销售单-') ? 'sales.export'
       : downloadFile.startsWith('商品列表-') ? 'products.export'
         : downloadFile.startsWith('客户欠款表-') ? 'customers.export' : null;
-    if (!filePermission) return NextResponse.json({ error: '无权下载该导出文件' }, { status: 403 });
+    if (!filePermission) return noStoreJson({ error: '无权下载该导出文件' }, { status: 403 });
     const downloadPermissionError = requirePermission(auth.user, filePermission);
-    if (downloadPermissionError) return downloadPermissionError;
+    if (downloadPermissionError) return withNoStore(downloadPermissionError);
     let deniedByFileOwner = false;
     for (const dir of getExportDirs()) {
       try {
@@ -228,16 +230,16 @@ export async function GET(req: NextRequest) {
         // 继续尝试下一个目录
       }
     }
-    if (deniedByFileOwner) return NextResponse.json({ error: '该历史导出文件包含其他操作人的数据或当前账号无权查看其中的敏感字段' }, { status: 403 });
-    return NextResponse.json({ error: '该导出文件不存在或已超过 30 天被自动清理' }, { status: 404 });
+    if (deniedByFileOwner) return noStoreJson({ error: '该历史导出文件包含其他操作人的数据或当前账号无权查看其中的敏感字段' }, { status: 403 });
+    return noStoreJson({ error: '该导出文件不存在或已超过 30 天被自动清理' }, { status: 404 });
   }
 
   const type = sp.get('type') || 'sales';
   const modulePermission: Record<string, string> = { sales: 'sales.export', products: 'products.export', customers: 'customers.export' };
   const requiredPermission = modulePermission[type];
-  if (!requiredPermission) return NextResponse.json({ error: '不支持的导出类型' }, { status: 400 });
+  if (!requiredPermission) return noStoreJson({ error: '不支持的导出类型' }, { status: 400 });
   const permissionError = requirePermission(auth.user, requiredPermission);
-  if (permissionError) return permissionError;
+  if (permissionError) return withNoStore(permissionError);
   const q = (sp.get('q') || '').trim();
   const isAdmin = auth.user.role === UserRole.ADMIN;
   const canViewRemark = hasPermission(auth.user, 'sensitive.customerAddress');
@@ -254,7 +256,7 @@ export async function GET(req: NextRequest) {
   if (type === 'sales') {
     const startDate = (sp.get('startDate') || '').trim();
     const endDate = (sp.get('endDate') || '').trim();
-    if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
+    if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return noStoreJson({ error: '日期无效' }, { status: 400 });
     const hideVoided = sp.get('hideVoided') !== '0';
     const idsParam = (sp.get('ids') || '').trim();
     const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -300,7 +302,7 @@ export async function GET(req: NextRequest) {
     // v2.1.78：税收编码导出条件与列表完全一致——先解析成商品 ID，再按明细 productId 过滤，
     // 否则导出会把列表里已经被筛掉的单据也导出来（条件被静默丢弃）
     const advTaxCode = (sp.get('taxCode') || '').trim();
-    if (isItemMasterFilterTermTooLong(advTaxCode)) return NextResponse.json({ error: '查询条件过长' }, { status: 400 });
+    if (isItemMasterFilterTermTooLong(advTaxCode)) return noStoreJson({ error: '查询条件过长' }, { status: 400 });
 
     const filterWhere: Prisma.SalesOrderWhereInput = {
       ...(hideVoided ? { status: { not: OrderStatus.VOIDED } } : {}),
@@ -499,7 +501,7 @@ export async function GET(req: NextRequest) {
     // v2.1.91：商品列表勾选后导出只导选中的（与销售单导出的 `ids` 同一口径）；
     // 旧导出接口忽略勾选，全部按筛选条件导出。
     const idsParam = (sp.get('ids') || '').trim();
-    if (idsParam.length > 40000) return NextResponse.json({ error: '勾选商品过多，请分批导出' }, { status: 400 });
+    if (idsParam.length > 40000) return noStoreJson({ error: '勾选商品过多，请分批导出' }, { status: 400 });
     const exportIds = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 2000) : [];
     if (exportIds.length > 0) {
       const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
@@ -566,7 +568,7 @@ export async function GET(req: NextRequest) {
     filename = `商品列表-${makeTimestamp()}.xlsx`;
   } else if (type === 'customers') {
     const sensitivePermissionError = requirePermission(auth.user, 'sensitive.customerDebt');
-    if (sensitivePermissionError) return sensitivePermissionError;
+    if (sensitivePermissionError) return withNoStore(sensitivePermissionError);
     const canSearchCustomerPhone = hasPermission(auth.user, 'sensitive.customerPhone');
     const onlyDebtors = sp.get('onlyDebtors') === '1';
     const customers = await prisma.customer.findMany({
@@ -623,7 +625,7 @@ export async function GET(req: NextRequest) {
     rowCount = customers.length;
     filename = `客户欠款表-${makeTimestamp()}.xlsx`;
   } else {
-    return NextResponse.json({ error: '不支持的导出类型' }, { status: 400 });
+    return noStoreJson({ error: '不支持的导出类型' }, { status: 400 });
   }
 
   const buffer = Buffer.from(await workbook.xlsx.writeBuffer());

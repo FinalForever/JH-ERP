@@ -208,7 +208,9 @@ export function SalesEditorPage() {
             <div className="we-actions">
               <button type="button" className="we-btn" onClick={resetForm} disabled={Boolean(editId)}>清空</button>
               {!editId || existing?.status === 'DRAFT' ? <button type="button" className="we-btn" disabled={saving} onClick={() => save('DRAFT')}>挂单</button> : null}
-              {can('sales.print') ? <button type="button" className="we-btn outline" disabled={saving} onClick={() => save('COMPLETED', true)}>存并打印</button> : null}
+              {/* v2.1.94：存并打印保存后要跳 /sales/:id?print=1（要 sales.view），没有销售查看权限时只打印不了单据、
+                  还会跳到 403 页，所以同时要求 sales.print 与 sales.view */}
+              {can('sales.print') && canViewSales ? <button type="button" className="we-btn outline" disabled={saving} onClick={() => save('COMPLETED', true)}>存并打印</button> : null}
               <button type="button" className="we-btn solid" disabled={saving} onClick={() => save('COMPLETED')}>{saving ? '保存中...' : '保存'}</button>
             </div>
           </div>
