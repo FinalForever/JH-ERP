@@ -43,6 +43,9 @@ registerSessionCacheReset(() => {
 /** 商品列表；也作为「库存查询」（mode=inventory，突出库存与低库存筛选）。 */
 export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inventory' }) {
   const { api, navigate, toast, hideAmounts, can } = useApp();
+  // v2.1.93：库存查询与商品列表共用这一页，数据都来自 GET /api/products（products.view）。
+  // 入口已按 products.view 门控，但深链/旧书签仍能直接进来——无权限时直接给提示，不发请求、不跳详情。
+  const canViewProducts = can('products.view');
   const [draft, setDraft] = useState(memory.q);
   const [q, setQ] = useState(memory.q);
   const [category, setCategory] = useState(memory.category);
@@ -55,6 +58,8 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
   useEffect(() => { if (mode === 'products') { memory.q = q; memory.category = category; memory.sort = sort; } }, [mode, q, category, sort]);
 
   const list = usePagedList<ProductRow>(async (page) => {
+    // v2.1.93：无 products.view 时连一次请求都不发（旧代码会拿 403 当列表错误），直接给空列表
+    if (!canViewProducts) return { items: [], total: 0, totalPages: 1 };
     const [sortBy, sortDir] = sort.split(':');
     const data = await api.get<{ items: ProductRow[]; total: number; totalPages: number }>('/api/products', {
       q, category, sortBy, sortDir, lowStock: lowOnly ? '1' : undefined, page, pageSize: 50,
@@ -62,13 +67,10 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
     data.items.forEach((item) => { if (item.category) memory.knownCategories.add(item.category); });
     setCategories([...memory.knownCategories].sort());
     return { items: data.items, total: data.total, totalPages: data.totalPages };
-  }, [q, category, sort, lowOnly]);
+  }, [q, category, sort, lowOnly, canViewProducts]);
 
   const loadedStock = useMemo(() => list.items.reduce((sum, item) => sum + Number(item.stockQty || 0), 0), [list.items]);
   const allLoaded = !list.hasMore;
-  // v2.1.93：库存查询与商品列表共用这一页，数据都来自 GET /api/products（products.view）。
-  // 入口已按 products.view 门控，但深链/旧书签仍能直接进来——无权限时直接给提示，不发请求、不跳详情。
-  const canViewProducts = can('products.view');
 
   function openProductDetail(productId: string) {
     if (!canViewProducts) {

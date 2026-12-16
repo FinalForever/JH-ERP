@@ -43,6 +43,7 @@ test('v2.1.93 #8 库存查询入口按 products.view 门控（页面读的是 /a
 test('v2.1.93 #8 商品/库存页与商品详情：无 products.view 时不请求、不跳详情', () => {
   const page = codeOnly(read('../app/src/pages/Products.tsx'));
   assert.match(page, /const canViewProducts = can\('products\.view'\);/, '列表页判权限');
+  assert.match(page, /if \(!canViewProducts\) return \{ items: \[\], total: 0, totalPages: 1 \};/, '无权限时连列表请求都不发（旧代码拿 403 当错误）');
   assert.match(
     page,
     /function openProductDetail\(productId: string\) \{\s*\n\s*if \(!canViewProducts\) \{\s*\n\s*toast\('没有「查看商品」权限，无法打开商品详情'\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*navigate\(`\/products\/\$\{productId\}`\);/,
