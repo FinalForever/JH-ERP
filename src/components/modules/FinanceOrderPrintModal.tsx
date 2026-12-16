@@ -68,6 +68,8 @@ interface Props {
 
 export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'print', onClose }: Props) {
   const sheetRef = useRef<HTMLDivElement>(null);
+  /** v2.2.00：打印/导出 PDF/复制/保存图片共用的同步重入闩 */
+  const actionBusyRef = useRef(false);
   const [busy, setBusy] = useState<'print' | 'pdf' | 'copy' | 'save' | null>(null);
   const [tip, setTip] = useState('');
 
@@ -92,6 +94,8 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
 
   async function handlePrint() {
     if (!sheetRef.current) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('print');
     setTip('');
     try {
@@ -131,11 +135,14 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       setTip(e instanceof Error && e.name === 'AbortError' ? '' : e instanceof Error && e.message ? `打印失败：${e.message}` : '打印失败，请重试');
     } finally {
       setBusy(null);
+      actionBusyRef.current = false;
     }
   }
 
   async function handleExportPdf() {
     if (!sheetRef.current) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('pdf');
     setTip('');
     try {
@@ -152,11 +159,14 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       setTip(e instanceof Error && e.name === 'AbortError' ? '' : e instanceof Error ? e.message : 'PDF 导出失败');
     } finally {
       setBusy(null);
+      actionBusyRef.current = false;
     }
   }
 
   async function handleCopyImage() {
     if (!sheetRef.current) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('copy');
     setTip('');
     try {
@@ -166,11 +176,14 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       setTip(e instanceof Error ? e.message : '复制图片失败');
     } finally {
       setBusy(null);
+      actionBusyRef.current = false;
     }
   }
 
   async function handleSaveImage() {
     if (!sheetRef.current) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('save');
     setTip('');
     try {
@@ -183,6 +196,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       setTip(e instanceof Error ? e.message : '导出图片失败');
     } finally {
       setBusy(null);
+      actionBusyRef.current = false;
     }
   }
 

@@ -221,6 +221,16 @@ export function SalesOrderListView({
   const [exportHistoryLoading, setExportHistoryLoading] = useState(false);
   const [exportHistoryError, setExportHistoryError] = useState('');
   const exportHistorySeq = useRef(0);
+  const exportHistoryAbortRef = useRef<AbortController | null>(null);
+  /** v2.2.00：关闭导出记录弹窗统一走这里：作废序号 + 中止在途请求 + 复位加载态 + 关弹窗 */
+  const closeExportHistory = useCallback(() => {
+    exportHistorySeq.current += 1;
+    exportHistoryAbortRef.current?.abort();
+    exportHistoryAbortRef.current = null;
+    setExportHistoryLoading(false);
+    setShowExportHistory(false);
+  }, []);
+  useEffect(() => () => { closeExportHistory(); }, [closeExportHistory]);
 
   // 打印/分享弹窗
   const [printOrder, setPrintOrder] = useState<SalesOrderRow | null>(null);
@@ -514,12 +524,15 @@ export function SalesOrderListView({
   }
 
   async function openExportHistory() {
+    exportHistoryAbortRef.current?.abort();
+    const controller = new AbortController();
+    exportHistoryAbortRef.current = controller;
     const seq = ++exportHistorySeq.current;
     setShowExportHistory(true);
     setExportHistoryLoading(true);
     setExportHistoryError('');
     try {
-      const res = await fetch(`/api/export/excel?history=1&_t=${Date.now()}`, { cache: 'no-store' });
+      const res = await fetch(`/api/export/excel?history=1&_t=${Date.now()}`, { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({} as { items?: unknown; error?: string }));
       if (seq !== exportHistorySeq.current) return;
       if (!res.ok) {
@@ -530,8 +543,9 @@ export function SalesOrderListView({
         return;
       }
       setExportRecords(Array.isArray(d?.items) ? d.items : []);
-    } catch {
+    } catch (err) {
       if (seq !== exportHistorySeq.current) return;
+      if (err instanceof Error && err.name === 'AbortError') return;
       setExportRecords([]);
       setExportHistoryError('加载导出记录失败，请检查服务器连接');
       appAlert('加载导出记录失败，请检查服务器连接');
@@ -1360,7 +1374,7 @@ export function SalesOrderListView({
             <div className="px-5 py-3.5 border-b flex items-center justify-between">
               <div className="w-4" />
               <span className="font-semibold text-sm text-slate-800">导出记录</span>
-              <button type="button" onClick={() => setShowExportHistory(false)} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
+              <button type="button" onClick={closeExportHistory} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-4 space-y-2">
               <div className="text-[11px] text-slate-400">仅保存 30 天内导出的数据，支持随时重新下载</div>

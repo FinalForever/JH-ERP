@@ -70,7 +70,12 @@ export function InventoryView({
   // 新结果覆盖掉（流水表显示上一页、盘点下拉被上一次搜索的结果替换）。
   const listRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
   const listSequenceRef = useRef(0);
-  useEffect(() => () => { listRequestRef.current?.controller.abort(); }, []);
+  // v2.2.00：卸载时先作废序号，再中止并置空句柄，迟到的响应/错误不会再写回
+  useEffect(() => () => {
+    listSequenceRef.current += 1;
+    listRequestRef.current?.controller.abort();
+    listRequestRef.current = null;
+  }, []);
 
   const loadData = useCallback(async () => {
     listRequestRef.current?.controller.abort();

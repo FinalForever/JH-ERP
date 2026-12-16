@@ -3,6 +3,36 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.00（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.00`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **10 项**全仓审查清单（高危 1 + 中危 6 + 低危 3）。10 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.00-audit-fixes.test.ts` 11 项、`mobile/tests/v2.2.00-mobile-native-locks.test.mjs` 1 项），并做了反向破坏验证（10/10 处改回旧写法后对应用例逐一转红、恢复即全绿）。
+
+### 一、高危（1 项）
+
+1. **对账页 `selectedPartyId` 分支写反（v2.1.99 回归）**（`src/components/modules/ReconciliationView.tsx`）：监听 `selectedPartyId` 与 `loadSummary` 的 effect 改回仅在 `!selectedPartyId`（对账汇总页）时清理明细状态并 `void loadSummary()`，选中往来方时直接 `return`、由明细 effect 加载明细。v2.1.99 改成了 `if (selectedPartyId) { loadSummary(); return; }`——选中客户/供应商时反而去查汇总，返回汇总页时不再加载汇总，列表停在旧数据/空白，在途明细也不再作废。
+
+### 二、中危（6 项）
+
+2. **金额大写因浮点截断少 1 分 / 出现「负零元整」**（`src/lib/types.ts`）：`toChineseMoney(n)` 先 `if (!Number.isFinite(n)) return '零元整';` 兜底，再统一 `const cents = Math.round(Math.abs(n) * 100);`，`cents === 0` 直接返回 `'零元整'`（`-0.001` 不再输出「负零元整」），并用整数运算拆分 `jiao = Math.floor(cents / 10) % 10`、`fen = cents % 10`、`yuan = Math.floor(cents / 100)`。旧写法 `Math.floor(num * 10 * Math.pow(10, i)) % 10` 受 IEEE-754 误差影响，`19.99` 会输出成 `壹拾玖元玖角玖分` 少 1 分的版本（19.98）。
+3. **对账页卸载清理未作废序号**（`src/components/modules/ReconciliationView.tsx`）：卸载 cleanup 先递增 `summarySequenceRef.current` 与 `detailSequenceRef.current`，再中止并置空 `summaryRequestRef`、`detailRequestRef` 的 `AbortController`。
+4. **库存页卸载清理未作废序号、未置空句柄**（`src/components/modules/InventoryView.tsx`）：卸载 cleanup 改为 `listSequenceRef.current += 1; listRequestRef.current?.controller.abort(); listRequestRef.current = null;`。
+5. **进货开单/改单基础数据加载不接中止与序号**（`src/components/modules/PurchasesView.tsx`）：`loadEditorBaseData` 增加 `signal: AbortSignal` 与 `seq: number` 参数并透传给两个 `fetch`；写入 state 前增加 `if (seq !== orderDetailSeq.current) return;`，`AbortError` 时静默退出；开单、改单与新建供应商后重拉基础数据 3 处调用同步传入当前 controller 的 signal 与序号（已离开编辑页则不再写回）。
+6. **快速查价卸载时未注册 cleanup**（`src/components/QuickPriceModal.tsx`）：把监听 `!open` 的关闭复位与卸载 cleanup 拆为两个独立 `useEffect`；卸载 `useEffect(..., [])` 始终注册 cleanup，递增 `searchSeq.current`、中止并置空 `searchAbortRef.current`、复位 `setLoading(false)`。旧写法把 cleanup 写在 `if (open) return;` 之后，弹窗打开期间卸载时不会注册。
+7. **打印与 PDF/图片导出处理器可重入（3 处同源）**：`PrintOrderModal.tsx`（`handlePrint` / `handleCopyImage` / `handleExportImage` / `handleExportPdf`）、`FinanceOrderPrintModal.tsx`（`handlePrint` / `handleExportPdf` / `handleCopyImage` / `handleSaveImage`）、`ReconciliationView.tsx`（`handlePrintStatement` / `handleCopyShareImage` / `handleSaveShareImage` / `handleExportPdf`）分别增加 `actionBusyRef = useRef(false)`，各处理器入口同步判锁并上锁、`finally` 中复位（原有 busy state 是异步的，同一 tick 连点会并发跑两遍导出）。
+
+### 三、低危（3 项）
+
+8. **客户对账单「高清图片发微信」无防重入、失败无提示**（`src/components/modules/CustomersView.tsx`）：抽离为独立 `handleShareStatementImage`，新增 `statementShareBusyRef` 同步闩 + `try/catch/finally`，失败时经 `appAlert` 提示错误。
+9. **销售单导出记录关闭弹窗后不中止在途请求**（`src/components/modules/SalesOrderListView.tsx`）：新增 `exportHistoryAbortRef` 与 `closeExportHistory()`（递增 `exportHistorySeq.current`、中止请求并置空句柄、复位 `exportHistoryLoading` 并关闭弹窗），`openExportHistory` 的 fetch 带 `signal` 且 `AbortError` 静默退出，关闭按钮与组件卸载 cleanup 统一调用 `closeExportHistory`。
+10. **移动端扫码按钮可重入**（`mobile/app/src/components/ui.tsx`）：`ScanButton` 增加 `busyRef = useRef(false)`，`onClick` 入口同步判锁并置为 `true`，`finally` 中复位为 `false`（不再用异步 `busy` state 判定）。
+
+### 四、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**229 个 TS 测试文件逐个单进程跑通（每批 20 个文件），累计 1326 项用例通过、0 失败**；Node `.mjs` 单测 179 项 = 178 通过 + 1 跳过、0 失败；mobile 单测 199 项全通过；mobile `tsc` 0 错误；反向破坏验证 10/10 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 同时按新行为收紧了被替换掉的旧断言：`tests/v2.1.99-audit-fixes.test.ts` 的 QuickPriceModal 卸载 cleanup 与 ReconciliationView `selectedPartyId` 分支（v2.1.99 写反的断言改为要求正确分支）、`tests/v2.1.97-backend-web-locks.test.ts` 的 `loadEditorBaseData` 调用参数、`tests/purchase-inventory-precision.test.ts` 与 `tests/v2.1.91-print-debt-batch-accounts-views.test.ts` 中两处 `fetch` 字面量（补 `{ signal }`），只改被修复行为替换掉的那几行匹配，不放宽其它约束。
+- 版本号按要求采用 `2.2.00`：仓库内 `tests/unified-version.test.ts` 只校验 `/^\d+\.\d+\.\d+$/`，`parseAppVersion` 按 `\d{1,4}` 分段转数字，`2.2.00` 可通过；未发现仓库内严格 semver 校验阻止 `2.2.00`。
+- 取舍：真库集成（`TEST_DATABASE_URL` 未设置时自动跳过）、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）；移动端修复要等下一次打 App 包才生效。
+
 ## v2.1.99（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.99`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **12 项**全仓审查清单（高危 0 + 中危 5 + 低危 7）。12 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.99-audit-fixes.test.ts` 11 项、`mobile/tests/v2.1.99-mobile-native-locks.test.mjs` 3 项），并做了反向破坏验证（12/12 处改回旧写法后对应用例逐一转红、恢复即全绿）。

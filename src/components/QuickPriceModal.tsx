@@ -36,20 +36,23 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
       .catch(() => {});
   }, [open, canViewCustomers]);
 
-  /** v2.1.99：弹窗关闭与卸载时作废在途查价。旧代码只在发新请求时 abort：关掉弹窗/卸载后
-   *  在途请求跑完还会 `setLoading(false)`（已在卸载的组件上写 state），`loading` 也一直停在 true。 */
+  /** v2.1.99：弹窗关闭时作废在途查价，避免关掉弹窗后慢响应把 loading 留在 true。 */
   useEffect(() => {
     if (open) return;
     searchSeq.current += 1;
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     setLoading(false);
-    return () => {
-      searchSeq.current += 1;
-      searchAbortRef.current?.abort();
-      searchAbortRef.current = null;
-    };
   }, [open]);
+
+  /** v2.2.00：卸载 cleanup 单独成 effect（依赖 `[]`）。旧写法把 cleanup 写在 `if (open) return;` 之后，
+   *  弹窗打开期间组件直接卸载时根本不会注册 cleanup，在途查价跑完仍会写 state。 */
+  useEffect(() => () => {
+    searchSeq.current += 1;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    setLoading(false);
+  }, []);
 
   async function submitQuickPriceSearch() {
     const seq = ++searchSeq.current;

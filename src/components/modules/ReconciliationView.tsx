@@ -193,6 +193,8 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
   const [shareTip, setShareTip] = useState('');
   const [busy, setBusy] = useState<'print' | 'pdf' | 'copy' | 'save' | null>(null);
   const printSheetRef = useRef<HTMLDivElement>(null);
+  /** v2.2.00：打印/导出处理器的同步重入闩——busy 是异步 state，同一 tick 连点会并发跑两遍导出 */
+  const actionBusyRef = useRef(false);
 
   // v2.1.93：汇总与明细加载都加中止/序号守卫。切换客户、翻页、改筛选会并发发出几次请求，
   // 先发的旧请求后到时会把新选择的明细/新一页的汇总覆盖掉（表格与下拉框显示的不是同一个人）。
@@ -201,8 +203,13 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
   const detailRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
   const detailSequenceRef = useRef(0);
   useEffect(() => () => {
+    // v2.2.00：先作废序号，再中止并置空两个 AbortController——卸载后迟到的响应/错误不会再写回
+    summarySequenceRef.current += 1;
+    detailSequenceRef.current += 1;
     summaryRequestRef.current?.controller.abort();
     detailRequestRef.current?.controller.abort();
+    summaryRequestRef.current = null;
+    detailRequestRef.current = null;
   }, []);
 
   const loadSummary = useCallback(async () => {
@@ -252,17 +259,16 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
   }, [kind]);
 
   useEffect(() => {
-    if (selectedPartyId) {
-      loadSummary();
-      return;
-    }
-    // v2.1.99：返回对账汇总（`selectedPartyId` 变 null）时作废明细请求：
-    // 旧代码只 `setSelectedPartyId(null)`，在途明细跑完仍会写回 `detail`、`detailLoading` 卡在 true。
+    // v2.2.00：修正 v2.1.99 把分支写反的回归——只有「未选往来方」的对账汇总页才加载汇总；
+    // 选中往来方时由下方 effect 加载明细。返回汇总（`selectedPartyId` 变 null）时作废在途明细请求，
+    // 再重新加载汇总。
+    if (selectedPartyId) return;
     detailSequenceRef.current += 1;
     detailRequestRef.current?.controller.abort();
     detailRequestRef.current = null;
     setDetail(null);
     setDetailLoading(false);
+    void loadSummary();
   }, [selectedPartyId, loadSummary]);
 
   /**
@@ -374,6 +380,8 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
 
   async function handlePrintStatement() {
     if (!printSheetRef.current || !detail) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('print');
     setShareTip('');
     try {
@@ -411,12 +419,15 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     } catch (error) {
       setShareTip(error instanceof Error && error.name === 'AbortError' ? '' : error instanceof Error ? error.message : '打印失败');
     } finally {
+      actionBusyRef.current = false;
       setBusy(null);
     }
   }
 
   async function handleCopyShareImage() {
     if (!printSheetRef.current) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('copy');
     setShareTip('');
     try {
@@ -425,12 +436,15 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     } catch (e) {
       setShareTip(e instanceof Error ? e.message : '复制图片失败');
     } finally {
+      actionBusyRef.current = false;
       setBusy(null);
     }
   }
 
   async function handleSaveShareImage() {
     if (!printSheetRef.current || !detail) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('save');
     setShareTip('');
     try {
@@ -442,12 +456,15 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     } catch (e) {
       setShareTip(e instanceof Error ? e.message : '导出图片失败');
     } finally {
+      actionBusyRef.current = false;
       setBusy(null);
     }
   }
 
   async function handleExportPdf() {
     if (!printSheetRef.current || !detail) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy('pdf');
     setShareTip('');
     try {
@@ -463,6 +480,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     } catch (e) {
       setShareTip(e instanceof Error && e.name === 'AbortError' ? '' : e instanceof Error ? e.message : '导出 PDF 失败');
     } finally {
+      actionBusyRef.current = false;
       setBusy(null);
     }
   }

@@ -18,7 +18,8 @@ test('purchase reversal/edit stock guard respects allow-negative setting', () =>
 
 test('purchase supplier selection searches and pages through the API without choosing a default', () => {
   const source = readFileSync(new URL('../src/components/modules/PurchasesView.tsx', import.meta.url), 'utf8');
-  assert.match(source, /fetch\('\/api\/suppliers\?page=1&pageSize=100'\)/);
+  // v2.2.00：供应商基础数据加载接入 AbortSignal，fetch 带 { signal }
+  assert.match(source, /fetch\('\/api\/suppliers\?page=1&pageSize=100', \{ signal \}\)/);
   assert.match(source, /params\.set\('q', q\.trim\(\)\)/);
   assert.match(source, /loadEditorSuppliers\(editorSupplierQ, editorSupplierPage \+ 1\)/);
   assert.match(source, /loadEditorSuppliers\(editorSupplierQ, editorSupplierPage - 1\)/);

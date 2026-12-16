@@ -121,18 +121,22 @@ export function Tabs<T extends string>({ value, options, onChange, variant = 'pi
 export function ScanButton({ onScan, prompt, label = '扫码', className = 'icon-btn', iconOnly, iconSize }: { onScan: (code: string) => void | Promise<void>; prompt?: string; label?: string; className?: string; iconOnly?: boolean; iconSize?: number }) {
   const { toast } = useApp();
   const [busy, setBusy] = useState(false);
+  /** v2.2.00：同步重入闩——busy 是异步 state，同一 tick 连点会连开两次相机 */
+  const busyRef = useRef(false);
   const available = bridge() !== null;
   if (!available) return null;
   return (
     <button type="button" className={className} aria-label={label} title={iconOnly ? label : undefined} disabled={busy}
       onClick={async () => {
-        if (busy) return;
+        if (busyRef.current) return;
+        busyRef.current = true;
         setBusy(true);
         try {
           const outcome = await scanCamera(bridge(), prompt);
           if (outcome.status === 'ok') await onScan(outcome.text);
           else if (outcome.status === 'error') toast(`扫码失败：${outcome.message}`);
         } finally {
+          busyRef.current = false;
           setBusy(false);
         }
       }}>

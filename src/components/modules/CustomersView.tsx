@@ -161,6 +161,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   /** v2.1.99：对账单请求的中止句柄。`loadStatement` 旧代码只有序号没有 abort：关弹窗或切客户后
    *  在途请求仍会跑完，慢响应占着连接、关闭后也不释放；`closeStatement` 统一作废序号 + abort + 清状态。 */
   const stmtAbortRef = useRef<AbortController | null>(null);
+  /** v2.2.00：对账单「高清图片发微信」的同步防重入闩 */
+  const statementShareBusyRef = useRef(false);
   /** v2.1.97：收款核销弹窗的打开序号 + 中止句柄。`openCollect` 先清空待核销列表与账户，再并发拉两个接口；
    *  旧代码没有序号：点 A 客户收款还没回来就关掉弹窗去点 B，A 的慢响应会把 B 的待核销单与账户列表写成 A 的，
    *  “按单核销”就可能把 B 的收款核销到 A 的单据上。关闭弹窗与卸载时同时 abort。 */
@@ -390,6 +392,25 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     stmtAbortRef.current = null;
     setStatementCustomer(null);
     setStmtData(null);
+  }
+
+  /** v2.2.00：对账单「高清图片发微信」抽为独立处理函数：同步 useRef 闩防重入，失败时 appAlert 明示
+   *  （旧代码是内联 async onClick，无锁、无 catch，失败只会变成未处理的 Promise 拒绝）。 */
+  async function handleShareStatementImage() {
+    if (statementShareBusyRef.current) return;
+    if (!stmtPrintRef.current || !statementCustomer) return;
+    statementShareBusyRef.current = true;
+    try {
+      await exportOrShareHdPng(
+        stmtPrintRef.current,
+        `对账单_${statementCustomer.name}_${stmtStart}_${stmtEnd}.png`,
+        `客户对账单 ${statementCustomer.name}`
+      );
+    } catch (e) {
+      await appAlert(e instanceof Error && e.message ? e.message : '导出对账单图片失败，请重试');
+    } finally {
+      statementShareBusyRef.current = false;
+    }
   }
 
   async function handleImportCustomers(e: React.FormEvent) {
@@ -1042,7 +1063,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                 <span>至</span>
                 <input type="date" value={stmtEnd} onChange={(e) => setStmtEnd(e.target.value)} className="h-7 px-1.5 rounded-sm text-slate-900" />
                 <button type="button" onClick={() => loadStatement(statementCustomer, stmtStart, stmtEnd)} className="px-2.5 py-1 bg-brand-500 rounded-sm">查询</button>
-                <button type="button" onClick={async () => { if (stmtPrintRef.current && statementCustomer) { await exportOrShareHdPng(stmtPrintRef.current, `对账单_${statementCustomer.name}_${stmtStart}_${stmtEnd}.png`, `客户对账单 ${statementCustomer.name}`); } }} className="px-2.5 py-1 bg-brand-500 rounded-sm flex items-center gap-1"><Share2 className="w-3.5 h-3.5" /> 高清图片发微信</button>
+                <button type="button" onClick={() => { void handleShareStatementImage(); }} className="px-2.5 py-1 bg-brand-500 rounded-sm flex items-center gap-1"><Share2 className="w-3.5 h-3.5" /> 高清图片发微信</button>
                 <button type="button" onClick={() => window.print()} className="px-2.5 py-1 bg-emerald-600 rounded-sm flex items-center gap-1">
                   <Printer className="w-3.5 h-3.5" /> 打印
                 </button>

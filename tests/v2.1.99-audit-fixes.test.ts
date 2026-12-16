@@ -211,13 +211,17 @@ test('v2.1.99 #6 FinanceOrderManager 补 closeUnpaidPicker，卸载作废全部 
 
 test('v2.1.99 #7 QuickPriceModal 关闭与卸载时作废在途查价', () => {
   const code = codeOnly(read('src/components/QuickPriceModal.tsx'));
-  const effect = sliceBetween(code, 'useEffect(() => {\n    if (open) return;', 'async function submitQuickPriceSearch()');
-  assert.match(effect, /searchSeq\.current \+= 1;/, '缺序号作废');
-  assert.match(effect, /searchAbortRef\.current\?\.abort\(\);/, '缺 abort');
-  assert.match(effect, /setLoading\(false\);/, '关闭时必须复位 loading');
-  const cleanup = effect.slice(effect.indexOf('return () => {'));
+  // v2.2.00：关闭复位与卸载 cleanup 拆为两个独立 effect，卸载 effect 以 `[]` 始终注册 cleanup
+  const closeEffect = sliceBetween(code, 'useEffect(() => {\n    if (open) return;', 'useEffect(() => () => {');
+  assert.match(closeEffect, /searchSeq\.current \+= 1;/, '缺序号作废');
+  assert.match(closeEffect, /searchAbortRef\.current\?\.abort\(\);/, '缺 abort');
+  assert.match(closeEffect, /setLoading\(false\);/, '关闭时必须复位 loading');
+  const cleanup = sliceBetween(code, 'useEffect(() => () => {', 'async function submitQuickPriceSearch()');
+  assert.match(cleanup, /\}, \[\]\);/ , '卸载 cleanup 必须用空依赖数组始终注册');
   assert.match(cleanup, /searchSeq\.current \+= 1;/, 'cleanup 缺序号作废');
   assert.match(cleanup, /searchAbortRef\.current\?\.abort\(\);/, 'cleanup 缺 abort');
+  assert.match(cleanup, /searchAbortRef\.current = null;/, 'cleanup 缺置空句柄');
+  assert.match(cleanup, /setLoading\(false\);/, 'cleanup 缺 loading 复位');
 });
 
 // ================================================================ 8. 主账号用户弹窗
@@ -248,7 +252,10 @@ test('v2.1.99 #9 ReconciliationView 返回汇总 / 切 kind 时作废明细请�
   assert.match(kindEffect, /setDetailLoading\(false\);/, '切 kind 必须复位 loading');
 
   const partyEffect = sliceBetween(code, '}, [kind]);', '}, [selectedPartyId, loadSummary]);');
-  assert.match(partyEffect, /useEffect\(\(\) => \{\s*if \(selectedPartyId\) \{/, '返回汇总的分支必须在 selectedPartyId 监听里');
+  // v2.2.00：修正 v2.1.99 写反的分支——选中往来方时直接返回，仅未选往来方时清明细并重新加载汇总
+  assert.match(partyEffect, /useEffect\(\(\) => \{\s*if \(selectedPartyId\) return;/, '汇总分支必须仅在未选往来方时执行');
+  assert.doesNotMatch(partyEffect, /if \(selectedPartyId\) \{[\s\S]*?loadSummary\(\);/, '选中往来方时不能反过来去加载汇总');
+  assert.match(partyEffect, /void loadSummary\(\);/, '返回汇总必须重新加载汇总');
   const summaryEffect = partyEffect;
   assert.match(summaryEffect, /detailSequenceRef\.current \+= 1;/, '返回汇总必须作废明细序号');
   assert.match(summaryEffect, /detailRequestRef\.current\?\.controller\.abort\(\);/, '返回汇总必须 abort');

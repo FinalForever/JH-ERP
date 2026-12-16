@@ -579,31 +579,45 @@ export function PurchasesView({
     if (subTab === 'suppliers') loadSuppliers();
   }, [subTab, loadSuppliers]);
 
-  async function loadEditorBaseData(selectSupplierId?: string, selectAccountId?: string | null) {
-    const [supRes, finRes] = await Promise.all([
-      // v2.1.91：无 suppliers.view 时不拉供应商（接口 403）；请求失败兜底为空列表，不拖垮结算账户加载
-      canViewSuppliers
-        ? fetch('/api/suppliers?page=1&pageSize=100').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] }))
-        : Promise.resolve({ items: [] }),
-      // v2.1.91：仓管没有 `finance.view`，旧的 `/api/finance` 会 403，结算账户下拉框为空
-      fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
-    ]);
-    const supList: SupplierItem[] = supRes.items || [];
-    const accList: Array<{ id: string; name: string }> = finRes.items || [];
-    setAllSuppliers(supList);
-    setEditorSupplierQ('');
-    setEditorSupplierPage(1);
-    setEditorSupplierTotalPages(supRes.totalPages || 1);
-    setAccounts(accList);
-    if (selectSupplierId) {
-      setSupplierId(selectSupplierId);
-    } else {
-      setSupplierId('');
-    }
-    if (selectAccountId) {
-      setAccountId(selectAccountId);
-    } else if (accList[0]) {
-      setAccountId(accList[0].id);
+  async function loadEditorBaseData(signal: AbortSignal, seq: number, selectSupplierId?: string, selectAccountId?: string | null) {
+    // v2.2.00：开单/改单的基础数据（供应商 + 结算账户）也纳入 orderDetail 的序号与中止句柄。
+    // 旧代码两个 fetch 既不接 signal 也不比序号：点了改单又马上查看另一张单时，旧的供应商/账户列表
+    // 后回来会把新单的下拉框与默认账户覆盖掉。
+    const ignoreAbort = (err: unknown) => {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      return { items: [] };
+    };
+    try {
+      const [supRes, finRes] = await Promise.all([
+        // v2.1.91：无 suppliers.view 时不拉供应商（接口 403）；请求失败兜底为空列表，不拖垮结算账户加载
+        canViewSuppliers
+          ? fetch('/api/suppliers?page=1&pageSize=100', { signal }).then((r) => (r.ok ? r.json() : { items: [] })).catch(ignoreAbort)
+          : Promise.resolve({ items: [] }),
+        // v2.1.91：仓管没有 `finance.view`，旧的 `/api/finance` 会 403，结算账户下拉框为空
+        fetch('/api/finance/accounts?options=1', { signal }).then((r) => (r.ok ? r.json() : { items: [] })).catch(ignoreAbort),
+      ]);
+      if (seq !== orderDetailSeq.current) return;
+      const supList: SupplierItem[] = supRes.items || [];
+      const accList: Array<{ id: string; name: string }> = finRes.items || [];
+      setAllSuppliers(supList);
+      setEditorSupplierQ('');
+      setEditorSupplierPage(1);
+      setEditorSupplierTotalPages(supRes.totalPages || 1);
+      setAccounts(accList);
+      if (selectSupplierId) {
+        setSupplierId(selectSupplierId);
+      } else {
+        setSupplierId('');
+      }
+      if (selectAccountId) {
+        setAccountId(selectAccountId);
+      } else if (accList[0]) {
+        setAccountId(accList[0].id);
+      }
+    } catch (err) {
+      // 主动 abort（切换/返回列表/卸载）时静默退出，不当成加载失败
+      if (err instanceof Error && err.name === 'AbortError') return;
+      throw err;
     }
   }
 
@@ -652,7 +666,7 @@ export function PurchasesView({
     initialCreateOrderDate.current = today;
     initialCreateSupplierId.current = '';
     setOrderDate(today);
-    await loadEditorBaseData();
+    await loadEditorBaseData(controller.signal, seq);
     if (seq !== orderDetailSeq.current) return;
     setMode('create');
   }
@@ -754,7 +768,7 @@ export function PurchasesView({
       remark: it.remark || '',
     }));
     setRows(ensureAtLeastSixRows(loadedRows));
-    await loadEditorBaseData(target.supplierId, target.accountId);
+    await loadEditorBaseData(controller.signal, seq, target.supplierId, target.accountId);
     if (seq !== orderDetailSeq.current) return;
     setMode('edit');
   }
@@ -1152,7 +1166,11 @@ export function PurchasesView({
       const createdId = d.supplier?.id;
       setSupModal(null);
       if (mode === 'create' || mode === 'edit') {
-        await loadEditorBaseData(createdId, accountId);
+        // v2.2.00：基础数据重拉也要带上当前单据的 signal 与序号；已离开编辑页（句柄已中止/置空）就不再写回
+        const detailController = orderDetailAbortRef.current;
+        if (detailController && !detailController.signal.aborted) {
+          await loadEditorBaseData(detailController.signal, orderDetailSeq.current, createdId, accountId);
+        }
       }
       if (subTab === 'suppliers') {
         await loadSuppliers();

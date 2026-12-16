@@ -179,6 +179,8 @@ export function PrintOrderModal({
   const renderRef = useRef<HTMLDivElement>(null);
   const hardwarePrintRef = useRef<HTMLDivElement>(null);
   const shareImageRef = useRef<HTMLDivElement>(null);
+  /** v2.2.00：打印/复制/导出图片/导出 PDF 共用的同步重入闩——各 busy state 是异步的，同一 tick 连点会并发跑两遍 */
+  const actionBusyRef = useRef(false);
 
   const desktopBridge =
     typeof window !== 'undefined'
@@ -391,6 +393,8 @@ export function PrintOrderModal({
   async function handlePrint() {
     const printNode = hardwarePrintRef.current || renderRef.current;
     if (!printNode || !activeTemplate) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setPrinting(true);
     setTip('');
     try {
@@ -466,6 +470,7 @@ export function PrintOrderModal({
     } catch (err) {
       setTip(err instanceof Error ? err.message : '打印预览未就绪，请重试');
     } finally {
+      actionBusyRef.current = false;
       setPrinting(false);
     }
   }
@@ -482,6 +487,8 @@ export function PrintOrderModal({
   async function handleCopyImage() {
     const targetNode = shareImageRef.current || renderRef.current;
     if (!targetNode || !order) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setCopyingImg(true);
     setTip('');
     try {
@@ -502,6 +509,7 @@ export function PrintOrderModal({
     } catch (err) {
       setTip(err instanceof Error ? err.message : '复制图片失败，请改用「导出图片」');
     } finally {
+      actionBusyRef.current = false;
       setCopyingImg(false);
     }
   }
@@ -509,6 +517,8 @@ export function PrintOrderModal({
   async function handleExportImage() {
     const targetNode = shareImageRef.current || renderRef.current;
     if (!targetNode || !order) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setSavingImg(true);
     setTip('');
     const docLabel = getOrderDocLabel();
@@ -556,6 +566,7 @@ export function PrintOrderModal({
     } catch (err) {
       setTip(err instanceof Error ? err.message : '导出图片失败，请重试');
     } finally {
+      actionBusyRef.current = false;
       setSavingImg(false);
     }
   }
@@ -563,6 +574,8 @@ export function PrintOrderModal({
   async function handleExportPdf() {
     const targetNode = shareImageRef.current || renderRef.current;
     if (!targetNode || !order || !activeTemplate) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setExportingPdf(true);
     setTip('');
     const docLabel = getOrderDocLabel();
@@ -596,6 +609,7 @@ export function PrintOrderModal({
     } catch (err) {
       setTip(err instanceof Error && err.name === 'AbortError' ? '' : err instanceof Error ? err.message : '导出矢量 PDF 失败，请重试');
     } finally {
+      actionBusyRef.current = false;
       setExportingPdf(false);
     }
   }
