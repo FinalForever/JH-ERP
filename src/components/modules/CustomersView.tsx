@@ -100,6 +100,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
 
   // v2.1.97：卸载时作废收款弹窗在途请求（切页/切模块后回来的响应不再写回已卸载的组件）
   // v2.1.98：客户详情弹窗的在途请求同样在卸载时作废
+  // v2.1.99：对账单请求一并作废（序号 + abort）
   useEffect(() => () => {
     collectSeq.current += 1;
     collectAbortRef.current?.abort();
@@ -107,6 +108,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     viewSeq.current += 1;
     viewAbortRef.current?.abort();
     viewAbortRef.current = null;
+    stmtSeq.current += 1;
+    stmtAbortRef.current?.abort();
+    stmtAbortRef.current = null;
   }, []);
 
   const updateColumns = useCallback((next: TableColumnPref[], commit = true) => {
@@ -154,6 +158,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const viewSeq = useRef(0);
   const viewAbortRef = useRef<AbortController | null>(null);
   const stmtSeq = useRef(0);
+  /** v2.1.99：对账单请求的中止句柄。`loadStatement` 旧代码只有序号没有 abort：关弹窗或切客户后
+   *  在途请求仍会跑完，慢响应占着连接、关闭后也不释放；`closeStatement` 统一作废序号 + abort + 清状态。 */
+  const stmtAbortRef = useRef<AbortController | null>(null);
   /** v2.1.97：收款核销弹窗的打开序号 + 中止句柄。`openCollect` 先清空待核销列表与账户，再并发拉两个接口；
    *  旧代码没有序号：点 A 客户收款还没回来就关掉弹窗去点 B，A 的慢响应会把 B 的待核销单与账户列表写成 A 的，
    *  “按单核销”就可能把 B 的收款核销到 A 的单据上。关闭弹窗与卸载时同时 abort。 */
@@ -359,8 +366,12 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
      * 失败时给出明确提示并清掉本次的客户与数据，弹窗回到「未打开」状态。
      */
     const seq = ++stmtSeq.current;
-    const res = await fetchJson<NonNullable<typeof stmtData>>(`/api/customers/${c.id}/statement?startDate=${s}&endDate=${e}`, undefined, '加载对账单失败');
+    stmtAbortRef.current?.abort();
+    const controller = new AbortController();
+    stmtAbortRef.current = controller;
+    const res = await fetchJson<NonNullable<typeof stmtData>>(`/api/customers/${c.id}/statement?startDate=${s}&endDate=${e}`, { signal: controller.signal }, '加载对账单失败');
     // v2.1.95：连续改区间/换客户时，先发的慢响应后回来会盖掉后一次的对账单
+    // v2.1.99：弹窗已关闭（closeStatement 递增了序号并 abort）时连错误提示都不弹
     if (seq !== stmtSeq.current) return;
     if (!res.ok || !res.data || !res.data.shop) {
       await appAlert(res.ok ? '对账单数据不完整，请稍后重试' : res.error);
@@ -370,6 +381,15 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     }
     setStatementCustomer(c);
     setStmtData(res.data);
+  }
+
+  /** v2.1.99：关闭对账单弹窗（右上角 ×、接口失败）统一走这里：作废序号 + 中止在途请求 + 清状态 */
+  function closeStatement() {
+    stmtSeq.current += 1;
+    stmtAbortRef.current?.abort();
+    stmtAbortRef.current = null;
+    setStatementCustomer(null);
+    setStmtData(null);
   }
 
   async function handleImportCustomers(e: React.FormEvent) {
@@ -1026,7 +1046,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                 <button type="button" onClick={() => window.print()} className="px-2.5 py-1 bg-emerald-600 rounded-sm flex items-center gap-1">
                   <Printer className="w-3.5 h-3.5" /> 打印
                 </button>
-                <button type="button" onClick={() => setStatementCustomer(null)}><X className="w-4 h-4" /></button>
+                <button type="button" onClick={closeStatement}><X className="w-4 h-4" /></button>
               </div>
             </div>
             <div ref={stmtPrintRef} id="erp-print-area" className="flex-1 overflow-auto p-6 space-y-4 text-xs bg-white">

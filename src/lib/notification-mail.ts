@@ -52,6 +52,9 @@ export function normalizeSmtpHost(host: string): string {
   if (hasOpen !== hasClose) throw new SmtpConfigError('SMTP 主机地址的方括号必须成对出现');
   const stripped = hasOpen ? value.slice(1, -1) : value;
   if (!stripped || stripped.includes('[') || stripped.includes(']')) throw new SmtpConfigError('SMTP 主机地址格式无效');
+  // v2.1.99：方括号在 SMTP 主机名里只用于 IPv6 字面量（RFC 5321 地址字面量）——`[1.2.3.4]`、`[mail.example.com]`
+  // 剥括号之后与裸 IPv4 / 域名无法区分，校验和连接用的就不是同一个语义了。
+  if (hasOpen && isIP(stripped) !== 6) throw new SmtpConfigError('SMTP 主机地址的方括号仅用于 IPv6 字面量');
   return stripped;
 }
 

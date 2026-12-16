@@ -21,6 +21,7 @@ import { decryptField } from '@/lib/crypto-field';
 import { lockFundAccounts, lockProductVariants, lockProducts, lockSuppliers, sortedUniqueIds } from '@/lib/row-locks';
 import { editPartyBalanceBlockReason, purchaseSupplierSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
 import { hasActivePurchaseReturnOffset, PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE } from '@/lib/purchase-return-offset';
+import { calculateWeightedVariantCost4 } from '@/lib/product-cost';
 
 function round4(value: number) { return Math.round((value + Number.EPSILON) * 10000) / 10000; }
 type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
@@ -552,8 +553,9 @@ export async function PUT(
         const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true } });
         const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
         if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${productActive.get(productId)?.name || productId}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
-        const totalValue = variants.reduce((sum, variant) => sum + Number(variant.stockQty) * Number(variant.initialCost), 0);
-        await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : 0 } });
+        // v2.1.99：回滚后的父商品成本只对正库存规格加权（负库存规格会把分母拉小/拉负），
+        // 全部规格均无正库存时回退为 0，与旧口径一致。
+        await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: calculateWeightedVariantCost4(variants, 0) } });
       }
 
       // 3. 回滚原供应商应付欠款与原随单付款流水
@@ -698,8 +700,8 @@ export async function PUT(
           const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
           const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
           if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
-          const totalValue = variants.reduce((sum, v) => sum + Number(v.stockQty) * Number(v.initialCost || v.purchasePrice), 0);
-          await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : posting.weightedCost, purchasePrice: posting.unitBasePrice } });
+          // v2.1.99：只对正库存规格加权；全部无正库存时回退为本次移动加权成本 posting.weightedCost
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, costPrice: calculateWeightedVariantCost4(variants, posting.weightedCost), purchasePrice: posting.unitBasePrice } });
           // Former calculation used round2(item.unitPrice / item.unitRate); posting now retains 4-decimal unit cost.
           const unitBasePrice = posting.unitBasePrice;
           await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: addQty, beforeQty, afterQty, unitCost: unitBasePrice, bizType: InventoryBizType.PURCHASE, bizId: saved.id, bizNo: saved.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单后规格入库 (${newSup.name})` } });
@@ -920,8 +922,8 @@ export async function PATCH(
         const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true } });
         const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
         if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${existing.items.find((row) => row.productId === productId)?.productName || productId}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
-        const totalValue = variants.reduce((sum, variant) => sum + Number(variant.stockQty) * Number(variant.initialCost), 0);
-        await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : 0 } });
+        // v2.1.99：作废回滚后的父商品成本同样只对正库存规格加权，全部无正库存时回退 0。
+        await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: calculateWeightedVariantCost4(variants, 0) } });
       }
 
       const oldUnpaid = round2(Number(existing.unpaidAmount));

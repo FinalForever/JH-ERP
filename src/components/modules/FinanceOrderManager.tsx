@@ -249,10 +249,20 @@ export function FinanceOrderManager({
   }, [hasUnsavedCreateContent, onUnsavedChangesChange]);
 
   // v2.1.98：卸载时作废单据详情/编辑在途请求
+  // v2.1.99：列表、待核销单据、往来单位三路在途请求也一并作废（切模块后回来的响应不再写回已卸载组件）
   useEffect(() => () => {
     detailSeq.current += 1;
     detailAbortRef.current?.abort();
     detailAbortRef.current = null;
+    listSeq.current += 1;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+    unpaidSeq.current += 1;
+    unpaidAbortRef.current?.abort();
+    unpaidAbortRef.current = null;
+    partiesSeq.current += 1;
+    partiesAbortRef.current?.abort();
+    partiesAbortRef.current = null;
   }, []);
 
   // 同步默认账户
@@ -530,6 +540,16 @@ export function FinanceOrderManager({
     }
   }
 
+  /** v2.1.99：关闭待核销单据弹窗（右上角 ×、取消）统一走这里：作废序号 + 中止在途请求 + 复位加载态
+   *  旧代码只 `setPickerOpen(false)`，慢响应回来后还在往已关闭的弹窗写列表、`pickerLoading` 永远停在 true。 */
+  function closeUnpaidPicker() {
+    unpaidSeq.current += 1;
+    unpaidAbortRef.current?.abort();
+    unpaidAbortRef.current = null;
+    setPickerLoading(false);
+    setPickerOpen(false);
+  }
+
   // 根据已选核销单据 + 优惠金额，自动同步收付款金额
   function syncPayAmountFromAllocs(nextAllocs: SelectedAlloc[], nextDiscountStr: string) {
     if (nextAllocs.length === 0) return;
@@ -564,7 +584,7 @@ export function FinanceOrderManager({
     }
     setSelectedAllocs(next);
     syncPayAmountFromAllocs(next, discountAmount);
-    setPickerOpen(false);
+    closeUnpaidPicker();
   }
 
   // 快捷优惠（抹零：抹去角分，或抹去核销合计与实付金额的差额）
@@ -1877,7 +1897,7 @@ export function FinanceOrderManager({
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden text-xs">
             <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
               <div className="font-semibold text-sm text-slate-800">选择欠款单据</div>
-              <button type="button" onClick={() => setPickerOpen(false)} className="text-slate-400 hover:text-slate-700">
+              <button type="button" onClick={closeUnpaidPicker} className="text-slate-400 hover:text-slate-700">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -2022,7 +2042,7 @@ export function FinanceOrderManager({
             <div className="px-5 py-3 border-t border-slate-200 flex items-center justify-end gap-2.5 bg-white">
               <button
                 type="button"
-                onClick={() => setPickerOpen(false)}
+                onClick={closeUnpaidPicker}
                 className="px-4 py-1.5 rounded-sm border border-slate-300 text-slate-700 hover:bg-slate-50"
               >
                 取消

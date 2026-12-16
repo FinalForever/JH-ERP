@@ -175,6 +175,12 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
    *  后回来会把「B 的主账号」面板写成 A 的用户列表（或把 A 的错误提示弹在 B 上）。 */
   const tenantUsersSeq = useRef(0);
   const tenantUsersAbortRef = useRef<AbortController | null>(null);
+  // v2.1.99：卸载时作废主账号用户列表的在途请求
+  useEffect(() => () => {
+    tenantUsersSeq.current += 1;
+    tenantUsersAbortRef.current?.abort();
+    tenantUsersAbortRef.current = null;
+  }, []);
   const [resetTarget, setResetTarget] = useState<TenantUserRow | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [resettingPwd, setResettingPwd] = useState(false);
@@ -433,6 +439,17 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     } finally {
       if (seq === tenantUsersSeq.current) setLoadingUsers(false);
     }
+  }
+
+  /** v2.1.99：关闭主账号用户弹窗（右上角 ×）统一走这里：作废序号 + 中止在途请求 + 复位加载态
+   *  旧代码只 `setInspectTenant(null)`，慢响应回来后还在往已关闭的弹窗写列表、`loadingUsers` 卡在 true。 */
+  function closeTenantUsersModal() {
+    tenantUsersSeq.current += 1;
+    tenantUsersAbortRef.current?.abort();
+    tenantUsersAbortRef.current = null;
+    setLoadingUsers(false);
+    setInspectTenant(null);
+    setResetTarget(null);
   }
 
   async function handleForceResetPassword(e: React.FormEvent) {
@@ -1216,7 +1233,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                   店铺：{inspectTenant.shopName} · 独立空间：{inspectTenant.schemaName}
                 </div>
               </div>
-              <button type="button" onClick={() => { setInspectTenant(null); setResetTarget(null); }}>
+              <button type="button" onClick={closeTenantUsersModal}>
                 <X className="w-4 h-4" />
               </button>
             </div>

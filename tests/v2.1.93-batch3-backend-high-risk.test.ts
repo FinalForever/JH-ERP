@@ -191,17 +191,23 @@ test('v2.1.93-b3 #9 SMTP 主机：方括号必须成对，剥离后再判 IP / �
     assert.equal(result.ok, false, `${broken} 必须拒绝`);
   }
   const ipv4 = hostOf('[1.2.3.4]');
-  assert.equal(ipv4.ok, true, '带括号的 IPv4 字面量合法');
-  if (ipv4.ok) assert.equal(ipv4.data.notificationSmtpHost, '[1.2.3.4]', '保存时保留用户输入写法');
+  // v2.1.99：方括号在 SMTP 主机名里只允许 IPv6 字面量——`[1.2.3.4]` 剥括号后与裸 IPv4 无法区分，一律拒绝。
+  assert.equal(ipv4.ok, false, '带括号的 IPv4 字面量必须拒绝');
+  const ipv6 = hostOf('[2001:4860:4860::8888]');
+  assert.equal(ipv6.ok, true, '带括号的公网 IPv6 字面量合法（v2.1.99 修好旧代码把冒号一律拒掉的问题）');
+  if (ipv6.ok) assert.equal(ipv6.data.notificationSmtpHost, '[2001:4860:4860::8888]', '保存时保留用户输入写法');
   assert.equal(hostOf('smtp.example.com').ok, true, '普通域名合法');
   assert.equal(hostOf('bad host.com').ok, false, '空白拒绝');
+  assert.equal(hostOf('[smtp.example.com]').ok, false, '方括号包域名拒绝');
 });
 
 test('v2.1.93-b3 #9 SMTP 连接：去括号后的公网 IPv6 直接按 IP 走，不当作域名解析', async () => {
   assert.equal(normalizeSmtpHost('[2001:4860:4860::8888]'), '2001:4860:4860::8888');
   assert.throws(() => normalizeSmtpHost('[2001:4860:4860::8888'), /方括号必须成对/);
   assert.throws(() => normalizeSmtpHost('2001:4860:4860::8888]'), /方括号必须成对/);
-  assert.equal(normalizeSmtpHost('[smtp.example.com]'), 'smtp.example.com', '带括号的域名同样只剥外层括号');
+  // v2.1.99：方括号只服务 IPv6 字面量，剥括号后不是 IPv6 的一律拒绝（旧行为是原样剥下来当域名/IPv4 用）
+  assert.throws(() => normalizeSmtpHost('[smtp.example.com]'), /方括号仅用于 IPv6/);
+  assert.throws(() => normalizeSmtpHost('[1.2.3.4]'), /方括号仅用于 IPv6/);
 
   let resolverCalls = 0;
   const resolved = await resolvePublicSmtpAddresses('[2001:4860:4860::8888]', async () => {
@@ -210,7 +216,7 @@ test('v2.1.93-b3 #9 SMTP 连接：去括号后的公网 IPv6 直接按 IP 走，
   });
   assert.equal(resolverCalls, 0, 'IP 字面量不该触发 DNS 解析');
   assert.deepEqual(resolved, [{ address: '2001:4860:4860::8888', family: 6 }]);
-  await assert.rejects(resolvePublicSmtpAddresses('[10.0.0.1]', async () => []), /不是公网地址/, '带括号的内网 IPv4 也拒绝');
-  await assert.rejects(resolvePublicSmtpAddresses('[127.0.0.1]', async () => []), /不是公网地址/, '回环地址拒绝');
+  await assert.rejects(resolvePublicSmtpAddresses('[10.0.0.1]', async () => []), /方括号仅用于 IPv6/, '带括号的非 IPv6 一律拒绝');
+  await assert.rejects(resolvePublicSmtpAddresses('[127.0.0.1]', async () => []), /方括号仅用于 IPv6/, '回环地址（IPv4 写法）连括号本身就不合法');
   await assert.rejects(resolvePublicSmtpAddresses('[fd00::1]', async () => []), /不是公网地址/, '内网 IPv6 拒绝');
 });

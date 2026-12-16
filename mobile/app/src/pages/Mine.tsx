@@ -229,29 +229,45 @@ function BiometricSettings() {
   const [status, setStatus] = useState<BiometricStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  /** v2.1.99：同步闩。`busy` 是异步 state，同一 tick 内连点开关 / 宽限时间按钮能进去两次，
+   *  会弹两次系统验证、写两次设置。 */
+  const busyRef = useRef(false);
   const native = biometricBridge() !== null;
   const refresh = useCallback(() => { void loadBiometricStatus().then(setStatus); }, []);
   useEffect(() => { refresh(); }, [refresh]);
   const label = biometricLabel(status?.biometryType);
   const toggle = async (value: boolean) => {
-    if (!status || busy) return;
+    if (!status || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMessage('');
-    const auth = await authenticateBiometric(value ? `验证以开启${label}解锁` : `验证以关闭${label}解锁`);
-    if (auth.ok) {
-      const saved = await saveBiometricLock({ enabled: value });
-      if (saved.ok === false) setMessage(saved.error || '保存失败');
-    } else if (auth.error && auth.error !== 'cancelled') {
-      setMessage(auth.error);
+    try {
+      const auth = await authenticateBiometric(value ? `验证以开启${label}解锁` : `验证以关闭${label}解锁`);
+      if (auth.ok) {
+        const saved = await saveBiometricLock({ enabled: value });
+        if (saved.ok === false) setMessage(saved.error || '保存失败');
+      } else if (auth.error && auth.error !== 'cancelled') {
+        setMessage(auth.error);
+      }
+      refresh();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    setBusy(false);
-    refresh();
   };
   const setGrace = async (seconds: number) => {
-    if (!status || busy) return;
-    const saved = await saveBiometricLock({ graceSeconds: seconds });
-    if (saved.ok === false) setMessage(saved.error || '保存失败');
-    refresh();
+    if (!status || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setMessage('');
+    try {
+      const saved = await saveBiometricLock({ graceSeconds: seconds });
+      if (saved.ok === false) setMessage(saved.error || '保存失败');
+      refresh();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
   const available = Boolean(status?.available);
   const enabled = Boolean(status?.enabled);
@@ -268,7 +284,7 @@ function BiometricSettings() {
             <span className="label" style={{ width: 'auto' }}>离开后重新验证</span>
             <div className="grace-options">
               {BIOMETRIC_GRACE_OPTIONS.map((sec) => (
-                <button type="button" key={sec} className={status?.graceSeconds === sec ? 'on' : ''} onClick={() => void setGrace(sec)}>{graceLabel(sec)}</button>
+                <button type="button" key={sec} disabled={busy} className={status?.graceSeconds === sec ? 'on' : ''} onClick={() => void setGrace(sec)}>{graceLabel(sec)}</button>
               ))}
             </div>
           </div>
@@ -299,6 +315,8 @@ function BiometricLoginSettings() {
   const [requireTotp, setRequireTotp] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** v2.1.99：同步闩（与 BiometricSettings 同口径）——`busy` 是异步 state，双击开关 / 连点保存会在同一 tick 内进去两次 */
+  const busyRef = useRef(false);
   const [message, setMessage] = useState('');
   const refresh = useCallback(async () => {
     const next = await loadBiometricLoginStatus();
@@ -316,7 +334,7 @@ function BiometricLoginSettings() {
   const available = Boolean(status?.available);
 
   const enable = async () => {
-    if (busy) return;
+    if (busyRef.current) return;
     setMessage('');
     if (!native || !server) { setMessage('请在已配置服务器的 iOS / Android App 中使用'); return; }
     if (!password) { setMessage('请输入当前账套密码'); return; }
@@ -331,6 +349,7 @@ function BiometricLoginSettings() {
     }
     if (!account || !user?.username) { setMessage('无法确定当前账套登录标识，请退出后重新登录再试'); return; }
 
+    busyRef.current = true;
     setBusy(true);
     try {
       const verified = await api.post<{ ok?: boolean; requireTotp?: boolean; error?: string }>('/api/auth/verify-biometric-login', {
@@ -356,12 +375,14 @@ function BiometricLoginSettings() {
       if (data?.requireTotp) setRequireTotp(true);
       setMessage(describeError(error, '验证失败'));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
 
   const disable = async () => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setMessage('');
     try {
@@ -378,6 +399,7 @@ function BiometricLoginSettings() {
       setMessage('已关闭本机生物识别直接登录凭据。');
       await refresh();
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };

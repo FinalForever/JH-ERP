@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Printer, RefreshCw, Save } from 'lucide-react';
 import {
   PAPER_PRINTER_CATEGORIES,
@@ -88,6 +88,13 @@ export function PaperPrinterSettings() {
   const [nativeAvailable, setNativeAvailable] = useState(false);
   const [testingNative, setTestingNative] = useState(false);
   const [nativeTestMessage, setNativeTestMessage] = useState('');
+  /** v2.1.99：同步闩。`saving` / `testingNative` 是异步 state，同一 tick 内双击（或回车连发）能进去两次：
+   *  打印机分配会写两遍、原生测试页会打两张。 */
+  const saveBusyRef = useRef(false);
+  const nativeTestBusyRef = useRef(false);
+  /** v2.1.99：打印模式保存是连点选项就会发的写操作，序号丢弃过期响应：慢的旧保存先回会把
+   *  后来选好的选项盖回去，失败提示也会盖在新状态上。 */
+  const printOptionsSeqRef = useRef(0);
 
   const refresh = useCallback(async (activeBridge: DesktopPrinterBridge) => {
     if (!activeBridge.getPrinters) return;
@@ -122,14 +129,20 @@ export function PaperPrinterSettings() {
 
   async function savePrintOptions(next: DesktopPrintOptions) {
     if (!bridge?.savePrintOptions) return;
+    // v2.1.99：先占序号、记住保存前的选项；失败且仍是最新序号时回滚
+    const seq = ++printOptionsSeqRef.current;
+    const previous = printOptions;
     setPrintOptions(next);
     setOptionMessage('');
     try {
       const result = await bridge.savePrintOptions(next);
+      if (seq !== printOptionsSeqRef.current) return;
       if (!result.ok) throw new Error(result.error || '保存打印模式失败');
       if (result.printOptions) setPrintOptions(result.printOptions);
       setOptionMessage('打印模式已保存在本机，下次打印生效。');
     } catch (err) {
+      if (seq !== printOptionsSeqRef.current) return;
+      setPrintOptions(previous);
       setOptionMessage(err instanceof Error ? err.message : '保存打印模式失败');
     }
   }
@@ -137,6 +150,8 @@ export function PaperPrinterSettings() {
   /** 「测试打印（原生）」：内置二等分销售单示例，发到针式纸型分配的打印机（未分配则 Windows 默认打印机） */
   async function testNativePrint() {
     if (!bridge?.printNative) return;
+    if (nativeTestBusyRef.current) return;
+    nativeTestBusyRef.current = true;
     setTestingNative(true);
     setNativeTestMessage('');
     const deviceName = mappings.NEEDLE || mappings.A4 || '';
@@ -148,6 +163,7 @@ export function PaperPrinterSettings() {
     } catch (err) {
       setNativeTestMessage(`原生测试打印失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
+      nativeTestBusyRef.current = false;
       setTestingNative(false);
     }
   }
@@ -159,6 +175,8 @@ export function PaperPrinterSettings() {
 
   async function save() {
     if (!bridge?.savePrinterMappings) return;
+    if (saveBusyRef.current) return;
+    saveBusyRef.current = true;
     setSaving(true);
     setMessage('');
     setError('');
@@ -170,6 +188,7 @@ export function PaperPrinterSettings() {
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存打印机分配失败');
     } finally {
+      saveBusyRef.current = false;
       setSaving(false);
     }
   }

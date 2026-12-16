@@ -3,6 +3,34 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.99（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.1.99`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **12 项**全仓审查清单（高危 0 + 中危 5 + 低危 7）。12 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.99-audit-fixes.test.ts` 11 项、`mobile/tests/v2.1.99-mobile-native-locks.test.mjs` 3 项），并做了反向破坏验证（12/12 处改回旧写法后对应用例逐一转红、恢复即全绿）。
+
+### 一、中危（5 项）
+
+1. **桌面客户端服务器地址可被服务器页面改写**（`desktop/main.js`）：新增 `assertSetupPage(event)`，要求 `event.senderFrame === event.sender.mainFrame` 且 `isSetupFileUrl(event.senderFrame.url, setupFilePath)`；`save-server-url` 由 `assertTrusted(event)` 改为 `assertSetupPage(event)`。旧代码只判 `assertTrusted`，而它把当前服务器页面也算可信——服务器页面被注入/被劫持时能自己把 `serverUrl` 改到任意主机，客户端下次启动就加载那个源。菜单「切换服务器地址」打开的仍是本机 `setup.html`，是唯一合法调用方。
+2. **多规格父商品成本把负库存规格也加权**（`src/app/api/purchases/route.ts`、`src/app/api/purchases/[id]/route.ts`、`src/lib/product-cost.ts`）：4 处父商品 `costPrice` 计算（进货开单 1 处、进货改单回滚与重新入库、作废回滚各 1 处）统一改走 `product-cost` 里抽出的 `weightedVariantCost(variants, fallback, decimals)`——只对 `stockQty > 0` 的规格加权，全部无正库存时回退到调用方给定值（`unitBasePrice` / `posting.weightedCost` / `0`）。对外仍是 2 位的 `calculateWeightedVariantCost` 与新增 4 位的 `calculateWeightedVariantCost4`，`VariantCostInput` 放宽到可直接接收 Prisma `Decimal`。负库存规格进入分母会把父商品成本算成负数或暴涨（`totalValue / totalStock` 分母趋近 0）。
+3. **SMTP 主机名方括号语义不一致**（`src/lib/notifications.ts`、`src/lib/notification-mail.ts`）：`validateMailHost` 改为先 `isIP(host)`，带 `[...]` 时严格要求 `isIP(host) === 6`，非 IP 域名再禁冒号；`normalizeSmtpHost` 同步补 `if (hasOpen && isIP(stripped) !== 6) throw new SmtpConfigError('SMTP 主机地址的方括号仅用于 IPv6 字面量')`。旧代码 `/[\s/:?#@]/` 在 `isIP` 之前就把带冒号的 IPv6 一律拒掉（合法 `[2001:4860:4860::8888]` 永远存不进去），而 `[1.2.3.4]`、`[smtp.example.com]` 剥括号后又和裸 IPv4/域名无法区分——校验的与连接用的不是同一个语义。
+4. **客户对账单请求关闭后不中止**（`src/components/modules/CustomersView.tsx`）：新增 `stmtAbortRef` 与 `closeStatement()`（递增 `stmtSeq`、abort 并清空 `stmtAbortRef`、清 `statementCustomer` 与 `stmtData`），`loadStatement` 带 `signal`，右上角 × 改走 `closeStatement`，卸载 cleanup 同步作废。旧代码只有序号没有 abort，关窗后在途请求照样跑完占连接，失败时还会把已关闭的弹窗重新打开。
+5. **Windows 打印设置写操作可重入、打印模式回写乱序**（`src/components/print/PaperPrinterSettings.tsx`）：`save` 与 `testNativePrint` 补 `saveBusyRef` / `nativeTestBusyRef` 同步闩并在 `finally` 释放（双击保存会写两遍分配、原生测试页会打两张）；`savePrintOptions` 补 `printOptionsSeqRef` 丢弃过期响应，并在失败且仍为最新序号时回滚到保存前的 `printOptions`（旧代码慢的旧保存先回会把新选的选项盖回去）。
+
+### 二、低危（7 项）
+
+6. **收付款单据待核销弹窗关闭后不中止**（`src/components/modules/FinanceOrderManager.tsx`）：新增 `closeUnpaidPicker()`（递增 `unpaidSeq`、abort 并清空 `unpaidAbortRef`、复位 `pickerLoading` 与 `pickerOpen`），右上角 ×、取消与「已选择」确认后都走它；卸载 cleanup 一并作废并中止 `detailAbortRef` / `listAbortRef` / `unpaidAbortRef` / `partiesAbortRef` 四路在途请求。
+7. **快速查价关闭后 `loading` 卡住**（`src/components/QuickPriceModal.tsx`）：新增 `useEffect`，在 `!open` 与 cleanup 时递增 `searchSeq`、abort `searchAbortRef` 并 `setLoading(false)`。
+8. **主账号用户弹窗关闭后不中止**（`src/components/SuperAdminWorkspace.tsx`）：新增 `closeTenantUsersModal()`（递增 `tenantUsersSeq`、abort `tenantUsersAbortRef`、复位 `loadingUsers`、关闭弹窗并清 `resetTarget`），右上角 × 改走它；卸载 `useEffect` 中止在途请求。
+9. **对账明细返回汇总后残留与 loading 卡住**（`src/components/modules/ReconciliationView.tsx`）：监听 `selectedPartyId` 与 `kind` 的逻辑在 `!selectedPartyId` 时递增 `detailSequenceRef`、abort `detailRequestRef.controller`、清 `detail` 并 `setDetailLoading(false)`；`loadDetail('')` 也走同一收口而不是裸 `return`。
+10. **销售单导出记录把失败显示成空列表**（`src/components/modules/SalesOrderListView.tsx`）：`openExportHistory` 改 `res.json().catch(() => ({}))` + `res.ok` 校验 + 请求序号守卫，新增 `exportHistoryLoading` / `exportHistoryError`，弹窗内显示「加载中…」与失败原因并经 `appAlert` 提示（403/500 不再显示成「暂无导出记录」）。
+11. **移动端生物识别设置可重入**（`mobile/app/src/pages/Mine.tsx`）：`BiometricSettings` 与 `BiometricLoginSettings` 各补 `busyRef` 同步闩，`toggle` / `setGrace` / `enable` / `disable` 统一加锁并在 `finally` 复位，宽限时间按钮补 `disabled={busy}`（同 tick 连点会弹两次系统验证、写两次设置）。
+12. **移动端对账单导出可重入**（`mobile/app/src/pages/Finance.tsx`）：新增 `exportingRef` 与 `exporting` 状态，`exportExcel()` 同步加锁、`finally` 释放，右上角「导出」按钮 `disabled={exporting}` 并显示「导出中…」。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**228 个 TS 测试文件逐个单进程跑通，累计 1315 项用例通过、0 失败**（`scripts-local/run-ts-tests.sh`；单批次超过约 40 个文件时本机 `RLIMIT_DATA` 2GB 会让内核杀掉 esbuild 服务、出现大面积 `pass 0` 假失败，本次按每批 20 个文件跑）；Node `.mjs` 单测 179 项 = 178 通过 + 1 跳过、0 失败；mobile 单测 198 项全通过；mobile `app/tsconfig` 的 `tsc` 0 错误；反向破坏验证 12/12 处转红。
+- 同时按新行为收紧了被替换掉的旧断言（`tests/v2.1.93-batch3-backend-high-risk.test.ts` 的 SMTP 方括号用例、`tests/v2.1.91-reconciliation-sort-received-stocktake-barcode.test.ts` 的空 id 用例、`tests/v2.1.91-orphan-sweeper-quickprice-mobile-perms.test.ts` 的移动端导出按钮、`tests/v2.1.98-limits-locks.test.ts` 的卸载 cleanup 正则、`tests/purchase-variant-inventory.test.ts` 的进货开单成本口径），只改被修复行为替换掉的那几行匹配，不放宽其它约束。
+- 取舍：真库集成（`TEST_DATABASE_URL` 未设置时自动跳过）、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）；移动端修复要等下一次打 App 包才生效。
+
 ## v2.1.98（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.98`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **15 项**全仓审查清单（高危 0 + 中危 10 + 低危 5）。15 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.98-limits-locks.test.ts` 12 项、`mobile/tests/v2.1.98-mobile-native-locks.test.mjs` 5 项），并做了反向破坏验证（15/15 处改回旧写法后对应用例逐一转红、恢复即全绿）。

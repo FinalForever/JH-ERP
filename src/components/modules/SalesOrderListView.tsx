@@ -216,6 +216,11 @@ export function SalesOrderListView({
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [showExportHistory, setShowExportHistory] = useState(false);
   const [exportRecords, setExportRecords] = useState<Array<{ filename: string; exportedAt: string; size: number }>>([]);
+  // v2.1.99：导出记录的加载态/错误态与请求序号——旧代码不判 res.ok，403/500 或 HTML 错误页
+  // 被 catch 吞成「暂无导出记录」，看起来像「真的一条都没导出过」。
+  const [exportHistoryLoading, setExportHistoryLoading] = useState(false);
+  const [exportHistoryError, setExportHistoryError] = useState('');
+  const exportHistorySeq = useRef(0);
 
   // 打印/分享弹窗
   const [printOrder, setPrintOrder] = useState<SalesOrderRow | null>(null);
@@ -509,13 +514,29 @@ export function SalesOrderListView({
   }
 
   async function openExportHistory() {
+    const seq = ++exportHistorySeq.current;
     setShowExportHistory(true);
+    setExportHistoryLoading(true);
+    setExportHistoryError('');
     try {
       const res = await fetch(`/api/export/excel?history=1&_t=${Date.now()}`, { cache: 'no-store' });
-      const d = await res.json();
-      setExportRecords(Array.isArray(d.items) ? d.items : []);
+      const d = await res.json().catch(() => ({} as { items?: unknown; error?: string }));
+      if (seq !== exportHistorySeq.current) return;
+      if (!res.ok) {
+        const message = d?.error || `加载导出记录失败（HTTP ${res.status}）`;
+        setExportRecords([]);
+        setExportHistoryError(message);
+        appAlert(message);
+        return;
+      }
+      setExportRecords(Array.isArray(d?.items) ? d.items : []);
     } catch {
+      if (seq !== exportHistorySeq.current) return;
       setExportRecords([]);
+      setExportHistoryError('加载导出记录失败，请检查服务器连接');
+      appAlert('加载导出记录失败，请检查服务器连接');
+    } finally {
+      if (seq === exportHistorySeq.current) setExportHistoryLoading(false);
     }
   }
 
@@ -1354,7 +1375,11 @@ export function SalesOrderListView({
                     </tr>
                   </thead>
                   <tbody className="divide-y">
-                    {exportRecords.length === 0 ? (
+                    {exportHistoryError ? (
+                      <tr><td colSpan={4} className="py-8 text-center text-red-600">{exportHistoryError}</td></tr>
+                    ) : exportHistoryLoading ? (
+                      <tr><td colSpan={4} className="py-8 text-center text-slate-400">加载中…</td></tr>
+                    ) : exportRecords.length === 0 ? (
                       <tr><td colSpan={4} className="py-8 text-center text-slate-400">暂无导出记录</td></tr>
                     ) : (
                       exportRecords.map((rec) => (

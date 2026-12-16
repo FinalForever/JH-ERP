@@ -193,9 +193,18 @@ function normalizeMailHost(raw: string): string | null {
 }
 
 function validateMailHost(raw: string): boolean {
+  // v2.1.99：先判方括号与 IP。旧代码 `\/[\s\/:?#@]\/` 在 isIP 之前就把带冒号的 IPv6 字面量全拒了（合法写法
+  // `[2001:4860:4860::8888]` 永远存不进去），而方括号包 IPv4 `[1.2.3.4]` 却能过。现在：
+  // 带 `[...]` 必须是 IPv6 字面量；不带括号的 IP 交给 isIP；非 IP 域名才禁止冒号。
+  const value = String(raw ?? '').trim();
+  const bracketed = value.startsWith('[') && value.endsWith(']');
   const host = normalizeMailHost(raw);
-  if (!host || host.length > 253 || /[\s/:?#@]/.test(host)) return false;
-  if (isIP(host)) return true;
+  if (!host || host.length > 253) return false;
+  const family = isIP(host);
+  if (bracketed) return family === 6;
+  if (family) return true;
+  if (host.includes(':')) return false;
+  if (/[\s/?#@]/.test(host)) return false;
   return host.split('.').every((label) => label.length > 0 && label.length <= 63 && /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label));
 }
 

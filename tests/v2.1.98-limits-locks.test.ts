@@ -166,7 +166,8 @@ test('v2.1.98 #8 FinanceOrderManager 开单/返回列表/卸载统一作废 deta
   const create = sliceBetween(code, 'function openCreateForm()', 'async function openDetail(');
   assert.match(create, /function openCreateForm\(\) \{\s*invalidateDetail\(\);/, 'openCreateForm 入口要作废在途详情');
   assert.ok(count(code, /invalidateDetail\(\); setMode\('list'\);/g) >= 2, '两个返回列表入口要作废详情请求');
-  assert.match(code, /useEffect\(\(\) => \(\) => \{\s*detailSeq\.current \+= 1;\s*detailAbortRef\.current\?\.abort\(\);\s*detailAbortRef\.current = null;\s*\}, \[\]\);/, '卸载 cleanup 要作废并 abort');
+  // v2.1.99：同一 cleanup 又追加了 listSeq / unpaidSeq / partiesSeq 的中止，detail 的两行顺序不变
+  assert.match(code, /useEffect\(\(\) => \(\) => \{\s*detailSeq\.current \+= 1;\s*detailAbortRef\.current\?\.abort\(\);\s*detailAbortRef\.current = null;[\s\S]*?\}, \[\]\);/, '卸载 cleanup 要作废并 abort');
 });
 
 // ================================================================ 9. PurchasesView

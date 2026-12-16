@@ -419,6 +419,10 @@ export function ReconciliationDetailPage() {
   const r = quickRange(range);
   // v2.1.93：对账单切「本月/上月」时，旧的慢响应不能覆盖当前月份的流水
   const loadSeq = useRef(0);
+  // v2.1.99：导出是写文件的异步操作，连点右上角「导出」会同时起两次下载/两次分享面板。
+  // 同步 ref 作闩，`exporting` 只管按钮置灰。
+  const exportingRef = useRef(false);
+  const [exporting, setExporting] = useState(false);
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setError(null);
@@ -433,13 +437,21 @@ export function ReconciliationDetailPage() {
   useEffect(() => { void load(); }, [load]);
 
   async function exportExcel() {
-    const query = new URLSearchParams({ kind, partyId: id, dateFrom: r.startDate, dateTo: r.endDate, showItems: 'true' });
-    const result = await downloadApiFile(`/api/finance/reconciliation/export?${query}`, `对账单-${data?.party.name || ''}.xlsx`);
-    if (!result.ok && result.error && result.error !== 'cancelled') toast(`导出失败：${result.error}`);
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    setExporting(true);
+    try {
+      const query = new URLSearchParams({ kind, partyId: id, dateFrom: r.startDate, dateTo: r.endDate, showItems: 'true' });
+      const result = await downloadApiFile(`/api/finance/reconciliation/export?${query}`, `对账单-${data?.party.name || ''}.xlsx`);
+      if (!result.ok && result.error && result.error !== 'cancelled') toast(`导出失败：${result.error}`);
+    } finally {
+      exportingRef.current = false;
+      setExporting(false);
+    }
   }
 
   return (
-    <Page title="对账单" backFallback="/reconciliation" right={data && can('finance.export') && can(kind === 'CUSTOMER' ? 'sensitive.customerDebt' : 'sensitive.supplierDebt') ? <button type="button" className="sub accent" onClick={exportExcel}>导出</button> : undefined}
+    <Page title="对账单" backFallback="/reconciliation" right={data && can('finance.export') && can(kind === 'CUSTOMER' ? 'sensitive.customerDebt' : 'sensitive.supplierDebt') ? <button type="button" className="sub accent" disabled={exporting} onClick={exportExcel}>{exporting ? '导出中…' : '导出'}</button> : undefined}
       header={(
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>

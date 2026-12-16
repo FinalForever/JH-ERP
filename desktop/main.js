@@ -62,6 +62,16 @@ function parseServerUrl(value) {
 function isTrustedSender(event) { return isTrustedWebContentsSender(event, trustedOrigin, setupFilePath); }
 function assertTrusted(event) { if (!isTrustedSender(event)) throw new Error('拒绝来自不可信页面的调用'); }
 /**
+ * v2.1.99：只接受本机 setup.html 主框架的调用。
+ * `save-server-url` 是决定「客户端信任哪个源」的入口，旧代码只做 assertTrusted——
+ * 而 assertTrusted 把当前服务器页面也算可信，于是服务器页面（被注入/被劫持时）自己就能
+ * 把 serverUrl 改到任意主机，下一次启动就加载那个源；只有在客户端自己的设置页里才应该能改。
+ */
+function assertSetupPage(event) {
+  if (!event?.senderFrame || event.senderFrame !== event.sender?.mainFrame) throw new Error('拒绝来自不可信页面的调用');
+  if (!isSetupFileUrl(event.senderFrame.url, setupFilePath)) throw new Error('拒绝来自不可信页面的调用');
+}
+/**
  * v2.1.93：锁定态下禁止一切业务/打印/导出/剪贴板/分块 ZIP 调用。
  * 旧代码只在「切换服务器、改锁设置」等少数入口判 isIdleLocked，页面脚本在锁屏后仍可打印、
  * 导出 PDF、写剪贴板、往临时 ZIP 里追加数据。
@@ -559,7 +569,8 @@ ipcMain.handle('return-to-server', async (event) => {
 });
 
 ipcMain.handle('save-server-url', async (event, url) => {
-  assertTrusted(event);
+  // v2.1.99：只允许本机设置页改服务器地址（见 assertSetupPage）
+  assertSetupPage(event);
   if (isIdleLocked) throw new Error('请先解锁后再切换服务器地址');
   const parsed = parseServerUrl(url);
   const cleaned = parsed.origin;

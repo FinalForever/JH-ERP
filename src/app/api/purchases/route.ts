@@ -21,6 +21,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
 import { calcPaymentStatus, parsePagination, round2 } from '@/lib/money';
+import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
@@ -431,8 +432,9 @@ export async function POST(req: NextRequest) {
           const aggregate = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
           const totalStock = round2(aggregate.reduce((sum, v) => sum + Number(v.stockQty), 0));
           if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
-          const totalValue = aggregate.reduce((sum, v) => sum + Number(v.stockQty) * Number(v.initialCost || v.purchasePrice), 0);
-          await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, purchasePrice: unitBasePrice, costPrice: totalStock > 0 ? round2(totalValue / totalStock) : unitBasePrice } });
+          // v2.1.99：父商品成本只对正库存规格加权（负库存规格会把分母拉小甚至拉成负数），
+          // 全部规格都没有正库存时沿用本次折算单价 unitBasePrice；父商品库存仍按全部规格合计。
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, purchasePrice: unitBasePrice, costPrice: calculateWeightedVariantCost(aggregate, unitBasePrice) } });
         } else {
           const oldCost = rows[0].cost_price || rows[0].purchase_price;
           const posting = calculatePurchaseInventoryPosting({ beforeQty: rows[0].stock_qty, currentCost: oldCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });

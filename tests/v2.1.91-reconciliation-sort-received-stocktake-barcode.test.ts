@@ -45,7 +45,9 @@ test('v2.1.91 对账汇总：点「对账」/切换往来方立即加载明细�
   assert.match(code, /void loadDetail\(selectedPartyId, from, to\);\s*\n[\s\S]{0,80}\}, \[selectedPartyId\]\);/, '以 selectedPartyId 为触发条件');
 
   // 明细加载要防空 id，且失败时不会留下半截 detail
-  assert.match(code, /async \(pid: string, from: string, to: string\) => \{\s*\n\s*if \(!pid\) return;/, '空往来方不发请求');
+  // v2.1.99：空往来方不发请求，但要同时作废在途明细并复位 loading（旧写法直接 return，loading 卡住）
+  assert.match(code, /async \(pid: string, from: string, to: string\) => \{\s*\n\s*if \(!pid\) \{[\s\S]{0,400}?return;\s*\n\s*\}/, '空往来方不发请求');
+  assert.doesNotMatch(code, /if \(!pid\) return;/, '空往来方不能再裸 return');
   assert.match(code, /if \(res\.data\.party\) setDetail\(res\.data\);/, '只有拿到 party 才覆盖明细');
 
   // 汇总表头排序：只改 sortBy / sortDir 不会重查，必须同步 appliedFilters 并回到第 1 页

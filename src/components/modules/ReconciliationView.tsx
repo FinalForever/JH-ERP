@@ -242,14 +242,27 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
   }, [kind, appliedFilters, page, pageSize]);
 
   useEffect(() => {
+    // v2.1.99：切 kind（客户/供应商）时同时作废在途明细请求，否则旧 kind 的慢响应会把明细写回来
+    detailSequenceRef.current += 1;
+    detailRequestRef.current?.controller.abort();
+    detailRequestRef.current = null;
+    setDetailLoading(false);
     setSelectedPartyId(null);
     setDetail(null);
   }, [kind]);
 
   useEffect(() => {
-    if (!selectedPartyId) {
+    if (selectedPartyId) {
       loadSummary();
+      return;
     }
+    // v2.1.99：返回对账汇总（`selectedPartyId` 变 null）时作废明细请求：
+    // 旧代码只 `setSelectedPartyId(null)`，在途明细跑完仍会写回 `detail`、`detailLoading` 卡在 true。
+    detailSequenceRef.current += 1;
+    detailRequestRef.current?.controller.abort();
+    detailRequestRef.current = null;
+    setDetail(null);
+    setDetailLoading(false);
   }, [selectedPartyId, loadSummary]);
 
   /**
@@ -269,7 +282,15 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
 
   const loadDetail = useCallback(
     async (pid: string, from: string, to: string) => {
-      if (!pid) return;
+      // v2.1.99：pid 为空时也要作废在途明细并清状态，不能直接 return（旧写法会把 loading 留着）
+      if (!pid) {
+        detailSequenceRef.current += 1;
+        detailRequestRef.current?.controller.abort();
+        detailRequestRef.current = null;
+        setDetail(null);
+        setDetailLoading(false);
+        return;
+      }
       detailRequestRef.current?.controller.abort();
       const controller = new AbortController();
       const sequence = ++detailSequenceRef.current;
