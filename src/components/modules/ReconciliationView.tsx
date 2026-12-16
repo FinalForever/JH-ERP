@@ -256,6 +256,8 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     setDetailLoading(false);
     setSelectedPartyId(null);
     setDetail(null);
+    // v2.2.03：切客户/供应商时同步清空往来方下拉，不能把上一类的客户名单挂在供应商明细下拉里
+    setAllParties([]);
   }, [kind]);
 
   useEffect(() => {
@@ -320,15 +322,28 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
 
   useEffect(() => {
     if (selectedPartyId && canViewPartyArchive) {
+      // v2.2.03：换往来方 / 切 kind / 卸载时中止上一份档案请求并丢弃迟到响应，
+      // 不能用旧列表覆盖当前下拉选项
+      const controller = new AbortController();
+      let cancelled = false;
       const endpoint = isCustomer ? '/api/customers?pageSize=200&includeDisabled=1' : '/api/suppliers?pageSize=200';
-      fetch(endpoint)
+      fetch(endpoint, { signal: controller.signal })
         .then((r) => (r.ok ? r.json() : { items: [] }))
-        .then((d) => setAllParties((d.items || []).map((x: { id: string; name: string }) => ({ id: x.id, name: x.name }))))
+        .then((d) => {
+          if (cancelled) return;
+          setAllParties((d.items || []).map((x: { id: string; name: string }) => ({ id: x.id, name: x.name })));
+        })
         .catch(() => {});
-    } else if (selectedPartyId) {
+      return () => {
+        cancelled = true;
+        controller.abort();
+      };
+    }
+    if (selectedPartyId) {
       // 无档案查看权限：跳过请求且不报错，下拉为空（明细渲染不依赖 allParties）
       setAllParties([]);
     }
+    return undefined;
   }, [selectedPartyId, isCustomer, canViewPartyArchive]);
 
   function handlePresetChange(preset: typeof periodPreset) {

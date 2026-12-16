@@ -3,6 +3,34 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.03（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.03`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **9 项**全仓审查清单（高危 1 + 中危 4 + 低危 4）。9 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.03-audit-fixes.test.ts` 6 项、`mobile/tests/v2.2.03-mobile-native.test.mjs` 5 项），并做了反向破坏验证（9 项拆成 11 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。
+
+### 一、高危（1 项）
+
+1. **移动端图片桥接把桥接自己写入的占位图 / blobUrl 当成外部地址清掉来源标记（v2.2.02 回归）**（`mobile/www/erp-mobile-bridge.js`）：新增 `internalImageSrc = new WeakMap()` 记录 `setImageSrcNative` 写入的 src（透明占位图与 `blobUrl`），`processImage` 入口若 `internalImageSrc.get(image) === raw` 直接 `return false` 跳过清理；仅在外部业务代码真正改写为非 `/api/uploads/*` 地址或 URL 解析失败时才同时执行 `delete image.dataset.jhMobileImageSource` 与 `internalImageSrc.delete(image)`。根因：`setImageSrcNative` 写占位图 / blob URL 会触发 `src` 属性的 MutationObserver 再进 `processImage`，v2.2.02 的清理把来源标记删掉，blob 加载完成时 `dataset.jhMobileImageSource === key` 不成立，图片永远停在透明占位图上。
+
+### 二、中危（4 项）
+
+2. **移动端单据分享换模板后旧任务的 loading 预览残留**（`mobile/app/src/components/DocumentActions.tsx`）：抽出 `clearStaleLoading(key)`——模板已切换丢弃结果时（等帧后、渲染 / PDF 阶段写回时、外层 catch）同步 `delete jobs.current[key]` 并从 `previews` 移除仍处于 `status === 'loading'` 的对应 `key`。旧写法只在等帧处摘 jobs，渲染 / PDF 阶段被 `write()` 静默丢弃时 previews 留下 loading 条目，切回该模板不再触发生成、永远卡在「正在生成」。
+3. **搜索缓存后台全量校正无代次守卫、可重复启动**（`src/lib/search-cache.ts`）：参照 `OrderIndexStore.scheduleBackgroundReload()`，`CacheState<T>` 增加 `generation` 与 `backgroundReload`；三处前台提交与 `invalidateSearchCache` 均递增 `generation`；后台重载启动前检查 `!state.backgroundReload` 并捕获 `generation` 与 `startWatermark`，`.then()` 仅在 `generation === state.generation && caches.get(schema) === state` 时更新 `rows`、`count`、`maxUpdatedAt` 并递增 `generation`，`.finally()` 置空 `backgroundReload`。旧写法后台快照无守卫，加载期间的前台增量 / 重载或 invalidate 会被旧快照覆盖，且每次查询都可能叠加一份全表解密。
+4. **库存页切标签 / 返回流水时残留上一标签的数据**（`src/components/modules/InventoryView.tsx`）：切标签（`logs` / `alerts`，仅真正切换时）、从盘点单返回「库存流水」及 `loadData` 发起 `/api/inventory` 请求前同步 `setItems([]); setTotal(0); setTotalPages(1);`。旧写法切到预警页时仍按流水列渲染上一页的流水行（字段对不上），加载期间也保留旧总数 / 分页。
+5. **快速查价切客户 / 关闭时残留上一客户的结果**（`src/components/QuickPriceModal.tsx`）：客户下拉 `onChange` 递增 `searchSeq.current`、中止 `searchAbortRef.current` 并清空 `items`、`error`、`hasQueried`（置 `setLoading(false)`）；`if (!open)` 清理 effect 同步清空 `items`、`error`、`hasQueried`。旧写法切客户不作废在途查询，慢响应回来会把上一个客户的价格显示在新客户名下。
+
+### 三、低危（4 项）
+
+6. **对账页切 kind 不清往来方下拉、档案请求无中止**（`src/components/modules/ReconciliationView.tsx`）：`kind` 变化 effect 同步 `setAllParties([])`；档案下拉的 effect 改用 `AbortController` + `cancelled` 标志，cleanup 中 `cancelled = true; controller.abort();`。旧写法切到供应商时先显示上一类客户名单，且在途响应无守卫会覆盖新下拉。
+7. **iOS 生物识别直登校验失败不清失效凭据**（`mobile/ios/App/App/JHNativePlugin.swift`，`getBiometricLoginCredential`）：校验失败进入 `else` 分支时，清理条件扩展为 `status == errSecSuccess || status == errSecItemNotFound || status == errSecDecode` 才调用 `clearBiometricLoginCredential()`（`errSecSuccess` 但字段缺失 / 服务器地址不一致 / 反序列化失败说明存的是损坏或失效凭据）。旧写法只清 notFound / decode，失效凭据永远留在 Keychain 里每次重试。
+8. **iOS `shareFileInternal` 不回收过期 ZIP 分享目录**（`mobile/ios/App/App/JHNativePlugin.swift`）：在 `zipTransferQueue.async` 块开头（`guard let self` 之后、解码前）调用 `self.cleanupExpiredZipShareTransfers()`。旧写法只在 `beginShareZipTransferInternal` 清理，普通文件分享永远不会回收过期临时目录。
+9. **Android 离屏打印 WebView 只置空不销毁**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：新增主线程辅助方法 `releasePrintWebView()`（`stopLoading()`、`destroy()` 并置 `null`），在创建新 `printWebView` 前、`onFinish()` 回调中以及 `startPrint` 的 `manager == null` / `catch` 错误分支统一调用。旧写法直接覆写引用或置 null，WebView 持续泄漏，多次打印后内存上涨。
+
+### 四、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**232 个 TS 测试文件逐个单进程跑通（每批 40 个文件），累计 1351 项用例通过、0 失败**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 212 项全通过（新增 5 项）、`mobile` `tsc` 0 错误；反向破坏验证 11/11 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 按新行为收紧 2 处旧断言：`mobile/tests/v2.2.02-mobile-native.test.mjs`（`write()` 改为模板不一致走 `clearStaleLoading()`、代次不一致仍直接丢弃；`processImage` 解析失败分支同时清 `internalImageSrc`）、`mobile/tests/v2.1.95-mobile-locks-race.test.mjs`（`DocumentActions` 的预览写入现在分布在 `write()` 与 `clearStaleLoading()` 两处）。
+- 取舍：真实 PostgreSQL 多进程并发压测、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。`search-cache.ts` 后台校正的 `count` 按快照行数 `entries.length` 提交、水位回退到加载开始前，下一次查询用指纹增量补齐加载期间的修改；无表结构、环境变量与移动端构建号变化。移动端与原生 4 项（第 1、2、7–9 项）要等下一次打 App 包才生效；Web 侧修复（第 4–6 项）与第 3 项服务端修复随 2.2.03 部署生效。iOS 改动只有源码级审查（本机无 Xcode，未编译、未上真机）。
+
 ## v2.2.02（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.02`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **9 项**全仓审查清单（高危 0 + 中危 6 + 低危 3）。9 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.02-index-and-list-reset.test.ts` 6 项、`mobile/tests/v2.2.02-mobile-native.test.mjs` 8 项），并做了反向破坏验证（9/9 处改回旧写法后对应用例逐一转红、恢复即全绿）。

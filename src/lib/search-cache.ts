@@ -82,6 +82,10 @@ interface CacheState<T> {
   count: number;
   loadedAt: number;
   refreshing: Promise<void> | null;
+  /** v2.2.03：前台提交与 invalidate 都会递增；后台全量校正据此丢弃过期快照 */
+  generation: number;
+  /** v2.2.03：在途的后台全量校正（同一时刻只允许一个） */
+  backgroundReload: Promise<void> | null;
 }
 
 interface CustomerRankCacheEntry {
@@ -123,7 +127,40 @@ function lower(value: unknown): string {
 }
 
 function emptyState<T>(): CacheState<T> {
-  return { rows: new Map(), maxUpdatedAt: 0, count: -1, loadedAt: 0, refreshing: null };
+  return { rows: new Map(), maxUpdatedAt: 0, count: -1, loadedAt: 0, refreshing: null, generation: 0, backgroundReload: null };
+}
+
+/**
+ * v2.2.03：后台全量校正（参照 OrderIndexStore.scheduleBackgroundReload）。
+ * 同一账套同一时刻只跑一个；启动前记下 generation 与水位，加载完成后只有缓存仍是这份 state、
+ * 且期间没有前台提交 / invalidate（generation 未变）时才提交快照并递增 generation；
+ * 否则直接丢弃旧快照，避免覆盖更新的数据。
+ */
+function scheduleBackgroundReload<T>(
+  caches: Map<string, CacheState<T>>,
+  schema: string,
+  state: CacheState<T>,
+  loadEntries: () => Promise<Array<[string, T]>>,
+): void {
+  if (state.backgroundReload) return;
+  const generation = state.generation;
+  const startWatermark = state.maxUpdatedAt;
+  state.backgroundReload = loadEntries()
+    .then((entries) => {
+      if (generation !== state.generation || caches.get(schema) !== state) return;
+      state.rows = new Map(entries);
+      // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
+      state.maxUpdatedAt = Math.min(state.maxUpdatedAt, startWatermark);
+      state.count = entries.length;
+      state.generation += 1;
+    })
+    .catch(() => {
+      // 校正失败不影响现有索引：继续用增量结果，下一个周期再试
+      if (generation === state.generation && caches.get(schema) === state) state.loadedAt = 0;
+    })
+    .finally(() => {
+      state.backgroundReload = null;
+    });
 }
 
 type FingerprintRow = { m: Date | null; c: bigint | number };
@@ -234,13 +271,9 @@ async function refreshProducts(schema: string, state: CacheState<ProductSearchEn
     // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
     // 后台校正用共享客户端池；这里惰性取，避免每次刷新都建一个客户端句柄（也让事务内注入的 client 更干净）
-    void getPrismaForSchema(schema).product.findMany({ select: productSelect })
-      .then((rows) => {
-        state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
-        // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
-        state.maxUpdatedAt = Math.min(state.maxUpdatedAt, fp.m);
-      })
-      .catch(() => { state.loadedAt = 0; });
+    scheduleBackgroundReload(productCaches, schema, state, () =>
+      getPrismaForSchema(schema).product.findMany({ select: productSelect })
+        .then((rows) => rows.map((r) => [r.id, toProductEntry(r)] as [string, ProductSearchEntry])));
   }
   if (needFull) {
     const rows = await db.product.findMany({ select: productSelect });
@@ -253,6 +286,7 @@ async function refreshProducts(schema: string, state: CacheState<ProductSearchEn
   }
   state.maxUpdatedAt = fp.m;
   state.count = fp.c;
+  state.generation += 1;
 }
 
 async function refreshCustomers(schema: string, state: CacheState<CustomerSearchEntry>, client?: DbClient) {
@@ -263,13 +297,9 @@ async function refreshCustomers(schema: string, state: CacheState<CustomerSearch
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
-    void getPrismaForSchema(schema).customer.findMany({ select: customerSelect })
-      .then((rows) => {
-        state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
-        // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
-        state.maxUpdatedAt = Math.min(state.maxUpdatedAt, fp.m);
-      })
-      .catch(() => { state.loadedAt = 0; });
+    scheduleBackgroundReload(customerCaches, schema, state, () =>
+      getPrismaForSchema(schema).customer.findMany({ select: customerSelect })
+        .then((rows) => rows.map((r) => [r.id, toCustomerEntry(r)] as [string, CustomerSearchEntry])));
   }
   if (needFull) {
     const rows = await db.customer.findMany({ select: customerSelect });
@@ -281,6 +311,7 @@ async function refreshCustomers(schema: string, state: CacheState<CustomerSearch
   }
   state.maxUpdatedAt = fp.m;
   state.count = fp.c;
+  state.generation += 1;
 }
 
 async function refreshSuppliers(schema: string, state: CacheState<SupplierSearchEntry>, client?: DbClient) {
@@ -291,13 +322,9 @@ async function refreshSuppliers(schema: string, state: CacheState<SupplierSearch
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
-    void getPrismaForSchema(schema).supplier.findMany({ select: supplierSelect })
-      .then((rows) => {
-        state.rows = new Map(rows.map((r) => [r.id, toSupplierEntry(r)]));
-        // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
-        state.maxUpdatedAt = Math.min(state.maxUpdatedAt, fp.m);
-      })
-      .catch(() => { state.loadedAt = 0; });
+    scheduleBackgroundReload(supplierCaches, schema, state, () =>
+      getPrismaForSchema(schema).supplier.findMany({ select: supplierSelect })
+        .then((rows) => rows.map((r) => [r.id, toSupplierEntry(r)] as [string, SupplierSearchEntry])));
   }
   if (needFull) {
     const rows = await db.supplier.findMany({ select: supplierSelect });
@@ -309,6 +336,7 @@ async function refreshSuppliers(schema: string, state: CacheState<SupplierSearch
   }
   state.maxUpdatedAt = fp.m;
   state.count = fp.c;
+  state.generation += 1;
 }
 
 async function ensureFresh<T>(
@@ -445,11 +473,21 @@ export function limitIds<T extends { id: string; updatedAt: Date }>(rows: T[], m
 /** 测试/运维用：清空指定账套缓存（客户名次缓存的键也含账套，必须一起清，否则备份恢复后可能命中旧名次） */
 export function invalidateSearchCache(schema?: string) {
   if (schema) {
+    // v2.2.03：作废在途的后台全量校正（其 .then 校验 generation 与 caches.get(schema) === state）
+    const productState = productCaches.get(schema);
+    if (productState) productState.generation = (productState.generation ?? 0) + 1;
+    const customerState = customerCaches.get(schema);
+    if (customerState) customerState.generation = (customerState.generation ?? 0) + 1;
+    const supplierState = supplierCaches.get(schema);
+    if (supplierState) supplierState.generation = (supplierState.generation ?? 0) + 1;
     productCaches.delete(schema);
     customerCaches.delete(schema);
     supplierCaches.delete(schema);
     customerRankCache.delete(schema);
   } else {
+    productCaches.forEach((state) => { state.generation = (state.generation ?? 0) + 1; });
+    customerCaches.forEach((state) => { state.generation = (state.generation ?? 0) + 1; });
+    supplierCaches.forEach((state) => { state.generation = (state.generation ?? 0) + 1; });
     productCaches.clear();
     customerCaches.clear();
     supplierCaches.clear();

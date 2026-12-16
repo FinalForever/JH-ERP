@@ -111,6 +111,11 @@ export function InventoryView({
       return;
     }
     if (tab === 'stocktake-detail') return;
+    // v2.2.03：切换标签（logs/alerts）或翻页发起新请求前先清空上一份列表，加载期间不再把
+    // 上一标签的字段当另一套列渲染，也不残留旧总数/分页
+    setItems([]);
+    setTotal(0);
+    setTotalPages(1);
     const res = await fetchJson<{ items?: Array<Record<string, unknown>>; total?: number; totalPages?: number }>(`/api/inventory?tab=${tab}&page=${page}&pageSize=${pageSize}`, { signal: controller.signal }, '加载库存流水失败');
     if (!isCurrent()) return;
     if (!res.ok) {
@@ -189,6 +194,11 @@ export function InventoryView({
             key={k}
             type="button"
             onClick={() => {
+              if (k !== tab) {
+                setItems([]);
+                setTotal(0);
+                setTotalPages(1);
+              }
               setTab(k);
               setPage(1);
             }}
@@ -217,7 +227,7 @@ export function InventoryView({
               <h2 className="text-lg font-bold text-slate-800">库存盘点单</h2>
               <div className="mt-1 font-mono text-brand-600">单据编号：{stocktakeDetail.orderNo}</div>
             </div>
-            <button type="button" onClick={() => setTab('logs')} className="min-h-11 sm:min-h-0 shrink-0 px-3 py-1.5 rounded-sm border border-slate-300 text-slate-600 hover:border-brand-500">
+            <button type="button" onClick={() => { setItems([]); setTotal(0); setTotalPages(1); setTab('logs'); }} className="min-h-11 sm:min-h-0 shrink-0 px-3 py-1.5 rounded-sm border border-slate-300 text-slate-600 hover:border-brand-500">
               返回库存流水
             </button>
           </div>

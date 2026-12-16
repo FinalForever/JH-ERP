@@ -418,7 +418,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                       let value = try? JSONSerialization.jsonObject(with: data) as? [String: String],
                       value["serverUrl"] == expectedServer,
                       let account = value["account"], let username = value["username"], let password = value["password"] else {
-                    if status == errSecItemNotFound || status == errSecDecode {
+                    // v2.2.03：status == errSecSuccess 但凭据内容校验失败（字段缺失 / 服务器地址不一致 /
+                    // 反序列化失败）说明本机存的是失效或损坏的凭据，同样清掉，不能每次直登都拿它重试
+                    if status == errSecSuccess || status == errSecItemNotFound || status == errSecDecode {
                         _ = Self.clearBiometricLoginCredential()
                     }
                     let cancelled = status == errSecUserCanceled
@@ -589,6 +591,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 call.resolve(["ok": false, "error": "原生分享服务不可用"])
                 return
             }
+            // v2.2.03：与 ZIP 分享共用同一串行队列，顺手清掉过期的 ZIP 分享临时目录（旧代码只在
+            // beginShareZipTransferInternal 里清理，普通 shareFile 永远不回收）
+            self.cleanupExpiredZipShareTransfers()
             guard let data = self.decodeFile(call) else { return }
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("jh-share", isDirectory: true)

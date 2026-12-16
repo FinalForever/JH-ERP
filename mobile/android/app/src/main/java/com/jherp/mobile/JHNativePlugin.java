@@ -1098,6 +1098,8 @@ public class JHNativePlugin extends Plugin {
         }
         String jobName = call.getString("jobName", "嘉恒进销存");
         main.post(() -> {
+            // v2.2.03：创建新 WebView 前先释放上一次尚未回收的离屏打印 WebView
+            releasePrintWebView();
             WebView printView = new WebView(getActivity());
             printWebView = printView;
             WebSettings settings = printView.getSettings();
@@ -1133,10 +1135,20 @@ public class JHNativePlugin extends Plugin {
         });
     }
 
+    /** v2.2.03：释放离屏打印 WebView（只在主线程调用），停止加载并销毁后置空。 */
+    private void releasePrintWebView() {
+        WebView view = printWebView;
+        printWebView = null;
+        if (view == null) return;
+        view.stopLoading();
+        view.destroy();
+    }
+
     /** 拉起系统打印对话框；对话框关闭后按打印任务状态回报：已提交 → ok，取消 → cancelled，失败 → error。 */
     private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate) {
         PrintManager manager = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
         if (manager == null) {
+            releasePrintWebView();
             resolveError(call, "此设备不支持打印");
             return;
         }
@@ -1162,7 +1174,7 @@ public class JHNativePlugin extends Plugin {
             public void onFinish() {
                 delegate.onFinish();
                 main.postDelayed(() -> {
-                    printWebView = null;
+                    releasePrintWebView();
                     if (!settled.compareAndSet(false, true)) return;
                     PrintJob printJob = job[0];
                     if (printJob == null || printJob.isCancelled()) {
@@ -1179,6 +1191,7 @@ public class JHNativePlugin extends Plugin {
             PrintAttributes attributes = new PrintAttributes.Builder().build();
             job[0] = manager.print(jobName, adapter, attributes);
         } catch (Exception e) {
+            releasePrintWebView();
             if (settled.compareAndSet(false, true)) resolveError(call, "无法打开系统打印：" + e.getMessage());
         }
     }

@@ -181,19 +181,27 @@
     imageBlobCache.clear();
   }
   var imageSrcDescriptor = typeof HTMLImageElement !== 'undefined' ? Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src') : null;
+  // v2.2.03：记录桥接内部写入的 src 值（透明占位图与 blobUrl）。这些写入会触发 src 属性的
+  // MutationObserver 再进 processImage；v2.2.02 把它们当外部非 uploads 地址清掉了来源标记，
+  // 导致 blob 加载完成时 `dataset.jhMobileImageSource === key` 不成立、图片永远停在占位图上。
+  var internalImageSrc = new WeakMap();
   function setImageSrcNative(image, value) {
+    internalImageSrc.set(image, String(value || ''));
     if (imageSrcDescriptor && imageSrcDescriptor.set) imageSrcDescriptor.set.call(image, value);
     else image.setAttribute('src', value);
   }
   function processImage(image, value) {
     var raw = String(value || '');
+    // 桥接自己写入的占位图 / blob 地址：直接放行，不清理来源标记与内部分录
+    if (internalImageSrc.get(image) === raw) return false;
     var target;
-    try { target = new URL(raw, window.location.href); } catch (e) { delete image.dataset.jhMobileImageSource; return false; }
+    try { target = new URL(raw, window.location.href); } catch (e) { delete image.dataset.jhMobileImageSource; internalImageSrc.delete(image); return false; }
     if (target.origin !== window.location.origin || !/^\/api\/uploads(?:\/|$)/.test(target.pathname)) {
       // v2.2.02：不归本桥接管的图片（外部地址 / 非 uploads）也必须清掉来源标记。
       // 旧写法直接 return false，标记还停在上一张 uploads 图的 URL 上；同一张图后来又设回同一个
       // src 时命中 `jhMobileImageSource === target.href` 直接 return true，图片再也不重新拉取。
       delete image.dataset.jhMobileImageSource;
+      internalImageSrc.delete(image);
       return false;
     }
     if (image.dataset.jhMobileImageSource === target.href) return true;

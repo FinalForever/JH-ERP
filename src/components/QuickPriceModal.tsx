@@ -43,6 +43,10 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     setLoading(false);
+    // v2.2.03：关闭时同步清空上一次的结果/错误/已查标记，重开不再闪现旧客户的结果
+    setItems([]);
+    setError('');
+    setHasQueried(false);
   }, [open]);
 
   /** v2.2.00：卸载 cleanup 单独成 effect（依赖 `[]`）。旧写法把 cleanup 写在 `if (open) return;` 之后，
@@ -122,7 +126,18 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
           {canViewCustomers && (
           <select
             value={customerId}
-            onChange={(e) => setCustomerId(e.target.value)}
+            onChange={(e) => {
+              setCustomerId(e.target.value);
+              // v2.2.03：切客户时作废在途查价并清空上一次的结果/错误/已查标记——旧响应回来
+              // 不能再把上一个客户的价格显示在新客户名下
+              searchSeq.current += 1;
+              searchAbortRef.current?.abort();
+              searchAbortRef.current = null;
+              setItems([]);
+              setError('');
+              setHasQueried(false);
+              setLoading(false);
+            }}
             className="h-9 px-3 border border-slate-300 rounded-sm bg-white text-xs focus:border-brand-500 focus:outline-hidden"
           >
             <option value="">全部客户（通用报价）</option>

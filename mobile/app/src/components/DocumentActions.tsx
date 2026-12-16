@@ -107,11 +107,27 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
     const key = `${which}:${target.id}`;
     if (key in jobs.current) return jobs.current[key];
     const gen = contextGen.current;
+    // v2.2.03：模板已切换时丢弃结果，同时把这份在途状态清掉——从 jobs 摘掉占位，并把仍停在
+    // loading 的对应预览移除（无论丢弃发生在等帧、渲染还是服务器 PDF 阶段）。只丢弃不清理的话，
+    // 切回该模板时命中的是一个早已放弃、不会写入的 loading 预览，页面永远卡在「正在生成」。
+    const clearStaleLoading = () => {
+      delete jobs.current[key];
+      setPreviews((prev) => {
+        if (!prev[key] || prev[key].status !== 'loading') return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    };
     const job = (async () => {
       // 代次不一致 = 这些结果属于上一张单据/上一套字段权限，一律丢掉，不能盖到新预览上；
       // 当前渲染的模板已不是这套模板时同理（结果里的画面是另一套版式）
       const write = (next: PreviewState) => {
-        if (gen !== contextGen.current || activeTemplateIdRef.current !== target.id) return;
+        if (activeTemplateIdRef.current !== target.id) {
+          clearStaleLoading();
+          return;
+        }
+        if (gen !== contextGen.current) return;
         setPreviews((prev) => ({ ...prev, [key]: next }));
       };
       write({ status: 'loading' });
@@ -120,7 +136,7 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
         // 等帧期间换了模板：这份结果作废，并把 key 从 jobs 里摘掉（否则再切回这套模板时
         // 命中的是这个早已放弃的 Promise，永远等不到预览写入，页面卡在「正在生成」）
         if (activeTemplateIdRef.current !== target.id) {
-          delete jobs.current[key];
+          clearStaleLoading();
           return;
         }
         const element = shareRef.current;
@@ -142,6 +158,10 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
           }
         }
       } catch (error) {
+        if (activeTemplateIdRef.current !== target.id) {
+          clearStaleLoading();
+          return;
+        }
         if (gen === contextGen.current) delete jobs.current[key];
         write({ status: 'error', error: describeError(error, '生成失败') });
       }

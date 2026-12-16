@@ -36,17 +36,21 @@ test('v2.2.02 #4 DocumentActions：换模板后在途生成作废，不把旧模
 
   const generate = sliceBetween(code, 'const generate = useCallback(', 'useEffect(() => {\n    if (!open || !template');
   // 写入前校验：write 里除了代次，还要比对当前渲染的模板
+  // v2.2.03：模板不一致时统一走 clearStaleLoading()（同时摘掉 jobs 与 loading 预览）
   const write = sliceBetween(generate, 'const write = (next: PreviewState) => {', '};');
-  assert.match(write, /gen !== contextGen\.current \|\| activeTemplateIdRef\.current !== target\.id/, 'write 缺模板校验');
+  assert.match(write, /if \(activeTemplateIdRef\.current !== target\.id\) \{\s*clearStaleLoading\(\);\s*return;\s*\}/, 'write 缺模板校验');
+  assert.match(write, /if \(gen !== contextGen\.current\) return;/, 'write 缺代次校验');
+  const helper = sliceBetween(generate, 'const clearStaleLoading = () => {', 'const job = (async () => {');
+  assert.match(helper, /delete jobs\.current\[key\];/, 'clearStaleLoading 必须从 jobs 摘掉');
 
-  // 等帧之后、读 shareRef 之前校验，并清理 jobs
+  // 等帧之后、读 shareRef 之前校验，并清理在途状态
   const waitAt = generate.indexOf('await waitForRender();');
-  const checkAt = generate.indexOf('if (activeTemplateIdRef.current !== target.id)');
+  const checkAt = generate.indexOf('if (activeTemplateIdRef.current !== target.id)', waitAt);
   const refAt = generate.indexOf('const element = shareRef.current;');
   assert.ok(waitAt > 0 && checkAt > waitAt, 'await waitForRender() 之后必须校验模板');
   assert.ok(checkAt < refAt, '校验必须在读 shareRef.current 之前');
   const abortBlock = generate.slice(checkAt, refAt);
-  assert.match(abortBlock, /delete jobs\.current\[key\];/, '放弃的生成必须从 jobs 摘掉（否则切回来永久卡「正在生成」）');
+  assert.match(abortBlock, /clearStaleLoading\(\);/, '放弃的生成必须清掉在途状态（否则切回来永久卡「正在生成」）');
   assert.match(abortBlock, /return;/, '不一致时直接中止');
 });
 
@@ -85,7 +89,8 @@ test('v2.2.02 #7 图片桥接：非 uploads 分支也清掉来源标记', () => 
   const bridge = codeOnly(read('../www/erp-mobile-bridge.js'));
   const process = sliceBetween(bridge, 'function processImage(image, value) {', 'if (imageSrcDescriptor && imageSrcDescriptor.get');
 
-  assert.match(process, /catch \(e\) \{ delete image\.dataset\.jhMobileImageSource; return false; \}/, 'URL 解析失败分支缺清理');
+  // v2.2.03：外部非 uploads / 解析失败分支同时清掉 internalImageSrc（桥接自己写入的值在入口放行）
+  assert.match(process, /catch \(e\) \{ delete image\.dataset\.jhMobileImageSource; internalImageSrc\.delete\(image\); return false; \}/, 'URL 解析失败分支缺清理');
   const nonUploads = sliceBetween(process, 'if (target.origin !== window.location.origin', 'if (image.dataset.jhMobileImageSource === target.href)');
   assert.match(nonUploads, /delete image\.dataset\.jhMobileImageSource;/, '非 uploads 分支缺清理');
   const deleteAt = nonUploads.indexOf('delete image.dataset.jhMobileImageSource;');

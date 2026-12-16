@@ -108,9 +108,11 @@ test('v2.1.95 #14 DocumentActions 用 contextGen 代次拦住旧单据的预览�
   const body = src.slice(start, src.indexOf('useEffect(() => {\n    if (!open || !template', start));
   assert.match(body, /const gen = contextGen\.current;/, '生成开始时必须记下代次');
   // v2.2.02：写回前除了单据代次，还要比对当前渲染的模板（换模板后在途的生成结果也不能写回）
-  assert.match(body, /if \(gen !== contextGen\.current \|\| activeTemplateIdRef\.current !== target\.id\) return;/, '写回前必须比对代次');
-  // 所有写 previews 的地方都走 write()，不能再裸调 setPreviews
-  assert.equal(count(body, /setPreviews\(/g), 1, '只允许 write() 内部一处 setPreviews');
+  // v2.2.03：模板不一致时走 clearStaleLoading() 同步清理 jobs 与 loading 预览，代次不一致仍直接丢弃
+  assert.match(body, /if \(activeTemplateIdRef\.current !== target\.id\) \{\s*clearStaleLoading\(\);\s*return;\s*\}/, '写回前必须比对模板');
+  assert.match(body, /if \(gen !== contextGen\.current\) return;/, '写回前必须比对代次');
+  // 所有写 previews 的地方都走 write() / clearStaleLoading()，不能再裸调 setPreviews
+  assert.equal(count(body, /setPreviews\(/g), 2, '只允许 write() 与 clearStaleLoading() 内各一处 setPreviews');
   assert.match(body, /if \(gen === contextGen\.current\) delete jobs\.current\[key\];/, '失败清理也不能误删新一代的任务');
 });
 
