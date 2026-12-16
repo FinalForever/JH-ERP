@@ -297,6 +297,8 @@ export function PrintTemplateEditor({
   }
 
   const canvasRef = useRef<HTMLDivElement>(null);
+  // v2.2.09：编辑器根容器引用，供全局快捷键判断自身是否仍在可见容器内。
+  const containerRef = useRef<HTMLDivElement>(null);
 
   // 同步商品设置中的自定义属性到打印模板表格列设置
   useEffect(() => {
@@ -407,6 +409,8 @@ export function PrintTemplateEditor({
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (editingTextId) return;
+      // v2.2.09：编辑器被隐藏（父容器 [hidden]）时不能再占用 Delete、方向键、Ctrl+Z 等全局快捷键。
+      if (!containerRef.current || containerRef.current.closest('[hidden]')) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -881,7 +885,7 @@ export function PrintTemplateEditor({
   }
 
   return (
-    <div data-print-template-editor className="fixed inset-0 z-50 bg-[#e8edf3] flex flex-col overflow-hidden select-none">
+    <div ref={containerRef} data-print-template-editor className="fixed inset-0 z-50 bg-[#e8edf3] flex flex-col overflow-hidden select-none">
       {/* 顶部轻量格式栏 */}
       <header className="h-12 bg-white border-b border-slate-200 px-3 flex items-center justify-between gap-2 text-xs shrink-0">
         <div className="flex items-center gap-2">

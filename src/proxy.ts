@@ -228,7 +228,9 @@ export async function proxy(request: NextRequest) {
       pathname === '/api/tenants' ||
       pathname.startsWith('/api/tenants/') ||
       ['/api/auth/me', '/api/auth/logout'].includes(pathname);
-    if (payload.isSuperAdmin === true && pathname.startsWith('/api/') && !isSuperAdminApiRoute) return withCsp(NextResponse.json({ error: '平台超级管理员不得访问普通账套业务 API' }, { status: 403 }));
+    // v2.2.09：403 也要禁缓存。只给本分支少写 Cache-Control 时，中间代理/浏览器可能把这条拒绝响应存下来，
+    // 后续同一路径的合法请求直接被缓存命中（或反过来说：缓存住的 403 让人怎么重试都进不去）。
+    if (payload.isSuperAdmin === true && pathname.startsWith('/api/') && !isSuperAdminApiRoute) return withCsp(NextResponse.json({ error: '平台超级管理员不得访问普通账套业务 API' }, { status: 403, headers: { 'Cache-Control': 'no-store' } }));
     const res = forward();
     res.headers.set('Cache-Control', pathname.startsWith('/api/') ? 'no-store' : 'private, no-store, max-age=0, must-revalidate');
     return res;

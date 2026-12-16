@@ -3,6 +3,30 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.09（2026-12-17）
+- 服务端与 Windows 客户端升至 `2.2.09`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口 **9 项**全仓审查清单（高危 0 + 中危 5 + 低危 4）。9 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.09-audit-fixes.test.ts` 10 项、`mobile/tests/v2.2.09-mobile-native.test.mjs` 3 项），并做了反向破坏验证（9 项各拆破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿）。
+
+### 一、中危（5 项）
+
+1. **进货单编辑页 `Alt+S` 永远无效：`containerRef` 绑错在列表视图**（`src/components/modules/PurchasesView.tsx`）：把 `ref={containerRef}` 从视图 C（进货管理主列表，原 L2236）移到视图 B（新增/修改进货单）的根 `<div>`（L1767）。根因：v2.2.08 加守卫时 `containerRef` 留在列表视图上，而编辑态渲染的是另一棵子树——`containerRef.current` 要么是 null（组件刚切到编辑态）要么指向已经不在树上的列表容器，`containerRef.current.closest('[hidden]')` 的判定与焦点无关，编辑页按 `Alt+S` 直接 return，快捷键等于失效。
+2. **打印模板编辑器在后台标签页仍吃全局快捷键**（`src/components/print/PrintTemplateEditor.tsx`）：根 `<div data-print-template-editor>` 挂 `containerRef`，`onKeyDown` 开头增加 `if (!containerRef.current || containerRef.current.closest('[hidden]')) return;`。根因：`PersistentTabPanes` 用 `hidden={!active}` 保留挂载编辑器，编辑器在 `window` 上监听 `Delete` / `Backspace` / 方向键 / `Ctrl+Z` / `Ctrl+Y`，在别的标签页里删文字、按方向键都会打到隐藏的模板编辑器上（删元素、微调坐标、撤销）。
+3. **退货单/报价单前端创建入口缺 `sales.create` 前置**（`src/components/modules/DashboardView.tsx`、`src/components/modules/SalesOrderEditor.tsx`）：`DashboardView` 的「快捷开单 (销售单)」改为只认 `sales.create`；`SalesOrderEditor` 新增 `canCreateAny = hasUserPermission(user, 'sales.create')`，`allowedOrderTypes` 过滤改为 `canCreateAny && hasUserPermission(user, createPermissionByType[t])`。根因：`POST /api/sales` 对三种单据类型都先 `requirePermission(auth.user, 'sales.create')`，再叠 `sales.return.create` / `sales.quote.create`；旧前端只校验了细分权限——只有退货权限的账号能选到退货单、录完明细保存才 403；`DashboardView` 的 `hasAnyUserPermission(['sales.create','sales.return.create','sales.quote.create'])` 则让只有退货/报价权限的人看到「快捷开单 (销售单)」按钮。
+4. **`OrderIndexStore` 后台全量校正与 LRU 淘汰竞态，且不守内存上限**（`src/lib/order-search-cache.ts`）：`markInvalidated()` 增加 `this.stateGeneration += 1`；`scheduleBackgroundReload()` 的提交回调增加 `|| this.invalidatedFlag` 退出条件，并在提交前按 `entries` 统计行数与明细项数，超 `ORDER_INDEX_MAX_ORDERS` / `ORDER_INDEX_MAX_ITEMS` 时 `this.release(); this.unavailableReason = 'size-limit'; return;`。根因有三：(a) LRU 淘汰只置 `invalidatedFlag` 不推进代次，被淘汰分区若还有后台校正在飞，代次比对恰好相等、提交后还把失效标记清掉——分区已不在 LRU 表里、后续写入不再同步它，读到这份快照的请求会拿到「看起来完整但不再更新」的数据；(b) 同一次判定只看代次，`refresh()` 成功提交会清掉失效标记，代次是唯一还能认出这份快照已过期的依据；(c) `refresh()` 只在增量合并后守上限，后台校正这条路径把 `loadAll()` 结果直接 `put` 进 `rows`，加载期间涨过 500,000 单 / 1,200,000 明细也不降级，常驻行数会被周期校正一路带大。
+5. **iOS 原生分享在视图未就绪或已有弹窗时静默失败**（`mobile/ios/App/App/JHNativePlugin.swift`）：在 `presentShareFile` 取到 presenter 之后、构造 `UIActivityViewController` 之前增加 `guard presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else { ... }`，条件不满足时立即 `removeItem(at: directory)` 并 `call.resolve(["ok": false, "error": "当前页面正忙，请稍后重试"])`。根因：`UIViewController.present(_:animated:)` 在视图未进窗口或已有 `presentedViewController` 时不会呈现，也不会回调 `completionWithItemsHandler`——JS 侧 `await` 永远挂着、按钮像卡死，临时目录还留在 `tmp/jh-share`。
+
+### 二、低危（4 项）
+
+6. **挂单取单补录的占位客户硬编码 `debtBalance: 0`**（`src/components/modules/SalesOrderEditor.tsx`）：两处占位对象（挂单取单、打开单据时客户不在首屏列表）改为 `debtBalance: undefined as unknown as number` 与 `creditLimit: undefined as unknown as number`，并新增 `backfillCustomerDetail(customerId)`：按 `/api/customers/[id]` 的 `{ customer }` 结构取 `debtBalance` / `creditLimit`，用 `customerDetailSeq` 序号 + `customerDetailMounted` 卸载标记防竞态后回填（`customers.view` 无权限时不发请求）。根因：占位对象没有真实值却写了 0，界面显示「累计欠款 ¥0.00」、打印把累计欠款印成 `¥0.00`，对一个其实有欠款的客户是假数字；而且客户一旦取单就停在这个假值上（列表里的真实客户对象不会被再次拉取）。
+7. **移动端网页同款开单：同一行重聚焦或扫码时 `blurTimer` 未取消**（`mobile/app/src/components/WebEntry.tsx`）：`search()`、`flushSearch()` 开头与 `byBarcode()` 入口统一调用 `clearBlurTimer()`。根因：`onBlur` 排的 180ms 关闭定时器没有在「点回同一个框」「点扫码按钮」时取消——重新聚焦后 `search()` 刚设好 `activeKey` 与防抖，那一枪照样打出去把 `activeKey` / 防抖 / 候选一起清掉（刚点回搜索框就搜不动），多规格商品扫码后刚展开的「选择型号」也会立刻被折回去。
+8. **移动端 `WebPartyCombo` 失焦定时器未托管**（`mobile/app/src/components/WebEntry.tsx`）：新增 `blurTimer` ref 与 `clearBlurTimer()`，在 `onFocus`、`onChange`、选中项回调、重新 `onBlur` 与卸载清理中先取消旧定时器，`onBlur` 改为把 id 存进 ref（回调里再置空）。根因：旧写法每次 `onBlur` 裸排一个 150ms `setTimeout`，id 不落地——关下拉前点回同一个框或继续输入时，那一枪仍会关掉刚重新展开的下拉；组件卸载后也照样改 state。
+9. **代理层超管越权 403 与鉴权/二次验证守卫缺 `Cache-Control: no-store`**（`src/proxy.ts`、`src/lib/permissions.ts`、`src/lib/superadmin-reauth.ts`）：`proxy.ts` 的「平台超级管理员不得访问普通账套业务 API」403 补 `headers: { 'Cache-Control': 'no-store' }`；`permissions.ts` 的 `requirePermission` / `requireAnyPermission` 与 `superadmin-reauth.ts` 的 5 个返回分支（账号停用 403、锁定 429、缺密码/缺口令 400、密码或口令错误 401）全部从裸 `NextResponse.json(...)` 改为 `noStoreJson(...)`。根因：同一路径的其他分支都写了 `no-store`，只剩拒绝分支裸返回——中间代理/浏览器可能把 403、429、401 存下来，同一路径换账号访问时拿到缓存里的拒绝结果（或缓存住的 403 让人怎么重试都进不去）；`superadmin/backups` 等调用方直接透传守卫响应，这里漏了就没有别处补。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有 `window.location.assign` 警告）；**238 个 TS 测试文件逐个单进程跑通（累计 1435 项 = 1405 通过 + 30 跳过、0 失败）**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 251 项全通过、`mobile` `tsc` 0 错误、`npm run build:mobile-ui` 成功；反向破坏验证 12/12 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 取舍：iOS 原生修复本机无 Xcode，只有源码级审查与静态断言，要等下一次打 App 包才生效；移动端 Web/JS 修复随下次 App 包生效，服务端与 Web 端修复随 2.2.09 部署生效。`SalesOrderEditor` 里「打开单据时客户不在首屏列表」的同一处占位客户也一并按新口径修（原文只点了挂单取单那处，缺陷同源）。`ErpWorkspace` 的「开单」标签页仍按 `hasAnyUserPermission(['sales.create','sales.return.create','sales.quote.create'])` 显示——它打开的是编辑器本身，编辑器已按类型过滤，只有退货权限的账号进去得到的是退货单，不是假入口；`DashboardView` 的按钮文案写死「销售单」，所以按 `sales.create` 收紧。无表结构、环境变量与移动端构建号变化。
+
 ## v2.2.08（2026-12-17）
 - 服务端与 Windows 客户端升至 `2.2.08`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口 **16 项**全仓审查清单（高危 1 + 中危 11 + 低危 4）。16 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.08-audit-fixes.test.ts` 9 项、`mobile/tests/v2.2.08-mobile-native.test.mjs` 10 项），并做了反向破坏验证（16 项各拆 1 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。

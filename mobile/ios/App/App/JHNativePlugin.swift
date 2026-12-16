@@ -825,6 +825,15 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 call.resolve(["ok": false, "error": "界面未就绪"])
                 return
             }
+            // v2.2.09：视图还没进窗口（启动中 / 切后台回不来）或页面上已有别的弹出控制器时，
+            // present() 会静默失败：分享面板不出现，completionWithItemsHandler 也不会回调，
+            // JS 侧就一直等不到 resolve、按钮卡住无反应。这里先做可见性与占用守卫，
+            // 条件不满足就立即清掉临时目录并回一个明确错误，让前端能提示稍后重试。
+            guard presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else {
+                try? FileManager.default.removeItem(at: directory)
+                call.resolve(["ok": false, "error": "当前页面正忙，请稍后重试"])
+                return
+            }
             let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
             activity.completionWithItemsHandler = { _, completed, _, error in
                 try? FileManager.default.removeItem(at: directory)

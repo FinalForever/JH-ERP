@@ -1764,7 +1764,10 @@ export function PurchasesView({
   if (mode === 'create' || mode === 'edit') {
     const isEdit = mode === 'edit';
     return (
-      <div className="flex flex-col h-full bg-white text-xs">
+      // v2.2.09：`containerRef` 原先绑在视图 C（列表）根节点上，编辑态时那段 DOM 并不在树上，
+      // `containerRef.current` 要么为 null 要么指向隐藏的列表容器，导致 Alt+S 被 `closest('[hidden]')`
+      // 判定为不可见而失效。改绑到本视图（新增/修改）根容器，键盘守卫才能正确判定当前可见性。
+      <div ref={containerRef} className="flex flex-col h-full bg-white text-xs">
         <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-white">
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2 sm:gap-3 min-w-0">
             <button
@@ -2233,7 +2236,7 @@ export function PurchasesView({
   // 视图 C：进货管理主列表（顶部双标签：进货入库单 / 供应商管理）
   // ============================================================================
   return (
-    <div ref={containerRef} className="flex flex-col h-full bg-white text-xs">
+    <div className="flex flex-col h-full bg-white text-xs">
       <div className="px-3 sm:px-4 pt-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-1 bg-white">
         <button
           type="button"

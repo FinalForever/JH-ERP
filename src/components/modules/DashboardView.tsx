@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { FilePlus2, AlertTriangle, TrendingUp, Users, ArrowRight, RefreshCw } from 'lucide-react';
 import { CurrentUser, fmtMoney } from '@/lib/types';
-import { hasAnyUserPermission, hasUserPermission } from '@/lib/ui-permissions';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
 
 interface DashboardData {
@@ -41,7 +41,10 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
   const canSeeCustomerPhone = hasUserPermission(currentUser, 'sensitive.customerPhone');
   // v2.1.91：快捷入口与卡片按细粒度权限门控（与 permissions.ts 导航口径、/api/dashboard 数据口径一致），
   // 无权限时隐藏按钮、卡片明确提示无权限，不再渲染「暂无客户欠款/库存充足」的失真空态。
-  const canQuickCreateSales = hasAnyUserPermission(currentUser, ['sales.create', 'sales.return.create', 'sales.quote.create']);
+  // v2.2.09：快捷开单是「销售单」入口，后端 POST /api/sales 对 SALE 必校验 `sales.create`；
+  // 旧代码用 hasAnyUserPermission 把 `sales.return.create`/`sales.quote.create` 也算进来，
+  // 只有退货/报价权限的账号会看到按钮、点下去开的是销售单、保存才 403。
+  const canQuickCreateSales = hasUserPermission(currentUser, 'sales.create');
   const canViewCustomers = hasUserPermission(currentUser, 'customers.view');
   const canCollectCustomer = hasUserPermission(currentUser, 'finance.collect');
   const canSeeCustomerDebt = canViewCustomers && hasUserPermission(currentUser, 'sensitive.customerDebt');

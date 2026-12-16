@@ -440,6 +440,7 @@ export function hasModuleAccess(
 }
 
 import { NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
 import type { SessionUser } from '@/lib/auth';
 
 /** Server-side authorization. Staff are deny-by-default; ADMIN bypasses business permissions. */
@@ -452,8 +453,10 @@ export function hasAnyPermission(user: SessionUser, keys: string[]): boolean {
   return keys.some((key) => hasPermission(user, key));
 }
 export function requirePermission(user: SessionUser, key: string): NextResponse | null {
-  return hasPermission(user, key) ? null : NextResponse.json({ error: '权限不足' }, { status: 403 });
+  // v2.2.09：鉴权失败的响应也要禁缓存。只给正常响应加 no-store 时，403 仍可能被浏览器/中间代理缓存，
+  // 同一路径先后以两个账号访问时，后一个人会拿到前一个人的拒绝结果（或缓存住的 403 让人怎么重试都不行）。
+  return hasPermission(user, key) ? null : noStoreJson({ error: '权限不足' }, { status: 403 });
 }
 export function requireAnyPermission(user: SessionUser, keys: string[]): NextResponse | null {
-  return hasAnyPermission(user, keys) ? null : NextResponse.json({ error: '权限不足' }, { status: 403 });
+  return hasAnyPermission(user, keys) ? null : noStoreJson({ error: '权限不足' }, { status: 403 });
 }

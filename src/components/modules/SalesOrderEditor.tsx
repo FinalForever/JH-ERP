@@ -160,9 +160,12 @@ export function SalesOrderEditor({
   onOpenHistory,
 }: SalesOrderEditorProps) {
   // 新建时单据类型按细分权限过滤（与后端 sales.create / sales.return.create / sales.quote.create 对齐）；
-  // 编辑已有单据时类型锁定，仍展示全部类型（disabled），不因缺少新建权限隐藏当前类型
+  // 编辑已有单据时类型锁定，仍展示全部类型（disabled），不因缺少新建权限隐藏当前类型。
+  // v2.2.09：后端 POST /api/sales 对三种类型都先校验 `sales.create`，再叠 RETURN/QUOTE 的细分权限；
+  // 旧代码这里只校验细分权限，只有 `sales.return.create` 的账号能选到退货单、填完保存才 403。
+  const canCreateAny = hasUserPermission(user, 'sales.create');
   const createPermissionByType = { SALE: 'sales.create', RETURN: 'sales.return.create', QUOTE: 'sales.quote.create' } as const;
-  const allowedOrderTypes = (['SALE', 'RETURN', 'QUOTE'] as const).filter((t) => hasUserPermission(user, createPermissionByType[t]));
+  const allowedOrderTypes = (['SALE', 'RETURN', 'QUOTE'] as const).filter((t) => canCreateAny && hasUserPermission(user, createPermissionByType[t]));
   const effectiveInitialOrderType = allowedOrderTypes.includes(initialOrderType) ? initialOrderType : (allowedOrderTypes[0] ?? initialOrderType);
   const [orderType, setOrderType] = useState<'SALE' | 'RETURN' | 'QUOTE'>(editingOrder?.orderType || effectiveInitialOrderType);
   const [orderDate, setOrderDate] = useState(() =>
@@ -198,6 +201,44 @@ export function SalesOrderEditor({
       setVariantPicker(null);
     }
     setCustomerId(nextCustomerId);
+  }, []);
+  /**
+   * v2.2.09：挂单客户常不在首屏客户列表里，取单只能先补一个占位对象——它没有真实的欠款与授信。
+   * 占位时把 `debtBalance` 留空（旧代码写 0，界面会对着一个其实有欠款的客户显示「累计欠款 ¥0.00」，
+   * 打印也跟着印 0），然后用 `/api/customers/[id]` 回填真实 `debtBalance` / `creditLimit`。
+   * 请求序号 + 卸载标记：连续取两单时后返回的旧响应不能把新客户的数字盖掉。
+   */
+  const customerDetailSeq = useRef(0);
+  const customerDetailMounted = useRef(true);
+  useEffect(() => {
+    customerDetailMounted.current = true;
+    return () => {
+      customerDetailMounted.current = false;
+    };
+  }, []);
+  const backfillCustomerDetail = useCallback((customerId: string) => {
+    if (!customerId) return;
+    const seq = (customerDetailSeq.current += 1);
+    fetch(`/api/customers/${encodeURIComponent(customerId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+      .then((data: unknown) => {
+        if (!customerDetailMounted.current || seq !== customerDetailSeq.current) return;
+        // 接口返回 `{ customer, unpaidOrders }`；无 `sensitive.customerDebt` 时这两个字段被整体剔除，
+        // 此时保持 undefined（界面显示「未知」而不是假 0）。
+        const detail = (data as { customer?: { debtBalance?: unknown; creditLimit?: unknown } | null } | null)?.customer;
+        if (!detail) return;
+        const debt = typeof detail.debtBalance === 'number' ? detail.debtBalance : undefined;
+        const limit = typeof detail.creditLimit === 'number' ? detail.creditLimit : undefined;
+        if (debt === undefined && limit === undefined) return;
+        setCustomers((prev) => prev.map((c) => (c.id === customerId
+          ? {
+              ...c,
+              ...(debt !== undefined ? { debtBalance: debt } : {}),
+              ...(limit !== undefined ? { creditLimit: limit } : {}),
+            }
+          : c)));
+      });
   }, []);
   const [customerSearchQuery, setCustomerSearchQuery] = useState('');
   const [customerPickerOpen, setCustomerPickerOpen] = useState(false);
@@ -372,6 +413,8 @@ export function SalesOrderEditor({
   const canSeePurchasePrice = hasUserPermission(user, 'sensitive.purchasePrice');
   const canSeeCustomerDebt = hasUserPermission(user, 'sensitive.customerDebt');
   const canQuickCreateCustomer = hasUserPermission(user, 'customers.create');
+  /** v2.2.09：回填占位客户真实欠款需要 GET /api/customers/[id]（`customers.view`），没权限就不发请求。 */
+  const canViewCustomers = hasUserPermission(user, 'customers.view');
   const canPrintSalesOrder = hasUserPermission(user, 'sales.print');
   useEffect(() => {
     if (!editingOrder && allowedOrderTypes.length > 0 && !allowedOrderTypes.includes(orderType)) {
@@ -701,13 +744,16 @@ export function SalesOrderEditor({
           phone: null,
           contact: null,
           address: null,
-          creditLimit: 0,
-          debtBalance: 0,
+          // v2.2.09：与挂单取单同一口径——占位客户没有真实欠款/授信，不能填 0（会显示假「¥0.00」），
+          // 留空后由 backfillCustomerDetail 回填。
+          creditLimit: undefined as unknown as number,
+          debtBalance: undefined as unknown as number,
           isDefaultWalkIn: false,
           isDefaultWholesale: false,
           paymentTerms: null,
           remark: null,
         });
+        if (canViewCustomers) backfillCustomerDetail(targetOrder.customerId);
       }
 
       setCustomers(custList);
@@ -739,7 +785,7 @@ export function SalesOrderEditor({
     return () => {
       cancelled = true;
     };
-  }, [editingOrder, applyOrderToForm, changeCustomerId]);
+  }, [editingOrder, applyOrderToForm, changeCustomerId, backfillCustomerDetail, canViewCustomers]);
 
   const totals = useMemo(() => {
     let totalQty = 0;
@@ -2572,6 +2618,8 @@ export function SalesOrderEditor({
                       type="button"
                       onClick={() => {
                         // v2.2.08：挂单客户可能不在首屏客户列表里，先补录再切换，避免下拉框只显示空白/找不到当前客户
+                        // v2.2.09：占位对象不再把 debtBalance / creditLimit 写成 0（那是假数字，员工会以为这个客户不欠款、
+                        // 打印也印 0），改为留空并异步拉真实客户详情回填。
                         if (dr.customerId && !customers.some((c) => c.id === dr.customerId)) {
                           setCustomers((prev) => prev.some((c) => c.id === dr.customerId) ? prev : [...prev, {
                             id: dr.customerId,
@@ -2580,13 +2628,16 @@ export function SalesOrderEditor({
                             phone: null,
                             contact: null,
                             address: null,
-                            creditLimit: 0,
-                            debtBalance: 0,
+                            // `CustomerItem` 把这两个字段声明为必填 number；占位对象确实没有真实值，
+                            // 所以这里显式给 undefined（界面的 `!== undefined` 守卫与打印的「未知印 —」都依赖它）。
+                            creditLimit: undefined as unknown as number,
+                            debtBalance: undefined as unknown as number,
                             isDefaultWalkIn: false,
                             isDefaultWholesale: false,
                             paymentTerms: null,
                             remark: null,
                           }]);
+                          if (canViewCustomers) backfillCustomerDetail(dr.customerId);
                         }
                         changeCustomerId(dr.customerId);
                         setOrderType(dr.orderType);

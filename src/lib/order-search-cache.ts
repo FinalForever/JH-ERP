@@ -448,6 +448,10 @@ export class OrderIndexStore<E extends { id: string }> {
    */
   markInvalidated(): void {
     this.invalidatedFlag = true;
+    // v2.2.09：LRU 淘汰也要前推状态代次。旧代码只置标记：被淘汰时若后台全量校正仍在飞，
+    // 它按 generation 比较恰好仍然相等，会把整批行重新提交并清掉失效标记；而这份分区已不在
+    // LRU 表里，后续写入不会再同步它，读到它的在途请求就会拿到「看起来完整但不再更新」的快照。
+    this.stateGeneration += 1;
   }
 
   get size(): number {
@@ -649,8 +653,20 @@ export class OrderIndexStore<E extends { id: string }> {
     this.backgroundReload = this.options.loader
       .loadAll()
       .then((entries) => {
-        // 加载期间若有更新的全量/增量提交或索引被释放，丢弃这份旧快照，不覆盖新状态
-        if (generation !== this.stateGeneration) return;
+        // 加载期间若有更新的全量/增量提交或索引被释放，丢弃这份旧快照，不覆盖新状态；
+        // v2.2.09：分区已被 LRU 淘汰（invalidatedFlag）时同样要丢弃，否则会把已停止同步的分区重新标成可用。
+        if (generation !== this.stateGeneration || this.invalidatedFlag) return;
+        // v2.2.09：后台校正同样要守内存上限。旧代码直接 put 进 rows，加载期间涨过
+        // 500,000 单 / 1,200,000 明细也不降级，常驻行数会被周期校正一路带大；先按条目统计，
+        // 越限就清空并退回原有精确路径。
+        const { maxOrders = ORDER_INDEX_MAX_ORDERS, maxItems = ORDER_INDEX_MAX_ITEMS } = this.options;
+        let loadedItems = 0;
+        for (const entry of entries) loadedItems += itemCountOf(entry);
+        if (entries.length > maxOrders || loadedItems > maxItems) {
+          this.release();
+          this.unavailableReason = 'size-limit';
+          return;
+        }
         this.rows = new Map();
         this.residentItems = 0;
         for (const entry of entries) this.put(entry);

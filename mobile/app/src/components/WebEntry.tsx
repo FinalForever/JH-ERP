@@ -7,7 +7,7 @@
  *  - 结算区：整单折扣 % / 折后金额 / 运费 / 本单应收 / 本次实收 + 结算账户 + 填入全额 / 备注
  * 只使用现有接口（/api/products/quick-price、/api/customers、/api/suppliers），保存逻辑与经典样式完全相同。
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { looksLikeBarcode, resolveBarcode, type ScanSource } from '../lib/scan.ts';
 import { addOrMergeLine, changeLineUnit, lineAmount, type LineMode, type LineProduct, type LineVariant, type OrderLine } from '../lib/order-lines.ts';
@@ -71,6 +71,16 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
   const [error, setError] = useState<unknown>(null);
   const [retryTick, setRetryTick] = useState(0);
   const seq = useRef(0);
+  /**
+   * v2.2.09：失焦后延迟 150ms 关下拉，让 onMouseDown 的选项点击先落地。旧写法定时器 id 没托管：
+   * 关下拉前又点回同一个框 / 在同一个框继续输入时，那一枪照样会打出去，把刚重新展开的下拉又关掉；
+   * 组件卸载后也照样改 state。这里统一用 ref 托管，重新聚焦、输入、选中、重新失焦以及卸载时都先取消。
+   */
+  const blurTimer = useRef<number | null>(null);
+  const clearBlurTimer = useCallback(() => {
+    if (blurTimer.current !== null) { window.clearTimeout(blurTimer.current); blurTimer.current = null; }
+  }, []);
+  useEffect(() => () => clearBlurTimer(), [clearBlurTimer]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -99,9 +109,12 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
       <input type="text" role="combobox" aria-expanded={open} aria-controls={`we-${kind}-listbox`} aria-label={kind === 'customer' ? '客户' : '供应商'} autoComplete="off"
         className="we-input" placeholder={placeholder}
         value={open ? q : value?.name || ''}
-        onFocus={() => { setQ(''); setOpen(true); }}
-        onChange={(e) => { setQ(e.target.value); setOpen(true); }}
-        onBlur={() => window.setTimeout(() => setOpen(false), 150)} />
+        onFocus={() => { clearBlurTimer(); setQ(''); setOpen(true); }}
+        onChange={(e) => { clearBlurTimer(); setQ(e.target.value); setOpen(true); }}
+        onBlur={() => {
+          clearBlurTimer();
+          blurTimer.current = window.setTimeout(() => { blurTimer.current = null; setOpen(false); }, 150);
+        }} />
       {open ? (
         <div className="we-pop" role="listbox" id={`we-${kind}-listbox`}>
           {loading && items.length === 0 ? <div className="we-pop-hint">正在搜索…</div> : null}
@@ -120,7 +133,7 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
             return (
               <button type="button" role="option" aria-selected={value?.id === item.id} key={item.id} className={`we-pop-item ${value?.id === item.id ? 'on' : ''}`}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { onPick(item); setOpen(false); setQ(''); }}>
+                onClick={() => { clearBlurTimer(); onPick(item); setOpen(false); setQ(''); }}>
                 <span className="ellipsis">{item.name}</span>
                 {canSeeDebt && debt !== undefined && Number(debt) > 0 ? <span className="we-debt">{kind === 'customer' ? '欠' : '应付'} <Amount value={debt} hide={hideAmounts} /></span> : null}
               </button>
@@ -184,6 +197,9 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   const blankKeys = Array.from({ length: blankCount }, (_, i) => `${BLANK_PREFIX}${i}`);
 
   function search(key: string, text: string) {
+    // v2.2.09：重新聚焦同一行会先触发上一轮的 onBlur，它排的 180ms 关闭定时器若不清掉，
+    // 会在这次搜索发起后把 activeKey/防抖/候选一起清掉（刚点回搜索框就搜不动了）。
+    clearBlurTimer();
     // v2.2.07：关键词只在这里去一次首尾空白，防抖延迟、请求参数、回车时 pendingPick 的比对
     // 全部用同一个值。旧写法 search 传原始 text、回车那边用 trim 后的 text，输入末尾带一个空格
     // 时两边对不上，回车的那次搜索回来了也不选第一项（员工以为没搜到，改成手工敲名字/新建商品）。
@@ -289,6 +305,8 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
    * 旧写法回车不判断在不在搜，直接拿 suggestions[0]——防抖还没发出的那次回车选的是旧候选。
    */
   function flushSearch(key: string, text: string) {
+    // v2.2.09：回车会把焦点留在输入框，但扫码/点其它行再回来的那一下同样会排一个关闭定时器；统一在这里先清掉
+    clearBlurTimer();
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     const id = ++seq.current;
     activeKeyRef.current = key;
@@ -300,6 +318,9 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   }
 
   async function byBarcode(key: string, code: string) {
+    // v2.2.09：点扫码按钮会让输入框失焦，那个 180ms 关闭定时器随后会把 activeKey / 规格面板关掉，
+    // 多规格商品查完后刚展开的「选择型号」立刻又被折回去。入口处统一取消。
+    clearBlurTimer();
     try {
       const result = await resolveBarcode<LineProduct & { id: string; name: string }>(api, code, { source, customerId });
       if (result.kind === 'variant') choose(key, result.product, result.variant as LineVariant, code, result.unit);
