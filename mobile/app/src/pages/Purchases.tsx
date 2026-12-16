@@ -89,7 +89,16 @@ export function PurchaseDetailPage() {
     try { setOrder((await api.get<{ order: PurchaseRow }>(`/api/purchases/${id}`)).order); } catch (err) { setError(err); }
   }, [api, id]);
   useEffect(() => { void load(); }, [load]);
-  const printable = useMemo(() => (order ? purchaseToPrintable(order) : null), [order]);
+  const printable = useMemo(
+    () => (order
+      ? purchaseToPrintable(order, {
+        canSeeUnitPrice: can('sensitive.purchasePrice'),
+        canSeePayable: can('sensitive.supplierDebt'),
+        canSeeUnpaid: can('sensitive.unpaidAmount'),
+      })
+      : null),
+    [order, can],
+  );
 
   if (error) return <Page title="进货单" backFallback="/purchases"><ErrorBox error={error} onRetry={load} /></Page>;
   if (!order || !printable) return <Page title="进货单" backFallback="/purchases"><Loading /></Page>;
@@ -99,10 +108,12 @@ export function PurchaseDetailPage() {
   const canExportPdf = can('sales.pdf') || can('sales.print') || can('purchases.view');
   const canSeePayable = can('sensitive.supplierDebt');
   const canSeeUnpaid = can('sensitive.unpaidAmount');
+  const canSeePurchasePrice = can('sensitive.purchasePrice');
 
   return (
     <Page title="进货单" backFallback="/purchases"
-      footer={!voided ? <div style={{ width: '100%' }}><DocumentActions order={printable} kind="PURCHASE_ORDER" canPrint={canExportPdf} canPdf={canExportPdf} /></div> : undefined}>
+      footer={!voided ? <div style={{ width: '100%' }}><DocumentActions order={printable} kind="PURCHASE_ORDER" canPrint={canExportPdf} canPdf={canExportPdf}
+        canSeeUnitPrice={canSeePurchasePrice} canSeePayable={canSeePayable} canSeeUnpaid={canSeeUnpaid} /></div> : undefined}>
       <div className={`status-banner ${voided ? 'voided' : ''}`}>
         <div className="row between"><span>应付金额</span><span className="tag" style={{ background: 'rgba(255,255,255,.25)', color: '#fff' }}>{voided ? '已作废' : PAYMENT_STATUS_LABELS[order.paymentStatus]}</span></div>
         <div className="big">{canSeePayable && order.payableAmount !== undefined ? <Amount value={order.payableAmount} hide={hideAmounts} /> : '***'}</div>

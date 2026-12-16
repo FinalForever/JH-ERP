@@ -33,7 +33,7 @@ interface PreviewState {
  * 分享面板：单据（文字）/ 图片 / PDF 三个页签，显示当前模板并可更换，先预览后分享；点预览可全屏捏合放大。
  * 离屏渲染与电脑版相同的打印模板；图片预览保留浅灰页间留缝，实际分享时重生成仅带浅虚线的 PNG；PDF 预览使用服务器生成的同一份文件。
  */
-export function DocumentActions({ order, kind, customerDebt, canPrint = true, canPdf = true, onPrinted, autoPrint = false }: {
+export function DocumentActions({ order, kind, customerDebt, canPrint = true, canPdf = true, onPrinted, autoPrint = false, canSeeUnitPrice = true, canSeePayable = true, canSeeUnpaid = true }: {
   order: SalesOrderRow;
   kind: DocKind;
   customerDebt?: number;
@@ -42,6 +42,10 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   onPrinted?: () => void;
   /** v2.1.20：紧凑开单「存并打印」保存后进入详情即自动打印一次 */
   autoPrint?: boolean;
+  /** v2.1.93：文字分享的敏感字段门控（进货单价 / 应付实付 / 未付），无权限时输出 *** 而不是假 ¥0.00 */
+  canSeeUnitPrice?: boolean;
+  canSeePayable?: boolean;
+  canSeeUnpaid?: boolean;
 }) {
   const { api, settings, toast } = useApp();
   const autoPrinted = useRef(false);
@@ -73,7 +77,10 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   const label = docLabel(kind, order);
   const baseName = `${label}_${order.orderNo}_${order.customerName}`;
   const isPurchase = kind === 'PURCHASE_ORDER';
-  const summary = useMemo(() => orderTextSummary(order, { label, shopName: settings?.shopName, partyLabel: isPurchase ? '供应商' : '客户', isPurchase }), [order, label, settings?.shopName, isPurchase]);
+  const summary = useMemo(
+    () => orderTextSummary(order, { label, shopName: settings?.shopName, partyLabel: isPurchase ? '供应商' : '客户', isPurchase, canSeeUnitPrice, canSeePayable, canSeeUnpaid }),
+    [order, label, settings?.shopName, isPurchase, canSeeUnitPrice, canSeePayable, canSeeUnpaid],
+  );
 
   // 单据内容变化（如标记打印、刷新）后清空已生成的预览
   useEffect(() => { setPreviews({}); jobs.current = {}; }, [context]);

@@ -4,7 +4,7 @@
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
 ## v2.1.93（2026-12-16）
-- 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题）的收口，全部先按源码逐条核实、再改、再补回归单测。
+- 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版先收口 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题），随后又在同一版本内收口全仓审查清单里的 **13 项高危**（见第九节），全部先按源码逐条核实、再改、再补回归单测。
 
 ### 一、权限与脱敏
 
@@ -51,6 +51,35 @@
 
 - 真库集成、E2E、Windows/iOS 实机与生产构建未在本机执行（与 v2.1.92 相同：容器 `RLIMIT_DATA` 2GB 让 `next build` OOM）。
 - 本版的金额上限是「列定义上限」而非业务建议值：单行金额接近 `¥9,999,999,999.99` 时仍会放行，只是不再出现 500。
+
+### 九、13 项高危收口（同一版本续修，不改版本号）
+
+在上一批 12 项之上，又把一份 53 项全仓审查清单里的 **13 项高危**逐条核实并修完，全部补了回归单测。
+
+1. **Windows 客户端打包缺 `print-sandbox.js`**（`desktop/package.json`）：`main.js` 启动第 8 行就 `require('./print-sandbox')`，但 `build.files` 没有这一项——`npm run build:win` 出来的安装包一启动就崩（开发态因为文件就在目录里，看不出问题）。现补进 `build.files`，并新增一条「`main.js` 的每个本地 `require` 都必须在打包清单里」的回归断言，防止下一个模块重犯。
+2. **无进货价权限改单把整单单价清零**（`PurchasesView.tsx` + `PUT /api/purchases/[id]`）：接口按 `sensitive.purchasePrice` 把明细 `unitPrice` / `amount` 整个剔除，前端 `String(undefined)` 进表单、保存时 `Number('') || 0` 落库——一张 ¥1,000 的进货单被改成 ¥0，应付与库存成本一起被清空。前端：编辑入口改为 `purchases.edit && sensitive.purchasePrice`（`openEditOrder` 自身也拦），两处 `String(it.unitPrice)` 改判空；后端：按「商品+规格+单位+换算率」沿用原单单价，新增行或改了单位（无法确定原价）直接 400 拒绝，并为无权用户保留原备注的同一套思路。
+3. **销售改单切客户的回滚绕过软删除闸门**（`PUT /api/sales/[id]`）：切客户时原单欠款要从**原**客户账上回滚，旧代码只校验新客户 `isActive`，原客户已软删除时余额被写回一份列表与对账都看不见的档案。现在 `lockCustomers` 之后重读原客户，按回滚方向（退货单相反）调 `editPartyBalanceBlockReason('customer', oldCust, ±rollbackDebt)`。
+4. **进货改单切供应商的同类问题**（`PUT /api/purchases/[id]`）：`lockSuppliers` 后重读原供应商，`oldUnpaid > 0` 时按 `-oldUnpaid` 拦。
+5. **商品导入多规格覆盖更新漏了备注权限**（`src/app/api/products/import/route.ts`）：单规格分支早已判 `sensitive.customerAddress`，多规格分组更新那一行漏了，无权限的员工导入就能把既有隐藏备注覆盖掉。现对齐。
+6. **进货录入 Alt+S 重复入库**（`PurchasesView.tsx`）：快捷键直接调 `handleSavePurchase`，绕过了按钮的 `disabled`，请求返回前再按一次就是两张进货单、两倍库存与应付。加同步 `savingRef` 锁（入口判、开始时置、`finally` 复位）。
+7. **收付款单保存/附件的错误被吞**（`FinanceOrderManager.tsx`）：`handleSave` 只有 `finally` 没有 `catch`，网络中断时表单停在原处、按钮恢复，用户以为没保存成功、其实请求可能已入库；`uploadFiles` 同样。现补齐 `catch` 弹 `formError` / `appAlert`，并给 `handleSave` 加 `savingRef` 防重入（Alt+S / Alt+D 同一条路径）。
+8. **移动端「库存查询」入口与页面权限不一致**（`mobile/.../Home.tsx`、`Functions.tsx`、`Products.tsx`）：该页实际读 `GET /api/products`（要 `products.view`），入口却按 `inventory.view` 放行——只有库存权限的员工点进去就是一串 403。入口改按 `products.view`，页面与商品详情页在无权限时直接给提示、不发请求；列表行/扫码/更多菜单的详情跳转统一走 `openProductDetail`。
+9. **移动端经营分析的 403 风暴**（`mobile/.../Analytics.tsx`）：趋势图逐日汇总要 `sales.view`，无权限时旧代码仍发 2×7 或 2×30 个 `/api/sales` 请求，每个都 403。现在无 `sales.view` 时不调用 `loadDailySales`，卡片显示「没有查看销售权限」而不是一直转圈。
+10. **移动端单据文字/打印把「看不到」印成 `¥0.00`**（`order-summary.ts`、`documents.ts`、`DocumentActions.tsx`、`Purchases.tsx`、`SalesDetail.tsx`、`src/lib/print-geometry.ts`、`src/components/print/PrintRenderer.tsx`）：`orderTextSummary` 与 `purchaseToPrintable` 收下 `canSeeUnitPrice` / `canSeePayable` / `canSeeUnpaid`，被权限剔除或无权时单价、行金额、应付、实付、未付统一输出 `***`（打印侧沿用 v2.1.91 的「未知印 —」口径）；`printCellText` 对非有限金额输出 `***`，小计/合计也不再印 `¥0.00`。有值时输出与旧版逐字一致。
+11. **Android `printHtml` 加固**（`JHNativePlugin.java`）：HTML 长度上限 1,000,000 字符 + 净化（去 `script`/`iframe`/`frame`/`object`/`embed`/`meta`/`link`/`base`、`on*` 内联事件、`javascript:`/`vbscript:` 与所有非 `data:image/` 的 `src`/`href`/`url()`），WebView 侧 `setBlockNetworkLoads(true)`、`setBlockNetworkImage(true)`、`setAllowFileAccess(false)`、`setAllowContentAccess(false)`，并覆写两个 `shouldInterceptRequest` 只放行 `data:image/` 与 `about:blank`（其余返回空响应）。
+12. **Android 8 个敏感原生方法补来源校验**（同文件）：`openServerSettings`、`shareFile`、`beginShareZipTransfer`、`appendShareZipChunk`、`completeShareZipTransfer`、`cancelShareZipTransfer`、`printPdf`、`printHtml` 全部先过 `requireBundledPage`（仅 `https://localhost/erp/…`），不再是「谁调用都干活」。
+13. **iOS 同一批 8 个方法 + `printHtml` 净化**（`JHNativePlugin.swift`）：同样先过 `requireBundledPage`，`printHtml` 加长度上限与同一套标签/外链净化后再交给 `UIMarkupTextPrintFormatter`。
+
+**测试与验证（本机实跑）**
+
+- 新增回归单测：`tests/v2.1.93-high-risk-desktop-orders-masking.test.ts`（10 项：打包清单反查、进货价权限、改单两侧闸门、导入备注、两处前端防重入与补 `catch`，以及 `printCellText` / `printMoneyText` 的行为断言）与 `mobile/tests/v2.1.93-high-risk-mobile.test.mjs`（9 项：移动端权限门控、`orderTextSummary` 的金额脱敏行为断言、Android/iOS 原生源码断言）。
+- 被本次修复改变形态的旧断言（语义不变，逐条核对新源码）：`tests/v2.1.91-logout-cookie-image-cache-invites.test.ts`（`DocumentActions` 多传脱敏 prop，断言改成邻接匹配）、`tests/v2.1.93-permissions-masking-limits.test.ts`（进货改单先解析 `unitPrice` 再算行金额）。
+- 数字：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有 `SettingsView.tsx` 警告）；TS 单测 **1202 项 = 1172 通过 + 30 跳过，0 失败**（分两批 `--test-concurrency=1` 跑）；Node `.mjs` 单测 **179 项 = 178 通过 + 1 跳过，0 失败**；`mobile` 下 `node --test tests/*.test.mjs` **119 项全通过**；`mobile` 的 `tsc -p app/tsconfig.json` 本版 0 错误（顺手去掉 `Analytics.tsx` 里既有的未使用导入）。
+
+### 十、本批已知边界
+
+- Android / iOS 原生改动只有**源码断言**单测：本机没有 Android SDK 与 Xcode，`javac` / `gradlew` / `xcodebuild` 均未执行，真机打印与分享路径要等下一次打包验证。
+- 移动端 DOM 断言覆盖了入口门控与打印/文字脱敏的取值逻辑，但没有在真机上跑 React 渲染快照。
 
 ## v2.1.92（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.92`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是一份 **137 项**「查缺补漏」审查清单的集中收口（清单基于 v2.1.91 交付，版本号随本次发布递增为 `2.1.92`），覆盖后端并发与写入闸门、权限口径、响应缓存头、导出安全、前端与移动端交互、桌面端与 iOS 桥接。

@@ -7,6 +7,23 @@ import { fmtMoney } from './types';
 
 export type PrintRenderMode = 'print' | 'hardware_print' | 'image';
 
+/**
+ * v2.1.93：金额缺失（被权限剔除为 NaN/undefined）时打印出来的占位文字。
+ * 旧行为是 fmtMoney(NaN) → 「0.00」：把「看不到」谎报成「零元」。
+ */
+export const MASKED_MONEY_TEXT = '***';
+
+/** 金额是否真实下发：undefined / null / '' / NaN 都是「被权限剔除或缺失」，与真的 0 严格区分。 */
+export function isKnownAmount(value: unknown): boolean {
+  if (value === undefined || value === null || value === '') return false;
+  return Number.isFinite(Number(value));
+}
+
+/** 打印/文字分享用的金额文本：缺失或无权 → `***`，真 0 仍然印 0.00。 */
+export function printMoneyText(value: unknown, hidden = false): string {
+  return hidden || !isKnownAmount(value) ? MASKED_MONEY_TEXT : fmtMoney(Number(value));
+}
+
 export interface PrintPlacement {
   scaleX: number;
   scaleY: number;
@@ -91,8 +108,7 @@ export function scaledPrintFontPt(fontSize: number | undefined, fallback: number
 }
 
 /** 商品明细行某列显示的文字（图片列返回空串） */
-export function printCellText(row: PrintRenderContext['items'][number], key: string): string | number {
-  if (key === 'lineNo') return row.lineNo;
+export function printCellText(row: PrintRenderContext['items'][number], key: string): string | number {  if (key === 'lineNo') return row.lineNo;
   if (key === 'productName') return row.productName;
   if (key === 'spec') return row.spec;
   if (key === 'skuCode') return row.skuCode;
@@ -105,9 +121,9 @@ export function printCellText(row: PrintRenderContext['items'][number], key: str
   if (key === 'taxCode') return row.taxCode || '';
   if (key === 'unit') return row.unit;
   if (key === 'qty') return row.qty;
-  if (key === 'unitPrice') return fmtMoney(row.unitPrice);
+  if (key === 'unitPrice') return Number.isFinite(Number(row.unitPrice)) ? fmtMoney(row.unitPrice) : MASKED_MONEY_TEXT;
   if (key === 'discountPercent') return `${row.discountPercent ?? 100}%`;
-  if (key === 'amount') return fmtMoney(row.amount);
+  if (key === 'amount') return Number.isFinite(Number(row.amount)) ? fmtMoney(row.amount) : MASKED_MONEY_TEXT;
   if (key === 'remark') return row.remark;
   if (key.startsWith('custom_')) return row.customAttrs?.[key.slice(7)] || '';
   return '';

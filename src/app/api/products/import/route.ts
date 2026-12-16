@@ -895,7 +895,9 @@ export async function POST(req: NextRequest) {
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'category')) ? { category: first.category } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'brand')) ? { brand: first.brand } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'supplierName')) ? { supplierName: first.supplierName } : {}),
-                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'remark')) ? { remark: first.remark } : {}),
+                // v2.1.93：商品备注属 `sensitive.customerAddress` 门禁字段——多规格分组覆盖更新与单规格（见上）同口径，
+                // 旧代码漏了权限判断：无权限的员工导入即可把既有的隐藏备注覆盖成表里的值。
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'remark')) && hasPermission(auth.user, 'sensitive.customerAddress') ? { remark: first.remark } : {}),
               },
             });
             const oldVariants = await tx.productVariant.findMany({ where: { productId: existingProdId }, select: { id: true, specName: true, skuCode: true, stockQty: true, initialStock: true, purchasePrice: true, wholesalePrice: true, retailPrice: true, initialCost: true, taxCode: true, barcode: true, subPrices: true } });

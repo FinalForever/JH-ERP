@@ -63,6 +63,8 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private static let maxZipTransferBytes = 1024 * 1024 * 1024
     private static let maxZipChunkBytes = 1024 * 1024
     private static let zipTransferIdleTimeout: TimeInterval = 5 * 60
+    /// v2.1.93：printHtml 的 HTML 上限（打印只排版文字与内联图片，超过这个量级一定不是正常单据）
+    static let maxPrintHtmlChars = 1_000_000
     private let zipTransferQueue = DispatchQueue(label: "com.jherp.mobile.zip-share-transfer")
     private var zipShareTransfers: [String: ZipShareTransfer] = [:]
 
@@ -157,6 +159,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func openServerSettings(_ call: CAPPluginCall) {
+        requireBundledPage(call) { self.openServerSettingsInternal(call) }
+    }
+
+    private func openServerSettingsInternal(_ call: CAPPluginCall) {
         DispatchQueue.main.async {
             call.resolve(["ok": true])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -493,6 +499,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     // MARK: - 分享 / 保存
 
     @objc func shareFile(_ call: CAPPluginCall) {
+        requireBundledPage(call) { self.shareFileInternal(call) }
+    }
+
+    private func shareFileInternal(_ call: CAPPluginCall) {
         guard let data = decodeFile(call) else { return }
         let filename = Self.safeFilename(call.getString("filename") ?? "单据", fallbackExtension: Self.extensionFor(call.getString("mimeType")))
         let title = call.getString("title") ?? filename
@@ -511,6 +521,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func beginShareZipTransfer(_ call: CAPPluginCall) {
+        requireBundledPage(call) { self.beginShareZipTransferInternal(call) }
+    }
+
+    private func beginShareZipTransferInternal(_ call: CAPPluginCall) {
         guard let expectedBytes = call.getInt("expectedBytes"), expectedBytes >= 22,
               expectedBytes <= Self.maxZipTransferBytes else {
             call.resolve(["ok": false, "error": "ZIP 大小无效或超出 1 GiB 安全限制"])
@@ -561,6 +575,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func appendShareZipChunk(_ call: CAPPluginCall) {
+        requireBundledPage(call) { self.appendShareZipChunkInternal(call) }
+    }
+
+    private func appendShareZipChunkInternal(_ call: CAPPluginCall) {
         let transferId = call.getString("transferId") ?? ""
         guard let sequence = call.getInt("sequence"), let base64 = call.getString("base64"),
               base64.utf8.count <= ((Self.maxZipChunkBytes + 2) / 3) * 4 + 16,
@@ -611,6 +629,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func completeShareZipTransfer(_ call: CAPPluginCall) {
+        requireBundledPage(call) { self.completeShareZipTransferInternal(call) }
+    }
+
+    private func completeShareZipTransferInternal(_ call: CAPPluginCall) {
         let transferId = call.getString("transferId") ?? ""
         guard let totalBytes = call.getInt("totalBytes"), let chunkCount = call.getInt("chunkCount") else {
             rejectZipShareTransfer(call, transferId: transferId, message: "ZIP 完成参数无效，临时文件已清理")
@@ -652,6 +674,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func cancelShareZipTransfer(_ call: CAPPluginCall) {
+        requireBundledPage(call) { self.cancelShareZipTransferInternal(call) }
+    }
+
+    private func cancelShareZipTransferInternal(_ call: CAPPluginCall) {
         let transferId = call.getString("transferId") ?? ""
         zipTransferQueue.async { [weak self] in
             self?.removeZipShareTransfer(transferId)
@@ -717,6 +743,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     // MARK: - 打印（AirPrint）
 
     @objc func printPdf(_ call: CAPPluginCall) {
+        requireBundledPage(call) { self.printPdfInternal(call) }
+    }
+
+    private func printPdfInternal(_ call: CAPPluginCall) {
         guard let data = decodeFile(call) else { return }
         guard UIPrintInteractionController.canPrint(data) else {
             call.resolve(["ok": false, "error": "PDF 数据无效，无法打印"])
@@ -728,8 +758,20 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func printHtml(_ call: CAPPluginCall) {
-        guard let html = call.getString("html"), !html.isEmpty else {
+        requireBundledPage(call) { self.printHtmlInternal(call) }
+    }
+
+    /// v2.1.93：printHtml 的 HTML 上限与净化。旧代码把 web 层传进来的 HTML 原样交给
+    /// UIMarkupTextPrintFormatter：`<script>`、`<iframe>`、`<meta http-equiv=refresh>`、`<link>`、
+    /// `on*=` 内联事件与外链图片都能在「打印」这个动作里被触发（外发内容 / 跳转 / 打印出别的东西）。
+    /// 单据 HTML 只由本 App 的模板渲染器生成，所以这里按黑名单删净：危险标签、内联事件、伪协议与非内联外链。
+    private func printHtmlInternal(_ call: CAPPluginCall) {
+        guard let raw = call.getString("html"), !raw.isEmpty else {
             call.resolve(["ok": false, "error": "没有可打印的内容"])
+            return
+        }
+        guard let html = Self.sanitizePrintHtml(raw) else {
+            call.resolve(["ok": false, "error": "打印内容过大或格式无效（上限 \(Self.maxPrintHtmlChars) 个字符）"])
             return
         }
         presentPrint(call, jobName: call.getString("jobName") ?? "嘉恒进销存") { controller in
@@ -765,6 +807,48 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 controller.present(animated: true, completionHandler: completion)
             }
         }
+    }
+
+    // MARK: - 打印 HTML 净化（v2.1.93）
+
+    /// 打印用 HTML 净化：返回 nil 表示超过长度上限；否则返回删掉危险标签/属性与全部外链后的 HTML。
+    /// 正则不是通用 HTML 解析器，但目标很窄——单据 HTML 只由本 App 的模板渲染器生成，
+    /// 要挡的是「有人往备注等变量里塞标签」这一种情况，删净比容错重要。
+    static func sanitizePrintHtml(_ html: String) -> String? {
+        guard html.count <= maxPrintHtmlChars else { return nil }
+        var cleaned = html
+        let tagPatterns = [
+            "(?is)<script\\b[^>]*>.*?</script\\s*>",
+            "(?is)<script\\b[^>]*/?>",
+            "(?is)<iframe\\b[^>]*>.*?</iframe\\s*>",
+            "(?is)<iframe\\b[^>]*/?>",
+            "(?is)<frameset\\b[^>]*>.*?</frameset\\s*>",
+            "(?is)<frame\\b[^>]*/?>",
+            "(?is)<object\\b[^>]*>.*?</object\\s*>",
+            "(?is)<embed\\b[^>]*/?>",
+            "(?is)<meta\\b[^>]*/?>",
+            "(?is)<link\\b[^>]*/?>",
+            "(?is)<base\\b[^>]*/?>",
+        ]
+        for pattern in tagPatterns {
+            cleaned = cleaned.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        // 内联事件属性（onload=、onerror=…）与伪协议
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+            with: "", options: .regularExpression
+        )
+        cleaned = cleaned.replacingOccurrences(of: "(?i)(javascript|vbscript)\\s*:", with: "", options: .regularExpression)
+        // src/href/url() 只保留锚点与 data:image/（打印只需要内联图片）
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)(src|href)\\s*=\\s*(\"(?!#|data:image/)[^\"]*\"|'(?!#|data:image/)[^']*')",
+            with: "$1=\"\"", options: .regularExpression
+        )
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)url\\s*\\(\\s*[\"']?(?!#|data:image/)[^)]*[\"']?\\s*\\)",
+            with: "none", options: .regularExpression
+        )
+        return cleaned
     }
 
     // MARK: - 工具

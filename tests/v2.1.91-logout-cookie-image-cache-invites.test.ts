@@ -60,7 +60,8 @@ test('v2.1.91 PDF 导出：同一图片地址只拉一次，只计一次体积',
 test('v2.1.91 移动端进货单：打印权限对齐 export/pdf，单价走 Amount 且脱敏不显示假金额', () => {
   const purchases = codeOnly(read('mobile/app/src/pages/Purchases.tsx'));
   assert.match(purchases, /const canExportPdf = can\('sales\.pdf'\) \|\| can\('sales\.print'\) \|\| can\('purchases\.view'\);/, '打印权限与服务端放行清单对齐');
-  assert.match(purchases, /<DocumentActions order=\{printable\} kind="PURCHASE_ORDER" canPrint=\{canExportPdf\} canPdf=\{canExportPdf\} \/>/, '显式传 canPrint / canPdf');
+  // v2.1.93：DocumentActions 多了敏感字段门控 props，断言改成「必须邻接传递 canPrint/canPdf」而不是整行字面匹配
+  assert.match(purchases, /<DocumentActions order=\{printable\} kind="PURCHASE_ORDER" canPrint=\{canExportPdf\} canPdf=\{canExportPdf\}[\s\S]{0,300}?\/>/, '显式传 canPrint / canPdf');
   assert.doesNotMatch(purchases, /canPdf=\{can\('sales\.pdf'\)\}/, '不再只认 sales.pdf');
   assert.doesNotMatch(purchases, /¥\{money\(item\.unitPrice\)\}/, '单价不再直接拼 ¥');
   assert.match(purchases, /item\.unitPrice !== undefined && item\.unitPrice !== null[\s\S]{0,80}<Amount value=\{item\.unitPrice\} hide=\{hideAmounts\} \/>/, '单价缺失不渲染');

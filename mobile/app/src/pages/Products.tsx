@@ -66,6 +66,17 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
 
   const loadedStock = useMemo(() => list.items.reduce((sum, item) => sum + Number(item.stockQty || 0), 0), [list.items]);
   const allLoaded = !list.hasMore;
+  // v2.1.93：库存查询与商品列表共用这一页，数据都来自 GET /api/products（products.view）。
+  // 入口已按 products.view 门控，但深链/旧书签仍能直接进来——无权限时直接给提示，不发请求、不跳详情。
+  const canViewProducts = can('products.view');
+
+  function openProductDetail(productId: string) {
+    if (!canViewProducts) {
+      toast('没有「查看商品」权限，无法打开商品详情');
+      return;
+    }
+    navigate(`/products/${productId}`);
+  }
 
   async function handleScan(code: string) {
     const clean = normalizeScanText(code) || code;
@@ -73,12 +84,20 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
     try {
       const data = await api.get<{ items: ProductRow[] }>('/api/products', { q: clean, page: 1, pageSize: 20 });
       const result = matchBarcode(data.items as never[], clean);
-      if (result.kind !== 'none') { navigate(`/products/${(result.product as ProductRow).id}`); return; }
+      if (result.kind !== 'none') { openProductDetail((result.product as ProductRow).id); return; }
       toast(`未找到条码「${clean}」`);
     } catch (err) {
       toast(describeError(err));
     }
     setQ(clean);
+  }
+
+  if (!canViewProducts) {
+    return (
+      <Page title={mode === 'inventory' ? '库存查询' : '商品'} backFallback="/">
+        <div className="empty">没有「查看商品」权限，请联系管理员开通后再查看{mode === 'inventory' ? '库存' : '商品'}。</div>
+      </Page>
+    );
   }
 
   return (
@@ -102,7 +121,7 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
       <ErrorBox error={list.error} onRetry={list.reload} />
       {list.items.map((item) => (
         <div key={item.id} className="list-card row" style={{ alignItems: 'flex-start' }}>
-          <button type="button" className="row grow" style={{ alignItems: 'flex-start', textAlign: 'left' }} onClick={() => navigate(`/products/${item.id}`)}>
+          <button type="button" className="row grow" style={{ alignItems: 'flex-start', textAlign: 'left' }} onClick={() => openProductDetail(item.id)}>
             <Thumb src={thumbUrl(item.images?.[0])} />
             <div className="grow">
               <div className="title ellipsis">{item.name}</div>
@@ -129,7 +148,7 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
       {sheet === 'sort' ? <OptionSheet title="排序" value={sort} onClose={() => setSheet('')} onPick={setSort} options={SORTS} /> : null}
       {menuFor ? (
         <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
-          <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/products/${menuFor.id}`); }}>查看详情</button>
+          <button type="button" className="option" onClick={() => { setMenuFor(null); openProductDetail(menuFor.id); }}>查看详情</button>
           {can('products.edit') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/products/${menuFor.id}/edit`); }}>编辑商品</button> : null}
           {can('sales.quickPrice.view') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/quick-price', { q: menuFor.barcode || menuFor.name }); }}>查价（客户历史价）</button> : null}
         </Sheet>
@@ -151,9 +170,12 @@ export function ProductDetailPage() {
   // v2.1.91：本机偏好不能替代权限——无 inventory.view 时不请求 /api/inventory、也不渲染流水区
   const canViewInventory = can('inventory.view');
   const showStockLogSection = showStockLog && canViewInventory;
+  // v2.1.93：详情接口要 products.view；无权限时深链直接给提示，不发 /api/products/:id 换 403
+  const canViewProductDetail = can('products.view');
 
   const load = useCallback(async () => {
     setError(null);
+    if (!canViewProductDetail) return;
     try {
       const data = await api.get<{ product: ProductRow }>(`/api/products/${id}`);
       setProduct(data.product);
@@ -164,9 +186,12 @@ export function ProductDetailPage() {
     } catch (err) {
       setError(err);
     }
-  }, [api, id, showStockLog, canViewInventory]);
+  }, [api, id, showStockLog, canViewInventory, canViewProductDetail]);
   useEffect(() => { void load(); }, [load]);
 
+  if (!canViewProductDetail) {
+    return <Page title="商品详情" backFallback="/products"><div className="empty">没有「查看商品」权限，请联系管理员开通后重试。</div></Page>;
+  }
   if (error) return <Page title="商品详情" backFallback="/products"><ErrorBox error={error} onRetry={load} /></Page>;
   if (!product) return <Page title="商品详情" backFallback="/products"><Loading /></Page>;
 

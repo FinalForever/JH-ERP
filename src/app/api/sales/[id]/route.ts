@@ -453,6 +453,12 @@ export async function PUT(
 
       const newCust = await tx.customer.findUnique({ where: { id: newCustomerId } });
       if (!newCust) throw new Error('目标客户不存在');
+      // v2.1.93：切客户时原单欠款会从**原**客户账上回滚（见下面的 rollbackDebt），
+      // 原客户已软删除时这一步就是把欠款写回一份列表与对账都看不见的档案——作废有 voidPartyBlockReason 闸门，
+      // 改单换客户不能成为绕过去的入口。旧代码只读新客户的 isActive，原客户的回滚完全没拦。
+      const oldCust = newCustomerId === oldOrder.customerId
+        ? newCust
+        : await tx.customer.findUnique({ where: { id: oldOrder.customerId }, select: { isActive: true } });
       // v2.1.88：改单切客户时分两件事——已软删除的客户**任何单据类型**都不能改成（含退货单）；
       // 已停用客户保留 v2.1.23 的历史口径：只有原单本身是退货单才允许换到停用客户。
       // 客户不变时不拦，历史单据仍可继续编辑。
@@ -462,6 +468,15 @@ export async function PUT(
           isEnabled: newCust.isEnabled,
         });
         if (customerSwitchBlockReason) throw new Error(customerSwitchBlockReason);
+        // 回滚量：原单已生效（COMPLETED 且非 QUOTE）才有台账，退货单回滚方向相反
+        const postsOldLedgerForSwitch = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+        const switchRollbackDebt = postsOldLedgerForSwitch ? round2(Number(oldOrder.unpaidAmount)) : 0;
+        const oldCustomerBlockReason = editPartyBalanceBlockReason(
+          'customer',
+          oldCust,
+          round2(oldOrder.orderType === 'RETURN' ? switchRollbackDebt : -switchRollbackDebt),
+        );
+        if (oldCustomerBlockReason) throw new Error(oldCustomerBlockReason);
       }
 
       // v2.1.88：改单时录入的新商品（无 productId）走与开单同一套保护——variantId 守卫、同名同规格复用、

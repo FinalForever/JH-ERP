@@ -60,10 +60,34 @@ export interface SummaryOrder {
 }
 
 const yuan = (value: unknown) => `¥${round2(Number(value) || 0).toFixed(2)}`;
+/**
+ * v2.1.93：金额是否真实下发。undefined / null / '' / NaN 都是「被服务端按权限剔除或缺失」，
+ * 与真的 0 严格区分——旧代码 `Number(undefined) || 0` 会把它印成 ¥0.00，把「看不到」谎报成「零元」。
+ */
+const isKnownAmount = (value: unknown) => value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value));
+/** 无权限或缺失 → `***`，不印假 ¥0.00 */
+const moneyText = (value: unknown, hidden = false) => (hidden || !isKnownAmount(value) ? '***' : yuan(value));
 const qtyText = (value: unknown) => String(Number((Number(value) || 0).toFixed(2)));
 
 /** 「单据」页签：可直接粘贴到微信的文字版单据。 */
-export function orderTextSummary(order: SummaryOrder, options: { label: string; shopName?: string | null; partyLabel?: string; isPurchase?: boolean }): string {
+export function orderTextSummary(
+  order: SummaryOrder,
+  options: {
+    label: string;
+    shopName?: string | null;
+    partyLabel?: string;
+    isPurchase?: boolean;
+    /** v2.1.93：敏感字段门控。进货单的单价/行金额要 `sensitive.purchasePrice`，
+     *  应付/实付对齐 `sensitive.supplierDebt`，未付/未结对齐 `sensitive.unpaidAmount`。
+     *  传 false（无权限）或字段被剔除时统一输出 `***`，不再输出假 ¥0.00 或明文。 */
+    canSeeUnitPrice?: boolean;
+    canSeePayable?: boolean;
+    canSeeUnpaid?: boolean;
+  },
+): string {
+  const hideUnitPrice = options.canSeeUnitPrice === false;
+  const hidePayable = options.canSeePayable === false;
+  const hideUnpaid = options.canSeeUnpaid === false;
   const lines: string[] = [];
   if (options.shopName) lines.push(`【${options.shopName}】${options.label}`);
   else lines.push(`【${options.label}】`);
@@ -76,26 +100,26 @@ export function orderTextSummary(order: SummaryOrder, options: { label: string; 
     const rate = Number(item.discountPercent ?? 100);
     const discount = Number.isFinite(rate) && rate !== 100 ? ` × ${Number(rate.toFixed(2))}%` : '';
     lines.push(`${index + 1}. ${item.productName}${spec}`);
-    lines.push(`   ${qtyText(item.qty)}${item.unit} × ${yuan(item.unitPrice)}${discount} = ${yuan(item.amount)}`);
+    lines.push(`   ${qtyText(item.qty)}${item.unit} × ${moneyText(item.unitPrice, hideUnitPrice)}${discount} = ${moneyText(item.amount, hideUnitPrice)}`);
   });
   lines.push('——————');
   lines.push(`共 ${order.items.length} 种 · ${qtyText(order.totalQty ?? order.items.reduce((sum, item) => sum + (Number(item.qty) || 0), 0))} 件`);
   if (!options.isPurchase) {
     const info = orderDiscountInfo(order);
-    lines.push(`商品金额：${yuan(order.goodsAmount)}`);
-    if (info.hasDiscount) lines.push(`整单折扣率：${Number(info.rate.toFixed(2))}%，整单优惠：${yuan(info.discountAmount)}`);
-    if (Number(order.freightAmount)) lines.push(`运费：${yuan(order.freightAmount)}`);
-    if (info.roundingAmount) lines.push(`抹零：${yuan(info.roundingAmount)}`);
+    lines.push(`商品金额：${moneyText(order.goodsAmount)}`);
+    if (info.hasDiscount) lines.push(`整单折扣率：${Number(info.rate.toFixed(2))}%，整单优惠：${moneyText(info.discountAmount)}`);
+    if (Number(order.freightAmount)) lines.push(`运费：${moneyText(order.freightAmount)}`);
+    if (info.roundingAmount) lines.push(`抹零：${moneyText(info.roundingAmount)}`);
     const isReturn = order.orderType === 'RETURN';
-    lines.push(`${isReturn ? '应退' : '应收'}：${yuan(order.receivableAmount)}`);
+    lines.push(`${isReturn ? '应退' : '应收'}：${moneyText(order.receivableAmount)}`);
     if (order.orderType !== 'QUOTE') {
-      lines.push(`${isReturn ? '已退' : '实收'}：${yuan(order.receivedAmount)}`);
-      if (Number(order.unpaidAmount)) lines.push(`未结：${yuan(order.unpaidAmount)}`);
+      lines.push(`${isReturn ? '已退' : '实收'}：${moneyText(order.receivedAmount)}`);
+      if (hideUnpaid || Number(order.unpaidAmount) !== 0) lines.push(`未结：${moneyText(order.unpaidAmount, hideUnpaid)}`);
     }
   } else {
-    lines.push(`应付：${yuan(order.receivableAmount)}`);
-    lines.push(`实付：${yuan(order.receivedAmount)}`);
-    if (Number(order.unpaidAmount)) lines.push(`未付：${yuan(order.unpaidAmount)}`);
+    lines.push(`应付：${moneyText(order.receivableAmount, hidePayable)}`);
+    lines.push(`实付：${moneyText(order.receivedAmount, hidePayable)}`);
+    if (hideUnpaid || Number(order.unpaidAmount) !== 0) lines.push(`未付：${moneyText(order.unpaidAmount, hideUnpaid)}`);
   }
   if (order.remark) lines.push(`备注：${order.remark}`);
   return lines.join('\n');

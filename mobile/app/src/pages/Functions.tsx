@@ -24,7 +24,8 @@ export const FUNCTION_GROUPS = [
   {
     title: '库存',
     items: [
-      { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'inventory.view' },
+      // v2.1.93：同上——库存查询页读 /api/products，入口按 products.view 门控
+      { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'products.view' },
       { label: '盘点', icon: 'layers', path: '/stocktake', color: '#10b981', permission: 'inventory.stocktake' },
       { label: '库存预警', icon: 'alert', path: '/stock-alerts', color: '#ef4444', permission: 'inventory.view' },
     ],

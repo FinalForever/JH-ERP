@@ -22,6 +22,9 @@ import android.print.PrintDocumentInfo;
 import android.print.PrintJob;
 import android.print.PrintManager;
 import android.util.Base64;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import androidx.biometric.BiometricManager;
@@ -35,6 +38,7 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -82,6 +86,8 @@ import org.json.JSONObject;
 public class JHNativePlugin extends Plugin {
 
     private static final int MAX_FILE_BYTES = 64 * 1024 * 1024;
+    /** v2.1.93：printHtml 的 HTML 上限（打印只排版文字与内联图片，超过这个量级一定不是正常单据） */
+    private static final int MAX_PRINT_HTML_CHARS = 1_000_000;
     private static final long MAX_ZIP_TRANSFER_BYTES = 1024L * 1024L * 1024L;
     private static final int MAX_ZIP_CHUNK_BYTES = 1024 * 1024;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -206,9 +212,13 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void openServerSettings(PluginCall call) {
-        ServerStore.openSetup();
-        resolveOk(call);
-        main.postDelayed(() -> loadLocal(ServerStore.SETUP_URL), 100);
+        // v2.1.93：只允许 App 内置业务界面把 WebView 切到设置页——否则服务器页面（远程内容）也能把
+        // 用户导去改服务器地址/重新走初始化流程。
+        requireBundledPage(call, () -> {
+            ServerStore.openSetup();
+            resolveOk(call);
+            main.postDelayed(() -> loadLocal(ServerStore.SETUP_URL), 100);
+        });
     }
 
     // ------------------------------------------------------------------ 令牌
@@ -703,28 +713,36 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void shareFile(PluginCall call) {
-        byte[] data = decodeFile(call);
-        if (data == null) return;
-        String mimeType = call.getString("mimeType", "application/octet-stream");
-        String filename = safeFilename(call.getString("filename", "单据"), extensionFor(mimeType));
-        String title = call.getString("title", filename);
-        File directory = new File(new File(getContext().getCacheDir(), "jh-share"), UUID.randomUUID().toString());
-        File file = new File(directory, filename);
-        try {
-            cleanupOldShares();
-            if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
-            try (OutputStream out = new FileOutputStream(file)) {
-                out.write(data);
+        // v2.1.93：分享任意文件到系统分享面板只供 App 内置界面使用（服务器页面不得借此把内容递给任意 App）
+        requireBundledPage(call, () -> {
+            byte[] data = decodeFile(call);
+            if (data == null) return;
+            String mimeType = call.getString("mimeType", "application/octet-stream");
+            String filename = safeFilename(call.getString("filename", "单据"), extensionFor(mimeType));
+            String title = call.getString("title", filename);
+            File directory = new File(new File(getContext().getCacheDir(), "jh-share"), UUID.randomUUID().toString());
+            File file = new File(directory, filename);
+            try {
+                cleanupOldShares();
+                if (!directory.mkdirs() && !directory.isDirectory()) throw new IllegalStateException("无法创建临时目录");
+                try (OutputStream out = new FileOutputStream(file)) {
+                    out.write(data);
+                }
+            } catch (Exception e) {
+                resolveError(call, "写入临时文件失败：" + e.getMessage());
+                return;
             }
-        } catch (Exception e) {
-            resolveError(call, "写入临时文件失败：" + e.getMessage());
-            return;
-        }
-        presentSharedFile(call, file, directory, mimeType, title);
+            presentSharedFile(call, file, directory, mimeType, title);
+        });
     }
 
     @PluginMethod
     public void beginShareZipTransfer(PluginCall call) {
+        // v2.1.93：ZIP 分块上传会写临时文件并最终拉起系统分享，只有 App 内置界面能发起
+        requireBundledPage(call, () -> beginShareZipTransferInternal(call));
+    }
+
+    private void beginShareZipTransferInternal(PluginCall call) {
         Integer expectedValue = call.getInt("expectedBytes");
         if (expectedValue == null || expectedValue < 22 || expectedValue > MAX_ZIP_TRANSFER_BYTES) {
             resolveError(call, "ZIP 大小无效或超出 1 GiB 安全限制");
@@ -760,6 +778,11 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void appendShareZipChunk(PluginCall call) {
+        // v2.1.93：ZIP 分块写入只接受 App 内置界面的调用
+        requireBundledPage(call, () -> appendShareZipChunkInternal(call));
+    }
+
+    private void appendShareZipChunkInternal(PluginCall call) {
         String transferId = call.getString("transferId", "");
         Integer sequenceValue = call.getInt("sequence");
         String base64 = call.getString("base64");
@@ -819,6 +842,11 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void completeShareZipTransfer(PluginCall call) {
+        // v2.1.93：ZIP 完成校验并拉起系统分享，只有 App 内置界面能发起
+        requireBundledPage(call, () -> completeShareZipTransferInternal(call));
+    }
+
+    private void completeShareZipTransferInternal(PluginCall call) {
         String transferId = call.getString("transferId", "");
         Integer totalBytesValue = call.getInt("totalBytes");
         Integer chunkCountValue = call.getInt("chunkCount");
@@ -861,6 +889,11 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void cancelShareZipTransfer(PluginCall call) {
+        // v2.1.93：ZIP 取消会删除临时文件，只有 App 内置界面能发起
+        requireBundledPage(call, () -> cancelShareZipTransferInternal(call));
+    }
+
+    private void cancelShareZipTransferInternal(PluginCall call) {
         String transferId = call.getString("transferId", "");
         io.execute(() -> {
             removeZipShareTransfer(transferId);
@@ -929,6 +962,11 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void printPdf(PluginCall call) {
+        // v2.1.93：打印会把任意 PDF 送到打印机，只有 App 内置界面能发起
+        requireBundledPage(call, () -> printPdfInternal(call));
+    }
+
+    private void printPdfInternal(PluginCall call) {
         byte[] data = decodeFile(call);
         if (data == null) return;
         if (data.length < 5 || !new String(data, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
@@ -941,18 +979,57 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void printHtml(PluginCall call) {
-        String html = call.getString("html");
-        if (html == null || html.isEmpty()) {
+        // v2.1.93：打印只供 App 内置界面调用
+        requireBundledPage(call, () -> printHtmlInternal(call));
+    }
+
+    /**
+     * v2.1.93：printHtml 的离屏 WebView 加固。
+     *
+     * 旧代码只关了 JavaScript，HTML 原样塞进 WebView：`<script>` 之外还有 `<iframe>`、`<meta http-equiv=refresh>`、
+     * `<link rel=preload>`、`on*=` 内联事件与 `http(s)://` 外链图片——打印一张单据就足以把内容外发、甚至跳转。
+     * 现在三件事一起做：
+     *   1. 长度上限（1,000,000 字符）+ 标签净化（去 script/iframe/frame/object/embed/meta/link/base、on* 事件、
+     *      javascript:/vbscript: 与所有非 `data:image/` 的 src/href/url()）；
+     *   2. WebView 设置：禁网（setBlockNetworkLoads / setBlockNetworkImage）、禁文件与 content 访问；
+     *   3. shouldInterceptRequest 兜底：只放行 `data:image/`（与 about:blank），其余请求一律返回空响应。
+     */
+    private void printHtmlInternal(PluginCall call) {
+        String raw = call.getString("html");
+        if (raw == null || raw.isEmpty()) {
             resolveError(call, "没有可打印的内容");
+            return;
+        }
+        String html = sanitizePrintHtml(raw);
+        if (html == null) {
+            resolveError(call, "打印内容过大或格式无效（上限 " + MAX_PRINT_HTML_CHARS + " 个字符）");
             return;
         }
         String jobName = call.getString("jobName", "嘉恒进销存");
         main.post(() -> {
             WebView printView = new WebView(getActivity());
             printWebView = printView;
-            printView.getSettings().setJavaScriptEnabled(false);
+            WebSettings settings = printView.getSettings();
+            settings.setJavaScriptEnabled(false);
+            settings.setBlockNetworkLoads(true);
+            settings.setBlockNetworkImage(true);
+            settings.setAllowFileAccess(false);
+            settings.setAllowContentAccess(false);
+            settings.setAllowFileAccessFromFileURLs(false);
+            settings.setAllowUniversalAccessFromFileURLs(false);
             printView.setWebViewClient(new WebViewClient() {
                 private boolean started = false;
+
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    return allowInlinePrintResource(request == null ? null : request.getUrl()) ? null : blockedPrintResource();
+                }
+
+                @Override
+                @SuppressWarnings("deprecation")
+                public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                    return allowInlinePrintResource(url == null ? null : Uri.parse(url)) ? null : blockedPrintResource();
+                }
 
                 @Override
                 public void onPageFinished(WebView view, String url) {
@@ -1050,6 +1127,52 @@ public class JHNativePlugin extends Plugin {
     }
 
     // ------------------------------------------------------------------ 工具
+
+    /**
+     * v2.1.93：打印用 HTML 净化（printHtml）。
+     * 返回 null 表示超过长度上限；否则返回删掉危险标签/属性与全部外链后的 HTML。
+     * 正则不是通用 HTML 解析器，但这里的目标很窄：单据 HTML 只由本 App 的模板渲染器生成，
+     * 需要挡的是「有人往模板变量或备注里塞标签」这一种情况，删净比容错重要。
+     */
+    static String sanitizePrintHtml(String html) {
+        if (html == null) return null;
+        if (html.length() > MAX_PRINT_HTML_CHARS) return null;
+        String cleaned = html
+            .replaceAll("(?is)<script\\b[^>]*>.*?</script\\s*>", "")
+            .replaceAll("(?is)<script\\b[^>]*/?>", "")
+            .replaceAll("(?is)<iframe\\b[^>]*>.*?</iframe\\s*>", "")
+            .replaceAll("(?is)<iframe\\b[^>]*/?>", "")
+            .replaceAll("(?is)<frameset\\b[^>]*>.*?</frameset\\s*>", "")
+            .replaceAll("(?is)<frame\\b[^>]*/?>", "")
+            .replaceAll("(?is)<object\\b[^>]*>.*?</object\\s*>", "")
+            .replaceAll("(?is)<embed\\b[^>]*/?>", "")
+            .replaceAll("(?is)<meta\\b[^>]*/?>", "")
+            .replaceAll("(?is)<link\\b[^>]*/?>", "")
+            .replaceAll("(?is)<base\\b[^>]*/?>", "");
+        // 内联事件属性（onload=、onerror=…）与伪协议
+        cleaned = cleaned.replaceAll("(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "");
+        cleaned = cleaned.replaceAll("(?i)(javascript|vbscript)\\s*:", "");
+        // src/href/url() 只保留锚点与 data:image/（打印只需要内联图片）
+        cleaned = cleaned.replaceAll("(?i)(src|href)\\s*=\\s*(\"(?!#|data:image/)[^\"]*\"|'(?!#|data:image/)[^']*')", "$1=\"\"");
+        cleaned = cleaned.replaceAll("(?i)url\\s*\\(\\s*['\"]?(?!#|data:image/)[^)]*['\"]?\\s*\\)", "none");
+        return cleaned;
+    }
+
+    /** v2.1.93：打印离屏页只允许内联 data: 图片与 about:blank，其余（http/https/file/content/blob…）一律拒绝。 */
+    static boolean allowInlinePrintResource(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        if (scheme == null) return false;
+        String value = uri.toString().toLowerCase(Locale.ROOT);
+        if ("data".equalsIgnoreCase(scheme)) return value.startsWith("data:image/");
+        if ("about".equalsIgnoreCase(scheme)) return value.startsWith("about:blank");
+        return false;
+    }
+
+    /** v2.1.93：被拒绝的打印子资源统一返回空响应（不发起真正的网络/文件读取）。 */
+    static WebResourceResponse blockedPrintResource() {
+        return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+    }
 
     /** 仅 App 内置的服务器设置页（https://localhost/ 或 /index.html）且处于设置流程时，才可测试或修改服务器地址。 */
     private void requireLocalPage(PluginCall call, Runnable action) {

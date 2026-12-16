@@ -39,6 +39,7 @@
       "main.js",
       "printer-profiles.js",
       "print-options.js",
+      "print-sandbox.js",
       "native-print.js",
       "trusted-sender.js",
       "idle-lock.js",

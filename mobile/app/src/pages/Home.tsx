@@ -18,7 +18,8 @@ export const HOME_GRID = [
   { label: '进货', icon: 'truck', path: '/purchases', color: '#6366f1', permission: 'purchases.view' },
   { label: '收付款', icon: 'wallet', path: '/finance/orders', color: '#10b981', permission: 'finance.view' },
   { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view' },
-  { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'inventory.view' },
+  // v2.1.93：库存查询页实际读的是 GET /api/products（products.view），入口不能再按 inventory.view 放行
+  { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'products.view' },
   { label: '日常收支', icon: 'money', path: '/finance/daily', color: '#f97316', permission: 'finance.view' },
   { label: '全部', icon: 'grid', path: '/functions', color: '#64748b', permission: '' },
 ] as const;

@@ -3,7 +3,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { Page, Amount, ErrorBox, Loading, Tabs } from '../components/ui.tsx';
 import { LineChart, type ChartPoint } from '../components/LineChart.tsx';
 import { addDays, daysBetween, quickRange, shanghaiDate, type QuickRange } from '../lib/format.ts';
-import { clearAnalyticsDailyCache, loadDailySales } from '../lib/daily-sales.ts';
+import { loadDailySales } from '../lib/daily-sales.ts';
 
 interface AnalyticsData {
   range: { startDate: string; endDate: string };
@@ -16,7 +16,7 @@ interface AnalyticsData {
 export { clearAnalyticsDailyCache, loadDailySales } from '../lib/daily-sales.ts';
 
 export function AnalyticsPage() {
-  const { api, hideAmounts } = useApp();
+  const { api, hideAmounts, can } = useApp();
   const [range, setRange] = useState<QuickRange | 'custom'>('thisMonth');
   const [custom, setCustom] = useState(() => quickRange('thisMonth'));
   const [data, setData] = useState<AnalyticsData | null>(null);
@@ -27,6 +27,9 @@ export function AnalyticsPage() {
   const [trend, setTrend] = useState<ChartPoint[] | null>(null);
   const [trendError, setTrendError] = useState<unknown>(null);
   const dates = range === 'custom' ? custom : quickRange(range);
+  // v2.1.93：趋势图逐日读的是 GET /api/sales（要 sales.view）。无权限时旧代码仍会发 2×7/30 个请求，
+  // 每个都是 403——既浪费流量又在审计日志里刷一串失败，直接不发。
+  const canViewSales = can('sales.view');
 
   const load = useCallback(async () => {
     setError(null);
@@ -50,11 +53,12 @@ export function AnalyticsPage() {
     let alive = true;
     setTrend(null);
     setTrendError(null);
+    if (!canViewSales) return () => { alive = false; };
     const today = shanghaiDate();
     const days = daysBetween(addDays(today, trendDays === '7' ? -6 : -29), today);
     loadDailySales(api, days, today).then((points) => { if (alive) setTrend(points); }).catch((err) => { if (alive) setTrendError(err); });
     return () => { alive = false; };
-  }, [api, trendDays]);
+  }, [api, trendDays, canViewSales]);
 
   const overview = data?.overview;
   const otherIn = other?.totalIn ?? 0;
@@ -109,7 +113,9 @@ export function AnalyticsPage() {
           <Tabs value={trendDays} onChange={setTrendDays} options={[{ value: '7', label: '近7天' }, { value: '30', label: '近30天' }]} />
         </div>
         <ErrorBox error={trendError} />
-        {trend ? (
+        {!canViewSales ? (
+          <div className="sub">没有「查看销售」权限，无法显示销售趋势</div>
+        ) : trend ? (
           <>
             <div className="sub">合计 <b className="num" style={{ color: 'var(--text)' }}><Amount value={trendTotal} hide={hideAmounts} /></b></div>
             <LineChart points={trend} hide={hideAmounts} />

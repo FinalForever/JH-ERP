@@ -60,6 +60,12 @@ type PurchaseRollbackPlan = {
 };
 
 const stockKey = (productId: string, variantId: string | null) => `${productId}\u0000${variantId || ''}`;
+/**
+ * v2.1.93：明细行身份（商品 + 规格 + 单位 + 换算率）。无 `sensitive.purchasePrice` 权限时
+ * 用它把原单的单价按行沿用回来——前端拿不到单价，回传的是空值/0，直接写库会把隐藏的进货价静默清零。
+ */
+const purchaseLineKey = (row: { productId: string; variantId?: string | null; unit?: string | null; unitRate?: unknown }) =>
+  `${row.productId}|${row.variantId ?? ''}|${String(row.unit ?? '件').trim()}|${Number(row.unitRate ?? 1).toFixed(4)}`;
 const sameQty = (a: number, b: number) => Math.abs(a - b) < 0.005;
 const sameCost = (a: number, b: number) => Math.abs(a - b) < 0.00011;
 
@@ -260,6 +266,10 @@ export async function PUT(
 
   // v2.1.90：无 sensitive.customerAddress 权限时，备注一律保留数据库旧值（前端看到的是脱敏空值）
   const canWritePurchaseRemark = hasPermission(auth.user, 'sensitive.customerAddress');
+  // v2.1.93：无 sensitive.purchasePrice 权限时接口返回里没有明细单价（`unitPrice` / `amount` 被剔除），
+  // 前端改单回传的单价只会是空值或 0。旧代码照单全收 → 一张 ¥1,000 的进货单被改成 ¥0，应付与库存成本一起被清零。
+  // 这里按行沿用原单单价：单价不是本次请求能改的字段，无法确定原价的行（新增行、改了单位/换算率）直接拒绝。
+  const canWritePurchaseUnitPrice = hasPermission(auth.user, 'sensitive.purchasePrice');
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
@@ -333,12 +343,21 @@ export async function PUT(
       await lockSuppliers(tx, [existing.supplierId, d.supplierId]);
       const newSup = await tx.supplier.findUnique({ where: { id: d.supplierId } });
       if (!newSup) throw new Error('所选供应商不存在');
+      // v2.1.93：切供应商时要把原单未付应付从**原**供应商账上冲回（见下面 oldUnpaid 那段），
+      // 原供应商已软删除时这一步就是把应付写回一份列表里看不见的档案——作废有 voidPartyBlockReason 闸门，
+      // 改单不能成为绕过去的入口。旧代码只读新供应商的 isActive，于是换个供应商就能冲掉已删除档案的应付。
+      const oldSup = existing.supplierId === d.supplierId
+        ? newSup
+        : await tx.supplier.findUnique({ where: { id: existing.supplierId }, select: { isActive: true } });
       // v2.1.88：已软删除（is_active = false）的供应商不能再成为任何单据的往来方——
       // 旧代码只校验存在性，改单可以把进货单换到一个已删除的供应商名下，应付又挂回一份已失效的档案。
       // 供应商不变时不拦（历史单据仍可编辑）。
       if (d.supplierId !== existing.supplierId) {
         const supplierSwitchBlockReason = purchaseSupplierSwitchBlockReason({ isActive: newSup.isActive });
         if (supplierSwitchBlockReason) throw new Error(supplierSwitchBlockReason);
+        const oldUnpaidForSwitch = round2(Number(existing.unpaidAmount));
+        const oldSupplierBlockReason = editPartyBalanceBlockReason('supplier', oldSup, round2(-oldUnpaidForSwitch));
+        if (oldSupplierBlockReason) throw new Error(oldSupplierBlockReason);
       }
 
       const allProdIds = sortedUniqueIds([
@@ -407,6 +426,12 @@ export async function PUT(
         : [];
       const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
       const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
+      // v2.1.93：原单每行单价（按 商品+规格+单位+换算率 定位），供无进货价权限的改单沿用
+      const existingUnitPriceByLine = new Map<string, number>();
+      for (const item of existing.items) {
+        const key = purchaseLineKey(item);
+        if (!existingUnitPriceByLine.has(key)) existingUnitPriceByLine.set(key, Number(item.unitPrice));
+      }
       // 本次改单新增的规格不能是已停用规格（原单已有规格即使已停用也允许保留，不堵存量单据改单）
       const originalVariantIds = new Set(existing.items.map((item) => item.variantId).filter((id): id is string => Boolean(id)));
       for (const [idx, row] of d.items.entries()) {
@@ -425,6 +450,10 @@ export async function PUT(
           item.productId === row.productId && (item.variantId || null) === (row.variantId || null) &&
           item.unit === row.unit && Math.abs(Number(item.unitRate || 1) - Number(row.unitRate || 1)) < 0.0001
         );
+        // v2.1.93：无权查看进货价时只能「原样带过」已有单价，新增行或改单位没有原价可沿用
+        if (!canWritePurchaseUnitPrice && !existingUnitPriceByLine.has(purchaseLineKey(row))) {
+          throw new Error(`第 ${idx + 1} 行没有可沿用的进货单价（新增明细或修改了单位），请联系管理员授予「查看进货价」权限后再改单`);
+        }
         assertConfiguredOrderUnit(
           unitProduct,
           unitVariant,
@@ -541,7 +570,8 @@ export async function PUT(
       };
       // v2.1.93：行金额与单据合计的 Decimal(12,2) 上限校验（同 POST /api/purchases）
       const itemsData = d.items.map((row, idx) => {
-        const amount = round2(row.qty * row.unitPrice);
+        const unitPrice = canWritePurchaseUnitPrice ? round2(row.unitPrice) : round2(existingUnitPriceByLine.get(purchaseLineKey(row))!);
+        const amount = round2(row.qty * unitPrice);
         assertLineAmountWithinLimit(amount, idx + 1);
         return {
           lineNo: idx + 1,
@@ -553,7 +583,7 @@ export async function PUT(
           unit: row.unit,
           unitRate: row.unitRate,
           qty: round2(row.qty),
-          unitPrice: round2(row.unitPrice),
+          unitPrice,
           amount,
           remark: canWritePurchaseRemark ? (row.remark || null) : takePreservedPurchaseRemark(row),
         };

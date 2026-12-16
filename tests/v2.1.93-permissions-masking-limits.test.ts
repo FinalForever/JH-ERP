@@ -221,7 +221,8 @@ test('v2.1.93 #9 六个写接口都把 qty / unitRate / rate 补上 finite + 上
 test('v2.1.93 #9 进货建单/改单的行金额在写库前就拦（不再 22003 → 500）', () => {
   for (const file of ['src/app/api/purchases/route.ts', 'src/app/api/purchases/[id]/route.ts']) {
     const source = codeOnly(read(file));
-    assert.match(source, /const amount = round2\(row\.qty \* row\.unitPrice\);\s*\n\s*assertLineAmountWithinLimit\(amount, idx \+ 1\);/, `${file} 先算行金额再断言`);
+    // v2.1.93 补齐（第 2 项）：改单侧先按权限解析出 unitPrice（无权时沿用原单），再算行金额并断言
+    assert.match(source, /const amount = round2\(row\.qty \* (?:row\.)?unitPrice\);\s*\n\s*assertLineAmountWithinLimit\(amount, idx \+ 1\);/, `${file} 先算行金额再断言`);
     assert.match(source, /assertDocumentAmountWithinLimit\(payableAmount, '进货单应付金额'\);/, `${file} 单据应付合计上限`);
   }
 });

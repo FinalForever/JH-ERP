@@ -26,7 +26,7 @@ import {
   tableShowsTotalRow,
 } from '@/lib/print-template';
 import { fmtMoney, toChineseMoney } from '@/lib/types';
-import { computePrintPlacement, printCellText, scaledPrintFontPt } from '@/lib/print-geometry';
+import { MASKED_MONEY_TEXT, computePrintPlacement, printCellText, scaledPrintFontPt } from '@/lib/print-geometry';
 import { resolveTemplateFontFamily, type PrintStrokeKey } from '@/lib/print-layout';
 
 type RenderCol = TableColumnConfig & { renderWidthPct: number };
@@ -121,6 +121,8 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
       [template, context.items, measureRowHeights, measuredRowHeightsMm]
     );
     const totalOrderAmount = context.items.reduce((s, i) => s + Number(i.amount || 0), 0);
+    // v2.1.93：明细金额被权限剔除（NaN）时，小计/合计不能印成 ¥0.00，统一给 ***
+    const maskedSum = (value: number) => (Number.isFinite(value) ? `¥${fmtMoney(value)}` : MASKED_MONEY_TEXT);
     const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
     const tableMeasureRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const [measuredTableHeights, setMeasuredTableHeights] = useState<Record<number, number>>({});
@@ -431,7 +433,7 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
                             <>
                               {tableEl.showPageSubtotal && (
                                 <CspStyled as="tr" data-summary-row="subtotal" cssStyle={{ height: `${rowHeights.subtotal}mm`, fontWeight: 600 }}>
-                                  {renderSummaryCells('本页小计', pageQty, `¥${fmtMoney(sheet.pageSubtotal)}`, `（数量：${pageQty}）`, tableRowVAlign(tableEl, 'subtotal'))}
+                                  {renderSummaryCells('本页小计', pageQty, maskedSum(sheet.pageSubtotal), `（数量：${pageQty}）`, tableRowVAlign(tableEl, 'subtotal'))}
                                 </CspStyled>
                               )}
 
@@ -439,10 +441,12 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
                                 <CspStyled as="tr" data-summary-row="total" cssStyle={{ height: `${rowHeights.total}mm`, fontWeight: 700 }}>
                                   {renderSummaryCells(
                                     tableEl.showUpperTotal
-                                      ? `合计（金额大写）：${pageVars.amount_upper || toChineseMoney(totalOrderAmount)}`
+                                      ? `合计（金额大写）：${pageVars.amount_upper || (Number.isFinite(totalOrderAmount) ? toChineseMoney(totalOrderAmount) : MASKED_MONEY_TEXT)}`
                                       : '合计',
                                     orderQty,
-                                    `¥${pageVars.receivable_amount || fmtMoney(totalOrderAmount)}`,
+                                    pageVars.receivable_amount === MASKED_MONEY_TEXT
+                                      ? MASKED_MONEY_TEXT
+                                      : `¥${pageVars.receivable_amount || fmtMoney(totalOrderAmount)}`,
                                     `（总数量：${orderQty}）`,
                                     tableRowVAlign(tableEl, 'total')
                                   )}

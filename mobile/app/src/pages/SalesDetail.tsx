@@ -76,7 +76,8 @@ export function SalesDetailPage() {
       footer={!voided ? (
         <div style={{ width: '100%' }}>
           <DocumentActions order={order} kind={kind} customerDebt={order.customer?.debtBalance !== undefined ? Number(order.customer.debtBalance) : undefined}
-            canPrint={can('sales.print')} canPdf={can('sales.pdf')} onPrinted={load} autoPrint={route.query.get('print') === '1'} />
+            canPrint={can('sales.print')} canPdf={can('sales.pdf')} onPrinted={load} autoPrint={route.query.get('print') === '1'}
+            canSeeUnpaid={can('sensitive.unpaidAmount')} />
         </div>
       ) : undefined}>
       <div className={`status-banner ${voided ? 'voided' : ''}`}>

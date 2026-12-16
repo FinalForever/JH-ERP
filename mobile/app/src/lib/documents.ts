@@ -23,6 +23,7 @@ import { isImageReady } from './image-ready.ts';
 import { shanghaiDate } from './format.ts';
 import { resolvePrintDebt } from '../../../../src/lib/print-debt.ts';
 import { resolveLineTaxCode } from '../../../../src/lib/line-tax-code.ts';
+import { isKnownAmount, printMoneyText } from '../../../../src/lib/print-geometry.ts';
 import { printPdfBlob, sharePdfBlob, shareImageDataUrl, shareFileBlob, describeMobileResult } from './bridge.ts';
 
 export type DocKind = 'SALES_ORDER' | 'QUOTE' | 'PURCHASE_ORDER';
@@ -73,11 +74,8 @@ export async function loadTemplates(api: ApiClient, kind: DocKind): Promise<Prin
 
 interface ShopInfo { shopName?: string; shopAddress?: string; shopPhone?: string; shopLogoUrl?: string | null; shopStampUrl?: string | null }
 
-/** 金额是否真实下发：undefined/null/''/NaN 都算「被剥离或缺失」，与真 0 严格区分。 */
-function isKnownAmount(value: unknown): boolean {
-  if (value === undefined || value === null || value === '') return false;
-  return Number.isFinite(Number(value));
-}
+// v2.1.93：金额缺失/无权的判定与占位文字统一在 `src/lib/print-geometry.ts`（打印侧共用，可单测）
+export { printMoneyText } from '../../../../src/lib/print-geometry.ts';
 
 /** 与 PrintOrderModal.renderContext 相同的变量映射。 */
 export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | null, customerDebt?: number): PrintRenderContext {
@@ -115,17 +113,17 @@ export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | nu
       salesperson_name: order.salespersonName || '',
       creator_name: order.creatorName || '',
       discount_percent: `${order.discountPercent}%`,
-      discount_amount: fmtMoney(discountAmt),
-      discounted_amount: fmtMoney(order.discountedAmount),
-      freight_amount: fmtMoney(order.freightAmount),
+      discount_amount: printMoneyText(discountAmt),
+      discounted_amount: printMoneyText(order.discountedAmount),
+      freight_amount: printMoneyText(order.freightAmount),
       rounding_amount: fmtMoney(debt.roundingAmount),
-      receivable_amount: fmtMoney(order.receivableAmount),
+      receivable_amount: printMoneyText(order.receivableAmount),
       account_name: debt.accountName,
-      received_amount: fmtMoney(order.receivedAmount),
+      received_amount: printMoneyText(order.receivedAmount),
       unpaid_amount: unpaidKnown ? fmtMoney(order.unpaidAmount) : '—',
       previous_debt: previousDebtText,
       total_debt: totalDebtText,
-      amount_upper: toChineseMoney(order.receivableAmount),
+      amount_upper: isKnownAmount(order.receivableAmount) ? toChineseMoney(Number(order.receivableAmount)) : '***',
       order_remark: order.remark || '',
     },
     items: order.items.map((it) => ({
@@ -146,9 +144,10 @@ export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | nu
       customAttrs: it.product?.customAttrs || {},
       unit: it.unit,
       qty: Number(it.qty),
-      unitPrice: Number(it.unitPrice),
+      // v2.1.93：被权限剔除的单价/金额保持「缺失」语义（NaN → 打印器输出 ***），不再变 0.00
+      unitPrice: isKnownAmount(it.unitPrice) ? Number(it.unitPrice) : Number.NaN,
       discountPercent: Number(it.discountPercent ?? 100),
-      amount: Number(it.amount),
+      amount: isKnownAmount(it.amount) ? Number(it.amount) : Number.NaN,
       remark: it.remark || '',
     })),
   };
@@ -156,20 +155,34 @@ export function buildRenderContext(order: SalesOrderRow, settings: ShopInfo | nu
 
 /** 进货单映射为打印用的单据结构（与 PurchasesView.toPrintableOrder 一致）。 */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function purchaseToPrintable(po: any): SalesOrderRow {
+export function purchaseToPrintable(
+  po: any,
+  options: { canSeeUnitPrice?: boolean; canSeePayable?: boolean; canSeeUnpaid?: boolean } = {},
+): SalesOrderRow {
+  // v2.1.93：无 sensitive.purchasePrice 时接口把明细 unitPrice/amount 整个剔除；
+  // 无 sensitive.supplierDebt 时前端不展示应付/已付；无 sensitive.unpaidAmount 时未付被剔除。
+  // 三种情况都要保持「缺失」语义（NaN / undefined）→ 打印与文字分享输出 ***，不再把缺失印成 ¥0.00。
+  const hideUnitPrice = options.canSeeUnitPrice === false;
+  const hidePayable = options.canSeePayable === false;
+  const hideUnpaid = options.canSeeUnpaid === false;
+  const payable = hidePayable ? Number.NaN : Number(po.payableAmount);
+  const paid = hidePayable ? Number.NaN : Number(po.paidAmount);
   return {
     id: po.id, orderNo: po.orderNo, orderType: 'SALE', status: po.status, orderDate: po.orderDate,
     customerId: po.supplierId, customerName: po.supplierName, salespersonId: null, salespersonName: po.creatorName || '', creatorName: po.creatorName || '',
-    totalQty: Number(po.totalQty), goodsAmount: Number(po.payableAmount), discountPercent: 100, discountedAmount: Number(po.payableAmount), freightAmount: 0,
-    receivableAmount: Number(po.payableAmount), receivedAmount: Number(po.paidAmount), unpaidAmount: Number(po.unpaidAmount), paymentStatus: po.paymentStatus,
+    totalQty: Number(po.totalQty), goodsAmount: payable, discountPercent: 100, discountedAmount: payable, freightAmount: 0,
+    receivableAmount: payable, receivedAmount: paid, unpaidAmount: hideUnpaid ? Number.NaN : Number(po.unpaidAmount), paymentStatus: po.paymentStatus,
     invoiceStatus: 'UNINVOICED', printStatus: 'UNPRINTED', accountId: po.accountId, deliveryCompany: null, trackingNo: null, deliveryAddress: null,
     receiverName: null, receiverPhone: null, remark: po.remark, attachments: [],
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     items: (po.items || []).map((it: any) => ({
       // v2.1.91：带上 variantId，多规格进货行打印才能取该规格的税收编码/图片
       id: it.id, lineNo: it.lineNo, productId: it.productId, variantId: it.variantId ?? null, productName: it.productName, spec: it.spec, skuCode: it.skuCode,
-      barcode: it.barcode || it.product?.barcode || null, unit: it.unit, unitRate: Number(it.unitRate || 1), qty: Number(it.qty), unitPrice: Number(it.unitPrice),
-      discountPercent: 100, amount: Number(it.amount), remark: it.remark, product: it.product || null,
+      barcode: it.barcode || it.product?.barcode || null, unit: it.unit, unitRate: Number(it.unitRate || 1), qty: Number(it.qty),
+      unitPrice: hideUnitPrice || !isKnownAmount(it.unitPrice) ? Number.NaN : Number(it.unitPrice),
+      discountPercent: 100,
+      amount: hideUnitPrice || !isKnownAmount(it.amount) ? Number.NaN : Number(it.amount),
+      remark: it.remark, product: it.product || null,
     })),
   };
 }

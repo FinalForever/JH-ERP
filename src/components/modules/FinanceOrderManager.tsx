@@ -200,6 +200,8 @@ export function FinanceOrderManager({
   const [attachments, setAttachments] = useState<string[]>([]);
   const [continueAfterSave, setContinueAfterSave] = useState(false);
   const [saving, setSaving] = useState(false);
+  // v2.1.93：同步防重锁——Alt+S / Alt+D 不看按钮的 disabled，保存请求返回前再按会重复建单
+  const savingRef = useRef(false);
   const [formError, setFormError] = useState('');
   const [uploading, setUploading] = useState(false);
 
@@ -578,6 +580,9 @@ export function FinanceOrderManager({
           if (d.order) setDetailOrder(d.order);
         }
       }
+    } catch (err) {
+      // v2.1.93：上传失败（网络中断、上传接口抛错）时旧代码没有任何提示，文件没上去用户也看不出来
+      await appAlert(err instanceof Error && err.message ? `上传附件失败：${err.message}` : '上传附件失败，请检查服务器连接');
     } finally {
       setUploading(false);
     }
@@ -647,6 +652,9 @@ export function FinanceOrderManager({
   // 保存单据
   const handleSave = useCallback(
     async (andPrint = false, forceOverwrite = false) => {
+      // v2.1.93：同步防重入——Alt+S / Alt+D 直接调用 handleSave，绕过按钮的 disabled；
+      // 第一次请求还没返回时再按一次会再发一次 POST（两张收付款单、两次核销）。
+      if (savingRef.current) return;
       if (!selectedParty) {
         setFormError(`请先选择${partyLabel}`);
         return;
@@ -661,6 +669,7 @@ export function FinanceOrderManager({
         return;
       }
 
+      savingRef.current = true;
       setSaving(true);
       setFormError('');
       try {
@@ -732,7 +741,12 @@ export function FinanceOrderManager({
         } else {
           setMode('list');
         }
+      } catch (err) {
+        // v2.1.93：旧代码只有 finally，网络中断 / 响应不是 JSON 时异常被吞掉：表单停在原处、按钮恢复，
+        // 用户以为没保存成功但其实请求可能已入库。这里必须弹提示。
+        setFormError(err instanceof Error && err.message ? `保存失败：${err.message}` : '保存失败，请检查服务器连接');
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     },

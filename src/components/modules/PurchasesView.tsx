@@ -296,6 +296,9 @@ export function PurchasesView({
   // 单据未付金额 unpaidAmount 服务端按 sensitive.unpaidAmount 剥离（与供应商应付余额 payableBalance 的 sensitive.supplierDebt 是两个键）
   const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
   const canSeePurchasePrice = hasUserPermission(currentUser, 'sensitive.purchasePrice');
+  // v2.1.93：没有「查看进货价」权限的账号不能进改单——接口按 sensitive.purchasePrice 剔除明细 unitPrice/amount，
+  // 表单拿到的是空值，旧代码 String(undefined) → 保存时 Number('') || 0 把整单单价写成 0，进货价被静默清零。
+  const canEditPurchaseOrder = canEditPurchase && canSeePurchasePrice;
   const [voidingOrderId, setVoidingOrderId] = useState<string | null>(null);
   const [savingSupplier, setSavingSupplier] = useState(false);
   const [deletingSupplierId, setDeletingSupplierId] = useState<string | null>(null);
@@ -436,6 +439,9 @@ export function PurchasesView({
   const initialCreateSupplierId = useRef('');
   const initialCreateOrderDate = useRef('');
   const [saving, setSaving] = useState(false);
+  // v2.1.93：同步防重锁——Alt+S 直接调用 handleSavePurchase，绕过了按钮的 disabled，
+  // 保存请求返回前连按两次会重复入库（两张进货单、两倍库存与应付）。
+  const savingRef = useRef(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   // 列表加载失败（503 检索索引已刷新 / 400 条件超长等）：保留当前列表并如实提示，不能静默清空
   const [listError, setListError] = useState<string | null>(null);
@@ -619,6 +625,11 @@ export function PurchasesView({
   }
 
   async function openEditOrder(order: PurchaseRow) {
+    // v2.1.93：无进货价权限的账号不进改单（接口不下发明细单价，保存会把单价清成 0）
+    if (!canSeePurchasePrice) {
+      appAlert('没有「查看进货价」权限，不能修改进货单；请联系管理员授予权限');
+      return;
+    }
     setToast(null);
     setFocusedRowKey(null);
     setMobileBlankRows(1);
@@ -676,7 +687,8 @@ export function PurchasesView({
       unitOptions: buildPurchaseRowUnitOptions(it.product, it.variantId, it.unit || '件', Number(it.unitRate || 1), settings?.enableMultiUnit ?? true),
       basePurchasePrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.purchasePrice ?? it.product?.purchasePrice ?? 0),
       qty: String(it.qty),
-      unitPrice: String(it.unitPrice),
+      // v2.1.93：无 sensitive.purchasePrice 时接口不下发 unitPrice（undefined）→ 判空，不留 "undefined" / 假 0
+      unitPrice: String(it.unitPrice ?? ''),
       remark: it.remark || '',
     }));
     setRows(ensureAtLeastSixRows(loadedRows));
@@ -913,7 +925,8 @@ export function PurchasesView({
       unitOptions: buildPurchaseRowUnitOptions(it.product, it.variantId, it.unit || '件', Number(it.unitRate || 1), settings?.enableMultiUnit ?? true),
       basePurchasePrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.purchasePrice ?? it.product?.purchasePrice ?? 0),
       qty: String(it.qty),
-      unitPrice: String(it.unitPrice),
+      // v2.1.93：无 sensitive.purchasePrice 时接口不下发 unitPrice（undefined）→ 判空，不留 "undefined" / 假 0
+      unitPrice: String(it.unitPrice ?? ''),
       remark: it.remark || '',
     }));
     setRows(ensureAtLeastSixRows(loadedRows));
@@ -931,6 +944,8 @@ export function PurchasesView({
   }
 
   const handleSavePurchase = useCallback(async (forceOverwrite = false) => {
+    // v2.1.93：同步防重入——Alt+S 不看按钮的 disabled，请求返回前再按一次会再发一次 POST（重复入库）
+    if (savingRef.current) return;
     if (!supplierId) {
       setToast({ type: 'err', text: '请先选择或新建供应商' });
       return;
@@ -961,6 +976,7 @@ export function PurchasesView({
       return;
     }
 
+    savingRef.current = true;
     setSaving(true);
     setToast(null);
     try {
@@ -1021,6 +1037,7 @@ export function PurchasesView({
     } catch {
       setToast({ type: 'err', text: '进货入库单保存失败，请检查服务器连接' });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }, [supplierId, rows, orderDate, paidInput, accountId, remark, mode, editingOrderId, editingBaseUpdatedAt, loadOrders]);
@@ -1399,7 +1416,7 @@ export function PurchasesView({
             >
               <ArrowLeft className="w-3.5 h-3.5" /> 返回列表
             </button>
-            {!isVoided && canEditPurchase && (
+            {!isVoided && canEditPurchaseOrder && (
               <button type="button" onClick={() => openEditOrder(viewingOrder)} className="flex items-center gap-1 hover:text-brand-600">
                 <Edit2 className="w-4 h-4 text-brand-500" /> 修改
               </button>
@@ -2294,7 +2311,7 @@ export function PurchasesView({
                             <button type="button" onClick={() => openViewOrder(r)} className="hover:underline">查看</button>
                             {!isVoided && (
                               <>
-                                {canEditPurchase && <button type="button" onClick={() => openEditOrder(r)} className="hover:underline">修改</button>}
+                                {canEditPurchaseOrder && <button type="button" onClick={() => openEditOrder(r)} className="hover:underline">修改</button>}
                                 <button type="button" onClick={() => { setPrintMode('share'); setPrintTarget(r); }} className="hover:underline">分享</button>
                                 {canVoidPurchase && <button type="button" disabled={voidingOrderId === r.id} onClick={() => handleVoidOrder(r)} className="text-red-500 hover:underline disabled:opacity-50">{voidingOrderId === r.id ? '作废中...' : '作废'}</button>}
                               </>
