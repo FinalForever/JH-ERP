@@ -84,7 +84,7 @@
 - Node `.mjs` 单测：179 项全通过，0 失败。
 - `mobile` 单测：166 项全通过（新增 `mobile/tests/v2.1.94-b2-mobile-native.test.mjs` 10 项，覆盖第 1、2、11、15、16 项；其中 IPv4/IPv6 正则从 Java 源码里抽出来在 JS 里真跑，打印净化规则按 Java 的 `replaceAll` 语义跑攻击字符串）；`mobile` `tsc -p app/tsconfig.json` 0 错误。
 - **反向破坏验证 18 处**：把每处修复逐条改回旧写法（前导零 `\d{1,3}`、编辑页旧权限判断、`assertDocumentAmountWithinLimit` 回 try 外、`endDate: now`、`||` 汇总、`req.clone()`、恢复锁外解密、`const releasing`、去掉 `keepAlive`、`JSON.stringify(credentials)`、删 srcset 规则、`data:` 全放行、裸 `NextResponse.json`、`spawn('powershell.exe')`、失败也记锚点、去掉串行化、`^fe80`、去掉 WebView 释放），对应用例 18/18 全部转红，改回后全绿。
-- 因为改了断言对象，同步更新 12 处旧回归：ProductEditor 权限分支（2 处）、Swift `PrintNavigationGuard` 的 `data:` 放行（3 处）、ServerStore IPv6 前缀（1 处）、`device-recovery` / `system-init-access` / `verify-biometric-login` 的 no-store 断言（3 处）、`desktop-unlock` 的 `auth.error`、`v2.1.13` 的密码保存与提示文案、`finance/orders` 的金额上限断言、`tenant-backup` 的锁清单字段、`native-print` 的 `powershell.exe`。
+- 因为改了断言对象，同步更新 14 个测试文件里的旧回归断言：ProductEditor 权限分支（2 处）、Swift `PrintNavigationGuard` 的 `data:` 放行（3 处）、ServerStore IPv6 前缀（1 处）、`device-recovery` / `system-init-access` / `verify-biometric-login` 的 no-store 断言（3 处）、`desktop-unlock` 的 `auth.error`、`v2.1.13` 的密码保存与提示文案、`finance/orders` 的金额上限断言、`tenant-backup` 的锁清单字段、`native-print` 的 `powershell.exe`。
 - **未在本机执行**：真机（Android/iOS）、Windows 客户端实机、E2E、真实 PostgreSQL 多进程并发压测、生产构建（本机 `RLIMIT_DATA` 2 GB 仍会 OOM）。移动端与原生修复要等下一次打 App 包才在设备上生效（App 版本仍是 2.1.53 Build 2）。
 
 ## v2.1.93（2026-12-16）
