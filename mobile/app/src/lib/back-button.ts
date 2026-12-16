@@ -12,6 +12,10 @@ function install() {
   if (installed || typeof window === 'undefined') return;
   installed = true;
   window.addEventListener('jh-mobile-back', (event) => {
+    // v2.2.10：桥/锁屏先处理过（或已被更上层拦截）时不再往下关弹层——
+    // 锁屏遮罩拦截时应调用 stopImmediatePropagation，本处理器根本不会跑到；
+    // 这里再认一次 defaultPrevented，避免将来别的监听器先拦下来后仍被关掉一个弹层。
+    if (event.defaultPrevented) return;
     const top = stack[stack.length - 1];
     if (!top) return;
     event.preventDefault();

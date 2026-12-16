@@ -36,6 +36,12 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const [saving, setSaving] = useState(false);
   // v2.1.93：写操作防重入（同一 tick 内连点两次时 state 还没更新，必须用 ref 拦住）。
   const savingRef = useRef(false);
+  /**
+   * v2.2.10：设置页在标签页切走后仍是「挂着但 hidden」的常驻面板，而这两段活动监听都绑在
+   * `window` 上：只要在其他页面上动鼠标/敲键盘，隐藏的账号与安全页照样每秒最多续期一次
+   * 高权限（reauth / system-init）会话，锁屏空转。根容器 ref 用来看这一页当前是否真的可见。
+   */
+  const containerRef = useRef<HTMLDivElement>(null);
   /** v2.1.97：账号与安全页五个写操作的同步闩。这些函数旧代码只判 `reauthSubmitting` / `totpSaving` /
    *  `passwordSaving` / `backupWorking` 这些异步 state，同一 tick 内回车连发、双击按钮都能进两次：
    *  管理员二次验证发两遍、双重验证开关发两遍（开启/关闭来回跳）、改密码发两遍（第一遍就已把全部设备登出），
@@ -234,7 +240,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       }, 60_000);
     };
     const onActivity = () => {
-      if (disposed) return;
+      if (disposed || !containerRef.current || containerRef.current.closest('[hidden]')) return;
       scheduleIdleExpiry();
       if (renewalPending) return;
       const now = Date.now();
@@ -342,7 +348,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       idleTimer = setTimeout(() => expireAccess(), SECURITY_IDLE_TIMEOUT_MS);
     };
     const onActivity = () => {
-      if (disposed) return;
+      if (disposed || !containerRef.current || containerRef.current.closest('[hidden]')) return;
       scheduleIdleExpiry();
       const now = Date.now();
       if (renewalPending || now - lastSecurityActivityRenewedAt.current < SECURITY_ACTIVITY_RENEWAL_THROTTLE_MS) return;
@@ -694,7 +700,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   ];
 
   return (
-    <div className="flex flex-col md:flex-row h-full bg-white">
+    <div ref={containerRef} className="flex flex-col md:flex-row h-full bg-white">
       {/* 左侧 5 个设置子导航（严格对标截图1） */}
       {/* v2.1.16：手机上为不换行、可横向滑动的标签条（按钮 shrink-0，修复文字互相重叠） */}
       <div data-mobile-tabs className="w-full md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 flex md:flex-col overflow-x-auto bg-white">

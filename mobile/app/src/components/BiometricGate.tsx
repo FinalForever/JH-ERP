@@ -67,7 +67,14 @@ export function BiometricGate({ children }: { children: ReactNode }) {
       if (nowLocked !== wasLocked) setLocked(nowLocked);
     };
     const onConfig = () => { void applyStatus(false); };
-    const onBack = (event: Event) => { if (controllerRef.current.locked) event.preventDefault(); };
+    // v2.2.10：锁屏时返回键必须只被遮罩吃掉：preventDefault 只阻止桥做页面后退/退出 App，
+    // 同时还要 stopImmediatePropagation，否则在同一个个 window 上后注册的 useBackClose 监听器
+    // 照样会把遮罩下层的抽屉/预览关掉（用户看不见，锁屏解除后弹层已不知去向）。
+    const onBack = (event: Event) => {
+      if (!controllerRef.current.locked) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
     window.addEventListener(APP_STATE_EVENT, onState);
     window.addEventListener(BIOMETRIC_CONFIG_EVENT, onConfig);
     window.addEventListener('jh-mobile-back', onBack);

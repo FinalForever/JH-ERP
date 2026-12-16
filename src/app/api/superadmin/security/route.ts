@@ -61,30 +61,37 @@ export async function GET() {
 
   const auditLogs = await publicPrisma.auditLog.findMany({
     where: {
-      action: {
-        in: [
-          'SUPERADMIN_INIT',
-          'SUPERADMIN_LOGIN',
-          'SUPERADMIN_LOGIN_FAILED',
-          'SUPERADMIN_RESET_PASSWORD',
-          'SUPERADMIN_RESET_2FA',
-          'SUPERADMIN_UNLOCK_LOGIN',
-          'SUPERADMIN_UPDATE_PASSWORD',
-          'SUPERADMIN_UPDATE_2FA',
-          'TENANT_CREATE',
-          'TENANT_UPDATE',
-          'TENANT_DELETE',
-          'SETTINGS_UPDATE',
-          'SUPERADMIN_REAUTH_FAILED',
-          'INVITE_CREATE',
-          'INVITE_UPDATE',
-          'INVITE_DELETE',
-          'TENANT_BACKUP_POLICY',
-          'TENANT_BACKUP_CREATE',
-          'TENANT_BACKUP_DELETE',
-          'TENANT_BACKUP_RESTORE',
-        ],
-      },
+      // v2.2.10：`SETTINGS_UPDATE` 是平台与账套共用的动作名（账套改系统设置也用它），
+      // 只按动作名过滤会把各账套的设置变更也捞进平台控制台的「最近操作」。
+      // 拆出来单独限定 `entityType: 'PlatformSetting'`（平台设置写入时落的实体类型）。
+      OR: [
+        {
+          action: {
+            in: [
+              'SUPERADMIN_INIT',
+              'SUPERADMIN_LOGIN',
+              'SUPERADMIN_LOGIN_FAILED',
+              'SUPERADMIN_RESET_PASSWORD',
+              'SUPERADMIN_RESET_2FA',
+              'SUPERADMIN_UNLOCK_LOGIN',
+              'SUPERADMIN_UPDATE_PASSWORD',
+              'SUPERADMIN_UPDATE_2FA',
+              'TENANT_CREATE',
+              'TENANT_UPDATE',
+              'TENANT_DELETE',
+              'SUPERADMIN_REAUTH_FAILED',
+              'INVITE_CREATE',
+              'INVITE_UPDATE',
+              'INVITE_DELETE',
+              'TENANT_BACKUP_POLICY',
+              'TENANT_BACKUP_CREATE',
+              'TENANT_BACKUP_DELETE',
+              'TENANT_BACKUP_RESTORE',
+            ],
+          },
+        },
+        { action: 'SETTINGS_UPDATE', entityType: 'PlatformSetting' },
+      ],
     },
     orderBy: { createdAt: 'desc' },
     take: 30,

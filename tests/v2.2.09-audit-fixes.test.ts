@@ -275,8 +275,10 @@ test('v2.2.09 #6 占位客户不再硬编码 debtBalance: 0，改为留空并按
   // 回填函数：拉 /api/customers/[id]，取 customer.debtBalance / creditLimit，带序号 + 卸载守卫
   const backfill = sliceBetween(code, 'const backfillCustomerDetail = useCallback((customerId: string) => {', 'const [customerSearchQuery');
   assert.match(backfill, /fetch\(`\/api\/customers\/\$\{encodeURIComponent\(customerId\)\}`\)/, '按客户 id 拉详情');
-  assert.match(backfill, /const seq = \(customerDetailSeq\.current \+= 1\);/, '每次请求都要取一个序号');
-  assert.match(backfill, /seq !== customerDetailSeq\.current/, '后返回的旧响应要按序号丢弃');
+  // v2.2.10 起序号按客户维度记录（Map<customerId, seq>）：「取一个序号 / 旧响应作废」的语义不变，
+  // 只是不再让另一个客户的在途回填把本次回填顶掉。
+  assert.match(backfill, /const seq = \(customerDetailSeq\.current\.get\(customerId\) \?\? 0\) \+ 1;/, '每次请求都要取一个序号');
+  assert.match(backfill, /customerDetailSeq\.current\.get\(customerId\) !== seq/, '后返回的旧响应要按序号丢弃');
   assert.match(backfill, /customerDetailMounted\.current/, '卸载后不再写 state');
   assert.match(backfill, /typeof detail\.debtBalance === 'number'/, '只回填真实数字（无权限时字段被剔除，保持未知）');
   assert.match(backfill, /typeof detail\.creditLimit === 'number'/, 'creditLimit 同理');

@@ -538,7 +538,9 @@ export class OrderIndexStore<E extends { id: string }> {
       this.refreshing = running;
     }
     await this.refreshing;
-    return this.unavailableReason === null;
+    // v2.2.10：成功提交后 `unavailableReason` 才是 null；被 LRU 淘汰（markInvalidated）的分区
+    // 虽然换回了行，但已不再参与刷新与写后同步，同样不能当作「可用」。
+    return this.unavailableReason === null && !this.invalidatedFlag;
   }
 
   private fail(err: unknown): void {
@@ -559,7 +561,18 @@ export class OrderIndexStore<E extends { id: string }> {
   private async refresh(): Promise<void> {
     const { loader, maxOrders = ORDER_INDEX_MAX_ORDERS, maxItems = ORDER_INDEX_MAX_ITEMS } = this.options;
     const now = this.now();
+    /**
+     * v2.2.10：本轮刷新的状态代次基线。
+     * 旧代码在 `await` 之间不校验代次：加载期间账套被销毁（`release()`）、加载失败降级（`fail()`）、
+     * 分区被 LRU 淘汰（`markInvalidated()`）或另一轮刷新已经提交时，这一轮醒来仍会把**旧快照**
+     * 灌回 `rows` 并清掉 `invalidatedFlag`——解密后的行重新常驻在一个已销毁/已停止维护的分区上，
+     * `dirty.ack` 也会把一个早该作废的登记快照销账。
+     * 每个 `await` 返回后、任何状态写入之前都校验一次：代次变了就整轮放弃。
+     */
+    let generation = this.stateGeneration;
+    const stale = () => this.stateGeneration !== generation;
     const fp = await loader.fingerprint();
+    if (stale()) return;
 
     if (fp.count > maxOrders || fp.itemCount > maxItems) {
       // 超出常驻内存预算：清空并退回旧路径。只记规模，不记内容。
@@ -591,15 +604,19 @@ export class OrderIndexStore<E extends { id: string }> {
 
     if (needFull) {
       const entries = await loader.loadAll();
+      if (stale()) return;
       this.rows = new Map();
       this.residentItems = 0;
       for (const entry of entries) this.put(entry);
       this.lastFullReloadAt = now;
       this.stateGeneration += 1;
+      // 本轮自己推进了代次：换成新基线，后续校验才不会把自己刚提交的结果当过期
+      generation = this.stateGeneration;
     } else {
       let changed = false;
       if (dirty.ids.length > 0) {
         const patched = await loader.loadByIds(dirty.ids);
+        if (stale()) return;
         const seen = new Set<string>();
         for (const entry of patched) {
           this.put(entry);
@@ -612,10 +629,14 @@ export class OrderIndexStore<E extends { id: string }> {
       if (this.maxUpdatedAt > 0 && fp.maxUpdatedAt > this.maxUpdatedAt) {
         // 用 >= 水位防止同一毫秒内的多次更新被漏掉
         const changedRows = await loader.loadSince(this.maxUpdatedAt);
+        if (stale()) return;
         for (const entry of changedRows) this.put(entry);
         if (changedRows.length > 0) changed = true;
       }
-      if (changed) this.stateGeneration += 1;
+      if (changed) {
+        this.stateGeneration += 1;
+        generation = this.stateGeneration;
+      }
     }
 
     // 增量合并后也必须守住上限：并发新增/增量刷新不能把常驻行数带过 500,000 单 / 1,200,000 明细；

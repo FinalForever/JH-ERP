@@ -207,8 +207,12 @@ export function SalesOrderEditor({
    * 占位时把 `debtBalance` 留空（旧代码写 0，界面会对着一个其实有欠款的客户显示「累计欠款 ¥0.00」，
    * 打印也跟着印 0），然后用 `/api/customers/[id]` 回填真实 `debtBalance` / `creditLimit`。
    * 请求序号 + 卸载标记：连续取两单时后返回的旧响应不能把新客户的数字盖掉。
+   * v2.2.10：序号改成按客户维度记（`Map<customerId, seq>`）——旧代码是全局一个计数器，
+   * 先取 A 单（客户甲，请求在途）、再取 B 单（客户乙）会把甲的计数也一起顶上去，
+   * 甲那次回填回来时因「序号已不是最新」被静默丢弃，界面就永久停在「未知」。
+   * 现在只对同一 `customerId` 的并发回填做最新覆盖，不同客户互不影响。
    */
-  const customerDetailSeq = useRef(0);
+  const customerDetailSeq = useRef<Map<string, number>>(new Map());
   const customerDetailMounted = useRef(true);
   useEffect(() => {
     customerDetailMounted.current = true;
@@ -218,12 +222,13 @@ export function SalesOrderEditor({
   }, []);
   const backfillCustomerDetail = useCallback((customerId: string) => {
     if (!customerId) return;
-    const seq = (customerDetailSeq.current += 1);
+    const seq = (customerDetailSeq.current.get(customerId) ?? 0) + 1;
+    customerDetailSeq.current.set(customerId, seq);
     fetch(`/api/customers/${encodeURIComponent(customerId)}`)
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null)
       .then((data: unknown) => {
-        if (!customerDetailMounted.current || seq !== customerDetailSeq.current) return;
+        if (!customerDetailMounted.current || customerDetailSeq.current.get(customerId) !== seq) return;
         // 接口返回 `{ customer, unpaidOrders }`；无 `sensitive.customerDebt` 时这两个字段被整体剔除，
         // 此时保持 undefined（界面显示「未知」而不是假 0）。
         const detail = (data as { customer?: { debtBalance?: unknown; creditLimit?: unknown } | null } | null)?.customer;
@@ -415,6 +420,10 @@ export function SalesOrderEditor({
   const canQuickCreateCustomer = hasUserPermission(user, 'customers.create');
   /** v2.2.09：回填占位客户真实欠款需要 GET /api/customers/[id]（`customers.view`），没权限就不发请求。 */
   const canViewCustomers = hasUserPermission(user, 'customers.view');
+  // v2.2.10：「取挂单」拉 GET /api/sales?status=DRAFT、「查看历史单据」打开已有单据，两者都走后端
+  // `requirePermission('sales.view')`（销售类 GET 只在「新建」场景放宽到 sales.create）。
+  // 旧代码不判权限就显示，没有 sales.view 的员工点了只会拿到 403 提示。
+  const canViewSales = hasUserPermission(user, 'sales.view');
   const canPrintSalesOrder = hasUserPermission(user, 'sales.print');
   useEffect(() => {
     if (!editingOrder && allowedOrderTypes.length > 0 && !allowedOrderTypes.includes(orderType)) {
@@ -1789,15 +1798,17 @@ export function SalesOrderEditor({
         </h1>
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
-          <button
-            type="button"
-            onClick={loadDrafts}
-            className="text-slate-600 hover:text-brand-600 flex items-center gap-1"
-          >
-            <FileClock className="w-3.5 h-3.5" />
-            取挂单
-          </button>
-          {onOpenHistory && (
+          {canViewSales && (
+            <button
+              type="button"
+              onClick={loadDrafts}
+              className="text-slate-600 hover:text-brand-600 flex items-center gap-1"
+            >
+              <FileClock className="w-3.5 h-3.5" />
+              取挂单
+            </button>
+          )}
+          {onOpenHistory && canViewSales && (
             <button
               type="button"
               onClick={onOpenHistory}

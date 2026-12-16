@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { CurrentUser, SalesOrderRow, SystemSettings } from '@/lib/types';
 import { hasModuleAccess } from '@/lib/permissions';
-import { hasAnyUserPermission, hasUserPermission } from '@/lib/ui-permissions';
+import { hasUserPermission } from '@/lib/ui-permissions';
 import { canCloseWorkspaceTab, replaceSalesCreationTabWithDetail } from '@/lib/document-navigation';
 import { insertWorkspaceTab } from '@/lib/workspace-tabs';
 import { QuickPriceModal } from '@/components/QuickPriceModal';
@@ -234,7 +234,10 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     { key: 'settings', label: '设置', icon: Settings },
   ].filter((item) => hasModuleAccess(item.key === 'sales-return-list' || item.key === 'sales-quote-list' ? 'sales-list' : item.key, currentUser.role, currentUser.permissions));
 
-  const canQuickCreateSales = hasAnyUserPermission(currentUser, ['sales.create', 'sales.return.create', 'sales.quote.create']);
+  // v2.2.10：底部「开单」与左下「快捷开单」打开的都是销售开单页（sales-new），只认 sales.create。
+  // 旧代码用 hasAnyUserPermission(['sales.create','sales.return.create','sales.quote.create'])：
+  // 只有退货或报价权限的员工也看到「开单」，点进去 POST /api/sales 直接 403。
+  const canQuickCreateSales = hasUserPermission(currentUser, 'sales.create');
   // v2.1.93：资金悬浮菜单逐项按权限显隐（与服务端 requirePermission 同一口径），
   // 旧代码「+ 新增收款/付款」「客户对账/供应商对账」对所有能进资金页的人都显示，点下去才 403。
   const canCollectFinance = hasUserPermission(currentUser, 'finance.collect');

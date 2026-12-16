@@ -8,6 +8,7 @@ import { requirePermission } from '@/lib/permissions';
 import { AUDIT_CATEGORY_ACTIONS } from '@/lib/audit-categories';
 import { lookupIpLocation } from '@/lib/ip-location';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
+import { tenantAuditLogVisibilityFilters } from '@/lib/audit-log-visibility';
 
 /**
  * 操作日志查询接口：
@@ -53,6 +54,16 @@ export async function GET(req: NextRequest) {
     where.createdAt = {};
     if (startDate) where.createdAt.gte = new Date(`${startDate}T00:00:00+08:00`);
     if (endDate) where.createdAt.lte = new Date(`${endDate}T23:59:59.999+08:00`);
+  }
+  // v2.2.10：`public` 主账套里混着平台超管与跨租户操作的日志。只校验 `settings.auditLogs.view`
+  // 不够——拿到该权限的账套管理员能在这里翻到平台超管登录、建/删账套、邀请码与平台设置变更
+  // （含操作人、来源 IP、摘要）。这里显式把平台级动作排除掉；两条分支（关键词搜索 / 常规分页）
+  // 共用同一个 `where`，所以总数与列表口径保持一致。
+  if (auth.user.tenantSchema === 'public') {
+    where.AND = [
+      ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
+      ...tenantAuditLogVisibilityFilters(),
+    ];
   }
 
   // 读取当前账套全部人员用于操作人下拉筛选 & 补全操作人姓名

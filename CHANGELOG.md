@@ -3,6 +3,51 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.10（2026-12-17）
+- 服务端与 Windows 客户端升至 `2.2.10`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 由 `16.5.1` 升级到 `16.5.2`（补丁版，`package.json` 仍为精确版本，`eslint-config-next` 走 `^16.4.6` 范围无需改动）。
+- 本版收口 **10 项**全仓审查清单（高危 1 + 中危 5 + 低危 4）。10 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.10-audit-fixes.test.ts` 12 项、`mobile/tests/v2.2.10-mobile-native.test.mjs` 4 项），并做了反向破坏验证（10 项共 12 处破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿；脚本 `run-reverse-2210.py`）。
+
+### 一、高危（1 项）
+
+1. **`GET /api/audit-logs` 在 `public` 主账套下泄露平台超管与跨租户审计日志**（`src/app/api/audit-logs/route.ts`，新增 `src/lib/audit-log-visibility.ts`）：`public` 主账套里混着平台控制台自己的日志——超管登录/改密/重置 2FA、建账套/删账套、邀请码增删改、平台设置变更（含平台开关、通知、运行参数）、无操作人的平台登出，以及 IP 库这类平台级维护动作。这些行的 `tenantSchema` 也是 `public`，旧代码只校验 `settings.auditLogs.view`，于是「系统初始化 → 操作日志」里拿到该权限的账套管理员能翻到平台超管与其他账套的操作人、来源 IP 与摘要（关键词搜索分支同样会捞出来）。现在在 `where.AND` 里显式排除：`SUPERADMIN_` / `TENANT_` / `INVITE_` / `PLATFORM_` / `IP_DB_` 五个前缀（`NOT: { action: { startsWith } }`，PGlite/Prisma 通用写法），再加两条组合条件 `NOT { action: 'SETTINGS_UPDATE', entityType: 'PlatformSetting' }`（平台设置与账套设置的 `SystemSetting` 区分开）与 `NOT { action: 'LOGOUT', userId: null }`（平台侧登出无操作人）。过滤并进同一个 `where`，关键词搜索与常规分页两条分支、以及 `count` 的总数口径完全一致；过滤排在「读账套人员补全操作人」之前。
+
+### 二、中危（5 项）
+
+2. **`OrderIndexStore.refresh()` 缺少代次/失效校验**（`src/lib/order-search-cache.ts`）：旧代码在 `await loader.fingerprint()/loadAll()/loadByIds()/loadSince()` 返回后不做任何校验就写 `rows`/`count`/`maxUpdatedAt`、清 `invalidatedFlag`、`dirty.ack()` 销账、排后台校正。加载期间若账套被销毁（`release()`）、加载失败降级（`fail()`）、分区被 LRU 淘汰（`markInvalidated()`）或另一轮刷新已提交，这一轮醒来仍会把**旧解密快照**灌回 `rows` 并清掉失效标记——已销毁/已停止同步的分区重新「看起来完整」，在途请求据此返回过期或跨账套的数据；`dirty.ack` 还会把一个早该作废的登记快照销账，那次写入永久丢失。现在 `refresh()` 入口记下 `const startGeneration = this.stateGeneration;`，每个 `await` 返回后、任何状态写入与 `dirty.ack` / `scheduleBackgroundReload` 之前校验代次，变了整轮放弃（本轮自己推进代次时同步换基线，避免把自己刚提交的结果当过期）；`ensure()` 末尾收紧为 `return this.unavailableReason === null && !this.invalidatedFlag;`，被 LRU 淘汰的分区不再报「可用」，路由走重试而不是相信一份停止维护的快照。
+
+3. **工作台「快捷开单」与移动端底部「开单」入口缺少 `sales.create`**（`src/components/ErpWorkspace.tsx` L238-241，两处入口 L250、L578）：`canQuickCreateSales` 旧写法是 `hasAnyUserPermission(currentUser, ['sales.create', 'sales.return.create', 'sales.quote.create'])`，而这两个入口打开的都是**销售开单页**（`sales-new`）。只有退货或报价权限的员工也能看到「快捷开单/开单」，点进去填完保存时 `POST /api/sales` 才 403。现在改为 `hasUserPermission(currentUser, 'sales.create')`（与 `POST /api/sales` 的第一道校验、列表页 `canCreateCurrentType`、`SalesOrderEditor` 的 `canCreateAny` 同口径），并删掉不再使用的 `hasAnyUserPermission` 导入。
+
+4. **`SettingsView` 在隐藏标签页下仍续期高危提权会话**（`src/components/modules/SettingsView.tsx` L236-291、L344-388，两处守卫在 L243、L351）：设置页是「打开过的标签页一直挂着、非活动时 `hidden`」的常驻面板，而系统初始化授权（`POST /api/settings/system-init/access/activity`）与账号安全二次验证（`POST /api/auth/reauth/activity`）两段活动监听都绑在 `window` 上：切到别的页面后只要动鼠标/敲键盘，隐藏的设置页照样每秒最多续期一次，1 分钟空闲过期与二次验证提权形同虚设。现在根容器挂 `containerRef`，两处 `onActivity` 开头统一加 `if (disposed || !containerRef.current || containerRef.current.closest('[hidden]')) return;`，只有这一页真的可见才续期（与 `PurchasesView`/`SalesOrderEditor`/`PrintTemplateEditor` 的 `[hidden]` 口径一致）。
+
+5. **移动端 `WebEntry.byBarcode()` 与防抖搜索异步竞态**（`mobile/app/src/components/WebEntry.tsx` L320-362）：条码查询与「商品名搜索」共用 `seq` / `timer` / `pendingPick`，但旧 `byBarcode()` 入口不取新序号、也不清挂起的防抖：扫码后那个 220ms 防抖仍会发出去，回来时用旧关键词的候选覆盖刚展开的规格面板或条码结果；「搜索中」也可能一直挂着，回车时被当成「请求在途」而去 flush 一次多余搜索。现在入口统一清 `timer`、清 `pendingPick`、`setSearching(false)`、`const id = ++seq.current;` 并把当前行设为搜索行；`await resolveBarcode(...)` 返回后先 `if (id !== seq.current) return;` 再更新状态（catch 分支同样判序号，不给已作废的请求弹错误），多规格分支顺带 `setSuggestError(null)`。
+
+6. **移动端生物识别锁屏期间按 Android 返回键仍静默关闭遮罩下层弹层**（`mobile/app/src/lib/back-button.ts`、`mobile/app/src/components/BiometricGate.tsx`）：锁屏遮罩只调了 `event.preventDefault()`——它只阻止桥做页面后退 / 退出 App，同一个 `window` 上后注册的 `useBackClose` 栈监听器照样把遮罩下层的抽屉、全屏预览关掉（用户看不见，解锁后弹层已不知去向）。现在锁屏拦截补 `event.stopImmediatePropagation()`（遮罩挂载时注册，先于任何弹层栈监听器），栈监听器开头再加 `if (event.defaultPrevented) return;`，已处理的事件不再往下关弹层。
+
+### 三、低危（4 项）
+
+7. **`GET /api/superadmin/security` 未限定 `entityType`**（`src/app/api/superadmin/security/route.ts` L62-96）：`SETTINGS_UPDATE` 是平台与账套共用的动作名（账套改系统设置用的也是它、实体类型为 `SystemSetting`），旧代码把它塞在 `action.in` 里，平台安全页「最近操作」会带出各账套的设置变更。现在拆出 `action.in` 数组，改用 `OR: [ { action: { in: [...] } }, { action: 'SETTINGS_UPDATE', entityType: 'PlatformSetting' } ]`（平台设置写入落的实体类型就是 `PlatformSetting`）。
+
+8. **挂单占位客户欠款回填使用单一全局序号**（`src/components/modules/SalesOrderEditor.tsx` L206-247）：`customerDetailSeq` 原来是 `useRef(0)` 全局计数器。先取 A 单（客户甲，回填在途）、紧接着再取 B 单（客户乙）会把计数器顶上去，甲的响应回来时因「序号已不是最新」被静默丢弃——界面永久停在欠款「未知」，而客户其实欠着钱。现在改为 `useRef<Map<string, number>>(new Map())`，只对同一 `customerId` 的并发回填做最新覆盖，不同客户互不影响（卸载守卫保留）。
+
+9. **销售开单页「取挂单」与「查看历史单据」按钮缺少 `sales.view` 门控**（`src/components/modules/SalesOrderEditor.tsx` L426、L1801-1818）：两个按钮拉的都是 `GET /api/sales`（挂单列表）与已有单据详情，后端在非「新建」场景一律 `requirePermission('sales.view')`。旧代码无条件渲染，没有 `sales.view` 的员工（例如只有 `sales.create` 的纯开单账号）点了只拿到 403 提示。现在新增 `const canViewSales = hasUserPermission(user, 'sales.view');`，两个按钮都只在 `canViewSales` 为真时渲染。
+
+10. **移动端桥接层 `getServerUrl()` 失败或空读后永久负缓存**（`mobile/www/erp-mobile-bridge.js` L40-52）：旧代码把 `getServerUrl` 的 promise（含 `null` 结果与异常）缓存整个会话，用户在「我的 → 服务器设置」里填好地址并测试通过后，本页所有 `/api` 仍旧报「请先在 App 中设置并测试服务器地址」，只能强制关闭 App 才能恢复。现在只有拿到非空地址才缓存；空结果与异常分支把 `serverUrlPromise = null` 清空，下一次请求重新向原生侧读。
+
+### 四、依赖升级
+
+- **Next.js `16.5.1` → `16.5.2`**：`package.json` 仍是精确版本（`"next": "16.5.2"`），`package-lock.json` 同步（`npm install next@16.5.2 --save-exact`）；`eslint-config-next` 依赖范围 `^16.4.6` 已覆盖，`desktop/package.json` 不直接依赖 Next.js，无需改动。本版 `typecheck`、`lint`、全部单测、`mobile` 单测与 `tsc`、`npm run build:mobile-ui` 均在 `16.5.2` 上跑通。
+
+### 五、本机验证
+
+- `npm run typecheck`：0 错误（Prisma Client 7.10.1 生成正常）。
+- `npm run lint`：0 错误，2 条既有 warning（`SettingsView.tsx` 两处 `window.location.assign`，非本版引入）。
+- TS 单测：239 个测试文件分 10 批单进程跑通，累计 **1447 项 = 1417 通过 + 30 跳过 + 0 失败**。
+- Node `.mjs` 单测：179 项 = 178 通过 + 1 跳过 + 0 失败。
+- 移动端单测：255 项全通过；`mobile` 的 `tsc -p app/tsconfig.json` 0 错误；`npm run build:mobile-ui` 成功（标识 `UI 2.2.10 · App 2.1.53`）。
+- 反向破坏验证：10 项共 12 处破坏点全部「改回旧写法即转红、恢复即全绿」。
+- 按新行为收紧了 3 处旧断言：`tests/v2.2.09-audit-fixes.test.ts`（欠款回填序号改为按客户维度）、`mobile/tests/v2.2.09-mobile-native.test.mjs`（多规格分支多了一个 `setSuggestError(null)`）、`tests/v2.1.58-mobile-version-policy.test.mjs`（服务端版本号 `2.2.10`）。
+- 移动端修复要等下一次打 App 包才生效；真库集成、E2E 与生产构建仍未在本机执行（`RLIMIT_DATA` 2GB OOM）。
+
 ## v2.2.09（2026-12-17）
 - 服务端与 Windows 客户端升至 `2.2.09`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口 **9 项**全仓审查清单（高危 0 + 中危 5 + 低危 4）。9 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.09-audit-fixes.test.ts` 10 项、`mobile/tests/v2.2.09-mobile-native.test.mjs` 3 项），并做了反向破坏验证（9 项各拆破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿）。

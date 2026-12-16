@@ -321,14 +321,27 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     // v2.2.09：点扫码按钮会让输入框失焦，那个 180ms 关闭定时器随后会把 activeKey / 规格面板关掉，
     // 多规格商品查完后刚展开的「选择型号」立刻又被折回去。入口处统一取消。
     clearBlurTimer();
+    // v2.2.10：条码查询是独立的一次异步请求，不能和「商品名搜索」的防抖/在途请求混在一起。
+    // 旧代码不取新序号、也不清挂起的防抖：扫码后那个 220ms 防抖仍会发出去，它回来时
+    // 用旧的候选把刚选中的规格面板/候选盖掉（或以旧关键词的结果覆盖条码结果），
+    // 「搜索中」也可能一直挂着。这里先取消挂起的防抖、清掉回车待办、结束搜索态，
+    // 把当前行设为搜索行（与 search / flushSearch 同一口径，closeSearch 才会清掉本行候选），
+    // 再以新序号占用搜索通道；条码结果回来时序号变了就整轮放弃。
+    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+    pendingPick.current = null;
+    setSearching(false);
+    const id = ++seq.current;
+    activeKeyRef.current = key;
     try {
       const result = await resolveBarcode<LineProduct & { id: string; name: string }>(api, code, { source, customerId });
+      if (id !== seq.current) return;
       if (result.kind === 'variant') choose(key, result.product, result.variant as LineVariant, code, result.unit);
       else if (result.kind === 'product') choose(key, result.product, null, code, result.unit);
-      else if (result.kind === 'multi-spec-parent') { activeKeyRef.current = key; setActiveKey(key); setSuggestions([result.product]); setVariantOf(result.product.id); }
+      else if (result.kind === 'multi-spec-parent') { activeKeyRef.current = key; setActiveKey(key); setSuggestions([result.product]); setSuggestError(null); setVariantOf(result.product.id); }
       else if (result.kind === 'no-active-variant') toast('该多规格商品暂无可用规格');
       else toast(`未找到条码「${result.code}」，未创建商品`);
     } catch (err) {
+      if (id !== seq.current) return;
       toast(`条码「${code}」查询失败：${err instanceof Error ? err.message : '网络错误'}`);
     }
   }

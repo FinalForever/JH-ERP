@@ -41,8 +41,16 @@
     if (!serverUrlPromise) {
       serverUrlPromise = call(NATIVE, 'getServerUrl').then(function (result) {
         var value = result && result.url;
-        return value ? String(value).replace(/\/$/, '') : null;
-      }).catch(function () { return null; });
+        var url = value ? String(value).replace(/\/$/, '') : null;
+        // v2.2.10：只对「非空的有效服务器地址」做会话内缓存。旧代码把 null（尚未设置 / 原生侧读失败）
+        // 也永久缓存，用户在设置页填好并测试通过后，本页所有 /api 仍旧报「请先在 App 中设置服务器地址」，
+        // 只能强制关闭 App。现在空结果把 promise 清空，下一次请求会重新向原生侧读。
+        if (!url) serverUrlPromise = null;
+        return url;
+      }).catch(function () {
+        serverUrlPromise = null;
+        return null;
+      });
     }
     return serverUrlPromise;
   }

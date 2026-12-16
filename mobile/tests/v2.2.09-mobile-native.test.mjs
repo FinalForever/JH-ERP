@@ -81,7 +81,8 @@ test('v2.2.09 #7 search() 与 flushSearch() 入口先取消上一轮的失焦关
   const variantAt = byBarcode.indexOf('setVariantOf(');
   assert.ok(awaitAt > clearAt && variantAt > clearAt, '要在展开规格面板（setVariantOf）与任何 await 之前清');
   // 多规格展开分支仍在（守卫不能顺手把功能删掉）
-  assert.match(byBarcode, /else if \(result\.kind === 'multi-spec-parent'\) \{ activeKeyRef\.current = key; setActiveKey\(key\); setSuggestions\(\[result\.product\]\); setVariantOf\(result\.product\.id\); \}/, '多规格仍展开型号选择');
+  // v2.2.10 起该分支顺带 `setSuggestError(null)`（清掉上一轮名称搜索的错误态）
+  assert.match(byBarcode, /else if \(result\.kind === 'multi-spec-parent'\) \{ activeKeyRef\.current = key; setActiveKey\(key\); setSuggestions\(\[result\.product\]\); setSuggestError\(null\); setVariantOf\(result\.product\.id\); \}/, '多规格仍展开型号选择');
 });
 
 // ================================================================ 8. WebPartyCombo 失焦定时器托管
