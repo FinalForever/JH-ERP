@@ -6,7 +6,7 @@
 ## v2.1.93（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题）的收口，全部先按源码逐条核实、再改、再补回归单测。
 
-### 一、权限与脱敏（第 1–8 项）
+### 一、权限与脱敏
 
 1. **客户「校准欠款」入口前后端同口径**（`CustomersView.tsx`）：旧代码入口只判 `customers.recalcDebt`，而 `POST /api/customers/recalc-debt` 除该校准权限外还要求 `sensitive.customerDebt`（dry-run 会返回每家客户的改前/改后欠款）——只有校准权限的员工看得到按钮、点进去直接 403。现在前端按 `ADMIN || (customers.recalcDebt && sensitive.customerDebt)` 控制，与紧邻的「导出」按钮同一口径。
 2. **收付款单详情附件上传**（`FinanceOrderManager.tsx`）：上传入口原来只判「未作废」，只有 `finance.view` 的只读用户也能看到；`uploadFiles(files, 'detail')` 自身不拦，若通过拖拽/粘贴触发，文件会先落到上传目录、写回 `PATCH /api/finance/orders/[id]` 才 403，留下没人引用的孤儿文件。现在入口补 `canMutate`（`finance.collect`/`finance.pay`），`uploadFiles` 对 `target === 'detail' && !canMutate` 直接早退并提示，不再发起上传请求。
@@ -16,35 +16,38 @@
 6. **Web 销售单详情「本单待收」**（`SalesOrderDetailView.tsx`）：按 `hasUserPermission(currentUser, 'sensitive.unpaidAmount') && order.unpaidAmount != null` 判断，无权限或字段缺失显示 `***`，不再把 `undefined` 传给 `fmtMoney`。
 7. **客户对账单弹窗与打印区**（`CustomersView.tsx`）：期初欠款/期末欠款卡片、结算口径公式（含「客户当前累计欠款」提示）、表尾「欠款增减/期末结余」以及每行「欠款增减」全部按 `canSeeCustomerDebt` 门控；无权限时统一显示 `—` 并给出「欠款余额字段需『查看客户欠款』权限」的说明，不再出现 `期初 ¥0.00 … ＝ 期末 ¥0.00` 这种自相矛盾的假公式（新增 `stmtDebtText` 统一取值）。
 
-### 二、导出缓存（第 6 项/合计项）
+### 二、导出响应缓存
 
 8. **对账单导出错误分支禁缓存**（`src/app/api/finance/reconciliation/export/route.ts`）：成功的大文件响应本来就有 `Cache-Control: no-store`，但 `auth.error`、`finance.export` 权限失败、欠款权限失败与内层对账接口失败这 4 个分支是裸返回。现在统一 `withNoStore(...)`，与仓库 `src/lib/api-cache.ts` 的口径一致。
 
-### 三、输入上限（第 9–10 项）
+### 三、金额与数量上限
 
 9. **金额/数量装不进列的问题**：新增 `src/lib/order-amount-limits.ts`，按 prisma 列定义给出 `MAX_DECIMAL_12_2 = 9_999_999_999.99`（`qty`/`amount`/`unitPrice`/单据金额）与 `MAX_DECIMAL_12_4 = 99_999_999.9999`（`unitRate`），以及 `assertLineAmountWithinLimit` / `assertDocumentAmountWithinLimit` / `assertQtyWithinLimit` / `assertUnitRateWithinLimit`。
    - `src/lib/order-units.ts` 的 `calculateOrderLineTotals`（销售建单/改单共用）在算钱处断言数量、换算率、「数量 × 换算率」与行金额，`lineNo` 由调用方传入，提示里带真实行号。
    - `sales/route.ts`、`sales/[id]/route.ts`、`purchases/route.ts`、`purchases/[id]/route.ts` 的 `qty` 补 `.finite().max(9_999_999_999.99)`、`unitRate` 补 `.finite().max(99_999_999.9999)`；进货建单/改单的行金额与单据应付合计、销售建单/改单的商品金额/折后金额/应收金额在写库前断言。
    - `purchases/returns/route.ts` 的退货数量补上限、退货金额合计断言；`products/route.ts` 的 `multiUnits.rate` 与 `variants.subPrices.rate` 补有限值与上限，`products/[id]/route.ts` 改商品时也校验辅助单位换算率（原来只校验了价格，`rate` 可传 `"abc"`/0/Infinity 进多单位 JSON）。
    - 超限一律 400 + 中文原因（`safeErrorMessage` 原样透出），不再让 PostgreSQL 抛 `22003 numeric field overflow` 变成 500。
-10. **文本字段长度上限**：新增 `src/lib/order-text-limits.ts`（明细备注 500、主表备注 1000——与销售单原有 `.max(1000)` 对齐、收货地址 300、物流公司/运单号/规格/货号/条码 100、单位/收货人/收货电话 50），在销售与进货的建单/改单 schema 里逐字段补齐；改前先核对过现有单测与 E2E 夹具，没有被上限误伤的合法输入。
 
-### 四、前端健壮性（第 11 项）
+### 四、文本字段长度上限
+
+10. **单据文本字段长度上限**：新增 `src/lib/order-text-limits.ts`（明细备注 500、主表备注 1000——与销售单原有 `.max(1000)` 对齐、收货地址 300、物流公司/运单号/规格/货号/条码 100、单位/收货人/收货电话 50），在销售与进货的建单/改单 schema 里逐字段补齐；改前先核对过现有单测与 E2E 夹具，没有被上限误伤的合法输入。
+
+### 五、前端健壮性（员工与角色保存）
 
 11. **员工与角色保存**（`RolePermissionsManager.tsx`）：`handleSaveUser` 与 `handleSaveRole` 入口补 `if (saving) return;`（旧代码只有按钮 disabled，回车连按/慢网重复提交仍会发两个请求，创建用户会撞 username 唯一键），响应解析改为 `await res.json().catch(() => ({}))`（网关返回 HTML 错误页时不再直接抛出、连提示都没有），并补 `catch (err)` 弹 `appAlert`（对齐 `handleDeleteRole`）。
 
-### 五、打印模板（第 12 项）
+### 六、打印模板范围
 
 12. **新建/导入/编辑共用一个字段范围**：新增 `src/lib/print-template-limits.ts`（`name ≤ 80`、`widthMm 20–600`、`heightMm 20–1000`、`marginTop/Bottom/Left/Right 0–150`、`footerHeightMm 0–150`）与 `src/lib/print-template-schema.ts`（`printTemplateFieldsSchema`），`print-templates/route.ts`、`print-templates/import/route.ts` 用 `.extend()` 各自补 `isDefault`/`layoutJson`，`print-templates/[id]/route.ts` 的 `toSafeNum` 也改用同一组常量；同名后缀截断由 `slice(0, 60)` 改为 `slice(0, PRINT_TEMPLATE_NAME_MAX)`。旧代码导入侧更严（name≤60、width 30–500、height≤600、margin≤50、footer≤80），导致「本系统导出的模板导不回来」。
 
-### 六、测试与验证（本机实跑）
+### 七、测试与验证（本机实跑）
 
 - 新增回归单测：`tests/v2.1.93-permissions-masking-limits.test.ts`（14 项，覆盖第 1、2、6、7、8、9、10、11、12 项，含 `calculateOrderLineTotals` 与上限断言函数的实测行为、`printTemplateFieldsSchema` 对「导出极值」的接收与边界外拒绝）与 `mobile/tests/v2.1.93-permissions-masking.test.mjs`（3 项，覆盖第 3、4、5 项）。
 - **旧代码对照**：把源码 stash 回 v2.1.92 后重跑新单测，TS 侧 14 项中 12 项失败（仅"常量与 prisma 列定义一致"这类纯常量断言通过）、mobile 侧 3 项全失败，确认断言真的钉住了旧行为；恢复后全绿。
 - 被本次修复改变形态的旧断言（语义不变，逐条核对新源码）：`tests/v2.1.91-list-summary-variant-analytics-permissions.test.ts`（校准欠款双重权限）、`tests/v2.1.91-print-debt-batch-accounts-views.test.ts`（附件入口带 `canMutate`）、`tests/purchase-variant-inventory.test.ts`（进货行金额先落局部变量再断言）、`tests/v2.1.58-mobile-version-policy.test.mjs`（版本号 2.1.93）。
 - 数字：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有 `SettingsView.tsx` 警告）；TS 单测 **1192 项 = 1162 通过 + 30 跳过，0 失败**（分 5 批 `--test-concurrency=1` 跑，避开容器 `RLIMIT_DATA` 2GB）；Node `.mjs` 单测 **179 项 = 178 通过 + 1 跳过，0 失败**；`mobile` 下 `node --test tests/*.test.mjs` **110 项全通过**；`mobile` 的 `tsc -p app/tsconfig.json` 仍有 1 处**既有**未使用变量告警（`Analytics.tsx` 的 `clearAnalyticsDailyCache`，本版未触碰）。
 
-### 七、已知边界
+### 八、已知边界
 
 - 真库集成、E2E、Windows/iOS 实机与生产构建未在本机执行（与 v2.1.92 相同：容器 `RLIMIT_DATA` 2GB 让 `next build` OOM）。
 - 本版的金额上限是「列定义上限」而非业务建议值：单行金额接近 `¥9,999,999,999.99` 时仍会放行，只是不再出现 500。
