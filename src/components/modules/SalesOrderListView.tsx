@@ -104,6 +104,14 @@ export function SalesOrderListView({
   onEditOrder,
 }: SalesOrderListViewProps) {
   const canExportSales = hasUserPermission(currentUser, 'sales.export');
+  // v2.2.08：工具栏「新增」按当前单据类型分别校验创建权限（与 POST /api/sales 的校验同口径）
+  const canCreateCurrentType = hasUserPermission(currentUser, 'sales.create') && (
+    fixedOrderType === 'RETURN'
+      ? hasUserPermission(currentUser, 'sales.return.create')
+      : fixedOrderType === 'QUOTE'
+        ? hasUserPermission(currentUser, 'sales.quote.create')
+        : true
+  );
   const canEditSales = hasUserPermission(currentUser, 'sales.edit');
   const canVoidSales = hasUserPermission(currentUser, 'sales.void');
   // 批量开票走 PATCH /api/sales/[id] 的 invoiceStatus，后端校验的是 sales.invoice（与详情页一致）
@@ -944,9 +952,11 @@ export function SalesOrderListView({
         {/* 工具栏（严格对标图 26/27/28：新增、批量操作、导入、导出、导出记录） */}
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 relative">
-            <button type="button" onClick={() => onNewOrder(fixedOrderType)} className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium">
-              <Plus className="w-3.5 h-3.5" /> 新增{fixedOrderType === 'RETURN' ? '销售退货单' : fixedOrderType === 'QUOTE' ? '报价单' : '销售单'}
-            </button>
+            {canCreateCurrentType && (
+              <button type="button" onClick={() => onNewOrder(fixedOrderType)} className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white text-xs font-medium">
+                <Plus className="w-3.5 h-3.5" /> 新增{fixedOrderType === 'RETURN' ? '销售退货单' : fixedOrderType === 'QUOTE' ? '报价单' : '销售单'}
+              </button>
+            )}
 
             {hasBatchAction && <div className="relative">
               <button

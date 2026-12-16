@@ -27,6 +27,7 @@ export function useScanAdd(options: { source: ScanSource; mode: LineMode; custom
       if (result.kind === 'variant') { options.onAdd(make(result.product, result.variant as LineVariant, result.unit), code); toast(`已添加：${result.product.name}`); }
       else if (result.kind === 'product') { options.onAdd(make(result.product, null, result.unit), code); toast(`已添加：${result.product.name}`); }
       else if (result.kind === 'multi-spec-parent') setVariantOf({ product: result.product, code });
+      else if (result.kind === 'no-active-variant') toast('该多规格商品暂无可用规格');
       else toast(`未找到条码「${result.code}」，未创建商品`);
     } catch (err) {
       toast(`条码「${code}」查询失败：${err instanceof Error ? err.message : '网络错误'}`);

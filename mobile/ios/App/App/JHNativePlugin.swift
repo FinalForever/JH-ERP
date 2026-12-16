@@ -921,6 +921,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             // v2.2.05：覆盖 self.printWebView 之前先停掉上一张单据还在加载的页面——
             // 旧代码直接赋值，上一份离屏 WebView 的 loadHTMLString 继续跑，页面加载完会再触发一次导航回
             //（同一个 navGuard 已 settle，不重复打印，但会白白占内存与 CPU）。
+            // v2.2.08：停掉旧页面前先摘掉它的代理与 onSettled，防止 stopLoading 触发的回调干扰新一次打印
+            self.printNavigationGuard?.onSettled = nil
+            self.printWebView?.navigationDelegate = nil
             self.printWebView?.stopLoading()
             self.printWebView = webView
             self.printNavigationGuard = navGuard
@@ -931,7 +934,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             self.pendingPrintHtmlCall = call
             navGuard.onSettled = { [weak self, weak webView] in
-                guard let self, let webView else { return }
+                guard let self, let webView, self.printWebView === webView else { return }
                 // v2.2.07：打印面板接手后这次调用由 presentPrint 的 completion 负责结算，这里只摘掉排队标记。
                 if self.pendingPrintHtmlCall === call { self.pendingPrintHtmlCall = nil }
                 // v2.2.05：把这张 WebView 作为「本次打印拥有的实例」带进 presentPrint，
@@ -1027,11 +1030,21 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     call.resolve(completed ? ["ok": true] : ["ok": false, "error": "cancelled"])
                 }
             }
+            let presented: Bool
             if UIDevice.current.userInterfaceIdiom == .pad, let view = self?.bridge?.viewController?.view {
                 let rect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-                controller.present(from: rect, in: view, animated: true, completionHandler: completion)
+                presented = controller.present(from: rect, in: view, animated: true, completionHandler: completion)
             } else {
-                controller.present(animated: true, completionHandler: completion)
+                presented = controller.present(animated: true, completionHandler: completion)
+            }
+            // v2.2.08：present 返回 false 时 completion 不会回调，必须当场清理并结算调用，否则 JS 永远等
+            if !presented {
+                if let owned = ownedWebView, self?.printWebView === owned {
+                    self?.printWebView = nil
+                    self?.printNavigationGuard = nil
+                    if self?.pendingPrintHtmlCall === call { self?.pendingPrintHtmlCall = nil }
+                }
+                call.resolve(["ok": false, "error": "无法打开系统打印面板"])
             }
         }
     }

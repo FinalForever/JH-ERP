@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
 import { hashPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
@@ -18,7 +19,7 @@ export async function GET(req: NextRequest) {
   // v2.2.07：超级管理员的会话在 public，本路由两条分支都会读账套 users 表（员工姓名/账号/手机号），
   // 先拦掉，不要让它落到 public schema 或被中间层缓存。
   if (auth.user.isSuperAdmin) {
-    return NextResponse.json({ error: '平台超级管理员不能访问账套员工列表' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+    return noStoreJson({ error: '平台超级管理员不能访问账套员工列表' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
   }
   enterTenantSchema(auth.user.tenantSchema);
 
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'asc' },
     });
     // v2.1.91：员工名单（姓名/角色）也不能被中间层缓存，离职/改名后要立刻生效
-    return NextResponse.json({ items: users }, { headers: { 'Cache-Control': 'no-store' } });
+    return noStoreJson({ items: users }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
   const elevated = await requireElevatedAdmin();
@@ -54,7 +55,7 @@ export async function GET(req: NextRequest) {
     orderBy: { createdAt: 'asc' },
   });
   // v2.1.91：完整员工列表含电话/邮箱/2FA 状态，必须禁止缓存（与 GET 选项模式同口径）
-  return NextResponse.json({ items: users }, { headers: { 'Cache-Control': 'no-store' } });
+  return noStoreJson({ items: users }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 const createUserSchema = z.object({
@@ -77,16 +78,16 @@ class UserRouteError extends Error {
 /** 业务错误按状态码返回；唯一键/外键冲突不再是 500 */
 function userRouteErrorResponse(err: unknown): NextResponse {
   if (err instanceof UserRouteError) {
-    return NextResponse.json({ error: err.message }, { status: err.status });
+    return noStoreJson({ error: err.message }, { status: err.status });
   }
   if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-    return NextResponse.json({ error: '该登录用户名已存在' }, { status: 409 });
+    return noStoreJson({ error: '该登录用户名已存在' }, { status: 409 });
   }
   if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
-    return NextResponse.json({ error: '指定的角色不存在' }, { status: 400 });
+    return noStoreJson({ error: '指定的角色不存在' }, { status: 400 });
   }
   console.error('Users route error:', err);
-  return NextResponse.json({ error: safeErrorMessage(err, '操作失败') }, { status: 500 });
+  return noStoreJson({ error: safeErrorMessage(err, '操作失败') }, { status: 500 });
 }
 
 export async function POST(req: NextRequest) {
@@ -101,7 +102,7 @@ export async function POST(req: NextRequest) {
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = createUserSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
 
   const passwordHash = await hashPassword(parsed.data.password);
@@ -157,7 +158,7 @@ export async function POST(req: NextRequest) {
     void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
       detail: `新增子用户 ${created.username}`, operator: auth.user.name,
     });
-    return NextResponse.json({ user: created }, { status: 201 });
+    return noStoreJson({ user: created }, { status: 201 });
   } catch (err) {
     return userRouteErrorResponse(err);
   }
@@ -184,12 +185,12 @@ export async function PATCH(req: NextRequest) {
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
   if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'password')) {
-    return NextResponse.json({ error: '不支持 password 字段；管理员重设员工密码请使用 newPassword。' }, { status: 400 });
+    return noStoreJson({ error: '不支持 password 字段；管理员重设员工密码请使用 newPassword。' }, { status: 400 });
   }
   enterTenantSchema(auth.user.tenantSchema);
   const parsed = updateUserSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '参数错误' }, { status: 400 });
   }
 
   const { id, isActive, role, name, phone, email, roleLabel, customRoleId, newPassword } = parsed.data;
@@ -335,7 +336,7 @@ export async function PATCH(req: NextRequest) {
     void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
       detail: `修改用户 ${updated.username}${newPassword ? '并重置密码' : ''}`, operator: auth.user.name,
     });
-    return NextResponse.json({ user: updated });
+    return noStoreJson({ user: updated });
   } catch (err) {
     return userRouteErrorResponse(err);
   }
@@ -348,10 +349,10 @@ export async function DELETE(req: NextRequest) {
 
   const id = (req.nextUrl.searchParams.get('id') || '').trim();
   if (!id) {
-    return NextResponse.json({ error: '缺少用户 ID' }, { status: 400 });
+    return noStoreJson({ error: '缺少用户 ID' }, { status: 400 });
   }
   if (id === auth.user.userId) {
-    return NextResponse.json({ error: '不能删除当前正在登录的管理员账号' }, { status: 400 });
+    return noStoreJson({ error: '不能删除当前正在登录的管理员账号' }, { status: 400 });
   }
 
   /**
@@ -389,7 +390,7 @@ export async function DELETE(req: NextRequest) {
   } catch (err) {
     // 并发删除：目标行已不存在时 Prisma 抛 P2025 → 统一映射为 404
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
-      return NextResponse.json({ error: '用户不存在或已被其他操作删除，请刷新后重试' }, { status: 404 });
+      return noStoreJson({ error: '用户不存在或已被其他操作删除，请刷新后重试' }, { status: 404 });
     }
     return userRouteErrorResponse(err);
   }
@@ -397,5 +398,5 @@ export async function DELETE(req: NextRequest) {
   void dispatchTenantNotification(auth.user.tenantSchema, 'user_changed', {
     detail: `删除用户账号 ${deleted.username}`, operator: auth.user.name,
   });
-  return NextResponse.json({ ok: true });
+  return noStoreJson({ ok: true });
 }

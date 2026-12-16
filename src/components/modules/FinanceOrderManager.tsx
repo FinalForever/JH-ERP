@@ -128,6 +128,8 @@ export function FinanceOrderManager({
   const [mode, setMode] = useState<'list' | 'detail' | 'form'>(initialView === 'create' && canMutate ? 'form' : 'list');
   const [voidingId, setVoidingId] = useState<string | null>(null);
   /** v2.1.95：作废的同步防重入闩（锁必须在 appConfirm 之前拿）与列表请求序号（丢过期响应） */
+  // v2.2.08：PersistentTabPanes 下后台标签页用 hidden 保留挂载，全局快捷键必须只看当前可见实例
+  const containerRef = useRef<HTMLDivElement>(null);
   const voidingRef = useRef(false);
   /** v2.1.97：附件上传与详情行内备注的同步闩。两处旧代码只判 `uploading` / `savingDetailRemark` state，
    *  同一 tick 内双击/回车连发都能进去：附件会被上传两遍并各写一次 PATCH（第二遍基于同一个旧数组，
@@ -847,6 +849,7 @@ export function FinanceOrderManager({
   useEffect(() => {
     if (mode !== 'form') return;
     function onKeyDown(e: KeyboardEvent) {
+      if (!containerRef.current || containerRef.current.closest('[hidden]')) return;
       if (e.altKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         handleSave(false);
@@ -1490,6 +1493,7 @@ export function FinanceOrderManager({
   // ==================== 视图 3：新增 / 修改页（对标 47.png - 50.png） ====================
   return (
     <div
+      ref={containerRef}
       className="flex flex-col h-full bg-white"
       onPaste={(e) => {
         const files = e.clipboardData?.files;

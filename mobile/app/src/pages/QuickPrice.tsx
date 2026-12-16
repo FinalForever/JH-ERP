@@ -32,6 +32,9 @@ export function QuickPricePage() {
     const id = ++seq.current;
     setLoading(true);
     setError(null);
+    // v2.2.08：新请求发出前先清掉上一客户的结果，避免在途/失败期间残留上一客户的价格
+    setItems([]);
+    setHighlight(null);
     void api.get<{ items: PriceProduct[] }>('/api/products/quick-price', { q, limit: 20, customerId: canViewCustomers ? customer?.id : undefined }).then((data) => {
       if (id !== seq.current) return;
       const list = data.items || [];
@@ -45,7 +48,13 @@ export function QuickPricePage() {
         setHighlight(null);
         setItems(list);
       }
-    }).catch((err) => { if (id === seq.current) setError(err); }).finally(() => { if (id === seq.current) setLoading(false); });
+    }).catch((err) => {
+      if (id === seq.current) {
+        setItems([]);
+        setHighlight(null);
+        setError(err);
+      }
+    }).finally(() => { if (id === seq.current) setLoading(false); });
   }, [api, q, customer, canView, canViewCustomers]);
 
   const priceRows = (product: PriceProduct) => {

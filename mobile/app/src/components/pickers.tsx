@@ -157,6 +157,7 @@ export function ProductPicker({ source, customerId, onPick, onClose, title = '�
       if (result.kind === 'variant') done(result.product, result.variant as LineVariant, code, result.unit);
       else if (result.kind === 'product') done(result.product, null, code, result.unit);
       else if (result.kind === 'multi-spec-parent') setVariantOf({ product: result.product, code });
+      else if (result.kind === 'no-active-variant') toast('该多规格商品暂无可用规格');
       else toast(`未找到条码「${result.code}」，未创建商品`);
     } catch (err) {
       toast(`条码「${code}」查询失败：${err instanceof Error ? err.message : ''}`);

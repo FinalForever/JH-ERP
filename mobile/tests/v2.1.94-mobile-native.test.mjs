@@ -150,8 +150,9 @@ test('v2.1.94 #24 shareFile 的清理与写盘迁入 io 线程，zipShareTransfe
 
   const shareStart = java.indexOf('public void shareFile(PluginCall call) {');
   const shareBody = java.slice(shareStart, java.indexOf('public void beginShareZipTransfer', shareStart));
-  assert.match(shareBody, /io\.execute\(\(\) -> \{/, '写盘与清理都进单线程队列');
-  const ioAt = shareBody.indexOf('io.execute(');
+  // v2.2.08：io 提交统一走 runIo(call, ...)（插件销毁后 io.shutdown 的 RejectedExecutionException 兜底）
+  assert.match(shareBody, /runIo\(call, \(\) -> \{/, '写盘与清理都进单线程队列');
+  const ioAt = shareBody.indexOf('runIo(call, () -> {');
   const cleanupAt = shareBody.indexOf('cleanupOldShares();');
   const writeAt = shareBody.indexOf('new FileOutputStream(file)');
   assert.ok(cleanupAt > ioAt, 'cleanupOldShares 在 io 线程里调用（旧代码在调用线程）');

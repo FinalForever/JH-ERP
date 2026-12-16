@@ -3,6 +3,41 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.08（2026-12-17）
+- 服务端与 Windows 客户端升至 `2.2.08`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口 **16 项**全仓审查清单（高危 1 + 中危 11 + 低危 4）。16 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.08-audit-fixes.test.ts` 9 项、`mobile/tests/v2.2.08-mobile-native.test.mjs` 10 项），并做了反向破坏验证（16 项各拆 1 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。
+
+### 一、高危（1 项）
+
+1. **`PersistentTabPanes` 隐藏标签页被全局 `Alt+S` / `Alt+D` 并发提交**（`src/components/modules/SalesOrderEditor.tsx`、`src/components/modules/PurchasesView.tsx`、`src/components/modules/FinanceOrderManager.tsx`）：三个编辑器根容器挂 `containerRef`，`keydown` 回调入口加 `if (!containerRef.current || containerRef.current.closest('[hidden]')) return;`。根因：`PersistentTabPanes` 用 `hidden={!active}` 把后台标签页保留挂载，旧写法每个已打开的编辑器实例都在 `window` 上监听同一组快捷键——按一次 `Alt+S` 所有后台开单页一起保存（`Alt+D` 还会一起保存并打印）。
+
+### 二、中危（11 项）
+
+2. **Android `handleOnDestroy()` 关闭 `io` 后主线程队列 `io.execute(...)` 抛 `RejectedExecutionException`**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：新增 `runIo(PluginCall call, Runnable task)`，`io.isShutdown()` 或捕获 `RejectedExecutionException` 时调用 `resolveError(call, "当前界面不可用，请重试")`，替换全部 8 处 `io.execute(...)`。根因：v2.2.07 在插件销毁时 `io.shutdown()`，此后任何原生方法再提交任务都会在主线程抛出未捕获的 `RejectedExecutionException` 直接崩掉应用。
+3. **Android `printHtml` 的 `onPageFinished` 未校验 `printWebView == view`**（同上）：改为 `if (started || printWebView != view) return;`。根因：旧离屏 WebView 迟到的加载完成回调可能把已废弃的页面交给 `startPrint`，抢先弹出一个错单据的打印面板。
+4. **iOS `printHtmlInternal` 调用 `stopLoading()` 前未解绑旧代理与 `onSettled`，且 `onSettled` 缺实例校验**（`mobile/ios/App/App/JHNativePlugin.swift`）：在 `stopLoading()` 前先置空 `self.printNavigationGuard?.onSettled = nil` 与 `self.printWebView?.navigationDelegate = nil`，并在 `onSettled` 的 `guard` 中补齐 `self.printWebView === webView`。根因：停掉旧页面时旧导航守卫仍可能回调旧 `onSettled`，在覆盖引用之后弹出旧的打印任务。
+5. **iOS `presentPrint` 忽略 `UIPrintInteractionController.present(...)` 返回值**（同上）：接收 `presented`（分别覆盖 iPad 的 `present(from:in:animated:completionHandler:)` 与普通 `present(animated:completionHandler:)`），当 `!presented` 时按 `self?.printWebView === owned` 清理 `printWebView`、`printNavigationGuard` 与 `pendingPrintHtmlCall`，并立即 `call.resolve(["ok": false, "error": "无法打开系统打印面板"])`。根因：`present` 返回 `false` 时 completion 不会回调，JS 侧 `await` 永远挂着、离屏 WebView 也留在引用上。
+6. **移动端 `WebEntry` 跨行切焦点时 `closeSearch` 陈旧闭包误杀新行搜索与规格面板**（`mobile/app/src/components/WebEntry.tsx`）：用 `activeKeyRef` 同步追踪当前聚焦行 `key`（`search` / `flushSearch` / 扫码展开规格面板都同步写入），`blurTimer` 统一托管并卸载清理 `onBlur` 定时器；`closeSearch(key)` 中仅当 `activeKeyRef.current === key` 时取消当前搜索、关闭 `activeKey` 并折叠 `variantOf`，仅当 `pendingPick.current?.key === key` 时清空 `pendingPick.current`。根因：A 行失焦的 180ms 定时器回调捕获了旧渲染的 `activeKey`，A 行失焦后已聚焦 B 行时，A 的定时器仍会清掉 B 行的防抖/撤销在途请求并把 B 行的规格面板折回去。
+7. **移动端多规格商品全规格停用时扫码路径绕过拦截**（`mobile/app/src/lib/scan.ts`、`LineItems.tsx`、`pickers.tsx`、`WebEntry.tsx`）：`BarcodeResolution` 新增 `{ kind: 'no-active-variant'; code: string; product: P }`，`matchBarcode`（`findExactBarcodeMatch` 对全停用多规格会回退成 `product`）与 `matchUnitBarcode` 遇到多规格无启用子规格时返回该分支；三处调用方提示「该多规格商品暂无可用规格」并阻止落行。根因：旧扫码路径跳过停用规格后把父条码当普通单规格商品落进单据，库存/价格对不上任何规格。
+8. **移动端盘点页弹窗扫辅单位条码未按换算率折算主单位数量**（`mobile/app/src/pages/Inventory.tsx`）：`onPick` 改为 `(product, variant, code, unit) => addFromLine(scan.make(product, variant, unit), Boolean(code))`。根因：弹窗内扫码命中辅单位条码时旧代码既不传 `unit` 也不标 `fromScan`，1 箱只记成 +1 主单位。
+9. **移动端 `QuickPrice` 切客户或搜索词后请求在途/失败时残留上一客户价格**（`mobile/app/src/pages/QuickPrice.tsx`）：发起新请求前以及 `.catch`（`id === seq.current`）时同步执行 `setItems([]); setHighlight(null);`。根因：旧结果要等新请求成功回来才替换，在途与失败期间仍显示上一客户的上次成交价/专属价。
+10. **Web 端 `SalesOrderEditor` 常驻挂载 `PrintOrderModal`，切单未重置 `tip` 与 `copies`**（`src/components/PrintOrderModal.tsx`、`src/components/modules/SalesOrderEditor.tsx`）：`PrintOrderModal` 的加载模板 `useEffect` 开头重置 `setTip(''); setCopies(1);`，`SalesOrderEditor` 改为 `{printOrder && <PrintOrderModal key={printOrder.id} ... />}`。根因：弹窗常驻挂载，上一单留下的提示文案与份数带到下一单。
+11. **Web 端 `SalesOrderListView` 工具栏「新增」按钮缺少创建权限门控**（`src/components/modules/SalesOrderListView.tsx`）：按当前 `fixedOrderType` 计算 `canCreateCurrentType`（`sales.create` 且退货/报价分别满足 `sales.return.create` / `sales.quote.create`），并门控「新增」按钮。根因：无对应权限的员工能看到并点击按钮，进去后才被后端 403 拦下。
+12. **后端 `requireAdmin()` 未拦截平台超级管理员**（`src/lib/auth.ts`）：在 `requireAdmin()` 中增加 `if (auth.user.isSuperAdmin) return { user: null, error: noStoreJson({ error: '平台超级管理员不能执行业务账套管理员操作' }, { status: 403 }) };`，一次性收口 `requireAdmin` / `requireElevatedAdmin` / `requireSystemInitAccess` 等路由。根因：平台超级管理员的会话落在 `public`，旧写法只看 `role === ADMIN`，可能让它以管理员身份进入账套业务操作。
+
+### 三、低危（4 项）
+
+13. **`src/lib/order-search-cache.ts` 定期全量校正触发时机错误**：将定期全量校正触发逻辑移到 `this.options.dirty?.ack(dirty);` 之后。根因：旧代码在快照登记前就排后台全量重载，重载推进 `stateGeneration` 后会把这次刚提交的快照当成过期而销账失败。
+14. **缺失 `Cache-Control: no-store` 的公共辅助与 5 个路由**：`src/lib/auth.ts` 6 处与 `src/lib/request-json.ts` 的 `invalidJsonBodyResponse` 统一改用 `noStoreJson(...)`；`src/app/api/users/route.ts`（全部分支含错误映射与 POST/PATCH/DELETE）、`src/app/api/notifications/tenant/test/route.ts`、`src/app/api/superadmin/notifications/test/route.ts`、`src/app/api/superadmin/runtime-settings/route.ts`、`src/app/api/tenants/register/route.ts` 中剩余的 `NextResponse.json(...)` 全部替换为 `noStoreJson(...)`。
+15. **`src/components/modules/PurchasesView.tsx` 供应商入口无权限门控**：用 `{canViewSuppliers && (...)}` 门控「供应商管理」子标签和「管理供应商」按钮，并在 `switchSubTab` 中拦截 `next === 'suppliers' && !canViewSuppliers`。
+16. **`src/components/modules/SalesOrderEditor.tsx` 载入挂单时挂单客户可能不在首屏客户列表**：在 `onClick` 里 `changeCustomerId(dr.customerId)` 之前参照首屏补录逻辑，按 id 去重把挂单客户补录进 `customers`。
+
+### 四、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有 `window.location.assign` 警告）；**237 个 TS 测试文件逐个单进程跑通（累计 1425 项 = 1395 通过 + 30 跳过、0 失败）**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 248 项全通过、`mobile` `tsc` 0 错误；反向破坏验证 16/16 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 按新行为收紧旧断言：`mobile/tests/v2.1.93-high-risk-mobile.test.mjs`、`v2.1.94-mobile-native.test.mjs`、`v2.1.96-mobile-native-locks.test.mjs`（Android `io.execute` 改为 `runIo(call, ...)`）；`mobile/tests/v2.2.06-mobile-native.test.mjs`（`onBlur` 改走 `blurTimer` 的切片终点）、`mobile/tests/v2.2.07-mobile-native.test.mjs`（`closeSearch` 改用 `activeKeyRef.current === key`）；`tests/v2.1.91-print-line-tax-finance-perms-views.test.ts`（员工列表返回走 `noStoreJson`）、`tests/v2.1.91-reconciliation-sort-received-stocktake-barcode.test.ts`（盘点弹窗 `onPick` 传 `Boolean(code)`）。
+- 取舍：Android 与 iOS 原生修复本机无 Xcode/Android SDK，只有源码级审查与静态断言，要等下一次打 App 包才生效；移动端 Web/JS 修复随下次 App 包生效，服务端与 Web 端修复随 2.2.08 部署生效。无表结构、环境变量与移动端构建号变化。
+
 ## v2.2.07（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.07`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口 **15 项**全仓审查清单（高危 0 + 中危 8 + 低危 7）。15 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.07-audit-fixes.test.ts` 9 项、`mobile/tests/v2.2.07-mobile-native.test.mjs` 10 项），并做了反向破坏验证（15 项各拆 1 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。

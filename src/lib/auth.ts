@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'crypto';
 import { cookies, headers } from 'next/headers';
 import { INTERNAL_CLIENT_IP_HEADER, INTERNAL_HTTPS_HEADER, resolveCookieSecure } from './access-guard';
 import { NextRequest, NextResponse } from 'next/server';
+import { noStoreJson } from './api-cache';
 import { UserRole } from '@/generated/prisma/enums';
 import { createGuardrails, generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
@@ -480,7 +481,7 @@ export async function requireAuth(): Promise<
   if (!user) {
     return {
       user: null,
-      error: NextResponse.json({ error: '未登录或会话已过期，请重新登录' }, { status: 401 }),
+      error: noStoreJson({ error: '未登录或会话已过期，请重新登录' }, { status: 401 }),
     };
   }
   return { user, error: null };
@@ -491,10 +492,11 @@ export async function requireAdmin(): Promise<
 > {
   const auth = await requireAuth();
   if (auth.error) return auth;
+  if (auth.user.isSuperAdmin) return { user: null, error: noStoreJson({ error: '平台超级管理员不能执行业务账套管理员操作' }, { status: 403 }) };
   if (auth.user.role !== UserRole.ADMIN) {
     return {
       user: null,
-      error: NextResponse.json({ error: '权限不足：仅管理员（老板）可执行此操作' }, { status: 403 }),
+      error: noStoreJson({ error: '权限不足：仅管理员（老板）可执行此操作' }, { status: 403 }),
     };
   }
   return auth;
@@ -585,7 +587,7 @@ export async function requireSuperAdmin(): Promise<
   if (!auth.user.isSuperAdmin) {
     return {
       user: null,
-      error: NextResponse.json({ error: '仅独立平台超级管理员可执行此操作' }, { status: 403 }),
+      error: noStoreJson({ error: '仅独立平台超级管理员可执行此操作' }, { status: 403 }),
     };
   }
   return auth;
@@ -600,7 +602,7 @@ export async function requireElevatedAdmin(): Promise<
   if (!ok) {
     return {
       user: null,
-      error: NextResponse.json(
+      error: noStoreJson(
         { error: '请先验证管理员密码（及 2FA 动态口令）后再查看或操作', requireReauth: true },
         { status: 403 }
       ),
@@ -617,13 +619,13 @@ export async function requireSystemInitAccess(): Promise<
   if (auth.user.isSuperAdmin) {
     return {
       user: null,
-      error: NextResponse.json({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 }),
+      error: noStoreJson({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 }),
     };
   }
   if (!(await verifySystemInitAccess(auth.user))) {
     return {
       user: null,
-      error: NextResponse.json(
+      error: noStoreJson(
         { error: '系统初始化授权已失效，请重新验证管理员身份', requireReauth: true },
         { status: 403 },
       ),

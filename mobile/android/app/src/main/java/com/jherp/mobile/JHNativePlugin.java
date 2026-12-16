@@ -60,6 +60,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLException;
@@ -184,7 +185,7 @@ public class JHNativePlugin extends Plugin {
             resolveError(call, policy);
             return;
         }
-        requireLocalPage(call, () -> io.execute(() -> {
+        requireLocalPage(call, () -> runIo(call, () -> {
             HttpURLConnection connection = null;
             try {
                 connection = openHealthConnection(base, false);
@@ -785,7 +786,7 @@ public class JHNativePlugin extends Plugin {
     @PluginMethod
     public void shareFile(PluginCall call) {
         // v2.1.93：分享任意文件到系统分享面板只供 App 内置界面使用（服务器页面不得借此把内容递给任意 App）
-        requireBundledPage(call, () -> io.execute(() -> {
+        requireBundledPage(call, () -> runIo(call, () -> {
             // v2.1.96：base64 解码（上限 64 MiB）是 CPU 活，旧代码在调用线程上做——分享一张大图
             // 就足以把整个界面卡住。现在与写盘同一条 io 单线程队列，解码完再回主线程调起分享。
             // v2.1.94：写盘与 cleanupOldShares() 也必须在 io 队列里（cleanupOldShares 会淘汰空闲 ZIP 会话
@@ -827,7 +828,7 @@ public class JHNativePlugin extends Plugin {
         long expectedBytes = expectedValue.longValue();
         String filename = safeFilename(call.getString("filename", "单据.zip"), "zip");
         String title = call.getString("title", filename);
-        io.execute(() -> {
+        runIo(call, () -> {
             cleanupOldShares();
             if (zipShareTransfers.size() >= MAX_CONCURRENT_ZIP_TRANSFERS) {
                 resolveError(call, "同时进行的分享会话过多（最多 " + MAX_CONCURRENT_ZIP_TRANSFERS + " 个），请完成或取消后重试");
@@ -883,7 +884,7 @@ public class JHNativePlugin extends Plugin {
             return;
         }
         int sequence = sequenceValue;
-        io.execute(() -> {
+        runIo(call, () -> {
             ZipShareTransfer session = zipShareTransfers.get(transferId);
             if (session == null) {
                 resolveError(call, "ZIP 传输会话无效或已过期");
@@ -936,7 +937,7 @@ public class JHNativePlugin extends Plugin {
         }
         long totalBytes = totalBytesValue.longValue();
         int chunkCount = chunkCountValue;
-        io.execute(() -> {
+        runIo(call, () -> {
             ZipShareTransfer session = zipShareTransfers.get(transferId);
             if (session == null) {
                 resolveError(call, "ZIP 传输会话无效或已过期");
@@ -975,14 +976,14 @@ public class JHNativePlugin extends Plugin {
 
     private void cancelShareZipTransferInternal(PluginCall call) {
         String transferId = call.getString("transferId", "");
-        io.execute(() -> {
+        runIo(call, () -> {
             removeZipShareTransfer(transferId);
             resolveOk(call);
         });
     }
 
     private void rejectZipShareTransfer(PluginCall call, String transferId, String message) {
-        io.execute(() -> {
+        runIo(call, () -> {
             removeZipShareTransfer(transferId);
             resolveError(call, message);
         });
@@ -1062,7 +1063,7 @@ public class JHNativePlugin extends Plugin {
     private void printPdfInternal(PluginCall call) {
         // v2.1.96：base64 解码与 `%PDF-` 头校验都放到 io 线程（旧代码在调用线程上解码最大 64 MiB、逐字节判头），
         // 完成后再回主线程调起打印面板（PrintManager 必须在主线程）。
-        io.execute(() -> {
+        runIo(call, () -> {
             byte[] data = decodeFile(call);
             if (data == null) return;
             if (data.length < 5 || !new String(data, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
@@ -1143,7 +1144,8 @@ public class JHNativePlugin extends Plugin {
 
                 @Override
                 public void onPageFinished(WebView view, String url) {
-                    if (started) return;
+                    // v2.2.08：只认当前离屏打印 WebView 的加载完成，旧实例迟到的回调不能抢先拉起打印
+                    if (started || printWebView != view) return;
                     started = true;
                     // v2.2.07：打印面板马上交给 startPrint 接手（它自己负责回调），
                     // 从此这次调用不再算「在排队等 WebView」，不能再被 releaseAnyPrintWebView 当成孤儿结算。
@@ -1515,6 +1517,22 @@ public class JHNativePlugin extends Plugin {
         result.put("ok", false);
         result.put("error", message);
         call.resolve(result);
+    }
+
+    /**
+     * v2.2.08：插件销毁（handleOnDestroy）里 io.shutdown() 之后，主线程再 io.execute 会抛
+     * RejectedExecutionException 直接崩掉应用。统一在这里判断/兜底，并把失败回给 JS 调用方。
+     */
+    private void runIo(PluginCall call, Runnable task) {
+        if (io.isShutdown()) {
+            resolveError(call, "当前界面不可用，请重试");
+            return;
+        }
+        try {
+            io.execute(task);
+        } catch (RejectedExecutionException e) {
+            resolveError(call, "当前界面不可用，请重试");
+        }
     }
 
     private static String nz(String value) {

@@ -105,12 +105,13 @@ test('v2.1.93 #12 Android：8 个敏感原生方法都校验来源页面（requi
   const methods = ['openServerSettings', 'shareFile', 'beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml'];
   for (const name of methods) {
     const body = javaMethod(java, name);
-    assert.match(body, /requireBundledPage\(call, \(\) -> [\w]+(Internal)?\(call\)\)|requireBundledPage\(call, \(\) -> \{|requireBundledPage\(call, \(\) -> io\.execute\(/, `${name} 必须校验来源`);
+    assert.match(body, /requireBundledPage\(call, \(\) -> [\w]+(Internal)?\(call\)\)|requireBundledPage\(call, \(\) -> \{|requireBundledPage\(call, \(\) -> (?:io\.execute|runIo)\(/, `${name} 必须校验来源`);
   }
   // openServerSettings / shareFile 直接在守卫里完成，其余方法公开入口只做校验、委托给 Internal 实现
   // v2.1.96：shareFile 把 base64 解码也搬进了守卫闭包里的 io 队列
   assert.match(javaMethod(java, 'openServerSettings'), /requireBundledPage\(call, \(\) -> \{/, 'openServerSettings 在守卫闭包内执行');
-  assert.match(javaMethod(java, 'shareFile'), /requireBundledPage\(call, \(\) -> io\.execute\(\(\) -> \{/, 'shareFile 在守卫闭包内的 io 队列里执行');
+  // v2.2.08：io 提交统一走 runIo(call, ...)（插件销毁后 io.shutdown 的 RejectedExecutionException 兜底）
+  assert.match(javaMethod(java, 'shareFile'), /requireBundledPage\(call, \(\) -> runIo\(call, \(\) -> \{/, 'shareFile 在守卫闭包内的 io 队列里执行');
   for (const name of ['beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml']) {
     const body = javaMethod(java, name);
     assert.match(body, new RegExp(`requireBundledPage\\(call, \\(\\) -> ${name}Internal\\(call\\)\\);`), `${name} 委托给 ${name}Internal`);

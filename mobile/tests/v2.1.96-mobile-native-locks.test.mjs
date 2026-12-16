@@ -242,11 +242,12 @@ test('v2.1.96 #16 位图内联图保留、SVG 内联图被清掉', () => {
 test('v2.1.96 #17 shareFile 的 base64 解码与写盘都在 io 队列', () => {
   const java = codeOnly(read(javaPath));
   const share = sliceBetween(java, 'public void shareFile(PluginCall call)', 'public void beginShareZipTransfer(PluginCall call)');
-  assert.match(share, /requireBundledPage\(call, \(\) -> io\.execute\(\(\) -> \{/, 'shareFile 要整体进 io 队列');
-  const ioAt = share.indexOf('io.execute(() -> {');
+  // v2.2.08：io 提交统一走 runIo(call, ...)（插件销毁后 io.shutdown 的 RejectedExecutionException 兜底）
+  assert.match(share, /requireBundledPage\(call, \(\) -> runIo\(call, \(\) -> \{/, 'shareFile 要整体进 io 队列');
+  const ioAt = share.indexOf('runIo(call, () -> {');
   const decodeAt = share.indexOf('byte[] data = decodeFile(call);');
   assert.ok(ioAt > 0 && decodeAt > ioAt, 'decodeFile 必须在 io 队列里');
-  assert.equal((share.match(/io\.execute\(/g) || []).length, 1, '不应再嵌套第二层 io.execute');
+  assert.equal((share.match(/runIo\(call, /g) || []).length, 1, '不应再嵌套第二层 io 提交');
   assert.match(share, /cleanupOldShares\(\);/, '清理旧分享目录仍在（同一个 io 线程）');
   assert.match(share, /presentSharedFile\(call, file, directory, mimeType, title\);/, '解码+写盘完成后才调起分享');
 });
@@ -254,7 +255,7 @@ test('v2.1.96 #17 shareFile 的 base64 解码与写盘都在 io 队列', () => {
 test('v2.1.96 #17 printPdf 的解码与 %PDF- 头校验也在 io 队列，打印面板回主线程', () => {
   const java = codeOnly(read(javaPath));
   const body = sliceBetween(java, 'private void printPdfInternal(PluginCall call)', 'public void printHtml(PluginCall call)');
-  const ioAt = body.indexOf('io.execute(() -> {');
+  const ioAt = body.indexOf('runIo(call, () -> {');
   const decodeAt = body.indexOf('byte[] data = decodeFile(call);');
   const headerAt = body.indexOf('equals("%PDF-")');
   const mainAt = body.indexOf('main.post(() -> startPrint(');

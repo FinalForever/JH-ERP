@@ -122,7 +122,8 @@ test('v2.2.06 #3 search 在防抖之前同步清空候选并置 searching', () =
 
 test('v2.2.06 #3 Enter 分支：空输入与搜索中都不选旧候选，改为立即搜索后确认', () => {
   const code = codeOnly(read(webEntry));
-  const enter = sliceBetween(code, "if (e.key !== 'Enter') return;", 'onBlur={() => window.setTimeout(() => closeSearch(key), 180)}');
+  // v2.2.08：onBlur 改走 blurTimer 托管（不再是一条内联 setTimeout），切片终点改用 onBlur 入口
+  const enter = sliceBetween(code, "if (e.key !== 'Enter') return;", 'onBlur={() =>');
 
   assert.match(enter, /if \(!text\) return;/, '空输入不猜着选第一项');
   const searchingBranch = sliceBetween(enter, 'if (searching) {', 'if (first) pickFirst(key, first);');

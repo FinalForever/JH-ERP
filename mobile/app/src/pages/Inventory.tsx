@@ -149,7 +149,7 @@ export function StocktakeEditorPage() {
       })}
       {lines.length === 0 ? <div className="empty">扫码或选择商品开始盘点</div> : null}
       <div className="form"><div className="field"><span className="label">备注</span><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></div></div>
-      {picking && canViewProducts ? <ProductPicker source="products" title="选择盘点商品" onClose={() => setPicking(false)} onPick={(product, variant, code, unit) => addFromLine(scan.make(product, variant, unit))} /> : null}
+      {picking && canViewProducts ? <ProductPicker source="products" title="选择盘点商品" onClose={() => setPicking(false)} onPick={(product, variant, code, unit) => addFromLine(scan.make(product, variant, unit), Boolean(code))} /> : null}
       {scan.variantSheet}
       {confirm ? <ConfirmSheet title="提交盘点" confirmText="确认提交" onClose={() => setConfirm(false)} onConfirm={submit}
         message={`共 ${lines.length} 个商品，其中 ${diffCount} 个有差异。提交后将按实盘数量直接调整库存，确定提交吗？`} /> : null}

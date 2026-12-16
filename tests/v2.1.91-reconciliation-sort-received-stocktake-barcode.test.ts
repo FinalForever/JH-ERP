@@ -103,7 +103,8 @@ test('v2.1.91 盘点页：只有扫码命中才按换算率累加，手动选品
   const code = codeOnly(read('mobile/app/src/pages/Inventory.tsx'));
   assert.match(code, /const delta = fromScan \? stocktakeScanDelta\(line\.unitRate\) : 1;/, '扫码与手动分开取增量');
   assert.match(code, /const scan = useScanAdd\(\{ source: 'products', mode: 'purchase', onAdd: \(line\) => addFromLine\(line, true\) \}\);/, '扫码入口按扫码处理');
-  assert.match(code, /onPick=\{\(product, variant, code, unit\) => addFromLine\(scan\.make\(product, variant, unit\)\)\}/, '选择商品入口不加换算');
+  // v2.2.08：弹窗里扫码命中辅单位条码（code 非空）时同样按 unit 换算率折算主单位；手动选择（code 为 null）仍 +1
+  assert.match(code, /onPick=\{\(product, variant, code, unit\) => addFromLine\(scan\.make\(product, variant, unit\), Boolean\(code\)\)\}/, '选择商品入口：手动 +1，弹窗内扫码按换算率');
   assert.match(code, /actualQty: delta,/, '新行首笔实盘即为本次增量');
   assert.match(code, /实盘 \+\$\{qty\(delta\)\} \$\{next\[index\]\.unit\}/, '提示带主单位与增量');
 });

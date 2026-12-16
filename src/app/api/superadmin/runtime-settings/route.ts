@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
@@ -17,7 +18,7 @@ export async function GET() {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
   const row = await publicPrisma.platformSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 }, select: PLATFORM_RUNTIME_SETTINGS_SELECT });
-  return NextResponse.json({ settings: resolvePlatformRuntimeSettings(row) }, { headers: { 'Cache-Control': 'no-store' } });
+  return noStoreJson({ settings: resolvePlatformRuntimeSettings(row) }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 export async function PATCH(req: NextRequest) {
@@ -26,7 +27,7 @@ export async function PATCH(req: NextRequest) {
   const parsedBody = await readJsonBody(req);
   if (!parsedBody.ok) return parsedBody.response;
   const parsed = parsePlatformRuntimeSettingsPatch(parsedBody.body);
-  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+  if (!parsed.ok) return noStoreJson({ error: parsed.error }, { status: 400 });
 
   // 拒绝会把正在保存的管理员自己锁在外面的明文 HTTP 白名单（锁死后只能进数据库终端改 SQL 恢复）。
   // v2.1.91：守卫是否生效必须与 `src/proxy.ts` 的运行时判定一致——`httpAllowedCidrs === ''` 时 proxy 会
@@ -37,7 +38,7 @@ export async function PATCH(req: NextRequest) {
   const guardActive = parsed.data.httpAllowedCidrs === ''
     || (process.env.HTTP_ACCESS_GUARD || '').trim().toLowerCase() !== 'off';
   if (!viaHttps && guardActive && requesterIp && !ipInCidrs(requesterIp, parseCidrList(parsed.data.httpAllowedCidrs))) {
-    return NextResponse.json({ error: `新的 HTTP 来源白名单不包含您当前的访问地址 ${requesterIp}，保存后您会立即被拒绝访问。请把该地址所在网段加入白名单后再保存。` }, { status: 400 });
+    return noStoreJson({ error: `新的 HTTP 来源白名单不包含您当前的访问地址 ${requesterIp}，保存后您会立即被拒绝访问。请把该地址所在网段加入白名单后再保存。` }, { status: 400 });
   }
   const previous = await publicPrisma.platformSetting.findUnique({ where: { id: 1 }, select: PLATFORM_RUNTIME_SETTINGS_SELECT });
   const { backup, pdf, uploadCleanup } = parsed.data;
@@ -82,5 +83,5 @@ export async function PATCH(req: NextRequest) {
     ipAddress: getClientIp(req),
     summary: `超级管理员更新平台运行设置${changes.length ? '：' + changes.join('；') : '（无变化）'}；审计未记录密钥明文或摘要`.slice(0, 1000),
   });
-  return NextResponse.json({ settings: resolvePlatformRuntimeSettings(saved) }, { headers: { 'Cache-Control': 'no-store' } });
+  return noStoreJson({ settings: resolvePlatformRuntimeSettings(saved) }, { headers: { 'Cache-Control': 'no-store' } });
 }

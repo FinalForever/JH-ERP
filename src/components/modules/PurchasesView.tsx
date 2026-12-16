@@ -302,6 +302,8 @@ export function PurchasesView({
   const [voidingOrderId, setVoidingOrderId] = useState<string | null>(null);
   /** v2.1.95：作废的同步防重入闩（锁在 appConfirm 之前拿）
    *  与三路列表查询的请求序号（只让最新一次请求写回列表） */
+  // v2.2.08：PersistentTabPanes 下后台标签页用 hidden 保留挂载，全局快捷键必须只看当前可见实例
+  const containerRef = useRef<HTMLDivElement>(null);
   const voidingOrderRef = useRef(false);
   const orderListSeq = useRef(0);
   const orderListAbortRef = useRef<AbortController | null>(null);
@@ -334,6 +336,8 @@ export function PurchasesView({
    * 先递增序号再 abort——已发出的请求即使 abort 后仍进 catch，也不会被当成网络异常提示。
    */
   const switchSubTab = useCallback((next: 'orders' | 'suppliers' | 'returns') => {
+    // v2.2.08：没有 suppliers.view 时直接拦住供应商子标签（入口按钮也已隐藏）
+    if (next === 'suppliers' && !canViewSuppliers) return;
     // 点当前已选中的标签：state 不会变、列表 effect 也不会重跑，此时作废在途请求只会把这次加载白扔
     if (next === subTab) return;
     orderListSeq.current += 1;
@@ -344,7 +348,7 @@ export function PurchasesView({
     supplierListAbortRef.current = null;
     invalidateOrderDetail();
     setSubTab(next);
-  }, [invalidateOrderDetail, subTab]);
+  }, [canViewSuppliers, invalidateOrderDetail, subTab]);
   // v2.1.96：供应商建档/修改/删除共用的同步闩（见 handleSaveSupplier / handleDeleteSupplier）
   const supplierBusyRef = useRef(false);
   const [savingSupplier, setSavingSupplier] = useState(false);
@@ -1191,6 +1195,7 @@ export function PurchasesView({
   useEffect(() => {
     if (mode !== 'create' && mode !== 'edit') return;
     function onKey(e: KeyboardEvent) {
+      if (!containerRef.current || containerRef.current.closest('[hidden]')) return;
       if (e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSavePurchase();
@@ -2228,7 +2233,7 @@ export function PurchasesView({
   // 视图 C：进货管理主列表（顶部双标签：进货入库单 / 供应商管理）
   // ============================================================================
   return (
-    <div className="flex flex-col h-full bg-white text-xs">
+    <div ref={containerRef} className="flex flex-col h-full bg-white text-xs">
       <div className="px-3 sm:px-4 pt-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-1 bg-white">
         <button
           type="button"
@@ -2241,17 +2246,19 @@ export function PurchasesView({
         >
           <FileText className="w-4 h-4" /> 进货入库单
         </button>
-        <button
-          type="button"
-          onClick={() => switchSubTab('suppliers')}
-          className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
-            subTab === 'suppliers'
-              ? 'border-brand-500 text-brand-600'
-              : 'border-transparent text-slate-500 hover:text-slate-700'
-          }`}
-        >
-          <Building2 className="w-4 h-4" /> 供应商管理
-        </button>
+        {canViewSuppliers && (
+          <button
+            type="button"
+            onClick={() => switchSubTab('suppliers')}
+            className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
+              subTab === 'suppliers'
+                ? 'border-brand-500 text-brand-600'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <Building2 className="w-4 h-4" /> 供应商管理
+          </button>
+        )}
         <button
           type="button"
           onClick={() => switchSubTab('returns')}
@@ -2387,13 +2394,15 @@ export function PurchasesView({
               >
                 <Plus className="w-3.5 h-3.5" /> 新增进货入库单
               </button>}
-              <button
-                type="button"
-                onClick={() => switchSubTab('suppliers')}
-                className="min-h-11 sm:min-h-0 flex items-center justify-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-700"
-              >
-                <Building2 className="w-3.5 h-3.5" /> 管理供应商
-              </button>
+              {canViewSuppliers && (
+                <button
+                  type="button"
+                  onClick={() => switchSubTab('suppliers')}
+                  className="min-h-11 sm:min-h-0 flex items-center justify-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-700"
+                >
+                  <Building2 className="w-3.5 h-3.5" /> 管理供应商
+                </button>
+              )}
             </div>
           </div>
 

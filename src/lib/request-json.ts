@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { noStoreJson } from './api-cache';
 
 /**
  * v2.1.58：API 统一 JSON 请求体解析。
@@ -27,7 +28,7 @@ export interface ReadJsonBodyOptions {
 export const INVALID_JSON_BODY_MESSAGE = '请求格式错误：请求体必须是 JSON 对象';
 
 export function invalidJsonBodyResponse(message = INVALID_JSON_BODY_MESSAGE): NextResponse {
-  return NextResponse.json({ error: message, code: 'INVALID_JSON_BODY' }, { status: 400 });
+  return noStoreJson({ error: message, code: 'INVALID_JSON_BODY' }, { status: 400 });
 }
 
 export async function readJsonBody(req: Request, options: ReadJsonBodyOptions = {}): Promise<ReadJsonBodyResult> {

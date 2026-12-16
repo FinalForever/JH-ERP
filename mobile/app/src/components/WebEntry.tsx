@@ -162,13 +162,18 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   const [variantOf, setVariantOf] = useState<string | null>(null);
   const seq = useRef(0);
   const timer = useRef<number | null>(null);
+  /** v2.2.08：同步追踪当前聚焦行 key，避免 onBlur 的 180ms 定时器用陈旧闭包误杀新行的搜索与规格面板 */
+  const activeKeyRef = useRef<string | null>(null);
+  const blurTimer = useRef<number | null>(null);
   /** v2.2.06：回车时「等搜索回来再选第一项」的待办（key + 当时的输入） */
   const pendingPick = useRef<{ key: string; text: string } | null>(null);
   // v2.2.06：卸载时清掉在途的防抖定时器并作废在途请求，回调不再往已卸载的组件写 state
   useEffect(() => () => {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+    if (blurTimer.current) { window.clearTimeout(blurTimer.current); blurTimer.current = null; }
     seq.current += 1;
     pendingPick.current = null;
+    activeKeyRef.current = null;
   }, []);
   const merge = Boolean(settings?.mergeSameProductOnScan);
   const scan = useScanAdd({ source, mode, customerId, onAdd: (line, code) => setLines((prev) => addOrMergeLine(prev, line, code, merge)) });
@@ -185,6 +190,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     const keyword = text.trim();
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     const id = ++seq.current;
+    activeKeyRef.current = key;
     setActiveKey(key);
     setVariantOf(null);
     // v2.2.06：防抖（220ms）期间先把上一轮候选清掉、并同步置为「搜索中」。
@@ -228,19 +234,25 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     }
   }
 
+  function clearBlurTimer() {
+    if (blurTimer.current) { window.clearTimeout(blurTimer.current); blurTimer.current = null; }
+  }
+
   function closeSearch(key: string) {
-    // v2.2.07：关搜索框（失焦 / 选完 / 删行）时，若在途的搜索属于这一行就彻底作废：
-    // 旧写法只关 activeKey，220ms 后那次防抖回调仍然发出请求、把候选写回并重新 setSearching(true)，
-    // 于是已关闭的行还挂着一份候选（回车或再聚焦会把上一行的商品错落到别的行）。
-    if (activeKey === key || pendingPick.current?.key === key) {
+    // v2.2.08：blur 定时器回调可能晚于下一行聚焦才触发，必须用 ref 判断这一行是否仍是当前行。
+    // 旧写法用渲染闭包里的 activeKey 且无条件 setVariantOf(null)，跨行切焦点时会清掉新行的
+    // 防抖/在途搜索序号，并把新行刚展开的规格面板折回去。
+    clearBlurTimer();
+    if (activeKeyRef.current === key) {
       if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
       seq.current += 1;
-      pendingPick.current = null;
       setSearching(false);
+      activeKeyRef.current = null;
+      setActiveKey((current) => (current === key ? null : current));
+      setVariantOf(null);
     }
-    setActiveKey((current) => (current === key ? null : current));
+    if (pendingPick.current?.key === key) pendingPick.current = null;
     setQueries((prev) => { const next = { ...prev }; delete next[key]; return next; });
-    setVariantOf(null);
   }
 
   function place(key: string, line: OrderLine, code: string | null) {
@@ -279,6 +291,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   function flushSearch(key: string, text: string) {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     const id = ++seq.current;
+    activeKeyRef.current = key;
     setActiveKey(key);
     setVariantOf(null);
     setSuggestions([]);
@@ -291,7 +304,8 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
       const result = await resolveBarcode<LineProduct & { id: string; name: string }>(api, code, { source, customerId });
       if (result.kind === 'variant') choose(key, result.product, result.variant as LineVariant, code, result.unit);
       else if (result.kind === 'product') choose(key, result.product, null, code, result.unit);
-      else if (result.kind === 'multi-spec-parent') { setActiveKey(key); setSuggestions([result.product]); setVariantOf(result.product.id); }
+      else if (result.kind === 'multi-spec-parent') { activeKeyRef.current = key; setActiveKey(key); setSuggestions([result.product]); setVariantOf(result.product.id); }
+      else if (result.kind === 'no-active-variant') toast('该多规格商品暂无可用规格');
       else toast(`未找到条码「${result.code}」，未创建商品`);
     } catch (err) {
       toast(`条码「${code}」查询失败：${err instanceof Error ? err.message : '网络错误'}`);
@@ -402,7 +416,13 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
               }
               if (first) pickFirst(key, first);
             }}
-            onBlur={() => window.setTimeout(() => closeSearch(key), 180)} />
+            onBlur={() => {
+              clearBlurTimer();
+              blurTimer.current = window.setTimeout(() => {
+                blurTimer.current = null;
+                closeSearch(key);
+              }, 180);
+            }} />
           {/* v2.1.22：每行商品搜索框右侧的扫码按钮（加大，44×44 点击区，图标 26px，主题色）；扫到的商品填入本行，
               本行已有商品时替换为扫到的商品并保留数量 / 备注（同 v2.1.20 place 逻辑）。文字只作 aria-label / title。 */}
           <ScanButton className="we-scan" iconOnly iconSize={26} label={`第 ${index + 1} 行扫码`} prompt="扫描商品条码" onScan={(code) => byBarcode(key, code)} />

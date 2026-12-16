@@ -45,23 +45,24 @@ test('v2.2.07 #6 closeSearch 把属于这一行的在途搜索彻底作废', () 
   const code = codeOnly(read(webEntry));
   const close = sliceBetween(code, 'function closeSearch(key: string) {', 'function place(');
 
+  // v2.2.08：改用同步 ref 判断当前行（旧写法用渲染闭包里的 activeKey，跨行切焦点会误杀新行搜索）
   assert.match(
     close,
-    /if \(activeKey === key \|\| pendingPick\.current\?\.key === key\) \{/,
-    '只在「这一行正在搜 / 这一行正有回车待选」时才作废，别影响别的行',
+    /if \(activeKeyRef\.current === key\) \{/,
+    '只在「这一行仍是当前聚焦行」时才作废搜索与折叠规格面板，别影响别的行',
   );
-  const guard = close.indexOf('if (activeKey === key');
+  const guard = close.indexOf('if (activeKeyRef.current === key)');
   const clearTimer = close.indexOf('window.clearTimeout(timer.current)');
   const bumpSeq = close.indexOf('seq.current += 1;');
-  const clearPending = close.indexOf('pendingPick.current = null;');
   const stopSearching = close.indexOf('setSearching(false);');
   assert.ok(guard >= 0 && clearTimer > guard, '要清掉还没触发的防抖定时器');
   assert.ok(bumpSeq > clearTimer, '要递增 seq（在途请求回来时 id !== seq.current 直接丢弃）');
-  assert.ok(clearPending > bumpSeq, '排队回车要清掉');
-  assert.ok(stopSearching > clearPending, '要把 searching 收掉');
+  assert.ok(stopSearching > bumpSeq, '要把 searching 收掉');
   // 作废必须在真正关掉 activeKey 之前（否则 activeKey 已经变 null，条件永远不成立）
   const deactivate = close.indexOf('setActiveKey((current) => (current === key ? null : current));');
   assert.ok(deactivate > stopSearching, '先按 key 判断作废，再关 activeKey');
+  // 排队回车只在属于这一行时清掉，不再无条件清空
+  assert.match(close, /if \(pendingPick\.current\?\.key === key\) pendingPick\.current = null;/, '只在待选属于这一行时清 pendingPick');
 });
 
 test('v2.2.07 #12 search() 入口统一 trim，防抖回调开头清 timer.current', () => {

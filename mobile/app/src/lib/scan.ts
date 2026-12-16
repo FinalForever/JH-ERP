@@ -51,6 +51,7 @@ export type BarcodeResolution<P extends ScanProduct = ScanProduct> =
   | { kind: 'variant'; code: string; product: P; variant: ScanVariant; unit?: { unit: string; rate: number } }
   | { kind: 'product'; code: string; product: P; unit?: { unit: string; rate: number } }
   | { kind: 'multi-spec-parent'; code: string; product: P }
+  | { kind: 'no-active-variant'; code: string; product: P }
   | { kind: 'none'; code: string; candidates: P[] };
 
 export interface LookupApi {
@@ -77,7 +78,11 @@ function matchUnitBarcode<P extends ScanProduct>(products: P[], code: string): B
     const unit = unitList(product.multiUnits).find((item) => (item?.barcode || '').trim() === code);
     if (unit) {
       const activeVariants = (product.variants || []).filter((variant) => !variant.isDisabled);
-      if (product.hasMultiSpec && activeVariants.length > 0) return { kind: 'multi-spec-parent', code, product };
+      if (product.hasMultiSpec) {
+        if (activeVariants.length > 0) return { kind: 'multi-spec-parent', code, product };
+        // v2.2.08：多规格商品子规格全停用时，辅单位条码同样不能落成单规格行
+        return { kind: 'no-active-variant', code, product };
+      }
       return { kind: 'product', code, product, unit: { unit: unit.unit, rate: Number(unit.rate) || 1 } };
     }
   }
@@ -92,7 +97,13 @@ export function matchBarcode<P extends ScanProduct>(products: P[], rawCode: stri
   for (const candidate of tryCodes) {
     const exact = findExactBarcodeMatch(products, candidate);
     if (exact.kind === 'variant') return { kind: 'variant', code, product: exact.product, variant: exact.variant as ScanVariant };
-    if (exact.kind === 'product') return { kind: 'product', code, product: exact.product };
+    if (exact.kind === 'product') {
+      // v2.2.08：findExactBarcodeMatch 对「多规格但子规格全停用」会回退为 product，这里必须拦住
+      if (exact.product.hasMultiSpec && !(exact.product.variants || []).some((variant) => !variant.isDisabled)) {
+        return { kind: 'no-active-variant', code, product: exact.product };
+      }
+      return { kind: 'product', code, product: exact.product };
+    }
     if (exact.kind === 'multi-spec-parent') return { kind: 'multi-spec-parent', code, product: exact.product };
   }
   for (const candidate of tryCodes) {

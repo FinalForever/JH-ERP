@@ -105,7 +105,8 @@ test('v2.1.91 库存盘点：无 inventory.stocktake 时没有盘点标签页与
 test('v2.1.91 GET /api/users：选项模式与完整列表都禁止缓存', () => {
   const code = codeOnly(read('src/app/api/users/route.ts'));
   const get = code.slice(0, code.indexOf('const createUserSchema'));
-  const guards = get.match(/NextResponse\.json\(\{ items: users \}, \{ headers: \{ 'Cache-Control': 'no-store' \} \}\)/g) || [];
+  // v2.2.08：统一走 noStoreJson（自动携带 private, no-store, max-age=0）
+  const guards = get.match(/noStoreJson\(\{ items: users \}, \{ headers: \{ 'Cache-Control': 'no-store' \} \}\)/g) || [];
   assert.equal(guards.length, 2, '两个返回分支都带 no-store');
-  assert.equal((get.match(/NextResponse\.json\(\{ items: users \}\)/g) || []).length, 0, '没有未禁缓存的返回');
+  assert.equal((get.match(/NextResponse\.json\(|noStoreJson\(\{ items: users \}\)/g) || []).length, 0, '没有未禁缓存的返回');
 });

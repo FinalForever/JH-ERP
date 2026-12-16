@@ -169,6 +169,8 @@ export function SalesOrderEditor({
     // v2.1.93：默认开单日期用业务日（UTC+8），不随设备时区漂移
     editingOrder ? formatBusinessDate(editingOrder.orderDate) : formatBusinessDate(new Date())
   );
+  // v2.2.08：PersistentTabPanes 下后台标签页用 hidden 保留挂载，全局快捷键必须只看当前可见实例
+  const containerRef = useRef<HTMLDivElement>(null);
   const initialNewOrderDate = useRef(orderDate);
   const initialNewAccountId = useRef('');
   const initialNewCustomerId = useRef('');
@@ -1268,6 +1270,7 @@ export function SalesOrderEditor({
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (!containerRef.current || containerRef.current.closest('[hidden]')) return;
       if (e.altKey && (e.key === 's' || e.key === 'S')) {
         e.preventDefault();
         handleSave('COMPLETED', false);
@@ -1708,7 +1711,7 @@ export function SalesOrderEditor({
   }
 
   return (
-    <div className="flex min-w-0 min-h-0 flex-col h-full bg-white">
+    <div ref={containerRef} className="flex min-w-0 min-h-0 flex-col h-full bg-white">
       {/* 顶部标题区 */}
       <div className="px-3 sm:px-4 py-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -2568,6 +2571,23 @@ export function SalesOrderEditor({
                     <button
                       type="button"
                       onClick={() => {
+                        // v2.2.08：挂单客户可能不在首屏客户列表里，先补录再切换，避免下拉框只显示空白/找不到当前客户
+                        if (dr.customerId && !customers.some((c) => c.id === dr.customerId)) {
+                          setCustomers((prev) => prev.some((c) => c.id === dr.customerId) ? prev : [...prev, {
+                            id: dr.customerId,
+                            name: dr.customerName || '挂单客户',
+                            pinyin: '',
+                            phone: null,
+                            contact: null,
+                            address: null,
+                            creditLimit: 0,
+                            debtBalance: 0,
+                            isDefaultWalkIn: false,
+                            isDefaultWholesale: false,
+                            paymentTerms: null,
+                            remark: null,
+                          }]);
+                        }
                         changeCustomerId(dr.customerId);
                         setOrderType(dr.orderType);
                         setOrderDate(formatBusinessDate(dr.orderDate));
@@ -2629,16 +2649,19 @@ export function SalesOrderEditor({
         onCancel={() => setConflictState((prev) => (prev ? { ...prev, open: false } : null))}
       />
 
-      <PrintOrderModal
-        order={printOrder}
-        settings={settings}
-        customerDebt={printCustomerDebt ?? selectedCustomer?.debtBalance}
-        onClose={() => {
-          setPrintOrder(null);
-          setPrintCustomerDebt(undefined);
-          if (!continueAfterSave && printOrder) onSaved?.(printOrder);
-        }}
-      />
+      {printOrder && (
+        <PrintOrderModal
+          key={printOrder.id}
+          order={printOrder}
+          settings={settings}
+          customerDebt={printCustomerDebt ?? selectedCustomer?.debtBalance}
+          onClose={() => {
+            setPrintOrder(null);
+            setPrintCustomerDebt(undefined);
+            if (!continueAfterSave && printOrder) onSaved?.(printOrder);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -585,14 +585,6 @@ export class OrderIndexStore<E extends { id: string }> {
       dirty.full ||
       (fp.itemCount !== this.itemCount && !parentChanged);
 
-    if (!needFull && this.lastFullReloadAt > 0 && now - this.lastFullReloadAt >= (this.options.fullReloadMs ?? FULL_RELOAD_MS)) {
-      // 定期全量校正放后台：期间继续用增量结果，不阻塞当前请求。
-      // 计时用 lastFullReloadAt（只有全量加载成功才前进），不能拿「最近一次刷新」来算，
-      // 否则每次增量刷新都把计时重置，30 分钟校正永远不会触发。
-      this.lastFullReloadAt = now;
-      this.scheduleBackgroundReload();
-    }
-
     if (needFull) {
       const entries = await loader.loadAll();
       this.rows = new Map();
@@ -639,6 +631,15 @@ export class OrderIndexStore<E extends { id: string }> {
     this.invalidatedFlag = false;
     // 交回整份快照：登记表据此校验版本与取快照时的提交代次，事务内的快照不被销账
     this.options.dirty?.ack(dirty);
+    // v2.2.08：定期全量校正放到 ack 之后——先把这个快照登记为最新，再排后台全量重载，
+    // 避免校正重载先推进 stateGeneration，导致这次刚提交的快照被当成过期而销账失败。
+    if (!needFull && this.lastFullReloadAt > 0 && now - this.lastFullReloadAt >= (this.options.fullReloadMs ?? FULL_RELOAD_MS)) {
+      // 定期全量校正放后台：期间继续用增量结果，不阻塞当前请求。
+      // 计时用 lastFullReloadAt（只有全量加载成功才前进），不能拿「最近一次刷新」来算，
+      // 否则每次增量刷新都把计时重置，30 分钟校正永远不会触发。
+      this.lastFullReloadAt = now;
+      this.scheduleBackgroundReload();
+    }
   }
 
   private scheduleBackgroundReload(): void {

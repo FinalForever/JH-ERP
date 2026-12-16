@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
 import { z } from 'zod';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { getClientIp } from '@/lib/auth';
@@ -15,7 +16,7 @@ import { isLoginAttemptBusyError, loginAttemptBusyResponse } from '@/lib/login-a
  */
 export async function GET() {
   const setting = await ensurePlatformBootstrap();
-  return NextResponse.json(
+  return noStoreJson(
     {
       allowPublicRegistration: setting.allowPublicRegistration,
       requireInviteCode: Boolean(setting.requireInviteCode),
@@ -43,7 +44,7 @@ export async function POST(req: NextRequest) {
   if (limited) return limited;
   const setting = await ensurePlatformBootstrap();
   if (!setting.allowPublicRegistration) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: '当前系统已关闭自主注册，请联系平台管理员开通主账号' },
       { status: 403 }
     );
@@ -54,7 +55,7 @@ export async function POST(req: NextRequest) {
   const body = jsonBody.body;
   const parsed = registerSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '注册信息有误' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '注册信息有误' }, { status: 400 });
   }
 
   // v1.52：邀请码有有效期与次数限制；错误邀请码计入防暴力破解锁定
@@ -64,7 +65,7 @@ export async function POST(req: NextRequest) {
   if (setting.requireInviteCode) {
     const lock = await checkInviteLockout(ip);
     if (lock.locked) {
-      return NextResponse.json({ error: `邀请码错误次数过多，请 ${lock.remainingMin} 分钟后再试` }, { status: 429 });
+      return noStoreJson({ error: `邀请码错误次数过多，请 ${lock.remainingMin} 分钟后再试` }, { status: 429 });
     }
     const consumed = await consumeInviteCode(parsed.data.inviteCode || '');
     if (!consumed.ok) {
@@ -77,7 +78,7 @@ export async function POST(req: NextRequest) {
           throw error;
         }
       }
-      return NextResponse.json({ error: consumed.error }, { status: 403 });
+      return noStoreJson({ error: consumed.error }, { status: 403 });
     }
     inviteId = consumed.id;
     // v2.1.54：审计只记邀请码记录 ID 与掩码，不保留可再次使用的邀请码明文
@@ -96,7 +97,7 @@ export async function POST(req: NextRequest) {
         summary: `自助注册新主账号 ${tenant.accountCode}（${tenant.shopName}），独立数据库空间: ${tenant.schemaName}${inviteCodeUsed ? `，使用邀请码 ${inviteCodeUsed}` : ''}`,
       },
     });
-    return NextResponse.json(
+    return noStoreJson(
       {
         ok: true,
         accountCode: tenant.accountCode,
@@ -108,7 +109,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     if (inviteId) await releaseInviteCode(inviteId).catch(() => {});
     const status = publicTenantHttpStatus(err);
-    return NextResponse.json(
+    return noStoreJson(
       { error: publicTenantErrorMessage(err, '注册主账号失败') },
       { status, ...(status === 503 ? { headers: { 'Retry-After': '5' } } : {}) }
     );

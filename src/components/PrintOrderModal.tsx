@@ -217,6 +217,9 @@ export function PrintOrderModal({
   }, [docTypeOverride]);
 
   useEffect(() => {
+    // v2.2.08：常驻挂载下切单时重置上一单留下的提示与份数
+    setTip('');
+    setCopies(1);
     if (!orderId) {
       setTemplates(fallbackTemplates);
       setSelectedTplId(fallbackTemplates.find((t) => t.isDefault)?.id || fallbackTemplates[0]?.id || '');
