@@ -49,7 +49,7 @@ test('v2.1.98 #1 printPdfInternal 参数在主线程读，后台只做纯 Swift 
   assert.ok(mainHop > decode, '缺回到主线程的派发');
   assert.ok(canPrint > mainHop, 'canPrint 必须在 DispatchQueue.main.async 闭包里调用');
   assert.match(body, /guard UIPrintInteractionController\.canPrint\(data\) else \{\s*call\.resolve\(\["ok": false, "error": "PDF 数据无效，无法打印"\]\)/, 'canPrint 失败要 resolve');
-  const present = body.indexOf('self.presentPrint(call, jobName: jobName)');
+  const present = body.indexOf('self.presentPrint(call, jobName: jobName, ownedWebView: nil)');
   assert.ok(present > canPrint, 'presentPrint 在主线程 canPrint 之后调用');
   // 后台 guard let self 失败也要 resolve，不能悬空
   assert.match(body, /guard let self else \{\s*DispatchQueue\.main\.async \{ call\.resolve\(\["ok": false, "error": "打印失败，请重试"\]\) \}\s*return\s*\}/, '后台 self 释放时要 resolve');

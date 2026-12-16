@@ -259,9 +259,10 @@ test('v2.1.94-b2 #11 iOS 打印规则表 Fail-Closed，导航代理只放行 dat
   assert.match(install, /guard let list else \{\s*\n\s*onFailure\("离线内容规则编译失败，已取消打印：\\\(error\?\.localizedDescription \?\? "未知错误"\)"\)\s*\n\s*return\s*\n\s*\}/);
   assert.equal(install.match(/load\(\)/g)?.length, 1, '只有全部成功后才 load');
   // 调用方把失败变成错误响应并清掉打印上下文
+  // v2.2.05：失败回调按实例校验（只清本次这张，不摘别的打印刚换上来的引用）
   assert.match(
     swift,
-    /Self\.installOfflineContentRules\(on: config, then: start\) \{ \[weak self\] message in\s*\n\s*self\?\.printWebView = nil\s*\n\s*self\?\.printNavigationGuard = nil\s*\n\s*call\.resolve\(\["ok": false, "error": message\]\)/,
+    /Self\.installOfflineContentRules\(on: config, then: start\) \{ \[weak self, weak webView\] message in\s*\n\s*if let owned = webView, self\?\.printWebView === owned \{\s*\n\s*self\?\.printWebView = nil\s*\n\s*self\?\.printNavigationGuard = nil\s*\n\s*\}\s*\n\s*call\.resolve\(\["ok": false, "error": message\]\)/,
   );
   // 导航代理：data: 只放位图 data URL（v2.1.96 从 data:image/ 再收窄，剔除 data:image/svg+xml）
   assert.match(swift, /case \.some\("data"\): return JHNativePlugin\.isInlineBitmapDataUrl\(url\.absoluteString\)/);
@@ -276,7 +277,8 @@ test('v2.1.94-b2 #16 presentPrint 完成即释放离屏 WebView 与导航代理'
   const body = swift.slice(start, swift.indexOf('// MARK: - 打印 HTML 净化', start));
   assert.match(
     body,
-    /let completion: UIPrintInteractionController\.CompletionHandler = \{ \[weak self\] _, completed, error in\s*\n\s*DispatchQueue\.main\.async \{\s*\n\s*self\?\.printWebView = nil\s*\n\s*self\?\.printNavigationGuard = nil\s*\n\s*\}/,
+    // v2.2.05：只在「当前 printWebView 仍是本次这张」时才置空（ownedWebView 为 nil 的 PDF 打印不动 HTML 那份）
+    /let completion: UIPrintInteractionController\.CompletionHandler = \{ \[weak self\] _, completed, error in\s*\n\s*DispatchQueue\.main\.async \{\s*\n\s*if let owned = ownedWebView, self\?\.printWebView === owned \{\s*\n\s*self\?\.printWebView = nil\s*\n\s*self\?\.printNavigationGuard = nil\s*\n\s*\}/,
   );
 });
 

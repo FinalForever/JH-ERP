@@ -873,7 +873,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                         call.resolve(["ok": false, "error": "打印失败，请重试"])
                         return
                     }
-                    self.presentPrint(call, jobName: jobName) { controller in
+                    self.presentPrint(call, jobName: jobName, ownedWebView: nil) { controller in
                         controller.printingItem = data
                     }
                 }
@@ -914,20 +914,30 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             webView.scrollView.isScrollEnabled = false
             let navGuard = PrintNavigationGuard()
             webView.navigationDelegate = navGuard
+            // v2.2.05：覆盖 self.printWebView 之前先停掉上一张单据还在加载的页面——
+            // 旧代码直接赋值，上一份离屏 WebView 的 loadHTMLString 继续跑，页面加载完会再触发一次导航回
+            //（同一个 navGuard 已 settle，不重复打印，但会白白占内存与 CPU）。
+            self.printWebView?.stopLoading()
             self.printWebView = webView
             self.printNavigationGuard = navGuard
             navGuard.onSettled = { [weak self, weak webView] in
                 guard let self, let webView else { return }
-                self.presentPrint(call, jobName: jobName) { controller in
+                // v2.2.05：把这张 WebView 作为「本次打印拥有的实例」带进 presentPrint，
+                // 面板关闭时按实例置空（见 presentPrint 的 completion）。
+                self.presentPrint(call, jobName: jobName, ownedWebView: webView) { controller in
                     controller.printFormatter = webView.viewPrintFormatter()
                 }
             }
             let start = { webView.loadHTMLString(html, baseURL: nil) }
             // v2.1.94：Fail-Closed——拿不到 WKContentRuleListStore 或规则编译失败时直接放弃打印。
             // 旧写法在两种失败下都继续 load()，等于把「没有任何子资源拦截」的页面当打印内容排版。
-            Self.installOfflineContentRules(on: config, then: start) { [weak self] message in
-                self?.printWebView = nil
-                self?.printNavigationGuard = nil
+            // v2.2.05：失败回调里只在 printWebView 仍是本次这张时才置空——旧写法无条件置空，
+            // 失败回来时另一次打印已经把 printWebView 换成新的，它就被顺手摘掉了引用（打印到一半被回收）。
+            Self.installOfflineContentRules(on: config, then: start) { [weak self, weak webView] message in
+                if let owned = webView, self?.printWebView === owned {
+                    self?.printWebView = nil
+                    self?.printNavigationGuard = nil
+                }
                 call.resolve(["ok": false, "error": message])
             }
         }
@@ -957,7 +967,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private func presentPrint(_ call: CAPPluginCall, jobName: String, configure: @escaping (UIPrintInteractionController) -> Void) {
+    /// v2.2.05：`ownedWebView` 是本次打印真正拥有的离屏 WebView（`printHtml` 传自己的 `webView`，
+    /// `printPdf` 传 `nil`）。面板关闭 / 失败时只有「当前 `printWebView` 仍是本次这张」才置空，
+    /// 否则会把同一时刻另一次打印刚换上来的 WebView 摘掉引用（打印面板还开着，WebView 被回收）。
+    private func presentPrint(_ call: CAPPluginCall, jobName: String, ownedWebView: WKWebView?, configure: @escaping (UIPrintInteractionController) -> Void) {
         DispatchQueue.main.async { [weak self] in
             guard UIPrintInteractionController.isPrintingAvailable else {
                 call.resolve(["ok": false, "error": "此设备不支持打印"])
@@ -974,9 +987,12 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             let completion: UIPrintInteractionController.CompletionHandler = { [weak self] _, completed, error in
                 // v2.1.94：打印面板一关就释放离屏 WKWebView 与导航代理。旧代码一直挂着这两个引用，
                 // 下次打印只覆盖引用，上一张单据的 HTML 与 WebView 留在内存里（切到后台也不释放）。
+                // v2.2.05：只在本次持有的 WebView 仍是当前引用时才置空（PDF 打印传 nil，不动 HTML 打印的那份）。
                 DispatchQueue.main.async {
-                    self?.printWebView = nil
-                    self?.printNavigationGuard = nil
+                    if let owned = ownedWebView, self?.printWebView === owned {
+                        self?.printWebView = nil
+                        self?.printNavigationGuard = nil
+                    }
                 }
                 if let error = error {
                     call.resolve(["ok": false, "error": error.localizedDescription])

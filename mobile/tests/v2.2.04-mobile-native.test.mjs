@@ -1,10 +1,10 @@
 // v2.2.04 移动端回归：本批第 8 项（Android 离屏打印 WebView 按实例回收）
 //
 // 8. `JHNativePlugin.java`：
-//    - `releasePrintWebView(WebView target)` 按实例校验：`target != null && printWebView != target` 直接返回；
+//    - `releasePrintWebView(WebView target)` 按实例校验（v2.2.05 起 `target == null` 也不再当作「释放当前那份」）；
 //    - `startPrint(...)` 第 4 个参数接收本次打印拥有的 WebView（`printHtmlInternal` 传当前 view，
 //      `printPdfInternal` 传 null）；
-//    - 新增 `handleOnDestroy()`，在主线程调用 `releasePrintWebView(null)`。
+//    - 新增 `handleOnDestroy()`，在主线程调用 `releaseAnyPrintWebView()`（v2.2.05）。
 //    旧写法不区分实例：连续两次 printHtml（A 先、B 后）时 A 的 onFinish 会把 B 正在打印的 WebView 拆掉。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -34,7 +34,7 @@ test('v2.2.04 #8 Android releasePrintWebView 按实例校验，别的打印任�
   const java = codeOnly(read(javaPath));
 
   const helper = sliceBetween(java, 'private void releasePrintWebView(WebView target) {', '\n    }\n');
-  const guardAt = helper.indexOf('if (target != null && printWebView != target) return;');
+  const guardAt = helper.indexOf('if (target == null || printWebView != target) return;');
   const takeAt = helper.indexOf('WebView view = printWebView;');
   const nullAt = helper.indexOf('printWebView = null;');
   const stopAt = helper.indexOf('view.stopLoading();');
@@ -56,18 +56,18 @@ test('v2.2.04 #8 Android startPrint 接收本次打印拥有的 WebView，两处
 
   const startPrint = sliceBetween(java, 'private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate, WebView ownedPrintView) {', 'PdfBytesAdapter extends PrintDocumentAdapter');
   const managerBlock = sliceBetween(startPrint, 'if (manager == null) {', 'return;');
-  assert.match(managerBlock, /releasePrintWebView\(ownedPrintView\);/, 'manager == null 分支要按实例回收');
+  assert.match(managerBlock, /if \(ownedPrintView != null\) releasePrintWebView\(ownedPrintView\);/, 'manager == null 分支要按实例回收');
   const finishBlock = sliceBetween(startPrint, 'public void onFinish() {', 'if (!settled.compareAndSet(false, true)) return;');
-  assert.match(finishBlock, /main\.postDelayed\(\(\) -> \{\s*releasePrintWebView\(ownedPrintView\);/, 'onFinish 回调要按实例回收');
+  assert.match(finishBlock, /main\.postDelayed\(\(\) -> \{[\s\S]*if \(ownedPrintView != null\) releasePrintWebView\(ownedPrintView\);/, 'onFinish 回调要按实例回收');
   const catchBlock = sliceBetween(startPrint, '} catch (Exception e) {', '无法打开系统打印');
-  assert.match(catchBlock, /releasePrintWebView\(ownedPrintView\);/, 'catch 分支要按实例回收');
+  assert.match(catchBlock, /if \(ownedPrintView != null\) releasePrintWebView\(ownedPrintView\);/, 'catch 分支要按实例回收');
 
   // printHtmlInternal：onPageFinished 里把自己的 view 交给 startPrint，创建前无条件释放旧的一份
   const printHtml = sliceBetween(java, 'private void printHtmlInternal(PluginCall call) {', 'private void releasePrintWebView(WebView target) {');
   assert.match(printHtml, /startPrint\(call, jobName, view\.createPrintDocumentAdapter\(jobName\), view\);/, 'printHtml 要把当前 view 作为 ownedPrintView 传出');
-  const releaseAt = printHtml.indexOf('releasePrintWebView(null);');
-  const createAt = printHtml.indexOf('WebView printView = new WebView(getActivity());');
-  assert.ok(releaseAt > 0 && releaseAt < createAt, '创建新 WebView 前要 releasePrintWebView(null)');
+  const releaseAt = printHtml.indexOf('releaseAnyPrintWebView();');
+  const createAt = printHtml.indexOf('WebView printView = new WebView(activity);');
+  assert.ok(releaseAt > 0 && releaseAt < createAt, '创建新 WebView 前要 releaseAnyPrintWebView()');
 
   // printPdfInternal：PDF 打印没有离屏 WebView，传 null
   const printPdf = sliceBetween(java, 'private void printPdfInternal(PluginCall call) {', '@PluginMethod\n    public void printHtml(');
@@ -78,7 +78,7 @@ test('v2.2.04 #8 Android handleOnDestroy 在主线程释放离屏打印 WebView'
   const java = codeOnly(read(javaPath));
 
   const destroy = sliceBetween(java, 'protected void handleOnDestroy() {', '\n    }\n');
-  const postAt = destroy.indexOf('main.post(() -> releasePrintWebView(null));');
+  const postAt = destroy.indexOf('main.post(() -> releaseAnyPrintWebView());');
   const superAt = destroy.indexOf('super.handleOnDestroy();');
   assert.ok(postAt > 0, 'handleOnDestroy 必须在主线程（main.post）里释放');
   assert.ok(superAt > postAt, '调完释放后要 super.handleOnDestroy()');

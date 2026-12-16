@@ -11,7 +11,8 @@ const importRoute = readFileSync('src/app/api/sales/import/route.ts', 'utf8');
 test('sales import: POST and template GET both require sales.import', () => {
   const postBody = importRoute.slice(importRoute.indexOf('export async function POST'));
   const getBody = importRoute.slice(importRoute.indexOf('export async function GET'), importRoute.indexOf('export async function POST'));
-  assert.match(importRoute, /import \{ requirePermission \} from '@\/lib\/permissions'/);
+  // v2.2.05：导入路由新增 hasPermission（低于进货价开单的 sensitive.belowPurchase 闸门）
+  assert.match(importRoute, /import \{ hasPermission, requirePermission \} from '@\/lib\/permissions'/);
   assert.match(postBody, /const auth = await requireAuth\(\);[\s\S]*?requirePermission\(auth\.user, 'sales\.import'\)/);
   assert.match(getBody, /const auth = await requireAuth\(\);[\s\S]*?requirePermission\(auth\.user, 'sales\.import'\)/);
 });

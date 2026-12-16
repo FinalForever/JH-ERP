@@ -8,7 +8,7 @@ import { FundDirection, FundFlowType, InventoryBizType, InvoiceStatus, OrderStat
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { chunkArray } from '@/lib/batch';
 import { getClientIp, requireAuth } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { round2 } from '@/lib/money';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
@@ -23,6 +23,7 @@ import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
 import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
 import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
 import { ledgerCustomerBlockReason, ledgerProductBlockReason } from '@/lib/master-data-write-guards';
+import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
@@ -213,6 +214,8 @@ export async function POST(req: NextRequest) {
   enterTenantSchema(auth.user.tenantSchema);
 
   const ip = getClientIp(req);
+  // v2.2.05：低于进货价开单要看 `sensitive.belowPurchase`（与 `POST /api/sales` 同一口径）。
+  const canBelowPurchase = hasPermission(auth.user, BELOW_PURCHASE_PERMISSION);
 
   try {
     const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
@@ -382,9 +385,31 @@ export async function POST(req: NextRequest) {
     ]);
 
     const existingOrderNos = new Set(existingOrders.map((o) => o.orderNo));
+    // v2.2.05：勾选「同步扣库存/欠款」（applyLedger）时，导入会真的建销售单、扣库存、加客户欠款并记收款流水，
+    // 因此必须与手工开单同一套权限：单据编号前缀决定单据类型（XST 退货 / BJD 报价 / 其余销售）。
+    // 旧代码只查了 `sales.import`——只有导入权限的账号可以拿一份 Excel 绕开 `sales.create`
+    // 批量生成任意金额的销售单（并直接扣库存、挂欠款、记流水）。纯历史归档（applyLedger = false）
+    // 不动库存与欠款，保持原口径不额外要求开单权限。
+    if (applyLedger) {
+      const requiredPermissions = new Set<string>();
+      for (const g of groups) {
+        if (existingOrderNos.has(g.orderNo) || g.items.length === 0) continue;
+        requiredPermissions.add(
+          g.orderNo.startsWith('XST') ? 'sales.return.create'
+            : g.orderNo.startsWith('BJD') ? 'sales.quote.create'
+              : 'sales.create',
+        );
+      }
+      for (const permission of requiredPermissions) {
+        const permissionError = requirePermission(auth.user, permission);
+        if (permissionError) return permissionError;
+      }
+    }
     let customerMapCache = new Map<string, string>(existingCustomers.map((c) => [normalizeUniqueName(c.name), c.id]));
     let customerWalkInCache = new Map<string, boolean>(existingCustomers.map((c) => [c.id, c.isDefaultWalkIn]));
-    type ProductImportInfo = { id: string; cost: number; variantId: string | null; hasMultiSpec: boolean; name: string; spec: string; skuCode: string | null; brand: string | null; primaryUnit: string; units: Record<string, number> };
+    // v2.2.05：`purchasePrice`（基本单位进货价）随匹配结果一起带出，供「低于进货价」闸门逐行核算；
+    // 0 表示档案没填进货价（不参与校验），与开单 / 改单同一口径。
+    type ProductImportInfo = { id: string; cost: number; purchasePrice: number; variantId: string | null; hasMultiSpec: boolean; name: string; spec: string; skuCode: string | null; brand: string | null; primaryUnit: string; units: Record<string, number> };
     const unitMapOf = (primaryUnit: string | null | undefined, multiUnits: unknown, subPrices?: unknown): Record<string, number> => {
       const primary = (primaryUnit || '件').trim() || '件';
       const map: Record<string, number> = { [primary]: 1 };
@@ -435,7 +460,7 @@ export async function POST(req: NextRequest) {
     ) => {
       if (p.hasMultiSpec) {
         for (const variant of p.variants) {
-          const info: ProductImportInfo = { id: p.id, cost: Number(variant.initialCost || variant.purchasePrice || 0), variantId: variant.id, hasMultiSpec: true, name: p.name.trim(), spec: variant.specName.trim(), skuCode: variant.skuCode?.trim() || p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits, variant.subPrices) };
+          const info: ProductImportInfo = { id: p.id, cost: Number(variant.initialCost || variant.purchasePrice || 0), purchasePrice: Number(variant.purchasePrice || 0), variantId: variant.id, hasMultiSpec: true, name: p.name.trim(), spec: variant.specName.trim(), skuCode: variant.skuCode?.trim() || p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits, variant.subPrices) };
           identityMap.set(productIdentityKey({ name: p.name, spec: variant.specName, skuCode: info.skuCode, brand: p.brand }), info);
           registerLoose(info, looseMap);
           if (variant.barcode) registerBarcode(variant.barcode, info, barcodeMap);
@@ -446,7 +471,7 @@ export async function POST(req: NextRequest) {
           }
         }
       } else {
-        const info: ProductImportInfo = { id: p.id, cost: Number(p.costPrice || p.purchasePrice || 0), variantId: null, hasMultiSpec: false, name: p.name.trim(), spec: (p.spec || '').trim(), skuCode: p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits) };
+        const info: ProductImportInfo = { id: p.id, cost: Number(p.costPrice || p.purchasePrice || 0), purchasePrice: Number(p.purchasePrice || 0), variantId: null, hasMultiSpec: false, name: p.name.trim(), spec: (p.spec || '').trim(), skuCode: p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits) };
         identityMap.set(productIdentityKey({ name: p.name, spec: p.spec || '', skuCode: p.skuCode, brand: p.brand }), info);
         registerLoose(info, looseMap);
         if (p.barcode) registerBarcode(p.barcode, info, barcodeMap);
@@ -561,6 +586,8 @@ export async function POST(req: NextRequest) {
           // 现在先把本批涉及的客户和商品全部建档、算好整单数据，再统一按全库锁序一次锁齐。
           interface PreparedImportItem {
             lineNo: number;
+            /** Excel 里的原始行号，只在错误提示里用（用户改的是表格行，不是单据行序号） */
+            rowNo: number;
             productId: string;
             variantId: string | null;
             productName: string;
@@ -574,6 +601,8 @@ export async function POST(req: NextRequest) {
             discountPercent: number;
             amount: number;
             unitCost: number;
+            /** 基本单位进货价（商品或规格档案），0 = 未设置 */
+            purchasePrice: number;
             costAmount: number;
             grossProfit: number;
             remark: string | null;
@@ -653,7 +682,8 @@ export async function POST(req: NextRequest) {
                   },
                 });
                 const newUnit = it.unit.trim() || '件';
-                prodInfo = { id: newProd.id, cost: 0, variantId: null, hasMultiSpec: false, name: it.productName.trim(), spec: (it.spec || '').trim(), skuCode: it.skuCode?.trim() || null, brand: null, primaryUnit: newUnit, units: { [newUnit]: 1 } };
+                // v2.2.05：本次新建档的商品还没有进货价，按 0 处理（不参与低于进货价校验）。
+                prodInfo = { id: newProd.id, cost: 0, purchasePrice: 0, variantId: null, hasMultiSpec: false, name: it.productName.trim(), spec: (it.spec || '').trim(), skuCode: it.skuCode?.trim() || null, brand: null, primaryUnit: newUnit, units: { [newUnit]: 1 } };
                 productByIdentity.set(identityKey, prodInfo);
                 registerLoose(prodInfo, productLoose);
                 if (safeBarcode) registerBarcode(safeBarcode, prodInfo, productByBarcode);
@@ -674,6 +704,7 @@ export async function POST(req: NextRequest) {
               }
               resolvedItems.push({
                 lineNo: i + 1,
+                rowNo: it.rowNo,
                 productId: prodInfo.id,
                 variantId: prodInfo.variantId,
                 productName: it.productName,
@@ -687,6 +718,7 @@ export async function POST(req: NextRequest) {
                 discountPercent: it.discountPercent,
                 amount: it.amount,
                 unitCost: prodInfo.cost,
+                purchasePrice: prodInfo.purchasePrice,
                 costAmount,
                 grossProfit,
                 remark: it.remark,
@@ -698,6 +730,23 @@ export async function POST(req: NextRequest) {
             assertQtyWithinLimit(totalQty, '销售单总数量');
             const goodsAmount = round2(resolvedItems.reduce((s, x) => s + x.amount, 0));
             const orderType = g.orderNo.startsWith('XST') ? OrderType.RETURN : g.orderNo.startsWith('BJD') ? OrderType.QUOTE : OrderType.SALE;
+            // v2.2.05：低于进货价开单的权限闸门（与 `POST /api/sales` 共用 `src/lib/below-purchase-guard.ts`）。
+            // 勾选「同步扣库存/欠款」时导入的 SALE 单会真的产生销售毛利，逐行核算
+            // 「折后基础单位成交价 = 单价 × 行折扣% × 整单折扣% ÷ 换算率」；没有 `sensitive.belowPurchase`
+            // 且低于档案进货价（> 0 才比）就整份拒绝。提示里的行号是 Excel 行号，用户能直接定位要改的那行。
+            if (applyLedger && orderType === OrderType.SALE && !canBelowPurchase) {
+              const belowLineNo = firstBelowPurchaseLineNo(
+                resolvedItems.map((item) => ({
+                  lineNo: item.rowNo,
+                  unitPrice: item.unitPrice,
+                  unitRate: item.unitRate,
+                  discountPercent: item.discountPercent,
+                  purchasePrice: item.purchasePrice,
+                })),
+                g.discountPercent,
+              );
+              if (belowLineNo !== null) throw new BelowPurchasePriceError(belowLineNo);
+            }
             const calcDiscounted = round2(goodsAmount * (g.discountPercent / 100));
             const discountedAmount = g.discountedAmount < 0 ? calcDiscounted : g.discountedAmount;
             const calcReceivable = round2(discountedAmount + g.freightAmount);
@@ -950,6 +999,8 @@ export async function POST(req: NextRequest) {
         for (const group of batch) existingOrderNos.add(group.orderNo);
         committedBatches++;
       } catch (err) {
+        // v2.2.05：低于进货价属于权限问题——整份表格都不该写入，也不能报告成「第 N 批失败、重传即可」（重传还是同样结果）。
+        if (err instanceof BelowPurchasePriceError) throw err;
         failedBatch = {
           index: batchIndex + 1,
           firstOrderNo: batch[0]?.orderNo || '',
@@ -1003,6 +1054,10 @@ export async function POST(req: NextRequest) {
       warnings: warnings.slice(0, 20),
     });
   } catch (err) {
+    // v2.2.05：低于进货价的权限闸门 → 403（与 `POST /api/sales` 一致），文案只带行号、不回传进货价。
+    if (err instanceof BelowPurchasePriceError) {
+      return NextResponse.json({ error: err.message }, { status: 403 });
+    }
     if (err instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
     }

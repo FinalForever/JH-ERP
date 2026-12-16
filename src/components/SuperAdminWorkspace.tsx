@@ -34,6 +34,18 @@ import { PlatformNotificationCenter } from '@/components/superadmin/PlatformNoti
 import { PlatformBackupSettings } from '@/components/superadmin/PlatformBackupSettings';
 
 import { getAuditActionLabel } from '@/lib/audit-action-labels';
+import { formatBusinessDateTime } from '@/lib/business-date';
+
+/**
+ * v2.2.05：审计日志的「时间」列按北京时间（UTC+8）展示。
+ * 旧写法 `l.createdAt.slice(0, 16).replace('T', ' ')` 直接切 ISO 字符串，切出来的是 **UTC**：
+ * 北京时间 00:00–07:59 的操作会被显示成前一天的 16:00–23:59，翻日志查「早上谁改的」会找错天。
+ * 与邀请码、导出文件名等其它业务时间同一口径（`src/lib/business-date.ts`）；
+ * 极端情况下解析不了的值（空串 / 脏数据）回退到原来的切片，至少不把整行变成空白。
+ */
+function formatAuditLogTime(value: string): string {
+  return formatBusinessDateTime(value) || (value || '').slice(0, 16).replace('T', ' ');
+}
 
 interface SuperAdminWorkspaceProps {
   initialAdmin: {
@@ -1109,7 +1121,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                     ) : (
                       auditLogs.map((l) => (
                         <tr key={l.id} className="hover:bg-slate-50">
-                          <td className="py-2 px-3 whitespace-nowrap">{l.createdAt.slice(0, 16).replace('T', ' ')}</td>
+                          <td className="py-2 px-3 whitespace-nowrap">{formatAuditLogTime(l.createdAt)}</td>
                           <td className="py-2 px-3 font-mono">{l.username}</td>
                           <td className="py-2 px-3 font-mono text-slate-500">{l.ipAddress}</td>
                           <td className="py-2 px-3 font-semibold">{getAuditActionLabel(l.action)}</td>

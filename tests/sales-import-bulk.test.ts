@@ -119,7 +119,8 @@ test('成交价 upsert 在批次事务回调内执行；执行失败会从回调
   assert.ok(flushIndex >= 0 && returnIndex > flushIndex);
   assert.doesNotMatch(callback.slice(flushIndex), /catch\s*\(/);
   assert.match(route.slice(transactionEnd), /createdOrders \+= batchResult\.createdOrders/);
-  assert.match(route, /\} catch \(err\) \{\s*failedBatch =/);
+  // v2.2.05：批次 catch 先放行「低于进货价」的权限错误（rethrow → 外层 403），再记 failedBatch。
+  assert.match(route, /\} catch \(err\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(err instanceof BelowPurchasePriceError\) throw err;\s*failedBatch =/);
 });
 
 test('partial import response is shown as partial and keeps the selected file available for retry', () => {

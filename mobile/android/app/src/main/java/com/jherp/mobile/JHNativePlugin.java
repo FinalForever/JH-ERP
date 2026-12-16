@@ -1100,9 +1100,16 @@ public class JHNativePlugin extends Plugin {
         }
         String jobName = call.getString("jobName", "嘉恒进销存");
         main.post(() -> {
-            // v2.2.03：创建新 WebView 前先释放上一次尚未回收的离屏打印 WebView（这里传 null = 无条件释放）
-            releasePrintWebView(null);
-            WebView printView = new WebView(getActivity());
+            // v2.2.05：Activity 可能在调用排队期间进入销毁流程（旋转 / 返回键 / 进程重建），
+            // 旧代码直接 new WebView(getActivity())，getActivity() 为 null 时当场 NPE 使调用永不回调。
+            Activity activity = getActivity();
+            if (activity == null || activity.isFinishing()) {
+                resolveError(call, "当前界面不可用，无法打印");
+                return;
+            }
+            // v2.2.05：创建新 WebView 前无条件释放上一次仍在的离屏打印 WebView（只在这里与 handleOnDestroy 用）。
+            releaseAnyPrintWebView();
+            WebView printView = new WebView(activity);
             printWebView = printView;
             WebSettings settings = printView.getSettings();
             settings.setJavaScriptEnabled(false);
@@ -1140,14 +1147,30 @@ public class JHNativePlugin extends Plugin {
     }
 
     /**
-     * v2.2.04：释放离屏打印 WebView（只在主线程调用），停止加载并销毁后置空。
+     * v2.2.04：按实例释放离屏打印 WebView（只在主线程调用）。
      *
-     * 按实例校验：`target` 非空时，只有当它仍是当前 `printWebView` 才回收。旧代码不区分实例，
+     * 按实例校验：只有当 `target` 仍是当前 `printWebView` 才回收。旧代码不区分实例，
      * 连续两次 printHtml（A 先、B 后）时，A 的 onFinish 会把 B 正在打印的 WebView 拆掉（B 打印到一半白屏 / 报错）。
-     * 传 null 表示「释放当时那份」，用于创建新 WebView 前与插件销毁时的兜底清理。
+     *
+     * v2.2.05：`target == null` 不再当作「释放当时那份」——`startPrint` 的收尾（manager == null / onFinish / catch）
+     * 对 PDF 打印传的是 null，旧写法下 null 会无条件把 `printHtml` 正在打印的 WebView destroy 掉；
+     * 无条件释放改走 `releaseAnyPrintWebView()`，只给「创建新 WebView 前」与「插件销毁」两处用。
      */
     private void releasePrintWebView(WebView target) {
-        if (target != null && printWebView != target) return;
+        if (target == null || printWebView != target) return;
+        WebView view = printWebView;
+        printWebView = null;
+        if (view == null) return;
+        view.stopLoading();
+        view.destroy();
+    }
+
+    /**
+     * v2.2.05：无条件释放当前离屏打印 WebView（停止加载 + destroy + 置空）。
+     * 只给两个地方用：`printHtmlInternal` 创建新 WebView 之前（旧的这份已经没有打印任务在等它），
+     * 以及 `handleOnDestroy()` 兜底。打印任务的收尾一律走 `releasePrintWebView(ownedPrintView)` 按实例回收。
+     */
+    private void releaseAnyPrintWebView() {
         WebView view = printWebView;
         printWebView = null;
         if (view == null) return;
@@ -1158,15 +1181,22 @@ public class JHNativePlugin extends Plugin {
     /** v2.2.04：插件销毁（Activity 重建 / WebView 实例销毁）时把仍在的离屏打印 WebView 收掉。 */
     @Override
     protected void handleOnDestroy() {
-        main.post(() -> releasePrintWebView(null));
+        main.post(() -> releaseAnyPrintWebView());
         super.handleOnDestroy();
     }
 
     /** 拉起系统打印对话框；对话框关闭后按打印任务状态回报：已提交 → ok，取消 → cancelled，失败 → error。 */
     private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate, WebView ownedPrintView) {
-        PrintManager manager = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
+        // v2.2.05：打印面板只能在存活的 Activity 上拉起。Activity 为空或正在销毁时直接回报错误，
+        // 否则 getSystemService 抛 NPE（或拉出一个已销毁窗口），调用方永远等不到回调。
+        Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) {
+            resolveError(call, "当前界面不可用，无法打印");
+            return;
+        }
+        PrintManager manager = (PrintManager) activity.getSystemService(Context.PRINT_SERVICE);
         if (manager == null) {
-            releasePrintWebView(ownedPrintView);
+            if (ownedPrintView != null) releasePrintWebView(ownedPrintView);
             resolveError(call, "此设备不支持打印");
             return;
         }
@@ -1192,7 +1222,9 @@ public class JHNativePlugin extends Plugin {
             public void onFinish() {
                 delegate.onFinish();
                 main.postDelayed(() -> {
-                    releasePrintWebView(ownedPrintView);
+                    // v2.2.05：只有本次打印真的拥有离屏 WebView（printHtml）才按实例回收；
+                    // PDF 打印传 null，不能顺手把此刻正在打印的另一份 HTML WebView 拆掉。
+                    if (ownedPrintView != null) releasePrintWebView(ownedPrintView);
                     if (!settled.compareAndSet(false, true)) return;
                     PrintJob printJob = job[0];
                     if (printJob == null || printJob.isCancelled()) {
@@ -1209,7 +1241,7 @@ public class JHNativePlugin extends Plugin {
             PrintAttributes attributes = new PrintAttributes.Builder().build();
             job[0] = manager.print(jobName, adapter, attributes);
         } catch (Exception e) {
-            releasePrintWebView(ownedPrintView);
+            if (ownedPrintView != null) releasePrintWebView(ownedPrintView);
             if (settled.compareAndSet(false, true)) resolveError(call, "无法打开系统打印：" + e.getMessage());
         }
     }

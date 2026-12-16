@@ -3,6 +3,27 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.05（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.05`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口全仓最后一批 **5 项**审查清单（高危 0 + 中危 3 + 低危 2）。5 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.05-audit-fixes.test.ts` 6 项、`mobile/tests/v2.2.05-mobile-native.test.mjs` 6 项），并做了反向破坏验证（5 项拆成 9 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。
+
+### 一、中危（3 项）
+
+1. **销售单 Excel 导入：只有 `sales.import` 权限就能批量建销售单、扣库存、挂欠款，还绕开了低于进货价的闸门**（`src/app/api/sales/import/route.ts`）：`ProductImportInfo` 带上 `purchasePrice`（多规格取 `variant.purchasePrice`、单规格取 `product.purchasePrice`，本批新建档的商品按 0），行级 `PreparedImportItem` 同步带出 `purchasePrice` 与 Excel `rowNo`；`applyLedger === '1'`（勾选「同步扣库存/欠款」）时，先按单据编号前缀集合核 `sales.create`（其余）/ `sales.return.create`（`XST`）/ `sales.quote.create`（`BJD`），缺权限直接 403；再在事务内对 `SALE` 单在没有 `sensitive.belowPurchase` 时逐行核「折后基础单位成交价 = 单价 × 行折扣% × 整单折扣% ÷ 换算率」（复用 `src/lib/below-purchase-guard.ts` 的 `firstBelowPurchaseLineNo`），违规抛 `BelowPurchasePriceError` 并在外层回 403，文案只带 Excel 行号、不回传进货价。根因：导入路由自始至终只查 `sales.import`——这份权限通常发给做数据迁移的操作员，他们却有了一条绕过开单/改单权限与本版 v2.2.04 新增的低价闸门的批量通道（一份 Excel 就能生成任意金额的销售单并直接动库存、欠款与资金流水）。批次 `catch` 也把这个错误 `throw` 出去而不是记成 `failedBatch`（重传同一份文件结果不会变，不该提示「修复后重传」）；重复单号与空单先跳过，重传历史文件不因为单据类型要求额外权限。纯历史归档（`applyLedger = false`，不扣库存、不加欠款）保持原口径。
+2. **Android 连续打印：PDF 打印收尾会把 HTML 打印正在用的离屏 WebView 拆掉**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：把「按实例释放」与「无条件释放」拆开——新增 `releaseAnyPrintWebView()`，只给 `printHtmlInternal` 创建新 WebView 之前与 `handleOnDestroy()` 用；`releasePrintWebView(WebView target)` 改为 `target == null || printWebView != target` 直接返回；`startPrint` 的三处收尾（`manager == null`、`onFinish` 延迟回调、`catch`）只在 `ownedPrintView != null` 时按实例回收。根因：v2.2.04 的按实例校验只挡住了「另一个实例」，`target == null` 仍走「释放当时那份」——`printPdfInternal` 传的就是 `null`，一张 PDF 打完的收尾会把此刻正在打印的 HTML 单据的 WebView `destroy()` 掉。
+3. **iOS 打印面板关闭时会摘掉另一张单据正在使用的 WebView 引用**（`mobile/ios/App/App/JHNativePlugin.swift`）：`presentPrint` 增加 `ownedWebView: WKWebView?` 参数（`printPdfInternal` 传 `nil`，`printHtmlInternal` 传自己的 `webView`），`completion` 与 `installOfflineContentRules` 失败回调里只在 `ownedWebView != nil && printWebView === ownedWebView` 时才置空 `printWebView` 与 `printNavigationGuard`；`printHtmlInternal` 覆盖 `self.printWebView` 之前先 `stopLoading()` 上一份。根因：面板关闭 / 规则表失败回调无条件 `printWebView = nil`——PDF 打印一收尾，同一时刻正在排版的 HTML 打印就丢了唯一强引用（面板还开着，WebView 被回收，打印出来是空白或失败）。
+
+### 二、低危（2 项）
+
+4. **平台审计日志的时间列按 UTC 显示**（`src/components/SuperAdminWorkspace.tsx`）：新增 `formatAuditLogTime()`，走 `formatBusinessDateTime()`（UTC+8），解析不了的值回退到原来的 `slice(0, 16).replace('T', ' ')`。根因：旧写法直接切 ISO 字符串，北京时间 00:00–07:59 的操作会显示成前一天的 16:00–23:59，翻日志查「今天早上谁改的」会找错天；与邀请码、导出文件名等其它业务时间口径不一致。
+5. **Android 打印时 Activity 已销毁会 NPE，调用方永远等不到回调**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：`printHtmlInternal` 的 `main.post` 块开头与 `startPrint` 开头统一 `Activity activity = getActivity();`，`null || isFinishing()` 时 `resolveError(call, "当前界面不可用，无法打印")` 并返回，后续一律用这个局部变量（`new WebView(activity)`、`activity.getSystemService(Context.PRINT_SERVICE)`）。根因：`main.post` 是排队执行，排队期间 Activity 可能已经进入销毁流程（旋转 / 返回键 / 进程重建），`getActivity()` 为 `null` 时旧代码当场 NPE，`PluginCall` 既不 resolve 也不 reject，前端一直停在「打印中」。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**234 个 TS 测试文件逐个单进程跑通（每批 40 个文件，累计 1369 项用例通过、0 失败）**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 221 项全通过、`mobile` `tsc` 0 错误；反向破坏验证 9/9 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 按新行为收紧 6 处旧断言：`tests/sales-import-bulk.test.ts`（批次 `catch` 先放行 `BelowPurchasePriceError`）、`tests/targeted-regressions.test.ts`（导入路由的 permissions 导入改为 `{ hasPermission, requirePermission }`）、`mobile/tests/v2.2.03-mobile-native.test.mjs` 与 `mobile/tests/v2.2.04-mobile-native.test.mjs`（`releaseAnyPrintWebView()` 与 `new WebView(activity)`、三处收尾的空值判断）、`mobile/tests/v2.1.94-b2-mobile-native.test.mjs`（失败回调 / completion 的按实例置空）、`mobile/tests/v2.1.97-mobile-native-locks.test.mjs` 与 `mobile/tests/v2.1.98-mobile-native-locks.test.mjs`（`presentPrint(... ownedWebView: nil)`）。
+- 取舍：真实 PostgreSQL 多进程并发压测、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。导入的低于进货价判定仍按**基本单位**比价（比的是导入行所选单位单价 ÷ 换算率后的值），与前端红字预警（按所选单位单价粗比）口径不同，以后端为准；进货价未设置（`purchase_price <= 0`）的行不参与校验，与开单/改单一致；`applyLedger = false` 的历史归档与 `RETURN` / `QUOTE` 单不适用该闸门。Android / iOS 原生打印修复要等下一次打 App 包才生效；其余 2 项随 2.2.05 部署生效。无表结构、环境变量与移动端构建号变化。
+
 ## v2.2.04（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.04`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **8 项**全仓审查清单（高危 0 + 中危 5 + 低危 3）。8 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.04-audit-fixes.test.ts` 12 项、`mobile/tests/v2.2.04-mobile-native.test.mjs` 3 项），并做了反向破坏验证（8 项拆成 10 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。

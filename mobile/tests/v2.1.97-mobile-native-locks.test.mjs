@@ -51,7 +51,7 @@ test('v2.1.97 #13 printPdfInternal 把 PDF 解码放到后台队列，回主线�
   assert.ok(mainHop > decode, '缺回到主线程的派发');
   assert.ok(canPrint > mainHop, 'canPrint 必须在主线程闭包里调用');
   // 真正调起 UIPrintInteractionController 才回主线程
-  const present = body.indexOf('self.presentPrint(call, jobName: jobName)');
+  const present = body.indexOf('self.presentPrint(call, jobName: jobName, ownedWebView: nil)');
   assert.ok(present > canPrint, 'presentPrint 必须在 canPrint 之后的主线程闭包里调用');
   // canPrint 失败也在主线程 resolve
   assert.match(body, /guard UIPrintInteractionController\.canPrint\(data\) else \{\s*call\.resolve\(\["ok": false, "error": "PDF 数据无效，无法打印"\]\)/, 'canPrint 失败要回主线程 resolve');
