@@ -70,10 +70,10 @@ test('v2.1.94-低危 #26 跨账套恢复同时锁源账套与目标账套，按�
   assert.match(code, /function normalizeLockSchemas\(schemas: string \| readonly string\[\]\): string\[\] \{/);
   assert.match(code, /\[\.\.\.new Set\(\(Array\.isArray\(schemas\) \? schemas : \[schemas as string\]\)\.filter\(Boolean\)\)\]\.sort\(\)/);
   assert.match(code, /export async function withTenantBackupLocks<T>\(schemas: readonly string\[\], fn: \(\) => Promise<T>\): Promise<T>/);
-  // 恢复路径：源与目标都进锁列表（同账套时退化成单锁）
+  // 恢复路径：卡内重读备份记录（锁外只取 schemaName 算锁清单，防 TOCTOU）
   assert.match(
     code,
-    /const lockSchemas = backup\.schemaName === targetSchema \? \[targetSchema\] : \[targetSchema, backup\.schemaName\];/,
+    /const lockSchemas = source\.schemaName === targetSchema \? \[targetSchema\] : \[targetSchema, source\.schemaName\];/,
     '跨账套恢复同时持两把锁',
   );
   assert.match(code, /return withTenantBackupLocks\(lockSchemas, async \(\) => \{/);

@@ -1,5 +1,6 @@
 import { safeErrorMessage } from '@/lib/api-error';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
@@ -49,7 +50,7 @@ function serializeBackup(b: {
 
 export async function GET() {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const [tenants, policies, backups] = await Promise.all([
     publicPrisma.tenant.findMany({ orderBy: [{ isOwner: 'desc' }, { createdAt: 'asc' }] }),
     publicPrisma.tenantBackupPolicy.findMany(),
@@ -64,7 +65,7 @@ export async function GET() {
   ]);
   const policyMap = new Map(policies.map((p) => [p.tenantId, p]));
   const liveSchemas = new Set(tenants.map((t) => t.schemaName));
-  return NextResponse.json(
+  return noStoreJson(
     {
       backupDir: getTenantBackupRoot(),
       limits: POLICY_LIMITS,
@@ -99,19 +100,19 @@ export async function GET() {
 
 export async function PATCH(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
   const tenant = await publicPrisma.tenant.findUnique({ where: { id: String(body.tenantId || '') } });
-  if (!tenant) return NextResponse.json({ error: '账套不存在' }, { status: 404 });
+  if (!tenant) return noStoreJson({ error: '账套不存在' }, { status: 404 });
   const intervalHours = Math.round(Number(body.intervalHours));
   const keepCount = Math.round(Number(body.keepCount));
   if (!Number.isFinite(intervalHours) || intervalHours < POLICY_LIMITS.minIntervalHours || intervalHours > POLICY_LIMITS.maxIntervalHours) {
-    return NextResponse.json({ error: `备份间隔须为 ${POLICY_LIMITS.minIntervalHours}~${POLICY_LIMITS.maxIntervalHours} 小时` }, { status: 400 });
+    return noStoreJson({ error: `备份间隔须为 ${POLICY_LIMITS.minIntervalHours}~${POLICY_LIMITS.maxIntervalHours} 小时` }, { status: 400 });
   }
   if (!Number.isFinite(keepCount) || keepCount < POLICY_LIMITS.minKeep || keepCount > POLICY_LIMITS.maxKeep) {
-    return NextResponse.json({ error: `保留份数须为 ${POLICY_LIMITS.minKeep}~${POLICY_LIMITS.maxKeep} 份` }, { status: 400 });
+    return noStoreJson({ error: `保留份数须为 ${POLICY_LIMITS.minKeep}~${POLICY_LIMITS.maxKeep} 份` }, { status: 400 });
   }
   const enabled = Boolean(body.enabled);
   const policy = await publicPrisma.tenantBackupPolicy.upsert({
@@ -130,12 +131,12 @@ export async function PATCH(req: NextRequest) {
     ipAddress: getClientIp(req),
     summary: `超级管理员设置账套 ${tenant.accountCode} 定时备份：${enabled ? `每 ${intervalHours} 小时一次，保留 ${keepCount} 份` : '已关闭'}${removed ? `，按新份数清理了 ${removed} 份最早的定时备份` : ''}`,
   });
-  return NextResponse.json({ policy, removed });
+  return noStoreJson({ policy, removed });
 }
 
 export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
@@ -144,7 +145,7 @@ export async function POST(req: NextRequest) {
 
   if (action === 'run') {
     const tenant = await publicPrisma.tenant.findUnique({ where: { id: String(body.tenantId || '') } });
-    if (!tenant) return NextResponse.json({ error: '账套不存在' }, { status: 404 });
+    if (!tenant) return noStoreJson({ error: '账套不存在' }, { status: 404 });
     try {
       const b = await createTenantBackup(
         { id: tenant.id, schemaName: tenant.schemaName, accountCode: tenant.accountCode, shopName: tenant.shopName },
@@ -159,18 +160,18 @@ export async function POST(req: NextRequest) {
         ipAddress: ip,
         summary: `超级管理员手动备份账套 ${tenant.accountCode}（${b.rowCount} 行数据、${b.attachmentCount} 个附件）`,
       });
-      return NextResponse.json({ backup: serializeBackup(b) }, { status: 201 });
+      return noStoreJson({ backup: serializeBackup(b) }, { status: 201 });
     } catch (err) {
       console.error('[ERP][TENANT-BACKUP] 手动备份失败：', err);
       // v2.1.93：原始 err.message 可能带数据库/文件系统细节（连接串、绝对路径、SQL），
       // 统一经 safeErrorMessage 过滤，内部异常只留在服务端日志里。
-      return NextResponse.json({ error: `备份失败：${safeErrorMessage(err, '服务端内部错误，请查看服务端日志')}` }, { status: 500 });
+      return noStoreJson({ error: `备份失败：${safeErrorMessage(err, '服务端内部错误，请查看服务端日志')}` }, { status: 500 });
     }
   }
 
   if (action === 'restore' || action === 'delete') {
     const backup = await publicPrisma.tenantBackup.findUnique({ where: { id: String(body.backupId || '') } });
-    if (!backup) return NextResponse.json({ error: '备份不存在' }, { status: 404 });
+    if (!backup) return noStoreJson({ error: '备份不存在' }, { status: 404 });
     const reauthError = await verifySuperAdminReauth({
       userId: auth.user.userId,
       ip,
@@ -191,16 +192,16 @@ export async function POST(req: NextRequest) {
         ipAddress: ip,
         summary: `超级管理员删除账套 ${backup.accountCode} 的备份（${TENANT_BACKUP_KIND_LABELS[backup.kind as TenantBackupKind] || backup.kind}，${formatBackupTime(backup.createdAt)}）`,
       });
-      return NextResponse.json({ ok: true });
+      return noStoreJson({ ok: true });
     }
 
     const targetId = String(body.targetTenantId || backup.tenantId || '');
     const target = await publicPrisma.tenant.findUnique({ where: { id: targetId } });
     if (!target) {
-      return NextResponse.json({ error: '请选择要恢复到的账套（原账套已删除时，可先新建一个账套再恢复到它）' }, { status: 400 });
+      return noStoreJson({ error: '请选择要恢复到的账套（原账套已删除时，可先新建一个账套再恢复到它）' }, { status: 400 });
     }
     if ((target.schemaName === 'public') !== (backup.schemaName === 'public')) {
-      return NextResponse.json({ error: '初始主账套与普通账套的备份不能互相恢复' }, { status: 400 });
+      return noStoreJson({ error: '初始主账套与普通账套的备份不能互相恢复' }, { status: 400 });
     }
     try {
       const result = await restoreTenantBackup({
@@ -217,12 +218,12 @@ export async function POST(req: NextRequest) {
         ipAddress: ip,
         summary: `超级管理员把账套 ${backup.accountCode} 在 ${formatBackupTime(backup.createdAt)} 的备份恢复到账套 ${target.accountCode}（写回 ${result.rowCount} 行、补回 ${result.attachmentsRestored} 个附件；恢复前数据已另存备份）`,
       });
-      return NextResponse.json({ ok: true, ...result });
+      return noStoreJson({ ok: true, ...result });
     } catch (err) {
       console.error('[ERP][TENANT-BACKUP] 恢复失败：', err);
-      return NextResponse.json({ error: `恢复失败，账套数据未改动：${safeErrorMessage(err, '服务端内部错误，请查看服务端日志')}` }, { status: 500 });
+      return noStoreJson({ error: `恢复失败，账套数据未改动：${safeErrorMessage(err, '服务端内部错误，请查看服务端日志')}` }, { status: 500 });
     }
   }
 
-  return NextResponse.json({ error: '无效的操作' }, { status: 400 });
+  return noStoreJson({ error: '无效的操作' }, { status: 400 });
 }

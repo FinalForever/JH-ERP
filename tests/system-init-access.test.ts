@@ -154,7 +154,9 @@ test('页面入口由管理员密码和按需 TOTP 解锁；页面不持久化�
   assert.match(accessRoute, /validateSystemInitCredentials\(/);
   assert.match(accessRoute, /signSystemInitToken\(auth\.user\)/);
   assert.match(accessRoute, /setSystemInitCookie\(response, token\)/);
-  assert.match(accessRoute, /Cache-Control/);
+  // v2.1.94：禁缓存头统一由 noStoreJson 携带
+  assert.match(accessRoute, /import \{ noStoreJson, withNoStore \} from '@\/lib\/api-cache';/);
+  assert.match(accessRoute, /const response = noStoreJson\(/);
   assert.match(accessHelpers, /payload\.sessionVersion === \(principal\.sessionVersion \?\? 0\)/);
   assert.match(accessHelpers, /payload\.scope === SYSTEM_INIT_ACCESS_SCOPE/);
   assert.match(accessHelpers, /setExpirationTime\(SYSTEM_INIT_ACCESS_TTL\)/);

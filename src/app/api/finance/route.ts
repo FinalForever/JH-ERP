@@ -130,23 +130,22 @@ const createFlowSchema = z.object({
 export async function POST(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  // Run authorization before any transaction or financial mutation.
-  const flowTypeValue = (await req.clone().json().catch(() => ({})))?.flowType;
-  const requiredPermission = flowTypeValue === 'CUSTOMER_RECEIPT' ? 'finance.collect' : flowTypeValue === 'SUPPLIER_PAYMENT' ? 'finance.pay' : 'finance.record';
-  const permissionError1 = requirePermission(auth.user, requiredPermission);
-  if (permissionError1) return permissionError1;
-  enterTenantSchema(auth.user.tenantSchema);
-
+  // v2.1.94：旧代码先克隆请求体只为拿 flowType 做鉴权，再 `readJsonBody(req)` 读一次——同一份请求体
+  // 被读了两遍（大请求体多占一份内存），而且克隆分支不遵 readJsonBody 的大小/格式限制。
+  // 现在先走同一条读取通道 + schema 校验，再按 flowType 鉴权；鉴权仍在任何事务/写库之前。
   const jsonBody = await readJsonBody(req);
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
-  enterTenantSchema(auth.user.tenantSchema);
   const parsed = createFlowSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '资金单据参数错误' }, { status: 400 });
   }
 
   const d = parsed.data;
+  const requiredPermission = d.flowType === 'CUSTOMER_RECEIPT' ? 'finance.collect' : d.flowType === 'SUPPLIER_PAYMENT' ? 'finance.pay' : 'finance.record';
+  const permissionError1 = requirePermission(auth.user, requiredPermission);
+  if (permissionError1) return permissionError1;
+  enterTenantSchema(auth.user.tenantSchema);
   const amount = round2(d.amount);
   if (!Number.isFinite(amount) || amount <= 0) {
     return NextResponse.json({ error: '金额必须是有效的正数' }, { status: 400 });

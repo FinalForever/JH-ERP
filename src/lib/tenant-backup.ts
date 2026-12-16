@@ -134,6 +134,18 @@ async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promis
   // 现在开 keepAlive、挂 error 监听，并把「锁可能已丢」位标出来供关键步骤前复查。
   const client = new Client({ connectionString, connectionTimeoutMillis: 20_000, statement_timeout: 30_000, keepAlive: true });
   let lockLostError: Error | null = null;
+  // v2.1.94：连接被服务端/防火墙断开时 pg 会先发 `end`（`error` 不一定有）。只有我们自己主动关才置 `releasing`，
+  // 其余情况说明会话级咨询锁已经随连接释放，必须标成「锁已丢」，否则后续步骤会在「以为还持锁」的前提下继续写。
+  let releasing = false;
+  const closeClient = async () => {
+    releasing = true;
+    await client.end().catch(() => undefined);
+  };
+  client.on('end', () => {
+    if (releasing) return;
+    lockLostError = lockLostError ?? new Error('备份锁连接已被对端关闭');
+    console.warn('[ERP][TENANT-BACKUP] 备份锁连接已关闭（锁已释放）');
+  });
   client.on('error', (error) => {
     lockLostError = error instanceof Error ? error : new Error(String(error));
     console.warn('[ERP][TENANT-BACKUP] 备份锁连接异常（锁可能已释放）：', lockLostError.message);
@@ -144,7 +156,7 @@ async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promis
   try {
     await client.connect();
   } catch (err) {
-    await client.end().catch(() => undefined);
+    await closeClient();
     throw err;
   }
   const key = `${BACKUP_ADVISORY_LOCK_PREFIX}${schema}`;
@@ -159,18 +171,18 @@ async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promis
       await new Promise((resolve) => setTimeout(resolve, BACKUP_LOCK_POLL_MS));
     }
   } catch (err) {
-    await client.end().catch(() => undefined);
+    await closeClient();
     throw err;
   }
   if (!acquired) {
-    await client.end().catch(() => undefined);
+    await closeClient();
     return null;
   }
   const release = async () => {
     try {
       if (!lockLostError) await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
     } finally {
-      await client.end().catch(() => undefined);
+      await closeClient();
     }
   };
   return Object.assign(release, { assertLockAlive });
@@ -645,19 +657,28 @@ export async function restoreTenantBackup(opts: {
   target: TenantRef;
   createdBy: string;
 }): Promise<{ preRestoreBackupId: string; rowCount: number; attachmentsRestored: number }> {
-  const backup = await publicPrisma.tenantBackup.findUnique({ where: { id: opts.backupId } });
-  if (!backup) throw new Error('备份不存在');
   const targetSchema = opts.target.schemaName;
   assertSchema(targetSchema);
 
-  // 先完整解密校验，避免对一个坏文件开始覆盖数据
-  const { meta, chunks } = await readBackupContent(backup.schemaName, backup.fileName);
+  // v2.1.94：锁外只读 schemaName，用来算「要锁哪几张账套」（旧代码在这里就把整条备份记录与 .jhbak 文件都读了）。
+  // TOCTOU：从这次读到取到锁之间，deleteTenantBackup 或定时备份轮转可能已经把记录与文件删了，
+  // 旧代码会拿一条已经不存在的备份去覆盖目标库，或读到被并发删除写了一半的文件。
+  const source = await publicPrisma.tenantBackup.findUnique({ where: { id: opts.backupId }, select: { schemaName: true } });
+  if (!source) throw new Error('备份不存在');
 
   // v2.1.94：跨账套恢复同时持「源账套 + 目标账套」的锁（内部按账套名字典序取，不会与反向恢复互相死锁）。
   // 只锁目标账套时，这期间对源账套删备份/定时备份的 `garbageCollectAttachments` 会把下面正要拷的
   // 附件删掉；同账套恢复就是一个锁，行为不变。
-  const lockSchemas = backup.schemaName === targetSchema ? [targetSchema] : [targetSchema, backup.schemaName];
+  const lockSchemas = source.schemaName === targetSchema ? [targetSchema] : [targetSchema, source.schemaName];
   return withTenantBackupLocks(lockSchemas, async () => {
+    // 锁内重读：记录还在不在、文件还能不能完整解密，都以锁内的状态为准；不在就直接报错，不再往下走清库。
+    const backup = await publicPrisma.tenantBackup.findUnique({ where: { id: opts.backupId } });
+    if (!backup) throw new Error('备份不存在或已被删除');
+    if (backup.schemaName !== source.schemaName) throw new Error('备份所属账套已变化，请刷新后重试');
+
+    // 先完整解密校验，避免对一个坏文件开始覆盖数据
+    const { meta, chunks } = await readBackupContent(backup.schemaName, backup.fileName);
+
     const pre = await createTenantBackupUnlocked(opts.target, {
       kind: 'PRE_RESTORE',
       createdBy: opts.createdBy,

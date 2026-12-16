@@ -1,5 +1,5 @@
 import { enforceAuthRateLimit } from '@/lib/rate-limit';
-import { noStoreJson } from '@/lib/api-cache';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { NextRequest } from 'next/server';
 import { verifyPassword, verifyPasswordForUnknownAccount } from '@/lib/password-hash';
 import { z } from 'zod';
@@ -23,7 +23,7 @@ const unlockSchema = z.object({
  */
 export async function POST(req: NextRequest) {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
 
   const ip = getClientIp(req);
   const limited = await enforceAuthRateLimit(ip);

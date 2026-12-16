@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson } from '@/lib/api-cache';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
 import { getPrismaForSchema, isValidTenantSchema, publicPrisma } from '@/lib/prisma';
@@ -17,10 +18,8 @@ const requestSchema = z.discriminatedUnion('action', [
 ]);
 
 function jsonNoStore(body: unknown, status = 200) {
-  return NextResponse.json(body, {
-    status,
-    headers: { 'Cache-Control': 'private, no-store, max-age=0', Pragma: 'no-cache' },
-  });
+  // v2.1.94：与全库其余敏感接口一致，统一走 noStoreJson
+  return noStoreJson(body, { status, headers: { Pragma: 'no-cache' } });
 }
 
 async function getRecoveryContext(token: string) {

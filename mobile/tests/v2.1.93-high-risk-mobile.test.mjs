@@ -147,7 +147,8 @@ test('v2.1.93 #13 Swift printHtml：长度上限、危险标签/外链净化与�
   assert.match(body, /config\.defaultWebpagePreferences\.allowsContentJavaScript = false/, '关掉 JavaScript');
   assert.match(body, /webView\.navigationDelegate = navGuard/, '挂导航代理');
   assert.match(body, /controller\.printFormatter = webView\.viewPrintFormatter\(\)/, '净化后的页面交给打印');
-  assert.match(swift, /final class PrintNavigationGuard: NSObject, WKNavigationDelegate \{[\s\S]*?case \.some\("about"\), \.some\("data"\): return true[\s\S]*?decisionHandler\(isAllowed[\s\S]*?: \.cancel\)/, '导航只放行 about:/data:');
+  // v2.1.94：data: 收紧为 data:image/（见 v2.1.94-b2-mobile-native.test.mjs #11）
+  assert.match(swift, /final class PrintNavigationGuard: NSObject, WKNavigationDelegate \{[\s\S]*?case \.some\("about"\): return true[\s\S]*?case \.some\("data"\): return url\.absoluteString\.lowercased\(\)\.hasPrefix\("data:image\/"\)[\s\S]*?decisionHandler\(isAllowed[\s\S]*?: \.cancel\)/, '导航只放行 about: 与 data:image/');
   assert.match(swift, /compileContentRuleList\(forIdentifier: "jh-print-offline"/, '编译离线内容规则表');
   assert.match(swift, /url-filter/, '规则表带 url-filter');
   assert.match(swift, /\[a-zA-Z\]\[a-zA-Z0-9\+\.[-]\]\*:\/\//, '规则表按 scheme 匹配所有 http(s) 资源');

@@ -20,7 +20,7 @@ import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal, isDecimalValue } from '@/lib/decimal-validation';
-import { MAX_DECIMAL_12_4 } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { isValidImageUploadReference } from '@/lib/upload-reference.mjs';
 
 export async function GET(req: NextRequest) {
@@ -265,6 +265,21 @@ export async function POST(req: NextRequest) {
   };
   const barcode = d.barcode && d.barcode.length > 0 ? d.barcode : null;
   const firstVariant = d.hasMultiSpec ? d.variants?.[0] : undefined;
+  /**
+   * v2.1.94：多规格商品的父级期初/库存是各规格汇总，汇总后同样是 Decimal(12,2)；
+   * 旧代码只校验单行金额，汇总值溢出时 PostgreSQL 招 22003、整个事务回滚成 500。
+   * 汇总也改成 `??`：旧写法 `v.initialStock || v.stockQty || 0` 把「显式填 0」当成缺失，
+   * 静默用规格的现存量顶上去，父级库存与用户填的不一致。
+   */
+  const aggregatedInitialStock = d.hasMultiSpec && d.variants && d.variants.length > 0
+    ? Math.round(d.variants.reduce((s, v) => s + Number(v.initialStock ?? v.stockQty ?? 0), 0) * 100) / 100
+    : d.initialStock;
+  const aggregatedStockQty = d.hasMultiSpec && d.variants && d.variants.length > 0
+    ? Math.round(d.variants.reduce((s, v) => s + Number(v.stockQty ?? v.initialStock ?? 0), 0) * 100) / 100
+    : d.initialStock;
+  if (exceedsDecimalLimit(aggregatedInitialStock, MAX_DECIMAL_12_2) || exceedsDecimalLimit(aggregatedStockQty, MAX_DECIMAL_12_2)) {
+    return NextResponse.json({ error: `规格期初库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请精简规格或调小数量` }, { status: 400 });
+  }
   const parentCostPrice = canManageCostPrice
     ? firstVariant
       ? calculateWeightedVariantCost(
@@ -345,13 +360,9 @@ export async function POST(req: NextRequest) {
         customPrice: d.customPrice,
         stockAlertEnabled: d.stockAlertEnabled,
         minStock: d.minStock,
-        initialStock: d.hasMultiSpec && d.variants && d.variants.length > 0
-          ? Math.round(d.variants.reduce((s, v) => s + (v.initialStock || v.stockQty || 0), 0) * 100) / 100
-          : d.initialStock,
+        initialStock: aggregatedInitialStock,
         initialCost: canManageCostPrice ? (firstVariant ? parentCostPrice : d.initialCost) : 0,
-        stockQty: d.hasMultiSpec && d.variants && d.variants.length > 0
-          ? Math.round(d.variants.reduce((s, v) => s + (v.stockQty ?? v.initialStock ?? 0), 0) * 100) / 100
-          : d.initialStock,
+        stockQty: aggregatedStockQty,
         variants:
           d.hasMultiSpec && d.variants && d.variants.length > 0
             ? {

@@ -94,7 +94,9 @@ test('recovery endpoint is public only for its self-contained capability and is 
   assert.match(proxy, /'\/api\/auth\/device-recovery'/);
   assert.match(rateLimit, /'\/api\/auth\/device-recovery'/);
   assert.match(recoveryRoute, /enforceAuthRateLimit\(getClientIp\(req\)\)/);
-  assert.match(recoveryRoute, /Cache-Control': 'private, no-store, max-age=0'/);
+  // v2.1.94：统一走 noStoreJson（Cache-Control: private, no-store, max-age=0 来自 NO_STORE_HEADERS）
+  assert.match(recoveryRoute, /import \{ noStoreJson \} from '@\/lib\/api-cache';/);
+  assert.match(recoveryRoute, /return noStoreJson\(body, \{ status, headers: \{ Pragma: 'no-cache' \} \}\);/);
   assert.match(auth, /if \(!deviceSession \|\| deviceSession\.revokedAt \|\| deviceSession\.expiresAt <= now\) return null/);
 });
 

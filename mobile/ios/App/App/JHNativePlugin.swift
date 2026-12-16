@@ -87,7 +87,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         private func isAllowed(_ url: URL?) -> Bool {
             guard let url else { return true }
             switch url.scheme?.lowercased() {
-            case .some("about"), .some("data"): return true
+            case .some("about"): return true
+            // v2.1.94：`data:` 收窄到 `data:image/`——data:text/html 或 data:image/svg+xml 这种带脚本的文档
+            // 不再被导航代理放行（旧写法整个 data: 都放过）。
+            case .some("data"): return url.absoluteString.lowercased().hasPrefix("data:image/")
             default: return false
             }
         }
@@ -560,21 +563,31 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func shareFileInternal(_ call: CAPPluginCall) {
-        guard let data = decodeFile(call) else { return }
         let filename = Self.safeFilename(call.getString("filename") ?? "单据", fallbackExtension: Self.extensionFor(call.getString("mimeType")))
         let title = call.getString("title") ?? filename
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("jh-share", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let fileURL = directory.appendingPathComponent(filename)
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
-        } catch {
-            call.resolve(["ok": false, "error": "写入临时文件失败：\(error.localizedDescription)"])
-            return
+        // v2.1.94：Base64 解码与写盘挪进分享队列（与 ZIP 分享共用同一条串行队列）。旧代码在 Capacitor 的
+        // 调用线程上解一个最大 64MB 的 Base64 并写盘，UI 会卡住；失败分支也没清掉已经建好的临时目录。
+        zipTransferQueue.async { [weak self] in
+            guard let self else {
+                call.resolve(["ok": false, "error": "原生分享服务不可用"])
+                return
+            }
+            guard let data = self.decodeFile(call) else { return }
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("jh-share", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let fileURL = directory.appendingPathComponent(filename)
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            } catch {
+                // 写盘失败时把刚建的临时目录一起删掉，不留半成品
+                try? FileManager.default.removeItem(at: directory)
+                call.resolve(["ok": false, "error": "写入临时文件失败：\(error.localizedDescription)"])
+                return
+            }
+            self.presentShareFile(call, fileURL: fileURL, directory: directory, title: title)
         }
-        presentShareFile(call, fileURL: fileURL, directory: directory, title: title)
     }
 
     @objc func beginShareZipTransfer(_ call: CAPPluginCall) {
@@ -864,20 +877,35 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
             let start = { webView.loadHTMLString(html, baseURL: nil) }
-            Self.installOfflineContentRules(on: config) { start() }
+            // v2.1.94：Fail-Closed——拿不到 WKContentRuleListStore 或规则编译失败时直接放弃打印。
+            // 旧写法在两种失败下都继续 load()，等于把「没有任何子资源拦截」的页面当打印内容排版。
+            Self.installOfflineContentRules(on: config, then: start) { [weak self] message in
+                self?.printWebView = nil
+                self?.printNavigationGuard = nil
+                call.resolve(["ok": false, "error": message])
+            }
         }
     }
 
     /// 离线内容规则表：打印页里任何 http(s) 子资源（图片、样式、字体、接口）一律拦截，只留 data:/about:。
-    private static func installOfflineContentRules(on config: WKWebViewConfiguration, then load: @escaping () -> Void) {
+    /// v2.1.94：规则表不可用或编译失败时走 `onFailure`，不继续加载页面（Fail-Closed）。
+    private static func installOfflineContentRules(
+        on config: WKWebViewConfiguration,
+        then load: @escaping () -> Void,
+        onFailure: @escaping (String) -> Void
+    ) {
         let json = "[{\"trigger\":{\"url-filter\":\"^[a-zA-Z][a-zA-Z0-9+.-]*://\"},\"action\":{\"type\":\"block\"}}]"
         guard let store = WKContentRuleListStore.default() else {
-            load()
+            onFailure("离线内容规则不可用，已取消打印")
             return
         }
-        store.compileContentRuleList(forIdentifier: "jh-print-offline", encodedContentRuleList: json) { list, _ in
+        store.compileContentRuleList(forIdentifier: "jh-print-offline", encodedContentRuleList: json) { list, error in
             DispatchQueue.main.async {
-                if let list { config.userContentController.add(list) }
+                guard let list else {
+                    onFailure("离线内容规则编译失败，已取消打印：\(error?.localizedDescription ?? "未知错误")")
+                    return
+                }
+                config.userContentController.add(list)
                 load()
             }
         }
@@ -897,7 +925,13 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             controller.printingItem = nil
             controller.printFormatter = nil
             configure(controller)
-            let completion: UIPrintInteractionController.CompletionHandler = { _, completed, error in
+            let completion: UIPrintInteractionController.CompletionHandler = { [weak self] _, completed, error in
+                // v2.1.94：打印面板一关就释放离屏 WKWebView 与导航代理。旧代码一直挂着这两个引用，
+                // 下次打印只覆盖引用，上一张单据的 HTML 与 WebView 留在内存里（切到后台也不释放）。
+                DispatchQueue.main.async {
+                    self?.printWebView = nil
+                    self?.printNavigationGuard = nil
+                }
                 if let error = error {
                     call.resolve(["ok": false, "error": error.localizedDescription])
                 } else {
@@ -932,7 +966,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private static func sanitizePrintHtmlPass(_ html: String) -> String {
-        var cleaned = html
+        // v2.1.94：先把 CSS 十六进制转义还原（`\75rl(...)` 在 CSS 里就是 `url(...)`），再走同一套规则——
+        // 还原后拼出来的 url(/image-set( 会被下面的规则连地址一起清掉。
+        var cleaned = unescapeCssEscapes(html)
         let tagPatterns = [
             "(?is)<script\\b[^>]*>.*?</script\\s*>",
             "(?is)<script\\b[^>]*/?>",
@@ -941,6 +977,8 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             "(?is)<frameset\\b[^>]*>.*?</frameset\\s*>",
             "(?is)<frame\\b[^>]*/?>",
             "(?is)<object\\b[^>]*>.*?</object\\s*>",
+            // v2.1.94：自闭合/未闭合的 object 也要删（旧写法只认成对标签）
+            "(?is)<object\\b[^>]*/?>",
             "(?is)<embed\\b[^>]*/?>",
             "(?is)<meta\\b[^>]*/?>",
             "(?is)<link\\b[^>]*/?>",
@@ -956,6 +994,17 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             with: "", options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(of: "(?i)(javascript|vbscript)\\s*:", with: "", options: .regularExpression)
+        // v2.1.94：srcset 直接清空。它是逗号分隔的候选列表，只要第一项是 data:image/，旧规则就把整串留下，
+        // 后面的 `, https://evil/2x.png 2x` 照样会被加载。
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)(?<![\\w-])srcset\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+            with: "srcset=\"\"", options: .regularExpression
+        )
+        // v2.1.94：`<object data=...>` 的 data 属性也是 URL（object 标签已被上面删掉，这里兜住漏网写法）
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)(?<![\\w-])data\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+            with: "data=\"\"", options: .regularExpression
+        )
         // 所有 URL 型属性（src/href/srcset/background/poster/action/formaction）只保留锚点与 data:image/，
         // 引号值与无引号值都要覆盖——`src=https://evil/x.png` 不带引号，旧正则完全没碰。
         cleaned = cleaned.replacingOccurrences(
@@ -966,16 +1015,72 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             of: "(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/)([^\\s>\"']+)",
             with: "$1=\"\"", options: .regularExpression
         )
-        // CSS：@import 会把外部样式表整份拉进来（还能再 @import 与被拦截的 url() 之外的东西）
+        // CSS：@import 会把外部样式表整份拉进来（还能再 @import 与被拦截的 url() 之外的东西）。
+        // v2.1.94：尾分号改为可选——`<style>@import "x.css"</style>` 这种末尾不分号的写法旧规则漏掉。
         cleaned = cleaned.replacingOccurrences(
-            of: "(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;",
+            of: "(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;?",
             with: "", options: .regularExpression
+        )
+        // v2.1.94：image-set() 与 url() 同性质（可带外部地址），一并清掉
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)image-set\\s*\\([^)]*\\)",
+            with: "none", options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
             of: "(?i)url\\s*\\(\\s*[\"']?(?!#|data:image/)[^)]*[\"']?\\s*\\)",
             with: "none", options: .regularExpression
         )
         return cleaned
+    }
+
+    /// v2.1.94：还原 CSS 十六进制转义（`\75` → `u`，可跟一个空白终止符）。
+    /// 不还原的话，`\75rl(...)` 能绕过按字面 `url(` 匹配的规则，把外链交给 WebView 去取。
+    /// 只处理「反斜杠 + 1~6 位十六进制」这一种形式，其他反斜杠原样保留。
+    static func unescapeCssEscapes(_ value: String) -> String {
+        guard value.contains("\\") else { return value }
+        let scalars = Array(value.unicodeScalars)
+        var out = ""
+        var i = 0
+        while i < scalars.count {
+            let scalar = scalars[i]
+            if scalar != "\\" || i + 1 >= scalars.count {
+                out.unicodeScalars.append(scalar)
+                i += 1
+                continue
+            }
+            var j = i + 1
+            var code: UInt32 = 0
+            var digits = 0
+            while j < scalars.count, digits < 6, let digit = cssHexDigit(scalars[j]) {
+                code = code * 16 + digit
+                j += 1
+                digits += 1
+            }
+            if digits == 0 {
+                out.unicodeScalars.append(scalar)
+                i += 1
+                continue
+            }
+            if j < scalars.count, isCssWhitespace(scalars[j]) { j += 1 }
+            if code > 0, code <= 0x10FFFF, let restored = UnicodeScalar(code) {
+                out.unicodeScalars.append(restored)
+            }
+            i = j
+        }
+        return out
+    }
+
+    private static func cssHexDigit(_ scalar: Unicode.Scalar) -> UInt32? {
+        let value = scalar.value
+        if value >= 0x30 && value <= 0x39 { return value - 0x30 }
+        if value >= 0x61 && value <= 0x66 { return value - 0x61 + 10 }
+        if value >= 0x41 && value <= 0x46 { return value - 0x41 + 10 }
+        return nil
+    }
+
+    private static func isCssWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        let value = scalar.value
+        return value == 0x20 || value == 0x09 || value == 0x0A || value == 0x0C || value == 0x0D
     }
 
     // MARK: - 工具

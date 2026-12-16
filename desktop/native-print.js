@@ -107,15 +107,34 @@ function nativeSourceHash(fs) {
   return h.digest('hex').slice(0, 16);
 }
 
+/** 同一缓存目录下的原生打印/编译串行化（按目录排队，不阻塞其它版本客户端的目录） */
+const nativePrintChains = new Map();
+function serializeNativePrintDir(dir, fn) {
+  const prev = nativePrintChains.get(dir) || Promise.resolve();
+  // 前一个失败也要继续排队（.then(fn, fn)），否则一次失败会让该目录永久拒绝后续打印
+  const run = prev.then(fn, fn);
+  const tail = run.then(() => undefined, () => undefined);
+  nativePrintChains.set(dir, tail);
+  return run.finally(() => { if (nativePrintChains.get(dir) === tail) nativePrintChains.delete(dir); });
+}
+
 /**
  * 运行原生打印。deps 注入 fs / child_process / workDir 便于测试。
  * 源文件在 asar 包内，PowerShell 读不到，所以先复制到 workDir/<hash>/。
  */
 function runNativePrint(job, deps) {
-  const { fs, childProcess, workDir, platform = process.platform, timeoutMs = NATIVE_TIMEOUT_MS } = deps;
+  const { fs, workDir, platform = process.platform } = deps;
   if (platform !== 'win32') return Promise.resolve({ ok: false, error: '原生 GDI 打印仅支持 Windows' });
   const hash = nativeSourceHash(fs);
   const dir = path.join(workDir, `gdi-${hash}`);
+  // v2.1.94：同一个缓存目录（gdi-<源码哈希>）下的「校验/重建 DLL + 写 job 文件 + 起 ps1 + 读结果」串行执行。
+  // 并发打印两张单时，旧代码会同时：① 两个子进程一起编译同一个 JhGdiPrint.dll（互相覆盖成半截文件）；
+  // ② 一个进程清理 job-*.json 时把另一个进程正在读的文件删掉。锁粒度按目录，不阻塞不同版本的客户端。
+  return serializeNativePrintDir(dir, () => runNativePrintLocked(job, deps, dir, hash));
+}
+
+function runNativePrintLocked(job, deps, dir, hash) {
+  const { fs, childProcess, timeoutMs = NATIVE_TIMEOUT_MS } = deps;
   fs.mkdirSync(dir, { recursive: true });
   // v2.1.93：缓存目录在 userData 下可被本机其他程序改写——复用前逐个校验 SHA-256，不匹配则删除并用随包源码重建。
   for (const f of NATIVE_SOURCE_FILES) {
@@ -188,14 +207,25 @@ function runNativePrint(job, deps) {
     '-ExpectedCacheHash', expectedCacheHash,
     '-HashOut', builtHashPath,
   ];
+  const powershellExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return new Promise((resolve) => {
     let stderr = '';
     let stdout = '';
     let settled = false;
-    const done = (value) => { if (settled) return; settled = true; rememberCompiledHash(); cleanup(); resolve(value); };
+    // v2.1.94：只有子进程正常退出（code === 0）且 ps1 报成功时，才把新编译的 DLL 哈希写进安全存储锚点。
+    // 旧代码在超时/被杀/报错分支也调 rememberCompiledHash()，会把一次没说清楚结果的文件当成可信缓存。
+    const done = (value, opts2 = {}) => {
+      if (settled) return;
+      settled = true;
+      if (opts2.remember) rememberCompiledHash();
+      cleanup();
+      resolve(value);
+    };
     let child;
     try {
-      child = childProcess.spawn('powershell.exe', args, { windowsHide: true });
+      // v2.1.94：用系统目录的结对路径（SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe），
+      // 不再按 PATH 查 `powershell.exe`——当前目录/被改写的 PATH 里的同名程序会先被找到。
+      child = childProcess.spawn(powershellExe, args, { windowsHide: true });
     } catch (err) {
       done({ ok: false, error: `无法启动 Windows PowerShell：${err?.message || err}` });
       return;
@@ -212,7 +242,8 @@ function runNativePrint(job, deps) {
         try { parsed = JSON.parse(stdout.trim()); } catch { /* ignore */ }
       }
       if (parsed && typeof parsed === 'object') {
-        done({ ...parsed, ok: Boolean(parsed.ok) && code === 0 });
+        const ok = Boolean(parsed.ok) && code === 0;
+        done({ ...parsed, ok }, { remember: ok });
         return;
       }
       done({ ok: false, error: `原生打印失败（退出码 ${code}）${stderr ? `：${stderr.trim().slice(0, 500)}` : ''}` });

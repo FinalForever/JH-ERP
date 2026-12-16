@@ -25,7 +25,9 @@ export async function GET(req: NextRequest) {
     : new Date(`${shanghaiToday.slice(0, 7)}-01T00:00:00+08:00`);
   const endDate = sp.get('endDate')
     ? new Date(`${sp.get('endDate')}T23:59:59.999+08:00`)
-    : now;
+    // v2.1.94：默认到「东八区当日 23:59:59.999」，不用 now。业务日期落库是当日 12:00+08:00，
+    // 旧代码在每天 00:00–11:59 用 now 作上界时，今天已开的单据（12:00 口径）比 now 还「晚」，全被漏掉。
+    : new Date(`${shanghaiToday}T23:59:59.999+08:00`);
 
   const isAdmin = auth.user.role === UserRole.ADMIN;
   const canViewCustomerDebt = hasPermission(auth.user, 'customers.view') && hasPermission(auth.user, 'sensitive.customerDebt');

@@ -111,7 +111,7 @@ test('v2.1.91 敏感接口：4 条路由所有返回统一 private, no-store, ma
   for (const file of files) {
     const source = read(file);
     const code = codeOnly(source);
-    assert.match(code, /import \{ noStoreJson \} from '@\/lib\/api-cache';/, `${file} 必须用统一构造器`);
+    assert.match(code, /import \{ noStoreJson(, withNoStore)? \} from '@\/lib\/api-cache';/, `${file} 必须用统一构造器`);
     assert.doesNotMatch(code, /NextResponse\.json\(/, `${file} 不许再绕过 noStoreJson`);
     assert.ok((code.match(/noStoreJson\(/g) || []).length >= 1, `${file} 至少一处返回走 noStoreJson`);
   }

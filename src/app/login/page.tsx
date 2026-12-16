@@ -95,7 +95,7 @@ export default function LoginPage() {
       if (savedLogin) {
         setAccount(savedLogin.account);
         setUsername(savedLogin.username);
-        setPassword(savedLogin.password);
+        // v2.1.94：不再回填密码（localStorage 不再保存密码），密码每次自己输
         setRememberTenantLogin(true);
       }
     } catch {
@@ -201,7 +201,7 @@ export default function LoginPage() {
       try {
         localStorage.setItem(LAST_ACCOUNT_KEY, cleanAccount);
         saveTenantLogin(localStorage, rememberTenantLogin
-          ? { account: cleanAccount, username: username.trim(), password }
+          ? { account: cleanAccount, username: username.trim() }
           : null);
       } catch {
         // ignore
@@ -548,8 +548,8 @@ export default function LoginPage() {
                 className="mt-0.5 accent-brand-600"
               />
               <span>
-                <span className="block font-medium text-slate-700">记住主账号、员工账号和密码</span>
-                <span className="block text-[11px] text-slate-400">密码保存在此浏览器；请勿在公用设备勾选。</span>
+                <span className="block font-medium text-slate-700">记住主账号与员工账号</span>
+                <span className="block text-[11px] text-slate-400">密码不会保存，每次登录需要自己输入；公用设备请勿勾选。</span>
               </span>
             </label>
 

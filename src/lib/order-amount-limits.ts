@@ -22,6 +22,7 @@ export const MAX_DECIMAL_12_4 = 99_999_999.9999;
 
 const MAX_DECIMAL_12_2_TEXT = '9,999,999,999.99';
 const MAX_DECIMAL_12_4_TEXT = '99,999,999.9999';
+export { MAX_DECIMAL_12_2_TEXT };
 
 /** 数值是否超出该列能精确落库的范围（NaN / Infinity 也算超） */
 export function exceedsDecimalLimit(value: number, max: number): boolean {

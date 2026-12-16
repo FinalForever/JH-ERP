@@ -88,7 +88,9 @@ test('开启直登需当前密码与已启用 TOTP；服务端只验证当前登
   assert.match(route, /enterTenantSchema\(auth\.user\.tenantSchema/);
   assert.match(route, /verifyPassword\(parsed\.data\.password, user\.passwordHash\)/);
   assert.match(route, /verifyTotpCode\(parsed\.data\.totpCode, user\.totpSecret\)/);
-  assert.match(route, /Cache-Control.*no-store/);
+  // v2.1.94：统一走 noStoreJson（禁缓存头在 @/lib/api-cache 的 NO_STORE_HEADERS 里）
+  assert.match(route, /noStoreJson/);
+  assert.match(route, /import \{ noStoreJson, withNoStore \} from '@\/lib\/api-cache';/);
   assert.doesNotMatch(route, /setSessionCookie|signSessionToken|mobileToken/);
   const settings = read('../app/src/pages/Mine.tsx');
   assert.match(settings, /<BiometricLoginSettings \/>/);

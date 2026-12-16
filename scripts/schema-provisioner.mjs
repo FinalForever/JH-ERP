@@ -64,9 +64,28 @@ function schemaUrl(schemaName) {
   return url.toString();
 }
 async function withClient(fn) {
-  const c = new Client({ connectionString: connString(), connectionTimeoutMillis: 10_000 });
+  // v2.1.94：与 src/lib/prisma-migrator.ts 的 withMigratorClient 同口径。
+  // `pg.Client` 是 EventEmitter：空闲期被服务端/网络断开时只发 `error` 事件，没有监听器就升级成
+  // ERR_UNHANDLED_ERROR 直接结束整个 provisioner 进程（分析层接不住，正在处理的其他建账请求全丢）。
+  const c = new Client({ connectionString: connString(), connectionTimeoutMillis: 10_000, keepAlive: true });
+  let connectionError = null;
+  c.on('error', (error) => {
+    connectionError = error instanceof Error ? error : new Error(String(error));
+    console.warn('[ERP][PROVISIONER] 数据库连接异常：', connectionError.message);
+  });
+  const assertConnected = () => {
+    if (connectionError) throw new Error(`数据库连接已断开：${connectionError.message}`);
+  };
   await c.connect();
-  try { return await fn(c); } finally { await c.end().catch(() => {}); }
+  try {
+    assertConnected();
+    const value = await fn(c);
+    // 断连时事务可能已回滚但 fn 返回了成功；前后各校验一次，不把「其实没做成」当成功写回
+    assertConnected();
+    return value;
+  } finally {
+    await c.end().catch(() => {});
+  }
 }
 async function tx(c, fn) {
   await c.query('BEGIN');

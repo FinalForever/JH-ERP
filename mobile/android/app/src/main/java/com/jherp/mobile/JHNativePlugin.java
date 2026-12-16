@@ -1227,7 +1227,10 @@ public class JHNativePlugin extends Plugin {
     }
 
     private static String sanitizePrintHtmlPass(String html) {
-        String cleaned = html
+        // v2.1.94：先把 CSS 十六进制转义还原（`\75rl(...)` 在 CSS 里就是 `url(...)`），再走同一套规则——
+        // 还原后拼出来的 url(/image-set( 会被下面的规则连地址一起清掉。
+        String cleaned = unescapeCssEscapes(html);
+        cleaned = cleaned
             .replaceAll("(?is)<script\\b[^>]*>.*?</script\\s*>", "")
             .replaceAll("(?is)<script\\b[^>]*/?>", "")
             .replaceAll("(?is)<iframe\\b[^>]*>.*?</iframe\\s*>", "")
@@ -1235,6 +1238,8 @@ public class JHNativePlugin extends Plugin {
             .replaceAll("(?is)<frameset\\b[^>]*>.*?</frameset\\s*>", "")
             .replaceAll("(?is)<frame\\b[^>]*/?>", "")
             .replaceAll("(?is)<object\\b[^>]*>.*?</object\\s*>", "")
+            // v2.1.94：自闭合/未闭合的 object 也要删（旧写法只认成对标签）
+            .replaceAll("(?is)<object\\b[^>]*/?>", "")
             .replaceAll("(?is)<embed\\b[^>]*/?>", "")
             .replaceAll("(?is)<meta\\b[^>]*/?>", "")
             .replaceAll("(?is)<link\\b[^>]*/?>", "")
@@ -1243,14 +1248,60 @@ public class JHNativePlugin extends Plugin {
         // 这样 `"onerror=`、`/onerror=` 这些紧跟引号或斜杠的写法也能命中，同时不会误伤 `donation=`。
         cleaned = cleaned.replaceAll("(?i)(?<![\\w-])on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "");
         cleaned = cleaned.replaceAll("(?i)(javascript|vbscript)\\s*:", "");
+        // v2.1.94：srcset 直接清空。它是逗号分隔的候选列表，只要第一项是 data:image/，旧规则就把整串留下，
+        // 后面的 `, https://evil/2x.png 2x` 照样会被加载。
+        cleaned = cleaned.replaceAll("(?i)(?<![\\w-])srcset\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "srcset=\"\"");
+        // v2.1.94：`<object data=...>` 的 data 属性也是 URL（object 标签已被上面删掉，这里兜住漏网写法）
+        cleaned = cleaned.replaceAll("(?i)(?<![\\w-])data\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "data=\"\"");
         // 所有 URL 型属性（src/href/srcset/background/poster/action/formaction）只保留锚点与 data:image/，
         // 引号值与无引号值都要覆盖——`src=https://evil/x.png` 不带引号，旧正则完全没碰。
         cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!\\s*(?:\"\\s*(?:#|data:image/)|'\\s*(?:#|data:image/)))(\"[^\"]*\"|'[^']*')", "$1=\"\"");
         cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/)([^\\s>\"']+)", "$1=\"\"");
         // CSS：@import 会把外部样式表整份拉进来
-        cleaned = cleaned.replaceAll("(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;", "");
+        // v2.1.94：尾分号改为可选——`<style>@import "x.css"</style>` 这种末尾不分号的写法旧规则漏掉。
+        cleaned = cleaned.replaceAll("(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;?", "");
+        // v2.1.94：image-set() 与 url() 同性质（可带外部地址），一并清掉
+        cleaned = cleaned.replaceAll("(?i)image-set\\s*\\([^)]*\\)", "none");
         cleaned = cleaned.replaceAll("(?i)url\\s*\\(\\s*['\"]?(?!#|data:image/)[^)]*['\"]?\\s*\\)", "none");
         return cleaned;
+    }
+
+    /**
+     * v2.1.94：还原 CSS 十六进制转义（`\75` → `u`，可跟一个空白终止符）。
+     * 不还原的话，`\75rl(...)` 能绕过按字面 `url(` 匹配的规则，把外链交给 WebView 去取。
+     * 只处理「反斜杠 + 1~6 位十六进制」这一种形式，其他反斜杠原样保留。
+     */
+    private static String unescapeCssEscapes(String value) {
+        if (value == null || value.indexOf('\\') < 0) return value;
+        StringBuilder out = new StringBuilder(value.length());
+        int i = 0;
+        while (i < value.length()) {
+            char ch = value.charAt(i);
+            if (ch != '\\' || i + 1 >= value.length()) {
+                out.append(ch);
+                i++;
+                continue;
+            }
+            int j = i + 1;
+            int digits = 0;
+            int code = 0;
+            while (j < value.length() && digits < 6) {
+                int digit = Character.digit(value.charAt(j), 16);
+                if (digit < 0) break;
+                code = code * 16 + digit;
+                j++;
+                digits++;
+            }
+            if (digits == 0) {
+                out.append(ch);
+                i++;
+                continue;
+            }
+            if (j < value.length() && Character.isWhitespace(value.charAt(j))) j++;
+            if (code > 0 && code <= 0x10FFFF) out.appendCodePoint(code);
+            i = j;
+        }
+        return out.toString();
     }
 
     /** v2.1.93：打印离屏页只允许内联 data: 图片与 about:blank，其余（http/https/file/content/blob…）一律拒绝。 */

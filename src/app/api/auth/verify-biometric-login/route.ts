@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
@@ -16,7 +17,8 @@ const schema = z.object({
 });
 
 function json(body: Record<string, unknown>, status = 200) {
-  return NextResponse.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+  // v2.1.94：统一走 noStoreJson（NO_STORE_HEADERS 的 Cache-Control 比这里原来手写的更完整）
+  return noStoreJson(body, { status });
 }
 
 /** 验证是否可把当前账号的登录凭据交给原生 Keychain / Keystore 保护；不创建或延长任何会话。 */
@@ -24,7 +26,7 @@ export async function POST(req: NextRequest) {
   const limited = await enforceAuthRateLimit(getClientIp(req));
   if (limited) return limited;
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   if (auth.user.isSuperAdmin) return json({ error: '平台管理员不支持移动端生物识别直登' }, 403);
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });

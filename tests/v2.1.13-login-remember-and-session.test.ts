@@ -36,20 +36,20 @@ class MemoryStorage implements LoginCredentialStorage {
 
 test('tenant credential storage round-trips only the explicitly saved login and supports removal', () => {
   const storage = new MemoryStorage();
-  const credentials = { account: 'store01', username: 'owner', password: 'example-password' };
+  const credentials = { account: 'store01', username: 'owner' };
 
   assert.equal(loadSavedTenantLogin(storage), null);
   saveTenantLogin(storage, credentials);
   assert.deepEqual(loadSavedTenantLogin(storage), credentials);
-  assert.equal(storage.getItem(SAVED_TENANT_LOGIN_KEY)?.includes('example-password'), true);
+  assert.equal(storage.getItem(SAVED_TENANT_LOGIN_KEY)?.includes('owner'), true);
   saveTenantLogin(storage, null);
   assert.equal(storage.getItem(SAVED_TENANT_LOGIN_KEY), null);
   assert.equal(loadSavedTenantLogin(storage), null);
 });
 
 test('only tenant login exposes remember credentials, saves after authentication, and removes them when unchecked', () => {
-  assert.match(loginPage, /记住主账号、员工账号和密码/);
-  assert.match(loginPage, /密码保存在此浏览器；请勿在公用设备勾选/);
+  assert.match(loginPage, /记住主账号与员工账号/);
+  assert.match(loginPage, /密码不会保存，每次登录需要自己输入；公用设备请勿勾选。/);
   assert.match(loginPage, /if \(!checked\)[\s\S]*?saveTenantLogin\(localStorage, null\)/);
   assert.match(loginPage, /const savedLogin = loadSavedTenantLogin\(localStorage\)/);
 

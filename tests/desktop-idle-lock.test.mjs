@@ -164,9 +164,10 @@ test('Windows idle-lock IPC stays behind trusted sender checks and DPAPI-encrypt
 test('desktop unlock rejects missing sessions and binds password checks to the authenticated tenant/user', () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const route = readFileSync(path.join(root, 'src/app/api/auth/desktop-unlock/route.ts'), 'utf8');
-  assert.match(route, /const auth = await requireAuth\(\);\s*if \(auth\.error\) return auth\.error;/);
+  // v2.1.94：鉴权失败响应也走 withNoStore
+  assert.match(route, /const auth = await requireAuth\(\);\s*if \(auth\.error\) return withNoStore\(auth\.error\);/);
   const postBody = route.slice(route.indexOf('export async function POST'));
-  assert.ok(postBody.indexOf('if (auth.error) return auth.error;') < postBody.indexOf('enforceAuthRateLimit'));
+  assert.ok(postBody.indexOf('if (auth.error) return withNoStore(auth.error);') < postBody.indexOf('enforceAuthRateLimit'));
   const mismatchAt = route.indexOf('auth.user.tenantSchema !== tenant.schemaName');
   const lockoutAt = route.indexOf('checkLoginLockout(ip, lockKey)');
   const passwordAt = route.indexOf('verifyPassword(password, user.passwordHash)');

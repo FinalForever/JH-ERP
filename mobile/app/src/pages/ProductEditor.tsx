@@ -120,14 +120,14 @@ export function ProductEditorPage() {
   const canScan = bridge() !== null;
   const singleSpec = !hasMultiSpec;
 
-  // v2.1.94：权限判断放到最前面（旧代码在 `!loaded` 之后）：没有建/改权限时直接提示，
-  // 不必等（也不会发）详情请求；有建/改权限但没有 products.view 时，详情请求被跳过，
-  // 不能让页面永久卡在 <Loading />。
-  if (id ? !can('products.edit') : !can('products.create')) {
+  // v2.1.94：编辑已有商品要求「改商品」与「看商品」两个权限都在（详情接口是 GET /api/products/:id，要 products.view）。
+  // 只有 products.edit 时旧代码会跳过详情请求、loaded 永远是 false，但页面已经越过 <Loading />，于是渲染一张全空表单；
+  // 用户点保存就把原商品的名称/价格/库存全部覆盖成空值。改为先判权限、再等详情，加载未完成绝不渲染表单。
+  if (id ? (!can('products.edit') || !canViewProducts) : !can('products.create')) {
     return <Page title={title} backIcon="close" backFallback="/products"><div className="empty">权限不足</div></Page>;
   }
   if (error) return <Page title={title} backIcon="close" backFallback="/products"><ErrorBox error={error} /></Page>;
-  if (!loaded && canViewProducts) return <Page title={title} backIcon="close" backFallback="/products"><Loading /></Page>;
+  if (!loaded) return <Page title={title} backIcon="close" backFallback="/products"><Loading /></Page>;
 
   return (
     <Page title={title} plain backIcon="close" onBack={close}

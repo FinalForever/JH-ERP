@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { noStoreJson } from '@/lib/api-cache';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAdmin } from '@/lib/auth';
@@ -9,7 +9,7 @@ import { readJsonBody } from '@/lib/request-json';
 
 export async function GET() {
   const auth = await requireAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台超级管理员没有账套设备会话' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
   const [settings, sessions] = await Promise.all([
@@ -36,7 +36,7 @@ export async function GET() {
 const limitSchema = z.object({ pc: z.number().int().min(1).max(100), mobile: z.number().int().min(1).max(100) });
 export async function PATCH(req: NextRequest) {
   const auth = await requireAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台超级管理员没有账套设备设置' }, { status: 403 });
   const jsonBody = await readJsonBody(req);
   if (!jsonBody.ok) return jsonBody.response;

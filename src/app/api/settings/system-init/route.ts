@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { createProtectiveBackupForSchema } from '@/lib/tenant-backup';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
@@ -21,12 +22,12 @@ import { invalidateOrderSearchCache } from '@/lib/order-search-cache';
  */
 export async function POST(req: NextRequest) {
   const auth = await requireSystemInitAccess();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   try {
   enterTenantSchema(auth.user.tenantSchema);
 
   if (auth.user.isSuperAdmin) {
-    return NextResponse.json({ error: '超级管理员控制台不支持业务账套初始化，请登录对应业务主账号操作' }, { status: 403 });
+    return noStoreJson({ error: '超级管理员控制台不支持业务账套初始化，请登录对应业务主账号操作' }, { status: 403 });
   }
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
@@ -81,7 +82,7 @@ export async function POST(req: NextRequest) {
     await createProtectiveBackupForSchema(currentSchema, 'PRE_INIT', auth.user.username, '账套管理员执行系统初始化前');
   } catch (err) {
     console.error('[ERP][TENANT-BACKUP] 初始化前自动备份失败：', err instanceof Error ? err.message : err);
-    return renewSystemInitAccessCookie(NextResponse.json(
+    return renewSystemInitAccessCookie(noStoreJson(
       { error: '初始化前自动保留数据失败，已取消初始化，当前数据未改动。请联系平台管理员检查备份目录。' },
       { status: 500 },
     ), auth.user);
@@ -178,12 +179,12 @@ export async function POST(req: NextRequest) {
   void dispatchTenantNotification(auth.user.tenantSchema, 'settings_changed', {
     detail: '已完成系统初始化并恢复默认配置', operator: auth.user.name,
   });
-  return renewSystemInitAccessCookie(NextResponse.json({
+  return renewSystemInitAccessCookie(noStoreJson({
     ok: true,
     message: '当前主账号已完成系统初始化，业务数据、系统设置与打印模板均已恢复初始状态。初始化前的数据已由平台自动保留，如需找回请联系平台管理员。',
   }), auth.user);
   } catch {
-    return renewSystemInitAccessCookie(NextResponse.json(
+    return renewSystemInitAccessCookie(noStoreJson(
       { error: '系统初始化未能完成；当前数据应由事务保持完整，请检查后再重试。' },
       { status: 500 },
     ), auth.user);

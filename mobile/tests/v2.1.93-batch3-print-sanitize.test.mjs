@@ -195,7 +195,8 @@ test('v2.1.93-b3 #5 iOS printHtml 改为禁 JS 的离屏 WKWebView + 导航代�
   assert.match(body, /config\.websiteDataStore = \.nonPersistent\(\)/, '不落盘、不复用会话');
   assert.match(body, /webView\.navigationDelegate = navGuard/, '挂导航代理');
   assert.match(body, /controller\.printFormatter = webView\.viewPrintFormatter\(\)/, '把排版结果交给打印面板');
-  assert.match(swift, /final class PrintNavigationGuard: NSObject, WKNavigationDelegate \{[\s\S]*?case \.some\("about"\), \.some\("data"\): return true/, '只放行 about:/data:');
+  // v2.1.94：data: 收紧为 data:image/（详见 v2.1.94-b2-mobile-native.test.mjs #11）
+  assert.match(swift, /final class PrintNavigationGuard: NSObject, WKNavigationDelegate \{[\s\S]*?case \.some\("about"\): return true[\s\S]*?case \.some\("data"\): return url\.absoluteString\.lowercased\(\)\.hasPrefix\("data:image\/"\)/, '只放行 about: 与 data:image/');
   assert.match(swift, /decisionHandler\(isAllowed\(navigationAction\.request\.url\) \? \.allow : \.cancel\)/, '导航决策拒绝其他 scheme');
   assert.match(swift, /decisionHandler\(isAllowed\(navigationResponse\.response\.url\) \? \.allow : \.cancel\)/, '响应决策同样拒绝');
   assert.match(swift, /compileContentRuleList\(forIdentifier: "jh-print-offline"/, '内容规则表拦截 http(s) 子资源');

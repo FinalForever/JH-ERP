@@ -12,7 +12,9 @@
   'use strict';
 
   function isPrivateIPv4(host) {
-    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    // v2.1.94：每段不允许前导零（`0` 或 `1`–`999`）。旧正则会把 `010.0.0.1` 按十进制读成 10.0.0.1 判为私网，
+    // 而系统解析器按八进制读成 8.0.0.1（公网）——两端规则与原生端（ServerStore.java / ServerStore.swift）保持一致。
+    var m = /^(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(host);
     if (!m) return false;
     var a = Number(m[1]);
     var b = Number(m[2]);
@@ -24,9 +26,13 @@
     var host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
     if (!host) return false;
     if (host === 'localhost' || host.endsWith('.local')) return true;
-    if (host.indexOf('.') === -1 && host.indexOf(':') === -1) return true; // 无点主机名（局域网 DNS）
+    // v2.1.94：无点主机名放行，但纯整数（2130706433）与 0x 十六进制（0x7f000001）是 IPv4 的另一种写法，
+    // 不算局域网主机名（与原生端同一口径）。
+    if (host.indexOf('.') === -1 && host.indexOf(':') === -1) {
+      return !/^\d+$/.test(host) && !/^0x[0-9a-f]+$/.test(host);
+    }
     if (isPrivateIPv4(host)) return true;
-    if (host.indexOf(':') !== -1) return /^(fd|fc|fe80)/.test(host) || host === '::1';
+    if (host.indexOf(':') !== -1) return /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host) || host === '::1';
     return false;
   }
 

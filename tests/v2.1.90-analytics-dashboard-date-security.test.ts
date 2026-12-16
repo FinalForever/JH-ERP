@@ -186,7 +186,8 @@ test('v2.1.90 reauth 与系统初始化二次验证的成功响应都带 no-stor
   const init = read('src/app/api/settings/system-init/access/route.ts');
   const initPost = init.slice(init.indexOf('export async function POST'));
   assert.match(initPost, /mobileSystemInitToken: token/);
-  assert.match(initPost, /\{ ok: true, authorized: true[\s\S]*?headers: \{ 'Cache-Control': 'no-store' \}/);
+  // v2.1.94：成功分支改走统一 noStoreJson（禁缓存头由构造器带）
+  assert.match(initPost, /const response = noStoreJson\(\s*\n\s*\{ ok: true, authorized: true[\s\S]{0,120}?\},?\s*\n?\s*\);/);
 });
 
 // ---------------------------------------------------------------- #10 商品/客户导入覆盖更新

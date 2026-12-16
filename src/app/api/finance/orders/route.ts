@@ -8,7 +8,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { parsePagination, round2 } from '@/lib/money';
-import { assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
@@ -191,9 +191,14 @@ export async function POST(req: NextRequest) {
   const discountAmount = round2(d.discountAmount || 0);
   const prepayDeduct = round2(d.prepayDeduct || 0);
   const totalSettled = round2(totalPayAmount + discountAmount + prepayDeduct);
-  // v2.1.93：收/付款单金额是 Decimal(12,2)，账户拆分累加后可能溢出——写库前拦成 400，别让 PostgreSQL 抛 22003
-  assertDocumentAmountWithinLimit(totalPayAmount, '实收/实付金额');
-  assertDocumentAmountWithinLimit(totalSettled, '结算金额合计');
+  // v2.1.94：超限改为这里直接返回 400。旧代码在 `try` 外面 assert（抛 Error 而不是返回响应），
+  // 员工填了超出 Decimal(12,2) 的金额时接口直接 500（事务都没开始，前端只看到「服务器内部错误」）。
+  if (exceedsDecimalLimit(totalPayAmount, MAX_DECIMAL_12_2)) {
+    return NextResponse.json({ error: `实收/实付金额超出可处理范围（单据合计上限 ¥${MAX_DECIMAL_12_2_TEXT}），请拆成多张单据` }, { status: 400 });
+  }
+  if (exceedsDecimalLimit(totalSettled, MAX_DECIMAL_12_2)) {
+    return NextResponse.json({ error: `结算金额合计超出可处理范围（单据合计上限 ¥${MAX_DECIMAL_12_2_TEXT}），请拆成多张单据` }, { status: 400 });
+  }
   if (prepayDeduct > 0) return NextResponse.json({ error: '预存抵扣暂无可校验的余额来源，不能抵扣' }, { status: 400 });
   if (round2(totalPayAmount + discountAmount) !== totalSettled) return NextResponse.json({ error: '结算金额拆分不一致' }, { status: 400 });
   if (round2(d.accountSplits.reduce((sum, split) => sum + round2(Number(split.amount)), 0)) !== totalPayAmount) return NextResponse.json({ error: '账户拆分合计与实收/实付金额不一致' }, { status: 400 });

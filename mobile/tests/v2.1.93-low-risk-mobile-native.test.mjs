@@ -76,7 +76,10 @@ test('v2.1.93-低危 #11 iOS：ServerStore 补齐局域网/公网明文策略，
   assert.match(store, /a == 10 \|\| a == 127 \|\| \(a == 172 && b >= 16 && b <= 31\) \|\| \(a == 192 && b == 168\)/);
   assert.match(store, /a == 100 && b >= 64 && b <= 127/);
   assert.match(store, /a == 169 && b == 254/);
-  assert.match(store, /host\.hasPrefix\("fd"\) \|\| host\.hasPrefix\("fc"\) \|\| host\.hasPrefix\("fe80"\) \|\| host == "::1"/);
+  // v2.1.94：IPv6 ULA/链路本地收紧为完整 4 位首组加冒号（详见 v2.1.94-b2-mobile-native.test.mjs #15）
+  assert.match(store, /host\.range\(of: "\^f\[cd\]\[0-9a-f\]\{2\}:", options: \.regularExpression\) != nil/);
+  assert.match(store, /host\.range\(of: "\^fe\[89ab\]\[0-9a-f\]:", options: \.regularExpression\) != nil/);
+  assert.match(store, /host == "::1"/);
   assert.match(store, /static func cleartextPolicyError\(_ url: URL\) -> String\? \{/);
   assert.match(store, /guard url\.scheme\?\.lowercased\(\) == "http" else \{ return nil \}/);
   assert.match(store, /if isLocalNetworkHost\(host\) \{ return nil \}/);

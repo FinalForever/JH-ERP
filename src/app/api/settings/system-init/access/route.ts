@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { verifyPassword } from '@/lib/password-hash';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -17,9 +18,9 @@ import { readJsonBody } from '@/lib/request-json';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   if (auth.user.isSuperAdmin) {
-    return NextResponse.json({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 });
+    return noStoreJson({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 });
   }
   enterTenantSchema(auth.user.tenantSchema);
 
@@ -30,9 +31,8 @@ export async function GET(req: NextRequest) {
 
   const mobile = isTrustedMobileRequest(req.headers);
   const mobileSystemInitToken = authorized && mobile ? await signSystemInitToken(auth.user) : undefined;
-  const response = NextResponse.json(
+  const response = noStoreJson(
     { authorized, totpEnabled: Boolean(adminUser?.totpEnabled), ...(mobileSystemInitToken ? { mobileSystemInitToken } : {}) },
-    { headers: { 'Cache-Control': 'no-store' } },
   );
   if (authorized) await setSystemInitCookie(response, await signSystemInitToken(auth.user));
   return response;
@@ -40,9 +40,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   if (auth.user.isSuperAdmin) {
-    return NextResponse.json({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 });
+    return noStoreJson({ error: '平台超级管理员不能操作业务账套初始化与备份' }, { status: 403 });
   }
   enterTenantSchema(auth.user.tenantSchema);
 
@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
       invalid_password: '管理员密码不正确',
       invalid_totp: '请填写正确的 2FA 动态口令',
     }[result];
-    return NextResponse.json({ error }, { status });
+    return noStoreJson({ error }, { status });
   }
 
   await clearSensitiveCredentialFailures(ip, credentialSubject);
@@ -97,9 +97,8 @@ export async function POST(req: NextRequest) {
   });
 
   const mobile = isTrustedMobileRequest(req.headers);
-  const response = NextResponse.json(
+  const response = noStoreJson(
     { ok: true, authorized: true, ...(mobile ? { mobileSystemInitToken: token } : {}) },
-    { headers: { 'Cache-Control': 'no-store' } },
   );
   await setSystemInitCookie(response, token);
   return response;

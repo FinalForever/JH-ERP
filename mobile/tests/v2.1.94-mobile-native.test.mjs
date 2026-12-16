@@ -171,10 +171,11 @@ test('v2.1.94 #31 ProductEditor 先判权限再请求，无 products.view 不跳
   assert.match(src, /const existing = canViewProducts \? await findProductByBarcode\(api, code, id\) : null;/);
   // 条码重复的确认框：无权限时只提示，不跳详情
   assert.match(src, /if \(canViewProducts\) navigate\(`\/products\/\$\{target\}`, undefined, \{ replace: !dirty \}\);/);
-  // 权限判断挪到最前面（旧代码在 !loaded 之后）
-  const permAt = src.indexOf("if (id ? !can('products.edit') : !can('products.create')) {");
-  const loadedAt = src.indexOf('if (!loaded && canViewProducts) return');
+  // 权限判断挪到最前面（旧代码在 !loaded 之后）；v2.1.94 起编辑还要求 products.view，且未加载完一律 Loading
+  const permAt = src.indexOf("if (id ? (!can('products.edit') || !canViewProducts) : !can('products.create')) {");
+  const loadedAt = src.indexOf('if (!loaded) return');
   assert.ok(permAt > 0 && loadedAt > permAt, '权限判断先于 loading 分支');
+  assert.doesNotMatch(src, /if \(!loaded && canViewProducts\) return/, '旧的条件式 Loading 已移除（否则无 view 权限时渲染空表单）');
 });
 
 // ================================================================ 32. 存并打印

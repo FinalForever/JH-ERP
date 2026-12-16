@@ -97,7 +97,15 @@ final class ServerStore {
         return scheme + "://" + hostPart + (port > 0 ? ":" + port : "") + "/";
     }
 
-    private static final Pattern IPV4 = Pattern.compile("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$");
+    /**
+     * v2.1.94：每段一律不带前导零（`0` 或 `1`–`999`）。旧写法 `\d{1,3}` 会放行 `0192.168.1.1`：
+     * 我们按十进制读成 192.168.1.1（判为私网、给明文 http 与自签证书豁免），而系统解析器按八进制读成
+     * 130.168.1.1（公网）——同一串地址两边指向不同主机，就是绕过。带前导零的形式现在一律不认作局域网地址。
+     */
+    private static final Pattern IPV4 = Pattern.compile("^(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})$");
+    /** v2.1.94：IPv6 ULA（fc00::/7）与链路本地（fe80::/10）要按完整 4 位首组加冒号判定 */
+    private static final Pattern IPV6_ULA = Pattern.compile("^f[cd][0-9a-f]{2}:");
+    private static final Pattern IPV6_LINK_LOCAL = Pattern.compile("^fe[89ab][0-9a-f]:");
     /** v2.1.94：纯十进制（2130706433）与十六进制（0x7f000001）主机名不能被当成「无点局域网主机名」 */
     private static final Pattern DECIMAL_HOST = Pattern.compile("^\\d+$");
     private static final Pattern HEX_HOST = Pattern.compile("^0x[0-9a-f]+$");
@@ -122,7 +130,11 @@ final class ServerStore {
             return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
                 || (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254);
         }
-        if (host.contains(":")) return host.startsWith("fd") || host.startsWith("fc") || host.startsWith("fe80") || host.equals("::1");
+        // v2.1.94：旧写法 startsWith("fd")/startsWith("fe80") 过宽也过窄——`fdzz::1` 这类非地址会被当成
+        // 局域网，而 fe90::/fea0::/feb0::（同属链路本地 fe80::/10）反而落不进来。按完整首组加冒号匹配。
+        if (host.contains(":")) {
+            return IPV6_ULA.matcher(host).find() || IPV6_LINK_LOCAL.matcher(host).find() || host.equals("::1");
+        }
         return false;
     }
 

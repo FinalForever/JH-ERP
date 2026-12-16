@@ -135,8 +135,10 @@ test('v2.1.93-b3 #7 进货开单/改单：按 unitRate 换算后的入库数量�
 
 test('v2.1.93-b3 #7 收付款单：账户拆分累加后的实收/实付与结算金额合计都要校验', () => {
   const create = read('src/app/api/finance/orders/route.ts');
-  assert.match(create, /assertDocumentAmountWithinLimit\(totalPayAmount, '实收\/实付金额'\);/, '开单实收/实付');
-  assert.match(create, /assertDocumentAmountWithinLimit\(totalSettled, '结算金额合计'\);/, '开单结算合计');
+  // v2.1.94：开单不再在 try 外 assert（抛错 = 500），改为直接回 400
+  assert.match(create, /if \(exceedsDecimalLimit\(totalPayAmount, MAX_DECIMAL_12_2\)\) \{/, '开单实收/实付');
+  assert.match(create, /if \(exceedsDecimalLimit\(totalSettled, MAX_DECIMAL_12_2\)\) \{/, '开单结算合计');
+  assert.doesNotMatch(create, /^\s*assertDocumentAmountWithinLimit\(/m, '开单不得再在 try 外抛错');
   const edit = read('src/app/api/finance/orders/[id]/route.ts');
   assert.match(edit, /assertDocumentAmountWithinLimit\(totalPayAmount, '实收\/实付金额'\);/, '改单实收/实付');
   assert.match(edit, /assertDocumentAmountWithinLimit\(totalSettled, '结算金额合计'\);/, '改单结算合计');

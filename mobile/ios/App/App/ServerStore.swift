@@ -83,7 +83,10 @@ final class ServerStore: ObservableObject {
         if parts.count == 4 {
             var numbers: [Int] = []
             for part in parts {
+                // v2.1.94：带前导零的段（`0192`）系统解析器按八进制读成别的地址，而我们按十进制读到的是私网
+                // 段——两边指向不同主机，等于给「实际是公网」的地址发了明文 http 与自签证书豁免。一律不认。
                 guard part.count >= 1, part.count <= 3,
+                      !(part.count > 1 && part.hasPrefix("0")),
                       part.allSatisfy({ $0 >= "0" && $0 <= "9" }),
                       let value = Int(part), value >= 0, value <= 255 else { return false }
                 numbers.append(value)
@@ -94,7 +97,11 @@ final class ServerStore: ObservableObject {
                 || (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254)
         }
         if host.contains(":") {
-            return host.hasPrefix("fd") || host.hasPrefix("fc") || host.hasPrefix("fe80") || host == "::1"
+            // v2.1.94：按完整 4 位首组加冒号匹配——`hasPrefix("fd")` 会把 `fdzz::1` 这类非地址当成局域网，
+            // 又漏掉 fe90::/fea0::/feb0::（同属链路本地 fe80::/10）。
+            return host.range(of: "^f[cd][0-9a-f]{2}:", options: .regularExpression) != nil
+                || host.range(of: "^fe[89ab][0-9a-f]:", options: .regularExpression) != nil
+                || host == "::1"
         }
         return false
     }

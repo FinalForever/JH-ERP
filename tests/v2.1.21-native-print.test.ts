@@ -205,7 +205,8 @@ test('客户端：非 Windows 直接返回错误；Windows 上调用 powershell.
   assert.equal(res.dpiX, 180);
   assert.ok(spawned);
   const s = spawned as unknown as { cmd: string; args: string[] };
-  assert.equal(s.cmd, 'powershell.exe');
+  // v2.1.94：不再按 PATH 查 powershell.exe，而是用系统目录的结对路径
+  assert.match(s.cmd, /System32[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/);
   assert.ok(s.args.includes('-ExecutionPolicy') && s.args.includes('Bypass') && s.args.includes('-File'));
   assert.ok(!s.args.includes('P1'), '打印机名只写在任务 JSON 里');
   const dir = fs.readdirSync(workDir).find((d) => d.startsWith('gdi-'))!;
