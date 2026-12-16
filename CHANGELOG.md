@@ -23,7 +23,7 @@
 
 ### 三、低危 11 项（第 25–35 项）
 
-25. **7 个接口的成功与全部早退错误响应统一 `Cache-Control: no-store`**（`src/app/api/settings/system-init/access/activity`、`export/excel`、`export/pdf`、`finance/orders/export`、`settings/backup`、`settings/backup/import`、`uploads/[filename]`）：共 49 处响应点改走 `noStoreJson(...)` / `withNoStore(auth.error)`，不再有裸 `NextResponse.json`。旧代码只给成功的大文件响应写头，401/403/404/413 的正文（含账套信息、权限缺口说明、备份文件限制）可被浏览器或中间代理缓存给下一个使用者。
+25. **7 个接口的成功与全部早退错误响应统一 `Cache-Control: no-store`**（`src/app/api/settings/system-init/access/activity`、`export/excel`、`export/pdf`、`finance/orders/export`、`settings/backup`、`settings/backup/import`、`uploads/[filename]`）：共 53 处响应点改走 `noStoreJson(...)` / `withNoStore(auth.error)`，不再有裸 `NextResponse.json`；PDF 导出另有 5 个 499（客户端已断开）空响应显式补 `Cache-Control: no-store`。旧代码只给成功的大文件响应写头，401/403/404/413 的正文（含账套信息、权限缺口说明、备份文件限制）可被浏览器或中间代理缓存给下一个使用者。
 26. **跨账套恢复同时锁源账套与目标账套**（`src/lib/tenant-backup.ts`）：新增 `withTenantBackupLocks(schemas, fn)`，账套列表去重后按**字典序**取 advisory lock（A→B 与 B→A 同时发起不会互相等成死锁），进程内串行化也按整张列表排队，取锁失败时把已拿到的锁反序全部释放。`restoreTenantBackup` 在跨账套时锁 `[目标, 源]`。旧代码只锁目标账套：恢复期间对源账套删除备份或定时备份触发的 `garbageCollectAttachments` 会删掉正在被拷贝的附件，恢复出一份缺附件的账套。同账套恢复退化为单锁，行为不变。
 27. **邀请码面板补失败提示 + 北京时间**（`src/components/superadmin/InviteCodePanel.tsx`、`src/lib/business-date.ts`）：`load()` 在 `!res.ok` 时清空列表并提示「读取邀请码列表失败（HTTP xxx）」（旧代码只在 `res.ok` 时写列表，失败静默，看着像「邀请码全没了」）；有效期改用新增的 `formatBusinessDateTime`（UTC+8 拼 `YYYY-MM-DD HH:mm`），不再用浏览器本地时区的 `getFullYear()/getHours()`。
 28. **Web 4 处异步提交补同步防重入锁**：`SalesOrderDetailView`（开票状态切换、作废共用一个 `orderBusyRef`）、`ProductsView` 与 `CustomersView`（导入各一个 `importBusyRef`）、`SuperAdminWorkspace`（新建主账号、启用/停用一个 `tenantBusyRef`）。这些函数原来只靠 `useState` 的 busy 标志，`setState` 要等下一次渲染才生效，双击或回车连发能在同一个 tick 里再进一次——重复建号会多建一套数据库空间，重复导入会让商品/客户重复建档。
