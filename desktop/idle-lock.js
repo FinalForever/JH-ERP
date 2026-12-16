@@ -146,6 +146,14 @@ function normalizeIdleLockConfig(value) {
     helloCredential: null,
     account: typeof input.account === 'string' ? input.account.trim().slice(0, 80) : '',
     username: typeof input.username === 'string' ? input.username.trim().slice(0, 50) : '',
+    // v2.1.93：锁定态与 PIN 失败计数原本明文存在 electron-store 里，改目录下的 JSON 就能把
+    // 「已锁定」改回 false、把失败次数清零。现在它们随配置一起进 safeStorage 加密区。
+    // 数值超出合理范围（被篡改/损坏）时按「没锁、没失败」处理，但锁定字段本身只认 true。
+    locked: input.locked === true,
+    pinFailures: Number.isInteger(input.pinFailures) && input.pinFailures >= 0 && input.pinFailures < 100 ? input.pinFailures : 0,
+    pinLockUntil: Number.isFinite(Number(input.pinLockUntil)) && Number(input.pinLockUntil) > 0 && Number(input.pinLockUntil) < Date.now() + 24 * 3600_000
+      ? Math.floor(Number(input.pinLockUntil))
+      : 0,
   };
   if (input.pin && typeof input.pin.salt === 'string' && typeof input.pin.hash === 'string') {
     try {

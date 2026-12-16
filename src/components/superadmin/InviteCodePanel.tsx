@@ -54,6 +54,9 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
       const res = await fetch('/api/superadmin/invites', { cache: 'no-store' });
       const d = await res.json().catch(() => ({}));
       if (res.ok) setInvites(d.invites || []);
+    } catch {
+      // v2.1.93：读取失败要有提示，旧代码只有 finally
+      appAlert('读取邀请码列表失败，请检查服务器连接');
     } finally {
       setLoading(false);
     }
@@ -65,6 +68,8 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
+    // v2.1.93：邀请码创建是写操作，防重入（连点两次会生成两个码）。
+    if (creating) return;
     let expiresAt: string | null = null;
     if (form.validity === 'custom') {
       if (!form.customEnd) {
@@ -95,6 +100,8 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
       setForm((f) => ({ ...f, code: '', note: '' }));
       await load();
       onChanged?.();
+    } catch {
+      appAlert('新建邀请码失败，请检查服务器连接');
     } finally {
       setCreating(false);
     }

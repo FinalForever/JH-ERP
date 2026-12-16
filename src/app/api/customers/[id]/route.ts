@@ -7,7 +7,7 @@ import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { buildCustomerSensitiveTextPatch, customerSoftDeleteBlockReason, validateCustomerCreditLimitPatch, validateCustomerPatchBody } from '@/lib/customer-patch';
-import { hasNameConflict, normalizeUniqueName } from '@/lib/name-identity';
+import { hasNameConflict } from '@/lib/name-identity';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal, isDecimalInRange } from '@/lib/decimal-validation';
 import { lockCustomers, lockSalesOrdersOfCustomer } from '@/lib/row-locks';
@@ -188,7 +188,10 @@ export async function PATCH(
     // 既不会回写历史销售单（单据名与档案名对不上），也不会报冲突——静默留下不一致的数据。
     const snapshotNameChanged = nextName.length > 0 && nextName !== existing.name;
     const updated = await prisma.$transaction(async (tx) => {
-      if (typeof data.name === 'string' && normalizeUniqueName(data.name) !== normalizeUniqueName(existing.name)) {
+      // v2.1.93：只要请求里带了非空 name（= 要改名），一律先取客户重名咨询锁，再按锁后数据查重。
+      // 旧写法用事务外的 `existing.name` 判断「名字是否变了」：并发改名时快照说没变就不取锁，
+      // 两次改名各自写入，重名检查完全失效。咨询锁必须先于任何行锁（全库锁序），因此放在事务的第一批语句。
+      if (typeof data.name === 'string') {
         const lockName = 'jh-erp:customer-name-unique';
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
         const otherNames = await tx.customer.findMany({ where: { id: { not: id } }, select: { name: true } });
@@ -209,6 +212,11 @@ export async function PATCH(
       if (softDeleteChange === 'delete') {
         const blockReason = customerSoftDeleteBlockReason(locked);
         if (blockReason) throw new Error(blockReason);
+      }
+      // v2.1.93：锁定后才发现客户已被软删除（并发删除、另一标签页删过）时，除「恢复档案」外的任何写入
+      // 一律拒绝——旧代码只在 DELETE 语义下校验，改电话/改专属价会顺手写进已删除的档案。
+      if (locked.isActive !== true && softDeleteChange !== 'restore') {
+        throw new Error('CUSTOMER_INACTIVE');
       }
       // v2.1.91：改名的最终判定基于「锁住的行」（快照与 `preLock` 都只是加锁前的普通读）。
       // 快照/预读都说不改名、锁后却发现名字变了（并发改名）：此刻倒序补锁 sales_orders 会与
@@ -248,6 +256,9 @@ export async function PATCH(
     }
     if (err instanceof Error && err.message === 'CUSTOMER_NOT_FOUND') {
       return NextResponse.json({ error: '客户不存在或已被其他操作删除，请刷新后重试' }, { status: 404 });
+    }
+    if (err instanceof Error && err.message === 'CUSTOMER_INACTIVE') {
+      return NextResponse.json({ error: '该客户已被删除，请先在客户档案中恢复后再修改' }, { status: 400 });
     }
     if (err instanceof Error && err.message === 'CUSTOMER_NAME_CHANGED_RETRY') {
       return NextResponse.json({ error: '客户名称在保存过程中被其他操作修改，请刷新后重试' }, { status: 409 });

@@ -78,6 +78,8 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
   const [editing, setEditing] = useState<PrintTemplateRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
+  // v2.1.93：导入是批量写操作，防重入（连点两次会重复提交同一批模板）
+  const importingRef = useRef(false);
   const [notice, setNotice] = useState('');
   const [importTargetDocType, setImportTargetDocType] = useState<PrintDocType | null>(null);
   // 若导入文件内含多个模板，弹窗让用户自主勾选需要导入的单个/指定模板，不强制全量导入
@@ -181,7 +183,8 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
   }
 
   async function submitImportTemplates(list: ExportableTemplateItem[]) {
-    if (list.length === 0) return;
+    if (list.length === 0 || importingRef.current) return;
+    importingRef.current = true;
     setImporting(true);
     try {
       const normalized = importTargetDocType
@@ -201,7 +204,11 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
       setSelectedPickIdx([]);
       flash(`成功导入 ${d.importedCount} 个打印模板！`);
       await load();
+    } catch {
+      // v2.1.93：旧代码没有 catch，网络中断时导入失败没有任何提示，界面像「什么都没发生」
+      appAlert('导入打印模板失败，请检查服务器连接');
     } finally {
+      importingRef.current = false;
       setImporting(false);
     }
   }

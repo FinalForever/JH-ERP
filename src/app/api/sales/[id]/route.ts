@@ -317,35 +317,52 @@ export async function PATCH(
    *   · 报价单没有开票概念，`invoiceStatus` 一律拒绝；
    *   · 标记确实变化时写审计日志（这两资本来就是财务/税务凭证的附属信息，必须留痕）。
    */
-  const existing = await prisma.salesOrder.findUnique({ where: { id }, select: { id: true, updatedAt: true, status: true, orderType: true, orderNo: true, invoiceStatus: true, printStatus: true } });
-  if (!existing) return NextResponse.json({ error: '单据不存在' }, { status: 404 });
-  if (existing.status === 'VOIDED') {
-    return NextResponse.json({ error: '已作废单据不能再修改开票或打印状态' }, { status: 400 });
-  }
-  const changingInvoice = (body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED') && body.invoiceStatus !== existing.invoiceStatus;
-  if (body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED') {
-    if (existing.orderType === 'QUOTE') {
-      return NextResponse.json({ error: '报价单没有开票状态，不能修改开票标记' }, { status: 400 });
+  // v2.1.93：开票/打印标记改在事务内「先 FOR UPDATE 重读、再只写状态字段」。
+  // 旧代码在事务外读 `existing`（含 updatedAt），再把旧 `updatedAt` 回写：
+  //   · 读与写之间单据被作废，标记照样写进一张已作废的单；
+  //   · 回写的 updatedAt 可能在期间被别人的改单推进过，等于把并发时间戳改回旧值，改单冲突检测失效。
+  // 现在锁定行是唯一依据：作废即拒绝，`updatedAt` 取锁定行自己的值（保持「标记不推进时间戳」的原意）。
+  const statusPatch = await (async () => {
+    const statusChange = { invoice: false, print: false, orderNo: '', fromInvoice: '', fromPrint: '' };
+    try {
+      const updated = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM sales_orders WHERE id = ${id} FOR UPDATE`;
+        const locked = await tx.salesOrder.findUnique({ where: { id }, select: { id: true, updatedAt: true, status: true, orderType: true, orderNo: true, invoiceStatus: true, printStatus: true } });
+        if (!locked) throw new Error('SALES_ORDER_NOT_FOUND');
+        if (locked.status === 'VOIDED') throw new Error('SALES_ORDER_VOIDED');
+        const wantsInvoice = body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED';
+        if (wantsInvoice && locked.orderType === 'QUOTE') throw new Error('SALES_ORDER_QUOTE_INVOICE');
+        statusChange.invoice = wantsInvoice && body.invoiceStatus !== locked.invoiceStatus;
+        statusChange.print = (body.printStatus === 'PRINTED' || body.printStatus === 'UNPRINTED') && body.printStatus !== locked.printStatus;
+        statusChange.orderNo = locked.orderNo;
+        statusChange.fromInvoice = locked.invoiceStatus;
+        statusChange.fromPrint = locked.printStatus;
+        const updateData: Record<string, unknown> = {
+          // 仅切换开票/打印标记不推进 updatedAt，避免单人打印/标记开票后误触发改单并发冲突
+          updatedAt: locked.updatedAt,
+          ...(wantsInvoice ? { invoiceStatus: body.invoiceStatus } : {}),
+        };
+        if (body.printStatus === 'PRINTED' || body.printStatus === 'UNPRINTED') {
+          updateData.printStatus = body.printStatus;
+        }
+        return tx.salesOrder.update({ where: { id }, data: updateData });
+      });
+      return { ok: true as const, updated, statusChange };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      const rejection = message === 'SALES_ORDER_NOT_FOUND' ? { error: '单据不存在', status: 404 }
+        : message === 'SALES_ORDER_VOIDED' ? { error: '已作废单据不能再修改开票或打印状态', status: 400 }
+          : message === 'SALES_ORDER_QUOTE_INVOICE' ? { error: '报价单没有开票状态，不能修改开票标记', status: 400 }
+            : { error: safeErrorMessage(err, '修改单据状态失败'), status: 400 };
+      return { ok: false as const, ...rejection };
     }
-  }
-  const changingPrint = (body.printStatus === 'PRINTED' || body.printStatus === 'UNPRINTED') && body.printStatus !== existing.printStatus;
-
-  const updateData: Record<string, unknown> = {
-    // 仅切换开票/打印标记不推进 updatedAt，避免单人打印/标记开票后误触发改单并发冲突
-    updatedAt: existing.updatedAt,
-  };
-  if (body.invoiceStatus === 'INVOICED' || body.invoiceStatus === 'UNINVOICED') {
-    updateData.invoiceStatus = body.invoiceStatus;
-  }
-  if (body.printStatus === 'PRINTED' || body.printStatus === 'UNPRINTED') {
-    updateData.printStatus = body.printStatus;
-  }
-
-  const updated = await prisma.salesOrder.update({ where: { id }, data: updateData });
-  if (changingInvoice || changingPrint) {
+  })();
+  if (!statusPatch.ok) return NextResponse.json({ error: statusPatch.error }, { status: statusPatch.status });
+  const { updated, statusChange } = statusPatch;
+  if (statusChange.invoice || statusChange.print) {
     const changes = [
-      changingInvoice ? `开票状态 ${existing.invoiceStatus} → ${body.invoiceStatus}` : '',
-      changingPrint ? `打印状态 ${existing.printStatus} → ${body.printStatus}` : '',
+      statusChange.invoice ? `开票状态 ${statusChange.fromInvoice} → ${body.invoiceStatus}` : '',
+      statusChange.print ? `打印状态 ${statusChange.fromPrint} → ${body.printStatus}` : '',
     ].filter(Boolean).join('，');
     await writeAuditLog({
       userId: auth.user.userId,
@@ -354,7 +371,7 @@ export async function PATCH(
       entityType: 'SalesOrder',
       entityId: id,
       ipAddress: ip,
-      summary: `修改单据 ${existing.orderNo} 的${changes}`,
+      summary: `修改单据 ${statusChange.orderNo} 的${changes}`,
     }).catch(() => {});
   }
   return NextResponse.json(serializeForRole({ order: updated }, auth.user.role, auth.user.permissions));

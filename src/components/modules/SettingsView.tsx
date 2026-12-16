@@ -34,6 +34,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const [sub, setSub] = useState<SubPage>('order');
   const [form, setForm] = useState<SystemSettings>(settings);
   const [saving, setSaving] = useState(false);
+  // v2.1.93：写操作防重入（同一 tick 内连点两次时 state 还没更新，必须用 ref 拦住）。
+  const savingRef = useRef(false);
   const [msg, setMsg] = useState('');
   const [serverVersion, setServerVersion] = useState('');
   const [serverVersionLoading, setServerVersionLoading] = useState(true);
@@ -78,6 +80,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const [keepPrintTemplates, setKeepPrintTemplates] = useState(false);
   const [showInitConfirmModal, setShowInitConfirmModal] = useState(false);
   const [initWorking, setInitWorking] = useState(false);
+  const initWorkingRef = useRef(false);
   const [backupWorking, setBackupWorking] = useState(false);
   const [initError, setInitError] = useState('');
   const [initSuccess, setInitSuccess] = useState('');
@@ -419,7 +422,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   }
 
   async function saveSettings(patch?: Partial<SystemSettings>) {
-    if (!canEditAnySettings) return;
+    if (!canEditAnySettings || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setMsg('');
     // 只提交当前用户有权限修改的字段（与 PATCH /api/settings 的字段级校验对齐，整表提交会被后端 403）：
@@ -459,6 +463,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     } catch {
       setMsg('网络异常，配置保存失败，请重试');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -590,6 +595,10 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   }
 
   async function executeSystemInit(withBackup: boolean) {
+    // v2.1.93：系统初始化是不可逆写操作，必须防重入；并且网络异常要有明确提示——
+    // 旧代码没有 catch，fetch 抛错时只留下一个未处理的 Promise，界面没有任何反馈。
+    if (initWorkingRef.current) return;
+    initWorkingRef.current = true;
     setInitWorking(true);
     setInitError('');
     setInitSuccess('');
@@ -626,7 +635,10 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       setTimeout(() => {
         window.location.reload();
       }, 2000);
+    } catch {
+      setInitError('无法连接服务器，系统初始化未执行或结果未知；请刷新页面确认后再重试');
     } finally {
+      initWorkingRef.current = false;
       setInitWorking(false);
     }
   }

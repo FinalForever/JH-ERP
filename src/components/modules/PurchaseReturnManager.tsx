@@ -33,6 +33,9 @@ const displayTotalQty = (record: PurchaseReturn) => record.totalQty ?? (record.i
 export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUser }) {
   const canCreateReturn = hasUserPermission(currentUser, 'purchases.create');
   const canVoidReturn = hasUserPermission(currentUser, 'purchases.void');
+  // v2.1.93：只有 suppliers.view 才去拉 `/api/suppliers`；否则退回接口的「有已完成采购单的供应商」最小选项，
+  // 旧代码无条件下发这次请求，没有该权限的员工每次点「新建退货」都在控制台留一个 403。
+  const canViewSuppliers = hasUserPermission(currentUser, 'suppliers.view');
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const [records, setRecords] = useState<PurchaseReturn[]>([]);
   const [page, setPage] = useState(1);
@@ -71,21 +74,47 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   async function startCreate() {
     setCreating(true); setSupplierId(''); setSourceId(''); setSources([]); setQuantities({}); setRemark(''); setError('');
     try {
-      const [supplierRes, sourceRes] = await Promise.all([fetch('/api/suppliers?page=1&pageSize=100'), fetch('/api/purchases/returns?sourceOrders=1')]);
-      const supplierData = await supplierRes.json().catch(() => ({})); const sourceData = await sourceRes.json().catch(() => ({}));
-      if (!supplierRes.ok) throw new Error(supplierData.error || '供应商加载失败');
+      const sourceUrl = canViewSuppliers ? '/api/purchases/returns?sourceOrders=1' : '/api/purchases/returns?sourceOrders=1&supplierOptions=1';
+      const [supplierRes, sourceRes] = await Promise.all([
+        canViewSuppliers ? fetch('/api/suppliers?page=1&pageSize=100') : Promise.resolve(null),
+        fetch(sourceUrl),
+      ]);
+      const sourceData = await sourceRes.json().catch(() => ({}));
       if (!sourceRes.ok) throw new Error(sourceData.error || '来源采购单加载失败');
-      setSuppliers(supplierData.items || []); setAccounts(sourceData.accounts || []);
+      if (supplierRes) {
+        const supplierData = await supplierRes.json().catch(() => ({}));
+        if (!supplierRes.ok) throw new Error(supplierData.error || '供应商加载失败');
+        setSuppliers(supplierData.items || []);
+      } else {
+        // 无 suppliers.view：用接口聚合的最小供应商选项（id + 名称）
+        setSuppliers(sourceData.supplierOptions || []);
+      }
+      setAccounts(sourceData.accounts || []);
     } catch (e) { setError(e instanceof Error ? e.message : '来源数据加载失败'); }
   }
+  // v2.1.93：快速换供应商时旧请求可能后到，把新供应商的可退单覆盖成上一家的；
+  // 同时用 AbortController 取消在途请求，并用序号丢弃过期的响应。
+  const supplierRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
+  const supplierSequenceRef = useRef(0);
+  useEffect(() => () => { supplierRequestRef.current?.controller.abort(); }, []);
   async function chooseSupplier(id: string) {
     setSupplierId(id); setSourceId(''); setSources([]); setQuantities({});
+    supplierRequestRef.current?.controller.abort();
+    const sequence = ++supplierSequenceRef.current;
     if (!id) return;
+    const controller = new AbortController();
+    supplierRequestRef.current = { controller, sequence };
     try {
-      const res = await fetch(`/api/purchases/returns?sourceOrders=1&supplierId=${encodeURIComponent(id)}`); const data = await res.json();
+      const res = await fetch(`/api/purchases/returns?sourceOrders=1&supplierId=${encodeURIComponent(id)}`, { signal: controller.signal });
+      const data = await res.json();
+      if (sequence !== supplierSequenceRef.current) return;
       if (!res.ok) throw new Error(data.error || '可退采购单加载失败');
       setSources(data.sourceOrders || []); setAccounts(data.accounts || []);
-    } catch (e) { setError(e instanceof Error ? e.message : '可退采购单加载失败'); }
+      setError('');
+    } catch (e) {
+      if (controller.signal.aborted || sequence !== supplierSequenceRef.current) return;
+      setError(e instanceof Error ? e.message : '可退采购单加载失败');
+    }
   }
   const source = sources.find((item) => item.id === sourceId);
   const selectedItems = useMemo(() => (source?.items || []).filter((item) => Number(quantities[item.id]) > 0), [source, quantities]);

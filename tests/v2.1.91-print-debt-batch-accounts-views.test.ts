@@ -214,8 +214,10 @@ test('v2.1.91 保存设置：网络异常也能复位 saving，按钮不会锁�
   const save = code.slice(code.indexOf('async function saveSettings(patch?: Partial<SystemSettings>)'), code.indexOf('async function handleToggle2fa'));
   assert.match(save, /try \{/, '包 try');
   assert.match(save, /const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);/, '非 JSON 响应兜底');
-  assert.match(save, /catch \{\s*\n\s*setMsg\('网络异常，配置保存失败，请重试'\);\s*\n\s*\} finally \{\s*\n\s*setSaving\(false\);\s*\n\s*\}/, 'catch + finally 复位 saving');
+  // v2.1.93：finally 里同时释放防重入 ref
+  assert.match(save, /catch \{\s*\n\s*setMsg\('网络异常，配置保存失败，请重试'\);\s*\n\s*\} finally \{\s*\n\s*savingRef\.current = false;\s*\n\s*setSaving\(false\);\s*\n\s*\}/, 'catch + finally 复位 saving');
   assert.equal((save.match(/setSaving\(false\)/g) || []).length, 1, '只在 finally 里复位一次');
+  assert.equal((save.match(/savingRef\.current = false/g) || []).length, 1, '防重入 ref 同样只复位一次');
 });
 
 // ================================================================ 71. 商品清空与勾选导出

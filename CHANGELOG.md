@@ -4,7 +4,7 @@
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
 ## v2.1.93（2026-12-16）
-- 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版先收口 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题），随后又在同一版本内收口全仓审查清单里的 **13 项高危**（见第九节），全部先按源码逐条核实、再改、再补回归单测。
+- 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版先收口 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题），随后又在同一版本内收口全仓审查清单里的 **13 项高危**（见第九节），再接着收口同一清单里**中危的前 16 项**（后端 6 + Web 6 + Electron 4，见第十一节），全部先按源码逐条核实、再改、再补回归单测。
 
 ### 一、权限与脱敏
 
@@ -80,6 +80,49 @@
 
 - Android / iOS 原生改动只有**源码断言**单测：本机没有 Android SDK 与 Xcode，`javac` / `gradlew` / `xcodebuild` 均未执行，真机打印与分享路径要等下一次打包验证。
 - 移动端 DOM 断言覆盖了入口门控与打印/文字脱敏的取值逻辑，但没有在真机上跑 React 渲染快照。
+
+### 十一、中危第一批 16 项（后端 6 + Web 6 + Electron 4，同一版本续修）
+
+53 项全仓审查清单里「中危」的前 16 项逐条对着源码核实后修完，均补回归单测。版本号仍为 `2.1.93`，无表结构/环境变量变化。
+
+**后端（并发与错误出口）**
+
+1. **客户 PATCH 的两处竞态**（`src/app/api/customers/[id]/route.ts`）：
+   - 只要请求带非空 `name`（= 要改名），事务第一句就先取 `jh-erp:customer-name-unique` 咨询锁，再按**锁后**全量名称查重。旧代码用事务外的 `existing.name` 决定「要不要取锁」——并发改名时快照说没变就不取锁，两次改名各自写入，重名检查完全失效。
+   - 持锁重读后，`locked.isActive !== true && softDeleteChange !== 'restore'` 一律 400（`CUSTOMER_INACTIVE`）。旧代码只在「本次就是删除」时校验，改电话/改专属价会顺手写进一个已软删除的档案，之后「恢复档案」会带出一份来历不明的数据。
+2. **商品 PATCH 的软删除闸门**（`src/app/api/products/[id]/route.ts`）：事务内那条 `FOR UPDATE` 现在同时读 `is_active`，`!lockedProduct?.isActive && body.isActive !== true` 直接 400（`PRODUCT_INACTIVE`）。旧代码只看事务外快照，并发删除之后这次保存仍会改库存、改价格、加规格并写库存流水。
+3. **商品导入的锁前快照 TOCTOU**（`src/app/api/products/import/route.ts`）：形态/软删除闸门改为 `lockProducts` 之后按锁定 ID 重新读 `isActive` 与 `hasMultiSpec` 再判定；`currentProducts` 只继续用于身份/条码查重。
+4. **销售单开票/打印标记的事务化**（`src/app/api/sales/[id]/route.ts`）：非作废分支改为事务内先 `SELECT ... FOR UPDATE`，持锁重读状态/类型后只写状态字段，`updatedAt` 取**锁定行自己的值**。旧代码在事务外读 `existing` 再把旧 `updatedAt` 回写：期间单据被作废时标记照样写进作废单，`updatedAt` 被改回旧值还会让改单的并发冲突检测失效。
+5. **原始 `err.message` 不再直出**：`superadmin/backups`（备份/恢复两处）、`products/import`、`sales/import` 的兜底错误统一走 `safeErrorMessage(err, …)`——内部异常（连接串、SQL、绝对路径）只留服务端日志。
+6. **账套备份/恢复的跨进程互斥**（`src/lib/tenant-backup.ts`）：进程内队列挂到 `globalThis`（Next.js 多 chunk 各持一份模块实例的老问题），再叠加一条独立连接上的会话级咨询锁 `pg_try_advisory_lock(hashtext('jh-erp:tenant-backup:<schema>'))`；`runDueTenantBackups` 用非阻塞模式取锁（拿不到就跳过），**取到锁后重查 `isBackupDue`** 再真正备份，避免多实例重复备份/重复轮换；轮换放在锁外，避免与 `deleteTenantBackup` 的锁嵌套。
+
+**Web 前端**
+
+7. **进货单打印的脱敏金额**（`print-geometry.ts` / `print-template.ts` / `print-native-layout.ts` / `PrintRenderer.tsx`）：新增 `sumKnownAmounts`，任一行 `amount` 缺失（权限剔除）时本页小计/整单合计为「未知」，HTML 与 Windows 原生 GDI 两条打印路径都印 `***`；`printCellText` 的单价/金额改走 `printMoneyText`（`Number(null)` 是 0，旧写法把脱敏的 `null` 印成 `0.00`）。
+8. **导航与资金悬浮菜单**（`ErpWorkspace.tsx`）：手机底部导航改走 `hasModuleAccess` 过滤；「收款 +」「付款 +」「客户对账」「供应商对账」分别按 `finance.collect` / `finance.pay` / `sensitive.customerDebt` / `sensitive.supplierDebt` 显隐（旧代码对能进资金页的人都显示，点下去才 403）。`FinanceOrderManager` 无建单权限时不再初始化为空白表单（`initialView === 'create' && canMutate`）。
+9. **资金单据「修改备注」**（`FinanceOrderManager.tsx`）：入口补 `sensitive.customerAddress`（服务端 `PATCH /api/finance/orders/[id]` 本来就 403，前端却让人点进去看空值、保存一次就把真实备注清空）。
+10. **采购退货的供应商加载**（`PurchaseReturnManager.tsx` + `GET /api/purchases/returns`）：有 `suppliers.view` 才拉 `/api/suppliers`；没有时改用 `?sourceOrders=1&supplierOptions=1` 返回的「有已完成采购单的供应商」最小选项（只有 id 与名称）。`chooseSupplier` 补 `AbortController` + 请求序号，快速换供应商时旧响应不会覆盖新供应商的可退单列表。
+11. **工作台**（`DashboardView.tsx`）：今日/本月销售与毛利卡片按 `sales.view || analytics.view` 展示（两者都没有时接口返回的是全 0 空汇总，旧代码渲染「今日销售额 ¥0.00」等于谎报今天没卖东西）；客户电话按 `sensitive.customerPhone`，无权限显示 `—` 而不是「未留电话」。
+12. **异步写操作的 catch 与防重入**：`SettingsView`（`saveSettings` + `executeSystemInit`，初始化是不可逆写操作且旧代码没有 `catch`）、`PrintTemplatesManager`（导入模板）、`TenantBackupPanel`（读列表/存策略/立即备份）、`InviteCodePanel`（新建邀请码 + 读列表）、`RolePermissionsManager`（重设密码）、`ProductEditor`（`handleSave`）、`SalesOrderListView`（`handleImportSales`）统一补 `catch` 弹窗提示（含 `res.json().catch(() => ({}))`）与 `savingRef`/`importingRef` 之类的同步防重入锁。
+
+**Electron 桌面端**
+
+13. **锁定态拦截**（`desktop/main.js`）：新增 `assertClientUnlocked()`，`get-printers`、`print-html`、`print-native`、`export-pdf`、四个剪贴板/图片保存、四个分块 ZIP 共 13 个 IPC 入口在锁定态直接抛错；`desktop-idle-auth-context` 改用 `trustedServerDetails(event)`（只认当前账套页面，本地 setup 页不算）并拒绝锁定态调用——旧代码锁屏时也能把这台客户端要校验的账套账号改掉。
+14. **默认 session 权限默认拒绝**：`app.whenReady()` 里给 `session.defaultSession` 装 `setPermissionRequestHandler` + `setPermissionCheckHandler`，只放行 `clipboard-sanitized-write` / `fullscreen`，其余（摄像头、麦克风、定位、通知、剪贴板读取）一律拒绝。
+15. **解锁校验禁止重定向**：`verifyDesktopAccountPassword` 的 `fetch` 补 `redirect: 'error'`——307/308 会把 POST 的明文密码与 Cookie 原样转发到新地址。
+16. **锁定态进加密存储**：`idleLockLocked` / `idleLockPinFailures` / `idleLockPinLockUntil` 迁进 `idleLockConfigEncrypted`（safeStorage，`desktop/idle-lock.js` 的 `normalizeIdleLockConfig` 增加 `locked` / `pinFailures` / `pinLockUntil` 并做范围校验）；升级时清掉旧明文键。解密失败、密文与明文 `idleLockEnabled` 不一致都按**锁定态**处理。
+
+**测试与验证（本机实跑）**
+
+- 新增 `tests/v2.1.93-medium-batch1-locks-masking-desktop.test.ts`（16 项，一项对应一条）：打印金额取值为**行为断言**（`printCellText` / `sumKnownAmounts` / `paginatePrintTemplate` 的本页小计 NaN / 原生版面不含 `¥NaN` 且含 `***`），`normalizeIdleLockConfig` 的锁定态与计数钳位也是行为断言；其余为源码契约断言。
+- **反向破坏验证（先红后绿）**：临时去掉客户 `CUSTOMER_INACTIVE` 闸门、把 `printCellText` 的判空改回 `Number.isFinite(Number(...))`、删掉 `print-html` 的 `assertClientUnlocked()`、去掉定时备份的 `isBackupDue` 重查，对应 4 项立即变红；恢复后 16/16 全绿。
+- 被本次修复改变形态的旧断言（语义不变，逐条核对新源码）：`tests/v2.1.25-security-fixes.test.ts` 与 `tests/v2.1.91-edit-guards-desktop-and-rename.test.ts`（客户 PATCH 锁后闸门位置）、`tests/v2.1.90-analytics-dashboard-date-security.test.ts`（导入闸门改为持锁后重读）、`tests/v2.1.81-lock-order-and-guards.test.ts`（`sales_orders` 主单据锁由 2 条变 3 条，新增开票/打印标记那条）、`tests/v2.1.91-list-summary-variant-analytics-permissions.test.ts`（开票/打印标记改为锁后判定 + 错误码映射）、`tests/v2.1.91-orphan-sweeper-quickprice-mobile-perms.test.ts`（毛利卡片多一个 `canSeeSalesData`）、`tests/v2.1.91-print-debt-batch-accounts-views.test.ts`（`saveSettings` 的 finally 多一行 `savingRef`）。
+- 数字：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有 `SettingsView.tsx` 警告）；TS 单测按 6 批 `--test-concurrency=1` 跑，**1173 通过 + 30 跳过、0 代码级失败**；唯一未在批内跑完的 `tests/v2.1.93-permissions-masking-limits.test.ts`（14 项）因容器线程/内存限制（`fatal error: newosproc` → esbuild 服务退出）单独重跑 **14/14 全绿**；Node `.mjs` 单测 **179 项 = 178 通过 + 1 跳过，0 失败**。
+
+**本批已知边界**
+
+- 账套备份的**跨进程**咨询锁只做了代码级验证：本机没有可多连接的真实 PostgreSQL（PGlite 的 socket 服务把所有连接复用一个会话，会话级咨询锁在同一会话里可重入，因此验证不出互斥效果）。同 `TOPIC` 里记录的老问题——多进程真实 PostgreSQL 并发压测仍未做。
+- 桌面端 13 个 IPC 的锁定拦截、默认 session 权限、`redirect: 'error'` 都只有源码断言；本机没有 Windows/Electron 运行环境，真机锁屏行为待打包验证。
 
 ## v2.1.92（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.92`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是一份 **137 项**「查缺补漏」审查清单的集中收口（清单基于 v2.1.91 交付，版本号随本次发布递增为 `2.1.92`），覆盖后端并发与写入闸门、权限口径、响应缓存头、导出安全、前端与移动端交互、桌面端与 iOS 桥接。

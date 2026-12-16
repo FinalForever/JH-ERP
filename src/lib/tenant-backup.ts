@@ -4,9 +4,10 @@ import fs from 'fs/promises';
 import path from 'path';
 import { pipeline } from 'stream/promises';
 import { createGzip, gunzipSync } from 'zlib';
+import { Client } from 'pg';
 import { Prisma } from '@/generated/prisma/client';
 import { deriveSubKey } from '@/lib/crypto-field';
-import { getPrismaForSchema, isValidTenantSchema, publicPrisma } from '@/lib/prisma';
+import { buildPgConnectionString, getPrismaForSchema, isValidTenantSchema, publicPrisma } from '@/lib/prisma';
 import { getFallbackUploadDir, getUploadDir, isSafeUploadFilename } from '@/lib/upload';
 import { invalidateSearchCache } from '@/lib/search-cache';
 import { invalidateOrderSearchCache } from '@/lib/order-search-cache';
@@ -94,11 +95,84 @@ function attachmentStoreDir(schema: string): string {
 }
 
 // ---------- 同一账套的备份/恢复串行执行 ----------
-const schemaLocks = new Map<string, Promise<unknown>>();
+/**
+ * v2.1.93：备份/恢复/附件清理的互斥要跨进程生效。
+ *
+ * 旧实现只有模块级 `Map`：
+ *   · Next.js 生产构建按路由拆 chunk，`src/lib/tenant-backup.ts` 会被打进多个 chunk，
+ *     模块实例各持一份 `schemaLocks`，同一进程里也互斥不住（与 v2.1.79 的其它单例同一类问题）；
+ *   · 多实例/多容器部署时，两个进程会同时对同一账套做定时备份与附件清理，交错写同一个备份目录。
+ *
+ * 现在两层：
+ *   1. 进程内队列挂到 `globalThis`（同一进程只排一次队）；
+ *   2. 数据库会话级咨询锁 `pg_try_advisory_lock(hashtext('jh-erp:tenant-backup:<schema>'))`，
+ *      在独立连接上持有整段操作（连接断开锁自动释放，不会留下永久死锁）。
+ * 定时任务用非阻塞模式取锁：拿不到就跳过，等下一个 tick（另一个实例正在做）。
+ */
+const backupLockGlobal = globalThis as unknown as {
+  __jhErpTenantBackupLocks?: Map<string, Promise<unknown>>;
+};
+const schemaLocks: Map<string, Promise<unknown>> = (backupLockGlobal.__jhErpTenantBackupLocks ??= new Map());
 
-export async function withTenantBackupLock<T>(schema: string, fn: () => Promise<T>): Promise<T> {
+const BACKUP_ADVISORY_LOCK_PREFIX = 'jh-erp:tenant-backup:';
+const BACKUP_LOCK_WAIT_MS = 15 * 60_000;
+const BACKUP_LOCK_POLL_MS = 1_000;
+
+/** 在独占连接上取该账套的会话级咨询锁；拿不到返回 null（等待超过 waitMs）。 */
+async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promise<(() => Promise<void>) | null> {
+  const connectionString = buildPgConnectionString(schema);
+  if (!connectionString) throw new Error('无法连接数据库：DATABASE_URL 缺失');
+  const client = new Client({ connectionString, connectionTimeoutMillis: 20_000, statement_timeout: 30_000 });
+  await client.connect();
+  const key = `${BACKUP_ADVISORY_LOCK_PREFIX}${schema}`;
+  const deadline = Date.now() + Math.max(0, waitMs);
+  let acquired = false;
+  try {
+    for (;;) {
+      const result = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [key]);
+      if (result.rows[0]?.locked === true) { acquired = true; break; }
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, BACKUP_LOCK_POLL_MS));
+    }
+  } catch (err) {
+    await client.end().catch(() => undefined);
+    throw err;
+  }
+  if (!acquired) {
+    await client.end().catch(() => undefined);
+    return null;
+  }
+  return async () => {
+    try {
+      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+  };
+}
+
+type TenantBackupLockOutcome<T> = { acquired: true; value: T } | { acquired: false };
+
+async function runWithTenantBackupLocks<T>(
+  schema: string,
+  fn: () => Promise<T>,
+  options: { waitMs: number; skipIfBusy: boolean },
+): Promise<TenantBackupLockOutcome<T>> {
+  assertSchema(schema);
+  if (options.skipIfBusy && schemaLocks.has(schema)) return { acquired: false };
   const prev = schemaLocks.get(schema) || Promise.resolve();
-  const run = prev.catch(() => undefined).then(fn);
+  const run = prev.catch(() => undefined).then(async (): Promise<TenantBackupLockOutcome<T>> => {
+    const release = await acquireTenantBackupDbLock(schema, options.waitMs);
+    if (!release) {
+      if (options.skipIfBusy) return { acquired: false };
+      throw new Error('该账套正在执行另一个备份或恢复操作，请稍后再试');
+    }
+    try {
+      return { acquired: true, value: await fn() };
+    } finally {
+      await release().catch((err) => console.warn('[ERP][TENANT-BACKUP] 释放备份锁失败：', err instanceof Error ? err.message : err));
+    }
+  });
   const tail = run.catch(() => undefined);
   schemaLocks.set(schema, tail);
   try {
@@ -106,6 +180,18 @@ export async function withTenantBackupLock<T>(schema: string, fn: () => Promise<
   } finally {
     if (schemaLocks.get(schema) === tail) schemaLocks.delete(schema);
   }
+}
+
+export async function withTenantBackupLock<T>(schema: string, fn: () => Promise<T>): Promise<T> {
+  const outcome = await runWithTenantBackupLocks(schema, fn, { waitMs: BACKUP_LOCK_WAIT_MS, skipIfBusy: false });
+  if (!outcome.acquired) throw new Error('该账套正在执行另一个备份或恢复操作，请稍后再试');
+  return outcome.value;
+}
+
+/** 非阻塞版本：该账套已被别的操作/实例占用时返回 null。定时备份用它，不排队等。 */
+export async function tryWithTenantBackupLock<T>(schema: string, fn: () => Promise<T>): Promise<T | null> {
+  const outcome = await runWithTenantBackupLocks(schema, fn, { waitMs: 0, skipIfBusy: true });
+  return outcome.acquired ? outcome.value : null;
 }
 
 // ---------- 数据库结构读取 ----------
@@ -634,23 +720,34 @@ export async function runDueTenantBackups(now = new Date()): Promise<number> {
     if (!isBackupDue(policy, now)) continue;
     const tenant = await publicPrisma.tenant.findUnique({ where: { id: policy.tenantId } });
     if (!tenant || !tenant.isActive) continue;
-    try {
-      await createTenantBackup(
-        { id: tenant.id, schemaName: tenant.schemaName, accountCode: tenant.accountCode, shopName: tenant.shopName },
-        { kind: 'AUTO', createdBy: 'system' },
-      );
-      await rotateAutoBackups(tenant.schemaName, policy.keepCount);
-      await publicPrisma.tenantBackupPolicy.update({ where: { tenantId: tenant.id }, data: { lastRunAt: new Date(), lastError: null } });
-      ran += 1;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error(`[ERP][TENANT-BACKUP] 账套 ${tenant.accountCode} 定时备份失败：${message}`);
-      // 失败后 30 分钟再试，不等一整个周期
-      const retryAt = new Date(Date.now() - policy.intervalHours * 3600_000 + RETRY_AFTER_FAILURE_MS);
-      await publicPrisma.tenantBackupPolicy
-        .update({ where: { tenantId: tenant.id }, data: { lastRunAt: retryAt, lastError: message.slice(0, 300) } })
-        .catch(() => undefined);
-    }
+    // v2.1.93：先取该账套的跨进程锁（拿不到说明另一个实例/另一次备份正在做，直接跳过），
+    // 拿到锁之后**重查**「是否仍然到期」：另一个实例可能刚备份完并推进了 lastRunAt，
+    // 按锁前快照继续会重复备份、重复轮换，还会把 lastRunAt 写成两份不同的时间。
+    const backup = await tryWithTenantBackupLock(tenant.schemaName, async () => {
+      const fresh = await publicPrisma.tenantBackupPolicy.findUnique({ where: { tenantId: tenant.id } });
+      if (!fresh || !isBackupDue(fresh, now)) return null;
+      try {
+        const created = await createTenantBackupUnlocked(
+          { id: tenant.id, schemaName: tenant.schemaName, accountCode: tenant.accountCode, shopName: tenant.shopName },
+          { kind: 'AUTO', createdBy: 'system' },
+        );
+        await publicPrisma.tenantBackupPolicy.update({ where: { tenantId: tenant.id }, data: { lastRunAt: new Date(), lastError: null } });
+        return { created, keepCount: fresh.keepCount };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[ERP][TENANT-BACKUP] 账套 ${tenant.accountCode} 定时备份失败：${message}`);
+        // 失败后 30 分钟再试，不等一整个周期
+        const retryAt = new Date(Date.now() - fresh.intervalHours * 3600_000 + RETRY_AFTER_FAILURE_MS);
+        await publicPrisma.tenantBackupPolicy
+          .update({ where: { tenantId: tenant.id }, data: { lastRunAt: retryAt, lastError: message.slice(0, 300) } })
+          .catch(() => undefined);
+        return null;
+      }
+    });
+    if (!backup) continue;
+    // 轮换放在锁外：删除单份备份会各自取该账套的锁，嵌套取锁会卡住进程内队列。
+    await rotateAutoBackups(tenant.schemaName, backup.keepCount);
+    ran += 1;
   }
   return ran;
 }

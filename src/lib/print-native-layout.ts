@@ -27,9 +27,9 @@ import {
   tableRowHeightsMm,
   tableShowsTotalRow,
 } from './print-template';
-import { computePrintPlacement, printCellText, scaledPrintFontPt, type PrintRenderMode } from './print-geometry';
+import { MASKED_MONEY_TEXT, computePrintPlacement, printCellText, printMoneyText, scaledPrintFontPt, sumKnownAmounts, type PrintRenderMode } from './print-geometry';
 import { type PrintFontKey } from './print-layout';
-import { fmtMoney, toChineseMoney } from './types';
+import { toChineseMoney } from './types';
 
 export const NATIVE_PRINT_LAYOUT_VERSION = 1;
 /** HTML 打印里 1px 边框 = 1/96 英寸 */
@@ -198,7 +198,8 @@ export function buildNativePrintLayout(
   }
 
   const sheets = paginatePrintTemplate(template, context.items, { measuredRowHeightsMm: measured });
-  const totalOrderAmount = context.items.reduce((s, i) => s + Number(i.amount || 0), 0);
+  // v2.1.93：任何一行金额被权限剔除时合计未知（NaN），打印层渲染 `***`，不印假的 ¥0.00
+  const totalOrderAmount = sumKnownAmounts(context.items.map((item) => item.amount));
   const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
   const itemIndex = new Map(context.items.map((it, i) => [it, i]));
 
@@ -315,13 +316,19 @@ export function buildNativePrintLayout(
       };
       if (tableEl.showPageSubtotal) {
         const q = formatPrintQty(sheet.pageQtySubtotal);
-        pushRow(heights.subtotal, summaryCells('本页小计', q, `¥${fmtMoney(sheet.pageSubtotal)}`, `（数量：${q}）`, true), false, tableRowVAlign(tableEl, 'subtotal'));
+        pushRow(heights.subtotal, summaryCells('本页小计', q, `¥${printMoneyText(sheet.pageSubtotal)}`, `（数量：${q}）`, true), false, tableRowVAlign(tableEl, 'subtotal'));
       }
       if (tableShowsTotalRow(tableEl)) {
         const q = formatPrintQty(totalOrderQty);
         pushRow(heights.total, summaryCells(
-          tableEl.showUpperTotal ? `合计（金额大写）：${vars.amount_upper || toChineseMoney(totalOrderAmount)}` : '合计',
-          q, `¥${vars.receivable_amount || fmtMoney(totalOrderAmount)}`, `（总数量：${q}）`, true,
+          tableEl.showUpperTotal
+            ? `合计（金额大写）：${vars.amount_upper || (Number.isFinite(totalOrderAmount) ? toChineseMoney(totalOrderAmount) : printMoneyText(totalOrderAmount))}`
+            : '合计',
+          q,
+          vars.receivable_amount === MASKED_MONEY_TEXT
+            ? MASKED_MONEY_TEXT
+            : `¥${vars.receivable_amount || printMoneyText(totalOrderAmount)}`,
+          `（总数量：${q}）`, true,
         ), false, tableRowVAlign(tableEl, 'total'));
       }
       const tableHeight = r2(cy - rect.y);

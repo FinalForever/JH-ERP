@@ -57,7 +57,22 @@ export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
   if (params.get('sourceOrders') === '1') {
     const supplierId = params.get('supplierId');
-    if (!supplierId) return NextResponse.json({ sourceOrders: [], accounts: [] });
+    if (!supplierId) {
+      // v2.1.93：没有 suppliers.view 的员工也要能建退货单（他可能只有 purchases.create）。
+      // 旧代码这里直接返回空，前端只能无条件去拉 `/api/suppliers`（403）；
+      // 现在按需从「有已完成采购单的供应商」聚合一份最小选项（只有 id 与名称）。
+      if (params.get('supplierOptions') !== '1') return NextResponse.json({ sourceOrders: [], accounts: [] });
+      const [supplierRows, accounts] = await Promise.all([
+        prisma.purchaseOrder.findMany({ where: { status: OrderStatus.COMPLETED }, select: { supplierId: true }, distinct: ['supplierId'] }),
+        prisma.fundAccount.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+      ]);
+      const supplierOptions = await prisma.supplier.findMany({
+        where: { id: { in: supplierRows.map((row) => row.supplierId) }, isActive: true },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      });
+      return NextResponse.json({ sourceOrders: [], accounts, supplierOptions });
+    }
     const [orders, accounts] = await Promise.all([
       prisma.purchaseOrder.findMany({
         where: { supplierId, status: OrderStatus.COMPLETED },

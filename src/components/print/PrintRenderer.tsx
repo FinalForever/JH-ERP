@@ -26,7 +26,7 @@ import {
   tableShowsTotalRow,
 } from '@/lib/print-template';
 import { fmtMoney, toChineseMoney } from '@/lib/types';
-import { MASKED_MONEY_TEXT, computePrintPlacement, printCellText, scaledPrintFontPt } from '@/lib/print-geometry';
+import { MASKED_MONEY_TEXT, computePrintPlacement, printCellText, printMoneyText, scaledPrintFontPt, sumKnownAmounts } from '@/lib/print-geometry';
 import { resolveTemplateFontFamily, type PrintStrokeKey } from '@/lib/print-layout';
 
 type RenderCol = TableColumnConfig & { renderWidthPct: number };
@@ -120,7 +120,8 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
       }),
       [template, context.items, measureRowHeights, measuredRowHeightsMm]
     );
-    const totalOrderAmount = context.items.reduce((s, i) => s + Number(i.amount || 0), 0);
+    // v2.1.93：任何一行金额被权限剔除时合计未知（NaN），下面统一渲染 `***`
+    const totalOrderAmount = sumKnownAmounts(context.items.map((item) => item.amount));
     // v2.1.93：明细金额被权限剔除（NaN）时，小计/合计不能印成 ¥0.00，统一给 ***
     const maskedSum = (value: number) => (Number.isFinite(value) ? `¥${fmtMoney(value)}` : MASKED_MONEY_TEXT);
     const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
@@ -446,7 +447,7 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
                                     orderQty,
                                     pageVars.receivable_amount === MASKED_MONEY_TEXT
                                       ? MASKED_MONEY_TEXT
-                                      : `¥${pageVars.receivable_amount || fmtMoney(totalOrderAmount)}`,
+                                      : `¥${pageVars.receivable_amount || printMoneyText(totalOrderAmount)}`,
                                     `（总数量：${orderQty}）`,
                                     tableRowVAlign(tableEl, 'total')
                                   )}

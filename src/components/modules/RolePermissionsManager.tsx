@@ -219,6 +219,7 @@ export function RolePermissionsManager({
       appAlert('两次输入的新密码不一致');
       return;
     }
+    if (saving) return;
     setSaving(true);
     try {
       const res = await fetch('/api/users', {
@@ -236,6 +237,9 @@ export function RolePermissionsManager({
       setResetPassword('');
       setConfirmResetPassword('');
       await loadAll();
+    } catch {
+      // v2.1.93：网络中断时旧代码没有 catch，重设密码失败没有任何提示
+      appAlert('重设密码失败，请检查服务器连接');
     } finally {
       setSaving(false);
     }

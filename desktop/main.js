@@ -24,10 +24,9 @@ const store = new Store({
     windowBounds: { width: 1366, height: 840 },
     printOptions: { ...DEFAULT_PRINT_OPTIONS },
     idleLockConfigEncrypted: '',
+    // v2.1.93：锁定态 / PIN 失败计数已迁入 idleLockConfigEncrypted（safeStorage 加密），
+    // 这里只保留「开关」作为一致性对照用的明文影子字段。
     idleLockEnabled: false,
-    idleLockLocked: false,
-    idleLockPinFailures: 0,
-    idleLockPinLockUntil: 0,
   },
 });
 
@@ -60,22 +59,41 @@ function parseServerUrl(value) {
 }
 function isTrustedSender(event) { return isTrustedWebContentsSender(event, trustedOrigin, setupFilePath); }
 function assertTrusted(event) { if (!isTrustedSender(event)) throw new Error('拒绝来自不可信页面的调用'); }
+/**
+ * v2.1.93：锁定态下禁止一切业务/打印/导出/剪贴板/分块 ZIP 调用。
+ * 旧代码只在「切换服务器、改锁设置」等少数入口判 isIdleLocked，页面脚本在锁屏后仍可打印、
+ * 导出 PDF、写剪贴板、往临时 ZIP 里追加数据。
+ */
+function assertClientUnlocked() {
+  if (isIdleLocked) throw new Error('客户端已锁定，请先解锁后再继续操作');
+}
 function readIdleLockConfig() {
-  idleLockEnabled = Boolean(store.get('idleLockEnabled'));
+  const enabledFlag = Boolean(store.get('idleLockEnabled'));
   const encrypted = store.get('idleLockConfigEncrypted');
   if (!encrypted) {
-    idleLockStorageCorrupt = false;
-    idleLockConfig = normalizeIdleLockConfig({ enabled: idleLockEnabled });
+    // v2.1.93：明文开关还开着、密文却不见了 → 加密存储被破坏（旧版残留/文件被删改）。
+    // 这种状态下不知道真实设置，一律按「已启用且已锁定」处理，让用户重新验证身份。
+    idleLockStorageCorrupt = enabledFlag;
+    idleLockConfig = normalizeIdleLockConfig({ enabled: enabledFlag, locked: enabledFlag });
+    idleLockEnabled = idleLockConfig.enabled;
     return idleLockConfig;
   }
   try {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows 安全存储不可用');
-    idleLockConfig = normalizeIdleLockConfig(JSON.parse(safeStorage.decryptString(Buffer.from(encrypted, 'base64'))));
+    const decrypted = normalizeIdleLockConfig(JSON.parse(safeStorage.decryptString(Buffer.from(encrypted, 'base64'))));
+    if (decrypted.enabled !== enabledFlag) {
+      // 明文开关与密文不一致（写入中断或被手工改动）：取更严格的一侧，并默认进入锁定态。
+      idleLockStorageCorrupt = true;
+      idleLockConfig = normalizeIdleLockConfig({ ...decrypted, enabled: decrypted.enabled || enabledFlag, locked: true });
+    } else {
+      idleLockStorageCorrupt = false;
+      idleLockConfig = decrypted;
+    }
     idleLockEnabled = idleLockConfig.enabled;
-    idleLockStorageCorrupt = false;
   } catch {
     idleLockStorageCorrupt = true;
-    idleLockConfig = normalizeIdleLockConfig({ enabled: idleLockEnabled });
+    // 解不开就不知道真实状态：只能按「原本开着锁 → 现在锁定」处理，绝不静默放行。
+    idleLockConfig = normalizeIdleLockConfig({ enabled: enabledFlag, locked: enabledFlag });
   }
   return idleLockConfig;
 }
@@ -119,7 +137,12 @@ function idleLockStatus(event) {
 function setIdleLockLocked(locked) {
   isIdleLocked = Boolean(locked);
   idleLockUiReady = false;
-  store.set('idleLockLocked', isIdleLocked);
+  // v2.1.93：锁定态写进 safeStorage 加密配置（不再明文落盘，改配置文件也无法解锁）
+  try {
+    persistIdleLockConfig({ ...readIdleLockConfig(), locked: isIdleLocked });
+  } catch (error) {
+    console.warn('[ERP][IDLE-LOCK] 锁定状态无法写入系统安全存储：', error && error.message ? error.message : error);
+  }
   lastIdleActivityAt = Date.now();
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (isIdleLocked) {
@@ -132,9 +155,12 @@ function setIdleLockLocked(locked) {
   mainWindow.focus();
 }
 function completeIdleUnlock() {
-  store.set('idleLockPinFailures', 0);
-  store.set('idleLockPinLockUntil', 0);
   setIdleLockLocked(false);
+  try {
+    persistIdleLockConfig({ ...readIdleLockConfig(), locked: false, pinFailures: 0, pinLockUntil: 0 });
+  } catch (error) {
+    console.warn('[ERP][IDLE-LOCK] 清除 PIN 失败计数失败：', error && error.message ? error.message : error);
+  }
 }
 function currentHelloChallenge(event, purpose) {
   if (process.platform !== 'win32') throw new Error('Windows Hello 仅支持 Windows 客户端');
@@ -182,6 +208,9 @@ async function verifyDesktopAccountPassword(password) {
       },
       body: JSON.stringify({ account: config.account, username: config.username, password }),
       signal: controller.signal,
+      // v2.1.93：307/308 会把 POST 的明文密码与 Cookie 原样转发到新地址，
+      // 只要服务器被改成外部来源就能截获。禁止跟随任何重定向。
+      redirect: 'error',
     });
     const result = await response.json().catch(() => ({}));
     return response.ok && result.verified === true
@@ -224,6 +253,24 @@ function loadServerPage(url) {
   );
 }
 function boundedNumber(v, fallback, min, max) { const n = Number(v ?? fallback); if (!Number.isFinite(n) || n < min || n > max) throw new Error('打印尺寸或份数超出允许范围'); return n; }
+/**
+ * v2.1.93：主窗口默认 session 的权限请求默认拒绝。
+ * 业务页面（打印、导出、复制图片）不需要摄像头/麦克风/定位/通知/剪贴板读取；
+ * 只放行 Chromium 自己的「清洗后剪贴板写入」（复制图片走 IPC，不依赖它，但无害）。
+ */
+const DEFAULT_SESSION_ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
+let defaultSessionConfigured = false;
+function ensureDefaultSessionPermissions() {
+  if (defaultSessionConfigured) return;
+  const defaultSession = session.defaultSession;
+  if (!defaultSession) return;
+  defaultSessionConfigured = true;
+  defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(DEFAULT_SESSION_ALLOWED_PERMISSIONS.has(String(permission)));
+  });
+  defaultSession.setPermissionCheckHandler((_webContents, permission) => DEFAULT_SESSION_ALLOWED_PERMISSIONS.has(String(permission)));
+}
+
 /**
  * v2.1.91：离屏打印/导出窗口的沙箱（HTML 闸门、CSP、独立 partition + 请求拦截）。
  * 规则与判定都在 `desktop/print-sandbox.js`，这里只把它接到 Electron 上；单测直接测那份纯函数。
@@ -504,7 +551,11 @@ ipcMain.on('desktop-idle-lock-ui-ready', (event) => {
   } catch { /* Keep the window hidden until a trusted lock screen is ready. */ }
 });
 ipcMain.handle('desktop-idle-auth-context', (event, input) => {
-  assertTrusted(event);
+  // v2.1.93：这条 IPC 会把「账套账号 + 用户名」写进锁定配置，必须只接受当前账套服务器页面，
+  // 并且锁定期间一律拒绝——旧代码只做 assertTrusted（本地 setup 页也算可信），
+  // 锁屏状态下也能被改写，从而把解锁校验指向别的账号。
+  trustedServerDetails(event);
+  if (isIdleLocked) throw new Error('客户端已锁定，请先解锁');
   if (!input || typeof input !== 'object') throw new Error('账套登录信息无效');
   const account = typeof input.account === 'string' ? input.account.trim().slice(0, 80) : '';
   const username = typeof input.username === 'string' ? input.username.trim().slice(0, 50) : '';
@@ -527,7 +578,9 @@ ipcMain.handle('desktop-idle-lock-save-settings', (event, input) => {
   config.idleMinutes = normalizeIdleMinutes(idleMinutes, 5);
   persistIdleLockConfig(config);
   lastIdleActivityAt = Date.now();
-  if (!config.enabled) store.set('idleLockLocked', false);
+  if (!config.enabled) {
+    try { persistIdleLockConfig({ ...config, locked: false }); } catch { /* 安全存储不可用时由上层提示 */ }
+  }
   startIdleLockTimer();
   return idleLockStatus(event);
 });
@@ -548,9 +601,9 @@ ipcMain.handle('desktop-idle-lock-set-pin', async (event, input) => {
   if (!checked.ok) return checked;
   const config = readIdleLockConfig();
   config.pin = material;
+  config.pinFailures = 0;
+  config.pinLockUntil = 0;
   persistIdleLockConfig(config);
-  store.set('idleLockPinFailures', 0);
-  store.set('idleLockPinLockUntil', 0);
   return { ok: true, status: idleLockStatus(event) };
 });
 ipcMain.handle('desktop-idle-lock-register-hello-options', (event) => {
@@ -600,18 +653,18 @@ ipcMain.handle('desktop-idle-lock-hello-options', (event) => {
 ipcMain.handle('desktop-idle-lock-unlock-pin', (event, pin) => {
   assertTrusted(event);
   if (!isIdleLocked) return { ok: true };
-  const lockUntil = Number(store.get('idleLockPinLockUntil') || 0);
-  if (lockUntil > Date.now()) return { ok: false, error: `尝试次数过多，请 ${Math.ceil((lockUntil - Date.now()) / 1000)} 秒后重试` };
   const config = readIdleLockConfig();
+  const lockUntil = Number(config.pinLockUntil || 0);
+  if (lockUntil > Date.now()) return { ok: false, error: `尝试次数过多，请 ${Math.ceil((lockUntil - Date.now()) / 1000)} 秒后重试` };
   if (!config.pin) return { ok: false, error: '尚未设置本机 PIN，请使用账套密码或 Windows Hello' };
   if (!verifyPin(pin, config.pin)) {
-    const failures = Number(store.get('idleLockPinFailures') || 0) + 1;
+    // v2.1.93：失败计数与锁定截止时间写在加密配置里，改 electron-store 的 JSON 无法清零。
+    const failures = Number(config.pinFailures || 0) + 1;
     if (failures >= 5) {
-      store.set('idleLockPinFailures', 0);
-      store.set('idleLockPinLockUntil', Date.now() + 30_000);
+      try { persistIdleLockConfig({ ...config, pinFailures: 0, pinLockUntil: Date.now() + 30_000, locked: true }); } catch { /* 保持锁定 */ }
       return { ok: false, error: 'PIN 连续错误 5 次，请 30 秒后重试' };
     }
-    store.set('idleLockPinFailures', failures);
+    try { persistIdleLockConfig({ ...config, pinFailures: failures }); } catch { /* 计数写入失败不影响拒绝本次解锁 */ }
     return { ok: false, error: `PIN 错误（还可尝试 ${5 - failures} 次）` };
   }
   completeIdleUnlock();
@@ -651,6 +704,7 @@ ipcMain.handle('quit-app', (event) => {
  */
 ipcMain.handle('get-printers', async (event) => {
   assertTrusted(event);
+  assertClientUnlocked();
   if (!mainWindow) return { printers: [], lastPrinter: '' };
   const printers = await mainWindow.webContents.getPrintersAsync();
   return {
@@ -745,7 +799,8 @@ async function loadPrintDocument(win, fullDoc) {
  */
 ipcMain.handle('print-html', async (event, payload) => {
   assertTrusted(event);
-  const {
+  assertClientUnlocked();
+    const {
     html,
     styleCss = '',
     deviceName = '',
@@ -837,6 +892,7 @@ ipcMain.handle('print-html', async (event, payload) => {
  */
 ipcMain.handle('print-native', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   const { layout, deviceName = '', copies = 1, docName = '' } = payload || {};
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   const safeLayout = validateNativeLayout(layout);
@@ -865,6 +921,7 @@ ipcMain.handle('print-native', async (event, payload) => {
  */
 ipcMain.handle('export-pdf', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   const { html, styleCss = '', filename = '单据.pdf', widthMm = 210, heightMm = 297 } = payload || {};
   hardenPrintHtml(html);
   const safeStyleCss = safeCss(styleCss);
@@ -936,6 +993,7 @@ ipcMain.handle('export-pdf', async (event, payload) => {
  */
 ipcMain.handle('copy-image-png', async (event, dataUrl) => {
   assertTrusted(event);
+  assertClientUnlocked();
   try {
     safePng(dataUrl);
     const img = nativeImage.createFromDataURL(dataUrl);
@@ -951,6 +1009,7 @@ ipcMain.handle('copy-image-png', async (event, dataUrl) => {
  */
 ipcMain.handle('save-image-png', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   try {
     const { dataUrl, filename = '单据.png' } = payload || {};
     safePng(dataUrl);
@@ -972,6 +1031,7 @@ ipcMain.handle('save-image-png', async (event, payload) => {
 // v2.1.50：大 PNG 通过二进制 IPC 传递，避免 Base64 字符串的 4/3 体积膨胀。
 ipcMain.handle('copy-image-png-bytes', async (event, value) => {
   assertTrusted(event);
+  assertClientUnlocked();
   try {
     const bytes = safePngBytes(value);
     const image = nativeImage.createFromBuffer(bytes);
@@ -985,6 +1045,7 @@ ipcMain.handle('copy-image-png-bytes', async (event, value) => {
 
 ipcMain.handle('save-image-png-bytes', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   try {
     const { bytes: value, filename = '单据.png' } = payload || {};
     const bytes = safePngBytes(value);
@@ -1004,6 +1065,7 @@ ipcMain.handle('save-image-png-bytes', async (event, payload) => {
 
 ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   try {
     const { bytes: value, filename = '单据.zip' } = payload || {};
     const bytes = safeZipBytes(value);
@@ -1023,6 +1085,7 @@ ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
 
 ipcMain.handle('begin-image-zip-transfer', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   expireZipTransferSessions();
   try {
     const filename = validateZipTransferFilename(payload?.filename);
@@ -1062,6 +1125,7 @@ ipcMain.handle('begin-image-zip-transfer', async (event, payload) => {
 
 ipcMain.handle('append-image-zip-transfer-chunk', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   expireZipTransferSessions();
   const session = activeZipTransfers.get(payload?.transferId);
   if (!session || session.senderId !== event.sender.id) return { ok: false, error: 'ZIP 传输会话无效或已过期' };
@@ -1091,6 +1155,7 @@ ipcMain.handle('append-image-zip-transfer-chunk', async (event, payload) => {
 
 ipcMain.handle('finish-image-zip-transfer', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   const session = activeZipTransfers.get(payload?.transferId);
   if (!session || session.senderId !== event.sender.id) return { ok: false, error: 'ZIP 传输会话无效或已过期' };
   try {
@@ -1125,6 +1190,7 @@ ipcMain.handle('finish-image-zip-transfer', async (event, payload) => {
 
 ipcMain.handle('abort-image-zip-transfer', async (event, payload) => {
   assertTrusted(event);
+  assertClientUnlocked();
   const session = activeZipTransfers.get(payload?.transferId);
   if (!session) return { ok: true };
   if (session.senderId !== event.sender.id) return { ok: false, error: 'ZIP 传输会话所有者不匹配' };
@@ -1134,10 +1200,16 @@ ipcMain.handle('abort-image-zip-transfer', async (event, payload) => {
 
 app.whenReady().then(() => {
   readIdleLockConfig();
+  ensureDefaultSessionPermissions();
   let hasValidServer = false;
   try { hasValidServer = Boolean(store.get('serverUrl')) && Boolean(parseServerUrl(store.get('serverUrl'))); } catch { hasValidServer = false; }
-  isIdleLocked = process.platform === 'win32' && idleLockEnabled && hasValidServer && Boolean(store.get('idleLockLocked'));
-  store.set('idleLockLocked', isIdleLocked);
+  // v2.1.93：锁定态取自 safeStorage 加密配置；加密存储损坏或与明文开关不一致时按锁定处理。
+  isIdleLocked = process.platform === 'win32' && idleLockEnabled && hasValidServer
+    && (idleLockConfig.locked === true || idleLockStorageCorrupt);
+  // 清掉旧版本留在明文区的锁定状态键，避免下次升级又读回旧值
+  for (const legacyKey of ['idleLockLocked', 'idleLockPinFailures', 'idleLockPinLockUntil']) {
+    if (store.has(legacyKey)) store.delete(legacyKey);
+  }
   lastIdleActivityAt = Date.now();
   startIdleLockTimer();
   createWindow();

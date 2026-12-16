@@ -491,7 +491,8 @@ export function SalesOrderListView({
 
   async function handleImportSales(e: React.FormEvent) {
     e.preventDefault();
-    if (!importFile) return;
+    // v2.1.93：导入销售单是批量写操作，防重入（连点两次会把同一文件提交两遍）
+    if (!importFile || importing) return;
     setImporting(true);
     setImportResult(null);
     try {

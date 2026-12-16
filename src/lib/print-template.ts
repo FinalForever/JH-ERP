@@ -1,4 +1,5 @@
 import { currentPrintTemplateLayoutError as layoutError } from './print-template-layout.mjs';
+import { sumKnownAmounts } from './print-geometry';
 export type PrintDocType =
   | 'SALES_ORDER'
   | 'QUOTE'
@@ -1145,7 +1146,7 @@ export function paginatePrintTemplate(
         totalPages: 1,
         items,
         emptyPadCount: 0,
-        pageSubtotal: items.reduce((s, i) => s + i.amount, 0),
+        pageSubtotal: sumKnownAmounts(items.map((i) => i.amount)),
         pageQtySubtotal: items.reduce((s, i) => s + i.qty, 0),
         headerElements: elements,
         tableElement: null,
@@ -1193,7 +1194,9 @@ export function paginatePrintTemplate(
       totalPages,
       items: chunk,
       emptyPadCount,
-      pageSubtotal: Math.round(chunk.reduce((s, r) => s + Number(r.amount || 0), 0) * 100) / 100,
+      // v2.1.93：任何一行金额被权限剔除（undefined/null）时整页小计为 NaN → 打印层渲染 `***`，
+      // 不再把「看不见」当成 0 印成「¥0.00 本页小计」。
+      pageSubtotal: sumKnownAmounts(chunk.map((r) => r.amount)),
       pageQtySubtotal: Math.round(chunk.reduce((s, r) => s + Number(r.qty || 0), 0) * 100) / 100,
       headerElements: isFirst || template.repeatHeader ? headerElements : [],
       tableElement: tableEl,

@@ -24,6 +24,20 @@ export function printMoneyText(value: unknown, hidden = false): string {
   return hidden || !isKnownAmount(value) ? MASKED_MONEY_TEXT : fmtMoney(Number(value));
 }
 
+/**
+ * v2.1.93：小计 / 合计求和。任何一行金额是「被权限剔除或缺失」时结果整项未知 → NaN，
+ * 由调用方渲染成 `***`。旧写法 `reduce((s, i) => s + Number(i.amount || 0), 0)` 把
+ * 看不见的金额当成 0，把「不知道」印成「¥0.00 本页小计」，对账时会被当成真的零元。
+ */
+export function sumKnownAmounts(values: ReadonlyArray<unknown>): number {
+  let sum = 0;
+  for (const value of values) {
+    if (!isKnownAmount(value)) return Number.NaN;
+    sum += Number(value);
+  }
+  return Math.round(sum * 100) / 100;
+}
+
 export interface PrintPlacement {
   scaleX: number;
   scaleY: number;
@@ -121,9 +135,11 @@ export function printCellText(row: PrintRenderContext['items'][number], key: str
   if (key === 'taxCode') return row.taxCode || '';
   if (key === 'unit') return row.unit;
   if (key === 'qty') return row.qty;
-  if (key === 'unitPrice') return Number.isFinite(Number(row.unitPrice)) ? fmtMoney(row.unitPrice) : MASKED_MONEY_TEXT;
+  // v2.1.93：金额判空走 isKnownAmount——`Number(null)` 是 0，旧写法会把脱敏后的 null 印成「0.00」。
+  // v2.1.93：金额判空走 isKnownAmount——`Number(null)` 是 0，旧写法会把脱敏后的 null 印成「0.00」。
+  if (key === 'unitPrice') return printMoneyText(row.unitPrice);
   if (key === 'discountPercent') return `${row.discountPercent ?? 100}%`;
-  if (key === 'amount') return Number.isFinite(Number(row.amount)) ? fmtMoney(row.amount) : MASKED_MONEY_TEXT;
+  if (key === 'amount') return printMoneyText(row.amount);
   if (key === 'remark') return row.remark;
   if (key.startsWith('custom_')) return row.customAttrs?.[key.slice(7)] || '';
   return '';

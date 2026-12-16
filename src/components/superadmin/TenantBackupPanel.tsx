@@ -89,6 +89,9 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
         next[t.id] = { enabled: t.policy.enabled, intervalHours: String(t.policy.intervalHours), keepCount: String(t.policy.keepCount) };
       }
       setDrafts(next);
+    } catch {
+      // v2.1.93：旧代码只 finally，网络中断时列表静默停在空白/旧数据
+      appAlert('读取备份列表失败，请检查服务器连接');
     } finally {
       setLoading(false);
     }
@@ -107,6 +110,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
   const hasDeleted = backups.some((b) => b.tenantDeleted);
 
   async function savePolicy(t: PolicyRow) {
+    if (busyTenant) return;
     const d = drafts[t.id];
     const intervalHours = Number(d.intervalHours);
     const keepCount = Number(d.keepCount);
@@ -128,12 +132,16 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
       }
       await load();
       onChanged?.();
+    } catch {
+      // v2.1.93：网络中断/非 JSON 响应要有明确提示，旧代码只有 finally
+      appAlert('保存备份策略失败，请检查服务器连接');
     } finally {
       setBusyTenant('');
     }
   }
 
   async function runNow(t: PolicyRow) {
+    if (busyTenant) return;
     setBusyTenant(t.id);
     try {
       const res = await fetch('/api/superadmin/backups', {
@@ -149,6 +157,8 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
       appAlert(`账套 ${t.accountCode} 已完成手动备份（${r.backup.rowCount} 行数据、${r.backup.attachmentCount} 个附件，${fmtSize(r.backup.sizeBytes)}）。手动备份不参与自动轮换。`);
       await load();
       onChanged?.();
+    } catch {
+      appAlert('手动备份请求未能完成，请刷新列表确认是否已经生成备份');
     } finally {
       setBusyTenant('');
     }

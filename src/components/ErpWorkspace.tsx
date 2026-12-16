@@ -235,12 +235,20 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
   ].filter((item) => hasModuleAccess(item.key === 'sales-return-list' || item.key === 'sales-quote-list' ? 'sales-list' : item.key, currentUser.role, currentUser.permissions));
 
   const canQuickCreateSales = hasAnyUserPermission(currentUser, ['sales.create', 'sales.return.create', 'sales.quote.create']);
+  // v2.1.93：资金悬浮菜单逐项按权限显隐（与服务端 requirePermission 同一口径），
+  // 旧代码「+ 新增收款/付款」「客户对账/供应商对账」对所有能进资金页的人都显示，点下去才 403。
+  const canCollectFinance = hasUserPermission(currentUser, 'finance.collect');
+  const canPayFinance = hasUserPermission(currentUser, 'finance.pay');
+  const canCustomerRecon = hasUserPermission(currentUser, 'sensitive.customerDebt');
+  const canSupplierRecon = hasUserPermission(currentUser, 'sensitive.supplierDebt');
+  // v2.1.93：手机底部导航与 PC 左侧导航同一口径——按模块访问权过滤。
+  // 旧代码是写死的四项，没有 products.view / customers.view 的员工照样看到入口，点进去才 403。
   const mobileNavItems = [
     ...(canQuickCreateSales ? [{ key: 'sales-new', label: '开单', icon: FilePlus2 }] : []),
     { key: 'sales-list', label: '单据', icon: FileText },
     { key: 'products', label: '商品', icon: Package },
     { key: 'customers', label: '客户', icon: Users },
-  ];
+  ].filter((item) => hasModuleAccess(item.key, currentUser.role, currentUser.permissions));
 
   const activeTab = tabs.find((t) => t.key === activeKey) || tabs[0];
 
@@ -499,17 +507,22 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
                             <button type="button" onClick={() => openFinance('receipts', 'list')} className="flex-1 text-left px-2.5 py-1.5 text-slate-700 hover:text-brand-600">
                               收款
                             </button>
-                            <button type="button" onClick={() => openFinance('receipts', 'create')} title="新增收款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
-                              +
-                            </button>
+                            {/* v2.1.93：悬浮菜单里的「+」也要看权限——旧代码对所有人可点，点进去表单再 403 */}
+                            {canCollectFinance && (
+                              <button type="button" onClick={() => openFinance('receipts', 'create')} title="新增收款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
+                                +
+                              </button>
+                            )}
                           </div>
                           <div className="flex items-center rounded-sm bg-slate-50 hover:bg-brand-50 overflow-hidden">
                             <button type="button" onClick={() => openFinance('payments', 'list')} className="flex-1 text-left px-2.5 py-1.5 text-slate-700 hover:text-brand-600">
                               付款
                             </button>
-                            <button type="button" onClick={() => openFinance('payments', 'create')} title="新增付款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
-                              +
-                            </button>
+                            {canPayFinance && (
+                              <button type="button" onClick={() => openFinance('payments', 'create')} title="新增付款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
+                                +
+                              </button>
+                            )}
                           </div>
                           <button type="button" onClick={() => openFinance('other-in')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
                             其他收入
@@ -520,12 +533,16 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
                         </div>
                         <div className="space-y-1.5">
                           <div className="font-semibold text-slate-800 pb-1">对账</div>
-                          <button type="button" onClick={() => openFinance('customer-recon')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
-                            客户对账
-                          </button>
-                          <button type="button" onClick={() => openFinance('supplier-recon')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
-                            供应商对账
-                          </button>
+                          {canCustomerRecon && (
+                            <button type="button" onClick={() => openFinance('customer-recon')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
+                              客户对账
+                            </button>
+                          )}
+                          {canSupplierRecon && (
+                            <button type="button" onClick={() => openFinance('supplier-recon')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
+                              供应商对账
+                            </button>
+                          )}
                           <button type="button" onClick={() => openFinance('flows')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
                             资金流水
                           </button>

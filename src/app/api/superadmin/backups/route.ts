@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
@@ -161,7 +162,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ backup: serializeBackup(b) }, { status: 201 });
     } catch (err) {
       console.error('[ERP][TENANT-BACKUP] 手动备份失败：', err);
-      return NextResponse.json({ error: `备份失败：${err instanceof Error ? err.message : '未知错误'}` }, { status: 500 });
+      // v2.1.93：原始 err.message 可能带数据库/文件系统细节（连接串、绝对路径、SQL），
+      // 统一经 safeErrorMessage 过滤，内部异常只留在服务端日志里。
+      return NextResponse.json({ error: `备份失败：${safeErrorMessage(err, '服务端内部错误，请查看服务端日志')}` }, { status: 500 });
     }
   }
 
@@ -217,7 +220,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, ...result });
     } catch (err) {
       console.error('[ERP][TENANT-BACKUP] 恢复失败：', err);
-      return NextResponse.json({ error: `恢复失败，账套数据未改动：${err instanceof Error ? err.message : '未知错误'}` }, { status: 500 });
+      return NextResponse.json({ error: `恢复失败，账套数据未改动：${safeErrorMessage(err, '服务端内部错误，请查看服务端日志')}` }, { status: 500 });
     }
   }
 

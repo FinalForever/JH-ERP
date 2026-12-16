@@ -309,7 +309,13 @@ export async function PATCH(
       const identityLockName = 'jh-erp:product-identity-unique';
       await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
       // 库存单据同样锁商品行；确保库存比较基于当前提交值而非打开表单时的快照。
-      const [lockedProduct] = await tx.$queryRaw<Array<{ stockQty: number }>>`SELECT stock_qty::float8 AS "stockQty" FROM products WHERE id = ${id} FOR UPDATE`;
+      const [lockedProduct] = await tx.$queryRaw<Array<{ stockQty: number; isActive: boolean }>>`SELECT stock_qty::float8 AS "stockQty", is_active AS "isActive" FROM products WHERE id = ${id} FOR UPDATE`;
+      // v2.1.93：持有行锁后按锁定行判定软删除。旧代码只看事务外的 `existing.isActive`，
+      // 并发删除（另一个标签页/另一位员工刚删掉）之后，这次保存仍会改库存、改价格、加规格并写库存流水，
+      // 全落在一个列表里看不见的档案上。只有「本次请求就是在恢复档案」（isActive: true）才放行。
+      if (lockedProduct && lockedProduct.isActive !== true && body.isActive !== true) {
+        throw new Error('PRODUCT_INACTIVE');
+      }
       const oldStock = Number(lockedProduct?.stockQty ?? existing.stockQty);
       const hasStockChange = body.stockQty !== undefined &&
         (body.stockQtyAtOpen === undefined || Math.abs(Number(body.stockQty) - Number(body.stockQtyAtOpen)) > 0.0001) &&
@@ -519,6 +525,9 @@ export async function PATCH(
     }
     if (err instanceof Error && err.message === 'PRODUCT_IDENTITY_DUPLICATE') {
       return NextResponse.json({ error: '已存在名称、规格、型号和品牌完全相同的商品，不能保存重复档案' }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'PRODUCT_INACTIVE') {
+      return NextResponse.json({ error: '该商品已被删除，请先在商品档案中恢复后再修改' }, { status: 400 });
     }
     return NextResponse.json(
       { error: safeErrorMessage(err, '保存商品失败') },

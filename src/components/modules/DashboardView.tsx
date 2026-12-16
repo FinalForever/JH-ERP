@@ -35,6 +35,10 @@ interface DashboardViewProps {
 
 export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
   const canSeeProfit = hasUserPermission(currentUser, 'sensitive.grossProfit');
+  // v2.1.93：销售/毛利数据来自 /api/dashboard 的 `sales.view || analytics.view` 分支；
+  // 两者都没有时接口返回的是全 0 的空汇总，前端再渲染「今日销售额 ¥0.00」等于谎报「今天没卖东西」。
+  const canSeeSalesData = hasUserPermission(currentUser, 'sales.view') || hasUserPermission(currentUser, 'analytics.view');
+  const canSeeCustomerPhone = hasUserPermission(currentUser, 'sensitive.customerPhone');
   // v2.1.91：快捷入口与卡片按细粒度权限门控（与 permissions.ts 导航口径、/api/dashboard 数据口径一致），
   // 无权限时隐藏按钮、卡片明确提示无权限，不再渲染「暂无客户欠款/库存充足」的失真空态。
   const canQuickCreateSales = hasAnyUserPermission(currentUser, ['sales.create', 'sales.return.create', 'sales.quote.create']);
@@ -135,6 +139,7 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
 
       {/* 今日 & 本月核心指标卡片 */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+        {canSeeSalesData && (
         <div className="bg-white p-4 rounded-lg border border-slate-200">
           <div className="text-xs text-slate-500 flex items-center justify-between">
             <span>今日销售额 ({data.today.orderCount} 单)</span>
@@ -146,7 +151,9 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
             {data.today.unpaidAmount !== undefined && data.today.unpaidAmount !== null && <span>今日待收：<b className="text-red-500">¥{fmtMoney(data.today.unpaidAmount)}</b></span>}
           </div>
         </div>
+        )}
 
+        {canSeeSalesData && (
         <div className="bg-white p-4 rounded-lg border border-slate-200">
           <div className="text-xs text-slate-500">本月销售额 ({data.month.orderCount} 单)</div>
           <div className="text-2xl font-bold text-brand-600 font-mono mt-1.5">¥{fmtMoney(data.month.salesAmount)}</div>
@@ -155,6 +162,7 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
             {data.month.unpaidAmount !== undefined && data.month.unpaidAmount !== null && <span>本月待收：<b className="text-red-500">¥{fmtMoney(data.month.unpaidAmount)}</b></span>}
           </div>
         </div>
+        )}
 
         {/* v2.1.91：无 `sensitive.customerDebt` 权限时接口不下发 `totalReceivableDebt`，
             旧代码照样渲染一张「￥0.00 / 欠款客户数： 家」的假卡片，看起来像客户都不欠钱。 */}
@@ -175,9 +183,9 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
 
         <div className="bg-white p-4 rounded-lg border border-slate-200">
           <div className="text-xs text-slate-500">
-            {canSeeProfit ? '本月估算毛利（需毛利查看权限）' : '低库存预警商品'}
+            {canSeeProfit && canSeeSalesData ? '本月估算毛利（需毛利查看权限）' : '低库存预警商品'}
           </div>
-          {canSeeProfit ? (
+          {canSeeProfit && canSeeSalesData ? (
             <>
               <div className="text-2xl font-bold text-emerald-600 font-mono mt-1.5">
                 ¥{fmtMoney(data.month.grossProfit ?? 0)}
@@ -237,7 +245,8 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
                     </span>
                     <div>
                       <div className="font-medium text-slate-800">{c.name}</div>
-                      <div className="text-[11px] text-slate-400">{c.phone || '未留电话'}</div>
+                      {/* v2.1.93：无 sensitive.customerPhone 时接口不下发 phone，显示「—」而不是「未留电话」 */}
+                      <div className="text-[11px] text-slate-400">{canSeeCustomerPhone ? (c.phone || '未留电话') : '—'}</div>
                     </div>
                   </div>
                   <div className="text-right">

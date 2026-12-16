@@ -113,7 +113,8 @@ test('v2.1.91 开单页与仪表盘：进货价参考、低于进货价预警、
   const dashboard = codeOnly(read('src/components/modules/DashboardView.tsx'));
   assert.match(dashboard, /currentUser: CurrentUser;/, '接收当前用户');
   assert.match(dashboard, /const canSeeProfit = hasUserPermission\(currentUser, 'sensitive\.grossProfit'\);/, '毛利按 sensitive.grossProfit');
-  assert.match(dashboard, /\{canSeeProfit \? '本月估算毛利/, '毛利卡片标题');
-  assert.match(dashboard, /\{canSeeProfit \? \(/, '毛利卡片内容');
+  // v2.1.93：毛利卡片还要看得到销售数据（sales.view || analytics.view），否则是空汇总上的假 ¥0.00
+  assert.match(dashboard, /\{canSeeProfit && canSeeSalesData \? '本月估算毛利/, '毛利卡片标题');
+  assert.match(dashboard, /\{canSeeProfit && canSeeSalesData \? \(/, '毛利卡片内容');
   assert.match(codeOnly(read('src/components/ErpWorkspace.tsx')), /<DashboardView currentUser=\{currentUser\}/, '工作区传当前用户');
 });

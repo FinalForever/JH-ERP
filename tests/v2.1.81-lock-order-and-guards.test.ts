@@ -122,7 +122,8 @@ test('销售改单/作废：合并旧流水账户与新账户后按 id 升序一
   assert.match(salesEdit, /const lockedAccountIds = await lockFundAccounts\(tx, \[\.\.\.oldFlows\.map\(\(flow\) => flow\.accountId\), newAccountId\]\)/);
   assert.match(salesEdit, /await lockFundAccounts\(tx, voidFlows\.map\(\(flow\) => flow\.accountId\)\)/);
   assert.match(salesEdit, /await lockCustomers\(tx, \[oldOrder\.customerId, newCustomerId\]\)/);
-  assert.equal(countSqlForUpdate(salesEdit), 2, '只剩两条 sales_orders 主单据锁（作废 + 改单各一条）');
+  // v2.1.93：开票/打印标记改在事务内先 FOR UPDATE 重读（第三条 sales_orders 锁，只锁一行）
+  assert.equal(countSqlForUpdate(salesEdit), 3, '作废 + 改单 + 开票/打印标记各一条 sales_orders 主单据锁');
 });
 
 test('销售改单：负库存判定移到「应用完新明细之后、写回库存之前」，且移除回滚阶段误拒', () => {

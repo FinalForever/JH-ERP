@@ -198,9 +198,12 @@ test('v2.1.90 商品导入覆盖更新：软删除商品与单/多规格跨形�
   assert.match(source, /oldProduct\?\.hasMultiSpec[\s\S]{0,200}单规格行不能覆盖多规格商品/);
   // 多规格分组：在锁齐 products / product_variants 之后、任何写入之前统一判定
   const lock = source.indexOf('const lockedProductIds = await lockProducts(tx,');
-  const guard = source.indexOf('const productStateById = new Map(currentProducts');
+  // v2.1.93：闸门改为持锁后重读（不再用锁前快照 currentProducts），入口是 lockedStateById 的新读
+  const guard = source.indexOf('const lockedStateById = new Map<string, { id: string; name: string; isActive: boolean; hasMultiSpec: boolean }>();');
   const firstUpdateLoop = source.indexOf('for (let i = 0; i < toUpdateList.length; i += 100)');
   assert.ok(lock > 0 && guard > lock && guard < firstUpdateLoop, '形态闸门必须在锁之后、写之前');
+  assert.match(source, /const freshRows = await tx\.product\.findMany\(\{\s*where: \{ id: \{ in: lockedProductIds \} \},\s*select: \{ id: true, name: true, isActive: true, hasMultiSpec: true \}/);
+  assert.doesNotMatch(source, /const productStateById = new Map\(currentProducts/);
   assert.match(source, /if \(!state\.isActive\) \{\s*throw new Error\(`商品“\$\{state\.name\}”已删除，不能覆盖更新；请先在商品档案中恢复后再导入`\)/);
   assert.match(source, /if \(state\.hasMultiSpec\) \{\s*throw new Error\(`商品“\$\{state\.name\}”是多规格商品，表格里的单规格行不能覆盖它/);
   assert.match(source, /if \(!state\.hasMultiSpec\) \{\s*throw new Error\(`商品“\$\{state\.name\}”是单规格商品，表格里的多规格分组不能覆盖它/);

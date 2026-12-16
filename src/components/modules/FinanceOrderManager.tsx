@@ -130,7 +130,9 @@ export function FinanceOrderManager({
   const thisPayLabel = isReceipt ? '本次收款金额' : '本次付款金额';
 
   // 视图模式：list | detail | form
-  const [mode, setMode] = useState<'list' | 'detail' | 'form'>(initialView === 'create' ? 'form' : 'list');
+  // v2.1.93：没有 finance.collect / finance.pay 的员工，从「收款 + / 付款 +」进来会直接落在空白表单上。
+  // 只有真正能新建的人（canMutate）才初始化为 form，其余一律先进列表。
+  const [mode, setMode] = useState<'list' | 'detail' | 'form'>(initialView === 'create' && canMutate ? 'form' : 'list');
   const [voidingId, setVoidingId] = useState<string | null>(null);
   const [savingDetailRemark, setSavingDetailRemark] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -1324,7 +1326,9 @@ export function FinanceOrderManager({
               ) : (
                 <>
                   <span className="text-slate-700">{detailOrder.remark || '无'}</span>
-                  {!isVoided && canMutate && (
+                  {/* v2.1.93：备注属于 sensitive.customerAddress（服务端按该权限脱敏），
+                      没有该权限的人不该看到「修改备注」入口——点开只能看到空值，保存还会把真实备注清空。 */}
+                  {!isVoided && canMutate && hasUserPermission(currentUser, 'sensitive.customerAddress') && (
                     <button
                       type="button"
                       onClick={() => {

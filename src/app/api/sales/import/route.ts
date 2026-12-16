@@ -988,7 +988,8 @@ export async function POST(req: NextRequest) {
     }
     console.error('Sales import error:', err);
     return NextResponse.json(
-      { error: err instanceof Error ? `导入失败：${err.message}` : '销售单 Excel 解析失败' },
+      // v2.1.93：原始 err.message 会带出 Excel 解析器/数据库的内部细节，统一过滤后再回给前端。
+      { error: `导入失败：${safeErrorMessage(err, '销售单 Excel 解析失败')}` },
       { status: 400 }
     );
   }

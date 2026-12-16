@@ -538,6 +538,8 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    // v2.1.93：保存是写操作，防重入——连点/回车连按会先后发出两次 POST，建出两个商品。
+    if (saving) return;
     const problem = validate();
     if (problem) {
       setErrMsg(problem);

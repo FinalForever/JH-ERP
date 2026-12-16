@@ -148,13 +148,17 @@ test('v2.1.91 销售开票/打印标记：作废单 400、报价单禁改开票�
   const source = read('src/app/api/sales/[id]/route.ts');
   const block = source.slice(source.indexOf('if (body.invoiceStatus === \'INVOICED\''), source.indexOf('/**\n * 修改已保存销售单'));
   assert.match(block, /select: \{ id: true, updatedAt: true, status: true, orderType: true, orderNo: true, invoiceStatus: true, printStatus: true \}/);
-  assert.match(block, /if \(existing\.status === 'VOIDED'\)[\s\S]{0,120}\{ status: 400 \}/);
-  assert.match(block, /if \(existing\.orderType === 'QUOTE'\)[\s\S]{0,120}\{ status: 400 \}/);
-  assert.match(block, /const changingInvoice =/);
+  // v2.1.93：判定改为事务内 FOR UPDATE 重读后的锁定行（locked），出口把错误码映射成 400
+  assert.match(block, /await tx\.\$queryRaw`SELECT id FROM sales_orders WHERE id = \$\{id\} FOR UPDATE`;/);
+  assert.match(block, /if \(locked\.status === 'VOIDED'\) throw new Error\('SALES_ORDER_VOIDED'\)/);
+  assert.match(block, /message === 'SALES_ORDER_VOIDED'[\s\S]{0,80}\{ error: '已作废单据不能再修改开票或打印状态', status: 400 \}/);
+  assert.match(block, /if \(wantsInvoice && locked\.orderType === 'QUOTE'\) throw new Error\('SALES_ORDER_QUOTE_INVOICE'\)/);
+  assert.match(block, /message === 'SALES_ORDER_QUOTE_INVOICE'[\s\S]{0,120}\{ error: '报价单没有开票状态，不能修改开票标记', status: 400 \}/);
+  assert.match(block, /statusChange\.invoice =/);
   assert.match(block, /action: 'ORDER_STATUS_CHANGE'/);
-  assert.match(block, /修改单据 \$\{existing\.orderNo\} 的\$\{changes\}/);
-  const guard = block.indexOf("if (existing.status === 'VOIDED')");
-  const update = block.indexOf('const updated = await prisma.salesOrder.update(');
+  assert.match(block, /修改单据 \$\{statusChange\.orderNo\} 的\$\{changes\}/);
+  const guard = block.indexOf("if (locked.status === 'VOIDED')");
+  const update = block.indexOf('return tx.salesOrder.update({ where: { id }, data: updateData });');
   const audit = block.indexOf("action: 'ORDER_STATUS_CHANGE'");
   assert.ok(guard > 0 && update > guard && audit > update, '拦截 → 写入 → 审计');
 });

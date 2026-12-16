@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_BYTES, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
 import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
@@ -783,7 +784,18 @@ export async function POST(req: NextRequest) {
     //   3. 两种情况都可能踩到 is_active = false 的软删除商品：改写价格/库存、新增规格、写库存流水，
     //      全落在一个列表里看不见的档案上。一律整批拒绝（事务回滚，不部分写入）。
     if (duplicateMode === 'update') {
-      const productStateById = new Map(currentProducts.map((product) => [product.id, product]));
+      // v2.1.93：形态与软删除闸门必须在**持锁后**重读。`currentProducts` 是取行锁之前的普通读，
+      // 锁前说在用的商品，等锁的过程中可能已被别人软删除（或改成多规格）；按旧快照放行就会把
+      // 库存/价格写进一个已删除的档案。这里对真正要写的商品 id 重新读一次当前提交值。
+      const lockedStateById = new Map<string, { id: string; name: string; isActive: boolean; hasMultiSpec: boolean }>();
+      if (lockedProductIds.length > 0) {
+        const freshRows = await tx.product.findMany({
+          where: { id: { in: lockedProductIds } },
+          select: { id: true, name: true, isActive: true, hasMultiSpec: true },
+        });
+        for (const row of freshRows) lockedStateById.set(row.id, row);
+      }
+      const productStateById = lockedStateById;
       for (const item of toUpdateList) {
         const state = productStateById.get(item.id);
         if (!state) continue;
@@ -1050,7 +1062,8 @@ export async function POST(req: NextRequest) {
     }
     console.error('Product import error:', err);
     return NextResponse.json(
-      { error: err instanceof Error ? `导入失败：${err.message}` : 'Excel 解析或导入失败' },
+      // v2.1.93：原始 err.message 会带出 Excel 解析器/数据库的内部细节，统一过滤后再回给前端。
+      { error: `导入失败：${safeErrorMessage(err, 'Excel 解析或导入失败')}` },
       { status: 400 }
     );
   }
