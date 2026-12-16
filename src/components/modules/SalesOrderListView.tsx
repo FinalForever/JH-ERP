@@ -343,7 +343,12 @@ export function SalesOrderListView({
         return;
       }
       setLoadError(null);
-      setItems(data?.items || []);
+      const nextItems: SalesOrderRow[] = data?.items || [];
+      setItems(nextItems);
+      // v2.2.07：底部「商品明细」抽屉的 selectedOrder 是点行时的快照——刷新、翻页、重新筛选之后
+      // 它里面的商品明细 / 开票状态 / 单号都还是旧数据（点「打印此单」打的是旧内容）。
+      // 每次列表落地都按 id 换成同一批里的新行；这页已经没有它（翻页 / 被筛掉）就关掉抽屉。
+      setSelectedOrder((prev) => (prev ? nextItems.find((x) => x.id === prev.id) ?? null : null));
       setTotal(data?.total || 0);
       setTotalPages(data?.totalPages || 1);
       setSummary(data?.summary || { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0 });
@@ -610,6 +615,8 @@ export function SalesOrderListView({
         return;
       }
       setItems((prev) => prev.map((o) => (o.id === order.id ? { ...o, invoiceStatus: next } : o)));
+      // v2.2.07：抽屉里那一行（selectedOrder）也要同步，否则表格显示「已开票」、底部明细还挂着未开票的旧值
+      setSelectedOrder((prev) => (prev && prev.id === order.id ? { ...prev, invoiceStatus: next } : prev));
     } catch {
       appAlert('修改开票状态失败，请检查服务器连接');
     } finally {

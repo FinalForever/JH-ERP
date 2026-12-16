@@ -83,7 +83,7 @@ test('v2.1.30 枚举型查询参数先做白名单校验，非法值返回 400 �
   ]) {
     const src = read(file);
     assert.match(src, /invalidEnumQuery\(/, file);
-    assert.match(src, /if \(badEnum\) return badEnum;/, file);
+    assert.match(src, /if \(badEnum\) return (?:withNoStore\(badEnum\)|badEnum);/, file);
     for (const k of keys) assert.ok(src.includes(k), `${file} 缺少 ${k}`);
   }
 });

@@ -42,7 +42,9 @@ export function AuditLogsPage() {
   return (
     <Page title="操作日志" backFallback="/settings" header={forbidden ? undefined : (
       <>
-        <SearchBar value={draft} onChange={setDraft} onSubmit={() => setQ(draft.trim())} placeholder="搜索内容 / 账号 / IP" />
+        {/* v2.2.07：直接用 SearchBar 去掉首尾空白后的值（清空按钮也会走 onSubmit('')），
+            不再在闭包里自己读 draft——那个 draft 是上一次渲染的快照。 */}
+        <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder="搜索内容 / 账号 / IP" />
         <div className="chips" style={{ marginTop: 8 }}>
           {RANGES.map(([key, label]) => (
             <button key={key} type="button" className={`chip ${range === key ? 'active' : ''}`} onClick={() => setRange(key)}>{label}</button>

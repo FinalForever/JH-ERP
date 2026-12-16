@@ -25,6 +25,9 @@ import {
 export async function GET() {
   const auth = await requireAuth();
   if (auth.error) return withNoStore(auth.error);
+  // v2.2.07：独立平台超级管理员的会话落在 public，本路由会 upsert 账套 system_settings，
+  // 不拦就会往 public 里写一行（或直接 500）。超级管理员按设计不进入进销存（见 lib/auth.ts getCurrentUser）。
+  if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台超级管理员不能访问或修改业务账套设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
 
   const settings = await prisma.systemSetting.upsert({
@@ -42,6 +45,7 @@ export async function PATCH(req: NextRequest) {
   // 主账号身份类字段仍只有管理员能改（见 settings-patch-permissions.ts）。
   const auth = await requireAuth();
   if (auth.error) return withNoStore(auth.error);
+  if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台超级管理员不能访问或修改业务账套设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
 
   const jsonBody = await readJsonBody(req);
@@ -52,7 +56,9 @@ export async function PATCH(req: NextRequest) {
   if (!validation.success) return noStoreJson({ error: validation.error }, { status: 400 });
   const data = validation.data;
   const permissionGap = settingsPatchPermissionGap(Object.keys(data), {
-    isAdmin: auth.user.role === UserRole.ADMIN,
+    // v2.2.07：布尔的身份判定要把平台超级管理员排除在外——他的 role 也是 ADMIN，
+    // 旧写法等于把「主账号身份类字段只有老板能改」这一条对他放开了。
+    isAdmin: auth.user.role === UserRole.ADMIN && !auth.user.isSuperAdmin,
     settingsEdit: hasPermission(auth.user, 'settings.edit'),
     productsSettingsEdit: hasPermission(auth.user, 'products.settings.edit'),
   });

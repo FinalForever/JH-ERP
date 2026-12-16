@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.2.06
+# 嘉恒进销存（JH-ERP）部署指南 v2.2.07
 
-本指南只针对 **v2.2.06 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.2.07 全新安装**，以绿联 NAS（UGOS Pro）等 **Docker Compose 图形界面** 为主，全程不需要 SSH。历代版本的变更与旧版升级记录见 [CHANGELOG.md](CHANGELOG.md)，开发与架构细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.2.06；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.2.07；手机 App 2.1.53（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -315,7 +315,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库里已有数据不一致。恢复原来的值即可，数据不会被改写；不要删除或改写数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.2.06**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录 **不再被挂载**，升级前必须先按下一条把里面搬进命名卷）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；若从 v2.1.72 或更早版本直接升级，provisioner 会应用此前版本的备份策略列迁移并同步 schema，backup 容器会校验策略、兼容旧监控状态并保存 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 容器运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。v2.2.06 不改变数据库角色 schema 版本（仍为 `8`）或 `.env` 必填项，不涉及表结构与索引变更；从 v2.2.04 升级无需额外配置或迁移。本版收口 6 项全仓审查清单（0 项高危 + 3 项中危 + 3 项低危，逐条说明见 CHANGELOG v2.2.06）：销售单行内「开票状态」只在有 `sales.invoice` 权限且单据未作废、非报价单时可点（报价单显示静态「—」，无权限/作废显示静态文本，不再整格拦冒泡让行点击失效），`toggleInvoice` 入口同样先挡；进货单列表底部「商品明细」抽屉的单价与金额按 `sensitive.purchasePrice` 显示 `***`；进货开单页的供应商边打边查新增中止句柄（新关键词 / 返回列表 / 切子标签 / 卸载时 abort，旧响应不再写回下拉框或弹无关提示）；注册邀请码在拿不到可信客户端 IP（`""` / `unknown` / `untrusted-peer`）时不再落 IP 级锁定（避免一个人连错 10 次锁住全部注册访客，分钟级限流仍在）；移动端开单页三个拉取请求先校验 `sales.edit` + `sales.view`（新单按开单权限）与 `customers.view`，无权限不发请求；网页同款开单的商品搜索在防抖前同步清空上一轮候选并置「搜索中」，回车不再选中上一个关键词的候选（空输入不选第一件商品，在搜索中则立即发一次搜索、结果回来后再确认第一项）。
+**从旧版本升级到 v2.2.07**（Compose 图形界面）：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，再用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录 **不再被挂载**，升级前必须先按下一条把里面搬进命名卷）。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节任一方式生成，在文件管理器里编辑 `.env` 加入即可，长期离线保存；丢失或更换的后果见第二节表格），否则 Compose 会拒绝部署。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`（可采用模板默认值）；`BACKUP_UID`/`BACKUP_GID` 若不存在会使用 `1011:1011`，NAS 无法使用该身份时按本节说明填写已有用户/组的数字 ID。然后在项目页「重新构建 / 重新部署」；若从 v2.1.72 或更早版本直接升级，provisioner 会应用此前版本的备份策略列迁移并同步 schema，backup 容器会校验策略、兼容旧监控状态并保存 Cron 指纹。等待 db、provisioner、app 均显示健康、backup 容器运行中，并查看日志。若旧 `.env` 仍有其他占位值，也要一并替换。v2.2.07 不改变数据库角色 schema 版本（仍为 `8`）或 `.env` 必填项，不涉及表结构与索引变更；从 v2.2.04 升级无需额外配置或迁移。本版收口 15 项全仓审查清单（0 项高危 + 8 项中危 + 7 项低危，逐条说明见 CHANGELOG v2.2.07）：账套设置、打印模板与员工列表三个接口在进入账套 schema 之前拒绝平台超级管理员（旧写法会拿 `public` 去 upsert/读账套表，既 500 又可能往 `public` 写一行），设置 PATCH 的 `isAdmin` 布尔同时排除超级管理员；销售单保存成功后直接关标签页（不再弹「有未保存内容将丢失」并连弹两次）；销售单与进货单列表每次刷新都按 id 把底部「商品明细」抽屉的旧快照换成新行（行内切换开票状态也同步）；移动端网页同款开单在搜索框关闭时作废属于该行的在途搜索，关键词统一去首尾空白；Android / iOS 连续两次 `printHtml` 时，被覆盖那次按 `cancelled` 结算（JS 侧不再永远等），两条早退路径补回收离屏 WebView，Android 插件销毁时在主线程同步回收并关闭 IO 线程池；`GET /api/users` 与枚举参数 400 的缓存头一并收口。
 
 **数据库改为命名卷（不再挂载 `./data/pg18` 目录）**：v2.1.79 起 `db` 服务挂载命名卷 `pg18_data`，宿主机上的 `./data/pg18` 不再被读取。直接拿新 `docker-compose.yaml` 重新部署会得到一个 **空库**（旧数据仍在磁盘上，没有丢失，但应用看不到）。已有部署要先停 db、建卷、把旧目录内容原样搬进卷，再重新部署：
 

@@ -15,6 +15,10 @@ export async function GET(
 ) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
+  // v2.2.07：同 GET /api/print-templates——超级管理员不读账套打印模板
+  if (auth.user.isSuperAdmin) {
+    return NextResponse.json({ error: '平台超级管理员不能访问账套打印模板' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+  }
   enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;

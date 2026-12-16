@@ -560,7 +560,11 @@ export function PurchasesView({
         return;
       }
       setListError(null);
-      setItems(d?.items || []);
+      const nextItems: PurchaseRow[] = d?.items || [];
+      setItems(nextItems);
+      // v2.2.07：底部「商品明细」抽屉的 selectedOrder 同样是旧快照，刷新 / 翻页 / 重新筛选后
+      // 数量、付款状态与明细行都不对。每次列表落地按 id 换成新行，不在本页则关掉抽屉。
+      setSelectedOrder((prev) => (prev ? nextItems.find((x) => x.id === prev.id) ?? null : null));
       setTotal(d?.total || 0);
       setTotalPages(d?.totalPages || 1);
       setSummary(d?.summary || { payableAmount: 0, paidAmount: 0, unpaidAmount: 0 });

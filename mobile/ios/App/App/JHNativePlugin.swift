@@ -87,6 +87,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// v2.1.93：printHtml 的离屏排版 WebView 需在打印面板存活期间保持强引用，否则会被回收
     private var printWebView: WKWebView?
     private var printNavigationGuard: PrintNavigationGuard?
+    /// v2.2.07：还在等这张离屏 WebView 加载完成（导航 settle 之前）的 printHtml 调用。
+    /// 旧写法不记调用：下一次 printHtml 直接把 printWebView 换掉（并停掉上一张），上一张的导航永远不会 settle，
+    /// 它的 CAPPluginCall 就一直挂着；覆盖时在这里按现有取消格式结算掉。
+    private var pendingPrintHtmlCall: CAPPluginCall?
 
     /// 打印用离屏页的导航守卫：只放行 about:blank / data:（loadHTMLString 的初始加载），其余一律取消。
     private final class PrintNavigationGuard: NSObject, WKNavigationDelegate {
@@ -920,25 +924,42 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             self.printWebView?.stopLoading()
             self.printWebView = webView
             self.printNavigationGuard = navGuard
+            // v2.2.07：正准备接手的这次调用；上一张还在排队的调用已经不可能再走到 presentPrint 了
+            //（它的页面被停掉、下面的 then 闭包也不再给它加载），先按取消结算，不让调用方永远等。
+            if let superseded = self.pendingPrintHtmlCall, superseded !== call {
+                superseded.resolve(["ok": false, "error": "cancelled"])
+            }
+            self.pendingPrintHtmlCall = call
             navGuard.onSettled = { [weak self, weak webView] in
                 guard let self, let webView else { return }
+                // v2.2.07：打印面板接手后这次调用由 presentPrint 的 completion 负责结算，这里只摘掉排队标记。
+                if self.pendingPrintHtmlCall === call { self.pendingPrintHtmlCall = nil }
                 // v2.2.05：把这张 WebView 作为「本次打印拥有的实例」带进 presentPrint，
                 // 面板关闭时按实例置空（见 presentPrint 的 completion）。
                 self.presentPrint(call, jobName: jobName, ownedWebView: webView) { controller in
                     controller.printFormatter = webView.viewPrintFormatter()
                 }
             }
-            let start = { webView.loadHTMLString(html, baseURL: nil) }
             // v2.1.94：Fail-Closed——拿不到 WKContentRuleListStore 或规则编译失败时直接放弃打印。
             // 旧写法在两种失败下都继续 load()，等于把「没有任何子资源拦截」的页面当打印内容排版。
             // v2.2.05：失败回调里只在 printWebView 仍是本次这张时才置空——旧写法无条件置空，
             // 失败回来时另一次打印已经把 printWebView 换成新的，它就被顺手摘掉了引用（打印到一半被回收）。
-            Self.installOfflineContentRules(on: config, then: start) { [weak self, weak webView] message in
+            Self.installOfflineContentRules(on: config, then: { [weak self, weak webView] in
+                // v2.2.07：规则表编译回来时这张 WebView 已经被下一次打印换掉的话，不要再用它 loadHTMLString——
+                // 旧写法会白白加载一整张已废弃的页（内存 + CPU），加载完还会再弹一个打印面板。
+                // 被换掉的那次调用已在上面按 cancelled 结算。
+                guard let webView, self?.printWebView === webView else { return }
+                webView.loadHTMLString(html, baseURL: nil)
+            }) { [weak self, weak webView] message in
                 if let owned = webView, self?.printWebView === owned {
                     self?.printWebView = nil
                     self?.printNavigationGuard = nil
                 }
-                call.resolve(["ok": false, "error": message])
+                // v2.2.07：失败回调用完就摘掉排队标记；已被下一次打印顶掉（已按 cancelled 结算）的旧调用不再重复 resolve。
+                if self?.pendingPrintHtmlCall === call {
+                    self?.pendingPrintHtmlCall = nil
+                    call.resolve(["ok": false, "error": message])
+                }
             }
         }
     }
@@ -973,6 +994,12 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private func presentPrint(_ call: CAPPluginCall, jobName: String, ownedWebView: WKWebView?, configure: @escaping (UIPrintInteractionController) -> Void) {
         DispatchQueue.main.async { [weak self] in
             guard UIPrintInteractionController.isPrintingAvailable else {
+                // v2.2.07：这条早退路径以前只回报错误，离屏 WebView 与导航代理留在引用上；
+                // 按实例与上面面板关闭的收尾同口径置空。
+                if let owned = ownedWebView, self?.printWebView === owned {
+                    self?.printWebView = nil
+                    self?.printNavigationGuard = nil
+                }
                 call.resolve(["ok": false, "error": "此设备不支持打印"])
                 return
             }

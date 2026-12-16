@@ -77,8 +77,8 @@ test('v2.2.05 #2 Android startPrint 三处收尾都先判 ownedPrintView != null
   const catchBlock = sliceBetween(startPrint, '} catch (Exception e) {', '无法打开系统打印');
   assert.match(catchBlock, /if \(ownedPrintView != null\) releasePrintWebView\(ownedPrintView\);/, 'catch 分支要先判空');
 
-  // 三处合计就是全部的三处按实例释放，没有任何裸调用
-  assert.equal(count(startPrint, /releasePrintWebView\(ownedPrintView\);/g), 3, '按实例释放共三处');
+  // 四处合计就是全部的按实例释放（v2.2.07 新增 startPrint 的 Activity 早退分支），没有任何裸调用
+  assert.equal(count(startPrint, /if \(ownedPrintView != null\) releasePrintWebView\(ownedPrintView\);/g), 4, '按实例释放共四处');
   assert.equal(
     count(startPrint, /(?<!ownedPrintView != null\) )releasePrintWebView\(ownedPrintView\);/g),
     0,
@@ -94,7 +94,10 @@ test('v2.2.05 #2 Android handleOnDestroy 与创建新 WebView 前用无条件释
   const java = codeOnly(read(javaPath));
 
   const destroy = sliceBetween(java, 'protected void handleOnDestroy() {', '\n    }\n');
-  assert.match(destroy, /main\.post\(\(\) -> releaseAnyPrintWebView\(\)\);/, '插件销毁要在主线程无条件释放');
+  // v2.2.07：主线程同步释放 + 不在主线程时转主线程（旧写法一律 main.post）
+  assert.match(destroy, /if \(Looper\.myLooper\(\) == Looper\.getMainLooper\(\)\) releaseAnyPrintWebView\(\);/, '主线程上直接释放');
+  assert.match(destroy, /else main\.post\(this::releaseAnyPrintWebView\);/, '别的线程才转主线程');
+  assert.match(destroy, /io\.shutdown\(\);/, 'v2.2.07：插件销毁同时关掉 IO 线程池');
   assert.match(destroy, /super\.handleOnDestroy\(\);/, '释放后要 super.handleOnDestroy()');
 
   const printHtml = sliceBetween(java, 'private void printHtmlInternal(PluginCall call) {', 'private void releasePrintWebView(WebView target) {');
@@ -162,7 +165,8 @@ test('v2.2.05 #3 iOS presentPrint 接收 ownedWebView，PDF 传 nil、HTML 传�
   assert.ok(stopAt > 0 && assignAt > stopAt, '覆盖引用前要先 stopLoading() 上一份');
 
   // 失败回调也按实例置空，不能把另一次打印刚换上来的 WebView 摘掉
-  const failure = sliceBetween(printHtml, 'Self.installOfflineContentRules(on: config, then: start)', 'call.resolve(["ok": false, "error": message])');
+  // v2.2.07：调用方改成内联 then 闭包（不再用 then: start）
+  const failure = sliceBetween(printHtml, 'Self.installOfflineContentRules(on: config, then: {', 'call.resolve(["ok": false, "error": message])');
   assert.match(failure, /if let owned = webView, self\?\.printWebView === owned \{/, '失败回调要按实例校验');
   assert.match(failure, /self\?\.printWebView = nil/, '只清本次这张');
   assert.match(failure, /self\?\.printNavigationGuard = nil/, '代理引用一起清');

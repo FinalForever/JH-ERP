@@ -15,6 +15,11 @@ import { decryptField } from '@/lib/crypto-field';
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
+  // v2.2.07：超级管理员的会话在 public，本路由两条分支都会读账套 users 表（员工姓名/账号/手机号），
+  // 先拦掉，不要让它落到 public schema 或被中间层缓存。
+  if (auth.user.isSuperAdmin) {
+    return NextResponse.json({ error: '平台超级管理员不能访问账套员工列表' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+  }
   enterTenantSchema(auth.user.tenantSchema);
 
   const onlyOptions = req.nextUrl.searchParams.get('options') === '1';

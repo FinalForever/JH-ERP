@@ -1,6 +1,7 @@
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { invalidEnumQuery } from '@/lib/query-enum';
+import { withNoStore } from '@/lib/api-cache';
 import { z } from 'zod';
 import { isValidAttachmentUploadReference } from '@/lib/upload-reference.mjs';
 import { FundDirection, FundFlowType, OrderStatus, Prisma } from '@/generated/prisma/client';
@@ -29,7 +30,7 @@ export async function GET(req: NextRequest) {
   const direction = sp.get('direction') as FundDirection | null;
   const flowType = sp.get('flowType') as FundFlowType | null;
   const badEnum = invalidEnumQuery(sp, { direction: FundDirection, flowType: FundFlowType });
-  if (badEnum) return badEnum;
+  if (badEnum) return withNoStore(badEnum);
   const dateFrom = sp.get('dateFrom') || undefined;
   const dateTo = sp.get('dateTo') || undefined;
   for (const date of [dateFrom, dateTo]) { if (date && !optionalBusinessDateSchema.safeParse(date).success) return NextResponse.json({ error: '日期无效' }, { status: 400 }); }

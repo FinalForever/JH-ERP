@@ -260,9 +260,10 @@ test('v2.1.94-b2 #11 iOS 打印规则表 Fail-Closed，导航代理只放行 dat
   assert.equal(install.match(/load\(\)/g)?.length, 1, '只有全部成功后才 load');
   // 调用方把失败变成错误响应并清掉打印上下文
   // v2.2.05：失败回调按实例校验（只清本次这张，不摘别的打印刚换上来的引用）
+  // v2.2.07：then 闭包改成内联（先确认 printWebView 仍是本张再加载），失败回调额外只结算仍属于自己的排队调用
   assert.match(
     swift,
-    /Self\.installOfflineContentRules\(on: config, then: start\) \{ \[weak self, weak webView\] message in\s*\n\s*if let owned = webView, self\?\.printWebView === owned \{\s*\n\s*self\?\.printWebView = nil\s*\n\s*self\?\.printNavigationGuard = nil\s*\n\s*\}\s*\n\s*call\.resolve\(\["ok": false, "error": message\]\)/,
+    /Self\.installOfflineContentRules\(on: config, then: \{ \[weak self, weak webView\] in[\s\S]*?\}\) \{ \[weak self, weak webView\] message in\s*\n\s*if let owned = webView, self\?\.printWebView === owned \{\s*\n\s*self\?\.printWebView = nil\s*\n\s*self\?\.printNavigationGuard = nil\s*\n\s*\}\s*\n\s*if self\?\.pendingPrintHtmlCall === call \{\s*\n\s*self\?\.pendingPrintHtmlCall = nil\s*\n\s*call\.resolve\(\["ok": false, "error": message\]\)/,
   );
   // 导航代理：data: 只放位图 data URL（v2.1.96 从 data:image/ 再收窄，剔除 data:image/svg+xml）
   assert.match(swift, /case \.some\("data"\): return JHNativePlugin\.isInlineBitmapDataUrl\(url\.absoluteString\)/);

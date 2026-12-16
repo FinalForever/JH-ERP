@@ -339,8 +339,10 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
           onSaved={() => {
             const editedId = tab.editingOrder?.id;
             setSalesListRefresh((n) => n + 1);
-            closeTab(tab.key);
-            if (editedId) closeTab(`sales-view-${editedId}`);
+            // v2.2.07：保存成功后要直接关页。旧写法走 closeTab，子组件此刻仍报着 hasUnsavedChanges=true，
+            // 就会弹一个「有未保存的单据内容，关闭后将丢失」的确认框（已经保存了），而且编辑页与详情页两个框先后弹两次。
+            forceCloseTab(tab.key);
+            if (editedId) forceCloseTab(`sales-view-${editedId}`);
             openTab(salesListKey(tab.editingOrder?.orderType || 'SALE'));
           }}
         />

@@ -110,7 +110,12 @@ test('v2.2.06 #3 search 在防抖之前同步清空候选并置 searching', () =
   assert.ok(searchingAt > clearAt, '并置为搜索中');
   assert.ok(pendingAt >= 0 && pendingAt < timerAt, '新一轮搜索要清掉上一轮的待确认首选');
   assert.ok(timerAt > searchingAt, '清空与置位都要在 220ms 定时器之前同步完成');
-  assert.match(search, /window\.setTimeout\(\(\) => \{ void runSearch\(key, text, id\); \}, text \? 220 : 0\);/, '定时器只负责触发 runSearch');
+  // v2.2.07：关键词统一 trim 成 keyword，回调一触发就把 timer.current 置空
+  assert.match(
+    search,
+    /window\.setTimeout\(\(\) => \{[\s\S]*?timer\.current = null;[\s\S]*?void runSearch\(key, keyword, id\);\s*\}, keyword \? 220 : 0\);/,
+    '定时器只负责触发 runSearch',
+  );
   // 旧写法：定时器回调里才 setSearching / setSuggestions
   assert.doesNotMatch(search, /setTimeout\(async \(\) => \{\s*setSearching\(true\);/, '旧的延迟置位写法必须替换');
 });

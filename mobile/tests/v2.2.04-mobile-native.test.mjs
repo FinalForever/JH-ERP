@@ -78,9 +78,12 @@ test('v2.2.04 #8 Android handleOnDestroy 在主线程释放离屏打印 WebView'
   const java = codeOnly(read(javaPath));
 
   const destroy = sliceBetween(java, 'protected void handleOnDestroy() {', '\n    }\n');
-  const postAt = destroy.indexOf('main.post(() -> releaseAnyPrintWebView());');
+  // v2.2.07：主线程上直接同步释放（旧写法一律 main.post，收尾排到 Activity 销毁之后），别的线程才转主线程
+  const syncAt = destroy.indexOf('if (Looper.myLooper() == Looper.getMainLooper()) releaseAnyPrintWebView();');
+  const postAt = destroy.indexOf('else main.post(this::releaseAnyPrintWebView);');
   const superAt = destroy.indexOf('super.handleOnDestroy();');
-  assert.ok(postAt > 0, 'handleOnDestroy 必须在主线程（main.post）里释放');
+  assert.ok(syncAt > 0, '主线程上要同步释放，不能再一律 main.post');
+  assert.ok(postAt > syncAt, '不在主线程时才转主线程');
   assert.ok(superAt > postAt, '调完释放后要 super.handleOnDestroy()');
   const body = java.slice(java.lastIndexOf('@Override', java.indexOf('protected void handleOnDestroy() {')), java.indexOf('protected void handleOnDestroy() {') + 200);
   assert.match(body, /@Override/, 'handleOnDestroy 要覆盖 Capacitor Plugin 的同名钩子');

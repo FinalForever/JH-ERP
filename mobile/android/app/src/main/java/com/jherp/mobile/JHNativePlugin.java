@@ -110,6 +110,12 @@ public class JHNativePlugin extends Plugin {
     private final Map<String, ZipShareTransfer> zipShareTransfers = new ConcurrentHashMap<>();
     /** printHtml 的离屏 WebView 需在打印期间保持引用，避免被回收 */
     private WebView printWebView;
+    /**
+     * v2.2.07：还在等这份离屏 WebView 加载完成（onPageFinished 之前）的 printHtml 调用。
+     * 旧写法不记调用：下一次 printHtml 把上一张 WebView 直接 destroy，上一张的 onPageFinished 永远不会来，
+     * JS 侧的 await 就一直挂着；这里在无条件释放时按现有取消格式结算掉。
+     */
+    private PluginCall pendingPrintHtmlCall;
 
     private static final class ZipShareTransfer {
         final String transferId;
@@ -1111,6 +1117,8 @@ public class JHNativePlugin extends Plugin {
             releaseAnyPrintWebView();
             WebView printView = new WebView(activity);
             printWebView = printView;
+            // v2.2.07：这张 WebView 属于本次调用，加载完成（或它被下一次打印覆盖）之前都记着它
+            pendingPrintHtmlCall = call;
             WebSettings settings = printView.getSettings();
             settings.setJavaScriptEnabled(false);
             settings.setBlockNetworkLoads(true);
@@ -1137,6 +1145,9 @@ public class JHNativePlugin extends Plugin {
                 public void onPageFinished(WebView view, String url) {
                     if (started) return;
                     started = true;
+                    // v2.2.07：打印面板马上交给 startPrint 接手（它自己负责回调），
+                    // 从此这次调用不再算「在排队等 WebView」，不能再被 releaseAnyPrintWebView 当成孤儿结算。
+                    if (pendingPrintHtmlCall == call) pendingPrintHtmlCall = null;
                     // v2.2.04：把这张 WebView 作为「本次打印拥有的实例」一路带进 startPrint，
                     // 回收时按实例校验（见 releasePrintWebView(WebView)）。
                     startPrint(call, jobName, view.createPrintDocumentAdapter(jobName), view);
@@ -1171,6 +1182,11 @@ public class JHNativePlugin extends Plugin {
      * 以及 `handleOnDestroy()` 兜底。打印任务的收尾一律走 `releasePrintWebView(ownedPrintView)` 按实例回收。
      */
     private void releaseAnyPrintWebView() {
+        // v2.2.07：这份 WebView 如果还有调用在等它的 onPageFinished，它就永远不会来了（destroy 后不再回调），
+        // 按 startPrint 收尾的同一格式（"cancelled"）先结算调用，再拆 WebView。
+        PluginCall orphaned = pendingPrintHtmlCall;
+        pendingPrintHtmlCall = null;
+        if (orphaned != null) resolveError(orphaned, "cancelled");
         WebView view = printWebView;
         printWebView = null;
         if (view == null) return;
@@ -1181,7 +1197,13 @@ public class JHNativePlugin extends Plugin {
     /** v2.2.04：插件销毁（Activity 重建 / WebView 实例销毁）时把仍在的离屏打印 WebView 收掉。 */
     @Override
     protected void handleOnDestroy() {
-        main.post(() -> releaseAnyPrintWebView());
+        // v2.2.07：在主线程上（onDestroy 的正常路径）直接同步收掉——旧写法一律 main.post(...)，
+        // 收尾任务排到销毁之后，Activity 已经没了才去 destroy WebView。别的线程才转主线程。
+        if (Looper.myLooper() == Looper.getMainLooper()) releaseAnyPrintWebView();
+        else main.post(this::releaseAnyPrintWebView);
+        // v2.2.07：插件实例销毁就把 IO 线程池收掉（shutdown 让在跑的任务跑完）。
+        // 旧写法线程池没有关闭入口，反复重建 Activity 一次就多留一个线程。
+        io.shutdown();
         super.handleOnDestroy();
     }
 
@@ -1191,6 +1213,9 @@ public class JHNativePlugin extends Plugin {
         // 否则 getSystemService 抛 NPE（或拉出一个已销毁窗口），调用方永远等不到回调。
         Activity activity = getActivity();
         if (activity == null || activity.isFinishing()) {
+            // v2.2.07：这条早退路径以前不回收 WebView——调用方拿到错误，离屏 WebView 却一直挂着
+            //（有内存与页面内容）。按实例回收，与下面 manager == null / 异常两条路径一致。
+            if (ownedPrintView != null) releasePrintWebView(ownedPrintView);
             resolveError(call, "当前界面不可用，无法打印");
             return;
         }

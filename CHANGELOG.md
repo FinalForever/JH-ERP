@@ -3,6 +3,38 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.07（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.07`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口 **15 项**全仓审查清单（高危 0 + 中危 8 + 低危 7）。15 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.07-audit-fixes.test.ts` 9 项、`mobile/tests/v2.2.07-mobile-native.test.mjs` 10 项），并做了反向破坏验证（15 项各拆 1 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。
+
+### 一、中危（8 项）
+
+1. **账套设置接口对平台超级管理员完全敞开（GET 还会往 public 写一行）**（`src/app/api/settings/route.ts`）：`GET` 与 `PATCH` 在 `auth.error` 之后立刻 `if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台超级管理员不能访问或修改业务账套设置' }, { status: 403 });`；`PATCH` 里 `isAdmin` 改为 `auth.user.role === UserRole.ADMIN && !auth.user.isSuperAdmin`。根因：平台超级管理员的会话 schema 是 `public`（见 `lib/auth.ts` 的 `getCurrentUser`），而这两条路由都没有权限键兜底——`GET` 会 `prisma.systemSetting.upsert({ id: 1 })`，拿 `public` 去建/写账套设置表；`PATCH` 的 `settingsPatchPermissionGap` 只看 `role === ADMIN`，等于把「主账号身份类字段只有老板能改」这一条对超级管理员放开。
+2. **两个打印模板 GET 不拦平台超级管理员**（`src/app/api/print-templates/route.ts`、`src/app/api/print-templates/[id]/route.ts`）：两处 `GET` 在 `if (auth.error) return auth.error;` 之后增加 `if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台超级管理员不能访问账套打印模板' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });`。根因：写操作走 `settings.print.manage`，而 `hasPermission` 对超级管理员恒为 `false`，写侧本来就被挡住；读侧没有权限校验，超管会话会拿 `public` 去跑补缺事务（`printTemplate.createMany`）与模板列表查询。
+3. **销售单保存成功后仍弹「未保存内容将丢失」，而且弹两次**（`src/components/ErpWorkspace.tsx`）：`onSaved` 里改成 `forceCloseTab(tab.key);` 与 `if (editedId) forceCloseTab(\`sales-view-${editedId}\`);`。根因：`closeTab` 会看标签页的 `hasUnsavedChanges`，而保存成功的这一刻子组件还没把 dirty 报回 `false`（详情页同理），于是「已保存」之后连弹两个确认框；`forceCloseTab` 本来就是「保存成功或主动放弃后直接关闭」的那条路径，旧写法用错了函数。
+4. **销售单列表：底部「商品明细」抽屉永远显示点行那一刻的旧快照**（`src/components/modules/SalesOrderListView.tsx`）：`fetchOrders` 落地时先取 `const nextItems: SalesOrderRow[] = data?.items || []`，`setItems(nextItems)` 之后 `setSelectedOrder((prev) => (prev ? nextItems.find((x) => x.id === prev.id) ?? null : null))`；`toggleInvoice` 成功后同样按 id 同步 `invoiceStatus`。根因：`selectedOrder` 只在行点击时赋值，刷新 / 翻页 / 重新筛选后它还是旧对象——抽屉里的行数、数量与「打印此单」打出来的都是改单前的数据（例如刚改过数量、刚作废），行内切换开票状态时表格显示「已开票」而抽屉仍显示未开票。
+5. **进货单列表：同一个抽屉问题**（`src/components/modules/PurchasesView.tsx`）：`loadOrders` 落地时同样先取 `nextItems` 再按 id 同步 `selectedOrder`。根因同上：改单、作废、付款后抽屉里的数量/金额/付款状态都停在旧值。
+6. **移动端网页同款开单：搜索框关掉后那次请求照样回来写候选**（`mobile/app/src/components/WebEntry.tsx`）：`closeSearch(key)` 增加提前作废——当 `activeKey === key || pendingPick.current?.key === key` 时清 `timer.current`、`seq.current += 1`、`pendingPick.current = null`、`setSearching(false)`。根因：旧写法只关 `activeKey`，220ms 防抖里的那次搜索（或已经在途的请求）仍会 `setSuggestions` + `setSearching(true)`，已关闭的行挂着候选；失焦/删行后再聚焦或敲回车时，上一行的候选可能被落到别的行上。
+7. **Android：连续两次 printHtml，第一次的调用永远不会回调**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：新增 `private PluginCall pendingPrintHtmlCall;`，创建 `printView` 时赋值、`onPageFinished` 调 `startPrint` 前清零；`releaseAnyPrintWebView()` 在拆 WebView 之前先 `resolveError(orphaned, "cancelled")`。根因：`releaseAnyPrintWebView()` 会 `destroy()` 上一张离屏 WebView，被 destroy 的 WebView 不再触发 `onPageFinished`，而那次 `printHtml` 的 `PluginCall` 只在那里才被结算——Web 层的 `await` 一直挂着（打印按钮像卡死）。
+8. **iOS：同样的覆盖问题，另加废弃页面照样加载**（`mobile/ios/App/App/JHNativePlugin.swift`）：新增 `private var pendingPrintHtmlCall: CAPPluginCall?`，覆盖前 `superseded.resolve(["ok": false, "error": "cancelled"])` 再赋新值；`installOfflineContentRules` 的 `then` 改成内联闭包并 `guard let webView, self?.printWebView === webView else { return }`；`onSettled` 与失败回调里按调用身份清理 `pendingPrintHtmlCall`（失败回调只结算仍属于自己的那次）。根因：旧写法覆盖 `printWebView` 前只 `stopLoading()`，上一次的 `CAPPluginCall` 既不出席也不再 settle；而规则表编译是异步的，回来时若已被换掉，旧写法仍会用废弃的 WebView `loadHTMLString`（白占内存，加载完还可能再弹一个打印面板）。
+
+### 二、低危（7 项）
+
+9. **员工列表 GET 不拦平台超级管理员**（`src/app/api/users/route.ts`）：`GET` 在 `auth.error` 之后增加超管 403（附 `Cache-Control: no-store`）。根因：`options=1` 分支连权限都不判，超管会话会拿 `public` 读 `users` 表（员工姓名、账号、手机号），完整列表分支虽然有 `requireElevatedAdmin`，但账号相关字段本身属于账套数据。
+10. **枚举型查询参数的 400 没有 no-store**（`src/app/api/export/excel/route.ts`，并推广到 `sales` / `finance` / `print-templates`）：改为 `if (badEnum) return withNoStore(badEnum);`。根因：`invalidEnumQuery` 返回的是裸 `NextResponse.json(..., 400)`，改造后 400 也会被中间层/浏览器缓存——参数改对了却还拿到上一次的 400。
+11. **移动端操作日志的搜索框可能用上一次渲染的 draft**（`mobile/app/src/pages/AuditLogs.tsx`）：`<SearchBar value={draft} onChange={setDraft} onSubmit={setQ} />`。根因：`onSubmit={() => setQ(draft.trim())}` 捕获的是本次渲染的 `draft`，而 `SearchBar` 自己已经在提交与清空按钮里传了 trim 后的值（其他七个页面都是 `onSubmit={setQ}`），两边口径不一致。
+12. **移动端网页同款开单：关键词前后空格让「回车选第一项」失效**（`mobile/app/src/components/WebEntry.tsx`）：`search()` 入口 `const keyword = text.trim()`，防抖延迟（`keyword ? 220 : 0`）与请求参数都用它；`timer.current = window.setTimeout(() => { timer.current = null; void runSearch(key, keyword, id); }, ...)`。根因：`runSearch` 收到的原始 `text` 与 `pendingPick.text`（回车时取的是 trim 后）永远不相等，输入「轴承 」再回车就选不到第一项；另一方面回调执行后 `timer.current` 仍留着旧 id，回车分支 `if (timer.current) flushSearch(...)` 把早就发过的防抖又发一次。
+13. **Android：打印面板拉不起来的那条路径不回收离屏 WebView**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：`startPrint` 的 `activity == null || activity.isFinishing()` 早退分支在 `resolveError` 之前补 `if (ownedPrintView != null) releasePrintWebView(ownedPrintView);`。根因：这条路径只回报错误，WebView 与它加载的整张单据 HTML 一直挂在引用上（旋转/返回键时最容易命中）。
+14. **iOS：`isPrintingAvailable` 为 false 时不清理打印上下文**（`mobile/ios/App/App/JHNativePlugin.swift`）：同一早退分支里按实例 `printWebView = nil` 与 `printNavigationGuard = nil`。根因同上，旧写法只 resolve 错误。
+15. **Android：插件销毁时的收尾排到销毁之后，IO 线程池不关**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：`handleOnDestroy` 改为主线程直接 `releaseAnyPrintWebView()`（不在主线程才 `main.post(this::releaseAnyPrintWebView)`），并调用 `io.shutdown()`。根因：`main.post` 在 Activity 已经走完 `onDestroy` 之后才执行 `destroy()`；`Executors.newSingleThreadExecutor()` 没有关闭入口，插件实例重建一次就多留一个线程。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**236 个 TS 测试文件逐个单进程跑通（累计 1386 项用例通过、0 失败）**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 238 项全通过、`mobile` `tsc` 0 错误；反向破坏验证 15/15 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 按新行为收紧 6 处旧断言：`mobile/tests/v2.1.94-b2-mobile-native.test.mjs`（内联 `then` 闭包 + 失败回调的调用身份校验）、`mobile/tests/v2.2.04-mobile-native.test.mjs` 与 `v2.2.05-mobile-native.test.mjs`（`handleOnDestroy` 改为主线程同步 + `io.shutdown()`；`startPrint` 的按实例释放从 3 处变 4 处；`presentPrint` 的失败切片改用内联 `then`）、`mobile/tests/v2.2.06-mobile-native.test.mjs`（防抖回调里多了 `timer.current = null` 与 `keyword`）、`tests/sales-list-filters.test.ts`（成功路径窗口 300 → 700 字符）、`tests/v2.1.30-hardening.test.mjs`（`badEnum` 现在走 `withNoStore`）。
+- 取舍：真实 PostgreSQL 多进程并发压测、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。Android 与 iOS 原生打印修复本机无 Xcode/Android SDK，只有源码级审查与静态断言，要等下一次打 App 包才生效；移动端 Web 两项随下次 App 包生效，服务端与 Web 端的 10 项随 2.2.07 部署生效。无表结构、环境变量与移动端构建号变化。
+- 另一处同模式风险未在本批清单内、本次一并补上（已在上文第 10 项说明）：`sales` / `finance` / `print-templates` 三个列表接口的 `badEnum` 400 之前同样没有 `no-store`。
+
 ## v2.2.06（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.06`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口 **6 项**全仓审查清单（高危 0 + 中危 3 + 低危 3）。6 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.06-audit-fixes.test.ts` 8 项、`mobile/tests/v2.2.06-mobile-native.test.mjs` 7 项），并做了反向破坏验证（6 项各拆 1 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。

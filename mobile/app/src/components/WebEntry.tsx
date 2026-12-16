@@ -179,6 +179,10 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   const blankKeys = Array.from({ length: blankCount }, (_, i) => `${BLANK_PREFIX}${i}`);
 
   function search(key: string, text: string) {
+    // v2.2.07：关键词只在这里去一次首尾空白，防抖延迟、请求参数、回车时 pendingPick 的比对
+    // 全部用同一个值。旧写法 search 传原始 text、回车那边用 trim 后的 text，输入末尾带一个空格
+    // 时两边对不上，回车的那次搜索回来了也不选第一项（员工以为没搜到，改成手工敲名字/新建商品）。
+    const keyword = text.trim();
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     const id = ++seq.current;
     setActiveKey(key);
@@ -190,7 +194,12 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     setSuggestError(null);
     setSearching(true);
     pendingPick.current = null;
-    timer.current = window.setTimeout(() => { void runSearch(key, text, id); }, text ? 220 : 0);
+    timer.current = window.setTimeout(() => {
+      // v2.2.07：回调已触发，ref 里不能继续留着这个已经烧掉的定时器 id——
+      // 否则回车分支的 `if (timer.current)` 会把一次早就不存在的防抖当成「还没发」，走 flushSearch 再发一遍。
+      timer.current = null;
+      void runSearch(key, keyword, id);
+    }, keyword ? 220 : 0);
   }
 
   async function runSearch(key: string, text: string, id: number) {
@@ -220,6 +229,15 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   }
 
   function closeSearch(key: string) {
+    // v2.2.07：关搜索框（失焦 / 选完 / 删行）时，若在途的搜索属于这一行就彻底作废：
+    // 旧写法只关 activeKey，220ms 后那次防抖回调仍然发出请求、把候选写回并重新 setSearching(true)，
+    // 于是已关闭的行还挂着一份候选（回车或再聚焦会把上一行的商品错落到别的行）。
+    if (activeKey === key || pendingPick.current?.key === key) {
+      if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+      seq.current += 1;
+      pendingPick.current = null;
+      setSearching(false);
+    }
     setActiveKey((current) => (current === key ? null : current));
     setQueries((prev) => { const next = { ...prev }; delete next[key]; return next; });
     setVariantOf(null);

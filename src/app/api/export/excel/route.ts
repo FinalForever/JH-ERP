@@ -291,7 +291,7 @@ export async function GET(req: NextRequest) {
     const advPaymentStatus = sp.get('paymentStatus') as PaymentStatus | null;
     const advInvoiceStatus = sp.get('invoiceStatus') as 'UNINVOICED' | 'INVOICED' | null;
     const badEnum = invalidEnumQuery(sp, { orderType: OrderType, paymentStatus: PaymentStatus, invoiceStatus: ['UNINVOICED', 'INVOICED'] });
-    if (badEnum) return badEnum;
+    if (badEnum) return withNoStore(badEnum);
     const advTrackingNo = (sp.get('trackingNo') || '').trim();
     const advRemark = (sp.get('remark') || '').trim();
     const advProductName = (sp.get('productName') || '').trim();

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { safeErrorMessage } from '@/lib/api-error';
+import { withNoStore } from '@/lib/api-cache';
 import { invalidEnumQuery } from '@/lib/query-enum';
 import { z } from 'zod';
 import { Prisma, PrintDocType, PrintPaperType } from '@/generated/prisma/client';
@@ -14,11 +15,16 @@ import { printTemplateFieldsSchema } from '@/lib/print-template-schema';
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
+  // v2.2.07：超级管理员会话在 public，打印模板属于账套数据；写操作已有 settings.print.manage 挡住，
+  // 读操作没有权限校验，需在这里显式拦。
+  if (auth.user.isSuperAdmin) {
+    return NextResponse.json({ error: '平台超级管理员不能访问账套打印模板' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+  }
   enterTenantSchema(auth.user.tenantSchema);
 
   const docType = req.nextUrl.searchParams.get('docType') as PrintDocType | null;
   const badEnum = invalidEnumQuery(req.nextUrl.searchParams, { docType: PrintDocType });
-  if (badEnum) return badEnum;
+  if (badEnum) return withNoStore(badEnum);
   const where = docType ? { docType } : {};
 
   // 老账套按 (单据类型, 纸型) 补缺；已有任意模板/自定义三等分模板均保留，不重置默认选择。

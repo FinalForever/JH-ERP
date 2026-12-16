@@ -109,8 +109,8 @@ test('销售与采购列表的加载函数都判断 res.ok，失败时提示并�
       /if \(!res\.ok\) \{\s*\n\s*set(?:LoadError|ListError)\([^\n]*\);\s*\n\s*return;/,
       `${name} 必须在非 2xx 时提示并保留列表`,
     );
-    // 成功路径才更新列表
-    const okBlock = source.match(/if \(!res\.ok\) \{[\s\S]{0,160}?return;\s*\}([\s\S]{0,300}?)\}\);/);
+    // 成功路径才更新列表（v2.2.07：成功路径多了 selectedOrder 同步与抽屉说明，窗口从 300 放宽到 700）
+    const okBlock = source.match(/if \(!res\.ok\) \{[\s\S]{0,160}?return;\s*\}([\s\S]{0,700}?)\}\);/);
     assert.ok(okBlock, `${name} 的失败分支后面必须是成功路径`);
     assert.match(okBlock![1], /setItems\(/, `${name} 成功路径才写列表`);
     assert.doesNotMatch(source, /setItems\(\[\]\)/, `${name} 不得在失败时清空列表`);

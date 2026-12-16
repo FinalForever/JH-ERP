@@ -7,6 +7,7 @@ import { decryptResultDeep } from '@/lib/crypto-field';
 import { recordCustomerSalePrice } from '@/lib/customer-price';
 import { NextRequest, NextResponse } from 'next/server';
 import { invalidEnumQuery } from '@/lib/query-enum';
+import { withNoStore } from '@/lib/api-cache';
 import { z } from 'zod';
 import { isValidAttachmentUploadReference } from '@/lib/upload-reference.mjs';
 import {
@@ -127,7 +128,7 @@ export async function GET(req: NextRequest) {
   const paymentStatus = sp.get('paymentStatus') as PaymentStatus | null;
   const invoiceStatus = sp.get('invoiceStatus') as 'UNINVOICED' | 'INVOICED' | null;
   const badEnum = invalidEnumQuery(sp, { orderType: OrderType, status: OrderStatus, paymentStatus: PaymentStatus, invoiceStatus: ['UNINVOICED', 'INVOICED'] });
-  if (badEnum) return badEnum;
+  if (badEnum) return withNoStore(badEnum);
   const trackingNo = (sp.get('trackingNo') || '').trim();
   const remark = (sp.get('remark') || '').trim();
   const itemRemark = (sp.get('itemRemark') || '').trim();
