@@ -5,7 +5,8 @@
 
 ## v2.1.94（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.94`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
-- 本版收口全仓 35 项审查清单里最后的 **19 项**：第 17–24 项（移动端 5 + Android/iOS 原生 3 中危）与全部 **11 项低危**。逐条先对着源码核实（19 项全部成立，无跳项），再改、再补回归单测，并做了反向破坏验证（把修复逐处改回旧写法，新单测必须转红）。
+- 本版分两批：先收口全仓 35 项审查清单里最后的 **19 项**（见下一行），随后在同一版本内收口新一批 31 项清单的**第一批 16 项**（2 项高危 + 第 3–11 项后端/核心库/原生中危 + 5 项后端/桌面/原生低危，见第五节）。两批都逐条先对着源码核实、再改、再补回归单测，并做了反向破坏验证。
+- 第一批 19 项为：第 17–24 项（移动端 5 + Android/iOS 原生 3 中危）与全部 **11 项低危**（19 项全部成立，无跳项）。
 
 ### 一、移动端中危（第 17–21 项）
 
@@ -45,6 +46,47 @@
 - **反向破坏验证**：把 5 处修复逐处改回旧写法（activity 路由裸 `NextResponse.json`、打印合计 `¥${...}`、跨账套只锁目标账套、盘点入口旧 `permission`、`zipShareTransfers` 回 `HashMap`），对应用例逐一转红；改回后全绿。
 - 因为改了断言对象，同步更新了 5 处 v2.1.93 旧回归（Swift 无点主机名分支、盘点入口 `permission`、`SupplierEditorPage` 保存首行、`MainActivity` 的 `primaryError` 判定、`tenant-backup` 的 `release.assertLockAlive`）与 2 处 no-store 断言（`excel-export-route`、`item-master-filters`）。
 - **未在本机执行**：真机（Android/iOS）、Windows 客户端实机、E2E、真实 PostgreSQL 多进程并发压测、生产构建（本机 `RLIMIT_DATA` 2 GB 仍会 OOM）。移动端的修复要等下一次打 App 包才在设备上生效（App 版本仍是 2.1.53 Build 2）。
+### 五、31 项清单第一批 16 项（2 项高危 + 14 项中低危）
+
+#### 高危 2 项
+
+1. **八进制前导零 IPv4 绕过内网判定**（`mobile/android/app/src/main/java/com/jherp/mobile/ServerStore.java`、`mobile/ios/App/App/ServerStore.swift`）：IPv4 每段改为 `0` 或 `1`–`999`（不带前导零）；iOS 的 `guard` 增加 `!(part.count > 1 && part.hasPrefix("0"))`。`0192.168.1.1` 我们按十进制读成 `192.168.1.1`（判为私网、给明文 http 与自签证书豁免），系统解析器按八进制读成 `130.168.1.1`（公网）——同一串地址两边指向不同主机。`mobile/www/server-url.js` 的 `isPrivateIPv4` 与「无点主机名」分支同步同口径（设置页的明文警告也一致）。
+2. **商品编辑页在只有 `products.edit` 时可渲染空表单并覆盖清空原商品**（`mobile/app/src/pages/ProductEditor.tsx`）：编辑态改为 `!can('products.edit') || !canViewProducts` 才提示权限不足，加载退回 `if (!loaded)`。详情接口 `GET /api/products/:id` 要 `products.view`，旧代码在缺该权限时跳过请求（`loaded` 永远 false）却已越过 `<Loading />`，渲染出一张全空表单，点保存就把原商品的名称/价格/库存写成空值。
+
+#### 中危 9 项（第 3–11 项）
+
+3. **收付款单金额超限返回 400**（`src/app/api/finance/orders/route.ts`）：`assertDocumentAmountWithinLimit` 在事务 `try` 之外抛 `Error`，路由的 `catch` 接不到 → 接口 500。改为 `exceedsDecimalLimit` 判定后直接回 400，措辞与上限文案（`MAX_DECIMAL_12_2_TEXT` 由 `src/lib/order-amount-limits.ts` 导出）不变。
+4. **经营分析默认区间漏当天单据**（`src/app/api/analytics/route.ts`）：默认 `endDate` 由 `now` 改为东八区当日 `23:59:59.999`。业务日期落库是当日 `12:00+08:00`，每天 00:00–11:59 用 `now` 作上界时，今天已开的单据比 `now` 还「晚」，全部被排除。
+5. **多规格父级库存汇总口径与溢出**（`src/app/api/products/route.ts`）：汇总改用 `v.initialStock ?? v.stockQty ?? 0`（旧 `||` 把「显式填 0」当缺失，静默用规格现存量顶替）；汇总后的 `initialStock` / `stockQty` 在写库前按 `MAX_DECIMAL_12_2` 校验，超限回 400（旧代码只校验单行金额，汇总溢出时 PostgreSQL 抛 22003、事务回滚成 500）。
+6. **资金流接口不再重复读请求体**（`src/app/api/finance/route.ts`）：删掉 `req.clone()` 只为取 `flowType` 做鉴权的那次读取，改为 `readJsonBody` + `createFlowSchema.safeParse` 之后按 `parsed.data.flowType` 执行 `requirePermission`；鉴权仍在任何租户上下文与事务之前，且不再绕开 `readJsonBody` 的大小/格式限制。
+7. **恢复备份的 TOCTOU**（`src/lib/tenant-backup.ts`）：锁外只查 `backup.schemaName` 算锁清单，拿到 `withTenantBackupLocks` 后在锁内重读记录（不存在即报「已被删除」、归属变化即拒绝）并解密 `.jhbak`。旧代码锁前就把记录与文件读完，取锁期间被 `deleteTenantBackup` / 定时备份轮转删掉的备份仍会被拿来覆盖目标库，或读到一半的文件。
+8. **备份锁连接断开未标「锁已丢」**（`src/lib/tenant-backup.ts`）：`acquireTenantBackupDbLock` 增加 `releasing` 标志与 `client.on('end', ...)`，非主动关闭时置 `lockLostError`，所有主动结束统一走 `closeClient()`（先置 `releasing` 再 `end`）。旧代码只挂 `error`，被服务端/防火墙关闭时只有 `end` 事件，`assertLockAlive` 仍认为锁在手里。
+9. **schema-provisioner 独占连接不接连接错误**（`scripts/schema-provisioner.mjs`）：`withClient` 参照 `prisma-migrator.ts` 开 `keepAlive`、挂 `c.on('error')` 记录异常，并在 `fn(c)` 前后 `assertConnected()`。`pg.Client` 是 `EventEmitter`，空闲被断开时没有监听器会升级成 `ERR_UNHANDLED_ERROR` 把整个 provisioner 进程带走。
+10. **登录密码被写进 localStorage**（`src/lib/login-credentials.ts`、`src/app/login/page.tsx`）：`TenantLoginCredentials` 去掉 `password`，「记住账号」只存 `account` + `username`；`loadSavedTenantLogin` 读到带 `password` 的旧记录时返回前就地改写成只剩两个字段（旧密码从存储里抹掉）。同机任何脚本、扩展或下一位使用者打开 devtools 就能读到那份明文密码。
+11. **打印净化与 iOS 内容规则表的 Fail-Open**（`mobile/ios/App/App/JHNativePlugin.swift`、`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：
+    - `installOfflineContentRules` 改为 Fail-Closed：`WKContentRuleListStore.default()` 为空或规则编译失败时经 `onFailure` 直接回错误并清掉打印上下文，不再继续 `load()`（旧写法等于把「没有任何子资源拦截」的页面拿去排版）。
+    - `PrintNavigationGuard.isAllowed` 的 `data:` 收紧为 `data:image/`（`data:text/html`、`data:image/svg+xml` 不再被放行）。
+    - 双端 `sanitizePrintHtmlPass` 补 `<object\b[^>]*/?>`（自闭合/未闭合）、`data=` 属性、`srcset` 直接清空、`@import` 尾分号可选、`image-set(...)`；并把 CSS 十六进制转义先还原再匹配——`\75rl(...)` 就是 `url(...)`，旧规则按字面 `url(` 匹配会被绕过。
+
+#### 低危 5 项
+
+12. **9 个敏感接口补全 `Cache-Control: no-store`**（`settings/system-init`、`settings/system-init/access`、`device-sessions`、`device-sessions/[id]`、`uploads`、`auth/desktop-unlock`、`auth/verify-biometric-login`、`auth/device-recovery`、`superadmin/backups`）：全部响应（含 `auth.error`、权限失败、参数错误、413/500）统一改走 `noStoreJson` / `withNoStore`，需要写 cookie 的分支先造禁缓存响应再 `setSystemInitCookie`。
+13. **原生打印不再按 PATH 找 PowerShell**（`desktop/native-print.js`）：改用 `path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')`。当前目录或被改写的 PATH 里的同名程序会先于系统目录被找到。
+14. **只有成功才记新编译 DLL 的锚点 + 同目录串行**（`desktop/native-print.js`）：`rememberCompiledHash()` 只在子进程 `code === 0` 且 ps1 报成功时调用（旧代码在超时/被杀/报错分支也调用，把一次没说清结果的编译当成可信缓存）；`runNativePrint` 按缓存目录（`gdi-<源码哈希>`）串行化，前一次失败也继续排队。并发打印两张单时旧代码会让两个子进程同时编译同一个 `JhGdiPrint.dll`，并互相删掉对方正在读的 `job-*.json`。
+15. **IPv6 ULA/链路本地前缀收紧**（双端 `ServerStore`）：改为完整 4 位首组加冒号 `^f[cd][0-9a-f]{2}:` 与 `^fe[89ab][0-9a-f]:`。旧写法 `startsWith("fd")` 会把 `fdzz::1` 这类非地址当成局域网，又漏掉 `fe90::`/`fea0::`/`feb0::`（同属链路本地 `fe80::/10`）。
+16. **打印上下文与分享临时文件**（`mobile/ios/App/App/JHNativePlugin.swift`）：`presentPrint` 的完成回调里置空 `printWebView` 与 `printNavigationGuard`（旧代码一直挂着，切到后台也不释放）；`shareFileInternal` 的 Base64 解码与写盘移入 `zipTransferQueue`，写盘失败时把刚建的临时目录一起删掉。旧代码在 Capacitor 调用线程上解最大 64 MB 的 Base64 并写盘。
+
+### 六、验证（v2.1.94 第二批本机实跑）
+
+- `npm run typecheck`（`tsc --noEmit -p .`）：0 错误。
+- `npm run lint`：0 错误，2 条既有 warning（`SettingsView.tsx` 的 `window.location.assign`，本批未触碰）。
+- 全量 TS 单测：**223 个文件逐个单进程跑通，0 失败**（本机 `RLIMIT_DATA` 2 GB，按批拆分、每文件单独成进程）。新增 `tests/v2.1.94-b2-backend.test.ts`（9 项，第 3–10、12 项）与 `tests/v2.1.94-b2-desktop-native-print.test.ts`（4 项，第 13–14 项，含并发串行与「失败不记锚点」的真跑断言）。
+- Node `.mjs` 单测：179 项全通过，0 失败。
+- `mobile` 单测：166 项全通过（新增 `mobile/tests/v2.1.94-b2-mobile-native.test.mjs` 10 项，覆盖第 1、2、11、15、16 项；其中 IPv4/IPv6 正则从 Java 源码里抽出来在 JS 里真跑，打印净化规则按 Java 的 `replaceAll` 语义跑攻击字符串）；`mobile` `tsc -p app/tsconfig.json` 0 错误。
+- **反向破坏验证 18 处**：把每处修复逐条改回旧写法（前导零 `\d{1,3}`、编辑页旧权限判断、`assertDocumentAmountWithinLimit` 回 try 外、`endDate: now`、`||` 汇总、`req.clone()`、恢复锁外解密、`const releasing`、去掉 `keepAlive`、`JSON.stringify(credentials)`、删 srcset 规则、`data:` 全放行、裸 `NextResponse.json`、`spawn('powershell.exe')`、失败也记锚点、去掉串行化、`^fe80`、去掉 WebView 释放），对应用例 18/18 全部转红，改回后全绿。
+- 因为改了断言对象，同步更新 12 处旧回归：ProductEditor 权限分支（2 处）、Swift `PrintNavigationGuard` 的 `data:` 放行（3 处）、ServerStore IPv6 前缀（1 处）、`device-recovery` / `system-init-access` / `verify-biometric-login` 的 no-store 断言（3 处）、`desktop-unlock` 的 `auth.error`、`v2.1.13` 的密码保存与提示文案、`finance/orders` 的金额上限断言、`tenant-backup` 的锁清单字段、`native-print` 的 `powershell.exe`。
+- **未在本机执行**：真机（Android/iOS）、Windows 客户端实机、E2E、真实 PostgreSQL 多进程并发压测、生产构建（本机 `RLIMIT_DATA` 2 GB 仍会 OOM）。移动端与原生修复要等下一次打 App 包才在设备上生效（App 版本仍是 2.1.53 Build 2）。
+
 ## v2.1.93（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版先收口 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题），随后又在同一版本内收口全仓审查清单里的 **13 项高危**（见第九节），再接着收口同一清单里**中危的前 16 项**（后端 6 + Web 6 + Electron 4，见第十一节）、**中危第二批 13 项**（见第十二节）与**低危最后 11 项**（见第十三节），随后又接住审查方新出的 35 项清单，收口其中**5 项高危 + 11 项后端/Web 中危**（见第十四节）；全部先按源码逐条核实、再改、再补回归单测。
 
