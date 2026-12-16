@@ -11,7 +11,7 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { assertConfiguredOrderUnit } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
@@ -426,11 +426,31 @@ export async function PUT(
         : [];
       const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
       const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
-      // v2.1.93：原单每行单价（按 商品+规格+单位+换算率 定位），供无进货价权限的改单沿用
-      const existingUnitPriceByLine = new Map<string, number>();
+      // v2.1.93：原单每行单价（按 商品+规格+单位+换算率 定位），供无进货价权限的改单沿用。
+      // 旧实现是 Map<string, number>，同一 key 在原单里出现多行且单价不同时只留第一行，并给后续所有
+      // 对应行复用同一价格：无 sensitive.purchasePrice 权限的员工改单后，行金额与单据应付会被静默改写。
+      // 这里按出现顺序把每行原单价整列存下来，逐行消费。
+      const existingUnitPricesByLine = new Map<string, number[]>();
       for (const item of existing.items) {
         const key = purchaseLineKey(item);
-        if (!existingUnitPriceByLine.has(key)) existingUnitPriceByLine.set(key, Number(item.unitPrice));
+        const queue = existingUnitPricesByLine.get(key) ?? [];
+        queue.push(round2(Number(item.unitPrice)));
+        existingUnitPricesByLine.set(key, queue);
+      }
+      // 同一 key 多行且单价不同时，新明细必须与原单行数一一对应，否则就是歧义，直接拒绝改单
+      const plannedLineCountByKey = new Map<string, number>();
+      for (const row of d.items) {
+        const key = purchaseLineKey(row);
+        plannedLineCountByKey.set(key, (plannedLineCountByKey.get(key) ?? 0) + 1);
+      }
+      if (!canWritePurchaseUnitPrice) {
+        for (const [key, count] of plannedLineCountByKey) {
+          const prices = existingUnitPricesByLine.get(key);
+          if (!prices) continue; // 缺失的 key 由下面逐行校验给出更具体的提示
+          if (new Set(prices).size > 1 && count !== prices.length) {
+            throw new Error(`同一商品在同一单位下原单有 ${prices.length} 行不同单价，本次改单对应 ${count} 行，无法确定每行应沿用的进货单价，请联系管理员授予「查看进货价」权限后再改单`);
+          }
+        }
       }
       // 本次改单新增的规格不能是已停用规格（原单已有规格即使已停用也允许保留，不堵存量单据改单）
       const originalVariantIds = new Set(existing.items.map((item) => item.variantId).filter((id): id is string => Boolean(id)));
@@ -451,7 +471,7 @@ export async function PUT(
           item.unit === row.unit && Math.abs(Number(item.unitRate || 1) - Number(row.unitRate || 1)) < 0.0001
         );
         // v2.1.93：无权查看进货价时只能「原样带过」已有单价，新增行或改单位没有原价可沿用
-        if (!canWritePurchaseUnitPrice && !existingUnitPriceByLine.has(purchaseLineKey(row))) {
+        if (!canWritePurchaseUnitPrice && !existingUnitPricesByLine.has(purchaseLineKey(row))) {
           throw new Error(`第 ${idx + 1} 行没有可沿用的进货单价（新增明细或修改了单位），请联系管理员授予「查看进货价」权限后再改单`);
         }
         assertConfiguredOrderUnit(
@@ -569,10 +589,28 @@ export async function PUT(
         return queue && queue.length > 0 ? queue.shift()! : null;
       };
       // v2.1.93：行金额与单据合计的 Decimal(12,2) 上限校验（同 POST /api/purchases）
+      // v2.1.93：无权限时按原单行序逐个取回原单价（同 key 单价一致则复用，不一致则一一对应）
+      const consumedUnitPriceCount = new Map<string, number>();
+      const takeExistingUnitPrice = (row: { productId: string; variantId?: string | null; unit?: string | null; unitRate?: unknown }, idx: number) => {
+        const key = purchaseLineKey(row);
+        const prices = existingUnitPricesByLine.get(key);
+        if (!prices || prices.length === 0) {
+          throw new Error(`第 ${idx + 1} 行没有可沿用的进货单价（新增明细或修改了单位），请联系管理员授予「查看进货价」权限后再改单`);
+        }
+        if (new Set(prices).size === 1) return prices[0];
+        const seen = consumedUnitPriceCount.get(key) ?? 0;
+        consumedUnitPriceCount.set(key, seen + 1);
+        const price = prices[seen];
+        if (price === undefined) {
+          throw new Error(`第 ${idx + 1} 行原单没有对应的进货单价行，无法沿用，请联系管理员授予「查看进货价」权限后再改单`);
+        }
+        return price;
+      };
       const itemsData = d.items.map((row, idx) => {
-        const unitPrice = canWritePurchaseUnitPrice ? round2(row.unitPrice) : round2(existingUnitPriceByLine.get(purchaseLineKey(row))!);
+        const unitPrice = canWritePurchaseUnitPrice ? round2(row.unitPrice) : round2(takeExistingUnitPrice(row, idx));
         const amount = round2(row.qty * unitPrice);
         assertLineAmountWithinLimit(amount, idx + 1);
+        assertQtyWithinLimit(round2(row.qty * row.unitRate), `第 ${idx + 1} 行换算后入库数量`);
         return {
           lineNo: idx + 1,
           productId: row.productId,

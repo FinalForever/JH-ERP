@@ -8,6 +8,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
+import { assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import {
@@ -380,6 +381,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         const discountAmount = round2(d.discountAmount || 0);
         const prepayDeduct = round2(d.prepayDeduct || 0);
         const totalSettled = round2(totalPayAmount + discountAmount + prepayDeduct);
+        assertDocumentAmountWithinLimit(totalPayAmount, '实收/实付金额');
+        assertDocumentAmountWithinLimit(totalSettled, '结算金额合计');
         if (prepayDeduct > 0) throw new Error('预存抵扣暂无可校验的余额来源，不能抵扣');
         if (round2(totalPayAmount + discountAmount) !== totalSettled) throw new Error('结算金额拆分不一致');
         if (round2(d.accountSplits.reduce((sum, split) => sum + round2(Number(split.amount)), 0)) !== totalPayAmount) throw new Error('账户拆分合计与实收/实付金额不一致');

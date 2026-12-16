@@ -99,10 +99,17 @@ export async function PATCH(
     if (body.isActive !== undefined && typeof body.isActive !== 'boolean') {
       return NextResponse.json({ error: 'isActive 必须是布尔值 true 或 false' }, { status: 400 });
     }
+    // v2.1.93：只有「本次请求确实在切换软删除状态」且通过了 products.delete 校验，才记下删除/恢复意图。
+    // 旧写法只据事务外快照决定要不要校验权限，事务内却按 `body.isActive === true` 放行恢复：
+    // 档案在快照之后被并发删除时，没有 products.delete 权限的员工提交任意保存（isActive 保持 true）
+    // 就能把已软删除的商品复活，并继续往上看不见的档案里写库存、价格与规格。
+    let softDeleteChange: 'delete' | 'restore' | null = null;
     if (typeof body.isActive === 'boolean' && body.isActive !== existing.isActive) {
       const deletePermissionError = requirePermission(auth.user, 'products.delete');
       if (deletePermissionError) return deletePermissionError;
+      softDeleteChange = body.isActive ? 'restore' : 'delete';
     }
+    const isRestoreIntent = softDeleteChange === 'restore';
 
     const nextBarcode =
       body.barcode !== undefined ? (body.barcode ? String(body.barcode).trim() : null) : undefined;
@@ -267,9 +274,9 @@ export async function PATCH(
     if (typeof body.customPrice === 'number' && Number.isFinite(body.customPrice)) updateData.customPrice = body.customPrice;
     if (typeof body.stockAlertEnabled === 'boolean') updateData.stockAlertEnabled = body.stockAlertEnabled;
     if (typeof body.minStock === 'number' && Number.isFinite(body.minStock)) updateData.minStock = body.minStock;
-    if (typeof body.isActive === 'boolean') updateData.isActive = body.isActive;
+    if (softDeleteChange) updateData.isActive = softDeleteChange === 'restore';
     // 与 DELETE 一致：软删除时释放主条码，允许后续复用
-    if (body.isActive === false && existing.isActive) updateData.barcode = null;
+    if (softDeleteChange === 'delete') updateData.barcode = null;
 
     if (canManagePurchasePrice && typeof body.purchasePrice === 'number' && Number.isFinite(body.purchasePrice)) {
       updateData.purchasePrice = body.purchasePrice;
@@ -312,8 +319,10 @@ export async function PATCH(
       const [lockedProduct] = await tx.$queryRaw<Array<{ stockQty: number; isActive: boolean }>>`SELECT stock_qty::float8 AS "stockQty", is_active AS "isActive" FROM products WHERE id = ${id} FOR UPDATE`;
       // v2.1.93：持有行锁后按锁定行判定软删除。旧代码只看事务外的 `existing.isActive`，
       // 并发删除（另一个标签页/另一位员工刚删掉）之后，这次保存仍会改库存、改价格、加规格并写库存流水，
-      // 全落在一个列表里看不见的档案上。只有「本次请求就是在恢复档案」（isActive: true）才放行。
-      if (lockedProduct && lockedProduct.isActive !== true && body.isActive !== true) {
+      // 全落在一个列表里看不见的档案上。只有「本次请求就是在恢复档案」——即事务外确认过状态切换、
+      // 并且通过了 products.delete 校验的 `isActive: true`——才放行；带个 `isActive: true` 但快照里本就
+      // 是启用的请求（没走权限校验）不能当作恢复意图。
+      if (lockedProduct && lockedProduct.isActive !== true && !isRestoreIntent) {
         throw new Error('PRODUCT_INACTIVE');
       }
       const oldStock = Number(lockedProduct?.stockQty ?? existing.stockQty);

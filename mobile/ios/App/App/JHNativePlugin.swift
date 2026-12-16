@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import WebKit
 import Capacitor
 import LocalAuthentication
 import Security
@@ -68,6 +69,43 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private static let zipTransferIdleTimeout: TimeInterval = 5 * 60
     /// v2.1.93：printHtml 的 HTML 上限（打印只排版文字与内联图片，超过这个量级一定不是正常单据）
     static let maxPrintHtmlChars = 1_000_000
+    /// v2.1.93：printHtml 的离屏排版 WebView 需在打印面板存活期间保持强引用，否则会被回收
+    private var printWebView: WKWebView?
+    private var printNavigationGuard: PrintNavigationGuard?
+
+    /// 打印用离屏页的导航守卫：只放行 about:blank / data:（loadHTMLString 的初始加载），其余一律取消。
+    private final class PrintNavigationGuard: NSObject, WKNavigationDelegate {
+        var onSettled: (() -> Void)?
+        private var settled = false
+
+        private func settle() {
+            guard !settled else { return }
+            settled = true
+            onSettled?()
+        }
+
+        private func isAllowed(_ url: URL?) -> Bool {
+            guard let url else { return true }
+            switch url.scheme?.lowercased() {
+            case .some("about"), .some("data"): return true
+            default: return false
+            }
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(isAllowed(navigationAction.request.url) ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            decisionHandler(isAllowed(navigationResponse.response.url) ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { settle() }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { settle() }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { settle() }
+    }
     private let zipTransferQueue = DispatchQueue(label: "com.jherp.mobile.zip-share-transfer")
     private var zipShareTransfers: [String: ZipShareTransfer] = [:]
 
@@ -801,8 +839,47 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(["ok": false, "error": "打印内容过大或格式无效（上限 \(Self.maxPrintHtmlChars) 个字符）"])
             return
         }
-        presentPrint(call, jobName: call.getString("jobName") ?? "嘉恒进销存") { controller in
-            controller.printFormatter = UIMarkupTextPrintFormatter(markupText: html)
+        let jobName = call.getString("jobName") ?? "嘉恒进销存"
+        // v2.1.93：不再用 UIMarkupTextPrintFormatter 直接吃字符串——那个排版器会自己决定加载 HTML 里的
+        // 外链图片/样式/框架，净化漏一个就等于把内容发出去。改为离屏 WKWebView：关 JavaScript、离线内容规则表
+        // 拦截所有 http(s) 子资源、导航代理只放行 about:blank 与 data:，排版完成后把 viewPrintFormatter() 交给
+        // UIPrintInteractionController。
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            config.defaultWebpagePreferences.allowsContentJavaScript = false
+            let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 595, height: 842), configuration: config)
+            webView.isOpaque = false
+            webView.backgroundColor = .clear
+            webView.scrollView.isScrollEnabled = false
+            let navGuard = PrintNavigationGuard()
+            webView.navigationDelegate = navGuard
+            self.printWebView = webView
+            self.printNavigationGuard = navGuard
+            navGuard.onSettled = { [weak self, weak webView] in
+                guard let self, let webView else { return }
+                self.presentPrint(call, jobName: jobName) { controller in
+                    controller.printFormatter = webView.viewPrintFormatter()
+                }
+            }
+            let start = { webView.loadHTMLString(html, baseURL: nil) }
+            Self.installOfflineContentRules(on: config) { start() }
+        }
+    }
+
+    /// 离线内容规则表：打印页里任何 http(s) 子资源（图片、样式、字体、接口）一律拦截，只留 data:/about:。
+    private static func installOfflineContentRules(on config: WKWebViewConfiguration, then load: @escaping () -> Void) {
+        let json = "[{\"trigger\":{\"url-filter\":\"^[a-zA-Z][a-zA-Z0-9+.-]*://\"},\"action\":{\"type\":\"block\"}}]"
+        guard let store = WKContentRuleListStore.default() else {
+            load()
+            return
+        }
+        store.compileContentRuleList(forIdentifier: "jh-print-offline", encodedContentRuleList: json) { list, _ in
+            DispatchQueue.main.async {
+                if let list { config.userContentController.add(list) }
+                load()
+            }
         }
     }
 
@@ -841,8 +918,20 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// 打印用 HTML 净化：返回 nil 表示超过长度上限；否则返回删掉危险标签/属性与全部外链后的 HTML。
     /// 正则不是通用 HTML 解析器，但目标很窄——单据 HTML 只由本 App 的模板渲染器生成，
     /// 要挡的是「有人往备注等变量里塞标签」这一种情况，删净比容错重要。
+    /// v2.1.93：清理循环到不动点。单次替换挡不住 `<scr<script>ipt>` 这类嵌套构造（删掉内层标签后外层残片
+    /// 会重新拼成完整标签），也挡不住 `onerror=` 紧跟在引号/斜杠后的写法（旧正则只认空白）。
     static func sanitizePrintHtml(_ html: String) -> String? {
         guard html.count <= maxPrintHtmlChars else { return nil }
+        var cleaned = html
+        for _ in 0..<6 {
+            let before = cleaned
+            cleaned = sanitizePrintHtmlPass(cleaned)
+            if cleaned == before { break }
+        }
+        return cleaned
+    }
+
+    private static func sanitizePrintHtmlPass(_ html: String) -> String {
         var cleaned = html
         let tagPatterns = [
             "(?is)<script\\b[^>]*>.*?</script\\s*>",
@@ -860,16 +949,27 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         for pattern in tagPatterns {
             cleaned = cleaned.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         }
-        // 内联事件属性（onload=、onerror=…）与伪协议
+        // 内联事件属性（onload=、onerror=…）：边界改成「前面不是字母/数字/下划线/短横」，
+        // 这样 `"onerror=`、`/onerror=` 这些紧跟引号或斜杠的写法也能命中，同时不会误伤 `donation=`。
         cleaned = cleaned.replacingOccurrences(
-            of: "(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
+            of: "(?i)(?<![\\w-])on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)",
             with: "", options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(of: "(?i)(javascript|vbscript)\\s*:", with: "", options: .regularExpression)
-        // src/href/url() 只保留锚点与 data:image/（打印只需要内联图片）
+        // 所有 URL 型属性（src/href/srcset/background/poster/action/formaction）只保留锚点与 data:image/，
+        // 引号值与无引号值都要覆盖——`src=https://evil/x.png` 不带引号，旧正则完全没碰。
         cleaned = cleaned.replacingOccurrences(
-            of: "(?i)(src|href)\\s*=\\s*(\"(?!#|data:image/)[^\"]*\"|'(?!#|data:image/)[^']*')",
+            of: "(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!\\s*(?:\"\\s*(?:#|data:image/)|'\\s*(?:#|data:image/)))(\"[^\"]*\"|'[^']*')",
             with: "$1=\"\"", options: .regularExpression
+        )
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/)([^\\s>\"']+)",
+            with: "$1=\"\"", options: .regularExpression
+        )
+        // CSS：@import 会把外部样式表整份拉进来（还能再 @import 与被拦截的 url() 之外的东西）
+        cleaned = cleaned.replacingOccurrences(
+            of: "(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;",
+            with: "", options: .regularExpression
         )
         cleaned = cleaned.replacingOccurrences(
             of: "(?i)url\\s*\\(\\s*[\"']?(?!#|data:image/)[^)]*[\"']?\\s*\\)",

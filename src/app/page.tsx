@@ -4,6 +4,7 @@ import { enterTenantSchema, getPrismaForSchema } from '@/lib/prisma';
 import { ErpWorkspace } from '@/components/ErpWorkspace';
 import { SuperAdminWorkspace } from '@/components/SuperAdminWorkspace';
 import { SystemSettings } from '@/lib/types';
+import { serializeSystemSettingsForClient } from '@/lib/system-settings-response';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,40 +36,10 @@ export default async function HomePage() {
     create: { id: 1 },
   });
 
-  const initialSettings: SystemSettings = {
-    orgAccount: dbSettings.orgAccount,
-    orgEmail: dbSettings.orgEmail,
-    shopName: dbSettings.shopName,
-    shopAddress: dbSettings.shopAddress,
-    shopPhone: dbSettings.shopPhone,
-    shopLogoUrl: dbSettings.shopLogoUrl,
-    shopStampUrl: dbSettings.shopStampUrl,
-    defaultUnit: dbSettings.defaultUnit,
-    barcodePrefix: dbSettings.barcodePrefix,
-    enableMultiUnit: dbSettings.enableMultiUnit,
-    enableMultiSpec: dbSettings.enableMultiSpec,
-    defaultLowStockAlert: dbSettings.defaultLowStockAlert,
-    productFieldConfig: (dbSettings.productFieldConfig as SystemSettings["productFieldConfig"]) ?? null,
-    defaultCustomerName: dbSettings.defaultCustomerName,
-    defaultWholesaleCustomerName: dbSettings.defaultWholesaleCustomerName,
-    showUnpaidSalesOrders: dbSettings.showUnpaidSalesOrders,
-    enableCreditLimitWarn: dbSettings.enableCreditLimitWarn,
-    defaultPaymentTerms: dbSettings.defaultPaymentTerms,
-    priceRefMode: dbSettings.priceRefMode,
-    autoFillCustomerPrice: dbSettings.autoFillCustomerPrice,
-    allowNegativeStock: dbSettings.allowNegativeStock,
-    enableLineDiscount: dbSettings.enableLineDiscount,
-    warnBelowPurchasePrice: dbSettings.warnBelowPurchasePrice,
-    mergeSameProductOnScan: dbSettings.mergeSameProductOnScan,
-    defaultFullPayment: dbSettings.defaultFullPayment,
-    showProfitOnSalesOrder: dbSettings.showProfitOnSalesOrder,
-    enableMultiSpecBatch: dbSettings.enableMultiSpecBatch,
-    roundingRule: dbSettings.roundingRule,
-    autoCreateProduct: dbSettings.autoCreateProduct,
-    priceIncludesTax: dbSettings.priceIncludesTax,
-    priceDecimals: dbSettings.priceDecimals,
-    qtyDecimals: dbSettings.qtyDecimals,
-  };
+  // v2.1.93：首屏设置统一走 serializeSystemSettingsForClient。手写的字段清单陆续漏过
+  // `salesPriceHintFields`（销售开单价提示列）等新增项：服务端存在、设置页也能改，但首屏拿不到，
+  // 要等用户手动进设置页保存一次才生效。白名单在此处只此一份，加字段从 SYSTEM_SETTINGS_PUBLIC_SELECT 走。
+  const initialSettings = serializeSystemSettingsForClient(dbSettings) as unknown as SystemSettings;
 
   return (
     <ErpWorkspace

@@ -298,11 +298,12 @@ test('v2.1.93-低危 #8 Windows Hello：取出挑战即清零，注册从 authen
 
 // ================================================================ 9. 原生打印缓存哈希
 
-test('v2.1.93-低危 #9 原生打印缓存 .ps1/.cs/.dll 复用前校验 SHA-256，不匹配删除重建', async () => {
+test('v2.1.93-低危 #9 原生打印缓存 .ps1/.cs 复用前校验 SHA-256，DLL 锚点改由 safeStorage 下发', async () => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jh-native-hash-'));
-  const spawnFake = (spawnedArgs?: string[][]) => ({
+  const spawnedArgs: string[][] = [];
+  const spawnFake = () => ({
     spawn(_cmd: string, args: string[]) {
-      spawnedArgs?.push(args);
+      spawnedArgs.push(args);
       const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void };
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
@@ -313,8 +314,17 @@ test('v2.1.93-低危 #9 原生打印缓存 .ps1/.cs/.dll 复用前校验 SHA-256
       return child;
     },
   });
+  const anchorStore = new Map<string, string>();
+  const nativeTrust = {
+    get: (key: string) => anchorStore.get(key) ?? null,
+    set: (key: string, value: string) => { anchorStore.set(key, value); },
+  };
+  const sourceHash = (nativePrint as unknown as { nativeSourceHash: (fs: typeof import('node:fs')) => string }).nativeSourceHash(fs);
+  const dllHashOf = (content: string) => crypto.createHash('sha256').update(content).digest('hex');
   try {
-    const run = () => nativePrint.runNativePrint({ printer: 'P1' }, { fs, childProcess: spawnFake(), workDir, platform: 'win32' });
+    const run = (withTrust = true) => nativePrint.runNativePrint({ printer: 'P1' }, {
+      fs, childProcess: spawnFake(), workDir, platform: 'win32', ...(withTrust ? { nativeTrust } : {}),
+    });
     const first = await run();
     assert.equal(first.ok, true);
     const dir = fs.readdirSync(workDir).find((name) => name.startsWith('gdi-'))!;
@@ -331,30 +341,53 @@ test('v2.1.93-低危 #9 原生打印缓存 .ps1/.cs/.dll 复用前校验 SHA-256
     assert.deepEqual(fs.readFileSync(path.join(dirPath, 'JhGdiPrint.cs')), csBundle, '被改写的 .cs 必须重建');
     assert.deepEqual(fs.readFileSync(path.join(dirPath, 'jh-gdi-print.ps1')), ps1Bundle, '被改写的 .ps1 必须重建');
 
-    // DLL 哈希不匹配 → 删除 DLL 与 stamp（交给 ps1 重新编译）
     const dll = path.join(dirPath, 'JhGdiPrint.dll');
     const stamp = `${dll}.sha256`;
-    fs.writeFileSync(dll, 'tampered-dll');
-    fs.writeFileSync(stamp, crypto.createHash('sha256').update('different-dll').digest('hex'));
-    await run();
-    assert.equal(fs.existsSync(dll), false, 'DLL 哈希不匹配时删除');
-    assert.equal(fs.existsSync(stamp), false, '对应 stamp 一并删除');
 
-    // 哈希匹配的 DLL 缓存正常复用（不误删）
-    fs.writeFileSync(dll, 'valid-cached-dll');
-    fs.writeFileSync(stamp, crypto.createHash('sha256').update('valid-cached-dll').digest('hex'));
+    // 攻击者同时改写 DLL 与同目录 stamp，使两者自洽 → 没有 safeStorage 锚点，DLL 必须删除（stamp 不再是锚点）
+    fs.writeFileSync(dll, 'tampered-dll');
+    fs.writeFileSync(stamp, dllHashOf('tampered-dll'));
     await run();
-    assert.equal(fs.existsSync(dll), true, '哈希匹配的缓存 DLL 保留');
-    assert.equal(fs.readFileSync(dll, 'utf8'), 'valid-cached-dll');
+    assert.equal(fs.existsSync(dll), false, '没有安全存储锚点时 DLL 一律删除重建');
+    assert.equal(fs.existsSync(stamp), false, '旧版 stamp 文件顺手清掉');
+    const lastArgs = spawnedArgs.at(-1)!;
+    assert.equal(lastArgs[lastArgs.indexOf('-ExpectedCacheHash') + 1], '', '无锚点时下发空锚点，ps1 不加载缓存');
+
+    // 安全存储里的锚点与 DLL 一致 → 缓存复用，锚点原样下发给 ps1
+    fs.writeFileSync(dll, 'valid-cached-dll');
+    anchorStore.set(sourceHash, dllHashOf('valid-cached-dll'));
+    await run();
+    assert.equal(fs.readFileSync(dll, 'utf8'), 'valid-cached-dll', '锚点匹配的缓存 DLL 保留');
+    const trustedArgs = spawnedArgs.at(-1)!;
+    assert.equal(trustedArgs[trustedArgs.indexOf('-ExpectedCacheHash') + 1], dllHashOf('valid-cached-dll'), '锚点必须由主进程安全存储下发');
+
+    // 锚点存在但 DLL 已被替换 → 删除，不给 ps1 复用机会
+    fs.writeFileSync(dll, 'replaced-dll');
+    await run();
+    assert.equal(fs.existsSync(dll), false, 'DLL 与安全存储锚点不一致时删除');
+
+    // 没有注入 nativeTrust（safeStorage 不可用）→ 永不复用缓存
+    fs.writeFileSync(dll, 'valid-cached-dll');
+    anchorStore.set(sourceHash, dllHashOf('valid-cached-dll'));
+    await run(false);
+    assert.equal(fs.existsSync(dll), false, '安全存储不可用时不做缓存复用');
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 
   const ps1 = read('desktop/native/jh-gdi-print.ps1');
+  assert.match(ps1, /\$ExpectedCacheHash -match '\^\[0-9a-fA-F\]\{64\}\$'/, 'ps1 必须按主进程下发的锚点判定缓存可信');
   assert.match(ps1, /Get-FileHash -LiteralPath \$Cache -Algorithm SHA256/);
-  assert.match(ps1, /\$Cache \+ '\.sha256'/);
   assert.match(ps1, /Remove-Item -LiteralPath \$Cache -Force/);
   assert.match(ps1, /Add-Type -TypeDefinition \$code -ReferencedAssemblies \$refs -OutputAssembly \$Cache/, '编译命令保持不变');
-  assert.match(ps1, /\[System\.IO\.File\]::WriteAllText\(\$Cache \+ '\.sha256', \$dllHash/);
+  assert.doesNotMatch(ps1, /\$Cache \+ '\.sha256'/, '不再把锚点写在用户可写目录');
+  assert.match(ps1, /\[System\.IO\.File\]::WriteAllText\(\$HashOut, \$dllHash/, '编译结果哈希经 HashOut 交回主进程');
   assert.doesNotMatch(ps1, /[^\x00-\x7f]/, 'ps1 保持纯 ASCII');
+
+  const nativePrintSource = read('desktop/native-print.js');
+  assert.doesNotMatch(nativePrintSource, /dllStamp/, '主进程不再读写同目录 stamp');
+  assert.match(nativePrintSource, /nativeTrust/, '主进程必须经安全存储锚点判定缓存');
+  const mainSource = codeOnly(read('desktop/main.js'));
+  assert.match(mainSource, /nativePrintTrustEncrypted/, '原生打印锚点必须存进 safeStorage 加密字段');
+  assert.match(mainSource, /nativeTrust: nativePrintTrust/, '锚点必须传入 runNativePrint');
 });

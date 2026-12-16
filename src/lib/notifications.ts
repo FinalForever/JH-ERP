@@ -176,8 +176,24 @@ export function serializeNotificationConfig(config: StoredNotificationConfig, sc
   };
 }
 
+/**
+ * v2.1.93：先判方括号是否成对，再剥离，最后按 IP / 域名两条路校验。
+ * 旧代码用 `replace(/^\[|\]$/g, '')` 单独剥括号，`[1.2.3.4`、`1.2.3.4]`、`[a.example.com]` 都能过，
+ * 而真正连接时用的是没去括号的原串。现在非法括号一律拒，合法 IPv4/IPv6 交给 isIP。
+ */
+function normalizeMailHost(raw: string): string | null {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+  const hasOpen = value.startsWith('[');
+  const hasClose = value.endsWith(']');
+  if (hasOpen !== hasClose) return null;
+  const host = hasOpen ? value.slice(1, -1) : value;
+  if (!host || host.includes('[') || host.includes(']')) return null;
+  return host;
+}
+
 function validateMailHost(raw: string): boolean {
-  const host = raw.replace(/^\[|\]$/g, '');
+  const host = normalizeMailHost(raw);
   if (!host || host.length > 253 || /[\s/:?#@]/.test(host)) return false;
   if (isIP(host)) return true;
   return host.split('.').every((label) => label.length > 0 && label.length <= 63 && /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(label));

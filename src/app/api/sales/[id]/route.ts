@@ -11,7 +11,7 @@ import { serializeForRole } from '@/lib/security';
 import { applyRoundingRule, round2 } from '@/lib/money';
 import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
 import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
@@ -677,6 +677,10 @@ export async function PUT(
           const { unitRate, qty, unitPrice, amount } = lineTotals;
           const unitCost = row.variantId ? variantMap.get(row.variantId)?.cost ?? 0 : stockMap.get(row.productId)?.cost ?? 0;
           const costAmount = round2(lineTotals.baseQty * unitCost);
+          const grossProfit = round2(amount - costAmount);
+          // v2.1.93：成本金额与毛利是 Decimal(12,2)，算出来就拦，别等写库 22003
+          assertLineAmountWithinLimit(costAmount, idx + 1, '成本金额');
+          assertLineAmountWithinLimit(grossProfit, idx + 1, '毛利');
           return {
             lineNo: idx + 1,
             productId: row.productId,
@@ -693,7 +697,7 @@ export async function PUT(
             amount,
             unitCost,
             costAmount,
-            grossProfit: round2(amount - costAmount),
+            grossProfit,
             remark: canWriteSensitiveText ? (row.remark || null) : takePreservedRemark(row),
           };
         });
@@ -701,6 +705,7 @@ export async function PUT(
       const discountPercent = Number(d.discountPercent ?? 100);
       const freightAmount = round2(Number(d.freightAmount ?? 0));
       const totalQty = round2(resolvedItems.reduce((s: number, r: { qty: number }) => s + r.qty, 0));
+      assertQtyWithinLimit(totalQty, '销售单总数量');
       const goodsAmount = round2(resolvedItems.reduce((s: number, r: { amount: number }) => s + r.amount, 0));
       // v2.1.93：改单同样要拦单据级溢出（Decimal(12,2)），超限给 400 而不是写库时 500
       assertDocumentAmountWithinLimit(goodsAmount, '商品金额合计');
@@ -734,6 +739,8 @@ export async function PUT(
       }
       const totalCost = round2(resolvedItems.reduce((s: number, r: { costAmount: number }) => s + r.costAmount, 0));
       const totalProfit = round2(receivableAmount - freightAmount - totalCost);
+      assertDocumentAmountWithinLimit(totalCost, '成本金额合计');
+      assertDocumentAmountWithinLimit(totalProfit, '毛利合计');
       // v2.1.81：按「旧流水回滚 + 新流水入账/出账」的净变动校验每个受影响账户最终余额 >= 0
       const postsNewLedger = newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
       const balancesAfterLock = new Map(lockedAccounts.map((account) => [account.id, Number(account.balance)]));

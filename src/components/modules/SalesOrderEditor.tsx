@@ -1,6 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
-import { formatBusinessDate, localDateInputValue } from '@/lib/business-date';
+import { formatBusinessDate } from '@/lib/business-date';
 import { resolveDiscountPercent } from '@/lib/discount-percent';
 
 
@@ -166,7 +166,8 @@ export function SalesOrderEditor({
   const effectiveInitialOrderType = allowedOrderTypes.includes(initialOrderType) ? initialOrderType : (allowedOrderTypes[0] ?? initialOrderType);
   const [orderType, setOrderType] = useState<'SALE' | 'RETURN' | 'QUOTE'>(editingOrder?.orderType || effectiveInitialOrderType);
   const [orderDate, setOrderDate] = useState(() =>
-    editingOrder ? formatBusinessDate(editingOrder.orderDate) : localDateInputValue()
+    // v2.1.93：默认开单日期用业务日（UTC+8），不随设备时区漂移
+    editingOrder ? formatBusinessDate(editingOrder.orderDate) : formatBusinessDate(new Date())
   );
   const initialNewOrderDate = useRef(orderDate);
   const initialNewAccountId = useRef('');

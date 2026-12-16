@@ -6,29 +6,31 @@ param(
   [Parameter(Mandatory = $true)][string]$Source,
   [Parameter(Mandatory = $true)][string]$Job,
   [string]$Cache = '',
-  [string]$Result = ''
+  [string]$Result = '',
+  [string]$ExpectedCacheHash = '',
+  [string]$HashOut = ''
 )
 $ErrorActionPreference = 'Stop'
 try {
   if (-not ('JhGdiPrint' -as [type])) {
     $refs = @('System.Drawing')
     $loadedFromCache = $false
-    # v2.1.93: verify the cached DLL against its compiled SHA-256 stamp before loading; rebuild on mismatch.
+    # v2.1.93: the cached DLL is loaded only when its SHA-256 equals the anchor the desktop main process keeps in
+    # Windows safeStorage and passes in as -ExpectedCacheHash. The old side-by-side .sha256 file lived in the same
+    # user-writable folder as the DLL, so anyone able to swap the DLL could rewrite the stamp too; it proved nothing.
     if ($Cache -and (Test-Path -LiteralPath $Cache)) {
-      $stamp = $Cache + '.sha256'
-      try {
-        $expected = ''
-        if (Test-Path -LiteralPath $stamp) { $expected = ([System.IO.File]::ReadAllText($stamp)).Trim().ToLowerInvariant() }
-        $actual = (Get-FileHash -LiteralPath $Cache -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($expected -match '^[0-9a-f]{64}$' -and $actual -eq $expected) {
-          Add-Type -LiteralPath $Cache
-          $loadedFromCache = $true
-        }
-      } catch { $loadedFromCache = $false }
-      if (-not $loadedFromCache) {
-        Remove-Item -LiteralPath $Cache -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $stamp -Force -ErrorAction SilentlyContinue
+      $cacheTrusted = $false
+      if ($ExpectedCacheHash -match '^[0-9a-fA-F]{64}$') {
+        try {
+          $actual = (Get-FileHash -LiteralPath $Cache -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -eq $ExpectedCacheHash.ToLowerInvariant()) {
+            Add-Type -LiteralPath $Cache
+            $cacheTrusted = $true
+          }
+        } catch { $cacheTrusted = $false }
       }
+      if ($cacheTrusted) { $loadedFromCache = $true }
+      else { Remove-Item -LiteralPath $Cache -Force -ErrorAction SilentlyContinue }
     }
     if (-not $loadedFromCache) {
       $code = [System.IO.File]::ReadAllText($Source, [System.Text.Encoding]::UTF8)
@@ -39,7 +41,7 @@ try {
           if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
           Add-Type -TypeDefinition $code -ReferencedAssemblies $refs -OutputAssembly $Cache -OutputType Library
           $dllHash = (Get-FileHash -LiteralPath $Cache -Algorithm SHA256).Hash.ToLowerInvariant()
-          [System.IO.File]::WriteAllText($Cache + '.sha256', $dllHash, (New-Object System.Text.UTF8Encoding($false)))
+          if ($HashOut) { [System.IO.File]::WriteAllText($HashOut, $dllHash, (New-Object System.Text.UTF8Encoding($false))) }
           Add-Type -LiteralPath $Cache
           $compiled = $true
         } catch { $compiled = $false }

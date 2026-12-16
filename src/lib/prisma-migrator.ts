@@ -56,13 +56,29 @@ function migratorConnectionString(): string {
   return url.toString();
 }
 
+/**
+ * v2.1.93：独占连接的建账/降权操作同样要接住连接错误。
+ * `pg.Client` 是 EventEmitter：空闲期被服务端/网络断开时发出 `error` 事件，没有监听器就会升级成
+ * `ERR_UNHANDLED_ERROR` 并直接结束进程（不是抛给调用栈、catch 也不住）。
+ */
 async function withMigratorClient<T>(operation: (client: Client) => Promise<T>): Promise<T> {
-  const client = new Client({ connectionString: migratorConnectionString(), connectionTimeoutMillis: 10_000 });
+  const client = new Client({ connectionString: migratorConnectionString(), connectionTimeoutMillis: 10_000, keepAlive: true });
+  let connectionError: Error | null = null;
+  client.on('error', (error) => {
+    connectionError = error instanceof Error ? error : new Error(String(error));
+    console.warn('[ERP][MIGRATOR] 迁移连接异常：', connectionError.message);
+  });
+  const assertConnected = () => {
+    if (connectionError) throw new Error(`迁移连接已断开：${connectionError.message}`);
+  };
   await client.connect();
   try {
-    return await operation(client);
+    assertConnected();
+    const value = await operation(client);
+    assertConnected();
+    return value;
   } finally {
-    await client.end();
+    await client.end().catch(() => undefined);
   }
 }
 

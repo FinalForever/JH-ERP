@@ -60,16 +60,17 @@ test('v2.1.93 #2 进货改单：无 sensitive.purchasePrice 时按行沿用原�
     '后端自己判进货价权限，不靠前端'
   );
   assert.match(route, /const purchaseLineKey = \(row: \{ productId: string; variantId\?: string \| null; unit\?: string \| null; unitRate\?: unknown \}\) =>/, '行身份（商品+规格+单位+换算率）');
-  assert.match(route, /const existingUnitPriceByLine = new Map<string, number>\(\);/, '先收集原单每行单价');
+  // v2.1.93（第三批）：同 key 多行原单价不同时必须按行一一对应，Map<string, number[]> 整列保存
+  assert.match(route, /const existingUnitPricesByLine = new Map<string, number\[\]>\(\);/, '先收集原单每行单价（整列）');
   assert.match(
     route,
-    /if \(!canWritePurchaseUnitPrice && !existingUnitPriceByLine\.has\(purchaseLineKey\(row\)\)\) \{\s*\n\s*throw new Error\(`第 \$\{idx \+ 1\} 行没有可沿用的进货单价/,
+    /if \(!canWritePurchaseUnitPrice && !existingUnitPricesByLine\.has\(purchaseLineKey\(row\)\)\) \{\s*\n\s*throw new Error\(`第 \$\{idx \+ 1\} 行没有可沿用的进货单价/,
     '无权时新增行/改单位没有原价可沿用 → 400 拒绝，不能写成 0'
   );
   assert.match(
     route,
-    /const unitPrice = canWritePurchaseUnitPrice \? round2\(row\.unitPrice\) : round2\(existingUnitPriceByLine\.get\(purchaseLineKey\(row\)\)!\);/,
-    '落库单价：有权用请求值，无权用原单值'
+    /const unitPrice = canWritePurchaseUnitPrice \? round2\(row\.unitPrice\) : round2\(takeExistingUnitPrice\(row, idx\)\);/,
+    '落库单价：有权用请求值，无权按行取回原单值'
   );
   // 写库字段用的是算好的 unitPrice（不是原始的 row.unitPrice）
   assert.match(route, /qty: round2\(row\.qty\),\s*\n\s*unitPrice,\s*\n\s*amount,/, 'itemsData 使用沿用后的 unitPrice');

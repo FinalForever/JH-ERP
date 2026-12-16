@@ -194,7 +194,22 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
   const [busy, setBusy] = useState<'print' | 'pdf' | 'copy' | 'save' | null>(null);
   const printSheetRef = useRef<HTMLDivElement>(null);
 
+  // v2.1.93：汇总与明细加载都加中止/序号守卫。切换客户、翻页、改筛选会并发发出几次请求，
+  // 先发的旧请求后到时会把新选择的明细/新一页的汇总覆盖掉（表格与下拉框显示的不是同一个人）。
+  const summaryRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
+  const summarySequenceRef = useRef(0);
+  const detailRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
+  const detailSequenceRef = useRef(0);
+  useEffect(() => () => {
+    summaryRequestRef.current?.controller.abort();
+    detailRequestRef.current?.controller.abort();
+  }, []);
+
   const loadSummary = useCallback(async () => {
+    summaryRequestRef.current?.controller.abort();
+    const controller = new AbortController();
+    const sequence = ++summarySequenceRef.current;
+    summaryRequestRef.current = { controller, sequence };
     setLoading(true);
     try {
       const sp = new URLSearchParams({
@@ -209,7 +224,8 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       });
       if (appliedFilters.q.trim()) sp.set('q', appliedFilters.q.trim());
       if (appliedFilters.category && appliedFilters.category !== '全部') sp.set('category', appliedFilters.category);
-      const res = await fetchJson<{ items?: SummaryRow[]; total?: number; totalPages?: number; summary?: { openingDebt: number; periodDebt: number; cumulativeDebt: number }; categories?: string[] }>(`/api/finance/reconciliation?${sp}`, undefined, '加载对账单失败');
+      const res = await fetchJson<{ items?: SummaryRow[]; total?: number; totalPages?: number; summary?: { openingDebt: number; periodDebt: number; cumulativeDebt: number }; categories?: string[] }>(`/api/finance/reconciliation?${sp}`, { signal: controller.signal }, '加载对账单失败');
+      if (sequence !== summarySequenceRef.current) return;
       if (!res.ok) {
         appAlert(res.error);
         return;
@@ -221,7 +237,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       setSummary(d.summary || { openingDebt: 0, periodDebt: 0, cumulativeDebt: 0 });
       if (Array.isArray(d.categories) && d.categories.length > 0) setCategories(d.categories);
     } finally {
-      setLoading(false);
+      if (sequence === summarySequenceRef.current) setLoading(false);
     }
   }, [kind, appliedFilters, page, pageSize]);
 
@@ -254,17 +270,22 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
   const loadDetail = useCallback(
     async (pid: string, from: string, to: string) => {
       if (!pid) return;
+      detailRequestRef.current?.controller.abort();
+      const controller = new AbortController();
+      const sequence = ++detailSequenceRef.current;
+      detailRequestRef.current = { controller, sequence };
       setDetailLoading(true);
       try {
         const sp = new URLSearchParams({ kind, partyId: pid, dateFrom: from, dateTo: to });
-        const res = await fetchJson<PartyDetail>(`/api/finance/reconciliation?${sp}`, undefined, '加载对账明细失败');
+        const res = await fetchJson<PartyDetail>(`/api/finance/reconciliation?${sp}`, { signal: controller.signal }, '加载对账明细失败');
+        if (sequence !== detailSequenceRef.current) return;
         if (!res.ok) {
           appAlert(res.error);
           return;
         }
         if (res.data.party) setDetail(res.data);
       } finally {
-        setDetailLoading(false);
+        if (sequence === detailSequenceRef.current) setDetailLoading(false);
       }
     },
     [kind]
@@ -1017,7 +1038,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                     {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.receivedAmount, 0))}
                   </td>
                   {canSeeUnpaidAmount && <td className="py-2 px-3 text-right font-mono text-rose-600">
-                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + Number(u.unpaidAmount ?? 0), 0))}
+                    {/* v2.1.93：任一行未付金额被脱敏（undefined/null）时合计不能算成 ¥0.00，整格显示 *** */}
+                    {detail.unpaidOrders.some((u) => u.unpaidAmount === undefined || u.unpaidAmount === null)
+                      ? '***'
+                      : fmtMoney(detail.unpaidOrders.reduce((s, u) => s + Number(u.unpaidAmount ?? 0), 0))}
                   </td>}
                   <td />
                 </tr>

@@ -26,7 +26,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { assertConfiguredOrderUnit } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -341,6 +341,8 @@ export async function POST(req: NextRequest) {
       const itemsData = d.items.map((row, idx) => {
         const amount = round2(row.qty * row.unitPrice);
         assertLineAmountWithinLimit(amount, idx + 1);
+        // v2.1.93：入库的基础数量 = qty × unitRate（Decimal(12,2)），单行合规也可能换算后溢出
+        assertQtyWithinLimit(round2(row.qty * row.unitRate), `第 ${idx + 1} 行换算后入库数量`);
         return {
           lineNo: idx + 1,
           productId: row.productId,

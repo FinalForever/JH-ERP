@@ -118,17 +118,41 @@ const BACKUP_ADVISORY_LOCK_PREFIX = 'jh-erp:tenant-backup:';
 const BACKUP_LOCK_WAIT_MS = 15 * 60_000;
 const BACKUP_LOCK_POLL_MS = 1_000;
 
+/** 持有中的备份锁：调用即释放；`assertLockAlive` 在关键步骤前后复查连接是否还在。 */
+type TenantBackupDbLock = {
+  (): Promise<void>;
+  assertLockAlive: () => void;
+};
+
 /** 在独占连接上取该账套的会话级咨询锁；拿不到返回 null（等待超过 waitMs）。 */
-async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promise<(() => Promise<void>) | null> {
+async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promise<TenantBackupDbLock | null> {
   const connectionString = buildPgConnectionString(schema);
   if (!connectionString) throw new Error('无法连接数据库：DATABASE_URL 缺失');
-  const client = new Client({ connectionString, connectionTimeoutMillis: 20_000, statement_timeout: 30_000 });
-  await client.connect();
+  // v2.1.93：备份期间这条连接只“握着咨询锁”闲置，真正干活的是 Prisma 的连接池；
+  // 空闲被防火墙/服务端断开时 `pg.Client` 会发 `error` 事件，没有监听器就变成
+  // ERR_UNHANDLED_ERROR 把整个进程带走（正在跑的备份/恢复也一起死）。
+  // 现在开 keepAlive、挂 error 监听，并把「锁可能已丢」位标出来供关键步骤前复查。
+  const client = new Client({ connectionString, connectionTimeoutMillis: 20_000, statement_timeout: 30_000, keepAlive: true });
+  let lockLostError: Error | null = null;
+  client.on('error', (error) => {
+    lockLostError = error instanceof Error ? error : new Error(String(error));
+    console.warn('[ERP][TENANT-BACKUP] 备份锁连接异常（锁可能已释放）：', lockLostError.message);
+  });
+  const assertLockAlive = () => {
+    if (lockLostError) throw new Error(`备份锁连接已断开，无法确认锁仍持有，请重新执行：${lockLostError.message}`);
+  };
+  try {
+    await client.connect();
+  } catch (err) {
+    await client.end().catch(() => undefined);
+    throw err;
+  }
   const key = `${BACKUP_ADVISORY_LOCK_PREFIX}${schema}`;
   const deadline = Date.now() + Math.max(0, waitMs);
   let acquired = false;
   try {
     for (;;) {
+      assertLockAlive();
       const result = await client.query<{ locked: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [key]);
       if (result.rows[0]?.locked === true) { acquired = true; break; }
       if (Date.now() >= deadline) break;
@@ -142,13 +166,14 @@ async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promis
     await client.end().catch(() => undefined);
     return null;
   }
-  return async () => {
+  const release = async () => {
     try {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+      if (!lockLostError) await client.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
     } finally {
       await client.end().catch(() => undefined);
     }
   };
+  return Object.assign(release, { assertLockAlive });
 }
 
 type TenantBackupLockOutcome<T> = { acquired: true; value: T } | { acquired: false };
@@ -168,7 +193,12 @@ async function runWithTenantBackupLocks<T>(
       throw new Error('该账套正在执行另一个备份或恢复操作，请稍后再试');
     }
     try {
-      return { acquired: true, value: await fn() };
+      // 锁握在一条闲置的独占连接上，连接可能在中途断掉。前后各查一次：
+      // 断了就让本次操作以错误结束，不把「其实没有锁保护」的结果当成成功写回去。
+      release.assertLockAlive();
+      const value = await fn();
+      release.assertLockAlive();
+      return { acquired: true, value };
     } finally {
       await release().catch((err) => console.warn('[ERP][TENANT-BACKUP] 释放备份锁失败：', err instanceof Error ? err.message : err));
     }

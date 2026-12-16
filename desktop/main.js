@@ -24,6 +24,8 @@ const store = new Store({
     windowBounds: { width: 1366, height: 840 },
     printOptions: { ...DEFAULT_PRINT_OPTIONS },
     idleLockConfigEncrypted: '',
+    // v2.1.93：原生打印 DLL 编译缓存的 SHA-256 锚点（safeStorage 加密），键是随包源码哈希。
+    nativePrintTrustEncrypted: '',
     // v2.1.93：锁定态 / PIN 失败计数已迁入 idleLockConfigEncrypted（safeStorage 加密），
     // 这里只保留「开关」作为一致性对照用的明文影子字段。
     idleLockEnabled: false,
@@ -94,6 +96,10 @@ function readIdleLockConfig() {
     idleLockStorageCorrupt = true;
     // 解不开就不知道真实状态：只能按「原本开着锁 → 现在锁定」处理，绝不静默放行。
     idleLockConfig = normalizeIdleLockConfig({ enabled: enabledFlag, locked: enabledFlag });
+    // v2.1.93：这里必须同步刷新模块级开关。旧代码漏了这一句，`idleLockEnabled` 停在上一次的旧值
+    // （启动时是 false），密文损坏/被篡改后 `app.whenReady` 算出 isIdleLocked=false、闲置定时器也直接 return，
+    // 整条开机闲置锁被绕过。
+    idleLockEnabled = idleLockConfig.enabled;
   }
   return idleLockConfig;
 }
@@ -107,6 +113,40 @@ function persistIdleLockConfig(next) {
   idleLockStorageCorrupt = false;
   return config;
 }
+/**
+ * v2.1.93：原生打印 DLL 编译缓存的可信锚点。
+ * 旧版把期望哈希写在 userData 下的 JhGdiPrint.dll.sha256，与 DLL 同目录同权限，
+ * 能换 DLL 的人也能把 stamp 改成匹配值，哈希校验等于没有，任意 DLL 会被 Add-Type 加载进客户端进程。
+ * 现在锚点存在 safeStorage（DPAPI，绑当前 Windows 账户），只由主进程读写，并通过 ps1 参数下发。
+ */
+function readNativePrintTrust() {
+  const blob = store.get('nativePrintTrustEncrypted');
+  if (!blob) return {};
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return {};
+    const parsed = JSON.parse(safeStorage.decryptString(Buffer.from(String(blob), 'base64')));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed;
+  } catch { return {}; }
+}
+const nativePrintTrust = {
+  get(sourceHash) {
+    if (typeof sourceHash !== 'string') return null;
+    const value = readNativePrintTrust()[sourceHash];
+    return typeof value === 'string' ? value : null;
+  },
+  set(sourceHash, dllHash) {
+    if (typeof sourceHash !== 'string' || !/^[0-9a-f]{16}$/.test(sourceHash)) return;
+    if (typeof dllHash !== 'string' || !/^[0-9a-f]{64}$/.test(dllHash)) return;
+    if (!safeStorage.isEncryptionAvailable()) return;
+    const map = readNativePrintTrust();
+    map[sourceHash] = dllHash;
+    // 只保留最近 8 个源码版本的锚点，避免配置文件无限变大
+    const keys = Object.keys(map);
+    while (keys.length > 8) { const oldest = keys.shift(); if (oldest) delete map[oldest]; }
+    store.set('nativePrintTrustEncrypted', safeStorage.encryptString(JSON.stringify(map)).toString('base64'));
+  },
+};
 function trustedServerDetails(event) {
   assertTrusted(event);
   const url = new URL(event.senderFrame.url);
@@ -915,7 +955,7 @@ ipcMain.handle('print-native', async (event, payload) => {
     docName: typeof docName === 'string' ? docName.slice(0, 120) : '',
   });
   try {
-    const result = await runNativePrint(job, { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print') });
+    const result = await runNativePrint(job, { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print'), nativeTrust: nativePrintTrust });
     if (result && result.ok && deviceName) store.set('lastPrinter', deviceName);
     return result;
   } catch (err) {

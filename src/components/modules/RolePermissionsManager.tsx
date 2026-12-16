@@ -46,6 +46,11 @@ export function RolePermissionsManager({
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [notice, setNotice] = useState('');
+  // v2.1.93：用户/角色列表加载失败时把错误亮出来并给重试入口。旧代码直接 `await uRes.json()`：
+  // 503/403 的 HTML 或空响应会当场抛错（未捕获）、或返回非数组被静默吞掉，页面就停在 0 个用户/角色，
+  // 看起来像「系统里没有任何账号」，管理员以为数据丢了。
+  const [loadError, setLoadError] = useState('');
+  const [loading, setLoading] = useState(false);
 
   // 新增/编辑用户弹窗
   const [userModal, setUserModal] = useState<{
@@ -75,14 +80,30 @@ export function RolePermissionsManager({
   const [saving, setSaving] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [uRes, rRes] = await Promise.all([
-      fetch('/api/users'),
-      fetch('/api/roles'),
-    ]);
-    const uData = await uRes.json().catch(() => ({}));
-    const rData = await rRes.json().catch(() => ({}));
-    if (Array.isArray(uData.items)) setUsers(uData.items);
-    if (Array.isArray(rData.items)) setRoles(rData.items);
+    setLoading(true);
+    try {
+      const [uRes, rRes] = await Promise.all([
+        fetch('/api/users'),
+        fetch('/api/roles'),
+      ]);
+      if (!uRes.ok || !rRes.ok) {
+        const failed = !uRes.ok ? uRes : rRes;
+        const body = await failed.json().catch(() => ({}));
+        throw new Error(typeof body?.error === 'string' ? body.error : `加载失败（HTTP ${failed.status}）`);
+      }
+      const uData = await uRes.json().catch(() => ({}));
+      const rData = await rRes.json().catch(() => ({}));
+      if (!Array.isArray(uData.items) || !Array.isArray(rData.items)) {
+        throw new Error('返回数据格式异常，请稍后重试');
+      }
+      setUsers(uData.items);
+      setRoles(rData.items);
+      setLoadError('');
+    } catch (error) {
+      setLoadError(error instanceof Error && error.message ? error.message : '加载用户与角色失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -570,6 +591,19 @@ export function RolePermissionsManager({
       </div>
 
       {/* Tab 1：用户管理（对标图 34） */}
+      {loadError && (
+        <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-sm flex flex-wrap items-center gap-3">
+          <span>加载用户与角色失败：{loadError}</span>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => loadAll()}
+            className="px-3 py-1 rounded-sm border border-red-300 bg-white text-red-700 disabled:opacity-50"
+          >
+            {loading ? '重试中…' : '重试'}
+          </button>
+        </div>
+      )}
       {tab === 'users' && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">

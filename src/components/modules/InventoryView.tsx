@@ -27,6 +27,9 @@ export function InventoryView({
   onUnsavedChangesChange?: (hasUnsavedChanges: boolean) => void;
 }) {
   const canStocktake = hasUserPermission(currentUser, 'inventory.stocktake');
+  // v2.1.93：盘点表单的商品下拉读的是 /api/products，需要 products.view。只有 inventory.stocktake 的账号
+  // 过去每次进盘点页都发一次注定 403 的请求，弹一个错又只剩下空下拉；现在先判权限，直接给明确提示。
+  const canViewProducts = hasUserPermission(currentUser, 'products.view');
   const [tab, setTab] = useState<'logs' | 'alerts' | 'stocktake' | 'stocktake-detail'>('logs');
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [total, setTotal] = useState(0);
@@ -60,11 +63,24 @@ export function InventoryView({
     items: Array<{ productId: string; productName: string; bookQty: number; actualQty: number; diffQty: number; remark: string | null }>;
   } | null>(null);
 
+  // v2.1.93：列表与商品搜索都加中止/序号守卫。切标签、翻页、连续搜索时先发的请求后到会把
+  // 新结果覆盖掉（流水表显示上一页、盘点下拉被上一次搜索的结果替换）。
+  const listRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
+  const listSequenceRef = useRef(0);
+  useEffect(() => () => { listRequestRef.current?.controller.abort(); }, []);
+
   const loadData = useCallback(async () => {
+    listRequestRef.current?.controller.abort();
+    const controller = new AbortController();
+    const sequence = ++listSequenceRef.current;
+    listRequestRef.current = { controller, sequence };
+    const isCurrent = () => sequence === listSequenceRef.current;
     if (tab === 'stocktake' && canStocktake) {
+      if (!canViewProducts) return;
       const params = new URLSearchParams({ page: '1', pageSize: '100' });
       if (productSearch.trim()) params.set('q', productSearch.trim());
-      const res = await fetchJson<{ items?: ProductItem[] }>(`/api/products?${params.toString()}`, undefined, '加载商品列表失败');
+      const res = await fetchJson<{ items?: ProductItem[] }>(`/api/products?${params.toString()}`, { signal: controller.signal }, '加载商品列表失败');
+      if (!isCurrent()) return;
       if (!res.ok) {
         appAlert(res.error);
         return;
@@ -87,7 +103,8 @@ export function InventoryView({
       return;
     }
     if (tab === 'stocktake-detail') return;
-    const res = await fetchJson<{ items?: Array<Record<string, unknown>>; total?: number; totalPages?: number }>(`/api/inventory?tab=${tab}&page=${page}&pageSize=${pageSize}`, undefined, '加载库存流水失败');
+    const res = await fetchJson<{ items?: Array<Record<string, unknown>>; total?: number; totalPages?: number }>(`/api/inventory?tab=${tab}&page=${page}&pageSize=${pageSize}`, { signal: controller.signal }, '加载库存流水失败');
+    if (!isCurrent()) return;
     if (!res.ok) {
       appAlert(res.error);
       return;
@@ -96,7 +113,7 @@ export function InventoryView({
     setItems(d.items || []);
     setTotal(d.total || 0);
     setTotalPages(d.totalPages || 1);
-  }, [tab, page, pageSize, productSearch, canStocktake]);
+  }, [tab, page, pageSize, productSearch, canStocktake, canViewProducts]);
 
   useEffect(() => {
     loadData();
@@ -220,6 +237,10 @@ export function InventoryView({
               </tbody>
             </table>
           </div>
+        </div>
+      ) : tab === 'stocktake' && canStocktake && !canViewProducts ? (
+        <div className="p-3 sm:p-6 text-slate-600 text-xs">
+          盘点需要先能查看商品：当前账号没有「查看商品」权限，无法选择盘点商品。请联系管理员在角色权限里勾选「查看商品」。
         </div>
       ) : tab === 'stocktake' && canStocktake ? (
         <div className="p-3 sm:p-6 max-w-lg w-full">

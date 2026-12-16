@@ -134,39 +134,65 @@ function runNativePrint(job, deps) {
       fs.writeFileSync(target, bundled);
     }
   }
-  // 编译缓存的 DLL 由 PowerShell 在编译成功后写入同名 .sha256；复用前比对实际哈希，不匹配就删掉让 ps1 重新编译。
+  // v2.1.93：编译缓存 DLL 的可信锚点不再放在 userData 里——同目录的 .sha256 文件和 DLL 一起写，
+  // 能改 DLL 的人也能把 stamp 改成匹配值，校验形同虚设。锚点改由主进程存进 safeStorage（DPAPI，绑当前
+  // Windows 账户），并通过 -ExpectedCacheHash 传给 ps1：候缓存必须同时「磁盘哈希 == 安全存储锚点」
+  // 才复用；没有有效锚点一律删除重建。旧版留下的 stamp 文件顺手清掉。
   const dllPath = path.join(dir, 'JhGdiPrint.dll');
-  const dllStamp = `${dllPath}.sha256`;
-  if (fs.existsSync(dllPath)) {
-    let dllOk = false;
+  const legacyStamp = `${dllPath}.sha256`;
+  if (fs.existsSync(legacyStamp)) { try { fs.unlinkSync(legacyStamp); } catch { /* ignore */ } }
+  const anchorFor = (sourceHash) => {
     try {
-      const expected = fs.existsSync(dllStamp) ? String(fs.readFileSync(dllStamp, 'utf8')).trim().toLowerCase() : '';
-      const actual = crypto.createHash('sha256').update(fs.readFileSync(dllPath)).digest('hex');
-      dllOk = /^[0-9a-f]{64}$/.test(expected) && actual === expected;
-    } catch { dllOk = false; }
-    if (!dllOk) {
-      try { fs.unlinkSync(dllPath); } catch { /* ignore */ }
-      try { fs.unlinkSync(dllStamp); } catch { /* ignore */ }
+      if (!deps.nativeTrust) return '';
+      const value = String(deps.nativeTrust.get(sourceHash) || '').trim().toLowerCase();
+      return /^[0-9a-f]{64}$/.test(value) ? value : '';
+    } catch { return ''; }
+  };
+  const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  let expectedCacheHash = '';
+  if (fs.existsSync(dllPath)) {
+    let trustedHash = '';
+    const anchor = anchorFor(hash);
+    if (anchor) {
+      try { if (sha256File(dllPath) === anchor) trustedHash = anchor; } catch { trustedHash = ''; }
     }
+    if (trustedHash) expectedCacheHash = trustedHash;
+    else { try { fs.unlinkSync(dllPath); } catch { /* ignore */ } }
   }
   const id = crypto.randomUUID();
   const jobPath = path.join(dir, `job-${id}.json`);
   const resultPath = path.join(dir, `job-${id}.result.json`);
+  const builtHashPath = path.join(dir, `job-${id}.dllhash`);
   fs.writeFileSync(jobPath, JSON.stringify({ ...job, resultPath }), 'utf8');
-  const cleanup = () => { for (const p of [jobPath, resultPath]) { try { fs.unlinkSync(p); } catch { /* ignore */ } } };
+  const cleanup = () => { for (const p of [jobPath, resultPath, builtHashPath]) { try { fs.unlinkSync(p); } catch { /* ignore */ } } };
+  // ps1 编译成功后把新 DLL 的哈希写到这里，主进程读回并只在与磁盘实际哈希一致时写入安全存储
+  const rememberCompiledHash = () => {
+    try {
+      if (!fs.existsSync(builtHashPath)) return;
+      const reported = String(fs.readFileSync(builtHashPath, 'utf8')).trim().toLowerCase();
+      let trustworthy = false;
+      if (/^[0-9a-f]{64}$/.test(reported) && fs.existsSync(dllPath)) {
+        trustworthy = sha256File(dllPath) === reported;
+      }
+      if (trustworthy && deps.nativeTrust) deps.nativeTrust.set(hash, reported);
+      else { try { fs.unlinkSync(dllPath); } catch { /* ignore */ } }
+    } catch { /* ignore */ }
+  };
   const args = [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', path.join(dir, 'jh-gdi-print.ps1'),
     '-Source', path.join(dir, 'JhGdiPrint.cs'),
     '-Job', jobPath,
-    '-Cache', path.join(dir, 'JhGdiPrint.dll'),
+    '-Cache', dllPath,
     '-Result', resultPath,
+    '-ExpectedCacheHash', expectedCacheHash,
+    '-HashOut', builtHashPath,
   ];
   return new Promise((resolve) => {
     let stderr = '';
     let stdout = '';
     let settled = false;
-    const done = (value) => { if (settled) return; settled = true; cleanup(); resolve(value); };
+    const done = (value) => { if (settled) return; settled = true; rememberCompiledHash(); cleanup(); resolve(value); };
     let child;
     try {
       child = childProcess.spawn('powershell.exe', args, { windowsHide: true });

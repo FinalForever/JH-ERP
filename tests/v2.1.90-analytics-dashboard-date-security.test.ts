@@ -428,7 +428,8 @@ test('v2.1.90 前端默认日期用本地时区，不再用 UTC toISOString().sl
       assert.match(source, /currentBusinessMonth\(\)\.from/, `${file} 对账单起始日用业务月`);
       assert.match(source, /formatBusinessDate\(new Date\(\)\)/, `${file} 对账单截止日用业务日期`);
     } else {
-      assert.match(source, /localDateInputValue/, `${file} 未使用共享本地日期函数`);
+      // v2.1.93（第三批）：新建单据默认日期改用业务日（UTC+8），localDateInputValue 仍保留给非单据日期用
+      assert.match(source, /formatBusinessDate\(new Date\(\)\)/, `${file} 默认日期用业务日`);
     }
   }
   const { localDateInputValue } = await import('../src/lib/business-date');

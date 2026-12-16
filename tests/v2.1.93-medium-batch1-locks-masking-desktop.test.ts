@@ -55,7 +55,8 @@ test('v2.1.93 #1 客户 PATCH：持锁后拦截已软删除客户，带 name 的
 test('v2.1.93 #2 商品 PATCH：行锁同读 is_active，已删除商品只允许「恢复」', () => {
   const route = codeOnly(read('src/app/api/products/[id]/route.ts'));
   assert.match(route, /SELECT stock_qty::float8 AS "stockQty", is_active AS "isActive" FROM products WHERE id = \$\{id\} FOR UPDATE/);
-  assert.match(route, /if \(lockedProduct && lockedProduct\.isActive !== true && body\.isActive !== true\) \{\s*throw new Error\('PRODUCT_INACTIVE'\);/);
+  // v2.1.93（第三批）：放行条件改成「已过 products.delete 校验的恢复意图」，裸 body.isActive 不再算数
+  assert.match(route, /if \(lockedProduct && lockedProduct\.isActive !== true && !isRestoreIntent\) \{\s*throw new Error\('PRODUCT_INACTIVE'\);/);
   assert.match(route, /PRODUCT_INACTIVE'\) \{\s*return NextResponse\.json\(\{ error: '该商品已被删除，请先在商品档案中恢复后再修改' \}, \{ status: 400 \}\)/);
 });
 

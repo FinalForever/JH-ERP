@@ -59,7 +59,7 @@ test('v2.1.91 开单/列表/客户页 8 处业务日期统一走 formatBusinessD
     assert.equal((code.match(/formatBusinessDate\(/g) || []).length >= expected, true, `${file} 至少 ${expected} 处格式化`);
     assert.doesNotMatch(code, /\.orderDate\.slice\(0, 10\)/, `${file} 不再 UTC 切片`);
   }
-  assert.match(codeOnly(read('src/components/modules/SalesOrderEditor.tsx')), /editingOrder \? formatBusinessDate\(editingOrder\.orderDate\) : localDateInputValue\(\)/, '编辑回填日期');
+  assert.match(codeOnly(read('src/components/modules/SalesOrderEditor.tsx')), /editingOrder \? formatBusinessDate\(editingOrder\.orderDate\) : formatBusinessDate\(new Date\(\)\)/, '编辑回填日期 / 新建用业务日');
   assert.match(codeOnly(read('src/components/modules/CustomersView.tsx')), /\{order\.orderDate \? formatBusinessDate\(order\.orderDate\) : '—'\}/, '未结单日期');
 });
 

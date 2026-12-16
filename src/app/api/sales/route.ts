@@ -30,7 +30,7 @@ import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/pe
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
 import { salesCreateCustomerBlockReason } from '@/lib/party-document-guards';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
 import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
 import { lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
@@ -677,6 +677,9 @@ export async function POST(req: NextRequest) {
         const amount = lineTotals.amount;
         const costAmount = round2(lineTotals.baseQty * unitCost);
         const grossProfit = round2(amount - costAmount);
+        // v2.1.93：行金额之外，成本金额与毛利同样是 Decimal(12,2) 列，也要在算出来的地方拦一道
+        assertLineAmountWithinLimit(costAmount, idx + 1, '成本金额');
+        assertLineAmountWithinLimit(grossProfit, idx + 1, '毛利');
 
         resolvedItems.push({
           lineNo: idx + 1,
@@ -700,6 +703,8 @@ export async function POST(req: NextRequest) {
       }
 
       const totalQty = round2(resolvedItems.reduce((s, r) => s + r.qty, 0));
+      // v2.1.93：合计数量是 Decimal(12,2)，单行合规也可能合计溢出
+      assertQtyWithinLimit(totalQty, '销售单总数量');
       const goodsAmount = round2(resolvedItems.reduce((s, r) => s + r.amount, 0));
       const discountedAmount = round2(goodsAmount * (d.discountPercent / 100));
       // v2.1.93：每行金额各自合规也可能合计溢出（Decimal(12,2)），单据级再拦一道，
@@ -719,6 +724,8 @@ export async function POST(req: NextRequest) {
       const { receivedAmount, unpaidAmount, paymentStatus } = settlement;
       const totalCost = round2(resolvedItems.reduce((s, r) => s + r.costAmount, 0));
       const totalProfit = round2(receivableAmount - d.freightAmount - totalCost);
+      assertDocumentAmountWithinLimit(totalCost, '成本金额合计');
+      assertDocumentAmountWithinLimit(totalProfit, '毛利合计');
 
       const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : new Date();
       const prefix = d.orderType === 'RETURN' ? 'XST' : d.orderType === 'QUOTE' ? 'BJD' : 'XSD';

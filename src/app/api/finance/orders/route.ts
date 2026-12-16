@@ -8,6 +8,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { parsePagination, round2 } from '@/lib/money';
+import { assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
@@ -190,6 +191,9 @@ export async function POST(req: NextRequest) {
   const discountAmount = round2(d.discountAmount || 0);
   const prepayDeduct = round2(d.prepayDeduct || 0);
   const totalSettled = round2(totalPayAmount + discountAmount + prepayDeduct);
+  // v2.1.93：收/付款单金额是 Decimal(12,2)，账户拆分累加后可能溢出——写库前拦成 400，别让 PostgreSQL 抛 22003
+  assertDocumentAmountWithinLimit(totalPayAmount, '实收/实付金额');
+  assertDocumentAmountWithinLimit(totalSettled, '结算金额合计');
   if (prepayDeduct > 0) return NextResponse.json({ error: '预存抵扣暂无可校验的余额来源，不能抵扣' }, { status: 400 });
   if (round2(totalPayAmount + discountAmount) !== totalSettled) return NextResponse.json({ error: '结算金额拆分不一致' }, { status: 400 });
   if (round2(d.accountSplits.reduce((sum, split) => sum + round2(Number(split.amount)), 0)) !== totalPayAmount) return NextResponse.json({ error: '账户拆分合计与实收/实付金额不一致' }, { status: 400 });

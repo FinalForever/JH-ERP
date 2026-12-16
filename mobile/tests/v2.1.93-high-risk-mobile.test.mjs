@@ -136,12 +136,22 @@ test('v2.1.93 #13 Swift：8 个敏感原生方法都校验来源页面（require
   assert.match(swift, /private func requireBundledPage\(_ call: CAPPluginCall, then action: @escaping \(\) -> Void\) \{[\s\S]{0,900}?"ok": false, "error": "仅 App 内置界面可调用此功能"/, '拒绝时给出明确错误');
 });
 
-test('v2.1.93 #13 Swift printHtml：长度上限与危险标签/外链净化', () => {
+test('v2.1.93 #13 Swift printHtml：长度上限、危险标签/外链净化与离屏 WKWebView 打印', () => {
   const swift = codeOnly(read(swiftPath));
   assert.match(swift, /static let maxPrintHtmlChars = 1_000_000/, 'HTML 长度上限');
   const body = swiftMethod(swift, 'printHtmlInternal');
   assert.match(body, /guard let html = Self\.sanitizePrintHtml\(raw\) else \{[\s\S]{0,300}?打印内容过大或格式无效/, '先净化，超限拒绝');
-  assert.match(body, /UIMarkupTextPrintFormatter\(markupText: html\)/, '交给打印的必须是净化后的 HTML');
+  // v2.1.93（第三批）：不再用 UIMarkupTextPrintFormatter 吃字符串，改离屏 WKWebView + viewPrintFormatter
+  assert.doesNotMatch(body, /UIMarkupTextPrintFormatter/, '不再用会自行加载外链的 UIMarkupTextPrintFormatter');
+  assert.match(body, /WKWebView\(frame:[\s\S]{0,200}?configuration: config\)/, '离屏 WKWebView 排版');
+  assert.match(body, /config\.defaultWebpagePreferences\.allowsContentJavaScript = false/, '关掉 JavaScript');
+  assert.match(body, /webView\.navigationDelegate = navGuard/, '挂导航代理');
+  assert.match(body, /controller\.printFormatter = webView\.viewPrintFormatter\(\)/, '净化后的页面交给打印');
+  assert.match(swift, /final class PrintNavigationGuard: NSObject, WKNavigationDelegate \{[\s\S]*?case \.some\("about"\), \.some\("data"\): return true[\s\S]*?decisionHandler\(isAllowed[\s\S]*?: \.cancel\)/, '导航只放行 about:/data:');
+  assert.match(swift, /compileContentRuleList\(forIdentifier: "jh-print-offline"/, '编译离线内容规则表');
+  assert.match(swift, /url-filter/, '规则表带 url-filter');
+  assert.match(swift, /\[a-zA-Z\]\[a-zA-Z0-9\+\.[-]\]\*:\/\//, '规则表按 scheme 匹配所有 http(s) 资源');
+  assert.match(swift, /\\?"action\\?":\{\\?"type\\?":\\?"block\\?"\}/, '规则表动作是 block');
   assert.doesNotMatch(body, /markupText: raw/, '不再把原始 HTML 直接打印');
   assert.match(swift, /static func sanitizePrintHtml\(_ html: String\) -> String\? \{[\s\S]*?maxPrintHtmlChars[\s\S]*?<script[\s\S]*?<iframe[\s\S]*?<meta[\s\S]*?<link[\s\S]*?on\[a-z\][\s\S]*?javascript\|vbscript[\s\S]*?data:image\//, '净化覆盖脚本/框架/元标签/事件/伪协议/外链');
 });

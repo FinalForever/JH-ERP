@@ -83,7 +83,11 @@ test('N3: customer & product PATCH require the delete permission to change the s
   const productPatch = product.slice(product.indexOf('export async function PATCH'), product.indexOf('export async function DELETE'));
   assert.match(productPatch, /isActive 必须是布尔值 true 或 false/);
   assert.match(productPatch, /requirePermission\(auth\.user, 'products\.delete'\)/);
-  assert.match(productPatch, /if \(body\.isActive === false && existing\.isActive\) updateData\.barcode = null;/);
+  assert.match(productPatch, /if \(softDeleteChange === 'delete'\) updateData\.barcode = null;/);
+  // v2.1.93：状态切换必须先过权限并落地为明确意图，不再直接写 body.isActive
+  assert.match(productPatch, /softDeleteChange = body\.isActive \? 'restore' : 'delete';/);
+  assert.match(productPatch, /if \(softDeleteChange\) updateData\.isActive = softDeleteChange === 'restore';/);
+  assert.doesNotMatch(productPatch, /if \(typeof body\.isActive === 'boolean'\) updateData\.isActive = body\.isActive;/);
 });
 
 // ---------------------------------------------------------------- N6

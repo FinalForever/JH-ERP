@@ -4,7 +4,7 @@
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
 ## v2.1.93（2026-12-16）
-- 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版先收口 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题），随后又在同一版本内收口全仓审查清单里的 **13 项高危**（见第九节），再接着收口同一清单里**中危的前 16 项**（后端 6 + Web 6 + Electron 4，见第十一节），全部先按源码逐条核实、再改、再补回归单测。
+- 服务端与 Windows 客户端升至 `2.1.93`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版先收口 v2.1.92 复核后确认成立的 **12 项**问题（6 项权限脱敏/缓存 + 6 项实锤问题），随后又在同一版本内收口全仓审查清单里的 **13 项高危**（见第九节），再接着收口同一清单里**中危的前 16 项**（后端 6 + Web 6 + Electron 4，见第十一节）、**中危第二批 13 项**（见第十二节）与**低危最后 11 项**（见第十三节），随后又接住审查方新出的 35 项清单，收口其中**5 项高危 + 11 项后端/Web 中危**（见第十四节）；全部先按源码逐条核实、再改、再补回归单测。
 
 ### 一、权限与脱敏
 
@@ -180,7 +180,7 @@
 6. **移动端图片加载失败后可重试**（`mobile/www/erp-mobile-bridge.js`）：`catch` 块移除 `src` 后同时 `delete image.dataset.jhMobileImageSource`，同一个 `<img>` 再次设置同一地址时会重新拉取（旧代码命中来源标记直接 `return true`，图片永久空白）。
 7. **打印沙箱加固**（`desktop/print-sandbox.js`、`desktop/main.js`）：`style` 属性改为按属性边界匹配 `(?:^|[\s"'/])style\s*=`，堵住 `<div/style=...>`、`<div"style=...>` 这类无空白分隔绕过；`printWin` 与 `pdfWin` 创建后统一调用 `hardenOffscreenWindow`，加 `setWindowOpenHandler(() => ({ action: 'deny' }))` 与 `will-navigate` 一律 `preventDefault()`。
 8. **Windows Hello 挑战与公钥核对**（`desktop/main.js`、`desktop/idle-lock.js`）：`assertPendingHelloChallenge` 取出挑战即 `helloChallenge = null`（验证失败也不保留旧挑战，不能重放）；注册时新增精简 CBOR 解码，直接从 `authenticatorData` 的 attestedCredentialData 解析 COSE 公钥（EC P-256 / RSA）转 SPKI，与上传的 `publicKey` 逐字节 `timingSafeEqual` 核对，不一致直接拒绝。
-9. **原生打印缓存复用前校验 SHA-256**（`desktop/native-print.js`、`desktop/native/jh-gdi-print.ps1`）：缓存目录里的 `.ps1`/`.cs` 与随包源码逐文件比对 SHA-256，不匹配删除重写；编译缓存的 `JhGdiPrint.dll` 在 PowerShell 侧用同名 `.sha256` 戳核对（Node 侧复用前也核对一遍），不匹配删除并重新编译，不再盲 load 可被改写的 userData 缓存。
+9. **原生打印缓存复用前校验 SHA-256**（`desktop/native-print.js`、`desktop/native/jh-gdi-print.ps1`）：缓存目录里的 `.ps1`/`.cs` 与随包源码逐文件比对 SHA-256，不匹配删除重写；编译缓存的 `JhGdiPrint.dll` 在 PowerShell 侧先核对哈希再 `Add-Type`，不匹配删除并重新编译。（本项当时把锚点写在同目录 `.sha256` 里，已由第十四节第 4 条改为 safeStorage 锚点 + `-ExpectedCacheHash`。）
 10. **Android ZIP 分享会话回收与并发上限**（`JHNativePlugin.java`）：`cleanupOldShares` 先按 5 分钟空闲超时淘汰内存 `zipShareTransfers`（调用 `removeZipShareTransfer` 同步删临时目录），磁盘清理跳过仍在进行的会话目录；新建 ZIP 会话前先回收过期会话，再限制同时进行的会话最多 2 个，超限明确报错。
 11. **iOS 局域网/公网明文 HTTP 策略**（`ServerStore.swift`、`JHNativePlugin.swift`）：补齐 `isLocalNetworkHost`（私网 IPv4 段、`localhost`/`.local`/无点主机名、IPv6 ULA/链路本地）与 `cleartextPolicyError`，`saveServerUrl` 与 `testServer` 在 `requireLocalPage` 之前拦截公网 `http://`，与 Android `ServerStore.cleartextPolicyError` 口径一致。
 
@@ -196,6 +196,47 @@
 - Java 与 Swift 侧只做了源码级验证：本机容器没有 JDK 与 Xcode，编译、真机与打包验证要等下一次出 App 包；移动端修复同样要等下一次打 App 包才生效。
 - 备份镜像新增 `python3`（Alpine 包），部署更新时需要重建 backup 镜像；`hmac-sha256.py` 的派生密钥与输出格式与旧 openssl 实现完全一致，历史 `.mac` 无需重算。
 - 原生打印的 `.dll.sha256` 戳由 PowerShell 在编译成功后写入，用于发现缓存 DLL 被改写或损坏；本机无法运行 Windows PowerShell，ps1 仅做源码/ASCII 断言与 Node 侧缓存校验的行为测试。
+
+### 十四、新一批 35 项审查清单的第一批 16 项（5 项高危 + 11 项后端/Web 中危，同一版本续修）
+
+上一批 53 项收口后，审查方又出了一份 35 项全仓清单。本次先把**全部 5 项高危**与**第 6–16 项后端/核心库/Web 中危**共 16 项逐条对着源码核实后修完，每项补回归单测。版本号仍为 `2.1.93`（移动端仍 `2.1.53`），无表结构、无环境变量、无依赖变化。
+
+**高危**
+
+1. **商品 PATCH 的软删除并发复活**（`src/app/api/products/[id]/route.ts`）：只有「本次请求确实在切换软删除状态」**且**通过了 `products.delete` 校验，才记下 `softDeleteChange` 并 `updateData.isActive`；事务内持有行锁后的放行条件改为 `!isRestoreIntent`。旧代码用事务外快照决定要不要校验权限、事务内却按裸 `body.isActive === true` 放行——档案在快照之后被并发删除时，没有 `products.delete` 权限的员工提交任意一次普通保存就能把已软删除的商品复活，并继续往上看不见的档案里写库存、价格与规格。
+2. **进货改单沿用原单价按行对应**（`src/app/api/purchases/[id]/route.ts`）：`existingUnitPriceByLine` 由 `Map<string, number>` 改为 `Map<string, number[]>`，按出现顺序保存每一行原单价；同一 key（商品+规格+单位+换算率）在原单里出现多行且单价不同时，新明细必须与原单行数一一对应、逐行消费，行数不匹配或有缺口一律 400 拒绝改单。旧实现只留第一行价格并给所有对应行复用，无 `sensitive.purchasePrice` 权限的员工改单后行金额与应付会被静默改写。
+3. **桌面端闲置锁被密文损坏绕过**（`desktop/main.js`）：`readIdleLockConfig()` 的 `catch` 分支补 `idleLockEnabled = idleLockConfig.enabled;`。旧代码漏了这一句，模块级开关停在旧值（启动时是 `false`），密文损坏/被篡改后 `app.whenReady` 算出 `isIdleLocked=false`、闲置定时器也直接 return，整条开机闲置锁失效——「解不开就当开着」的处理只写进了 `idleLockConfig` 而没生效。
+4. **原生打印缓存锚点移出用户可写目录**（`desktop/native-print.js`、`desktop/native/jh-gdi-print.ps1`、`desktop/main.js`）：期望哈希不再写在 `userData` 里与 DLL 同目录的 `JhGdiPrint.dll.sha256`（能换 DLL 的人也能把戳改成匹配值，校验等于没有），改为由主进程存进 `safeStorage`（DPAPI，绑当前 Windows 账户，字段 `nativePrintTrustEncrypted`，键是随包源码哈希），通过 `-ExpectedCacheHash` 传给 PowerShell：缓存 DLL 必须同时满足「磁盘哈希 == 安全存储锚点」才 `Add-Type`，没有有效锚点一律删除重建；编译成功后 ps1 把新哈希经 `-HashOut` 交回主进程，主进程只在与磁盘实际哈希一致时写入安全存储。旧版遗留的 `.sha256` 戳顺手清掉。
+5. **移动端打印 HTML 净化补全 + iOS 改为离屏 WKWebView**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`、`mobile/ios/App/App/JHNativePlugin.swift`）：
+   - 双端净化补 `srcset|background|poster|action|formaction` 与**无引号属性值**分支（旧正则只处理带引号的 `src="…"`，`src=https://evil/x.png` 完全没碰）、补 CSS `@import` 清理，事件属性边界由 `\son[a-z]+` 改为 `(?<![\w-])on[a-z]+`（`"onerror=`、`/onerror=` 也能命中，且不误伤 `donation=`），整轮清理**循环到不动点**（单次替换挡不住 `<sv<script>g onload=…>` 这类删掉内层标签后重新拼出的构造）。
+   - iOS `printHtmlInternal` 不再用会自行决定加载外链的 `UIMarkupTextPrintFormatter`，改离屏 `WKWebView`：关 JavaScript、`nonPersistent` 数据仓、`WKContentRuleList` 拦截所有 `scheme://` 子资源、`WKNavigationDelegate` 只放行 `about:`/`data:`，排版完成后把 `viewPrintFormatter()` 交给 `UIPrintInteractionController`。
+
+**后端 / 核心库 / Web（中危）**
+
+6. **作废采购退货的形态校验**（`src/app/api/purchases/returns/[id]/route.ts`）：`FOR UPDATE` 之后补读 `products.has_multi_spec` 与 `product_variants.product_id`，多规格商品的历史明细没有规格编号、或规格已不属于该商品时拒绝作废。旧代码只锁行不验形态，商品之后被改成多规格（或规格被挪走）时会把基础数量直接加回商品级库存，规格与商品库存从此对不上、流水也记错对象。
+7. **Decimal(12,2) 溢出校验补齐 3 处**：销售开单/改单的行「成本金额」「毛利」、单据「总数量」「成本金额合计」「毛利合计」（`sales/route.ts`、`sales/[id]/route.ts`，毛利改为先算一次再复用）；进货开单/改单按 `unitRate` 换算后的入库数量 `round2(qty × unitRate)`（`purchases/route.ts`、`purchases/[id]/route.ts`）；收付款单账户拆分累加后的「实收/实付金额」与「结算金额合计」（`finance/orders/route.ts`、`finance/orders/[id]/route.ts`）。这些值都是 `Decimal(12,2)` 列，单行合规也可能合计溢出，旧代码要到 `INSERT` 才由 PostgreSQL 抛 `22003` 变成 500。
+8. **独占连接的空闲断链击穿进程**（`src/lib/tenant-backup.ts`、`src/lib/prisma-migrator.ts`）：两处 `pg.Client` 都开 `keepAlive: true`、在 `connect()` 之前挂 `client.on('error', …)` 记录错误并置位（`pg.Client` 是 EventEmitter，空闲被断开时没有监听器就是 `ERR_UNHANDLED_ERROR`，直接结束进程而不是抛进 catch）；备份锁连接另加 `assertLockAlive()`，在真正执行备份/恢复前与结束后各复查一次，锁已丢时本次操作以错误结束、不把「其实没有锁保护」的结果当成功写回；已断开时也不再发 `pg_advisory_unlock`。
+9. **SMTP 主机方括号与 IP 判定**（`src/lib/notifications.ts`、`src/lib/notification-mail.ts`）：先校验方括号**成对**并剥离外层 `[...]`，优先 `isIP(host)` 放行合法 IPv4/IPv6，再对域名分支做字符集正则；连接侧统一用去括号后的地址（新增导出的 `normalizeSmtpHost`），与 DNS 校验、钉住的目标是同一个字符串。旧代码 `replace(/^\[|\]$/g, '')` 会单独剥掉开头或结尾括号，`[1.2.3.4`、`1.2.3.4]` 都能过校验，而真正连的是没去括号的原串。
+10. **首屏设置漏下发 `salesPriceHintFields`**（`src/app/page.tsx`）：`initialSettings` 改由 `serializeSystemSettingsForClient(dbSettings)` 生成，删掉手写的 30 多字段清单。服务端存了、设置页也能改，但首屏拿不到「销售开单价提示列」，要等用户手动进设置页保存一次才生效。
+11. **设置页禁用态按权限分组**（`src/components/modules/SettingsView.tsx`）：严格按 `src/lib/settings-patch-permissions.ts` 的分组，门店信息与往来/单据偏好绑 `!canEditSettings`，商品字段显示与商品类开关（默认单位、条码前缀、多单位、多规格、默认库存预警、价格提示列）绑 `!canEditProductSettings`，系统级开关（负库存、小数位、扫码合并、自动建品）保留 `!canEditAnySettings`。旧代码一律 `!canEditAnySettings`：只有 `products.settings.edit` 的员工能改店铺名称、单据偏好等字段，保存时被 `saveSettings` 按权限剔除却照样提示「配置已保存并立即生效」。
+12. **新建单据默认日期改业务日**（`PurchasesView.tsx`、`SalesOrderEditor.tsx`）：3 处 `localDateInputValue()` 换成 `formatBusinessDate(new Date())`。前者取浏览器本地时区，设备时区不是东八区时凌晨开单会默认成「前一天」，与服务端按北京时间解析 `orderDate` 的口径不一致。
+13. **用户与角色列表加载失败**（`RolePermissionsManager.tsx`）：`loadAll` 包 `try/catch`、校验 `uRes.ok && rRes.ok`、非数组响应抛错，失败时展示错误条并提供「重试」按钮。旧代码直接 `await res.json()`：503/403 的 HTML 会当场抛出（未捕获），或返回非数组被静默吞掉，页面停在 0 个用户/角色，看起来像「系统里没有任何账号」。
+14. **采购退货列表与新建**（`PurchaseReturnManager.tsx`）：`startCreate()` 补 `setAccountId('')`（旧代码漏了这一项，下一张退货会带着上一单选的退款账户直接提交）；列表加载加 `AbortController` + 请求序号；提交成功后第 1 页直接重拉、不在第 1 页只 `setPage(1)` 交给 effect（旧写法无条件 `setPage(1) + loadList()`，并发两次请求且后到的可能覆盖旧页码数据）。
+15. **对账页汇总/明细竞态与欠款合计**（`ReconciliationView.tsx`）：`loadSummary` / `loadDetail` 各加 `AbortController` + 序号守卫；欠款单据表尾在任一行 `unpaidAmount` 为 `undefined/null`（权限剔除）时整格显示 `***`，不再用 `Number(u.unpaidAmount ?? 0)` 把脱敏行算成 `¥0.00`。
+16. **库存页列表守卫与盘点权限**（`InventoryView.tsx`）：列表与商品搜索加 `AbortController` + 序号守卫；盘点页只在具备 `products.view` 时拉 `/api/products`，否则给出「盘点需要先能查看商品」的明确提示。旧代码只有 `inventory.stocktake` 的账号每次进盘点页都发一次注定 403 的请求，弹个错又只剩空下拉。
+
+**测试与验证（本机实跑）**
+
+- 新增 `tests/v2.1.93-batch3-backend-high-risk.test.ts`（12 项，覆盖第 1、2、3、6、7、8、9 项）、`tests/v2.1.93-batch3-web-settings.test.ts`（7 项，覆盖第 10–16 项）、`mobile/tests/v2.1.93-batch3-print-sanitize.test.mjs`（4 项）：其中第 7 项的三个上限函数、第 9 项的方括号/`isPublicSmtpAddress`/DNS 解析次数、第 10 项的 `serializeSystemSettingsForClient` 白名单与默认值是**行为断言**；第 5 项把 Java/Swift 源码里真正随包的清理规则**抽出来**跑攻击字符串（无引号 `src=`、`srcset`、`background`、`poster`、`@import`、引号/斜杠后的事件属性、嵌套 `<script>`、`donation=` 不误伤、`data:image/` 与 `#anchor` 保留），并断言两端分支覆盖一致、循环到不动点、iOS 用离屏 `WKWebView` + 导航代理 + 内容规则表。第 4 项的缓存锚点行为断言重写了 `tests/v2.1.93-low-risk-11.test.ts` 第 9 项（攻击者同时改写 DLL 与旧 stamp 也会被删除重建；锚点匹配才复用；不注入安全存储时永不复用）。
+- **反向破坏验证（先红后绿）**：9 处最小回退（商品 `!isRestoreIntent` 改回 `body.isActive !== true`、`takeExistingUnitPrice(row, idx)` 改成取队列第一项、`idleLockEnabled` 赋值删掉、`anchorFor` 改为空锚点、销售 `assertQtyWithinLimit(totalQty)` 删掉、备份连接 `keepAlive` 删掉、设置页店铺名称改回 `!canEditAnySettings`、库存页 `if (!canViewProducts) return;` 删掉、Java 无引号 URL 规则删掉）**9/9 均使对应新单测立即变红**；恢复后全绿。
+- 被本次修复改变形态的旧断言（语义不变，逐条核对新源码）：`tests/v2.1.25-security-fixes.test.ts`（商品 PATCH 的条码释放跟随意图）、`tests/v2.1.93-medium-batch1-locks-masking-desktop.test.ts`（`PRODUCT_INACTIVE` 放行条件）、`tests/v2.1.93-high-risk-desktop-orders-masking.test.ts`（进货改单整列原单价与逐行取回）、`tests/v2.1.93-high-risk-mobile.test.mjs`（iOS 打印改离屏 WebView）、`tests/v2.1.90-analytics-dashboard-date-security.test.ts` 与 `tests/v2.1.91-unpaid-perms-dates-product-price-customer-price.test.ts`（新建单据默认日期改业务日）。
+- 数字：`npm run typecheck` **0 错误**；`npm run lint` **0 错误**（2 条既有 `SettingsView.tsx` 警告）；TS 单测按 4 批 `--test-concurrency=1` 跑，**1250 项 = 1220 通过 + 30 跳过，0 失败**；Node `.mjs` 单测 **179 项 = 178 通过 + 1 跳过，0 失败**；`mobile` 下 `node --test tests/*.test.mjs` **144 项全通过**；`mobile` 的 `tsc -p app/tsconfig.json` **0 错误**。
+
+**本批已知边界**
+
+- 本机是 Linux 容器：Java/Swift 只做源码级与「抽出正则跑真实字符串」的行为验证，编译、真机与打包要等下一次出 App 包；移动端修复同样要等下次打包才生效。
+- 原生打印的缓存锚点依赖 Windows `safeStorage`（DPAPI）。`safeStorage.isEncryptionAvailable()` 不可用时（非 Windows 或系统存储异常）一律不复用缓存、每次重新编译，只慢一点，不会退回「信任用户可写目录里的哈希」。
+- 备份/恢复的独占连接在锁丢失时会以错误结束，需用户重新触发；这是有意取舍——宁可重跑一次，也不把没有锁保护的结果当成功写回。
 
 ## v2.1.92（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.92`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是一份 **137 项**「查缺补漏」审查清单的集中收口（清单基于 v2.1.91 交付，版本号随本次发布递增为 `2.1.92`），覆盖后端并发与写入闸门、权限口径、响应缓存头、导出安全、前端与移动端交互、桌面端与 iOS 桥接。

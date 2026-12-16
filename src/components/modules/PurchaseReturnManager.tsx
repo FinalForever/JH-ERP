@@ -59,20 +59,36 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   const confirmingRef = useRef(false);
   const [voidingId, setVoidingId] = useState<string | null>(null);
 
+  // v2.1.93：列表加载加中止/序号守卫。快速翻页、作法后刷新与切页同时发生时，先发出的旧请求可能
+  // 后到并把新一页的数据覆盖掉（页码显示第 2 页、表格却是第 1 页的内容）。
+  const listRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
+  const listSequenceRef = useRef(0);
+  useEffect(() => () => { listRequestRef.current?.controller.abort(); }, []);
   const loadList = useCallback(async () => {
+    listRequestRef.current?.controller.abort();
+    const controller = new AbortController();
+    const sequence = ++listSequenceRef.current;
+    listRequestRef.current = { controller, sequence };
     setLoading(true); setError('');
     try {
-      const res = await fetch(`/api/purchases/returns?page=${page}&pageSize=${pageSize}&hideVoided=1`);
+      const res = await fetch(`/api/purchases/returns?page=${page}&pageSize=${pageSize}&hideVoided=1`, { signal: controller.signal });
       const data = await res.json();
+      if (sequence !== listSequenceRef.current) return;
       if (!res.ok) throw new Error(data.error || '采购退货列表加载失败');
       setRecords(data.items || []); setTotal(Number(data.total || 0)); setTotalPages(Number(data.totalPages || Math.max(1, Math.ceil((data.total || 0) / pageSize))));
-    } catch (e) { setError(e instanceof Error ? e.message : '采购退货列表加载失败'); }
-    finally { setLoading(false); }
+    } catch (e) {
+      if (controller.signal.aborted || sequence !== listSequenceRef.current) return;
+      setError(e instanceof Error ? e.message : '采购退货列表加载失败');
+    } finally {
+      if (sequence === listSequenceRef.current) setLoading(false);
+    }
   }, [page, pageSize]);
   useEffect(() => { void loadList(); }, [loadList]);
 
   async function startCreate() {
-    setCreating(true); setSupplierId(''); setSourceId(''); setSources([]); setQuantities({}); setRemark(''); setError('');
+    // v2.1.93：进入新建表单时把上一张单选的退款账户一并清空（旧代码漏了这一项），
+    // 否则下一次退货会带着上一单的账户直接提交，退款记到一个用户根本没选的账户上。
+    setCreating(true); setSupplierId(''); setSourceId(''); setSources([]); setQuantities({}); setRemark(''); setError(''); setAccountId('');
     try {
       const sourceUrl = canViewSuppliers ? '/api/purchases/returns?sourceOrders=1' : '/api/purchases/returns?sourceOrders=1&supplierOptions=1';
       const [supplierRes, sourceRes] = await Promise.all([
@@ -150,7 +166,11 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
         const order = data.order;
         if (order) await appAlert(`退货单已创建：${order.returnNo || ''}，服务端确认金额 ¥${money(Number(order.returnAmount ?? order.totalAmount ?? 0))}，抵扣欠款 ¥${money(Number(order.debtOffsetAmount || 0))}，退款 ¥${money(Number(order.cashRefundAmount || 0))}`);
         idempotencyRef.current = null;
-        setCreating(false); setPage(1); await loadList();
+        setCreating(false);
+        // v2.1.93：第 1 页直接重拉；不在第 1 页时只切页，由 effect 触发一次加载
+        // （旧代码无条件 setPage(1) + loadList()，会并发发两次请求，且后到的那次可能覆盖到旧页码的数据）
+        if (page === 1) await loadList();
+        else setPage(1);
       } catch { await appAlert('创建采购退货失败，请检查服务器连接'); }
       finally { setSaving(false); }
     } finally { confirmingRef.current = false; setConfirming(false); }

@@ -1,6 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
-import { formatBusinessDate, localDateInputValue } from '@/lib/business-date';
+import { formatBusinessDate } from '@/lib/business-date';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
@@ -429,7 +429,9 @@ export function PurchasesView({
   const [editorSupplierTotalPages, setEditorSupplierTotalPages] = useState(1);
   const [accounts, setAccounts] = useState<Array<{ id: string; name: string }>>([]);
   const [supplierId, setSupplierId] = useState('');
-  const [orderDate, setOrderDate] = useState(() => localDateInputValue());
+  // v2.1.93：新建进货单的默认日期走业务日（UTC+8）。浏览器本地时区日期在设备时区不是东八区时，
+  // 凌晨开单会默认成「前一天」，与服务端按北京时间解析 orderDate 的口径不一致。
+  const [orderDate, setOrderDate] = useState(() => formatBusinessDate(new Date()));
   const [rows, setRows] = useState<PurchaseGridRow[]>(() => makeDefaultRows());
   /** v2.1.17 手机明细卡：显示的空行数（电脑表格预置多行空行，手机只露 1 行，点「添加一行商品」再加） */
   const [mobileBlankRows, setMobileBlankRows] = useState(1);
@@ -601,7 +603,7 @@ export function PurchasesView({
     setRows(makeDefaultRows());
     setPaidInput('');
     setRemark('');
-    const today = localDateInputValue();
+    const today = formatBusinessDate(new Date());
     initialCreateOrderDate.current = today;
     initialCreateSupplierId.current = '';
     setOrderDate(today);

@@ -39,8 +39,24 @@ export function isPublicSmtpAddress(address: string): boolean {
   return isPublicUnicastIp(address);
 }
 
+/**
+ * v2.1.93：SMTP 主机名的方括号只允许成对出现（IPv6 字面量写法 `[2001:4860:4860::8888]`）。
+ * 旧写法 `replace(/^\[|\]$/g, '')` 会单独剥掉开头或结尾的括号：`[1.2.3.4`、`1.2.3.4]` 这种
+ * 半截括号也能过校验，而设下去的主机名又原样交给 nodemailer——校验的和连接的不是同一个字符串。
+ * 现在先判配对、再剥离，统一返回去括号后的主机地址供连接与 DNS 解析使用。
+ */
+export function normalizeSmtpHost(host: string): string {
+  const value = String(host ?? '').trim();
+  const hasOpen = value.startsWith('[');
+  const hasClose = value.endsWith(']');
+  if (hasOpen !== hasClose) throw new SmtpConfigError('SMTP 主机地址的方括号必须成对出现');
+  const stripped = hasOpen ? value.slice(1, -1) : value;
+  if (!stripped || stripped.includes('[') || stripped.includes(']')) throw new SmtpConfigError('SMTP 主机地址格式无效');
+  return stripped;
+}
+
 export async function resolvePublicSmtpAddresses(host: string, resolver: SmtpDnsResolver = (name) => lookup(name, { all: true, verbatim: true })): Promise<SmtpResolvedAddress[]> {
-  const normalized = host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const normalized = normalizeSmtpHost(host).toLowerCase().replace(/\.$/, '');
   // v2.1.93：先识别 IP 字面量，再做域名保留后缀检查——IPv6 字面量不含「.」，旧顺序会把它当非法主机名拒掉。
   const literalFamily = isIP(normalized);
   if (literalFamily) {
@@ -111,7 +127,8 @@ function assertSmtpReady(config: NotificationMailConfig): { host: string; sender
   }
   const mismatch = smtpTlsModeMismatch(config.notificationSmtpPort, config.notificationSmtpSecure);
   if (mismatch) throw new SmtpConfigError(mismatch);
-  return { host: config.notificationSmtpHost, sender, to: config.notificationEmailTo };
+  // v2.1.93：交给 nodemailer 的必须是去掉方括号的主机地址（与 DNS 校验、钉住的目标同一个字符串）
+  return { host: normalizeSmtpHost(config.notificationSmtpHost), sender, to: config.notificationEmailTo };
 }
 
 /**

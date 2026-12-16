@@ -82,8 +82,25 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
 
       const productIds = [...new Set(order.items.map((item) => item.productId))].sort();
       for (const productId of productIds) await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} FOR UPDATE`;
+      // v2.1.93：锁后把商品形态与规格归属一起读出来。旧代码只锁行、不验形态：商品之后被改成多规格
+      // （或规格被挪到别的商品下）时，作废退货会把基础数量直接加回商品级库存，多规格商品的规格库存
+      // 与商品库存从此对不上，且流水记在错误的对象上。参照作废进货单的同一组校验。
+      const productStates = new Map<string, boolean>();
+      for (const productId of productIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; has_multi_spec: boolean }>>`
+          SELECT id, has_multi_spec FROM products WHERE id = ${productId}
+        `;
+        if (rows[0]) productStates.set(productId, rows[0].has_multi_spec);
+      }
       const variantIds = [...new Set(order.items.map((item) => item.variantId).filter((value): value is string => Boolean(value)))].sort();
       for (const variantId of variantIds) await tx.$queryRaw`SELECT id FROM product_variants WHERE id = ${variantId} FOR UPDATE`;
+      const variantOwners = new Map<string, string>();
+      for (const variantId of variantIds) {
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string }>>`
+          SELECT id, product_id FROM product_variants WHERE id = ${variantId}
+        `;
+        if (rows[0]) variantOwners.set(variantId, rows[0].product_id);
+      }
       if (order.cashRefundAmount.gt(0)) {
         if (!order.accountId) throw new Error('原退款账户缺失');
         const accountRows = await tx.$queryRaw<Array<{ balance: number }>>`
@@ -95,6 +112,13 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
       }
 
       for (const item of order.items) {
+        // v2.1.93：作废前先校验单据形态与当前商品/规格是否一致，不一致就拒绝（而不是把库存记错地方）
+        if (productStates.get(item.productId) === true && !item.variantId) {
+          throw new Error(`退货单商品“${item.productName}”已是多规格商品但历史明细无规格编号，无法安全作废`);
+        }
+        if (item.variantId && variantOwners.get(item.variantId) !== item.productId) {
+          throw new Error(`退货单规格关联已失效，无法安全作废：${item.productName}`);
+        }
         const basicQty = round2(Number(item.qty) * Number(item.unitRate));
         if (item.variantId) {
           const rows = await tx.$queryRaw<Array<{ stock_qty: number; initial_cost: number }>>`

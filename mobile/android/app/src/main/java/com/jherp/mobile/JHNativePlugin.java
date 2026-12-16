@@ -1208,6 +1208,18 @@ public class JHNativePlugin extends Plugin {
     static String sanitizePrintHtml(String html) {
         if (html == null) return null;
         if (html.length() > MAX_PRINT_HTML_CHARS) return null;
+        // v2.1.93：清理循环到不动点。单次替换挡不住 `<scr<script>ipt>` 这类嵌套构造（删掉内层标签后外层残片
+        // 会重新拼成完整标签），也挡不住 `onerror=` 紧跟在引号/斜杠后的写法（旧正则只认空白）。
+        String cleaned = html;
+        for (int pass = 0; pass < 6; pass++) {
+            String before = cleaned;
+            cleaned = sanitizePrintHtmlPass(cleaned);
+            if (cleaned.equals(before)) break;
+        }
+        return cleaned;
+    }
+
+    private static String sanitizePrintHtmlPass(String html) {
         String cleaned = html
             .replaceAll("(?is)<script\\b[^>]*>.*?</script\\s*>", "")
             .replaceAll("(?is)<script\\b[^>]*/?>", "")
@@ -1220,11 +1232,16 @@ public class JHNativePlugin extends Plugin {
             .replaceAll("(?is)<meta\\b[^>]*/?>", "")
             .replaceAll("(?is)<link\\b[^>]*/?>", "")
             .replaceAll("(?is)<base\\b[^>]*/?>", "");
-        // 内联事件属性（onload=、onerror=…）与伪协议
-        cleaned = cleaned.replaceAll("(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "");
+        // 内联事件属性（onload=、onerror=…）：边界改成「前面不是字母/数字/下划线/短横」，
+        // 这样 `"onerror=`、`/onerror=` 这些紧跟引号或斜杠的写法也能命中，同时不会误伤 `donation=`。
+        cleaned = cleaned.replaceAll("(?i)(?<![\\w-])on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", "");
         cleaned = cleaned.replaceAll("(?i)(javascript|vbscript)\\s*:", "");
-        // src/href/url() 只保留锚点与 data:image/（打印只需要内联图片）
-        cleaned = cleaned.replaceAll("(?i)(src|href)\\s*=\\s*(\"(?!#|data:image/)[^\"]*\"|'(?!#|data:image/)[^']*')", "$1=\"\"");
+        // 所有 URL 型属性（src/href/srcset/background/poster/action/formaction）只保留锚点与 data:image/，
+        // 引号值与无引号值都要覆盖——`src=https://evil/x.png` 不带引号，旧正则完全没碰。
+        cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!\\s*(?:\"\\s*(?:#|data:image/)|'\\s*(?:#|data:image/)))(\"[^\"]*\"|'[^']*')", "$1=\"\"");
+        cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/)([^\\s>\"']+)", "$1=\"\"");
+        // CSS：@import 会把外部样式表整份拉进来
+        cleaned = cleaned.replaceAll("(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;", "");
         cleaned = cleaned.replaceAll("(?i)url\\s*\\(\\s*['\"]?(?!#|data:image/)[^)]*['\"]?\\s*\\)", "none");
         return cleaned;
     }
