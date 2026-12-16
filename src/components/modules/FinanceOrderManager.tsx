@@ -248,6 +248,13 @@ export function FinanceOrderManager({
     onUnsavedChangesChange?.(hasUnsavedCreateContent);
   }, [hasUnsavedCreateContent, onUnsavedChangesChange]);
 
+  // v2.1.98：卸载时作废单据详情/编辑在途请求
+  useEffect(() => () => {
+    detailSeq.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+  }, []);
+
   // 同步默认账户
   useEffect(() => {
     if (accounts.length > 0 && splits.length === 1 && !splits[0].accountId) {
@@ -348,8 +355,16 @@ export function FinanceOrderManager({
     setPage(1);
   }
 
+  /** v2.1.98：离开详情/表单时统一作废在途详情请求（返回列表、重新开单、卸载） */
+  function invalidateDetail() {
+    detailSeq.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+  }
+
   // 重置表单进入新增
   function openCreateForm() {
+    invalidateDetail();
     setEditingId(null);
     setEditingBaseUpdatedAt('');
     setConflictState(null);
@@ -787,6 +802,7 @@ export function FinanceOrderManager({
           setDetailRemarkDraft(savedOrder.remark || '');
           setMode('detail');
         } else {
+          invalidateDetail();
           setMode('list');
         }
       } catch (err) {
@@ -1201,7 +1217,7 @@ export function FinanceOrderManager({
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setMode('list')}
+              onClick={() => { invalidateDetail(); setMode('list'); }}
               className="flex items-center gap-1 text-slate-600 hover:text-brand-600"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> 返回列表
@@ -1831,7 +1847,7 @@ export function FinanceOrderManager({
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => setMode('list')}
+            onClick={() => { invalidateDetail(); setMode('list'); }}
             className="px-5 py-1.5 rounded-sm border border-slate-300 text-slate-700 hover:bg-slate-50"
           >
             取消

@@ -138,7 +138,8 @@ test('v2.1.97 #5 客户收款弹窗补 collectSeq / collectAbortRef，关闭与�
   assert.match(close, /collectAbortRef\.current\?\.abort\(\);/, 'closeCollect 必须 abort');
   assert.match(close, /setCollectTarget\(null\);/, 'closeCollect 关闭弹窗');
   // 卸载时作废
-  assert.match(code, /useEffect\(\(\) => \(\) => \{\s*collectSeq\.current \+= 1;\s*collectAbortRef\.current\?\.abort\(\);\s*\}, \[\]\);/, '缺卸载清理');
+  // v2.1.98：同一 cleanup 也清理客户详情（viewSeq / viewAbortRef），collectSeq 的两行顺序不变
+  assert.match(code, /useEffect\(\(\) => \(\) => \{\s*collectSeq\.current \+= 1;\s*collectAbortRef\.current\?\.abort\(\);/, '缺卸载清理');
   // 三处关闭入口都走 closeCollect，不再直接 setCollectTarget(null)
   assert.equal((code.match(/setCollectTarget\(null\)/g) || []).length, 1, '只剩 closeCollect 里那一次 setCollectTarget(null)');
   assert.match(code, /onClick=\{closeCollect\}/, '取消与右上角关闭要走 closeCollect');
@@ -241,7 +242,8 @@ test('v2.1.97 #10 盘点写入前拦 diffQty / actualQty 与多规格父库存�
 
 test('v2.1.97 #11 销售导入拦行级成本/毛利、单据合计、出入库数量与父库存汇总', () => {
   const code = codeOnly(read('src/app/api/sales/import/route.ts'));
-  assert.match(code, /import \{ MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, exceedsDecimalLimit \} from '@\/lib\/order-amount-limits';/);
+  // v2.1.98：再补 assertQtyWithinLimit 拦单据总数量
+  assert.match(code, /import \{ MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit \} from '@\/lib\/order-amount-limits';/);
   // 行级
   const line = sliceBetween(code, 'const costAmount = round2(it.qty * resolvedUnit.rate * prodInfo.cost);', 'resolvedItems.push({');
   assert.match(line, /if \(exceedsDecimalLimit\(costAmount, MAX_DECIMAL_12_2\) \|\| exceedsDecimalLimit\(grossProfit, MAX_DECIMAL_12_2\)\) \{/, '行级成本/毛利未拦');

@@ -203,6 +203,9 @@ export function PrintTemplateEditor({
     (initialTemplate.layoutJson?.elements || []).map((el) => el.type === 'table' ? { ...el, columns: normalizeTableColumnsForEditor(initialTemplate, el.columns) } : el)
   );
   const [elements, setElements] = useState<PrintElement[]>(normalizedInit);
+  // v2.1.98：上传图片是异步的，完成后必须基于最新画布元素回写（旧闭包会把期间改动的元素覆盖掉）
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
   const [history, setHistory] = useState<PrintElement[][]>([normalizedInit]);
   const [histIdx, setHistIdx] = useState(0);
 
@@ -233,6 +236,8 @@ export function PrintTemplateEditor({
   const savingRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; elementId: string } | null>(null);
   const [uploadingImg, setUploadingImg] = useState(false);
+  /** v2.1.98：同步闩拦同一 tick 的重复上传 */
+  const uploadBusyRef = useRef(false);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -274,16 +279,19 @@ export function PrintTemplateEditor({
   }
 
   async function handleUploadElementImage(elId: string, file: File) {
+    if (uploadBusyRef.current) return;
+    uploadBusyRef.current = true;
     setUploadingImg(true);
     try {
       const result = await uploadFilesToServer([file]);
       if (result.ok) {
         const uploadedUrl = result.urls[0];
-        commitElements(elements.map((item) => (item.id === elId ? { ...item, imageUrl: uploadedUrl } : item)));
+        commitElements(elementsRef.current.map((item) => (item.id === elId ? { ...item, imageUrl: uploadedUrl } : item)));
       } else {
         appAlert(`上传图片失败：${result.error}`);
       }
     } finally {
+      uploadBusyRef.current = false;
       setUploadingImg(false);
     }
   }

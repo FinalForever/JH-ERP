@@ -842,22 +842,32 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func printPdfInternal(_ call: CAPPluginCall) {
+        // v2.1.98：CAPPluginCall 的参数只在主线程读；后台队列只做纯 Swift 的 Base64 解码、大小与 %PDF- 头校验。
+        // UIPrintInteractionController.canPrint 标注 @MainActor，必须在 DispatchQueue.main.async 里调用。
         let jobName = call.getString("jobName") ?? "嘉恒进销存"
-        // v2.1.97：PDF 的 base64 解码（上限 64MB，解码后还要再拷一份）旧代码在 requireBundledPage 的
-        // main.async 闭包里直接做，几十兆的单据一解码就占住主线程，界面冻结、 watchdog 甚至可能被判无响应。
-        // 现在解码与 `canPrint` 放到后台队列，只有真正要调起 UIPrintInteractionController 才回主线程。
+        let base64 = call.getString("base64") ?? ""
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            switch self.decodeFileDataOffMain(call) {
+            guard let self else {
+                DispatchQueue.main.async { call.resolve(["ok": false, "error": "打印失败，请重试"]) }
+                return
+            }
+            switch self.decodeBase64OffMain(base64) {
             case .failure(let message):
                 DispatchQueue.main.async { call.resolve(["ok": false, "error": message]) }
             case .success(let data):
-                guard UIPrintInteractionController.canPrint(data) else {
+                guard data.count >= 5, data.starts(with: Data("%PDF-".utf8)) else {
                     DispatchQueue.main.async { call.resolve(["ok": false, "error": "PDF 数据无效，无法打印"]) }
                     return
                 }
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    guard UIPrintInteractionController.canPrint(data) else {
+                        call.resolve(["ok": false, "error": "PDF 数据无效，无法打印"])
+                        return
+                    }
+                    guard let self else {
+                        call.resolve(["ok": false, "error": "打印失败，请重试"])
+                        return
+                    }
                     self.presentPrint(call, jobName: jobName) { controller in
                         controller.printingItem = data
                     }
@@ -1052,7 +1062,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         // CSS：@import 会把外部样式表整份拉进来（还能再 @import 与被拦截的 url() 之外的东西）。
         // v2.1.94：尾分号改为可选——`<style>@import "x.css"</style>` 这种末尾不分号的写法旧规则漏掉。
         cleaned = cleaned.replacingOccurrences(
-            of: "(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;?",
+            of: "(?is)@import(?:\\s+|(?=['\"]))(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;?",
             with: "", options: .regularExpression
         )
         // v2.1.94：image-set() 与 url() 同性质（可带外部地址），一并清掉
@@ -1171,8 +1181,15 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// v2.1.97：只做解码、不回调的版本，供 `printPdfInternal` 在后台队列使用
     /// （`decodeFile` 会在失败时直接 resolve，放在后台线程调不安全）。
     private func decodeFileDataOffMain(_ call: CAPPluginCall) -> Result<Data, String> {
-        guard let base64 = call.getString("base64"),
-              let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty else {
+        guard let base64 = call.getString("base64") else {
+            return .failure("文件内容为空或格式错误")
+        }
+        return decodeBase64OffMain(base64)
+    }
+
+    /// v2.1.98：纯 Swift 的 Base64 解码与大小校验（不读 CAPPluginCall、不碰 UI，可在后台队列调用）
+    private func decodeBase64OffMain(_ base64: String) -> Result<Data, String> {
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty else {
             return .failure("文件内容为空或格式错误")
         }
         guard data.count <= Self.maxFileBytes else {

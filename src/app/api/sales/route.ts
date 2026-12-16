@@ -30,7 +30,7 @@ import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/pe
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
 import { salesCreateCustomerBlockReason } from '@/lib/party-document-guards';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
 import { lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
@@ -848,6 +848,7 @@ export async function POST(req: NextRequest) {
               }
               const beforeQty = variants[0].stock_qty;
               const afterQty = round2(beforeQty + delta);
+              if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${item.spec || item.productName}”本次出/入库后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
               if (!allowNeg && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”当前库存 ${beforeQty}，不允许负库存出库`);
               await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
               await tx.inventoryLog.create({ data: { productId: pid, variantId: item.variantId, changeQty: delta, beforeQty, afterQty, unitCost: item.unitCost, bizType: d.orderType === 'RETURN' ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: order.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `${d.orderType === 'RETURN' ? '销售退货入库' : '销售开单出库'} (${customer.name}) - ${item.spec || '规格'}` } });
@@ -855,6 +856,7 @@ export async function POST(req: NextRequest) {
               continue;
             }
             const afterQty = round2(currentQty + delta);
+            if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`商品“${item.productName}”本次出/入库后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
             if (!allowNeg && afterQty < 0) {
               throw new Error(`商品“${item.productName}”当前库存 ${currentQty}，不允许负库存出库`);
             }
@@ -879,8 +881,10 @@ export async function POST(req: NextRequest) {
           }
 
           if (hasMultiSpec) {
-            const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true } });
+            const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true, specName: true } });
             currentQty = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+            // v2.1.98：多规格父档案库存是各规格之和，合计也可能溢出 Decimal(12,2)
+            if (exceedsDecimalLimit(currentQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${lockedProd.name}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
           }
           await tx.product.update({ where: { id: pid }, data: { stockQty: currentQty } });
         }

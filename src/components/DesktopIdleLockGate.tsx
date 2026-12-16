@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import type { DesktopBridge, DesktopIdleLockStatus } from '@/lib/desktop-bridge';
 
 function desktopBridge(): DesktopBridge | null {
@@ -35,6 +35,8 @@ export function DesktopIdleLockGate() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);
+  /** v2.1.98：同步闩拦同一 tick 的重复解锁（旧代码只判 working state） */
+  const busyRef = useRef(false);
 
   useEffect(() => {
     const bridge = desktopBridge();
@@ -89,8 +91,10 @@ export function DesktopIdleLockGate() {
 
   async function handleUnlock(event: FormEvent) {
     event.preventDefault();
+    if (busyRef.current) return;
     const bridge = desktopBridge();
     if (!bridge) return;
+    busyRef.current = true;
     setError('');
     setWorking(true);
     try {
@@ -129,6 +133,7 @@ export function DesktopIdleLockGate() {
       setError(cause instanceof Error ? cause.message : '解锁失败，请重试');
       setPin('');
     } finally {
+      busyRef.current = false;
       setWorking(false);
     }
   }

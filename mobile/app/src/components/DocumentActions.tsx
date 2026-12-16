@@ -53,6 +53,9 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   const [templateId, setTemplateId] = useState('');
   const [printing, setPrinting] = useState(false);
   const [sharing, setSharing] = useState(false);
+  // v2.1.98：打印与分享的同步闩（同一 tick 内连点两次，state 还没更新拦不住）
+  const printingRef = useRef(false);
+  const sharingRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<ShareTab>('image');
   const [picking, setPicking] = useState(false);
@@ -147,9 +150,10 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   }, [autoPrint, canPrint, template]);
 
   async function print() {
-    if (!template || printing) return;
+    if (!template || printingRef.current) return;
     const element = printRef.current;
     if (!element) return;
+    printingRef.current = true;
     setPrinting(true);
     try {
       const pdf = await renderServerPdf(api, element, template, `${label}_${order.orderNo}.pdf`);
@@ -166,12 +170,14 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
     } catch (error) {
       toast(describeError(error, '打印失败'));
     } finally {
+      printingRef.current = false;
       setPrinting(false);
     }
   }
 
   async function share() {
-    if (sharing) return;
+    if (sharingRef.current) return;
+    sharingRef.current = true;
     setSharing(true);
     try {
       if (tab === 'text') {
@@ -192,6 +198,7 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
     } catch (error) {
       toast(describeError(error, '分享失败'));
     } finally {
+      sharingRef.current = false;
       setSharing(false);
     }
   }

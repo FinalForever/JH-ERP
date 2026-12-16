@@ -24,9 +24,9 @@ import { calcPaymentStatus, parsePagination, round2 } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
-import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
+import { assertPurchasePostingWithinLimit, calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { assertConfiguredOrderUnit } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -423,17 +423,21 @@ export async function POST(req: NextRequest) {
           const oldCost = variant.initialCost || variant.purchasePrice;
           const posting = calculatePurchaseInventoryPosting({ beforeQty: variant.stockQty, currentCost: oldCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
           ({ beforeQty, afterQty, addQty, unitBasePrice } = posting);
+          // v2.1.98：换算后的入库数量、折算单价与移动加权成本可能超过 Decimal(12,2)（换算率可小至 0.0001）
+          assertPurchasePostingWithinLimit(item.productName, posting);
           await tx.purchaseOrderItem.update({ where: { id: createdItem.id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: oldCost, purchasePriceBefore: variant.purchasePrice } });
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty, purchasePrice: unitBasePrice, initialCost: posting.weightedCost } });
           variants.set(item.variantId, { ...variant, stockQty: afterQty, purchasePrice: unitBasePrice, initialCost: posting.weightedCost });
           const aggregate = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
           const totalStock = round2(aggregate.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
           const totalValue = aggregate.reduce((sum, v) => sum + Number(v.stockQty) * Number(v.initialCost || v.purchasePrice), 0);
           await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, purchasePrice: unitBasePrice, costPrice: totalStock > 0 ? round2(totalValue / totalStock) : unitBasePrice } });
         } else {
           const oldCost = rows[0].cost_price || rows[0].purchase_price;
           const posting = calculatePurchaseInventoryPosting({ beforeQty: rows[0].stock_qty, currentCost: oldCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
           ({ beforeQty, afterQty, addQty, unitBasePrice } = posting);
+          assertPurchasePostingWithinLimit(item.productName, posting);
           await tx.purchaseOrderItem.update({ where: { id: createdItem.id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: oldCost, purchasePriceBefore: rows[0].purchase_price } });
           await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty, purchasePrice: unitBasePrice, costPrice: posting.weightedCost } });
         }

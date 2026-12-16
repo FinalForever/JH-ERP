@@ -1,4 +1,5 @@
 import type { Prisma } from '@/generated/prisma/client';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 
 /**
  * v1.37：客户历史成交价按「商品 + 规格」分别记录，价格统一折算为「每基本单位」。
@@ -11,7 +12,13 @@ export function customerPriceVariantKey(variantId: string | null | undefined): s
 
 export function toBaseUnitPrice(unitPrice: number, unitRate: number | null | undefined): number {
   const rate = Number(unitRate) > 0 ? Number(unitRate) : 1;
-  return Math.round((Number(unitPrice) / rate) * 10000) / 10000;
+  const basePrice = Math.round((Number(unitPrice) / rate) * 10000) / 10000;
+  // v2.1.98：成交单价 ÷ 换算率后写入 CustomerPrice（每基本单位价格，Decimal(14,4)）——
+  // 换算率可以是 0.0001，单价合规、折算后仍可能溢出。在写入前拦下并给出中文原因。
+  if (exceedsDecimalLimit(basePrice, MAX_DECIMAL_12_2)) {
+    throw new Error(`按单位换算率折算后的基准成交价（${basePrice}）超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小成交单价或换算率`);
+  }
+  return basePrice;
 }
 
 export interface CustomerSalePriceInput {

@@ -39,12 +39,28 @@ function customerTag(row: CustomerRow) {
 }
 
 export function CustomersPage() {
-  const { api, navigate, hideAmounts, can } = useApp();
+  const { api, navigate, hideAmounts, can, toast } = useApp();
   const canViewCustomerDebt = can('sensitive.customerDebt');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const [onlyDebtors, setOnlyDebtors] = useState(false);
   const [menuFor, setMenuFor] = useState<CustomerRow | null>(null);
+  // v2.1.98：启用/停用客户是写操作，用同步闩防重并在失败时提示原因
+  const togglingRef = useRef(false);
+  async function toggleCustomerEnabled(target: CustomerRow) {
+    if (togglingRef.current) return;
+    togglingRef.current = true;
+    setMenuFor(null);
+    try {
+      await api.patch(`/api/customers/${target.id}`, { isEnabled: target.isEnabled === false });
+      list.reload();
+    } catch (err) {
+      toast(describeError(err, '操作失败'));
+      list.reload();
+    } finally {
+      togglingRef.current = false;
+    }
+  }
   useEffect(() => {
     if (!canViewCustomerDebt) setOnlyDebtors(false);
   }, [canViewCustomerDebt]);
@@ -92,8 +108,7 @@ export function CustomersPage() {
           {can('customers.edit') && !menuFor.isDefaultWalkIn && !menuFor.isDefaultWholesale ? (
             <button type="button" className="option" data-customer-toggle onClick={() => {
               const target = menuFor;
-              setMenuFor(null);
-              void api.patch(`/api/customers/${target.id}`, { isEnabled: target.isEnabled === false }).then(list.reload).catch(() => list.reload());
+              void toggleCustomerEnabled(target);
             }}>{menuFor.isEnabled === false ? '启用客户' : '停用客户'}</button>
           ) : null}
         </Sheet>

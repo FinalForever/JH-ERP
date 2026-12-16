@@ -1275,7 +1275,7 @@ public class JHNativePlugin extends Plugin {
         cleaned = cleaned.replaceAll("(?i)(src|href|srcset|background|poster|action|formaction)\\s*=\\s*(?!#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])([^\\s>\"']+)", "$1=\"\"");
         // CSS：@import 会把外部样式表整份拉进来
         // v2.1.94：尾分号改为可选——`<style>@import "x.css"</style>` 这种末尾不分号的写法旧规则漏掉。
-        cleaned = cleaned.replaceAll("(?is)@import\\s+(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;?", "");
+        cleaned = cleaned.replaceAll("(?is)@import(?:\\s+|(?=['\"]))(?:url\\s*\\([^)]*\\)|\"[^\"]*\"|'[^']*'|[^;]*)\\s*;?", "");
         // v2.1.94：image-set() 与 url() 同性质（可带外部地址），一并清掉
         cleaned = cleaned.replaceAll("(?i)image-set\\s*\\([^)]*\\)", "none");
         cleaned = cleaned.replaceAll("(?i)url\\s*\\(\\s*['\"]?(?!#|data:image/(?:png|jpeg|jpg|gif|webp|bmp)[;,])[^)]*['\"]?\\s*\\)", "none");

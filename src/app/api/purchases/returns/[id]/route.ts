@@ -7,6 +7,7 @@ import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { safeErrorMessage } from '@/lib/api-error';
 import { round2 } from '@/lib/money';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
@@ -127,9 +128,12 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
           `;
           const beforeQty = Number(rows[0]?.stock_qty || 0);
           const afterQty = round2(beforeQty + basicQty);
+          if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${item.spec || item.productName}”作废恢复后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法安全作废`);
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
           const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
-          await tx.product.update({ where: { id: item.productId }, data: { stockQty: round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0)) } });
+          const parentQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          if (exceedsDecimalLimit(parentQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法安全作废`);
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: parentQty } });
           await tx.inventoryLog.create({
             data: {
               productId: item.productId, variantId: item.variantId, changeQty: basicQty, beforeQty, afterQty,
@@ -144,6 +148,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
           `;
           const beforeQty = Number(rows[0]?.stock_qty || 0);
           const afterQty = round2(beforeQty + basicQty);
+          if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`商品“${item.productName}”作废恢复后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法安全作废`);
           await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty } });
           await tx.inventoryLog.create({
             data: {

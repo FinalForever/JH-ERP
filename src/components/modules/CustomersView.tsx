@@ -99,9 +99,14 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   }, []);
 
   // v2.1.97：卸载时作废收款弹窗在途请求（切页/切模块后回来的响应不再写回已卸载的组件）
+  // v2.1.98：客户详情弹窗的在途请求同样在卸载时作废
   useEffect(() => () => {
     collectSeq.current += 1;
     collectAbortRef.current?.abort();
+    collectAbortRef.current = null;
+    viewSeq.current += 1;
+    viewAbortRef.current?.abort();
+    viewAbortRef.current = null;
   }, []);
 
   const updateColumns = useCallback((next: TableColumnPref[], commit = true) => {
@@ -304,6 +309,16 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } finally {
       if (seq === viewSeq.current) setViewCustomerLoading(false);
     }
+  }
+
+  /** v2.1.98：关闭客户详情弹窗（右上角 ×、底部关闭）统一走这里：作废在途请求再清状态 */
+  function closeCustomerView() {
+    viewSeq.current += 1;
+    viewAbortRef.current?.abort();
+    viewAbortRef.current = null;
+    setViewCustomerLoading(false);
+    setViewCustomer(null);
+    setViewCustomerError('');
   }
 
   async function submitCollect(e: React.FormEvent) {
@@ -1211,7 +1226,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
           <div className="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden text-xs">
             <div className="px-4 py-3 border-b flex items-center justify-between">
               <h3 id="customer-view-title" className="font-semibold text-sm">客户详情{viewCustomer?.name ? ` · ${viewCustomer.name}` : ''}</h3>
-              <button type="button" onClick={() => { setViewCustomer(null); setViewCustomerError(''); }} aria-label="关闭客户详情"><X className="w-4 h-4" /></button>
+              <button type="button" onClick={closeCustomerView} aria-label="关闭客户详情"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-4 overflow-auto space-y-4">
               {viewCustomerLoading ? <div className="py-8 text-center text-slate-400">正在加载客户详情...</div> : viewCustomerError ? <div role="alert" className="py-6 text-center text-red-600">{viewCustomerError}</div> : viewCustomer && <>
@@ -1234,7 +1249,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                 )}
               </>}
             </div>
-            <div className="border-t px-4 py-2.5 flex justify-end"><button type="button" onClick={() => { setViewCustomer(null); setViewCustomerError(''); }} className="px-4 py-1.5 border rounded-sm hover:bg-slate-50">关闭</button></div>
+            <div className="border-t px-4 py-2.5 flex justify-end"><button type="button" onClick={closeCustomerView} className="px-4 py-1.5 border rounded-sm hover:bg-slate-50">关闭</button></div>
           </div>
         </div>
       )}

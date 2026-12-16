@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Fingerprint, KeyRound, Lock } from 'lucide-react';
 import type { DesktopBridge, DesktopIdleLockStatus } from '@/lib/desktop-bridge';
 
@@ -96,6 +96,8 @@ export function DesktopIdleLockSettings() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  /** v2.1.98：保存设置 / PIN / Windows Hello 注册与移除共用同步闩（旧代码只判 busy state） */
+  const busyRef = useRef(false);
 
   useEffect(() => {
     const bridge = bridgeOrNull();
@@ -124,8 +126,10 @@ export function DesktopIdleLockSettings() {
   }
 
   async function saveSettings() {
+    if (busyRef.current) return;
     const bridge = bridgeOrNull();
     if (!bridge) return;
+    busyRef.current = true;
     setBusy(true);
     setError('');
     setMessage('');
@@ -136,18 +140,21 @@ export function DesktopIdleLockSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '保存 Windows 闲置锁设置失败');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleSetPin(event: FormEvent) {
     event.preventDefault();
+    if (busyRef.current) return;
     const bridge = bridgeOrNull();
     if (!bridge) return;
     setError('');
     setMessage('');
     if (!/^\d{4,12}$/.test(pin)) { setError('本机 PIN 必须为 4–12 位数字'); return; }
     if (pin !== pinConfirm) { setError('两次输入的 PIN 不一致'); return; }
+    busyRef.current = true;
     setBusy(true);
     try {
       const result = await bridge.setIdleLockPin({ password: pinPassword, pin });
@@ -161,16 +168,19 @@ export function DesktopIdleLockSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'PIN 设置失败');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleRegisterHello() {
+    if (busyRef.current) return;
     const bridge = bridgeOrNull();
     if (!bridge) return;
     setError('');
     setMessage('');
     if (!helloPassword) { setError('请先输入当前账套登录密码以确认身份'); return; }
+    busyRef.current = true;
     setBusy(true);
     try {
       const checked = await bridge.verifyIdleLockAccountPassword(helloPassword);
@@ -220,14 +230,17 @@ export function DesktopIdleLockSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Windows Hello 注册失败');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleClearHello(event: FormEvent) {
     event.preventDefault();
+    if (busyRef.current) return;
     const bridge = bridgeOrNull();
     if (!bridge) return;
+    busyRef.current = true;
     setBusy(true);
     setError('');
     setMessage('');
@@ -241,6 +254,7 @@ export function DesktopIdleLockSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '移除 Windows Hello 失败');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

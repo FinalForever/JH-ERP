@@ -3,6 +3,37 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.98（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.1.98`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **15 项**全仓审查清单（高危 0 + 中危 10 + 低危 5）。15 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.98-limits-locks.test.ts` 12 项、`mobile/tests/v2.1.98-mobile-native-locks.test.mjs` 5 项），并做了反向破坏验证（15/15 处改回旧写法后对应用例逐一转红、恢复即全绿）。
+
+### 一、中危（10 项）
+
+1. **iOS 打印面板回调线程不安全**（`mobile/ios/App/App/JHNativePlugin.swift`）：`printPdfInternal` 改为在主线程先取出 `jobName` 与 `base64`，后台 `DispatchQueue.global(qos: .userInitiated)` 只把纯 Swift 字符串交给新增的 `decodeBase64OffMain(_:)` 做 Base64 解码与 64MB 上限校验，并在后台校验 `%PDF-` 文件头；`@MainActor` 的 `UIPrintInteractionController.canPrint(data)` 移回 `DispatchQueue.main.async` 闭包内，`guard let self` 失败时也按 `["ok": false, "error": ...]` 收口 `call.resolve`（不再悬空）。旧代码把 `CAPPluginCall` 参数读取与 `canPrint` 都放在后台队列，既可能并发读调用对象，也违反主线程隔离。
+2. **销售导入不拦单据总数量与入库后库存**（`src/app/api/sales/import/route.ts`）：`totalQty` 计算后补 `assertQtyWithinLimit(totalQty, '销售单总数量')`；多规格与单规格分支算出 `afterQty` 后各补 `exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)`，超限抛含商品/规格名的中文错误（不再到 `salesOrder.create` / `productVariant.update` 才 PostgreSQL 22003 → 500）。
+3. **进货开单与改单/作废不拦库存与成本上限**（`src/app/api/purchases/route.ts`、`src/app/api/purchases/[id]/route.ts`、`src/lib/purchase-inventory.ts`）：新增 `assertPurchasePostingWithinLimit` 在写库前统一校验 `afterQty`、`unitBasePrice` 与 `weightedCost`（按 schema 列 `Decimal(12,2)` / `Decimal(14,4)` 同为 10 位整数的上限 `MAX_DECIMAL_12_2`），并在各分支补多规格 `totalStock` 校验；改单回滚/重新入库与作废回滚的 `afterQty`、`totalStock` 一并拦截，错误信息带商品名。换算率可小至 `0.0001`，原价与数量各自合规时折算单价、加权成本与汇总库存仍可能溢出。
+4. **销售开单/改单/作废、采购退货与基准成交价不拦写入上限**（`src/app/api/sales/route.ts`、`src/app/api/sales/[id]/route.ts`、`src/app/api/purchases/returns/route.ts`、`src/app/api/purchases/returns/[id]/route.ts`、`src/lib/customer-price.ts`）：销售开单的规格/单规格 `afterQty` 与多规格汇总库存、销售改单回滚/应用与作废的变体/单规格/汇总库存、采购退货与作废的 `afterQty` 与多规格汇总库存都在写库前按 `MAX_DECIMAL_12_2` 拦截；`toBaseUnitPrice` 对「成交单价 ÷ 单位换算率」折算后的基准成交价校验上限，避免写入 `CustomerPrice`（`Decimal(14,4)`）时溢出。
+5. **附件上传可重入且回写旧列表**（`src/components/AttachmentUploader.tsx`）：新增同步 `uploadingRef` 在入口判锁、`finally` 释放，并用 `urlsRef` 始终读取最新附件列表，上传完成基于最新列表拼接回写（上传期间删掉的附件不会再被写回，拖拽与粘贴并发也不会丢文件）。
+6. **规格图片上传可重入且回写旧数组**（`src/components/ProductMultiSpecEditor.tsx`）：`handleUploadSpecImage` 新增同步 `uploadingRef`，并维护 `variantsRef.current = variants`，上传完成后基于最新规格数组写入 `image`（不再覆盖上传期间对其它规格的修改）。
+7. **客户详情弹窗关闭后慢响应仍写回**（`src/components/modules/CustomersView.tsx`）：参照 `closeCollect()` 新增 `closeCustomerView()`，统一递增 `viewSeq`、中止并清空 `viewAbortRef`，同时重置 `viewCustomerLoading` / `viewCustomer` / `viewCustomerError`；右上角 × 与底部关闭都走它，卸载 cleanup 也递增序号并 abort 在途请求。
+8. **收付款单据离开详情后慢响应仍写回**（`src/components/modules/FinanceOrderManager.tsx`）：新增 `invalidateDetail()` 统一递增 `detailSeq`、中止并清空 `detailAbortRef`，在 `openCreateForm()`、两处「返回列表」、保存后回列表及卸载 effect 中调用。
+9. **进货单离开详情/切换子标签后慢响应仍写回**（`src/components/modules/PurchasesView.tsx`）：新增 `invalidateOrderDetail()`（递增 `orderDetailSeq`、中止并清空 `orderDetailAbortRef`），查看/开单/改单页的「返回列表」、供应商与采购退货子标签切换（含列表工具栏的「管理供应商」）及卸载 cleanup 统一调用。
+10. **桌面闲置锁写操作可重入**（`src/components/DesktopIdleLockGate.tsx`、`src/components/modules/DesktopIdleLockSettings.tsx`）：解锁组件新增 `busyRef`，`handleUnlock` 入口判锁并同步上锁、`finally` 释放；设置组件新增共享 `busyRef`，`saveSettings` / `handleSetPin` / `handleRegisterHello` / `handleClearHello` 入口判锁并上锁、`finally` 释放（表单校验早退在上锁之前，不会把锁留在 `true`）。
+
+### 二、低危（5 项）
+
+11. **打印净化漏掉无空白 `@import"..."`**（双端 `JHNativePlugin`）：Swift 与 Android 的 `@import\s+` 改为 `@import(?:\s+|(?=['"]))`，覆盖 `@import"https://..."` 与 `@import'...'` 这种引号前无空白的写法。
+12. **打印模板图片上传可重入且覆盖画布修改**（`src/components/print/PrintTemplateEditor.tsx`）：新增同步 `uploadBusyRef` 入口判锁、`finally` 复位，并维护 `elementsRef.current = elements`，上传完成基于最新画布元素回写 `imageUrl`。
+13. **移动端单据打印/分享可重入**（`mobile/app/src/components/DocumentActions.tsx`）：新增 `printingRef` / `sharingRef`，打印与分享入口同步判锁并上锁、`finally` 释放（不再靠异步 state 拦同 tick 连点）。
+14. **移动端登录与设备恢复可重入**（`mobile/app/src/pages/Login.tsx`）：新增 `loginBusyRef` 由 `submit` 与 `useBiometricLogin` 共用（表单校验早退在上锁前），`revokeRecoverySession` 新增 `revokeBusyRef`，均在 `finally` 复位。
+15. **移动端客户启用/停用静默失败且可重入**（`mobile/app/src/pages/Parties.tsx`）：`CustomersPage` 从 `useApp()` 解构 `toast`，新增同步 `togglingRef` 防重，失败时显示 `toast(describeError(err, '操作失败'))`，并保留 `list.reload()` 刷新。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**227 个 TS 测试文件逐个单进程跑通，累计 1304 项用例通过、0 失败**（`scripts-local/run-ts-tests.sh`；单进程批量跑完时本机 `RLIMIT_DATA` 2GB 会让内核杀掉 esbuild 服务造成假失败，所以按文件隔离跑）；Node `.mjs` 单测 179 项 = 178 通过 + 1 跳过、0 失败；mobile 单测 195 项全通过；mobile `app/tsconfig` 的 `tsc` 0 错误；反向破坏验证 15/15 处转红。
+- 同时更新了既有用例里与旧写法绑定的断言（`tests/v2.1.97-backend-web-locks.test.ts` 的客户弹窗卸载清理正则与销售导入 import 列表，`mobile/tests/v2.1.97-mobile-native-locks.test.mjs` 的 iOS 打印断言按 v2.1.98 修正后的线程归属重写），只改被修复行为替换掉的那几行匹配，不放宽其它约束。
+- 取舍：iOS 改动只有源码级审查（本机无 Xcode，未编译、未上真机）；移动端修复要等下一次打 App 包才生效。真库集成（`TEST_DATABASE_URL` 未设置时自动跳过）、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。
+
 ## v2.1.97（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.97`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **19 项**全仓审查清单（高危 0 + 中危 8 + 低危 11）。19 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.97-backend-web-locks.test.ts` 16 项、`mobile/tests/v2.1.97-mobile-native-locks.test.mjs` 5 项），并做了反向破坏验证（改回旧写法后对应用例逐一转红、恢复即全绿）。

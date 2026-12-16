@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { describeError } from '../lib/api.ts';
 import { getServerUrl, isNativeApp, openServerSettings } from '../lib/bridge.ts';
@@ -32,6 +32,9 @@ export function LoginPage() {
   const [recoveryError, setRecoveryError] = useState('');
   const [recoveryMessage, setRecoveryMessage] = useState('');
   const biometricAvailable = isNativeApp() && hasBiometricLoginBridge();
+  // v2.1.98：登录提交（submit / 生物识别共用）与设备恢复撤销的同步闩
+  const loginBusyRef = useRef(false);
+  const revokeBusyRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -102,7 +105,8 @@ export function LoginPage() {
   }
 
   async function useBiometricLogin() {
-    if (loading || !server || !biometricStatus?.enabled) return;
+    if (loginBusyRef.current || !server || !biometricStatus?.enabled) return;
+    loginBusyRef.current = true;
     setError('');
     setRecoveryMessage('');
     setLoading(true);
@@ -133,13 +137,14 @@ export function LoginPage() {
     } catch (err) {
       await handleLoginError(err, biometricCredential);
     } finally {
+      loginBusyRef.current = false;
       setLoading(false);
     }
   }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (loading || deviceRecovery) return;
+    if (loginBusyRef.current || deviceRecovery) return;
     setError('');
     setRecoveryMessage('');
     const loginAccount = pendingBiometricLogin?.account || account.trim();
@@ -149,6 +154,7 @@ export function LoginPage() {
     if (!loginUsername) { setError('请输入用户名'); return; }
     if (!loginPassword) { setError('请输入密码'); return; }
     if (requireTotp && !/^\d{6}$/.test(totpCode.trim())) { setError('请输入 6 位双重验证动态口令'); return; }
+    loginBusyRef.current = true;
     setLoading(true);
     try {
       const data = await api.post<{ requireTotp?: boolean; message?: string; user?: { isSuperAdmin?: boolean } }>('/api/auth/login', {
@@ -167,12 +173,14 @@ export function LoginPage() {
     } catch (err) {
       await handleLoginError(err, pendingBiometricLogin);
     } finally {
+      loginBusyRef.current = false;
       setLoading(false);
     }
   }
 
   async function revokeRecoverySession(session: RecoverySession) {
-    if (!deviceRecovery || recoveryActionId) return;
+    if (!deviceRecovery || revokeBusyRef.current) return;
+    revokeBusyRef.current = true;
     setRecoveryActionId(session.id);
     setRecoveryConfirmId('');
     setRecoveryError('');
@@ -201,6 +209,7 @@ export function LoginPage() {
         setRecoverySessions([]);
       }
     } finally {
+      revokeBusyRef.current = false;
       setRecoveryActionId('');
     }
   }

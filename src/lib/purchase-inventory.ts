@@ -1,4 +1,5 @@
 import { round2 } from '@/lib/money';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 
 export interface PurchaseInventoryPostingInput {
   beforeQty: number;
@@ -31,4 +32,17 @@ export function calculatePurchaseInventoryPosting(input: PurchaseInventoryPostin
 
 function round4(value: number): number {
   return Math.round((value + Number.EPSILON) * 10000) / 10000;
+}
+
+/** v2.1.98：进货入库写库前校验数量与成本列（Decimal(12,2) / Decimal(14,4) 同为 10 位整数上限） */
+export function assertPurchasePostingWithinLimit(productLabel: string, posting: PurchaseInventoryPosting): void {
+  if (exceedsDecimalLimit(posting.afterQty, MAX_DECIMAL_12_2)) {
+    throw new Error(`商品“${productLabel}”本次入库后库存（${posting.afterQty}）超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
+  }
+  if (exceedsDecimalLimit(posting.unitBasePrice, MAX_DECIMAL_12_2)) {
+    throw new Error(`商品“${productLabel}”折算后的进货单价（${posting.unitBasePrice}）超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小进货单价或换算率`);
+  }
+  if (exceedsDecimalLimit(posting.weightedCost, MAX_DECIMAL_12_2)) {
+    throw new Error(`商品“${productLabel}”的移动加权成本（${posting.weightedCost}）超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小进货单价或换算率`);
+  }
 }

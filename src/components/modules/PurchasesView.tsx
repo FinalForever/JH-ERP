@@ -313,6 +313,13 @@ export function PurchasesView({
   // 表单/单据盖掉（标题是 B、明细是 A，改完保存就写到 A 上）；开单后马上点查看也一样。
   const orderDetailSeq = useRef(0);
   const orderDetailAbortRef = useRef<AbortController | null>(null);
+  /** v2.1.98：返回列表 / 切换子标签 / 卸载时作废在途的单据详情请求 */
+  const invalidateOrderDetail = useCallback(() => {
+    orderDetailSeq.current += 1;
+    orderDetailAbortRef.current?.abort();
+    orderDetailAbortRef.current = null;
+  }, []);
+  useEffect(() => () => { invalidateOrderDetail(); }, [invalidateOrderDetail]);
   // v2.1.96：供应商建档/修改/删除共用的同步闩（见 handleSaveSupplier / handleDeleteSupplier）
   const supplierBusyRef = useRef(false);
   const [savingSupplier, setSavingSupplier] = useState(false);
@@ -1481,7 +1488,7 @@ export function PurchasesView({
           <div className="flex flex-wrap items-center gap-4 text-slate-700 text-xs">
             <button
               type="button"
-              onClick={() => setMode('list')}
+              onClick={() => { invalidateOrderDetail(); setMode('list'); }}
               className="px-2.5 py-1 rounded-sm border border-slate-300 hover:border-brand-500 flex items-center gap-1"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> 返回列表
@@ -1677,7 +1684,7 @@ export function PurchasesView({
           <div className="flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => setMode('list')}
+              onClick={() => { invalidateOrderDetail(); setMode('list'); }}
               className="px-2.5 py-1 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600 flex items-center gap-1"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> 返回列表
@@ -2156,7 +2163,7 @@ export function PurchasesView({
         </button>
         <button
           type="button"
-          onClick={() => setSubTab('suppliers')}
+          onClick={() => { invalidateOrderDetail(); setSubTab('suppliers'); }}
           className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
             subTab === 'suppliers'
               ? 'border-brand-500 text-brand-600'
@@ -2167,7 +2174,7 @@ export function PurchasesView({
         </button>
         <button
           type="button"
-          onClick={() => setSubTab('returns')}
+          onClick={() => { invalidateOrderDetail(); setSubTab('returns'); }}
           className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
             subTab === 'returns'
               ? 'border-brand-500 text-brand-600'
@@ -2302,7 +2309,7 @@ export function PurchasesView({
               </button>}
               <button
                 type="button"
-                onClick={() => setSubTab('suppliers')}
+                onClick={() => { invalidateOrderDetail(); setSubTab('suppliers'); }}
                 className="min-h-11 sm:min-h-0 flex items-center justify-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-700"
               >
                 <Building2 className="w-3.5 h-3.5" /> 管理供应商

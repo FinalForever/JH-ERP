@@ -8,7 +8,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { generateDocNo } from '@/lib/sequence';
 import { parsePagination, round2 } from '@/lib/money';
 import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
-import { MAX_DECIMAL_12_2, assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { hashPurchaseReturnIntent, isValidIdempotencyKey } from '@/lib/purchase-return-idempotency';
 import { safeErrorMessage } from '@/lib/api-error';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
@@ -347,10 +347,13 @@ export async function POST(req: NextRequest) {
           `;
           const beforeQty = Number(rows[0]?.stock_qty || 0);
           const afterQty = round2(beforeQty - basicQty);
+          if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${line.source.spec || line.source.productName}”退货后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小退货数量`);
           if (!allowNegativeStock && afterQty < 0) throw new Error(`规格“${line.source.spec || line.source.productName}”库存不足，无法退货`);
           await tx.productVariant.update({ where: { id: line.source.variantId }, data: { stockQty: afterQty } });
           const variants = await tx.productVariant.findMany({ where: { productId: line.source.productId }, select: { stockQty: true } });
-          await tx.product.update({ where: { id: line.source.productId }, data: { stockQty: round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0)) } });
+          const parentQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          if (exceedsDecimalLimit(parentQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${line.source.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小退货数量`);
+          await tx.product.update({ where: { id: line.source.productId }, data: { stockQty: parentQty } });
           await tx.inventoryLog.create({
             data: {
               productId: line.source.productId, variantId: line.source.variantId, changeQty: -basicQty,
@@ -364,6 +367,7 @@ export async function POST(req: NextRequest) {
           `;
           const beforeQty = Number(rows[0]?.stock_qty || 0);
           const afterQty = round2(beforeQty - basicQty);
+          if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`商品“${line.source.productName}”退货后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小退货数量`);
           if (!allowNegativeStock && afterQty < 0) throw new Error(`商品“${line.source.productName}”库存不足，无法退货`);
           await tx.product.update({ where: { id: line.source.productId }, data: { stockQty: afterQty } });
           await tx.inventoryLog.create({

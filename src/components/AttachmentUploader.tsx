@@ -20,17 +20,23 @@ export function AttachmentUploader({
   maxCount = 5,
 }: AttachmentUploaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  // v2.1.98：同步闩拦同一 tick 的第二次上传；urlsRef 始终读最新附件列表，上传期间删掉的附件不会被写回
+  const uploadingRef = useRef(false);
+  const urlsRef = useRef(urls);
+  urlsRef.current = urls;
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
 
   async function uploadFiles(fileList: FileList | File[]) {
+    if (uploadingRef.current) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
-    if (urls.length + files.length > maxCount) {
+    if (urlsRef.current.length + files.length > maxCount) {
       setError(`最多只能上传 ${maxCount} 个文件`);
       return;
     }
 
+    uploadingRef.current = true;
     setError('');
     setUploading(true);
     try {
@@ -39,10 +45,13 @@ export function AttachmentUploader({
         setError(result.error);
         return;
       }
-      onChange([...urls, ...result.urls].slice(0, maxCount));
+      const next = [...urlsRef.current, ...result.urls].slice(0, maxCount);
+      urlsRef.current = next;
+      onChange(next);
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : '附件上传失败，请检查服务器连接');
     } finally {
+      uploadingRef.current = false;
       setUploading(false);
     }
   }

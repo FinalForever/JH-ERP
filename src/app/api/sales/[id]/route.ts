@@ -11,7 +11,7 @@ import { serializeForRole } from '@/lib/security';
 import { applyRoundingRule, round2 } from '@/lib/money';
 import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
@@ -205,12 +205,14 @@ export async function PATCH(
                 if (!variants[0] || variants[0].product_id !== pid) throw new Error(`原销售单规格关联已失效：${item.variantId}`);
                 const beforeQty = variants[0].stock_qty;
                 const afterQty = round2(beforeQty + delta);
+                if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${item.spec || item.productName}”作废回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法作废单据 ${order.orderNo}`);
                 if (!allowNeg && afterQty < 0) throw new Error(`作废后规格库存将为负数，无法作废单据 ${order.orderNo}`);
                 await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
                 await tx.inventoryLog.create({ data: { productId: pid, variantId: item.variantId, changeQty: delta, beforeQty, afterQty, unitCost: item.unitCost, bizType: InventoryBizType.SALE_VOID, bizId: order.id, bizNo: order.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `单据 ${order.orderNo} 作废自动回滚规格库存` } });
                 continue;
               }
               const after = round2(cur + delta);
+              if (exceedsDecimalLimit(after, MAX_DECIMAL_12_2)) throw new Error(`商品“${item.productName}”作废回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法作废单据 ${order.orderNo}`);
               if (!allowNeg && after < 0) throw new Error(`作废后商品库存将为负数，无法作废单据 ${order.orderNo}`);
               await tx.inventoryLog.create({
                 data: {
@@ -232,6 +234,7 @@ export async function PATCH(
             if (hasMultiSpec) {
               const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true } });
               cur = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+              if (exceedsDecimalLimit(cur, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${order.items.find((i) => i.productId === pid)?.productName || pid}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法作废单据 ${order.orderNo}`);
             }
             await tx.product.update({ where: { id: pid }, data: { stockQty: cur } });
           }
@@ -608,6 +611,7 @@ export async function PUT(
             if (!variant || variant.productId !== oldItem.productId) throw new Error(`原销售单规格关联已失效：${oldItem.variantId}`);
             const beforeQty = variant.qty;
             const afterQty = round2(beforeQty + delta);
+            if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${oldItem.spec || oldItem.productName}”改单回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），本次改单已取消`);
             // v2.1.81：回滚只是中间态，负库存统一留到第三步应用完新明细后按最终库存校验
             await tx.productVariant.update({ where: { id: oldItem.variantId }, data: { stockQty: afterQty } });
             variantMap.set(oldItem.variantId, { ...variant, qty: afterQty });
@@ -615,6 +619,7 @@ export async function PUT(
             continue;
           }
           const after = round2(st.qty + delta);
+          if (exceedsDecimalLimit(after, MAX_DECIMAL_12_2)) throw new Error(`商品“${oldItem.productName}”改单回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），本次改单已取消`);
           await tx.inventoryLog.create({
             data: {
               productId: oldItem.productId,
@@ -782,12 +787,14 @@ export async function PUT(
             if (!variant || variant.productId !== item.productId) throw new Error(`商品“${item.productName}”与所选规格不匹配`);
             const beforeQty = variant.qty;
             const afterQty = round2(beforeQty + delta);
+            if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${item.spec || item.productName}”改单后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），本次改单已取消`);
             await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
             variantMap.set(item.variantId, { ...variant, qty: afterQty });
             await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: delta, beforeQty, afterQty, unitCost: item.unitCost, bizType: InventoryBizType.SALE_EDIT, bizId: oldOrder.id, bizNo: oldOrder.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单应用新规格数量 (${oldOrder.orderNo})` } });
             continue;
           }
           const after = round2(st.qty + delta);
+          if (exceedsDecimalLimit(after, MAX_DECIMAL_12_2)) throw new Error(`商品“${item.productName}”改单后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），本次改单已取消`);
           await tx.inventoryLog.create({
             data: {
               productId: item.productId,
@@ -849,6 +856,7 @@ export async function PUT(
         if (st.hasMultiSpec) {
           const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true, specName: true } });
           const finalQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          if (exceedsDecimalLimit(finalQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${st.name}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），本次改单已取消`);
           if (!allowNeg) {
             const negative = findNegativeFinalStock([
               ...variants.map((variant) => ({ label: `规格“${variant.specName || st.name}”`, qty: Number(variant.stockQty) })),

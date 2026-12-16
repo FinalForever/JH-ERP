@@ -11,10 +11,10 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { assertConfiguredOrderUnit } from '@/lib/order-units';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
-import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
+import { assertPurchasePostingWithinLimit, calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
 import { decryptField } from '@/lib/crypto-field';
@@ -496,12 +496,15 @@ export async function PUT(
           const beforeQty = variant.stockQty;
           const subQty = round2(Number(oldItem.qty) * Number(oldItem.unitRate));
           const afterQty = round2(beforeQty - subQty);
+          if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${variant.specName || oldItem.productName}”回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
           if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`规格“${variant.specName}”库存不足，不能改单`);
           await tx.productVariant.update({ where: { id: oldItem.variantId }, data: { stockQty: afterQty } });
           variantMap.set(oldItem.variantId, { ...variant, stockQty: afterQty });
           await tx.inventoryLog.create({ data: { productId: oldItem.productId, variantId: oldItem.variantId, changeQty: -subQty, beforeQty, afterQty, unitCost: Number(variant.initialCost || variant.purchasePrice), bizType: InventoryBizType.PURCHASE_VOID, bizId: existing.id, bizNo: existing.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单回滚原规格入库 (${existing.orderNo})` } });
           const variants = await tx.productVariant.findMany({ where: { productId: oldItem.productId }, select: { stockQty: true } });
-          await tx.product.update({ where: { id: oldItem.productId }, data: { stockQty: round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0)) } });
+          const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${oldItem.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
+          await tx.product.update({ where: { id: oldItem.productId }, data: { stockQty: totalStock } });
           continue;
         }
         const prod = await tx.product.findUnique({ where: { id: oldItem.productId }, select: { stockQty: true, costPrice: true } });
@@ -509,6 +512,7 @@ export async function PUT(
         const beforeQty = Number(prod.stockQty);
         const subQty = round2(Number(oldItem.qty) * Number(oldItem.unitRate));
         const afterQty = round2(beforeQty - subQty);
+        if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`商品“${oldItem.productName}”回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
         if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`商品“${oldItem.productName}”库存不足，不能改单`);
         await tx.product.update({
           where: { id: oldItem.productId },
@@ -547,6 +551,7 @@ export async function PUT(
       for (const productId of variantProductIds) {
         const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true } });
         const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+        if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${productActive.get(productId)?.name || productId}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
         const totalValue = variants.reduce((sum, variant) => sum + Number(variant.stockQty) * Number(variant.initialCost), 0);
         await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : 0 } });
       }
@@ -685,11 +690,14 @@ export async function PUT(
           const afterQty = round2(beforeQty + addQty);
           const currentCost = variant.initialCost || variant.purchasePrice;
           const posting = calculatePurchaseInventoryPosting({ beforeQty, currentCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
+          // v2.1.98：写入 product_variants / products / inventory_logs 前统一拦 afterQty、折算单价与加权成本上限
+          assertPurchasePostingWithinLimit(item.productName, posting);
           await tx.purchaseOrderItem.update({ where: { id: saved.items[item.lineNo - 1].id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: currentCost, purchasePriceBefore: variant.purchasePrice } });
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty, purchasePrice: posting.unitBasePrice, initialCost: posting.weightedCost } });
           variantMap.set(item.variantId, { ...variant, stockQty: afterQty, purchasePrice: posting.unitBasePrice, initialCost: posting.weightedCost });
           const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
           const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
           const totalValue = variants.reduce((sum, v) => sum + Number(v.stockQty) * Number(v.initialCost || v.purchasePrice), 0);
           await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : posting.weightedCost, purchasePrice: posting.unitBasePrice } });
           // Former calculation used round2(item.unitPrice / item.unitRate); posting now retains 4-decimal unit cost.
@@ -704,6 +712,7 @@ export async function PUT(
         const afterQty = round2(beforeQty + addQty);
         const currentCost = Number(prod.costPrice || prod.purchasePrice);
         const posting = calculatePurchaseInventoryPosting({ beforeQty, currentCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
+        assertPurchasePostingWithinLimit(item.productName, posting);
         await tx.purchaseOrderItem.update({ where: { id: saved.items[item.lineNo - 1].id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: currentCost, purchasePriceBefore: Number(prod.purchasePrice) } });
         await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty, costPrice: posting.weightedCost, purchasePrice: posting.unitBasePrice } });
         await tx.inventoryLog.create({
@@ -858,11 +867,14 @@ export async function PATCH(
           const beforeQty = variant.stockQty;
           const subQty = round2(Number(item.qty) * Number(item.unitRate));
           const afterQty = round2(beforeQty - subQty);
+          if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${item.spec || item.productName}”作废回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
           if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`规格库存不足，不能作废进货单`);
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
           variantMap.set(item.variantId, { ...variant, stockQty: afterQty });
           const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
-          await tx.product.update({ where: { id: item.productId }, data: { stockQty: round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0)) } });
+          const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
+          await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock } });
           await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: -subQty, beforeQty, afterQty, unitCost: Number(variant.initialCost || variant.purchasePrice), bizType: InventoryBizType.PURCHASE_VOID, bizId: existing.id, bizNo: existing.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `作废进货单 ${existing.orderNo} 回滚规格库存` } });
           continue;
         }
@@ -871,6 +883,7 @@ export async function PATCH(
         const beforeQty = Number(prod.stockQty);
         const subQty = round2(Number(item.qty) * Number(item.unitRate));
         const afterQty = round2(beforeQty - subQty);
+        if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`商品“${item.productName}”作废回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
         if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`商品库存不足，不能作废进货单`);
         await tx.product.update({
           where: { id: item.productId },
@@ -906,6 +919,7 @@ export async function PATCH(
       for (const productId of variantProductIds) {
         const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true } });
         const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+        if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${existing.items.find((row) => row.productId === productId)?.productName || productId}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
         const totalValue = variants.reduce((sum, variant) => sum + Number(variant.stockQty) * Number(variant.initialCost), 0);
         await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: totalStock > 0 ? round4(totalValue / totalStock) : 0 } });
       }

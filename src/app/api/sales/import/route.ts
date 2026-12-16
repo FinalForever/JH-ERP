@@ -18,7 +18,7 @@ import { normalizeUniqueName } from '@/lib/name-identity';
 import { normalizeProductIdentityPart, productIdentityKey } from '@/lib/product-identity';
 import { customerPriceVariantKey, toBaseUnitPrice } from '@/lib/customer-price';
 import { getCustomerSearchRows } from '@/lib/search-cache';
-import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
 import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
 import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
@@ -694,6 +694,8 @@ export async function POST(req: NextRequest) {
             }
 
             const totalQty = round2(resolvedItems.reduce((s, x) => s + x.qty, 0));
+            // v2.1.98：行数量各自合规，合计仍可能溢出 SalesOrder.totalQty（Decimal(12,2)）
+            assertQtyWithinLimit(totalQty, '销售单总数量');
             const goodsAmount = round2(resolvedItems.reduce((s, x) => s + x.amount, 0));
             const orderType = g.orderNo.startsWith('XST') ? OrderType.RETURN : g.orderNo.startsWith('BJD') ? OrderType.QUOTE : OrderType.SALE;
             const calcDiscounted = round2(goodsAmount * (g.discountPercent / 100));
@@ -858,6 +860,7 @@ export async function POST(req: NextRequest) {
                   if (!variantState || variantState.productId !== item.productId || variantState.isDisabled) throw new Error(`商品“${item.productName}”对应的规格不存在或已停用`);
                   const beforeQty = round2(variantState.qty);
                   const afterQty = round2(beforeQty + changeQty);
+                  if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${item.spec || item.productName}”入库后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
                   if (stockSign < 0 && ledgerSetting?.allowNegativeStock === false && afterQty < 0) throw new Error(`规格“${item.spec || item.productName}”库存不足，不能导入出库`);
                   await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
                   stockByVariant.set(item.variantId, { ...variantState, qty: afterQty });
@@ -873,6 +876,7 @@ export async function POST(req: NextRequest) {
                 } else {
                   const beforeQty = round2(productState.qty);
                   const afterQty = round2(beforeQty + changeQty);
+                  if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`商品“${item.productName}”入库后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
                   if (stockSign < 0 && ledgerSetting?.allowNegativeStock === false && afterQty < 0) throw new Error(`商品“${item.productName}”库存不足，不能导入出库`);
                   await tx.product.update({ where: { id: item.productId }, data: { stockQty: afterQty } });
                   stockByProduct.set(item.productId, { ...productState, qty: afterQty });

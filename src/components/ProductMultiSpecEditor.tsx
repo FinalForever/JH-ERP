@@ -2,7 +2,7 @@
 
 import { appAlert, appPrompt } from '@/lib/app-dialog';
 import { uploadFilesToServer } from '@/lib/upload-client';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ImagePlus, Plus, Sparkles, X } from 'lucide-react';
 import Image from 'next/image';
 import { getImageVariantUrl } from '@/lib/image-variant-url';
@@ -136,6 +136,10 @@ export function ProductMultiSpecEditor({
   const canEditPurchasePrice = canManagePurchasePrice ?? role === 'ADMIN';
   const canEditCostPrice = canManageCostPrice ?? role === 'ADMIN';
   const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
+  // v2.1.98：同步闩拦重复上传，variantsRef 始终基于最新规格数组回写图片
+  const uploadingRef = useRef(false);
+  const variantsRef = useRef(variants);
+  variantsRef.current = variants;
 
   const hasSubUnit = enableMultiUnit && Boolean(subUnitName.trim()) && subUnitRate > 0;
   const activeUnitMode = hasSubUnit ? priceUnitMode : 'main';
@@ -220,13 +224,19 @@ export function ProductMultiSpecEditor({
   }
 
   async function handleUploadSpecImage(idx: number, file: File) {
+    if (uploadingRef.current) return;
+    uploadingRef.current = true;
     setUploadingIdx(idx);
     try {
       // v1.51.2：原来请求的是不存在的 /api/upload（少了 s）
       const result = await uploadFilesToServer([file]);
-      if (result.ok) updateField(idx, 'image', result.urls[0]);
-      else appAlert(`规格图片上传失败：${result.error}`);
+      if (result.ok) {
+        onChange(variantsRef.current.map((v, i) => (i === idx ? { ...v, image: result.urls[0] } : v)));
+      } else {
+        appAlert(`规格图片上传失败：${result.error}`);
+      }
     } finally {
+      uploadingRef.current = false;
       setUploadingIdx(null);
     }
   }
