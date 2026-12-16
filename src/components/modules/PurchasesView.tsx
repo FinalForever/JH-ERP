@@ -308,6 +308,8 @@ export function PurchasesView({
   const supplierListSeq = useRef(0);
   const supplierListAbortRef = useRef<AbortController | null>(null);
   const editorSupplierSeq = useRef(0);
+  /** v2.2.06：开单页供应商边打边查的中止句柄（新关键词 / 返回列表 / 切子标签 / 卸载时 abort） */
+  const editorSupplierAbortRef = useRef<AbortController | null>(null);
   // v2.1.97：开单/查看/改单三共用同一组「单据详情序号 + 中止句柄」。三者都会先把表单清空（`setRows(makeDefaultRows())`
   // 或新明细）再去拉基础数据与单据详情；旧代码没有序号，快速连点「查看 A → 查看 B」时 A 的慢响应会把 B 的
   // 表单/单据盖掉（标题是 B、明细是 A，改完保存就写到 A 上）；开单后马上点查看也一样。
@@ -318,6 +320,11 @@ export function PurchasesView({
     orderDetailSeq.current += 1;
     orderDetailAbortRef.current?.abort();
     orderDetailAbortRef.current = null;
+    // v2.2.06：退出/重置编辑页时，开单页供应商搜索的在途响应也要作废——
+    // 旧写法只递增 `orderDetailSeq`，慢回来的供应商列表仍会写进已经离开的编辑页（返回列表后又弹一次提示）。
+    editorSupplierSeq.current += 1;
+    editorSupplierAbortRef.current?.abort();
+    editorSupplierAbortRef.current = null;
   }, []);
   useEffect(() => () => { invalidateOrderDetail(); }, [invalidateOrderDetail]);
   /**
@@ -621,6 +628,10 @@ export function PurchasesView({
     // v2.2.00：开单/改单的基础数据（供应商 + 结算账户）也纳入 orderDetail 的序号与中止句柄。
     // 旧代码两个 fetch 既不接 signal 也不比序号：点了改单又马上查看另一张单时，旧的供应商/账户列表
     // 后回来会把新单的下拉框与默认账户覆盖掉。
+    // v2.2.06：全量供应商列表要盖掉开单页的搜索结果，所以一并作废旧序号与在途请求。
+    editorSupplierSeq.current += 1;
+    editorSupplierAbortRef.current?.abort();
+    editorSupplierAbortRef.current = null;
     const ignoreAbort = (err: unknown) => {
       if (err instanceof Error && err.name === 'AbortError') throw err;
       return { items: [] };
@@ -661,11 +672,16 @@ export function PurchasesView({
 
   async function loadEditorSuppliers(q: string, page: number) {
     // v2.1.95：开单页的供应商搜索框边打边查，旧关键词的响应后回来会把新关键词的下拉框覆盖掉
+    // v2.2.06：除了序号再给上一路请求发 abort——旧写法只有序号，请求照样跑完；
+    // 离开编辑页（返回列表 / 切子标签 / 卸载）后迟到的响应没人要，还可能弹一个已经无关的失败提示。
+    editorSupplierAbortRef.current?.abort();
+    const controller = new AbortController();
+    editorSupplierAbortRef.current = controller;
     const seq = ++editorSupplierSeq.current;
     try {
       const params = new URLSearchParams({ page: String(page), pageSize: '100' });
       if (q.trim()) params.set('q', q.trim());
-      const res = await fetch(`/api/suppliers?${params}`);
+      const res = await fetch(`/api/suppliers?${params}`, { signal: controller.signal });
       const data = await res.json().catch(() => ({}));
       if (seq !== editorSupplierSeq.current) return;
       if (!res.ok) {
@@ -676,9 +692,13 @@ export function PurchasesView({
       setAllSuppliers(data.items || []);
       setEditorSupplierPage(data.page || page);
       setEditorSupplierTotalPages(data.totalPages || 1);
-    } catch {
+    } catch (err) {
+      // 主动 abort（新关键词 / 返回列表 / 切标签 / 卸载）时静默退出，不当成加载失败
+      if (err instanceof Error && err.name === 'AbortError') return;
       if (seq !== editorSupplierSeq.current) return;
       setToast({ type: 'err', text: '供应商列表加载失败，请检查服务器连接' });
+    } finally {
+      if (editorSupplierAbortRef.current === controller) editorSupplierAbortRef.current = null;
     }
   }
 
@@ -2518,8 +2538,8 @@ export function PurchasesView({
                           <td className="py-1.5 px-2 text-slate-500">{it.barcode || '-'}</td>
                           <td className="py-1.5 px-2 text-right font-mono">{it.qty}</td>
                           <td className="py-1.5 px-2">{it.unit}</td>
-                          <td className="py-1.5 px-2 text-right font-mono">¥{fmtMoney(it.unitPrice)}</td>
-                          <td className="py-1.5 px-2 text-right font-mono font-semibold">¥{fmtMoney(it.amount)}</td>
+                          <td className="py-1.5 px-2 text-right font-mono">{canSeePurchasePrice && it.unitPrice != null ? `¥${fmtMoney(it.unitPrice)}` : '***'}</td>
+                          <td className="py-1.5 px-2 text-right font-mono font-semibold">{canSeePurchasePrice && it.amount != null ? `¥${fmtMoney(it.amount)}` : '***'}</td>
                           <td className="py-1.5 px-2 text-slate-400">{it.remark || ''}</td>
                         </tr>
                       ))}

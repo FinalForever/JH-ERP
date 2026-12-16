@@ -591,6 +591,10 @@ export function SalesOrderListView({
   }
 
   async function toggleInvoice(order: SalesOrderRow) {
+    // v2.2.06：入口先挡——无 sales.invoice 权限、已作废、报价单都不发请求。
+    // 旧写法只靠按钮不渲染（而且按钮对作废单/报价单照样渲染），行内点击或键盘触发仍会打 PATCH，
+    // 服务端 400/403 回来弹一句「修改开票状态失败」，看上去像系统出错。
+    if (!canInvoiceSales || order.status === 'VOIDED' || order.orderType === 'QUOTE') return;
     if (rowBusyRef.current) return;
     rowBusyRef.current = true;
     const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
@@ -1093,11 +1097,26 @@ export function SalesOrderListView({
                         <span className="text-red-500">未结清</span>
                       )}
                     </td>
-                    <td className="py-2 px-2" onClick={(e) => { e.stopPropagation(); toggleInvoice(o); }}>
-                      <button type="button" title="点击一键切换开票状态" className={`hover:underline ${o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}`}>
-                        {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
-                      </button>
-                    </td>
+                    {/* v2.2.06：只有「有开票权限 + 未作废 + 非报价单」才是可点的切换按钮；
+                        报价单没有开票概念，显示静态「—」；无权限或已作废显示静态文本，且不再 stopPropagation
+                        （旧写法整格无条件拦截冒泡，点这一格既改不了状态、也进不去单据详情）。 */}
+                    {canInvoiceSales && !isVoided && o.orderType !== 'QUOTE' ? (
+                      <td className="py-2 px-2" onClick={(e) => { e.stopPropagation(); toggleInvoice(o); }}>
+                        <button type="button" title="点击一键切换开票状态" className={`hover:underline ${o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}`}>
+                          {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
+                        </button>
+                      </td>
+                    ) : (
+                      <td className="py-2 px-2">
+                        {o.orderType === 'QUOTE' ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <span className={o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}>
+                            {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
+                          </span>
+                        )}
+                      </td>
+                    )}
                     <td className="py-2 px-2 max-w-[160px] truncate text-slate-500">{o.remark || ''}</td>
                     <td className="py-2 px-2">
                       <span className={o.printStatus === 'PRINTED' ? 'text-slate-500' : 'text-red-500'}>

@@ -3,6 +3,28 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.06（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.06`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口 **6 项**全仓审查清单（高危 0 + 中危 3 + 低危 3）。6 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.06-audit-fixes.test.ts` 8 项、`mobile/tests/v2.2.06-mobile-native.test.mjs` 7 项），并做了反向破坏验证（6 项各拆 1 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。
+
+### 一、中危（3 项）
+
+1. **销售单列表：任何人点「开票状态」那一格都会发请求，作废单与报价单也能点**（`src/components/modules/SalesOrderListView.tsx`）：`toggleInvoice` 入口加 `if (!canInvoiceSales || order.status === 'VOIDED' || order.orderType === 'QUOTE') return;`；行内开票单元格改成三个分支——`canInvoiceSales && !isVoided && o.orderType !== 'QUOTE'` 才渲染可点按钮（并 `stopPropagation`），报价单显示静态 `—`，无权限或已作废显示静态文本且**整格不再拦冒泡**。根因：旧写法只有一个 `<button>`，既不判权限也不判单据状态与类型，服务端 `PATCH /api/sales/[id]` 的 `sales.invoice` / 作废 / 报价单校验成了唯一防线——点下去回来一句「修改开票状态失败」，看上去像系统出错；更糟的是这一格无条件 `stopPropagation`，没有开票权限的员工点开票列既改不了状态、也进不去单据详情（那一行本来是可点开详情的）。
+2. **移动端销售开单页：没有权限也照发三个拉取请求，还停在加载中**（`mobile/app/src/pages/SalesEditor.tsx`）：新增 `canAccessEditor = editId ? can('sales.edit') && can('sales.view') : allowedTypes.length > 0`，账户/业务员、默认零售客户、编辑页拉单三个 `useEffect` 开头统一 `if (!canAccessEditor) return;`；拉默认零售客户前再判 `can('customers.view')`；渲染前的「权限不足」判定改为同一口径。根因：三个 effect 都不看权限——`GET /api/sales/[id]` 要 `sales.view`、`PUT` 要 `sales.edit`、`GET /api/customers` 要 `customers.view`；只有 `sales.edit` 而没有 `sales.view` 的员工打开改单页会先吃一个 403，然后停在「加载中」永不结束（旧渲染判定只看 `sales.edit`，连「权限不足」都不给）。
+3. **移动端网页同款开单：回车选中上一个关键词的商品**（`mobile/app/src/components/WebEntry.tsx`）：`search()` 在 220ms 防抖**之前**同步 `setSuggestions([])` + `setSearching(true)` + 清 `pendingPick`；回车分支改为——空输入直接返回、`searching` 时记下 `pendingPick` 并立即 `flushSearch()`（取消未发出的防抖、递增序号、立刻发请求，结果回来后在 `runSearch` 里落到第一项）、搜完才 `pickFirst()`；抽出 `pickFirst()` 承载 v2.1.93 的「多规格先展开规格、规格全停用只提示」；补卸载 cleanup（清 `timer.current`、递增 `seq.current`、清 `pendingPick`）。根因：旧写法候选要等 220ms 后的回调才更新，`onKeyDown` 却直接拿 `suggestions[0]`——员工输完「轴承」立刻回车，落进单据的是上一个关键词（甚至是焦点进入时那次列表搜索）的第一件商品，单价、库存、条码全对不上；空输入时回车也会把目录里第一件商品开进单据。
+
+### 二、低危（3 项）
+
+4. **注册邀请码：拿不到可信 IP 时所有人共用一行锁定计数**（`src/lib/registration-invite.ts`）：`inviteLockKey()` 改为返回 `string | null`，对 `''` / `unknown` / `untrusted-peer` 返回 `null`；`checkInviteLockout()` 遇 `null` 直接返回未锁定、不查库，`recordInviteFailure()` 遇 `null` 直接返回、不写计数。根因：`invite-ip:${ip || 'unknown'}` 把这些占位值折成同一个键，而 `untrusted-peer` 正是反代未配置可信来源时所有公网访客的取值——任何人连错 10 次邀请码就能让全部注册访客被锁 15 分钟（与 v1.36 登录侧 `lockoutKeys` 已经修过的同一类问题）。分钟级限流（`enforceAuthRateLimit`）不受影响。
+5. **进货单列表「商品明细」抽屉把进货价与金额明文印给无权限账号**（`src/components/modules/PurchasesView.tsx`）：抽屉的「进货价」「金额」两列改为 `{canSeePurchasePrice && it.unitPrice != null ? `¥${fmtMoney(it.unitPrice)}` : '***'}` 与 `{canSeePurchasePrice && it.amount != null ? `¥${fmtMoney(it.amount)}` : '***'}`。根因：列表主表与改单入口都已按 `sensitive.purchasePrice` 脱敏（无权限不进改单），唯独这个抽屉是明细行直出 `¥{fmtMoney(...)}`——仓管点开「商品明细」就能看到每一款的进货价与进货金额。
+6. **进货开单页的供应商搜索没有中止句柄，离开编辑页后迟到的响应仍会写回**（`src/components/modules/PurchasesView.tsx`）：新增 `editorSupplierAbortRef`，`loadEditorSuppliers()` 发起前 `abort()` 上一路、`fetch` 接 `signal`、`AbortError` 静默退出、`finally` 只在句柄仍指向本次控制器时置空；`invalidateOrderDetail()`（返回列表 / 切子标签 / 卸载）与 `loadEditorBaseData()` 递增 `editorSupplierSeq.current` 并中止在途搜索。根因：旧写法只有序号没有 abort——请求照样跑完，离开编辑页后迟到的响应虽被序号挡住写回，但网络与解析白做，失败分支还会在已经离开的页面上弹一个「供应商列表加载失败」；`loadEditorBaseData` 把全量供应商列表写回时也没有作废在途的搜索结果，两者谁后到就谁生效。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**235 个 TS 测试文件逐个单进程跑通（累计 1377 项用例通过、0 失败）**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 228 项全通过、`mobile` `tsc` 0 错误；反向破坏验证 6/6 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 按新行为收紧 1 处旧断言：`mobile/tests/v2.1.93-medium-batch2-mobile-native.test.mjs` 的「回车直选多规格」不再内联在 `onKeyDown` 里，改成断言抽出来的 `pickFirst()`。
+- 取舍：真实 PostgreSQL 多进程并发压测、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。移动端两处修复（`SalesEditor` 权限闸门、`WebEntry` 搜索竞态）要等下一次打 App 包才生效，Web 与桌面端 4 项随 2.2.06 部署生效。无表结构、环境变量与移动端构建号变化。
+
 ## v2.2.05（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.05`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口全仓最后一批 **5 项**审查清单（高危 0 + 中危 3 + 低危 2）。5 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.05-audit-fixes.test.ts` 6 项、`mobile/tests/v2.2.05-mobile-native.test.mjs` 6 项），并做了反向破坏验证（5 项拆成 9 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。

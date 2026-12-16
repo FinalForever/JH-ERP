@@ -72,12 +72,22 @@ export async function releaseInviteCode(id: string): Promise<void> {
 const INVITE_FAIL_LIMIT = 10;
 const INVITE_LOCK_MINUTES = 15;
 
-function inviteLockKey(ip: string): string {
-  return `invite-ip:${ip || 'unknown'}`;
+/**
+ * v2.2.06：拿不到可信客户端 IP 时不落库锁定，返回 null。
+ * `''` / `unknown` / `untrusted-peer` 都是「无法区分来源」的占位值，所有访客共用同一行计数：
+ * 任何人在公网连续错 10 次，就能把全部注册访客锁 15 分钟（与 v1.36 登录侧 `lockoutKeys` 同一取舍）。
+ * 这种请求仍受 `enforceAuthRateLimit` 的分钟级限流约束，只是不再写 IP 级持久锁定。
+ */
+function inviteLockKey(ip: string): string | null {
+  const peer = (ip || '').trim();
+  if (!peer || peer === 'unknown' || peer === 'untrusted-peer') return null;
+  return `invite-ip:${peer}`;
 }
 
 export async function checkInviteLockout(ip: string): Promise<{ locked: boolean; remainingMin: number }> {
-  const att = await publicPrisma.loginAttempt.findUnique({ where: { key: inviteLockKey(ip) } });
+  const key = inviteLockKey(ip);
+  if (!key) return { locked: false, remainingMin: 0 };
+  const att = await publicPrisma.loginAttempt.findUnique({ where: { key } });
   const now = Date.now();
   if (att?.lockedUntil && att.lockedUntil.getTime() > now) {
     return { locked: true, remainingMin: Math.ceil((att.lockedUntil.getTime() - now) / 60000) };
@@ -87,6 +97,7 @@ export async function checkInviteLockout(ip: string): Promise<{ locked: boolean;
 
 export async function recordInviteFailure(ip: string): Promise<void> {
   const key = inviteLockKey(ip);
+  if (!key) return;
   await recordLoginAttemptFailure(key, INVITE_FAIL_LIMIT, INVITE_LOCK_MINUTES);
 }
 

@@ -162,6 +162,14 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   const [variantOf, setVariantOf] = useState<string | null>(null);
   const seq = useRef(0);
   const timer = useRef<number | null>(null);
+  /** v2.2.06：回车时「等搜索回来再选第一项」的待办（key + 当时的输入） */
+  const pendingPick = useRef<{ key: string; text: string } | null>(null);
+  // v2.2.06：卸载时清掉在途的防抖定时器并作废在途请求，回调不再往已卸载的组件写 state
+  useEffect(() => () => {
+    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+    seq.current += 1;
+    pendingPick.current = null;
+  }, []);
   const merge = Boolean(settings?.mergeSameProductOnScan);
   const scan = useScanAdd({ source, mode, customerId, onAdd: (line, code) => setLines((prev) => addOrMergeLine(prev, line, code, merge)) });
 
@@ -171,26 +179,43 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   const blankKeys = Array.from({ length: blankCount }, (_, i) => `${BLANK_PREFIX}${i}`);
 
   function search(key: string, text: string) {
-    if (timer.current) window.clearTimeout(timer.current);
+    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     const id = ++seq.current;
     setActiveKey(key);
     setVariantOf(null);
-    timer.current = window.setTimeout(async () => {
-      setSearching(true);
-      setSuggestError(null);
-      try {
-        const data = source === 'purchase'
-          ? await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { for: 'purchase', q: text, limit: 20 })
-          : await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { q: text, limit: 20, mode: 'suggest', customerId: customerId || undefined });
-        if (id === seq.current) setSuggestions(data.items || []);
-      } catch (err) {
-        if (id !== seq.current) return;
-        setSuggestions([]);
-        setSuggestError(err);
-      } finally {
-        if (id === seq.current) setSearching(false);
+    // v2.2.06：防抖（220ms）期间先把上一轮候选清掉、并同步置为「搜索中」。
+    // 旧写法候选要等回调才换，这期间按回车会直接选中上一个关键词留下的 suggestions[0]，
+    // 把 A 商品当 B 商品落进明细行（单价、库存、条码全对不上）。
+    setSuggestions([]);
+    setSearching(true);
+    pendingPick.current = null;
+    timer.current = window.setTimeout(() => { void runSearch(key, text, id); }, text ? 220 : 0);
+  }
+
+  async function runSearch(key: string, text: string, id: number) {
+    setSearching(true);
+    setSuggestError(null);
+    try {
+      const data = source === 'purchase'
+        ? await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { for: 'purchase', q: text, limit: 20 })
+        : await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { q: text, limit: 20, mode: 'suggest', customerId: customerId || undefined });
+      if (id !== seq.current) return;
+      const items = data.items || [];
+      setSuggestions(items);
+      // 回车时正处在「搜索中」，这时才回来的结果直接落到第一项（结果为空就不选）
+      const pending = pendingPick.current;
+      if (pending && pending.key === key && pending.text === text) {
+        pendingPick.current = null;
+        if (items[0]) pickFirst(key, items[0]);
       }
-    }, text ? 220 : 0);
+    } catch (err) {
+      if (id !== seq.current) return;
+      pendingPick.current = null;
+      setSuggestions([]);
+      setSuggestError(err);
+    } finally {
+      if (id === seq.current) setSearching(false);
+    }
   }
 
   function closeSearch(key: string) {
@@ -214,6 +239,32 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
 
   function choose(key: string, product: LineProduct, variant: LineVariant | null, code: string | null = null, unit?: { unit: string; rate: number } | null) {
     place(key, scan.make(product, variant, unit || null), code);
+  }
+
+  /** 选中候选第一项：多规格商品先展开规格（规格全停用时只提示，不落单规格行）。 */
+  function pickFirst(key: string, product: LineProduct) {
+    if (product.hasMultiSpec) {
+      const active = (product.variants || []).filter((variant) => !variant.isDisabled);
+      // v2.1.93：同 renderSuggestions——规格全停用的多规格商品不能落进单规格分支
+      if (active.length === 0) { toast('该多规格商品暂无可用规格'); return; }
+      setVariantOf(product.id);
+      return;
+    }
+    choose(key, product, null);
+  }
+
+  /**
+   * v2.2.06：回车的时候立即把防抖里的搜索发出去（结果回来后在 runSearch 里确认第一项）。
+   * 旧写法回车不判断在不在搜，直接拿 suggestions[0]——防抖还没发出的那次回车选的是旧候选。
+   */
+  function flushSearch(key: string, text: string) {
+    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
+    const id = ++seq.current;
+    setActiveKey(key);
+    setVariantOf(null);
+    setSuggestions([]);
+    setSearching(true);
+    void runSearch(key, text, id);
   }
 
   async function byBarcode(key: string, code: string) {
@@ -320,18 +371,17 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
               if (e.key !== 'Enter') return;
               e.preventDefault();
               const text = (queries[key] || '').trim();
-              if (text && looksLikeBarcode(text)) { void byBarcode(key, text); return; }
+              // v2.2.06：空输入不猜着选第一项（旧写法焦点一落到搜索框、候选刷出来，回车就把目录里第一件商品开进单据）
+              if (!text) return;
+              if (looksLikeBarcode(text)) { void byBarcode(key, text); return; }
               const first = suggestions[0];
-              if (first) {
-                const active = (first.variants || []).filter((variant) => !variant.isDisabled);
-                // v2.1.93：同 renderSuggestions——规格全停用的多规格商品不能落进单规格分支
-                if (first.hasMultiSpec) {
-                  if (active.length === 0) { toast('该多规格商品暂无可用规格'); return; }
-                  setVariantOf(first.id);
-                  return;
-                }
-                choose(key, first, null);
+              if (searching) {
+                // 防抖未发 / 请求在途：这次回车不能直接选中（此时候选已清空）——立即搜一次，回来后确认第一项
+                pendingPick.current = { key, text };
+                if (timer.current) flushSearch(key, text);
+                return;
               }
+              if (first) pickFirst(key, first);
             }}
             onBlur={() => window.setTimeout(() => closeSearch(key), 180)} />
           {/* v2.1.22：每行商品搜索框右侧的扫码按钮（加大，44×44 点击区，图标 26px，主题色）；扫到的商品填入本行，

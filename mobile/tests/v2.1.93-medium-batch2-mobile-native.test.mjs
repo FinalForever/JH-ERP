@@ -193,9 +193,10 @@ test('v2.1.93-2 #7 多规格商品规格全停用时提示并无可用规格，�
   assert.match(web, /该多规格商品暂无可用规格/, '给出明确提示');
   assert.match(web, /if \(product\.hasMultiSpec\) \{/, '多规格分支不再要求 active.length > 0');
   assert.doesNotMatch(web, /if \(product\.hasMultiSpec && active\.length > 0\) \{/, '旧条件已移除');
+  // v2.2.06：回车直选的分支抽成 `pickFirst()`（型号全停用照样拦住），断言改看那一处
   assert.match(
     web,
-    /if \(first\.hasMultiSpec\) \{\s*\n\s*if \(active\.length === 0\) \{ toast\('该多规格商品暂无可用规格'\); return; \}\s*\n\s*setVariantOf\(first\.id\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*choose\(key, first, null\);/,
+    /function pickFirst\(key: string, product: LineProduct\) \{\s*\n\s*if \(product\.hasMultiSpec\) \{\s*\n\s*const active = \(product\.variants \|\| \[\]\)\.filter\(\(variant\) => !variant\.isDisabled\);\s*\n[\s\S]*?if \(active\.length === 0\) \{ toast\('该多规格商品暂无可用规格'\); return; \}\s*\n\s*setVariantOf\(product\.id\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*choose\(key, product, null\);/,
     '回车直选同样拦住'
   );
   assert.doesNotMatch(web, /if \(first\.hasMultiSpec && active\.length > 0\) setVariantOf/, '旧的回车分支已移除');

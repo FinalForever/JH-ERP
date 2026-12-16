@@ -71,30 +71,42 @@ export function SalesEditorPage() {
   const entryStyle = useOrderEntryStyle();
   const setLines = (updater: (prev: OrderLine[]) => OrderLine[]) => { setDirty(true); setLinesState(updater); };
 
+  // v2.2.06：三个拉取 effect 统一的前置校验——没权限就不发请求。
+  // 改单页要同时有 sales.edit 与 sales.view（GET /api/sales/[id] 与 PUT 各要一个），
+  // 新单页要有任一开单权限（sales.create / sales.return.create / sales.quote.create）。
+  const canAccessEditor = editId ? can('sales.edit') && can('sales.view') : allowedTypes.length > 0;
+  const canViewCustomers = can('customers.view');
+
   useEffect(() => {
+    if (!canAccessEditor) return;
     void loadAccounts(api).then((list) => {
       setAccounts(list);
       setAccountId((current) => current || list.find((item) => item.isDefault)?.id || list[0]?.id || null);
     });
     void loadUsers(api).then(setUsers);
-  }, [api]);
+  }, [api, canAccessEditor]);
 
   // 新单：从客户页进入时带出该客户；否则默认零售客户（零售散客）
   useEffect(() => {
+    if (!canAccessEditor) return;
     if (editId) return;
     const presetId = route.query.get('customerId');
     if (presetId) {
       setCustomer({ id: presetId, name: route.query.get('customerName') || '' });
       return;
     }
+    // v2.2.06：默认零售客户是 GET /api/customers（要 customers.view）；
+    // 只有开单权限、没有客户查看权限的员工一进开单页就是一个 403。
+    if (!canViewCustomers) return;
     void api.get<{ items: PartyOption[] }>('/api/customers', { page: 1, pageSize: 20, sort: 'picker' }).then((data) => {
       const walkIn = (data.items || []).find((item) => item.isDefaultWalkIn);
       if (walkIn) setCustomer((current) => current || walkIn);
     }).catch(() => undefined);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, editId]);
+  }, [api, editId, canAccessEditor, canViewCustomers]);
 
   useEffect(() => {
+    if (!canAccessEditor) return;
     if (!editId) return;
     let alive = true;
     void (async () => {
@@ -122,7 +134,7 @@ export function SalesEditorPage() {
       }
     })();
     return () => { alive = false; };
-  }, [api, editId, settings?.enableMultiUnit]);
+  }, [api, editId, canAccessEditor, settings?.enableMultiUnit]);
 
   const showDiscount = settings?.enableLineDiscount !== false;
   const totals = useMemo(() => salesTotals(lines, { orderType, discountPercent, freightAmount: freight, enableLineDiscount: showDiscount, roundingRule: settings?.roundingRule }),
@@ -192,7 +204,7 @@ export function SalesEditorPage() {
   const typeOptions: Array<{ value: OrderType; label: string; sub?: string }> = ([
     { value: 'SALE', label: '销售单' }, { value: 'RETURN', label: '销售退货单' }, { value: 'QUOTE', label: '报价单', sub: '不扣库存、不产生欠款' },
   ] as Array<{ value: OrderType; label: string; sub?: string }>).filter((option) => allowedTypes.includes(option.value));
-  if (editId ? !can('sales.edit') : allowedTypes.length === 0) {
+  if (editId ? !(can('sales.edit') && can('sales.view')) : allowedTypes.length === 0) {
     return <Page title={editId ? '编辑单据' : TYPE_TITLES[orderType]} backFallback="/sales"><div className="empty">权限不足</div></Page>;
   }
   if (loading) return <Page title="编辑单据"><Loading /></Page>;
