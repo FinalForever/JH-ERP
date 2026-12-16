@@ -570,7 +570,20 @@ export class OrderIndexStore<E extends { id: string }> {
     // 父表没动但明细数变了 → 极可能是「只改明细」的写入（明细表无 updated_at），必须全量重载；
     // 父表本身有变化时走增量：变化过的单据会连同明细一起重读。
     const parentChanged = fp.maxUpdatedAt !== this.maxUpdatedAt || fp.count !== this.count;
-    const needFull = this.count < 0 || fp.count < this.count || dirty.full || (fp.itemCount !== this.itemCount && !parentChanged);
+    // v2.2.02：与 search-cache.ts 的 needFullReload 对齐（旧判定漏了三种「增量读不到」的情形）：
+    //  - 索引是空的（count 0 / 水位 0）却已经有行：下面的 loadSince 只在 maxUpdatedAt > 0 时才发，
+    //    空索引永远补不上第一批行，只能全量重载；
+    //  - 指纹的最大 updated_at 比水位更旧：全量备份导入 / 初始化回填会把旧时间戳写回库，
+    //    增量按 `updated_at >= 水位` 读不到它们，行数还可能不降反升；
+    //  - 行数变多但最大 updated_at 没有前进：新行带的是「不新于水位」的时间戳，gte 也读不全。
+    const needFull =
+      this.count < 0 ||
+      (this.count === 0 && fp.count > 0) ||
+      fp.count < this.count ||
+      fp.maxUpdatedAt < this.maxUpdatedAt ||
+      (fp.count > this.count && fp.maxUpdatedAt <= this.maxUpdatedAt) ||
+      dirty.full ||
+      (fp.itemCount !== this.itemCount && !parentChanged);
 
     if (!needFull && this.lastFullReloadAt > 0 && now - this.lastFullReloadAt >= (this.options.fullReloadMs ?? FULL_RELOAD_MS)) {
       // 定期全量校正放后台：期间继续用增量结果，不阻塞当前请求。

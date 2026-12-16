@@ -123,6 +123,9 @@ export function CustomerDetailPage() {
   const [customer, setCustomer] = useState<CustomerRow | null>(null);
   const [orders, setOrders] = useState<Array<{ id: string; orderNo: string; orderType: string; status: string; orderDate: string; receivableAmount: number; paymentStatus: string }> | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // v2.2.02：「最近单据」单独的错误态。旧代码 catch 里 setOrders([])，接口失败就显示「暂无单据」，
+  // 员工会以为这个客户确实没开过单（而不是没读到），进而重新开单或把欠款当成 0。
+  const [ordersError, setOrdersError] = useState<unknown>(null);
 
   // v2.1.91：无 sales.view 时不请求销售单、也不渲染「最近单据」区块（避免无谓 403 与空区块）
   const canViewSales = can('sales.view');
@@ -131,6 +134,7 @@ export function CustomerDetailPage() {
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setError(null);
+    setOrdersError(null);
     try {
       const data = await api.get<{ customer: CustomerRow }>(`/api/customers/${id}`);
       if (seq !== loadSeq.current) return;
@@ -139,7 +143,11 @@ export function CustomerDetailPage() {
         api.get<{ items: typeof orders }>('/api/sales', { customerId: id, page: 1, pageSize: 20 }).then((res) => {
           if (seq !== loadSeq.current) return;
           setOrders(res.items || []);
-        }).catch(() => { if (seq === loadSeq.current) setOrders([]); });
+        }).catch((err) => {
+          if (seq !== loadSeq.current) return;
+          setOrders([]);
+          setOrdersError(err);
+        });
       }
     } catch (err) {
       if (seq !== loadSeq.current) return;
@@ -179,7 +187,8 @@ export function CustomerDetailPage() {
       {canViewSales ? (
         <section className="card">
           <div className="card-title">最近单据</div>
-          {orders === null ? <Loading /> : orders.length === 0 ? <div className="empty">暂无单据</div> : orders.map((order) => (
+          <ErrorBox error={ordersError} onRetry={load} />
+          {orders === null ? <Loading /> : orders.length === 0 ? (ordersError ? null : <div className="empty">暂无单据</div>) : orders.map((order) => (
             <button key={order.id} type="button" className="option" onClick={() => navigate(`/sales/${order.id}`)}>
               <div className="grow"><div>{order.orderNo}</div><div className="sub">{shanghaiDate(order.orderDate)}</div></div>
               <div style={{ textAlign: 'right' }}><div className="num"><Amount value={order.receivableAmount} hide={hideAmounts} /></div><div className="sub">{orderStatusText(order)}</div></div>

@@ -87,6 +87,9 @@ export function FinanceOrderEditorPage() {
   const [accountId, setAccountId] = useState<string | null>(null);
   const [remark, setRemark] = useState('');
   const [orders, setOrders] = useState<UnpaidOrder[] | null>(null);
+  // v2.2.02：待核销单据的加载错误单独存（旧代码 catch 里 `setOrders([])`，界面就变成
+  // 「没有未结清的单据」——员工会以为这个客户真的没欠款，不勾单直接冲总欠款，按单核销被静默绕过）
+  const [unpaidError, setUnpaidError] = useState<unknown>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [sheet, setSheet] = useState<'' | 'party' | 'account'>('');
   const [saving, setSaving] = useState(false);
@@ -100,15 +103,27 @@ export function FinanceOrderEditorPage() {
     if (!canCreate) return;
     void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); });
   }, [api, canCreate]);
-  useEffect(() => {
+  const loadUnpaid = useCallback(async () => {
     const id = ++unpaidSeq.current;
-    if (!canCreate || !canSeeUnpaid || !party) { setOrders(null); setSelected(new Set()); return; }
+    if (!canCreate || !canSeeUnpaid || !party) {
+      setOrders(null);
+      setSelected(new Set());
+      setUnpaidError(null);
+      return;
+    }
     setOrders(null);
     setSelected(new Set());
-    void api.get<{ items: UnpaidOrder[] }>('/api/finance/unpaid-orders', { kind, partyId: party.id })
-      .then((data) => { if (id === unpaidSeq.current) setOrders(data.items || []); })
-      .catch(() => { if (id === unpaidSeq.current) setOrders([]); });
+    setUnpaidError(null);
+    try {
+      const data = await api.get<{ items: UnpaidOrder[] }>('/api/finance/unpaid-orders', { kind, partyId: party.id });
+      if (id === unpaidSeq.current) setOrders(data.items || []);
+    } catch (err) {
+      if (id !== unpaidSeq.current) return;
+      setUnpaidError(err);
+      setOrders([]);
+    }
   }, [api, kind, party, canCreate, canSeeUnpaid]);
+  useEffect(() => { void loadUnpaid(); }, [loadUnpaid]);
 
   const settled = round2(amount + discount);
   const allocations = useMemo(() => (orders ? autoAllocate(orders, selected, settled) : []), [orders, selected, settled]);
@@ -168,7 +183,8 @@ export function FinanceOrderEditorPage() {
       {party && canSeeUnpaid ? (
         <section className="card">
           <div className="card-title">按单核销 <small>不勾选则直接冲减总欠款</small></div>
-          {orders === null ? <Loading /> : orders.length === 0 ? <div className="empty">没有未结清的单据</div> : orders.map((order) => {
+          <ErrorBox error={unpaidError} onRetry={loadUnpaid} />
+          {orders === null ? <Loading /> : orders.length === 0 ? (unpaidError ? null : <div className="empty">没有未结清的单据</div>) : orders.map((order) => {
             const alloc = allocations.find((a) => a.orderId === order.id);
             return (
               <button key={order.id} type="button" className={`option ${selected.has(order.id) ? 'selected' : ''}`}
@@ -367,9 +383,12 @@ export function ReconciliationPage() {
   const { api, navigate, hideAmounts, can } = useApp();
   // v2.1.91：客户/供应商对账 Tab 按 sensitive.customerDebt / sensitive.supplierDebt 动态构建
   // （与后端 /api/finance/reconciliation 的敏感权限一致），初始取首个有权类型。
+  // v2.2.02：列表接口同时要 finance.view。旧代码只看敏感权限，只有 sensitive.* 而没有 finance.view 的
+  // 员工进来能看到 Tab，点下去每个都是 403——两个门控必须同时成立。
+  const canViewFinance = can('finance.view');
   const tabOptions = ([
-    can('sensitive.customerDebt') ? { value: 'CUSTOMER', label: '客户对账' } : null,
-    can('sensitive.supplierDebt') ? { value: 'SUPPLIER', label: '供应商对账' } : null,
+    canViewFinance && can('sensitive.customerDebt') ? { value: 'CUSTOMER', label: '客户对账' } : null,
+    canViewFinance && can('sensitive.supplierDebt') ? { value: 'SUPPLIER', label: '供应商对账' } : null,
   ] as const).filter((option): option is { value: 'CUSTOMER' | 'SUPPLIER'; label: string } => option !== null);
   const [kind, setKind] = useState<'CUSTOMER' | 'SUPPLIER'>(tabOptions[0]?.value ?? 'CUSTOMER');
   const [range, setRange] = useState<'thisMonth' | 'lastMonth'>('thisMonth');
@@ -423,17 +442,23 @@ export function ReconciliationDetailPage() {
   // 同步 ref 作闩，`exporting` 只管按钮置灰。
   const exportingRef = useRef(false);
   const [exporting, setExporting] = useState(false);
+  // v2.2.02：对账单详情接口要 finance.view + 对应 sensitive.customerDebt / sensitive.supplierDebt。
+  // 旧代码只按导出按钮门控，缺权限时直接进来就是一片 403 错误框（深链/旧书签能绕到）。
+  const canViewFinance = can('finance.view');
+  const canSeeDebt = can(kind === 'CUSTOMER' ? 'sensitive.customerDebt' : 'sensitive.supplierDebt');
+  const allowed = canViewFinance && canSeeDebt;
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setError(null);
     setData(null);
+    if (!allowed) return;
     try {
       const next = await api.get<{ party: { name: string; phone?: string; openingDebt: number; periodDebt: number; cumulativeDebt: number }; entries: LedgerEntry[] }>('/api/finance/reconciliation', { kind, partyId: id, dateFrom: r.startDate, dateTo: r.endDate });
       if (seq === loadSeq.current) setData(next);
     } catch (err) {
       if (seq === loadSeq.current) setError(err);
     }
-  }, [api, kind, id, r.startDate, r.endDate]);
+  }, [api, kind, id, r.startDate, r.endDate, allowed]);
   useEffect(() => { void load(); }, [load]);
 
   async function exportExcel() {
@@ -451,7 +476,8 @@ export function ReconciliationDetailPage() {
   }
 
   return (
-    <Page title="对账单" backFallback="/reconciliation" right={data && can('finance.export') && can(kind === 'CUSTOMER' ? 'sensitive.customerDebt' : 'sensitive.supplierDebt') ? <button type="button" className="sub accent" disabled={exporting} onClick={exportExcel}>{exporting ? '导出中…' : '导出'}</button> : undefined}
+    <Page title="对账单" backFallback="/reconciliation"
+      right={allowed && data && can('finance.export') ? <button type="button" className="sub accent" disabled={exporting} onClick={exportExcel}>{exporting ? '导出中…' : '导出'}</button> : undefined}
       header={(
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>
@@ -460,7 +486,8 @@ export function ReconciliationDetailPage() {
         </div>
       )}>
       <ErrorBox error={error} onRetry={load} />
-      {!data && !error ? <Loading /> : null}
+      {!allowed ? <div className="empty">权限不足</div> : null}
+      {!data && !error && allowed ? <Loading /> : null}
       {data ? (
         <>
           <div className="status-banner">

@@ -423,6 +423,10 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     setInspectTenant(t);
     setResetTarget(null);
     setNewPasswordInput('');
+    // v2.2.02：先清空上一个主账号的成员列表。旧代码只在请求成功后 setTenantUsers，
+    // 切换主账号（或新主账号的请求失败）时弹窗里会先显示上一个主账号的用户名/角色/2FA 状态，
+    // 看起来像「这些账号属于当前主账号」，误点了强制改密/停用就作用到别人头上。
+    setTenantUsers([]);
     setLoadingUsers(true);
     try {
       const res = await fetch(`/api/tenants/${t.id}/users`, { cache: 'no-store', signal: controller.signal });
@@ -448,6 +452,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     tenantUsersAbortRef.current?.abort();
     tenantUsersAbortRef.current = null;
     setLoadingUsers(false);
+    // v2.2.02：关闭时连成员列表一起清空，下次打开先短暂显示「正在加载」而不是上一个主账号的成员
+    setTenantUsers([]);
     setInspectTenant(null);
     setResetTarget(null);
   }

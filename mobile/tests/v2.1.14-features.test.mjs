@@ -272,7 +272,8 @@ test('商品详情库存流水：本机开关默认关闭；关闭或无 invento
   // v2.1.91：本机偏好不能替代权限，流水请求与渲染需同时满足本机开关与 inventory.view
   assert.match(detail, /const canViewInventory = can\('inventory\.view'\)/);
   assert.match(detail, /const showStockLogSection = showStockLog && canViewInventory/);
-  assert.match(detail, /if \(showStockLog && canViewInventory\) \{\s*api\.get/);
+  // v2.2.02：请求前先 setLogs(null) 进入加载态
+  assert.match(detail, /if \(showStockLog && canViewInventory\) \{\s*setLogs\(null\);\s*api\.get/);
   assert.doesNotMatch(detail, /if \(showStockLog\) \{\s*api\.get/);
   assert.match(detail, /\{showStockLogSection \? \(/);
   const settings = read('../app/src/pages/Mine.tsx');

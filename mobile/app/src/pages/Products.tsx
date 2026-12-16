@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { registerSessionCacheReset } from '../lib/session-cache.ts';
 import { readBoolPref } from '../lib/app-prefs.ts';
@@ -167,6 +167,10 @@ export function ProductDetailPage() {
   const [product, setProduct] = useState<ProductRow | null>(null);
   const [logs, setLogs] = useState<InventoryLog[] | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // v2.2.02：库存流水单独的错误态（旧代码 catch 里 setLogs([]) → 显示「暂无库存流水」，
+  // 库存对不上时员工会以为真的没有变动记录）；同时补 loadSeq：id 变了/重试时旧响应不能盖新商品。
+  const [logsError, setLogsError] = useState<unknown>(null);
+  const loadSeq = useRef(0);
   // 设置 → 显示设置「商品详情显示库存流水」（本机偏好，默认关闭）
   const [showStockLog] = useState(() => readBoolPref('showProductStockLog'));
   // v2.1.91：本机偏好不能替代权限——无 inventory.view 时不请求 /api/inventory、也不渲染流水区
@@ -176,16 +180,26 @@ export function ProductDetailPage() {
   const canViewProductDetail = can('products.view');
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setError(null);
+    setLogsError(null);
     if (!canViewProductDetail) return;
     try {
       const data = await api.get<{ product: ProductRow }>(`/api/products/${id}`);
+      if (seq !== loadSeq.current) return;
       setProduct(data.product);
       if (showStockLog && canViewInventory) {
+        setLogs(null);
         api.get<{ items: InventoryLog[] }>('/api/inventory', { tab: 'logs', productId: id, page: 1, pageSize: 20 })
-          .then((res) => setLogs(res.items || [])).catch(() => setLogs([]));
+          .then((res) => { if (seq === loadSeq.current) setLogs(res.items || []); })
+          .catch((err) => {
+            if (seq !== loadSeq.current) return;
+            setLogs([]);
+            setLogsError(err);
+          });
       }
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err);
     }
   }, [api, id, showStockLog, canViewInventory, canViewProductDetail]);
@@ -241,7 +255,8 @@ export function ProductDetailPage() {
       {showStockLogSection ? (
       <section className="card">
         <div className="card-title">库存流水 <small>最近 20 条</small></div>
-        {logs === null ? <Loading /> : logs.length === 0 ? <div className="empty">暂无库存流水或无查看权限</div> : logs.map((log) => (
+        <ErrorBox error={logsError} onRetry={load} />
+        {logs === null ? <Loading /> : logs.length === 0 ? (logsError ? null : <div className="empty">暂无库存流水或无查看权限</div>) : logs.map((log) => (
           <div key={log.id} className="option">
             <div className="grow">
               <div>{INVENTORY_BIZ_LABELS[log.bizType] || log.bizType}{log.bizNo ? ` · ${log.bizNo}` : ''}</div>

@@ -79,7 +79,8 @@ test('v2.1.91 移动端：收款/付款、记一笔、新建盘点、去进货�
   assert.match(finance, /\{canCreateOrder && <Fab label=\{kind === 'RECEIPT' \? '收款' : '付款'\}/, '收付款入口受限');
   assert.match(finance, /\{can\('finance\.record'\) && <Fab label="记一笔"/, '记一笔按 finance.record');
   // v2.1.99：导出按钮补 disabled={exporting} 与「导出中…」文案，权限门控不变
-  assert.match(finance, /right=\{data && can\('finance\.export'\) && can\(kind === 'CUSTOMER' \? 'sensitive\.customerDebt' : 'sensitive\.supplierDebt'\) \? <button type="button" className="sub accent" disabled=\{exporting\} onClick=\{exportExcel\}>\{exporting \? '导出中…' : '导出'\}<\/button> : undefined\}/, '对账导出按 finance.export + 往来欠款权限');
+  // v2.2.02：allowed 已含 finance.view + 对应往来欠款敏感权限（缺任一不渲染导出入口），导出仍要 finance.export
+  assert.match(finance, /right=\{allowed && data && can\('finance\.export'\) \? <button type="button" className="sub accent" disabled=\{exporting\} onClick=\{exportExcel\}>\{exporting \? '导出中…' : '导出'\}<\/button> : undefined\}/, '对账导出按 finance.export + 往来欠款权限');
 
   const inventory = codeOnly(read('mobile/app/src/pages/Inventory.tsx'));
   assert.match(inventory, /\{can\('inventory\.stocktake'\) && <Fab label="新建盘点"/, '新建盘点按 inventory.stocktake');

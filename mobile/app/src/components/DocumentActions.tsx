@@ -64,6 +64,11 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   const printRef = useRef<HTMLDivElement>(null);
   const shareRef = useRef<HTMLDivElement>(null);
   const jobs = useRef<Record<string, Promise<void>>>({});
+  // v2.2.02：离屏渲染的两个 div 跟着当前 `template` 走（同一对节点换模板重渲染），而 `generate` 拿到的是
+  // 「调用时的模板」。等渲染帧的这两帧里用户一换模板，`shareRef.current` 里已经是另一套模板的内容，
+  // 结果按旧模板的 key 写进 `previews`——图片页签显示的不是当前模板，分享出去的也是错的版式。
+  // 用 ref 记住当前真正渲染的模板 id，生成前后各比对一次，不一致就丢弃这一份结果。
+  const activeTemplateIdRef = useRef('');
 
   useEffect(() => {
     let alive = true;
@@ -76,6 +81,8 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   }, [api, kind]);
 
   const template = templates.find((item) => item.id === templateId) || templates[0];
+  // 渲染期同步当前模板 id（关闭 PrintRenderer 的 template 与它必须是同一个值）
+  activeTemplateIdRef.current = template?.id || '';
   const context = useMemo(() => buildRenderContext(order, settings, customerDebt), [order, settings, customerDebt]);
   const label = docLabel(kind, order);
   const baseName = `${label}_${order.orderNo}_${order.customerName}`;
@@ -101,14 +108,21 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
     if (key in jobs.current) return jobs.current[key];
     const gen = contextGen.current;
     const job = (async () => {
-      // 代次不一致 = 这些结果属于上一张单据/上一套字段权限，一律丢掉，不能盖到新预览上
+      // 代次不一致 = 这些结果属于上一张单据/上一套字段权限，一律丢掉，不能盖到新预览上；
+      // 当前渲染的模板已不是这套模板时同理（结果里的画面是另一套版式）
       const write = (next: PreviewState) => {
-        if (gen !== contextGen.current) return;
+        if (gen !== contextGen.current || activeTemplateIdRef.current !== target.id) return;
         setPreviews((prev) => ({ ...prev, [key]: next }));
       };
       write({ status: 'loading' });
       try {
         await waitForRender();
+        // 等帧期间换了模板：这份结果作废，并把 key 从 jobs 里摘掉（否则再切回这套模板时
+        // 命中的是这个早已放弃的 Promise，永远等不到预览写入，页面卡在「正在生成」）
+        if (activeTemplateIdRef.current !== target.id) {
+          delete jobs.current[key];
+          return;
+        }
         const element = shareRef.current;
         if (!element) throw new Error('模板尚未就绪');
         if (which === 'image') {

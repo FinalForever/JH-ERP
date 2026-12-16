@@ -241,6 +241,17 @@ export function usePagedList<T>(
     const id = ++requestId.current;
     setLoading(true);
     setError(null);
+    // v2.2.02：重载（换筛选/搜索词）必须同步清掉上一组条件的结果与分页信息。
+    // 旧代码只在 useEffect 里 setItems([])，`total` / `page` / `totalPages` / `extra` 全部留着上一组的值，
+    // 新请求在飞的时候：标题还显示上一次命中的总数与合计，且 `hasMore = page < totalPages` 仍为真，
+    // 滚动到底会拿旧的 page+1 去请求，把上一组条件的第二页拼到新列表后面。
+    if (reset) {
+      setItems([]);
+      setTotal(0);
+      setPage(0);
+      setTotalPages(1);
+      setExtra(null);
+    }
     try {
       const result = await loadRef.current(nextPage);
       if (id !== requestId.current) return;
@@ -258,7 +269,7 @@ export function usePagedList<T>(
 
   const reload = useCallback(() => { void fetchPage(1, true); }, [fetchPage]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { setItems([]); void fetchPage(1, true); }, deps);
+  useEffect(() => { void fetchPage(1, true); }, deps);
 
   const hasMore = page < totalPages;
   const loadMore = useCallback(() => {

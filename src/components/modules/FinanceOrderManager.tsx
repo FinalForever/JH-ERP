@@ -505,6 +505,9 @@ export function FinanceOrderManager({
     if (!selectedParty) return;
     setPickerOpen(true);
     setPickerChecked(new Set(selectedAllocs.map((a) => a.id)));
+    // v2.2.02：先清空上一个往来方的欠款单。旧代码在请求返回前弹窗里还挂着上一次打开的客户/供应商的单据，
+    // 切换往来方后一眼看过去像是「这个客户欠这几单」，勾选确认就把核销金额挂到了别人的单上。
+    setUnpaidDocs([]);
     await fetchUnpaidDocs(selectedParty.id, pickerOrderNo, pickerDateFrom, pickerDateTo, pickerRemark);
   }
 
@@ -547,6 +550,8 @@ export function FinanceOrderManager({
     unpaidAbortRef.current?.abort();
     unpaidAbortRef.current = null;
     setPickerLoading(false);
+    // v2.2.02：关闭时清空单据列表（与 openUnpaidPicker 的清空成对），不再把本往来方的欠款单留在 state 里
+    setUnpaidDocs([]);
     setPickerOpen(false);
   }
 

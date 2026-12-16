@@ -188,8 +188,14 @@
   function processImage(image, value) {
     var raw = String(value || '');
     var target;
-    try { target = new URL(raw, window.location.href); } catch (e) { return false; }
-    if (target.origin !== window.location.origin || !/^\/api\/uploads(?:\/|$)/.test(target.pathname)) return false;
+    try { target = new URL(raw, window.location.href); } catch (e) { delete image.dataset.jhMobileImageSource; return false; }
+    if (target.origin !== window.location.origin || !/^\/api\/uploads(?:\/|$)/.test(target.pathname)) {
+      // v2.2.02：不归本桥接管的图片（外部地址 / 非 uploads）也必须清掉来源标记。
+      // 旧写法直接 return false，标记还停在上一张 uploads 图的 URL 上；同一张图后来又设回同一个
+      // src 时命中 `jhMobileImageSource === target.href` 直接 return true，图片再也不重新拉取。
+      delete image.dataset.jhMobileImageSource;
+      return false;
+    }
     if (image.dataset.jhMobileImageSource === target.href) return true;
     image.dataset.jhMobileImageSource = target.href;
     setImageSrcNative(image, 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=');

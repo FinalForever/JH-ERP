@@ -488,7 +488,10 @@ test('写后失效：按登记的单据 ID 定点重读，删除的单据从索�
   await store.ensure();
 
   // 只改明细：父表 updated_at 不变，只能靠写后失效发现
-  fake.rows.set('b', { id: 'b', updatedAt: 1500 });
+  // v2.2.02：夹具原来把 b 的 updated_at 改小到 1500（比原来的 2000 更旧），与「父表 updated_at 不变」
+  // 相反；新的全量重载判定把「指纹水位回退」当备份导入正确处理成全量重载，所以这里保持 2000，
+  // 只靠登记的单据 ID 定点重读。
+  fake.rows.set('b', { id: 'b', updatedAt: 2000 });
   snapshot = { version: 5, full: false, ids: ['b'], openTransactions: 0 };
   await store.ensure();
   assert.equal(fake.calls.byIds, 1);

@@ -93,7 +93,8 @@ test('v2.1.95 #13 CustomerDetailPage 加 loadSeq 序号守卫', () => {
   assert.match(body, /const loadSeq = useRef\(0\);/, '缺序号');
   assert.match(body, /const seq = \+\+loadSeq\.current;/, '必须自增');
   assert.equal(count(body, /if \(seq !== loadSeq\.current\) return;/g) >= 3, true, '详情、单据与错误分支都要比对');
-  assert.match(body, /catch\(\(\) => \{ if \(seq === loadSeq\.current\) setOrders\(\[\]\); \}\)/, '销售单失败兜底也要判代次');
+  // v2.2.02：销售单失败兜底改成「先判代次 → 清列表 → 记 ordersError」（不再把错误折成空数组）
+  assert.match(body, /catch\(\(err\) => \{\s*\n\s*if \(seq !== loadSeq\.current\) return;\s*\n\s*setOrders\(\[\]\);\s*\n\s*setOrdersError\(err\);/, '销售单失败兜底也要判代次');
 });
 
 // ================================================================ 14. 单据分享预览
@@ -106,7 +107,8 @@ test('v2.1.95 #14 DocumentActions 用 contextGen 代次拦住旧单据的预览�
   assert.ok(start >= 0);
   const body = src.slice(start, src.indexOf('useEffect(() => {\n    if (!open || !template', start));
   assert.match(body, /const gen = contextGen\.current;/, '生成开始时必须记下代次');
-  assert.match(body, /if \(gen !== contextGen\.current\) return;/, '写回前必须比对代次');
+  // v2.2.02：写回前除了单据代次，还要比对当前渲染的模板（换模板后在途的生成结果也不能写回）
+  assert.match(body, /if \(gen !== contextGen\.current \|\| activeTemplateIdRef\.current !== target\.id\) return;/, '写回前必须比对代次');
   // 所有写 previews 的地方都走 write()，不能再裸调 setPreviews
   assert.equal(count(body, /setPreviews\(/g), 1, '只允许 write() 内部一处 setPreviews');
   assert.match(body, /if \(gen === contextGen\.current\) delete jobs\.current\[key\];/, '失败清理也不能误删新一代的任务');

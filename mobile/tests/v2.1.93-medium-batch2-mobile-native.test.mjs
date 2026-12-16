@@ -225,11 +225,13 @@ test('v2.1.93-2 #8 三处异步查询用请求序号防旧响应覆盖新状态'
     /const id = \+\+unpaidSeq\.current;\s*\n\s*if \(!canCreate \|\| !canSeeUnpaid \|\| !party\)/,
     '收付款：切换往来单位时递增序号'
   );
-  assert.match(finance, /\.then\(\(data\) => \{ if \(id === unpaidSeq\.current\) setOrders\(data\.items \|\| \[\]\); \}\)/, '收付款：只接受最新响应');
+  // v2.2.02：待核销单据改成 await + 单独的 unpaidError（失败不再折成空列表），序号判定保留
+  assert.match(finance, /if \(id === unpaidSeq\.current\) setOrders\(data\.items \|\| \[\]\);/, '收付款：只接受最新响应');
   assert.match(finance, /const loadSeq = useRef\(0\);/, '对账单：请求序号');
+  // v2.2.02：缺权限时不发请求（`if (!allowed) return;` 在 try 之前）
   assert.match(
     finance,
-    /const seq = \+\+loadSeq\.current;\s*\n\s*setError\(null\);\s*\n\s*setData\(null\);\s*\n\s*try \{\s*\n\s*const next = await api\.get<[\s\S]*?'\/api\/finance\/reconciliation'[\s\S]*?;\s*\n\s*if \(seq === loadSeq\.current\) setData\(next\);/,
+    /const seq = \+\+loadSeq\.current;\s*\n\s*setError\(null\);\s*\n\s*setData\(null\);\s*\n\s*if \(!allowed\) return;\s*\n\s*try \{\s*\n\s*const next = await api\.get<[\s\S]*?'\/api\/finance\/reconciliation'[\s\S]*?;\s*\n\s*if \(seq === loadSeq\.current\) setData\(next\);/,
     '对账单：切月份时旧响应被丢弃'
   );
   const analytics = codeOnly(read('../app/src/pages/Analytics.tsx'));

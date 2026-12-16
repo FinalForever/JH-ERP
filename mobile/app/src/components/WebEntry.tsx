@@ -14,6 +14,7 @@ import { addOrMergeLine, changeLineUnit, lineAmount, type LineMode, type LinePro
 import { useScanAdd } from './LineItems.tsx';
 import { Amount, ScanButton } from './ui.tsx';
 import { Icon } from './Icon.tsx';
+import { describeError } from '../lib/api.ts';
 import type { PartyOption } from './pickers.tsx';
 
 /** 数字输入（允许留空）：保留正在输入的文本，空 = null。 */
@@ -65,6 +66,10 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
   const [q, setQ] = useState('');
   const [items, setItems] = useState<PartyOption[]>([]);
   const [loading, setLoading] = useState(false);
+  // v2.2.02：搜索失败与「没有匹配客户/供应商」必须分开。旧代码 catch 里 setItems([])，
+  // 断网/403/500 全被渲染成「没有匹配客户」，员工会以为这个客户没建档，转头去新建一个重名客户。
+  const [error, setError] = useState<unknown>(null);
+  const [retryTick, setRetryTick] = useState(0);
   const seq = useRef(0);
 
   useEffect(() => {
@@ -72,19 +77,22 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
     const id = ++seq.current;
     const timer = window.setTimeout(async () => {
       setLoading(true);
+      setError(null);
       try {
         const path = kind === 'customer' ? '/api/customers' : '/api/suppliers';
         const query = kind === 'customer' ? { q, page: 1, pageSize: 30, sort: 'picker' } : { q, page: 1, pageSize: 30 };
         const data = await api.get<{ items: PartyOption[] }>(path, query);
         if (id === seq.current) setItems(data.items || []);
-      } catch {
-        if (id === seq.current) setItems([]);
+      } catch (err) {
+        if (id !== seq.current) return;
+        setItems([]);
+        setError(err);
       } finally {
         if (id === seq.current) setLoading(false);
       }
     }, q ? 250 : 0);
     return () => window.clearTimeout(timer);
-  }, [api, kind, q, open]);
+  }, [api, kind, q, open, retryTick]);
 
   return (
     <div className="we-combo">
@@ -97,7 +105,13 @@ export function WebPartyCombo({ kind, value, onPick, placeholder }: {
       {open ? (
         <div className="we-pop" role="listbox" id={`we-${kind}-listbox`}>
           {loading && items.length === 0 ? <div className="we-pop-hint">正在搜索…</div> : null}
-          {!loading && items.length === 0 ? <div className="we-pop-hint">{kind === 'customer' ? '没有匹配客户' : '没有匹配供应商'}</div> : null}
+          {error ? (
+            <div className="we-pop-hint" data-we-combo-error>
+              <span className="ellipsis">{describeError(error, kind === 'customer' ? '客户列表加载失败' : '供应商列表加载失败')}</span>
+              <button type="button" className="chip" onMouseDown={(e) => e.preventDefault()} onClick={() => setRetryTick((tick) => tick + 1)}>重试</button>
+            </div>
+          ) : null}
+          {!error && !loading && items.length === 0 ? <div className="we-pop-hint">{kind === 'customer' ? '没有匹配客户' : '没有匹配供应商'}</div> : null}
           {items.map((item) => {
             // v2.1.91：欠款按 sensitive.customerDebt / sensitive.supplierDebt，后端剔除时为 undefined；
             // 无权限/undefined 不显示（不假 0），有权限时接入 hideAmounts 脱敏。
@@ -142,6 +156,9 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   const [queries, setQueries] = useState<Record<string, string>>({});
   const [suggestions, setSuggestions] = useState<LineProduct[]>([]);
   const [searching, setSearching] = useState(false);
+  // v2.2.02：搜索失败不能被折成空数组（旧代码 catch 里 setSuggestions([]) → 界面显示「没有匹配的商品」，
+  // 员工找不到商品就会新建一个重名商品或手工填名字开单）。保留错误态，就地给重试。
+  const [suggestError, setSuggestError] = useState<unknown>(null);
   const [variantOf, setVariantOf] = useState<string | null>(null);
   const seq = useRef(0);
   const timer = useRef<number | null>(null);
@@ -160,13 +177,16 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     setVariantOf(null);
     timer.current = window.setTimeout(async () => {
       setSearching(true);
+      setSuggestError(null);
       try {
         const data = source === 'purchase'
           ? await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { for: 'purchase', q: text, limit: 20 })
           : await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { q: text, limit: 20, mode: 'suggest', customerId: customerId || undefined });
         if (id === seq.current) setSuggestions(data.items || []);
-      } catch {
-        if (id === seq.current) setSuggestions([]);
+      } catch (err) {
+        if (id !== seq.current) return;
+        setSuggestions([]);
+        setSuggestError(err);
       } finally {
         if (id === seq.current) setSearching(false);
       }
@@ -226,11 +246,17 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   function renderSuggestions(key: string) {
     if (activeKey !== key) return null;
     const text = (queries[key] || '').trim();
-    if (!searching && suggestions.length === 0 && !text) return null;
+    if (!searching && suggestions.length === 0 && !text && !suggestError) return null;
     return (
       <div className="we-suggest" role="listbox" id={`we-suggest-${key}`}>
         {searching && suggestions.length === 0 ? <div className="we-pop-hint">正在搜索商品…</div> : null}
-        {!searching && suggestions.length === 0 && text ? <div className="we-pop-hint">没有匹配的商品</div> : null}
+        {suggestError ? (
+          <div className="we-pop-hint" data-we-suggest-error>
+            <span className="ellipsis">{describeError(suggestError, '商品搜索失败')}</span>
+            <button type="button" className="chip" onMouseDown={(e) => e.preventDefault()} onClick={() => search(key, queries[key] ?? '')}>重试</button>
+          </div>
+        ) : null}
+        {!suggestError && !searching && suggestions.length === 0 && text ? <div className="we-pop-hint">没有匹配的商品</div> : null}
         {suggestions.map((product) => {
           const active = (product.variants || []).filter((variant) => !variant.isDisabled);
           // v2.1.93：只要是多规格商品就一律走多规格分支——旧条件 `hasMultiSpec && active.length > 0` 在

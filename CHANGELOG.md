@@ -3,6 +3,31 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.02（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.02`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **9 项**全仓审查清单（高危 0 + 中危 6 + 低危 3）。9 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.02-index-and-list-reset.test.ts` 6 项、`mobile/tests/v2.2.02-mobile-native.test.mjs` 8 项），并做了反向破坏验证（9/9 处改回旧写法后对应用例逐一转红、恢复即全绿）。
+
+### 一、中危（6 项）
+
+1. **订单搜索索引的增量判定漏了三种「增量读不到」的情形**（`src/lib/order-search-cache.ts`，`OrderIndexStore.refresh()`）：`needFull` 补齐与 `src/lib/search-cache.ts` 的 `needFullReload()` 一致的判定——① 索引为空（`count === 0`）但库里已有单据；② 指纹的最大 `updated_at` **比水位更旧**（全量备份导入、初始化回填把旧时间戳写回库），行数还可能不降反升；③ 行数变多但最大 `updated_at` 没有前进（补录旧日期的单据）。这三种情形下增量路径一条都读不到：`loadSince` 只在 `maxUpdatedAt > 0` 且 `fp.maxUpdatedAt` **严格大于**水位时才发，`gte` 也读不全「不新于水位」的新行。结果就是索引长期停在旧内容（空索引时甚至一单都搜不到），直到下一次全量校正。现在三种情形一律全量重载；正常新增（`updated_at` 前进）仍走增量，不回到全表解密。
+2. **超管「主账号用户」弹窗残留上一个主账号的成员列表**（`src/components/SuperAdminWorkspace.tsx`）：`openTenantUsers` 开头与 `closeTenantUsersModal` 都补 `setTenantUsers([])`。旧代码只在请求成功后 `setTenantUsers`，切换主账号（或新主账号的请求失败）时弹窗里先显示上一个主账号的用户名/角色/2FA 状态，看起来像这些账号属于当前主账号——误点「强制改密 / 解锁 / 停用」就作用到别家账号上。
+3. **收付款「待核销单据」弹窗残留上一个往来方的欠款单**（`src/components/modules/FinanceOrderManager.tsx`）：`openUnpaidPicker` 与 `closeUnpaidPicker` 同步 `setUnpaidDocs([])`。旧代码在请求返回前弹窗里还挂着上一次打开的客户/供应商的单据，切换往来方后一眼看过去像「这个客户欠这几单」，勾选确认就把核销金额挂到了别人的单上。
+4. **移动端单据分享：等渲染期间换模板，旧模板的画面被写进新模板的预览**（`mobile/app/src/components/DocumentActions.tsx`）：新增 `activeTemplateIdRef` 在渲染期记下当前 `template?.id`（离屏 `PrintRenderer` 用的就是它），`generate` 里 `write()` 除了比对 `contextGen` 还比对模板 id，并在 `await waitForRender()` 之后、读 `shareRef.current` 之前再校验一次；不一致就 `delete jobs.current[key]` 后中止。旧代码只按「调用时的模板」分 key，两帧里一换模板，`shareRef.current` 里已经是另一套版式，结果按旧模板的 key 写回——图片页签显示的不是当前模板，分享出去的版式也是错的；而如果只丢弃不摘 key，切回该模板时命中的是一个早已放弃的 Promise，预览永远等不到写入。
+5. **移动端分页列表换筛选条件时残留上一组的总数与分页信息**（`mobile/app/src/components/ui.tsx`，`usePagedList`）：`fetchPage` 在 `reset === true` 时同步 `setItems([])` / `setTotal(0)` / `setPage(0)` / `setTotalPages(1)` / `setExtra(null)`，依赖变更的 `useEffect` 不再单独清 `items`。旧代码只清 `items`，新请求在飞时标题仍显示上一次命中的总数与合计，且 `hasMore = page < totalPages` 仍为真——滚动到底会拿旧的 `page + 1` 去请求，把上一组条件的第二页拼到新列表后面。
+6. **移动端收付款编辑页把待核销单据的加载失败吞成「没有未结清的单据」**（`mobile/app/src/pages/Finance.tsx`）：新增 `unpaidError`，请求抽成 `loadUnpaid`（保留序号守卫）并在 `catch` 里记错误，卡片内渲染 `<ErrorBox error={unpaidError} onRetry={loadUnpaid} />`，有错误时不再显示「没有未结清的单据」。旧代码 `catch(() => setOrders([]))`——断网或 403 时员工会以为这个客户真的没欠款，不勾单直接冲总欠款，按单核销被静默绕过。
+
+### 二、低危（3 项）
+
+7. **移动端图片桥接：非 uploads 地址不清来源标记**（`mobile/www/erp-mobile-bridge.js`，`processImage`）：`new URL()` 抛错的分支与「非同源 / 非 `/api/uploads`」分支在 `return false` 前都执行 `delete image.dataset.jhMobileImageSource`。旧写法直接 `return false`，标记还停在上一张 uploads 图的 URL 上，同一张图后来又设回同一个 `src` 时命中 `jhMobileImageSource === target.href` 直接 `return true`，图片再也不重新拉取。
+8. **移动端对账页缺 `finance.view` 门控**（`mobile/app/src/pages/Finance.tsx`）：`ReconciliationPage` 的 `tabOptions` 改为 `can('finance.view') && can('sensitive.customerDebt' / 'sensitive.supplierDebt')`（两个权限同时成立才出 Tab）；`ReconciliationDetailPage` 新增 `allowed = finance.view && 对应敏感权限`，缺任一直接显示「权限不足」、`load` 在 `try` 之前 `if (!allowed) return;` 不发请求，导出入口同样按 `allowed` 收敛。旧代码只看敏感权限，只有 `sensitive.*` 而没有 `finance.view` 的员工进来能看到 Tab，点进去每个都是 403。
+9. **移动端把局部查询失败折叠成空列表**（`mobile/app/src/pages/Parties.tsx`、`mobile/app/src/pages/Products.tsx`、`mobile/app/src/components/WebEntry.tsx`）：客户详情「最近单据」补 `ordersError`、商品详情「库存流水」补 `logsError`，都在对应卡片里渲染 `ErrorBox` + 重试，有错误时不再说「暂无单据 / 暂无库存流水」；`ProductDetailPage` 的 `load` 同时补 `loadSeq` 序号守卫（详情与流水两路响应回来都先比对序号，换商品/重试时旧响应不再覆盖新状态）；网页同款开单的客户/供应商下拉与商品联想各补 `error` / `suggestError` 状态，就地给「重试」，错误时不再显示「没有匹配客户 / 没有匹配的商品」。旧代码一律 `catch { setX([]) }`——断网或 403 时员工以为客户没建档、商品没录入或确实没有变动记录，进而新建重名客户/商品或误判库存。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**231 个 TS 测试文件逐个单进程跑通（每批 40 个文件），累计 1345 项用例通过、0 失败**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 207 项全通过、`mobile` `tsc` 0 错误；反向破坏验证 9/9 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 按新行为收紧了 5 处被替换掉的旧断言：`tests/order-search-cache.test.ts` 的「只改明细」夹具（原来把父表 `updated_at` 改小到 1500，与注释「父表 updated_at 不变」相反，新判定下会正确走全量重载）、`tests/v2.1.91-orphan-sweeper-quickprice-mobile-perms.test.ts` 的移动端对账导出按钮（新增 `allowed` 门控）、`mobile/tests/v2.1.14-features.test.mjs`（流水请求前先 `setLogs(null)`）、`mobile/tests/v2.1.93-medium-batch2-mobile-native.test.mjs`（待核销单据改 await + 序号；对账单 `if (!allowed) return;`）、`mobile/tests/v2.1.95-mobile-locks-race.test.mjs`（销售单失败兜底改判代次后记 `ordersError`；`write()` 里多比对一个模板 id）。
+- 取舍：真实 PostgreSQL 多进程并发压测、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。第 1 项新增的「水位回退即全量重载」与商品/客户索引同口径：备份导入后第一次查询要多读一次全表（上限 500,000 单 / 1,200,000 明细），换来的是不会长期停在旧内容；数据库角色 schema、环境变量与移动端构建号均未变。
+
 ## v2.2.01（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.01`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口全仓最后 **3 项** Web 前端异步请求生命周期清理与错误态隔离（高危 0 + 中危 2 + 低危 1）。3 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.01-async-lifecycle.test.ts` 13 项），并做了反向破坏验证（3/3 处改回旧写法后对应用例逐一转红、恢复即全绿）。
