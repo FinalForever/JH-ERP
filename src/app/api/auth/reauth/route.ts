@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { verifyPassword } from '@/lib/password-hash';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -23,7 +24,7 @@ import { readJsonBody } from '@/lib/request-json';
  */
 export async function GET() {
   const auth = await requireAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   const [elevated, dbUser] = await Promise.all([
@@ -34,13 +35,10 @@ export async function GET() {
     }),
   ]);
 
-  return NextResponse.json(
-    {
-      elevated,
-      totpEnabled: Boolean(dbUser?.totpEnabled),
-    },
-    { headers: { 'Cache-Control': 'no-store' } }
-  );
+  return noStoreJson({
+    elevated,
+    totpEnabled: Boolean(dbUser?.totpEnabled),
+  });
 }
 
 /**
@@ -48,18 +46,18 @@ export async function GET() {
  */
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   enterTenantSchema(auth.user.tenantSchema);
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
   const password = String(body.password || '');
   const totpCode = String(body.totpCode || '').trim();
 
   if (!password) {
-    return NextResponse.json({ error: '请输入当前管理员登录密码' }, { status: 400 });
+    return noStoreJson({ error: '请输入当前管理员登录密码' }, { status: 400 });
   }
   const ip = getClientIp(req);
   const credentialSubject = tenantCredentialSubject(auth.user);
@@ -71,28 +69,28 @@ export async function POST(req: NextRequest) {
     select: { id: true, passwordHash: true, totpEnabled: true, totpSecret: true, isActive: true },
   });
   if (!dbUser || !dbUser.isActive) {
-    return NextResponse.json({ error: '管理员账号状态异常' }, { status: 403 });
+    return noStoreJson({ error: '管理员账号状态异常' }, { status: 403 });
   }
 
   const passOk = await verifyPassword(password, dbUser.passwordHash);
   if (!passOk) {
     const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
     if (nowLocked) return nowLocked;
-    return NextResponse.json({ error: '管理员密码不正确' }, { status: 401 });
+    return noStoreJson({ error: '管理员密码不正确' }, { status: 401 });
   }
 
   if (dbUser.totpEnabled && (!dbUser.totpSecret || isDecryptionErrorValue(dbUser.totpSecret))) {
-    return NextResponse.json({ error: '管理员 2FA 密钥缺失或无法解密，拒绝二次认证；请通过受控恢复流程处理' }, { status: 401 });
+    return noStoreJson({ error: '管理员 2FA 密钥缺失或无法解密，拒绝二次认证；请通过受控恢复流程处理' }, { status: 401 });
   }
 
   if (dbUser.totpEnabled && dbUser.totpSecret) {
     if (!totpCode) {
-      return NextResponse.json({ error: '请输入 6 位 2FA 动态口令' }, { status: 400 });
+      return noStoreJson({ error: '请输入 6 位 2FA 动态口令' }, { status: 400 });
     }
     if (!verifyTotpCode(totpCode, dbUser.totpSecret)) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
       if (nowLocked) return nowLocked;
-      return NextResponse.json({ error: '2FA 动态口令不正确，请核对验证器' }, { status: 401 });
+      return noStoreJson({ error: '2FA 动态口令不正确，请核对验证器' }, { status: 401 });
     }
   }
 
@@ -115,9 +113,8 @@ export async function POST(req: NextRequest) {
     summary: `管理员通过密码${dbUser.totpEnabled ? '与 2FA ' : ''}二次验证，解锁${mobile ? '移动端敏感操作（15 分钟）' : '网页账号与安全区（60 秒无活动失效）'}`,
   });
 
-  const res = NextResponse.json(
-    { ok: true, elevated: true, ...(mobile ? { mobileElevatedToken: token } : {}) },
-    { headers: { 'Cache-Control': 'no-store' } }
+  const res = noStoreJson(
+    { ok: true, elevated: true, ...(mobile ? { mobileElevatedToken: token } : {}) }
   );
   await setElevatedCookie(res, token, { maxAge: ttlSeconds });
   return res;
@@ -126,8 +123,8 @@ export async function POST(req: NextRequest) {
 /** Leaving the sensitive settings area immediately revokes browser elevation. */
 export async function DELETE() {
   const auth = await requireAdmin();
-  if (auth.error) return auth.error;
-  const response = NextResponse.json({ ok: true, elevated: false });
+  if (auth.error) return withNoStore(auth.error);
+  const response = noStoreJson({ ok: true, elevated: false });
   await clearElevatedCookie(response);
   return response;
 }

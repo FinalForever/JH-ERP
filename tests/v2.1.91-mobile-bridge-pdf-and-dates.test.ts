@@ -209,6 +209,7 @@ test('v2.1.91 移动端图片缓存：单次请求失败不会把这张图永久
   failed.src = imageUrl;
   await env.flush();
   assert.equal(failed.getAttribute('src'), null, '失败时移除 src（占位图也不留）');
+  assert.equal(failed.dataset.jhMobileImageSource, undefined, 'v2.1.93：失败后要清掉来源标记，否则同一 img 再设置同一 src 会被直接跳过');
   assert.equal(env.created.length, 0);
 
   const retried = new env.FakeImage();
@@ -216,6 +217,28 @@ test('v2.1.91 移动端图片缓存：单次请求失败不会把这张图永久
   await env.flush();
   assert.equal(env.fetched.length, 2, '失败的缓存项必须摘掉，下一次渲染重新请求');
   assert.equal(retried.src, env.created[0], '重试成功后正常显示');
+
+
+});
+
+test('v2.1.93 移动端图片缓存：同一个 img 失败后重新设置同一 src 也会重新请求（清掉 dataset 标记）', async () => {
+  let attempt = 0;
+  const env = loadBridge(() => {
+    attempt += 1;
+    if (attempt === 1) return Promise.reject(new Error('401'));
+    return okImageResponse();
+  });
+  const image = new env.FakeImage();
+  image.src = imageUrl;
+  await env.flush();
+  assert.equal(image.getAttribute('src'), null, '首次失败移除 src');
+  assert.equal(image.dataset.jhMobileImageSource, undefined, '失败后必须清掉来源标记');
+  assert.equal(env.fetched.length, 1);
+
+  image.src = imageUrl;
+  await env.flush();
+  assert.equal(env.fetched.length, 2, '同一 img 再设置同一 src 应重新拉取（旧代码因 dataset 未清直接 return true）');
+  assert.equal(image.src, env.created[0], '重试成功后显示 blob');
 });
 
 // ================================================================ 2. PDF 导出净化器

@@ -6,6 +6,9 @@ if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id backup >/dev
   exec su-exec backup:backup "$0" "$@"
 fi
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+HMAC_HELPER="${SCRIPT_DIR}/hmac-sha256.py"
+
 
 # 只修复目标 PGDATABASE 的应用角色/授权；此分支不校验、不读取备份，也不运行 restore。
 if [ "${RESTORE_GRANTS_ONLY:-0}" = "1" ]; then
@@ -60,11 +63,10 @@ trap cleanup EXIT
 [ -f "$ENC_FILE" ] || { echo '[Restore][ERROR] 文件不存在'; exit 1; }
 [ -n "${BACKUP_ENCRYPTION_KEY:-}" ] || { echo '[Restore][ERROR] 请先设置 BACKUP_ENCRYPTION_KEY'; exit 1; }
 [ -n "${PGDATABASE:-}" ] || { echo '[Restore][ERROR] PGDATABASE 未设置'; exit 1; }
-MAC_KEY=$(printf 'jh-erp-backup-mac-v1:%s' "$BACKUP_ENCRYPTION_KEY" | sha256sum | awk '{print $1}')
-verify() { # 校验密文 HMAC；失败直接退出
+verify() { # 校验密文 HMAC；失败直接退出（密钥由 helper 从环境变量读取，不进 argv）
   [ -f "$1.mac" ] || { echo "[Restore][ERROR] 缺少认证标签 $1.mac。拒绝恢复旧格式或不完整备份。"; exit 1; }
   local actual expected
-  actual=$(openssl dgst -sha256 -mac HMAC -macopt "hexkey:$MAC_KEY" "$1" | awk '{print $NF}')
+  actual=$(python3 "$HMAC_HELPER" backup-mac "$1") || { echo "[Restore][ERROR] 无法计算备份认证标签：$1"; exit 1; }
   expected=$(tr -d '\r\n' < "$1.mac")
   [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "[Restore][ERROR] 认证标签格式无效：$1.mac"; exit 1; }
   if ! printf '%s' "$actual" | cmp -s - <(printf '%s' "$expected"); then echo "[Restore][ERROR] 认证失败：$1 损坏或密钥错误，未执行恢复"; exit 1; fi

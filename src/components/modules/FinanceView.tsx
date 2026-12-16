@@ -95,8 +95,8 @@ interface Props {
 }
 
 function getTodayStr() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // v2.1.93：默认业务日期按 Asia/Shanghai 业务日（与单据日期口径一致）
+  return formatBusinessDate(new Date());
 }
 
 export function FinanceView({

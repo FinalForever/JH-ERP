@@ -26,13 +26,42 @@ const hash = (value) => crypto.createHash('sha256').update(value).digest();
 function clientData(type, challengeValue = challenge, originValue = origin) {
   return Buffer.from(JSON.stringify({ type, challenge: challengeValue, origin: originValue, crossOrigin: false })).toString('base64url');
 }
-function registrationAuthenticatorData() {
-  const auth = Buffer.alloc(55 + credentialId.length);
+// v2.1.93：注册认证数据尾部附带 COSE 公钥（attestedCredentialData），verifyHelloRegistration 会直接解析并核对。
+function cborHead(major, value) {
+  if (value < 24) return Buffer.from([(major << 5) | value]);
+  if (value < 256) return Buffer.from([(major << 5) | 24, value]);
+  const b = Buffer.alloc(3);
+  b[0] = (major << 5) | 25;
+  b.writeUInt16BE(value, 1);
+  return b;
+}
+function cborInt(value) {
+  return value >= 0 ? cborHead(0, value) : cborHead(1, -1 - value);
+}
+function cborBytes(buf) {
+  return Buffer.concat([cborHead(2, buf.length), buf]);
+}
+function registrationCoseKey() {
+  const jwk = pair.publicKey.export({ format: 'jwk' });
+  const x = Buffer.from(jwk.x, 'base64url');
+  const y = Buffer.from(jwk.y, 'base64url');
+  return Buffer.concat([
+    cborHead(5, 5),
+    cborInt(1), cborInt(2),
+    cborInt(3), cborInt(-7),
+    cborInt(-1), cborInt(1),
+    cborInt(-2), cborBytes(x),
+    cborInt(-3), cborBytes(y),
+  ]);
+}
+function registrationAuthenticatorData(coseKey = registrationCoseKey()) {
+  const auth = Buffer.alloc(55 + credentialId.length + coseKey.length);
   hash(rpId).copy(auth, 0);
   auth[32] = 0x45; // UP + UV + AT
   auth.writeUInt32BE(0, 33);
   auth.writeUInt16BE(credentialId.length, 53);
   credentialId.copy(auth, 55);
+  coseKey.copy(auth, 55 + credentialId.length);
   return auth.toString('base64url');
 }
 function assertionFor(nextCount = 1, overrides = {}) {

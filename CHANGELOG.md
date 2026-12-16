@@ -168,6 +168,35 @@
 - Java 与 Swift 侧只做了源码级验证：本机容器没有 JDK 与 Xcode，编译、真机与打包验证要等下一次出包（与历次相同）。移动端的修复同样要等下一次打 App 包才生效。
 - Android 收紧用户 CA 之后，**局域网私有 IP + 自签名 HTTPS** 这个组合依赖两层兜底：WebView 主框架走 `onReceivedSslError` 放行、「测试连接」走局域网专用 SSL 工厂。WebView 对子资源证书错误的上报行为在各版本上并不一致，若该组合下接口请求整片失败，请改用 `http`（局域网明文仍受支持）、`.local` 主机名，或把该 CA 装成系统 CA——这一点已写进 `network_security_config.xml` 的注释。用户 CA 对公网 HTTPS 的信任确实不再有，是有意的收紧。
 
+### 十三、低危最后 11 项收口（53 项全仓审查清单收尾，同一版本续修）
+
+53 项全仓审查清单里最后的 11 项低危逐条按源码核实并修完（前 42 项 = 13 高危 + 16 中危第一批 + 13 中危第二批已在同一 `2.1.93` 内收口）。版本号仍为 `2.1.93`，移动端仍 `2.1.53`；无表结构、无环境变量变化，备份镜像新增 `python3` 运行依赖（见第 4 项）。
+
+1. **多规格商品导入更新默认单位**（`src/app/api/products/import/route.ts`）：分组覆盖更新原先写 `groupDefaults.defaultSalesUnit ?? first.primaryUnit`，默认单位为空时被回填成主单位，改主单位后默认单位就过期；现在直接写解析结果（可为 `null`），与单规格更新 `hasValue ? { defaultSalesUnit } : {}` 同口径。
+2. **敏感认证接口统一禁缓存**（`auth/2fa`、`auth/password`、`auth/reauth`、`auth/reauth/activity` 4 条路由）：所有错误、状态分支（含 `auth.error`、`readJsonBody` 失败响应）统一改走 `noStoreJson(...)` / `withNoStore(...)`，响应头统一为 `private, no-store, max-age=0`，不再有裸 `NextResponse.json` 漏掉 `no-store`。
+3. **Webhook / SMTP 公网地址判定复用 128-bit CIDR 二进制校验**（`src/lib/access-guard.ts` 新增 `isPublicUnicastIp`，`notifications.ts` 与 `notification-mail.ts` 复用）：修掉 IPv6 文本前缀 `/^[23]/` 放行压缩写法 `2::1` / `3::1`（实际落在 `0000::/8`）的绕过；IPv4 补齐文档保留段 `192.0.2.0/24`（TEST-NET-1）与 `192.88.99.0/24`（6to4 中继任播）；SMTP 的 `resolvePublicSmtpAddresses` 改为先 `isIP(normalized)` 判 IP 字面量、再做域名保留后缀检查，IPv6 字面量不再因不含「.」被误杀。
+4. **备份/恢复 HMAC 密钥不再进 argv**（`backup/backup.sh`、`restore.sh`、新增 `backup/hmac-sha256.py`、`backup/Dockerfile` 安装 `python3`）：告警签名（`-hmac "$secret"`）与备份 MAC（`-macopt hexkey:$MAC_KEY`）改为 python3 helper 从环境变量 `BACKUP_ALERT_SECRET` / `BACKUP_ENCRYPTION_KEY` 读取密钥、stdin 或文件传数据，密钥不再出现在 `/proc/<pid>/cmdline` 与命令审计日志；派生密钥算法与输出格式不变，旧备份的 `.mac` 仍可校验。**部署提示：需重建 backup 镜像（新增 python3）。**
+5. **默认日期、快捷区间与展示统一走 Asia/Shanghai 业务日期**（`FinanceOrderManager.tsx`、`FinanceView.tsx`、`ReconciliationView.tsx`、`CustomersView.tsx`、`ConflictResolutionModal.tsx`、`TenantBackupPanel.tsx`）：当天默认值用 `formatBusinessDate(new Date())`，月度/对账快捷区间用 `currentBusinessMonth()`，对账单默认区间为「业务当月 1 日 → 业务今天」，冲突时间与备份时间用 `timeZone: 'Asia/Shanghai'` 展示，不再受浏览器/容器本地时区影响。
+6. **移动端图片加载失败后可重试**（`mobile/www/erp-mobile-bridge.js`）：`catch` 块移除 `src` 后同时 `delete image.dataset.jhMobileImageSource`，同一个 `<img>` 再次设置同一地址时会重新拉取（旧代码命中来源标记直接 `return true`，图片永久空白）。
+7. **打印沙箱加固**（`desktop/print-sandbox.js`、`desktop/main.js`）：`style` 属性改为按属性边界匹配 `(?:^|[\s"'/])style\s*=`，堵住 `<div/style=...>`、`<div"style=...>` 这类无空白分隔绕过；`printWin` 与 `pdfWin` 创建后统一调用 `hardenOffscreenWindow`，加 `setWindowOpenHandler(() => ({ action: 'deny' }))` 与 `will-navigate` 一律 `preventDefault()`。
+8. **Windows Hello 挑战与公钥核对**（`desktop/main.js`、`desktop/idle-lock.js`）：`assertPendingHelloChallenge` 取出挑战即 `helloChallenge = null`（验证失败也不保留旧挑战，不能重放）；注册时新增精简 CBOR 解码，直接从 `authenticatorData` 的 attestedCredentialData 解析 COSE 公钥（EC P-256 / RSA）转 SPKI，与上传的 `publicKey` 逐字节 `timingSafeEqual` 核对，不一致直接拒绝。
+9. **原生打印缓存复用前校验 SHA-256**（`desktop/native-print.js`、`desktop/native/jh-gdi-print.ps1`）：缓存目录里的 `.ps1`/`.cs` 与随包源码逐文件比对 SHA-256，不匹配删除重写；编译缓存的 `JhGdiPrint.dll` 在 PowerShell 侧用同名 `.sha256` 戳核对（Node 侧复用前也核对一遍），不匹配删除并重新编译，不再盲 load 可被改写的 userData 缓存。
+10. **Android ZIP 分享会话回收与并发上限**（`JHNativePlugin.java`）：`cleanupOldShares` 先按 5 分钟空闲超时淘汰内存 `zipShareTransfers`（调用 `removeZipShareTransfer` 同步删临时目录），磁盘清理跳过仍在进行的会话目录；新建 ZIP 会话前先回收过期会话，再限制同时进行的会话最多 2 个，超限明确报错。
+11. **iOS 局域网/公网明文 HTTP 策略**（`ServerStore.swift`、`JHNativePlugin.swift`）：补齐 `isLocalNetworkHost`（私网 IPv4 段、`localhost`/`.local`/无点主机名、IPv6 ULA/链路本地）与 `cleartextPolicyError`，`saveServerUrl` 与 `testServer` 在 `requireLocalPage` 之前拦截公网 `http://`，与 Android `ServerStore.cleartextPolicyError` 口径一致。
+
+**测试与验证（本机实跑）**
+
+- 新增回归单测：`tests/v2.1.93-low-risk-11.test.ts`（8 项，覆盖第 1–5、7–9 项，含公网 IP 判定、备份 HMAC helper 与 openssl 同口径对比、`formatConflictTime` 跨时区行为、打印沙箱 `<div/style=...>` 行为、COSE 公钥不一致拒绝、原生打印缓存篡改后重建的行为断言）与 `mobile/tests/v2.1.93-low-risk-mobile-native.test.mjs`（3 项，覆盖第 6、10、11 项）；并在既有测试中补了「同一 img 失败后重试」行为断言与 COSE 公钥注册夹具。
+- **反向破坏验证（先红后绿）**：对 11 项逐项做最小回退（回填主单位、去掉 `withNoStore`、删掉 192.0.2.0/24、把 HMAC 改回 `-hmac "$secret"`、去掉 `currentBusinessMonth`、删掉 `delete image.dataset...`、把 style 正则改回 `\sstyle\s*=`、删掉 challenge 清零、缓存校验改成恒复用、Android 并发上限改 99、去掉 iOS `cleartextPolicyError` 调用），**11/11 均使对应新单测立即变红**；恢复后全绿。
+- 同步更新被本次修复改变形态的旧断言（语义不变）：`tests/backup-script.test.mjs`（HMAC helper 与真实 MAC 夹具）、`tests/v2.1.61-hark-backup-retry-reuse.test.mjs`、`tests/v2.1.90-analytics-dashboard-date-security.test.ts`（对账单默认区间改业务日期、reauth 成功分支走 `noStoreJson`）、`tests/v2.1.91-mobile-bridge-pdf-and-dates.test.ts`、`tests/desktop-idle-lock.test.mjs`（注册认证数据补 COSE 公钥）。
+- 数字：`npm run typecheck` **0 错误**；`npm run lint` **0 错误**（2 条既有 `SettingsView.tsx` 警告）；TS 单测按 4 批 `--test-concurrency=1` 跑，**1231 项 = 1201 通过 + 30 跳过，0 失败**；Node `.mjs` 单测 **179 项 = 178 通过 + 1 跳过，0 失败**；`mobile` 下 `node --test tests/*.test.mjs` **140 项全通过**；`mobile` 的 `tsc -p app/tsconfig.json --noEmit` **0 错误**。
+
+**本批已知边界**
+
+- Java 与 Swift 侧只做了源码级验证：本机容器没有 JDK 与 Xcode，编译、真机与打包验证要等下一次出 App 包；移动端修复同样要等下一次打 App 包才生效。
+- 备份镜像新增 `python3`（Alpine 包），部署更新时需要重建 backup 镜像；`hmac-sha256.py` 的派生密钥与输出格式与旧 openssl 实现完全一致，历史 `.mac` 无需重算。
+- 原生打印的 `.dll.sha256` 戳由 PowerShell 在编译成功后写入，用于发现缓存 DLL 被改写或损坏；本机无法运行 Windows PowerShell，ps1 仅做源码/ASCII 断言与 Node 侧缓存校验的行为测试。
+
 ## v2.1.92（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.92`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是一份 **137 项**「查缺补漏」审查清单的集中收口（清单基于 v2.1.91 交付，版本号随本次发布递增为 `2.1.92`），覆盖后端并发与写入闸门、权限口径、响应缓存头、导出安全、前端与移动端交互、桌面端与 iOS 桥接。
 

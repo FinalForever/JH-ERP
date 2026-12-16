@@ -174,6 +174,8 @@ function currentHelloChallenge(event, purpose) {
 }
 function assertPendingHelloChallenge(purpose, details) {
   const pending = helloChallenge;
+  // v2.1.93：取出即作废——验证失败也不能保留同一个挑战给下一次重放，必须重新获取。
+  helloChallenge = null;
   if (!pending || pending.purpose !== purpose || pending.expiresAt < Date.now()
     || pending.origin !== details.origin || pending.rpId !== details.rpId) throw new Error('Windows Hello 挑战已过期或服务器地址已变化，请重试');
   return pending;
@@ -627,7 +629,6 @@ ipcMain.handle('desktop-idle-lock-register-hello', async (event, input) => {
   const credential = verifyHelloRegistration(input?.response, pending);
   config.helloCredential = { ...credential, accountKey: accountKey(config.account, config.username) };
   persistIdleLockConfig(config);
-  helloChallenge = null;
   return idleLockStatus(event);
 });
 ipcMain.handle('desktop-idle-lock-clear-hello', async (event, password) => {
@@ -688,7 +689,6 @@ ipcMain.handle('desktop-idle-lock-unlock-hello', (event, input) => {
   const result = verifyHelloAssertion(input, credential, pending);
   credential.signCount = result.signCount;
   persistIdleLockConfig(config);
-  helloChallenge = null;
   completeIdleUnlock();
   return { ok: true };
 });
@@ -770,6 +770,12 @@ const BUNDLED_FONT_PATH = path.join(__dirname, 'fonts', 'jh-print-sans.woff2');
  * v2.1.21：打印文档写入临时 HTML 文件再 loadFile（内联 3MB 字体后 data: URL 会超过 Chromium 2MB URL 上限），
  * 等字体真正就绪后才调用 print / printToPDF。返回 { fontReady, cleanup }。
  */
+/** v2.1.93：离屏打印/PDF 窗口只加载本次写入的临时 HTML，禁止弹窗与任何页面发起的导航。 */
+function hardenOffscreenWindow(win) {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+}
+
 async function loadPrintDocument(win, fullDoc) {
   const tmpPath = path.join(os.tmpdir(), `jh-erp-print-${crypto.randomUUID()}.html`);
   fs.writeFileSync(tmpPath, fullDoc, 'utf8');
@@ -833,6 +839,7 @@ ipcMain.handle('print-html', async (event, payload) => {
       partition: PRINT_SANDBOX_PARTITION,
     },
   });
+  hardenOffscreenWindow(printWin);
 
   let cleanupDoc = null;
   try {
@@ -944,6 +951,7 @@ ipcMain.handle('export-pdf', async (event, payload) => {
     height: Math.ceil(safeHeight * 3.78),
     webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true, partition: PRINT_SANDBOX_PARTITION },
   });
+  hardenOffscreenWindow(pdfWin);
 
   let cleanupPdfDoc = null;
   try {

@@ -1,6 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
-import { formatBusinessDate, localDateInputValue } from '@/lib/business-date';
+import { formatBusinessDate, currentBusinessMonth } from '@/lib/business-date';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
@@ -140,11 +140,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
 
   // 对账单弹窗
   const [statementCustomer, setStatementCustomer] = useState<CustomerItem | null>(null);
-  const [stmtStart, setStmtStart] = useState(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
-  });
-  const [stmtEnd, setStmtEnd] = useState(() => localDateInputValue());
+  // v2.1.93：对账单默认区间按 Asia/Shanghai 业务月（当月起 → 今天），不用浏览器本地时区
+  const [stmtStart, setStmtStart] = useState(() => currentBusinessMonth().from);
+  const [stmtEnd, setStmtEnd] = useState(() => formatBusinessDate(new Date()));
   const stmtPrintRef = useRef<HTMLDivElement>(null);
   const [stmtData, setStmtData] = useState<{
     shop: { shopName: string; shopPhone: string; shopAddress: string };

@@ -897,8 +897,9 @@ export async function POST(req: NextRequest) {
                 taxCode: first.taxCode ?? undefined,
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'unit')) ? { primaryUnit: first.primaryUnit } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'subUnit') || hasValue(ws.getRow(x.rowNo), 'unitRate') || hasValue(ws.getRow(x.rowNo), 'subUnit2') || hasValue(ws.getRow(x.rowNo), 'unitRate2')) ? { multiUnits: productMultiUnits ? (productMultiUnits as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
-                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultSalesUnit')) ? { defaultSalesUnit: groupDefaults.defaultSalesUnit ?? first.primaryUnit } : {}),
-                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultPurchaseUnit')) ? { defaultPurchaseUnit: groupDefaults.defaultPurchaseUnit ?? first.primaryUnit } : {}),
+                // v2.1.93：与单规格更新同口径——默认单位为空就写 null，不再回填主单位（否则改主单位后默认单位会变成过期值）。
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultSalesUnit')) ? { defaultSalesUnit: groupDefaults.defaultSalesUnit } : {}),
+                ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'defaultPurchaseUnit')) ? { defaultPurchaseUnit: groupDefaults.defaultPurchaseUnit } : {}),
                 ...(groupMinStock !== null ? { minStock: groupMinStock, stockAlertEnabled: true } : {}),
                 ...(canWritePurchasePrice && rows.some((x) => hasValue(ws.getRow(x.rowNo), 'purchasePrice')) ? { purchasePrice: first.purchasePrice } : {}),
                 ...(rows.some((x) => hasValue(ws.getRow(x.rowNo), 'wholesalePrice')) ? { wholesalePrice: first.wholesalePrice } : {}),

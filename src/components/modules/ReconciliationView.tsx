@@ -23,6 +23,7 @@ import { appAlert } from '@/lib/app-dialog';
 import { hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
+import { currentBusinessMonth } from '@/lib/business-date';
 
 interface SummaryRow {
   id: string;
@@ -102,25 +103,27 @@ interface Props {
   onQuickSettle?: () => void;
 }
 
+// v2.1.93：对账默认区间与快捷区间统一按 Asia/Shanghai 业务月（currentBusinessMonth），
+// 不再用容器/浏览器本地时区的 new Date().getFullYear()/getMonth()（UTC 月初凌晨会算成上个月）。
 function getMonthRange(offsetMonth = 0): { from: string; to: string } {
-  const now = new Date();
-  const d = new Date(now.getFullYear(), now.getMonth() + offsetMonth, 1);
-  const y = d.getFullYear();
-  const m = d.getMonth() + 1;
-  const lastDay = new Date(y, m, 0).getDate();
+  const base = currentBusinessMonth();
+  const d = new Date(Date.UTC(base.year, base.month - 1 + offsetMonth, 1));
+  const y = d.getUTCFullYear();
+  const m = d.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const mm = String(m).padStart(2, '0');
   return { from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(lastDay).padStart(2, '0')}` };
 }
 
 function getPeriodDates(preset: string): { from: string; to: string } {
-  const now = new Date();
-  const y = now.getFullYear();
+  const base = currentBusinessMonth();
+  const y = base.year;
   if (preset === 'thisMonth') return getMonthRange(0);
   if (preset === 'lastMonth') return getMonthRange(-1);
   if (preset === 'thisQuarter') {
-    const qStartMonth = Math.floor(now.getMonth() / 3) * 3;
+    const qStartMonth = Math.floor((base.month - 1) / 3) * 3;
     const endMonth = qStartMonth + 3;
-    const lastDay = new Date(y, endMonth, 0).getDate();
+    const lastDay = new Date(Date.UTC(y, endMonth, 0)).getUTCDate();
     return {
       from: `${y}-${String(qStartMonth + 1).padStart(2, '0')}-01`,
       to: `${y}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,

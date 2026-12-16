@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash, createHmac } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -99,7 +100,9 @@ test('失败诊断不展开 shell 命令、环境值或备份密钥', () => {
 });
 
 test('备份失败告警使用 HMAC-SHA256、短时 nonce 与仅固定内网目标，不输出密钥', () => {
-  assert.match(script, /openssl dgst -sha256 -hmac "\$secret" -binary/);
+  assert.match(script, /python3 "\$HMAC_HELPER" alert/);
+  assert.match(script, /BACKUP_ALERT_SECRET/);
+  assert.doesNotMatch(script, /-hmac "\$secret"/, '密钥不再出现在 openssl argv');
   assert.match(script, /x-jh-backup-timestamp/);
   assert.match(script, /x-jh-backup-nonce/);
   assert.match(script, /x-jh-backup-signature/);
@@ -116,7 +119,10 @@ test('低磁盘预警使用可配置 df 阈值并且告警失败不会中断备�
   assert.match(script, /event":"disk_low/);
   assert.match(script, /send_backup_alert_body "\$body"/);
   assert.match(script, /if ! send_backup_alert_body "\$body"; then[\s\S]*?低磁盘告警未送达[\s\S]*?fi/);
-  assert.match(script, /check_backup_disk_space\nMAC_KEY=/);
+  assert.ok(script.indexOf('check_backup_disk_space') < script.indexOf('seal() {'));
+  assert.doesNotMatch(script, /MAC_KEY/, '派生 MAC 密钥不再放 shell 变量里传给 argv');
+  assert.doesNotMatch(script, /hexkey:/);
+  assert.match(script, /python3 "\$HMAC_HELPER" backup-mac/);
   assert.match(script, /return 0\b/);
 });
 
@@ -142,11 +148,14 @@ test('无效附件归档在恢复数据库前失败，临时附件暂存被清�
     mkdirSync(uploads);
     const dbBackup = join(backups, 'test.sql.gz.enc');
     const uploadsBackup = join(backups, 'test.uploads.tar.gz.enc');
-    const mac = `${'0'.repeat(64)}\n`;
+    const macFor = (content) => {
+      const key = createHash('sha256').update('jh-erp-backup-mac-v1:synthetic-test-key').digest();
+      return createHmac('sha256', key).update(content).digest('hex') + '\n';
+    };
     writeFileSync(dbBackup, 'synthetic-db-ciphertext');
-    writeFileSync(`${dbBackup}.mac`, mac);
+    writeFileSync(`${dbBackup}.mac`, macFor('synthetic-db-ciphertext'));
     writeFileSync(uploadsBackup, 'synthetic-uploads-ciphertext');
-    writeFileSync(`${uploadsBackup}.mac`, mac);
+    writeFileSync(`${uploadsBackup}.mac`, macFor('synthetic-uploads-ciphertext'));
 
     const restoreMarker = join(root, 'database-restore-attempted');
     const tarMarker = join(root, 'tar-validation-called');

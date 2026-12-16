@@ -48,8 +48,14 @@ const INTERVAL_PRESETS = [
 function fmtTime(iso: string | null): string {
   if (!iso) return '-';
   const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (Number.isNaN(d.getTime())) return '-';
+  // v2.1.93：备份时间按 Asia/Shanghai 展示（旧代码用浏览器本地时区）
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(d);
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  return `${pick('year')}-${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}`;
 }
 
 function fmtSize(bytes: number): string {

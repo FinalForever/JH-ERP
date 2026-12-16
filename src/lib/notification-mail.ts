@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { isPublicUnicastIp } from './access-guard';
 
 export type NotificationMailConfig = {
   notificationSmtpHost: string | null;
@@ -35,37 +36,22 @@ export type SmtpResolvedAddress = { address: string; family: number };
 export type SmtpDnsResolver = (hostname: string) => Promise<SmtpResolvedAddress[]>;
 
 export function isPublicSmtpAddress(address: string): boolean {
-  const family = isIP(address);
-  if (family === 4) {
-    const [a, b, c] = address.split('.').map(Number);
-    if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254)
-      || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-      || (a === 100 && b >= 64 && b <= 127) || (a === 192 && b === 0 && (c === 0 || c === 2))
-      || (a === 192 && b === 88 && c === 99) || (a === 198 && (b === 18 || b === 19 || b === 51))
-      || (a === 203 && b === 0 && c === 113)) return false;
-    return true;
-  }
-  if (family === 6) {
-    const ip = address.toLowerCase();
-    if (ip.startsWith('::ffff:')) return isPublicSmtpAddress(ip.slice(7));
-    // Global unicast only; exclude protocol assignments, documentation, 6to4 and newer docs range.
-    return /^[23]/.test(ip) && !/^2001:(?:0:|2:|db8:|10:|20:)/.test(ip) && !ip.startsWith('2002:') && !ip.startsWith('3fff:');
-  }
-  return false;
+  return isPublicUnicastIp(address);
 }
 
 export async function resolvePublicSmtpAddresses(host: string, resolver: SmtpDnsResolver = (name) => lookup(name, { all: true, verbatim: true })): Promise<SmtpResolvedAddress[]> {
   const normalized = host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  // v2.1.93：先识别 IP 字面量，再做域名保留后缀检查——IPv6 字面量不含「.」，旧顺序会把它当非法主机名拒掉。
+  const literalFamily = isIP(normalized);
+  if (literalFamily) {
+    if (!isPublicSmtpAddress(normalized)) throw new SmtpConfigError('SMTP 主机地址不是公网地址，已阻止连接');
+    return [{ address: normalized, family: literalFamily }];
+  }
   if (!normalized || !normalized.includes('.') || normalized === 'localhost' || normalized.endsWith('.localhost') || normalized.endsWith('.local')
     || normalized.endsWith('.internal') || normalized.endsWith('.test') || normalized.endsWith('.invalid')
     || normalized.endsWith('.lan') || normalized.endsWith('.corp') || normalized.endsWith('.intranet')
     || normalized.endsWith('.private') || normalized.endsWith('.home.arpa')) {
     throw new SmtpConfigError('SMTP 主机名不允许指向本机、内网或保留域名');
-  }
-  const literalFamily = isIP(normalized);
-  if (literalFamily) {
-    if (!isPublicSmtpAddress(normalized)) throw new SmtpConfigError('SMTP 主机地址不是公网地址，已阻止连接');
-    return [{ address: normalized, family: literalFamily }];
   }
   let addresses: SmtpResolvedAddress[];
   try { addresses = await resolver(normalized); }

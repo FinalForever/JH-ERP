@@ -25,7 +25,8 @@ const MAX_PRINT_HTML_CHARS = 32 * 1024 * 1024;
 // 再拒掉能「带外」的标签与协议：<link>（远端样式表）、<meta>（http-equiv=refresh 跳转）、
 // <svg>/<math>（内含 script、foreignObject 与外链）、<template>/<noscript>（惰性内容）、
 // <frame>/<frameset>/<applet>/<portal>（老式嵌套文档）与 data:text/html 伪文档。
-const UNSAFE_HTML_PATTERN = /<\s*(script|style|iframe|object|embed|base|form|link|meta|svg|math|template|noscript|frame|frameset|applet|portal)\b|\bon[a-z]+\s*=|\sstyle\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i;
+// v2.1.93：style 属性按属性边界匹配（行首、空白、引号或 `/`）——旧写法 `\sstyle\s*=` 可被 `<div/style=...>` 或 `<div"style=...>` 这种无空白分隔绕过。
+const UNSAFE_HTML_PATTERN = /<\s*(script|style|iframe|object|embed|base|form|link|meta|svg|math|template|noscript|frame|frameset|applet|portal)\b|\bon[a-z]+\s*=|(?:^|[\s"'/])style\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i;
 
 /** 打印 / 导出窗口的 HTML 闸门：不合法直接抛错，调用方原样把错误回给网页 */
 function hardenPrintHtml(html) {

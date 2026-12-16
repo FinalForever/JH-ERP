@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
@@ -9,8 +10,8 @@ import { readJsonBody } from '@/lib/request-json';
 
 export async function GET() {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
-  if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
+  if (auth.error) return withNoStore(auth.error);
+  if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
 
   const user = await prisma.user.findUnique({
@@ -19,17 +20,17 @@ export async function GET() {
   });
   const settings = await prisma.systemSetting.findUnique({ where: { id: 1 } });
 
-  if (!user) return NextResponse.json({ error: '用户不存在' }, { status: 404 });
+  if (!user) return noStoreJson({ error: '用户不存在' }, { status: 404 });
   if (user.totpEnabled) {
-    return NextResponse.json({ totpEnabled: true }, { headers: { 'Cache-Control': 'no-store' } });
+    return noStoreJson({ totpEnabled: true });
   }
 
   const setup = await generateTotpSetup(user.username, settings?.shopName || '嘉恒进销存');
-  return NextResponse.json({
+  return noStoreJson({
     totpEnabled: false,
     secret: setup.secret,
     qrCodeDataUrl: setup.qrCodeDataUrl,
-  }, { headers: { 'Cache-Control': 'no-store' } });
+  });
 }
 
 const toggleSchema = z.object({
@@ -41,23 +42,23 @@ const toggleSchema = z.object({
 
 export async function POST(req: NextRequest) {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
-  if (auth.user.isSuperAdmin) return NextResponse.json({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
+  if (auth.error) return withNoStore(auth.error);
+  if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台管理员不属于账套个人安全设置' }, { status: 403 });
   enterTenantSchema(auth.user.tenantSchema);
 
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   const parsed = toggleSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.issues[0]?.message || '请输入当前密码和有效的 6 位动态验证码' }, { status: 400 });
+    return noStoreJson({ error: parsed.error.issues[0]?.message || '请输入当前密码和有效的 6 位动态验证码' }, { status: 400 });
   }
 
   const dbUser = await prisma.user.findUnique({
     where: { id: auth.user.userId },
     select: { id: true, username: true, passwordHash: true, isActive: true, totpEnabled: true, totpSecret: true },
   });
-  if (!dbUser || !dbUser.isActive) return NextResponse.json({ error: '用户不存在或已停用' }, { status: 403 });
+  if (!dbUser || !dbUser.isActive) return noStoreJson({ error: '用户不存在或已停用' }, { status: 403 });
   const ip = getClientIp(req);
   const credentialSubject = tenantCredentialSubject(auth.user);
   const lockedResponse = await checkSensitiveCredentialLock(ip, credentialSubject);
@@ -65,16 +66,16 @@ export async function POST(req: NextRequest) {
   if (!(await verifyPassword(parsed.data.password, dbUser.passwordHash))) {
     const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
     if (nowLocked) return nowLocked;
-    return NextResponse.json({ error: '当前登录密码不正确' }, { status: 401 });
+    return noStoreJson({ error: '当前登录密码不正确' }, { status: 401 });
   }
 
   const { action, secret, code } = parsed.data;
   if (action === 'enable') {
-    if (dbUser.totpEnabled) return NextResponse.json({ error: '双重验证已经开启' }, { status: 409 });
+    if (dbUser.totpEnabled) return noStoreJson({ error: '双重验证已经开启' }, { status: 409 });
     if (!secret || !verifyTotpCode(code, secret)) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
       if (nowLocked) return nowLocked;
-      return NextResponse.json({ error: '动态验证码校验失败，请确认验证器已正确添加且手机时间已同步' }, { status: 400 });
+      return noStoreJson({ error: '动态验证码校验失败，请确认验证器已正确添加且手机时间已同步' }, { status: 400 });
     }
     await prisma.$transaction(async (tx) => {
       await tx.user.update({ where: { id: dbUser.id }, data: { totpEnabled: true, totpSecret: secret } });
@@ -89,13 +90,13 @@ export async function POST(req: NextRequest) {
       }, tx);
     });
     await clearSensitiveCredentialFailures(ip, credentialSubject);
-    return NextResponse.json({ totpEnabled: true }, { headers: { 'Cache-Control': 'no-store' } });
+    return noStoreJson({ totpEnabled: true });
   }
 
   if (!dbUser.totpEnabled || !dbUser.totpSecret || !verifyTotpCode(code, dbUser.totpSecret)) {
     const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
     if (nowLocked) return nowLocked;
-    return NextResponse.json({ error: '动态验证码错误，无法关闭双重验证' }, { status: 400 });
+    return noStoreJson({ error: '动态验证码错误，无法关闭双重验证' }, { status: 400 });
   }
   await prisma.$transaction(async (tx) => {
     await tx.user.update({
@@ -114,7 +115,7 @@ export async function POST(req: NextRequest) {
     }, tx);
   });
   await clearSensitiveCredentialFailures(ip, credentialSubject);
-  const response = NextResponse.json({ totpEnabled: false, requireRelogin: true }, { headers: { 'Cache-Control': 'no-store' } });
+  const response = noStoreJson({ totpEnabled: false, requireRelogin: true });
   await clearSessionCookie(response);
   // v2.1.91：与 superadmin/security 的关闭 2FA 分支同口径，提权态与初始化授权一并清掉
   await clearElevatedCookie(response);

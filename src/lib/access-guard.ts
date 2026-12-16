@@ -118,6 +118,28 @@ export function ipInCidrs(rawIp: string, cidrs: Cidr[]): boolean {
   return false;
 }
 
+// ================================================================ 公网地址判定（v2.1.93）
+// 通知 Webhook 与 SMTP 的 SSRF 防护共用同一套 128-bit 二进制 CIDR 判定：
+// - 旧代码的 IPv6 `/^[23]/` 是文本前缀匹配，`2::1` / `3::1` 这类压缩写法落在 0000::/8 却被放行；
+// - IPv4 补齐了文档保留段 192.0.2.0/24（TEST-NET-1）与 192.88.99.0/24（6to4 中继任播）；
+// - 所有判定都走 parseV4/parseV6 + 掩码比较，不再依赖字符串前缀。
+const NON_PUBLIC_V4_CIDRS = parseCidrList(
+  '0.0.0.0/8,10.0.0.0/8,100.64.0.0/10,127.0.0.0/8,169.254.0.0/16,172.16.0.0/12,'
+  + '192.0.0.0/24,192.0.2.0/24,192.88.99.0/24,192.168.0.0/16,198.18.0.0/15,'
+  + '198.51.100.0/24,203.0.113.0/24,224.0.0.0/4,240.0.0.0/4',
+);
+const GLOBAL_UNICAST_V6_CIDRS = parseCidrList('2000::/3');
+const NON_PUBLIC_V6_CIDRS = parseCidrList('2001::/23,2001:db8::/32,2002::/16,3fff::/20');
+
+/** 是否为可公网路由的单播地址（IPv4/IPv6 字面量；IPv4 映射地址按 IPv4 判定）。 */
+export function isPublicUnicastIp(raw: string): boolean {
+  const ip = normalizeIp(raw);
+  if (!ip) return false;
+  if (parseV4(ip) !== null) return !ipInCidrs(ip, NON_PUBLIC_V4_CIDRS);
+  if (parseV6(ip) === null) return false;
+  return ipInCidrs(ip, GLOBAL_UNICAST_V6_CIDRS) && !ipInCidrs(ip, NON_PUBLIC_V6_CIDRS);
+}
+
 /** 常数时间比较，避免按字节提前返回泄露密钥长度/前缀 */
 export function safeEqual(a: string, b: string): boolean {
   const len = Math.max(a.length, b.length);

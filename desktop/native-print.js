@@ -117,9 +117,37 @@ function runNativePrint(job, deps) {
   const hash = nativeSourceHash(fs);
   const dir = path.join(workDir, `gdi-${hash}`);
   fs.mkdirSync(dir, { recursive: true });
+  // v2.1.93：缓存目录在 userData 下可被本机其他程序改写——复用前逐个校验 SHA-256，不匹配则删除并用随包源码重建。
   for (const f of NATIVE_SOURCE_FILES) {
+    const bundled = fs.readFileSync(path.join(NATIVE_DIR, f));
+    const expected = crypto.createHash('sha256').update(bundled).digest('hex');
     const target = path.join(dir, f);
-    if (!fs.existsSync(target)) fs.writeFileSync(target, fs.readFileSync(path.join(NATIVE_DIR, f)));
+    let reuse = false;
+    if (fs.existsSync(target)) {
+      try {
+        const cached = fs.readFileSync(target);
+        reuse = crypto.createHash('sha256').update(cached).digest('hex') === expected;
+      } catch { reuse = false; }
+    }
+    if (!reuse) {
+      try { if (fs.existsSync(target)) fs.unlinkSync(target); } catch { /* ignore */ }
+      fs.writeFileSync(target, bundled);
+    }
+  }
+  // 编译缓存的 DLL 由 PowerShell 在编译成功后写入同名 .sha256；复用前比对实际哈希，不匹配就删掉让 ps1 重新编译。
+  const dllPath = path.join(dir, 'JhGdiPrint.dll');
+  const dllStamp = `${dllPath}.sha256`;
+  if (fs.existsSync(dllPath)) {
+    let dllOk = false;
+    try {
+      const expected = fs.existsSync(dllStamp) ? String(fs.readFileSync(dllStamp, 'utf8')).trim().toLowerCase() : '';
+      const actual = crypto.createHash('sha256').update(fs.readFileSync(dllPath)).digest('hex');
+      dllOk = /^[0-9a-f]{64}$/.test(expected) && actual === expected;
+    } catch { dllOk = false; }
+    if (!dllOk) {
+      try { fs.unlinkSync(dllPath); } catch { /* ignore */ }
+      try { fs.unlinkSync(dllStamp); } catch { /* ignore */ }
+    }
   }
   const id = crypto.randomUUID();
   const jobPath = path.join(dir, `job-${id}.json`);

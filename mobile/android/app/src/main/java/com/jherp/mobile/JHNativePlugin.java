@@ -90,6 +90,10 @@ public class JHNativePlugin extends Plugin {
     private static final int MAX_PRINT_HTML_CHARS = 1_000_000;
     private static final long MAX_ZIP_TRANSFER_BYTES = 1024L * 1024L * 1024L;
     private static final int MAX_ZIP_CHUNK_BYTES = 1024 * 1024;
+    /** v2.1.93：同时进行的 ZIP 分享会话上限（每个最多 1 GiB 临时文件） */
+    private static final int MAX_CONCURRENT_ZIP_TRANSFERS = 2;
+    /** v2.1.93：ZIP 分享会话空闲超时（与 iOS zipTransferIdleTimeout 一致） */
+    private static final long ZIP_SHARE_IDLE_TIMEOUT_MS = 5 * 60 * 1000L;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, ZipShareTransfer> zipShareTransfers = new HashMap<>();
@@ -803,6 +807,10 @@ public class JHNativePlugin extends Plugin {
         String title = call.getString("title", filename);
         io.execute(() -> {
             cleanupOldShares();
+            if (zipShareTransfers.size() >= MAX_CONCURRENT_ZIP_TRANSFERS) {
+                resolveError(call, "同时进行的分享会话过多（最多 " + MAX_CONCURRENT_ZIP_TRANSFERS + " 个），请完成或取消后重试");
+                return;
+            }
             String transferId = UUID.randomUUID().toString();
             File directory = new File(new File(getContext().getCacheDir(), "jh-share"), transferId);
             File file = new File(directory, filename);
@@ -998,11 +1006,24 @@ public class JHNativePlugin extends Plugin {
 
     /** 清理 1 小时前的临时分享文件（接收方 App 可能稍后才读取，不能立即删除）。 */
     private void cleanupOldShares() {
+        long now = System.currentTimeMillis();
+        // v2.1.93：先按空闲超时淘汰内存里的 ZIP 会话（删除会话并清理临时目录），避免只清文件不回收内存。
+        long idleCutoff = now - ZIP_SHARE_IDLE_TIMEOUT_MS;
+        for (ZipShareTransfer session : new ArrayList<>(zipShareTransfers.values())) {
+            if (session.lastActivityAt < idleCutoff) {
+                removeZipShareTransfer(session.transferId);
+            }
+        }
         File root = new File(getContext().getCacheDir(), "jh-share");
         File[] dirs = root.listFiles();
         if (dirs == null) return;
-        long cutoff = System.currentTimeMillis() - 60 * 60 * 1000L;
+        Set<String> active = new HashSet<>();
+        for (ZipShareTransfer session : zipShareTransfers.values()) {
+            active.add(session.directory.getAbsolutePath());
+        }
+        long cutoff = now - 60 * 60 * 1000L;
         for (File dir : dirs) {
+            if (active.contains(dir.getAbsolutePath())) continue;
             if (dir.lastModified() >= cutoff) continue;
             deleteShareDirectory(dir);
         }

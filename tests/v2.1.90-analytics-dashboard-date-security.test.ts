@@ -181,7 +181,8 @@ test('v2.1.90 reauth 与系统初始化二次验证的成功响应都带 no-stor
   const reauth = read('src/app/api/auth/reauth/route.ts');
   const reauthPost = reauth.slice(reauth.indexOf('export async function POST'), reauth.indexOf('export async function DELETE'));
   assert.match(reauthPost, /mobileElevatedToken: token/);
-  assert.match(reauthPost, /\{ ok: true, elevated: true[\s\S]*?headers: \{ 'Cache-Control': 'no-store' \}/);
+  // v2.1.93：成功分支改走统一 noStoreJson（自动带 private, no-store, max-age=0）
+  assert.match(reauthPost, /const res = noStoreJson\([\s\S]{0,200}mobileElevatedToken: token[\s\S]{0,120}\);/);
   const init = read('src/app/api/settings/system-init/access/route.ts');
   const initPost = init.slice(init.indexOf('export async function POST'));
   assert.match(initPost, /mobileSystemInitToken: token/);
@@ -422,7 +423,13 @@ test('v2.1.90 前端默认日期用本地时区，不再用 UTC toISOString().sl
   ]) {
     const source = read(file);
     assert.doesNotMatch(source, /new Date\(\)\.toISOString\(\)\.slice\(0, 10\)/, `${file} 仍有 UTC 默认日期`);
-    assert.match(source, /localDateInputValue/, `${file} 未使用共享本地日期函数`);
+    if (file.endsWith('CustomersView.tsx')) {
+      // v2.1.93：对账单默认区间改用 Asia/Shanghai 业务日（currentBusinessMonth / formatBusinessDate）
+      assert.match(source, /currentBusinessMonth\(\)\.from/, `${file} 对账单起始日用业务月`);
+      assert.match(source, /formatBusinessDate\(new Date\(\)\)/, `${file} 对账单截止日用业务日期`);
+    } else {
+      assert.match(source, /localDateInputValue/, `${file} 未使用共享本地日期函数`);
+    }
   }
   const { localDateInputValue } = await import('../src/lib/business-date');
   assert.equal(localDateInputValue(new Date(2026, 0, 2, 3, 4, 5)), '2026-01-02', '凌晨 03:04 仍是当天（按本地年月日拼）');

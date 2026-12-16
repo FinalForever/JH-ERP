@@ -65,6 +65,43 @@ final class ServerStore: ObservableObject {
         generation = UUID()
     }
 
+    /// 与 Android ServerStore.isLocalNetworkHost / server-url.js 一致：私网 IP、.local、localhost、无点主机名、IPv6 ULA/链路本地。
+    static func isLocalNetworkHost(_ hostname: String) -> Bool {
+        var host = hostname.lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host.isEmpty { return false }
+        if host == "localhost" || host.hasSuffix(".local") { return true }
+        if !host.contains(".") && !host.contains(":") { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4 {
+            var numbers: [Int] = []
+            for part in parts {
+                guard part.count >= 1, part.count <= 3,
+                      part.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+                      let value = Int(part), value >= 0, value <= 255 else { return false }
+                numbers.append(value)
+            }
+            let a = numbers[0]
+            let b = numbers[1]
+            return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
+                || (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254)
+        }
+        if host.contains(":") {
+            return host.hasPrefix("fd") || host.hasPrefix("fc") || host.hasPrefix("fe80") || host == "::1"
+        }
+        return false
+    }
+
+    /// 明文 HTTP 仅允许局域网地址；公网必须 HTTPS（与 Android ServerStore.cleartextPolicyError 同口径）。
+    static func cleartextPolicyError(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "http" else { return nil }
+        let host = url.host ?? ""
+        if isLocalNetworkHost(host) { return nil }
+        return "公网地址请使用 https://（明文 http 仅允许局域网 IP、.local 或局域网主机名）"
+    }
+
     /// 规则与 mobile/www/server-url.js、Windows 客户端 parseServerUrl 一致：
     /// 只允许 http/https，不允许账号密码、查询参数、片段与路径；统一保存为 `scheme://host[:port]/`（带末尾斜杠，
     /// 避免 Capacitor 按前缀判断应用内导航时把 example.com.evil.com 当成同一服务器）。

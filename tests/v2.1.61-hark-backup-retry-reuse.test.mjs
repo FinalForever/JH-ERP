@@ -32,5 +32,5 @@ test('本期集合清单登记数据库与附件是否齐全，并记录其 MAC 
   assert.match(backup, /printf 'database=%s\\n'/);
   assert.match(backup, /printf 'uploads=%s\\n' "\$upload_manifest"/);
   assert.match(backup, /verify_sealed_file\(\)/);
-  assert.match(backup, /actual=\$\(openssl dgst -sha256 -mac HMAC/);
+  assert.match(backup, /actual=\$\(python3 "\$HMAC_HELPER" backup-mac "\$path"\)/);
 });

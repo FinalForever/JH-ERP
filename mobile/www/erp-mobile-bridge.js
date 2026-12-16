@@ -208,7 +208,11 @@
       // v2.1.91：单次网络失败/401 不能让这张图永久卡死——失败的 Promise 必须从缓存里摘掉，
       // 下一次渲染（重试、重新进入页面）才能重新拉取；旧写法把它留在 Map 里，永远拿到同一个 rejected Promise。
       if (imageBlobCache.get(key) === blobPromise) imageBlobCache.delete(key);
-      if (image.dataset.jhMobileImageSource === key) image.removeAttribute('src');
+      if (image.dataset.jhMobileImageSource === key) {
+        image.removeAttribute('src');
+        // v2.1.93：失败后清掉来源标记，下一次再设置同一 src 时才会重新拉取（旧代码命中标记直接 return true，图片永久空白）
+        delete image.dataset.jhMobileImageSource;
+      }
     });
     return true;
   }

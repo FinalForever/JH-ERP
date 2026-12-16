@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
-import { formatBusinessDate } from '@/lib/business-date';
+import { formatBusinessDate, currentBusinessMonth } from '@/lib/business-date';
 import { ConflictCompareBanner, ConflictResolutionModal } from '@/components/ConflictResolutionModal';
 import { PaginationBar } from '@/components/PaginationBar';
 import { FinanceOrderDetail, FinanceOrderPrintModal } from '@/components/modules/FinanceOrderPrintModal';
@@ -72,33 +72,26 @@ interface Props {
   onUnsavedChangesChange?: (hasUnsavedChanges: boolean) => void;
 }
 
+// v2.1.93：默认日期与快捷区间统一按 Asia/Shanghai 业务日期（formatBusinessDate / currentBusinessMonth），
+// 不用浏览器本地时区——海外/异地设备在北京时间凌晨会差一天。
 function getTodayStr() {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return formatBusinessDate(new Date());
 }
 
 function getDateRange(preset: string): { from: string; to: string } {
-  const today = new Date();
-  const fmt = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  if (preset === 'today') return { from: fmt(today), to: fmt(today) };
+  const today = getTodayStr();
+  const [year, month, day] = today.split('-').map(Number);
+  const shiftDays = (days: number) => formatBusinessDate(new Date(Date.UTC(year, month - 1, day + days)));
+  if (preset === 'today') return { from: today, to: today };
   if (preset === 'week') {
-    const start = new Date(today);
-    const day = start.getDay() || 7;
-    start.setDate(start.getDate() - day + 1);
-    return { from: fmt(start), to: fmt(today) };
+    const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay() || 7;
+    return { from: shiftDays(-(weekday - 1)), to: today };
   }
   if (preset === 'month') {
-    const start = new Date(today.getFullYear(), today.getMonth(), 1);
-    return { from: fmt(start), to: fmt(today) };
+    return { from: currentBusinessMonth().from, to: today };
   }
   if (preset === 'last30') {
-    const start = new Date(today);
-    start.setDate(start.getDate() - 29);
-    return { from: fmt(start), to: fmt(today) };
+    return { from: shiftDays(-29), to: today };
   }
   return { from: '', to: '' };
 }

@@ -6,6 +6,9 @@ if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id backup >/dev
   exec su-exec backup:backup "$0" "$@"
 fi
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+HMAC_HELPER="${SCRIPT_DIR}/hmac-sha256.py"
+
 
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_FAILURE_EVENT=backup_failed
@@ -34,7 +37,8 @@ send_backup_alert_body() {
   nonce=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)
   nonce=$(printf '%s' "$nonce" | tr -d '-')
   [ "${#nonce}" -eq 32 ] || return 1
-  signature=$(printf '%s' "${ts}.${nonce}.${body}" | openssl dgst -sha256 -hmac "$secret" -binary | od -An -tx1 | tr -d ' \n') || return 1
+  # v2.1.93：密钥从环境变量读进 python3 子进程（不进 argv / cmdline），stdin 传待签名数据。
+  signature=$(printf '%s' "${ts}.${nonce}.${body}" | python3 "$HMAC_HELPER" alert) || return 1
   curl --fail --silent --show-error --connect-timeout 2 --max-time 6 \
     -X POST 'http://app:3000/api/internal/backup-alert' \
     -H 'Content-Type: application/json' \
@@ -102,7 +106,6 @@ trap cleanup EXIT
 trap on_error ERR
 
 BACKUP_STAGE='配置校验'
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/cron-matcher.sh"
 source "${SCRIPT_DIR}/runtime-settings.sh"
 source "${SCRIPT_DIR}/backup-monitor.sh"
@@ -126,9 +129,8 @@ esac
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 check_backup_disk_space
-MAC_KEY=$(printf 'jh-erp-backup-mac-v1:%s' "$BACKUP_ENCRYPTION_KEY" | sha256sum | awk '{print $1}')
-seal() { # 加密后对密文做 HMAC，权限收紧
-  openssl dgst -sha256 -mac HMAC -macopt "hexkey:$MAC_KEY" "$1" | awk '{print $NF}' > "$1.mac"
+seal() { # 加密后对密文做 HMAC，权限收紧（密钥由 helper 从环境变量读取，不进 argv）
+  python3 "$HMAC_HELPER" backup-mac "$1" > "$1.mac"
   chmod 600 "$1" "$1.mac"
 }
 
@@ -137,7 +139,7 @@ verify_sealed_file() {
   [ -f "$path" ] && [ -f "${path}.mac" ] || return 1
   expected=$(cat "${path}.mac") || return 1
   [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || return 1
-  actual=$(openssl dgst -sha256 -mac HMAC -macopt "hexkey:$MAC_KEY" "$path" | awk '{print $NF}') || return 1
+  actual=$(python3 "$HMAC_HELPER" backup-mac "$path") || return 1
   [ "$actual" = "$expected" ]
 }
 

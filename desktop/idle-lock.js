@@ -75,6 +75,88 @@ function checkRpIdHash(authenticatorData, rpId) {
   }
 }
 
+// v2.1.93：Windows Hello 注册时认证数据（authenticatorData）里自带 COSE 公钥（attestedCredentialData 尾部）。
+// 旧代码只信任页面随响应传回来的 SPKI `publicKey`，与认证数据里的公钥没有核对；现在从 CBOR 里解析并逐字节比对。
+function decodeCborItem(buf, offset, depth = 0) {
+  if (depth > 8) throw new Error('Windows Hello 公钥数据嵌套过深');
+  if (offset >= buf.length) throw new Error('Windows Hello 公钥数据不完整');
+  const initial = buf[offset];
+  offset += 1;
+  const major = initial >> 5;
+  const additional = initial & 0x1f;
+  let value;
+  if (additional < 24) value = additional;
+  else if (additional === 24) { if (offset + 1 > buf.length) throw new Error('Windows Hello 公钥数据不完整'); value = buf[offset]; offset += 1; }
+  else if (additional === 25) { if (offset + 2 > buf.length) throw new Error('Windows Hello 公钥数据不完整'); value = buf.readUInt16BE(offset); offset += 2; }
+  else if (additional === 26) { if (offset + 4 > buf.length) throw new Error('Windows Hello 公钥数据不完整'); value = buf.readUInt32BE(offset); offset += 4; }
+  else if (additional === 27) {
+    if (offset + 8 > buf.length) throw new Error('Windows Hello 公钥数据不完整');
+    const big = buf.readBigUInt64BE(offset); offset += 8;
+    if (big > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Windows Hello 公钥数值无效');
+    value = Number(big);
+  } else throw new Error('Windows Hello 公钥数据格式无效');
+  if (major === 0) return { value, offset };
+  if (major === 1) return { value: -1 - value, offset };
+  if (major === 2) {
+    if (value > buf.length - offset) throw new Error('Windows Hello 公钥数据不完整');
+    return { value: buf.subarray(offset, offset + value), offset: offset + value };
+  }
+  if (major === 3) {
+    if (value > buf.length - offset) throw new Error('Windows Hello 公钥数据不完整');
+    return { value: buf.subarray(offset, offset + value).toString('utf8'), offset: offset + value };
+  }
+  if (major === 4) {
+    if (value > 32) throw new Error('Windows Hello 公钥数据格式无效');
+    const arr = [];
+    for (let i = 0; i < value; i += 1) { const item = decodeCborItem(buf, offset, depth + 1); arr.push(item.value); offset = item.offset; }
+    return { value: arr, offset };
+  }
+  if (major === 5) {
+    if (value > 32) throw new Error('Windows Hello 公钥数据格式无效');
+    const map = new Map();
+    for (let i = 0; i < value; i += 1) {
+      const k = decodeCborItem(buf, offset, depth + 1); offset = k.offset;
+      const v = decodeCborItem(buf, offset, depth + 1); offset = v.offset;
+      map.set(k.value, v.value);
+    }
+    return { value: map, offset };
+  }
+  if (major === 6) return decodeCborItem(buf, offset, depth + 1);
+  if (major === 7) {
+    if (additional === 20) return { value: false, offset };
+    if (additional === 21) return { value: true, offset };
+    if (additional === 22) return { value: null, offset };
+    return { value, offset };
+  }
+  throw new Error('Windows Hello 公钥数据格式无效');
+}
+
+function coseKeyToSpki(coseKey) {
+  if (!(coseKey instanceof Map)) throw new Error('Windows Hello 公钥数据格式无效');
+  const kty = coseKey.get(1);
+  const alg = coseKey.get(3);
+  if (kty === 2 && alg === -7) {
+    const crv = coseKey.get(-1);
+    const x = coseKey.get(-2);
+    const y = coseKey.get(-3);
+    if (crv !== 1 || !Buffer.isBuffer(x) || !Buffer.isBuffer(y) || x.length !== 32 || y.length !== 32) {
+      throw new Error('Windows Hello 椭圆曲线公钥参数无效');
+    }
+    const key = crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: x.toString('base64url'), y: y.toString('base64url') }, format: 'jwk' });
+    return { spki: key.export({ format: 'der', type: 'spki' }), algorithm: -7 };
+  }
+  if (kty === 3 && alg === -257) {
+    const n = coseKey.get(-1);
+    const e = coseKey.get(-2);
+    if (!Buffer.isBuffer(n) || !Buffer.isBuffer(e) || n.length < 256 || n.length > 1024 || e.length < 1 || e.length > 8) {
+      throw new Error('Windows Hello RSA 公钥参数无效');
+    }
+    const key = crypto.createPublicKey({ key: { kty: 'RSA', n: n.toString('base64url'), e: e.toString('base64url') }, format: 'jwk' });
+    return { spki: key.export({ format: 'der', type: 'spki' }), algorithm: -257 };
+  }
+  throw new Error('Windows Hello 公钥类型不受支持');
+}
+
 function importPublicKey(spkiBytes) {
   const key = crypto.createPublicKey({ key: spkiBytes, format: 'der', type: 'spki' });
   if (key.asymmetricKeyType === 'ec' && key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('Windows Hello 椭圆曲线不受支持');
@@ -103,7 +185,15 @@ function verifyHelloRegistration(input, expected) {
   if (credentialLength < 16 || credentialLength > 1024 || 55 + credentialLength > authenticatorData.length) throw new Error('Windows Hello 凭据 ID 无效');
   const attestedCredentialId = authenticatorData.subarray(55, 55 + credentialLength);
   if (rawId.length !== credentialLength || !crypto.timingSafeEqual(rawId, attestedCredentialId)) throw new Error('Windows Hello 凭据 ID 不匹配');
-  const key = importPublicKey(spkiBytes);
+  // v2.1.93：直接从 authenticatorData 的 attestedCredentialData 解析 COSE 公钥，并与随响应上传的 SPKI 核对。
+  const coseStart = 55 + credentialLength;
+  if (coseStart >= authenticatorData.length) throw new Error('Windows Hello 认证数据缺少公钥');
+  const coseKey = decodeCborItem(authenticatorData, coseStart).value;
+  const attested = coseKeyToSpki(coseKey);
+  if (attested.spki.length !== spkiBytes.length || !crypto.timingSafeEqual(attested.spki, spkiBytes)) {
+    throw new Error('Windows Hello 公钥与认证数据不一致');
+  }
+  const key = importPublicKey(attested.spki);
   const publicKey = key.export({ format: 'der', type: 'spki' });
   // Keep this field available to make the consumed registration context explicit;
   // the authenticator's public key is independently checked on every assertion.
@@ -114,7 +204,7 @@ function verifyHelloRegistration(input, expected) {
     rpId: expected.rpId,
     origin: expected.origin,
     signCount,
-    algorithm: key.asymmetricKeyType === 'ec' ? -7 : -257,
+    algorithm: attested.algorithm,
   };
 }
 

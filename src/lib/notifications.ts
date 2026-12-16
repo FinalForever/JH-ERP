@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import https from 'node:https';
 import { isIP } from 'node:net';
+import { isPublicUnicastIp } from '@/lib/access-guard';
 import { getPrismaForSchema, publicPrisma } from '@/lib/prisma';
 import { resolvePublicSmtpAddresses, resolveSmtpSender, sendSmtpNotification, smtpTlsModeMismatch, type SmtpDnsResolver } from '@/lib/notification-mail';
 
@@ -365,31 +366,6 @@ export function validateWebhookUrl(raw: string): string | null {
   return null;
 }
 
-function isPublicAddress(address: string): boolean {
-  const family = isIP(address);
-  if (family === 4) {
-    const parts = address.split('.').map(Number);
-    const [a, b, c] = parts;
-    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && b === 168) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-    if (a === 198 && (b === 18 || b === 19 || b === 51)) return false;
-    if (a === 203 && b === 0 && c === 113) return false;
-    if (a === 192 && b === 0 && c === 0) return false;
-    return true;
-  }
-  if (family === 6) {
-    const normalized = address.toLowerCase();
-    if (normalized.startsWith('::ffff:')) return isPublicAddress(normalized.slice(7));
-    if (!/^[23]/.test(normalized)) return false; // only globally routable 2000::/3
-    if (normalized.startsWith('2001:0:') || normalized.startsWith('2001:2:') || normalized.startsWith('2001:db8:') || normalized.startsWith('2002:')) return false;
-    return true;
-  }
-  return false;
-}
-
 type WebhookResolvedAddress = { address: string; family: number };
 type WebhookDnsResolver = (hostname: string) => Promise<WebhookResolvedAddress[]>;
 
@@ -399,7 +375,7 @@ export async function validateWebhookDns(rawUrl: string, resolver?: WebhookDnsRe
   const url = new URL(rawUrl);
   try {
     const resolved = await (resolver || ((hostname) => lookup(hostname, { all: true, verbatim: true })))(url.hostname);
-    if (!resolved.length || resolved.some((entry) => !isPublicAddress(entry.address))) {
+    if (!resolved.length || resolved.some((entry) => !isPublicUnicastIp(entry.address))) {
       return 'Webhook DNS 解析到非公网地址或没有可用地址，已阻止保存';
     }
     return null;
@@ -517,7 +493,7 @@ async function postWebhook(rawUrl: string, payload: Record<string, unknown>): Pr
   if (validationError) throw new Error(validationError);
   const url = new URL(rawUrl);
   const resolved = await lookup(url.hostname, { all: true, verbatim: true });
-  if (!resolved.length || resolved.some((entry) => !isPublicAddress(entry.address))) throw new Error('Webhook DNS 解析到非公网地址，已阻止发送');
+  if (!resolved.length || resolved.some((entry) => !isPublicUnicastIp(entry.address))) throw new Error('Webhook DNS 解析到非公网地址，已阻止发送');
   const pinned = resolved[0];
   const body = Buffer.from(JSON.stringify(payload));
   if (body.length > 16_384) throw new Error('Webhook 消息超过大小限制');

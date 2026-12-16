@@ -96,6 +96,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(["ok": false, "error": "服务器地址无效：只允许 http:// 或 https://，且不能包含路径、参数或账号密码"])
             return
         }
+        // v2.1.93：公网明文 HTTP 前置拦截（与 Android saveServerUrl 同口径）
+        if let policyError = ServerStore.cleartextPolicyError(url) {
+            call.resolve(["ok": false, "error": policyError])
+            return
+        }
         requireLocalPage(call) {
             call.resolve(["ok": true, "url": url.absoluteString])
             // 先回复 JS，再重建视图控制器（旧 WebView 会被销毁）
@@ -109,6 +114,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         guard let raw = call.getString("url"), let base = ServerStore.normalize(raw),
               let healthURL = URL(string: "api/health", relativeTo: base)?.absoluteURL else {
             call.resolve(["ok": false, "error": "服务器地址无效"])
+            return
+        }
+        // v2.1.93：公网明文 HTTP 前置拦截（与 Android testServer 同口径）
+        if let policyError = ServerStore.cleartextPolicyError(base) {
+            call.resolve(["ok": false, "error": policyError])
             return
         }
         requireLocalPage(call) {
