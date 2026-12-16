@@ -586,8 +586,6 @@ export async function POST(req: NextRequest) {
           // 现在先把本批涉及的客户和商品全部建档、算好整单数据，再统一按全库锁序一次锁齐。
           interface PreparedImportItem {
             lineNo: number;
-            /** Excel 里的原始行号，只在错误提示里用（用户改的是表格行，不是单据行序号） */
-            rowNo: number;
             productId: string;
             variantId: string | null;
             productName: string;
@@ -601,8 +599,6 @@ export async function POST(req: NextRequest) {
             discountPercent: number;
             amount: number;
             unitCost: number;
-            /** 基本单位进货价（商品或规格档案），0 = 未设置 */
-            purchasePrice: number;
             costAmount: number;
             grossProfit: number;
             remark: string | null;
@@ -650,6 +646,11 @@ export async function POST(req: NextRequest) {
 
             // 确保每个明细商品存在
             const resolvedItems: PreparedImportItem[] = [];
+            // v2.2.05：与 `resolvedItems` 同下标，逐行记下进货价与 Excel 行号。
+            // 这两个值只给「低于进货价」闸门用，不能加进 `PreparedImportItem`——
+            // 那个对象最后整份交给 `salesOrderItem.create`，多一个字段 Prisma 就会报 Unknown argument。
+            const linePurchasePrices: number[] = [];
+            const lineRowNos: number[] = [];
             for (let i = 0; i < g.items.length; i++) {
               const it = g.items[i];
               const identityKey = productIdentityKey({ name: it.productName, spec: it.spec || '', skuCode: it.skuCode, brand: null });
@@ -704,7 +705,6 @@ export async function POST(req: NextRequest) {
               }
               resolvedItems.push({
                 lineNo: i + 1,
-                rowNo: it.rowNo,
                 productId: prodInfo.id,
                 variantId: prodInfo.variantId,
                 productName: it.productName,
@@ -718,11 +718,12 @@ export async function POST(req: NextRequest) {
                 discountPercent: it.discountPercent,
                 amount: it.amount,
                 unitCost: prodInfo.cost,
-                purchasePrice: prodInfo.purchasePrice,
                 costAmount,
                 grossProfit,
                 remark: it.remark,
               });
+              linePurchasePrices.push(prodInfo.purchasePrice);
+              lineRowNos.push(it.rowNo);
             }
 
             const totalQty = round2(resolvedItems.reduce((s, x) => s + x.qty, 0));
@@ -736,12 +737,12 @@ export async function POST(req: NextRequest) {
             // 且低于档案进货价（> 0 才比）就整份拒绝。提示里的行号是 Excel 行号，用户能直接定位要改的那行。
             if (applyLedger && orderType === OrderType.SALE && !canBelowPurchase) {
               const belowLineNo = firstBelowPurchaseLineNo(
-                resolvedItems.map((item) => ({
-                  lineNo: item.rowNo,
+                resolvedItems.map((item, index) => ({
+                  lineNo: lineRowNos[index] ?? item.lineNo,
                   unitPrice: item.unitPrice,
                   unitRate: item.unitRate,
                   discountPercent: item.discountPercent,
-                  purchasePrice: item.purchasePrice,
+                  purchasePrice: linePurchasePrices[index] ?? 0,
                 })),
                 g.discountPercent,
               );

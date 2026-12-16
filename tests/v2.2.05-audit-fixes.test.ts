@@ -64,12 +64,16 @@ test('v2.2.05 #1 导入匹配结果带上进货价：多规格取 variant.purcha
   // 本批新建档案的商品没有进货价，按 0（不参与校验）
   assert.match(code, /prodInfo = \{ id: newProd\.id, cost: 0, purchasePrice: 0,/, '新建档商品进货价按 0');
 
-  // 行级把进货价带进 resolvedItems（换算率 / 折扣在 guard 里参与核算）
+  // 行级把进货价与 Excel 行号记在并列数组里（与 `resolvedItems` 同下标）——
+  // 不能加进 `PreparedImportItem`：那份对象最后整份交给 `salesOrderItem.create`，多一个字段 Prisma 会报 Unknown argument。
   const push = sliceBetween(code, 'resolvedItems.push({', 'const totalQty = round2');
-  for (const field of ['unitRate: resolvedUnit.rate,', 'discountPercent: it.discountPercent,', 'purchasePrice: prodInfo.purchasePrice,']) {
-    assert.ok(push.includes(field), `行级数据要先带出 ${field}`);
-  }
-  assert.match(push, /rowNo: it\.rowNo,/, '行级要带上 Excel 行号（错误提示用）');
+  assert.ok(push.includes('unitRate: resolvedUnit.rate,'), '行级数据要先带出换算率');
+  assert.ok(push.includes('discountPercent: it.discountPercent,'), '行级数据要先带出行折扣');
+  assert.doesNotMatch(push, /rowNo:|purchasePrice:/, '行级临时字段不能进 create 的对象');
+  assert.match(code, /const linePurchasePrices: number\[\] = \[\];/, '进货价要单独收集');
+  assert.match(code, /const lineRowNos: number\[\] = \[\];/, 'Excel 行号要单独收集');
+  assert.match(code, /linePurchasePrices\.push\(prodInfo\.purchasePrice\);/, '逐行收集进货价');
+  assert.match(code, /lineRowNos\.push\(it\.rowNo\);/, '逐行收集 Excel 行号');
 });
 
 test('v2.2.05 #1 applyLedger 时按单据类型核开单权限（旧代码只查 sales.import）', () => {
@@ -102,10 +106,10 @@ test('v2.2.05 #1 applyLedger 的 SALE 单逐行核敏感权限，违规 403 且�
 
   const guard = sliceBetween(code, 'if (applyLedger && orderType === OrderType.SALE && !canBelowPurchase) {', 'const calcDiscounted');
   assert.match(guard, /firstBelowPurchaseLineNo\(/, '缺逐行核算');
-  assert.match(guard, /lineNo: item\.rowNo,/, '提示里的行号要用 Excel 行号');
+  assert.match(guard, /lineNo: lineRowNos\[index\] \?\? item\.lineNo,/, '提示里的行号要用 Excel 行号');
   assert.match(guard, /unitRate: item\.unitRate,/, '换算率要参与核算（按箱导入时才不会差 12 倍）');
   assert.match(guard, /discountPercent: item\.discountPercent,/, '行折扣要参与');
-  assert.match(guard, /purchasePrice: item\.purchasePrice,/, '进货价要按行取');
+  assert.match(guard, /purchasePrice: linePurchasePrices\[index\] \?\? 0,/, '进货价要按行取');
   assert.match(guard, /g\.discountPercent,/, '整单折扣要参与');
   assert.match(guard, /if \(belowLineNo !== null\) throw new BelowPurchasePriceError\(belowLineNo\);/, '违规要抛出专用错误');
 
