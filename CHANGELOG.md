@@ -13,7 +13,7 @@
 
 ### 二、中危（6 项）
 
-2. **金额大写因浮点截断少 1 分 / 出现「负零元整」**（`src/lib/types.ts`）：`toChineseMoney(n)` 先 `if (!Number.isFinite(n)) return '零元整';` 兜底，再统一 `const cents = Math.round(Math.abs(n) * 100);`，`cents === 0` 直接返回 `'零元整'`（`-0.001` 不再输出「负零元整」），并用整数运算拆分 `jiao = Math.floor(cents / 10) % 10`、`fen = cents % 10`、`yuan = Math.floor(cents / 100)`。旧写法 `Math.floor(num * 10 * Math.pow(10, i)) % 10` 受 IEEE-754 误差影响，`19.99` 会输出成 `壹拾玖元玖角玖分` 少 1 分的版本（19.98）。
+2. **金额大写因浮点截断少 1 分 / 出现「负零元整」**（`src/lib/types.ts`）：`toChineseMoney(n)` 先 `if (!Number.isFinite(n)) return '零元整';` 兜底，再统一 `const cents = Math.round(Math.abs(n) * 100);`，`cents === 0` 直接返回 `'零元整'`（`-0.001` 不再输出「负零元整」），并用整数运算拆分 `jiao = Math.floor(cents / 10) % 10`、`fen = cents % 10`、`yuan = Math.floor(cents / 100)`。旧写法 `Math.floor(num * 10 * Math.pow(10, i)) % 10` 受 IEEE-754 误差影响，`19.99` 会输出成 `壹拾玖元玖角捌分`（19.98，少 1 分），修复后为 `壹拾玖元玖角玖分`。
 3. **对账页卸载清理未作废序号**（`src/components/modules/ReconciliationView.tsx`）：卸载 cleanup 先递增 `summarySequenceRef.current` 与 `detailSequenceRef.current`，再中止并置空 `summaryRequestRef`、`detailRequestRef` 的 `AbortController`。
 4. **库存页卸载清理未作废序号、未置空句柄**（`src/components/modules/InventoryView.tsx`）：卸载 cleanup 改为 `listSequenceRef.current += 1; listRequestRef.current?.controller.abort(); listRequestRef.current = null;`。
 5. **进货开单/改单基础数据加载不接中止与序号**（`src/components/modules/PurchasesView.tsx`）：`loadEditorBaseData` 增加 `signal: AbortSignal` 与 `seq: number` 参数并透传给两个 `fetch`；写入 state 前增加 `if (seq !== orderDetailSeq.current) return;`，`AbortError` 时静默退出；开单、改单与新建供应商后重拉基础数据 3 处调用同步传入当前 controller 的 signal 与序号（已离开编辑页则不再写回）。
