@@ -46,6 +46,9 @@ export function InventoryView({
   const [stActual, setStActual] = useState('');
   const [stRemark, setStRemark] = useState('');
   const [submittingStocktake, setSubmittingStocktake] = useState(false);
+  /** v2.1.95：盘点提交是写库存的操作，必须在 appConfirm 之前同步上锁——
+   *  `submittingStocktake` 是异步 state，确认框还开着时再点一次会弹第二个框，两次确认就是两次调账。 */
+  const submitStocktakeRef = useRef(false);
   const initialStocktakeProduct = useRef<{ id: string; variantId: string; quantity: number } | null>(null);
   const selectedProduct = products.find((product) => product.id === stProdId);
   const selectedVariant = selectedProduct?.hasMultiSpec
@@ -131,36 +134,41 @@ export function InventoryView({
 
   async function submitStocktake(e: React.FormEvent) {
     e.preventDefault();
-    if (submittingStocktake) return;
+    if (submitStocktakeRef.current) return;
     if (!selectedProduct) {
       appAlert('请先搜索并选择盘点商品');
       return;
     }
     const variantLabel = selectedVariant ? ` / ${selectedVariant.specName}` : '';
-    if (!(await appConfirm(`确认提交库存盘点？\n商品：${selectedProduct.name}${variantLabel}\n账面库存：${bookQuantity}\n实盘库存：${stActual}\n提交后将立即调整库存并记录盘点流水。`))) return;
-    setSubmittingStocktake(true);
+    submitStocktakeRef.current = true;
     try {
-      const res = await fetch('/api/inventory', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          remark: stRemark || '日常库存盘点',
-          items: [{ productId: stProdId, ...(selectedProduct?.hasMultiSpec ? { variantId: stVariantId } : {}), actualQty: Number(stActual), remark: stRemark }],
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.stocktake?.id) {
-        setStocktakeDetail(data.stocktake);
-        initialStocktakeProduct.current = { id: stProdId, variantId: stVariantId, quantity: Number(stActual) };
-        setStRemark('');
-        setTab('stocktake-detail');
-      } else {
-        appAlert(data.error || '盘点保存失败，当前表单已保留');
+      if (!(await appConfirm(`确认提交库存盘点？\n商品：${selectedProduct.name}${variantLabel}\n账面库存：${bookQuantity}\n实盘库存：${stActual}\n提交后将立即调整库存并记录盘点流水。`))) return;
+      setSubmittingStocktake(true);
+      try {
+        const res = await fetch('/api/inventory', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            remark: stRemark || '日常库存盘点',
+            items: [{ productId: stProdId, ...(selectedProduct?.hasMultiSpec ? { variantId: stVariantId } : {}), actualQty: Number(stActual), remark: stRemark }],
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.stocktake?.id) {
+          setStocktakeDetail(data.stocktake);
+          initialStocktakeProduct.current = { id: stProdId, variantId: stVariantId, quantity: Number(stActual) };
+          setStRemark('');
+          setTab('stocktake-detail');
+        } else {
+          appAlert(data.error || '盘点保存失败，当前表单已保留');
+        }
+      } catch {
+        appAlert('盘点保存失败，请检查服务器连接；当前表单已保留');
+      } finally {
+        setSubmittingStocktake(false);
       }
-    } catch {
-      appAlert('盘点保存失败，请检查服务器连接；当前表单已保留');
     } finally {
-      setSubmittingStocktake(false);
+      submitStocktakeRef.current = false;
     }
   }
 

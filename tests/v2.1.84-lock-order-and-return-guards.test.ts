@@ -300,7 +300,8 @@ test('PurchasesView.loadSuppliers：走 fetchJson，失败时提示错误并保�
   assert.match(loader, /fetchJson<\{\s*items\?: SupplierItem\[\];/, '供应商列表走 fetchJson');
   const failure = indexOfOrFail(loader, 'if (!result.ok) {', '失败分支');
   const alertCall = indexOfOrFail(loader, 'appAlert(result.error);', '错误提示');
-  const bail = indexOfOrFail(loader, 'return;', '失败即返回');
+  // v2.1.95：loadSuppliers 前面多了「序号不匹配就丢弃过期响应」的 return，这里只在失败分支之后找 return
+  const bail = indexOfOrFail(loader.slice(failure), 'return;', '失败即返回') + failure;
   const firstSetter = indexOfOrFail(loader, 'setSuppliers(d.items || []);', '写列表');
   assert.ok(failure < alertCall && alertCall < bail && bail < firstSetter, '失败必须先提示再返回，不能走到清空列表的 setter');
   assert.doesNotMatch(loader, /await res\.json\(\)/, '不再直接 res.json()');

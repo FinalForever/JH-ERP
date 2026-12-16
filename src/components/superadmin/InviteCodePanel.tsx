@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, Plus, RefreshCw } from 'lucide-react';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
-import { formatBusinessDateTime } from '@/lib/business-date';
+import { formatBusinessDateTime, parseBusinessDateTimeLocal } from '@/lib/business-date';
 
 interface InviteRow {
   id: string;
@@ -84,7 +84,14 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
         appAlert('请选择截止时间');
         return;
       }
-      expiresAt = new Date(form.customEnd).toISOString();
+      // v2.1.95：datetime-local 给的是无时区的墙上时间，`new Date(值)` 会按**浏览器本地时区**解释，
+      // 海外电脑／UTC 机器上截止时间能差出整整八小时。统一按东八区拼偏移量解析并校验非法值。
+      const parsedEnd = parseBusinessDateTimeLocal(form.customEnd);
+      if (!parsedEnd) {
+        appAlert('截止时间格式不正确，请重新选择');
+        return;
+      }
+      expiresAt = parsedEnd.toISOString();
     } else if (form.validity !== 'forever') {
       expiresAt = new Date(Date.now() + Number(form.validity) * 86400_000).toISOString();
     }

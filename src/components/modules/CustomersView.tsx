@@ -134,6 +134,15 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const [collectAmount, setCollectAmount] = useState('');
   const [collectRemark, setCollectRemark] = useState('');
   const [collectSubmitting, setCollectSubmitting] = useState(false);
+  /** v2.1.95：收款核销是写资金流的操作，`collectSubmitting` 是异步 state，同一 tick 内连点两次
+   *  会重复核销（客户欠款被多冲一次、资金流水多一条）。同步 ref 作闩。 */
+  const collectBusyRef = useRef(false);
+  /** v2.1.95：列表 / 客户详情 / 对账单三路异步查询的序号守卫（丢过期响应） */
+  const listSeq = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
+  const viewSeq = useRef(0);
+  const viewAbortRef = useRef<AbortController | null>(null);
+  const stmtSeq = useRef(0);
   const [recalcSubmitting, setRecalcSubmitting] = useState(false);
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [editSubmitting, setEditSubmitting] = useState(false);
@@ -172,6 +181,12 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   }
 
   const loadCustomers = useCallback(async () => {
+    // v2.1.95：切页 / 改筛选 / 排序时旧慢响应可能后回来，把新条件的结果与合计覆盖成旧条件的。
+    // 序号（只让最新一次写回）+ AbortController（直接把旧请求掐掉）。
+    const seq = ++listSeq.current;
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
     setLoading(true);
     try {
       const params = new URLSearchParams({
@@ -184,7 +199,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
         ...(appliedFilters.hideDisabled ? {} : { includeDisabled: '1' }),
         ...(appliedFilters.q.trim() ? { q: appliedFilters.q.trim() } : {}),
       });
-      const res = await fetchJson<{ items?: CustomerItem[]; total?: number; totalDebt?: number; totalPages?: number }>(`/api/customers?${params}`, undefined, '加载客户列表失败');
+      const res = await fetchJson<{ items?: CustomerItem[]; total?: number; totalDebt?: number; totalPages?: number }>(`/api/customers?${params}`, { signal: controller.signal }, '加载客户列表失败');
+      if (seq !== listSeq.current) return;
       if (!res.ok) {
         appAlert(res.error);
         return;
@@ -195,7 +211,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       setTotalDebt(data.totalDebt || 0);
       setTotalPages(data.totalPages || 1);
     } finally {
-      setLoading(false);
+      if (seq === listSeq.current) setLoading(false);
     }
   }, [page, pageSize, appliedFilters, sort, canEditCustomerDebt]);
 
@@ -234,25 +250,34 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   }
 
   async function openCustomerView(c: CustomerItem) {
+    // v2.1.95：连点两行客户时，先发的慢响应后回来会把后点的那张详情覆盖掉（标题是 A、内容是 B）。
+    const seq = ++viewSeq.current;
+    viewAbortRef.current?.abort();
+    const controller = new AbortController();
+    viewAbortRef.current = controller;
     setViewCustomer(null);
     setViewCustomerError('');
     setViewCustomerLoading(true);
     try {
-      const res = await fetch(`/api/customers/${c.id}`);
+      const res = await fetch(`/api/customers/${c.id}`, { signal: controller.signal });
       const data = await res.json();
+      if (seq !== viewSeq.current) return;
       if (!res.ok) throw new Error(data.error || '读取客户详情失败');
       setViewCustomer(data.customer ? { ...data.customer, unpaidOrders: data.unpaidOrders || [] } : null);
       if (!data.customer) setViewCustomerError('未获取到客户详情');
     } catch (error) {
+      // 主动 abort 的那次不进错误分支：详情已被后一次请求接管
+      if (seq !== viewSeq.current) return;
       setViewCustomerError(error instanceof Error ? error.message : '读取客户详情失败');
     } finally {
-      setViewCustomerLoading(false);
+      if (seq === viewSeq.current) setViewCustomerLoading(false);
     }
   }
 
   async function submitCollect(e: React.FormEvent) {
     e.preventDefault();
-    if (!collectTarget || collectSubmitting) return;
+    if (!collectTarget || collectBusyRef.current) return;
+    collectBusyRef.current = true;
     setCollectSubmitting(true);
     try {
       const res = await fetch(`/api/customers/${collectTarget.id}/collect`, {
@@ -275,6 +300,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } catch {
       appAlert('收款核销失败，请检查服务器连接');
     } finally {
+      collectBusyRef.current = false;
       setCollectSubmitting(false);
     }
   }
@@ -285,7 +311,10 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
      * 接口返回 400/403/404/500（或 HTML 错误页）时 `stmtData.shop.shopName` 直接抛异常，对账单弹窗白屏崩溃。
      * 失败时给出明确提示并清掉本次的客户与数据，弹窗回到「未打开」状态。
      */
+    const seq = ++stmtSeq.current;
     const res = await fetchJson<NonNullable<typeof stmtData>>(`/api/customers/${c.id}/statement?startDate=${s}&endDate=${e}`, undefined, '加载对账单失败');
+    // v2.1.95：连续改区间/换客户时，先发的慢响应后回来会盖掉后一次的对账单
+    if (seq !== stmtSeq.current) return;
     if (!res.ok || !res.data || !res.data.shop) {
       await appAlert(res.ok ? '对账单数据不完整，请稍后重试' : res.error);
       setStatementCustomer(null);

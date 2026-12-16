@@ -83,7 +83,10 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   );
 
   // 单据内容变化（如标记打印、刷新）后清空已生成的预览
-  useEffect(() => { setPreviews({}); jobs.current = {}; }, [context]);
+  // v2.1.95：同时递增代次。旧代码只清 `previews` 与 `jobs`，而在途的生成任务（可能等了好几帧、
+  // 或服务器 PDF 还没回来）仍会把**旧单据内容**的预览图写回 `previews`——新单据的图片页签显示的是上一张单。
+  const contextGen = useRef(0);
+  useEffect(() => { contextGen.current += 1; setPreviews({}); jobs.current = {}; }, [context]);
 
   const previewKey = template ? `${tab}:${template.id}` : '';
   const preview = previewKey ? previews[previewKey] : undefined;
@@ -93,31 +96,37 @@ export function DocumentActions({ order, kind, customerDebt, canPrint = true, ca
   const generate = useCallback(async (which: 'image' | 'pdf', target: PrintTemplateRecord) => {
     const key = `${which}:${target.id}`;
     if (key in jobs.current) return jobs.current[key];
+    const gen = contextGen.current;
     const job = (async () => {
-      setPreviews((prev) => ({ ...prev, [key]: { status: 'loading' } }));
+      // 代次不一致 = 这些结果属于上一张单据/上一套字段权限，一律丢掉，不能盖到新预览上
+      const write = (next: PreviewState) => {
+        if (gen !== contextGen.current) return;
+        setPreviews((prev) => ({ ...prev, [key]: next }));
+      };
+      write({ status: 'loading' });
       try {
         await waitForRender();
         const element = shareRef.current;
         if (!element) throw new Error('模板尚未就绪');
         if (which === 'image') {
           const rendered = await renderDocumentImage(element);
-          setPreviews((prev) => ({ ...prev, [key]: {
+          write({
             status: 'ready', dataUrl: rendered.dataUrl, pages: [rendered.dataUrl],
             totalPages: rendered.totalPages, previewPageCount: rendered.previewPageCount,
-          } }));
+          });
         } else {
           const pdf = await renderServerPdf(api, element, target, `${baseName}.pdf`);
-          setPreviews((prev) => ({ ...prev, [key]: { status: 'loading', pdf } }));
+          write({ status: 'loading', pdf });
           try {
             const rendered = await renderPdfPreview(pdf, { maxPages: 10 });
-            setPreviews((prev) => ({ ...prev, [key]: { status: 'ready', pdf, pages: rendered.pages, totalPages: rendered.totalPages } }));
+            write({ status: 'ready', pdf, pages: rendered.pages, totalPages: rendered.totalPages });
           } catch (error) {
-            setPreviews((prev) => ({ ...prev, [key]: { status: 'ready', pdf, pages: [], previewError: describeError(error, 'PDF 预览失败') } }));
+            write({ status: 'ready', pdf, pages: [], previewError: describeError(error, 'PDF 预览失败') });
           }
         }
       } catch (error) {
-        delete jobs.current[key];
-        setPreviews((prev) => ({ ...prev, [key]: { status: 'error', error: describeError(error, '生成失败') } }));
+        if (gen === contextGen.current) delete jobs.current[key];
+        write({ status: 'error', error: describeError(error, '生成失败') });
       }
     })();
     jobs.current[key] = job;

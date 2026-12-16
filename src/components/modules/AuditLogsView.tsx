@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, RefreshCw, Search, ShieldAlert, RotateCcw } from 'lucide-react';
 import { PaginationBar } from '@/components/PaginationBar';
 import { getAuditActionLabel } from '@/lib/audit-action-labels';
@@ -109,6 +109,9 @@ export function AuditLogsView() {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  /** v2.1.95：审计日志列表的请求序号 + AbortController（只让最新一次请求写回日志、总数与加载态） */
+  const loadSeq = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   // 筛选条件
   const [category, setCategory] = useState('');
@@ -125,6 +128,11 @@ export function AuditLogsView() {
   });
 
   const load = useCallback(async () => {
+    // v2.1.95：切页/改筛选时，先发的慢响应后回来会把新条件下的日志与总数覆盖成旧条件的
+    const seq = ++loadSeq.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setError('');
     try {
@@ -138,8 +146,9 @@ export function AuditLogsView() {
       if (submittedFilters.endDate) qs.set('endDate', submittedFilters.endDate);
       if (submittedFilters.q.trim()) qs.set('q', submittedFilters.q.trim());
 
-      const res = await fetch(`/api/audit-logs?${qs.toString()}`, { cache: 'no-store' });
+      const res = await fetch(`/api/audit-logs?${qs.toString()}`, { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (seq !== loadSeq.current) return;
       if (!res.ok) {
         setError(d.error || '无权查看操作日志');
         setItems([]);
@@ -151,10 +160,11 @@ export function AuditLogsView() {
       if (Array.isArray(d.operators)) setOperators(d.operators);
     } catch {
       // v2.1.91：网络中断/非 JSON 响应时旧代码会把异常抛到 finally 外，热屏上只有空表没有任何提示。
+      if (seq !== loadSeq.current) return;
       setError('加载操作日志失败，请稍后重试');
       setItems([]);
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [page, pageSize, submittedFilters]);
 

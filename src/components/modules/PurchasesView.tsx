@@ -300,6 +300,14 @@ export function PurchasesView({
   // 表单拿到的是空值，旧代码 String(undefined) → 保存时 Number('') || 0 把整单单价写成 0，进货价被静默清零。
   const canEditPurchaseOrder = canEditPurchase && canSeePurchasePrice;
   const [voidingOrderId, setVoidingOrderId] = useState<string | null>(null);
+  /** v2.1.95：作废的同步防重入闩（锁在 appConfirm 之前拿）
+   *  与三路列表查询的请求序号（只让最新一次请求写回列表） */
+  const voidingOrderRef = useRef(false);
+  const orderListSeq = useRef(0);
+  const orderListAbortRef = useRef<AbortController | null>(null);
+  const supplierListSeq = useRef(0);
+  const supplierListAbortRef = useRef<AbortController | null>(null);
+  const editorSupplierSeq = useRef(0);
   const [savingSupplier, setSavingSupplier] = useState(false);
   const [deletingSupplierId, setDeletingSupplierId] = useState<string | null>(null);
 
@@ -471,6 +479,11 @@ export function PurchasesView({
   }, [hasUnsavedCreateContent, onUnsavedChangesChange]);
 
   const loadOrders = useCallback(async () => {
+    // v2.1.95：改页/改筛选/改排序时，先发的慢响应后回来会把新条件的列表与汇总覆盖成旧条件的
+    const seq = ++orderListSeq.current;
+    orderListAbortRef.current?.abort();
+    const controller = new AbortController();
+    orderListAbortRef.current = controller;
     const params = buildPurchaseListParams({
       page,
       pageSize,
@@ -478,8 +491,9 @@ export function PurchasesView({
       canViewRemark: canFilterPurchaseItemRemark(currentUser),
     });
     try {
-      const res = await fetch(`/api/purchases?${params}`);
+      const res = await fetch(`/api/purchases?${params}`, { signal: controller.signal });
       const d = await res.json().catch(() => null);
+      if (seq !== orderListSeq.current) return;
       // 非 2xx 一律如实告知并保留已加载的列表：
       // 503「检索索引已刷新，请重试」/ 400「筛选条件超长」/ 403 都不等于「没有符合条件的单据」
       if (!res.ok) {
@@ -492,6 +506,8 @@ export function PurchasesView({
       setTotalPages(d?.totalPages || 1);
       setSummary(d?.summary || { payableAmount: 0, paidAmount: 0, unpaidAmount: 0 });
     } catch {
+      // 主动 abort 的那次已被后一次请求接管，不当成网络异常
+      if (seq !== orderListSeq.current) return;
       setListError('网络异常，加载失败，请重试');
     }
   }, [page, pageSize, submittedOrderFilters, currentUser]);
@@ -514,6 +530,11 @@ export function PurchasesView({
   }, []);
 
   const loadSuppliers = useCallback(async () => {
+    // v2.1.95：供应商列表分页/搜索的请求序号——先发的慢响应后回来会把新页与应付合计盖成旧页
+    const seq = ++supplierListSeq.current;
+    supplierListAbortRef.current?.abort();
+    const controller = new AbortController();
+    supplierListAbortRef.current = controller;
     const params = new URLSearchParams({ page: String(supPage), pageSize: String(supPageSize) });
     if (submittedSupQ.trim()) params.set('q', submittedSupQ.trim());
     // v2.1.84：接口报错（5xx / HTML 错误页 / 网络中断）时提示错误并保留当前列表，
@@ -523,7 +544,8 @@ export function PurchasesView({
       total?: number;
       totalPages?: number;
       totalPayable?: number;
-    }>(`/api/suppliers?${params}`, undefined, '供应商列表加载失败');
+    }>(`/api/suppliers?${params}`, { signal: controller.signal }, '供应商列表加载失败');
+    if (seq !== supplierListSeq.current) return;
     if (!result.ok) {
       appAlert(result.error);
       return;
@@ -572,11 +594,14 @@ export function PurchasesView({
   }
 
   async function loadEditorSuppliers(q: string, page: number) {
+    // v2.1.95：开单页的供应商搜索框边打边查，旧关键词的响应后回来会把新关键词的下拉框覆盖掉
+    const seq = ++editorSupplierSeq.current;
     try {
       const params = new URLSearchParams({ page: String(page), pageSize: '100' });
       if (q.trim()) params.set('q', q.trim());
       const res = await fetch(`/api/suppliers?${params}`);
       const data = await res.json().catch(() => ({}));
+      if (seq !== editorSupplierSeq.current) return;
       if (!res.ok) {
         // 加载失败保留原供应商列表，只提示，不清空下拉框
         setToast({ type: 'err', text: data.error || '供应商列表加载失败，请重试' });
@@ -586,6 +611,7 @@ export function PurchasesView({
       setEditorSupplierPage(data.page || page);
       setEditorSupplierTotalPages(data.totalPages || 1);
     } catch {
+      if (seq !== editorSupplierSeq.current) return;
       setToast({ type: 'err', text: '供应商列表加载失败，请检查服务器连接' });
     }
   }
@@ -699,28 +725,35 @@ export function PurchasesView({
   }
 
   async function handleVoidOrder(order: PurchaseRow) {
-    if (voidingOrderId) return;
-    if (!(await appConfirm(`确定要作废进货单 ${order.orderNo} 吗？系统将在事务中自动回滚入库库存、供应商应付账款与付款资金流水。`))) return;
-    setVoidingOrderId(order.id);
+    if (voidingOrderRef.current) return;
+    // v2.1.95：锁在 appConfirm 之前拿——确认框还开着时再点一次作废会弹出第二个框，
+    // 两个都确认就是两次作废（库存与应付被回滚两遍）。
+    voidingOrderRef.current = true;
     try {
-      const res = await fetch(`/api/purchases/${order.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'void' }),
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '作废进货单失败');
-        return;
+      if (!(await appConfirm(`确定要作废进货单 ${order.orderNo} 吗？系统将在事务中自动回滚入库库存、供应商应付账款与付款资金流水。`))) return;
+      setVoidingOrderId(order.id);
+      try {
+        const res = await fetch(`/api/purchases/${order.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'void' }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          appAlert(d.error || '作废进货单失败');
+          return;
+        }
+        if (mode === 'view') {
+          setMode('list');
+        }
+        loadOrders();
+      } catch {
+        appAlert('作废进货单失败，请检查服务器连接');
+      } finally {
+        setVoidingOrderId(null);
       }
-      if (mode === 'view') {
-        setMode('list');
-      }
-      loadOrders();
-    } catch {
-      appAlert('作废进货单失败，请检查服务器连接');
     } finally {
-      setVoidingOrderId(null);
+      voidingOrderRef.current = false;
     }
   }
 

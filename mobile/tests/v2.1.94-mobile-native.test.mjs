@@ -92,7 +92,8 @@ test('v2.1.94 #21 SupplierEditorPage 加载失败/记录不存在时阻断表单
   const editor = src.slice(src.indexOf('export function SupplierEditorPage'), src.indexOf('function CategorySheet'));
   assert.match(editor, /const \[loadError, setLoadError\] = useState<unknown>\(null\);/);
   assert.match(editor, /if \(!found\) setLoadError\(new Error\('该供应商不存在或已被删除'\)\);/, '记录不存在要有明确错误');
-  assert.match(editor, /catch \(err\) \{\s*\n\s*setLoadError\(err\);/, '加载失败记错误而不是只 toast');
+  // v2.1.95：catch 里先判 alive（卸载后不再 setState），再记错误
+  assert.match(editor, /catch \(err\) \{\s*\n\s*if \(!alive\) return;\s*\n\s*setLoadError\(err\);/, '加载失败记错误而不是只 toast');
   assert.match(editor, /if \(loadError\) return <Page title=\{id \? '供应商资料' : '新增供应商'\} backFallback="\/suppliers"><ErrorBox error=\{loadError\} \/><\/Page>;/);
   assert.match(editor, /if \(saving\) return;\s*\n\s*const readOnly = !can\('suppliers\.manage'\);\s*\n\s*if \(readOnly\) return;/, 'save() 首个判断后立刻拦只读');
   // 供应商列表没有单条接口，检索也必须把「找不到」当错误
@@ -191,7 +192,8 @@ test('v2.1.94 #32 紧凑模式「存并打印」要求 sales.print 且 sales.vie
 test('v2.1.94 #33 ConfirmSheet 提交中拦遮罩/取消/返回键，设备下线防重入', () => {
   const ui = codeOnly(read('../app/src/components/ui.tsx'));
   const sheet = ui.slice(ui.indexOf('export function ConfirmSheet'), ui.indexOf('/**\n * 吸顶工具条'));
-  assert.match(sheet, /const close = \(\) => \{ if \(busy\) return; onClose\(\); \};/);
+  // v2.1.95：关闭判定同时看同步 ref（同一 tick 内 busy state 还没生效）
+  assert.match(sheet, /const close = \(\) => \{ if \(busyRef\.current \|\| busy\) return; onClose\(\); \};/);
   assert.match(sheet, /<Sheet title=\{title\} onClose=\{close\} footer=\{\(/, '遮罩/✕/返回键都走同一个 close');
   assert.match(sheet, /<button type="button" className="btn gray" onClick=\{close\} disabled=\{busy\}>取消<\/button>/);
 

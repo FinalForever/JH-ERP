@@ -222,10 +222,11 @@ test('v2.1.93 #12 Web 异步写操作补齐 catch 与防重入守卫', () => {
   assert.match(roles, /appAlert\('重设密码失败，请检查服务器连接'\);/);
 
   const editor = codeOnly(read('src/components/modules/ProductEditor.tsx'));
-  assert.match(editor, /if \(saving\) return;/);
+  // v2.1.95：state 判定换成同步 ref（`if (saving) return` 拦不住同一 tick 的第二次提交）
+  assert.match(editor, /if \(savingRef\.current\) return;/);
 
   const list = codeOnly(read('src/components/modules/SalesOrderListView.tsx'));
-  assert.match(list, /if \(!importFile \|\| importing\) return;/);
+  assert.match(list, /if \(!importFile \|\| importBusyRef\.current\) return;/);
 });
 
 // ================================================================ 13. 桌面锁定态 IPC

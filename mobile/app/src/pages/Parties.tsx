@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, SearchBar, Amount, ErrorBox, LoadMore, Loading, KV, Field, Sheet, usePagedList, ConfirmSheet } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -111,15 +111,23 @@ export function CustomerDetailPage() {
 
   // v2.1.91：无 sales.view 时不请求销售单、也不渲染「最近单据」区块（避免无谓 403 与空区块）
   const canViewSales = can('sales.view');
+  /** v2.1.95：详情与「最近单据」是两路异步请求，先发的慢响应后回来会把另一个客户的资料与单据盖过来 */
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setError(null);
     try {
       const data = await api.get<{ customer: CustomerRow }>(`/api/customers/${id}`);
+      if (seq !== loadSeq.current) return;
       setCustomer(data.customer);
       if (canViewSales) {
-        api.get<{ items: typeof orders }>('/api/sales', { customerId: id, page: 1, pageSize: 20 }).then((res) => setOrders(res.items || [])).catch(() => setOrders([]));
+        api.get<{ items: typeof orders }>('/api/sales', { customerId: id, page: 1, pageSize: 20 }).then((res) => {
+          if (seq !== loadSeq.current) return;
+          setOrders(res.items || []);
+        }).catch(() => { if (seq === loadSeq.current) setOrders([]); });
       }
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err);
     }
   }, [api, id, canViewSales]);
@@ -316,14 +324,23 @@ export function SupplierEditorPage() {
   const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
 
   useEffect(() => {
-    if (!id) return;
+    if (!id) {
+      setLoaded(true);
+      return undefined;
+    }
+    // v2.1.95：id 变了（同一组件被复用到另一个供应商）要重新进 loading 并清掉旧错误——
+    // 旧代码不重置 loaded 也不取消，旧档案的表单一直挂着，保存一次就把 A 的字段写到 B 上；
+    // 组件卸载后异步回来的 setState 也会落在已卸载的组件上。
+    let alive = true;
+    setLoaded(false);
+    setLoadError(null);
     // 供应商接口没有单条查询，按列表检索后取匹配 ID
     void (async () => {
-      setLoadError(null);
       try {
         let found = false;
         for (let page = 1; page <= 20; page += 1) {
           const data = await api.get<{ items: SupplierRow[]; totalPages: number }>('/api/suppliers', { page, pageSize: 100 });
+          if (!alive) return;
           const hit = data.items.find((item) => item.id === id);
           if (hit) {
             setForm({ name: hit.name, phone: hit.phone || '', contact: hit.contact || '', address: hit.address || '', payableBalance: Number(hit.payableBalance ?? 0), remark: hit.remark || '' });
@@ -332,13 +349,16 @@ export function SupplierEditorPage() {
           }
           if (page >= data.totalPages) break;
         }
+        if (!alive) return;
         if (!found) setLoadError(new Error('该供应商不存在或已被删除'));
       } catch (err) {
+        if (!alive) return;
         setLoadError(err);
       } finally {
-        setLoaded(true);
+        if (alive) setLoaded(true);
       }
     })();
+    return () => { alive = false; };
   }, [api, id]);
 
   async function save() {

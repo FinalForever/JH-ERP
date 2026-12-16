@@ -142,7 +142,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       const status = (error as { status?: number })?.status;
       if (status === 401 || status === 403) {
+        // v2.1.95：启动时的会话探测也不是 401 就只把 user 置空——`/api/auth/me` 能回 401/403
+        // 而没走 onUnauthorized（如设备已被下线、令牌已被服务端吊销），旧代码此时 settings 与模块级缓存
+        // 全部留着，原生层保存的 mobileToken/elevatedToken 与旧账号的图片 blob 缓存也还在设备上。
+        // 与 `logout()` / `onUnauthorized` 走同一套清理。
         setUser(null);
+        setSettings(null);
+        resetSessionCaches();
+        try { void bridge()?.clearAuthContext?.(); } catch { /* 桥不可用时（普通浏览器预览）忽略 */ }
       } else {
         setBootError(error instanceof Error ? error.message : '无法连接服务器');
       }

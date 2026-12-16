@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { CustomerItem, CurrentUser, ProductItem, fmtMoney } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
@@ -23,6 +23,10 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
   // v2.1.91：无 customers.view 时不拉客户列表、不显示客户筛选（接口会 403）
   const canViewCustomers = hasUserPermission(currentUser, 'customers.view');
   const [error, setError] = useState('');
+  /** v2.1.95：快速查价的请求序号 + AbortController。扫码枪/回车连发时，前一个关键词的慢响应
+   *  后回来会把后一个关键词的结果（或错误提示）盖掉，看到的商品对不上输入框里的关键词。 */
+  const searchSeq = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!open || !canViewCustomers) return;
@@ -33,14 +37,19 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
   }, [open, canViewCustomers]);
 
   async function submitQuickPriceSearch() {
+    const seq = ++searchSeq.current;
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setHasQueried(true);
     setLoading(true);
     setError('');
     try {
       const params = new URLSearchParams({ q: q.trim(), limit: '20' });
       if (customerId && canViewCustomers) params.set('customerId', customerId);
-      const response = await fetch(`/api/products/quick-price?${params}`);
+      const response = await fetch(`/api/products/quick-price?${params}`, { signal: controller.signal });
       const data = await response.json().catch(() => ({}));
+      if (seq !== searchSeq.current) return;
       if (!response.ok) {
         // v2.1.91：403 等失败要明示，不能静默显示「未找到匹配商品」
         setItems([]);
@@ -49,10 +58,11 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
       }
       setItems(data.items || []);
     } catch {
+      if (seq !== searchSeq.current) return;
       setItems([]);
       setError('查询失败，请检查网络连接后重试');
     } finally {
-      setLoading(false);
+      if (seq === searchSeq.current) setLoading(false);
     }
   }
 

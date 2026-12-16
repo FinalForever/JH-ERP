@@ -72,7 +72,7 @@ export function FinanceOrdersPage() {
 }
 
 export function FinanceOrderEditorPage() {
-  const { api, route, navigate, toast, hideAmounts, can } = useApp();
+  const { api, route, navigate, toast, hideAmounts, can, back } = useApp();
   const kind: 'RECEIPT' | 'PAYMENT' = route.query.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT';
   // v2.1.91：入口按 finance.collect / finance.pay 门控；待核销单据（未结金额）仅
   // sensitive.unpaidAmount 才拉取（与后端 /api/finance/unpaid-orders 一致）。
@@ -133,7 +133,10 @@ export function FinanceOrderEditorPage() {
         accountSplits: [{ accountId, amount }], allocations: selected.size > 0 ? allocations : [], remark: remark || null,
       });
       toast(`${label}单已保存`);
-      navigate('/finance/orders', { kind }, { replace: true });
+      // v2.1.95：保存走的是 finance.collect / finance.pay，而列表页要读 GET /api/finance/orders（要 finance.view）。
+      // 只有收付款权限、没有资金查看权限的员工被跳过去就是一片 403，看起来像「单没保存上」。
+      if (can('finance.view')) navigate('/finance/orders', { kind }, { replace: true });
+      else back('/');
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {
@@ -225,7 +228,7 @@ const CATEGORY_PRESETS: Record<'OTHER_IN' | 'OTHER_OUT', string[]> = {
 };
 
 export function DailyFinanceEditorPage() {
-  const { api, route, navigate, toast, can } = useApp();
+  const { api, route, navigate, toast, can, back } = useApp();
   // v2.1.91：入口按 finance.record 门控（与日常收支列表「记一笔」入口一致）。
   const canRecord = can('finance.record');
   const [type, setType] = useState<'OTHER_OUT' | 'OTHER_IN'>(route.query.get('type') === 'OTHER_IN' ? 'OTHER_IN' : 'OTHER_OUT');
@@ -251,7 +254,9 @@ export function DailyFinanceEditorPage() {
     try {
       await api.post('/api/finance', { flowType: type, accountId, amount, category: category || null, bizDate, remark: remark || null });
       toast('已记录');
-      navigate('/finance/daily', undefined, { replace: true });
+      // v2.1.95：日常收支列表读 GET /api/finance（要 finance.view）；没有该权限时不能跳过去吃 403
+      if (can('finance.view')) navigate('/finance/daily', undefined, { replace: true });
+      else back('/');
     } catch (err) {
       toast(describeError(err, '保存失败'));
     } finally {

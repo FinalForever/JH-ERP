@@ -164,6 +164,8 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   const [productBarcode, setProductBarcode] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
+  /** v2.1.95：保存商品的同步防重入闩（`saving` 是异步 state，同一 tick 的回车连发会建出两个商品） */
+  const savingRef = useRef(false);
   const [errMsg, setErrMsg] = useState('');
   const [activeAnchor, setActiveAnchor] = useState<'basic' | 'price' | 'stock'>('basic');
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
@@ -538,13 +540,14 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    // v2.1.93：保存是写操作，防重入——连点/回车连按会先后发出两次 POST，建出两个商品。
-    if (saving) return;
+    // v2.1.93/v2.1.95：保存是写操作，防重入——连点/回车连按会先后发出两次 POST，建出两个商品。
+    if (savingRef.current) return;
     const problem = validate();
     if (problem) {
       setErrMsg(problem);
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     setErrMsg('');
     try {
@@ -631,6 +634,7 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
     } catch {
       setErrMsg('网络异常或服务器响应错误，请重试');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

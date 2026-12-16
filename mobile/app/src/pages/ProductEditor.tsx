@@ -282,10 +282,14 @@ export function ProductEditorPage() {
 }
 
 function CategorySheet({ value, onPick, onClose }: { value: string; onPick: (value: string) => void; onClose: () => void }) {
-  const { api } = useApp();
+  const { api, can } = useApp();
+  // v2.1.95：分类列表是从 GET /api/products 汇总出来的，要 `products.view`。
+  // 旧代码不看权限直接发请求——只有 products.edit/create 的员工一打开分类弹窗就是一个 403。
+  const canViewProducts = can('products.view');
   const [text, setText] = useState('');
   const [list, setList] = useState<string[]>(() => [...knownCategories].sort());
   useEffect(() => {
+    if (!canViewProducts) return undefined;
     let alive = true;
     // 服务器没有独立的分类接口：按分类排序取一页商品汇总已有分类
     api.get<{ items: Array<{ category?: string | null }> }>('/api/products', { sortBy: 'category', sortDir: 'desc', page: 1, pageSize: 100 })
@@ -295,7 +299,7 @@ function CategorySheet({ value, onPick, onClose }: { value: string; onPick: (val
         setList([...knownCategories].sort());
       }).catch(() => undefined);
     return () => { alive = false; };
-  }, [api]);
+  }, [api, canViewProducts]);
   const keyword = text.trim();
   const shown = keyword ? list.filter((item) => item.includes(keyword)) : list;
   const pick = (next: string) => { onPick(next); onClose(); };

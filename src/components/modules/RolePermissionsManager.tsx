@@ -1,7 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, ShieldCheck, Users, X, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { CurrentUser } from '@/lib/types';
 import {
@@ -78,6 +78,8 @@ export function RolePermissionsManager({
     permissions: Record<string, boolean>;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  /** v2.1.95：员工/角色写操作的同步防重入闩（`saving` 是异步 state，同一 tick 内的第二次提交拦不住）。 */
+  const savingRef = useRef(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -146,9 +148,10 @@ export function RolePermissionsManager({
   async function handleSaveUser(e: React.FormEvent) {
     e.preventDefault();
     if (!userModal) return;
-    // v2.1.93：防重入——旧代码只有按钮 disabled，回车连按/慢网重复提交仍会发出两个 POST/PATCH
+    // v2.1.93/v2.1.95：防重入——旧代码只有按钮 disabled，回车连按/慢网重复提交仍会发出两个 POST/PATCH
     // （创建用户会撞 username 唯一键，改档会两次写审计）。
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const selectedRole = roles.find((r) => r.id === userModal.customRoleId);
@@ -204,26 +207,34 @@ export function RolePermissionsManager({
       // v2.1.93：旧代码没有 catch，网络错误/非 JSON 响应时弹窗既不关也不提示，用户以为卡死
       appAlert(`保存用户失败：${err instanceof Error && err.message ? err.message : '请检查服务器连接'}`);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   async function toggleUserActive(u: ManagedUser) {
-    if (u.isActive && !(await appConfirm(`确定停用员工「${u.name}（${u.username}）」吗？停用后将立即拒绝登录并撤销其现有设备会话。`))) return;
+    // v2.1.95：停用/启用是写操作（会撤销对方设备会话），锁必须在 appConfirm 之前拿
+    if (savingRef.current) return;
+    savingRef.current = true;
     try {
-      const res = await fetch('/api/users', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: u.id, isActive: !u.isActive }),
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '操作失败');
-        return;
+      if (u.isActive && !(await appConfirm(`确定停用员工「${u.name}（${u.username}）」吗？停用后将立即拒绝登录并撤销其现有设备会话。`))) return;
+      try {
+        const res = await fetch('/api/users', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: u.id, isActive: !u.isActive }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          appAlert(d.error || '操作失败');
+          return;
+        }
+        await loadAll();
+      } catch {
+        appAlert('操作失败，请检查服务器连接');
       }
-      await loadAll();
-    } catch {
-      appAlert('操作失败，请检查服务器连接');
+    } finally {
+      savingRef.current = false;
     }
   }
 
@@ -240,7 +251,8 @@ export function RolePermissionsManager({
       appAlert('两次输入的新密码不一致');
       return;
     }
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const res = await fetch('/api/users', {
@@ -262,23 +274,31 @@ export function RolePermissionsManager({
       // v2.1.93：网络中断时旧代码没有 catch，重设密码失败没有任何提示
       appAlert('重设密码失败，请检查服务器连接');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   async function deleteUser(u: ManagedUser) {
-    if (!(await appConfirm(`确定要删除用户「${u.name} (${u.username})」吗？删除后该账号将无法登录。`))) return;
+    // v2.1.95：删除用户不可逆，锁在 appConfirm 之前拿（否则确认框开着时能弹出第二个）
+    if (savingRef.current) return;
+    savingRef.current = true;
     try {
-      const res = await fetch(`/api/users?id=${encodeURIComponent(u.id)}`, { method: 'DELETE' });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '删除失败');
-        return;
+      if (!(await appConfirm(`确定要删除用户「${u.name} (${u.username})」吗？删除后该账号将无法登录。`))) return;
+      try {
+        const res = await fetch(`/api/users?id=${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          appAlert(d.error || '删除失败');
+          return;
+        }
+        flash(`已删除用户 ${u.username}`);
+        await loadAll();
+      } catch {
+        appAlert('删除用户失败，请检查服务器连接');
       }
-      flash(`已删除用户 ${u.username}`);
-      await loadAll();
-    } catch {
-      appAlert('删除用户失败，请检查服务器连接');
+    } finally {
+      savingRef.current = false;
     }
   }
 
@@ -293,11 +313,12 @@ export function RolePermissionsManager({
 
   async function handleSaveRole() {
     if (!editingRole) return;
-    if (saving) return;
+    if (savingRef.current) return;
     if (!editingRole.name.trim()) {
       appAlert('请输入角色名称');
       return;
     }
+    savingRef.current = true;
     setSaving(true);
     try {
       const isNew = !editingRole.id;
@@ -323,23 +344,31 @@ export function RolePermissionsManager({
     } catch (err) {
       appAlert(`保存角色失败：${err instanceof Error && err.message ? err.message : '请检查服务器连接'}`);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   async function handleDeleteRole(r: RoleItem) {
-    if (!(await appConfirm(`确定要删除自定义角色「${r.name}」吗？`))) return;
+    // v2.1.95：删除自定义角色不可逆，锁在 appConfirm 之前拿
+    if (savingRef.current) return;
+    savingRef.current = true;
     try {
-      const res = await fetch(`/api/roles?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '删除失败');
-        return;
+      if (!(await appConfirm(`确定要删除自定义角色「${r.name}」吗？`))) return;
+      try {
+        const res = await fetch(`/api/roles?id=${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          appAlert(d.error || '删除失败');
+          return;
+        }
+        flash(`已删除角色「${r.name}」`);
+        await loadAll();
+      } catch {
+        appAlert('删除角色失败，请检查服务器连接');
       }
-      flash(`已删除角色「${r.name}」`);
-      await loadAll();
-    } catch {
-      appAlert('删除角色失败，请检查服务器连接');
+    } finally {
+      savingRef.current = false;
     }
   }
 

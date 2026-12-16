@@ -127,6 +127,10 @@ export function FinanceOrderManager({
   // 只有真正能新建的人（canMutate）才初始化为 form，其余一律先进列表。
   const [mode, setMode] = useState<'list' | 'detail' | 'form'>(initialView === 'create' && canMutate ? 'form' : 'list');
   const [voidingId, setVoidingId] = useState<string | null>(null);
+  /** v2.1.95：作废的同步防重入闩（锁必须在 appConfirm 之前拿）与列表请求序号（丢过期响应） */
+  const voidingRef = useRef(false);
+  const listSeq = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
   const [savingDetailRemark, setSavingDetailRemark] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBaseUpdatedAt, setEditingBaseUpdatedAt] = useState<string>('');
@@ -240,6 +244,11 @@ export function FinanceOrderManager({
 
   // 加载列表
   const loadList = useCallback(async () => {
+    // v2.1.95：改页/改筛选/改排序时，先发的慢响应后回来会把新条件的列表与汇总覆盖成旧条件的
+    const seq = ++listSeq.current;
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
     setLoading(true);
     try {
       const sp = new URLSearchParams({
@@ -254,7 +263,8 @@ export function FinanceOrderManager({
       if (submittedFilters.dateTo) sp.set('dateTo', submittedFilters.dateTo);
       if (submittedFilters.q) sp.set('q', submittedFilters.q);
 
-      const res = await fetchJson<{ items?: FinanceOrderDetail[]; total?: number; totalPages?: number; summary?: { totalAmount: number; totalDiscount: number; totalPrepay: number } }>(`/api/finance/orders?${sp}`, undefined, '加载收付款单据失败');
+      const res = await fetchJson<{ items?: FinanceOrderDetail[]; total?: number; totalPages?: number; summary?: { totalAmount: number; totalDiscount: number; totalPrepay: number } }>(`/api/finance/orders?${sp}`, { signal: controller.signal }, '加载收付款单据失败');
+      if (seq !== listSeq.current) return;
       if (!res.ok) {
         appAlert(res.error);
         return;
@@ -265,7 +275,7 @@ export function FinanceOrderManager({
       setTotalPages(d.totalPages || 1);
       setSummary(d.summary || { totalAmount: 0, totalDiscount: 0, totalPrepay: 0 });
     } finally {
-      setLoading(false);
+      if (seq === listSeq.current) setLoading(false);
     }
   }, [kind, page, pageSize, submittedFilters]);
 
@@ -767,32 +777,39 @@ export function FinanceOrderManager({
 
   // 作废单据
   async function handleVoid(id: string, flowNo: string) {
-    if (voidingId) return;
-    if (!(await appConfirm(`确认作废${docLabel} ${flowNo}？\n作废后将自动回滚结算账户余额、${partyLabel}欠款及关联单据的核销状态。`))) {
-      return;
-    }
-    setVoidingId(id);
+    if (voidingRef.current) return;
+    // v2.1.95：锁必须在 appConfirm 之前拿。旧代码 `if (voidingId) return` 之后先 await 确认框，
+    // 确认框还开着时再点一次作废会弹出第二个框，两个都确认就是两次作废（第二次回滚再回滚）。
+    voidingRef.current = true;
     try {
-      const res = await fetch(`/api/finance/orders/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'VOID' }),
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '作废失败');
+      if (!(await appConfirm(`确认作废${docLabel} ${flowNo}？\n作废后将自动回滚结算账户余额、${partyLabel}欠款及关联单据的核销状态。`))) {
         return;
       }
-      onAccountsChanged?.();
-      if (mode === 'detail') {
-        await openDetail(id);
-      } else {
-        await loadList();
+      setVoidingId(id);
+      try {
+        const res = await fetch(`/api/finance/orders/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'VOID' }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          appAlert(d.error || '作废失败');
+          return;
+        }
+        onAccountsChanged?.();
+        if (mode === 'detail') {
+          await openDetail(id);
+        } else {
+          await loadList();
+        }
+      } catch {
+        appAlert('作废失败，请检查服务器连接');
+      } finally {
+        setVoidingId(null);
       }
-    } catch {
-      appAlert('作废失败，请检查服务器连接');
     } finally {
-      setVoidingId(null);
+      voidingRef.current = false;
     }
   }
 

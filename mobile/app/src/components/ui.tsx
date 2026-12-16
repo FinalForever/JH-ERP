@@ -295,16 +295,24 @@ export function Thumb({ src, size = 56 }: { src?: string | null; size?: number }
 
 export function ConfirmSheet({ title, message, confirmText = '确定', danger, onConfirm, onClose }: { title: string; message: ReactNode; confirmText?: string; danger?: boolean; onConfirm: () => void | Promise<void>; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
+  // v2.1.95：`busy` 是异步 state，同一 tick 内连点两下「确定」也能发两次。同步 ref 才能真正拦住；
+  // 同时把「提交中不可关闭」也挂到 ref 上（关掉确认框会让调用方把正在提交的单据当成已取消）。
+  const busyRef = useRef(false);
   // v2.1.94：提交中不能关掉确认框。旧代码 busy 只禁了确定按钮，点远罩/右上角 ✕/Android 返回键
   // 依旧会 onClose（调用方通常拿它当「取消」，例如销售单作废弹窗就把状态回退），一次慢请求
   // 期间关两次框看起来什么都没发生，下一次点又重复提交。
-  const close = () => { if (busy) return; onClose(); };
+  const close = () => { if (busyRef.current || busy) return; onClose(); };
   return (
     <Sheet title={title} onClose={close} footer={(
       <>
         <button type="button" className="btn gray" onClick={close} disabled={busy}>取消</button>
         <button type="button" className={`btn ${danger ? 'danger' : 'primary'}`} disabled={busy}
-          onClick={async () => { setBusy(true); try { await onConfirm(); } finally { setBusy(false); } }}>{confirmText}</button>
+          onClick={async () => {
+            if (busyRef.current) return;
+            busyRef.current = true;
+            setBusy(true);
+            try { await onConfirm(); } finally { busyRef.current = false; setBusy(false); }
+          }}>{confirmText}</button>
       </>
     )}>
       <div style={{ padding: '12px 2px', lineHeight: 1.7 }}>{message}</div>

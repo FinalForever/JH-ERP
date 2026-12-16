@@ -125,6 +125,9 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const [importing, setImporting] = useState(false);
   /** v2.1.94：导入的同步防重入闩（`importing` 是异步 state，拦不住同一个 tick 里的第二次提交） */
   const importBusyRef = useRef(false);
+  /** v2.1.95：商品列表的请求序号 + AbortController（只让最新一次请求写回列表与加载态） */
+  const productListSeq = useRef(0);
+  const productListAbortRef = useRef<AbortController | null>(null);
   const [importResult, setImportResult] = useState<{ created: number; createdMultiProducts?: number; createdVariants?: number; updated: number; skipped: number; warnings: string[] } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -162,12 +165,18 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   }
 
   const loadProducts = useCallback(async () => {
+    // v2.1.95：改页/改筛选/改排序时，先发的慢响应后回来会把新条件的列表与总数覆盖成旧条件的
+    const seq = ++productListSeq.current;
+    productListAbortRef.current?.abort();
+    const controller = new AbortController();
+    productListAbortRef.current = controller;
     setLoading(true);
     try {
       const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       buildProductSearchParams(appliedSearch).forEach((value, key) => params.set(key, value));
       if (sort.key) { params.set('sortBy', sort.key); params.set('sortDir', sort.direction); }
-      const res = await fetchJson<{ items?: ProductItem[]; total?: number; totalPages?: number }>(`/api/products?${params}`, undefined, '加载商品列表失败');
+      const res = await fetchJson<{ items?: ProductItem[]; total?: number; totalPages?: number }>(`/api/products?${params}`, { signal: controller.signal }, '加载商品列表失败');
+      if (seq !== productListSeq.current) return;
       if (!res.ok) {
         appAlert(res.error);
         return;
@@ -177,7 +186,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
       setTotal(data.total || 0);
       setTotalPages(data.totalPages || 1);
     } finally {
-      setLoading(false);
+      if (seq === productListSeq.current) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page, pageSize, appliedSearch, sort, refreshKey]);

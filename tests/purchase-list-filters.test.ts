@@ -107,7 +107,8 @@ test('清空把日期、关键字与五个条件（含单据备注）一起归�
 test('采购列表界面使用统一的参数构造函数并保留提交式查询', () => {
   assert.match(purchasesView, /import \{\s*buildPurchaseListParams,/);
   assert.match(purchasesView, /const params = buildPurchaseListParams\(\{[\s\S]*?filters: submittedOrderFilters,[\s\S]*?canViewRemark: canFilterPurchaseItemRemark\(currentUser\),/);
-  assert.match(purchasesView, /fetch\(`\/api\/purchases\?\$\{params\}`\)/);
+  // v2.1.95：请求带 AbortController 的 signal（切页/改筛选时掐掉旧请求），参数构造仍是统一函数
+  assert.match(purchasesView, /fetch\(`\/api\/purchases\?\$\{params\}`, \{ signal: controller\.signal \}\)/);
   // 高级查询面板：五个输入框绑定 adv，单据备注与行备注按权限渲染
   for (const key of ['productName', 'spec', 'skuCode', 'itemRemark', 'remark'] as const) {
     assert.match(purchasesView, new RegExp(`value=\\{adv\\.${key}\\}`), `${key} 输入框必须绑定草稿状态`);

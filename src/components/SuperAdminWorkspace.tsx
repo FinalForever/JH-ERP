@@ -171,6 +171,10 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   const [inspectTenant, setInspectTenant] = useState<TenantRow | null>(null);
   const [tenantUsers, setTenantUsers] = useState<TenantUserRow[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
+  /** v2.1.95：主账号用户列表的请求序号 + AbortController。连点两个主账号时，先发的慢响应
+   *  后回来会把「B 的主账号」面板写成 A 的用户列表（或把 A 的错误提示弹在 B 上）。 */
+  const tenantUsersSeq = useRef(0);
+  const tenantUsersAbortRef = useRef<AbortController | null>(null);
   const [resetTarget, setResetTarget] = useState<TenantUserRow | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [resettingPwd, setResettingPwd] = useState(false);
@@ -391,22 +395,28 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   }
 
   async function openTenantUsers(t: TenantRow) {
+    const seq = ++tenantUsersSeq.current;
+    tenantUsersAbortRef.current?.abort();
+    const controller = new AbortController();
+    tenantUsersAbortRef.current = controller;
     setInspectTenant(t);
     setResetTarget(null);
     setNewPasswordInput('');
     setLoadingUsers(true);
     try {
-      const res = await fetch(`/api/tenants/${t.id}/users`, { cache: 'no-store' });
+      const res = await fetch(`/api/tenants/${t.id}/users`, { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (seq !== tenantUsersSeq.current) return;
       if (res.ok) {
         setTenantUsers(d.users || []);
       } else {
         appAlert(d.error || '读取账号列表失败');
       }
     } catch {
+      if (seq !== tenantUsersSeq.current) return;
       appAlert('读取账号列表失败，请检查服务器连接');
     } finally {
-      setLoadingUsers(false);
+      if (seq === tenantUsersSeq.current) setLoadingUsers(false);
     }
   }
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, ErrorBox, LoadMore, Fab, ScanButton, StickyBar, usePagedList, ConfirmSheet } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -65,6 +65,9 @@ export function StocktakeEditorPage() {
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  /** v2.1.95：提交盘点的同步防重入闩。`saving` 是异步 state，同一 tick 内连点「确认提交」
+   *  会发两次 POST，同一批差异被调两遍（库存先加后加倍）。 */
+  const submitRef = useRef(false);
 
   function addFromLine(line: OrderLine, fromScan = false) {
     // v2.1.91：扫码命中辅单位条码时按 `unitRate` 换算成主单位累加（1 箱 = 24 瓶则 +24），
@@ -84,6 +87,8 @@ export function StocktakeEditorPage() {
   const scan = useScanAdd({ source: 'products', mode: 'purchase', onAdd: (line) => addFromLine(line, true) });
 
   async function submit() {
+    if (submitRef.current) return;
+    submitRef.current = true;
     setSaving(true);
     try {
       await api.post('/api/inventory', { remark: remark || null, items: lines.map((line) => ({ productId: line.productId, variantId: line.variantId, actualQty: Math.round(line.actualQty * 100) / 100 })) });
@@ -92,6 +97,7 @@ export function StocktakeEditorPage() {
     } catch (err) {
       toast(describeError(err, '提交失败'));
     } finally {
+      submitRef.current = false;
       setSaving(false);
       setConfirm(false);
     }

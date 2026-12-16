@@ -1,7 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Search,
   ChevronDown,
@@ -184,6 +184,14 @@ export function SalesOrderListView({
   const [importFile, setImportFile] = useState<File | null>(null);
   const [applyLedger, setApplyLedger] = useState(false);
   const [importing, setImporting] = useState(false);
+  /** v2.1.95：销售单行的写操作全部要同步上锁——`importing` / 确认框状态都是异步 state，
+   *  同一 tick 内连点（或回车连发）会在锁生效前再进一次，同一批单据被提交两遍。 */
+  const importBusyRef = useRef(false);
+  const batchBusyRef = useRef(false);
+  const rowBusyRef = useRef(false);
+  /** v2.1.95：列表请求序号（只让最新一次请求写回列表与加载态） */
+  const listSeq = useRef(0);
+  const listAbortRef = useRef<AbortController | null>(null);
   const [importResult, setImportResult] = useState<{
     created: number;
     createdItems?: number;
@@ -296,12 +304,18 @@ export function SalesOrderListView({
   );
 
   const fetchOrders = useCallback(async () => {
+    // v2.1.95：切页/改排序/改筛选时，先发的慢响应后回来会把新条件的列表、合计与汇总覆盖成旧条件的。
+    const seq = ++listSeq.current;
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch(`/api/sales?${buildParams()}`);
+      const res = await fetch(`/api/sales?${buildParams()}`, { signal: controller.signal });
       // 503（检索索引已刷新，请重试）/ 400（筛选条件超长）/ 403 等非 2xx 一律如实告知，
       // 并保留已加载的列表：清空成「暂无符合条件的单据」会让用户以为数据被删了
       const data = await res.json().catch(() => null);
+      if (seq !== listSeq.current) return;
       if (!res.ok) {
         setLoadError(data?.error || '加载失败，请重试');
         return;
@@ -312,9 +326,11 @@ export function SalesOrderListView({
       setTotalPages(data?.totalPages || 1);
       setSummary(data?.summary || { receivableAmount: 0, receivedAmount: 0, unpaidAmount: 0 });
     } catch {
+      // 主动 abort 的那次已被后一次请求接管，不当成网络异常弹提示
+      if (seq !== listSeq.current) return;
       setLoadError('网络异常，加载失败，请重试');
     } finally {
-      setLoading(false);
+      if (seq === listSeq.current) setLoading(false);
     }
   }, [buildParams]);
 
@@ -376,24 +392,30 @@ export function SalesOrderListView({
       appAlert('请先在左侧勾选要操作的单据');
       return;
     }
-    const failures: Array<{ id: string; message: string }> = [];
-    const succeededIds: string[] = [];
-    for (const id of checkedIds) {
-      try {
-        const res = await fetch(`/api/sales/${id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ invoiceStatus: status }),
-        });
-        const d = await res.json().catch(() => ({}));
-        // v2.1.91：旧代码不看 res.ok，已作废单/无权限/报价单全部默默失败，列表刷新后像是「没生效」
-        if (res.ok) succeededIds.push(id);
-        else failures.push({ id, message: (d as { error?: string })?.error || `HTTP ${res.status}` });
-      } catch {
-        failures.push({ id, message: '网络错误' });
+    if (batchBusyRef.current) return;
+    batchBusyRef.current = true;
+    try {
+      const failures: Array<{ id: string; message: string }> = [];
+      const succeededIds: string[] = [];
+      for (const id of checkedIds) {
+        try {
+          const res = await fetch(`/api/sales/${id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ invoiceStatus: status }),
+          });
+          const d = await res.json().catch(() => ({}));
+          // v2.1.91：旧代码不看 res.ok，已作废单/无权限/报价单全部默默失败，列表刷新后像是「没生效」
+          if (res.ok) succeededIds.push(id);
+          else failures.push({ id, message: (d as { error?: string })?.error || `HTTP ${res.status}` });
+        } catch {
+          failures.push({ id, message: '网络错误' });
+        }
       }
+      reportBatchResult(status === 'INVOICED' ? '开票' : '撤销开票', failures, succeededIds);
+    } finally {
+      batchBusyRef.current = false;
     }
-    reportBatchResult(status === 'INVOICED' ? '开票' : '撤销开票', failures, succeededIds);
     fetchOrders();
   }
 
@@ -403,24 +425,32 @@ export function SalesOrderListView({
       appAlert('请先在左侧勾选要作废的单据');
       return;
     }
-    if (!(await appConfirm(`确定要批量作废选中的 ${checkedIds.length} 张单据吗？库存与客户欠款将在事务中自动回滚。`))) return;
-    const failures: Array<{ id: string; message: string }> = [];
-    const succeededIds: string[] = [];
-    for (const id of checkedIds) {
-      try {
-        const res = await fetch(`/api/sales/${id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'void' }),
-        });
-        const d = await res.json().catch(() => ({}));
-        if (res.ok) succeededIds.push(id);
-        else failures.push({ id, message: (d as { error?: string })?.error || `HTTP ${res.status}` });
-      } catch {
-        failures.push({ id, message: '网络错误' });
+    // v2.1.95：锁必须在 appConfirm 之前拿——确认框是异步的，等它回来再上锁，
+    // 期间重复触发会先弹出两个确认框，确认两次就是两轮批量作废。
+    if (batchBusyRef.current) return;
+    batchBusyRef.current = true;
+    try {
+      if (!(await appConfirm(`确定要批量作废选中的 ${checkedIds.length} 张单据吗？库存与客户欠款将在事务中自动回滚。`))) return;
+      const failures: Array<{ id: string; message: string }> = [];
+      const succeededIds: string[] = [];
+      for (const id of checkedIds) {
+        try {
+          const res = await fetch(`/api/sales/${id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'void' }),
+          });
+          const d = await res.json().catch(() => ({}));
+          if (res.ok) succeededIds.push(id);
+          else failures.push({ id, message: (d as { error?: string })?.error || `HTTP ${res.status}` });
+        } catch {
+          failures.push({ id, message: '网络错误' });
+        }
       }
+      reportBatchResult('作废', failures, succeededIds);
+    } finally {
+      batchBusyRef.current = false;
     }
-    reportBatchResult('作废', failures, succeededIds);
     fetchOrders();
   }
 
@@ -491,8 +521,10 @@ export function SalesOrderListView({
 
   async function handleImportSales(e: React.FormEvent) {
     e.preventDefault();
-    // v2.1.93：导入销售单是批量写操作，防重入（连点两次会把同一文件提交两遍）
-    if (!importFile || importing) return;
+    // v2.1.93/v2.1.95：导入销售单是批量写操作，防重入（连点两次会把同一文件提交两遍）。
+    // 旧写法只判 `importing`（异步 state），同一 tick 的第二次提交拦不住。
+    if (!importFile || importBusyRef.current) return;
+    importBusyRef.current = true;
     setImporting(true);
     setImportResult(null);
     try {
@@ -511,11 +543,14 @@ export function SalesOrderListView({
     } catch {
       appAlert('导入失败，请检查服务器连接');
     } finally {
+      importBusyRef.current = false;
       setImporting(false);
     }
   }
 
   async function toggleInvoice(order: SalesOrderRow) {
+    if (rowBusyRef.current) return;
+    rowBusyRef.current = true;
     const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
     try {
       const res = await fetch(`/api/sales/${order.id}`, {
@@ -531,12 +566,17 @@ export function SalesOrderListView({
       setItems((prev) => prev.map((o) => (o.id === order.id ? { ...o, invoiceStatus: next } : o)));
     } catch {
       appAlert('修改开票状态失败，请检查服务器连接');
+    } finally {
+      rowBusyRef.current = false;
     }
   }
 
   async function handleVoid(order: SalesOrderRow) {
-    if (!(await appConfirm(`确定要作废单据 ${order.orderNo} 吗？系统将在事务中自动回滚库存与客户欠款。`))) return;
+    // v2.1.95：锁在 appConfirm 之前拿，确认框关掉前不会再弹第二个
+    if (rowBusyRef.current) return;
+    rowBusyRef.current = true;
     try {
+      if (!(await appConfirm(`确定要作废单据 ${order.orderNo} 吗？系统将在事务中自动回滚库存与客户欠款。`))) return;
       const res = await fetch(`/api/sales/${order.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -550,6 +590,8 @@ export function SalesOrderListView({
       }
     } catch {
       appAlert('作废失败，请检查服务器连接');
+    } finally {
+      rowBusyRef.current = false;
     }
   }
 

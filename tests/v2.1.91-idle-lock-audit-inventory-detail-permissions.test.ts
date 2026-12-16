@@ -46,7 +46,8 @@ test('v2.1.91 操作日志：「重置」同步已提交筛选与页码，加载
   const load = code.slice(code.indexOf('const load = useCallback'), code.indexOf('useEffect(() => {\n    load();'));
   assert.match(load, /const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);/, '容忍非 JSON 响应');
   assert.match(load, /if \(!res\.ok\) \{\s*\n\s*setError\(d\.error \|\| '无权查看操作日志'\);/, 'res.ok 校验');
-  assert.match(load, /\} catch \{\s*\n\s*setError\('加载操作日志失败，请稍后重试'\);/, '网络异常也有提示');
+  // v2.1.95：catch 里先丢过期响应（`if (seq !== loadSeq.current) return;`），再给错误提示
+  assert.match(load, /\} catch \{[\s\S]*?if \(seq !== loadSeq\.current\) return;[\s\S]*?setError\('加载操作日志失败，请稍后重试'\);/, '网络异常也有提示');
 });
 
 // ================================================================ 75. 盘点时间与预警条码

@@ -3,6 +3,42 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.95（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.1.95`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 31 项审查清单剩下的 **15 项**（第 1–11 项 Web/移动端中危 + 4 项低危）。15 项逐条先对源码核实，均成立、无跳项，修完补了回归单测（`tests/v2.1.95-web-locks-race.test.ts` 12 项、`mobile/tests/v2.1.95-mobile-locks-race.test.mjs` 8 项）并做了反向破坏验证。
+
+### 一、11 项 Web / 移动端中危
+
+1. **备份恢复补同步防重入**（`src/components/modules/SettingsView.tsx`）：`importSystemBackup` 新增 `restoreWorkingRef = useRef(false)`，入口判 ref 并同步上锁、`finally` 复位。旧代码只靠 `restoreWorking` state，`setState` 要等下一次渲染才生效——双击「确认恢复」或回车连发能在同一个 tick 里进两次，同一份备份被并发导入两遍。
+2. **四处资金写入补同步防重入**（`src/components/modules/CustomersView.tsx`、`src/components/modules/FinanceView.tsx`）：客户收款核销（`collectBusyRef`）、新增资金账户（`createAccountBusyRef`）、内部转账（`createTransferBusyRef`）、其他收支（`createOtherFlowBusyRef`）入口改判同步 ref 并在 `finally` 复位。旧写法只判 `collectSubmitting` / `creating*` 这类 state，同一 tick 内能重复核销客户欠款、建两个账户、转两笔账、多记一笔收支。
+3. **销售单导入与单笔/批量状态变更补锁**（`src/components/modules/SalesOrderListView.tsx`）：`handleImportSales` 改判 `importBusyRef`（旧代码只判 `importing` state，同一文件能被导入两遍）；`runBatchInvoice` / `runBatchVoid` 共用 `batchBusyRef`、`toggleInvoice` / `handleVoid` 共用 `rowBusyRef`，两者都在 `appConfirm` **之前**上锁、`finally` 释放。旧写法先 `await appConfirm` 再上锁，确认框还开着时能弹出第二个框，两个都确认就是两轮批量作废（库存与客户欠款回滚两遍）。
+4. **三处确认型写操作同样在确认前上锁**（`src/components/modules/FinanceOrderManager.tsx` 收付款单作废、`src/components/modules/PurchasesView.tsx` 进货单作废、`src/components/modules/InventoryView.tsx` 库存盘点提交）：分别新增 `voidingRef` / `voidingOrderRef` / `submitStocktakeRef`，`appConfirm` 之前同步上锁，`finally` 复位。旧代码都是「先 `await appConfirm`、回来才 `setVoidingId(...)`」，确认框开着时的重复触发拦不住。
+5. **邀请码自定义截止时间改按东八区解析**（`src/components/superadmin/InviteCodePanel.tsx`、`src/lib/business-date.ts`）：新增 `parseBusinessDateTimeLocal()`，对 `<input type="datetime-local">` 的 `YYYY-MM-DDTHH:mm[:ss]` 显式拼 `+08:00` 解析，非法值（空、格式不对、2 月 30 日、25:00）返回 `null` 并提示「截止时间格式不正确，请重新选择」。旧写法 `new Date(form.customEnd).toISOString()` 按**浏览器本地时区**解释：海外电脑或被改成 UTC 的机器上，东八区 18:00 会被当成 18:00Z（北京次日 02:00），截止时间差八小时。
+6. **超管主账号用户列表防串台**（`src/components/SuperAdminWorkspace.tsx`）：`openTenantUsers` 加 `tenantUsersSeq` 递增序号 + `AbortController`，仅最新请求能写 `tenantUsers` 与结束 `loadingUsers`（错误提示也一样丢）。旧代码连点两个主账号时，先发的慢响应后回来会把「B 的主账号」面板写成 A 的用户列表。
+7. **10 处 Web 列表与弹窗异步查询竞态守卫**（`CustomersView` 列表/客户详情/对账单、`SalesOrderListView` 列表、`FinanceOrderManager` 收付款单据列表、`FinanceView` 转账记录、`PurchasesView` 进货列表/供应商列表/开单供应商搜索、`ProductsView` 商品列表、`QuickPriceModal` 快速查价、`AuditLogsView` 操作日志）：统一 `AbortController` + 递增 `useRef` 序号，仅当序号匹配时写回结果、错误与 loading。旧代码切页/改筛选/连续回车时，先发出的慢响应后回来会覆盖新条件的数据（`QuickPriceModal` 里表现为「看到的商品对不上输入框的关键词」，`FinanceOrderManager` 里表现为合计与新页对不上）。
+8. **二次密码验证补网络异常提示**（`src/components/modules/SettingsView.tsx`）：`handleReauthSubmit` 在 `finally` 前补 `catch { setReauthError('无法连接服务器，身份验证失败'); }`。旧代码没有 catch，fetch 抛错只留下一个未处理的 Promise，界面上失败原因一个字都不显示。
+9. **移动端启动会话探测的 401/403 分支补全清理**（`mobile/app/src/lib/app-context.tsx`）：`refreshSession()` 在 `status === 401 || status === 403` 时除 `setUser(null)` 外补齐 `setSettings(null)`、`resetSessionCaches()` 与 `bridge()?.clearAuthContext?.()`，与 `logout()` / `onUnauthorized` 同一套清理。旧代码只置空 user：设备被下线、令牌已被服务端吊销时，账套设置、模块级缓存与原生层 `mobileToken` / `elevatedToken`、旧账号图片 blob 缓存全部留在手机上。
+10. **确认框与盘点提交补同步防重入**（`mobile/app/src/components/ui.tsx`、`mobile/app/src/pages/Inventory.tsx`）：`ConfirmSheet` 新增 `busyRef = useRef(false)`，确定按钮入口先判 ref 再上锁，关闭入口（遮罩/✕/Android 返回键）也看 ref；`StocktakeEditorPage.submit()` 顶部补 `submitRef` 守卫。旧代码只靠 `busy` / `saving` state，同一 tick 连点两下「确定」能发两次——盘点会被调两遍库存。
+11. **收付款单与日常收支保存后的跳转按权限**（`mobile/app/src/pages/Finance.tsx`）：保存成功后判断 `can('finance.view')`，有权限才跳列表页，否则 `back('/')`。保存走的是 `finance.collect` / `finance.pay`（日常收支是 `finance.record`），而列表页要读 `GET /api/finance/orders`、`GET /api/finance`（要 `finance.view`）：只有收付款权限的员工旧代码一律被跳到列表页，落地就是一片 403，看起来像「单没保存上」。
+
+### 二、4 项 Web / 移动端低危
+
+12. **打印模板、商品、员工与角色的写操作补同步闩**（`src/components/print/PrintTemplateEditor.tsx`、`src/components/modules/ProductEditor.tsx`、`src/components/modules/RolePermissionsManager.tsx`）：三处各加 `savingRef`；`RolePermissionsManager` 的停用/启用、删除用户、删除自定义角色三处把锁放在 `appConfirm` 之前。旧代码都是 `if (saving) return` 这类 state 判定（`toggleUserActive` / `deleteUser` / `handleDeleteRole` 干脆没有任何判定），连点会建出两份同名模板、两个商品、两次删除请求。
+13. **移动端往来单位页的取消与序号**（`mobile/app/src/pages/Parties.tsx`）：`SupplierEditorPage` 的加载 effect 补 `alive` 取消标志、卸载时置 false，并在 `id` 变更时重置 `loaded` / `loadError`；`CustomerDetailPage` 的 `load` 补 `loadSeq` 序号（详情、最近单据、错误兜底三处都比对）。旧代码卸载后异步回来照样 setState，`id` 变了也不重置 `loaded`——旧供应商的档案表单一直挂着，保存一次就把 A 的字段写到 B 上；客户详情则可能把 A 的欠款与单据显示成 B 的。
+14. **单据分享预览按内容代次丢弃在途结果**（`mobile/app/src/components/DocumentActions.tsx`）：引入 `contextGen = useRef(0)`，`context` 变化时自增并清空 `previews` / `jobs`，`generate()` 开始时记下代次，所有写回 `previews` 都走 `write()` 校验代次（失败分支删 `jobs` 也要校验，不能误删新一代的任务）。旧代码只清 state 与 jobs 表，在途的生成任务（等好几帧、或服务器 PDF 没回来）仍会把**上一张单据**的预览图写回——新单据的图片页签显示的是上一张单。
+15. **商品分类弹窗先判权限再请求**（`mobile/app/src/pages/ProductEditor.tsx`）：`CategorySheet` 的 effect 顶部补 `if (!canViewProducts) return undefined;`（分类列表是从 `GET /api/products` 汇总的，要 `products.view`），依赖里带权限。旧代码不看权限直接请求，只有 `products.create` / `products.edit` 的员工一打开分类弹窗就是一个 403。
+
+### 三、验证（v2.1.95 本机实跑）
+
+- `npm run typecheck`：0 错误（`tsc --noEmit -p .`）。
+- `npm run lint`：0 错误，2 条既有 warning（`SettingsView.tsx` 的 `window.location.assign`，本版未触碰）。
+- 全品 TS 单测：224 个测试文件**逐个单进程**跑通（本机 `RLIMIT_DATA` 2 GB，整批跑会被内核杀掉 esbuild 服务而出现大面积假失败，故分四批、每文件单独成进程），累计 **1255 项用例通过，0 失败**；新增 `tests/v2.1.95-web-locks-race.test.ts`（12 项）覆盖第 1–8、12 项，其中 `parseBusinessDateTimeLocal` 的真跑断言把测试进程时区钉在 UTC，覆盖东八区偏移、跳年边界与 7 类非法值。
+- Node `.mjs` 单测：179 项 = 178 通过 + 1 跳过，0 失败（`tests/v2.1.58-mobile-version-policy.test.mjs` 的版本轨道对齐到 2.1.95 / App 2.1.53）。
+- `mobile` 单测：174 项全通过（新增 `mobile/tests/v2.1.95-mobile-locks-race.test.mjs` 8 项，覆盖第 9–11、13–15 项）；`mobile` `tsc -p app/tsconfig.json` 0 错误。
+- **反向破坏验证**：把 5 处修复逐处改回旧写法（备份恢复去掉同步闩、截止时间回到按本地时区解析、批量作废的锁移到 `appConfirm` 之后、移动端 401/403 分支只置空 user、预览写回去掉代次比对），对应用例逐一转红；改回后 web 12 项与 mobile 8 项全绿。
+- 因为改了断言对象，同步更新了 6 处旧回归：`purchase-list-filters` 的 `fetch` 断言加 `signal`、`v2.1.84-lock-order-and-return-guards` 的 `loadSuppliers` 只在失败分支后找 `return`、`v2.1.91-idle-lock-audit-inventory-detail-permissions` 的操作日志 `catch` 断言容许序号守卫、`v2.1.93-medium-batch1-locks-masking-desktop` 与 `v2.1.93-permissions-masking-limits` 的防重入断言改 `savingRef`、`v2.1.94-low-risk-19` 的邀请码 import 断言与 `v2.1.94-mobile-native` 的供应商 `catch` / `ConfirmSheet.close` 断言。
+- **未在本机执行**：真机（Android/iOS）、Windows 客户端实机、E2E、真实 PostgreSQL 多进程并发压测、生产构建（本机 `RLIMIT_DATA` 2 GB 仍会 OOM）。移动端的修复要等下一次打 App 包才在设备上生效（App 版本仍是 2.1.53 Build 2）。
+
 ## v2.1.94（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.94`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版分两批：先收口全仓 35 项审查清单里最后的 **19 项**（见下一行），随后在同一版本内收口新一批 31 项清单的**第一批 16 项**（2 项高危 + 第 3–11 项后端/核心库/原生中危 + 5 项后端/桌面/原生低危，见第五节）。两批都逐条先对着源码核实、再改、再补回归单测，并做了反向破坏验证。

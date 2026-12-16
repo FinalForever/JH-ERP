@@ -74,6 +74,26 @@ export function currentBusinessMonth(now: Date = new Date()): {
 }
 
 /**
+ * 解析 `<input type="datetime-local">` 的值（`YYYY-MM-DDTHH:mm[:ss]`）为绝对时刻 —— v2.1.95
+ *
+ * 这个输入框给的是**没有时区**的墙上时间。`new Date('2026-12-20T18:00')` 按**浏览器本地时区**解释：
+ * 海外电脑或被改成 UTC 的机器上，同一张邀请码的截止时间会差好几个小时（东八区 18:00 在 UTC
+ * 浏览器里被当成 18:00Z，实际是北京时间的次日 02:00）。邀请码截止时间全库按东八区落库与展示，
+ * 这里显式拼 `+08:00` 解析；格式非法或日期不成立时返回 `null`，让调用方拦住提交，
+ * 而不是把 `Invalid Date` 的 `toISOString()` 迎面抛给用户。
+ */
+export function parseBusinessDateTimeLocal(value: string): Date | null {
+  const text = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second] = match;
+  const parsed = new Date(`${year}-${month}-${day}T${hour}:${minute}:${second ?? '00'}+08:00`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  // 反查：2 月 30 日、25:00 这类值宁可当成非法，也不能静默进位成别的时刻
+  return formatBusinessDateTime(parsed) === `${year}-${month}-${day} ${hour}:${minute}` ? parsed : null;
+}
+
+/**
  * 浏览器**本地时区**的 `YYYY-MM-DD`（前端日期输入框默认值，v2.1.90）。
  *
  * 前端过去用 `new Date().toISOString().slice(0, 10)`：那是 UTC 日期，北京时间凌晨 00:00–07:59

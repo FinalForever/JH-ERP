@@ -163,6 +163,9 @@ export function FinanceView({
   const [newAccBalance, setNewAccBalance] = useState('0');
   const [newAccDefault, setNewAccDefault] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
+  /** v2.1.95：资金账户/转账/其他收支三处资金写入的同步防重入闩（`creating*` 是异步 state，
+   *  同一 tick 内连发两次会建两个账户、转两笔账、多记一笔收支）。 */
+  const createAccountBusyRef = useRef(false);
 
   useEffect(() => {
     if (section !== 'receipts' && section !== 'payments') setHasUnsavedOrderForm(false);
@@ -170,7 +173,8 @@ export function FinanceView({
 
   async function handleCreateAccount(e: React.FormEvent) {
     e.preventDefault();
-    if (creatingAccount) return;
+    if (createAccountBusyRef.current) return;
+    createAccountBusyRef.current = true;
     setCreatingAccount(true);
     try {
       const res = await fetch('/api/finance/accounts', {
@@ -196,6 +200,7 @@ export function FinanceView({
     } catch {
       appAlert('新增账户失败，请检查服务器连接');
     } finally {
+      createAccountBusyRef.current = false;
       setCreatingAccount(false);
     }
   }
@@ -212,9 +217,15 @@ export function FinanceView({
   const [transferDate, setTransferDate] = useState(getTodayStr());
   const [transferRemark, setTransferRemark] = useState('');
   const [creatingTransfer, setCreatingTransfer] = useState(false);
+  const createTransferBusyRef = useRef(false);
+  /** v2.1.95：转账列表的请求序号（丢过期响应） */
+  const transferSeq = useRef(0);
 
   const loadTransfers = useCallback(async () => {
+    const seq = ++transferSeq.current;
     const res = await fetchJson<{ items?: TransferItem[]; total?: number; totalPages?: number }>(`/api/finance/transfers?page=${transferPage}&pageSize=20`, undefined, '加载转账记录失败');
+    // v2.1.95：切页时先发的慢响应后回来会把新页的记录与合计盖成旧页
+    if (seq !== transferSeq.current) return;
     if (!res.ok) {
       appAlert(res.error);
       return;
@@ -230,7 +241,8 @@ export function FinanceView({
 
   async function handleCreateTransfer(e: React.FormEvent) {
     e.preventDefault();
-    if (creatingTransfer) return;
+    if (createTransferBusyRef.current) return;
+    createTransferBusyRef.current = true;
     setCreatingTransfer(true);
     try {
       const res = await fetch('/api/finance/transfers', {
@@ -257,6 +269,7 @@ export function FinanceView({
     } catch {
       appAlert('转账失败，请检查服务器连接');
     } finally {
+      createTransferBusyRef.current = false;
       setCreatingTransfer(false);
     }
   }
@@ -291,6 +304,7 @@ export function FinanceView({
   const [otherDate, setOtherDate] = useState(getTodayStr());
   const [otherRemark, setOtherRemark] = useState('');
   const [creatingOtherFlow, setCreatingOtherFlow] = useState(false);
+  const createOtherFlowBusyRef = useRef(false);
 
   const hasUnsavedFinancialForm = hasUnsavedOrderForm ||
     (transferModalOpen && (
@@ -347,7 +361,8 @@ export function FinanceView({
 
   async function handleCreateOtherFlow(e: React.FormEvent) {
     e.preventDefault();
-    if (!otherModal || creatingOtherFlow) return;
+    if (!otherModal || createOtherFlowBusyRef.current) return;
+    createOtherFlowBusyRef.current = true;
     setCreatingOtherFlow(true);
     try {
       const res = await fetch('/api/finance', {
@@ -376,6 +391,7 @@ export function FinanceView({
     } catch {
       appAlert('保存失败，请检查服务器连接');
     } finally {
+      createOtherFlowBusyRef.current = false;
       setCreatingOtherFlow(false);
     }
   }

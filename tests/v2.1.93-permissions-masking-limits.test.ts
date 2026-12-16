@@ -276,13 +276,14 @@ test('v2.1.93 #10 单据文本字段上限：主表备注与销售单对齐 1000
 test('v2.1.93 #11 员工与角色保存：防重入 + 容忍非 JSON 响应 + catch 弹提示', () => {
   const code = codeOnly(read('src/components/modules/RolePermissionsManager.tsx'));
   const saveUser = code.slice(code.indexOf('async function handleSaveUser'), code.indexOf('async function toggleUserActive'));
-  assert.match(saveUser, /if \(saving\) return;/, '员工保存防重入');
+  // v2.1.95：防重入改为同步 ref（state 要等下一次渲染才生效，同一 tick 的第二次提交拦不住）
+  assert.match(saveUser, /if \(savingRef\.current\) return;/, '员工保存防重入');
   assert.equal((saveUser.match(/const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);/g) || []).length, 2, '创建与改档两处都容忍非 JSON');
   assert.match(saveUser, /\} catch \(err\) \{\s*\n\s*appAlert\(`保存用户失败：\$\{err instanceof Error && err\.message \? err\.message : '请检查服务器连接'\}`\);\s*\n\s*\} finally \{/, '员工保存补 catch');
   assert.doesNotMatch(saveUser, /const d = await res\.json\(\);/);
 
   const saveRole = code.slice(code.indexOf('async function handleSaveRole'), code.indexOf('async function handleDeleteRole'));
-  assert.match(saveRole, /if \(!editingRole\) return;\s*\n\s*if \(saving\) return;/, '角色保存防重入');
+  assert.match(saveRole, /if \(!editingRole\) return;\s*\n\s*if \(savingRef\.current\) return;/, '角色保存防重入');
   assert.match(saveRole, /const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);/, '角色保存容忍非 JSON');
   assert.match(saveRole, /\} catch \(err\) \{\s*\n\s*appAlert\(`保存角色失败：/, '角色保存补 catch');
 });

@@ -87,6 +87,9 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [restoreAck, setRestoreAck] = useState(false);
   const [restoreWorking, setRestoreWorking] = useState(false);
+  /** v2.1.95：备份恢复是整库覆盖写，必须同步防重入——`restoreWorking` 是异步 state，
+   *  双击「确认恢复」或回车连发能在同一个 tick 里进两次，同一份备份被并发导入两次。 */
+  const restoreWorkingRef = useRef(false);
   const [showRestoreConfirmModal, setShowRestoreConfirmModal] = useState(false);
   const [restoreError, setRestoreError] = useState('');
   const [restoreSuccess, setRestoreSuccess] = useState('');
@@ -381,6 +384,10 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       setReauthElevated(true);
       setReauthPassword('');
       setReauthTotp('');
+    } catch {
+      // v2.1.95：网络中断/非 JSON 响应时旧代码没有 catch——fetch 抛错只留下一个未处理的 Promise，
+      // reauthError 一直是空字符串，界面上「身份验证失败」的原因一个字都不显示。
+      setReauthError('无法连接服务器，身份验证失败');
     } finally {
       setReauthSubmitting(false);
     }
@@ -569,6 +576,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       setRestoreError('请选择全量备份 JSON 文件');
       return;
     }
+    if (restoreWorkingRef.current) return;
+    restoreWorkingRef.current = true;
 
     setRestoreWorking(true);
     setRestoreError('');
@@ -590,6 +599,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     } catch {
       setRestoreError('无法连接服务器，备份未能恢复');
     } finally {
+      restoreWorkingRef.current = false;
       setRestoreWorking(false);
     }
   }

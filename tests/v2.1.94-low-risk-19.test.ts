@@ -128,7 +128,8 @@ test('v2.1.94-低危 #26 多账套锁的取锁顺序与释放逻辑（函数级�
 
 test('v2.1.94-低危 #27 邀请码列表失败有提示、有效期按 Asia/Shanghai 展示', () => {
   const panel = codeOnly(read('src/components/superadmin/InviteCodePanel.tsx'));
-  assert.match(panel, /import \{ formatBusinessDateTime \} from '@\/lib\/business-date';/);
+  // v2.1.95：同一个模块里又多了 `parseBusinessDateTimeLocal`（datetime-local 按东八区解析）
+  assert.match(panel, /import \{ formatBusinessDateTime, parseBusinessDateTimeLocal \} from '@\/lib\/business-date';/);
   // !res.ok 时清空并提示（旧代码只在 res.ok 时写列表，失败静默）
   assert.match(panel, /if \(!res\.ok\) \{\s*\n\s*setInvites\(\[\]\);\s*\n\s*appAlert\(d\.error \|\| `读取邀请码列表失败（HTTP \$\{res\.status\}）`\);\s*\n\s*return;/);
   assert.doesNotMatch(panel, /if \(res\.ok\) setInvites\(d\.invites \|\| \[\]\);/, '旧的无提示写法已移除');

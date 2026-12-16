@@ -228,6 +228,9 @@ export function PrintTemplateEditor({
   const [selectedColKey, setSelectedColKey] = useState<TableColumnConfig['key'] | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [saving, setSaving] = useState(false);
+  /** v2.1.95：保存模板是写操作，`saving` 是异步 state，同一 tick 内的第二次提交拦不住，
+   *  连点「保存」会建出两份同名模板（另存为时尤其明显）。 */
+  const savingRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; elementId: string } | null>(null);
   const [uploadingImg, setUploadingImg] = useState(false);
 
@@ -644,6 +647,8 @@ export function PrintTemplateEditor({
   }
 
   async function handleSave(saveAsNew = false) {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const baseName = (tpl.name || '').trim() || `${DOC_TYPE_LABELS[tpl.docType]}自定义模板`;
@@ -687,6 +692,7 @@ export function PrintTemplateEditor({
     } catch (err) {
       appAlert(err instanceof Error ? `保存异常：${err.message}` : '网络或服务异常，打印模板保存失败');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
