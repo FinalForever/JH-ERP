@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, ChevronDown, Loader2, Mail, MessageCircle, Send, Save, Webhook } from 'lucide-react';
 
 /**
@@ -61,7 +61,12 @@ export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
   const [botToken, setBotToken] = useState(''); const [chatId, setChatId] = useState(''); const [webhookUrl, setWebhookUrl] = useState('');
   const [smtpPassword, setSmtpPassword] = useState('');
   const [clearTelegram, setClearTelegram] = useState(false); const [clearWebhook, setClearWebhook] = useState(false); const [clearSmtpPassword, setClearSmtpPassword] = useState(false);
-  const [busy, setBusy] = useState(false); const [testing, setTesting] = useState(''); const [notice, setNotice] = useState(''); const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  /** v2.1.97：保存与发送测试的同步闩。`busy` / `testing` 是异步 state，同一 tick 内双击「保存」
+   *  或连点「发送测试」都能进两次：两次 PATCH 以各自的旧 body 互相覆盖（刚填的密钥可能被后一次的旧值抹掉），
+   *  测试则向同一个渠道发两条消息。 */
+  const saveBusyRef = useRef(false);
+  const testBusyRef = useRef(false); const [testing, setTesting] = useState(''); const [notice, setNotice] = useState(''); const [error, setError] = useState('');
   const [presetNote, setPresetNote] = useState('');
 
   const load = useCallback(async () => {
@@ -94,7 +99,11 @@ export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
   }
 
   async function save() {
-    if (!config) return; setBusy(true); setError(''); setNotice('');
+    if (!config) return;
+    // v2.1.97：先拿同步闩再用 state
+    if (saveBusyRef.current) return;
+    saveBusyRef.current = true;
+    setBusy(true); setError(''); setNotice('');
     const body: Record<string, unknown> = { telegramEnabled: config.telegramEnabled, telegramChatId: chatId, webhookEnabled: config.webhookEnabled, events: Object.fromEntries(events.map(([key]) => [key, config.events[key] || DEFAULT_EVENT])), emailEnabled: config.emailEnabled, smtpHost: config.smtpHost, smtpPort: config.smtpPort, smtpSecure: config.smtpSecure, smtpUsername: config.smtpUsername, emailFrom: config.smtpFrom, emailTo: config.emailTo };
     if (botToken.trim()) body.telegramBotToken = botToken.trim(); if (webhookUrl.trim()) body.webhookUrl = webhookUrl.trim(); if (smtpPassword) body.smtpPassword = smtpPassword;
     if (clearTelegram) body.clearTelegram = true; if (clearWebhook) body.clearWebhook = true; if (clearSmtpPassword) body.clearSmtpPassword = true;
@@ -105,10 +114,12 @@ export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
       const savedConfig = d.config as Config | undefined;
       if (!savedConfig) throw new Error('服务器未返回已保存配置；请刷新页面确认保存状态。');
       setConfig(savedConfig); setChatId(savedConfig.telegramChatId || ''); setBotToken(''); setWebhookUrl(''); setSmtpPassword(''); setClearTelegram(false); setClearWebhook(false); setClearSmtpPassword(false); setNotice(savedNotice);
-    } catch (e) { setError(e instanceof Error ? e.message : '保存失败'); } finally { setBusy(false); }
+    } catch (e) { setError(e instanceof Error ? e.message : '保存失败'); } finally { saveBusyRef.current = false; setBusy(false); }
   }
 
   async function test(channel: Channel) {
+    if (testBusyRef.current) return;
+    testBusyRef.current = true;
     setTesting(channel); setError(''); setNotice('');
     const body: Record<string, unknown> = { channel };
     if (channel === 'email' && config) {
@@ -121,7 +132,7 @@ export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
       // 反向代理改写了响应时也给出状态码，方便定位是网络层还是配置问题。
       if (!r.ok) throw new Error(d.error || `测试失败（HTTP ${r.status}）；服务器没有返回原因，可能被反向代理拦截或超时，请查看服务器日志。`);
       setNotice(d.message || '测试消息已发送，请检查目标渠道。');
-    } catch (e) { setError(e instanceof Error ? e.message : '测试失败'); } finally { setTesting(''); }
+    } catch (e) { setError(e instanceof Error ? e.message : '测试失败'); } finally { testBusyRef.current = false; setTesting(''); }
   }
 
   if (!config && !error) return <div className="p-6 text-sm text-slate-500">正在读取通知配置…</div>;

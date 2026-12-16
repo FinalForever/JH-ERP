@@ -332,7 +332,8 @@ test('v2.1.96 #21 ImageUploader 用 urlsRef 读最新列表（额度与合并都
   const src = codeOnly(read('../app/src/components/ImageUploader.tsx'));
   assert.match(src, /const urlsRef = useRef\(urls\);/, '缺 urlsRef');
   assert.match(src, /urlsRef\.current = urls;/, '每次渲染都要把最新 props 写进 ref');
-  assert.match(src, /slice\(0, Math\.max\(0, max - urlsRef\.current\.length\)\)/, '剩余额度要读 urlsRef');
+  assert.match(src, /const remain = Math\.max\(0, max - urlsRef\.current\.length - uploadingRef\.current\)/, '剩余额度要读 urlsRef（并在途数扣掉，v2.1.97）');
+  assert.match(src, /const files = Array\.from\(list \|\| \[\]\)\.slice\(0, remain\)/, '按算好的额度截断');
   assert.match(src, /const merged = \[\.\.\.urlsRef\.current, \.\.\.added\]\.slice\(0, max\);/, '合并要基于 urlsRef');
   assert.match(src, /urlsRef\.current = merged;/, '合并后要同步 ref');
   assert.match(src, /onChange\(merged\);/, '最终仍走 onChange');

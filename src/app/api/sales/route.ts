@@ -714,6 +714,9 @@ export async function POST(req: NextRequest) {
       const rawReceivable = round2(discountedAmount + d.freightAmount);
       assertDocumentAmountWithinLimit(rawReceivable, '应收金额');
       const receivableAmount = d.orderType === 'SALE' ? applyRoundingRule(rawReceivable, roundingRule) : rawReceivable;
+      // v2.1.97：取整规则会把应收再挪一次（`ROUND_YUAN` 进位可超过原值），拦完原值仍可能溢出 Decimal(12,2)；
+      // 取整后的值同样要在写库前拦一道，否则到 `salesOrder.create` 才由 PostgreSQL 抛 22003 → 整单 500。
+      assertDocumentAmountWithinLimit(receivableAmount, '应收金额');
       const settlement = calculateSalesSettlement({
         orderType: d.orderType,
         status: d.status,
@@ -817,12 +820,16 @@ export async function POST(req: NextRequest) {
             SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec, is_active FROM products WHERE id = ${pid}
           `;
           if (lockedProds.length === 0) continue;
+          // v2.1.97：`products.name` 是字段级加密列，`$queryRaw` 绕过了 Prisma 扩展的解密，
+          // 拿到的 `name` 是 `enc:v1:...` 密文。旧代码把它直接拼进错误提示（「商品“enc:v1:…”已停用」），
+          // 前端弹窗就把密文露给了用户。这里按同仓库的写法先解密再用。
+          const lockedProd = decryptResultDeep(lockedProds)[0];
           // 退货单只进库存（不扣库存、不校验停用），非退货单持锁后必须仍是启用状态
-          if (d.orderType !== 'RETURN' && lockedProds[0].is_active !== true) {
-            throw new Error(`商品“${lockedProds[0].name}”已停用，不能新建销售单`);
+          if (d.orderType !== 'RETURN' && lockedProd.is_active !== true) {
+            throw new Error(`商品“${lockedProd.name}”已停用，不能新建销售单`);
           }
-          let currentQty = lockedProds[0].stock_qty;
-          const hasMultiSpec = lockedProds[0].has_multi_spec;
+          let currentQty = lockedProd.stock_qty;
+          const hasMultiSpec = lockedProd.has_multi_spec;
 
           const relatedItems = resolvedItems.filter((i) => i.productId === pid);
           for (const item of relatedItems) {

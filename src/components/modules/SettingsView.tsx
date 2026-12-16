@@ -36,6 +36,15 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const [saving, setSaving] = useState(false);
   // v2.1.93：写操作防重入（同一 tick 内连点两次时 state 还没更新，必须用 ref 拦住）。
   const savingRef = useRef(false);
+  /** v2.1.97：账号与安全页五个写操作的同步闩。这些函数旧代码只判 `reauthSubmitting` / `totpSaving` /
+   *  `passwordSaving` / `backupWorking` 这些异步 state，同一 tick 内回车连发、双击按钮都能进两次：
+   *  管理员二次验证发两遍、双重验证开关发两遍（开启/关闭来回跳）、改密码发两遍（第一遍就已把全部设备登出），
+   *  全量备份则并发打包两份整库文件（磁盘与内存双倍）。 */
+  const reauthBusyRef = useRef(false);
+  const initReauthBusyRef = useRef(false);
+  const totpBusyRef = useRef(false);
+  const passwordBusyRef = useRef(false);
+  const systemBackupBusyRef = useRef(false);
   const [msg, setMsg] = useState('');
   const [serverVersion, setServerVersion] = useState('');
   const [serverVersionLoading, setServerVersionLoading] = useState(true);
@@ -364,6 +373,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
 
   async function handleReauthSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (reauthBusyRef.current) return;
+    reauthBusyRef.current = true;
     setReauthError('');
     setReauthSubmitting(true);
     try {
@@ -389,12 +400,15 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       // reauthError 一直是空字符串，界面上「身份验证失败」的原因一个字都不显示。
       setReauthError('无法连接服务器，身份验证失败');
     } finally {
+      reauthBusyRef.current = false;
       setReauthSubmitting(false);
     }
   }
 
   async function handleSystemInitReauthSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (initReauthBusyRef.current) return;
+    initReauthBusyRef.current = true;
     setInitReauthError('');
     setInitReauthSubmitting(true);
     try {
@@ -419,6 +433,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     } finally {
       setInitReauthPassword('');
       setInitReauthTotp('');
+      initReauthBusyRef.current = false;
       setInitReauthSubmitting(false);
     }
   }
@@ -476,6 +491,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   }
 
   async function handleToggle2fa(action: 'enable' | 'disable') {
+    if (totpBusyRef.current) return;
+    totpBusyRef.current = true;
     setTotpSaving(true);
     setTotpError('');
     setTotpMessage('');
@@ -502,15 +519,20 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     } catch {
       setTotpError('无法连接服务器，安全设置未完成');
     } finally {
+      totpBusyRef.current = false;
       setTotpSaving(false);
     }
   }
 
   async function handlePasswordChange(e: React.FormEvent) {
     e.preventDefault();
+    // v2.1.97：同步闩要先拿——后面的「两次密码不一致」只是校验，不影响两个提交同时发出
+    if (passwordBusyRef.current) return;
+    passwordBusyRef.current = true;
     setPasswordError('');
     setPasswordMessage('');
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      passwordBusyRef.current = false;
       setPasswordError('两次输入的新密码不一致');
       return;
     }
@@ -532,11 +554,15 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     } catch {
       setPasswordError('无法连接服务器，密码未能修改');
     } finally {
+      passwordBusyRef.current = false;
       setPasswordSaving(false);
     }
   }
 
   async function downloadSystemBackup(): Promise<boolean> {
+    // v2.1.97：全量备份是整库导出+打包，并发两次就是两份文件、双倍内存；同步闩，已在跑时直接返回。
+    if (systemBackupBusyRef.current) return false;
+    systemBackupBusyRef.current = true;
     setInitError('');
     setBackupWorking(true);
     try {
@@ -567,6 +593,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       setInitError('无法连接服务器，无法生成全量备份');
       return false;
     } finally {
+      systemBackupBusyRef.current = false;
       setBackupWorking(false);
     }
   }

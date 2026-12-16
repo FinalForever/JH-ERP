@@ -55,7 +55,7 @@ test('v2.1.95 #8 二次密码验证补 catch（网络中断有提示）', () => 
   const code = codeOnly(read('src/components/modules/SettingsView.tsx'));
   const body = sliceBetween(code, 'async function handleReauthSubmit(', 'async function handleSystemInitReauthSubmit(');
   assert.match(body, /catch \{\s*setReauthError\('无法连接服务器，身份验证失败'\);/, 'fetch 抛错必须落到 reauthError');
-  assert.match(body, /finally \{\s*setReauthSubmitting\(false\);/);
+  assert.match(body, /finally \{\s*(?:reauthBusyRef\.current = false;\s*)?setReauthSubmitting\(false\);/);
 });
 
 // ================================================================ 2. 四处资金写入

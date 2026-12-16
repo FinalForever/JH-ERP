@@ -110,6 +110,10 @@ export function IpDatabaseManager() {
   const [urls, setUrls] = useState<Record<IpDbKind, string>>(IP_DEFAULT_URLS);
   const fileRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** v2.1.97：删除/下载（call）与上传的同步闩。`busy` 是 state，同一 tick 内的第二次点击看到的还是 null：
+   *  双击删除会在确认框里连弹两个框、两个都确认就是两次 DELETE（后一次拿到 404 并覆盖掉成功提示）；
+   *  删除与上传并行时后到的响应又会把列表改回去。删除的锁要在 `appConfirm` **之前** 拿。 */
+  const busyRef = useRef(false);
 
   const say = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
@@ -141,7 +145,12 @@ export function IpDatabaseManager() {
 
   useEffect(() => { void load(); }, [load]);
 
-  async function call(label: string, init: RequestInit, url = IP_DB_API, success = '') {
+  async function call(label: string, init: RequestInit, url = IP_DB_API, success = '', alreadyLocked = false) {
+    // v2.1.97：入口同步拿锁；alreadyLocked 表示调用方（删除按钮的 onClick，包着 appConfirm）已经拿过了，不重复拿也不释放
+    if (!alreadyLocked) {
+      if (busyRef.current) return;
+      busyRef.current = true;
+    }
     setBusy(label);
     try {
       const res = await fetch(url, init);
@@ -155,6 +164,7 @@ export function IpDatabaseManager() {
     } catch (e) {
       say('err', e instanceof Error ? e.message : '操作失败');
     } finally {
+      if (!alreadyLocked) busyRef.current = false;
       setBusy(null);
     }
   }
@@ -162,6 +172,9 @@ export function IpDatabaseManager() {
   async function upload(file: File) {
     const invalid = validateIpDbFile(file, data?.maxBytes || DEFAULT_MAX);
     if (invalid) { say('err', invalid); return; }
+    // v2.1.97：上传入口同步拿锁（同一 tick 连选两个文件、或文件框与拖拽同时触发时不并发）
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy('upload');
     setProgress({ name: file.name, loaded: 0, total: file.size });
     try {
@@ -175,6 +188,7 @@ export function IpDatabaseManager() {
       say('err', `上传失败：${e instanceof Error ? e.message : '未知错误'}`);
       void load();
     } finally {
+      busyRef.current = false;
       setBusy(null);
       setProgress(null);
     }
@@ -231,8 +245,16 @@ export function IpDatabaseManager() {
                   type="button"
                   disabled={Boolean(busy)}
                   onClick={async () => {
-                    if (!(await appConfirm(`删除网页上传的「${IP_KIND_NAMES[kind]}」？删除后立即按其余来源查询${kind.startsWith('ip2region') ? '（服务器 ./geoip 内置库仍可兜底）' : ''}。`))) return;
-                    await call(`del:${kind}`, { method: 'DELETE' }, `${IP_DB_API}?kind=${kind}`, `已删除 ${IP_KIND_NAMES[kind]}，立即生效`);
+                    // v2.1.97：删除的锁在 appConfirm 之前拿到——确认框还开着时再点一次会弹出第二个框，
+                    // 两个都确认就是两次 DELETE。锁自己拿（alreadyLocked）并交回 call 之外释放。
+                    if (busyRef.current) return;
+                    busyRef.current = true;
+                    try {
+                      if (!(await appConfirm(`删除网页上传的「${IP_KIND_NAMES[kind]}」？删除后立即按其余来源查询${kind.startsWith('ip2region') ? '（服务器 ./geoip 内置库仍可兜底）' : ''}。`))) return;
+                      await call(`del:${kind}`, { method: 'DELETE' }, `${IP_DB_API}?kind=${kind}`, `已删除 ${IP_KIND_NAMES[kind]}，立即生效`, true);
+                    } finally {
+                      busyRef.current = false;
+                    }
                   }}
                   className="self-start sm:self-auto inline-flex items-center gap-1 px-2.5 py-1.5 border border-red-200 text-red-600 rounded-sm hover:bg-red-50 disabled:opacity-50"
                 >

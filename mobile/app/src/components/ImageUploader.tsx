@@ -17,13 +17,19 @@ export function ImageUploader({ urls, onChange, max = 5, keepPng = false, label 
   // 上传完成后 `onChange([...urls, ...added])` 会把期间删掉的图又写回去。
   const urlsRef = useRef(urls);
   urlsRef.current = urls;
+  // v2.1.97：在途上传数也要用 ref 同步累加。`uploading` 是 state，同一批还没传完时再点「+」选图，
+  // 额度只扣了 urls 里的张数、没扣在途的，两批加起来就会超出 max（服务端与界面都按 max 控制）；
+  // 计数器又旧代码是每次 `setUploading(files.length)` 直接赋值，第二批写上去会把第一批的计数冲掉。
+  const uploadingRef = useRef(0);
   const [uploading, setUploading] = useState(0);
 
   async function handleFiles(list: FileList | null) {
-    const files = Array.from(list || []).slice(0, Math.max(0, max - urlsRef.current.length));
+    const remain = Math.max(0, max - urlsRef.current.length - uploadingRef.current);
+    const files = Array.from(list || []).slice(0, remain);
     if (input.current) input.current.value = '';
     if (files.length === 0) return;
-    setUploading(files.length);
+    uploadingRef.current += files.length;
+    setUploading((count) => count + files.length);
     const added: string[] = [];
     for (const file of files) {
       try {
@@ -33,6 +39,7 @@ export function ImageUploader({ urls, onChange, max = 5, keepPng = false, label 
       } catch (error) {
         toast(`图片上传失败：${describeError(error)}`);
       } finally {
+        uploadingRef.current = Math.max(0, uploadingRef.current - 1);
         setUploading((count) => Math.max(0, count - 1));
       }
     }

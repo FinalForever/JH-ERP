@@ -50,6 +50,11 @@ export const TENANT_BACKUP_EXCLUDED_TABLES = new Set([
   'platform_admin_sessions',
   'rate_limits',
   'backup_alert_nonces',
+  // v2.1.97：账套内的设备会话（device_sessions）同样不能进备份。恢复时的整表清空+写回会把
+  // 备份那一刻的设备会话复活——包括已经撤销/已过期、甚至已踢下线的手机与电脑会话，
+  // 等于用一份旧备份把「设备管理」里撤销过的设备重新放回登录状态（绑定 token 的会话 id 一恢复就继续有效）。
+  // 恢复后改为只把当前未撤销的会话全部置为撤销，强迫所有端重新登录（见 restoreTenantBackup 步骤 4）。
+  'device_sessions',
   '_prisma_migrations',
 ]);
 
@@ -698,7 +703,10 @@ export async function restoreTenantBackup(opts: {
     // v2.1.56：恢复写入同样只经目标数据库与 schema 派生的账套 LOGIN 连接池。
     await getPrismaForSchema(targetSchema).$transaction(
       async (tx) => {
-        const current = (await listTables(tx, targetSchema)).filter((t) => !TENANT_BACKUP_EXCLUDED_TABLES.has(t));
+        // v2.1.97：步骤 4 要判断 device_sessions 在不在，但它是被排除的全量表——
+        // 只看过滤后的 `current` 永远拿不到它，所以原始表列表单独留一份。
+        const allTables = await listTables(tx, targetSchema);
+        const current = allTables.filter((t) => !TENANT_BACKUP_EXCLUDED_TABLES.has(t));
         const fks = await listForeignKeys(tx, targetSchema);
         const order = topoSortTables(current, fks);
         const upsert = computeUpsertTables(current, fks);
@@ -755,6 +763,16 @@ export async function restoreTenantBackup(opts: {
           const userCols = await listColumns(tx, targetSchema, 'users');
           if (userCols.includes('session_version')) {
             await tx.$executeRawUnsafe(`UPDATE ${qi(targetSchema)}."users" SET "session_version" = "session_version" + 1`);
+          }
+        }
+        // v2.1.97：设备会话不在备份里（见 TENANT_BACKUP_EXCLUDED_TABLES），恢复只做「全部撤销」。
+        // 判存在性用未过滤的 allTables：device_sessions 本身就在排除名单里。
+        if (allTables.includes('device_sessions')) {
+          const deviceCols = await listColumns(tx, targetSchema, 'device_sessions');
+          if (deviceCols.includes('revoked_at')) {
+            await tx.$executeRawUnsafe(
+              `UPDATE ${qi(targetSchema)}."device_sessions" SET "revoked_at" = NOW() WHERE "revoked_at" IS NULL`,
+            );
           }
         }
       },

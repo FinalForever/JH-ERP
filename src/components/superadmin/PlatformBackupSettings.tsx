@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertTriangle, CheckCircle2, DatabaseBackup, RefreshCw, Save, Settings2 } from 'lucide-react';
 import type { PlatformRuntimeSettings } from '@/lib/platform-runtime-settings';
 
@@ -21,6 +21,9 @@ export function PlatformBackupSettings() {
   const [clearProxySecret, setClearProxySecret] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  /** v2.1.97：`saving` 是 state，回车连发或双击「保存」会在同一 tick 内发两次 PATCH，
+   *  两次各自提交自己那份 settings，后写的那次把前一次刚改的字段静默覆盖回去。 */
+  const savingBusyRef = useRef(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -55,6 +58,8 @@ export function PlatformBackupSettings() {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (savingBusyRef.current) return;
+    savingBusyRef.current = true;
     setSaving(true);
     setError('');
     setNotice('');
@@ -75,6 +80,7 @@ export function PlatformBackupSettings() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '保存平台设置失败。');
     } finally {
+      savingBusyRef.current = false;
       setSaving(false);
     }
   }

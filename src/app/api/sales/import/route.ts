@@ -18,6 +18,7 @@ import { normalizeUniqueName } from '@/lib/name-identity';
 import { normalizeProductIdentityPart, productIdentityKey } from '@/lib/product-identity';
 import { customerPriceVariantKey, toBaseUnitPrice } from '@/lib/customer-price';
 import { getCustomerSearchRows } from '@/lib/search-cache';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
 import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
 import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
@@ -53,7 +54,7 @@ function cellNum(val: ExcelJS.CellValue, label = '数值'): number {
 
 // v2.1.91：数量与金额列均为 Decimal(12,2)，导入预校验必须先拦超限值，
 // 否则误填的条码/手机号等超长数字会进批量事务触发 numeric overflow 整批 500。
-const SALES_IMPORT_MAX_DECIMAL = 9_999_999_999.99;
+const SALES_IMPORT_MAX_DECIMAL = MAX_DECIMAL_12_2;
 
 function validateSalesImportLine(input: { qty: number; unitPrice: number; discountPercent: number; amount: number }) {
   const { qty, unitPrice, discountPercent, amount } = input;
@@ -664,6 +665,13 @@ export async function POST(req: NextRequest) {
               const resolvedUnit = resolveImportUnit(prodInfo.units, prodInfo.primaryUnit, it.unit);
               if (!resolvedUnit) throw new Error(`第 ${it.rowNo} 行「${it.productName}」的单位「${it.unit}」不在商品档案里（可用：${Object.keys(prodInfo.units).join('、')}）`);
               const costAmount = round2(it.qty * resolvedUnit.rate * prodInfo.cost);
+              const grossProfit = round2(it.amount - costAmount);
+              // v2.1.97：行级成本与毛利也是 Decimal(12,2) 列（`costAmount` / `grossProfit`）。
+              // 数量与单价各自合规、相乘后仍可溢出（间接创建的商品成本从档案带出），
+              // 旧代码到 `salesOrderItem.createMany` 才 22003 → 整份导入 500 且不说是哪一行。
+              if (exceedsDecimalLimit(costAmount, MAX_DECIMAL_12_2) || exceedsDecimalLimit(grossProfit, MAX_DECIMAL_12_2)) {
+                throw new Error(`第 ${it.rowNo} 行「${it.productName}」的成本金额或毛利超出可处理范围（单行上限 ${MAX_DECIMAL_12_2_TEXT}），请拆单或调小数量/单价`);
+              }
               resolvedItems.push({
                 lineNo: i + 1,
                 productId: prodInfo.id,
@@ -680,7 +688,7 @@ export async function POST(req: NextRequest) {
                 amount: it.amount,
                 unitCost: prodInfo.cost,
                 costAmount,
-                grossProfit: round2(it.amount - costAmount),
+                grossProfit,
                 remark: it.remark,
               });
             }
@@ -701,6 +709,9 @@ export async function POST(req: NextRequest) {
             const unpaidAmount = settlement.unpaidAmount;
             const totalCost = round2(resolvedItems.reduce((s, x) => s + x.costAmount, 0));
             const grossProfit = round2(receivableAmount - g.freightAmount - totalCost);
+            // v2.1.97：单行合规、合计仍可能溢出（Decimal(12,2)），落库前再拦一道。
+            assertDocumentAmountWithinLimit(totalCost, '成本金额合计');
+            assertDocumentAmountWithinLimit(grossProfit, '毛利合计');
             const paymentStatus = settlement.paymentStatus;
             const orderDate = new Date(`${g.orderDate}T12:00:00+08:00`);
             if (Number.isNaN(orderDate.getTime())) throw new Error(`单据 ${g.orderNo} 日期无效`);
@@ -838,6 +849,10 @@ export async function POST(req: NextRequest) {
                 if (productState.hasMultiSpec && !item.variantId) throw new Error(`多规格商品“${item.productName}”缺少规格 ID`);
                 if (!productState.hasMultiSpec && item.variantId) throw new Error(`单规格商品“${item.productName}”不能关联规格 ID`);
                 const changeQty = round2(item.qty * item.unitRate * stockSign);
+                // v2.1.97：`InventoryLog.changeQty` 是 Decimal(12,2)；数量与换算率各自合规、相乘后仍可溢出。
+                if (exceedsDecimalLimit(changeQty, MAX_DECIMAL_12_2)) {
+                  throw new Error(`商品“${item.productName}”的本次出/入库数量（${changeQty}）超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
+                }
                 if (item.variantId) {
                   const variantState = stockByVariant.get(item.variantId);
                   if (!variantState || variantState.productId !== item.productId || variantState.isDisabled) throw new Error(`商品“${item.productName}”对应的规格不存在或已停用`);
@@ -849,6 +864,10 @@ export async function POST(req: NextRequest) {
                   await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
                   const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
                   const parentQty = round2(variants.reduce((sum, row) => sum + Number(row.stockQty), 0));
+                  // v2.1.97：多规格父档案库存是各规格之和，合计也可能是溢出值。
+                  if (exceedsDecimalLimit(parentQty, MAX_DECIMAL_12_2)) {
+                    throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存后再导入`);
+                  }
                   await tx.product.update({ where: { id: item.productId }, data: { stockQty: parentQty } });
                   stockByProduct.set(item.productId, { ...productState, qty: parentQty });
                 } else {

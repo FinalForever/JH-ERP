@@ -842,13 +842,27 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func printPdfInternal(_ call: CAPPluginCall) {
-        guard let data = decodeFile(call) else { return }
-        guard UIPrintInteractionController.canPrint(data) else {
-            call.resolve(["ok": false, "error": "PDF 数据无效，无法打印"])
-            return
-        }
-        presentPrint(call, jobName: call.getString("jobName") ?? "嘉恒进销存") { controller in
-            controller.printingItem = data
+        let jobName = call.getString("jobName") ?? "嘉恒进销存"
+        // v2.1.97：PDF 的 base64 解码（上限 64MB，解码后还要再拷一份）旧代码在 requireBundledPage 的
+        // main.async 闭包里直接做，几十兆的单据一解码就占住主线程，界面冻结、 watchdog 甚至可能被判无响应。
+        // 现在解码与 `canPrint` 放到后台队列，只有真正要调起 UIPrintInteractionController 才回主线程。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            switch self.decodeFileDataOffMain(call) {
+            case .failure(let message):
+                DispatchQueue.main.async { call.resolve(["ok": false, "error": message]) }
+            case .success(let data):
+                guard UIPrintInteractionController.canPrint(data) else {
+                    DispatchQueue.main.async { call.resolve(["ok": false, "error": "PDF 数据无效，无法打印"]) }
+                    return
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.presentPrint(call, jobName: jobName) { controller in
+                        controller.printingItem = data
+                    }
+                }
+            }
         }
     }
 
@@ -1146,16 +1160,25 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func decodeFile(_ call: CAPPluginCall) -> Data? {
+        switch decodeFileDataOffMain(call) {
+        case .success(let data): return data
+        case .failure(let message):
+            call.resolve(["ok": false, "error": message])
+            return nil
+        }
+    }
+
+    /// v2.1.97：只做解码、不回调的版本，供 `printPdfInternal` 在后台队列使用
+    /// （`decodeFile` 会在失败时直接 resolve，放在后台线程调不安全）。
+    private func decodeFileDataOffMain(_ call: CAPPluginCall) -> Result<Data, String> {
         guard let base64 = call.getString("base64"),
               let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty else {
-            call.resolve(["ok": false, "error": "文件内容为空或格式错误"])
-            return nil
+            return .failure("文件内容为空或格式错误")
         }
         guard data.count <= Self.maxFileBytes else {
-            call.resolve(["ok": false, "error": "文件过大（超过 64MB）"])
-            return nil
+            return .failure("文件过大（超过 64MB）")
         }
-        return data
+        return .success(data)
     }
 
     static var appVersion: String {

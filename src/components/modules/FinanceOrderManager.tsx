@@ -129,6 +129,11 @@ export function FinanceOrderManager({
   const [voidingId, setVoidingId] = useState<string | null>(null);
   /** v2.1.95：作废的同步防重入闩（锁必须在 appConfirm 之前拿）与列表请求序号（丢过期响应） */
   const voidingRef = useRef(false);
+  /** v2.1.97：附件上传与详情行内备注的同步闩。两处旧代码只判 `uploading` / `savingDetailRemark` state，
+   *  同一 tick 内双击/回车连发都能进去：附件会被上传两遍并各写一次 PATCH（第二遍基于同一个旧数组，
+   *  前一次上传的文件被覆盖丢失），备注则白写一次。 */
+  const uploadBusyRef = useRef(false);
+  const detailRemarkBusyRef = useRef(false);
   const listSeq = useRef(0);
   const listAbortRef = useRef<AbortController | null>(null);
   // v2.1.96：打开详情/编辑共用一组序号与中止控制器。旧代码两处都是裸 `fetch`，在单据列表里
@@ -579,9 +584,14 @@ export function FinanceOrderManager({
       await appAlert('没有修改该收付款单的权限，无法上传附件');
       return;
     }
+    // v2.1.97：同步闩——`uploading` 是 state，拖两批文件、点两次「添加附件」或拖拽与粘贴同时触发时，
+    // 两次都会看到 uploading=false 而并行上传，各自的 PATCH 又都用自己那份旧 attachments 数组，后写的那次把先写的文件丢掉。
+    if (uploadBusyRef.current) return;
+    uploadBusyRef.current = true;
     const current = target === 'form' ? attachments : detailOrder?.attachments || [];
     const remain = 5 - current.length;
     if (remain <= 0) {
+      uploadBusyRef.current = false;
       appAlert('最多只能上传 5 个附件');
       return;
     }
@@ -621,6 +631,7 @@ export function FinanceOrderManager({
       // v2.1.93：上传失败（网络中断、上传接口抛错）时旧代码没有任何提示，文件没上去用户也看不出来
       await appAlert(err instanceof Error && err.message ? `上传附件失败：${err.message}` : '上传附件失败，请检查服务器连接');
     } finally {
+      uploadBusyRef.current = false;
       setUploading(false);
     }
   }
@@ -847,7 +858,10 @@ export function FinanceOrderManager({
 
   // 详情页保存行内备注
   async function saveDetailRemark() {
-    if (!detailOrder || !canMutate || savingDetailRemark) return;
+    if (!detailOrder || !canMutate) return;
+    // v2.1.97：`savingDetailRemark` 是 state——回车连发或双击「保存」会在同一 tick 里发两次 PATCH
+    if (detailRemarkBusyRef.current) return;
+    detailRemarkBusyRef.current = true;
     setSavingDetailRemark(true);
     try {
       const res = await fetch(`/api/finance/orders/${detailOrder.id}`, {
@@ -865,6 +879,7 @@ export function FinanceOrderManager({
     } catch {
       appAlert('保存备注失败，请检查服务器连接');
     } finally {
+      detailRemarkBusyRef.current = false;
       setSavingDetailRemark(false);
     }
   }

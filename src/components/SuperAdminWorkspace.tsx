@@ -255,6 +255,9 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   }
 
   async function savePlatformSwitch() {
+    // v2.1.97：`savingSwitch` 是 state，同一 tick 连点两个开关会发两遍 PATCH（后一次以旧值为准，界面与库不一致）
+    if (superAdminBusyRef.current) return;
+    superAdminBusyRef.current = true;
     setSavingSwitch(true);
     try {
       const res = await fetch('/api/tenants', {
@@ -276,6 +279,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     } catch {
       appAlert('保存失败，请检查服务器连接');
     } finally {
+      superAdminBusyRef.current = false;
       setSavingSwitch(false);
     }
   }
@@ -349,23 +353,31 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   }
 
   async function editTenantRemark(t: TenantRow) {
-    const next = await appPrompt(`给账套「${t.accountCode}（${t.shopName}）」写备注（最多 200 字，只有超级管理员能看到；留空即清除）`, t.remark || '');
-    if (next === null || next === undefined) return;
+    // v2.1.97：锁要在 appPrompt 之前拿——对话框还开着时再点一次「备注」会弹出第二个 prompt，
+    // 两个都确认就是两次 PATCH（后写的那次把前一次的备注覆盖掉），`superAdminBusyRef` 与其他写操作共用
+    if (superAdminBusyRef.current) return;
+    superAdminBusyRef.current = true;
     try {
-      const res = await fetch('/api/tenants', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'remark', id: t.id, remark: next }),
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '保存备注失败');
-        return;
+      const next = await appPrompt(`给账套「${t.accountCode}（${t.shopName}）」写备注（最多 200 字，只有超级管理员能看到；留空即清除）`, t.remark || '');
+      if (next === null || next === undefined) return;
+      try {
+        const res = await fetch('/api/tenants', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'remark', id: t.id, remark: next }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          appAlert(d.error || '保存备注失败');
+          return;
+        }
+        flash(`已更新 ${t.accountCode} 的备注`);
+        await loadTenants();
+      } catch {
+        appAlert('保存备注失败，请检查服务器连接');
       }
-      flash(`已更新 ${t.accountCode} 的备注`);
-      await loadTenants();
-    } catch {
-      appAlert('保存备注失败，请检查服务器连接');
+    } finally {
+      superAdminBusyRef.current = false;
     }
   }
 

@@ -48,7 +48,7 @@ test('多规格更新：父商品价格库存与变体字段均按有值列条�
 
 test('多规格更新：导入库存覆盖变体数量并记录实际调整量，新增变体记期初流水', () => {
   assert.match(route, /hasValue\(ws\.getRow\(row\.rowNo\), 'stockQty'\) \? \{ stockQty: v\.stockQty \} : \{\}/);
-  assert.match(route, /changeQty: Math\.round\(\(afterQty - beforeQty\) \* 100\) \/ 100, beforeQty, afterQty/);
+  assert.match(route, /changeQty: diffQty, beforeQty, afterQty/);
   assert.match(route, /variantId: old\.id[\s\S]*?bizType: InventoryBizType\.STOCKTAKE/);
   assert.match(route, /openingStock = hasImportedStock \? v\.stockQty : 0/);
   assert.match(route, /bizType: InventoryBizType\.INIT/);

@@ -414,13 +414,24 @@ export async function PATCH(
               await tx.productVariant.update({ where: { id: v.id }, data: vData });
               const afterQty = Number(vData.stockQty);
               if (stockWasExplicitlyChanged && Math.abs(afterQty - beforeQty) > 0.0001) {
+                const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;
+                // v2.1.97：多规格的调整量同样写进 `InventoryLog.changeQty`（Decimal(12,2)）。
+                // 单规格分支（见下方 `hasStockChange` 处）已经拦了，多规格分支漏了：
+                // 前后库存各自在列上限内、差值仍可溢出（+9.9e9 调到 -9.9e9），到 create 才 22003 → 整次保存 500。
+                if (exceedsDecimalLimit(diffQty, MAX_DECIMAL_12_2)) {
+                  throw new Error(`规格「${specName}」的库存调整量（${diffQty}）超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请分批盘点`);
+                }
                 // v2.1.90：非管理员的 vData 没有成本字段（脱敏后不可见），旧代码 `|| 0` 把规格盘点的流水成本记成 0；
                 // 成本回退到该规格既有成本，只有历史数据本身也没有成本时才落到 0。
-                await tx.inventoryLog.create({ data: { productId: id, variantId: v.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(vData.initialCost || vData.purchasePrice || originalVariant?.initialCost || originalVariant?.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: '编辑商品档案调整规格库存' } });
+                await tx.inventoryLog.create({ data: { productId: id, variantId: v.id, changeQty: diffQty, beforeQty, afterQty, unitCost: Number(vData.initialCost || vData.purchasePrice || originalVariant?.initialCost || originalVariant?.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: '编辑商品档案调整规格库存' } });
               }
               keepIds.push(v.id);
               continue;
             }
+          }
+          // v2.1.97：新建规格的期初库存也写 `changeQty`（Decimal(12,2)），写库前先拦上限。
+          if (Number(vData.stockQty) !== 0 && exceedsDecimalLimit(Number(vData.stockQty), MAX_DECIMAL_12_2)) {
+            throw new Error(`规格「${specName}」的库存超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请分批录入`);
           }
           const createdV = await tx.productVariant.create({
             data: { ...vData, productId: id },

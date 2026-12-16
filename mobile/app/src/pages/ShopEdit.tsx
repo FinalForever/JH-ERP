@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useApp, type AppSettings } from '../lib/app-context.tsx';
 import { Page, Field, ConfirmSheet } from '../components/ui.tsx';
 import { ImageUploader } from '../components/ImageUploader.tsx';
@@ -18,6 +18,9 @@ export function ShopEditPage() {
   }), [settings]);
   const [form, setForm] = useState<ShopForm>(initial);
   const [saving, setSaving] = useState(false);
+  // v2.1.97：`saving` 是异步 state，双击「保存」或回车连发会在同一 tick 内进两次，PATCH 两遍
+  // （后一次用点击时捕获的旧 patch，刚改的字段可能被写回旧值，toast 也会弹两次）。
+  const savingRef = useRef(false);
   const [denied, setDenied] = useState(!can('settings.edit'));
   const [leave, setLeave] = useState(false);
   const patch = shopSettingsPatch(initial, form);
@@ -25,9 +28,10 @@ export function ShopEditPage() {
   const set = (next: Partial<ShopForm>) => setForm((prev) => ({ ...prev, ...next }));
 
   async function save() {
-    if (saving) return;
+    if (savingRef.current) return;
     if (!form.shopName.trim()) { toast('请输入店铺名称'); return; }
     if (!dirty) { back('/settings'); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
       const data = await api.patch<{ settings?: AppSettings }>('/api/settings', patch);
@@ -38,6 +42,7 @@ export function ShopEditPage() {
       if (err instanceof ApiError && err.status === 403) { setDenied(true); toast('权限不足：仅有修改设置权限的人员可修改店铺信息'); }
       else toast(describeError(err, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

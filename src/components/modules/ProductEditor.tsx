@@ -166,6 +166,9 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   const [saving, setSaving] = useState(false);
   /** v2.1.95：保存商品的同步防重入闩（`saving` 是异步 state，同一 tick 的回车连发会建出两个商品） */
   const savingRef = useRef(false);
+  /** v2.1.97：字段显示配置也走 PATCH /api/settings，`savingCfg` 是异步 state，同一 tick 内双击「保存」
+   *  会发两次写入，后一次用提交时捕获的旧 draftCfg 把前一次新增的属性/开关覆盖回去。 */
+  const savingCfgRef = useRef(false);
   const [errMsg, setErrMsg] = useState('');
   const [activeAnchor, setActiveAnchor] = useState<'basic' | 'price' | 'stock'>('basic');
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
@@ -647,6 +650,8 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   }
 
   async function saveFieldConfig() {
+    if (savingCfgRef.current) return;
+    savingCfgRef.current = true;
     setSavingCfg(true);
     try {
       const res = await fetch('/api/settings', {
@@ -665,6 +670,7 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
     } catch {
       appAlert('保存商品字段配置失败，请检查服务器连接');
     } finally {
+      savingCfgRef.current = false;
       setSavingCfg(false);
     }
   }

@@ -13,6 +13,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { stocktakeProductBlockReason } from '@/lib/master-data-write-guards';
 
 export async function GET(req: NextRequest) {
@@ -192,12 +193,27 @@ export async function POST(req: NextRequest) {
       }
       const actualQty = round2(row.actualQty);
       const diffQty = round2(actualQty - bookQty);
+      // v2.1.97：盘盈亏差值、实盘数量与多规格父档案汇总库存都是 Decimal(12,2) 列。
+      // 前端只保证「非负」，`1e20` 能过校验；旧代码到 `product.update` / `inventoryLog.create`
+      // 才由 PostgreSQL 抛 22003，整张盘点单回滚、接口 500，界面只说保存失败。写库前拦一道。
+      if (exceedsDecimalLimit(diffQty, MAX_DECIMAL_12_2)) {
+        throw new Error(`商品“${p.name}”的盘盈亏数量（${diffQty}）超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请分次盘点`);
+      }
+      if (exceedsDecimalLimit(actualQty, MAX_DECIMAL_12_2)) {
+        throw new Error(`商品“${p.name}”的实盘数量超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请分次盘点`);
+      }
 
       if (diffQty !== 0) {
         if (row.variantId) {
           await tx.productVariant.update({ where: { id: row.variantId }, data: { stockQty: actualQty } });
           const variants = await tx.productVariant.findMany({ where: { productId: p.id }, select: { stockQty: true } });
-          await tx.product.update({ where: { id: p.id }, data: { stockQty: round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0)) } });
+          const parentStockQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          // v2.1.97：多规格父档案库存是各规格之和，单个规格合规、合计仍可能溢出；
+          // 旧代码直接 product.update 才 22003，整张盘点单白做。
+          if (exceedsDecimalLimit(parentStockQty, MAX_DECIMAL_12_2)) {
+            throw new Error(`多规格商品“${p.name}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存后再盘点`);
+          }
+          await tx.product.update({ where: { id: p.id }, data: { stockQty: parentStockQty } });
         } else {
           await tx.product.update({ where: { id: p.id }, data: { stockQty: actualQty } });
         }

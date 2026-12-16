@@ -98,6 +98,12 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     setColumns(loadTableColumns(CUSTOMERS_COL_STORAGE_KEY, DEFAULT_CUSTOMER_COLUMNS));
   }, []);
 
+  // v2.1.97：卸载时作废收款弹窗在途请求（切页/切模块后回来的响应不再写回已卸载的组件）
+  useEffect(() => () => {
+    collectSeq.current += 1;
+    collectAbortRef.current?.abort();
+  }, []);
+
   const updateColumns = useCallback((next: TableColumnPref[], commit = true) => {
     setColumns(next);
     if (commit) saveTableColumns(CUSTOMERS_COL_STORAGE_KEY, next);
@@ -143,6 +149,11 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const viewSeq = useRef(0);
   const viewAbortRef = useRef<AbortController | null>(null);
   const stmtSeq = useRef(0);
+  /** v2.1.97：收款核销弹窗的打开序号 + 中止句柄。`openCollect` 先清空待核销列表与账户，再并发拉两个接口；
+   *  旧代码没有序号：点 A 客户收款还没回来就关掉弹窗去点 B，A 的慢响应会把 B 的待核销单与账户列表写成 A 的，
+   *  “按单核销”就可能把 B 的收款核销到 A 的单据上。关闭弹窗与卸载时同时 abort。 */
+  const collectSeq = useRef(0);
+  const collectAbortRef = useRef<AbortController | null>(null);
   const [recalcSubmitting, setRecalcSubmitting] = useState(false);
   const [createSubmitting, setCreateSubmitting] = useState(false);
   const [editSubmitting, setEditSubmitting] = useState(false);
@@ -234,6 +245,10 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   }, [canEditCustomerDebt]);
 
   async function openCollect(c: CustomerItem) {
+    const seq = ++collectSeq.current;
+    collectAbortRef.current?.abort();
+    const controller = new AbortController();
+    collectAbortRef.current = controller;
     setCollectTarget(c);
     setCollectAmount(c.debtBalance > 0 ? String(c.debtBalance) : '');
     setCollectRemark('');
@@ -243,17 +258,27 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       // v2.1.91：无 `sensitive.unpaidAmount` 时接口必 403，直接跳过请求；单个请求失败（403/网络抖动）
       // 只降级为空列表，不能拖垮收款账户列表的独立加载。
       canSeeUnpaidAmount
-        ? fetch(`/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(c.id)}`)
+        ? fetch(`/api/finance/unpaid-orders?kind=RECEIPT&partyId=${encodeURIComponent(c.id)}`, { signal: controller.signal })
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null)
         : Promise.resolve(null),
       // v2.1.91：同一缺陷的收款入口——只有 `finance.collect` 没有 `finance.view` 的员工原来取不到账户
-      fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
+      fetch('/api/finance/accounts?options=1', { signal: controller.signal }).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
     ]);
+    // v2.1.97：请求回来时弹窗可能已经关了或已换成另一位客户——只有最新一次才能写回
+    if (seq !== collectSeq.current) return;
     setUnpaidOrders(ordersRes?.items || []);
     const accs = finRes.items || [];
     setAccounts(accs);
     if (accs[0]) setCollectAccountId(accs[0].id);
+  }
+
+  /** v2.1.97：关闭收款弹窗（取消、右上角 ×、核销成功）都走这里：作废在途请求再清状态 */
+  function closeCollect() {
+    collectSeq.current += 1;
+    collectAbortRef.current?.abort();
+    collectAbortRef.current = null;
+    setCollectTarget(null);
   }
 
   async function openCustomerView(c: CustomerItem) {
@@ -302,7 +327,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
         appAlert(data.error || '收款核销失败');
         return;
       }
-      setCollectTarget(null);
+      closeCollect();
       loadCustomers();
     } catch {
       appAlert('收款核销失败，请检查服务器连接');
@@ -919,7 +944,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
           <form onSubmit={submitCollect} className="bg-white rounded-lg shadow-xl w-full max-w-lg p-4 space-y-3 text-xs">
             <div className="flex justify-between items-center border-b pb-2">
               <h3 className="font-semibold text-sm">客户收款核销 · {collectTarget.name}</h3>
-              <button type="button" onClick={() => setCollectTarget(null)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={closeCollect}><X className="w-4 h-4" /></button>
             </div>
             <div className="bg-red-50 text-red-700 px-3 py-2 rounded-sm">
               当前累计欠款：<b>{canSeeCustomerDebt ? `¥${fmtMoney(collectTarget.debtBalance)}` : '—'}</b>
@@ -964,7 +989,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
             </div>
             <input placeholder="收款备注（如微信转账截图核对）" value={collectRemark} onChange={(e) => setCollectRemark(e.target.value)} className="w-full h-8 px-2 border rounded-sm" />
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setCollectTarget(null)} className="px-3 py-1.5 border rounded-sm">取消</button>
+              <button type="button" onClick={closeCollect} className="px-3 py-1.5 border rounded-sm">取消</button>
               <button type="submit" disabled={collectSubmitting} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">{collectSubmitting ? '提交中...' : '确认收款并核销'}</button>
             </div>
           </form>

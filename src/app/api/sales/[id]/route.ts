@@ -715,6 +715,9 @@ export async function PUT(
       assertDocumentAmountWithinLimit(rawReceivable, '应收金额');
       const receivableAmount =
         oldOrder.orderType === 'SALE' ? applyRoundingRule(rawReceivable, roundingRule) : rawReceivable;
+      // v2.1.97：取整规则会把应收再挪一次（`ROUND_YUAN` 进位可超过原值），拦完原值仍可能溢出 Decimal(12,2)；
+      // 改单也必须一样拦，否则到 `salesOrder.update` 才由 PostgreSQL 抛 22003 → 整单 500。
+      assertDocumentAmountWithinLimit(receivableAmount, '应收金额');
       const settlement = calculateSalesSettlement({
         orderType: oldOrder.orderType,
         status: newStatus,

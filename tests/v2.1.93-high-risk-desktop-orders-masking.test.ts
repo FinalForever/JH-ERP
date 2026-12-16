@@ -154,7 +154,7 @@ test('v2.1.93 #7 收付款单：handleSave 防重入 + catch 弹提示，uploadF
 
   const upload = code.slice(code.indexOf('async function uploadFiles(files'), code.indexOf('function applyFinanceOrderToForm'));
   assert.match(upload, /\} catch \(err\) \{[\s\S]{0,200}?await appAlert\(err instanceof Error && err\.message \? `上传附件失败：\$\{err\.message\}` : '上传附件失败，请检查服务器连接'\);/, '上传失败要弹提示');
-  assert.match(upload, /finally \{\s*\n\s*setUploading\(false\);/, 'finally 仍在');
+  assert.match(upload, /finally \{\s*\n\s*(?:uploadBusyRef\.current = false;\s*\n\s*)?setUploading\(false\);/, 'finally 仍在');
 });
 
 // ================================================================ 10. 金额脱敏：打印与文字分享

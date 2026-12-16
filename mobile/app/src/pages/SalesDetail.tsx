@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, Loading, ErrorBox, KV, Amount, ConfirmSheet } from '../components/ui.tsx';
 import { DocumentActions } from '../components/DocumentActions.tsx';
@@ -20,6 +20,9 @@ export function SalesDetailPage() {
   const [confirmVoid, setConfirmVoid] = useState(false);
   // v2.1.91：开票标记/作废防重锁——连点或关掉确认框重开都不能重复提交
   const [actionLoading, setActionLoading] = useState(false);
+  // v2.1.97：`actionLoading` 是 state，同一 tick 内的连点在 setState 生效前会同时进入两个分支
+  // （开票标记发两次 PATCH，或确认作废与开票交叉发出）；开票与作废共用同一个同步闩。
+  const actionBusyRef = useRef(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -33,7 +36,9 @@ export function SalesDetailPage() {
   useEffect(() => { void load(); }, [load]);
 
   async function toggleInvoice() {
-    if (!order || actionLoading) return;
+    if (!order) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setActionLoading(true);
     try {
       const next = order.invoiceStatus === 'INVOICED' ? 'UNINVOICED' : 'INVOICED';
@@ -43,12 +48,15 @@ export function SalesDetailPage() {
     } catch (err) {
       toast(describeError(err));
     } finally {
+      actionBusyRef.current = false;
       setActionLoading(false);
     }
   }
 
   async function voidOrder() {
-    if (!order || actionLoading) return;
+    if (!order) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setActionLoading(true);
     try {
       await api.patch(`/api/sales/${order.id}`, { action: 'void' });
@@ -58,6 +66,7 @@ export function SalesDetailPage() {
     } catch (err) {
       toast(describeError(err, '作废失败'));
     } finally {
+      actionBusyRef.current = false;
       setActionLoading(false);
     }
   }

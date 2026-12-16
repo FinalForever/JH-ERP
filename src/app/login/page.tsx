@@ -66,6 +66,11 @@ export default function LoginPage() {
   const [recoveryError, setRecoveryError] = useState('');
   const [recoveryMessage, setRecoveryMessage] = useState('');
   const secretTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+  /** v2.1.97：登录 / 注册 / 超管初始化的提交与设备恢复按钮的同步闩。`loading` / `recoveryActionId` 是异步 state，
+   *  同一 tick 内回车连发、双击「登录」都能进两次：密码错时白试两次（直接推高登录失败计数，五连错就锁号）、
+   *  正确时并发建两个会话（占两个设备名额）；注册连发会在邀请码校验与账套名唯一性上互相踩，多建一套库。 */
+  const submitBusyRef = useRef(false);
+  const recoveryBusyRef = useRef(false);
 
   function handleSecretTap() {
     const now = Date.now();
@@ -153,6 +158,8 @@ export default function LoginPage() {
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     if (deviceRecovery) return;
+    if (submitBusyRef.current) return;
+    submitBusyRef.current = true;
     setError('');
     setSuccessMsg('');
     setRecoveryMessage('');
@@ -210,15 +217,21 @@ export default function LoginPage() {
     } catch {
       setError('网络连接异常，请检查服务器状态');
     } finally {
+      submitBusyRef.current = false;
       setLoading(false);
     }
   }
 
   async function handleDeviceRecovery(sessionId: string) {
     if (!deviceRecovery || recoveryActionId) return;
+    // v2.1.97：`recoveryActionId` 是 state，双击同一台设备会在同一 tick 内发两次撤销请求
+    if (recoveryBusyRef.current) return;
+    recoveryBusyRef.current = true;
     const selected = recoverySessions.find((session) => session.id === sessionId);
-    if (!selected) return;
-
+    if (!selected) {
+      recoveryBusyRef.current = false;
+      return;
+    }
     setRecoveryActionId(sessionId);
     setRecoveryConfirmId('');
     setRecoveryError('');
@@ -249,15 +262,19 @@ export default function LoginPage() {
     } catch (err) {
       setRecoveryError(err instanceof Error ? err.message : '撤销设备会话失败');
     } finally {
+      recoveryBusyRef.current = false;
       setRecoveryActionId('');
     }
   }
 
   async function handleSuperAdminSetup(e: React.FormEvent) {
     e.preventDefault();
+    if (submitBusyRef.current) return;
+    submitBusyRef.current = true;
     setError('');
     setSuccessMsg('');
     if (saSetupForm.password !== saSetupForm.confirmPassword) {
+      submitBusyRef.current = false;
       setError('两次输入的密码不一致');
       return;
     }
@@ -284,12 +301,15 @@ export default function LoginPage() {
     } catch {
       setError('网络连接异常，请检查服务器状态');
     } finally {
+      submitBusyRef.current = false;
       setLoading(false);
     }
   }
 
   async function handleSuperAdminLogin(e: React.FormEvent) {
     e.preventDefault();
+    if (submitBusyRef.current) return;
+    submitBusyRef.current = true;
     setError('');
     setSuccessMsg('');
     setLoading(true);
@@ -318,12 +338,15 @@ export default function LoginPage() {
     } catch {
       setError('网络连接异常，请检查服务器状态');
     } finally {
+      submitBusyRef.current = false;
       setLoading(false);
     }
   }
 
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
+    if (submitBusyRef.current) return;
+    submitBusyRef.current = true;
     setError('');
     setSuccessMsg('');
     setLoading(true);
@@ -354,6 +377,7 @@ export default function LoginPage() {
     } catch {
       setError('网络连接异常，请稍后重试');
     } finally {
+      submitBusyRef.current = false;
       setLoading(false);
     }
   }

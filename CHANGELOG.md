@@ -3,6 +3,41 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.1.97（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.1.97`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **19 项**全仓审查清单（高危 0 + 中危 8 + 低危 11）。19 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.97-backend-web-locks.test.ts` 16 项、`mobile/tests/v2.1.97-mobile-native-locks.test.mjs` 5 项），并做了反向破坏验证（改回旧写法后对应用例逐一转红、恢复即全绿）。
+
+### 一、中危（8 项）
+
+1. **设备会话会被账套备份复活**（`src/lib/tenant-backup.ts`）：`device_sessions` 加入 `TENANT_BACKUP_EXCLUDED_TABLES`，恢复步骤 4 改为「把目标账套里所有未撤销的会话置为撤销」——用未过滤的 `allTables` 判断该表是否存在（它本身就在排除名单里，只看过滤后的 `current` 永远拿不到），并先查列名。旧代码把这个表当普通表处理：备份时把当时的设备会话写进 `.jhbak`，恢复时整表清空再写回，等于用旧备份把已经撤销/已过期、甚至已踢下线的手机与电脑会话重新放回登录状态——绑在会话 id 上的设备令牌又继续有效。与步骤 4 既有的 `session_version + 1` 同口径：恢复后所有端必须重新登录。
+2. **销售开单的「商品已停用」提示会漏出密文**（`src/app/api/sales/route.ts`）：持锁查询走 `$queryRaw`，绕过 Prisma 扩展的字段解密，拿回来的 `products.name` 是 `enc:v1:…`。旧代码把它直接拼进错误提示，前端弹窗就显示密文。改为先 `decryptResultDeep(lockedProds)[0]`，停用判断与后续库存读取都改用解密后的对象（与同文件 `lockedCustomers`、`inventory/route.ts`、`purchases/route.ts` 的写法一致）。
+3. **Excel 商品导入只拦正向溢出，库存调整流水不拦差值**（`src/app/api/products/import/route.ts`）：`num()` 的上限判定改为 `exceedsDecimalLimit(n, max)`（绝对值），并说明上限按绝对值算；`min = -Infinity` 的库存列原来能接受 `-1e20`；单规格覆盖更新与多规格覆盖更新的库存调整差值在写 `InventoryLog.changeQty` 之前各拦一道，超限直接 400 并指出商品与规格。旧代码差值到 `createMany` 才由 PostgreSQL 抛 `22003`，整份导入 500 且不说是哪一行。
+4. **进货开单/查看/改单的详情请求互相覆盖**（`src/components/modules/PurchasesView.tsx`）：三者共用 `orderDetailSeq` + `orderDetailAbortRef`，入口递增序号并中止上一次请求，每次 `await` 之后比对序号；查看与改单的 `fetch` 带上 `signal`。旧代码裸 `fetch`：快速连点「查看 A → 查看 B」时 A 的慢响应会把 B 的单据盖掉（标题是 B、明细是 A，改完保存就写到 A 上），点完开单再点查看也会被开单的基础数据加载改回「开单」模式。
+5. **客户收款弹窗的待核销单与账户列表会串位**（`src/components/modules/CustomersView.tsx`）：`openCollect` 新增 `collectSeq` + `collectAbortRef`，两个请求都带 `signal`，写回前比对序号；新增 `closeCollect()` 在作废在途请求后再关弹窗，取消、右上角 ×、核销成功三处都改走它，卸载时也作废。旧代码点 A 客户收款还没回来就关掉去点 B，A 的慢响应会把 B 的待核销单与账户列表写成 A 的——「按单核销」就可能把 B 的收款核销到 A 的单据上。
+6. **收付款单的附件上传与详情备注补同步闩**（`src/components/modules/FinanceOrderManager.tsx`）：新增 `uploadBusyRef` 与 `detailRemarkBusyRef`，入口同步判锁、`finally` 复位，额度不足的早退也把锁放回。旧代码只判 `uploading` / `savingDetailRemark` state：拖两批文件或拖拽与粘贴同时触发会并行上传，各自的 PATCH 又都用自己那份旧 `attachments`，后写的那次把先写的文件丢掉；备注则回车连发会白写一次。
+7. **IP 归属地库的删除/下载/上传补同步闩**（`src/components/modules/IpDatabaseManager.tsx`）：新增 `busyRef`，`call()` 增加 `alreadyLocked` 参数，删除按钮在 `appConfirm` **之前**拿锁并在 `finally` 释放，`upload()` 入口同样同步拿锁。旧代码只判 `busy` state：双击删除会在确认框里连弹两个框、两个都确认就是两次 DELETE（后一次拿到 404 并覆盖成功提示）；删除与上传并行时后到的响应又把列表改回去。
+8. **账号与安全的 5 处写操作补同步闩**（`src/components/modules/SettingsView.tsx`）：`handleReauthSubmit`、`handleSystemInitReauthSubmit`、`handleToggle2fa`、`handlePasswordChange`、`downloadSystemBackup` 各加一个 `useRef(false)` 锁并在 `finally` 复位（改密码的「两次不一致」分支同样释放）。旧代码只判 `reauthSubmitting` / `totpSaving` / `passwordSaving` / `backupWorking` 这些异步 state：回车连发会重复提交二次验证、让双重验证开关发两遍（开/关来回跳）、改密码发两遍（第一遍就已把全部设备登出），全量备份则并发打包两份整库文件。
+
+### 二、低危（11 项）
+
+9. **商品档案多规格分支写流水前不拦差值上限**（`src/app/api/products/[id]/route.ts`）：参照同文件单规格分支，多规格改库存的 `InventoryLog.changeQty` 与新建规格的期初库存都先按 `Decimal(12,2)` 拦上限（新建规格的判定放在 `productVariant.create` 之前）。
+10. **盘点写入前不拦盘盈亏与父库存汇总**（`src/app/api/inventory/route.ts`）：`diffQty`、`actualQty` 与多规格父档案的 `parentStockQty` 三处补上限校验。单个规格合规、合计仍可能溢出；旧代码到 `product.update` / `inventoryLog.create` 才 22003，整张盘点单回滚、接口 500。
+11. **销售导入的行级成本/毛利与出入库数量不拦上限**（`src/app/api/sales/import/route.ts`）：复用 `@/lib/order-amount-limits`——行级 `costAmount` / `grossProfit`、单据级 `totalCost` / `grossProfit`（`assertDocumentAmountWithinLimit`）、`changeQty` 与多规格 `parentQty` 都在落库前拦；本地常量 `SALES_IMPORT_MAX_DECIMAL` 改为复用 `MAX_DECIMAL_12_2`。
+12. **取整后的应收金额没有二次校验**（`src/app/api/sales/route.ts`、`src/app/api/sales/[id]/route.ts`）：`applyRoundingRule(...)` 之后对 `receivableAmount` 再 `assertDocumentAmountWithinLimit` 一次。取整规则会把应收再挪一次（进位可超过原值），只拦原值仍可能溢出 `Decimal(12,2)`。
+13. **iOS 打印大 PDF 卡住主线程**（`mobile/ios/App/App/JHNativePlugin.swift`）：`printPdfInternal` 把 base64 解码（上限 64MB，解码后还要再拷一份）与 `UIPrintInteractionController.canPrint` 派发到 `DispatchQueue.global(qos: .userInitiated)`，解码通过后才切回主线程调起打印面板；新增不回调的 `decodeFileDataOffMain(_:) -> Result<Data, String>`，`decodeFile` 委派给它并保留原来的失败 `resolve` 语义（其他调用方行为不变）。
+14. **登录页的提交与设备恢复补同步闩**（`src/app/login/page.tsx`）：`submitBusyRef` 覆盖登录、超管初始化、超管登录、注册四个入口，`recoveryBusyRef` 覆盖设备恢复按钮，均 `finally` 复位。旧代码只判 `loading` / `recoveryActionId` state：密码错时白试两次（直接推高失败计数，五连错锁号）、正确时并发建两个会话（占两个设备名额），注册连发会在邀请码校验与账套名唯一性上互相踩。
+15. **超管控制台的平台开关与账套备注补同步闩**（`src/components/SuperAdminWorkspace.tsx`）：`savePlatformSwitch` 与 `editTenantRemark` 复用 `superAdminBusyRef`，备注的锁在 `appPrompt` **之前**拿。旧代码连点两个开关会发两遍 PATCH（后一次以旧值为准，界面与库不一致），备注则会弹出第二个 prompt、两次写入互相覆盖。
+16. **通知中心 / 平台设置 / 商品字段配置的保存补同步锁**：`NotificationCenterPanel` 的 `save()` 与 `test()` 分别用 `saveBusyRef` / `testBusyRef`，`PlatformBackupSettings.save()` 用 `savingBusyRef`，`ProductEditor.saveFieldConfig()` 用 `savingCfgRef`。旧代码只判 state：两次 PATCH 各自提交自己那份旧值，后写的把前一次刚改的字段静默覆盖回去（刚填的密钥可能被抹掉），测试则向同一渠道发两条消息。
+17. **移动端图片上传的额度没算在途张数**（`mobile/app/src/components/ImageUploader.tsx`）：新增 `uploadingRef` 同步累加/递减在途文件数，剩余额度改为 `max - urlsRef.current.length - uploadingRef.current`，计数改成 `count + files.length` 增量更新。旧代码同一批还没传完再选图，额度只扣了已有张数、两批加起来会超出 `max`；`setUploading(files.length)` 又直接赋值，第二批写上去会把第一批的计数冲掉（「上传中…」占位与额度一起算错）。
+18. **移动端店铺信息保存补同步闩**（`mobile/app/src/pages/ShopEdit.tsx`）：`save()` 改用 `savingRef`，校验早退（未填名称 / 无改动）放在上锁之前，`finally` 复位。旧代码只判 `saving` state，双击「保存」会在同一 tick 内进两次。
+19. **移动端单据详情的开票与作废补同步闩**（`mobile/app/src/pages/SalesDetail.tsx`）：新增 `actionBusyRef` 由 `toggleInvoice()` 与 `voidOrder()` 共用。旧代码只判 `actionLoading` state，连点会在 setState 生效前同时进入两个分支（开票标记发两次 PATCH，或确认作废与开票交叉发出）。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**226 个 TS 测试文件逐个单进程跑通，累计 1292 项用例通过、0 失败**（`scripts-local/run-ts-tests.sh`；单进程批量跑完时本机 `RLIMIT_DATA` 2GB 会让内核杀掉 esbuild 服务造成假失败，所以按文件隔离跑）；Node `.mjs` 单测 179 项 = 178 通过 + 1 跳过、0 失败；mobile 单测 190 项全通过；mobile `apps/tsconfig` 的 `tsc` 0 错误。
+- 同时更新了 5 个既有用例里与旧写法绑定的断言（`tests/v2.1.96-backend-web-locks.test.ts`、`tests/v2.1.95-web-locks-race.test.ts`、`tests/product-import-update-preserve.test.ts`、`tests/v2.1.91-print-debt-batch-accounts-views.test.ts`、`tests/v2.1.93-high-risk-desktop-orders-masking.test.ts`、`mobile/tests/v2.1.96-mobile-native-locks.test.mjs`），只改被修复行为替换掉的那几行匹配，不放宽其它约束。
+- 取舍：iOS 的改动只做了源码级与 `swift` 语法审查（本机没有 Xcode，未编译、未上真机）；移动端的其余三项要等下一次打 App 包才生效。真库集成（`TEST_DATABASE_URL` 未设置时自动跳过）、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。
+
 ## v2.1.96（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.96`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **21 项**全仓审查清单（高危 1 + 中危 14 + 低危 6）。21 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.1.96-backend-web-locks.test.ts` 21 项、`mobile/tests/v2.1.96-mobile-native-locks.test.mjs` 11 项），并做了 9 处反向破坏验证（改回旧写法后对应用例逐一转红、恢复即全绿）。

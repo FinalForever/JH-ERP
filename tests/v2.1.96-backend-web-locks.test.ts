@@ -79,8 +79,8 @@ test('v2.1.96 #2 销售开单持锁后复查商品 is_active 与规格 is_disabl
   // 锁定行查询要把 is_active 一起读回来
   assert.match(code, /SELECT id, name, stock_qty::float8 AS stock_qty, has_multi_spec, is_active FROM products WHERE id = \$\{pid\}/, '锁定查询缺 is_active');
   assert.match(code, /has_multi_spec: boolean; is_active: boolean \}>/, '结果类型缺 is_active');
-  // 非退货单：持锁后商品已停用要拒绝
-  const prodCheck = code.indexOf('lockedProds[0].is_active !== true');
+  // 非退货单：持锁后商品已停用要拒绝（v2.1.97 起用解密后的 lockedProd，判定字段不变）
+  const prodCheck = code.indexOf('lockedProd.is_active !== true');
   assert.ok(prodCheck > 0, '缺持锁后的商品停用复查');
   assert.match(code.slice(prodCheck - 200, prodCheck + 40), /orderType !== 'RETURN'/, '退货单不该被停用拦截');
   // 规格同样复查
@@ -113,7 +113,8 @@ test('v2.1.96 #4 导入的 num() 带列上限、parseRate() 限 Decimal(12,4)', 
   assert.match(code, /import \{[^}]*MAX_DECIMAL_12_2[^}]*\} from '@\/lib\/order-amount-limits';/);
   const num = sliceBetween(code, 'const num = (row: ExcelJS.Row', 'const parseRate = (raw: string)');
   assert.match(num, /max = MAX_DECIMAL_12_2/, 'num() 缺 max 参数');
-  assert.match(num, /if \(n > max\) \{ rowErrors\.push\(/, '超限必须记进 rowErrors');
+  assert.match(num, /if \(exceedsDecimalLimit\(n, max\)\) \{ rowErrors\.push\(/, '超限必须记进 rowErrors');
+  assert.match(num, /绝对值上限/, '提示要说明按绝对值判定（v2.1.97 起同时拦负向溢出）');
   const rate = sliceBetween(code, 'const parseRate = (raw: string)', 'function parseUnitInfo(');
   assert.match(rate, /if \(exceedsDecimalLimit\(n, MAX_DECIMAL_12_4\)\) return -1;/, '换算率未限 Decimal(12,4)');
   // 换算率提示要把上限讲出来

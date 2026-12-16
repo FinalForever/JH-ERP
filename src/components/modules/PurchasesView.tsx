@@ -308,6 +308,11 @@ export function PurchasesView({
   const supplierListSeq = useRef(0);
   const supplierListAbortRef = useRef<AbortController | null>(null);
   const editorSupplierSeq = useRef(0);
+  // v2.1.97：开单/查看/改单三共用同一组「单据详情序号 + 中止句柄」。三者都会先把表单清空（`setRows(makeDefaultRows())`
+  // 或新明细）再去拉基础数据与单据详情；旧代码没有序号，快速连点「查看 A → 查看 B」时 A 的慢响应会把 B 的
+  // 表单/单据盖掉（标题是 B、明细是 A，改完保存就写到 A 上）；开单后马上点查看也一样。
+  const orderDetailSeq = useRef(0);
+  const orderDetailAbortRef = useRef<AbortController | null>(null);
   // v2.1.96：供应商建档/修改/删除共用的同步闩（见 handleSaveSupplier / handleDeleteSupplier）
   const supplierBusyRef = useRef(false);
   const [savingSupplier, setSavingSupplier] = useState(false);
@@ -619,6 +624,11 @@ export function PurchasesView({
   }
 
   async function openCreateOrder() {
+    // v2.1.97：开单入口也拿序号——点完开单立刻去查看另一张单时，开单的基础数据加载晚回来不能把查看页改回「开单」模式
+    const seq = ++orderDetailSeq.current;
+    orderDetailAbortRef.current?.abort();
+    const controller = new AbortController();
+    orderDetailAbortRef.current = controller;
     setToast(null);
     setFocusedRowKey(null);
     setMobileBlankRows(1);
@@ -636,13 +646,20 @@ export function PurchasesView({
     initialCreateSupplierId.current = '';
     setOrderDate(today);
     await loadEditorBaseData();
+    if (seq !== orderDetailSeq.current) return;
     setMode('create');
   }
 
   async function openViewOrder(order: PurchaseRow) {
+    // v2.1.97：查看与改单同样只让最新一次请求写回
+    const seq = ++orderDetailSeq.current;
+    orderDetailAbortRef.current?.abort();
+    const controller = new AbortController();
+    orderDetailAbortRef.current = controller;
     try {
-      const res = await fetch(`/api/purchases/${order.id}`);
+      const res = await fetch(`/api/purchases/${order.id}`, { signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (seq !== orderDetailSeq.current) return;
       if (!res.ok || !d.order) {
         appAlert(d.error || '加载进货单详情失败，请重试');
         return;
@@ -650,6 +667,7 @@ export function PurchasesView({
       setViewingOrder(d.order);
       setMode('view');
     } catch {
+      if (seq !== orderDetailSeq.current) return;
       appAlert('加载进货单详情失败，请检查服务器连接');
     }
   }
@@ -660,6 +678,11 @@ export function PurchasesView({
       appAlert('没有「查看进货价」权限，不能修改进货单；请联系管理员授予权限');
       return;
     }
+    // v2.1.97：改单是把详情写进表单的写操作入口，同样只让最新一次拼接结果生效
+    const seq = ++orderDetailSeq.current;
+    orderDetailAbortRef.current?.abort();
+    const controller = new AbortController();
+    orderDetailAbortRef.current = controller;
     setToast(null);
     setFocusedRowKey(null);
     setMobileBlankRows(1);
@@ -669,14 +692,16 @@ export function PurchasesView({
     setActiveSuggestionIdx(-1);
     let target: PurchaseRow;
     try {
-      const res = await fetch(`/api/purchases/${order.id}`);
+      const res = await fetch(`/api/purchases/${order.id}`, { signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (seq !== orderDetailSeq.current) return;
       if (!res.ok || !d.order) {
         appAlert(d.error || '加载进货单详情失败，请重试');
         return;
       }
       target = d.order;
     } catch {
+      if (seq !== orderDetailSeq.current) return;
       appAlert('加载进货单详情失败，请检查服务器连接');
       return;
     }
@@ -723,6 +748,7 @@ export function PurchasesView({
     }));
     setRows(ensureAtLeastSixRows(loadedRows));
     await loadEditorBaseData(target.supplierId, target.accountId);
+    if (seq !== orderDetailSeq.current) return;
     setMode('edit');
   }
 

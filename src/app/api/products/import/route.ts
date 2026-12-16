@@ -388,7 +388,9 @@ export async function POST(req: NextRequest) {
       const n = Number(text);
       if (!Number.isFinite(n)) { rowErrors.push(`第 ${r} 行「${label}」不是数字：${raw}`); return 0; }
       if (n < min) { rowErrors.push(`第 ${r} 行「${label}」不能小于 ${min}：${raw}`); return 0; }
-      if (n > max) { rowErrors.push(`第 ${r} 行「${label}」超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）：${raw}`); return 0; }
+      // v2.1.97：改成绝对值判定。旧写法 `n > max` 只拦正向溢出，而 `min = Number.NEGATIVE_INFINITY` 的列
+      // （库存）能接受 -1e20 这种负向溢出，照样带到 Decimal(12,2) 列上变成 22003 → 整份导入 500。
+      if (exceedsDecimalLimit(n, max)) { rowErrors.push(`第 ${r} 行「${label}」超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}）：${raw}`); return 0; }
       return Math.round(n * 100) / 100;
     };
     // v2.1.96：换算率是 Decimal(12,4) 列（上限 99,999,999.9999）。旧写法只判 `n > 0`，
@@ -848,7 +850,13 @@ export async function POST(req: NextRequest) {
         const beforeQty = Number(before.stockQty);
         const afterQty = Number(after.stockQty);
         if (Math.abs(afterQty - beforeQty) > 0.0001) {
-          stockLogs.push({ productId: item.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(before.costPrice || before.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: 'Excel 商品导入库存调整' });
+          const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;
+          // v2.1.97：差值写进 `InventoryLog.changeQty`（Decimal(12,2)）。前后库存各自在列上限内，
+          // 差值仍可能溢出（+9.9e9 调到 -9.9e9 就是 1.98e10），到 createMany 才 22003 → 整份导入 500。
+          if (exceedsDecimalLimit(diffQty, MAX_DECIMAL_12_2)) {
+            throw new Error(`商品「${before.name}」本次导入的库存调整量（${diffQty}）超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请分次调整`);
+          }
+          stockLogs.push({ productId: item.id, changeQty: diffQty, beforeQty, afterQty, unitCost: Number(before.costPrice || before.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: 'Excel 商品导入库存调整' });
         }
       }
       if (stockLogs.length) await tx.inventoryLog.createMany({ data: stockLogs });
@@ -968,7 +976,12 @@ export async function POST(req: NextRequest) {
                 const beforeQty = Number(old.stockQty);
                 const afterQty = Number(savedVariant.stockQty);
                 if (hasValue(ws.getRow(row.rowNo), 'stockQty') && Math.abs(afterQty - beforeQty) > 0.0001) {
-                  multiStockLogs.push({ productId: existingProdId, variantId: old.id, changeQty: Math.round((afterQty - beforeQty) * 100) / 100, beforeQty, afterQty, unitCost: Number(old.initialCost || old.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 多规格导入库存调整：${v.specName}` });
+                  const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;
+                  // v2.1.97：同上——多规格改库的流水差值也可能是溢出值（前后各自合规、差值超限）。
+                  if (exceedsDecimalLimit(diffQty, MAX_DECIMAL_12_2)) {
+                    throw new Error(`商品「${prodName}」规格「${v.specName}」本次导入的库存调整量（${diffQty}）超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请分次调整`);
+                  }
+                  multiStockLogs.push({ productId: existingProdId, variantId: old.id, changeQty: diffQty, beforeQty, afterQty, unitCost: Number(old.initialCost || old.purchasePrice || 0), bizType: InventoryBizType.STOCKTAKE, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 多规格导入库存调整：${v.specName}` });
                 }
               } else {
                 const row = rows.find((candidate) => candidate.specName === v.specName && candidate.skuCode === v.skuCode) || first;
