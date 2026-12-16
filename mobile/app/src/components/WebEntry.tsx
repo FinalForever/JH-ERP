@@ -187,6 +187,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     // 旧写法候选要等回调才换，这期间按回车会直接选中上一个关键词留下的 suggestions[0]，
     // 把 A 商品当 B 商品落进明细行（单价、库存、条码全对不上）。
     setSuggestions([]);
+    setSuggestError(null);
     setSearching(true);
     pendingPick.current = null;
     timer.current = window.setTimeout(() => { void runSearch(key, text, id); }, text ? 220 : 0);
