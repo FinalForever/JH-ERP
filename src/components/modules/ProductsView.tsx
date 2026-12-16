@@ -130,6 +130,13 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   /** v2.1.95：商品列表的请求序号 + AbortController（只让最新一次请求写回列表与加载态） */
   const productListSeq = useRef(0);
   const productListAbortRef = useRef<AbortController | null>(null);
+  /** v2.2.01：商品列表的在途请求补卸载 cleanup（之前一个 cleanup 都没有）。
+   *  切模块/登出后迟到的响应还会写回已卸载组件的 items/total/loading；先递增序号再 abort 并置空句柄。 */
+  useEffect(() => () => {
+    productListSeq.current += 1;
+    productListAbortRef.current?.abort();
+    productListAbortRef.current = null;
+  }, []);
   const [importResult, setImportResult] = useState<{ created: number; createdMultiProducts?: number; createdVariants?: number; updated: number; skipped: number; warnings: string[] } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 

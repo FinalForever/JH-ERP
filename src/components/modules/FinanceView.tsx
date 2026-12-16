@@ -122,9 +122,18 @@ export function FinanceView({
   // 全局账户列表
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [totalBalance, setTotalBalance] = useState<number | undefined>(undefined);
+  /** v2.2.01：三路财务查询（账户 / 转账 / 流水）各自的请求序号 + 中止句柄，切栏与卸载时统一作废 */
+  const accountSeq = useRef(0);
+  const accountAbortRef = useRef<AbortController | null>(null);
 
   const loadAccounts = useCallback(async () => {
-    const res = await fetchJson<{ items?: AccountItem[]; totalBalance?: number }>('/api/finance/accounts', undefined, '加载资金账户失败');
+    // v2.2.01：账户列表补请求序号 + AbortController（旧代码两者都没有：切栏/刷新重入时旧响应会盖新结果）
+    const seq = ++accountSeq.current;
+    accountAbortRef.current?.abort();
+    const controller = new AbortController();
+    accountAbortRef.current = controller;
+    const res = await fetchJson<{ items?: AccountItem[]; totalBalance?: number }>('/api/finance/accounts', { signal: controller.signal }, '加载资金账户失败');
+    if (controller.signal.aborted || seq !== accountSeq.current) return;
     if (!res.ok) {
       appAlert(res.error);
       return;
@@ -220,12 +229,18 @@ export function FinanceView({
   const createTransferBusyRef = useRef(false);
   /** v2.1.95：转账列表的请求序号（丢过期响应） */
   const transferSeq = useRef(0);
+  /** v2.2.01：转账列表的中止句柄 */
+  const transferAbortRef = useRef<AbortController | null>(null);
 
   const loadTransfers = useCallback(async () => {
     const seq = ++transferSeq.current;
-    const res = await fetchJson<{ items?: TransferItem[]; total?: number; totalPages?: number }>(`/api/finance/transfers?page=${transferPage}&pageSize=20`, undefined, '加载转账记录失败');
+    transferAbortRef.current?.abort();
+    const controller = new AbortController();
+    transferAbortRef.current = controller;
+    const res = await fetchJson<{ items?: TransferItem[]; total?: number; totalPages?: number }>(`/api/finance/transfers?page=${transferPage}&pageSize=20`, { signal: controller.signal }, '加载转账记录失败');
     // v2.1.95：切页时先发的慢响应后回来会把新页的记录与合计盖成旧页
-    if (seq !== transferSeq.current) return;
+    // v2.2.01：主动 abort（切栏/卸载）的那次不算失败，也不提示错误
+    if (controller.signal.aborted || seq !== transferSeq.current) return;
     if (!res.ok) {
       appAlert(res.error);
       return;
@@ -280,6 +295,8 @@ export function FinanceView({
   const [flowPage, setFlowPage] = useState(1);
   /** v2.1.94：资金流水的请求序号，只有最新一次请求能写列表与合计（丢过期响应） */
   const flowSeq = useRef(0);
+  /** v2.2.01：资金流水的中止句柄 */
+  const flowAbortRef = useRef<AbortController | null>(null);
   const [flowPageSize, setFlowPageSize] = useState(20);
   const [flowTotalPages, setFlowTotalPages] = useState(1);
   const [flowSummary, setFlowSummary] = useState({ totalIn: 0, totalOut: 0, netAmount: 0 });
@@ -328,6 +345,9 @@ export function FinanceView({
   const loadFlows = useCallback(async () => {
     // v2.1.94：切页/改筛选时旧慢响应可能后回来，把新页的流水与合计覆盖成旧页。序号比对丢过期响应。
     const id = ++flowSeq.current;
+    flowAbortRef.current?.abort();
+    const controller = new AbortController();
+    flowAbortRef.current = controller;
     const sp = new URLSearchParams({
       page: String(flowPage),
       pageSize: String(flowPageSize),
@@ -340,8 +360,8 @@ export function FinanceView({
     if (submittedFlowFilters.dateTo) sp.set('dateTo', submittedFlowFilters.dateTo);
     if (submittedFlowFilters.q.trim()) sp.set('q', submittedFlowFilters.q.trim());
 
-    const res = await fetchJson<{ items?: FlowItem[]; total?: number; totalPages?: number; summary?: { totalIn: number; totalOut: number; netAmount: number } }>(`/api/finance?${sp}`, undefined, '加载资金流水失败');
-    if (id !== flowSeq.current) return;
+    const res = await fetchJson<{ items?: FlowItem[]; total?: number; totalPages?: number; summary?: { totalIn: number; totalOut: number; netAmount: number } }>(`/api/finance?${sp}`, { signal: controller.signal }, '加载资金流水失败');
+    if (controller.signal.aborted || id !== flowSeq.current) return;
     if (!res.ok) {
       appAlert(res.error);
       return;
@@ -358,6 +378,39 @@ export function FinanceView({
       loadFlows();
     }
   }, [section, loadFlows]);
+
+  /**
+   * v2.2.01：卸载时作废三路在途查询（账户 / 转账 / 流水）。旧代码三路都只有序号没有 abort，
+   * 卸载后迟到的响应与错误提示还会写回已卸载的组件。先递增序号再 abort 并置空句柄。
+   */
+  const invalidateLoads = useCallback(() => {
+    accountSeq.current += 1;
+    accountAbortRef.current?.abort();
+    accountAbortRef.current = null;
+    transferSeq.current += 1;
+    transferAbortRef.current?.abort();
+    transferAbortRef.current = null;
+    flowSeq.current += 1;
+    flowAbortRef.current?.abort();
+    flowAbortRef.current = null;
+  }, []);
+  /**
+   * v2.2.01：切栏时作废转账/流水两路在途查询（旧代码切到别的栏后上一栏的请求还会跑完，流水大区间最明显）。
+   * 账户列表故意不在此列：它是全局数据、切栏后仍然有效，而它只在挂载时加载一次——若切栏时正巧在途而被 abort，
+   * 结果被序号丢掉后不会再重拉，新增收款/付款的账户下拉框会永久空着。所以账户只在卸载时作废。
+   */
+  const invalidateSectionLoads = useCallback(() => {
+    transferSeq.current += 1;
+    transferAbortRef.current?.abort();
+    transferAbortRef.current = null;
+    flowSeq.current += 1;
+    flowAbortRef.current?.abort();
+    flowAbortRef.current = null;
+  }, []);
+  // 卸载：三路全作废。切栏：只作废两路列表（section 变化时 React 先跑所有 cleanup 再跑新 setup，
+  // 新一栏的查询不会被这次作废误伤）。
+  useEffect(() => () => { invalidateLoads(); }, [invalidateLoads]);
+  useEffect(() => () => { invalidateSectionLoads(); }, [invalidateSectionLoads, section]);
 
   async function handleCreateOtherFlow(e: React.FormEvent) {
     e.preventDefault();

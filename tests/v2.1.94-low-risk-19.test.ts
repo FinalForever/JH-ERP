@@ -180,13 +180,14 @@ test('v2.1.94-低危 #29 AnalyticsView / FinanceView 用请求序号丢过期响
   const analytics = codeOnly(read('src/components/modules/AnalyticsView.tsx'));
   assert.match(analytics, /const loadSeq = useRef\(0\);/);
   assert.match(analytics, /const id = \+\+loadSeq\.current;/);
-  assert.match(analytics, /if \(id !== loadSeq\.current\) return;/, '过期响应直接丢弃（含错误提示）');
+  // v2.2.01：再加上 AbortController，主动作废与过期响应一并丢弃
+  assert.match(analytics, /if \(controller\.signal\.aborted \|\| id !== loadSeq\.current\) return;/, '过期响应直接丢弃（含错误提示）');
   assert.doesNotMatch(analytics, /const res = await fetchJson<AnalyticsData>[\s\S]{0,200}setData\(res\.data\);\s*\n\s*\}, \[/, '旧的无序号写法已移除');
 
   const finance = codeOnly(read('src/components/modules/FinanceView.tsx'));
   assert.match(finance, /const flowSeq = useRef\(0\);/);
   assert.match(finance, /const loadFlows = useCallback\(async \(\) => \{[\s\S]{0,300}?const id = \+\+flowSeq\.current;/);
-  assert.match(finance, /await fetchJson<\{ items\?: FlowItem\[\][\s\S]{0,400}?if \(id !== flowSeq\.current\) return;/);
+  assert.match(finance, /await fetchJson<\{ items\?: FlowItem\[\][\s\S]{0,400}?if \(controller\.signal\.aborted \|\| id !== flowSeq\.current\) return;/);
 });
 
 // ================================================================ 30. 打印合计脱敏

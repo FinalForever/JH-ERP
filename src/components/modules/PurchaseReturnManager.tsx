@@ -43,7 +43,10 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  // v2.2.01：列表错误态与新建表单错误态拆开。旧代码共用 `error`：新建表单里加载来源数据失败后，
+  // 切回列表会看到一句与列表无关的错误；反过来列表的加载失败也会顶在新建表单顶部。
   const [error, setError] = useState('');
+  const [createError, setCreateError] = useState('');
   const [creating, setCreating] = useState(false);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierId, setSupplierId] = useState('');
@@ -65,7 +68,21 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   // 后到并把新一页的数据覆盖掉（页码显示第 2 页、表格却是第 1 页的内容）。
   const listRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
   const listSequenceRef = useRef(0);
-  useEffect(() => () => { listRequestRef.current?.controller.abort(); }, []);
+  // v2.2.01：新建表单的来源数据（供应商 + 可退采购单 + 账户）补 AbortController 与请求序号。
+  // 旧代码既没有信号也没有序号：连点「新增采购退货」，或加载途中直接「返回列表」再进来，
+  // 上一轮的慢响应仍会写回，把用户刚选好的供应商、刚填的退货数量覆盖掉。
+  const createRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
+  const createSeqRef = useRef(0);
+  // v2.2.01：卸载时先递增序号再 abort 并置空句柄（新建表单那一路一并作废）——
+  // 旧代码只 abort 不递增序号也不置空，abort 后迟到的 catch/finally 仍按「序号未变」写回已卸载的组件。
+  useEffect(() => () => {
+    listSequenceRef.current += 1;
+    createSeqRef.current += 1;
+    listRequestRef.current?.controller.abort();
+    listRequestRef.current = null;
+    createRequestRef.current?.controller.abort();
+    createRequestRef.current = null;
+  }, []);
   const loadList = useCallback(async () => {
     listRequestRef.current?.controller.abort();
     const controller = new AbortController();
@@ -87,20 +104,27 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   }, [page, pageSize]);
   useEffect(() => { void loadList(); }, [loadList]);
 
+  // v2.2.01：startCreate 复用上面同一声明区的 createRequestRef / createSeqRef
   async function startCreate() {
+    createRequestRef.current?.controller.abort();
+    const controller = new AbortController();
+    const sequence = ++createSeqRef.current;
+    createRequestRef.current = { controller, sequence };
     // v2.1.93：进入新建表单时把上一张单选的退款账户一并清空（旧代码漏了这一项），
     // 否则下一次退货会带着上一单的账户直接提交，退款记到一个用户根本没选的账户上。
-    setCreating(true); setSupplierId(''); setSourceId(''); setSources([]); setQuantities({}); setRemark(''); setError(''); setAccountId('');
+    setCreating(true); setSupplierId(''); setSourceId(''); setSources([]); setQuantities({}); setRemark(''); setCreateError(''); setAccountId('');
     try {
       const sourceUrl = canViewSuppliers ? '/api/purchases/returns?sourceOrders=1' : '/api/purchases/returns?sourceOrders=1&supplierOptions=1';
       const [supplierRes, sourceRes] = await Promise.all([
-        canViewSuppliers ? fetch('/api/suppliers?page=1&pageSize=100') : Promise.resolve(null),
-        fetch(sourceUrl),
+        canViewSuppliers ? fetch('/api/suppliers?page=1&pageSize=100', { signal: controller.signal }) : Promise.resolve(null),
+        fetch(sourceUrl, { signal: controller.signal }),
       ]);
       const sourceData = await sourceRes.json().catch(() => ({}));
+      if (sequence !== createSeqRef.current) return;
       if (!sourceRes.ok) throw new Error(sourceData.error || '来源采购单加载失败');
       if (supplierRes) {
         const supplierData = await supplierRes.json().catch(() => ({}));
+        if (sequence !== createSeqRef.current) return;
         if (!supplierRes.ok) throw new Error(supplierData.error || '供应商加载失败');
         setSuppliers(supplierData.items || []);
       } else {
@@ -108,13 +132,38 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
         setSuppliers(sourceData.supplierOptions || []);
       }
       setAccounts(sourceData.accounts || []);
-    } catch (e) { setError(e instanceof Error ? e.message : '来源数据加载失败'); }
+    } catch (e) {
+      // 主动作废（返回列表 / 卸载 / 再点一次新增）的那次静默退出，不写错误态
+      if (controller.signal.aborted || sequence !== createSeqRef.current) return;
+      setCreateError(e instanceof Error ? e.message : '来源数据加载失败');
+    }
   }
   // v2.1.93：快速换供应商时旧请求可能后到，把新供应商的可退单覆盖成上一家的；
   // 同时用 AbortController 取消在途请求，并用序号丢弃过期的响应。
   const supplierRequestRef = useRef<{ controller: AbortController; sequence: number } | null>(null);
   const supplierSequenceRef = useRef(0);
-  useEffect(() => () => { supplierRequestRef.current?.controller.abort(); }, []);
+  // v2.2.01：卸载时先递增序号再 abort 并置空句柄
+  useEffect(() => () => {
+    supplierSequenceRef.current += 1;
+    supplierRequestRef.current?.controller.abort();
+    supplierRequestRef.current = null;
+  }, []);
+  /**
+   * v2.2.01：「返回列表」统一走这里——先递增新建表单与供应商两路序号（让在途响应一律作废），
+   * 再 abort 并置空句柄，最后清掉新建表单错误态并退出表单。
+   * 旧代码点击返回只 `setCreating(false)`：加载来源数据的请求还在跑，回来后仍会写供应商/账户/错误态，
+   * 用户下次进来看到的是上一轮残留的错误提示与半份数据。
+   */
+  const closeCreate = useCallback(() => {
+    createSeqRef.current += 1;
+    createRequestRef.current?.controller.abort();
+    createRequestRef.current = null;
+    supplierSequenceRef.current += 1;
+    supplierRequestRef.current?.controller.abort();
+    supplierRequestRef.current = null;
+    setCreateError('');
+    setCreating(false);
+  }, []);
   async function chooseSupplier(id: string) {
     setSupplierId(id); setSourceId(''); setSources([]); setQuantities({});
     supplierRequestRef.current?.controller.abort();
@@ -128,10 +177,10 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
       if (sequence !== supplierSequenceRef.current) return;
       if (!res.ok) throw new Error(data.error || '可退采购单加载失败');
       setSources(data.sourceOrders || []); setAccounts(data.accounts || []);
-      setError('');
+      setCreateError('');
     } catch (e) {
       if (controller.signal.aborted || sequence !== supplierSequenceRef.current) return;
-      setError(e instanceof Error ? e.message : '可退采购单加载失败');
+      setCreateError(e instanceof Error ? e.message : '可退采购单加载失败');
     }
   }
   const source = sources.find((item) => item.id === sourceId);
@@ -168,7 +217,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
         const order = data.order;
         if (order) await appAlert(`退货单已创建：${order.returnNo || ''}，服务端确认金额 ¥${money(Number(order.returnAmount ?? order.totalAmount ?? 0))}，抵扣欠款 ¥${money(Number(order.debtOffsetAmount || 0))}，退款 ¥${money(Number(order.cashRefundAmount || 0))}`);
         idempotencyRef.current = null;
-        setCreating(false);
+        closeCreate();
         // v2.1.93：第 1 页直接重拉；不在第 1 页时只切页，由 effect 触发一次加载
         // （旧代码无条件 setPage(1) + loadList()，会并发发两次请求，且后到的那次可能覆盖到旧页码的数据）
         if (page === 1) await loadList();
@@ -194,8 +243,8 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   const inputClass = 'h-9 rounded-sm border border-slate-300 bg-white px-2.5 text-sm focus:border-brand-500 focus:outline-hidden';
 
   if (creating) return <section className="flex-1 min-h-0 overflow-auto p-3 sm:p-5 space-y-4 text-sm" aria-label="新增采购退货">
-    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold">新增采购退货</h2><button type="button" onClick={() => setCreating(false)} className="h-9 px-3 border rounded-sm">返回列表</button></div>
-    {error && <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-red-700">{error}</div>}
+    <div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold">新增采购退货</h2><button type="button" onClick={closeCreate} className="h-9 px-3 border rounded-sm">返回列表</button></div>
+    {createError && <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-red-700">{createError}</div>}
     <div className="grid gap-3 sm:grid-cols-2"><label className="grid gap-1">供应商<select className={inputClass} value={supplierId} onChange={(e) => void chooseSupplier(e.target.value)}><option value="">请选择供应商</option>{suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label><label className="grid gap-1">来源采购单<select className={inputClass} value={sourceId} onChange={(e) => { setSourceId(e.target.value); setQuantities({}); }} disabled={!supplierId}><option value="">请选择已完成采购单</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.orderNo} · {formatBusinessDate(s.orderDate)}</option>)}</select></label></div>
     {source && <><p className="text-slate-600">供应商当前应付余额：<strong>¥{maskedMoney(source.supplierPayableBalance)}</strong>　来源单：{source.orderNo}</p><div className="overflow-x-auto rounded border border-slate-200"><table className="w-full min-w-[760px] text-left"><thead className="bg-slate-50 text-slate-600"><tr>{['选择','商品','规格/单位','原价','来源数量','已退','剩余可退','退货数量','预估金额'].map((h) => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead><tbody>{source.items.map((item) => { const qty = Number(quantities[item.id] || 0); return <tr key={item.id} className="border-t"><td className="px-3 py-2"><input aria-label={`选择${item.productName}`} type="checkbox" checked={qty > 0} onChange={(e) => setQuantities((old) => ({ ...old, [item.id]: e.target.checked ? '1' : '' }))} /></td><td className="px-3 py-2 font-medium">{item.productName}</td><td className="px-3 py-2">{item.spec || '--'} / {item.unit}</td><td className="px-3 py-2">¥{maskedMoney(item.unitPrice)}</td><td className="px-3 py-2">{item.qty}</td><td className="px-3 py-2">{item.returnedQty}</td><td className="px-3 py-2">{item.remainingQty}</td><td className="px-3 py-2"><input className={`${inputClass} w-24`} type="number" min="0" max={item.remainingQty} step="any" aria-label={`${item.productName}退货数量`} value={quantities[item.id] || ''} onChange={(e) => setQuantities((old) => ({ ...old, [item.id]: e.target.value }))} /></td><td className="px-3 py-2">¥{maskedMoney(qty === 0 ? 0 : item.unitPrice === undefined || item.unitPrice === null ? undefined : qty * Number(item.unitPrice))}</td></tr>; })}</tbody></table></div>
       <div className="grid gap-3 rounded border bg-slate-50 p-3 sm:grid-cols-2"><div>预估退货金额：<strong>¥{maskedMoney(estimateUnknown ? undefined : estimate)}</strong><p className="mt-1 text-slate-600">预计抵扣供应商欠款：¥{maskedMoney(offsetUnknown ? undefined : debtOffset)}　需退款：¥{maskedMoney(offsetUnknown ? undefined : cashRefund)}</p><p className="mt-1 text-slate-500">抵扣将按供应商未付采购单 FIFO 顺序分摊；未关联采购单的期初欠款也计入供应商应付余额。</p></div>{(cashRefund > 0 || offsetUnknown) && <label className="grid gap-1">退款资金账户{offsetUnknown ? '（如有超额退款）' : ''}<select className={inputClass} value={accountId} onChange={(e) => setAccountId(e.target.value)}><option value="">请选择账户</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>}<label className="grid gap-1 sm:col-span-2">备注<textarea className="min-h-20 rounded-sm border border-slate-300 p-2" value={remark} onChange={(e) => setRemark(e.target.value)} /></label></div>

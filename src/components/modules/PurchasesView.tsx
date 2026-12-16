@@ -320,6 +320,24 @@ export function PurchasesView({
     orderDetailAbortRef.current = null;
   }, []);
   useEffect(() => () => { invalidateOrderDetail(); }, [invalidateOrderDetail]);
+  /**
+   * v2.2.01：切子标签时一并作废上一个子页的在途列表请求（进货单列表 / 供应商列表 / 单据详情）。
+   * 旧代码切走后请求仍会跑完：从供货商页返回进货单页时，上一页的慢响应会写回列表与汇总；
+   * 反过来在进货单页翻页途中切去供货商，迟到的汇总也会写到已经看不到的页上。
+   * 先递增序号再 abort——已发出的请求即使 abort 后仍进 catch，也不会被当成网络异常提示。
+   */
+  const switchSubTab = useCallback((next: 'orders' | 'suppliers' | 'returns') => {
+    // 点当前已选中的标签：state 不会变、列表 effect 也不会重跑，此时作废在途请求只会把这次加载白扔
+    if (next === subTab) return;
+    orderListSeq.current += 1;
+    orderListAbortRef.current?.abort();
+    orderListAbortRef.current = null;
+    supplierListSeq.current += 1;
+    supplierListAbortRef.current?.abort();
+    supplierListAbortRef.current = null;
+    invalidateOrderDetail();
+    setSubTab(next);
+  }, [invalidateOrderDetail, subTab]);
   // v2.1.96：供应商建档/修改/删除共用的同步闩（见 handleSaveSupplier / handleDeleteSupplier）
   const supplierBusyRef = useRef(false);
   const [savingSupplier, setSavingSupplier] = useState(false);
@@ -478,6 +496,26 @@ export function PurchasesView({
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchRequestIdRef = useRef(0);
+  /**
+   * v2.2.01：卸载时统一作废四路在途请求：进货单列表 / 供应商列表 / 开单页供应商搜索序号 / 商品联想。
+   * 旧代码卸载只作废了单据详情，这四路请求切模块或登出后还会跑完并写回已卸载的组件
+   * （联想结果、汇总合计、错误提示都会落到已经不在的页面上）。先递增序号再 abort 并置空句柄，
+   * 顺手清掉还在等待的 150ms 联想定时器。
+   */
+  useEffect(() => () => {
+    orderListSeq.current += 1;
+    orderListAbortRef.current?.abort();
+    orderListAbortRef.current = null;
+    supplierListSeq.current += 1;
+    supplierListAbortRef.current?.abort();
+    supplierListAbortRef.current = null;
+    editorSupplierSeq.current += 1;
+    searchRequestIdRef.current += 1;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = null;
+  }, []);
 
   const hasUnsavedCreateContent = mode === 'create' && (
     rows.some((row) =>
@@ -2170,7 +2208,7 @@ export function PurchasesView({
       <div className="px-3 sm:px-4 pt-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-1 bg-white">
         <button
           type="button"
-          onClick={() => setSubTab('orders')}
+          onClick={() => switchSubTab('orders')}
           className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
             subTab === 'orders'
               ? 'border-brand-500 text-brand-600'
@@ -2181,7 +2219,7 @@ export function PurchasesView({
         </button>
         <button
           type="button"
-          onClick={() => { invalidateOrderDetail(); setSubTab('suppliers'); }}
+          onClick={() => switchSubTab('suppliers')}
           className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
             subTab === 'suppliers'
               ? 'border-brand-500 text-brand-600'
@@ -2192,7 +2230,7 @@ export function PurchasesView({
         </button>
         <button
           type="button"
-          onClick={() => { invalidateOrderDetail(); setSubTab('returns'); }}
+          onClick={() => switchSubTab('returns')}
           className={`pb-2.5 text-sm font-medium flex items-center gap-1.5 border-b-2 transition ${
             subTab === 'returns'
               ? 'border-brand-500 text-brand-600'
@@ -2327,7 +2365,7 @@ export function PurchasesView({
               </button>}
               <button
                 type="button"
-                onClick={() => { invalidateOrderDetail(); setSubTab('suppliers'); }}
+                onClick={() => switchSubTab('suppliers')}
                 className="min-h-11 sm:min-h-0 flex items-center justify-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-700"
               >
                 <Building2 className="w-3.5 h-3.5" /> 管理供应商

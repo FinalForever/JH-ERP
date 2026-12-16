@@ -155,6 +155,14 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   /** v2.1.95：列表 / 客户详情 / 对账单三路异步查询的序号守卫（丢过期响应） */
   const listSeq = useRef(0);
   const listAbortRef = useRef<AbortController | null>(null);
+  /** v2.2.01：主列表的在途请求同样要在卸载时作废。旧代码只给收款弹窗/客户详情/对账单三路写了卸载 cleanup，
+   *  列表请求一直跑到结束：切模块或登出后，迟到的响应还会写回已卸载组件的 items/total/loading。
+   *  先递增序号再 abort 并置空句柄（与上面三路同一套规矩）。 */
+  useEffect(() => () => {
+    listSeq.current += 1;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+  }, []);
   const viewSeq = useRef(0);
   const viewAbortRef = useRef<AbortController | null>(null);
   const stmtSeq = useRef(0);

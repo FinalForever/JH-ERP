@@ -192,6 +192,13 @@ export function SalesOrderListView({
   /** v2.1.95：列表请求序号（只让最新一次请求写回列表与加载态） */
   const listSeq = useRef(0);
   const listAbortRef = useRef<AbortController | null>(null);
+  /** v2.2.01：主列表补卸载 cleanup（先递增序号再 abort 并置空句柄）——
+   *  切模块/登出后迟到的响应还会写回已卸载组件的 items/total/summary/loading。 */
+  useEffect(() => () => {
+    listSeq.current += 1;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+  }, []);
   const [importResult, setImportResult] = useState<{
     created: number;
     createdItems?: number;

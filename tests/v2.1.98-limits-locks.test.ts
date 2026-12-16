@@ -179,8 +179,11 @@ test('v2.1.98 #9 PurchasesView 新增 invalidateOrderDetail，返回列表/切�
   assert.match(invalidate, /orderDetailAbortRef\.current\?\.abort\(\);/);
   assert.match(invalidate, /orderDetailAbortRef\.current = null;/);
   assert.ok(count(code, /onClick=\{\(\) => \{ invalidateOrderDetail\(\); setMode\('list'\); \}\}/g) >= 2, '查看与开单/改单的返回列表入口要调用');
-  assert.equal(count(code, /onClick=\{\(\) => \{ invalidateOrderDetail\(\); setSubTab\('suppliers'\); \}\}/g), 2, '两个供应商入口要调用');
-  assert.equal(count(code, /onClick=\{\(\) => \{ invalidateOrderDetail\(\); setSubTab\('returns'\); \}\}/g), 1, '采购退货子标签要调用');
+  // v2.2.01：两个供应商入口与采购退货子标签改走 switchSubTab，切标签时作废前一个子页的在途列表并调用 invalidateOrderDetail
+  const switchTab = sliceBetween(code, 'const switchSubTab = useCallback((next:', 'const supplierBusyRef');
+  assert.match(switchTab, /invalidateOrderDetail\(\);/, '切子标签也要作废单据详情');
+  assert.equal(count(code, /onClick=\{\(\) => switchSubTab\('suppliers'\)\}/g), 2, '两个供应商入口要调用');
+  assert.equal(count(code, /onClick=\{\(\) => switchSubTab\('returns'\)\}/g), 1, '采购退货子标签要调用');
   assert.match(code, /useEffect\(\(\) => \(\) => \{ invalidateOrderDetail\(\); \}, \[invalidateOrderDetail\]\);/, '卸载 cleanup 要调用');
 });
 

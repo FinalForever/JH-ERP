@@ -112,6 +112,12 @@ export function AuditLogsView() {
   /** v2.1.95：审计日志列表的请求序号 + AbortController（只让最新一次请求写回日志、总数与加载态） */
   const loadSeq = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+  /** v2.2.01：卸载时先递增序号再 abort 并置空句柄——切模块后迟到的日志响应不会再写回已卸载的组件 */
+  useEffect(() => () => {
+    loadSeq.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
 
   // 筛选条件
   const [category, setCategory] = useState('');

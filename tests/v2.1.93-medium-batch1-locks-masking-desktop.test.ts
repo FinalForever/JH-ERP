@@ -174,7 +174,8 @@ test('v2.1.93 #9 资金单据「修改备注」按钮要求 sensitive.customerAd
 test('v2.1.93 #10 采购退货：无 suppliers.view 不拉 /api/suppliers，换供应商请求防竞态', () => {
   const view = codeOnly(read('src/components/modules/PurchaseReturnManager.tsx'));
   assert.match(view, /const canViewSuppliers = hasUserPermission\(currentUser, 'suppliers\.view'\);/);
-  assert.match(view, /canViewSuppliers \? fetch\('\/api\/suppliers\?page=1&pageSize=100'\) : Promise\.resolve\(null\)/);
+  // v2.2.01：来源数据请求接入 AbortController，供应商 fetch 带 { signal }
+  assert.match(view, /canViewSuppliers \? fetch\('\/api\/suppliers\?page=1&pageSize=100', \{ signal: controller\.signal \}\) : Promise\.resolve\(null\)/);
   assert.match(view, /supplierOptions=1/);
   assert.match(view, /new AbortController\(\)/);
   assert.match(view, /const sequence = \+\+supplierSequenceRef\.current;/);

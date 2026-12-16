@@ -41,6 +41,14 @@ export function AnalyticsView({ role }: { role: Role }) {
   const [loadError, setLoadError] = useState('');
   /** v2.1.94：列表/分析的请求序号，只有最新一次请求能写状态（丢过期响应） */
   const loadSeq = useRef(0);
+  /** v2.2.01：经营分析的请求补中止句柄与卸载 cleanup。旧代码只有序号没有 abort：切模块后请求仍会跑完，
+   *  选中的区间也一直占着连接；卸载时先递增序号再 abort 并置空句柄。 */
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeq.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
   /**
    * v2.1.91：毛利/成本按权限展示，不再硬编码「只有管理员」——与后端
    * `sensitive.grossProfit` / `sensitive.costPrice` 判定一致（老响应用 role 兜底）。
@@ -52,9 +60,14 @@ export function AnalyticsView({ role }: { role: Role }) {
   const load = useCallback(async () => {
     // v2.1.94：连续改区间再点「查询」时，先发出的慢响应可能后回来，把新区间的图覆盖成旧区间。
     // 自增序号 + 落状态前比对，丢过期响应（错误提示也不弹，否则连续切换会弹一串）。
+    // v2.2.01：再加上 AbortController，直接把上一轮旧区间的请求掐掉，不再等它跑完。
     const id = ++loadSeq.current;
-    const res = await fetchJson<AnalyticsData>(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`, undefined, '加载经营分析失败');
-    if (id !== loadSeq.current) return;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const res = await fetchJson<AnalyticsData>(`/api/analytics?startDate=${submittedStartDate}&endDate=${submittedEndDate}`, { signal: controller.signal }, '加载经营分析失败');
+    // 主动 abort（切区间/卸载）不算失败：fetchJson 会把 AbortError 收成 ok:false，这里必须先滤掉
+    if (controller.signal.aborted || id !== loadSeq.current) return;
     if (!res.ok) {
       // 保留上一次成功的统计结果，只提示错误
       setLoadError(res.error);

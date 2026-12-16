@@ -3,6 +3,31 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.01（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.01`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口全仓最后 **3 项** Web 前端异步请求生命周期清理与错误态隔离（高危 0 + 中危 2 + 低危 1）。3 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.01-async-lifecycle.test.ts` 13 项），并做了反向破坏验证（3/3 处改回旧写法后对应用例逐一转红、恢复即全绿）。
+
+### 一、中危（2 项）
+
+1. **采购退货：新建表单错误态与列表错误态混用，且新建来源数据加载没有中止与序号**（`src/components/modules/PurchaseReturnManager.tsx`）：`error` 拆为 `error`（列表）与 `createError`（新建表单），列表页只看 `error`、新建表单只看 `createError`（旧代码共用一份 state：来源数据加载失败后切回列表会看到一句与列表无关的错误，列表的加载失败也会顶在新建表单顶部）。`startCreate()` 增加 `createAbortRef` / `createSeqRef`：进入表单先中止上一轮、取序号并把 signal 透传给 `/api/suppliers` 与 `/api/purchases/returns?sourceOrders=1` 两个请求，写状态前比对序号，`AbortError` 静默退出。新增 `closeCreate()`：「返回列表」按钮、创建成功后的退出都走它——先递增 `createSeqRef` / `supplierSequenceRef`，再中止 `createAbortRef` / `supplierRequestRef` 并置空，最后清 `createError` 与 `setCreating(false)`（旧代码只 `setCreating(false)`，在途响应回来仍会写供应商/账户/错误态，下次进来看到上一轮残留的错误与半份数据）。
+2. **多视图卸载 / 切栏未作废在途请求**（一律「先递增序号 → 再 `abort()` → 再置空句柄」）：
+   - `CustomersView.tsx`：卸载 cleanup 补主列表 `listSeq` / `listAbortRef`（此前只作废收款弹窗、客户详情、对账单三路）。
+   - `ProductsView.tsx`：`productListSeq` / `productListAbortRef` 补卸载 cleanup（此前一个都没有）。
+   - `PurchasesView.tsx`：卸载 cleanup 补 `orderListAbortRef`、`supplierListAbortRef`、`editorSupplierSeq`、`searchAbortRef` / `searchTimerRef`（顺手清掉待发的 150ms 联想定时器）；新增 `switchSubTab()`，三个子标签按钮与「管理供应商」入口统一走它，切子标签时作废前一个子页的在途列表请求与单据详情。
+   - `AnalyticsView.tsx`：补 `loadAbortRef` 中止句柄与卸载 cleanup，`AbortError` 与过期响应一并静默丢弃（`fetchJson` 会把 AbortError 收成 `ok:false`，因此先判 `controller.signal.aborted` 再提示错误）。
+   - `FinanceView.tsx`：`loadAccounts`（此前既无中止也无序号）、`loadTransfers`、`loadFlows` 三路都补 `AbortController` + 序号守卫；卸载 cleanup 作废三路，切栏 cleanup 作废转账与流水两路。账户列表故意不参与切栏作废：它是全局数据、切栏后仍有效，而挂载时只加载一次，若在途时被 abort，结果被序号丢弃后不会重拉，新增收款/付款的账户下拉框会永久空着。
+   - `AuditLogsView.tsx`：`loadSeq` / `loadAbortRef` 补卸载 cleanup。
+   - `SalesOrderListView.tsx`：主列表 `listSeq` / `listAbortRef` 补卸载 cleanup。
+
+### 二、低危（1 项）
+
+3. **采购退货两处卸载 cleanup 未递增序号、未置空句柄**（`src/components/modules/PurchaseReturnManager.tsx`）：列表（并入新建表单）与供应商两处 `useEffect(..., [])` 改为先递增 `listSequenceRef` / `createSeqRef` / `supplierSequenceRef`，再 `?.controller.abort()`（供应商为 `?.abort()`）并把句柄置为 `null`。旧代码只 abort：abort 后迟到的 `catch` / `finally` 仍按「序号未变」写回已卸载的组件。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**229 个 TS 测试文件逐个单进程跑通（每批 20 个文件），累计 1339 项用例通过、0 失败**；Node `.mjs` 单测、`mobile` 单测与 `tsc` 全通过；反向破坏验证 3/3 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 取舍：真实 PostgreSQL 多进程并发压测、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）；本批全是前端请求生命周期与错误态，未触及服务端与数据库，`schema`、环境变量与移动端构建号均未变。
+
 ## v2.2.00（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.00`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **10 项**全仓审查清单（高危 1 + 中危 6 + 低危 3）。10 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.00-audit-fixes.test.ts` 11 项、`mobile/tests/v2.2.00-mobile-native-locks.test.mjs` 1 项），并做了反向破坏验证（10/10 处改回旧写法后对应用例逐一转红、恢复即全绿）。
