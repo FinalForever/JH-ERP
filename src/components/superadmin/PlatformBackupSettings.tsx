@@ -21,6 +21,12 @@ export function PlatformBackupSettings() {
   const [clearProxySecret, setClearProxySecret] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  /**
+   * v2.2.04：`loaded` 只在 `load()` **成功读到 `data.settings`** 后才置 true。
+   * 旧代码读取失败时 `loading` 变 false、`error` 显示错误，但表单仍然渲染 `DEFAULT_SETTINGS` 且保存按钮可用：
+   * 超管看到报错后顺手点一下保存，就会把写死的默认值（白名单、PDF 并发、清理间隔）盖到生产配置上。
+   */
+  const [loaded, setLoaded] = useState(false);
   /** v2.1.97：`saving` 是 state，回车连发或双击「保存」会在同一 tick 内发两次 PATCH，
    *  两次各自提交自己那份 settings，后写的那次把前一次刚改的字段静默覆盖回去。 */
   const savingBusyRef = useRef(false);
@@ -37,6 +43,7 @@ export function PlatformBackupSettings() {
       setSettings(data.settings as PlatformRuntimeSettings);
       setProxySecretDraft('');
       setClearProxySecret(false);
+      setLoaded(true);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '读取平台设置失败。');
     } finally {
@@ -58,6 +65,12 @@ export function PlatformBackupSettings() {
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // v2.2.04：没成功读到当前设置就不能保存（表单里只是 DEFAULT_SETTINGS 占位值）
+    if (!loaded) {
+      setError('尚未成功读取平台设置，为避免覆盖生产配置，请先「重新读取」再保存。');
+      setNotice('');
+      return;
+    }
     if (savingBusyRef.current) return;
     savingBusyRef.current = true;
     setSaving(true);
@@ -102,6 +115,14 @@ export function PlatformBackupSettings() {
       {notice && <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />{notice}</div>}
 
       <form onSubmit={save} className="space-y-5">
+        {/* v2.2.04：读取失败时表单里是 DEFAULT_SETTINGS 占位值，先拦住保存并给出重读入口 */}
+        {!loaded && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="flex-1 min-w-[240px]">平台设置尚未成功读取，下面显示的是内置默认值。为避免把默认值覆盖到生产配置，保存已禁用，请先重新读取。</span>
+            <button type="button" onClick={() => void load()} disabled={loading || saving} className="h-9 shrink-0 rounded-md border border-amber-300 bg-white px-3 text-amber-900 hover:bg-amber-100 disabled:opacity-60">重新读取</button>
+          </div>
+        )}
         <section className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4">
           <h3 className="font-semibold text-slate-800">HTTP 明文访问来源白名单</h3>
           <label className="block space-y-1.5">
@@ -169,7 +190,7 @@ export function PlatformBackupSettings() {
         </section>
 
         <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={saving} className="inline-flex h-9 items-center gap-2 rounded-md bg-brand-600 px-4 font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60">
+          <button type="submit" disabled={saving || !loaded} className="inline-flex h-9 items-center gap-2 rounded-md bg-brand-600 px-4 font-semibold text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60">
             {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             {saving ? '保存中…' : '保存平台设置'}
           </button>

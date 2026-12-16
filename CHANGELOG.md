@@ -3,6 +3,30 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.04（2026-12-16）
+- 服务端与 Windows 客户端升至 `2.2.04`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
+- 本版收口新一批 **8 项**全仓审查清单（高危 0 + 中危 5 + 低危 3）。8 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.04-audit-fixes.test.ts` 12 项、`mobile/tests/v2.2.04-mobile-native.test.mjs` 3 项），并做了反向破坏验证（8 项拆成 10 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。
+
+### 一、中危（5 项）
+
+1. **搜索缓存每次查询都推进 `generation`，下游按代次做的记忆化全部失效（v2.2.03 回归）**（`src/lib/search-cache.ts`，`refreshProducts` / `refreshCustomers` / `refreshSuppliers`）：新增 `incremental` / `changed` 判定，`state.generation += 1` 只在真的写了缓存（进入 `if (needFull)` 或增量分支）时执行，无变更查询保持代次不变；同时把「每 `FULL_RELOAD_MS` 一次的定期全量校正」的 `scheduleBackgroundReload(...)` 调度从前台增量**之前**挪到 `maxUpdatedAt` / `count` / `generation` 提交**之后**。根因：v2.2.03 把 `generation += 1` 放在三处刷新函数的末尾无条件执行——没有任何数据变化时每查一次也把代次往前推，按代次记忆化的结果（客户排行缓存等）每次轮询都失效、等于全量重算；而后台校正又在前台提交之前启动，快照回来时被自己这一步推进的代次判为过期整份丢弃，定期校正长期空转。
+2. **低于进货价开单权限（`sensitive.belowPurchase`）只在界面上勾选、接口层完全不校验**（`src/app/api/sales/route.ts`、`src/app/api/sales/[id]/route.ts`，新增 `src/lib/below-purchase-guard.ts`）：`POST /api/sales` 与 `PUT /api/sales/[id]` 在明细解析完成后，对 `SALE` 单逐行核算**折后基础单位成交价** `unitPrice × 行折扣% × 单据折扣% ÷ 单位换算率`，商品或规格档案 `purchase_price > 0` 且该值 `< purchasePrice - 1e-4` 时，无 `sensitive.belowPurchase` 权限直接返回 `403`，文案只带行号（「第 N 行折后单价低于进货价，您没有低于进货价开单权限」），不回传进货价数值（进货价属 `sensitive.purchasePrice`）。换算是必须的：按箱开单（rate=12）时按基本单位比价，否则会被误判 12 倍。`RETURN` 退货单与 `QUOTE` 报价单不涉及销售毛利、不改库存与欠款，沿用原口径豁免。根因：权限键早在 `src/lib/permissions.ts` 定义、角色页可勾选，但接口从未读过它，只有前端 `SalesOrderEditor` 按 `warnBelowPurchasePrice` 显示红字——直接调接口或改前端即可用任意低价开单、改单。
+3. **资金流水页把「方向」筛选带给其他收支两栏**（`src/components/modules/FinanceView.tsx`，`loadFlows`）：`direction` 只在 `section === 'flows'` 时附加（`if (section === 'flows' && submittedFlowFilters.direction) sp.set('direction', ...)`）。旧写法无条件附加，从「资金流水」带着方向切到「其他收入 / 其他支出」时，两栏的合计收入 / 支出被方向再筛一遍，凭空少掉一半流水。
+4. **切栏后仍显示上一栏的流水与合计**（`src/components/modules/FinanceView.tsx`，`loadFlows` 与顶部子导航）：发起 `/api/finance` 流水请求前，以及切换 `section` 时，同步 `setFlows([]); setFlowTotal(0); setFlowTotalPages(1); setFlowSummary({ totalIn: 0, totalOut: 0, netAmount: 0 })`。旧写法只在新响应回来时才覆盖，切到「其他支出」后、新结果回来之前（或请求失败时）把「资金流水」的列表与合计原样挂在错的一栏下。
+5. **平台运行与备份设置在读取失败时仍可保存，会把内置默认值覆盖到生产配置**（`src/components/superadmin/PlatformBackupSettings.tsx`）：新增 `loaded` 状态（初始 `false`，仅 `load()` 成功写入 `data.settings` 后置 `true`，`catch` 分支不动），`save()` 入口与保存按钮同时校验 `!loaded`，未读取时在表单顶部展示提示与「重新读取」按钮。旧写法读取失败后 `loading` 变 `false`、只显示一条错误，表单照样渲染 `DEFAULT_SETTINGS`（白名单 `192.168.0.0/16,…`、PDF 并发 / 队列、清理间隔等），超管顺手点保存就把默认值写进生产。
+
+### 二、低危（3 项）
+
+6. **对账明细把「打印」「分享账单」按钮带到欠款单据页签**（`src/components/modules/ReconciliationView.tsx`）：两个按钮收进 `detailTab === 'ledger'` 条件（`printSheetRef` 只在流水对账分支渲染），切到「欠款单据」时同时 `setShareOpen(false)` 关掉仍挂着的分享弹窗。旧写法切页签后按钮仍在，点下去拿到的是空的打印节点。
+7. **纸型打印分配读取失败仍可保存，会把已有分配洗空**（`src/components/print/PaperPrinterSettings.tsx`）：新增 `loaded` 状态（仅 `refresh()` 成功取回打印机列表与分配后置 `true`），`save()` 入口与保存按钮同时校验 `!loaded`。旧写法读取失败时 `mappings` 还是 `EMPTY_MAPPINGS`（四项全空）且保存可用，保存一次就把本机四类纸张的打印机分配全部清成「不指定」，打印时静默落到 Windows 默认打印机。
+8. **Android 连续打印时前一张的 `onFinish` 会拆掉后一张正在打印的离屏 WebView**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：`releasePrintWebView(WebView target)` 改为按实例校验（`target != null && printWebView != target` 直接返回），`startPrint(...)` 增加 `WebView ownedPrintView` 参数（`printHtmlInternal` 的 `onPageFinished` 传当前 `view`，`printPdfInternal` 传 `null`），`manager == null` / `onFinish` / `catch` 三处都按实例回收；新增 `handleOnDestroy()` 覆盖，在主线程 `releasePrintWebView(null)` 收尾并 `super.handleOnDestroy()`。旧写法 v2.2.03 的 `releasePrintWebView()` 不区分实例：A、B 两次 `printHtml` 连续发起时，A 的 `onFinish` 会把 B 正在打印的 WebView `destroy()` 掉（B 打印到一半白屏 / 报错），插件销毁时也无人回收。
+
+### 三、验证与取舍
+
+- 本机实跑：`npm run typecheck` 0 错误；`npm run lint` 0 错误（2 条既有的 `window.location.assign` 警告）；**233 个 TS 测试文件逐个单进程跑通（每批 40 个文件）**；Node `.mjs` 179 项 = 178 通过 + 1 跳过；`mobile` 单测 215 项全通过、`mobile` `tsc` 0 错误、`mobile` UI 构建正常；反向破坏验证 10/10 处改回旧写法后对应用例逐一转红、恢复即全绿。
+- 按新行为收紧 2 处旧断言：`tests/v2.2.03-audit-fixes.test.ts`（第 3 项由「每次都递增」改为「只在 `changed` 时递增，水位 / 行数在其后提交」）、`mobile/tests/v2.2.03-mobile-native.test.mjs`（第 9 项改为按实例回收的 `releasePrintWebView(WebView)` 签名与调用点）。
+- 取舍：真实 PostgreSQL 多进程并发压测、E2E 与生产构建仍不在本机执行（`RLIMIT_DATA` 2GB 会在 `next build` 阶段 OOM）。低于进货价的判断按**基本单位**比价，与前端「低于进货价」红字预警（按所选单位单价粗比）口径不同，以后端为准；进货价未设置（`purchase_price <= 0`）的行不参与校验，与前端一致。Android 原生打印修复要等下一次打 App 包才生效；其余 7 项随 2.2.04 部署生效。无表结构、环境变量与移动端构建号变化。
+
 ## v2.2.03（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.2.03`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。
 - 本版收口新一批 **9 项**全仓审查清单（高危 1 + 中危 4 + 低危 4）。9 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.03-audit-fixes.test.ts` 6 项、`mobile/tests/v2.2.03-mobile-native.test.mjs` 5 项），并做了反向破坏验证（9 项拆成 11 个破坏点，逐一改回旧写法后对应用例全部转红、恢复即全绿）。

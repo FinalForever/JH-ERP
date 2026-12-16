@@ -80,6 +80,12 @@ export function PaperPrinterSettings() {
   const [mappings, setMappings] = useState<Record<PaperPrinterCategory, string>>(EMPTY_MAPPINGS);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  /**
+   * v2.2.04：`loaded` 只在 `refresh()` **成功取回打印机列表与分配**后才置 true。
+   * 旧代码读取失败时 `mappings` 还是 `EMPTY_MAPPINGS`（四项全空）且保存按钮可用：
+   * 保存一次就把本机已有的纸型分配全部洗成「不指定」，打印时会静默落到 Windows 默认打印机。
+   */
+  const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [printOptions, setPrintOptions] = useState<DesktopPrintOptions | null>(null);
@@ -104,6 +110,7 @@ export function PaperPrinterSettings() {
       const result = await activeBridge.getPrinters();
       setPrinters(Array.isArray(result.printers) ? result.printers : []);
       setMappings({ ...EMPTY_MAPPINGS, ...(result.printerMappings || {}) });
+      setLoaded(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '读取本机打印机失败');
     } finally {
@@ -175,6 +182,12 @@ export function PaperPrinterSettings() {
 
   async function save() {
     if (!bridge?.savePrinterMappings) return;
+    // v2.2.04：没成功读到本机分配前不能保存（否则把已有分配洗成空表）
+    if (!loaded) {
+      setMessage('');
+      setError('尚未成功读取本机打印机分配，请先「刷新列表」再保存。');
+      return;
+    }
     if (saveBusyRef.current) return;
     saveBusyRef.current = true;
     setSaving(true);
@@ -258,7 +271,7 @@ export function PaperPrinterSettings() {
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="button"
-              disabled={saving || loading}
+              disabled={saving || loading || !loaded}
               onClick={() => void save()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm text-xs font-medium disabled:opacity-50"
             >

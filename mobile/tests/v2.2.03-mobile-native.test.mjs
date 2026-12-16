@@ -149,9 +149,10 @@ test('v2.2.03 #8 iOS shareFileInternal：zipTransferQueue 块开头调用 cleanu
 
 // ================================================================ 9. Android 离屏打印 WebView 回收
 
-test('v2.2.03 #9 Android 新增 releasePrintWebView 并在创建前/onFinish/manager==null/catch 统一调用', () => {
+test('v2.2.03 #9 Android 离屏打印 WebView 回收（v2.2.04 改为按实例校验）', () => {
   const java = codeOnly(read(javaPath));
-  const helper = sliceBetween(java, 'private void releasePrintWebView() {', '\n    }\n');
+  const helper = sliceBetween(java, 'private void releasePrintWebView(WebView target) {', '\n    }\n');
+  assert.match(helper, /if \(target != null && printWebView != target\) return;/, '先按实例校验（v2.2.04）');
   assert.match(helper, /WebView view = printWebView;/, '先取出 printWebView');
   assert.match(helper, /printWebView = null;/, '置空引用');
   assert.match(helper, /if \(view == null\) return;/, '空引用直接返回');
@@ -160,17 +161,18 @@ test('v2.2.03 #9 Android 新增 releasePrintWebView 并在创建前/onFinish/man
   assert.ok(stopAt >= 0 && destroyAt > stopAt, '先 stopLoading() 再 destroy()');
 
   const printHtml = sliceBetween(java, 'private void printHtmlInternal(PluginCall call) {', '\n    }\n');
-  const releaseAt = printHtml.indexOf('releasePrintWebView();');
+  const releaseAt = printHtml.indexOf('releasePrintWebView(null);');
   const createAt = printHtml.indexOf('WebView printView = new WebView(getActivity());');
-  assert.ok(releaseAt > 0 && releaseAt < createAt, '创建新 printWebView 前要先 releasePrintWebView()');
+  assert.ok(releaseAt > 0 && releaseAt < createAt, '创建新 printWebView 前要先 releasePrintWebView(null)');
 
-  const startPrint = sliceBetween(java, 'private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate) {', 'PdfBytesAdapter extends PrintDocumentAdapter');
+  const startPrint = sliceBetween(java, 'private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate, WebView ownedPrintView) {', 'PdfBytesAdapter extends PrintDocumentAdapter');
   const managerBlock = sliceBetween(startPrint, 'if (manager == null) {', 'return;');
-  assert.match(managerBlock, /releasePrintWebView\(\);/, 'manager == null 错误分支要 releasePrintWebView()');
+  assert.match(managerBlock, /releasePrintWebView\(ownedPrintView\);/, 'manager == null 错误分支要按实例回收');
   const finishBlock = sliceBetween(startPrint, 'public void onFinish() {', 'if (!settled.compareAndSet(false, true)) return;');
-  assert.match(finishBlock, /main\.postDelayed\(\(\) -> \{\s*releasePrintWebView\(\);/, 'onFinish 的 main.postDelayed 回调要先 releasePrintWebView()');
+  assert.match(finishBlock, /main\.postDelayed\(\(\) -> \{\s*releasePrintWebView\(ownedPrintView\);/, 'onFinish 的 main.postDelayed 回调要按实例回收');
   assert.doesNotMatch(finishBlock, /printWebView = null;/, 'onFinish 不再裸置 null（统一走 helper）');
   const catchBlock = sliceBetween(startPrint, '} catch (Exception e) {', '无法打开系统打印');
-  assert.match(catchBlock, /releasePrintWebView\(\);/, 'catch 错误分支要 releasePrintWebView()');
-  assert.equal(count(java, /releasePrintWebView\(\);/g), 4, '共 4 处调用：创建前 + manager==null + onFinish + catch');
+  assert.match(catchBlock, /releasePrintWebView\(ownedPrintView\);/, 'catch 错误分支要按实例回收');
+  // 打印路径不再有无参调用（无参调用会误杀别的打印任务的 WebView）
+  assert.doesNotMatch(java, /releasePrintWebView\(\);/, '不允许再出现无参 releasePrintWebView()');
 });

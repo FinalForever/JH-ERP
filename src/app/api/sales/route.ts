@@ -29,6 +29,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
 import { salesCreateCustomerBlockReason } from '@/lib/party-document-guards';
+import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
@@ -574,6 +575,10 @@ export async function POST(req: NextRequest) {
       ? requirePermission(auth.user, 'sales.quote.create')
       : null;
   if (specializedPermissionError) return specializedPermissionError;
+  // v2.2.04：低于进货价开单要看 `sensitive.belowPurchase`。旧代码只在前端做了红字预警，
+  // 接口层完全不拦：没有该权限的销售一样能以任意低价开单（毛利被负着往下扣）。退货单与
+  // 报价单不涉及销售毛利，沿用原口径不拦（报价单只是报价，不改库存与欠款）。
+  const canBelowPurchase = hasPermission(auth.user, BELOW_PURCHASE_PERMISSION);
   const ip = getClientIp(req);
 
   try {
@@ -625,6 +630,9 @@ export async function POST(req: NextRequest) {
         grossProfit: number;
         remark: string | null;
       }> = [];
+      // v2.2.04：逐行记下进货价（商品或规格档案上的 purchase_price），供低于进货价开单的权限校验用；
+      // 与 `resolvedItems` 同下标对齐。0 表示未设置，不参与校验。
+      const linePurchasePrices: number[] = [];
       // v2.1.88：先把「没有 productId 的行」一次性解析成商品 ID（查重、多规格冲突、同单去重、建档），
       // 与 `PUT /api/sales/[id]` 调同一个函数，口径只写在 `src/lib/sales-product-autocreate.ts`。
       const productResolution = await resolveSalesOrderProductIds(tx, {
@@ -672,6 +680,7 @@ export async function POST(req: NextRequest) {
 
         // 新商品只允许 1:1 单位换算的检查已在 `resolveSalesOrderProductIds` 里做到（与改单一致），
         // 走到这里 `unitProduct` 一定有值。
+        linePurchasePrices.push(Number(unitVariant?.purchasePrice ?? unitProduct?.purchasePrice ?? 0));
         assertConfiguredOrderUnit(unitProduct, unitVariant, row.unit, row.unitRate, settings?.enableMultiUnit ?? true);
         const lineTotals = calculateOrderLineTotals({ qty: row.qty, unitRate: row.unitRate, unitPrice: row.unitPrice, discountPercent: row.discountPercent, lineNo: idx + 1 });
         const amount = lineTotals.amount;
@@ -703,6 +712,21 @@ export async function POST(req: NextRequest) {
       }
 
       const totalQty = round2(resolvedItems.reduce((s, r) => s + r.qty, 0));
+      // v2.2.04：正式销售单里任何一行折后单价低于进货价，都要 `sensitive.belowPurchase`。
+      // 明细行在这一步已经解析出商品 / 规格（下面锁商品后不再改售价），进货价取行上的商品或规格档案。
+      if (d.orderType === 'SALE' && !canBelowPurchase) {
+        const belowLineNo = firstBelowPurchaseLineNo(
+          d.items.map((row, idx) => ({
+            lineNo: idx + 1,
+            unitPrice: row.unitPrice,
+            unitRate: resolvedItems[idx].unitRate,
+            discountPercent: row.discountPercent,
+            purchasePrice: Number(linePurchasePrices[idx] ?? 0),
+          })),
+          d.discountPercent,
+        );
+        if (belowLineNo !== null) throw new BelowPurchasePriceError(belowLineNo);
+      }
       // v2.1.93：合计数量是 Decimal(12,2)，单行合规也可能合计溢出
       assertQtyWithinLimit(totalQty, '销售单总数量');
       const goodsAmount = round2(resolvedItems.reduce((s, r) => s + r.amount, 0));
@@ -954,6 +978,9 @@ export async function POST(req: NextRequest) {
       docNo: created.orderNo, amount: created.receivableAmount, operator: auth.user.name,
     });
     return NextResponse.json(serializeForRole({ order: created }, auth.user.role, auth.user.permissions), { status: 201 });  } catch (err) {
+    if (err instanceof BelowPurchasePriceError) {
+      return NextResponse.json({ error: err.message }, { status: 403 });
+    }
     const message = safeErrorMessage(err, '保存销售单失败');
     return NextResponse.json({ error: message }, { status: 400 });
   }

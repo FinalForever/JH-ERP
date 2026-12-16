@@ -1064,7 +1064,9 @@ public class JHNativePlugin extends Plugin {
                 return;
             }
             String jobName = call.getString("jobName", "嘉恒进销存");
-            main.post(() -> startPrint(call, jobName, new PdfBytesAdapter(data, jobName)));
+            // v2.2.04：PDF 打印不带离屏 WebView，传入 null 表示「释放当时那份」；
+            // 之后若同一时刻又开了一份 HTML 打印，它的 onFinish 不会把这份（属于别的打印任务的）WebView 拆掉。
+            main.post(() -> startPrint(call, jobName, new PdfBytesAdapter(data, jobName), null));
         });
     }
 
@@ -1098,8 +1100,8 @@ public class JHNativePlugin extends Plugin {
         }
         String jobName = call.getString("jobName", "嘉恒进销存");
         main.post(() -> {
-            // v2.2.03：创建新 WebView 前先释放上一次尚未回收的离屏打印 WebView
-            releasePrintWebView();
+            // v2.2.03：创建新 WebView 前先释放上一次尚未回收的离屏打印 WebView（这里传 null = 无条件释放）
+            releasePrintWebView(null);
             WebView printView = new WebView(getActivity());
             printWebView = printView;
             WebSettings settings = printView.getSettings();
@@ -1128,15 +1130,24 @@ public class JHNativePlugin extends Plugin {
                 public void onPageFinished(WebView view, String url) {
                     if (started) return;
                     started = true;
-                    startPrint(call, jobName, view.createPrintDocumentAdapter(jobName));
+                    // v2.2.04：把这张 WebView 作为「本次打印拥有的实例」一路带进 startPrint，
+                    // 回收时按实例校验（见 releasePrintWebView(WebView)）。
+                    startPrint(call, jobName, view.createPrintDocumentAdapter(jobName), view);
                 }
             });
             printView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
         });
     }
 
-    /** v2.2.03：释放离屏打印 WebView（只在主线程调用），停止加载并销毁后置空。 */
-    private void releasePrintWebView() {
+    /**
+     * v2.2.04：释放离屏打印 WebView（只在主线程调用），停止加载并销毁后置空。
+     *
+     * 按实例校验：`target` 非空时，只有当它仍是当前 `printWebView` 才回收。旧代码不区分实例，
+     * 连续两次 printHtml（A 先、B 后）时，A 的 onFinish 会把 B 正在打印的 WebView 拆掉（B 打印到一半白屏 / 报错）。
+     * 传 null 表示「释放当时那份」，用于创建新 WebView 前与插件销毁时的兜底清理。
+     */
+    private void releasePrintWebView(WebView target) {
+        if (target != null && printWebView != target) return;
         WebView view = printWebView;
         printWebView = null;
         if (view == null) return;
@@ -1144,11 +1155,18 @@ public class JHNativePlugin extends Plugin {
         view.destroy();
     }
 
+    /** v2.2.04：插件销毁（Activity 重建 / WebView 实例销毁）时把仍在的离屏打印 WebView 收掉。 */
+    @Override
+    protected void handleOnDestroy() {
+        main.post(() -> releasePrintWebView(null));
+        super.handleOnDestroy();
+    }
+
     /** 拉起系统打印对话框；对话框关闭后按打印任务状态回报：已提交 → ok，取消 → cancelled，失败 → error。 */
-    private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate) {
+    private void startPrint(PluginCall call, String jobName, PrintDocumentAdapter delegate, WebView ownedPrintView) {
         PrintManager manager = (PrintManager) getActivity().getSystemService(Context.PRINT_SERVICE);
         if (manager == null) {
-            releasePrintWebView();
+            releasePrintWebView(ownedPrintView);
             resolveError(call, "此设备不支持打印");
             return;
         }
@@ -1174,7 +1192,7 @@ public class JHNativePlugin extends Plugin {
             public void onFinish() {
                 delegate.onFinish();
                 main.postDelayed(() -> {
-                    releasePrintWebView();
+                    releasePrintWebView(ownedPrintView);
                     if (!settled.compareAndSet(false, true)) return;
                     PrintJob printJob = job[0];
                     if (printJob == null || printJob.isCancelled()) {
@@ -1191,7 +1209,7 @@ public class JHNativePlugin extends Plugin {
             PrintAttributes attributes = new PrintAttributes.Builder().build();
             job[0] = manager.print(jobName, adapter, attributes);
         } catch (Exception e) {
-            releasePrintWebView();
+            releasePrintWebView(ownedPrintView);
             if (settled.compareAndSet(false, true)) resolveError(call, "无法打开系统打印：" + e.getMessage());
         }
     }

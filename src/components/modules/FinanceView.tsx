@@ -355,10 +355,19 @@ export function FinanceView({
     if (section === 'other-in') sp.set('flowType', 'OTHER_IN');
     if (section === 'other-out') sp.set('flowType', 'OTHER_OUT');
     if (submittedFlowFilters.accountId) sp.set('accountId', submittedFlowFilters.accountId);
-    if (submittedFlowFilters.direction) sp.set('direction', submittedFlowFilters.direction);
+    // v2.2.04：方向筛选只属于「资金流水」栏。其他收入 / 其他支出已有独立的 flowType，
+    // 旧代码把上一栏残留的方向一并带上，两栏的「合计收入 / 合计支出」会凭空少掉一半流水。
+    if (section === 'flows' && submittedFlowFilters.direction) sp.set('direction', submittedFlowFilters.direction);
     if (submittedFlowFilters.dateFrom) sp.set('dateFrom', submittedFlowFilters.dateFrom);
     if (submittedFlowFilters.dateTo) sp.set('dateTo', submittedFlowFilters.dateTo);
     if (submittedFlowFilters.q.trim()) sp.set('q', submittedFlowFilters.q.trim());
+
+    // v2.2.04：发起请求前先清空上一栏的流水与合计。旧代码只在新响应回来时才覆盖，
+    // 切到「其他支出」后、新结果回来之前（或请求失败时）会把「资金流水」的列表与合计原样挂在错的一栏下。
+    setFlows([]);
+    setFlowTotal(0);
+    setFlowTotalPages(1);
+    setFlowSummary({ totalIn: 0, totalOut: 0, netAmount: 0 });
 
     const res = await fetchJson<{ items?: FlowItem[]; total?: number; totalPages?: number; summary?: { totalIn: number; totalOut: number; netAmount: number } }>(`/api/finance?${sp}`, { signal: controller.signal }, '加载资金流水失败');
     if (controller.signal.aborted || id !== flowSeq.current) return;
@@ -494,6 +503,11 @@ export function FinanceView({
                   key={t.key}
                   type="button"
                   onClick={() => {
+                    // v2.2.04：切栏时同步清空流水与合计（含进入非流水栏），不留上一栏的数据与合计
+                    setFlows([]);
+                    setFlowTotal(0);
+                    setFlowTotalPages(1);
+                    setFlowSummary({ totalIn: 0, totalOut: 0, netAmount: 0 });
                     setSection(t.key);
                     setOrderInitialView('list');
                     setFlowPage(1);

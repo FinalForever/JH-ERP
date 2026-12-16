@@ -717,7 +717,11 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
           </button>
           <button
             type="button"
-            onClick={() => setDetailTab('unpaid')}
+            onClick={() => {
+              setDetailTab('unpaid');
+              // v2.2.04：切到「欠款单据」时关掉仍在挂着的分享弹窗（弹窗里的打印/分享都是针对流水对账的）
+              setShareOpen(false);
+            }}
             className={`pb-2 font-medium border-b-2 transition ${
               detailTab === 'unpaid'
                 ? 'border-brand-500 text-brand-600'
@@ -840,24 +844,30 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
               {isCustomer ? '收款' : '付款'}
             </button>
           )}
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={handlePrintStatement}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
-          >
-            <Printer className="w-3.5 h-3.5" /> {busy === 'print' ? '正在生成…' : '打印'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShareTip('');
-              setShareOpen(true);
-            }}
-            className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
-          >
-            <Share2 className="w-3.5 h-3.5" /> 分享账单
-          </button>
+          {/* v2.2.04：打印 / 分享账单都是针对「流水对账」那张纸的（printSheetRef 只在 ledger 分支渲染），
+              切到「欠款单据」时按钮一律不显示，避免对着不存在的纸点下去。 */}
+          {detailTab === 'ledger' && (
+            <>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={handlePrintStatement}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" /> {busy === 'print' ? '正在生成…' : '打印'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShareTip('');
+                  setShareOpen(true);
+                }}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+              >
+                <Share2 className="w-3.5 h-3.5" /> 分享账单
+              </button>
+            </>
+          )}
           {canExportFinance && <button
             type="button"
             onClick={exportDetailExcel}

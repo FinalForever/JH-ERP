@@ -17,6 +17,7 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
 import { editPartyBalanceBlockReason, salesCustomerSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
+import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -397,6 +398,9 @@ export async function PUT(
   // 这些字段只允许有敏感字段权限的人改写；无权限时一律保留数据库旧值。
   const canWriteSensitiveText = hasPermission(auth.user, 'sensitive.customerAddress');
   const canWriteReceiverPhone = hasPermission(auth.user, 'sensitive.customerPhone');
+  // v2.2.04：改单也要看 `sensitive.belowPurchase`——旧代码连开单都没拦（只靠前端红字预警），
+  // 改单更等于把售价改到进货价以下的后门
+  const canBelowPurchase = hasPermission(auth.user, BELOW_PURCHASE_PERMISSION);
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
@@ -708,6 +712,25 @@ export async function PUT(
         });
 
       const discountPercent = Number(d.discountPercent ?? 100);
+      // v2.2.04：销售单任何一行折后基础单位成交价低于进货价，都要 `sensitive.belowPurchase`（退货单 / 报价单不拦）。
+      // 进货价取明细行对应规格（有规格时）否则商品的 purchase_price，口径与开单一致。
+      if (oldOrder.orderType === 'SALE' && !canBelowPurchase) {
+        const belowLineNo = firstBelowPurchaseLineNo(
+          resolvedItems.map((item) => ({
+            lineNo: item.lineNo,
+            unitPrice: item.unitPrice,
+            unitRate: item.unitRate,
+            discountPercent: item.discountPercent,
+            purchasePrice: Number(
+              (item.variantId ? variantMap.get(item.variantId)?.purchasePrice : null)
+                ?? stockMap.get(item.productId)?.unitConfig.purchasePrice
+                ?? 0,
+            ),
+          })),
+          discountPercent,
+        );
+        if (belowLineNo !== null) throw new BelowPurchasePriceError(belowLineNo);
+      }
       const freightAmount = round2(Number(d.freightAmount ?? 0));
       const totalQty = round2(resolvedItems.reduce((s: number, r: { qty: number }) => s + r.qty, 0));
       assertQtyWithinLimit(totalQty, '销售单总数量');
@@ -964,6 +987,9 @@ export async function PUT(
     });
     return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));
   } catch (err) {
+    if (err instanceof BelowPurchasePriceError) {
+      return NextResponse.json({ error: err.message }, { status: 403 });
+    }
     return NextResponse.json({ error: safeErrorMessage(err, '修改单据失败') }, { status: 400 });
   }
 }

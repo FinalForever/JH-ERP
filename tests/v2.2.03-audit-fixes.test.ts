@@ -111,12 +111,18 @@ test('v2.2.03 #3 三份索引都改走 scheduleBackgroundReload，前台提交�
   }
   // 旧的「void getPrismaForSchema(...).findMany(...).then(...)」写法已移除
   assert.doesNotMatch(code, /void getPrismaForSchema\(schema\)\.(product|customer|supplier)\.findMany/, '旧的无守卫后台加载写法应已移除');
-  // 三处前台提交（refreshProducts / refreshCustomers / refreshSuppliers）都以 generation += 1 收尾
+  // 三处前台提交（refreshProducts / refreshCustomers / refreshSuppliers）都以 generation 收尾；
+  // v2.2.04：改成「只在真的写了缓存（changed）时」递增，无变更查询不推进代次，
+  // 且水位 / 行数在代次之后提交，定期全量校正放到最后调度。
   for (const fn of ['refreshProducts', 'refreshCustomers', 'refreshSuppliers'] as const) {
     const body = sliceBetween(code, `async function ${fn}(`, '\nasync function ');
-    assert.match(body, /state\.count = fp\.c;\s*state\.generation \+= 1;\s*\}/, `${fn} 的前台提交必须递增 generation`);
+    assert.match(
+      body,
+      /if \(changed\) state\.generation \+= 1;\s*state\.maxUpdatedAt = fp\.m;\s*state\.count = fp\.c;/,
+      `${fn} 的前台提交：只在 changed 时递增 generation，之后再提交水位与行数`,
+    );
   }
-  // 4 处 state.generation += 1：3 处前台提交 + 1 处后台提交
+  // 4 处 state.generation += 1：3 处前台提交（changed 守卫）+ 1 处后台提交
   assert.equal(count(code, /state\.generation \+= 1;/g), 4, 'generation 递增点应为 3 处前台 + 1 处后台');
 });
 

@@ -267,26 +267,33 @@ async function refreshProducts(schema: string, state: CacheState<ProductSearchEn
   const fp = await fingerprint(schema, 'products', client);
   const now = Date.now();
   const needFull = needFullReload(fp, state);
+  // v2.2.04：先算「这次是否真的要写缓存」，两条前台分支之外不再推进 generation。
+  // 旧代码每次查询都 `state.generation += 1`：没有任何数据变化时也把代次往前推，
+  // 下游按代次做的记忆化（客户排行缓存、列表结果）每次轮询都失效，等于每查一次全量重算。
+  const incremental = !needFull && (fp.m > state.maxUpdatedAt || fp.c !== state.count);
+  const changed = needFull || incremental;
+  if (needFull) {
+    const rows = await db.product.findMany({ select: productSelect });
+    state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
+    state.loadedAt = now;
+  } else if (incremental) {
+    // 用 >= 防止同一毫秒内的多次更新被漏掉
+    const rows = await db.product.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: productSelect });
+    for (const r of rows) state.rows.set(r.id, toProductEntry(r));
+  }
+  if (changed) state.generation += 1;
+  state.maxUpdatedAt = fp.m;
+  state.count = fp.c;
+  // v2.2.04：定期全量校正挪到前台提交之后调度。旧代码在增量之前启动后台快照，
+  // 紧接着前台这一步又把 generation 往前推，后台快照回来时校验不过、被整份丢弃，
+  // 于是「定期校正」长期空转。放到最后，后台捕获的已经是本次最新代次与水位。
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
-    // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
     // 后台校正用共享客户端池；这里惰性取，避免每次刷新都建一个客户端句柄（也让事务内注入的 client 更干净）
     scheduleBackgroundReload(productCaches, schema, state, () =>
       getPrismaForSchema(schema).product.findMany({ select: productSelect })
         .then((rows) => rows.map((r) => [r.id, toProductEntry(r)] as [string, ProductSearchEntry])));
   }
-  if (needFull) {
-    const rows = await db.product.findMany({ select: productSelect });
-    state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
-    state.loadedAt = now;
-  } else if (fp.m > state.maxUpdatedAt || fp.c !== state.count) {
-    // 用 >= 防止同一毫秒内的多次更新被漏掉
-    const rows = await db.product.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: productSelect });
-    for (const r of rows) state.rows.set(r.id, toProductEntry(r));
-  }
-  state.maxUpdatedAt = fp.m;
-  state.count = fp.c;
-  state.generation += 1;
 }
 
 async function refreshCustomers(schema: string, state: CacheState<CustomerSearchEntry>, client?: DbClient) {
@@ -294,24 +301,27 @@ async function refreshCustomers(schema: string, state: CacheState<CustomerSearch
   const fp = await fingerprint(schema, 'customers', client);
   const now = Date.now();
   const needFull = needFullReload(fp, state);
+  // v2.2.04：generation 只在真的写了缓存时推进（见 refreshProducts 的说明）
+  const incremental = !needFull && (fp.m > state.maxUpdatedAt || fp.c !== state.count);
+  const changed = needFull || incremental;
+  if (needFull) {
+    const rows = await db.customer.findMany({ select: customerSelect });
+    state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
+    state.loadedAt = now;
+  } else if (incremental) {
+    const rows = await db.customer.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: customerSelect });
+    for (const r of rows) state.rows.set(r.id, toCustomerEntry(r));
+  }
+  if (changed) state.generation += 1;
+  state.maxUpdatedAt = fp.m;
+  state.count = fp.c;
+  // v2.2.04：定期全量校正放到前台提交之后（见 refreshProducts 的说明）
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
-    // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
     scheduleBackgroundReload(customerCaches, schema, state, () =>
       getPrismaForSchema(schema).customer.findMany({ select: customerSelect })
         .then((rows) => rows.map((r) => [r.id, toCustomerEntry(r)] as [string, CustomerSearchEntry])));
   }
-  if (needFull) {
-    const rows = await db.customer.findMany({ select: customerSelect });
-    state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
-    state.loadedAt = now;
-  } else if (fp.m > state.maxUpdatedAt || fp.c !== state.count) {
-    const rows = await db.customer.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: customerSelect });
-    for (const r of rows) state.rows.set(r.id, toCustomerEntry(r));
-  }
-  state.maxUpdatedAt = fp.m;
-  state.count = fp.c;
-  state.generation += 1;
 }
 
 async function refreshSuppliers(schema: string, state: CacheState<SupplierSearchEntry>, client?: DbClient) {
@@ -319,24 +329,27 @@ async function refreshSuppliers(schema: string, state: CacheState<SupplierSearch
   const fp = await fingerprint(schema, 'suppliers', client);
   const now = Date.now();
   const needFull = needFullReload(fp, state);
+  // v2.2.04：generation 只在真的写了缓存时推进（见 refreshProducts 的说明）
+  const incremental = !needFull && (fp.m > state.maxUpdatedAt || fp.c !== state.count);
+  const changed = needFull || incremental;
+  if (needFull) {
+    const rows = await db.supplier.findMany({ select: supplierSelect });
+    state.rows = new Map(rows.map((r) => [r.id, toSupplierEntry(r)]));
+    state.loadedAt = now;
+  } else if (incremental) {
+    const rows = await db.supplier.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: supplierSelect });
+    for (const r of rows) state.rows.set(r.id, toSupplierEntry(r));
+  }
+  if (changed) state.generation += 1;
+  state.maxUpdatedAt = fp.m;
+  state.count = fp.c;
+  // v2.2.04：定期全量校正放到前台提交之后（见 refreshProducts 的说明）
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
-    // 定期全量校正改为后台进行，不阻塞当前请求（期间继续使用增量结果）
     state.loadedAt = now;
     scheduleBackgroundReload(supplierCaches, schema, state, () =>
       getPrismaForSchema(schema).supplier.findMany({ select: supplierSelect })
         .then((rows) => rows.map((r) => [r.id, toSupplierEntry(r)] as [string, SupplierSearchEntry])));
   }
-  if (needFull) {
-    const rows = await db.supplier.findMany({ select: supplierSelect });
-    state.rows = new Map(rows.map((r) => [r.id, toSupplierEntry(r)]));
-    state.loadedAt = now;
-  } else if (fp.m > state.maxUpdatedAt || fp.c !== state.count) {
-    const rows = await db.supplier.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: supplierSelect });
-    for (const r of rows) state.rows.set(r.id, toSupplierEntry(r));
-  }
-  state.maxUpdatedAt = fp.m;
-  state.count = fp.c;
-  state.generation += 1;
 }
 
 async function ensureFresh<T>(
