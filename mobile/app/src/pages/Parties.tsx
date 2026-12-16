@@ -87,7 +87,7 @@ export function CustomersPage() {
         <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
           {can('sales.create') && menuFor.isEnabled !== false ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/sales/new', { customerId: menuFor.id, customerName: menuFor.name }); }}>给该客户开单</button> : null}
           {can('finance.collect') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: menuFor.id, partyName: menuFor.name }); }}>收款</button> : null}
-          {can('finance.view') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/reconciliation/customer/${menuFor.id}`); }}>对账单</button> : null}
+          {can('finance.view') && can('sensitive.customerDebt') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/reconciliation/customer/${menuFor.id}`); }}>对账单</button> : null}
           {can('customers.edit') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/customers/${menuFor.id}/edit`); }}>编辑资料</button> : null}
           {can('customers.edit') && !menuFor.isDefaultWalkIn && !menuFor.isDefaultWholesale ? (
             <button type="button" className="option" data-customer-toggle onClick={() => {
@@ -143,7 +143,7 @@ export function CustomerDetailPage() {
           <button type="button" className="btn blue" onClick={() => navigate('/sales/new', { customerId: customer.id, customerName: customer.name })}>开单</button>
         ) : null}
         {can('finance.collect') ? <button type="button" className="btn primary" onClick={() => navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: customer.id, partyName: customer.name })}>收款</button> : null}
-        {can('finance.view') ? <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/customer/${customer.id}`)}>对账</button> : null}
+        {can('finance.view') && can('sensitive.customerDebt') ? <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/customer/${customer.id}`)}>对账</button> : null}
       </div>
       <section className="card">
         <KV k="联系人" v={customer.contact || '—'} />
@@ -179,21 +179,36 @@ export function CustomerEditorPage() {
   const [loaded, setLoaded] = useState(!id);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  // v2.1.93：旧代码在加载失败时只 toast 一下、`loaded` 永远不置 true——页面永久卡在 <Loading />，
+  // 还不容易发现是失败了。现在单独记 loadError，渲染可重试的 ErrorBox。
+  const [loadError, setLoadError] = useState<unknown>(null);
   // v2.1.91：删除防重锁（删除按钮已按 customers.delete 门控）；关确认框重开也不能重复提交
   const [deleting, setDeleting] = useState(false);
   const [isDefaultCustomer, setIsDefaultCustomer] = useState(false);
   const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
 
-  useEffect(() => {
-    if (!id) return;
-    void api.get<{ customer: CustomerRow }>(`/api/customers/${id}`).then(({ customer }) => {
+  /** 读取客户档案：成功填表，失败记 loadError（页面给可重试的 ErrorBox），无论成败都结束 loading。 */
+  const load = useCallback(async () => {
+    if (!id) { setLoaded(true); return; }
+    setLoadError(null);
+    try {
+      const { customer } = await api.get<{ customer: CustomerRow }>(`/api/customers/${id}`);
       setForm({ name: customer.name, phone: customer.phone || '', contact: customer.contact || '', address: customer.address || '', creditLimit: Number(customer.creditLimit ?? 0), debtBalance: 0, paymentTerms: customer.paymentTerms || '', remark: customer.remark || '' });
       setIsDefaultCustomer(Boolean(customer.isDefaultWalkIn || customer.isDefaultWholesale));
+    } catch (err) {
+      setLoadError(err);
+    } finally {
       setLoaded(true);
-    }).catch((err) => toast(describeError(err)));
-  }, [api, id, toast]);
+    }
+  }, [api, id]);
+
+  useEffect(() => {
+    if (!id) return;
+    void load();
+  }, [id, load]);
 
   async function save() {
+    if (saving) return;
     if (readOnly) return;
     if (!form.name.trim()) { toast('请输入客户名称'); return; }
     setSaving(true);
@@ -230,6 +245,7 @@ export function CustomerEditorPage() {
   }
 
   if (!loaded) return <Page title="编辑客户"><Loading /></Page>;
+  if (loadError) return <Page title={id ? '编辑客户' : '新增客户'} backFallback="/customers"><ErrorBox error={loadError} onRetry={load} /></Page>;
   return (
     <Page title={id ? '编辑客户' : '新增客户'} plain backFallback="/customers"
       footer={readOnly ? undefined : <button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
@@ -318,6 +334,7 @@ export function SupplierEditorPage() {
   }, [api, id, toast]);
 
   async function save() {
+    if (saving) return;
     if (!form.name.trim()) { toast('请输入供应商名称'); return; }
     setSaving(true);
     const canEditDebt = can('sensitive.supplierDebt');
@@ -352,7 +369,7 @@ export function SupplierEditorPage() {
         <div className="btn-row" style={{ marginTop: 14 }}>
           {can('purchases.create') ? <button type="button" className="btn blue" onClick={() => navigate('/purchases/new', { supplierId: id, supplierName: form.name })}>进货</button> : null}
           {can('finance.pay') ? <button type="button" className="btn primary" onClick={() => navigate('/finance/orders/new', { kind: 'PAYMENT', partyId: id, partyName: form.name })}>付款</button> : null}
-          {can('finance.view') ? <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/supplier/${id}`)}>对账</button> : null}
+          {can('finance.view') && can('sensitive.supplierDebt') ? <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/supplier/${id}`)}>对账</button> : null}
         </div>
       ) : null}
     </Page>

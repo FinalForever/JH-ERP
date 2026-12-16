@@ -124,6 +124,50 @@
 - 账套备份的**跨进程**咨询锁只做了代码级验证：本机没有可多连接的真实 PostgreSQL（PGlite 的 socket 服务把所有连接复用一个会话，会话级咨询锁在同一会话里可重入，因此验证不出互斥效果）。同 `TOPIC` 里记录的老问题——多进程真实 PostgreSQL 并发压测仍未做。
 - 桌面端 13 个 IPC 的锁定拦截、默认 session 权限、`redirect: 'error'` 都只有源码断言；本机没有 Windows/Electron 运行环境，真机锁屏行为待打包验证。
 
+### 十二、中危第二批 13 项（移动端 9 + Android/iOS 原生 4，同一版本续修）
+
+53 项全仓审查清单里中危的剩下 13 项（移动端 9 + 原生 4），逐条按源码核实后修完并补回归单测。版本号仍为 `2.1.93`，移动端仍 `2.1.53`；无表结构、无环境变量变化。
+
+**移动端：入口与权限**
+
+1. **对账入口与按钮补欠款权限**（`Home.tsx`、`Functions.tsx`、`Parties.tsx`）：`GET /api/finance/reconciliation` 除 `finance.view` 外还要 `sensitive.customerDebt`（或 `sensitive.supplierDebt`）。旧代码的入口模型只有一个 `permission` 字段，对账只按 `finance.view` 放行，无欠款权限的员工点进去就是 403。新增 `mobile/app/src/lib/entries.ts` 的 `canSeeEntry`：入口可以声明 `requiresAny`（任一权限即可），首页宫格与功能列表统一走它；客户列表「对账单」、客户详情「对账」、供应商「对账」三处按钮改成 `finance.view && 对应欠款权限`。
+2. **盘点入口与列表**（`Functions.tsx`、`Inventory.tsx`）：盘点列表读 `GET /api/inventory?tab=stocktakes`（要 `inventory.view`），新建盘点 `POST /api/inventory` 只要 `inventory.stocktake`。入口改为「库存查看或盘点任一」，列表页无 `inventory.view` 时**不发请求**并说明「仍可新建盘点」；新建页的「选择商品 / 扫码盘点」走的是 `GET /api/products`（`products.view`），无权限时整条工具条换成提示，`ProductPicker` 也不再渲染。
+3. **跨模块快捷跳转补目标页面权限**：销售详情的客户名（`customers.view`）、销售开单「查看历史单据」与保存后的详情跳转（`sales.view`，无权限时新单清空/改单回首页）、进货紧凑样式「返回列表」与保存后的详情跳转（`purchases.view`，无权限时回首页）、商品查价结果行（`products.view`，统一走 `openProduct`）、库存预警行（统一走 `openProductDetail`）、消息中心提醒卡片（按目标页面权限决定可点/不可点）、商品编辑的供应商选择器（`suppliers.view`）。
+
+**移动端：健壮性与口径**
+
+4. **经营分析失败态**（`Analytics.tsx`）：旧写法 `{!data && !error ? <Loading/> : (KPI)}` 在接口 403/失败时回退渲染一套 `¥0.00` 的假 KPI；改为 `{!data ? (error ? null : <Loading/>) : (KPI)}`，错误只由 `ErrorBox` 表达。
+5. **金额脱敏补全**（`SalesEditor.tsx`、`LineItems.tsx`、`WebEntry.tsx`）：「折后金额」「本单应收」「商品金额」「整单优惠」「全额收款」「本单欠款」与三种样式的行金额全部换成 `<Amount value={...} hide={hideAmounts} />`——旧代码用 `money()` 直接印，首页「隐藏金额」打开后这些位置仍是真实数字。
+6. **进货合计与后端同口径**（`Purchases.tsx`、`lib/order-lines.ts`）：新增 `purchaseOrderTotal`，逐行 `round2(数量 × 单价)` 后累加再 `round2`，与 `POST/PUT /api/purchases` 的 `payableAmount`（每行 `round2(qty * unitPrice)` 再求和）一致；旧的「整单未取整求和再取整」在分位单价上会差 0.01 元。
+7. **多规格商品规格全停用**（`WebEntry.tsx`）：`hasMultiSpec && active.length > 0` 的旧条件在「规格全部停用」时落进单规格分支，以 `variantId: null` 把这种商品塞进明细行。现在只要 `hasMultiSpec` 就走多规格分支，`active.length === 0` 时在联想列表里显示「该多规格商品暂无可用规格」、回车直选给出 toast 并拦住。
+8. **防重入与防竞态**：5 处保存函数首行加 `if (saving) return;`（进货新建、收付款新建、日常收支「记一笔」、客户编辑、供应商编辑）；3 处异步查询改用请求序号，旧慢响应不再覆盖新状态——收付款切换往来单位拉未结单据（`unpaidSeq`）、对账单切月份（`loadSeq`）、经营分析切时间范围（`loadSeq`，含其他收支与进货汇总两个附加请求）。
+9. **客户编辑页加载失败**（`Parties.tsx`）：旧代码失败时只 toast 一下、`loaded` 永不置 true，页面永久卡在 `<Loading />`；改为 `load` 回调 + `loadError`，失败渲染 `<ErrorBox error={loadError} onRetry={load} />` 并可重试。
+
+**Android（10、11）**
+
+10. **关闭自动备份**（`AndroidManifest.xml` + 新增 `res/xml/data_extraction_rules.xml`、`res/xml/backup_rules.xml`）：`android:allowBackup="false"`，并按 Android 12+ 与 11 及更早两套规则排除全部域（WebView 缓存 `app_webview/`、`jh_app_prefs`、令牌与生物识别凭据所在的 sharedpref/database）——旧配置把服务器地址、登录令牌与 WebView 缓存一起交给云备份/换机迁移。
+11. **明文与证书**：移除冗余的 `android:usesCleartextTraffic="true"`；`network_security_config.xml` 的 base-config 只保留系统 CA（旧配置无条件信任用户安装的 CA，等于任何装过用户 CA 的手机都能解开全部公网 HTTPS），用户 CA 只保留在可静态声明的局域网域名（`localhost`/`127.0.0.1`/`::1`/`*.local`）；新增 `ServerStore.blockedCleartextRequest` 与 `MainActivity.LocalNetworkWebViewClient`（继承 Capacitor 的 `BridgeWebViewClient`）：非局域网 `http://` 的子资源返回空响应、顶层跳转直接拒绝，`onReceivedSslError` 只对局域网地址的 `SSL_UNTRUSTED`（自签名）放行；`testServer` 对局域网自签名 HTTPS 用 `ServerStore.localSelfSignedSocketFactory()` 兜底重试一次（公网地址不会进入该分支）。
+
+**iOS（12、13）**
+
+12. **生物识别直登不再阻塞主线程**（`JHNativePlugin.swift` 的 `getBiometricLoginCredential`）：`SecItemCopyMatching` + `kSecUseOperationPrompt` 会同步等到用户完成指纹/人脸验证，主线程上等就是 Watchdog（0x8badf00d）。现在 URL 校验（`requireBundledPage` + 已保存服务器地址）仍在主线程先做完，Keychain 读取与验证派发到 `DispatchQueue.global(qos: .userInitiated)`，结果用同一个 `call` 回报。
+13. **分享 ZIP 的临时文件与并发**（同文件 `beginShareZipTransfer`）：临时文件创建时带 `attributes: [.protectionKey: FileProtectionType.complete]`（与 `shareFile` 的 `.completeFileProtection` 同口径，锁屏后读不到整张单据/对账单）；并发会话上限 2 个（`maxConcurrentZipTransfers`），超限明确报错，先清理过期会话再判上限。
+
+**此外：修掉一个挡住本批校验的问题**
+
+- `cf914d8` 给 `src/lib/print-template.ts` 加了 `import { sumKnownAmounts } from './print-geometry'`（无扩展名）。Next.js 打包没问题，但 Node 直接运行解析不了，`mobile/tests` 下 3 个 import 到 print-template 的单测文件（v2.1.14 / v2.1.15 / v2.1.16，共 35 项）在 `node --test` 下整体报 `ERR_MODULE_NOT_FOUND`。现在把 `MASKED_MONEY_TEXT` / `isKnownAmount` / `sumKnownAmounts` 抽到纯 JS 的 `src/lib/print-amounts.mjs`（附 `print-amounts.d.mts` 类型声明），`print-geometry.ts` 再导出保持既有导入路径不变，`print-template.ts` 只从 `.mjs` 取值——实现仍然只有一份。
+
+**测试与验证（本机实跑）**
+
+- 新增回归单测：`mobile/tests/v2.1.93-medium-batch2-mobile-native.test.mjs`（18 项，一项对应一条并含行为断言：`canSeeEntry` 的四种组合、`purchaseOrderTotal` 的 0.125×3=0.39 尾差口径、`sumKnownAmounts` 的 NaN 语义）与 `tests/v2.1.93-print-amounts-module.test.ts`（4 项：金额判定的行为断言 + `print-template.ts` 不再有 Node 解析不了的导入）。
+- **反向破坏验证（先红后绿）**：把进货合计改回旧的整单取整、去掉供应商「对账」的欠款权限、把 `allowBackup` 改回 `true`、去掉 ZIP 临时文件的 `.completeFileProtection`，对应 4 项断言立即变红；恢复后全绿。
+- 数字：`mobile` 下 `node --test tests/*.test.mjs` **137 项全通过**（本批 +18；此前 119 项因上面那条导入问题只能跑到 110 项）；`mobile` 的 `tsc -p app/tsconfig.json` **0 错误**；`npm run typecheck` **0 错误**；`npm run lint` **0 错误**（2 条既有 `SettingsView.tsx` 警告）；TS 单测按 4 批 `--test-concurrency=1` 跑，**1222 项 = 1192 通过 + 30 跳过，0 失败**；Node `.mjs` 单测 **179 项 = 178 通过 + 1 跳过，0 失败**。
+
+**本批已知边界**
+
+- Java 与 Swift 侧只做了源码级验证：本机容器没有 JDK 与 Xcode，编译、真机与打包验证要等下一次出包（与历次相同）。移动端的修复同样要等下一次打 App 包才生效。
+- Android 收紧用户 CA 之后，**局域网私有 IP + 自签名 HTTPS** 这个组合依赖两层兜底：WebView 主框架走 `onReceivedSslError` 放行、「测试连接」走局域网专用 SSL 工厂。WebView 对子资源证书错误的上报行为在各版本上并不一致，若该组合下接口请求整片失败，请改用 `http`（局域网明文仍受支持）、`.local` 主机名，或把该 CA 装成系统 CA——这一点已写进 `network_security_config.xml` 的注释。用户 CA 对公网 HTTPS 的信任确实不再有，是有意的收紧。
+
 ## v2.1.92（2026-12-16）
 - 服务端与 Windows 客户端升至 `2.1.92`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 固定为 `16.5.1`。本版是一份 **137 项**「查缺补漏」审查清单的集中收口（清单基于 v2.1.91 交付，版本号随本次发布递增为 `2.1.92`），覆盖后端并发与写入闸门、权限口径、响应缓存头、导出安全、前端与移动端交互、桌面端与 iOS 桥接。
 

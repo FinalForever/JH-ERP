@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  v2.1.93：Android 12+（API 31）的云备份 / 设备间传输规则。
+
+  App 里有服务器地址、登录令牌（TokenStore / EncryptedSharedPreferences）、生物识别登录凭据
+  （BiometricCredentialStore，Keychain 等价物）与 WebView 缓存（app_webview/），这些既不该进云端
+  备份，也不该随「换机迁移」被复制到另一台设备。manifest 已设 android:allowBackup="false"，
+  本文件是第二道闸门：即便某家 OEM / 工具链重新打开备份，这里也把全部域排除掉。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

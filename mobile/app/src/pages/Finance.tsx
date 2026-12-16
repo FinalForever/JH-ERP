@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, Tabs, SearchBar, Amount, ErrorBox, LoadMore, Loading, Field, Fab, KV, usePagedList } from '../components/ui.tsx';
 import { PriceInput } from '../components/LineItems.tsx';
@@ -91,16 +91,21 @@ export function FinanceOrderEditorPage() {
   const [sheet, setSheet] = useState<'' | 'party' | 'account'>('');
   const [saving, setSaving] = useState(false);
   const label = kind === 'RECEIPT' ? '收款' : '付款';
+  // v2.1.93：收付款页来回换客户/供应商时，旧的未结单据响应不能盖到新客户头上
+  const unpaidSeq = useRef(0);
 
   useEffect(() => {
     if (!canCreate) return;
     void loadAccounts(api).then((list) => { setAccounts(list); setAccountId(list.find((a) => a.isDefault)?.id || list[0]?.id || null); });
   }, [api, canCreate]);
   useEffect(() => {
+    const id = ++unpaidSeq.current;
     if (!canCreate || !canSeeUnpaid || !party) { setOrders(null); setSelected(new Set()); return; }
     setOrders(null);
     setSelected(new Set());
-    void api.get<{ items: UnpaidOrder[] }>('/api/finance/unpaid-orders', { kind, partyId: party.id }).then((data) => setOrders(data.items || [])).catch(() => setOrders([]));
+    void api.get<{ items: UnpaidOrder[] }>('/api/finance/unpaid-orders', { kind, partyId: party.id })
+      .then((data) => { if (id === unpaidSeq.current) setOrders(data.items || []); })
+      .catch(() => { if (id === unpaidSeq.current) setOrders([]); });
   }, [api, kind, party, canCreate, canSeeUnpaid]);
 
   const settled = round2(amount + discount);
@@ -109,6 +114,7 @@ export function FinanceOrderEditorPage() {
   const selectedUnpaid = round2((orders || []).filter((o) => selected.has(o.id)).reduce((sum, o) => sum + Number(o.unpaidAmount), 0));
 
   async function save() {
+    if (saving) return;
     if (!canCreate) { toast('权限不足'); return; }
     if (!party) { toast(`请选择${kind === 'RECEIPT' ? '客户' : '供应商'}`); return; }
     if (!accountId) { toast('请选择结算账户'); return; }
@@ -231,6 +237,7 @@ export function DailyFinanceEditorPage() {
   }, [api, canRecord]);
 
   async function save() {
+    if (saving) return;
     if (!canRecord) { toast('权限不足'); return; }
     if (!(amount > 0)) { toast('金额必须大于 0'); return; }
     if (!accountId) { toast('请选择资金账户'); return; }
@@ -391,10 +398,18 @@ export function ReconciliationDetailPage() {
   const [data, setData] = useState<{ party: { name: string; phone?: string; openingDebt: number; periodDebt: number; cumulativeDebt: number }; entries: LedgerEntry[] } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const r = quickRange(range);
+  // v2.1.93：对账单切「本月/上月」时，旧的慢响应不能覆盖当前月份的流水
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setError(null);
     setData(null);
-    try { setData(await api.get('/api/finance/reconciliation', { kind, partyId: id, dateFrom: r.startDate, dateTo: r.endDate })); } catch (err) { setError(err); }
+    try {
+      const next = await api.get<{ party: { name: string; phone?: string; openingDebt: number; periodDebt: number; cumulativeDebt: number }; entries: LedgerEntry[] }>('/api/finance/reconciliation', { kind, partyId: id, dateFrom: r.startDate, dateTo: r.endDate });
+      if (seq === loadSeq.current) setData(next);
+    } catch (err) {
+      if (seq === loadSeq.current) setError(err);
+    }
   }, [api, kind, id, r.startDate, r.endDate]);
   useEffect(() => { void load(); }, [load]);
 

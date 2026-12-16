@@ -274,6 +274,17 @@ export function lineAmount(line: OrderLine, enableLineDiscount = true): number {
   return round2(Number(line.qty || 0) * Number(line.unitPrice || 0) * discount);
 }
 
+/**
+ * 进货单应付合计（v2.1.93）：逐行 `round2(数量 × 单价)` 再求和、最后 `round2`，与后端
+ * `POST/PUT /api/purchases` 的 `payableAmount`（`itemsData.reduce((s, r) => s + r.amount, 0)`，
+ * 每行 `amount = round2(qty * unitPrice)`）完全同口径。旧写法先把整单未取整的乘积求和再取整，
+ * 三行以上带分位的单价会出现 ±0.01 元尾差，前端显示「本单应付」与保存后单据金额不一致。
+ * 提交时 `toPurchaseItemPayload` 也会把 qty/unitPrice 各 round2，故这里先按同样口径取整再相乘。
+ */
+export function purchaseOrderTotal(lines: Array<{ qty?: unknown; unitPrice?: unknown }>): number {
+  return round2(lines.reduce((sum, line) => sum + round2(round2(Number(line.qty || 0)) * round2(Number(line.unitPrice || 0))), 0));
+}
+
 export function applyRoundingRule(amount: number, rule?: string | null): number {
   const safe = round2(amount);
   if (rule === 'DROP_FEN') return Math.floor(safe * 10) / 10;

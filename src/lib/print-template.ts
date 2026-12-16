@@ -1,5 +1,8 @@
 import { currentPrintTemplateLayoutError as layoutError } from './print-template-layout.mjs';
-import { sumKnownAmounts } from './print-geometry';
+// v2.1.93：本页小计/合计求和抽到 ./print-amounts.mjs（纯 JS，无依赖）——
+// 旧行 `import ... from './print-geometry'` 没有扩展名，Node 直接运行时解析不了，
+// mobile/tests 下 3 个 import 本模块的单测文件会整体报 ERR_MODULE_NOT_FOUND。
+import { sumKnownAmounts } from './print-amounts.mjs';
 export type PrintDocType =
   | 'SALES_ORDER'
   | 'QUOTE'

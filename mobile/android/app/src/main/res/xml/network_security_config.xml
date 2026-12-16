@@ -1,15 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   嘉恒进销存：自建服务器可能部署在局域网（http://192.168.x.x:3000）或使用自签名 HTTPS 证书。
-  - 允许明文 http：Android 网络安全配置无法按私网 IP 段限制，App 原生层（ServerStore.cleartextPolicyError）
-    与 iOS ATS（NSAllowsLocalNetworking）对齐，只接受局域网地址使用 http，公网地址必须 https。
-  - 信任用户手动安装的 CA 证书，便于自签名 HTTPS（与 iOS「安装描述文件并完全信任」对应）。
+  - 允许明文 http：Android 网络安全配置无法按私网 IP 段限制，明文策略在两层落实——
+    App 原生层（ServerStore.cleartextPolicyError / blockedCleartextRequest）与 WebView 拦截层
+    （MainActivity 的 LocalNetworkBridgeWebViewClient）：只接受局域网地址使用 http，公网必须 https。
+  - v2.1.93：公网 HTTPS 不再无条件信任「用户安装的 CA」。旧配置在 base-config 里开除 user 信任锚，
+    一台装了任意用户 CA（或被人诱导装了 CA）的手机就能被中间人解开全部公网 HTTPS。
+    现在 base-config 只信任系统 CA；user 信任锚只保留在可静态声明的局域网域名上
+    （localhost / 127.0.0.1 / ::1 / *.local）。私有 IP 直连 + 自签名 HTTPS 由 WebView 的
+    onReceivedSslError 兜底（只对局域网地址放行 SSL_UNTRUSTED，过期/域名不符照旧拒绝）。
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
         </trust-anchors>
     </base-config>
+
+    <!-- 本机回环与 .local 局域网主机名：允许明文，并保留用户安装 CA 的自签名能力 -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">localhost</domain>
+        <domain>127.0.0.1</domain>
+        <domain>::1</domain>
+        <domain includeSubdomains="true">local</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>

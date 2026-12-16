@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, Amount, ErrorBox, Loading, Tabs } from '../components/ui.tsx';
 import { LineChart, type ChartPoint } from '../components/LineChart.tsx';
@@ -26,26 +26,31 @@ export function AnalyticsPage() {
   const [trendDays, setTrendDays] = useState<'7' | '30'>('7');
   const [trend, setTrend] = useState<ChartPoint[] | null>(null);
   const [trendError, setTrendError] = useState<unknown>(null);
+  const loadSeq = useRef(0);
   const dates = range === 'custom' ? custom : quickRange(range);
   // v2.1.93：趋势图逐日读的是 GET /api/sales（要 sales.view）。无权限时旧代码仍会发 2×7/30 个请求，
   // 每个都是 403——既浪费流量又在审计日志里刷一串失败，直接不发。
   const canViewSales = can('sales.view');
 
   const load = useCallback(async () => {
+    // v2.1.93：切换时间范围、连续点日期时旧慢响应不能覆盖新状态（序号不一致的一律丢弃）
+    const id = ++loadSeq.current;
     setError(null);
     setData(null);
     try {
-      setData(await api.get<AnalyticsData>('/api/analytics', { startDate: dates.startDate, endDate: dates.endDate }));
+      const next = await api.get<AnalyticsData>('/api/analytics', { startDate: dates.startDate, endDate: dates.endDate });
+      if (id === loadSeq.current) setData(next);
     } catch (err) {
-      setError(err);
+      if (id === loadSeq.current) setError(err);
     }
     api.get<{ summary: { totalIn: number; totalOut: number } }>('/api/finance', { dateFrom: dates.startDate, dateTo: dates.endDate, page: 1, pageSize: 20, flowType: 'OTHER_OUT' })
       .then(async (out) => {
         const inc = await api.get<{ summary: { totalIn: number } }>('/api/finance', { dateFrom: dates.startDate, dateTo: dates.endDate, page: 1, pageSize: 20, flowType: 'OTHER_IN' });
-        setOther({ totalIn: Number(inc.summary.totalIn || 0), totalOut: Number(out.summary.totalOut || 0) });
-      }).catch(() => setOther(null));
+        if (id === loadSeq.current) setOther({ totalIn: Number(inc.summary.totalIn || 0), totalOut: Number(out.summary.totalOut || 0) });
+      }).catch(() => { if (id === loadSeq.current) setOther(null); });
     api.get<{ total: number; summary: { payableAmount: number } }>('/api/purchases', { startDate: dates.startDate, endDate: dates.endDate, page: 1, pageSize: 20 })
-      .then((res) => setPurchase({ count: res.total, amount: Number(res.summary.payableAmount || 0) })).catch(() => setPurchase(null));
+      .then((res) => { if (id === loadSeq.current) setPurchase({ count: res.total, amount: Number(res.summary.payableAmount || 0) }); })
+      .catch(() => { if (id === loadSeq.current) setPurchase(null); });
   }, [api, dates.startDate, dates.endDate]);
   useEffect(() => { void load(); }, [load]);
 
@@ -88,7 +93,9 @@ export function AnalyticsPage() {
       <ErrorBox error={error} onRetry={load} />
       <section className="card">
         <div className="card-title">经营利润 <small>毛利 + 其他收入 − 其他支出</small></div>
-        {!data && !error ? <Loading /> : (
+        {/* v2.1.93：接口失败（含 403）时不能再回退渲染一套 ¥0.00 的假 KPI——错误交给上面的 ErrorBox，
+            这里只在没有数据时转圈、有数据时出真实数字 */}
+        {!data ? (error ? null : <Loading />) : (
           <>
             <div className="kpi">
               <div><div className="label">利润</div><div className="value">{profit === undefined ? <span className="muted">—</span> : <Amount value={profit} hide={hideAmounts} />}</div>

@@ -90,7 +90,10 @@ export function SalesDetailPage() {
       </div>
 
       <section className="card">
-        <KV k="客户" v={<button type="button" className="accent" onClick={() => navigate(`/customers/${order.customerId}`)}>{order.customerName}</button>} />
+        {/* v2.1.93：客户详情（/customers/:id）要 customers.view；旧代码无条件跳，只有销售权限的员工点进去就是 403 */}
+        <KV k="客户" v={can('customers.view')
+          ? <button type="button" className="accent" onClick={() => navigate(`/customers/${order.customerId}`)}>{order.customerName}</button>
+          : <span>{order.customerName}</span>} />
         <KV k="单据日期" v={shanghaiDate(order.orderDate)} />
         <KV k="业务员" v={order.salespersonName || '—'} />
         <KV k="制单人" v={order.creatorName || '—'} />

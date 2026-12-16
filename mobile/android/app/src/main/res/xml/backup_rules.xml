@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  v2.1.93：Android 11 及更早（API 30 以下）的自动备份规则。
+
+  与 data_extraction_rules.xml 同口径：服务器地址、登录令牌、生物识别登录凭据与 WebView 缓存
+  （app_webview/、jh_app_prefs 等）不允许进云端备份。manifest 已设 android:allowBackup="false"，
+  本文件是「备份被重新打开」时的兜底。
+-->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>

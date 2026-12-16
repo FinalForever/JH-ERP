@@ -16,13 +16,19 @@ interface StocktakeOrder {
 
 export function StocktakeListPage() {
   const { api, navigate, can } = useApp();
+  // v2.1.93：盘点列表读的是 GET /api/inventory?tab=stocktakes（要 `inventory.view`），而新建盘点
+  // POST /api/inventory 只要 `inventory.stocktake`。只有盘点权限、没有库存查看权限的员工旧代码进页
+  // 就是一串 403，现在不发请求、直接说明「只可新建盘点」。
+  const canViewInventory = can('inventory.view');
   const list = usePagedList<StocktakeOrder>(async (page) => {
+    if (!canViewInventory) return { items: [], total: 0, totalPages: 1 };
     const data = await api.get<{ items: StocktakeOrder[]; total: number; totalPages: number }>('/api/inventory', { tab: 'stocktakes', page, pageSize: 20 });
     return { items: data.items, total: data.total, totalPages: data.totalPages };
-  }, []);
+  }, [canViewInventory]);
   return (
     <Page title="盘点" backFallback="/functions">
       <ErrorBox error={list.error} onRetry={list.reload} />
+      {!canViewInventory ? <div className="sub">没有「查看库存」权限，无法查看历史盘点单（仍可新建盘点）</div> : null}
       {list.items.map((order) => {
         const gain = order.items.filter((item) => Number(item.diffQty) > 0).length;
         const loss = order.items.filter((item) => Number(item.diffQty) < 0).length;
@@ -51,6 +57,9 @@ interface CountLine { key: string; productId: string; variantId: string | null; 
 /** 新建盘点：扫码 / 选商品逐个录入实盘数量，提交后服务器按差异生成盘盈盘亏流水。 */
 export function StocktakeEditorPage() {
   const { api, navigate, toast, can } = useApp();
+  // v2.1.93：选品（ProductPicker source="products"）与扫码解析（resolveBarcode source="products"）都读
+  // GET /api/products，要 `products.view`；没有这个权限时藏起来，不留点了就 403 的入口。
+  const canViewProducts = can('products.view');
   const [lines, setLines] = useState<CountLine[]>([]);
   const [remark, setRemark] = useState('');
   const [picking, setPicking] = useState(false);
@@ -103,8 +112,14 @@ export function StocktakeEditorPage() {
         </>
       )}>
       <StickyBar>
-        <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
-        <ScanButton className="btn primary" label="扫码盘点" onScan={scan.handleCode} prompt="扫描商品条码，每扫一次实盘 +1" />
+        {canViewProducts ? (
+          <>
+            <button type="button" className="btn blue" onClick={() => setPicking(true)}><Icon name="plus" size={18} />选择商品</button>
+            <ScanButton className="btn primary" label="扫码盘点" onScan={scan.handleCode} prompt="扫描商品条码，每扫一次实盘 +1" />
+          </>
+        ) : (
+          <span className="sub">没有「查看商品」权限，无法选品或扫码添加商品</span>
+        )}
       </StickyBar>
       <p className="sub" style={{ margin: '8px 4px' }}>扫主单位条码每扫一次实盘 +1，扫辅单位条码按换算率折算成主单位累加；也可直接修改实盘数量。</p>
       {lines.map((line) => {
@@ -128,7 +143,7 @@ export function StocktakeEditorPage() {
       })}
       {lines.length === 0 ? <div className="empty">扫码或选择商品开始盘点</div> : null}
       <div className="form"><div className="field"><span className="label">备注</span><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></div></div>
-      {picking ? <ProductPicker source="products" title="选择盘点商品" onClose={() => setPicking(false)} onPick={(product, variant, code, unit) => addFromLine(scan.make(product, variant, unit))} /> : null}
+      {picking && canViewProducts ? <ProductPicker source="products" title="选择盘点商品" onClose={() => setPicking(false)} onPick={(product, variant, code, unit) => addFromLine(scan.make(product, variant, unit))} /> : null}
       {scan.variantSheet}
       {confirm ? <ConfirmSheet title="提交盘点" confirmText="确认提交" onClose={() => setConfirm(false)} onConfirm={submit}
         message={`共 ${lines.length} 个商品，其中 ${diffCount} 个有差异。提交后将按实盘数量直接调整库存，确定提交吗？`} /> : null}
@@ -139,7 +154,17 @@ export function StocktakeEditorPage() {
 interface AlertRow { id: string; name: string; sku_code?: string | null; spec?: string | null; primary_unit: string; stock_qty: number; min_stock: number }
 
 export function StockAlertsPage() {
-  const { api, navigate, can } = useApp();
+  const { api, navigate, toast, can } = useApp();
+  // v2.1.93：预警页本身只要 inventory.view，但商品详情要 products.view；旧代码无条件跳 /products/:id，
+  // 只有库存权限的员工点进去就是 403
+  const canViewProducts = can('products.view');
+  function openProductDetail(productId: string) {
+    if (!canViewProducts) {
+      toast('没有「查看商品」权限，无法打开商品详情');
+      return;
+    }
+    navigate(`/products/${productId}`);
+  }
   const list = usePagedList<AlertRow>(async (page) => {
     const data = await api.get<{ items: AlertRow[]; total: number; totalPages: number }>('/api/inventory', { tab: 'alerts', page, pageSize: 50 });
     return { items: data.items, total: data.total, totalPages: data.totalPages };
@@ -148,7 +173,7 @@ export function StockAlertsPage() {
     <Page title="库存预警" backFallback="/functions" header={<div className="summary"><span>低于预警值的商品 <b className="danger">{list.total}</b> 个</span></div>}>
       <ErrorBox error={list.error} onRetry={list.reload} />
       {list.items.map((row) => (
-        <button key={row.id} type="button" className="list-card" onClick={() => navigate(`/products/${row.id}`)}>
+        <button key={row.id} type="button" className="list-card" onClick={() => openProductDetail(row.id)}>
           <div className="row between"><span className="title ellipsis grow">{row.name}</span><span className="danger" style={{ fontWeight: 700 }}>{qty(row.stock_qty)} {row.primary_unit}</span></div>
           <div className="row between meta"><span>{[row.spec, row.sku_code].filter(Boolean).join(' · ') || ' '}</span><span>预警值 {qty(row.min_stock)}</span></div>
         </button>

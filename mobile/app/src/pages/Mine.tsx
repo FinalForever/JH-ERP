@@ -165,7 +165,7 @@ export function DevicesPage() {
   );
 }
 
-interface Reminder { key: string; title: string; text: string; path: string; tone: 'red' | 'orange' | '' }
+interface Reminder { key: string; title: string; text: string; path: string; tone: 'red' | 'orange' | ''; permission: string }
 
 /** 消息中心：库存预警、客户欠款提醒等业务提醒（数据来自首页看板接口）。 */
 export function MessagesPage() {
@@ -181,11 +181,12 @@ export function MessagesPage() {
   useEffect(() => { api.get('/api/dashboard').then((d) => setData(d as typeof data)).catch(setError); }, [api]);
   const reminders: Reminder[] = [];
   for (const product of data?.lowStockProducts || []) {
-    reminders.push({ key: `p${product.id}`, title: '库存预警', text: `「${product.name}」库存 ${qty(product.stock_qty)}${product.primary_unit}，低于预警值 ${qty(product.min_stock)}`, path: `/products/${product.id}`, tone: 'red' });
+    // v2.1.93：提醒本身来自看板（inventory.view），但点进去是商品详情（products.view）；无权限时只展示不可点
+    reminders.push({ key: `p${product.id}`, title: '库存预警', text: `「${product.name}」库存 ${qty(product.stock_qty)}${product.primary_unit}，低于预警值 ${qty(product.min_stock)}`, path: `/products/${product.id}`, tone: 'red', permission: 'products.view' });
   }
   for (const debtor of data?.topDebtors || []) {
     const over = Number(debtor.creditLimit) > 0 && Number(debtor.debtBalance) > Number(debtor.creditLimit);
-    reminders.push({ key: `c${debtor.id}`, title: over ? '超出信用额度' : '客户欠款', text: `「${debtor.name}」欠款 ${hideAmounts ? '****' : `¥${Number(debtor.debtBalance).toFixed(2)}`}${over ? `，已超额度 ${hideAmounts ? '****' : `¥${Number(debtor.creditLimit).toFixed(2)}`}` : ''}`, path: `/customers/${debtor.id}`, tone: over ? 'red' : 'orange' });
+    reminders.push({ key: `c${debtor.id}`, title: over ? '超出信用额度' : '客户欠款', text: `「${debtor.name}」欠款 ${hideAmounts ? '****' : `¥${Number(debtor.debtBalance).toFixed(2)}`}${over ? `，已超额度 ${hideAmounts ? '****' : `¥${Number(debtor.creditLimit).toFixed(2)}`}` : ''}`, path: `/customers/${debtor.id}`, tone: over ? 'red' : 'orange', permission: 'customers.view' });
   }
   return (
     <Page title="消息中心" backFallback="/">
@@ -200,10 +201,18 @@ export function MessagesPage() {
       ) : null}
       {data && reminders.length === 0 ? <div className="empty">暂无提醒</div> : null}
       {reminders.map((item) => (
-        <button key={item.key} type="button" className="list-card" onClick={() => navigate(item.path)}>
-          <div className="row"><span className={`tag ${item.tone}`}>{item.title}</span></div>
-          <div style={{ marginTop: 6 }}>{item.text}</div>
-        </button>
+        // v2.1.93：目标页面无查看权限时渲染成不可点的卡片，不再把人送进 403
+        can(item.permission) ? (
+          <button key={item.key} type="button" className="list-card" onClick={() => navigate(item.path)}>
+            <div className="row"><span className={`tag ${item.tone}`}>{item.title}</span></div>
+            <div style={{ marginTop: 6 }}>{item.text}</div>
+          </button>
+        ) : (
+          <div key={item.key} className="list-card">
+            <div className="row"><span className={`tag ${item.tone}`}>{item.title}</span></div>
+            <div style={{ marginTop: 6 }}>{item.text}</div>
+          </div>
+        )
       ))}
     </Page>
   );

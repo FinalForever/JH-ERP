@@ -64,7 +64,8 @@ mobile/
 ## Android 客户端（v2.1.15 起）
 
 - 工程位于 `mobile/android`（Capacitor 9 模板：AGP 9.4.1、Gradle 9.8.2、compileSdk/targetSdk 37、minSdk 26、JDK 21）。界面与 iOS 相同，原生能力由 `JHNativePlugin.java` 实现：服务器地址设置/测试/切换、令牌存储（Android Keystore AES-256-GCM）、摄像头扫码、系统分享（`FileProvider`）、Android 系统打印（`PrintManager`，单据矢量 PDF）、系统返回键在 App 内后退。
-- 网络：公网服务器须有效 HTTPS；局域网私网地址可用 `http://`（App 原生层拒绝公网明文 http，与 iOS ATS 对齐）；自签名证书需先在 Android「安装证书 → CA 证书」中安装。
+- 网络：公网服务器须有效 HTTPS；局域网私网地址可用 `http://`（App 原生层与 WebView 请求层都拒绝公网明文 http，与 iOS ATS 对齐）。**v2.1.93 起**公网 HTTPS 只信任系统 CA（不再无条件信任用户安装的 CA）；`localhost` / `127.0.0.1` / `*.local` 仍可用装到「用户凭据」的自签证书；私有 IP 直连 + 自签名 HTTPS 由 App 按主机名放行（WebView 主框架与「测试连接」），若该组合下接口整片失败，请改用 `http`、`.local` 主机名，或把该 CA 装成系统 CA（`res/xml/network_security_config.xml` 里有同样说明）。
+- 备份：`android:allowBackup="false"`，服务器地址、登录令牌、生物识别登录凭据与 WebView 缓存不进云备份、也不随换机迁移（`res/xml/data_extraction_rules.xml`、`res/xml/backup_rules.xml`），换机后需重新填写服务器地址并登录。
 - **安装（侧载）**：从 GitHub Releases 下载 `JH-ERP-Android-v<版本>-<构建号>.apk`，在手机上允许浏览器/文件管理器「安装未知来源应用」后安装。不经过应用商店。
 - **构建**：`.github/workflows/android.yml` 在 Ubuntu runner 上由推送 `android-v<版本>-<构建号>` 标签触发（另支持手动运行与 PR 检查，只上传 Actions artifact）：校验 mobile 包、Android `versionName`、服务端移动标识与 UA 一致，并单独输出服务端版本（服务端版本轨道可独立递增）→ `npm run build:mobile-ui` → `npx cap sync android` → `assembleRelease` → `apksigner` 与包名/版本/应用名校验 → 发布 Release。`versionCode = 主×1000000 + 次×10000 + 修订×100 + 构建号`（当前 v2.1.53 Build 2 默认 `2015302`），构建号 1–99。
 - **签名**：仓库 Actions Secrets 配置 `ANDROID_KEYSTORE_BASE64`（PKCS12 keystore 的 base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、可选 `ANDROID_KEY_PASSWORD` 后，所有构建使用同一密钥，新 APK 可直接覆盖安装升级。未配置时工作流临时生成密钥（Release 说明会注明），不同构建签名不同，升级前须先卸载旧版（App 内保存的服务器地址与登录状态会被清除，服务器数据不受影响）。签名密钥不得提交到仓库。

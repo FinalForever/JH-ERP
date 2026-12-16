@@ -3,9 +3,9 @@ import { useApp } from '../lib/app-context.tsx';
 import { resolveBarcode, type ScanSource } from '../lib/scan.ts';
 import { addOrMergeLine, buildLine, changeLineUnit, lineAmount, type LineMode, type LineProduct, type LineVariant, type OrderLine } from '../lib/order-lines.ts';
 import { ProductPicker, thumbUrl } from './pickers.tsx';
-import { Sheet, ScanButton, StickyBar, Thumb } from './ui.tsx';
+import { Sheet, ScanButton, StickyBar, Thumb, Amount } from './ui.tsx';
 import { Icon } from './Icon.tsx';
-import { money, qty as fmtQty } from '../lib/format.ts';
+import { qty as fmtQty } from '../lib/format.ts';
 import { ORDER_ENTRY_STYLE_OPTIONS, useOrderEntryStyle, writeOrderEntryStyle, type OrderEntryStyle } from '../lib/app-prefs.ts';
 
 /**
@@ -62,7 +62,7 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
   /** 不传时读取本机「设置 → 开单界面样式」，默认经典 */
   entryStyle?: OrderEntryStyle;
 }) {
-  const { settings } = useApp();
+  const { settings, hideAmounts } = useApp();
   const savedStyle = useOrderEntryStyle();
   const style = entryStyle ?? savedStyle;
   const [picking, setPicking] = useState(false);
@@ -136,7 +136,8 @@ export function LineItemsEditor({ lines, setLines, mode, source, customerId, sho
           </div>
           <div className="row between" style={{ marginTop: 8 }}>
             <input className="input" style={{ height: 32, fontSize: 13 }} placeholder="行备注" value={line.remark} onChange={(e) => update(line.key, { remark: e.target.value })} />
-            <span className="num" style={{ fontWeight: 600, marginLeft: 10, whiteSpace: 'nowrap' }}>¥{money(lineAmount(line, showDiscount))}</span>
+            {/* v2.1.93：行金额同样跟「隐藏金额」走，旧代码直接印 money() 真金额 */}
+            <span className="num" style={{ fontWeight: 600, marginLeft: 10, whiteSpace: 'nowrap' }}><Amount value={lineAmount(line, showDiscount)} hide={hideAmounts} /></span>
           </div>
         </div>
       ))}
@@ -185,6 +186,8 @@ export function CompactLineCard({ line, index, mode, showDiscount, priceLabel, u
   changeUnit: (unit: string) => void;
   remove: () => void;
 }) {
+  // v2.1.93：行金额跟「隐藏金额」走
+  const { hideAmounts } = useApp();
   return (
     <div className="line-item cl-card" data-line-style="compact" data-mode={mode}>
       <div className="cl-head">
@@ -219,7 +222,7 @@ export function CompactLineCard({ line, index, mode, showDiscount, priceLabel, u
         </div>
         <div className="cl-field">
           <label>金额</label>
-          <div className="cl-amount num">¥{money(lineAmount(line, showDiscount))}</div>
+          <div className="cl-amount num"><Amount value={lineAmount(line, showDiscount)} hide={hideAmounts} /></div>
         </div>
       </div>
       <div className={`cl-grid ${showDiscount ? 'cl-disc-remark' : 'cl-remark'}`}>

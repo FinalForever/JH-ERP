@@ -14,7 +14,6 @@ import { addOrMergeLine, changeLineUnit, lineAmount, type LineMode, type LinePro
 import { useScanAdd } from './LineItems.tsx';
 import { Amount, ScanButton } from './ui.tsx';
 import { Icon } from './Icon.tsx';
-import { money } from '../lib/format.ts';
 import type { PartyOption } from './pickers.tsx';
 
 /** 数字输入（允许留空）：保留正在输入的文本，空 = null。 */
@@ -234,7 +233,18 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
         {!searching && suggestions.length === 0 && text ? <div className="we-pop-hint">没有匹配的商品</div> : null}
         {suggestions.map((product) => {
           const active = (product.variants || []).filter((variant) => !variant.isDisabled);
-          if (product.hasMultiSpec && active.length > 0) {
+          // v2.1.93：只要是多规格商品就一律走多规格分支——旧条件 `hasMultiSpec && active.length > 0` 在
+          // 「规格全部停用」时会落进单规格分支，以 `variantId: null` 把子规格全停用的商品塞进明细行，
+          // 库存与价格对不上任何一行。现在这种商品直接提示并拦住。
+          if (product.hasMultiSpec && active.length === 0) {
+            return (
+              <div key={product.id} className="we-suggest-item" data-no-active-variant>
+                <span><b>{product.name}</b><small>该多规格商品暂无可用规格</small></span>
+                <span className="we-price">—</span>
+              </div>
+            );
+          }
+          if (product.hasMultiSpec) {
             if (variantOf === product.id) {
               return (
                 <div key={`${product.id}_variants`}>
@@ -288,8 +298,13 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
               const first = suggestions[0];
               if (first) {
                 const active = (first.variants || []).filter((variant) => !variant.isDisabled);
-                if (first.hasMultiSpec && active.length > 0) setVariantOf(first.id);
-                else choose(key, first, null);
+                // v2.1.93：同 renderSuggestions——规格全停用的多规格商品不能落进单规格分支
+                if (first.hasMultiSpec) {
+                  if (active.length === 0) { toast('该多规格商品暂无可用规格'); return; }
+                  setVariantOf(first.id);
+                  return;
+                }
+                choose(key, first, null);
               }
             }}
             onBlur={() => window.setTimeout(() => closeSearch(key), 180)} />
@@ -337,7 +352,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
               <WebNumberInput className="num right" value={line.unitPrice} ariaLabel={priceLabel}
                 onChange={(v) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, unitPrice: v ?? 0 } : item)))} />
             </label>
-            <div className="we-field"><span>金额</span><div className="we-amount num">¥{money(lineAmount(line, Boolean(showDiscount)))}</div></div>
+            <div className="we-field"><span>金额</span><div className="we-amount num"><Amount value={lineAmount(line, Boolean(showDiscount))} hide={hideAmounts} /></div></div>
           </div>
           <div className={`we-grid ${showDiscount ? 'we-disc-remark' : 'we-one'}`}>
             {showDiscount ? (
@@ -365,7 +380,7 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
             <div className="we-grid we-qpa">
               <label className="we-field"><span>数量</span><input readOnly value="" className="num right" /></label>
               <label className="we-field"><span>{priceLabel}</span><input readOnly value="" className="num right" /></label>
-              <div className="we-field"><span>金额</span><div className="we-amount num">¥0.00</div></div>
+              <div className="we-field"><span>金额</span><div className="we-amount num"><Amount value={0} hide={hideAmounts} /></div></div>
             </div>
             <div className={`we-grid ${showDiscount ? 'we-disc-remark' : 'we-one'}`}>
               {showDiscount ? <label className="we-field"><span>折扣%</span><input readOnly value="" className="num right" /></label> : null}

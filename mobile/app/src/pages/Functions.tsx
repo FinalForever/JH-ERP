@@ -1,9 +1,26 @@
 import { useApp } from '../lib/app-context.tsx';
 import { Page } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
+import { canSeeEntry } from '../lib/entries.ts';
+
+interface FunctionItem {
+  label: string;
+  icon: string;
+  path: string;
+  color: string;
+  /** 必须拥有的权限（空字符串 = 不需要权限） */
+  permission: string;
+  /** v2.1.93：任一即可（对账要客户欠款或供应商应付；盘点要库存查看或盘点） */
+  requiresAny?: readonly string[];
+}
+
+interface FunctionGroup {
+  title: string;
+  items: readonly FunctionItem[];
+}
 
 /** 功能列表：只列出服务器 API 实际支持的模块（无套餐、组装拆分等功能）。 */
-export const FUNCTION_GROUPS = [
+export const FUNCTION_GROUPS: readonly FunctionGroup[] = [
   {
     title: '销售',
     items: [
@@ -26,7 +43,9 @@ export const FUNCTION_GROUPS = [
     items: [
       // v2.1.93：同上——库存查询页读 /api/products，入口按 products.view 门控
       { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'products.view' },
-      { label: '盘点', icon: 'layers', path: '/stocktake', color: '#10b981', permission: 'inventory.stocktake' },
+      // v2.1.93：盘点列表读 GET /api/inventory（要 inventory.view），新建盘点（POST）只要
+      // inventory.stocktake——旧入口只判 stocktake，只有盘点权限的员工进列表就是一串 403
+      { label: '盘点', icon: 'layers', path: '/stocktake', color: '#10b981', permission: 'inventory.stocktake', requiresAny: ['inventory.view', 'inventory.stocktake'] },
       { label: '库存预警', icon: 'alert', path: '/stock-alerts', color: '#ef4444', permission: 'inventory.view' },
     ],
   },
@@ -35,17 +54,18 @@ export const FUNCTION_GROUPS = [
     items: [
       { label: '收付款', icon: 'wallet', path: '/finance/orders', color: '#10b981', permission: 'finance.view' },
       { label: '日常收支', icon: 'money', path: '/finance/daily', color: '#f97316', permission: 'finance.view' },
-      { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view' },
+      // v2.1.93：对账页与 /api/finance/reconciliation 都要「欠款」敏感权限（客户或以供应商任一）
+      { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view', requiresAny: ['sensitive.customerDebt', 'sensitive.supplierDebt'] },
       { label: '资金流水', icon: 'swap', path: '/finance/flows', color: '#3b82f6', permission: 'finance.view' },
       { label: '账户', icon: 'bank', path: '/finance/accounts', color: '#64748b', permission: 'finance.view' },
     ],
   },
-] as const;
+];
 
 export function FunctionsPage() {
   const { navigate, can } = useApp();
   const groups = FUNCTION_GROUPS
-    .map((group) => ({ ...group, items: group.items.filter((item) => can(item.permission)) }))
+    .map((group) => ({ ...group, items: group.items.filter((item) => canSeeEntry(item, can)) }))
     .filter((group) => group.items.length > 0);
   return (
     <Page title="功能列表" backFallback="/">

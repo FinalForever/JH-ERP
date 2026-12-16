@@ -11,10 +11,12 @@ type PriceProduct = LineProduct & { historyMinPrice?: number | null; historyMaxP
 
 /** 商品查价：名称/条码检索（含扫码），显示零售/批发/进货价、库存、指定客户的上次成交价与历史区间。 */
 export function QuickPricePage() {
-  const { api, route, navigate, hideAmounts, can } = useApp();
+  const { api, route, navigate, toast, hideAmounts, can } = useApp();
   // v2.1.91：入口门禁与功能页/Home 入口同口径；客户历史价还要能看客户才给选客户入口。
   const canView = can('sales.quickPrice.view');
   const canViewCustomers = can('customers.view');
+  // v2.1.93：查价结果行跳商品详情（/products/:id 读 /api/products）要 products.view；没有时只展示、不跳转
+  const canViewProducts = can('products.view');
   const [draft, setDraft] = useState(route.query.get('q') || '');
   const [q, setQ] = useState(route.query.get('q') || '');
   const [customer, setCustomer] = useState<PartyOption | null>(null);
@@ -58,6 +60,15 @@ export function QuickPricePage() {
     return <Page title="商品查价" plain backFallback="/"><div className="empty">权限不足</div></Page>;
   }
 
+  /** v2.1.93：查价结果行进商品详情要 products.view（同 Products.tsx 的 openProductDetail 口径） */
+  function openProduct(productId: string) {
+    if (!canViewProducts) {
+      toast('没有「查看商品」权限，无法打开商品详情');
+      return;
+    }
+    navigate(`/products/${productId}`);
+  }
+
   return (
     <Page title="商品查价" backFallback="/" header={(
       <>
@@ -74,7 +85,7 @@ export function QuickPricePage() {
       {!loading && items.length === 0 && !error ? <Empty text="没有匹配的商品" /> : null}
       {items.map((product) => (
         <div key={product.id} className="list-card" style={highlight === product.id ? { boxShadow: 'inset 0 0 0 2px var(--accent-2)' } : undefined}>
-          <button type="button" className="row" style={{ width: '100%', textAlign: 'left', alignItems: 'flex-start' }} onClick={() => navigate(`/products/${product.id}`)}>
+          <button type="button" className="row" style={{ width: '100%', textAlign: 'left', alignItems: 'flex-start' }} onClick={() => openProduct(product.id)}>
             <Thumb src={thumbUrl(product.images?.[0])} />
             <div className="grow">
               <div className="title ellipsis">{product.name}{highlight === product.id ? <span className="tag" style={{ marginLeft: 6 }}>条码命中</span> : null}</div>

@@ -3,9 +3,15 @@ package com.jherp.mobile;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 /**
  * 嘉恒进销存 Android：保存用户自建服务器地址（与 iOS ServerStore.swift 规则一致）。
@@ -119,5 +125,53 @@ final class ServerStore {
             return "公网地址请使用 https://（明文 http 仅允许局域网 IP、.local 或局域网主机名）";
         }
         return null;
+    }
+
+    /**
+     * v2.1.93：WebView 请求层的明文策略（与 {@link #cleartextPolicyError} 同口径）。
+     * Android 网络安全配置无法按私网 IP 段限制明文，所以「允许明文」必须由请求层再拦一次：
+     * 页面里的外链图片 / 脚本 / 表单若是公网 `http://`，一律不发出、返回空响应。
+     */
+    static boolean blockedCleartextRequest(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme)) return false;
+        return !isLocalNetworkHost(uri.getHost());
+    }
+
+    private static volatile SSLSocketFactory localSelfSignedSocketFactory;
+
+    /**
+     * v2.1.93：局域网自签名 HTTPS 的兼容工厂，**只允许**对手机所在局域网地址使用。
+     *
+     * v2.1.93 起，网络安全配置不再把「用户安装的 CA」当成公网 HTTPS 的信任锚（见
+     * res/xml/network_security_config.xml），自建服务器的自签名证书因此需要在局域网兜底：
+     * 根据主机名判定（{@link #isLocalNetworkHost}）后由调用方（JHNativePlugin.testServer）切换到这个工厂，
+     * 公网地址永远不会走到这里；HTTPS 主机名校验也只在局域网地址上放宽。
+     */
+    static SSLSocketFactory localSelfSignedSocketFactory() throws Exception {
+        SSLSocketFactory factory = localSelfSignedSocketFactory;
+        if (factory != null) return factory;
+        synchronized (ServerStore.class) {
+            if (localSelfSignedSocketFactory != null) return localSelfSignedSocketFactory;
+            TrustManager[] trustManagers = new TrustManager[] {
+                new X509TrustManager() {
+                    @Override
+                    public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+
+                    @Override
+                    public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+
+                    @Override
+                    public X509Certificate[] getAcceptedIssuers() {
+                        return new X509Certificate[0];
+                    }
+                }
+            };
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, trustManagers, new SecureRandom());
+            localSelfSignedSocketFactory = context.getSocketFactory();
+            return localSelfSignedSocketFactory;
+        }
     }
 }

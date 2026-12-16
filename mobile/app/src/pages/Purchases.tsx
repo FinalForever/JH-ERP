@@ -6,7 +6,7 @@ import { OptionSheet, PartyPicker, loadAccounts, type AccountOption, type PartyO
 import { DocumentActions } from '../components/DocumentActions.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { purchaseToPrintable } from '../lib/documents.ts';
-import { toPurchaseItemPayload, validateLines, type OrderLine } from '../lib/order-lines.ts';
+import { purchaseOrderTotal, toPurchaseItemPayload, validateLines, type OrderLine } from '../lib/order-lines.ts';
 import { describeError } from '../lib/api.ts';
 import { PAYMENT_STATUS_LABELS, dayHeading, groupByDay, qty, quickRange, shanghaiDate } from '../lib/format.ts';
 import { useOrderEntryStyle, writeOrderEntryStyle } from '../lib/app-prefs.ts';
@@ -168,6 +168,9 @@ export function PurchaseEditorPage() {
   // v2.1.91：移动端只有 /purchases/new（新建）走本页、无编辑已有采购单的路由，
   // 故入口按 purchases.create 门控（与后端 POST /api/purchases 一致），不涉及 purchases.edit。
   const canCreate = can('purchases.create');
+  // v2.1.93：保存成功后跳单据详情（GET /api/purchases/:id）要 purchases.view；只有建单权限的员工
+  // 旧代码会被直接送进 403 页面。无权限时保存后回首页，紧凑样式的「返回列表」也不显示。
+  const canViewPurchases = can('purchases.view');
   const [supplier, setSupplier] = useState<PartyOption | null>(() => {
     const id = route.query.get('supplierId');
     return id ? { id, name: route.query.get('supplierName') || '' } : null;
@@ -182,7 +185,8 @@ export function PurchaseEditorPage() {
   const [saving, setSaving] = useState(false);
   const [formSeq, setFormSeq] = useState(0);
   const entryStyle = useOrderEntryStyle();
-  const total = useMemo(() => Math.round(lines.reduce((sum, line) => sum + Number(line.qty || 0) * Number(line.unitPrice || 0), 0) * 100) / 100, [lines]);
+  // v2.1.93：逐行 round2 后累加（purchaseOrderTotal），与后端 payableAmount 同口径，消除 ±0.01 尾差
+  const total = useMemo(() => purchaseOrderTotal(lines), [lines]);
 
   useEffect(() => {
     if (!canCreate) return;
@@ -190,6 +194,7 @@ export function PurchaseEditorPage() {
   }, [api, canCreate]);
 
   async function save() {
+    if (saving) return;
     if (!canCreate) { toast('权限不足'); return; }
     if (!supplier) { toast('请选择供应商'); return; }
     const invalid = validateLines(lines);
@@ -203,6 +208,8 @@ export function PurchaseEditorPage() {
         items: lines.map(toPurchaseItemPayload),
       });
       toast('进货单已保存，库存已入库');
+      // v2.1.93：无 purchases.view 时不能跳详情（会 403），回首页
+      if (!canViewPurchases) { navigate('/', undefined, { replace: true }); return; }
       navigate(`/purchases/${data.order.id}`, undefined, { replace: true });
     } catch (err) {
       toast(describeError(err, '保存失败'));
@@ -230,7 +237,7 @@ export function PurchaseEditorPage() {
         <div className="we-top">
           <div className="we-hint">单价自动带出商品「进货价」，保存后自动更新库存、最新进货价与移动加权成本</div>
           <div className="we-links">
-            <button type="button" onClick={() => navigate('/purchases')}><Icon name="doc" size={14} />返回列表</button>
+            {canViewPurchases ? <button type="button" onClick={() => navigate('/purchases')}><Icon name="doc" size={14} />返回列表</button> : null}
             <button type="button" onClick={() => writeOrderEntryStyle('classic')}>切换经典样式</button>
           </div>
         </div>

@@ -4,20 +4,14 @@
  */
 import type { PrintElement, PrintRenderContext, PrintTemplateRecord } from './print-template';
 import { fmtMoney } from './types';
+import { MASKED_MONEY_TEXT, isKnownAmount, sumKnownAmounts } from './print-amounts.mjs';
+
+// v2.1.93：金额「未知 / 脱敏」判定与求和已抽到 ./print-amounts.mjs（纯 JS，无依赖），
+// 由本文件与 print-template.ts（Node 单测直接 import）共用，这里再导出保持既有导入路径不变。
+export { MASKED_MONEY_TEXT, isKnownAmount, sumKnownAmounts };
 
 export type PrintRenderMode = 'print' | 'hardware_print' | 'image';
 
-/**
- * v2.1.93：金额缺失（被权限剔除为 NaN/undefined）时打印出来的占位文字。
- * 旧行为是 fmtMoney(NaN) → 「0.00」：把「看不到」谎报成「零元」。
- */
-export const MASKED_MONEY_TEXT = '***';
-
-/** 金额是否真实下发：undefined / null / '' / NaN 都是「被权限剔除或缺失」，与真的 0 严格区分。 */
-export function isKnownAmount(value: unknown): boolean {
-  if (value === undefined || value === null || value === '') return false;
-  return Number.isFinite(Number(value));
-}
 
 /** 打印/文字分享用的金额文本：缺失或无权 → `***`，真 0 仍然印 0.00。 */
 export function printMoneyText(value: unknown, hidden = false): string {
@@ -25,18 +19,8 @@ export function printMoneyText(value: unknown, hidden = false): string {
 }
 
 /**
- * v2.1.93：小计 / 合计求和。任何一行金额是「被权限剔除或缺失」时结果整项未知 → NaN，
- * 由调用方渲染成 `***`。旧写法 `reduce((s, i) => s + Number(i.amount || 0), 0)` 把
- * 看不见的金额当成 0，把「不知道」印成「¥0.00 本页小计」，对账时会被当成真的零元。
+ * v2.1.93：小计 / 合计求和已移至 ./print-amounts.mjs（见文件头部的再导出）。
  */
-export function sumKnownAmounts(values: ReadonlyArray<unknown>): number {
-  let sum = 0;
-  for (const value of values) {
-    if (!isKnownAmount(value)) return Number.NaN;
-    sum += Number(value);
-  }
-  return Math.round(sum * 100) / 100;
-}
 
 export interface PrintPlacement {
   scaleX: number;

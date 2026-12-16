@@ -3,6 +3,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { Page, Amount, ErrorBox } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { orderStatusText, shanghaiDate, shanghaiTime, ORDER_TYPE_LABELS } from '../lib/format.ts';
+import { canSeeEntry } from '../lib/entries.ts';
 
 interface Dashboard {
   today: { orderCount: number; salesAmount: number; receivedAmount: number; unpaidAmount: number; grossProfit?: number };
@@ -11,18 +12,31 @@ interface Dashboard {
   recentOrders?: Array<{ id: string; orderNo: string; orderType: string; orderDate: string; customerName: string; receivableAmount: number; paymentStatus: string }>;
 }
 
-export const HOME_GRID = [
+export interface HomeGridItem {
+  label: string;
+  icon: string;
+  path: string;
+  color: string;
+  /** 必须拥有的权限（空字符串 = 不需要权限） */
+  permission: string;
+  /** v2.1.93：任一即可（如对账页要 `sensitive.customerDebt` 或 `sensitive.supplierDebt`） */
+  requiresAny?: readonly string[];
+}
+
+export const HOME_GRID: readonly HomeGridItem[] = [
   { label: '销售', icon: 'receipt', path: '/sales', color: '#3f8cff', permission: 'sales.view' },
   { label: '商品', icon: 'box', path: '/products', color: '#00b4c8', permission: 'products.view' },
   { label: '客户', icon: 'users', path: '/customers', color: '#f59e0b', permission: 'customers.view' },
   { label: '进货', icon: 'truck', path: '/purchases', color: '#6366f1', permission: 'purchases.view' },
   { label: '收付款', icon: 'wallet', path: '/finance/orders', color: '#10b981', permission: 'finance.view' },
-  { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view' },
+  // v2.1.93：对账页（/reconciliation）与后端 /api/finance/reconciliation 都要「欠款」敏感权限，
+  // 旧代码只按 finance.view 放行，无欠款权限的员工点进去就是 403
+  { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view', requiresAny: ['sensitive.customerDebt', 'sensitive.supplierDebt'] },
   // v2.1.93：库存查询页实际读的是 GET /api/products（products.view），入口不能再按 inventory.view 放行
   { label: '库存查询', icon: 'stock', path: '/inventory', color: '#0ea5e9', permission: 'products.view' },
   { label: '日常收支', icon: 'money', path: '/finance/daily', color: '#f97316', permission: 'finance.view' },
   { label: '全部', icon: 'grid', path: '/functions', color: '#64748b', permission: '' },
-] as const;
+];
 
 export function HomePage() {
   const { api, navigate, settings, hideAmounts, setHideAmounts, can } = useApp();
@@ -49,7 +63,7 @@ export function HomePage() {
   const canViewKpi = can('analytics.view') || can('sales.view');
   const canCreateSale = can('sales.create');
   const canQuickPrice = can('sales.quickPrice.view');
-  const gridItems = HOME_GRID.filter((item) => !item.permission || can(item.permission));
+  const gridItems = HOME_GRID.filter((item) => canSeeEntry(item, can));
 
   return (
     <Page tabbar back={false} header={(

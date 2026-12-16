@@ -125,6 +125,8 @@ export function SalesEditorPage() {
   const totals = useMemo(() => salesTotals(lines, { orderType, discountPercent, freightAmount: freight, enableLineDiscount: showDiscount, roundingRule: settings?.roundingRule }),
     [lines, orderType, discountPercent, freight, showDiscount, settings?.roundingRule]);
   const walkInSale = Boolean(customer?.isDefaultWalkIn) && orderType === 'SALE';
+  // v2.1.93：保存后跳 /sales/:id 要 sales.view；无权限时不能把人送进 403 页面
+  const canViewSales = can('sales.view');
   const autoReceived = orderType === 'QUOTE' ? 0 : walkInSale || settings?.defaultFullPayment ? totals.receivable : 0;
   const receivedAmount = orderType === 'QUOTE' ? 0 : walkInSale ? totals.receivable : received ?? autoReceived;
   const receivedLabel = orderType === 'RETURN' ? '本单退款' : '本单实收';
@@ -162,6 +164,12 @@ export function SalesEditorPage() {
       setDirty(false);
       toast(editId ? '单据已保存' : status === 'DRAFT' ? '已存为草稿' : '开单成功');
       if (!editId && continueAfterSave && !print && status === 'COMPLETED') { resetForm(); return; }
+      // v2.1.93：只有建单权限、没有 sales.view 的员工，存完不能跳详情（403）；新单清空表单、改单回首页
+      if (!canViewSales) {
+        if (!editId) resetForm();
+        else back('/');
+        return;
+      }
       navigate(`/sales/${data.order.id}`, print && status === 'COMPLETED' ? { print: 1 } : undefined, { replace: true });
     } catch (err) {
       toast(describeError(err, '保存失败'));
@@ -212,7 +220,7 @@ export function SalesEditorPage() {
             ))}
           </div>
           <div className="we-links">
-            <button type="button" onClick={() => navigate('/sales')}><Icon name="doc" size={14} />查看历史单据</button>
+            {canViewSales ? <button type="button" onClick={() => navigate('/sales')}><Icon name="doc" size={14} />查看历史单据</button> : null}
             <button type="button" onClick={() => writeOrderEntryStyle('classic')}>切换经典样式</button>
           </div>
         </div>
@@ -242,11 +250,11 @@ export function SalesEditorPage() {
           <label className="we-settle-row"><span className="we-settle-label">整单折扣</span>
             <span className="we-suffix"><WebNumberInput className="we-input num" ariaLabel="整单折扣" value={discountPercent} onChange={(v) => { setDiscountPercent(Math.min(100, v ?? 100)); setDirty(true); }} /><i>%</i></span>
           </label>
-          <div className="we-settle-row"><span className="we-settle-label">折后金额</span><input className="we-input num ro" readOnly value={money(totals.discountedAmount)} aria-label="折后金额" /></div>
+          <div className="we-settle-row"><span className="we-settle-label">折后金额</span><span className="we-input num ro" aria-label="折后金额"><Amount value={totals.discountedAmount} hide={hideAmounts} /></span></div>
           <label className="we-settle-row"><span className="we-settle-label">运费</span>
             <WebNumberInput className="we-input num" ariaLabel="运费" placeholder="0.00" value={freight || null} onChange={(v) => { setFreight(v ?? 0); setDirty(true); }} />
           </label>
-          <div className="we-receivable"><span>本单应收</span><b className="num">{money(totals.receivable)}</b>
+          <div className="we-receivable"><span>本单应收</span><b className="num"><Amount value={totals.receivable} hide={hideAmounts} /></b>
             {settings?.roundingRule && settings.roundingRule !== 'NONE' ? <small>(已应用抹零规则)</small> : null}</div>
           <div className="we-pay">
             <span className="we-pay-label">{isQuote ? '报价结算' : '本次实收'}</span>
@@ -308,15 +316,15 @@ export function SalesEditorPage() {
       <LineItemsEditor lines={lines} setLines={setLines} mode="sale" source="sale" customerId={customer?.id} showDiscount={showDiscount} />
 
       <div className="form">
-        <Field label="商品金额"><span className="value num">¥{money(totals.goodsAmount)}</span></Field>
+        <Field label="商品金额"><span className="value num"><Amount value={totals.goodsAmount} hide={hideAmounts} /></span></Field>
         <Field label="整单折扣率%"><PriceInput value={discountPercent} onChange={(v) => { setDiscountPercent(Math.min(100, v)); setDirty(true); }} /></Field>
-        {totals.goodsAmount - totals.discountedAmount > 0.004 ? <Field label="整单优惠"><span className="value num danger">-¥{money(totals.goodsAmount - totals.discountedAmount)}</span></Field> : null}
+        {totals.goodsAmount - totals.discountedAmount > 0.004 ? <Field label="整单优惠"><span className="value num danger">-<Amount value={totals.goodsAmount - totals.discountedAmount} hide={hideAmounts} /></span></Field> : null}
         <Field label="运费"><PriceInput value={freight} onChange={(v) => { setFreight(v); setDirty(true); }} /></Field>
         <Field label={orderType === 'RETURN' ? '应退金额' : '应收金额'}><span className="value num danger" style={{ fontWeight: 700 }}><Amount value={totals.receivable} hide={hideAmounts} /></span></Field>
         {orderType !== 'QUOTE' ? (
           <>
             <Field label={receivedLabel}>
-              {walkInSale ? <span className="value num">¥{money(receivedAmount)}（零售客户全额收款）</span> : (
+              {walkInSale ? <span className="value num"><Amount value={receivedAmount} hide={hideAmounts} />（零售客户全额收款）</span> : (
                 <>
                   <PriceInput value={receivedAmount} onChange={(v) => { setReceived(v); setDirty(true); }} />
                   <span className="row sub" style={{ flex: 'none' }}>全额<Switch on={Math.abs(receivedAmount - totals.receivable) < 0.005 && totals.receivable > 0} onChange={(on) => setReceived(on ? totals.receivable : 0)} label="全额收款" /></span>
@@ -328,7 +336,7 @@ export function SalesEditorPage() {
                 <span className="value">{accounts.find((item) => item.id === accountId)?.name || <span className="muted">请选择</span>}</span>
               </Field>
             ) : null}
-            <Field label="本单欠款"><span className="value num">¥{money(Math.max(0, totals.receivable - receivedAmount))}</span></Field>
+            <Field label="本单欠款"><span className="value num"><Amount value={Math.max(0, totals.receivable - receivedAmount)} hide={hideAmounts} /></span></Field>
           </>
         ) : null}
         <Field label="备注"><input value={remark} placeholder="选填" onChange={(e) => { setRemark(e.target.value); setDirty(true); }} /></Field>

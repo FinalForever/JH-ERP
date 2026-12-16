@@ -26,6 +26,9 @@ export function ProductEditorPage() {
   const id = route.params.id || null;
   const canWritePurchasePrice = can('sensitive.purchasePrice');
   const canWriteCostPrice = can('sensitive.costPrice');
+  // v2.1.93：供应商选择器读 GET /api/suppliers（要 suppliers.view）；无权限时只展示已填写的供应商名称，
+  // 不再弹一个必定 403 的选择器
+  const canViewSuppliers = can('suppliers.view');
   const [loaded, setLoaded] = useState(!id);
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
@@ -213,8 +216,8 @@ export function ProductEditorPage() {
       {moreOpen ? (
         <>
           <div className="form">
-            <Field label="供应商" onClick={() => setSheet('supplier')}>
-              <span className="value ellipsis">{form.supplierName || <span className="muted">请选择供应商</span>}</span>
+            <Field label="供应商" onClick={canViewSuppliers ? () => setSheet('supplier') : undefined}>
+              <span className="value ellipsis">{form.supplierName || <span className="muted">{canViewSuppliers ? '请选择供应商' : '无查看供应商权限'}</span>}</span>
             </Field>
           </div>
           <div className="section-title">属性</div>
@@ -236,7 +239,7 @@ export function ProductEditorPage() {
         <AlertSheet enabled={form.stockAlertEnabled} minStock={form.minStock} unit={form.primaryUnit} onClose={() => setSheet('')}
           onSave={(stockAlertEnabled, minStock) => set({ stockAlertEnabled, minStock })} />
       ) : null}
-      {sheet === 'supplier' ? (
+      {sheet === 'supplier' && canViewSuppliers ? (
         <PartyPicker kind="supplier" onClose={() => setSheet('')} onPick={(party) => { set({ supplierName: party.name }); setSheet(''); }} />
       ) : null}
       {sheet === 'multiSpecHelp' ? (

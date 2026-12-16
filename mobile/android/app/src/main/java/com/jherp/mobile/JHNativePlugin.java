@@ -166,12 +166,7 @@ public class JHNativePlugin extends Plugin {
         requireLocalPage(call, () -> io.execute(() -> {
             HttpURLConnection connection = null;
             try {
-                connection = (HttpURLConnection) new URL(base + "api/health").openConnection();
-                connection.setConnectTimeout(8000);
-                connection.setReadTimeout(8000);
-                connection.setInstanceFollowRedirects(false);
-                connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("X-JH-Client", "jh-mobile-android/" + appVersion(getContext()));
+                connection = openHealthConnection(base, false);
                 int status = connection.getResponseCode();
                 String body = status >= 200 && status < 400 ? readAll(connection.getInputStream(), 64 * 1024) : "";
                 boolean healthy = false;
@@ -191,11 +186,66 @@ public class JHNativePlugin extends Plugin {
                 }
                 call.resolve(result);
             } catch (Exception e) {
+                // v2.1.93：局域网自签名 HTTPS 兜底——公网 HTTPS 不再信任用户安装的 CA（见
+                // res/xml/network_security_config.xml），自建服务器的自签名证书只能在这里按主机名放行。
+                // 先断开，再只用「局域网专用 SSL 工厂」重试一次；公网地址不会进入这个分支。
+                if (connection != null) connection.disconnect();
+                connection = null;
+                if (isSslTrustFailure(e) && ServerStore.isLocalNetworkHost(Uri.parse(base).getHost())) {
+                    try {
+                        connection = openHealthConnection(base, true);
+                        int status = connection.getResponseCode();
+                        String body = status >= 200 && status < 400 ? readAll(connection.getInputStream(), 64 * 1024) : "";
+                        boolean healthy = false;
+                        try {
+                            healthy = "ok".equals(new JSONObject(body).optString("status"));
+                        } catch (Exception ignored) {}
+                        JSObject result = new JSObject();
+                        result.put("status", status);
+                        result.put("ok", status == 200 && healthy);
+                        if (status != 200 || !healthy) {
+                            result.put("error", status == 200 ? "该地址不是嘉恒进销存服务器（/api/health 返回内容不符）" : "服务器返回 HTTP " + status);
+                        }
+                        call.resolve(result);
+                        return;
+                    } catch (Exception ignored) {
+                        // 兜底也失败：按原始错误上报
+                    } finally {
+                        if (connection != null) connection.disconnect();
+                        connection = null;
+                    }
+                }
                 resolveError(call, describe(e));
             } finally {
                 if (connection != null) connection.disconnect();
             }
         }));
+    }
+
+    /** 健康检查连接（与旧实现逐项一致）；localSelfSigned=true 时使用局域网自签名 SSL 工厂。 */
+    private HttpURLConnection openHealthConnection(String base, boolean localSelfSigned) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(base + "api/health").openConnection();
+        connection.setConnectTimeout(8000);
+        connection.setReadTimeout(8000);
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("X-JH-Client", "jh-mobile-android/" + appVersion(getContext()));
+        if (localSelfSigned && connection instanceof javax.net.ssl.HttpsURLConnection) {
+            javax.net.ssl.HttpsURLConnection https = (javax.net.ssl.HttpsURLConnection) connection;
+            https.setSSLSocketFactory(ServerStore.localSelfSignedSocketFactory());
+            https.setHostnameVerifier((hostname, session) -> true);
+        }
+        return connection;
+    }
+
+    /** 证书信任失败（自签名 / 未知 CA）——不含超时、DNS、连接被拒。 */
+    private static boolean isSslTrustFailure(Throwable error) {
+        Throwable current = error;
+        while (current != null) {
+            if (current instanceof javax.net.ssl.SSLHandshakeException || current instanceof java.security.cert.CertificateException) return true;
+            current = current.getCause();
+        }
+        return false;
     }
 
     @PluginMethod

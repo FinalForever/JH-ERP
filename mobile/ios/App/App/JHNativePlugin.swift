@@ -62,6 +62,9 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private static let maxFileBytes = 64 * 1024 * 1024
     private static let maxZipTransferBytes = 1024 * 1024 * 1024
     private static let maxZipChunkBytes = 1024 * 1024
+    /// v2.1.93：同时进行的 ZIP 分享会话上限。每个会话都会占一个 1 GiB 上限的临时文件，
+    /// 旧代码不限并发，连点几次就能把设备临时目录吃满（或被当成存储型 DoS 手段）
+    private static let maxConcurrentZipTransfers = 2
     private static let zipTransferIdleTimeout: TimeInterval = 5 * 60
     /// v2.1.93：printHtml 的 HTML 上限（打印只排版文字与内联图片，超过这个量级一定不是正常单据）
     static let maxPrintHtmlChars = 1_000_000
@@ -328,29 +331,35 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 call.resolve(["ok": false, "error": "服务器地址已变更，请使用密码登录并重新开启生物识别直登", "code": "SERVER_MISMATCH"])
                 return
             }
-            let context = LAContext()
-            context.localizedCancelTitle = "取消"
-            context.localizedFallbackTitle = ""
-            var query = Self.biometricLoginQuery()
-            query[kSecReturnData as String] = true
-            query[kSecMatchLimit as String] = kSecMatchLimitOne
-            query[kSecUseAuthenticationContext as String] = context
-            query[kSecUseOperationPrompt as String] = call.getString("reason") ?? "验证后直接登录嘉恒进销存"
-            var result: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
-            guard status == errSecSuccess, let data = result as? Data,
-                  let value = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-                  value["serverUrl"] == expectedServer,
-                  let account = value["account"], let username = value["username"], let password = value["password"] else {
-                if status == errSecItemNotFound || status == errSecDecode {
-                    _ = Self.clearBiometricLoginCredential()
+            // v2.1.93：`SecItemCopyMatching` + `kSecUseOperationPrompt` 是同步调用——它会一直阻塞到用户完成
+            // 指纹/人脸验证（或被系统超时），在主线程上等就是 Watchdog 0x8badf00d 的来源。
+            // 只把 Keychain 读取与验证派发到后台队列；URL 校验（requireBundledPage + savedServerURL）已在主线程先做完；
+            // 结果用同一个 `call` 回报。
+            DispatchQueue.global(qos: .userInitiated).async {
+                let context = LAContext()
+                context.localizedCancelTitle = "取消"
+                context.localizedFallbackTitle = ""
+                var query = Self.biometricLoginQuery()
+                query[kSecReturnData as String] = true
+                query[kSecMatchLimit as String] = kSecMatchLimitOne
+                query[kSecUseAuthenticationContext as String] = context
+                query[kSecUseOperationPrompt as String] = call.getString("reason") ?? "验证后直接登录嘉恒进销存"
+                var result: CFTypeRef?
+                let status = SecItemCopyMatching(query as CFDictionary, &result)
+                guard status == errSecSuccess, let data = result as? Data,
+                      let value = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+                      value["serverUrl"] == expectedServer,
+                      let account = value["account"], let username = value["username"], let password = value["password"] else {
+                    if status == errSecItemNotFound || status == errSecDecode {
+                        _ = Self.clearBiometricLoginCredential()
+                    }
+                    let cancelled = status == errSecUserCanceled
+                    let missing = status == errSecItemNotFound
+                    call.resolve(["ok": false, "error": cancelled ? "cancelled" : (missing ? "没有可用的生物识别登录凭据" : "生物识别验证失败或凭据已失效，请使用密码登录"), "code": cancelled ? "CANCELLED" : (missing ? "NO_CREDENTIAL" : "CREDENTIAL_INVALID")])
+                    return
                 }
-                let cancelled = status == errSecUserCanceled
-                let missing = status == errSecItemNotFound
-                call.resolve(["ok": false, "error": cancelled ? "cancelled" : (missing ? "没有可用的生物识别登录凭据" : "生物识别验证失败或凭据已失效，请使用密码登录"), "code": cancelled ? "CANCELLED" : (missing ? "NO_CREDENTIAL" : "CREDENTIAL_INVALID")])
-                return
+                call.resolve(["ok": true, "credential": ["serverUrl": expectedServer, "account": account, "username": username, "password": password]])
             }
-            call.resolve(["ok": true, "credential": ["serverUrl": expectedServer, "account": account, "username": username, "password": password]])
         }
     }
 
@@ -538,6 +547,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             self.cleanupExpiredZipShareTransfers()
+            // v2.1.93：并发会话上限（见 maxConcurrentZipTransfers）
+            guard self.zipShareTransfers.count < Self.maxConcurrentZipTransfers else {
+                call.resolve(["ok": false, "error": "同时进行的分享会话过多（最多 \(Self.maxConcurrentZipTransfers) 个），请完成或取消后重试"])
+                return
+            }
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("jh-share", isDirectory: true)
             let transferId = UUID().uuidString
             let directory = root.appendingPathComponent(transferId, isDirectory: true)
@@ -552,7 +566,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     return
                 }
                 let fileURL = directory.appendingPathComponent(filename)
-                guard FileManager.default.createFile(atPath: fileURL.path, contents: nil) else {
+                // v2.1.93：ZIP 中转的是整张单据/对账单（客户名称、金额、欠款），临时文件必须与 shareFile 同口径
+                // 用 `.completeFileProtection`：设备锁屏后连已经解锁过的旧文件也读不到。
+                // `createFile` 的 attributes 只在文件新建时生效，所以在这里就带上，后续 append 不动它。
+                guard FileManager.default.createFile(atPath: fileURL.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else {
                     throw NSError(domain: "JHNativePlugin", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法创建 ZIP 临时文件"])
                 }
                 self.zipShareTransfers[transferId] = ZipShareTransfer(
