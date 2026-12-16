@@ -106,7 +106,9 @@ test('v2.1.91 校准欠款：customers.recalcDebt 权限即可，前端同步放
   assert.match(route, /const permissionError = requirePermission\(auth\.user, 'customers\.recalcDebt'\);/);
   assert.doesNotMatch(codeOnly(route), /requireAdmin\(\)/);
   const view = read('src/components/modules/CustomersView.tsx');
-  assert.match(view, /const canRecalcCustomerDebt = currentUser\.role === 'ADMIN' \|\| currentUser\.permissions\?\.\['customers\.recalcDebt'\] === true;/);
+  // v2.1.93：前端口径再收一次——后端除了 customers.recalcDebt 还要求 sensitive.customerDebt，
+  // 只有校准权限的员工不再看到入口（详见 tests/v2.1.93-*.test.ts）
+  assert.match(view, /const canRecalcCustomerDebt = currentUser\.role === 'ADMIN' \|\| \(currentUser\.permissions\?\.\['customers\.recalcDebt'\] === true && currentUser\.permissions\?\.\['sensitive\.customerDebt'\] === true\);/);
 });
 
 test('v2.1.91 设置：字段级权限（settings.edit / products.settings.edit，主账号类仅管理员）', () => {

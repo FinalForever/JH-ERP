@@ -8,7 +8,7 @@ import { Icon } from '../components/Icon.tsx';
 import { purchaseToPrintable } from '../lib/documents.ts';
 import { toPurchaseItemPayload, validateLines, type OrderLine } from '../lib/order-lines.ts';
 import { describeError } from '../lib/api.ts';
-import { PAYMENT_STATUS_LABELS, dayHeading, groupByDay, money, qty, quickRange, shanghaiDate } from '../lib/format.ts';
+import { PAYMENT_STATUS_LABELS, dayHeading, groupByDay, qty, quickRange, shanghaiDate } from '../lib/format.ts';
 import { useOrderEntryStyle, writeOrderEntryStyle } from '../lib/app-prefs.ts';
 import { WebHeadRow, WebLineRows, WebNumberInput, WebPartyCombo } from '../components/WebEntry.tsx';
 
@@ -236,7 +236,9 @@ export function PurchaseEditorPage() {
         </div>
         <WebLineRows key={formSeq} lines={lines} setLines={setLines} mode="purchase" source="purchase" priceLabel="进货价" showIndex />
         <div className="we-settle">
-          <div className="we-receivable"><span>本单应付</span><b className="num">{money(total)}</b></div>
+          {/* v2.1.93：宽屏/网页风格录入分支也要走 <Amount>，与紧凑分支（第 262、272 行）同口径，
+              否则隐藏金额后这里仍印出真实金额。 */}
+          <div className="we-receivable"><span>本单应付</span><b className="num"><Amount value={total} hide={hideAmounts} /></b></div>
           <div className="we-pay">
             <span className="we-pay-label">本次实付</span>
             <WebNumberInput className="we-input num" ariaLabel="本次实付" placeholder="留空即 0（全额挂应付账款）" value={paid || null} onChange={(v) => setPaid(v ?? 0)} />

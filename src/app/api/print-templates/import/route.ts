@@ -7,22 +7,13 @@ import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError } from '@/lib/print-template';
 import { readJsonBody } from '@/lib/request-json';
+import { PRINT_TEMPLATE_NAME_MAX } from '@/lib/print-template-limits';
+import { printTemplateFieldsSchema } from '@/lib/print-template-schema';
 
-const singleTemplateSchema = z.object({
-  name: z.string().trim().min(1, '模板名称不能为空').max(60),
-  docType: z
-    .enum(['SALES_ORDER', 'QUOTE', 'PURCHASE_ORDER', 'RECEIPT', 'CUSTOMER_STATEMENT', 'PRODUCT_LABEL'])
-    .default('SALES_ORDER'),
-  paperType: z.enum(['HALF', 'A4', 'FULL', 'THIRD', 'RECEIPT_80', 'CUSTOM']).default('HALF'),
-  widthMm: z.coerce.number().min(30).max(500).default(241),
-  heightMm: z.coerce.number().min(20).max(600).default(140),
-  marginTop: z.coerce.number().min(0).max(50).default(5),
-  marginBottom: z.coerce.number().min(0).max(50).default(6),
-  marginLeft: z.coerce.number().min(0).max(50).default(5),
-  marginRight: z.coerce.number().min(0).max(50).default(5),
-  repeatHeader: z.boolean().default(true),
-  repeatFooter: z.boolean().default(true),
-  footerHeightMm: z.coerce.number().min(0).max(80).default(8),
+// v2.1.93：导入的范围与新建接口完全一致（共享 `src/lib/print-template-schema.ts`）。
+// 旧代码这里更严（name≤60 / width 30–500 / height≤600 / margin≤50 / footer≤80），
+// 结果是「本系统导出的模板导不回来」。
+const singleTemplateSchema = printTemplateFieldsSchema.extend({
   layoutJson: z.object({
     elements: z.array(z.record(z.string(), z.any())).max(200),
     guides: z.object({ v: z.array(z.number()).max(50).optional(), h: z.array(z.number()).max(50).optional() }).optional(),
@@ -118,7 +109,7 @@ export async function POST(req: NextRequest) {
           idx += 1;
           candidate = `${item.name} (导入 ${idx})`;
         }
-        finalName = candidate.slice(0, 60);
+        finalName = candidate.slice(0, PRINT_TEMPLATE_NAME_MAX);
       }
       nameSet.add(finalName);
 

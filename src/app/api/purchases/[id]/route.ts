@@ -11,6 +11,8 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { assertConfiguredOrderUnit } from '@/lib/order-units';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit } from '@/lib/order-amount-limits';
+import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { calculatePurchaseInventoryPosting } from '@/lib/purchase-inventory';
 import { dispatchTenantNotification } from '@/lib/notifications';
@@ -220,20 +222,22 @@ const updatePurchaseSchema = z.object({
   orderDate: optionalBusinessDateSchema,
   paidAmount: z.number().finite().min(0).max(9_999_999_999.99, '实付金额超出可处理范围').default(0),
   accountId: z.string().optional().nullable(),
-  remark: z.string().optional().nullable(),
+  // v2.1.93：主表备注上限与销售单对齐（`.max(1000)`）
+  remark: z.string().max(ORDER_DOC_REMARK_MAX, `备注不能超过 ${ORDER_DOC_REMARK_MAX} 个字符`).optional().nullable(),
   items: z
     .array(
       z.object({
         productId: z.string().min(1),
         variantId: z.string().optional().nullable(),
         productName: z.string().min(1),
-        spec: z.string().optional().nullable(),
-        skuCode: z.string().optional().nullable(),
-        unit: z.string().default('件'),
-        unitRate: z.number().positive().default(1),
-        qty: z.number().positive(),
+        // v2.1.93：文本长度与数量/换算率上限（详见 src/lib/order-text-limits.ts、order-amount-limits.ts）
+        spec: z.string().max(ORDER_SHORT_TEXT_MAX, `规格不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
+        skuCode: z.string().max(ORDER_SHORT_TEXT_MAX, `货号不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
+        unit: z.string().max(ORDER_TINY_TEXT_MAX, `单位不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).default('件'),
+        unitRate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '单位换算率超出可处理范围').default(1),
+        qty: z.number().finite().positive('数量必须大于 0').max(MAX_DECIMAL_12_2, '数量超出可处理范围'),
         unitPrice: z.number().finite().min(0).max(9_999_999_999.99, '单价超出可处理范围'),
-        remark: z.string().optional().nullable(),
+        remark: z.string().max(ORDER_ITEM_REMARK_MAX, `明细备注不能超过 ${ORDER_ITEM_REMARK_MAX} 个字符`).optional().nullable(),
       })
     )
     .min(1, '请至少录入一行进货商品'),
@@ -535,23 +539,30 @@ export async function PUT(
         const queue = preservedPurchaseRemarks.get(`${row.productId ?? ''}|${row.variantId ?? ''}`);
         return queue && queue.length > 0 ? queue.shift()! : null;
       };
-      const itemsData = d.items.map((row, idx) => ({
-        lineNo: idx + 1,
-        productId: row.productId,
-        variantId: row.variantId || null,
-        productName: row.productName,
-        spec: row.variantId ? variantMap.get(row.variantId)!.specName : row.spec || null,
-        skuCode: row.skuCode || null,
-        unit: row.unit,
-        unitRate: row.unitRate,
-        qty: round2(row.qty),
-        unitPrice: round2(row.unitPrice),
-        amount: round2(row.qty * row.unitPrice),
-        remark: canWritePurchaseRemark ? (row.remark || null) : takePreservedPurchaseRemark(row),
-      }));
+      // v2.1.93：行金额与单据合计的 Decimal(12,2) 上限校验（同 POST /api/purchases）
+      const itemsData = d.items.map((row, idx) => {
+        const amount = round2(row.qty * row.unitPrice);
+        assertLineAmountWithinLimit(amount, idx + 1);
+        return {
+          lineNo: idx + 1,
+          productId: row.productId,
+          variantId: row.variantId || null,
+          productName: row.productName,
+          spec: row.variantId ? variantMap.get(row.variantId)!.specName : row.spec || null,
+          skuCode: row.skuCode || null,
+          unit: row.unit,
+          unitRate: row.unitRate,
+          qty: round2(row.qty),
+          unitPrice: round2(row.unitPrice),
+          amount,
+          remark: canWritePurchaseRemark ? (row.remark || null) : takePreservedPurchaseRemark(row),
+        };
+      });
 
       const totalQty = round2(itemsData.reduce((s, r) => s + r.qty, 0));
+      assertDocumentAmountWithinLimit(totalQty, '进货单总数量');
       const payableAmount = round2(itemsData.reduce((s, r) => s + r.amount, 0));
+      assertDocumentAmountWithinLimit(payableAmount, '进货单应付金额');
       const paidAmount = round2(d.paidAmount);
       if (paidAmount > payableAmount + 0.005) throw new Error('实付金额不能超过进货单应付金额');
       const unpaidAmount = round2(Math.max(0, payableAmount - paidAmount));

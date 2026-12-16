@@ -242,5 +242,6 @@ test('v2.1.91 收付款单详情：附件保存失败要提示，已作废单没
   assert.match(upload, /const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);/, '容忍非 JSON 响应');
   assert.match(upload, /if \(!res\.ok\) \{\s*\n\s*await appAlert\(d\.error \|\| '保存附件失败'\);\s*\n\s*return;\s*\n\s*\}/, '失败弹错并停止');
   assert.match(code, /const isVoided = detailOrder\.status === 'VOIDED';/, '详情页识别已作废');
-  assert.match(code, /\{!isVoided && \(detailOrder\.attachments \|\| \[\]\)\.length < 5 && \(/, '已作废隐藏上传入口');
+  // v2.1.93：只读用户（仅 finance.view）也不该看到上传入口——附件写回是 PATCH 收付款单
+  assert.match(code, /\{!isVoided && canMutate && \(detailOrder\.attachments \|\| \[\]\)\.length < 5 && \(/, '已作废/只读隐藏上传入口');
 });

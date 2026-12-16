@@ -169,11 +169,13 @@ interface Reminder { key: string; title: string; text: string; path: string; ton
 
 /** 消息中心：库存预警、客户欠款提醒等业务提醒（数据来自首页看板接口）。 */
 export function MessagesPage() {
-  const { api, navigate, hideAmounts } = useApp();
+  const { api, navigate, hideAmounts, can } = useApp();
   const [data, setData] = useState<{
     lowStockProducts?: Array<{ id: string; name: string; stock_qty: number; min_stock: number; primary_unit: string }>;
     topDebtors?: Array<{ id: string; name: string; debtBalance: number; creditLimit: number }>;
-    today?: { orderCount: number; salesAmount: number; unpaidAmount: number };
+    // v2.1.93：无 `sensitive.unpaidAmount` 时服务端把 `unpaidAmount` 整字段剔除（`serializeForRole`），
+    // 所以这里是可选的：不能当 0 渲染成假的 ¥0.00。
+    today?: { orderCount: number; salesAmount: number; unpaidAmount?: number };
   } | null>(null);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => { api.get('/api/dashboard').then((d) => setData(d as typeof data)).catch(setError); }, [api]);
@@ -189,10 +191,11 @@ export function MessagesPage() {
     <Page title="消息中心" backFallback="/">
       <ErrorBox error={error} />
       {!data && !error ? <Loading /> : null}
-      {data?.today ? (
+      {/* v2.1.93：今日经营是销售/经营看板数据，没有 sales.view / analytics.view 时不展示（旧代码只要有 dashboard 就显示） */}
+      {(can('sales.view') || can('analytics.view')) && data?.today ? (
         <section className="card">
           <div className="card-title">今日经营</div>
-          <div className="sub">今日 {data.today.orderCount} 笔销售，销售额 <Amount value={data.today.salesAmount} hide={hideAmounts} />，未收 <Amount value={data.today.unpaidAmount} hide={hideAmounts} /></div>
+          <div className="sub">今日 {data.today.orderCount} 笔销售，销售额 <Amount value={data.today.salesAmount} hide={hideAmounts} />，未收 {data.today.unpaidAmount === undefined ? <span className="num">***</span> : <Amount value={data.today.unpaidAmount} hide={hideAmounts} />}</div>
         </section>
       ) : null}
       {data && reminders.length === 0 ? <div className="empty">暂无提醒</div> : null}

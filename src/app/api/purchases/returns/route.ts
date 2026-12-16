@@ -8,6 +8,7 @@ import { writeAuditLog } from '@/lib/audit';
 import { generateDocNo } from '@/lib/sequence';
 import { parsePagination, round2 } from '@/lib/money';
 import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
+import { MAX_DECIMAL_12_2, assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
 import { hashPurchaseReturnIntent, isValidIdempotencyKey } from '@/lib/purchase-return-idempotency';
 import { safeErrorMessage } from '@/lib/api-error';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
@@ -20,7 +21,8 @@ const schema = z.object({
   sourcePurchaseOrderId: z.string().min(1),
   accountId: z.string().nullable().optional(),
   remark: z.string().trim().max(500).nullable().optional(),
-  items: z.array(z.object({ sourcePurchaseOrderItemId: z.string().min(1), qty: z.number().positive() })).min(1),
+  // v2.1.93：退货数量也要装得进 Decimal(12,2)，超限直接 400（旧代码只有 `.positive()`）
+  items: z.array(z.object({ sourcePurchaseOrderItemId: z.string().min(1), qty: z.number().finite().positive().max(MAX_DECIMAL_12_2, '退货数量超出可处理范围') })).min(1),
 }).superRefine((data, ctx) => {
   const seen = new Set<string>();
   data.items.forEach((item, index) => {
@@ -219,6 +221,8 @@ export async function POST(req: NextRequest) {
         return { source: item, qty, amount: round2(Number(item.unitPrice) * qty) };
       });
       const total = round2(lines.reduce((sum, line) => sum + line.amount, 0));
+      // v2.1.93：退货单合计也落 Decimal(12,2)，超限给 400 而不是写库时 22003 → 500
+      assertDocumentAmountWithinLimit(total, '退货金额合计');
       const payable = Number(suppliers[0].payable_balance);
       const debtOffset = round2(Math.min(total, Math.max(0, payable)));
       const cashRefund = round2(total - debtOffset);

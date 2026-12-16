@@ -64,6 +64,9 @@ export function SalesOrderDetailView({
   const canInvoiceOrder = hasUserPermission(currentUser, 'sales.invoice');
   const canPrintOrder = hasUserPermission(currentUser, 'sales.print');
   const canShareOrder = hasUserPermission(currentUser, 'sales.pdf');
+  // v2.1.93：本单待收是 `unpaidAmount`，服务端按 `sensitive.unpaidAmount` 剔除（`serializeForRole`），
+  // 旧代码直接 `fmtMoney(undefined)` → 无权限的人看到假的「本单待收 ¥0.00」。
+  const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
   const titleMap = { SALE: '销售单', RETURN: '销售退货单', QUOTE: '报价单' };
   const hasAnyLineDiscount = order.items.some((i) => Number(i.discountPercent ?? 100) !== 100);
 
@@ -434,7 +437,7 @@ export function SalesOrderDetailView({
               <>
                 <span>应收金额：<b className="text-lg font-mono text-brand-600">¥{fmtMoney(order.receivableAmount)}</b></span>
                 <span>本单实收：<b className="font-mono text-emerald-600">¥{fmtMoney(order.receivedAmount)}</b></span>
-                <span>本单待收：<b className="font-mono text-red-600">¥{fmtMoney(order.unpaidAmount)}</b></span>
+                <span>本单待收：<b className="font-mono text-red-600">{canSeeUnpaidAmount && order.unpaidAmount != null ? `¥${fmtMoney(order.unpaidAmount)}` : '***'}</b></span>
               </>
             )}
           </div>

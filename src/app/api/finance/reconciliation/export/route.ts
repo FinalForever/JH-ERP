@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import ExcelJS from 'exceljs';
 import { GET as getReconciliation } from '../route';
 import { getClientIp, requireAuth } from '@/lib/auth';
+import { withNoStore } from '@/lib/api-cache';
 import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
 import { sanitizeSpreadsheetText } from '@/lib/spreadsheet-text';
@@ -27,10 +28,13 @@ const THIN_BORDER: Partial<ExcelJS.Borders> = {
  * - 有 partyId：导出明细表 `客户对账单-流水明细(客户名)-YYYY-MM-DD_YYYY-MM-DD.xlsx`（17 列 + 纵向合并单元格 + 期初/总计/签字栏）
  */
 export async function GET(req: NextRequest) {
+  // v2.1.93：对账单导出里的错误响应也带着账套信息与权限缺口说明，任何一个分支漏写
+  // `Cache-Control: no-store`，浏览器/中间代理就可能把 401/403 正文缓存给下一个使用者。
+  // 旧代码只给成功的大文件响应写了头，错误分支（auth / 导出权限 / 欠款权限 / 内层对账接口）全裸返回。
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const permissionError0 = requirePermission(auth.user, 'finance.export');
-  if (permissionError0) return permissionError0;
+  if (permissionError0) return withNoStore(permissionError0);
   enterTenantSchema(auth.user.tenantSchema);
 
   const sp = req.nextUrl.searchParams;
@@ -38,7 +42,7 @@ export async function GET(req: NextRequest) {
   const isCustomer = kind === 'CUSTOMER';
   const canExportUnitPrice = isCustomer || hasPermission(auth.user, 'sensitive.purchasePrice');
   const sensitivePermissionError = requirePermission(auth.user, isCustomer ? 'sensitive.customerDebt' : 'sensitive.supplierDebt');
-  if (sensitivePermissionError) return sensitivePermissionError;
+  if (sensitivePermissionError) return withNoStore(sensitivePermissionError);
   const partyId = sp.get('partyId') || '';
   const showItems = sp.get('showItems') !== 'false';
 
@@ -51,7 +55,7 @@ export async function GET(req: NextRequest) {
   }
   const innerReq = new NextRequest(cloneUrl, { headers: req.headers });
   const dataRes = await getReconciliation(innerReq);
-  if (!dataRes.ok) return dataRes;
+  if (!dataRes.ok) return withNoStore(dataRes);
   const data = await dataRes.json();
 
   const dateFrom: string = data.dateFrom;

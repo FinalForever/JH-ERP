@@ -1,4 +1,9 @@
 import { round2 } from './money';
+import {
+  assertLineAmountWithinLimit,
+  assertQtyWithinLimit,
+  assertUnitRateWithinLimit,
+} from './order-amount-limits';
 
 /** v1.50：辅助单位上限（编辑页、新建/修改接口、导入统一使用） */
 export const MAX_AUX_UNITS = 2;
@@ -175,6 +180,8 @@ export function calculateOrderLineTotals(input: {
   unitRate: number;
   unitPrice: number;
   discountPercent?: number;
+  /** v2.1.93：仅用于超限提示里的「第 N 行」，不影响计算 */
+  lineNo?: number;
 }) {
   const qty = Number(input.qty);
   const unitRate = Number(input.unitRate);
@@ -189,11 +196,17 @@ export function calculateOrderLineTotals(input: {
   if (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
     throw new Error('折扣比例必须在 0 到 100 之间');
   }
+  // v2.1.93：数量 / 换算率 / 行金额都要装得进列（Decimal(12,2)/(12,4)），否则到写库时才 500
+  assertQtyWithinLimit(qty);
+  assertUnitRateWithinLimit(unitRate);
+  assertQtyWithinLimit(round2(qty * unitRate), '数量 × 单位换算率');
+  const amount = round2(qty * unitPrice * discountPercent / 100);
+  assertLineAmountWithinLimit(amount, input.lineNo ?? 1);
   return {
     qty: round2(qty),
     baseQty: round2(qty * unitRate),
     unitRate,
     unitPrice: round2(unitPrice),
-    amount: round2(qty * unitPrice * discountPercent / 100),
+    amount,
   };
 }

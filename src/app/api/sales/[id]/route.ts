@@ -11,6 +11,8 @@ import { serializeForRole } from '@/lib/security';
 import { applyRoundingRule, round2 } from '@/lib/money';
 import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
+import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
@@ -74,15 +76,16 @@ const updateItemSchema = z.object({
   productId: z.string().optional().nullable(),
   variantId: z.string().optional().nullable(),
   productName: z.string().trim().min(1, '商品名称不能为空'),
-  spec: z.string().optional().nullable(),
-  skuCode: z.string().optional().nullable(),
-  barcode: z.string().optional().nullable(),
-  unit: z.string().optional(),
-  unitRate: z.number().positive().optional(),
-  qty: z.number().positive('数量必须大于 0'),
+  // v2.1.93：文本长度与数量/换算率上限与 `POST /api/sales` 同口径
+  spec: z.string().max(ORDER_SHORT_TEXT_MAX, `规格不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
+  skuCode: z.string().max(ORDER_SHORT_TEXT_MAX, `货号不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
+  barcode: z.string().max(ORDER_SHORT_TEXT_MAX, `条码不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
+  unit: z.string().max(ORDER_TINY_TEXT_MAX, `单位不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).optional(),
+  unitRate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '单位换算率超出可处理范围').optional(),
+  qty: z.number().finite().positive('数量必须大于 0').max(MAX_DECIMAL_12_2, '数量超出可处理范围'),
   unitPrice: z.number().finite().min(0, '单价不能为负').max(9_999_999_999.99, '单价超出可处理范围'),
   discountPercent: z.number().min(0).max(100).optional(),
-  remark: z.string().optional().nullable(),
+  remark: z.string().max(ORDER_ITEM_REMARK_MAX, `明细备注不能超过 ${ORDER_ITEM_REMARK_MAX} 个字符`).optional().nullable(),
 });
 
 const updateOrderSchema = z.object({
@@ -96,12 +99,12 @@ const updateOrderSchema = z.object({
   freightAmount: z.number().finite().min(0).max(9_999_999_999.99, '运费超出可处理范围').optional(),
   receivedAmount: z.number().finite().min(0).max(9_999_999_999.99, '实收金额超出可处理范围').optional(),
   accountId: z.string().optional().nullable(),
-  deliveryCompany: z.string().optional().nullable(),
-  trackingNo: z.string().optional().nullable(),
-  deliveryAddress: z.string().optional().nullable(),
-  receiverName: z.string().optional().nullable(),
-  receiverPhone: z.string().optional().nullable(),
-  remark: z.string().max(1000).optional().nullable(),
+  deliveryCompany: z.string().max(ORDER_SHORT_TEXT_MAX, `物流公司不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
+  trackingNo: z.string().max(ORDER_SHORT_TEXT_MAX, `运单号不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
+  deliveryAddress: z.string().max(ORDER_DELIVERY_ADDRESS_MAX, `收货地址不能超过 ${ORDER_DELIVERY_ADDRESS_MAX} 个字符`).optional().nullable(),
+  receiverName: z.string().max(ORDER_TINY_TEXT_MAX, `收货人不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).optional().nullable(),
+  receiverPhone: z.string().max(ORDER_TINY_TEXT_MAX, `收货电话不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).optional().nullable(),
+  remark: z.string().max(ORDER_DOC_REMARK_MAX, `备注不能超过 ${ORDER_DOC_REMARK_MAX} 个字符`).optional().nullable(),
   attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional(),
   items: z.array(updateItemSchema).min(1, '请至少保留一行商品明细'),
   expectedUpdatedAt: z.string().optional(),
@@ -638,7 +641,7 @@ export async function PUT(
       };
       const resolvedItems = normalizedItems.map((row, idx) => {
           const disc = Number(row.discountPercent ?? 100);
-          const lineTotals = calculateOrderLineTotals({ qty: Number(row.qty), unitRate: Number(row.unitRate ?? 1), unitPrice: Number(row.unitPrice), discountPercent: disc });
+          const lineTotals = calculateOrderLineTotals({ qty: Number(row.qty), unitRate: Number(row.unitRate ?? 1), unitPrice: Number(row.unitPrice), discountPercent: disc, lineNo: idx + 1 });
           const { unitRate, qty, unitPrice, amount } = lineTotals;
           const unitCost = row.variantId ? variantMap.get(row.variantId)?.cost ?? 0 : stockMap.get(row.productId)?.cost ?? 0;
           const costAmount = round2(lineTotals.baseQty * unitCost);
@@ -667,8 +670,12 @@ export async function PUT(
       const freightAmount = round2(Number(d.freightAmount ?? 0));
       const totalQty = round2(resolvedItems.reduce((s: number, r: { qty: number }) => s + r.qty, 0));
       const goodsAmount = round2(resolvedItems.reduce((s: number, r: { amount: number }) => s + r.amount, 0));
+      // v2.1.93：改单同样要拦单据级溢出（Decimal(12,2)），超限给 400 而不是写库时 500
+      assertDocumentAmountWithinLimit(goodsAmount, '商品金额合计');
       const discountedAmount = round2(goodsAmount * (discountPercent / 100));
+      assertDocumentAmountWithinLimit(discountedAmount, '折后金额');
       const rawReceivable = round2(discountedAmount + freightAmount);
+      assertDocumentAmountWithinLimit(rawReceivable, '应收金额');
       const receivableAmount =
         oldOrder.orderType === 'SALE' ? applyRoundingRule(rawReceivable, roundingRule) : rawReceivable;
       const settlement = calculateSalesSettlement({

@@ -58,8 +58,10 @@ const DEFAULT_CUSTOMER_COLUMNS: TableColumnPref[] = [
 export function CustomersView({ currentUser, settings }: { currentUser: CurrentUser; settings?: SystemSettings }) {
   const canEditCustomerDebt = currentUser.role === 'ADMIN' || currentUser.permissions?.['sensitive.customerDebt'] === true;
   const canExportCustomers = currentUser.role === 'ADMIN' || (currentUser.permissions?.['customers.export'] === true && currentUser.permissions?.['sensitive.customerDebt'] === true);
-  // v2.1.91：与后端 `POST /api/customers/recalc-debt` 同口径——拥有 `customers.recalcDebt` 即可（管理员天然拥有）
-  const canRecalcCustomerDebt = currentUser.role === 'ADMIN' || currentUser.permissions?.['customers.recalcDebt'] === true;
+  // v2.1.93：与后端 `POST /api/customers/recalc-debt` 同口径——校准会读/写客户欠款金额，
+  // 服务端除 `customers.recalcDebt` 外还要求 `sensitive.customerDebt`（见 recalc-debt/route.ts）。
+  // 旧代码只判 `customers.recalcDebt`，只有校准权限的员工看得到入口、点进去直接 403。
+  const canRecalcCustomerDebt = currentUser.role === 'ADMIN' || (currentUser.permissions?.['customers.recalcDebt'] === true && currentUser.permissions?.['sensitive.customerDebt'] === true);
   // v2.1.91：新增/导入/收款/对账/修改/删除按各自权限显示（旧代码对所有员工一律显示，点进去才 403）
   const canCreateCustomer = hasUserPermission(currentUser, 'customers.create');
   const canImportCustomers = hasUserPermission(currentUser, 'customers.import');
@@ -496,6 +498,10 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     };
   }
   const stmtSummary = summarizeStatement(stmtData);
+  // v2.1.93：期初/期末/结余这些欠款余额字段，服务端已按 `sensitive.customerDebt` 剔除（见 customers/[id]/statement）。
+  // 旧代码直接 `fmtMoney(undefined)` → 印出假的 ¥0.00，还拼成「期初 ¥0.00 … ＝ 期末 ¥0.00」的自相矛盾公式。
+  const stmtDebtText = (value: number | null | undefined) =>
+    canSeeCustomerDebt && value !== null && value !== undefined && Number.isFinite(Number(value)) ? `¥${fmtMoney(value)}` : '—';
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -941,18 +947,21 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
               </div>
               {/* v2.1.89：期初 / 本期销售 / 本期退货 / 本期收款（含抹零、预收） / 本期现金退款 / 期末 */}
               <div className="grid grid-cols-4 gap-2 bg-slate-50 p-3 rounded-sm border text-center">
-                <div><div className="text-slate-500">期初欠款</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtSummary.openingDebt)}</div></div>
+                <div><div className="text-slate-500">期初欠款</div><div className="font-mono font-bold text-sm">{stmtDebtText(stmtSummary.openingDebt)}</div></div>
                 <div><div className="text-slate-500">本期销售</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtSummary.periodSales)}</div></div>
                 <div><div className="text-slate-500">本期退货</div><div className="font-mono font-bold text-sm">¥{fmtMoney(stmtSummary.periodReturns)}</div></div>
                 <div><div className="text-slate-500">本期收款（含抹零/预收）</div><div className="font-mono font-bold text-sm text-emerald-600">¥{fmtMoney(stmtSummary.periodReceived)}</div></div>
                 <div><div className="text-slate-500">其中：抹零</div><div className="font-mono text-xs">¥{fmtMoney(stmtSummary.periodDiscount)}</div></div>
                 <div><div className="text-slate-500">其中：预收抵扣</div><div className="font-mono text-xs">¥{fmtMoney(stmtSummary.periodPrepayDeduct)}</div></div>
                 <div><div className="text-slate-500">本期现金退款</div><div className="font-mono text-xs text-amber-700">¥{fmtMoney(stmtSummary.periodCashRefund)}</div></div>
-                <div><div className="text-slate-500">期末欠款</div><div className="font-mono font-bold text-sm text-red-600">¥{fmtMoney(stmtSummary.closingDebt)}</div></div>
+                <div><div className="text-slate-500">期末欠款</div><div className="font-mono font-bold text-sm text-red-600">{stmtDebtText(stmtSummary.closingDebt)}</div></div>
               </div>
               <div className="text-slate-600 leading-5 bg-slate-50 border rounded-sm px-3 py-2">
-                结算口径：期初 ¥{fmtMoney(stmtSummary.openingDebt)} ＋ 本期销售 ¥{fmtMoney(stmtSummary.periodSales)} － 本期退货 ¥{fmtMoney(stmtSummary.periodReturns)} － 本期收款 ¥{fmtMoney(stmtSummary.periodReceived)}（含抹零 ¥{fmtMoney(stmtSummary.periodDiscount)}、预收抵扣 ¥{fmtMoney(stmtSummary.periodPrepayDeduct)}）＋ 本期现金退款 ¥{fmtMoney(stmtSummary.periodCashRefund)}{stmtSummary.periodOpeningDoc ? ` ＋ 本期期初欠款单 ¥${fmtMoney(stmtSummary.periodOpeningDoc)}` : ''} ＝ 期末 ¥{fmtMoney(stmtSummary.closingDebt)}
-                {Math.abs(stmtSummary.currentDebtBalance - stmtSummary.closingDebt) > 0.005 && (
+                结算口径：期初 {stmtDebtText(stmtSummary.openingDebt)} ＋ 本期销售 ¥{fmtMoney(stmtSummary.periodSales)} － 本期退货 ¥{fmtMoney(stmtSummary.periodReturns)} － 本期收款 ¥{fmtMoney(stmtSummary.periodReceived)}（含抹零 ¥{fmtMoney(stmtSummary.periodDiscount)}、预收抵扣 ¥{fmtMoney(stmtSummary.periodPrepayDeduct)}）＋ 本期现金退款 ¥{fmtMoney(stmtSummary.periodCashRefund)}{stmtSummary.periodOpeningDoc ? ` ＋ 本期期初欠款单 ¥${fmtMoney(stmtSummary.periodOpeningDoc)}` : ''} ＝ 期末 {stmtDebtText(stmtSummary.closingDebt)}
+                {!canSeeCustomerDebt && (
+                  <span className="block text-slate-500">欠款余额字段（期初/期末/结余）需「查看客户欠款」权限</span>
+                )}
+                {canSeeCustomerDebt && Math.abs(stmtSummary.currentDebtBalance - stmtSummary.closingDebt) > 0.005 && (
                   <span className="block text-slate-500">客户当前累计欠款 ¥{fmtMoney(stmtSummary.currentDebtBalance)}（期末之后还有单据，故高于/低于期末）</span>
                 )}
               </div>
@@ -983,7 +992,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.discountAmount ? `¥${fmtMoney(entry.discountAmount)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.prepayDeduct ? `¥${fmtMoney(entry.prepayDeduct)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.kind === 'CASH_REFUND' ? `¥${fmtMoney(entry.receivedAmount + entry.discountAmount + entry.prepayDeduct)}` : '—'}</td>
-                        <td className={`border py-1 px-1 text-right font-mono whitespace-nowrap ${entry.debtDelta > 0 ? 'text-red-600' : entry.debtDelta < 0 ? 'text-emerald-600' : 'text-slate-400'}`}>{entry.debtDelta > 0 ? `+¥${fmtMoney(entry.debtDelta)}` : entry.debtDelta < 0 ? `−¥${fmtMoney(Math.abs(entry.debtDelta))}` : '—'}</td>
+                        <td className={`border py-1 px-1 text-right font-mono whitespace-nowrap ${entry.debtDelta > 0 ? 'text-red-600' : entry.debtDelta < 0 ? 'text-emerald-600' : 'text-slate-400'}`}>{!canSeeCustomerDebt ? '—' : entry.debtDelta > 0 ? `+¥${fmtMoney(entry.debtDelta)}` : entry.debtDelta < 0 ? `−¥${fmtMoney(Math.abs(entry.debtDelta))}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap font-semibold">{canSeeCustomerDebt ? `¥${fmtMoney(entry.cumulativeDebt)}` : '—'}</td>
                       </tr>
                     ))}
@@ -996,8 +1005,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                       <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.discountAmount ?? 0)}</td>
                       <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.prepayDeduct ?? 0)}</td>
                       <td className="border py-1.5 px-1 text-right font-mono">¥{fmtMoney(stmtData.totals?.cashRefund ?? 0)}</td>
-                      <td className="border py-1.5 px-1 text-right font-mono">{fmtMoney(stmtSummary.periodDebt)}</td>
-                      <td className="border py-1.5 px-1 text-right font-mono text-red-600">¥{fmtMoney(stmtSummary.closingDebt)}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono">{canSeeCustomerDebt ? fmtMoney(stmtSummary.periodDebt) : '—'}</td>
+                      <td className="border py-1.5 px-1 text-right font-mono text-red-600">{stmtDebtText(stmtSummary.closingDebt)}</td>
                     </tr>
                   </tfoot>
                 </table>

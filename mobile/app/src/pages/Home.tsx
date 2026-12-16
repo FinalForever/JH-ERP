@@ -137,19 +137,30 @@ export function HomePage() {
 
       {(can('sales.view') || can('analytics.view')) && data?.recentOrders && data.recentOrders.length > 0 ? (
         <section className="card">
-          <div className="card-title">最近单据<button type="button" className="sub" onClick={() => navigate('/sales')}>全部 ›</button></div>
-          {data.recentOrders.slice(0, 5).map((order) => (
-            <button key={order.id} type="button" className="option" onClick={() => navigate(`/sales/${order.id}`)}>
-              <div className="grow">
-                <div className="ellipsis">{order.customerName}</div>
-                <div className="sub">{ORDER_TYPE_LABELS[order.orderType] || ''} · {order.orderNo}</div>
-              </div>
-              <div style={{ textAlign: 'right' }}>
-                <div className="num" style={{ fontWeight: 600 }}><Amount value={order.receivableAmount} hide={hideAmounts} /></div>
-                <div className="sub">{orderStatusText(order)}</div>
-              </div>
-            </button>
-          ))}
+          {/* v2.1.93：列表本身允许「经营分析」权限看（与 /api/dashboard 同口径），但销售单列表/详情页
+              要 `sales.view`。旧代码一律渲染「全部 ›」并可点击，只有 analytics.view 的用户点进去就是 403。 */}
+          <div className="card-title">最近单据{can('sales.view') ? <button type="button" className="sub" onClick={() => navigate('/sales')}>全部 ›</button> : null}</div>
+          {data.recentOrders.slice(0, 5).map((order) => {
+            const body = (
+              <>
+                <div className="grow">
+                  <div className="ellipsis">{order.customerName}</div>
+                  <div className="sub">{ORDER_TYPE_LABELS[order.orderType] || ''} · {order.orderNo}</div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div className="num" style={{ fontWeight: 600 }}><Amount value={order.receivableAmount} hide={hideAmounts} /></div>
+                  <div className="sub">{orderStatusText(order)}</div>
+                </div>
+              </>
+            );
+            return can('sales.view') ? (
+              <button key={order.id} type="button" className="option" onClick={() => navigate(`/sales/${order.id}`)}>
+                {body}
+              </button>
+            ) : (
+              <div key={order.id} className="option">{body}</div>
+            );
+          })}
         </section>
       ) : null}
     </Page>

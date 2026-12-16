@@ -19,6 +19,7 @@ import { hasForbiddenNegativeStock, toFiniteProductStockNumber } from '@/lib/pro
 import { cleanupProductImageUploads, collectProductImageUrls } from '@/lib/product-image-orphan-cleanup';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal, isDecimalValue } from '@/lib/decimal-validation';
+import { MAX_DECIMAL_12_4 } from '@/lib/order-amount-limits';
 import { isValidImageUploadReference } from '@/lib/upload-reference.mjs';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
@@ -128,6 +129,11 @@ export async function PATCH(
       for (const [index, value] of values.entries()) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
         const record = value as Record<string, unknown>;
+        // v2.1.93：辅助单位的换算率只校验了价格，`rate` 完全不管（可传 "abc"、0、Infinity 进多单位 JSON，
+        // 之后开单按它换算库存与金额）。与 `POST /api/products` 的 `rate` 上限同口径。
+        if (record.rate !== undefined && !(typeof record.rate === 'number' && Number.isFinite(record.rate) && record.rate > 0 && record.rate <= MAX_DECIMAL_12_4)) {
+          return NextResponse.json({ error: `${label}第 ${index + 1} 项 rate 须为大于 0 且不超过 ${MAX_DECIMAL_12_4} 的数值` }, { status: 400 });
+        }
         for (const field of nestedPriceFields) {
           if (record[field] !== undefined && !isNonNegativeDecimal(record[field], 12, 2)) {
             return NextResponse.json({ error: `${label}第 ${index + 1} 项 ${field} 须为非负 Decimal(12,2) 数值` }, { status: 400 });

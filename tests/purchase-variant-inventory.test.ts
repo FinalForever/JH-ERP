@@ -39,7 +39,8 @@ test('purchase unit dropdown restores saved conversions, submits unitRate, and v
   assert.match(purchaseEditor, /unit: option\.unit, unitRate: option\.rate/);
   assert.match(purchaseCreateRoute, /assertConfiguredOrderUnit\(unitProduct, unitVariant, row\.unit, row\.unitRate/);
   assert.match(purchaseDetailRoute, /assertConfiguredOrderUnit\([\s\S]*?oldUnitLine \? \{ unit: oldUnitLine\.unit, rate: Number\(oldUnitLine\.unitRate \|\| 1\) \}/);
-  assert.match(purchaseCreateRoute, /amount: round2\(row\.qty \* row\.unitPrice\)/);
+  // v2.1.93：行金额先算成局部变量再过 Decimal(12,2) 上限断言（见 tests/v2.1.93-*.test.ts）
+  assert.match(purchaseCreateRoute, /const amount = round2\(row\.qty \* row\.unitPrice\);\s*\n\s*assertLineAmountWithinLimit\(amount, idx \+ 1\);/);
   assert.match(purchaseCreateRoute, /calculatePurchaseInventoryPosting\(\{ beforeQty:[\s\S]*?unitRate: item\.unitRate, unitPrice: item\.unitPrice \}/);
   assert.match(purchaseDetailRoute, /const addQty = round2\(item\.qty \* item\.unitRate\)/);
   assert.match(purchaseDetailRoute, /calculatePurchaseInventoryPosting\(/);

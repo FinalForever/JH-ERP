@@ -20,6 +20,7 @@ import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { readJsonBody } from '@/lib/request-json';
 import { isNonNegativeDecimal, isDecimalValue } from '@/lib/decimal-validation';
+import { MAX_DECIMAL_12_4 } from '@/lib/order-amount-limits';
 import { isValidImageUploadReference } from '@/lib/upload-reference.mjs';
 
 export async function GET(req: NextRequest) {
@@ -157,7 +158,7 @@ const createProductSchema = z.object({
     .array(
       z.object({
         unit: z.string().min(1),
-        rate: z.number().positive(),
+        rate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '辅助单位换算率超出可处理范围'),
         barcode: z.string().optional(),
         purchasePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '辅助单位进货价须符合 Decimal(12,2) 精度').optional(),
         retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '辅助单位零售价须符合 Decimal(12,2) 精度').optional(),
@@ -195,7 +196,7 @@ const createProductSchema = z.object({
         wholesalePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格批发价须符合 Decimal(12,2) 精度范围').default(0),
         subPrices: z.array(z.object({
           unit: z.string().min(1),
-          rate: z.number().positive(),
+          rate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '辅助单位换算率超出可处理范围'),
           barcode: z.string().optional(),
           purchasePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格辅助单位进货价须符合 Decimal(12,2) 精度').optional(),
           retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格辅助单位零售价须符合 Decimal(12,2) 精度').optional(),

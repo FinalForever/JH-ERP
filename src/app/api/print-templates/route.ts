@@ -9,6 +9,7 @@ import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError, getBuiltinDefaultTemplates, getBuiltinThirdTemplates } from '@/lib/print-template';
 import { readJsonBody } from '@/lib/request-json';
+import { printTemplateFieldsSchema } from '@/lib/print-template-schema';
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
@@ -82,20 +83,9 @@ export async function GET(req: NextRequest) {
   });
 }
 
-const createTemplateSchema = z.object({
-  name: z.string().trim().min(1, '模板名称不能为空').max(80, '模板名称不能超过 80 个字符'),
-  docType: z.enum(['SALES_ORDER', 'QUOTE', 'PURCHASE_ORDER', 'RECEIPT', 'CUSTOMER_STATEMENT', 'PRODUCT_LABEL']).default('SALES_ORDER'),
+// v2.1.93：字段范围与字段定义统一来自 `src/lib/print-template-schema.ts`（导入 / PATCH 共用同一套）
+const createTemplateSchema = printTemplateFieldsSchema.extend({
   isDefault: z.boolean().default(false),
-  paperType: z.enum(['HALF', 'A4', 'FULL', 'THIRD', 'RECEIPT_80', 'CUSTOM']).default('HALF'),
-  widthMm: z.coerce.number().min(20).max(600).default(241),
-  heightMm: z.coerce.number().min(20).max(1000).default(140),
-  marginTop: z.coerce.number().min(0).max(150).default(5),
-  marginBottom: z.coerce.number().min(0).max(150).default(6),
-  marginLeft: z.coerce.number().min(0).max(150).default(5),
-  marginRight: z.coerce.number().min(0).max(150).default(5),
-  repeatHeader: z.boolean().default(true),
-  repeatFooter: z.boolean().default(true),
-  footerHeightMm: z.coerce.number().min(0).max(150).default(8),
   layoutJson: z.object({ elements: z.array(z.any()).max(200), guides: z.object({ v: z.array(z.number()).max(50).optional(), h: z.array(z.number()).max(50).optional() }).optional() }),
 });
 

@@ -125,6 +125,9 @@ export function RolePermissionsManager({
   async function handleSaveUser(e: React.FormEvent) {
     e.preventDefault();
     if (!userModal) return;
+    // v2.1.93：防重入——旧代码只有按钮 disabled，回车连按/慢网重复提交仍会发出两个 POST/PATCH
+    // （创建用户会撞 username 唯一键，改档会两次写审计）。
+    if (saving) return;
     setSaving(true);
     try {
       const selectedRole = roles.find((r) => r.id === userModal.customRoleId);
@@ -142,7 +145,8 @@ export function RolePermissionsManager({
             role: selectedRole?.baseRole || userModal.role,
           }),
         });
-        const d = await res.json();
+        // v2.1.93：网关/反代返回 HTML 错误页时 `res.json()` 直接抛，旧代码连提示都没有
+        const d = await res.json().catch(() => ({}));
         if (!res.ok) {
           appAlert(d.error || '创建用户失败');
           return;
@@ -163,7 +167,7 @@ export function RolePermissionsManager({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        const d = await res.json();
+        const d = await res.json().catch(() => ({}));
         if (!res.ok) {
           appAlert(d.error || '保存用户失败');
           return;
@@ -175,6 +179,9 @@ export function RolePermissionsManager({
       }
       setUserModal(null);
       await loadAll();
+    } catch (err) {
+      // v2.1.93：旧代码没有 catch，网络错误/非 JSON 响应时弹窗既不关也不提示，用户以为卡死
+      appAlert(`保存用户失败：${err instanceof Error && err.message ? err.message : '请检查服务器连接'}`);
     } finally {
       setSaving(false);
     }
@@ -261,6 +268,7 @@ export function RolePermissionsManager({
 
   async function handleSaveRole() {
     if (!editingRole) return;
+    if (saving) return;
     if (!editingRole.name.trim()) {
       appAlert('请输入角色名称');
       return;
@@ -279,7 +287,7 @@ export function RolePermissionsManager({
           permissions: editingRole.permissions,
         }),
       });
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) {
         appAlert(d.error || '保存角色失败');
         return;
@@ -287,6 +295,8 @@ export function RolePermissionsManager({
       flash(`角色「${editingRole.name.trim()}」权限已保存`);
       setEditingRole(null);
       await loadAll();
+    } catch (err) {
+      appAlert(`保存角色失败：${err instanceof Error && err.message ? err.message : '请检查服务器连接'}`);
     } finally {
       setSaving(false);
     }

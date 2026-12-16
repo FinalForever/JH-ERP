@@ -7,6 +7,7 @@ import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { currentPrintTemplateLayoutError } from '@/lib/print-template';
 import { readJsonBody } from '@/lib/request-json';
+import { PRINT_TEMPLATE_FOOTER_HEIGHT_MM, PRINT_TEMPLATE_HEIGHT_MM, PRINT_TEMPLATE_MARGIN_MM, PRINT_TEMPLATE_NAME_MAX, PRINT_TEMPLATE_WIDTH_MM } from '@/lib/print-template-limits';
 
 export async function GET(
   _req: NextRequest,
@@ -106,24 +107,24 @@ export async function PATCH(
       }
 
       const data: Prisma.PrintTemplateUpdateInput = {};
-      if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 80);
+      if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, PRINT_TEMPLATE_NAME_MAX);
       if (typeof body.isDefault === 'boolean') data.isDefault = body.isDefault;
       if (body.paperType) data.paperType = body.paperType;
-      const w = toSafeNum(body.widthMm, 20, 600);
+      const w = toSafeNum(body.widthMm, PRINT_TEMPLATE_WIDTH_MM.min, PRINT_TEMPLATE_WIDTH_MM.max);
       if (w !== undefined) data.widthMm = w;
-      const h = toSafeNum(body.heightMm, 20, 1000);
+      const h = toSafeNum(body.heightMm, PRINT_TEMPLATE_HEIGHT_MM.min, PRINT_TEMPLATE_HEIGHT_MM.max);
       if (h !== undefined) data.heightMm = h;
-      const mt = toSafeNum(body.marginTop, 0, 150);
+      const mt = toSafeNum(body.marginTop, PRINT_TEMPLATE_MARGIN_MM.min, PRINT_TEMPLATE_MARGIN_MM.max);
       if (mt !== undefined) data.marginTop = mt;
-      const mb = toSafeNum(body.marginBottom, 0, 150);
+      const mb = toSafeNum(body.marginBottom, PRINT_TEMPLATE_MARGIN_MM.min, PRINT_TEMPLATE_MARGIN_MM.max);
       if (mb !== undefined) data.marginBottom = mb;
-      const ml = toSafeNum(body.marginLeft, 0, 150);
+      const ml = toSafeNum(body.marginLeft, PRINT_TEMPLATE_MARGIN_MM.min, PRINT_TEMPLATE_MARGIN_MM.max);
       if (ml !== undefined) data.marginLeft = ml;
-      const mr = toSafeNum(body.marginRight, 0, 150);
+      const mr = toSafeNum(body.marginRight, PRINT_TEMPLATE_MARGIN_MM.min, PRINT_TEMPLATE_MARGIN_MM.max);
       if (mr !== undefined) data.marginRight = mr;
       if (typeof body.repeatHeader === 'boolean') data.repeatHeader = body.repeatHeader;
       if (typeof body.repeatFooter === 'boolean') data.repeatFooter = body.repeatFooter;
-      const fh = toSafeNum(body.footerHeightMm, 0, 150);
+      const fh = toSafeNum(body.footerHeightMm, PRINT_TEMPLATE_FOOTER_HEIGHT_MM.min, PRINT_TEMPLATE_FOOTER_HEIGHT_MM.max);
       if (fh !== undefined) data.footerHeightMm = fh;
       if (body.layoutJson !== undefined) data.layoutJson = body.layoutJson as Prisma.InputJsonValue;
 

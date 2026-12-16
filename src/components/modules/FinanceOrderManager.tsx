@@ -533,6 +533,13 @@ export function FinanceOrderManager({
 
   // 上传附件（支持点击、拖拽、Ctrl+V）
   async function uploadFiles(files: FileList | File[], target: 'form' | 'detail') {
+    // v2.1.93：详情页附件写回是 PATCH 收付款单，只有 finance.collect / finance.pay 的用户才能改。
+    // 旧代码只有渲染层控制入口，`uploadFiles('detail')` 本身不拦——只读用户（仅 finance.view）
+    // 若通过拖拽/粘贴触发，文件会先落到上传目录、写回才 403，留下没人引用的孤儿文件。
+    if (target === 'detail' && !canMutate) {
+      await appAlert('没有修改该收付款单的权限，无法上传附件');
+      return;
+    }
     const current = target === 'form' ? attachments : detailOrder?.attachments || [];
     const remain = 5 - current.length;
     if (remain <= 0) {
@@ -1331,7 +1338,7 @@ export function FinanceOrderManager({
                   <Image src={getImageVariantUrl(url, 160)} alt={`附件${idx + 1}`} width={80} height={80} unoptimized className="w-full h-full object-cover" />
                 </a>
               ))}
-              {!isVoided && (detailOrder.attachments || []).length < 5 && (
+              {!isVoided && canMutate && (detailOrder.attachments || []).length < 5 && (
                 <label className="w-20 h-20 rounded-sm border border-dashed border-slate-300 bg-slate-50 hover:border-brand-400 flex flex-col items-center justify-center gap-1 text-slate-500 cursor-pointer">
                   <Upload className="w-4 h-4" />
                   <span className="text-[11px]">{uploading ? '上传中' : '上传附件'}</span>
