@@ -187,11 +187,13 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
    *  后回来会把「B 的主账号」面板写成 A 的用户列表（或把 A 的错误提示弹在 B 上）。 */
   const tenantUsersSeq = useRef(0);
   const tenantUsersAbortRef = useRef<AbortController | null>(null);
+  const inspectTenantIdRef = useRef<string | null>(null);
   // v2.1.99：卸载时作废主账号用户列表的在途请求
   useEffect(() => () => {
     tenantUsersSeq.current += 1;
     tenantUsersAbortRef.current?.abort();
     tenantUsersAbortRef.current = null;
+    inspectTenantIdRef.current = null;
   }, []);
   const [resetTarget, setResetTarget] = useState<TenantUserRow | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState('');
@@ -201,6 +203,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [totpSetup, setTotpSetup] = useState<{ secret: string; qrCodeDataUrl: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
+  const [twoFaCode, setTwoFaCode] = useState('');
   // v2.1.55：开关超管 2FA 需同时提供当前登录密码（不保存到任何本地存储）
   const [totpPassword, setTotpPassword] = useState('');
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
@@ -432,6 +435,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     tenantUsersAbortRef.current?.abort();
     const controller = new AbortController();
     tenantUsersAbortRef.current = controller;
+    inspectTenantIdRef.current = t.id;
     setInspectTenant(t);
     setResetTarget(null);
     setNewPasswordInput('');
@@ -463,6 +467,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     tenantUsersSeq.current += 1;
     tenantUsersAbortRef.current?.abort();
     tenantUsersAbortRef.current = null;
+    inspectTenantIdRef.current = null;
     setLoadingUsers(false);
     // v2.2.02：关闭时连成员列表一起清空，下次打开先短暂显示「正在加载」而不是上一个主账号的成员
     setTenantUsers([]);
@@ -510,11 +515,12 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
 
   async function handleUserQuickAction(u: TenantUserRow, action: 'reset_2fa' | 'unlock_login' | 'toggle_active') {
     if (!inspectTenant || superAdminBusyRef.current) return;
+    const targetTenant = inspectTenant;
     superAdminBusyRef.current = true;
     try {
       if (action === 'reset_2fa' && !(await appConfirm(`确认强制解绑「${u.username}」的 2FA 双重验证吗？`))) return;
       setQuickActionUserId(u.id);
-      const res = await fetch(`/api/tenants/${inspectTenant.id}/users`, {
+      const res = await fetch(`/api/tenants/${targetTenant.id}/users`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -529,7 +535,9 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
         return;
       }
       flash(d.message || '操作成功');
-      await openTenantUsers(inspectTenant);
+      if (inspectTenantIdRef.current === targetTenant.id) {
+        await openTenantUsers(targetTenant);
+      }
       loadSecurity();
     } catch {
       appAlert('操作失败，请检查服务器连接');
@@ -592,7 +600,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       const res = await fetch('/api/superadmin/security', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, currentPassword: totpPassword, secret: totpSetup?.secret, code: totpCode }),
+        body: JSON.stringify({ action, currentPassword: totpPassword, secret: totpSetup?.secret, code: twoFaCode }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -600,7 +608,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
         appAlert(d.error || '2FA 操作失败');
         return;
       }
-      setTotpCode('');
+      setTwoFaCode('');
       setTotpPassword('');
       if (action === 'disable' && d.requireRelogin) {
         // v2.1.90：关闭 2FA 会失效全部平台会话并清 Cookie，直接停在旧页面会只剩 401
@@ -1035,8 +1043,11 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                         className="h-8 px-2.5 border rounded-sm bg-white"
                       />
                       <input
-                        value={totpCode}
-                        onChange={(e) => setTotpCode(e.target.value)}
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={twoFaCode}
+                        onChange={(e) => setTwoFaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                         placeholder="输入 6 位动态口令以关闭"
                         className="h-8 px-2.5 border rounded-sm bg-white font-mono"
                       />
@@ -1068,8 +1079,11 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                           className="h-8 px-2.5 border rounded-sm bg-white"
                         />
                         <input
-                          value={totpCode}
-                          onChange={(e) => setTotpCode(e.target.value)}
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          value={twoFaCode}
+                          onChange={(e) => setTwoFaCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                           placeholder="输入 6 位验证码"
                           className="h-8 px-2.5 border rounded-sm bg-white font-mono"
                         />

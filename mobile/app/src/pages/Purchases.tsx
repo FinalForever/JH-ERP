@@ -92,12 +92,22 @@ export function PurchaseDetailPage() {
   const [confirmVoid, setConfirmVoid] = useState(false);
   // v2.1.91：作废防重锁——ConfirmSheet 只禁用自身确认按钮，关框重开仍可重复提交，故页面层再锁
   const [voiding, setVoiding] = useState(false);
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     if (!canViewPurchases) return;
     setError(null);
-    try { setOrder((await api.get<{ order: PurchaseRow }>(`/api/purchases/${id}`)).order); } catch (err) { setError(err); }
+    try {
+      const data = await api.get<{ order: PurchaseRow }>(`/api/purchases/${id}`);
+      if (seq === loadSeq.current) setOrder(data.order);
+    } catch (err) {
+      if (seq === loadSeq.current) setError(err);
+    }
   }, [api, id, canViewPurchases]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { loadSeq.current += 1; };
+  }, [load]);
   const printable = useMemo(
     () => (order
       ? purchaseToPrintable(order, {

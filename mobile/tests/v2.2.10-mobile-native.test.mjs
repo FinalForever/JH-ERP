@@ -72,7 +72,7 @@ test('v2.2.10 #6 返回键栈监听器跳过已处理事件，锁屏遮罩 stopI
 
   const gate = codeOnly(read('../app/src/components/BiometricGate.tsx'));
   const onBack = sliceBetween(gate, 'const onBack = (event: Event) => {', '};');
-  assert.match(onBack, /if \(!controllerRef\.current\.locked\) return;/);
+  assert.match(onBack, /if \(!checkingRef\.current && !controllerRef\.current\.locked\) return;/);
   assert.match(onBack, /event\.preventDefault\(\);/, '仍要阻止桥做页面后退/退出 App');
   assert.match(onBack, /event\.stopImmediatePropagation\(\);/, '还要阻止后注册的弹层监听器把遮罩下层关掉');
   // 锁屏监听必须早于弹层栈监听生效：v2.2.11 起改用捕获阶段（window 上的捕获监听先于同一目标上的

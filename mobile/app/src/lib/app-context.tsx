@@ -76,6 +76,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [hideAmounts, setHideAmountsState] = useState(() => localStorage.getItem(HIDE_AMOUNT_KEY) === '1');
   const toastTimer = useRef<number | null>(null);
   const navDepth = useRef(0);
+  const pendingHashNav = useRef(0);
   const userRef = useRef<SessionUser | null>(null);
   userRef.current = user;
 
@@ -98,22 +99,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // 留在设备上——换账号登录后同一台手机还能用旧令牌拉旧账号的图片，退出去再进来也还在。
       try { void bridge()?.clearAuthContext?.(); } catch { /* 桥不可用时（普通浏览器预览）忽略 */ }
       toast('登录已失效或设备已被下线，请重新登录');
-      window.location.replace(buildHash('/login'));
+      navDepth.current = 0;
+      const loginHash = buildHash('/login');
+      if (window.location.hash !== loginHash) {
+        pendingHashNav.current += 1;
+        window.location.replace(loginHash);
+      }
     },
   }), [toast]);
 
   useEffect(() => {
-    const onHash = () => setRoute(resolveRoute(window.location.hash));
+    const onHash = () => {
+      if (pendingHashNav.current > 0) {
+        pendingHashNav.current -= 1;
+      } else if (navDepth.current > 0) {
+        navDepth.current -= 1;
+      }
+      setRoute(resolveRoute(window.location.hash));
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   const navigate = useCallback<AppContextValue['navigate']>((path, query, options) => {
     const hash = buildHash(path, query);
+    if (window.location.hash === hash) return;
     if (options?.replace) {
+      pendingHashNav.current += 1;
       window.location.replace(hash);
     } else {
       navDepth.current += 1;
+      pendingHashNav.current += 1;
       window.location.hash = hash;
     }
   }, []);
@@ -121,9 +137,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const back = useCallback((fallback = '/') => {
     if (navDepth.current > 0) {
       navDepth.current -= 1;
+      pendingHashNav.current += 1;
       window.history.back();
     } else {
-      window.location.replace(buildHash(fallback));
+      const target = buildHash(fallback);
+      if (window.location.hash !== target) {
+        pendingHashNav.current += 1;
+        window.location.replace(target);
+      }
     }
   }, []);
 
@@ -149,6 +170,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setUser(null);
         setSettings(null);
         resetSessionCaches();
+        navDepth.current = 0;
         try { void bridge()?.clearAuthContext?.(); } catch { /* 桥不可用时（普通浏览器预览）忽略 */ }
       } else {
         setBootError(error instanceof Error ? error.message : '无法连接服务器');
@@ -176,7 +198,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSettings(null);
     resetSessionCaches();
     navDepth.current = 0;
-    window.location.replace(buildHash('/login'));
+    const loginHash = buildHash('/login');
+    if (window.location.hash !== loginHash) {
+      pendingHashNav.current += 1;
+      window.location.replace(loginHash);
+    }
   }, [api]);
 
   const can = useCallback((key: string) => {

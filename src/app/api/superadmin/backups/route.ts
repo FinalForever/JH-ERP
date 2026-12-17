@@ -182,17 +182,23 @@ export async function POST(req: NextRequest) {
     if (reauthError) return reauthError;
 
     if (action === 'delete') {
-      await deleteTenantBackup(backup.id);
-      enterTenantSchema('public');
-      await writeAuditLog({
-        username: auth.user.username,
-        action: 'TENANT_BACKUP_DELETE',
-        entityType: 'TenantBackup',
-        entityId: backup.id,
-        ipAddress: ip,
-        summary: `超级管理员删除账套 ${backup.accountCode} 的备份（${TENANT_BACKUP_KIND_LABELS[backup.kind as TenantBackupKind] || backup.kind}，${formatBackupTime(backup.createdAt)}）`,
-      });
-      return noStoreJson({ ok: true });
+      try {
+        const removed = await deleteTenantBackup(backup.id);
+        if (!removed) return noStoreJson({ error: '备份不存在或已被删除' }, { status: 404 });
+        enterTenantSchema('public');
+        await writeAuditLog({
+          username: auth.user.username,
+          action: 'TENANT_BACKUP_DELETE',
+          entityType: 'TenantBackup',
+          entityId: backup.id,
+          ipAddress: ip,
+          summary: `超级管理员删除账套 ${backup.accountCode} 的备份（${TENANT_BACKUP_KIND_LABELS[backup.kind as TenantBackupKind] || backup.kind}，${formatBackupTime(backup.createdAt)}）`,
+        });
+        return noStoreJson({ ok: true });
+      } catch (error) {
+        console.error('[SUPERADMIN_BACKUP_DELETE_ERROR]', error);
+        return noStoreJson({ error: safeErrorMessage(error, '删除备份失败') }, { status: 500 });
+      }
     }
 
     const targetId = String(body.targetTenantId || backup.tenantId || '');

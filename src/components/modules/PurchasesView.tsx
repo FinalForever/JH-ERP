@@ -441,6 +441,10 @@ export function PurchasesView({
   const [selectedOrder, setSelectedOrder] = useState<PurchaseRow | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [viewingOrder, setViewingOrder] = useState<PurchaseRow | null>(null);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const viewingOrderIdRef = useRef<string | null>(null);
+  viewingOrderIdRef.current = viewingOrder?.id ?? null;
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [editingOrderNo, setEditingOrderNo] = useState<string>('');
   const [editingBaseUpdatedAt, setEditingBaseUpdatedAt] = useState<string>('');
@@ -873,7 +877,7 @@ export function PurchasesView({
           appAlert(d.error || '作废进货单失败');
           return;
         }
-        if (mode === 'view') {
+        if (modeRef.current === 'view' && viewingOrderIdRef.current === order.id) {
           setMode('list');
         }
         loadOrders();

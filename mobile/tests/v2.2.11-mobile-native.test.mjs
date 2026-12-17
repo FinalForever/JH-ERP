@@ -218,7 +218,7 @@ test('v2.2.11 #6 BiometricGate 的返回键监听注册在捕获阶段，与弹�
   assert.doesNotMatch(gate, /removeEventListener\('jh-mobile-back', onBack\);/, '移除也要带捕获标记，否则监听器残留');
 
   const body = sliceBetween(gate, 'const onBack = (event: Event) => {', '};');
-  assert.match(body, /if \(!controllerRef\.current\.locked\) return;/, '未锁屏时放行');
+  assert.match(body, /if \(!checkingRef\.current && !controllerRef\.current\.locked\) return;/, '未检测且未锁屏时放行');
   assert.match(body, /event\.preventDefault\(\);/, '锁屏时阻止桥做页面后退 / 退出 App');
   assert.match(body, /event\.stopImmediatePropagation\(\);/, '锁屏时不让弹层栈关掉遮罩下层');
 

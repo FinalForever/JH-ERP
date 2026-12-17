@@ -5,7 +5,7 @@
 
 ## v2.2.13（2026-12-17）
 - 服务端与 Windows 客户端升至 `2.2.13`；Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更，无依赖升级。
-- 本版历经四轮全仓逐文件逐行审查，共收口 **36 项**真实代码缺陷（首轮 11 项 + 二轮 16 项 + 三轮 5 项 + 四轮 4 项），同步修复 10 处静态回归测试断言与多处文档口径，覆盖前后端细粒度权限链路、`adminOnly` 权限读写与会话全链路收敛、CSP 合规底栏、销售单持锁重算进货价防竞态、缓存驱逐/溢出并发一致性、多规格/自定义属性回车事件恢复，以及移动端全量页面级权限守卫、防假 0 与深链动态回退。
+- 本版历经多轮全仓逐文件逐行审查，共收口 **51 项**真实代码缺陷（前四轮 36 项 + 已删除账套备份锁账号修复 1 项 + 第五/六轮新增 14 项），同步修复 13 处静态回归测试断言与多处文档口径，覆盖前后端细粒度权限链路、`adminOnly` 权限读写与会话全链路收敛、CSP 合规底栏、销售单持锁重算进货价防竞态、缓存驱逐/溢出并发一致性、超管备份与安全表单竞态/校验、多规格/自定义属性回车事件恢复，以及移动端全量页面级权限守卫、防假 0、返回栈深度同步、冷启动锁屏拦截与深链动态回退。
 
 ### 一、高危（3 项）
 
@@ -56,6 +56,24 @@
 30. **Web 移动端底部导航栏残留内联 `style` 触发 CSP `style-src-attr 'none'` 违例，且空项时渲染空白底栏**（`src/components/ErpWorkspace.tsx`）：移除内联 `style`，改用 Tailwind `flex` + `flex-1 min-w-0` 等分布局，并在 `mobileNavItems.length === 0` 时不渲染底栏。
 31. **移动端客户/供应商列表顶部统计栏判空错用 `=== undefined`，无敏感欠款权限员工永久看到假 `¥0.00`**（`mobile/app/src/pages/Parties.tsx`）：适配 `usePagedList` 的 `extra ?? null` 约定，改为 `totalDebt == null` 与 `totalPayable == null` 判空。
 32. **同步 1 处移动端高危测试断言与 3 处文档版本口径**：同步 `mobile/tests/v2.1.93-high-risk-mobile.test.mjs` L62 的 `backFallback="/"` 断言，修正 `AI-AGENT-HANDOFF.md` L5 修复项描述与 L48 Next.js `16.5.2` 版本号，并同步 `mobile/README-移动端.md` 的服务端版本号至 `v2.2.13`。
+
+### 七、五至六轮全仓逐行复审新增收口（15 项代码缺陷 + 3 处测试同步 + 3 处文档同步）
+
+33. **已删除账套最终备份恢复/删除持锁使用已删 schema 凭据必报 500**（`src/lib/tenant-backup.ts`）：`withTenantBackupLock` 改为统一使用 `public` 公共运行账号获取 PostgreSQL 会话级咨询锁，避免原账套删除后无法恢复或清理其最终备份；同步更新 `tests/v2.2.10-audit-fixes.test.ts` 的 `canViewSales` 计数断言（`3 → 5`）。
+34. **超管删除账套备份缺少异常处理与并发删除 404 判定**（`src/app/api/superadmin/backups/route.ts`）：`action === 'delete'` 补 `try/catch`（经 `safeErrorMessage` 返回 `no-store` 500）并校验 `deleteTenantBackup` 返回值，并发重复删除返回 404 且不再误写删除审计日志。
+35. **超管 IP 归属地库接口直接透出底层错误原文**（`src/app/api/superadmin/ip-databases/route.ts`）：下载与保存失败分支统一经 `safeErrorMessage` 清洗后再返回前端，完整错误记入服务端日志。
+36. **超管二次确认弹窗回车提交绕过 `canSubmit` 门控**（`src/components/superadmin/SuperAdminReauthDialog.tsx`、`src/components/superadmin/TenantBackupPanel.tsx`）：`submit` 入口补 `!canSubmit` 拦截，且 `submitRestore` 在未选择目标账套时前置返回中文提示。
+37. **超管租户成员快捷操作完成回刷可能重开已关闭弹窗或覆盖切换后的租户列表**（`src/components/SuperAdminWorkspace.tsx`）：新增 `inspectTenantIdRef` 跟踪当前打开的租户弹窗 ID，仅当弹窗仍停留在原目标租户时执行 `openTenantUsers` 回刷。
+38. **超管安全页「修改密码」与「开关 2FA」共享同一 `totpCode` 输入态**（`src/components/SuperAdminWorkspace.tsx`）：拆出独立 `twoFaCode` 状态用于 2FA 开启/关闭输入框并统一 6 位纯数字清洗，避免两表单联动串值。
+39. **移动端开单页返回箭头绕过未保存草稿确认且加载/错误态缺 `backFallback`**（`mobile/app/src/pages/SalesEditor.tsx`）：补齐 `handleBack`（`dirty` 时弹出放弃确认框）并在加载、错误、紧凑与经典模式 `<Page>` 统一透传 `backFallback={salesFallback}` 与 `onBack={handleBack}`。
+40. **移动端 `navDepth` 在 401/403 失活、重复导航及系统物理返回后发生漂移**（`mobile/app/src/lib/app-context.tsx`）：401/403 与登出统一清零 `navDepth`，同 hash 导航直接跳过，新增 `pendingHashNav` 区分程序跳转与外部 `hashchange` 以同步扣减 `navDepth`。
+41. **移动端销售与资金列表顶部汇总栏在加载中或请求报错时显示假 `¥0.00`**（`mobile/app/src/pages/SalesList.tsx`、`mobile/app/src/pages/Finance.tsx`）：5 处顶部统计条在 `summary` 为空时统一渲染 `—`。
+42. **移动端对账单详情页 `backFallback` 硬编码 `/reconciliation`**（`mobile/app/src/pages/Finance.tsx`）：改为按 `canViewReconciliationList` 动态回退 `/reconciliation` 或 `/`，避免无对账列表权限的深链用户返回再撞权限不足页。
+43. **移动端销售单与进货单详情页异步刷新缺少 `loadSeq` 防乱序覆盖**（`mobile/app/src/pages/SalesDetail.tsx`、`mobile/app/src/pages/Purchases.tsx`）：补 `loadSeq` 序号守卫并在组件卸载时自增作废在途请求。
+44. **移动端生物识别冷启动检测遮罩期间未拦截 Android 物理返回键**（`mobile/app/src/components/BiometricGate.tsx`）：新增 `checkingRef` 与 `checking` 状态同步，`onBack` 在 `checkingRef.current` 或 `locked` 期间均拦截返回键；同步更新 `mobile/tests/v2.2.10-mobile-native.test.mjs`、`mobile/tests/v2.2.11-mobile-native.test.mjs` 断言与 `INSTALL.md`、`AI-AGENT-HANDOFF.md` 文档口径。
+45. **系统初始化页「仅下载全量备份」按钮双击提前解锁 `initWorking`**（`src/components/modules/SettingsView.tsx`）：该按钮内联 `onClick` 补 `initWorkingRef` 同步互斥闩与 `try/finally` 复位，与 `executeSystemInit` 共用同一把锁，杜绝同 tick 双击提前解除禁用态。
+46. **收付款单作废/附件/备注在途切换视图后按旧闭包强行拉回或覆盖详情态**（`src/components/modules/FinanceOrderManager.tsx`）：新增 `modeRef` 与 `detailOrderIdRef`，`handleVoid`、`uploadFiles` 与 `saveDetailRemark` 回调仅在当前视图仍停留在原单据详情页时更新详情态。
+47. **进货单作废在途切换视图后按旧闭包强行踢回列表页**（`src/components/modules/PurchasesView.tsx`）：新增 `modeRef` 与 `viewingOrderIdRef`，`handleVoidOrder` 仅在当前仍处于该单据详情页时切回列表。
 
 ## v2.2.12（2026-12-17）
 - 服务端与 Windows 客户端升至 `2.2.12`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更，无依赖升级。

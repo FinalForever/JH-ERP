@@ -18,6 +18,7 @@ export function BiometricGate({ children }: { children: ReactNode }) {
   const controllerRef = useRef(new BiometricLockController());
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(() => biometricBridge() !== null);
+  const checkingRef = useRef(biometricBridge() !== null);
   const [label, setLabel] = useState('生物识别');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -45,7 +46,7 @@ export function BiometricGate({ children }: { children: ReactNode }) {
   }, []);
 
   const applyStatus = useCallback(async (initial: boolean) => {
-    if (!biometricBridge()) { setChecking(false); return; }
+    if (!biometricBridge()) { checkingRef.current = false; setChecking(false); return; }
     const status = await loadBiometricStatus();
     const controller = controllerRef.current;
     // 开启后若设备已无任何验证方式，不上锁（设置页会显示不可用原因）
@@ -54,6 +55,7 @@ export function BiometricGate({ children }: { children: ReactNode }) {
     setLabel(biometricLabel(status.biometryType));
     if (initial) controller.launch();
     setLocked(controller.locked);
+    checkingRef.current = false;
     setChecking(false);
   }, []);
 
@@ -75,7 +77,7 @@ export function BiometricGate({ children }: { children: ReactNode }) {
     // 顺序按注册先后，栈监听器会先跑、把弹层关掉（stopImmediatePropagation 已经来不反了）。
     // 改到捕获阶段：window 上的捕获监听先于同一目标上的所有冒泡监听执行，与注册顺序无关。
     const onBack = (event: Event) => {
-      if (!controllerRef.current.locked) return;
+      if (!checkingRef.current && !controllerRef.current.locked) return;
       event.preventDefault();
       event.stopImmediatePropagation();
     };

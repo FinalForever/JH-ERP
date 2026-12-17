@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { safeErrorMessage } from '@/lib/api-error';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema } from '@/lib/prisma';
@@ -88,7 +89,8 @@ export async function POST(req: NextRequest) {
         if (error instanceof IpDbDownloadPolicyError) {
           return NextResponse.json({ error: error.message }, { status: 400, headers: noStore });
         }
-        const cause = error instanceof Error ? (error.cause instanceof Error ? error.cause.message : error.message) : '网络错误';
+        console.error('[GEOIP_DOWNLOAD_ERROR]', error);
+        const cause = safeErrorMessage(error instanceof Error && error.cause instanceof Error ? error.cause : error, '网络错误');
         return NextResponse.json({ error: `服务器无法连接下载地址：${cause}（服务器需能访问 GitHub；不行时请在本机下载后上传）` }, { status: 502, headers: noStore });
       }
       if (!res.ok || !res.body) return NextResponse.json({ error: `下载失败：HTTP ${res.status}` }, { status: 502, headers: noStore });
@@ -108,7 +110,8 @@ export async function POST(req: NextRequest) {
       }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : '保存失败';
+    console.error('[GEOIP_SAVE_ERROR]', error);
+    const message = safeErrorMessage(error, '保存失败');
     return NextResponse.json({ error: `IP 库未更新：${message}` }, { status: 400, headers: noStore });
   }
   await audit(req, auth.user.username, 'IP_DB_UPLOAD', info.kind,

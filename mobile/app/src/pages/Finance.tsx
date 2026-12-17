@@ -59,7 +59,7 @@ export function FinanceOrdersPage() {
       <>
         <Tabs value={kind} onChange={setKind} options={[{ value: 'RECEIPT', label: '收款单' }, { value: 'PAYMENT', label: '付款单' }]} />
         <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder={kind === 'RECEIPT' ? '单号 / 客户 / 备注' : '单号 / 供应商 / 备注'} />
-        <div className="summary"><span>共 <b>{list.total}</b> 笔</span><span className="sep" /><span>合计 <b><Amount value={summary?.totalAmount ?? 0} hide={hideAmounts} /></b></span></div>
+        <div className="summary"><span>共 <b>{list.total}</b> 笔</span><span className="sep" /><span>合计 <b>{summary ? <Amount value={summary.totalAmount} hide={hideAmounts} /> : '—'}</b></span></div>
       </>
     )}>
       <ErrorBox error={list.error} onRetry={list.reload} />
@@ -240,7 +240,7 @@ export function DailyFinancePage() {
             <button key={key} type="button" className={`chip ${range === key ? 'active' : ''}`} onClick={() => setRange(key)}>{label}</button>
           ))}
         </div>
-        <div className="summary"><span>共 <b>{list.total}</b> 笔</span><span className="sep" /><span>合计 <b><Amount value={type === 'OTHER_IN' ? summary?.totalIn ?? 0 : summary?.totalOut ?? 0} hide={hideAmounts} /></b></span></div>
+        <div className="summary"><span>共 <b>{list.total}</b> 笔</span><span className="sep" /><span>合计 <b>{summary ? <Amount value={type === 'OTHER_IN' ? summary.totalIn : summary.totalOut} hide={hideAmounts} /> : '—'}</b></span></div>
       </>
     )}>
       <ErrorBox error={list.error} onRetry={list.reload} />
@@ -354,8 +354,8 @@ export function FundFlowsPage() {
           {accounts.map((a) => <button key={a.id} type="button" className={`chip ${accountId === a.id ? 'active' : ''}`} onClick={() => setAccountId(a.id)}>{a.name}</button>)}
         </div>
         <div className="summary">
-          <span>收入 <b className="ok"><Amount value={summary?.totalIn ?? 0} hide={hideAmounts} /></b></span><span className="sep" />
-          <span>支出 <b className="danger"><Amount value={summary?.totalOut ?? 0} hide={hideAmounts} /></b></span>
+          <span>收入 <b className="ok">{summary ? <Amount value={summary.totalIn} hide={hideAmounts} /> : '—'}</b></span><span className="sep" />
+          <span>支出 <b className="danger">{summary ? <Amount value={summary.totalOut} hide={hideAmounts} /> : '—'}</b></span>
         </div>
       </>
     )}>
@@ -434,7 +434,7 @@ export function ReconciliationPage() {
           <button type="button" className={`chip ${range === 'thisMonth' ? 'active' : ''}`} onClick={() => setRange('thisMonth')}>本月</button>
           <button type="button" className={`chip ${range === 'lastMonth' ? 'active' : ''}`} onClick={() => setRange('lastMonth')}>上月</button>
         </div>
-        {tabOptions.length > 0 ? <div className="summary"><span>本期新增 <b><Amount value={summary?.periodDebt ?? 0} hide={hideAmounts} /></b></span><span className="sep" /><span>累计欠款 <b className="danger"><Amount value={summary?.cumulativeDebt ?? 0} hide={hideAmounts} /></b></span></div> : null}
+        {tabOptions.length > 0 ? <div className="summary"><span>本期新增 <b>{summary ? <Amount value={summary.periodDebt} hide={hideAmounts} /> : '—'}</b></span><span className="sep" /><span>累计欠款 <b className="danger">{summary ? <Amount value={summary.cumulativeDebt} hide={hideAmounts} /> : '—'}</b></span></div> : null}
       </>
     )}>
       {tabOptions.length === 0 ? <div className="empty">权限不足</div> : null}
@@ -470,6 +470,7 @@ export function ReconciliationDetailPage() {
   // 旧代码只按导出按钮门控，缺权限时直接进来就是一片 403 错误框（深链/旧书签能绕到）。
   const canViewFinance = can('finance.view');
   const canSeeDebt = can(kind === 'CUSTOMER' ? 'sensitive.customerDebt' : 'sensitive.supplierDebt');
+  const canViewReconciliationList = canViewFinance && (can('sensitive.customerDebt') || can('sensitive.supplierDebt'));
   const allowed = canViewFinance && canSeeDebt;
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
@@ -500,7 +501,7 @@ export function ReconciliationDetailPage() {
   }
 
   return (
-    <Page title="对账单" backFallback="/reconciliation"
+    <Page title="对账单" backFallback={canViewReconciliationList ? '/reconciliation' : '/'}
       right={allowed && data && can('finance.export') ? <button type="button" className="sub accent" disabled={exporting} onClick={exportExcel}>{exporting ? '导出中…' : '导出'}</button> : undefined}
       header={(
         <div className="row" style={{ gap: 8 }}>

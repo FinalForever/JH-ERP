@@ -1426,11 +1426,17 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                       type="button"
                       disabled={initWorking}
                       onClick={async () => {
+                        if (initWorkingRef.current) return;
+                        initWorkingRef.current = true;
                         setInitWorking(true);
                         setInitSuccess('');
-                        const ok = await downloadSystemBackup();
-                        if (ok) setInitSuccess('全量备份文件已生成并开始下载。');
-                        setInitWorking(false);
+                        try {
+                          const ok = await downloadSystemBackup();
+                          if (ok) setInitSuccess('全量备份文件已生成并开始下载。');
+                        } finally {
+                          initWorkingRef.current = false;
+                          setInitWorking(false);
+                        }
                       }}
                       className="px-4 py-2 border border-brand-500 text-brand-600 hover:bg-brand-50 rounded-sm font-medium flex items-center gap-1.5 disabled:opacity-40"
                     >

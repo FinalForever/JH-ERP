@@ -25,18 +25,23 @@ export function SalesDetailPage() {
   // v2.1.97：`actionLoading` 是 state，同一 tick 内的连点在 setState 生效前会同时进入两个分支
   // （开票标记发两次 PATCH，或确认作废与开票交叉发出）；开票与作废共用同一个同步闩。
   const actionBusyRef = useRef(false);
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     if (!canViewSales) return;
     setError(null);
     try {
       const data = await api.get<{ order: DetailOrder }>(`/api/sales/${id}`);
-      setOrder(data.order);
+      if (seq === loadSeq.current) setOrder(data.order);
     } catch (err) {
-      setError(err);
+      if (seq === loadSeq.current) setError(err);
     }
   }, [api, id, canViewSales]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { loadSeq.current += 1; };
+  }, [load]);
 
   async function toggleInvoice() {
     if (!order) return;

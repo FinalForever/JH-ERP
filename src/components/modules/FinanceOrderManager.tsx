@@ -174,6 +174,10 @@ export function FinanceOrderManager({
   } | null>(null);
   const [latestFinCache, setLatestFinCache] = useState<FinanceOrderDetail | null>(null);
   const [detailOrder, setDetailOrder] = useState<FinanceOrderDetail | null>(null);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const detailOrderIdRef = useRef<string | null>(null);
+  detailOrderIdRef.current = detailOrder?.id ?? null;
   const [printModal, setPrintModal] = useState<{ order: FinanceOrderDetail; mode: 'print' | 'share' | 'pdf' } | null>(null);
 
   // 列表状态
@@ -668,8 +672,9 @@ export function FinanceOrderManager({
         if (target === 'form') {
           setAttachments((prev) => [...prev, ...uploadedUrls].slice(0, 5));
         } else if (detailOrder) {
+          const targetId = detailOrder.id;
           const nextAtt = [...(detailOrder.attachments || []), ...uploadedUrls].slice(0, 5);
-          const res = await fetch(`/api/finance/orders/${detailOrder.id}`, {
+          const res = await fetch(`/api/finance/orders/${targetId}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ attachments: nextAtt }),
@@ -681,7 +686,9 @@ export function FinanceOrderManager({
             await appAlert(d.error || '保存附件失败');
             return;
           }
-          if (d.order) setDetailOrder(d.order);
+          if (d.order && modeRef.current === 'detail' && detailOrderIdRef.current === targetId) {
+            setDetailOrder(d.order);
+          }
         }
       }
     } catch (err) {
@@ -900,13 +907,13 @@ export function FinanceOrderManager({
           return;
         }
         onAccountsChanged?.();
-        if (mode === 'detail') {
+        if (modeRef.current === 'detail' && detailOrderIdRef.current === id) {
           if (canViewFinance) {
             await openDetail(id);
           } else {
-            setDetailOrder((prev) => d.order || (prev ? { ...prev, status: 'VOIDED' } : null));
+            setDetailOrder((prev) => (prev?.id === id ? (d.order || { ...prev, status: 'VOIDED' }) : prev));
           }
-        } else {
+        } else if (modeRef.current === 'list') {
           await loadList();
         }
       } catch {
@@ -925,9 +932,10 @@ export function FinanceOrderManager({
     // v2.1.97：`savingDetailRemark` 是 state——回车连发或双击「保存」会在同一 tick 里发两次 PATCH
     if (detailRemarkBusyRef.current) return;
     detailRemarkBusyRef.current = true;
+    const targetId = detailOrder.id;
     setSavingDetailRemark(true);
     try {
-      const res = await fetch(`/api/finance/orders/${detailOrder.id}`, {
+      const res = await fetch(`/api/finance/orders/${targetId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ remark: detailRemarkDraft }),
@@ -937,8 +945,10 @@ export function FinanceOrderManager({
         appAlert(d.error || '保存备注失败');
         return;
       }
-      setDetailOrder(d.order);
-      setEditingDetailRemark(false);
+      if (modeRef.current === 'detail' && detailOrderIdRef.current === targetId) {
+        setDetailOrder(d.order);
+        setEditingDetailRemark(false);
+      }
     } catch {
       appAlert('保存备注失败，请检查服务器连接');
     } finally {

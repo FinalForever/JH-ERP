@@ -181,6 +181,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
 
   async function submitRestore(password: string, totpCode: string): Promise<string | null> {
     if (!restoreTarget) return null;
+    if (!restoreTo) return '请选择要恢复到的目标账套';
     try {
       const res = await fetch('/api/superadmin/backups', {
         method: 'POST',

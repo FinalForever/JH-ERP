@@ -210,18 +210,25 @@ export function SalesEditorPage() {
     { value: 'SALE', label: '销售单' }, { value: 'RETURN', label: '销售退货单' }, { value: 'QUOTE', label: '报价单', sub: '不扣库存、不产生欠款' },
   ] as Array<{ value: OrderType; label: string; sub?: string }>).filter((option) => allowedTypes.includes(option.value));
   const salesFallback = can('sales.view') ? '/sales' : '/';
+  const handleBack = () => {
+    if (dirty) {
+      setSheet('leave');
+    } else {
+      back(salesFallback);
+    }
+  };
   if (editId ? !(can('sales.edit') && can('sales.view')) : allowedTypes.length === 0) {
     return <Page title={editId ? '编辑单据' : TYPE_TITLES[orderType]} backFallback={salesFallback}><div className="empty">权限不足</div></Page>;
   }
-  if (loading) return <Page title="编辑单据"><Loading /></Page>;
-  if (loadError) return <Page title="编辑单据"><ErrorBox error={loadError} /></Page>;
+  if (loading) return <Page title="编辑单据" backFallback={salesFallback}><Loading /></Page>;
+  if (loadError) return <Page title="编辑单据" backFallback={salesFallback}><ErrorBox error={loadError} /></Page>;
 
   if (entryStyle === 'compact') {
     // v2.1.20：紧凑 = 整页复刻服务器手机网页开单（SalesOrderEditor ≤767px）
     const isQuote = orderType === 'QUOTE';
     const pageTitle = editId ? `修改单据 (${existing?.orderNo || ''})` : orderType === 'SALE' ? '新增销售单' : orderType === 'RETURN' ? '新增销售退货单' : '新增报价单';
     return (
-      <Page title={pageTitle} plain className="web-entry"
+      <Page title={pageTitle} plain className="web-entry" backFallback={salesFallback} onBack={handleBack}
         right={dirty ? <button type="button" className="sub" onClick={() => setSheet('leave')}>放弃</button> : undefined}
         footer={(
           <div className="we-actionbar" data-mobile-actionbar>
@@ -316,7 +323,7 @@ export function SalesEditorPage() {
   }
 
   return (
-    <Page title={title} plain
+    <Page title={title} plain backFallback={salesFallback} onBack={handleBack}
       right={dirty ? <button type="button" className="sub" onClick={() => setSheet('leave')}>放弃</button> : undefined}
       footer={(
         <>

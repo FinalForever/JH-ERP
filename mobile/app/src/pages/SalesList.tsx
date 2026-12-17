@@ -98,7 +98,7 @@ export function SalesListPage() {
           )} />
         <div className="summary">
           <span>共 <b>{list.total}</b> 笔</span><span className="sep" />
-          <span>合计 <b><Amount value={summary?.receivableAmount ?? 0} hide={hideAmounts} /></b></span>
+          <span>合计 <b>{summary ? <Amount value={summary.receivableAmount} hide={hideAmounts} /> : '—'}</b></span>
         </div>
       </>
     )}>

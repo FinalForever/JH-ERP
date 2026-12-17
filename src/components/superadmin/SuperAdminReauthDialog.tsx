@@ -39,6 +39,7 @@ export function SuperAdminReauthDialog({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busyRef.current) return;
+    if (!canSubmit) return;
     if (!password) {
       setError('请输入超级管理员登录密码');
       return;
