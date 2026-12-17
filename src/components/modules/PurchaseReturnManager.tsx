@@ -31,6 +31,9 @@ const displaySourceNo = (record: PurchaseReturn) => record.sourceOrderNo || reco
 const displayTotalQty = (record: PurchaseReturn) => record.totalQty ?? (record.items || []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
 
 export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUser }) {
+  // v2.2.12：采购退货列表属于进货单据，后端按 `purchases.view` 拦截；无该权限时不发请求，
+  // 否则进来的第一步就是一次必然 403 的拉取，页面把错误顶在列表上，看着像系统坏了。
+  const canViewPurchases = hasUserPermission(currentUser, 'purchases.view');
   const canCreateReturn = hasUserPermission(currentUser, 'purchases.create');
   const canVoidReturn = hasUserPermission(currentUser, 'purchases.void');
   // v2.1.93：只有 suppliers.view 才去拉 `/api/suppliers`；否则退回接口的「有已完成采购单的供应商」最小选项，
@@ -42,7 +45,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(canViewPurchases);
   // v2.2.01：列表错误态与新建表单错误态拆开。旧代码共用 `error`：新建表单里加载来源数据失败后，
   // 切回列表会看到一句与列表无关的错误；反过来列表的加载失败也会顶在新建表单顶部。
   const [error, setError] = useState('');
@@ -84,6 +87,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
     createRequestRef.current = null;
   }, []);
   const loadList = useCallback(async () => {
+    if (!canViewPurchases) { setLoading(false); return; }
     listRequestRef.current?.controller.abort();
     const controller = new AbortController();
     const sequence = ++listSequenceRef.current;
@@ -101,7 +105,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
     } finally {
       if (sequence === listSequenceRef.current) setLoading(false);
     }
-  }, [page, pageSize]);
+  }, [page, pageSize, canViewPurchases]);
   useEffect(() => { void loadList(); }, [loadList]);
 
   // v2.2.01：startCreate 复用上面同一声明区的 createRequestRef / createSeqRef

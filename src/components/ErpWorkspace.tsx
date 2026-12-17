@@ -242,8 +242,11 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
   // 旧代码「+ 新增收款/付款」「客户对账/供应商对账」对所有能进资金页的人都显示，点下去才 403。
   const canCollectFinance = hasUserPermission(currentUser, 'finance.collect');
   const canPayFinance = hasUserPermission(currentUser, 'finance.pay');
-  const canCustomerRecon = hasUserPermission(currentUser, 'sensitive.customerDebt');
-  const canSupplierRecon = hasUserPermission(currentUser, 'sensitive.supplierDebt');
+  // v2.2.12：悬浮菜单的「资金流水」入口与对账入口都依赖 finance.view（/api/finance 与
+  // /api/finance/reconciliation 都按它拦），无该权限只剩空表 + 错误提示。
+  const canViewFinance = hasUserPermission(currentUser, 'finance.view');
+  const canCustomerRecon = canViewFinance && hasUserPermission(currentUser, 'sensitive.customerDebt');
+  const canSupplierRecon = canViewFinance && hasUserPermission(currentUser, 'sensitive.supplierDebt');
   // v2.1.93：手机底部导航与 PC 左侧导航同一口径——按模块访问权过滤。
   // 旧代码是写死的四项，没有 products.view / customers.view 的员工照样看到入口，点进去才 403。
   const mobileNavItems = [
@@ -537,7 +540,9 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
                           </button>
                         </div>
                         <div className="space-y-1.5">
-                          <div className="font-semibold text-slate-800 pb-1">对账</div>
+                          {(canCustomerRecon || canSupplierRecon || canViewFinance) && (
+                            <div className="font-semibold text-slate-800 pb-1">对账</div>
+                          )}
                           {canCustomerRecon && (
                             <button type="button" onClick={() => openFinance('customer-recon')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
                               客户对账
@@ -548,9 +553,11 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
                               供应商对账
                             </button>
                           )}
+                          {canViewFinance && (
                           <button type="button" onClick={() => openFinance('flows')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
                             资金流水
                           </button>
+                          )}
                         </div>
                       </div>
                     </div>

@@ -155,8 +155,9 @@ test('v2.1.93 #8 手机底部导航走 hasModuleAccess；资金悬浮菜单逐�
   assert.match(workspace, /\]\.filter\(\(item\) => hasModuleAccess\(item\.key, currentUser\.role, currentUser\.permissions\)\);/);
   assert.match(workspace, /const canCollectFinance = hasUserPermission\(currentUser, 'finance\.collect'\);/);
   assert.match(workspace, /const canPayFinance = hasUserPermission\(currentUser, 'finance\.pay'\);/);
-  assert.match(workspace, /const canCustomerRecon = hasUserPermission\(currentUser, 'sensitive\.customerDebt'\);/);
-  assert.match(workspace, /const canSupplierRecon = hasUserPermission\(currentUser, 'sensitive\.supplierDebt'\);/);
+  // v2.2.12：对账入口同时要求 finance.view 与对应敏感欠款权限
+  assert.match(workspace, /const canCustomerRecon = canViewFinance && hasUserPermission\(currentUser, 'sensitive\.customerDebt'\);/);
+  assert.match(workspace, /const canSupplierRecon = canViewFinance && hasUserPermission\(currentUser, 'sensitive\.supplierDebt'\);/);
   for (const key of ['canCollectFinance', 'canPayFinance', 'canCustomerRecon', 'canSupplierRecon']) {
     assert.match(workspace, new RegExp(`\\{${key} && \\(`), `${key} 必须门控对应菜单项`);
   }

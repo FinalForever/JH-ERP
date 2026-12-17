@@ -665,9 +665,11 @@ export function SalesOrderListView({
 
   return (
     <div className="flex flex-col h-full bg-white">
-      {/* 顶部筛选栏（无 sales.view 时不渲染：筛选结果永远是空的，只会让人以为库里的单据丢了） */}
-      {canViewSales && (
+      {/* 顶部工具栏容器：无 sales.view 时筛选条件不渲染，但新建/导入入口仍要给有写权限的账号保留 */}
+      {(canViewSales || canCreateCurrentType || canImportSales) && (
       <div className="p-3 border-b border-slate-200 space-y-2.5 min-w-0">
+        {/* 筛选栏（无 sales.view 时不渲染：筛选结果永远是空的，只会让人以为库里的单据丢了） */}
+        {canViewSales && (
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 text-xs min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="text-slate-600">单据日期</span>
@@ -714,8 +716,9 @@ export function SalesOrderListView({
             </button>
           </div>
         </div>
+        )}
 
-        {showAdvanced && (
+        {canViewSales && showAdvanced && (
           <div className="p-3 bg-slate-50/80 rounded-sm border border-slate-200 space-y-2.5 text-xs">
             {/* 第 1 行：商品名称 / 规格 / 货号 / 税收编码 / 条形码 / 客户联想下拉 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
@@ -966,7 +969,7 @@ export function SalesOrderListView({
               </button>
             )}
 
-            {hasBatchAction && <div className="relative">
+            {canViewSales && hasBatchAction && <div className="relative">
               <button
                 type="button"
                 onClick={() => setShowBatchMenu((v) => !v)}
@@ -1008,14 +1011,14 @@ export function SalesOrderListView({
             >
               <Upload className="w-3.5 h-3.5" /> 导入销售单 (.xlsx)
             </button>}
-            {canExportSales && <button
+            {canViewSales && canExportSales && <button
               type="button"
               onClick={() => openExportModal(false)}
               className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-700"
             >
               <Download className="w-3.5 h-3.5" /> 导出明细 (.xlsx)
             </button>}
-            {canExportSales && <button
+            {canViewSales && canExportSales && <button
               type="button"
               onClick={openExportHistory}
               className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600"

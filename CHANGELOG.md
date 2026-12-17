@@ -3,6 +3,44 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.12（2026-12-17）
+- 服务端与 Windows 客户端升至 `2.2.12`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更，无依赖升级。
+- 本版收口 **8 项**全仓审查清单（高危 1 + 中危 5 + 低危 2），其中第 1 项是 v2.2.11 引入的回归。8 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.12-audit-fixes.test.ts` 11 项），并做了反向破坏验证（8 项共 9 处破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿；脚本 `rev-destroy.py`）。
+
+### 一、高危（1 项）
+
+1. **`SalesOrderListView` 把整条工具栏包进 `canViewSales`（v2.2.11 回归）**（`src/components/modules/SalesOrderListView.tsx` L669、L957-1029）：v2.2.11 为了不让无 `sales.view` 的账号看到「永远空着」的筛选区，把 `{canViewSales && (` 从筛选行扩大到包裹整个 `p-3` 容器——**工具栏跟着一起消失了**。只有 `sales.create`（或 `sales.import`）而没有查看权限的录入员，进销售单页面看不到「新增销售单」「导入销售单」，唯一的入口没了。现在 `canViewSales` 只包筛选行与高级查询面板（两项各自独立门控），外层容器改为 `canViewSales || canCreateCurrentType || canImportSales` 时渲染；工具栏里依赖列表数据的「批量操作」「导出明细 (.xlsx)」「导出记录」补 `canViewSales &&` 门控（无列表可批量/导出），「新增」「导入」不受查看权限限制。
+
+### 二、中危（5 项）
+
+2. **销售单导入的「低于进货价」校验在锁前算价，存在 TOCTOU 竞态**（`src/app/api/sales/import/route.ts` L860-905）：预加载（`product.purchasePrice` / `variant.purchasePrice`）到事务内持锁之间有一段窗口，别人把进货价调上去之后，没有 `sensitive.belowPurchase` 的账号仍会拿预加载时的低进货价通过校验，以低于现价开单落库。现在持锁重读商品时一并 `select: purchasePrice`，规格同样重读 `productVariant.purchasePrice`，并在写第一张单据之前，对 `applyLedger && !canBelowPurchase` 的每张 `OrderType.SALE` 单据用**持锁后的最新价**（多规格取 `variant.purchasePrice`、单规格取 `product.purchasePrice`）再跑一次 `firstBelowPurchaseLineNo`，命中即抛 `BelowPurchasePriceError`（回 403，只带 Excel 行号）。行号经 `prepared` 条目的 `lineRowNos`（Excel 行号）带出，不用明细下标。
+
+3. **`search-cache.ts` 后台全量校正会盖掉排定后新起的前台刷新，且 `ensureFresh` 在刷新失效时仍返回旧 / 空状态**（`src/lib/search-cache.ts` L173-198、L299-460）：后台校正启动时只记了 `generation` 与水位，若之后前台刷新先提交、而这一轮没有变更（`generation` 不前进），旧的全量快照回来照样提交，把前台刚补的行盖回旧快照；另一半是 `ensureFresh` 无论刷新是否真的提交都 `return state`——账套被归档 / 分区重建（`invalidateSearchCache` 换了新 state）时，调用方拿到的是已不在服务流程里的旧 / 空索引，表现为「搜索永远空、列表漏行」。现在 `scheduleBackgroundReload` 入口记 `const scheduledBy = state.refreshing`，回调里 `state.refreshing !== null && state.refreshing !== scheduledBy` 直接丢弃；三份 `refreshProducts / refreshCustomers / refreshSuppliers` 返回 `Promise<boolean>`（提交 `return true`，`!current()` 的每处早退 `return false`），`CacheState.refreshing` 同步改为 `Promise<boolean>`；`ensureFresh` 在 `committed === false || caches.get(schema) !== state` 时针对**当前** `caches.get(schema)` 补刷一次（同一账套仍走单飞），仍未提交就回退到脱离副本（`cloneState` + `detachedStates`）刷新，本次调用拿到一致快照且绝不写回进程级缓存。
+
+4. **`PurchasesView` 与 `PurchaseReturnManager` 未校验 `purchases.view`**（`src/components/modules/PurchasesView.tsx` L269、L290-301、L544-580、L627-629、L2241-2285；`src/components/modules/PurchaseReturnManager.tsx` L33-45、L86-105）：两个视图都只看具体动作权限，没有查看权限的账号进来照样请求 `/api/purchases` 与 `/api/purchases/returns`（严格校验 `purchases.view`），403 被渲染成错误提示或空列表，「进货入库单」「采购退货」子标签也都还在。现在两处都加 `canViewPurchases = hasUserPermission(currentUser, 'purchases.view')`；`PurchasesView` 初始 `subTab` 改为 `purchases.view ? 'orders' : suppliers.view ? 'suppliers' : 'orders'`，`loadOrders` 开头 `if (!canViewPurchases) return;`，两个单据子标签按 `canViewPurchases || canCreatePurchase` 显隐，`switchSubTab` 拦住无权的 orders / returns；`PurchaseReturnManager` 的 `loading` 初值改为 `canViewPurchases`，`loadList` 开头无权限时 `setLoading(false)` 并返回。
+
+5. **`FinanceView` 与 `ErpWorkspace` 资金菜单未校验 `finance.view`**（`src/components/modules/FinanceView.tsx` L150-170、L235-255、L345-390、L470-500、L917-945；`src/components/ErpWorkspace.tsx` L243-249、L500-555）：`/api/finance`、`/api/finance/transfers`、`/api/finance/orders`、`/api/finance/reconciliation` 都按 `finance.view` 拦，而前端只看 `sensitive.customerDebt` / `sensitive.supplierDebt` 就放出「客户对账」「供应商对账」和「资金流水」入口，转账与流水两路查询也无条件发出。现在两处都加 `canViewFinance`；对账入口与渲染条件改为 `canViewFinance && canViewCustomerDebt` / `canViewFinance && canViewSupplierDebt`，「资金流水」入口只在 `canViewFinance` 时显示，`loadTransfers` 与 `loadFlows` 开头 `if (!canViewFinance) return;`，切栏时无权停在 `flows` 一律落回收款单；无 `finance.view` 时只隐藏流水查询筛选区，「新增账户转账」「新增其他收入 / 支出」（`finance.record`）与空态引导保留。
+
+6. **`FinanceOrderManager` 未校验 `finance.view`**（`src/components/modules/FinanceOrderManager.tsx` L108-130、L279-320、L401-425、L967-983、L1086）：收付款单列表与详情接口都按 `finance.view` 拦，旧代码无权限照样 `loadList()` 与 `openDetail()`，页面顶部报错、表格空白，筛选条件还是照常可填。现在加 `canViewFinance`：`loadList` 与 `openDetail` 开头无权限直接返回；无 `finance.view` 时只隐藏列表筛选区，顶部工具栏的「新增收款单 / 付款单」仍按 `finance.collect` / `finance.pay` 显示，空态给出「当前账号无查看××权限，可通过上方按钮新增××」的引导。
+
+### 三、低危（2 项）
+
+7. **`customerNameRanks` 缓存版本键漏掉 `state.generation`**（`src/lib/search-cache.ts` L636-648）：版本键只有 `maxUpdatedAt / count / loadedAt / rows.size`。一次「改了行但 `updated_at` 与行数都没变」的提交会让 `generation` 前进而键不变（例如同毫秒更新、或 `invalidate` 后的重建），旧的客户名次被继续复用。现在版本键改为 `` `${state.generation}:${state.maxUpdatedAt}:${state.count}:${state.loadedAt}:${state.rows.size}` ``。
+
+8. **客户批量导入全部批次失败时仍返回 HTTP 207**（`src/app/api/customers/import/route.ts` L333-430）：旧代码 `const partial = failedBatches.length > 0`——所有批次都失败、一家客户都没写进去时也回 207（部分成功），前端把它当「已经导入了一部分」。现在维护 `committedBatches`（每批新增 / 更新事务成功提交后递增），`const partial = failedBatches.length > 0 && committedBatches > 0;`、`const failedEntirely = failedBatches.length > 0 && committedBatches === 0;`，状态码 `partial ? 207 : failedEntirely ? 400 : 200`，全败提示改为「全部批次导入失败，未写入任何客户」。
+
+### 四、本机验证
+
+- `npm run typecheck`：0 错误（Prisma Client 7.10.1 生成正常）。
+- `npm run lint`：0 错误，2 条既有 warning（`SettingsView.tsx` 两处 `window.location.assign`，非本版引入）。
+- TS 单测：241 个测试文件分 4 批、每批独立进程跑通，累计 **1468 项 = 1438 通过 + 30 跳过 + 0 失败**（本批新增 `tests/v2.2.12-audit-fixes.test.ts` 11 项）。
+- Node `.mjs` 单测：179 项 = 178 通过 + 1 跳过 + 0 失败。
+- 移动端单测：263 项全通过；`mobile` 的 `tsc -p app/tsconfig.json` 0 错误；`npm run build:mobile-ui` 成功（标识 `UI 2.2.12 · App 2.1.53`）。
+- 生产构建：`npm run build`（Next.js 16.5.2）首次在本机跑通，standalone 产物已就绪（本机设置 `NODE_OPTIONS=--max-old-space-size=1536`）。
+- 反向破坏验证：8 项共 9 处破坏点（第 3 项含后台校正与 `ensureFresh` 两处），全部「改回旧写法即转红、恢复即全绿」。
+- 按新行为收紧的旧断言（均为「行为有意改变」）：`tests/v2.2.11-audit-fixes.test.ts`（三份 refresh 的早退改为 `return false`、筛选行门控收窄）、`tests/v2.1.93-medium-batch1-locks-masking-desktop.test.ts` 与 `tests/v2.2.08-audit-fixes.test.ts`（对账入口多一道 `canViewFinance`、`switchSubTab` 依赖变化）、`tests/purchase-list-filters.test.ts` 与 `tests/v2.2.07-audit-fixes.test.ts`（`loadOrders` 依赖多一个 `canViewPurchases`）、`tests/v2.1.58-mobile-version-policy.test.mjs`（服务端版本号 `2.2.12`）。
+- 真库集成、E2E 与 Windows/iOS 实机仍未在本机执行；iOS 与 Android 原生代码本版无改动。
+
 ## v2.2.11（2026-12-17）
 - 服务端与 Windows 客户端升至 `2.2.11`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更，无依赖升级。
 - 本版收口 **10 项**全仓审查清单（高危 1 + 中危 9 + 低危 0），其中 1 项是 v2.2.10 引入的回归、2 项是前几版的收口残留。10 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.11-audit-fixes.test.ts` 10 项、`mobile/tests/v2.2.11-mobile-native.test.mjs` 8 项），并做了反向破坏验证（10 项 10 处破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿；脚本 `run-reverse-2211.py`）。

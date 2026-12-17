@@ -150,20 +150,29 @@ export function FinanceView({
   const canCollectFinance = hasUserPermission(currentUser, 'finance.collect');
   const canPayFinance = hasUserPermission(currentUser, 'finance.pay');
   const canRecordFinance = hasUserPermission(currentUser, 'finance.record');
+  // v2.2.12：资金流水 / 转账 / 收付款单 / 对账接口都按 `finance.view` 拦，
+  // 旧代码只看具体动作位与敏感权限：没有 finance.view 的账号进来就白发三路查询（403），
+  // 对账与流水入口还在、点进去却是空表 + 报错。
+  const canViewFinance = hasUserPermission(currentUser, 'finance.view');
   const canManageAccount = hasUserPermission(currentUser, 'finance.account.manage');
   // v2.1.91：账户余额 / 客户欠款 / 供应商欠款按 sensitive.* 判定（无权限时接口已剥离字段，前端也不能展示假 0）
   const canViewAccountBalance = hasUserPermission(currentUser, 'sensitive.accountBalance');
   const canViewCustomerDebt = hasUserPermission(currentUser, 'sensitive.customerDebt');
   const canViewSupplierDebt = hasUserPermission(currentUser, 'sensitive.supplierDebt');
+  // 对账入口需要「能看资金」+ 对应的敏感欠款权限，两者缺一就只看到空表
+  const canViewCustomerRecon = canViewFinance && canViewCustomerDebt;
+  const canViewSupplierRecon = canViewFinance && canViewSupplierDebt;
 
-  // 当前对账子标签被权限过滤掉时落到可见的第一个（都无权则落到资金流水）
+  // 当前对账子标签被权限过滤掉时落到可见的第一个（都无权则落到资金流水，再无权则回收付款单）
   useEffect(() => {
-    if (section === 'customer-recon' && !canViewCustomerDebt) {
-      setSection(canViewSupplierDebt ? 'supplier-recon' : 'flows');
-    } else if (section === 'supplier-recon' && !canViewSupplierDebt) {
-      setSection(canViewCustomerDebt ? 'customer-recon' : 'flows');
+    if (section === 'customer-recon' && !canViewCustomerRecon) {
+      setSection(canViewSupplierRecon ? 'supplier-recon' : canViewFinance ? 'flows' : 'receipts');
+    } else if (section === 'supplier-recon' && !canViewSupplierRecon) {
+      setSection(canViewCustomerRecon ? 'customer-recon' : canViewFinance ? 'flows' : 'receipts');
+    } else if (section === 'flows' && !canViewFinance) {
+      setSection('receipts');
     }
-  }, [section, canViewCustomerDebt, canViewSupplierDebt]);
+  }, [section, canViewFinance, canViewCustomerRecon, canViewSupplierRecon]);
 
   // 新增账户弹窗
   const [accModalOpen, setAccModalOpen] = useState(false);
@@ -233,6 +242,8 @@ export function FinanceView({
   const transferAbortRef = useRef<AbortController | null>(null);
 
   const loadTransfers = useCallback(async () => {
+    // v2.2.12：无 finance.view 时转账列表接口必 403，不发起查询
+    if (!canViewFinance) return;
     const seq = ++transferSeq.current;
     transferAbortRef.current?.abort();
     const controller = new AbortController();
@@ -248,7 +259,7 @@ export function FinanceView({
     setTransfers(res.data.items || []);
     setTransferTotal(res.data.total || 0);
     setTransferTotalPages(res.data.totalPages || 1);
-  }, [transferPage]);
+  }, [transferPage, canViewFinance]);
 
   useEffect(() => {
     if (section === 'transfers') loadTransfers();
@@ -343,6 +354,8 @@ export function FinanceView({
   }, [hasUnsavedFinancialForm, onUnsavedChangesChange]);
 
   const loadFlows = useCallback(async () => {
+    // v2.2.12：无 finance.view 时流水接口必 403，不发起查询
+    if (!canViewFinance) return;
     // v2.1.94：切页/改筛选时旧慢响应可能后回来，把新页的流水与合计覆盖成旧页。序号比对丢过期响应。
     const id = ++flowSeq.current;
     flowAbortRef.current?.abort();
@@ -380,7 +393,7 @@ export function FinanceView({
     setFlowTotal(d.total || 0);
     setFlowTotalPages(d.totalPages || 1);
     setFlowSummary(d.summary || { totalIn: 0, totalOut: 0, netAmount: 0 });
-  }, [section, flowPage, flowPageSize, submittedFlowFilters]);
+  }, [section, flowPage, flowPageSize, submittedFlowFilters, canViewFinance]);
 
   useEffect(() => {
     if (section === 'flows' || section === 'other-in' || section === 'other-out') {
@@ -481,9 +494,9 @@ export function FinanceView({
     {
       group: '对账',
       tabs: [
-        ...(canViewCustomerDebt ? [{ key: 'customer-recon' as FinanceSection, label: '客户对账' }] : []),
-        ...(canViewSupplierDebt ? [{ key: 'supplier-recon' as FinanceSection, label: '供应商对账' }] : []),
-        { key: 'flows', label: '资金流水' },
+        ...(canViewCustomerRecon ? [{ key: 'customer-recon' as FinanceSection, label: '客户对账' }] : []),
+        ...(canViewSupplierRecon ? [{ key: 'supplier-recon' as FinanceSection, label: '供应商对账' }] : []),
+        ...(canViewFinance ? [{ key: 'flows' as FinanceSection, label: '资金流水' }] : []),
       ],
     },
   ];
@@ -673,7 +686,7 @@ export function FinanceView({
             <div className="flex-1 min-w-0 overflow-auto">
               <div className="md:hidden p-3 space-y-3">
                 {transfers.length === 0 ? (
-                  <div className="py-12 text-center text-slate-400">暂无转账记录</div>
+                  <div className="py-12 text-center text-slate-400">{canViewFinance ? '暂无转账记录' : '当前账号无查看转账记录权限，可通过上方按钮发起账户转账'}</div>
                 ) : transfers.map((t) => (
                   <article key={t.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                     <div className="flex items-start justify-between gap-3"><span className="font-mono text-brand-600 break-all">{t.transferNo}</span><span className="shrink-0 font-mono font-semibold">¥{fmtMoney(t.amount)}</span></div>
@@ -698,7 +711,7 @@ export function FinanceView({
                 <tbody className="divide-y divide-slate-100">
                   {transfers.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-16 text-center text-slate-400">暂无转账记录</td>
+                      <td colSpan={7} className="py-16 text-center text-slate-400">{canViewFinance ? '暂无转账记录' : '当前账号无查看转账记录权限，可通过上方按钮发起账户转账'}</td>
                     </tr>
                   ) : (
                     transfers.map((t) => (
@@ -765,6 +778,8 @@ export function FinanceView({
                     <Plus className="w-3.5 h-3.5" /> 新增其他支出
                   </button>
                 )}
+                {/* v2.2.12：无 finance.view 时只隐藏查询筛选区（查询必 403），新增按钮与空态引导保留 */}
+                {canViewFinance && (<>
                 <select
                   value={flowAccFilter}
                   onChange={(e) => setFlowAccFilter(e.target.value)}
@@ -799,8 +814,10 @@ export function FinanceView({
                   onChange={(e) => setFlowDateTo(e.target.value)}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
+                </>)}
               </div>
 
+              {canViewFinance && (
               <div className="flex w-full sm:w-auto min-w-0 items-center border border-slate-300 rounded-sm overflow-hidden">
                 <input
                   value={flowQ}
@@ -825,12 +842,13 @@ export function FinanceView({
                   <Search className="w-3.5 h-3.5" />
                 </button>
               </div>
+              )}
             </div>
 
             <div className="flex-1 min-w-0 overflow-auto">
               <div className="md:hidden p-3 space-y-3">
                 {flows.length === 0 ? (
-                  <div className="py-12 text-center text-slate-400">暂无资金流水</div>
+                  <div className="py-12 text-center text-slate-400">{canViewFinance ? '暂无资金流水' : '当前账号无查看资金流水权限，可通过上方按钮记一笔收支'}</div>
                 ) : flows.map((f) => (
                   <article key={f.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                     <div className="flex items-start justify-between gap-3"><span className="font-mono text-brand-600 break-all">{f.flowNo}</span><span className={`shrink-0 font-mono font-bold ${f.direction === 'IN' ? 'text-emerald-600' : 'text-rose-600'}`}>{f.direction === 'IN' ? '+' : '-'}¥{fmtMoney(f.amount)}</span></div>
@@ -862,7 +880,7 @@ export function FinanceView({
                 <tbody className="divide-y divide-slate-100">
                   {flows.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-16 text-center text-slate-400">暂无资金流水</td>
+                      <td colSpan={8} className="py-16 text-center text-slate-400">{canViewFinance ? '暂无资金流水' : '当前账号无查看资金流水权限，可通过上方按钮记一笔收支'}</td>
                     </tr>
                   ) : (
                     flows.map((f) => (
@@ -914,7 +932,7 @@ export function FinanceView({
         )}
 
         {/* 6. 客户对账 / 供应商对账（对标图 51 & 52） */}
-        {section === 'customer-recon' && canViewCustomerDebt && (
+        {section === 'customer-recon' && canViewCustomerRecon && (
           <ReconciliationView
             kind="CUSTOMER"
             currentUser={currentUser}
@@ -926,7 +944,7 @@ export function FinanceView({
             } : undefined}
           />
         )}
-        {section === 'supplier-recon' && canViewSupplierDebt && (
+        {section === 'supplier-recon' && canViewSupplierRecon && (
           <ReconciliationView
             kind="SUPPLIER"
             currentUser={currentUser}

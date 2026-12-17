@@ -635,6 +635,8 @@ export async function POST(req: NextRequest) {
             customerId: string;
             orderType: OrderType;
             resolvedItems: PreparedImportItem[];
+            /** 与 `resolvedItems` 同下标：Excel 行号（低价闸门报错定位用，不进 Prisma 写入） */
+            lineRowNos: number[];
             totalQty: number;
             goodsAmount: number;
             discountedAmount: number;
@@ -806,6 +808,7 @@ export async function POST(req: NextRequest) {
               customerId,
               orderType,
               resolvedItems,
+              lineRowNos,
               totalQty,
               goodsAmount,
               discountedAmount,
@@ -832,6 +835,9 @@ export async function POST(req: NextRequest) {
           // 因此不允许挂到已软删除（is_active = false）的客户/商品档案上——
           // 档案在列表与对账里都看不到，账就凭空少一笔。持锁后重读 is_active 再判定。
           // 纯历史归档（applyLedger = false）不扣库存/欠款，保持兼容，仍可导入已删除品项。
+          // v2.2.12：低价闸门要拿持锁后的最新进货价复核（见第二遍之前的重检）
+          const lockedProductPrices = new Map<string, number>();
+          const lockedVariantPrices = new Map<string, number>();
           if (applyLedger) {
             const lockedCustomers = prepared.length > 0
               ? await tx.customer.findMany({
@@ -844,11 +850,21 @@ export async function POST(req: NextRequest) {
               if (blockReason) throw new Error(blockReason);
             }
             const lockedProducts = batchProductIds.length > 0
-              ? await tx.product.findMany({ where: { id: { in: batchProductIds } }, select: { id: true, name: true, isActive: true } })
+              ? await tx.product.findMany({ where: { id: { in: batchProductIds } }, select: { id: true, name: true, isActive: true, purchasePrice: true } })
               : [];
             for (const product of lockedProducts) {
               const blockReason = ledgerProductBlockReason(product);
               if (blockReason) throw new Error(blockReason);
+            }
+            // v2.2.12：低于进货价闸门要拿持锁后的最新进货价复核（见下方第二遍之前的重检），
+            // 这里把 product / product_variants 的 purchasePrice 一并读出来。
+            for (const product of lockedProducts) lockedProductPrices.set(product.id, Number(product.purchasePrice ?? 0));
+            if (batchVariantIds.length > 0) {
+              const lockedVariants = await tx.productVariant.findMany({
+                where: { id: { in: batchVariantIds } },
+                select: { id: true, purchasePrice: true },
+              });
+              for (const variant of lockedVariants) lockedVariantPrices.set(variant.id, Number(variant.purchasePrice ?? 0));
             }
           }
 
@@ -870,6 +886,27 @@ export async function POST(req: NextRequest) {
           if (batchAccountIds.length > 0) {
             const rows = await tx.fundAccount.findMany({ where: { id: { in: batchAccountIds } }, select: { id: true, isActive: true, balance: true } });
             for (const row of rows) accountById.set(row.id, { id: row.id, isActive: row.isActive, balance: Number(row.balance) });
+          }
+
+          // v2.2.12：低于进货价闸门必须在持锁、按最新档案价重跑一遍。
+          // 旧代码只在第一遍（锁前）用预加载的 purchasePrice 判过一次：预加载到锁之间别人改了进货价，
+          // 无 `sensitive.belowPurchase` 的账号就能拿旧的低价把单据导进去（TOCTOU）。
+          // 多规格取持锁后读到的 `variant.purchasePrice`，单规格取 `product.purchasePrice`。
+          if (applyLedger && !canBelowPurchase) {
+            for (const entry of prepared) {
+              if (entry.orderType !== OrderType.SALE) continue;
+              const belowLineNo = firstBelowPurchaseLineNo(
+                entry.resolvedItems.map((item, index) => ({
+                  lineNo: entry.lineRowNos[index] ?? item.lineNo,
+                  unitPrice: item.unitPrice,
+                  unitRate: item.unitRate,
+                  discountPercent: item.discountPercent,
+                  purchasePrice: (item.variantId ? lockedVariantPrices.get(item.variantId) : lockedProductPrices.get(item.productId)) ?? 0,
+                })),
+                entry.group.discountPercent,
+              );
+              if (belowLineNo !== null) throw new BelowPurchasePriceError(belowLineNo);
+            }
           }
 
           // ===== 第二遍：创建单据并应用库存/欠款/资金流水 =====

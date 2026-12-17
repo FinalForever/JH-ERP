@@ -129,7 +129,7 @@ test('v2.2.07 #4 行内切换开票状态同时同步 selectedOrder', () => {
 
 test('v2.2.07 #5 进货列表每次落地都按 id 刷新底部抽屉的 selectedOrder', () => {
   const code = codeOnly(read('../src/components/modules/PurchasesView.tsx'));
-  const block = sliceBetween(code, 'const loadOrders = useCallback(async () => {', '}, [page, pageSize, submittedOrderFilters, currentUser]);');
+  const block = sliceBetween(code, 'const loadOrders = useCallback(async () => {', '}, [page, pageSize, submittedOrderFilters, currentUser, canViewPurchases]);');
 
   assert.match(block, /const nextItems: PurchaseRow\[\] = d\?\.items \|\| \[\];/, '先取同一批 items');
   assert.match(block, /setItems\(nextItems\);/, '列表用这一批');

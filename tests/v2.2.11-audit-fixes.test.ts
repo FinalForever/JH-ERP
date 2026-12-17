@@ -304,9 +304,11 @@ test('v2.2.11 #3 search-cache：克隆副本、归属 / 代次校验与客户排
     const body = sliceBetween(code, `async function ${name}(`, end);
     assert.match(body, signature, `${name} 要接收登记表以校验归属`);
     assert.match(body, /const current = \(\) => stillCurrent\(caches, schema, state, generation\);/, `${name} 要有归属 / 代次谓词`);
-    assert.ok(body.indexOf('if (!current()) return;') >= 0, `${name} 入口要校验`);
-    const guards = (body.match(/if \(!current\(\)\) return;/g) || []).length;
+    assert.ok(body.indexOf('if (!current()) return false;') >= 0, `${name} 入口要校验`);
+    const guards = (body.match(/if \(!current\(\)\) return false;/g) || []).length;
     assert.ok(guards >= 3, `${name} 每个 await 之后都要校验（实际 ${guards} 处）`);
+    // v2.2.12：刷新要把「是否真的提交到这份 state」回报给 ensureFresh（否则无效刷新会被当成可用快照）
+    assert.match(body, /\n  return true;\n\}/, `${name} 成功提交要回报 true`);
     assert.match(body, /scheduleBackgroundReload\(caches, schema, state,/, `${name} 的后台校正要用传入的登记表`);
     assert.match(body, /if \(!detachedStates\.has\(state\)\) \{/, `${name} 的脱离副本不排后台校正`);
   }
@@ -401,7 +403,7 @@ test('v2.2.11 #10 无 sales.view：跳过列表与 facets 请求、隐藏筛选�
     '权限变化要重跑 effect',
   );
 
-  assert.match(code, /\{canViewSales && \(\s*<div className="p-3 border-b border-slate-200/, '无权限隐藏筛选区');
+  assert.match(code, /\{canViewSales && \(\s*<div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 text-xs min-w-0">/, '无权限隐藏筛选区（外层工具栏容器仍留给新建/导入）');
   assert.match(
     code,
     /'当前账号无查看历史单据权限，可通过上方按钮新增单据'/,

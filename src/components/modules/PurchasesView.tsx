@@ -266,7 +266,9 @@ export function PurchasesView({
   currentUser?: CurrentUser;
   onUnsavedChangesChange?: (hasUnsavedChanges: boolean) => void;
 }) {
-  const [subTab, setSubTab] = useState<'orders' | 'suppliers' | 'returns'>('orders');
+  const [subTab, setSubTab] = useState<'orders' | 'suppliers' | 'returns'>(() => (
+    hasUserPermission(currentUser, 'purchases.view') ? 'orders' : hasUserPermission(currentUser, 'suppliers.view') ? 'suppliers' : 'orders'
+  ));
   const [mode, setMode] = useState<'list' | 'view' | 'create' | 'edit'>('list');
 
   // 自定义列显示、顺序与拖动列宽（开单与查看同步，对标图 41）
@@ -287,6 +289,9 @@ export function PurchasesView({
   const visibleColumns = useMemo(() => columns.filter((c) => c.visible), [columns]);
 
   // v2.1.91：进货单据的新增/修改/作废与供应商维护按权限显示；应付欠款与进货价按敏感权限显示。
+  // v2.2.12：查看权限本身也要判——旧代码只看具体动作位，没有 purchases.view 的账号进来就无条件
+  // 请求 `/api/purchases`（403 或空列表），筛选条与列表看起来像「库里没单」。
+  const canViewPurchases = hasUserPermission(currentUser, 'purchases.view');
   const canCreatePurchase = hasUserPermission(currentUser, 'purchases.create');
   const canEditPurchase = hasUserPermission(currentUser, 'purchases.edit');
   const canVoidPurchase = hasUserPermission(currentUser, 'purchases.void');
@@ -338,6 +343,9 @@ export function PurchasesView({
   const switchSubTab = useCallback((next: 'orders' | 'suppliers' | 'returns') => {
     // v2.2.08：没有 suppliers.view 时直接拦住供应商子标签（入口按钮也已隐藏）
     if (next === 'suppliers' && !canViewSuppliers) return;
+    // v2.2.12：单据子标签（进货单 / 采购退货）需要查看或开单权限，两者皆无时不允许切入
+    if (next === 'orders' && !(canViewPurchases || canCreatePurchase)) return;
+    if (next === 'returns' && !(canViewPurchases || canCreatePurchase)) return;
     // 点当前已选中的标签：state 不会变、列表 effect 也不会重跑，此时作废在途请求只会把这次加载白扔
     if (next === subTab) return;
     orderListSeq.current += 1;
@@ -348,7 +356,7 @@ export function PurchasesView({
     supplierListAbortRef.current = null;
     invalidateOrderDetail();
     setSubTab(next);
-  }, [canViewSuppliers, invalidateOrderDetail, subTab]);
+  }, [canViewPurchases, canViewSuppliers, canCreatePurchase, invalidateOrderDetail, subTab]);
   // v2.1.96：供应商建档/修改/删除共用的同步闩（见 handleSaveSupplier / handleDeleteSupplier）
   const supplierBusyRef = useRef(false);
   const [savingSupplier, setSavingSupplier] = useState(false);
@@ -542,6 +550,8 @@ export function PurchasesView({
   }, [hasUnsavedCreateContent, onUnsavedChangesChange]);
 
   const loadOrders = useCallback(async () => {
+    // v2.2.12：没有 purchases.view 时后端必然 403，不该发出这次请求（也不该把错误顶在列表上）
+    if (!canViewPurchases) return;
     // v2.1.95：改页/改筛选/改排序时，先发的慢响应后回来会把新条件的列表与汇总覆盖成旧条件的
     const seq = ++orderListSeq.current;
     orderListAbortRef.current?.abort();
@@ -577,7 +587,7 @@ export function PurchasesView({
       if (seq !== orderListSeq.current) return;
       setListError('网络异常，加载失败，请重试');
     }
-  }, [page, pageSize, submittedOrderFilters, currentUser]);
+  }, [page, pageSize, submittedOrderFilters, currentUser, canViewPurchases]);
 
   /** 提交当前草稿条件（顶部搜索框与高级查询面板共用；只读已提交条件，不随输入即时请求） */
   const submitOrderFilters = useCallback(() => {
@@ -2238,6 +2248,7 @@ export function PurchasesView({
   return (
     <div className="flex flex-col h-full bg-white text-xs">
       <div className="px-3 sm:px-4 pt-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-1 bg-white">
+        {(canViewPurchases || canCreatePurchase) && (
         <button
           type="button"
           onClick={() => switchSubTab('orders')}
@@ -2249,6 +2260,7 @@ export function PurchasesView({
         >
           <FileText className="w-4 h-4" /> 进货入库单
         </button>
+        )}
         {canViewSuppliers && (
           <button
             type="button"
@@ -2262,6 +2274,7 @@ export function PurchasesView({
             <Building2 className="w-4 h-4" /> 供应商管理
           </button>
         )}
+        {(canViewPurchases || canCreatePurchase) && (
         <button
           type="button"
           onClick={() => switchSubTab('returns')}
@@ -2273,6 +2286,7 @@ export function PurchasesView({
         >
           <RotateCcw className="w-4 h-4" /> 采购退货
         </button>
+        )}
       </div>
       {subTab === 'returns' ? <PurchaseReturnManager currentUser={currentUser} /> : subTab === 'orders' ? (
         <>

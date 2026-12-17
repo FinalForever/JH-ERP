@@ -174,7 +174,7 @@ test('v2.2.08 #15 PurchasesView 供应商子标签与「管理供应商」按钮
   assert.ok(manageStart >= 0, '「管理供应商」按钮要被 {canViewSuppliers && (...)} 包裹');
   assert.ok(manage.length > 0);
 
-  const switchFn = sliceBetween(code, 'const switchSubTab = useCallback(', '}, [canViewSuppliers, invalidateOrderDetail, subTab]);');
+  const switchFn = sliceBetween(code, 'const switchSubTab = useCallback(', '}, [canViewPurchases, canViewSuppliers, canCreatePurchase, invalidateOrderDetail, subTab]);');
   assert.match(switchFn, /if \(next === 'suppliers' && !canViewSuppliers\) return;/, 'switchSubTab 也要拦住无权限进入供应商子标签');
 });
 

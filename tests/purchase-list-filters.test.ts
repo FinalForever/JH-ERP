@@ -124,7 +124,8 @@ test('采购列表界面使用统一的参数构造函数并保留提交式查�
   assert.equal([...purchasesView.matchAll(/onClick=\{submitOrderFilters\}/g)].length, 2);
   assert.match(purchasesView, /const resetOrderFilters = useCallback\(\(\) => \{[\s\S]*?setAdv\(\{ \.\.\.EMPTY_PURCHASE_LIST_ADVANCED_FILTERS \}\);[\s\S]*?setSubmittedOrderFilters\(emptyPurchaseListFilterState\(\)\);/);
   // 输入即请求是禁止的：草稿状态不进入 loadOrders 的依赖
-  assert.match(purchasesView, /\}, \[page, pageSize, submittedOrderFilters, currentUser\]\);/);
+  // v2.2.12：loadOrders 增加 purchases.view 闸门，依赖里一并带上
+  assert.match(purchasesView, /\}, \[page, pageSize, submittedOrderFilters, currentUser, canViewPurchases\]\);/);
 });
 
 test('当前用户从工作区传入采购页，路由读取六个筛选参数（含 remark 与 barcode）', () => {

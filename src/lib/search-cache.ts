@@ -81,7 +81,8 @@ interface CacheState<T> {
   maxUpdatedAt: number;
   count: number;
   loadedAt: number;
-  refreshing: Promise<void> | null;
+  /** v2.2.12：前台刷新的单飞句柄；完成时返回是否真的提交到这份 state（false = 期间被代次/归属校验丢弃） */
+  refreshing: Promise<boolean> | null;
   /** v2.2.03：前台提交与 invalidate 都会递增；后台全量校正据此丢弃过期快照 */
   generation: number;
   /** v2.2.03：在途的后台全量校正（同一时刻只允许一个） */
@@ -179,9 +180,13 @@ function scheduleBackgroundReload<T>(
   if (state.backgroundReload) return;
   const generation = state.generation;
   const startWatermark = state.maxUpdatedAt;
+  // v2.2.12：排定时刻有没有前台刷新在跑。期间新起（或刚结束）的前台刷新意味着
+  // 这份全量快照的读取起点与前台已提交的行不是同一个时刻，回来时会把前台刚补的行盖成旧快照。
+  const scheduledBy = state.refreshing;
   state.backgroundReload = loadEntries()
     .then((entries) => {
       if (generation !== state.generation || caches.get(schema) !== state) return;
+      if (state.refreshing !== null && state.refreshing !== scheduledBy) return;
       state.rows = new Map(entries);
       // 回退增量水位到加载开始前，下一次查询会补齐加载期间发生的修改
       state.maxUpdatedAt = Math.min(state.maxUpdatedAt, startWatermark);
@@ -301,13 +306,13 @@ async function refreshProducts(
   state: CacheState<ProductSearchEntry>,
   client?: DbClient,
   caches: Map<string, CacheState<ProductSearchEntry>> = productCaches,
-) {
+): Promise<boolean> {
   const generation = state.generation;
   const current = () => stillCurrent(caches, schema, state, generation);
-  if (!current()) return;
+  if (!current()) return false;
   const db = client ?? getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'products', client);
-  if (!current()) return;
+  if (!current()) return false;
   const now = Date.now();
   const needFull = needFullReload(fp, state);
   // v2.2.04：先算「这次是否真的要写缓存」，两条前台分支之外不再推进 generation。
@@ -317,13 +322,13 @@ async function refreshProducts(
   const changed = needFull || incremental;
   if (needFull) {
     const rows = await db.product.findMany({ select: productSelect });
-    if (!current()) return;
+    if (!current()) return false;
     state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
     state.loadedAt = now;
   } else if (incremental) {
     // 用 >= 防止同一毫秒内的多次更新被漏掉
     const rows = await db.product.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: productSelect });
-    if (!current()) return;
+    if (!current()) return false;
     for (const r of rows) state.rows.set(r.id, toProductEntry(r));
   }
   if (changed) state.generation += 1;
@@ -342,6 +347,7 @@ async function refreshProducts(
           .then((rows) => rows.map((r) => [r.id, toProductEntry(r)] as [string, ProductSearchEntry])));
     }
   }
+  return true;
 }
 
 async function refreshCustomers(
@@ -349,13 +355,13 @@ async function refreshCustomers(
   state: CacheState<CustomerSearchEntry>,
   client?: DbClient,
   caches: Map<string, CacheState<CustomerSearchEntry>> = customerCaches,
-) {
+): Promise<boolean> {
   const generation = state.generation;
   const current = () => stillCurrent(caches, schema, state, generation);
-  if (!current()) return;
+  if (!current()) return false;
   const db = client ?? getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'customers', client);
-  if (!current()) return;
+  if (!current()) return false;
   const now = Date.now();
   const needFull = needFullReload(fp, state);
   // v2.2.04：generation 只在真的写了缓存时推进（见 refreshProducts 的说明）
@@ -363,12 +369,12 @@ async function refreshCustomers(
   const changed = needFull || incremental;
   if (needFull) {
     const rows = await db.customer.findMany({ select: customerSelect });
-    if (!current()) return;
+    if (!current()) return false;
     state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
     state.loadedAt = now;
   } else if (incremental) {
     const rows = await db.customer.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: customerSelect });
-    if (!current()) return;
+    if (!current()) return false;
     for (const r of rows) state.rows.set(r.id, toCustomerEntry(r));
   }
   if (changed) state.generation += 1;
@@ -383,6 +389,7 @@ async function refreshCustomers(
           .then((rows) => rows.map((r) => [r.id, toCustomerEntry(r)] as [string, CustomerSearchEntry])));
     }
   }
+  return true;
 }
 
 async function refreshSuppliers(
@@ -390,13 +397,13 @@ async function refreshSuppliers(
   state: CacheState<SupplierSearchEntry>,
   client?: DbClient,
   caches: Map<string, CacheState<SupplierSearchEntry>> = supplierCaches,
-) {
+): Promise<boolean> {
   const generation = state.generation;
   const current = () => stillCurrent(caches, schema, state, generation);
-  if (!current()) return;
+  if (!current()) return false;
   const db = client ?? getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'suppliers', client);
-  if (!current()) return;
+  if (!current()) return false;
   const now = Date.now();
   const needFull = needFullReload(fp, state);
   // v2.2.04：generation 只在真的写了缓存时推进（见 refreshProducts 的说明）
@@ -404,12 +411,12 @@ async function refreshSuppliers(
   const changed = needFull || incremental;
   if (needFull) {
     const rows = await db.supplier.findMany({ select: supplierSelect });
-    if (!current()) return;
+    if (!current()) return false;
     state.rows = new Map(rows.map((r) => [r.id, toSupplierEntry(r)]));
     state.loadedAt = now;
   } else if (incremental) {
     const rows = await db.supplier.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: supplierSelect });
-    if (!current()) return;
+    if (!current()) return false;
     for (const r of rows) state.rows.set(r.id, toSupplierEntry(r));
   }
   if (changed) state.generation += 1;
@@ -424,12 +431,13 @@ async function refreshSuppliers(
           .then((rows) => rows.map((r) => [r.id, toSupplierEntry(r)] as [string, SupplierSearchEntry])));
     }
   }
+  return true;
 }
 
 async function ensureFresh<T>(
   caches: Map<string, CacheState<T>>,
   schema: string,
-  refresh: (schema: string, state: CacheState<T>, client?: DbClient, caches?: Map<string, CacheState<T>>) => Promise<void>,
+  refresh: (schema: string, state: CacheState<T>, client?: DbClient, caches?: Map<string, CacheState<T>>) => Promise<boolean>,
   client?: DbClient,
 ): Promise<CacheState<T>> {
   let state = caches.get(schema);
@@ -455,8 +463,30 @@ async function ensureFresh<T>(
       s.refreshing = null;
     });
   }
-  await state.refreshing;
-  return state;
+  const committed = await state.refreshing;
+  // v2.2.12：刷新可能没落在这份 state 上——期间账套被归档（`invalidateSearchCache` 换了新 state）
+  // 或分区重建时，代次/归属校验会让这轮直接返回 false。旧代码不管结果都 `return state`，
+  // 调用方拿到的是已不在服务流程里的旧/空索引（搜索永远空、列表漏行）。
+  if (committed && caches.get(schema) === state) return state;
+
+  // 对「当前」的 state 补刷一次（同一账套的并发刷新仍走单飞）
+  const target = caches.get(schema) ?? state;
+  if (!target.refreshing) {
+    const s = target;
+    s.refreshing = refresh(schema, s, undefined, caches).finally(() => {
+      s.refreshing = null;
+    });
+  }
+  const retried = await target.refreshing;
+  if (retried && caches.get(schema) === target) return target;
+
+  // 仍有并发刷新在持续改写（或调用方传入的 refresh 无法提交）：放弃共享状态，
+  // 回退到脱离副本刷新——本次调用至少读到一份一致快照，且绝不写回进程级缓存。
+  const fallback = cloneState(caches.get(schema) ?? target);
+  detachedStates.add(fallback);
+  const fallbackCaches = new Map<string, CacheState<T>>([[schema, fallback]]);
+  await refresh(schema, fallback, undefined, fallbackCaches);
+  return fallback;
 }
 
 export async function getProductSearchRows(schema: string, client?: DbClient): Promise<ProductSearchEntry[]> {
@@ -635,7 +665,7 @@ const sortCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'b
 const customerRankCache = searchCacheRegistry.customerRankCache;
 export async function customerNameRanks(schema: string): Promise<Map<string, number>> {
   const state = await ensureFresh(customerCaches, schema, refreshCustomers);
-  const version = `${state.maxUpdatedAt}:${state.count}:${state.loadedAt}:${state.rows.size}`;
+  const version = `${state.generation}:${state.maxUpdatedAt}:${state.count}:${state.loadedAt}:${state.rows.size}`;
   const cached = customerRankCache.get(schema);
   if (cached && cached.version === version) return cached.rank;
   const sorted = Array.from(state.rows.values()).sort((a, b) => sortCollator.compare(a.sortKeys.name, b.sortKeys.name) || a.id.localeCompare(b.id));

@@ -106,6 +106,8 @@ export function FinanceOrderManager({
   onUnsavedChangesChange,
 }: Props) {
   const isReceipt = kind === 'RECEIPT';
+  // v2.2.12：收付款单据列表 / 详情接口都按 `finance.view` 拦；无该权限时只保留新增入口
+  const canViewFinance = hasUserPermission(currentUser, 'finance.view');
   const canExportFinance = currentUser.role === 'ADMIN' || currentUser.permissions?.['finance.export'] === true;
   // v2.1.91：收款单按 finance.collect、付款单按 finance.pay 控制「新增 / 修改 / 作废」
   const canMutate = currentUser.role === 'ADMIN' || currentUser.permissions?.[kind === 'RECEIPT' ? 'finance.collect' : 'finance.pay'] === true;
@@ -277,6 +279,8 @@ export function FinanceOrderManager({
 
   // 加载列表
   const loadList = useCallback(async () => {
+    // v2.2.12：无 finance.view 时列表接口必 403，不发这次请求
+    if (!canViewFinance) return;
     // v2.1.95：改页/改筛选/改排序时，先发的慢响应后回来会把新条件的列表与汇总覆盖成旧条件的
     const seq = ++listSeq.current;
     listAbortRef.current?.abort();
@@ -310,7 +314,7 @@ export function FinanceOrderManager({
     } finally {
       if (seq === listSeq.current) setLoading(false);
     }
-  }, [kind, page, pageSize, submittedFilters]);
+  }, [kind, page, pageSize, submittedFilters, canViewFinance]);
 
   useEffect(() => {
     if (mode === 'list') {
@@ -399,6 +403,8 @@ export function FinanceOrderManager({
 
   // 打开详情
   async function openDetail(id: string) {
+    // v2.2.12：无 finance.view 时详情接口必 403
+    if (!canViewFinance) return;
     const seq = ++detailSeq.current;
     detailAbortRef.current?.abort();
     const controller = new AbortController();
@@ -964,7 +970,8 @@ export function FinanceOrderManager({
   if (mode === 'list') {
     return (
       <div className="flex flex-col h-full bg-white">
-        {/* 筛选栏 */}
+        {/* 筛选栏（v2.2.12：无 finance.view 时隐藏——查询必 403，筛选结果永远是空的） */}
+        {canViewFinance && (
         <div className="px-4 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-slate-600">单据日期</span>
@@ -1031,6 +1038,7 @@ export function FinanceOrderManager({
             </div>
           </div>
         </div>
+        )}
 
         {/* 操作按钮栏 */}
         <div className="px-4 py-2 border-b border-slate-200 flex items-center justify-between text-xs">
@@ -1083,7 +1091,7 @@ export function FinanceOrderManager({
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-16 text-center text-slate-400">暂无{docLabel}数据</td>
+                  <td colSpan={12} className="py-16 text-center text-slate-400">{canViewFinance ? `暂无${docLabel}数据` : `当前账号无查看${docLabel}权限，可通过上方按钮新增${docLabel}`}</td>
                 </tr>
               ) : (
                 items.map((item, idx) => {

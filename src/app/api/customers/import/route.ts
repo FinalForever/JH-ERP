@@ -332,6 +332,9 @@ export async function POST(req: NextRequest) {
     const schemaName = auth.user.tenantSchema;
     let createdCount = 0;
     let updatedCount = 0;
+    // v2.2.12：真正提交成功的批次数。旧代码只看 failedBatches.length：所有批次都失败、一家客户都没写入时
+    // 仍回 207（部分成功），前端会把「全部写入失败」当「部分成功」处理，用户以为已经导入了一部分。
+    let committedBatches = 0;
     const failedBatches: Array<{ kind: '新增' | '更新'; from: number; to: number; error: string }> = [];
 
     for (let i = 0; i < toCreate.length; i += BATCH) {
@@ -369,6 +372,7 @@ export async function POST(req: NextRequest) {
         }, { maxWait: 15_000, timeout: 60_000 });
         createdCount += result.created;
         skipped += result.skipped;
+        committedBatches += 1;
       } catch (err) {
         failedBatches.push({ kind: '新增', from: i + 1, to: i + batch.length, error: safeErrorMessage(err, '该批写入失败') });
       }
@@ -395,6 +399,7 @@ export async function POST(req: NextRequest) {
           for (const item of sorted) await tx.customer.update({ where: { id: item.id }, data: item.data });
         }, { maxWait: 15_000, timeout: 60_000 });
         updatedCount += batch.length;
+        committedBatches += 1;
       } catch (err) {
         failedBatches.push({ kind: '更新', from: i + 1, to: i + batch.length, error: safeErrorMessage(err, '该批更新失败') });
       }
@@ -409,7 +414,8 @@ export async function POST(req: NextRequest) {
       summary: `Excel 导入客户（${file.name}）：新增 ${createdCount} 家，更新 ${updatedCount} 家，跳过 ${skipped} 家${failedBatches.length ? `，失败 ${failedBatches.length} 批` : ''}`,
     });
 
-    const partial = failedBatches.length > 0;
+    const partial = failedBatches.length > 0 && committedBatches > 0;
+    const failedEntirely = failedBatches.length > 0 && committedBatches === 0;
     return NextResponse.json(
       {
         created: createdCount,
@@ -417,9 +423,13 @@ export async function POST(req: NextRequest) {
         skipped,
         failedBatches,
         warnings,
-        ...(partial ? { error: `部分批次导入失败（成功批次已保留，可修正后重新导入，已存在的客户会自动跳过或更新）：${failedBatches.map((b) => `${b.kind}第 ${b.from}-${b.to} 条：${b.error}`).join('；')}` } : {}),
+        ...(failedBatches.length ? {
+          error: partial
+            ? `部分批次导入失败（成功批次已保留，可修正后重新导入，已存在的客户会自动跳过或更新）：${failedBatches.map((b) => `${b.kind}第 ${b.from}-${b.to} 条：${b.error}`).join('；')}`
+            : `全部批次导入失败，未写入任何客户，请修正后重新上传：${failedBatches.map((b) => `${b.kind}第 ${b.from}-${b.to} 条：${b.error}`).join('；')}`,
+        } : {}),
       },
-      { status: partial ? 207 : 200 },
+      { status: partial ? 207 : failedEntirely ? 400 : 200 },
     );
   } catch (err) {
     if (err instanceof RequestBodyTooLargeError) {
