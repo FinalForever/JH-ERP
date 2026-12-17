@@ -104,6 +104,10 @@ export function SalesOrderListView({
   onEditOrder,
 }: SalesOrderListViewProps) {
   const canExportSales = hasUserPermission(currentUser, 'sales.export');
+  // v2.2.11：列表数据全部来自 `GET /api/sales`（严格校验 sales.view）。没有这个权限的账号
+  // （例如只有 sales.create / sales.import 的录入员）旧代码照样拉列表、拿 403 后把错误提示成
+  // 「加载失败」并保留一个永远空的筛选区；现在干脆不发请求，隐藏筛选区并按空态给出引导。
+  const canViewSales = hasUserPermission(currentUser, 'sales.view');
   // v2.2.08：工具栏「新增」按当前单据类型分别校验创建权限（与 POST /api/sales 的校验同口径）
   const canCreateCurrentType = hasUserPermission(currentUser, 'sales.create') && (
     fixedOrderType === 'RETURN'
@@ -265,7 +269,8 @@ export function SalesOrderListView({
 
   // 展开高级查询时加载客户列表、业务员与制单人选项
   useEffect(() => {
-    if (!showAdvanced) return;
+    // 无 sales.view 时不拉 facets（保留视图本身不出现筛选结果）
+    if (!showAdvanced || !canViewSales) return;
     fetch('/api/sales?facets=1')
       .then((r) => r.json())
       .then((d) => {
@@ -282,7 +287,7 @@ export function SalesOrderListView({
         }
       })
       .catch(() => {});
-  }, [showAdvanced, canViewCustomers]);
+  }, [showAdvanced, canViewCustomers, canViewSales]);
 
   function applyDatePreset(preset: typeof datePreset) {
     setDatePreset(preset);
@@ -334,6 +339,8 @@ export function SalesOrderListView({
   );
 
   const fetchOrders = useCallback(async () => {
+    // 无 sales.view：不发请求（后端必回 403），列表保持空态与引导提示
+    if (!canViewSales) return;
     // v2.1.95：切页/改排序/改筛选时，先发的慢响应后回来会把新条件的列表、合计与汇总覆盖成旧条件的。
     const seq = ++listSeq.current;
     listAbortRef.current?.abort();
@@ -367,7 +374,7 @@ export function SalesOrderListView({
     } finally {
       if (seq === listSeq.current) setLoading(false);
     }
-  }, [buildParams]);
+  }, [buildParams, canViewSales]);
 
   useEffect(() => {
     fetchOrders();
@@ -658,7 +665,8 @@ export function SalesOrderListView({
 
   return (
     <div className="flex flex-col h-full bg-white">
-      {/* 顶部筛选栏 */}
+      {/* 顶部筛选栏（无 sales.view 时不渲染：筛选结果永远是空的，只会让人以为库里的单据丢了） */}
+      {canViewSales && (
       <div className="p-3 border-b border-slate-200 space-y-2.5 min-w-0">
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 text-xs min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1018,6 +1026,7 @@ export function SalesOrderListView({
           </div>
         </div>
       </div>
+      )}
 
       {/* 列表加载失败提示：503/400 等非 2xx 不再静默清空列表（保留上次成功的结果，提示可重试） */}
       {loadError && (
@@ -1063,7 +1072,7 @@ export function SalesOrderListView({
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={13} className="py-10 text-center text-slate-400">{loadError ? '加载失败，请点上方的「重试」' : '暂无符合条件的销售单据'}</td>
+                <td colSpan={13} className="py-10 text-center text-slate-400">{canViewSales ? (loadError ? '加载失败，请点上方的「重试」' : '暂无符合条件的销售单据') : '当前账号无查看历史单据权限，可通过上方按钮新增单据'}</td>
               </tr>
             ) : (
               items.map((o, idx) => {

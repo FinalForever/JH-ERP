@@ -276,6 +276,39 @@ type SearchCacheCase = {
   row: (id: string, updatedAt: number, name?: string) => AnyRow;
 };
 
+/**
+ * v2.2.11：注入事务 client 的刷新只作用于克隆副本，不再回写进程级共享缓存（事务回滚后，
+ * 未提交的行不能留在全局索引里）。这些用例验证的是 needFull / 增量的判定，所以这里手动把
+ * 「上一次查询看到的快照」登记成共享基线，等价于期间有一次非事务查询刷新过缓存。
+ */
+function seedSharedBaseline(
+  testCase: SearchCacheCase,
+  entries: Array<{ id: string }>,
+  maxUpdatedAt: number,
+): void {
+  const registry = (globalThis as unknown as {
+    __jhErpSearchCache: {
+      productCaches: Map<string, unknown>;
+      customerCaches: Map<string, unknown>;
+      supplierCaches: Map<string, unknown>;
+    };
+  }).__jhErpSearchCache;
+  const map = testCase.label === '商品'
+    ? registry.productCaches
+    : testCase.label === '客户'
+      ? registry.customerCaches
+      : registry.supplierCaches;
+  map.set(testCase.schema, {
+    rows: new Map(entries.map((entry) => [(entry as { id: string }).id, entry])),
+    maxUpdatedAt,
+    count: entries.length,
+    loadedAt: Date.now(),
+    refreshing: null,
+    generation: 0,
+    backgroundReload: null,
+  });
+}
+
 const SEARCH_CACHE_CASES: SearchCacheCase[] = [
   {
     label: '商品',
@@ -306,6 +339,7 @@ test('备份导入把旧 updated_at 的行写回（总行数不变）时全量�
     const fake = fakeSearchClient(store);
     const initial = await testCase.load(testCase.schema, fake.client);
     assert.deepEqual(initial.map((entry) => entry.id).sort(), ['a', 'b', 'c'], `${testCase.label}：冷启动全量加载`);
+    seedSharedBaseline(testCase, initial, 3_000);
 
     // 模拟全量备份导入：三行都被替换成「更旧」的版本（行数不变，最大 updated_at 反而变小）
     store.rows = [
@@ -324,6 +358,7 @@ test('备份导入把旧 updated_at 的行写回（总行数不变）时全量�
       [`导入-${testCase.label}-a`, `导入-${testCase.label}-b`, `导入-${testCase.label}-c`].sort(),
       `${testCase.label}：导入后的行必须进入索引`,
     );
+    seedSharedBaseline(testCase, refreshed, 500);
 
     // 之后恢复正常增量：新行带着更晚的 updated_at → 只跑增量查询
     const callsBefore = fake.calls.length;

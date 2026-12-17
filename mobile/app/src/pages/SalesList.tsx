@@ -116,7 +116,8 @@ export function SalesListPage() {
       ))}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      {can(tab === 'RETURN' ? 'sales.return.create' : tab === 'QUOTE' ? 'sales.quote.create' : 'sales.create') && <Fab label="开单" onClick={() => navigate('/sales/new', { type: tab })} />}
+      {/* v2.2.11：三种单据都先要 `sales.create`（后端 POST /api/sales 同口径），再叠 RETURN/QUOTE 细分权限 */}
+      {can('sales.create') && can(tab === 'RETURN' ? 'sales.return.create' : tab === 'QUOTE' ? 'sales.quote.create' : 'sales.create') && <Fab label="开单" onClick={() => navigate('/sales/new', { type: tab })} />}
       {showFilter ? <SalesFilterSheet value={filters} onClose={() => setShowFilter(false)} onApply={(next) => { setFilters(next); setShowFilter(false); }} /> : null}
     </Page>
   );

@@ -75,8 +75,9 @@ test('v2.2.10 #6 返回键栈监听器跳过已处理事件，锁屏遮罩 stopI
   assert.match(onBack, /if \(!controllerRef\.current\.locked\) return;/);
   assert.match(onBack, /event\.preventDefault\(\);/, '仍要阻止桥做页面后退/退出 App');
   assert.match(onBack, /event\.stopImmediatePropagation\(\);/, '还要阻止后注册的弹层监听器把遮罩下层关掉');
-  // 锁屏监听必须先于弹层栈注册：挂载时注册（弹层是后来才打开的）
-  assert.match(gate, /window\.addEventListener\('jh-mobile-back', onBack\);/);
+  // 锁屏监听必须早于弹层栈监听生效：v2.2.11 起改用捕获阶段（window 上的捕获监听先于同一目标上的
+  // 所有冒泡监听执行，与注册先后无关；旧写法只认冒泡阶段的注册）。
+  assert.match(gate, /window\.addEventListener\('jh-mobile-back', onBack, true\);/);
 });
 
 // ================================================================ 10. 原生桥服务器地址负缓存

@@ -131,6 +131,40 @@ function emptyState<T>(): CacheState<T> {
 }
 
 /**
+ * v2.2.11：事务内刷新用的「脱离副本」。副本不登记在 `productCaches` / `customerCaches` /
+ * `supplierCaches` 里，行与水位只活在这一个事务请求里，绝不应该回写进程级共享缓存，
+ * 也不该为它排后台全量校正。
+ */
+const detachedStates = new WeakSet<object>();
+
+function cloneState<T>(state: CacheState<T>): CacheState<T> {
+  return {
+    rows: new Map(state.rows),
+    maxUpdatedAt: state.maxUpdatedAt,
+    count: state.count,
+    loadedAt: state.loadedAt,
+    refreshing: null,
+    generation: state.generation,
+    backgroundReload: null,
+  };
+}
+
+/**
+ * v2.2.11：刷新入口与每个 `await` 之后的归属 / 代次校验。
+ * 旧代码拿到 `state` 就当普通对象写：账套被归档（`invalidateSearchCache` 换了新 state）、
+ * 分区被重建，或另一轮刷新已经提交（generation 前进）时，这一轮醒来仍会把这份过期结果
+ * 写进已经不在服务流程里的对象（甚至写回共享缓存），共享索引因此被旧快照污染。
+ */
+function stillCurrent<T>(
+  caches: Map<string, CacheState<T>>,
+  schema: string,
+  state: CacheState<T>,
+  generation: number,
+): boolean {
+  return caches.get(schema) === state && state.generation === generation;
+}
+
+/**
  * v2.2.03：后台全量校正（参照 OrderIndexStore.scheduleBackgroundReload）。
  * 同一账套同一时刻只跑一个；启动前记下 generation 与水位，加载完成后只有缓存仍是这份 state、
  * 且期间没有前台提交 / invalidate（generation 未变）时才提交快照并递增 generation；
@@ -262,9 +296,18 @@ const customerSelect = { id: true, name: true, pinyin: true, phone: true, contac
 
 const supplierSelect = { id: true, name: true, pinyin: true, phone: true, contact: true, isActive: true, updatedAt: true } as const;
 
-async function refreshProducts(schema: string, state: CacheState<ProductSearchEntry>, client?: DbClient) {
+async function refreshProducts(
+  schema: string,
+  state: CacheState<ProductSearchEntry>,
+  client?: DbClient,
+  caches: Map<string, CacheState<ProductSearchEntry>> = productCaches,
+) {
+  const generation = state.generation;
+  const current = () => stillCurrent(caches, schema, state, generation);
+  if (!current()) return;
   const db = client ?? getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'products', client);
+  if (!current()) return;
   const now = Date.now();
   const needFull = needFullReload(fp, state);
   // v2.2.04：先算「这次是否真的要写缓存」，两条前台分支之外不再推进 generation。
@@ -274,11 +317,13 @@ async function refreshProducts(schema: string, state: CacheState<ProductSearchEn
   const changed = needFull || incremental;
   if (needFull) {
     const rows = await db.product.findMany({ select: productSelect });
+    if (!current()) return;
     state.rows = new Map(rows.map((r) => [r.id, toProductEntry(r)]));
     state.loadedAt = now;
   } else if (incremental) {
     // 用 >= 防止同一毫秒内的多次更新被漏掉
     const rows = await db.product.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: productSelect });
+    if (!current()) return;
     for (const r of rows) state.rows.set(r.id, toProductEntry(r));
   }
   if (changed) state.generation += 1;
@@ -290,15 +335,27 @@ async function refreshProducts(schema: string, state: CacheState<ProductSearchEn
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     state.loadedAt = now;
     // 后台校正用共享客户端池；这里惰性取，避免每次刷新都建一个客户端句柄（也让事务内注入的 client 更干净）
-    scheduleBackgroundReload(productCaches, schema, state, () =>
-      getPrismaForSchema(schema).product.findMany({ select: productSelect })
-        .then((rows) => rows.map((r) => [r.id, toProductEntry(r)] as [string, ProductSearchEntry])));
+    // v2.2.11：事务内的脱离副本不为它排后台全量校正（没有意义，还会多读一次整表）
+    if (!detachedStates.has(state)) {
+      scheduleBackgroundReload(caches, schema, state, () =>
+        getPrismaForSchema(schema).product.findMany({ select: productSelect })
+          .then((rows) => rows.map((r) => [r.id, toProductEntry(r)] as [string, ProductSearchEntry])));
+    }
   }
 }
 
-async function refreshCustomers(schema: string, state: CacheState<CustomerSearchEntry>, client?: DbClient) {
+async function refreshCustomers(
+  schema: string,
+  state: CacheState<CustomerSearchEntry>,
+  client?: DbClient,
+  caches: Map<string, CacheState<CustomerSearchEntry>> = customerCaches,
+) {
+  const generation = state.generation;
+  const current = () => stillCurrent(caches, schema, state, generation);
+  if (!current()) return;
   const db = client ?? getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'customers', client);
+  if (!current()) return;
   const now = Date.now();
   const needFull = needFullReload(fp, state);
   // v2.2.04：generation 只在真的写了缓存时推进（见 refreshProducts 的说明）
@@ -306,10 +363,12 @@ async function refreshCustomers(schema: string, state: CacheState<CustomerSearch
   const changed = needFull || incremental;
   if (needFull) {
     const rows = await db.customer.findMany({ select: customerSelect });
+    if (!current()) return;
     state.rows = new Map(rows.map((r) => [r.id, toCustomerEntry(r)]));
     state.loadedAt = now;
   } else if (incremental) {
     const rows = await db.customer.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: customerSelect });
+    if (!current()) return;
     for (const r of rows) state.rows.set(r.id, toCustomerEntry(r));
   }
   if (changed) state.generation += 1;
@@ -318,15 +377,26 @@ async function refreshCustomers(schema: string, state: CacheState<CustomerSearch
   // v2.2.04：定期全量校正放到前台提交之后（见 refreshProducts 的说明）
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     state.loadedAt = now;
-    scheduleBackgroundReload(customerCaches, schema, state, () =>
-      getPrismaForSchema(schema).customer.findMany({ select: customerSelect })
-        .then((rows) => rows.map((r) => [r.id, toCustomerEntry(r)] as [string, CustomerSearchEntry])));
+    if (!detachedStates.has(state)) {
+      scheduleBackgroundReload(caches, schema, state, () =>
+        getPrismaForSchema(schema).customer.findMany({ select: customerSelect })
+          .then((rows) => rows.map((r) => [r.id, toCustomerEntry(r)] as [string, CustomerSearchEntry])));
+    }
   }
 }
 
-async function refreshSuppliers(schema: string, state: CacheState<SupplierSearchEntry>, client?: DbClient) {
+async function refreshSuppliers(
+  schema: string,
+  state: CacheState<SupplierSearchEntry>,
+  client?: DbClient,
+  caches: Map<string, CacheState<SupplierSearchEntry>> = supplierCaches,
+) {
+  const generation = state.generation;
+  const current = () => stillCurrent(caches, schema, state, generation);
+  if (!current()) return;
   const db = client ?? getPrismaForSchema(schema);
   const fp = await fingerprint(schema, 'suppliers', client);
+  if (!current()) return;
   const now = Date.now();
   const needFull = needFullReload(fp, state);
   // v2.2.04：generation 只在真的写了缓存时推进（见 refreshProducts 的说明）
@@ -334,10 +404,12 @@ async function refreshSuppliers(schema: string, state: CacheState<SupplierSearch
   const changed = needFull || incremental;
   if (needFull) {
     const rows = await db.supplier.findMany({ select: supplierSelect });
+    if (!current()) return;
     state.rows = new Map(rows.map((r) => [r.id, toSupplierEntry(r)]));
     state.loadedAt = now;
   } else if (incremental) {
     const rows = await db.supplier.findMany({ where: { updatedAt: { gte: new Date(state.maxUpdatedAt) } }, select: supplierSelect });
+    if (!current()) return;
     for (const r of rows) state.rows.set(r.id, toSupplierEntry(r));
   }
   if (changed) state.generation += 1;
@@ -346,16 +418,18 @@ async function refreshSuppliers(schema: string, state: CacheState<SupplierSearch
   // v2.2.04：定期全量校正放到前台提交之后（见 refreshProducts 的说明）
   if (!needFull && now - state.loadedAt > FULL_RELOAD_MS) {
     state.loadedAt = now;
-    scheduleBackgroundReload(supplierCaches, schema, state, () =>
-      getPrismaForSchema(schema).supplier.findMany({ select: supplierSelect })
-        .then((rows) => rows.map((r) => [r.id, toSupplierEntry(r)] as [string, SupplierSearchEntry])));
+    if (!detachedStates.has(state)) {
+      scheduleBackgroundReload(caches, schema, state, () =>
+        getPrismaForSchema(schema).supplier.findMany({ select: supplierSelect })
+          .then((rows) => rows.map((r) => [r.id, toSupplierEntry(r)] as [string, SupplierSearchEntry])));
+    }
   }
 }
 
 async function ensureFresh<T>(
   caches: Map<string, CacheState<T>>,
   schema: string,
-  refresh: (schema: string, state: CacheState<T>, client?: DbClient) => Promise<void>,
+  refresh: (schema: string, state: CacheState<T>, client?: DbClient, caches?: Map<string, CacheState<T>>) => Promise<void>,
   client?: DbClient,
 ): Promise<CacheState<T>> {
   let state = caches.get(schema);
@@ -364,13 +438,20 @@ async function ensureFresh<T>(
     caches.set(schema, state);
   }
   if (client) {
-    // 事务内：用本事务的连接直接刷新，不等待可能卡在连接池上的共享刷新
-    await refresh(schema, state, client);
-    return state;
+    // 事务内：用本事务的连接直接刷新，不等待可能卡在连接池上的共享刷新。
+    // v2.2.11：刷新只作用在一份克隆副本上，结果随本次事务请求返回，绝不写回进程级共享缓存。
+    // 旧代码直接在这个共享 state 上跑 refresh：事务里读到的行（以及它看到的水位）被留在
+    // 全局索引上，事务回滚后缓存里就多了一批「库里并不存在」的行，直到下一次全量重载才纠正；
+    // 同时并发的非事务查询会读到只刷新了一半的共享状态。
+    const local = cloneState(state);
+    detachedStates.add(local);
+    const localCaches = new Map<string, CacheState<T>>([[schema, local]]);
+    await refresh(schema, local, client, localCaches);
+    return local;
   }
   if (!state.refreshing) {
     const s = state;
-    s.refreshing = refresh(schema, s).finally(() => {
+    s.refreshing = refresh(schema, s, undefined, caches).finally(() => {
       s.refreshing = null;
     });
   }
@@ -559,6 +640,9 @@ export async function customerNameRanks(schema: string): Promise<Map<string, num
   if (cached && cached.version === version) return cached.rank;
   const sorted = Array.from(state.rows.values()).sort((a, b) => sortCollator.compare(a.sortKeys.name, b.sortKeys.name) || a.id.localeCompare(b.id));
   const rank = new Map(sorted.map((row, index) => [row.id, index]));
-  customerRankCache.set(schema, { version, rank });
+  // v2.2.11：只缓存「当前登记的这份 state」算出来的排行。旧代码无条件写回：刷新期间账套被归档 /
+  // 分区被重建时，一份来自废弃 state 的排行会占着 schema 位置，后续查询按新 state 的版本号
+  // 才发现不匹配、白算一遍；更糟的是它包含的行已经不是库里应有的行。
+  if (customerCaches.get(schema) === state) customerRankCache.set(schema, { version, rank });
   return rank;
 }

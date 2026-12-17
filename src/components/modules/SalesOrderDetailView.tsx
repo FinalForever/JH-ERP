@@ -69,19 +69,25 @@ export function SalesOrderDetailView({
   // v2.1.93：本单待收是 `unpaidAmount`，服务端按 `sensitive.unpaidAmount` 剔除（`serializeForRole`），
   // 旧代码直接 `fmtMoney(undefined)` → 无权限的人看到假的「本单待收 ¥0.00」。
   const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
+  // v2.2.11：详情页会拉 `GET /api/sales/[id]`（校验 sales.view）。没有这个权限的账号（比如只靠
+  // sale.create 开单、看刚开出的那一单的录入员）旧代码照样拉详情、拿 403 静默失败，还看着他无权使用的
+  // 「查看历史单据」入口；无权限时直接用父层传进来的 `initialOrder`，不再发请求。
+  const canViewSales = hasUserPermission(currentUser, 'sales.view');
   const titleMap = { SALE: '销售单', RETURN: '销售退货单', QUOTE: '报价单' };
   const hasAnyLineDiscount = order.items.some((i) => Number(i.discountPercent ?? 100) !== 100);
 
   useEffect(() => {
     let cancelled = false;
     setOrder(initialOrder);
+    // 无 sales.view：不拉详情，也不覆盖父层传入的那一单
+    if (!canViewSales) return () => { cancelled = true; };
     void loadDocumentDetailById('/api/sales', initialOrder.id, initialOrder).then((detail) => {
       if (!cancelled && detail.orderType === initialOrder.orderType) setOrder(detail);
     });
     return () => {
       cancelled = true;
     };
-  }, [initialOrder]);
+  }, [initialOrder, canViewSales]);
 
   useEffect(() => {
     const sync = () => setColumns(loadSalesGridColumns(settings));
@@ -263,9 +269,11 @@ export function SalesOrderDetailView({
               <Ban className="w-4 h-4 text-brand-500" /> 作废
             </button>
           )}
-          <button type="button" onClick={onOpenHistory} className="flex items-center gap-1 hover:text-brand-600">
-            <History className="w-4 h-4 text-brand-500" /> 查看历史单据
-          </button>
+          {canViewSales && (
+            <button type="button" onClick={onOpenHistory} className="flex items-center gap-1 hover:text-brand-600">
+              <History className="w-4 h-4 text-brand-500" /> 查看历史单据
+            </button>
+          )}
           {!isVoided && order.orderType !== 'QUOTE' && canInvoiceOrder && (
             <button type="button" onClick={toggleInvoice} className="flex items-center gap-1 hover:text-brand-600">
               <CheckCircle2 className="w-4 h-4 text-brand-500" />

@@ -330,6 +330,14 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     pendingPick.current = null;
     setSearching(false);
+    // v2.2.11：扫码入口同步清掉上一行的候选、错误态与规格面板。旧代码只清定时器与在途序号，
+    // 上一件商品的候选列表 / 「没有匹配的商品」/ 搜索结果错误会一直挂在新行上直到条码结果回来；
+    // 多规格面板也被上一个商品的 variantOf 顶着，扫码命中的多规格商品展开了也看不到自己的型号。
+    // 条码没命中多规格父件时不再主动展开任何面板，只由下面的 multi-spec-parent 分支展开目标行。
+    setSuggestions([]);
+    setSuggestError(null);
+    setVariantOf(null);
+    setActiveKey(null);
     const id = ++seq.current;
     activeKeyRef.current = key;
     try {

@@ -87,7 +87,8 @@ test('v2.1.91 移动端：收款/付款、记一笔、新建盘点、去进货�
   assert.match(inventory, /\{can\('purchases\.create'\) && <Fab label="去进货"/, '去进货按 purchases.create');
 
   assert.match(codeOnly(read('mobile/app/src/pages/Purchases.tsx')), /\{can\('purchases\.create'\) && <Fab label="进货"/, '进货按 purchases.create');
-  assert.match(codeOnly(read('mobile/app/src/pages/SalesList.tsx')), /\{can\(tab === 'RETURN' \? 'sales\.return\.create' : tab === 'QUOTE' \? 'sales\.quote\.create' : 'sales\.create'\) && <Fab label="开单"/, '开单按 Tab 对应创建权限');
+  // v2.2.11：三种单据都先要 sales.create（后端 POST /api/sales 同口径），再叠 Tab 对应的细分权限
+  assert.match(codeOnly(read('mobile/app/src/pages/SalesList.tsx')), /\{can\('sales\.create'\) && can\(tab === 'RETURN' \? 'sales\.return\.create' : tab === 'QUOTE' \? 'sales\.quote\.create' : 'sales\.create'\) && <Fab label="开单"/, '开单按 Tab 对应创建权限');
 });
 
 // ================================================================ 81. 收付款打印

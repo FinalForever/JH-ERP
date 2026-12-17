@@ -44,7 +44,11 @@ export function SalesEditorPage() {
   const editId = route.params.id || null;
   const initialType = (route.query.get('type') as OrderType) || 'SALE';
   const requestedType: OrderType = ['SALE', 'RETURN', 'QUOTE'].includes(initialType) ? initialType : 'SALE';
-  const allowedTypes = (['SALE', 'RETURN', 'QUOTE'] as const).filter((t) => can(TYPE_CREATE_PERMISSIONS[t]));
+  // v2.2.11：后端 POST /api/sales 对三种单据类型都先校验 `sales.create`，再叠 RETURN/QUOTE 的细分权限；
+  // 旧代码只按细分权限过滤，只有 `sales.return.create` / `sales.quote.create` 的账号能打开开单页、
+  // 填完一整个单子保存时才 403。与 lib 端 SalesOrderEditor 保持同一口径。
+  const canCreateAny = can('sales.create');
+  const allowedTypes = canCreateAny ? (['SALE', 'RETURN', 'QUOTE'] as const).filter((t) => can(TYPE_CREATE_PERMISSIONS[t])) : [];
   const [orderType, setOrderType] = useState<OrderType>(editId || allowedTypes.includes(requestedType) ? requestedType : allowedTypes[0] || requestedType);
   const [customer, setCustomer] = useState<PartyOption | null>(null);
   const [orderDate, setOrderDate] = useState(shanghaiDate());
@@ -73,7 +77,7 @@ export function SalesEditorPage() {
 
   // v2.2.06：三个拉取 effect 统一的前置校验——没权限就不发请求。
   // 改单页要同时有 sales.edit 与 sales.view（GET /api/sales/[id] 与 PUT 各要一个），
-  // 新单页要有任一开单权限（sales.create / sales.return.create / sales.quote.create）。
+  // 新单页要有任一开单权限（sales.create + 对应类型细分权限）
   const canAccessEditor = editId ? can('sales.edit') && can('sales.view') : allowedTypes.length > 0;
   const canViewCustomers = can('customers.view');
 

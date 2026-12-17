@@ -65,17 +65,32 @@
         };
         return authContext;
       }).catch(function () {
-        authContext = { sessionToken: null, elevatedToken: null, systemInitToken: null };
-        return authContext;
+        // v2.2.11：读取原生侧失败时不能把「全空凭证」写进会话缓存。旧代码在 catch 里
+        // 把三个令牌都置 null 并保留 authContextPromise，之后本页每一次 /api 请求都带着
+        // 空令牌发出（登录态像是丢了，只能重启 App 才好），而 saveAuthContext 又会拿这份
+        // 空基线回写、把原生侧保存的真实 Token 覆盖成 null。现在只清掉在途 promise，
+        // 下一次请求重新向原生侧读；本次调用给出一份临时空对象，仅供这一次请求使用。
+        authContextPromise = null;
+        return { sessionToken: null, elevatedToken: null, systemInitToken: null };
       });
     }
     return authContextPromise;
   }
   function saveAuthContext(patch) {
-    return getAuthContext().then(function (current) {
-      authContext = Object.assign({}, current, patch || {});
-      authContextPromise = Promise.resolve(authContext);
-      return call(NATIVE, 'saveAuthContext', authContext);
+    return getAuthContext().then(function () {
+      var changes = patch || {};
+      // v2.2.11：只有成功读到的上下文才能当合并基线。读取失败时 `authContext` 仍是 null
+      // （上面已经不再缓存全空凭证），此时绝不能拿空基线回写——那会把原生侧持久化的
+      // sessionToken / elevatedToken 一次性清成 null。原生侧 saveAuthContext 是按字段部分
+      // 更新，所以这里退化成「只提交本次真正要改的字段」，登录 / 重新验证等直接带新值的
+      // 调用依旧完整落盘。
+      var base = authContext;
+      var next = base ? Object.assign({}, base, changes) : changes;
+      if (base) {
+        authContext = next;
+        authContextPromise = Promise.resolve(authContext);
+      }
+      return call(NATIVE, 'saveAuthContext', next);
     }).then(function (result) {
       return result && result.ok !== false;
     }).catch(function () { return false; });

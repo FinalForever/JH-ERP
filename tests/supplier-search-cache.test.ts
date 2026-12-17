@@ -36,6 +36,26 @@ function row(index: number, overrides: Partial<SupplierRow> = {}): SupplierRow {
   };
 }
 
+/**
+ * v2.2.11：注入事务 client 的刷新只作用于克隆副本，不再回写进程级共享缓存
+ * （事务回滚后未提交的行不能留在全局索引里）。这两个用例验证指纹与增量判定，
+ * 所以把「上一次查询看到的快照」登记成共享基线，等价于期间有一次非事务查询刷新过缓存。
+ */
+function seedSharedBaseline(schema: string, entries: Array<{ id: string }>, maxUpdatedAt: number) {
+  const registry = (globalThis as unknown as {
+    __jhErpSearchCache: { supplierCaches: Map<string, unknown> };
+  }).__jhErpSearchCache;
+  registry.supplierCaches.set(schema, {
+    rows: new Map(entries.map((entry) => [(entry as { id: string }).id, entry])),
+    maxUpdatedAt,
+    count: entries.length,
+    loadedAt: Date.now(),
+    refreshing: null,
+    generation: 0,
+    backgroundReload: null,
+  });
+}
+
 function fakeClient(rows: SupplierRow[], changed: SupplierRow[] = []) {
   const calls: Array<{ sql?: string; where?: unknown }> = [];
   return {
@@ -61,12 +81,15 @@ test('supplier cache loads decrypted supplier rows once and searches name/pinyin
   const { calls, client } = fakeClient([row(1), row(2), row(7)]);
   const all = await getSupplierSearchRows(schema, client as never);
   assert.equal(all.length, 3);
+  // 事务内那次刷新不回写共享缓存：先把这份快照登记成共享基线，第二次读取才会真的「只跑指纹」
+  seedSharedBaseline(schema, all, 1_700_000_000_007);
   assert.match(calls[0].sql || '', /FROM "suppliers"/);
   assert.equal(all[0].haystack, ['合成供应商-0001', 'hcghs-0001', '13800000001', '联系人0001'].join('\u0001').toLowerCase());
 
   // 第二次读取只跑一条指纹 SQL，不重复全量加载
   const again = await getSupplierSearchRows(schema, client as never);
   assert.equal(again.length, 3);
+  assert.equal(calls.filter((call) => 'where' in call).length, 1, '只有首次那条全量查询，第二次不再查明细');
   assert.equal(calls.filter((call) => call.where !== undefined).length, 0, '指纹未变化时不应再查明细');
 
   assert.deepEqual(filterSupplierSearchRows(again, 'HCGHS-0002').map((r) => r.id), ['supplier-0002']);
@@ -80,7 +103,8 @@ test('supplier cache picks up only rows whose updated_at advanced', async () => 
   const schema = 'jh_t_supplier_cache_2';
   const initial = [row(1), row(2)];
   const { calls, client } = fakeClient(initial);
-  await getSupplierSearchRows(schema, client as never);
+  const first = await getSupplierSearchRows(schema, client as never);
+  seedSharedBaseline(schema, first, 1_700_000_000_002);
 
   const renamed = row(2, { name: '改名后的供应商', updatedAt: new Date(1_700_000_100_000) });
   const incremental = fakeClient([initial[0], renamed], [renamed]);

@@ -3,6 +3,45 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.11（2026-12-17）
+- 服务端与 Windows 客户端升至 `2.2.11`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更，无依赖升级。
+- 本版收口 **10 项**全仓审查清单（高危 1 + 中危 9 + 低危 0），其中 1 项是 v2.2.10 引入的回归、2 项是前几版的收口残留。10 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.11-audit-fixes.test.ts` 10 项、`mobile/tests/v2.2.11-mobile-native.test.mjs` 8 项），并做了反向破坏验证（10 项 10 处破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿；脚本 `run-reverse-2211.py`）。
+
+### 一、高危（1 项）
+
+1. **移动端桥接层 `getAuthContext()` 负缓存全空凭证，`saveAuthContext()` 会把真实 Token 清成 null**（`mobile/www/erp-mobile-bridge.js` L57-90）：`getAuthContext()` 的 `.catch()` 里把 `authContext` 设成三个令牌全 `null` 的对象**并留在会话里**，`authContextPromise` 也不清空。于是原生侧**一次瞬时读取失败**（Keychain / Keystore 正在解锁、App 刚从后台回来）就变成整个页面生命周期的结论：之后每一次 `/api` 请求都不带 `Authorization`（用户看着像掉线，只能强制关 App 才好），而 `saveAuthContext()` 拿这份空基线做 `Object.assign` 再整份回写，登录/续期的令牌还没落盘就被 `null` 盖掉——`sessionToken` 被清空后连重启都救不回来。现在 `.catch()` 只 `authContextPromise = null`（下一次请求重新向原生侧读）并返回一份**临时**空对象供本次使用；`saveAuthContext()` 只在 `authContext` 确实读到过时做合并回写，读失败时退化为「只提交本次真正要改的字段」（原生侧 `saveAuthContext` 本来就是按键部分更新），登录 / 重新验证这些直接带新值的调用照常完整落盘。
+
+### 二、中危（9 项）
+
+2. **`OrderIndexStore.refresh()` 被并发的后台校正推进代次后提前返回，`ensure()` 仍报可用**（`src/lib/order-search-cache.ts` L525-545、L572-579、L670-712）：v2.2.08 把「每 30 分钟一次的全量校正」放到后台跑，v2.2.10 又给 `refresh()` 加了代次校验——两者叠在一起出现新窗口：后台校正（开始得更早、读的是旧快照）在前台刷新在途时回来，`generation` 校验不过（前台还没提交），于是照旧提交并 `stateGeneration += 1`；前台这一轮醒来发现代次变了**整轮放弃**（连 `dirty.ack` 都不销账），而 `ensure()` 只看「没有 `unavailableReason` 且未失效」，照样回报 `true`——刚写入的单据既不在索引里，索引还声称可用。现在 `scheduleBackgroundReload()` 回调多一道 `this.refreshing !== null && this.refreshing !== scheduledBy` 守卫（在途的是**另一轮**前台刷新就让路，自己那一轮不算），`refresh()` 改成 `Promise<boolean>`（`stale()` / 超上限 / 失败的早退一律 `return false`，提交才 `return true`），`ensure()` 以「这一轮确实提交了」为前提，并且在分区仍健康（未失效、未降级、未进冷却）时**受限重试一次**，补不上就如实回报 `false` 让路由退回精确路径。
+
+3. **`search-cache.ts` 的事务内刷新污染进程级共享缓存，且缺归属 / 代次校验**（`src/lib/search-cache.ts` L151-183、L265-379、L555-575）：`ensureFresh()` 收到事务注入的 `client` 时，直接在 `caches.get(schema)` 这份**共享 state** 上跑 `refresh`。事务读到的行（含本事务刚写、随后回滚的行）与它看到的水位被留在全局解密索引上——回滚之后缓存里就多了一批「库里并不存在」的行，直到下一次全量重载才纠正；同时并发的非事务查询会读到只刷新了一半的共享状态。现在事务内先 `cloneState(state)` 复制一份**脱离副本**（`detachedStates` 标记，行 Map 也复制），刷新只作用于副本、结果随本次事务请求返回，绝不写回 `caches.get(schema)`，也不为它排后台全量校正；三份 `refreshProducts / refreshCustomers / refreshSuppliers` 增加登记表参数，入口与**每个 `await` 之后**都用 `stillCurrent()`（`caches.get(schema) === state && state.generation === generation`）复核，账套归档 / 分区重建 / 另一轮已提交时整轮放弃；`customerNameRanks()` 只在 `customerCaches.get(schema) === state` 时把排行写回 `customerRankCache`。
+
+4. **多批次销售单导入在后置批次触发「低于进货价」时前序批次已落库且绕过审计日志**（`src/app/api/sales/import/route.ts` L484-560、L1055-1068）：v2.2.05 的权限闸门只在事务内逐单校验。超过一批（`SALES_IMPORT_BATCH_SIZE`）的表格，前面几批已经提交（库存、欠款、流水都已落地），后面那批碰到低价行才抛 `BelowPurchasePriceError` 并被外层整份 403——用户看到的是「整份导入被拒绝」，但已提交的批次既没有审计日志、也没有部分成功回报。现在写库前的 `preErrors` 预检循环里就把整个表格判完（`applyLedger && isSale && !canBelowPurchase` 时逐行 `firstBelowPurchaseLineNo`，换算率与整单折扣同口径），命中即在**任何事务之前**返回 403（一张单都不写，且优先于数据类 400）；事务内那道校验保留以防并发调价（TOCTOU），并把批次 `catch` 收窄为 `if (err instanceof BelowPurchasePriceError && committedBatches === 0) throw err;`——已有批次提交时必须走 `failedBatch` → 207 部分成功 + 审计日志。
+
+5. **iOS `presentPrint` 缺少窗口可见性与模态占用守卫**（`mobile/ios/App/App/JHNativePlugin.swift` L1006-1062）：旧代码在 `isPrintingAvailable` 之后直接取 `UIPrintInteractionController.shared` 就 `present`。页面在后台 / App 刚被切走（`viewIfLoaded?.window == nil`）、或另一个模态（分享面板、生物识别遮罩、上一张打印面板）正开着时，`present` 无处可展示：iOS 只打一行控制台警告、`completion` 永不回调，离屏 WebView 与 `printNavigationGuard` 还留在引用上，JS 那句 Promise 永久挂起。现在先 `guard let presenter = self?.bridge?.viewController, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil`，不满足时按实例释放 `ownedWebView` / `printNavigationGuard` / `pendingPrintHtmlCall` 并当场 `call.resolve([ok: false, ...])`；iPad 分支复用同一个 `presenter.view`。
+
+6. **`BiometricGate` 与 `back-button.ts` 同在冒泡阶段，锁屏期间返回键仍会关掉遮罩下层弹层**（`mobile/app/src/components/BiometricGate.tsx` L70-90）：v2.2.10 给锁屏监听补了 `stopImmediatePropagation()`，但同一个 `window` 上的监听按**注册先后**执行，而弹层栈监听器是第一次 `useBackClose` 时装上的，往往比 `BiometricGate` 的 effect 早得多——它先跑、把遮罩下层的抽屉/预览关掉，`stopImmediatePropagation` 已经来不及。现在锁屏监听改注册在**捕获阶段**（`addEventListener('jh-mobile-back', onBack, true)` / `removeEventListener(..., true)`）：window 上的捕获监听先于同一目标上的所有冒泡监听执行，与注册顺序无关。
+
+7. **移动端 `WebLineRows.byBarcode()` 入口未同步清理 `activeKey` 与 `suggestions`**（`mobile/app/src/components/WebEntry.tsx` L320-370）：扫码入口只清防抖定时器、回车待办与「搜索中」，上一件商品的候选列表、「没有匹配的商品」、搜索结果错误态与多规格面板（`variantOf`）一直挂在新行上，直到条码结果回来才被覆盖——条码没命中时用户看到的是一屏旧候选。现在入口同步 `setSuggestions([]); setSuggestError(null); setVariantOf(null); setActiveKey(null);`，只有命中 `multi-spec-parent` 时才展开目标行的规格面板。
+
+8. **移动端退货单 / 报价单开单入口缺少 `sales.create` 门控**（`mobile/app/src/pages/SalesEditor.tsx` L47、`mobile/app/src/pages/SalesList.tsx` L119）：后端 `POST /api/sales` 对三种单据类型都先校验 `sales.create`、再叠 `sales.return.create` / `sales.quote.create`，而移动端只按细分权限过滤：只有退货或报价权限的账号能看到「开单」、进得了开单页、填完整个单子保存时才 403。现在 `allowedTypes` 以 `can('sales.create')` 为前提（`canAccessEditor` 随之收口），列表页的「开单」按钮同样先判 `sales.create`，与 Web 端 `SalesOrderEditor` 的 `canCreateAny` 同口径。
+
+9. **`SalesOrderDetailView` 缺少 `sales.view` 门控**（`src/components/modules/SalesOrderDetailView.tsx` L64-92、L266-276）：详情页会拉 `GET /api/sales/[id]`（严格校验 `sales.view`），没有该权限的账号（例如只有 `sales.create` 的录入员刚开完单）旧代码照样发请求、403 被静默吞掉，还渲染着一个点了就 403 的「查看历史单据」。现在新增 `canViewSales`：只在其为真时拉详情，否则直接展示父层传入的 `initialOrder`；「查看历史单据」按钮同样按它显隐。
+
+10. **`SalesOrderListView` 缺少 `sales.view` 门控**（`src/components/modules/SalesOrderListView.tsx` L108-112、L271-292、L341-344、L673-676、L1080）：列表数据全部来自 `GET /api/sales`（严格校验 `sales.view`），旧代码无权限也照样 `fetchOrders()` 与 `facets=1`，403 被渲染成「加载失败」，筛选区永远空着、看起来像「库里的单据全没了」。现在新增 `canViewSales`：无权限时 `fetchOrders()` 直接返回、高级查询不拉 facets、顶部筛选区不渲染，空态显示「当前账号无查看历史单据权限，可通过上方按钮新增单据」；有权限时空态文案不变。
+
+### 三、本机验证
+
+- `npm run typecheck`：0 错误（Prisma Client 7.10.1 生成正常）。
+- `npm run lint`：0 错误，2 条既有 warning（`SettingsView.tsx` 两处 `window.location.assign`，非本版引入）。
+- TS 单测：240 个测试文件分 12 批单进程跑通，累计 **1457 项 = 1427 通过 + 30 跳过 + 0 失败**。
+- Node `.mjs` 单测：179 项 = 178 通过 + 1 跳过 + 0 失败。
+- 移动端单测：263 项全通过；`mobile` 的 `tsc -p app/tsconfig.json` 0 错误；`npm run build:mobile-ui` 成功（标识 `UI 2.2.11 · App 2.1.53`）。
+- 反向破坏验证：10 项 10 处破坏点全部「改回旧写法即转红、恢复即全绿」。
+- 按新行为收紧的旧断言（均为「行为有意改变」）：`tests/v2.2.03-audit-fixes.test.ts`（后台校正改用传入的登记表 `caches`）、`tests/v2.2.04-audit-fixes.test.ts`（事务内刷新不再回写共享缓存，改用登记基线与明细查询次数验证代次策略）、`tests/v2.2.05-audit-fixes.test.ts` 与 `tests/sales-import-bulk.test.ts`（批次 catch 收窄为 `committedBatches === 0`）、`tests/v2.2.07-audit-fixes.test.ts`（`fetchOrders` 依赖多一个 `canViewSales`）、`tests/supplier-search-cache.test.ts` 与 `tests/v2.1.80-cache-consistency.test.ts`（事务副本需显式登记共享基线才能验证增量判定）、`tests/v2.1.91-orphan-sweeper-quickprice-mobile-perms.test.ts`（移动端「开单」按钮多一道 `sales.create`）、`mobile/tests/v2.2.10-mobile-native.test.mjs`（锁屏监听改捕获阶段）、`tests/v2.1.58-mobile-version-policy.test.mjs`（服务端版本号 `2.2.11`）。
+- iOS 改动只有源码级审查（本机无 Xcode，未编译、未上真机）；移动端与原生修复要等下一次打 App 包才生效；真库集成、E2E 与生产构建仍未在本机执行（`RLIMIT_DATA` 2GB OOM）。
+
 ## v2.2.10（2026-12-17）
 - 服务端与 Windows 客户端升至 `2.2.10`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更；Next.js 由 `16.5.1` 升级到 `16.5.2`（补丁版，`package.json` 仍为精确版本，`eslint-config-next` 走 `^16.4.6` 范围无需改动）。
 - 本版收口 **10 项**全仓审查清单（高危 1 + 中危 5 + 低危 4）。10 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.10-audit-fixes.test.ts` 12 项、`mobile/tests/v2.2.10-mobile-native.test.mjs` 4 项），并做了反向破坏验证（10 项共 12 处破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿；脚本 `run-reverse-2210.py`）。

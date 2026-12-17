@@ -106,7 +106,8 @@ test('v2.2.03 #3 三份索引都改走 scheduleBackgroundReload，前台提交�
     ['customerCaches', 'toCustomerEntry'],
     ['supplierCaches', 'toSupplierEntry'],
   ] as const) {
-    const call = `scheduleBackgroundReload(${caches}, schema, state, () =>`;
+    // v2.2.11：后台校正改用传入的登记表（事务内的克隆副本用的是临时 Map，不排后台校正）
+    const call = 'scheduleBackgroundReload(caches, schema, state, () =>';
     assert.ok(code.includes(call), `${caches} 的后台校正缺 scheduleBackgroundReload 调用`);
   }
   // 旧的「void getPrismaForSchema(...).findMany(...).then(...)」写法已移除

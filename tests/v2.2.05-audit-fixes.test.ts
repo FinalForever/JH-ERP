@@ -117,10 +117,12 @@ test('v2.2.05 #1 applyLedger 的 SALE 单逐行核敏感权限，违规 403 且�
   assert.doesNotMatch(guard, /OrderType\.RETURN/, '不能顺手把退货单也拦掉');
   assert.doesNotMatch(guard, /OrderType\.QUOTE/, '不能顺手把报价单也拦掉');
 
-  // 批次 catch 先放行这条错误，外层给 403（而不是 400/207「第 N 批失败，重传即可」）
+  // 批次 catch 先放行这条错误，外层给 403（而不是 400/207「第 N 批失败，重传即可」）。
+  // v2.2.11：只在「一张单都没提交」时整份 403；已有批次落库时改记 failedBatch → 207 + 审计日志，
+  // 不能把已提交的批次藏起来（预检已把低价行拦在写库之前，这条只剩并发调价的窄窗口）。
   assert.match(
     code,
-    /\} catch \(err\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(err instanceof BelowPurchasePriceError\) throw err;/,
+    /\} catch \(err\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(err instanceof BelowPurchasePriceError && committedBatches === 0\) throw err;/,
     '批次 catch 不能把它折成 failedBatch',
   );
   assert.match(

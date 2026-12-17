@@ -1015,6 +1015,23 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 call.resolve(["ok": false, "error": "此设备不支持打印"])
                 return
             }
+            // v2.2.11：面板必须有可见的宿主视图，且宿主身上不能已经挂着别的模态。
+            // 旧代码直接拿 `UIPrintInteractionController.shared` 就 present：页面在后台 / App 刚被
+            // 切走（viewIfLoaded?.window 为 nil）、或另一个模态（分享面板、生物识别遮罩）正开着时，
+            // `present` 没有任何地方可展示，iOS 只打一行控制台警告、completion 永不回调，
+            // 离屏 WebView 与 printNavigationGuard 还留在引用上，JS 那句 Promise 永久挂起。
+            // 与下面的 `present` 返回 false 同一口径：按实例释放并当场结算。
+            guard let presenter = self?.bridge?.viewController,
+                  presenter.viewIfLoaded?.window != nil,
+                  presenter.presentedViewController == nil else {
+                if let owned = ownedWebView, self?.printWebView === owned {
+                    self?.printWebView = nil
+                    self?.printNavigationGuard = nil
+                    if self?.pendingPrintHtmlCall === call { self?.pendingPrintHtmlCall = nil }
+                }
+                call.resolve(["ok": false, "error": "当前页面不在前台或正在显示其他面板，已取消打印"])
+                return
+            }
             let controller = UIPrintInteractionController.shared
             let info = UIPrintInfo(dictionary: nil)
             info.outputType = .general
@@ -1040,7 +1057,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             }
             let presented: Bool
-            if UIDevice.current.userInterfaceIdiom == .pad, let view = self?.bridge?.viewController?.view {
+            if UIDevice.current.userInterfaceIdiom == .pad, let view = presenter.view {
                 let rect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
                 presented = controller.present(from: rect, in: view, animated: true, completionHandler: completion)
             } else {

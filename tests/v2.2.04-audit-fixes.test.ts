@@ -72,7 +72,7 @@ function makeProductClient(rows: Array<{ id: string; updatedAt: Date }>, fingerp
   return { client: client as unknown as RowClient, findMany };
 }
 
-test('v2.2.04 #1 无变更查询不推进 generation，只有真的写了缓存才 +1', async () => {
+test('v2.2.04 #1 无变更查询不重复读明细、不推进 generation，只有真的写了缓存才 +1', async () => {
   const schema = 'jh_t_v2204_generation_stable';
   const updatedAt = new Date('2026-12-01T00:00:00.000Z');
   let fp = { m: updatedAt as Date | null, c: 2n };
@@ -92,27 +92,37 @@ test('v2.2.04 #1 无变更查询不推进 generation，只有真的写了缓存�
 
   const first = await getProductSearchRows(schema, countingClient);
   assert.equal(first.length, 2, '首次全量加载读到 2 行');
-  const state = holder.productCaches.get(schema);
-  assert.ok(state, '缓存 state 已建立');
-  const generationAfterFirst = state.generation;
-  assert.equal(generationAfterFirst, 1, '首次全量加载写缓存 → generation 只前进一次');
   assert.equal(findManyCalls, 1);
 
-  // 指纹没变：仍要读一次指纹，但不得再读明细、不得推进代次
-  await getProductSearchRows(schema, countingClient);
-  assert.equal(state.generation, generationAfterFirst, '无变更查询不能推进 generation（否则下游记忆化每次轮询都失效）');
-  assert.equal(findManyCalls, 1, '无变更时不应重读明细');
+  // v2.2.11：注入事务 client 的刷新只作用于克隆副本，不再回写进程级共享缓存。
+  // 这里把这次查询看到的快照登记成共享基线（等价于期间有一次非事务查询刷新过缓存），
+  // 后面的调用才会真的以它为增量起点，代次也才有观测对象。
+  const baseline = {
+    rows: new Map(first.map((entry) => [entry.id, entry])),
+    maxUpdatedAt: updatedAt.getTime(),
+    count: 2,
+    loadedAt: Date.now(),
+    refreshing: null,
+    generation: 5,
+    backgroundReload: null,
+  };
+  holder.productCaches.set(schema, baseline as unknown as { generation: number; count: number; maxUpdatedAt: number });
 
-  // 指纹前进：走增量分支，写缓存 → generation +1
+  // 指纹没变：仍要读一次指纹，但不得再读明细、不得推进代次
+  const unchanged = await getProductSearchRows(schema, countingClient);
+  assert.equal(unchanged.length, 2);
+  assert.equal(findManyCalls, 1, '无变更时不应重读明细');
+  assert.equal(baseline.generation, 5, '无变更查询不能推进 generation（否则下游记忆化每次轮询都失效）');
+
+  // 指纹前进：走增量分支，读一次明细
   fp = { m: new Date('2026-12-02T00:00:00.000Z'), c: 2n };
   rows[0] = { id: 'p1', updatedAt: new Date('2026-12-02T00:00:00.000Z') };
-  await getProductSearchRows(schema, countingClient);
-  assert.equal(state.generation, generationAfterFirst + 1, '有变更时必须推进 generation');
+  const incremental = await getProductSearchRows(schema, countingClient);
   assert.equal(findManyCalls, 2, '增量分支要读一次明细');
+  assert.ok(incremental.some((entry) => entry.id === 'p1'));
+  // v2.2.11：事务内这份结果不回写共享基线，共享缓存的代次只由非事务查询推进
+  assert.equal(baseline.generation, 5, '事务内的刷新不能推进共享代次');
 
-  // 再次无变更：保持不变
-  await getProductSearchRows(schema, countingClient);
-  assert.equal(state.generation, generationAfterFirst + 1);
   holder.productCaches.delete(schema);
 });
 

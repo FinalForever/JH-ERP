@@ -482,8 +482,18 @@ export async function POST(req: NextRequest) {
     // v1.51：写库前整体预检（单位、多规格、金额勾稽、零售客户结清），有问题整份拒绝并列出单号/行号
     const preErrors: string[] = [];
     const walkInIds = new Set(existingCustomers.filter((c) => c.isDefaultWalkIn).map((c) => c.id));
+    /**
+     * v2.2.11：低于进货价的权限闸门挪到写库前的预检里。归代码只在事务内逐单校验：
+     * 超过一批（SALES_IMPORT_BATCH_SIZE）的表格，前几批已经落库、库存与欠款已扣，
+     * 后面那批才碰到低价行——这时抛 403，用户看到的是「整份导入被拒」，
+     * 但前面那几批既没有审计日志也没有部分成功提示，只能自己重传再被拦。
+     * 预检阶段就把整个表格判完，有低价行直接 403，一张单都不写；事务内那道校验保留，
+     * 防并发调价（预检之后、提交之前别人改了进货价）。
+     */
+    let belowPurchaseLineNo: number | null = null;
     for (const g of groups) {
       if (existingOrderNos.has(g.orderNo) || g.items.length === 0) continue;
+      const isSale = !g.orderNo.startsWith('XST') && !g.orderNo.startsWith('BJD');
       let goods = 0;
       for (const it of g.items) {
         goods = round2(goods + it.amount);
@@ -496,8 +506,21 @@ export async function POST(req: NextRequest) {
         }
         if (!match) continue; // 新商品会以该行单位为主单位自动建档
         if (match.hasMultiSpec && !match.variantId) preErrors.push(`第 ${it.rowNo} 行「${it.productName}」是多规格商品，请填写规格或规格条码`);
-        if (!resolveImportUnit(match.units, match.primaryUnit, it.unit)) {
+        const preUnit = resolveImportUnit(match.units, match.primaryUnit, it.unit);
+        if (!preUnit) {
           preErrors.push(`第 ${it.rowNo} 行「${it.productName}」的单位「${it.unit}」不在商品档案里（可用：${Object.keys(match.units).join('、')}）`);
+        } else if (applyLedger && isSale && !canBelowPurchase && belowPurchaseLineNo === null) {
+          // 与事务内同一口径：折后基础单位成交价 < 档案进货价（进货价 0 / 未设置不参与判断）
+          belowPurchaseLineNo = firstBelowPurchaseLineNo(
+            [{
+              lineNo: it.rowNo,
+              unitPrice: it.unitPrice,
+              unitRate: preUnit.rate,
+              discountPercent: it.discountPercent,
+              purchasePrice: match.purchasePrice,
+            }],
+            g.discountPercent,
+          );
         }
       }
       try {
@@ -505,13 +528,17 @@ export async function POST(req: NextRequest) {
         const receivable = g.receivableAmount < 0 ? round2(discounted + g.freightAmount) : g.receivableAmount;
         validateSalesImportTotals({ goodsAmount: goods, discountPercent: g.discountPercent, discountedAmount: discounted, freightAmount: g.freightAmount, receivableAmount: receivable, receivedAmount: g.receivedAmount });
         const custId = customerMapCache.get(normalizeUniqueName(g.customerName));
-        const isSale = !g.orderNo.startsWith('XST') && !g.orderNo.startsWith('BJD');
         if (isSale && custId && walkInIds.has(custId) && Math.abs(round2(g.receivedAmount) - receivable) > 0.005) {
           throw new Error(`客户「${g.customerName}」是默认零售客户，必须全额收款（实收应为 ${receivable.toFixed(2)}）；挂账请填写具体客户名称`);
         }
       } catch (err) {
         preErrors.push(`单据 ${g.orderNo}（第 ${g.firstRow} 行起）：${err instanceof Error ? err.message : '金额校验失败'}`);
       }
+    }
+    // 权限问题优先于数据问题回报：即使表格里还有别的格式错误，没有低价开单权限的账号
+    // 改完价格也会被 403 挡住，先告诉他真正的原因（只带行号，不回传进货价）。
+    if (belowPurchaseLineNo !== null) {
+      return NextResponse.json({ error: new BelowPurchasePriceError(belowPurchaseLineNo).message }, { status: 403 });
     }
     if (preErrors.length) {
       return NextResponse.json({ error: `表格有 ${preErrors.length} 处问题，未导入任何单据，请修改后重新上传：${preErrors.slice(0, 20).join('；')}${preErrors.length > 20 ? '……' : ''}`, rowErrors: preErrors }, { status: 400 });
@@ -1001,7 +1028,11 @@ export async function POST(req: NextRequest) {
         committedBatches++;
       } catch (err) {
         // v2.2.05：低于进货价属于权限问题——整份表格都不该写入，也不能报告成「第 N 批失败、重传即可」（重传还是同样结果）。
-        if (err instanceof BelowPurchasePriceError) throw err;
+        // v2.2.11：只有「第一批就撞上」时才整份 403（那时确实一张单都没落库）。
+        // 预检之后、提交之前有人把进货价调上去了（并发调价）这种窄窗口里，前面已经有批次提交过——
+        // 这时抛 403 就会把已落库的批次藏起来（既没有审计日志也没有部分成功回报），
+        // 改走下面的 failedBatch 分支：207 + 审计日志如实交代已提交几批、哪批失败。
+        if (err instanceof BelowPurchasePriceError && committedBatches === 0) throw err;
         failedBatch = {
           index: batchIndex + 1,
           firstOrderNo: batch[0]?.orderNo || '',

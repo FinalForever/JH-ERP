@@ -100,7 +100,7 @@ test('v2.2.07 #3 销售单保存成功直接关标签页，不再走会弹确认
 
 test('v2.2.07 #4 销售单列表每次落地都按 id 刷新底部抽屉的 selectedOrder', () => {
   const code = codeOnly(read('../src/components/modules/SalesOrderListView.tsx'));
-  const fetchOrders = sliceBetween(code, 'const fetchOrders = useCallback(', '}, [buildParams]);');
+  const fetchOrders = sliceBetween(code, 'const fetchOrders = useCallback(', '}, [buildParams, canViewSales]);');
 
   assert.match(fetchOrders, /const nextItems: SalesOrderRow\[\] = data\?\.items \|\| \[\];/, '先取同一批 items');
   assert.match(fetchOrders, /setItems\(nextItems\);/, '列表用这一批');

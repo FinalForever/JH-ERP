@@ -416,7 +416,8 @@ export class OrderIndexStore<E extends { id: string }> {
   private lastFullReloadAt = 0;
   /** 数据状态版本：全量提交、有变化的增量提交、释放都会前进（后台校正据此丢弃过期快照） */
   private stateGeneration = 0;
-  private refreshing: Promise<void> | null = null;
+  /** v2.2.11：改为回报「这一轮是否真的提交了」（见 refresh / ensure） */
+  private refreshing: Promise<boolean> | null = null;
   private backgroundReload: Promise<void> | null = null;
   private unavailableReason: string | null = null;
   private unavailableUntil = 0;
@@ -529,18 +530,36 @@ export class OrderIndexStore<E extends { id: string }> {
       this.unavailableUntil = 0;
       this.unavailableReason = null;
     }
-    if (!this.refreshing) {
+    const startRefresh = (): Promise<boolean> => {
       const running = this.refresh()
-        .catch((err: unknown) => this.fail(err))
+        .catch((err: unknown) => {
+          this.fail(err);
+          return false;
+        })
         .finally(() => {
           if (this.refreshing === running) this.refreshing = null;
         });
       this.refreshing = running;
+      return running;
+    };
+    if (!this.refreshing) startRefresh();
+    let committed = await this.refreshing;
+    // v2.2.11：这一轮因为代次变化（并发的后台全量校正先提交，或另一轮刷新抢在前面）
+    // 提前放弃时，旧代码照样按「无 unavailableReason 且未失效」回报可用，调用方以为索引
+    // 已经包含刚写入的行。分区还健康（没有失效、没有降级、没进冷却）就补一次；
+    // 补不上就如实回报不可用，让路由退回精确路径。
+    if (
+      committed === false &&
+      !this.invalidatedFlag &&
+      this.unavailableReason === null &&
+      this.unavailableUntil === 0
+    ) {
+      if (!this.refreshing) startRefresh();
+      committed = await this.refreshing;
     }
-    await this.refreshing;
     // v2.2.10：成功提交后 `unavailableReason` 才是 null；被 LRU 淘汰（markInvalidated）的分区
     // 虽然换回了行，但已不再参与刷新与写后同步，同样不能当作「可用」。
-    return this.unavailableReason === null && !this.invalidatedFlag;
+    return committed === true && this.unavailableReason === null && !this.invalidatedFlag;
   }
 
   private fail(err: unknown): void {
@@ -558,7 +577,13 @@ export class OrderIndexStore<E extends { id: string }> {
     this.unavailableUntil = this.now() + (this.options.failureCooldownMs ?? FAILURE_COOLDOWN_MS);
   }
 
-  private async refresh(): Promise<void> {
+  /**
+   * 刷新一轮索引。返回值表示「这一轮是否真的把结果提交进索引」：
+   * `false` 出现在三种情况——代次变了整轮放弃、超出内存上限主动降级、加载失败（由调用方 fail）。
+   * v2.2.11：旧签名是 `Promise<void>`，`ensure()` 只能从「没有 unavailableReason」反推成功，
+   * 而并发后台校正推进代次后提前返回的那一轮既没有报错也没有提交，被误报成可用。
+   */
+  private async refresh(): Promise<boolean> {
     const { loader, maxOrders = ORDER_INDEX_MAX_ORDERS, maxItems = ORDER_INDEX_MAX_ITEMS } = this.options;
     const now = this.now();
     /**
@@ -572,13 +597,13 @@ export class OrderIndexStore<E extends { id: string }> {
     let generation = this.stateGeneration;
     const stale = () => this.stateGeneration !== generation;
     const fp = await loader.fingerprint();
-    if (stale()) return;
+    if (stale()) return false;
 
     if (fp.count > maxOrders || fp.itemCount > maxItems) {
       // 超出常驻内存预算：清空并退回旧路径。只记规模，不记内容。
       this.release();
       this.unavailableReason = 'size-limit';
-      return;
+      return false;
     }
 
     const dirty = this.options.dirty
@@ -604,7 +629,7 @@ export class OrderIndexStore<E extends { id: string }> {
 
     if (needFull) {
       const entries = await loader.loadAll();
-      if (stale()) return;
+      if (stale()) return false;
       this.rows = new Map();
       this.residentItems = 0;
       for (const entry of entries) this.put(entry);
@@ -616,7 +641,7 @@ export class OrderIndexStore<E extends { id: string }> {
       let changed = false;
       if (dirty.ids.length > 0) {
         const patched = await loader.loadByIds(dirty.ids);
-        if (stale()) return;
+        if (stale()) return false;
         const seen = new Set<string>();
         for (const entry of patched) {
           this.put(entry);
@@ -629,7 +654,7 @@ export class OrderIndexStore<E extends { id: string }> {
       if (this.maxUpdatedAt > 0 && fp.maxUpdatedAt > this.maxUpdatedAt) {
         // 用 >= 水位防止同一毫秒内的多次更新被漏掉
         const changedRows = await loader.loadSince(this.maxUpdatedAt);
-        if (stale()) return;
+        if (stale()) return false;
         for (const entry of changedRows) this.put(entry);
         if (changedRows.length > 0) changed = true;
       }
@@ -644,7 +669,7 @@ export class OrderIndexStore<E extends { id: string }> {
     if (this.rows.size > maxOrders || this.residentItems > maxItems) {
       this.release();
       this.unavailableReason = 'size-limit';
-      return;
+      return false;
     }
 
     this.maxUpdatedAt = fp.maxUpdatedAt;
@@ -665,18 +690,25 @@ export class OrderIndexStore<E extends { id: string }> {
       this.lastFullReloadAt = now;
       this.scheduleBackgroundReload();
     }
+    return true;
   }
 
   private scheduleBackgroundReload(): void {
     if (this.backgroundReload) return;
     const generation = this.stateGeneration;
     const startWatermark = this.maxUpdatedAt;
+    // v2.2.11：排这次校正的那一轮刷新。回调里只要在途的是**另一轮**刷新就要让路；
+    // 自己那一轮可能还没来得及在 .finally 里置空 refreshing。
+    const scheduledBy = this.refreshing;
     this.backgroundReload = this.options.loader
       .loadAll()
       .then((entries) => {
         // 加载期间若有更新的全量/增量提交或索引被释放，丢弃这份旧快照，不覆盖新状态；
         // v2.2.09：分区已被 LRU 淘汰（invalidatedFlag）时同样要丢弃，否则会把已停止同步的分区重新标成可用。
-        if (generation !== this.stateGeneration || this.invalidatedFlag) return;
+        // v2.2.11：前台还有一轮刷新在途（refreshing）时也要丢弃——旧代码把后台这份「开始得更早」的
+        // 快照灌进去并推进代次，在途的前台刷新醒来发现代次变了整轮放弃（连 dirty 快照都不销账），
+        // 而这次校正读到的又是旧数据。让前台那一轮先提交，校正留到下一个周期。
+        if (generation !== this.stateGeneration || this.invalidatedFlag || (this.refreshing !== null && this.refreshing !== scheduledBy)) return;
         // v2.2.09：后台校正同样要守内存上限。旧代码直接 put 进 rows，加载期间涨过
         // 500,000 单 / 1,200,000 明细也不降级，常驻行数会被周期校正一路带大；先按条目统计，
         // 越限就清空并退回原有精确路径。

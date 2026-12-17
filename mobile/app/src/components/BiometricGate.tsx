@@ -70,6 +70,10 @@ export function BiometricGate({ children }: { children: ReactNode }) {
     // v2.2.10：锁屏时返回键必须只被遮罩吃掉：preventDefault 只阻止桥做页面后退/退出 App，
     // 同时还要 stopImmediatePropagation，否则在同一个个 window 上后注册的 useBackClose 监听器
     // 照样会把遮罩下层的抽屉/预览关掉（用户看不见，锁屏解除后弹层已不知去向）。
+    // v2.2.11：上面那套只在「锁屏监听器先注册」时成立。back-button.ts 的弹层栈监听器是
+    // 第一次 useBackClose 时就装上的，往往比这个组件的 effect 早得多；同为冒泡阶段时
+    // 顺序按注册先后，栈监听器会先跑、把弹层关掉（stopImmediatePropagation 已经来不反了）。
+    // 改到捕获阶段：window 上的捕获监听先于同一目标上的所有冒泡监听执行，与注册顺序无关。
     const onBack = (event: Event) => {
       if (!controllerRef.current.locked) return;
       event.preventDefault();
@@ -77,11 +81,11 @@ export function BiometricGate({ children }: { children: ReactNode }) {
     };
     window.addEventListener(APP_STATE_EVENT, onState);
     window.addEventListener(BIOMETRIC_CONFIG_EVENT, onConfig);
-    window.addEventListener('jh-mobile-back', onBack);
+    window.addEventListener('jh-mobile-back', onBack, true);
     return () => {
       window.removeEventListener(APP_STATE_EVENT, onState);
       window.removeEventListener(BIOMETRIC_CONFIG_EVENT, onConfig);
-      window.removeEventListener('jh-mobile-back', onBack);
+      window.removeEventListener('jh-mobile-back', onBack, true);
     };
   }, [applyStatus]);
 
