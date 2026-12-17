@@ -1,3 +1,4 @@
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -27,7 +28,7 @@ const collectSchema = z.object({
   bizDate: optionalBusinessDateSchema,
   remark: z.string().max(300).optional(),
   // 可选指定核销单据；留空则按单据日期 FIFO 自动核销
-  orderIds: z.array(z.string().min(1)).optional().refine(
+  orderIds: z.array(z.string().min(1)).max(500, '单次最多指定核销 500 笔单据').optional().refine(
     (ids) => !ids || new Set(ids).size === ids.length,
     '核销单据不能重复'
   ),
@@ -64,6 +65,10 @@ export async function POST(
 
   const { accountId, amount, bizDate, remark, orderIds } = parsed.data;
   const payAmount = round2(amount);
+  // v2.2.15：拦截四舍五入后为 0 的极小金额，避免写入 ¥0.00 资金流水并消耗 SKD 单号
+  if (payAmount <= 0) {
+    return NextResponse.json({ error: '收款金额必须大于 0' }, { status: 400 });
+  }
   const ip = getClientIp(req);
   const selectedOrderIds = sortedUniqueIds(orderIds ?? []);
 
@@ -201,6 +206,10 @@ export async function POST(
           data: { debtBalance: { decrement: payAmount } },
         });
 
+        const accRows = await tx.$queryRaw<Array<{ balance: number }>>`SELECT balance::float8 AS balance FROM fund_accounts WHERE id = ${accountId}`;
+        if (accRows.length && exceedsDecimalLimit(round2(Number(accRows[0].balance) + payAmount), MAX_DECIMAL_12_2)) {
+          throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+        }
         await tx.fundAccount.update({
           where: { id: accountId },
           data: { balance: { increment: payAmount } },

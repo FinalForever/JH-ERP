@@ -106,6 +106,7 @@ export function InventoryView({
           setStProdId(exactProduct.id);
           setStVariantId(firstVariant?.id || '');
           setStActual(String(quantity));
+          initialStocktakeProduct.current = { id: exactProduct.id, variantId: firstVariant?.id || '', quantity };
         }
       }
       return;
@@ -163,7 +164,7 @@ export function InventoryView({
             items: [{ productId: stProdId, ...(selectedProduct?.hasMultiSpec ? { variantId: stVariantId } : {}), actualQty: Number(stActual), remark: stRemark }],
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.ok && data.stocktake?.id) {
           setStocktakeDetail(data.stocktake);
           initialStocktakeProduct.current = { id: stProdId, variantId: stVariantId, quantity: Number(stActual) };
@@ -302,6 +303,7 @@ export function InventoryView({
                   setStProdId(e.target.value);
                   setStVariantId(firstVariant?.id || '');
                   setStActual(String(quantity));
+                  initialStocktakeProduct.current = e.target.value ? { id: e.target.value, variantId: firstVariant?.id || '', quantity } : null;
                 }}
                 className="w-full h-11 sm:h-8 px-2 border rounded-sm bg-white"
               >
@@ -322,8 +324,10 @@ export function InventoryView({
                   onChange={(e) => {
                     const variantId = e.target.value;
                     const variant = selectedProduct.variants?.find((item) => item.id === variantId);
+                    const vQty = Number(variant?.stockQty ?? 0);
                     setStVariantId(variantId);
-                    setStActual(String(Number(variant?.stockQty ?? 0)));
+                    setStActual(String(vQty));
+                    initialStocktakeProduct.current = { id: stProdId, variantId, quantity: vQty };
                   }}
                   className="w-full h-11 sm:h-8 px-2 border rounded-sm bg-white"
                 >

@@ -129,7 +129,11 @@ export async function POST(req: NextRequest) {
       locked.set(accountId, rows[0]);
     }
     const fromLocked = locked.get(d.fromAccountId)!;
+    const toLocked = locked.get(d.toAccountId)!;
     assertTransferBalance(fromLocked.balance, amount);
+    if (round2(toLocked.balance + amount) > 9_999_999_999.99) {
+      throw new TransferValidationError('转入账户余额超出可处理范围');
+    }
     const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : new Date();
     const transferNo = await generateDocNo(tx, 'ZZD', bizDate);
 

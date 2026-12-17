@@ -1,3 +1,4 @@
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
@@ -252,8 +253,8 @@ const updateOrderSchema = z.object({
   salespersonName: z.string().max(50).optional().nullable(),
   discountAmount: z.number().finite().min(0).max(9_999_999_999.99, '优惠金额超出可处理范围').default(0),
   prepayDeduct: z.number().finite().min(0).max(9_999_999_999.99, '预存抵扣金额超出可处理范围').default(0),
-  accountSplits: z.array(z.object({ accountId: z.string().min(1), amount: z.number().finite().min(0).max(9_999_999_999.99, '金额超出可处理范围') })).min(1),
-  allocations: z.array(z.object({ orderId: z.string().min(1), amount: z.number().finite().positive().max(9_999_999_999.99, '核销金额超出可处理范围') })).optional().default([]),
+  accountSplits: z.array(z.object({ accountId: z.string().min(1), amount: z.number().finite().min(0).max(9_999_999_999.99, '金额超出可处理范围') })).min(1).max(20, '单张单据最多 20 个结算账户拆分'),
+  allocations: z.array(z.object({ orderId: z.string().min(1), amount: z.number().finite().positive().max(9_999_999_999.99, '核销金额超出可处理范围') })).max(500, '单张单据最多核销 500 笔单据').optional().default([]),
   remark: z.string().max(500).optional().nullable(),
   attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional(),
   expectedUpdatedAt: z.string().optional().nullable(),
@@ -411,10 +412,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
           const acc = await tx.fundAccount.findUnique({ where: { id: sp.accountId } });
           if (!acc || !acc.isActive) throw new Error('所选结算账户不存在或已停用');
           if (amt > 0) {
+            if (isReceipt && exceedsDecimalLimit(round2(Number(lockedBalance.get(acc.id) ?? acc.balance) + amt), MAX_DECIMAL_12_2)) {
+              throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+            }
             await tx.fundAccount.update({
               where: { id: acc.id },
               data: { balance: isReceipt ? { increment: amt } : { decrement: amt } },
             });
+            if (isReceipt) lockedBalance.set(acc.id, round2(Number(lockedBalance.get(acc.id) ?? acc.balance) + amt));
           }
           enrichedSplits.push({ accountId: acc.id, accountName: acc.name, amount: amt });
         }
@@ -587,6 +592,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
             }
             const amount = round2(Number(outFlow.amount));
             if (round2(balances.get(inFlow.accountId)! - amount) < 0) throw new Error('转入账户余额不足以撤销转账，未作废任何一侧');
+            if (exceedsDecimalLimit(round2(balances.get(outFlow.accountId)! + amount), MAX_DECIMAL_12_2)) {
+              throw new Error(`转出账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+            }
             await tx.fundAccount.update({ where: { id: outFlow.accountId }, data: { balance: { increment: amount } } });
             await tx.fundAccount.update({ where: { id: inFlow.accountId }, data: { balance: { decrement: amount } } });
             const now = new Date();

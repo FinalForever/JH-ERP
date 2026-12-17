@@ -438,7 +438,8 @@ export function hasModuleAccess(
   if (navKey === 'sales-list') {
     return Boolean(
       permissions['sales.view'] || permissions['sales.create'] ||
-      permissions['sales.return.create'] || permissions['sales.quote.create']
+      permissions['sales.return.create'] || permissions['sales.quote.create'] ||
+      permissions['sales.import']
     );
   }
   if (navKey === 'sales-new') {

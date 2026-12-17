@@ -238,7 +238,8 @@ function toProductEntry(p: {
   isActive: boolean; updatedAt: Date; variants: Array<{ specName: string | null; skuCode: string | null; barcode: string | null; taxCode: string | null }>;
 }): ProductSearchEntry {
   const variants = (p.variants || []).map((v) => ({ specName: v.specName || '', skuCode: v.skuCode || '', barcode: v.barcode || '', taxCode: v.taxCode || '' }));
-  const parts = [p.name, p.spec, p.pinyin, p.skuCode, p.barcode, ...variants.flatMap((v) => [v.specName, v.skuCode, v.barcode])];
+  // v2.2.16：把商品及规格税收编码纳入缓存搜索串，与 buildProductSearchWhere 及界面提示保持一致
+  const parts = [p.name, p.spec, p.pinyin, p.skuCode, p.barcode, p.taxCode, ...variants.flatMap((v) => [v.specName, v.skuCode, v.barcode, v.taxCode])];
   return {
     id: p.id,
     name: p.name || '',

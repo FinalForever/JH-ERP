@@ -1,4 +1,4 @@
-import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { hasAtMostDecimalPlaces, optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { purchaseSummaryWhere } from '@/lib/order-list-summary';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptField, decryptResultDeep } from '@/lib/crypto-field';
@@ -241,7 +241,7 @@ export async function GET(req: NextRequest) {
 const purchaseSchema = z.object({
   supplierId: z.string().min(1, '请选择供应商'),
   orderDate: optionalBusinessDateSchema,
-  paidAmount: z.number().finite().min(0).max(9_999_999_999.99, '实付金额超出可处理范围').default(0),
+  paidAmount: z.number().finite().min(0).max(9_999_999_999.99, '实付金额超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 2), '实付金额最多支持 2 位小数').default(0),
   accountId: z.string().optional().nullable(),
   // v2.1.93：主表备注上限与销售单对齐（`.max(1000)`）
   remark: z.string().max(ORDER_DOC_REMARK_MAX, `备注不能超过 ${ORDER_DOC_REMARK_MAX} 个字符`).optional().nullable(),
@@ -250,18 +250,19 @@ const purchaseSchema = z.object({
       z.object({
         productId: z.string().min(1),
         variantId: z.string().optional().nullable(),
-        productName: z.string().min(1),
+        productName: z.string().min(1).max(200, '商品名称不能超过 200 个字符'),
         // v2.1.93：文本长度与数量/换算率上限（详见 src/lib/order-text-limits.ts、order-amount-limits.ts）
         spec: z.string().max(ORDER_SHORT_TEXT_MAX, `规格不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
         skuCode: z.string().max(ORDER_SHORT_TEXT_MAX, `货号不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
         unit: z.string().max(ORDER_TINY_TEXT_MAX, `单位不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).default('件'),
-        unitRate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '单位换算率超出可处理范围').default(1),
-        qty: z.number().finite().positive('数量必须大于 0').max(MAX_DECIMAL_12_2, '数量超出可处理范围'),
-        unitPrice: z.number().finite().min(0).max(9_999_999_999.99, '单价超出可处理范围'),
+        unitRate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '单位换算率超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 4), '单位换算率最多支持 4 位小数').default(1),
+        qty: z.number().finite().positive('数量必须大于 0').max(MAX_DECIMAL_12_2, '数量超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 2), '数量最多支持 2 位小数'),
+        unitPrice: z.number().finite().min(0).max(9_999_999_999.99, '单价超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 2), '单价最多支持 2 位小数'),
         remark: z.string().max(ORDER_ITEM_REMARK_MAX, `明细备注不能超过 ${ORDER_ITEM_REMARK_MAX} 个字符`).optional().nullable(),
       })
     )
-    .min(1, '请至少录入一行进货商品'),
+    .min(1, '请至少录入一行进货商品')
+    .max(500, '单张进货单最多 500 行商品'),
 });
 
 export async function POST(req: NextRequest) {
@@ -340,10 +341,16 @@ export async function POST(req: NextRequest) {
       // v2.1.93：行金额与单据合计都要装得进 Decimal(12,2)（行 amount、单 payableAmount），
       // 否则 `.positive()` 之类的校验放行后，到写库才由 PostgreSQL 抛 22003 → 500。
       const itemsData = d.items.map((row, idx) => {
-        const amount = round2(row.qty * row.unitPrice);
+        // v2.2.16：先规整 qty 与 unitPrice，拦截四舍五入后入库数量为 0 的极小值并确保行金额与落库数量单价一致
+        const qty = round2(row.qty);
+        const unitPrice = round2(row.unitPrice);
+        if (qty <= 0) throw new Error(`第 ${idx + 1} 行数量必须大于 0`);
+        const baseQty = round2(qty * row.unitRate);
+        if (baseQty <= 0) throw new Error(`第 ${idx + 1} 行换算后入库数量必须大于 0`);
+        const amount = round2(qty * unitPrice);
         assertLineAmountWithinLimit(amount, idx + 1);
         // v2.1.93：入库的基础数量 = qty × unitRate（Decimal(12,2)），单行合规也可能换算后溢出
-        assertQtyWithinLimit(round2(row.qty * row.unitRate), `第 ${idx + 1} 行换算后入库数量`);
+        assertQtyWithinLimit(baseQty, `第 ${idx + 1} 行换算后入库数量`);
         return {
           lineNo: idx + 1,
           productId: row.productId,
@@ -353,8 +360,8 @@ export async function POST(req: NextRequest) {
           skuCode: row.skuCode || null,
           unit: row.unit,
           unitRate: row.unitRate,
-          qty: round2(row.qty),
-          unitPrice: round2(row.unitPrice),
+          qty,
+          unitPrice,
           amount,
           remark: row.remark || null,
         };

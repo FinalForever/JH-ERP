@@ -10,6 +10,7 @@ export function AppDialogHost() {
   const [input, setInput] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
   const okRef = useRef<HTMLButtonElement>(null);
+  const settledRef = useRef<WeakSet<object>>(new WeakSet());
   const current = queue[0];
 
   useEffect(() => {
@@ -34,8 +35,10 @@ export function AppDialogHost() {
   if (!current) return null;
 
   const finish = (value: boolean | string | null) => {
+    if (settledRef.current.has(current)) return;
+    settledRef.current.add(current);
     current.resolve(value);
-    setQueue((prev) => prev.slice(1));
+    setQueue((prev) => prev.filter((item) => item !== current));
   };
   const cancel = () => finish(current.kind === 'confirm' ? false : current.kind === 'prompt' ? null : true);
   const ok = () => finish(current.kind === 'prompt' ? input : true);
@@ -51,8 +54,9 @@ export function AppDialogHost() {
       className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(event) => { if (event.target === event.currentTarget && current.kind !== 'alert') cancel(); }}
       onKeyDown={(event) => {
-        if (event.key === 'Escape') { event.preventDefault(); cancel(); }
-        if (event.key === 'Enter' && current.kind !== 'prompt' && !event.shiftKey) { event.preventDefault(); ok(); }
+        if (event.key === 'Escape') { event.preventDefault(); cancel(); return; }
+        // v2.2.15：焦点在「取消」或右上角关闭按钮上按回车时，交由按钮自身 click 处理，避免误触发确认操作
+        if (event.key === 'Enter' && current.kind !== 'prompt' && !event.shiftKey && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); ok(); }
       }}
     >
       <div role={current.kind === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-labelledby="app-dialog-title" className="w-full max-w-md rounded-lg bg-white shadow-2xl text-sm overflow-hidden">

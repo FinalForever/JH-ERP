@@ -69,6 +69,8 @@ const orderEntryStyleListeners = new Set<() => void>();
 // 重新打开又回到「经典」；原生存储同步写入，启动时以原生值为准（hydrateOrderEntryStyleFromNative）。
 export type OrderEntryStylePersistence = 'native' | 'local' | 'memory' | 'default';
 let orderEntryStylePersistence: OrderEntryStylePersistence = 'default';
+// v2.2.15：单调写入代次，避免启动期原生回水覆盖用户在途切换的新样式
+let orderEntryStyleWriteEpoch = 0;
 let nativePrefsDisabled = false;
 
 interface NativeUiPrefs {
@@ -105,14 +107,18 @@ export function getOrderEntryStylePersistence(store: StorageLike | null = storag
 export async function hydrateOrderEntryStyleFromNative(store: StorageLike | null = storage()): Promise<OrderEntryStyle | null> {
   const native = nativeUiPrefs();
   if (!native?.getUiPref) return null;
+  const epoch = orderEntryStyleWriteEpoch;
   let raw: string | null = null;
   try { raw = await native.getUiPref(ORDER_ENTRY_STYLE_KEY); } catch { raw = null; }
+  if (epoch !== orderEntryStyleWriteEpoch) return null;
   if (raw !== 'compact' && raw !== 'classic') {
     // 原生里还没有（老版本只写了 localStorage）：把 localStorage 里的值迁移过去
     try {
       const local = store?.getItem(ORDER_ENTRY_STYLE_KEY);
       if (local === 'compact' || local === 'classic') {
-        if (await native.setUiPref!(ORDER_ENTRY_STYLE_KEY, local)) orderEntryStylePersistence = 'native';
+        const migrated = await native.setUiPref!(ORDER_ENTRY_STYLE_KEY, local);
+        if (epoch !== orderEntryStyleWriteEpoch) return null;
+        if (migrated) orderEntryStylePersistence = 'native';
       }
     } catch { /* ignore */ }
     return null;
@@ -139,6 +145,7 @@ export function readOrderEntryStyle(store: StorageLike | null = storage()): Orde
 
 /** 写入并通知；返回是否已持久化到 localStorage（false 时仅本次运行有效） */
 export function writeOrderEntryStyle(value: OrderEntryStyle, store: StorageLike | null = storage()): boolean {
+  const epoch = ++orderEntryStyleWriteEpoch;
   const next = normalizeOrderEntryStyle(value);
   orderEntryStyleMemory = next;
   let persisted = false;
@@ -155,7 +162,7 @@ export function writeOrderEntryStyle(value: OrderEntryStyle, store: StorageLike 
     // App 内：原生存储为准，本次运行始终使用内存值（不受 WebView localStorage 异步落盘影响）
     orderEntryStyleVolatile = true;
     void native.setUiPref(ORDER_ENTRY_STYLE_KEY, next).then((ok) => {
-      if (orderEntryStyleMemory !== next) return;
+      if (epoch !== orderEntryStyleWriteEpoch) return;
       if (ok) orderEntryStylePersistence = 'native';
       notifyOrderEntryStyle();
     }, () => undefined);

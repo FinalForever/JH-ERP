@@ -253,23 +253,30 @@ export function PrintOrderModal({
 
   useEffect(() => {
     if (!orderId) return;
+    let cancelled = false;
     if (desktopBridge?.getPrintOptions && desktopBridge.printNative) {
       desktopBridge.getPrintOptions().then((res) => {
+        if (cancelled) return;
         setDesktopEngine(res?.nativeAvailable ? (res.printOptions?.engine || 'native') : 'chromium');
-      }).catch(() => setDesktopEngine('chromium'));
+      }).catch(() => {
+        if (!cancelled) setDesktopEngine('chromium');
+      });
     }
     if (desktopBridge?.getPrinters) {
       desktopBridge.getPrinters().then((res) => {
-        setPrinters(res.printers || []);
+        if (cancelled || !res) return;
+        const list = res.printers || [];
+        setPrinters(list);
         const pick =
           res.lastPrinter ||
-          res.printers.find((p) => p.isDefault)?.name ||
-          res.printers[0]?.name ||
+          list.find((p) => p.isDefault)?.name ||
+          list[0]?.name ||
           '';
         setPrinterMappings(res.printerMappings || {});
         setFallbackPrinter(pick);
-      });
+      }).catch(() => {});
     }
+    return () => { cancelled = true; };
   }, [orderId, desktopBridge]);
 
   const activeTemplate = useMemo(
@@ -818,7 +825,7 @@ export function PrintOrderModal({
                 min={1}
                 max={20}
                 value={copies}
-                onChange={(e) => setCopies(Math.max(1, Number(e.target.value) || 1))}
+                onChange={(e) => setCopies(Math.min(20, Math.max(1, Math.trunc(Number(e.target.value) || 1))))}
                 className="w-12 h-7 border border-slate-300 rounded-sm text-center font-mono"
               />
               <button

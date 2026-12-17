@@ -250,11 +250,12 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
 
                 // distinct / cursor / count.select / aggregate.skip|take 无法用命中 id 集合等价重建，
                 // 这些少数情形继续走原来的单次扫描路径。
+                // v2.2.15：count 带 skip/take 时与 aggregate 一致退出分批，避免静默忽略分页参数
                 const canBatch =
                   a.distinct === undefined &&
                   a.cursor === undefined &&
                   !(operation === 'count' && a.select !== undefined) &&
-                  !(operation === 'aggregate' && (a.skip !== undefined || a.take !== undefined));
+                  !((operation === 'count' || operation === 'aggregate') && (a.skip !== undefined || a.take !== undefined));
 
                 if (canBatch) {
                   // 按批（游标）只读 where 涉及的列并解密匹配：峰值内存为“一批行 + 命中 id”，
@@ -326,6 +327,11 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 const scan = (queryArgs: Record<string, unknown>) => scanFindMany(queryArgs);
                 if (operation === 'count' || operation === 'aggregate') {
                   const scanSelect = collectWhereSelect(model, originalWhere);
+                  if (operation === 'count' && a.select && typeof a.select === 'object') {
+                    for (const [field, enabled] of Object.entries(a.select as Record<string, unknown>)) {
+                      if (field !== '_all' && enabled === true) scanSelect[field] = true;
+                    }
+                  }
                   if (operation === 'aggregate') {
                     for (const key of ['_sum', '_min', '_max', '_count']) {
                       const selected = a[key];
@@ -335,22 +341,69 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                       }
                     }
                   }
-                  const rawRows = await scan({ where: sqlWhere, select: scanSelect });
+                  // v2.2.14：count/aggregate 非分批回退路径与 findMany/findFirst 对齐负数 take 游标与前向过滤游标补偿
+                  const origSkip = typeof a.skip === 'number' ? a.skip : 0;
+                  const origTake = typeof a.take === 'number' ? a.take : undefined;
+                  const negativeTake = origTake !== undefined && origTake < 0;
+                  let cursorId: string | number | undefined;
+                  if (negativeTake && a.cursor !== undefined) {
+                    if (!findUniqueRaw) throw new Error('JH-ERP: 当前数据模型不支持解析负数 take 的唯一游标');
+                    const cursorRow = await encryptedWhereInternalScanStorage.run(safe, () =>
+                      findUniqueRaw({ where: a.cursor, select: { id: true } }),
+                    );
+                    const resolvedCursorId = cursorRow?.id;
+                    if (typeof resolvedCursorId !== 'string' && typeof resolvedCursorId !== 'number') {
+                      throw new Error('JH-ERP: 密文条件下负数 take 需要一个可解析的 Prisma 唯一游标');
+                    }
+                    cursorId = resolvedCursorId;
+                  }
+                  const scanArgs: Record<string, unknown> = { where: sqlWhere, select: scanSelect };
+                  if (a.orderBy !== undefined) scanArgs.orderBy = a.orderBy;
+                  if (a.cursor !== undefined && !negativeTake) scanArgs.cursor = a.cursor;
+                  if (a.distinct !== undefined) scanArgs.distinct = a.distinct;
+                  const rawRows = await scan(scanArgs);
                   const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
-                  const matched = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
+                  const forwardCursorFilteredOut =
+                    a.cursor !== undefined && !negativeTake && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
+                  const matchedAll = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
+                  let cursorIndex: number | undefined;
+                  if (negativeTake && cursorId !== undefined) {
+                    cursorIndex = matchedAll.findIndex((row) => row.id !== undefined && row.id !== null && String(row.id) === String(cursorId));
+                    if (cursorIndex < 0) {
+                      throw new Error('JH-ERP: 密文条件下负数 take 的游标行不在命中集合中，无法定位分页窗口');
+                    }
+                  }
+                  const effectiveSkip = forwardCursorFilteredOut && origSkip > 0 ? origSkip - 1 : origSkip;
+                  const matched =
+                    a.skip !== undefined || a.take !== undefined || cursorIndex !== undefined
+                      ? sliceMatchPage(matchedAll, {
+                          skip: effectiveSkip,
+                          take: origTake,
+                          cursorIndex,
+                        })
+                      : matchedAll;
 
                   if (operation === 'count') {
+                    if (a.select && typeof a.select === 'object') {
+                      const cOut: Record<string, number> = {};
+                      for (const [k, enabled] of Object.entries(a.select as Record<string, unknown>)) {
+                        if (enabled !== true) continue;
+                        cOut[k] = k === '_all' ? matched.length : matched.filter((r) => r[k] !== null && r[k] !== undefined).length;
+                      }
+                      return cOut;
+                    }
                     return matched.length;
                   }
 
-                  // aggregate：在解密过滤后的结果集上精确计算 _sum / _count / _min / _max
+                  // aggregate：在解密过滤与分页切片后的结果集上精确计算 _sum / _count / _min / _max
                   const aggRes: Record<string, unknown> = {};
                   if (a._count) {
                     if (a._count === true) {
                       aggRes._count = matched.length;
                     } else if (typeof a._count === 'object') {
                       const cOut: Record<string, number> = {};
-                      for (const k of Object.keys(a._count as Record<string, unknown>)) {
+                      for (const [k, enabled] of Object.entries(a._count as Record<string, unknown>)) {
+                        if (enabled !== true) continue;
                         cOut[k] = k === '_all' ? matched.length : matched.filter((r) => r[k] !== null && r[k] !== undefined).length;
                       }
                       aggRes._count = cOut;
@@ -358,24 +411,50 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   }
                   if (a._sum && typeof a._sum === 'object') {
                     const sOut: Record<string, number> = {};
-                    for (const k of Object.keys(a._sum as Record<string, unknown>)) {
+                    for (const [k, enabled] of Object.entries(a._sum as Record<string, unknown>)) {
+                      if (enabled !== true) continue;
                       sOut[k] = Number(matched.reduce((acc, r) => acc + Number(r[k] ?? 0), 0).toFixed(2));
                     }
                     aggRes._sum = sOut;
                   }
+                  const pickExtreme = (key: string, mode: 'min' | 'max'): unknown => {
+                    let best: unknown = null;
+                    let bestComp: number | string | null = null;
+                    for (const r of matched) {
+                      const raw = r[key];
+                      if (raw === null || raw === undefined) continue;
+                      let comp: number | string;
+                      if (raw instanceof Date) {
+                        const t = raw.getTime();
+                        if (Number.isNaN(t)) continue;
+                        comp = t;
+                      } else if (typeof raw === 'string') {
+                        comp = raw;
+                      } else {
+                        const n = Number(raw);
+                        if (Number.isNaN(n)) continue;
+                        comp = n;
+                      }
+                      if (bestComp === null || (mode === 'min' ? comp < bestComp : comp > bestComp)) {
+                        bestComp = comp;
+                        best = raw;
+                      }
+                    }
+                    return best;
+                  };
                   if (a._min && typeof a._min === 'object') {
                     const mOut: Record<string, unknown> = {};
-                    for (const k of Object.keys(a._min as Record<string, unknown>)) {
-                      const vals = matched.map((r) => Number(r[k])).filter((n) => !Number.isNaN(n));
-                      mOut[k] = vals.length ? Math.min(...vals) : null;
+                    for (const [k, enabled] of Object.entries(a._min as Record<string, unknown>)) {
+                      if (enabled !== true) continue;
+                      mOut[k] = pickExtreme(k, 'min');
                     }
                     aggRes._min = mOut;
                   }
                   if (a._max && typeof a._max === 'object') {
                     const mOut: Record<string, unknown> = {};
-                    for (const k of Object.keys(a._max as Record<string, unknown>)) {
-                      const vals = matched.map((r) => Number(r[k])).filter((n) => !Number.isNaN(n));
-                      mOut[k] = vals.length ? Math.max(...vals) : null;
+                    for (const [k, enabled] of Object.entries(a._max as Record<string, unknown>)) {
+                      if (enabled !== true) continue;
+                      mOut[k] = pickExtreme(k, 'max');
                     }
                     aggRes._max = mOut;
                   }
@@ -408,6 +487,8 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
 
                 const rawRows = await scan(scanArgs);
                 const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
+                const forwardCursorFilteredOut =
+                  a.cursor !== undefined && !negativeTake && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
                 const matched = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
                 let cursorIndex: number | undefined;
                 if (negativeTake && cursorId !== undefined) {
@@ -416,30 +497,35 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                     throw new Error('JH-ERP: 密文条件下负数 take 的游标行不在命中集合中，无法定位分页窗口');
                   }
                 }
+                const effectiveSkip = forwardCursorFilteredOut && origSkip > 0 ? origSkip - 1 : origSkip;
                 // findFirst 只取一条：按 skip（以及 ±1 的 take）定位，不能直接取首条；越界为空 → null。
                 const pageRows = sliceMatchPage(
                   matched,
                   operation === 'findFirst'
-                    ? { skip: origSkip, take: origTake ?? 1, cursorIndex }
-                    : { skip: origSkip, take: origTake, cursorIndex },
+                    ? { skip: effectiveSkip, take: origTake ?? 1, cursorIndex }
+                    : { skip: effectiveSkip, take: origTake, cursorIndex },
                 );
                 const ids = pageRows
                   .map((row) => row.id)
                   .filter((id): id is string | number => typeof id === 'string' || typeof id === 'number');
                 if (ids.length === 0) return operation === 'findFirst' ? null : [];
 
-                const detailArgs: Record<string, unknown> = { ...a, where: { id: { in: ids } } };
-                delete detailArgs.skip;
-                delete detailArgs.take;
-                delete detailArgs.cursor;
+                const detailBaseArgs: Record<string, unknown> = { ...a };
+                delete detailBaseArgs.skip;
+                delete detailBaseArgs.take;
+                delete detailBaseArgs.cursor;
                 const requestedSelect =
-                  detailArgs.select && typeof detailArgs.select === 'object'
-                    ? (detailArgs.select as Record<string, unknown>)
+                  detailBaseArgs.select && typeof detailBaseArgs.select === 'object'
+                    ? (detailBaseArgs.select as Record<string, unknown>)
                     : null;
                 const requestedId = requestedSelect?.id === true;
-                if (requestedSelect) detailArgs.select = { ...requestedSelect, id: true };
+                if (requestedSelect) detailBaseArgs.select = { ...requestedSelect, id: true };
 
-                const detailRows = await scan(detailArgs);
+                const detailRows: unknown[] = [];
+                for (const chunk of chunkIds(ids, DETAIL_FETCH_CHUNK)) {
+                  const chunkRows = await scan({ ...detailBaseArgs, where: { id: { in: chunk } } });
+                  detailRows.push(...chunkRows);
+                }
                 const decryptedDetails = decryptResultDeep(detailRows, { model }) as Array<Record<string, unknown>>;
                 const byId = new Map<string, Record<string, unknown>>();
                 for (const row of decryptedDetails) {

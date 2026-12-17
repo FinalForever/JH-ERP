@@ -181,6 +181,7 @@ interface ParsedMultiSpecRow {
   defaultPurchaseUnit: string | null;
   minStock: number | null;
   stockQty: number;
+  rawCost: number;
   costPrice: number;
   category: string | null;
   supplierName: string | null;
@@ -535,6 +536,12 @@ export async function POST(req: NextRequest) {
       const origin = colIdx.origin ? cellText(row.getCell(colIdx.origin).value) || null : null;
       const brand = colIdx.brand ? cellText(row.getCell(colIdx.brand).value) || null : null;
       const remark = colIdx.remark ? cellText(row.getCell(colIdx.remark).value) || null : null;
+      if (category && category.length > 100) rowErrors.push(`第 ${r} 行分类不能超过 100 个字符`);
+      if (supplierName && supplierName.length > 100) rowErrors.push(`第 ${r} 行供应商不能超过 100 个字符`);
+      if (weight && weight.length > 50) rowErrors.push(`第 ${r} 行重量不能超过 50 个字符`);
+      if (origin && origin.length > 100) rowErrors.push(`第 ${r} 行产地不能超过 100 个字符`);
+      if (brand && brand.length > 100) rowErrors.push(`第 ${r} 行品牌不能超过 100 个字符`);
+      if (remark && remark.length > 500) rowErrors.push(`第 ${r} 行备注不能超过 500 个字符`);
       if (hasForbiddenNegativeStock([stockQty], allowNegativeStock)) rowErrors.push(`第 ${r} 行库存不能为负数`);
       const isMultiSpec = Boolean(specLabel || multiSpecVal);
       const candidateSpecName = isMultiSpec ? (multiSpecVal || (colIdx.spec ? cellText(row.getCell(colIdx.spec).value) : '') || '默认规格') : (colIdx.spec ? cellText(row.getCell(colIdx.spec).value) : '');
@@ -584,6 +591,7 @@ export async function POST(req: NextRequest) {
           defaultPurchaseUnit,
           minStock,
           stockQty,
+          rawCost,
           costPrice,
           category,
           supplierName,
@@ -775,7 +783,7 @@ export async function POST(req: NextRequest) {
       const initialLogs: Prisma.InventoryLogCreateManyInput[] = [];
       for (const product of res) {
         const qty = Number(product.stockQty);
-        if (qty !== 0) initialLogs.push({ productId: product.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: Number(product.initialCost || product.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 导入单规格期初库存：${product.name}` });
+        if (qty !== 0) initialLogs.push({ productId: product.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: canWriteCostPrice ? Number(product.initialCost || product.purchasePrice || 0) : 0, bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 导入单规格期初库存：${product.name}` });
       }
       for (let j = 0; j < initialLogs.length; j += 500) await tx.inventoryLog.createMany({ data: initialLogs.slice(j, j + 500) });
     }
@@ -969,7 +977,7 @@ export async function POST(req: NextRequest) {
                   ...(hasValue(ws.getRow(row.rowNo), 'wholesalePrice') ? { wholesalePrice: v.wholesalePrice } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'retailPrice') ? { retailPrice: v.retailPrice } : {}),
                   ...(hasValue(ws.getRow(row.rowNo), 'stockQty') ? { stockQty: v.stockQty } : {}),
-                  ...(canWriteCostPrice && hasValue(ws.getRow(row.rowNo), 'costPrice') ? { initialCost: row.costPrice } : {}),
+                  ...(canWriteCostPrice && hasValue(ws.getRow(row.rowNo), 'costPrice') ? { initialCost: row.rawCost } : {}),
                   ...(shouldUpdateSubPrices ? { subPrices: preservedSubPrices.length ? (preservedSubPrices as Prisma.InputJsonValue) : Prisma.JsonNull } : {}),
                 };
                 const savedVariant = await tx.productVariant.update({ where: { id: old.id }, data: patch, select: { stockQty: true } });
@@ -988,7 +996,7 @@ export async function POST(req: NextRequest) {
                 const hasImportedStock = hasValue(ws.getRow(row.rowNo), 'stockQty');
                 const openingStock = hasImportedStock ? v.stockQty : 0;
                 const createdVariant = await tx.productVariant.create({ data: { ...v, productId: existingProdId, stockQty: openingStock, initialStock: openingStock } });
-                if (openingStock !== 0) multiInitialLogs.push({ productId: existingProdId, variantId: createdVariant.id, changeQty: openingStock, beforeQty: 0, afterQty: openingStock, unitCost: Number(v.initialCost || v.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 导入新增规格期初库存：${v.specName}` });
+                if (openingStock !== 0) multiInitialLogs.push({ productId: existingProdId, variantId: createdVariant.id, changeQty: openingStock, beforeQty: 0, afterQty: openingStock, unitCost: canWriteCostPrice ? Number(v.initialCost || v.purchasePrice || 0) : 0, bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 导入新增规格期初库存：${v.specName}` });
               }
             }
             const remaining = await tx.productVariant.findMany({ where: { productId: existingProdId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
@@ -1059,7 +1067,7 @@ export async function POST(req: NextRequest) {
       for (const v of made.variants) {
         const qty = Number(v.stockQty);
         if (qty !== 0) {
-          multiInitialLogs.push({ productId: made.id, variantId: v.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: Number(v.initialCost || v.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入多规格期初库存：${v.specName}` });
+          multiInitialLogs.push({ productId: made.id, variantId: v.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: canWriteCostPrice ? Number(v.initialCost || v.purchasePrice || 0) : 0, bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入多规格期初库存：${v.specName}` });
         }
       }
       createdCount++;

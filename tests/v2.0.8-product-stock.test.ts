@@ -18,7 +18,7 @@ test('v2.0.8-product-stock: 编辑不以打开表单时的库存覆盖并发变�
 });
 
 test('多规格商品父库存总量不依赖管理员权限或客户端遗漏库存字段', () => {
-  assert.match(route, /if \(nextHasMultiSpec && incomingVariants !== null\) \{[\s\S]*?const totalVariantStock = parentVariants\.reduce/);
+  assert.match(route, /if \(body\.hasMultiSpec === true && nextHasMultiSpec && incomingVariants !== null\) \{[\s\S]*?const totalVariantStock = parentVariants\.reduce/);
   // v2.1.91（第 101 项）：成本重算改用 sensitive.costPrice 权限判定
   assert.match(route, /updateData\.stockQty = Math\.round\(totalVariantStock \* 100\) \/ 100;[\s\S]*?if \(canManageCostPrice\) \{/);
 });

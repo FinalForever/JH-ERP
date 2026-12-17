@@ -1,3 +1,4 @@
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from './order-amount-limits';
 import { OrderStatus } from '@/generated/prisma/enums';
 import type { Prisma } from '@/generated/prisma/client';
 import { round2 } from '@/lib/money';
@@ -75,14 +76,22 @@ export function assertSettlementWithinBalance(
   settledAmount: number,
   outstandingBalance: number,
 ): void {
-  const amount = round2(Number(settledAmount));
-  const balance = round2(Number(outstandingBalance));
+  const rawAmount = Number(settledAmount);
+  const rawBalance = Number(outstandingBalance);
   const partyLabel = kind === 'RECEIPT' ? '客户当前欠款' : '供应商当前应付欠款';
 
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (!Number.isFinite(rawAmount)) {
     throw new Error('结算金额必须是有效的正数');
   }
-  if (!Number.isFinite(balance) || balance < 0) {
+  if (!Number.isFinite(rawBalance)) {
+    throw new Error(`${partyLabel}余额无效，请先核对往来账`);
+  }
+  const amount = round2(rawAmount);
+  const balance = round2(rawBalance);
+  if (amount <= 0) {
+    throw new Error('结算金额必须是有效的正数');
+  }
+  if (balance < 0) {
     throw new Error(`${partyLabel}余额无效，请先核对往来账`);
   }
   if (amount > balance) {
@@ -118,7 +127,11 @@ export function applyRolledBackSplits(
       if (projected < 0) throw new Error('账户现有余额不足以撤销该入账资金，未回滚任何账目');
       working.set(split.accountId, projected);
     } else {
-      working.set(split.accountId, round2(current + amount));
+      const projected = round2(current + amount);
+      if (exceedsDecimalLimit(projected, MAX_DECIMAL_12_2)) {
+        throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+      }
+      working.set(split.accountId, projected);
     }
   }
   for (const [accountId, balance] of working) balances.set(accountId, balance);

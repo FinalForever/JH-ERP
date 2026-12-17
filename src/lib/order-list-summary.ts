@@ -43,7 +43,12 @@ export interface SalesAmountSummary {
   grossProfit: number;
 }
 
-const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const round2 = (value: number): number => {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const scaled = Math.abs(value) * 100;
+  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
+};
 
 /**
  * 把「非退货单据的合计」与「退货单据的合计」合成净额。

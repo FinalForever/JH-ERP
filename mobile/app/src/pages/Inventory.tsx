@@ -20,11 +20,15 @@ export function StocktakeListPage() {
   // POST /api/inventory 只要 `inventory.stocktake`。只有盘点权限、没有库存查看权限的员工旧代码进页
   // 就是一串 403，现在不发请求、直接说明「只可新建盘点」。
   const canViewInventory = can('inventory.view');
+  const canStocktake = can('inventory.stocktake');
   const list = usePagedList<StocktakeOrder>(async (page) => {
     if (!canViewInventory) return { items: [], total: 0, totalPages: 1 };
     const data = await api.get<{ items: StocktakeOrder[]; total: number; totalPages: number }>('/api/inventory', { tab: 'stocktakes', page, pageSize: 20 });
     return { items: data.items, total: data.total, totalPages: data.totalPages };
   }, [canViewInventory]);
+  if (!canViewInventory && !canStocktake) {
+    return <Page title="盘点" backFallback="/functions"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="盘点" backFallback="/functions">
       <ErrorBox error={list.error} onRetry={list.reload} />
@@ -47,7 +51,7 @@ export function StocktakeListPage() {
       })}
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       <div style={{ height: 80 }} />
-      {can('inventory.stocktake') && <Fab label="新建盘点" onClick={() => navigate('/stocktake/new')} />}
+      {canStocktake && <Fab label="新建盘点" onClick={() => navigate('/stocktake/new')} />}
     </Page>
   );
 }
@@ -56,7 +60,7 @@ interface CountLine { key: string; productId: string; variantId: string | null; 
 
 /** 新建盘点：扫码 / 选商品逐个录入实盘数量，提交后服务器按差异生成盘盈盘亏流水。 */
 export function StocktakeEditorPage() {
-  const { api, navigate, toast, can } = useApp();
+  const { api, navigate, back, toast, can } = useApp();
   // v2.1.93：选品（ProductPicker source="products"）与扫码解析（resolveBarcode source="products"）都读
   // GET /api/products，要 `products.view`；没有这个权限时藏起来，不留点了就 403 的入口。
   const canViewProducts = can('products.view');
@@ -65,6 +69,8 @@ export function StocktakeEditorPage() {
   const [picking, setPicking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   /** v2.1.95：提交盘点的同步防重入闩。`saving` 是异步 state，同一 tick 内连点「确认提交」
    *  会发两次 POST，同一批差异被调两遍（库存先加后加倍）。 */
   const submitRef = useRef(false);
@@ -72,6 +78,7 @@ export function StocktakeEditorPage() {
   function addFromLine(line: OrderLine, fromScan = false) {
     // v2.1.91：扫码命中辅单位条码时按 `unitRate` 换算成主单位累加（1 箱 = 24 瓶则 +24），
     // 手动从「选择商品」加入仍按 +1 主单位。
+    setDirty(true);
     const delta = fromScan ? stocktakeScanDelta(line.unitRate) : 1;
     setLines((prev) => {
       const index = prev.findIndex((item) => item.productId === line.productId && (item.variantId || '') === (line.variantId || ''));
@@ -106,11 +113,13 @@ export function StocktakeEditorPage() {
   const diffCount = lines.filter((line) => Math.abs(line.actualQty - line.bookQty) > 0.0001).length;
   // v2.1.91：编辑页入口门禁（与列表页 Fab 同口径）；hooks 已全部执行、无数据加载 effect，
   // 无权限直接渲染提示，不渲染表单/扫码/提交入口
+  const stocktakeFallback = can('inventory.view') ? '/stocktake' : '/';
   if (!can('inventory.stocktake')) {
-    return <Page title="新建盘点" plain backFallback="/stocktake"><div className="empty">权限不足</div></Page>;
+    return <Page title="新建盘点" plain backFallback={stocktakeFallback}><div className="empty">权限不足</div></Page>;
   }
   return (
-    <Page title="新建盘点" plain backFallback="/stocktake"
+    <Page title="新建盘点" plain backFallback={stocktakeFallback}
+      onBack={() => (dirty ? setConfirmLeave(true) : back(stocktakeFallback))}
       footer={(
         <>
           <div className="grow sub">已录 {lines.length} 个商品，差异 {diffCount} 个</div>
@@ -137,22 +146,23 @@ export function StocktakeEditorPage() {
                 <div className="name ellipsis">{line.name}</div>
                 <div className="sub">{[line.spec, line.barcode].filter(Boolean).join(' · ') || ' '}</div>
               </div>
-              <button type="button" className="icon-btn" aria-label="删除" onClick={() => setLines((prev) => prev.filter((item) => item.key !== line.key))}><Icon name="trash" size={18} className="muted" /></button>
+              <button type="button" className="icon-btn" aria-label="删除" onClick={() => { setDirty(true); setLines((prev) => prev.filter((item) => item.key !== line.key)); }}><Icon name="trash" size={18} className="muted" /></button>
             </div>
             <div className="line-grid">
               <div><label>账面库存</label><input value={`${qty(line.bookQty)} ${line.unit}`} readOnly /></div>
-              <div><label>实盘数量</label><PriceInput value={line.actualQty} onChange={(value) => setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, actualQty: value } : item)))} /></div>
+              <div><label>实盘数量</label><PriceInput value={line.actualQty} onChange={(value) => { setDirty(true); setLines((prev) => prev.map((item) => (item.key === line.key ? { ...item, actualQty: value } : item))); }} /></div>
               <div><label>盈亏</label><input value={`${diff > 0 ? '+' : ''}${qty(diff)}`} readOnly className={diff < 0 ? 'danger' : diff > 0 ? 'ok' : ''} /></div>
             </div>
           </div>
         );
       })}
       {lines.length === 0 ? <div className="empty">扫码或选择商品开始盘点</div> : null}
-      <div className="form"><div className="field"><span className="label">备注</span><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></div></div>
+      <div className="form"><div className="field"><span className="label">备注</span><input value={remark} onChange={(e) => { setRemark(e.target.value); setDirty(true); }} placeholder="选填" /></div></div>
       {picking && canViewProducts ? <ProductPicker source="products" title="选择盘点商品" onClose={() => setPicking(false)} onPick={(product, variant, code, unit) => addFromLine(scan.make(product, variant, unit), Boolean(code))} /> : null}
       {scan.variantSheet}
       {confirm ? <ConfirmSheet title="提交盘点" confirmText="确认提交" onClose={() => setConfirm(false)} onConfirm={submit}
         message={`共 ${lines.length} 个商品，其中 ${diffCount} 个有差异。提交后将按实盘数量直接调整库存，确定提交吗？`} /> : null}
+      {confirmLeave ? <ConfirmSheet title="放弃盘点" danger confirmText="放弃" message="当前盘点尚未提交，确定放弃吗？" onClose={() => setConfirmLeave(false)} onConfirm={() => { setConfirmLeave(false); back(stocktakeFallback); }} /> : null}
     </Page>
   );
 }

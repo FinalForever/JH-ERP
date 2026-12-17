@@ -115,6 +115,9 @@ export async function PATCH(req: NextRequest) {
   const newPassword = String(body.newPassword || '');
   const totpCode = typeof body.totpCode === 'string' ? body.totpCode.trim() : '';
   const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (name.length > 32) {
+    return jsonNoStore({ error: '管理员名称不能超过 32 个字符' }, 400);
+  }
 
   const sa = await publicPrisma.platformAdmin.findUnique({
     where: { id: auth.user.userId },

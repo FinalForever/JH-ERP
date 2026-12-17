@@ -24,9 +24,9 @@ export function useScanAdd(options: { source: ScanSource; mode: LineMode; custom
   async function handleCode(code: string) {
     try {
       const result = await resolveBarcode<LineProduct & { id: string; name: string }>(api, code, { source: options.source, customerId: options.customerId });
-      if (result.kind === 'variant') { options.onAdd(make(result.product, result.variant as LineVariant, result.unit), code); toast(`已添加：${result.product.name}`); }
-      else if (result.kind === 'product') { options.onAdd(make(result.product, null, result.unit), code); toast(`已添加：${result.product.name}`); }
-      else if (result.kind === 'multi-spec-parent') setVariantOf({ product: result.product, code });
+      if (result.kind === 'variant') { options.onAdd(make(result.product, result.variant as LineVariant, result.unit), result.code); toast(`已添加：${result.product.name}`); }
+      else if (result.kind === 'product') { options.onAdd(make(result.product, null, result.unit), result.code); toast(`已添加：${result.product.name}`); }
+      else if (result.kind === 'multi-spec-parent') setVariantOf({ product: result.product, code: result.code });
       else if (result.kind === 'no-active-variant') toast('该多规格商品暂无可用规格');
       else toast(`未找到条码「${result.code}」，未创建商品`);
     } catch (err) {

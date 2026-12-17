@@ -18,7 +18,7 @@ import { PaginationBar } from '@/components/PaginationBar';
 import { copyElementPngToClipboard, saveElementPngToFile } from '@/lib/share-image';
 import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
-import { getMobileBridge } from '@/lib/mobile-bridge';
+import { getMobileBridge, openApiDownload } from '@/lib/mobile-bridge';
 import { appAlert } from '@/lib/app-dialog';
 import { hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
@@ -378,7 +378,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     });
     if (appliedFilters.q.trim()) sp.set('q', appliedFilters.q.trim());
     if (appliedFilters.category && appliedFilters.category !== '全部') sp.set('category', appliedFilters.category);
-    window.open(`/api/finance/reconciliation/export?${sp}`, '_blank');
+    openApiDownload(`/api/finance/reconciliation/export?${sp}`);
   }
 
   function exportDetailExcel() {
@@ -390,7 +390,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       dateTo: appliedDetailFilters.dateTo,
       showItems: String(showItems),
     });
-    window.open(`/api/finance/reconciliation/export?${sp}`, '_blank');
+    openApiDownload(`/api/finance/reconciliation/export?${sp}`);
   }
 
   async function handlePrintStatement() {
@@ -411,6 +411,8 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
         else if (!result.ok) setShareTip(`打印失败：${result.error || '未知错误'}`);
         return;
       }
+      // v2.2.16：桌面浏览器打印同步序列化计算样式，保留标题居中、表头行与金额右对齐
+      const snapshot = serializeElementWithComputedStyles(printSheetRef.current);
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);
@@ -418,12 +420,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       if (doc) {
         doc.open();
         doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(`${docTitle}-${detail.party.name}`)}</title><style${getDocumentCspNonceAttribute()}>
-        *{box-sizing:border-box;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
-        body{background:#fff;color:#111;padding:10mm;font-size:11px;}
-        table{width:100%;border-collapse:collapse;font-size:10px;margin-top:8px;}
-        th,td{border:1px solid #333;padding:4px 5px;}
-        th{background:#f2f5f9;font-weight:600;}
-      </style></head><body>${printSheetRef.current.innerHTML}</body></html>`);
+        @page{margin:10mm;}
+        body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
+        ${snapshot.styleCss}
+      </style></head><body>${snapshot.html}</body></html>`);
         doc.close();
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
@@ -465,7 +465,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     try {
       const res = await saveElementPngToFile(
         printSheetRef.current,
-        `${docTitle}-${detail.party.name}-${dateFrom}_${dateTo}.png`
+        `${docTitle}-${detail.party.name}-${detail.dateFrom}_${detail.dateTo}.png`
       );
       if (res.saved) setShareTip('高清 PNG 对账单已导出');
     } catch (e) {
@@ -485,7 +485,7 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     try {
       const res = await exportOrderSheetsToPdf(
         printSheetRef.current,
-        `${docTitle}-${detail.party.name}-${dateFrom}_${dateTo}.pdf`,
+        `${docTitle}-${detail.party.name}-${detail.dateFrom}_${detail.dateTo}.pdf`,
         297,
         210,
         (delayMs) => setShareTip(`PDF 导出繁忙，${Math.ceil(delayMs / 1000)} 秒后稍后重试；系统会自动重试一次。`)

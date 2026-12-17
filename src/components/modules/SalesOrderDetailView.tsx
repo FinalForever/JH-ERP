@@ -25,6 +25,7 @@ import { formatBusinessDate } from '@/lib/business-date';
 import { hasUserPermission } from '@/lib/ui-permissions';
 import { PrintOrderModal } from '@/components/PrintOrderModal';
 import { ProductThumb } from '@/components/ProductThumb';
+import { resolveLineTaxCode } from '@/lib/line-tax-code';
 import {
   SalesGridColumnPref,
   buildDefaultSalesGridColumns,
@@ -218,10 +219,11 @@ export function SalesOrderDetailView({
 
   function renderCellValue(col: SalesGridColumnPref, it: SalesOrderRow['items'][number]) {
     const p = it.product;
+    const variantImage = it.variantId ? p?.variants?.find((v) => v.id === it.variantId)?.image : null;
     if (col.key === 'productName') {
       return (
         <div className="flex items-center gap-2 min-w-0">
-          <ProductThumb src={p?.images?.[0]} alt={it.productName} size="sm" />
+          <ProductThumb src={variantImage || p?.images?.[0]} alt={it.productName} size="sm" />
           <div className="min-w-0">
             <div className="font-medium text-slate-900 truncate">{it.productName}</div>
             {it.barcode && <div className="text-[11px] leading-tight text-slate-400 font-mono truncate">{it.barcode}</div>}
@@ -237,7 +239,7 @@ export function SalesOrderDetailView({
     if (col.key === 'supplierName') return <span className="text-slate-600">{p?.supplierName || '--'}</span>;
     if (col.key === 'weight') return <span className="text-slate-600">{p?.weight || '--'}</span>;
     if (col.key === 'origin') return <span className="text-slate-600">{p?.origin || '--'}</span>;
-    if (col.key === 'taxCode') return <span className="text-slate-600 font-mono">{p?.taxCode || '--'}</span>;
+    if (col.key === 'taxCode') return <span className="text-slate-600 font-mono">{resolveLineTaxCode(it) || '--'}</span>;
     if (col.key === 'unit') return <span>{it.unit}</span>;
     if (col.key === 'qty') return <span className="font-mono">{it.qty}</span>;
     if (col.key === 'unitPrice') return <span className="font-mono">{fmtMoney(it.unitPrice)}</span>;

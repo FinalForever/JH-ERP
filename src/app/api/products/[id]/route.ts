@@ -162,10 +162,42 @@ export async function PATCH(
     for (const field of ['stockQty'] as const) {
       if (body[field] !== undefined && !isDecimalValue(body[field], 12, 2)) return NextResponse.json({ error: '商品库存必须符合 Decimal(12,2) 精度范围' }, { status: 400 });
     }
+    const productTextLimits: Array<[string, number, string]> = [
+      ['name', 120, '商品名称'],
+      ['barcode', 64, '商品条码'],
+      ['skuCode', 64, '货号'],
+      ['category', 80, '分类'],
+      ['supplierName', 100, '供应商'],
+      ['brand', 64, '品牌'],
+      ['weight', 40, '重量'],
+      ['origin', 80, '产地'],
+      ['taxCode', 64, '税收分类编码'],
+      ['remark', 500, '备注'],
+      ['primaryUnit', 20, '主单位'],
+      ['defaultSalesUnit', 20, '默认销售单位'],
+      ['defaultPurchaseUnit', 20, '默认进货单位'],
+      ['spec', 120, '规格'],
+      ['specLabel', 40, '规格标题'],
+    ];
+    for (const [field, maxLen, label] of productTextLimits) {
+      if (body[field] === undefined || body[field] === null) continue;
+      if (String(body[field]).trim().length > maxLen) {
+        return NextResponse.json({ error: `${label}不能超过 ${maxLen} 个字符` }, { status: 400 });
+      }
+    }
     if (incomingVariants) {
+      if (incomingVariants.length > 200) {
+        return NextResponse.json({ error: '商品规格最多 200 个' }, { status: 400 });
+      }
       for (const [index, variant] of incomingVariants.entries()) {
         if (!variant || typeof variant !== 'object' || Array.isArray(variant)) continue;
         const record = variant as Record<string, unknown>;
+        for (const [field, maxLen, label] of [['specName', 120, '规格名称'], ['skuCode', 64, '规格货号'], ['taxCode', 64, '规格税收分类编码'], ['barcode', 64, '规格条码']] as const) {
+          if (record[field] === undefined || record[field] === null) continue;
+          if (String(record[field]).trim().length > maxLen) {
+            return NextResponse.json({ error: `第 ${index + 1} 个规格的${label}不能超过 ${maxLen} 个字符` }, { status: 400 });
+          }
+        }
         for (const [field, precision, scale] of [['retailPrice', 12, 2], ['wholesalePrice', 12, 2], ['purchasePrice', 12, 2], ['initialStock', 12, 2], ['stockQty', 12, 2], ['initialCost', 14, 4]] as const) {
           if (record[field] === undefined) continue;
           const valid = field === 'stockQty' || field === 'initialStock' ? isDecimalValue(record[field], precision, scale) : isNonNegativeDecimal(record[field], precision, scale);
@@ -191,7 +223,14 @@ export async function PATCH(
     if (body.stockQty !== undefined && hasForbiddenNegativeStock([body.stockQty], allowNegativeStock)) {
       return NextResponse.json({ error: '商品库存不能为负数' }, { status: 400 });
     }
-    if (incomingVariants && incomingVariants.some((variant: { stockQty?: unknown }) => variant?.stockQty !== undefined && hasForbiddenNegativeStock([variant.stockQty], allowNegativeStock))) {
+    if (
+      incomingVariants &&
+      incomingVariants.some(
+        (variant: { stockQty?: unknown; initialStock?: unknown }) =>
+          (variant?.stockQty !== undefined && hasForbiddenNegativeStock([variant.stockQty], allowNegativeStock)) ||
+          (variant?.initialStock !== undefined && hasForbiddenNegativeStock([variant.initialStock], allowNegativeStock)),
+      )
+    ) {
       return NextResponse.json({ error: '规格库存不能为负数' }, { status: 400 });
     }
     const candidateBarcodes = [
@@ -446,7 +485,7 @@ export async function PATCH(
         });
       }
 
-      if (nextHasMultiSpec && incomingVariants !== null) {
+      if (body.hasMultiSpec === true && nextHasMultiSpec && incomingVariants !== null) {
         const parentVariants = await tx.productVariant.findMany({
           where: { productId: id },
           select: { stockQty: true, initialCost: true, purchasePrice: true },
@@ -588,10 +627,17 @@ export async function DELETE(
   }
 
   // 软删除并释放条形码，防止历史单据外键报错且允许后续复用条码
-  await prisma.product.update({
-    where: { id },
-    data: { isActive: false, barcode: null },
-  });
+  try {
+    await prisma.product.update({
+      where: { id },
+      data: { isActive: false, barcode: null },
+    });
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      return NextResponse.json({ error: '商品不存在' }, { status: 404 });
+    }
+    throw err;
+  }
 
   await writeAuditLog({
     userId: auth.user.userId,

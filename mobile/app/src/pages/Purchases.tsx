@@ -184,7 +184,7 @@ export function PurchaseDetailPage() {
 }
 
 export function PurchaseEditorPage() {
-  const { api, route, navigate, toast, hideAmounts, can } = useApp();
+  const { api, route, navigate, back, toast, hideAmounts, can } = useApp();
   // v2.1.91：移动端只有 /purchases/new（新建）走本页、无编辑已有采购单的路由，
   // 故入口按 purchases.create 门控（与后端 POST /api/purchases 一致），不涉及 purchases.edit。
   const canCreate = can('purchases.create');
@@ -202,7 +202,9 @@ export function PurchaseEditorPage() {
   const [accountId, setAccountId] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
   const [remark, setRemark] = useState('');
-  const [sheet, setSheet] = useState<'' | 'supplier' | 'account'>('');
+  const [sheet, setSheet] = useState<'' | 'supplier' | 'account' | 'leave' | 'leave-list'>('');
+  const [dirty, setDirty] = useState(false);
+  const updateLines: typeof setLines = (updater) => { setDirty(true); setLines(updater); };
   const [saving, setSaving] = useState(false);
   // v2.1.96：保存的同步闩（同一 tick 连点两下会建出两张进货单，库存入库两次）
   const savingRef = useRef(false);
@@ -253,10 +255,11 @@ export function PurchaseEditorPage() {
     // v2.1.20：紧凑 = 整页复刻服务器手机网页「新增进货入库单」（PurchasesView ≤767px）
     return (
       <Page title="新增进货入库单" plain backFallback={purchaseBackFallback} className="web-entry"
+        onBack={() => (dirty ? setSheet('leave') : back(purchaseBackFallback))}
         footer={(
           <div className="we-actionbar" data-mobile-actionbar>
             <div className="we-actions two">
-              <button type="button" className="we-btn" onClick={() => { setLines(() => []); setPaid(0); setRemark(''); setFormSeq((n) => n + 1); }}>清空</button>
+              <button type="button" className="we-btn" onClick={() => { setLines(() => []); setPaid(0); setRemark(''); setDirty(false); setFormSeq((n) => n + 1); }}>清空</button>
               <button type="button" className="we-btn solid" disabled={saving} onClick={save}>{saving ? '保存中...' : '确认入库'}</button>
             </div>
           </div>
@@ -264,14 +267,14 @@ export function PurchaseEditorPage() {
         <div className="we-top">
           <div className="we-hint">单价自动带出商品「进货价」，保存后自动更新库存、最新进货价与移动加权成本</div>
           <div className="we-links">
-            {canViewPurchases ? <button type="button" onClick={() => navigate('/purchases')}><Icon name="doc" size={14} />返回列表</button> : null}
+            {canViewPurchases ? <button type="button" onClick={() => (dirty ? setSheet('leave-list') : navigate('/purchases'))}><Icon name="doc" size={14} />返回列表</button> : null}
             <button type="button" onClick={() => writeOrderEntryStyle('classic')}>切换经典样式</button>
           </div>
         </div>
         <div className="we-head">
           <WebHeadRow label="供应商" required stack>
             {canViewSuppliers ? (
-              <WebPartyCombo kind="supplier" value={supplier} placeholder="搜索全部供应商..." onPick={setSupplier} />
+              <WebPartyCombo kind="supplier" value={supplier} placeholder="搜索全部供应商..." onPick={(p) => { setSupplier(p); setDirty(true); }} />
             ) : (
               <span className="we-input ro">{supplier?.name || '无供应商档案权限'}</span>
             )}
@@ -280,34 +283,39 @@ export function PurchaseEditorPage() {
             <div className="we-head-tag"><span className="we-tag">当前应付欠款：<Amount value={supplier.payableBalance} hide={hideAmounts} /></span></div>
           ) : null}
           <WebHeadRow label="单据日期">
-            <input type="date" className="we-input" aria-label="单据日期" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} />
+            <input type="date" className="we-input" aria-label="单据日期" value={orderDate} onChange={(e) => { setOrderDate(e.target.value); setDirty(true); }} />
           </WebHeadRow>
         </div>
-        <WebLineRows key={formSeq} lines={lines} setLines={setLines} mode="purchase" source="purchase" priceLabel="进货价" showIndex />
+        <WebLineRows key={formSeq} lines={lines} setLines={updateLines} mode="purchase" source="purchase" priceLabel="进货价" showIndex />
         <div className="we-settle">
           {/* v2.1.93：宽屏/网页风格录入分支也要走 <Amount>，与紧凑分支（第 262、272 行）同口径，
               否则隐藏金额后这里仍印出真实金额。 */}
           <div className="we-receivable"><span>本单应付</span><b className="num"><Amount value={total} hide={hideAmounts} /></b></div>
           <div className="we-pay">
             <span className="we-pay-label">本次实付</span>
-            <WebNumberInput className="we-input num" ariaLabel="本次实付" placeholder="留空即 0（全额挂应付账款）" value={paid || null} onChange={(v) => setPaid(v ?? 0)} />
-            <select className="we-input" aria-label="结算账户" value={accountId || ''} onChange={(e) => setAccountId(e.target.value || null)}>
+            <WebNumberInput className="we-input num" ariaLabel="本次实付" placeholder="留空即 0（全额挂应付账款）" value={paid || null} onChange={(v) => { setPaid(v ?? 0); setDirty(true); }} />
+            <select className="we-input" aria-label="结算账户" value={accountId || ''} onChange={(e) => { setAccountId(e.target.value || null); setDirty(true); }}>
               {accounts.length === 0 ? <option value="">无结算账户</option> : null}
               {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
-            <button type="button" className="we-link" onClick={() => setPaid(total)}>填入全额</button>
+            <button type="button" className="we-link" onClick={() => { setPaid(total); setDirty(true); }}>填入全额</button>
           </div>
           <div className="we-remark"><span>备注</span>
-            <input className="we-input" value={remark} placeholder="请输入进货备注（如批次号、物流信息等）" onChange={(e) => setRemark(e.target.value)} />
+            <input className="we-input" value={remark} placeholder="请输入进货备注（如批次号、物流信息等）" onChange={(e) => { setRemark(e.target.value); setDirty(true); }} />
           </div>
         </div>
         <div style={{ height: 12 }} />
+        {sheet === 'leave' || sheet === 'leave-list' ? (
+          <ConfirmSheet title="放弃编辑" message="当前进货单尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
+            onConfirm={() => { const goList = sheet === 'leave-list'; setSheet(''); if (goList) navigate('/purchases'); else back(purchaseBackFallback); }} />
+        ) : null}
       </Page>
     );
   }
 
   return (
     <Page title="进货单" plain backFallback={purchaseBackFallback}
+      onBack={() => (dirty ? setSheet('leave') : back(purchaseBackFallback))}
       footer={(
         <>
           <div className="grow"><div className="sub">共 {lines.length} 种</div><div className="totals"><span className="sum num"><Amount value={total} hide={hideAmounts} /></span></div></div>
@@ -316,18 +324,22 @@ export function PurchaseEditorPage() {
       )}>
       <div className="form">
         <Field label="供应商" required onClick={canViewSuppliers ? () => setSheet('supplier') : undefined}><span className="value ellipsis">{supplier?.name || <span className="muted">{canViewSuppliers ? '请选择供应商' : '无供应商档案权限'}</span>}</span></Field>
-        <Field label="单据日期"><input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} /></Field>
+        <Field label="单据日期"><input type="date" value={orderDate} onChange={(e) => { setOrderDate(e.target.value); setDirty(true); }} /></Field>
       </div>
-      <LineItemsEditor lines={lines} setLines={setLines} mode="purchase" source="purchase" priceLabel="进货价" />
+      <LineItemsEditor lines={lines} setLines={updateLines} mode="purchase" source="purchase" priceLabel="进货价" />
       <div className="form">
         <Field label="应付金额"><span className="value num danger" style={{ fontWeight: 700 }}><Amount value={total} hide={hideAmounts} /></span></Field>
-        <Field label="本单实付"><PriceInput value={paid} onChange={setPaid} /><button type="button" className="chip" style={{ flex: 'none' }} onClick={() => setPaid(total)}>全额</button></Field>
+        <Field label="本单实付"><PriceInput value={paid} onChange={(v) => { setPaid(v); setDirty(true); }} /><button type="button" className="chip" style={{ flex: 'none' }} onClick={() => { setPaid(total); setDirty(true); }}>全额</button></Field>
         {paid > 0 ? <Field label="结算账户" onClick={() => setSheet('account')}><span className="value">{accounts.find((a) => a.id === accountId)?.name || <span className="muted">请选择</span>}</span></Field> : null}
-        <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>
+        <Field label="备注"><input value={remark} onChange={(e) => { setRemark(e.target.value); setDirty(true); }} placeholder="选填" /></Field>
       </div>
       <div style={{ height: 20 }} />
-      {sheet === 'supplier' && canViewSuppliers ? <PartyPicker kind="supplier" selectedId={supplier?.id} onClose={() => setSheet('')} onPick={(party) => { setSupplier(party); setSheet(''); }} /> : null}
-      {sheet === 'account' ? <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={setAccountId} /> : null}
+      {sheet === 'supplier' && canViewSuppliers ? <PartyPicker kind="supplier" selectedId={supplier?.id} onClose={() => setSheet('')} onPick={(party) => { setSupplier(party); setDirty(true); setSheet(''); }} /> : null}
+      {sheet === 'account' ? <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={(v) => { setAccountId(v); setDirty(true); }} /> : null}
+      {sheet === 'leave' ? (
+        <ConfirmSheet title="放弃编辑" message="当前进货单尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
+          onConfirm={() => { setSheet(''); back(purchaseBackFallback); }} />
+      ) : null}
     </Page>
   );
 }

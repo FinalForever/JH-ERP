@@ -249,12 +249,14 @@ export async function loadTopCustomerSales(
     .slice(0, range.limit ?? TOP_RANK_LIMIT);
 }
 
-/** 北京时间的「今日 00:00」与「本月 1 日 00:00」（用 UTC 运算，不依赖服务器时区） */
-export function businessPeriodStarts(now: Date): { startOfToday: Date; startOfMonth: Date } {
+/** 北京时间的「今日 00:00」「今日 23:59:59.999」与「本月 1 日 00:00」（用 UTC 运算，不依赖服务器时区） */
+export function businessPeriodStarts(now: Date): { startOfToday: Date; endOfToday: Date; startOfMonth: Date } {
   const offsetMs = 8 * 60 * 60 * 1000;
   const local = new Date(now.getTime() + offsetMs);
+  const startOfToday = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - offsetMs);
   return {
-    startOfToday: new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - offsetMs),
+    startOfToday,
+    endOfToday: new Date(startOfToday.getTime() + 24 * 60 * 60 * 1000 - 1),
     startOfMonth: new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) - offsetMs),
   };
 }
@@ -269,10 +271,10 @@ export interface DashboardSalesSummary {
  * 旧实现只取 `orderType: SALE`，当天开单 ¥10,000 再退货 ¥10,000，仪表盘仍显示销售额与毛利 ¥10,000。
  */
 export async function loadDashboardSalesSummary(db: PrismaClient, now: Date = new Date()): Promise<DashboardSalesSummary> {
-  const { startOfToday, startOfMonth } = businessPeriodStarts(now);
+  const { startOfToday, endOfToday, startOfMonth } = businessPeriodStarts(now);
   const [today, month] = await Promise.all([
-    loadSalesTotals(db, { startDate: startOfToday, endDate: now }),
-    loadSalesTotals(db, { startDate: startOfMonth, endDate: now }),
+    loadSalesTotals(db, { startDate: startOfToday, endDate: endOfToday }),
+    loadSalesTotals(db, { startDate: startOfMonth, endDate: endOfToday }),
   ]);
   return { today, month };
 }

@@ -89,11 +89,24 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
   const [selectedPickIdx, setSelectedPickIdx] = useState<number[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch('/api/print-templates', { cache: 'no-store' });
+      const res = await fetch('/api/print-templates', { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!res.ok) {
         appAlert(d.error || `加载打印模板失败（HTTP ${res.status}）`);
         return;
@@ -104,9 +117,10 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
         setNotice(`有 ${Number(d.invalidCount)} 个打印模板格式无效，已在列表中隐藏；请重新创建对应模板。`);
       }
     } catch {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       appAlert('加载打印模板失败，请检查服务器连接');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 

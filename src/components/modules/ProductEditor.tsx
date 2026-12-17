@@ -265,7 +265,7 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
           stockQty: copy ? '0' : numStr(p.stockQty),
           stockQtyAtOpen: copy ? '0' : numStr(p.stockQty),
           initialStock: copy ? '0' : numStr(p.initialStock),
-          initialCost: numStr(p.costPrice ?? p.initialCost),
+          initialCost: numStr(p.initialCost ?? p.costPrice),
           prices: { base: { ...cellFromSource(p), barcode: copy ? '' : p.barcode || '' } },
         };
         units.forEach((aux) => {
@@ -315,12 +315,13 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
 
   useEffect(() => {
     // v2.1.91：无 suppliers.view 时不拉供应商下拉（接口 403）；失败静默保留空建议，供应商名仍可手填
-    if (fieldCfg.supplierName && canViewSupplierOptions && suppliers.length === 0) {
-      fetch('/api/suppliers?page=1&pageSize=100')
-        .then((r) => (r.ok ? r.json() : { items: [] }))
-        .then((d) => setSuppliers(d.items || []))
-        .catch(() => {});
-    }
+    if (!fieldCfg.supplierName || !canViewSupplierOptions || suppliers.length > 0) return;
+    const controller = new AbortController();
+    fetch('/api/suppliers?page=1&pageSize=100', { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : { items: [] }))
+      .then((d) => { if (!controller.signal.aborted) setSuppliers(d.items || []); })
+      .catch(() => {});
+    return () => controller.abort();
   }, [fieldCfg.supplierName, canViewSupplierOptions, suppliers.length]);
 
   const activeAux = useMemo(

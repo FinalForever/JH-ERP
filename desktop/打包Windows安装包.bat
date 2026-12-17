@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
 title JH-ERP - Windows Builder
 
 echo ============================================================
@@ -11,7 +11,7 @@ echo.
 
 where node >nul 2>nul
 if errorlevel 1 (
-  echo [ERROR] Node.js not found. Please install Node.js 20 LTS first.
+  echo [ERROR] Node.js not found. Please install Node.js 22+ ^(24 LTS recommended^) first.
   pause
   exit /b 1
 )

@@ -30,10 +30,12 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
 
   useEffect(() => {
     if (!open || !canViewCustomers) return;
-    fetch('/api/customers?page=1&pageSize=50&includeDisabled=1')
+    const controller = new AbortController();
+    fetch('/api/customers?page=1&pageSize=50&includeDisabled=1', { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d) => setCustomers(d.items || []))
+      .then((d) => { if (!controller.signal.aborted) setCustomers(d.items || []); })
       .catch(() => {});
+    return () => controller.abort();
   }, [open, canViewCustomers]);
 
   /** v2.1.99：弹窗关闭时作废在途查价，避免关掉弹窗后慢响应把 loading 留在 true。 */

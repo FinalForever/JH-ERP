@@ -51,6 +51,9 @@ export async function POST(req: NextRequest) {
   const body = jsonBody.body;
   const password = typeof body?.password === 'string' ? body.password : '';
   const totpCode = typeof body?.totpCode === 'string' ? body.totpCode.trim() : '';
+  if (password.length > 128) {
+    return noStoreJson({ error: '密码长度无效' }, { status: 400 });
+  }
   const ip = getClientIp(req);
   const credentialSubject = tenantCredentialSubject(auth.user);
   if (password) {

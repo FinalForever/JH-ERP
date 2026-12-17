@@ -3,11 +3,12 @@
 cron_field_matches() {
   local value="$1" field="$2" min="$3" max="$4" allow_seven="$5"
   [[ "$field" =~ ^[0-9*,/-]+$ ]] || return 1
+  [[ "$field" != ,* && "$field" != *, && "$field" != *,,* ]] || return 1
   local -a parts=()
   IFS=',' read -r -a parts <<< "$field"
   [ "${#parts[@]}" -gt 0 ] || return 1
 
-  local part base step start end candidate selected_max
+  local part base step start end candidate selected_max matched=1
   for part in "${parts[@]}"; do
     [ -n "$part" ] || return 1
     base="$part"
@@ -40,15 +41,21 @@ cron_field_matches() {
     [ "$start" -ge "$min" ] && [ "$start" -le "$selected_max" ] || return 1
     [ "$end" -ge "$min" ] && [ "$end" -le "$selected_max" ] && [ "$start" -le "$end" ] || return 1
 
-    for ((candidate = start; candidate <= end; candidate += step)); do
-      if [ "$allow_seven" = 'yes' ] && [ "$candidate" -eq 7 ]; then
-        [ "$value" -eq 0 ] && return 0
-      elif [ "$candidate" -eq "$value" ]; then
-        return 0
-      fi
-    done
+    if [ "$matched" -ne 0 ]; then
+      for ((candidate = start; candidate <= end; candidate += step)); do
+        if [ "$allow_seven" = 'yes' ] && [ "$candidate" -eq 7 ]; then
+          if [ "$value" -eq 0 ]; then
+            matched=0
+            break
+          fi
+        elif [ "$candidate" -eq "$value" ]; then
+          matched=0
+          break
+        fi
+      done
+    fi
   done
-  return 1
+  return "$matched"
 }
 
 cron_matches_fields() {

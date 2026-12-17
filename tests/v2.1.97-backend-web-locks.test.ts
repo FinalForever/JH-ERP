@@ -117,7 +117,7 @@ test('v2.1.97 #4 进货开单/查看/改单共用 orderDetailSeq 与 orderDetail
   assert.match(edit, /fetch\(`\/api\/purchases\/\$\{order\.id\}`, \{ signal: controller\.signal \}\)/, '改单缺 signal');
   // 每个 await 之后都要比对序号
   assert.match(view, /const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '查看缺 await 后的序号比对');
-  assert.match(edit, /await loadEditorBaseData\(controller\.signal, seq, target\.supplierId, target\.accountId\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '改单缺基础数据加载后的序号比对');
+  assert.match(edit, /await loadEditorBaseData\(controller\.signal, seq, target\.supplierId, target\.accountId, target\.supplierName\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '改单缺基础数据加载后的序号比对');
   const create = sliceBetween(code, 'async function openCreateOrder()', 'async function openViewOrder(');
   assert.match(create, /await loadEditorBaseData\(controller\.signal, seq\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '开单缺基础数据加载后的序号比对');
 });
@@ -245,13 +245,13 @@ test('v2.1.97 #11 销售导入拦行级成本/毛利、单据合计、出入库�
   // v2.1.98：再补 assertQtyWithinLimit 拦单据总数量
   assert.match(code, /import \{ MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit \} from '@\/lib\/order-amount-limits';/);
   // 行级
-  const line = sliceBetween(code, 'const costAmount = round2(it.qty * resolvedUnit.rate * prodInfo.cost);', 'resolvedItems.push({');
+  const line = sliceBetween(code, 'const costAmount = round2(baseQty * prodInfo.cost);', 'resolvedItems.push({');
   assert.match(line, /if \(exceedsDecimalLimit\(costAmount, MAX_DECIMAL_12_2\) \|\| exceedsDecimalLimit\(grossProfit, MAX_DECIMAL_12_2\)\) \{/, '行级成本/毛利未拦');
   // 单据合计
   assert.match(code, /assertDocumentAmountWithinLimit\(totalCost, '成本金额合计'\);/, '成本合计未拦');
   assert.match(code, /assertDocumentAmountWithinLimit\(grossProfit, '毛利合计'\);/, '毛利合计未拦');
   // 出入库数量
-  const stock = sliceBetween(code, 'const changeQty = round2(item.qty * item.unitRate * stockSign);', 'if (item.variantId) {');
+  const stock = sliceBetween(code, 'const changeQty = round2(round2(item.qty * item.unitRate) * stockSign);', 'if (item.variantId) {');
   assert.match(stock, /if \(exceedsDecimalLimit\(changeQty, MAX_DECIMAL_12_2\)\) \{/, 'changeQty 未拦上限');
   // 多规格父库存汇总
   const parent = sliceBetween(code, 'const parentQty = round2(variants.reduce(', 'await tx.product.update({ where: { id: item.productId }, data: { stockQty: parentQty } });');

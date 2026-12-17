@@ -81,11 +81,24 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
   const [restoreTo, setRestoreTo] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<BackupRow | null>(null);
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch('/api/superadmin/backups', { cache: 'no-store' });
+      const res = await fetch('/api/superadmin/backups', { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!res.ok) {
         appAlert(d.error || '读取备份列表失败');
         return;
@@ -98,10 +111,11 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
       }
       setDrafts(next);
     } catch {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       // v2.1.93：旧代码只 finally，网络中断时列表静默停在空白/旧数据
       appAlert('读取备份列表失败，请检查服务器连接');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 

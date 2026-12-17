@@ -20,14 +20,16 @@ export interface SalesSettlement {
  * Quotes retain their quoted total but never create a cash receipt or customer debt.
  */
 export function calculateSalesSettlement(input: SalesSettlementInput): SalesSettlement {
-  const receivableAmount = round2(Number(input.receivableAmount));
-  const requestedReceivedAmount = round2(Number(input.requestedReceivedAmount));
-  if (!Number.isFinite(receivableAmount) || receivableAmount < 0) {
+  const rawReceivable = Number(input.receivableAmount);
+  const rawRequestedReceived = Number(input.requestedReceivedAmount);
+  if (!Number.isFinite(rawReceivable) || rawReceivable < 0) {
     throw new Error('单据应收金额无效');
   }
-  if (!Number.isFinite(requestedReceivedAmount) || requestedReceivedAmount < 0) {
+  if (!Number.isFinite(rawRequestedReceived) || rawRequestedReceived < 0) {
     throw new Error('实收/退款金额无效');
   }
+  const receivableAmount = round2(rawReceivable);
+  const requestedReceivedAmount = round2(rawRequestedReceived);
   if (input.orderType === 'QUOTE') {
     if (requestedReceivedAmount > 0) throw new Error('报价单不支持收款或退款');
     return {

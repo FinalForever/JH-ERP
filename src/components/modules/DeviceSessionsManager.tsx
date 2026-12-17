@@ -41,21 +41,35 @@ export function DeviceSessionsManager() {
   // v2.1.96：保存限额 / 踢下线的同步闩（state 判定挡不住同一 tick 的连点）
   const busyRef = useRef(false);
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setError('');
     try {
-      const response = await fetch('/api/device-sessions', { cache: 'no-store' });
+      const response = await fetch('/api/device-sessions', { cache: 'no-store', signal: controller.signal });
       const result = await response.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!response.ok) throw new Error(result.error || '无法读取设备会话；请确认当前账号有权限。');
       if (!Array.isArray(result.sessions) || !result.limits || !result.counts) throw new Error('设备会话接口返回数据格式不正确。');
       setData(result as Data);
       setPc(String(result.limits.pc));
       setMobile(String(result.limits.mobile));
     } catch (loadError) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setError(loadError instanceof Error ? loadError.message : '加载设备会话失败');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 

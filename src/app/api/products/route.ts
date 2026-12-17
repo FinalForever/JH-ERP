@@ -186,10 +186,10 @@ const createProductSchema = z.object({
     .array(
       z.object({
         id: z.string().optional(),
-        specName: z.string().min(1),
+        specName: z.string().trim().min(1).max(120),
         skuCode: z.string().trim().max(64).optional().nullable(),
-        taxCode: z.string().optional().nullable(),
-        barcode: z.string().optional().nullable(),
+        taxCode: z.string().trim().max(64).optional().nullable(),
+        barcode: z.string().trim().max(64).optional().nullable(),
         image: z.string().refine((value) => value === '' || isValidImageUploadReference(value), '规格图片必须使用本站上传的 JPG、PNG 或 WebP 图片').optional().nullable(),
         purchasePrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格进货价须符合 Decimal(12,2) 精度范围').default(0),
         retailPrice: z.number().refine((v) => isNonNegativeDecimal(v, 12, 2), '规格零售价须符合 Decimal(12,2) 精度范围').default(0),
@@ -212,6 +212,7 @@ const createProductSchema = z.object({
         sortOrder: z.number().int().default(0),
       })
     )
+    .max(200, '商品规格最多 200 个')
     .optional(),
 });
 
@@ -391,7 +392,7 @@ export async function POST(req: NextRequest) {
     if (d.hasMultiSpec && product.variants.length > 0) {
       for (const variant of product.variants) {
         const qty = Number(variant.stockQty);
-        if (qty !== 0) await tx.inventoryLog.create({ data: { productId: product.id, variantId: variant.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: Number(variant.initialCost || variant.purchasePrice || 0), bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `多规格期初库存：${variant.specName}` } });
+        if (qty !== 0) await tx.inventoryLog.create({ data: { productId: product.id, variantId: variant.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: canManageCostPrice ? Number(variant.initialCost || variant.purchasePrice || 0) : 0, bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `多规格期初库存：${variant.specName}` } });
       }
     } else if (d.initialStock !== 0) {
       await tx.inventoryLog.create({

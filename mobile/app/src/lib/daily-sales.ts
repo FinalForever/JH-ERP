@@ -43,7 +43,8 @@ export async function loadDailySales(api: ApiClient, days: string[], today = sha
     while (cursor < pending.length) {
       const day = pending[cursor++];
       const [sale, returned] = await Promise.all([summaryOf(day, 'SALE'), summaryOf(day, 'RETURN')]);
-      const value = Math.round((sale - returned + Number.EPSILON) * 100) / 100;
+      const net = sale - returned;
+      const value = !Number.isFinite(net) || net === 0 ? 0 : ((net < 0 ? -1 : 1) * Math.round(Math.abs(net) * 100 * (1 + Number.EPSILON))) / 100 || 0;
       values.set(day, value);
       if (day !== today) {
         if (dailyCache.size >= DAILY_CACHE_LIMIT) dailyCache.clear();

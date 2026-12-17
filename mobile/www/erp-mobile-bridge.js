@@ -54,10 +54,15 @@
     }
     return serverUrlPromise;
   }
+  var authContextEpoch = 0;
   function getAuthContext() {
     if (authContext) return Promise.resolve(authContext);
     if (!authContextPromise) {
+      var epoch = authContextEpoch;
       authContextPromise = call(NATIVE, 'getAuthContext').then(function (result) {
+        if (epoch !== authContextEpoch) {
+          return authContext || { sessionToken: null, elevatedToken: null, systemInitToken: null };
+        }
         authContext = {
           sessionToken: result && result.sessionToken || null,
           elevatedToken: result && result.elevatedToken || null,
@@ -77,7 +82,10 @@
     return authContextPromise;
   }
   function saveAuthContext(patch) {
+    // v2.2.15：锁定代次，避免在途登录/续期回写把 clearAuthContext() 清空后的令牌复活
+    var epoch = arguments.length > 1 && arguments[1] !== undefined ? arguments[1] : authContextEpoch;
     return getAuthContext().then(function () {
+      if (epoch !== authContextEpoch) return { ok: false };
       var changes = patch || {};
       // v2.2.11：只有成功读到的上下文才能当合并基线。读取失败时 `authContext` 仍是 null
       // （上面已经不再缓存全空凭证），此时绝不能拿空基线回写——那会把原生侧持久化的
@@ -96,6 +104,7 @@
     }).catch(function () { return false; });
   }
   function clearAuthContext() {
+    authContextEpoch += 1;
     clearImageBlobCache();
     authContext = { sessionToken: null, elevatedToken: null, systemInitToken: null };
     authContextPromise = Promise.resolve(authContext);
@@ -129,17 +138,22 @@
     return pathname === '/api/auth/login' || pathname === '/api/superadmin/login' ||
       pathname === '/api/auth/reauth' || pathname === '/api/settings/system-init/access';
   }
-  function captureTokens(pathname, response) {
+  function captureTokens(pathname, response, requestEpoch) {
+    var epoch = requestEpoch !== undefined ? requestEpoch : authContextEpoch;
+    if (epoch !== authContextEpoch) return Promise.resolve();
     if (pathname === '/api/auth/logout' && response.ok) return clearAuthContext();
     var patch = {};
     var renewedSystemInitToken = response.headers.get('X-JH-System-Init-Token');
     if (!response.ok || !shouldCaptureTokens(pathname)) {
       if (renewedSystemInitToken) patch.systemInitToken = renewedSystemInitToken;
-      return Object.keys(patch).length ? saveAuthContext(patch) : Promise.resolve();
+      return Object.keys(patch).length ? saveAuthContext(patch, epoch) : Promise.resolve();
     }
     return response.clone().json().then(function (data) {
+      if (epoch !== authContextEpoch) return;
       if ((pathname === '/api/auth/login' || pathname === '/api/superadmin/login') && data && data.mobileToken) {
-        // 换新会话（含换账号）后，旧令牌拉下来的图片 blob 全部作废，不能继续复用。
+        // 换新会话（含换账号）后，递增代次使旧会话在途响应失效，并作废旧图片 blob。
+        authContextEpoch += 1;
+        epoch = authContextEpoch;
         clearImageBlobCache();
         patch.sessionToken = data.mobileToken;
         patch.elevatedToken = data.mobileElevatedToken || null;
@@ -151,9 +165,10 @@
         else if (data.authorized === false && !renewedSystemInitToken) patch.systemInitToken = null;
       }
       if (renewedSystemInitToken) patch.systemInitToken = renewedSystemInitToken;
-      if (Object.keys(patch).length) return saveAuthContext(patch);
+      if (Object.keys(patch).length) return saveAuthContext(patch, epoch);
     }, function () {
-      if (renewedSystemInitToken) return saveAuthContext({ systemInitToken: renewedSystemInitToken });
+      if (epoch !== authContextEpoch) return;
+      if (renewedSystemInitToken) return saveAuthContext({ systemInitToken: renewedSystemInitToken }, epoch);
     });
   }
 
@@ -175,10 +190,11 @@
           if (tokens.sessionToken) headers.set('Authorization', 'Bearer ' + tokens.sessionToken);
           if (tokens.elevatedToken) headers.set('X-JH-Elevated-Token', tokens.elevatedToken);
           if (tokens.systemInitToken) headers.set('X-JH-System-Init-Token', tokens.systemInitToken);
+          var requestEpoch = authContextEpoch;
           var requestInput = input instanceof Request ? new Request(remoteUrl.href, input) : remoteUrl.href;
           var requestInit = Object.assign({}, init || {}, { headers: headers, credentials: 'omit', mode: 'cors' });
           return originalFetch.call(window, requestInput, requestInit).then(function (response) {
-            return captureTokens(remoteUrl.pathname, response).then(function () { return response; });
+            return captureTokens(remoteUrl.pathname, response, requestEpoch).then(function () { return response; });
           });
         });
       });
@@ -240,6 +256,14 @@
       imageBlobCache.set(key, blobPromise);
     }
     blobPromise.then(function (blobUrl) {
+      // v2.2.15：若在途请求期间 clearImageBlobCache() 已撤销该 blob，禁止把已失效 URL 赋给 <img>，并清标记以便下次重拉
+      if (imageBlobCache.get(key) !== blobPromise) {
+        if (image.dataset.jhMobileImageSource === key) {
+          delete image.dataset.jhMobileImageSource;
+          internalImageSrc.delete(image);
+        }
+        return;
+      }
       if (image.dataset.jhMobileImageSource === key) setImageSrcNative(image, blobUrl);
     }).catch(function () {
       // v2.1.91：单次网络失败/401 不能让这张图永久卡死——失败的 Promise 必须从缓存里摘掉，
@@ -437,7 +461,7 @@
     },
     testServer: function (url) { return call(NATIVE, 'testServer', { url: url }).then(normalizeResult, fail); },
     returnToServer: function () { return call(NATIVE, 'returnToServer').then(function (result) { return !!(result && result.ok); }, function () { return false; }); },
-    openServerSettings: function () { return call(NATIVE, 'openServerSettings').then(function () { return true; }, function () { return false; }); },
+    openServerSettings: function () { return call(NATIVE, 'openServerSettings').then(function (result) { return !!(result && result.ok); }, function () { return false; }); },
     getAppInfo: function () { return call(NATIVE, 'getAppInfo'); },
     downloadFile: downloadFile,
     scanBarcode: function (options) {

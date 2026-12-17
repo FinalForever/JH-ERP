@@ -1,3 +1,4 @@
+import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { invalidEnumQuery } from '@/lib/query-enum';
@@ -198,6 +199,9 @@ export async function POST(req: NextRequest) {
     `;
     if (!accountRows[0]?.is_active) throw new Error('资金账户不存在或已停用');
     if (!isIn && Number(accountRows[0].balance) < amount) throw new Error('支出金额超过锁定后的账户可用余额');
+    if (isIn && exceedsDecimalLimit(round2(Number(accountRows[0].balance) + amount), MAX_DECIMAL_12_2)) {
+      throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+    }
 
     const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : new Date();
     const prefix =

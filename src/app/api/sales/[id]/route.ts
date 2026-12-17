@@ -1,4 +1,4 @@
-import { optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { hasAtMostDecimalPlaces, optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { recomputeCustomerSalePrices } from '@/lib/customer-price';
@@ -76,16 +76,16 @@ export async function GET(
 const updateItemSchema = z.object({
   productId: z.string().optional().nullable(),
   variantId: z.string().optional().nullable(),
-  productName: z.string().trim().min(1, '商品名称不能为空'),
+  productName: z.string().trim().min(1, '商品名称不能为空').max(120, '商品名称不能超过 120 个字符'),
   // v2.1.93：文本长度与数量/换算率上限与 `POST /api/sales` 同口径
   spec: z.string().max(ORDER_SHORT_TEXT_MAX, `规格不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
   skuCode: z.string().max(ORDER_SHORT_TEXT_MAX, `货号不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
   barcode: z.string().max(ORDER_SHORT_TEXT_MAX, `条码不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
   unit: z.string().max(ORDER_TINY_TEXT_MAX, `单位不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).optional(),
-  unitRate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '单位换算率超出可处理范围').optional(),
-  qty: z.number().finite().positive('数量必须大于 0').max(MAX_DECIMAL_12_2, '数量超出可处理范围'),
-  unitPrice: z.number().finite().min(0, '单价不能为负').max(9_999_999_999.99, '单价超出可处理范围'),
-  discountPercent: z.number().min(0).max(100).optional(),
+  unitRate: z.number().finite().positive().max(MAX_DECIMAL_12_4, '单位换算率超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 4), '单位换算率最多支持 4 位小数').optional(),
+  qty: z.number().finite().positive('数量必须大于 0').max(MAX_DECIMAL_12_2, '数量超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 2), '数量最多支持 2 位小数'),
+  unitPrice: z.number().finite().min(0, '单价不能为负').max(9_999_999_999.99, '单价超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 2), '单价最多支持 2 位小数'),
+  discountPercent: z.number().finite().min(0).max(100).refine((v) => hasAtMostDecimalPlaces(v, 2), '折扣比例最多支持 2 位小数').optional(),
   remark: z.string().max(ORDER_ITEM_REMARK_MAX, `明细备注不能超过 ${ORDER_ITEM_REMARK_MAX} 个字符`).optional().nullable(),
 });
 
@@ -95,10 +95,10 @@ const updateOrderSchema = z.object({
   orderDate: optionalBusinessDateSchema,
   customerId: z.string().min(1).optional(),
   salespersonId: z.string().optional().nullable(),
-  salespersonName: z.string().optional(),
-  discountPercent: z.number().min(0).max(100).optional(),
-  freightAmount: z.number().finite().min(0).max(9_999_999_999.99, '运费超出可处理范围').optional(),
-  receivedAmount: z.number().finite().min(0).max(9_999_999_999.99, '实收金额超出可处理范围').optional(),
+  salespersonName: z.string().max(ORDER_TINY_TEXT_MAX, `业务员名称不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).optional(),
+  discountPercent: z.number().finite().min(0).max(100).refine((v) => hasAtMostDecimalPlaces(v, 2), '整单折扣最多支持 2 位小数').optional(),
+  freightAmount: z.number().finite().min(0).max(9_999_999_999.99, '运费超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 2), '运费最多支持 2 位小数').optional(),
+  receivedAmount: z.number().finite().min(0).max(9_999_999_999.99, '实收金额超出可处理范围').refine((v) => hasAtMostDecimalPlaces(v, 2), '实收金额最多支持 2 位小数').optional(),
   accountId: z.string().optional().nullable(),
   deliveryCompany: z.string().max(ORDER_SHORT_TEXT_MAX, `物流公司不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
   trackingNo: z.string().max(ORDER_SHORT_TEXT_MAX, `运单号不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`).optional().nullable(),
@@ -107,7 +107,7 @@ const updateOrderSchema = z.object({
   receiverPhone: z.string().max(ORDER_TINY_TEXT_MAX, `收货电话不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`).optional().nullable(),
   remark: z.string().max(ORDER_DOC_REMARK_MAX, `备注不能超过 ${ORDER_DOC_REMARK_MAX} 个字符`).optional().nullable(),
   attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional(),
-  items: z.array(updateItemSchema).min(1, '请至少保留一行商品明细'),
+  items: z.array(updateItemSchema).min(1, '请至少保留一行商品明细').max(500, '单张单据最多 500 行明细'),
   expectedUpdatedAt: z.string().optional(),
   forceOverwrite: z.boolean().optional(),
 });
@@ -185,6 +185,12 @@ export async function PATCH(
             if (insufficient) {
               const accountName = accountById.get(insufficient.accountId)?.name || insufficient.accountId;
               throw new Error(`作废后资金账户「${accountName}」余额将为 ¥${insufficient.finalBalance.toFixed(2)}（该单收款已支出），请先补足账户余额再作废 ${order.orderNo}`);
+            }
+            for (const [accountId, delta] of netDelta.entries()) {
+              if (delta > 0 && exceedsDecimalLimit(round2((balances.get(accountId) ?? 0) + delta), MAX_DECIMAL_12_2)) {
+                const accountName = accountById.get(accountId)?.name || accountId;
+                throw new Error(`作废后资金账户「${accountName}」余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+              }
             }
           }
 
@@ -651,6 +657,20 @@ export async function PUT(
           });
         }
 
+        const rollbackAccBal = new Map<string, number>();
+        for (const flow of oldFlows) {
+          if (flow.direction !== FundDirection.IN) {
+            const acc = lockedAccountById.get(flow.accountId);
+            if (acc) {
+              const cur = rollbackAccBal.get(flow.accountId) ?? Number(acc.balance);
+              const next = round2(cur + Number(flow.amount));
+              if (exceedsDecimalLimit(next, MAX_DECIMAL_12_2)) {
+                throw new Error(`资金账户「${acc.name}」回滚后余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+              }
+              rollbackAccBal.set(flow.accountId, next);
+            }
+          }
+        }
         for (const flow of oldFlows) {
           await tx.fundAccount.update({
             where: { id: flow.accountId },
@@ -846,6 +866,12 @@ export async function PUT(
 
         if (receivedAmount > 0 && newAccountId) {
           const isReturn = oldOrder.orderType === 'RETURN';
+          if (!isReturn) {
+            const accRows = await tx.$queryRaw<Array<{ balance: number }>>`SELECT balance::float8 AS balance FROM fund_accounts WHERE id = ${newAccountId}`;
+            if (accRows.length && exceedsDecimalLimit(round2(Number(accRows[0].balance) + receivedAmount), MAX_DECIMAL_12_2)) {
+              throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+            }
+          }
           await tx.fundAccount.update({
             where: { id: newAccountId },
             data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } },

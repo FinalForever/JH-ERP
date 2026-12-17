@@ -21,7 +21,10 @@ export function AnalyticsPage() {
   const [custom, setCustom] = useState(() => quickRange('thisMonth'));
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [other, setOther] = useState<{ totalIn: number; totalOut: number } | null>(null);
+  const [otherError, setOtherError] = useState<unknown>(null);
   const [purchase, setPurchase] = useState<{ count: number; amount: number } | null>(null);
+  const [purchaseError, setPurchaseError] = useState<unknown>(null);
+  const [purchaseLoading, setPurchaseLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [trendDays, setTrendDays] = useState<'7' | '30'>('7');
   const [trend, setTrend] = useState<ChartPoint[] | null>(null);
@@ -48,7 +51,10 @@ export function AnalyticsPage() {
     // v2.1.94：这里必须**同步**清空两路附加统计。旧代码只在请求失败时清，切区间后到新响应回来之前，
     // 利润卡会拿「新销售额 + 旧区间的其他收支」混算——数字看着像真的，但两个区间都不是。
     setOther(null);
+    setOtherError(null);
     setPurchase(null);
+    setPurchaseError(null);
+    setPurchaseLoading(canViewPurchases);
     // v2.1.94：三路请求并行发出（旧代码财务路要等 analytics 回来才发，且 OTHER_OUT→OTHER_IN 串行），
     // 每路都在落状态前比对最新序号。
     const analytics = (async () => {
@@ -66,13 +72,14 @@ export function AnalyticsPage() {
           api.get<{ summary: { totalIn: number; totalOut: number } }>('/api/finance', { dateFrom: dates.startDate, dateTo: dates.endDate, page: 1, pageSize: 20, flowType: 'OTHER_IN' }),
         ]);
         if (id === loadSeq.current) setOther({ totalIn: Number(inc.summary.totalIn || 0), totalOut: Number(out.summary.totalOut || 0) });
-      } catch {
-        if (id === loadSeq.current) setOther(null);
+      } catch (err) {
+        if (id === loadSeq.current) { setOther(null); setOtherError(err); }
       }
     })();
     const purchases = !canViewPurchases ? Promise.resolve() : api.get<{ total: number; summary: { payableAmount: number } }>('/api/purchases', { startDate: dates.startDate, endDate: dates.endDate, page: 1, pageSize: 20 })
       .then((res) => { if (id === loadSeq.current) setPurchase({ count: res.total, amount: Number(res.summary.payableAmount || 0) }); })
-      .catch(() => { if (id === loadSeq.current) setPurchase(null); });
+      .catch((err) => { if (id === loadSeq.current) { setPurchase(null); setPurchaseError(err); } })
+      .finally(() => { if (id === loadSeq.current) setPurchaseLoading(false); });
     await Promise.all([analytics, finance, purchases]);
   }, [api, dates.startDate, dates.endDate, canViewAnalytics, canViewFinance, canViewPurchases]);
   useEffect(() => { void load(); }, [load]);
@@ -120,6 +127,7 @@ export function AnalyticsPage() {
       <ErrorBox error={error} onRetry={load} />
       <section className="card">
         <div className="card-title">经营利润 <small>毛利 + 其他收入 − 其他支出</small></div>
+        <ErrorBox error={otherError} onRetry={load} />
         {/* v2.1.93：接口失败（含 403）时不能再回退渲染一套 ¥0.00 的假 KPI——错误交给上面的 ErrorBox，
             这里只在没有数据时转圈、有数据时出真实数字 */}
         {!data ? (error ? null : <Loading />) : (
@@ -130,8 +138,8 @@ export function AnalyticsPage() {
               <div><div className="label">销售额</div><div className="value"><Amount value={overview?.salesAmount} hide={hideAmounts} /></div><div className="hint">{overview?.orderCount ?? 0} 笔（已扣退货）</div></div>
             </div>
             <div className="kpi" style={{ marginTop: 12 }}>
-              <div><div className="label">总收入</div><div className="value" style={{ fontSize: 18 }}><Amount value={income} hide={hideAmounts} /></div><div className="hint">{canViewFinance ? '销售额 + 其他收入' : '销售额（无查看资金权限，未含其他收入）'}</div></div>
-              <div><div className="label">总支出</div><div className="value" style={{ fontSize: 18 }}>{expense === undefined ? <span className="muted">***</span> : <Amount value={expense} hide={hideAmounts} />}</div><div className="hint">{canViewFinance ? '销售成本 + 其他支出' : '销售成本（无查看资金权限，未含其他支出）'}</div></div>
+              <div><div className="label">总收入</div><div className="value" style={{ fontSize: 18 }}><Amount value={income} hide={hideAmounts} /></div><div className="hint">{!canViewFinance ? '销售额（无查看资金权限，未含其他收入）' : otherError ? '销售额（其他收入加载失败）' : '销售额 + 其他收入'}</div></div>
+              <div><div className="label">总支出</div><div className="value" style={{ fontSize: 18 }}>{expense === undefined ? <span className="muted">***</span> : <Amount value={expense} hide={hideAmounts} />}</div><div className="hint">{!canViewFinance ? '销售成本（无查看资金权限，未含其他支出）' : otherError ? '销售成本（其他支出加载失败）' : '销售成本 + 其他支出'}</div></div>
             </div>
             <div className="kpi" style={{ marginTop: 12 }}>
               <div><div className="label">已收款</div><div className="value" style={{ fontSize: 18 }}><Amount value={overview?.receivedAmount} hide={hideAmounts} /></div></div>
@@ -159,13 +167,14 @@ export function AnalyticsPage() {
 
       <section className="card">
         <div className="card-title">进货统计</div>
+        <ErrorBox error={purchaseError} onRetry={load} />
         {purchase ? (
           <div className="kpi">
             {/* v2.1.94：进货金额属供应商应付口径，无 sensitive.supplierDebt 时只展示单数、金额脱敏 */}
             <div><div className="label">进货金额</div><div className="value" style={{ fontSize: 20 }}>{canSeeSupplierDebt ? <Amount value={purchase.amount} hide={hideAmounts} /> : <span className="muted">***</span>}</div></div>
             <div><div className="label">进货单数</div><div className="value" style={{ fontSize: 20 }}>{purchase.count}</div></div>
           </div>
-        ) : <div className="sub">{canViewPurchases ? '暂无数据' : '没有「查看进货」权限，无法显示进货统计'}</div>}
+        ) : purchaseError ? null : purchaseLoading ? <Loading /> : <div className="sub">{canViewPurchases ? '暂无数据' : '没有「查看进货」权限，无法显示进货统计'}</div>}
       </section>
 
       <section className="card">

@@ -128,9 +128,9 @@ test('v2.1.93-b3 #7 销售开单/改单：行成本金额、毛利、总数量�
 
 test('v2.1.93-b3 #7 进货开单/改单：按 unitRate 换算后的入库数量也要校验', () => {
   const create = read('src/app/api/purchases/route.ts');
-  assert.match(create, /assertQtyWithinLimit\(round2\(row\.qty \* row\.unitRate\), `第 \$\{idx \+ 1\} 行换算后入库数量`\);/, '开单换算数量');
+  assert.match(create, /const baseQty = round2\(qty \* row\.unitRate\);[\s\S]*?assertQtyWithinLimit\(baseQty, `第 \$\{idx \+ 1\} 行换算后入库数量`\);/, '开单换算数量');
   const edit = read('src/app/api/purchases/[id]/route.ts');
-  assert.match(edit, /assertQtyWithinLimit\(round2\(row\.qty \* row\.unitRate\), `第 \$\{idx \+ 1\} 行换算后入库数量`\);/, '改单换算数量');
+  assert.match(edit, /const baseQty = round2\(qty \* row\.unitRate\);[\s\S]*?assertQtyWithinLimit\(baseQty, `第 \$\{idx \+ 1\} 行换算后入库数量`\);/, '改单换算数量');
 });
 
 test('v2.1.93-b3 #7 收付款单：账户拆分累加后的实收/实付与结算金额合计都要校验', () => {

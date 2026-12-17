@@ -1,21 +1,22 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
 title 启动嘉恒进销存 Windows 客户端
 
 set "CONF=%~dp0erp-server-url.txt"
 set "ERP_URL="
+setlocal EnableDelayedExpansion
 
-if exist "%CONF%" (
-  set /p "ERP_URL="<"%CONF%"
+if exist "!CONF!" (
+  set /p "ERP_URL="<"!CONF!"
 )
 
 :: 校验已保存地址是否以 http:// 或 https:// 开头，自动丢弃旧的坏配置（如“ECHO 处于关闭状态。”）
 call :validate_url "!ERP_URL!"
 if errorlevel 1 (
-  if exist "%CONF%" (
+  if exist "!CONF!" (
     echo [提示] 检测到旧配置文件地址无效，已自动清除并重新引导输入。
-    del /f /q "%CONF%" >nul 2>nul
+    del /f /q "!CONF!" >nul 2>nul
   )
   set "ERP_URL="
 )
@@ -29,7 +30,7 @@ if "!ERP_URL!"=="" (
   echo 请输入您的服务器访问地址：
   echo   公网 HTTPS 示例：https://erp.yourdomain.com
   echo   局域网 HTTP 示例：http://192.168.1.88:3000
-  echo   (注意：局域网用 http:// 访问时，本机 IP 必须在服务端 .env 的 HTTP_ALLOWED_CIDRS 白名单内)
+  echo   （注意：局域网用 http:// 访问时，本机 IP 必须在超管「平台运行与备份设置」的 HTTP 允许网段白名单内）
   echo.
   set /p "ERP_URL=请输入地址后回车："
   call :validate_url "!ERP_URL!"
@@ -38,7 +39,7 @@ if "!ERP_URL!"=="" (
     set "ERP_URL="
     goto :ask_url
   )
-  >"%CONF%" echo(!ERP_URL!
+  >"!CONF!" echo(!ERP_URL!
 )
 
 echo 正在连接：!ERP_URL!

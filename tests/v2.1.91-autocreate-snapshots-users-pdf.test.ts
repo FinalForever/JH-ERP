@@ -70,7 +70,7 @@ test('v2.1.91 删除用户：事务内 FOR UPDATE 重读角色，P2025 映射 40
 test('v2.1.91 PDF 导出：相关模块权限任一即可', () => {
   const source = read('src/app/api/export/pdf/route.ts');
   assert.match(source, /import \{ requireAnyPermission \} from '@\/lib\/permissions';/);
-  assert.match(source, /const permissionError0 = requireAnyPermission\(auth\.user, \[\s*'sales\.pdf', 'sales\.print', 'finance\.export', 'finance\.view', 'customers\.statement', 'purchases\.view',\s*\]\);/);
+  assert.match(source, /const permissionError0 = requireAnyPermission\(auth\.user, \[\s*'sales\.pdf', 'sales\.print', 'finance\.export', 'finance\.view', 'finance\.collect', 'finance\.pay', 'customers\.statement', 'purchases\.view', 'purchases\.create',\s*\]\);/);
   assert.doesNotMatch(codeOnly(source), /requirePermission\(auth\.user, 'sales\.pdf'\)/);
   // requireAnyPermission 语义：无任何匹配才拒绝
   const perms = read('src/lib/permissions.ts');

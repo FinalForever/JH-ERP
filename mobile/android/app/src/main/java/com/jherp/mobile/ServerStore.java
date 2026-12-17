@@ -92,6 +92,13 @@ final class ServerStore {
         String path = uri.getEncodedPath();
         if (path != null && !path.isEmpty() && !path.equals("/")) return null;
         int port = uri.getPort();
+        if (port != -1 && (port < 1 || port > 65535)) return null;
+        String authority = uri.getEncodedAuthority();
+        if (port == -1 && authority != null) {
+            int colon = authority.lastIndexOf(':');
+            int bracket = authority.lastIndexOf(']');
+            if (colon > bracket) return null;
+        }
         String hostPart = host.toLowerCase(Locale.ROOT);
         if (hostPart.contains(":") && !hostPart.startsWith("[")) hostPart = "[" + hostPart + "]";
         return scheme + "://" + hostPart + (port > 0 ? ":" + port : "") + "/";
@@ -180,7 +187,12 @@ final class ServerStore {
                     public void checkClientTrusted(X509Certificate[] chain, String authType) {}
 
                     @Override
-                    public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+                    public void checkServerTrusted(X509Certificate[] chain, String authType) throws java.security.cert.CertificateException {
+                        if (chain == null || chain.length == 0 || chain[0] == null) {
+                            throw new java.security.cert.CertificateException("Server certificate missing");
+                        }
+                        chain[0].checkValidity();
+                    }
 
                     @Override
                     public X509Certificate[] getAcceptedIssuers() {

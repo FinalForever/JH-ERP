@@ -10,7 +10,7 @@
 - **公网安全达标**：
   - 彻底关闭自助注册，仅管理员（老板）可在 `设置 -> 基础设置` 创建/禁用员工账号。
   - 密码 `bcryptjs` (cost 12) 存储；JWT 仅存 `HttpOnly + Secure + SameSite=Lax` Cookie；支持管理员一键开启 TOTP 2FA 二维码绑定。
-  - 登录接口内置防暴力破解：单 IP 或单账号连续失败 5 次自动锁定 15 分钟。
+  - 登录接口内置防暴力破解：同一账号连续失败 5 次或单 IP 连续失败 20 次自动锁定 15 分钟。
   - 员工角色在后端 API 返回层彻底剔除进货价、成本价、毛利字段。
   - 图片/PDF 附件严格校验文件真实 **Magic Bytes**（仅放行 jpg/png/webp/pdf，单文件上限 10MB，最多 5 个），UUID 随机重命名。
   - 全量 `audit_logs` 安全审计日志 + CSP / X-Frame-Options: DENY / X-Content-Type-Options: nosniff 响应头。
@@ -32,7 +32,7 @@
 3. 创建 rclone 配置文件（不做异地备份也需要这个文件；需要时再配置 S3 或 WebDAV）：
    ```bash
    cp backup/rclone.conf.example backup/rclone.conf
-   # 按模板填写您的 S3 或 WebDAV 凭据；远端目标在超管平台运行与备份设置中填写
+   # 按模板填写您的 S3 或 WebDAV 凭据；远端目标在 .env 的 RCLONE_REMOTE 中填写
    ```
 4. 在主机的 Docker Compose 管理界面新建项目并指向该目录，或在终端中执行：
    ```bash
@@ -67,4 +67,4 @@
 ## Windows 桌面端使用与一键打包 (.exe)
 
 1. **免编译即开即用**：直接双击根目录的 `启动嘉恒进销存-Windows客户端.bat`，输入您的服务器访问地址后即可在无地址栏的独立桌面窗口中运行（复用 Windows 10/11 自带 Edge 应用模式）。
-2. **一键打包独立 Electron .exe 安装包**：在安装了 Node.js 20+ 的 Windows 电脑上，进入 `desktop/` 目录双击 `打包Windows安装包.bat`，即可自动在 `desktop/dist/` 下生成 NSIS 安装包（`嘉恒进销存-安装版-1.2.3.exe`）与绿色免安装版（`嘉恒进销存-绿色免安装版-1.2.3.exe`），支持切换自建服务器，并按 A4、针式、小票、标签纸型自动选择对应打印机。
+2. **一键打包独立 Electron .exe 安装包**：在安装了 Node.js 22+（推荐 24 LTS）的 Windows 电脑上，进入 `desktop/` 目录双击 `打包Windows安装包.bat`，即可自动在 `desktop/dist/` 下生成 NSIS 安装包（`嘉恒进销存-安装版-<版本>.exe`）与绿色免安装版（`嘉恒进销存-绿色免安装版-<版本>.exe`），支持切换自建服务器，并按 A4、针式、小票、标签纸型自动选择对应打印机。

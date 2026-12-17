@@ -269,6 +269,7 @@ export function FinanceView({
       }
       setAccModalOpen(false);
       setNewAccName('');
+      setNewAccType('BANK');
       setNewAccBalance('0');
       setNewAccDefault(false);
       loadAccounts();
@@ -675,7 +676,13 @@ export function FinanceView({
                 </button>}
                 {canManageAccount && <button
                   type="button"
-                  onClick={() => setAccModalOpen(true)}
+                  onClick={() => {
+                    setNewAccName('');
+                    setNewAccType('BANK');
+                    setNewAccBalance('0');
+                    setNewAccDefault(false);
+                    setAccModalOpen(true);
+                  }}
                   className="min-h-11 px-3 py-2 sm:py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1"
                 >
                   <Plus className="w-3.5 h-3.5" /> 新增账户

@@ -2,7 +2,7 @@
   "appId": "com.jherp.mobile",
   "appName": "嘉恒进销存",
   "webDir": "www",
-  "loggingBehavior": "debug",
+  "loggingBehavior": "production",
   "appendUserAgent": "JHERPMobile/2.1.53",
   "backgroundColor": "#0d2247",
   "server": {

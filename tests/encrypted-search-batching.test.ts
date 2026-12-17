@@ -492,7 +492,7 @@ test('prisma extension: findFirst page selection goes through the shared page wi
   assert.doesNotMatch(prismaSource, /match\.ids\.slice\(0, 1\)/);
   assert.doesNotMatch(prismaSource, /matched\.slice\(0, 1\)/);
   const windows = prismaSource.match(/sliceMatchPage\(/g) ?? [];
-  assert.equal(windows.length, 2, '分批路径与回退路径各一处');
+  assert.equal(windows.length, 3, '分批路径、回退 count/aggregate 路径与回退 findMany/findFirst 路径各一处');
   assert.match(prismaSource, /take: origTake \?\? 1/);
   assert.match(prismaSource, /assertFindManyPageArgs\(a\)/);
   assert.match(prismaSource, /assertFindFirstPageArgs\(a\)/);

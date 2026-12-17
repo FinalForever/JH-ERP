@@ -193,18 +193,22 @@ export function calculateOrderLineTotals(input: {
   if (Math.abs(qty - round2(qty)) > 1e-9) throw new Error('数量最多支持 2 位小数');
   if (!Number.isFinite(unitRate) || unitRate <= 0) throw new Error('单位换算率必须大于 0');
   if (!Number.isFinite(unitPrice) || unitPrice < 0) throw new Error('单价不能为负');
+  if (Math.abs(unitPrice - round2(unitPrice)) > 1e-9) throw new Error('单价最多支持 2 位小数');
   if (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
     throw new Error('折扣比例必须在 0 到 100 之间');
   }
+  if (Math.abs(discountPercent - round2(discountPercent)) > 1e-9) throw new Error('折扣比例最多支持 2 位小数');
   // v2.1.93：数量 / 换算率 / 行金额都要装得进列（Decimal(12,2)/(12,4)），否则到写库时才 500
   assertQtyWithinLimit(qty);
   assertUnitRateWithinLimit(unitRate);
-  assertQtyWithinLimit(round2(qty * unitRate), '数量 × 单位换算率');
+  const baseQty = round2(qty * unitRate);
+  if (baseQty <= 0) throw new Error('换算后基础数量必须大于 0');
+  assertQtyWithinLimit(baseQty, '数量 × 单位换算率');
   const amount = round2(qty * unitPrice * discountPercent / 100);
   assertLineAmountWithinLimit(amount, input.lineNo ?? 1);
   return {
     qty: round2(qty),
-    baseQty: round2(qty * unitRate),
+    baseQty,
     unitRate,
     unitPrice: round2(unitPrice),
     amount,

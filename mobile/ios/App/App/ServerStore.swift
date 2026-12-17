@@ -33,6 +33,11 @@ final class ServerStore: ObservableObject {
     }
 
     func save(_ url: URL) {
+        persistServerUrl(url)
+        reload()
+    }
+
+    func persistServerUrl(_ url: URL) {
         if savedServerURL != url.absoluteString {
             MobileTokenStore.clear()
             let credentialQuery: [String: Any] = [
@@ -45,7 +50,6 @@ final class ServerStore: ObservableObject {
         }
         UserDefaults.standard.set(url.absoluteString, forKey: serverKey)
         showSetup = false
-        reload()
     }
 
     func openSetup() {

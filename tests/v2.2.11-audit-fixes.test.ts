@@ -396,7 +396,7 @@ test('v2.2.11 #10 无 sales.view：跳过列表与 facets 请求、隐藏筛选�
 
   const facets = sliceBetween(code, 'if (!showAdvanced || !canViewSales) return;', '}, [showAdvanced, canViewCustomers, canViewSales]);');
   assert.match(facets, /if \(!showAdvanced \|\| !canViewSales\) return;/, '无权限不拉 facets');
-  assert.match(facets, /fetch\('\/api\/sales\?facets=1'\)/, 'facets 请求要在守卫之后');
+  assert.match(facets, /fetch\('\/api\/sales\?facets=1',\s*\{\s*signal:\s*controller\.signal\s*\}\)/, 'facets 请求要在守卫之后');
   assert.match(
     code,
     /\}, \[showAdvanced, canViewCustomers, canViewSales\]\);/,

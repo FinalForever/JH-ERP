@@ -83,20 +83,35 @@ export function RolePermissionsManager({
   /** v2.1.95：员工/角色写操作的同步防重入闩（`saving` 是异步 state，同一 tick 内的第二次提交拦不住）。 */
   const savingRef = useRef(false);
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const loadAll = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     try {
       const [uRes, rRes] = await Promise.all([
-        fetch('/api/users'),
-        fetch('/api/roles'),
+        fetch('/api/users', { signal: controller.signal }),
+        fetch('/api/roles', { signal: controller.signal }),
       ]);
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!uRes.ok || !rRes.ok) {
         const failed = !uRes.ok ? uRes : rRes;
         const body = await failed.json().catch(() => ({}));
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         throw new Error(typeof body?.error === 'string' ? body.error : `加载失败（HTTP ${failed.status}）`);
       }
       const uData = await uRes.json().catch(() => ({}));
       const rData = await rRes.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!Array.isArray(uData.items) || !Array.isArray(rData.items)) {
         throw new Error('返回数据格式异常，请稍后重试');
       }
@@ -104,9 +119,10 @@ export function RolePermissionsManager({
       setRoles(rData.items);
       setLoadError('');
     } catch (error) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setLoadError(error instanceof Error && error.message ? error.message : '加载用户与角色失败，请稍后重试');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 

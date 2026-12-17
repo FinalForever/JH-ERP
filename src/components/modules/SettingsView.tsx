@@ -308,7 +308,10 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     setReauthCheckedSub(null);
     setReauthError('');
     fetch('/api/auth/reauth', { cache: 'no-store' })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d) => {
         if (cancelled) return;
         setReauthElevated(Boolean(d.elevated));

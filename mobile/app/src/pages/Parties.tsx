@@ -221,6 +221,8 @@ export function CustomerEditorPage() {
   const [loaded, setLoaded] = useState(!id);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   // v2.1.93：旧代码在加载失败时只 toast 一下、`loaded` 永远不置 true——页面永久卡在 <Loading />，
   // 还不容易发现是失败了。现在单独记 loadError，渲染可重试的 ErrorBox。
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -232,7 +234,7 @@ export function CustomerEditorPage() {
   // v2.1.96：加载序号。旧代码卸载后异步回来照样 setState，`id` 变了也不作废旧请求——
   // A 的档案晚回来会盖掉 B 的表单，保存一次就把 A 的字段写到 B 上。
   const loadSeq = useRef(0);
-  const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
+  const set = (patch: Partial<typeof form>) => { setDirty(true); setForm((prev) => ({ ...prev, ...patch })); };
 
   useEffect(() => () => { loadSeq.current += 1; }, []);
 
@@ -250,6 +252,7 @@ export function CustomerEditorPage() {
       if (seq !== loadSeq.current) return;
       setForm({ name: customer.name, phone: customer.phone || '', contact: customer.contact || '', address: customer.address || '', creditLimit: Number(customer.creditLimit ?? 0), debtBalance: 0, paymentTerms: customer.paymentTerms || '', remark: customer.remark || '' });
       setIsDefaultCustomer(Boolean(customer.isDefaultWalkIn || customer.isDefaultWholesale));
+      setDirty(false);
     } catch (err) {
       if (seq !== loadSeq.current) return;
       setLoadError(err);
@@ -313,6 +316,7 @@ export function CustomerEditorPage() {
   if (loadError) return <Page title={id ? '编辑客户' : '新增客户'} backFallback={editorBackFallback}><ErrorBox error={loadError} onRetry={load} /></Page>;
   return (
     <Page title={id ? '编辑客户' : '新增客户'} plain backFallback={editorBackFallback}
+      onBack={() => (!readOnly && dirty ? setConfirmLeave(true) : back(editorBackFallback))}
       footer={readOnly ? undefined : <button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
       <div className="form">
         <Field label="客户名称" required><input value={form.name} readOnly={readOnly} onChange={(e) => set({ name: e.target.value })} placeholder="必填" /></Field>
@@ -328,6 +332,7 @@ export function CustomerEditorPage() {
       </div>
       {id && can('customers.delete') && !isDefaultCustomer ? <button type="button" className="btn danger block" style={{ marginTop: 16 }} disabled={deleting} onClick={() => setConfirmDelete(true)}>删除客户</button> : null}
       {confirmDelete && can('customers.delete') ? <ConfirmSheet title="删除客户" danger confirmText="删除" message={`确定删除客户「${form.name}」吗？有欠款或单据的客户服务器会拒绝删除。`} onClose={() => setConfirmDelete(false)} onConfirm={remove} /> : null}
+      {confirmLeave ? <ConfirmSheet title="放弃编辑" danger confirmText="放弃" message="客户资料尚未保存，确定放弃吗？" onClose={() => setConfirmLeave(false)} onConfirm={() => { setConfirmLeave(false); back(editorBackFallback); }} /> : null}
     </Page>
   );
 }
@@ -383,9 +388,11 @@ export function SupplierEditorPage() {
   // 旧代码只 toast 一下（网络失败）或什么都不说（记录不存在），页面依旧渲染一张空白表单，
   // 保存一次就把空白值写成供应商名称。
   const [loadError, setLoadError] = useState<unknown>(null);
+  const [dirty, setDirty] = useState(false);
+  const [pendingNav, setPendingNav] = useState<(() => void) | null>(null);
   // v2.1.96：保存的同步闩（state 判定挡不住同一 tick 的连点）
   const savingRef = useRef(false);
-  const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
+  const set = (patch: Partial<typeof form>) => { setDirty(true); setForm((prev) => ({ ...prev, ...patch })); };
 
   const canViewSuppliers = can('suppliers.view');
   const supplierBackFallback = canViewSuppliers ? '/suppliers' : '/';
@@ -411,6 +418,7 @@ export function SupplierEditorPage() {
           const hit = data.items.find((item) => item.id === id);
           if (hit) {
             setForm({ name: hit.name, phone: hit.phone || '', contact: hit.contact || '', address: hit.address || '', payableBalance: Number(hit.payableBalance ?? 0), remark: hit.remark || '' });
+            setDirty(false);
             found = true;
             break;
           }
@@ -457,8 +465,13 @@ export function SupplierEditorPage() {
   if (!loaded) return <Page title="供应商" backFallback={supplierBackFallback}><Loading /></Page>;
   if (loadError) return <Page title={id ? '供应商资料' : '新增供应商'} backFallback={supplierBackFallback}><ErrorBox error={loadError} /></Page>;
   const readOnly = !can('suppliers.manage');
+  const guardNav = (action: () => void) => {
+    if (!readOnly && dirty) setPendingNav(() => action);
+    else action();
+  };
   return (
     <Page title={id ? '供应商资料' : '新增供应商'} plain backFallback={supplierBackFallback}
+      onBack={() => guardNav(() => back(supplierBackFallback))}
       footer={readOnly ? undefined : <button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
       <div className="form">
         <Field label="供应商名称" required><input value={form.name} readOnly={readOnly} onChange={(e) => set({ name: e.target.value })} placeholder="必填" /></Field>
@@ -466,16 +479,17 @@ export function SupplierEditorPage() {
         <Field label="电话"><input value={form.phone} readOnly={readOnly} onChange={(e) => set({ phone: e.target.value })} placeholder="选填" inputMode="tel" /></Field>
         <Field label="地址"><input value={form.address} readOnly={readOnly} onChange={(e) => set({ address: e.target.value })} placeholder="选填" /></Field>
         {can('sensitive.supplierDebt') ? (id ? <Field label="应付欠款"><span className="value danger num"><Amount value={form.payableBalance} hide={hideAmounts} /></span></Field>
-          : <Field label="期初应付"><PriceInput value={form.payableBalance} onChange={(v) => set({ payableBalance: v })} /></Field>) : null}
+          : <Field label="期初应付">{readOnly ? <span className="value num"><Amount value={form.payableBalance} hide={hideAmounts} /></span> : <PriceInput value={form.payableBalance} onChange={(v) => set({ payableBalance: v })} />}</Field>) : null}
         <Field label="备注"><input value={form.remark} readOnly={readOnly} onChange={(e) => set({ remark: e.target.value })} placeholder="选填" /></Field>
       </div>
       {id ? (
         <div className="btn-row" style={{ marginTop: 14 }}>
-          {can('purchases.create') ? <button type="button" className="btn blue" onClick={() => navigate('/purchases/new', { supplierId: id, supplierName: form.name })}>进货</button> : null}
-          {can('finance.pay') ? <button type="button" className="btn primary" onClick={() => navigate('/finance/orders/new', { kind: 'PAYMENT', partyId: id, partyName: form.name })}>付款</button> : null}
-          {can('finance.view') && can('sensitive.supplierDebt') ? <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/supplier/${id}`)}>对账</button> : null}
+          {can('purchases.create') ? <button type="button" className="btn blue" onClick={() => guardNav(() => navigate('/purchases/new', { supplierId: id, supplierName: form.name }))}>进货</button> : null}
+          {can('finance.pay') ? <button type="button" className="btn primary" onClick={() => guardNav(() => navigate('/finance/orders/new', { kind: 'PAYMENT', partyId: id, partyName: form.name }))}>付款</button> : null}
+          {can('finance.view') && can('sensitive.supplierDebt') ? <button type="button" className="btn ghost" onClick={() => guardNav(() => navigate(`/reconciliation/supplier/${id}`))}>对账</button> : null}
         </div>
       ) : null}
+      {pendingNav ? <ConfirmSheet title="放弃编辑" danger confirmText="放弃" message="供应商资料尚未保存，确定放弃吗？" onClose={() => setPendingNav(null)} onConfirm={() => { const fn = pendingNav; setPendingNav(null); fn(); }} /> : null}
     </Page>
   );
 }

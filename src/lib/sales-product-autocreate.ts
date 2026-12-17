@@ -96,19 +96,7 @@ export async function resolveSalesOrderProductIds(
    *   · 同一张单里两行自动建档用同一个条码 → 直接报错（旧代码会建出两个同条码商品，扫码从此分不清）；
    *   · 条码已被其他在用商品/辅单位/规格占用 → 报错（在已持有的商品身份咨询锁内查，避免并发建档写重）。
    */
-  const newBarcodes: string[] = [];
   const barcodeOwners = new Map<string, number>();
-  for (let idx = 0; idx < items.length; idx++) {
-    const row = items[idx];
-    if (row.productId) continue;
-    const code = row.barcode ? normalizeBarcode(row.barcode) : '';
-    if (!code) continue;
-    const previous = barcodeOwners.get(code);
-    if (previous !== undefined) throw new Error(`第 ${idx + 1} 行条码与第 ${previous} 行重复，不能为两个新商品使用同一条码`);
-    barcodeOwners.set(code, idx + 1);
-    newBarcodes.push(code);
-  }
-  if (newBarcodes.length > 0) await assertBarcodesAvailable(tx, newBarcodes);
 
   for (let idx = 0; idx < items.length; idx++) {
     const row = items[idx];
@@ -164,6 +152,15 @@ export async function resolveSalesOrderProductIds(
     if (variantMatchProduct) {
       if (!variantMatchProduct.isActive) throw new Error(`第 ${line} 行商品“${row.productName}”已停用或删除，请先在商品档案中恢复后再使用`);
       throw new Error(`第 ${line} 行商品“${row.productName}”已存在于多规格商品档案，请先选择商品并指定具体规格/型号`);
+    }
+
+    const code = row.barcode ? normalizeBarcode(row.barcode) : '';
+    if (code) {
+      const previous = barcodeOwners.get(code);
+      if (previous !== undefined) throw new Error(`第 ${idx + 1} 行条码与第 ${previous} 行重复，不能为两个新商品使用同一条码`);
+      barcodeOwners.set(code, idx + 1);
+      const newBarcodes = [code];
+      if (newBarcodes.length > 0) await assertBarcodesAvailable(tx, newBarcodes);
     }
 
     const newProduct = await tx.product.create({

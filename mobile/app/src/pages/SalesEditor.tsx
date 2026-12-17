@@ -66,7 +66,7 @@ export function SalesEditorPage() {
   // v2.1.96：保存的同步闩。`saving` 是 state，setState 要等下一次渲染——双击/回车连发能在同一个 tick
   // 里进两次 save()，同一张单会 POST 两遍（库存与欠款各扣/加一次）。
   const savingRef = useRef(false);
-  const [sheet, setSheet] = useState<'' | 'type' | 'customer' | 'salesperson' | 'account' | 'leave'>('');
+  const [sheet, setSheet] = useState<'' | 'type' | 'customer' | 'salesperson' | 'account' | 'leave' | 'leave-sales'>('');
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -252,7 +252,7 @@ export function SalesEditorPage() {
             ))}
           </div>
           <div className="we-links">
-            {canViewSales ? <button type="button" onClick={() => navigate('/sales')}><Icon name="doc" size={14} />查看历史单据</button> : null}
+            {canViewSales ? <button type="button" onClick={() => (dirty ? setSheet('leave-sales') : navigate('/sales'))}><Icon name="doc" size={14} />查看历史单据</button> : null}
             <button type="button" onClick={() => writeOrderEntryStyle('classic')}>切换经典样式</button>
           </div>
         </div>
@@ -300,7 +300,7 @@ export function SalesEditorPage() {
               value={isQuote ? 0 : walkInSale ? totals.receivable : received ?? (autoReceived || null)}
               onChange={(v) => { setReceived(v ?? 0); setDirty(true); }} />
             {!isQuote ? (
-              <select className="we-input" aria-label="结算账户" value={accountId || ''} onChange={(e) => setAccountId(e.target.value || null)}>
+              <select className="we-input" aria-label="结算账户" value={accountId || ''} onChange={(e) => { setAccountId(e.target.value || null); setDirty(true); }}>
                 {accounts.length === 0 ? <option value="">无结算账户</option> : null}
                 {accounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
@@ -314,9 +314,9 @@ export function SalesEditorPage() {
           </div>
         </div>
         <div style={{ height: 12 }} />
-        {sheet === 'leave' ? (
+        {sheet === 'leave' || sheet === 'leave-sales' ? (
           <ConfirmSheet title="放弃编辑" message="当前单据尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
-            onConfirm={() => { setSheet(''); back(salesFallback); }} />
+            onConfirm={() => { const goSales = sheet === 'leave-sales'; setSheet(''); if (goSales) navigate('/sales'); else back(salesFallback); }} />
         ) : null}
       </Page>
     );
@@ -363,7 +363,7 @@ export function SalesEditorPage() {
               {walkInSale ? <span className="value num"><Amount value={receivedAmount} hide={hideAmounts} />（零售客户全额收款）</span> : (
                 <>
                   <PriceInput value={receivedAmount} onChange={(v) => { setReceived(v); setDirty(true); }} />
-                  <span className="row sub" style={{ flex: 'none' }}>全额<Switch on={Math.abs(receivedAmount - totals.receivable) < 0.005 && totals.receivable > 0} onChange={(on) => setReceived(on ? totals.receivable : 0)} label="全额收款" /></span>
+                  <span className="row sub" style={{ flex: 'none' }}>全额<Switch on={Math.abs(receivedAmount - totals.receivable) < 0.005 && totals.receivable > 0} onChange={(on) => { setReceived(on ? totals.receivable : 0); setDirty(true); }} label="全额收款" /></span>
                 </>
               )}
             </Field>
@@ -390,15 +390,15 @@ export function SalesEditorPage() {
       {sheet === 'salesperson' ? (
         <OptionSheet title="选择业务员" value={salesperson?.id} onClose={() => setSheet('')}
           options={users.map((item) => ({ value: item.id, label: item.name }))}
-          onPick={(id) => { const found = users.find((item) => item.id === id); if (found) setSalesperson({ id: found.id, name: found.name }); }} />
+          onPick={(id) => { const found = users.find((item) => item.id === id); if (found) { setSalesperson({ id: found.id, name: found.name }); setDirty(true); } }} />
       ) : null}
       {sheet === 'account' ? (
         <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')}
-          options={accounts.map((item) => ({ value: item.id, label: item.name }))} onPick={setAccountId} />
+          options={accounts.map((item) => ({ value: item.id, label: item.name }))} onPick={(value) => { setAccountId(value); setDirty(true); }} />
       ) : null}
-      {sheet === 'leave' ? (
+      {sheet === 'leave' || sheet === 'leave-sales' ? (
         <ConfirmSheet title="放弃编辑" message="当前单据尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
-          onConfirm={() => { setSheet(''); back(salesFallback); }} />
+          onConfirm={() => { const goSales = sheet === 'leave-sales'; setSheet(''); if (goSales) navigate('/sales'); else back(salesFallback); }} />
       ) : null}
     </Page>
   );

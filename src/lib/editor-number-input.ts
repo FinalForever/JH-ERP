@@ -31,8 +31,10 @@ export function sanitizeNumberDraft(raw: string): string {
 }
 
 function roundTo(value: number, decimals: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
   const f = 10 ** decimals;
-  return Math.round((value + Number.EPSILON * Math.sign(value || 1)) * f) / f;
+  const sign = value < 0 ? -1 : 1;
+  return (sign * Math.round(Math.abs(value) * f * (1 + Number.EPSILON))) / f || 0;
 }
 
 /** 当前值显示文本：去掉浮点尾差，不补零（4.5 → "4.5"，24 → "24"）。 */

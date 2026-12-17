@@ -27,6 +27,7 @@ export function Page({
   const app = useApp();
   const pageRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
+  useBackClose(() => { onBack?.(); }, Boolean(back && onBack));
   // 记录顶栏实际高度（含安全区），供吸顶的「选择商品 / 扫码添加」等工具条定位在顶栏正下方
   useEffect(() => {
     const header = headerRef.current;

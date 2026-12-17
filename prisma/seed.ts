@@ -19,7 +19,6 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import bcrypt from 'bcryptjs';
 
 function loadProjectEnv(): void {
   const envPath = path.join(process.cwd(), '.env');
@@ -49,9 +48,16 @@ async function main(): Promise<void> {
   if (adminPassword.length < 12) {
     throw new Error('[ERP][SEED] 请通过 SEED_ADMIN_PASSWORD 提供至少 12 位的管理员密码（不会写入日志）。');
   }
+  // v2.2.14：与登录校验口径对齐，拒绝超过 bcrypt 72 字节 UTF-8 上限的种子密码
+  if (Buffer.byteLength(adminPassword, 'utf8') > 72) {
+    throw new Error('[ERP][SEED] SEED_ADMIN_PASSWORD 超过 bcrypt 72 字节上限（UTF-8），请缩短后重试。');
+  }
   const salesPassword = process.env.SEED_SALES_PASSWORD || '';
   if (salesPassword && salesPassword.length < 12) {
     throw new Error('[ERP][SEED] SEED_SALES_PASSWORD 至少 12 位；不需要销售员账号时请留空。');
+  }
+  if (salesPassword && Buffer.byteLength(salesPassword, 'utf8') > 72) {
+    throw new Error('[ERP][SEED] SEED_SALES_PASSWORD 超过 bcrypt 72 字节上限（UTF-8），请缩短后重试。');
   }
 
   // 在任何数据库访问之前确认字段加密密钥有效（拒绝开发回退密钥）
@@ -60,6 +66,7 @@ async function main(): Promise<void> {
 
   const { publicPrisma: prisma } = await import('../src/lib/prisma');
   const { assertSeedEncryptionKeyCompatible } = await import('../src/lib/seed-encryption-check');
+  const { hashPassword } = await import('../src/lib/password-hash');
   const { PRESET_ROLES } = await import('../src/lib/permissions');
     const { getBuiltinDefaultTemplates, getBuiltinThirdTemplates } = await import('../src/lib/print-template');
   const { AccountType, UserRole } = await import('../src/generated/prisma/enums');
@@ -102,7 +109,7 @@ async function main(): Promise<void> {
       await prisma.user.create({
         data: {
           username: 'admin',
-          passwordHash: await bcrypt.hash(adminPassword, 12),
+          passwordHash: await hashPassword(adminPassword),
           name: '管理员',
           role: UserRole.ADMIN,
           roleLabel: '管理员',
@@ -122,7 +129,7 @@ async function main(): Promise<void> {
         await prisma.user.create({
           data: {
             username: 'sales01',
-            passwordHash: await bcrypt.hash(salesPassword, 12),
+            passwordHash: await hashPassword(salesPassword),
             name: '销售员',
             role: UserRole.STAFF,
             roleLabel: salesRoleId ? '销售' : '员工',

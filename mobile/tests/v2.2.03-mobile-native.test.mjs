@@ -140,7 +140,7 @@ test('v2.2.03 #8 iOS shareFileInternal：zipTransferQueue 块开头调用 cleanu
   const queueAt = body.indexOf('zipTransferQueue.async { [weak self] in');
   const selfAt = body.indexOf('guard let self else', queueAt);
   const cleanupAt = body.indexOf('self.cleanupExpiredZipShareTransfers()', queueAt);
-  const decodeAt = body.indexOf('guard let data = self.decodeFile(call) else { return }', queueAt);
+  const decodeAt = body.indexOf('switch self.decodeBase64OffMain(base64)', queueAt);
   assert.ok(queueAt > 0, '必须在分享队列里执行');
   assert.ok(selfAt > queueAt, '先解包 self');
   assert.ok(cleanupAt > selfAt, 'zipTransferQueue.async 块开头（guard let self 之后）要调用 cleanupExpiredZipShareTransfers');

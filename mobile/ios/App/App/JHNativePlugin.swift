@@ -164,10 +164,11 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         requireLocalPage(call) {
+            ServerStore.shared.persistServerUrl(url)
             call.resolve(["ok": true, "url": url.absoluteString])
-            // 先回复 JS，再重建视图控制器（旧 WebView 会被销毁）
+            // 落盘完成再回复 JS，延迟 150ms 重建视图控制器（旧 WebView 会被销毁）
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                ServerStore.shared.save(url)
+                ServerStore.shared.reload()
             }
         }
     }
@@ -234,7 +235,17 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func openServerSettings(_ call: CAPPluginCall) {
-        requireBundledPage(call) { self.openServerSettingsInternal(call) }
+        DispatchQueue.main.async { [weak self] in
+            let currentURL = self?.bridge?.webView?.url
+            guard currentURL?.scheme?.lowercased() == InstanceDescriptorDefaults.scheme,
+                  currentURL?.host?.lowercased() == "localhost",
+                  let path = currentURL?.path,
+                  path == "/erp" || path.hasPrefix("/erp/") || path == "/error.html" else {
+                call.resolve(["ok": false, "error": "仅 App 内置界面可调用此功能"])
+                return
+            }
+            self?.openServerSettingsInternal(call)
+        }
     }
 
     private func openServerSettingsInternal(_ call: CAPPluginCall) {
@@ -407,6 +418,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             // 指纹/人脸验证（或被系统超时），在主线程上等就是 Watchdog 0x8badf00d 的来源。
             // 只把 Keychain 读取与验证派发到后台队列；URL 校验（requireBundledPage + savedServerURL）已在主线程先做完；
             // 结果用同一个 `call` 回报。
+            let reason = call.getString("reason") ?? "验证后直接登录嘉恒进销存"
             DispatchQueue.global(qos: .userInitiated).async {
                 let context = LAContext()
                 context.localizedCancelTitle = "取消"
@@ -415,7 +427,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 query[kSecReturnData as String] = true
                 query[kSecMatchLimit as String] = kSecMatchLimitOne
                 query[kSecUseAuthenticationContext as String] = context
-                query[kSecUseOperationPrompt as String] = call.getString("reason") ?? "验证后直接登录嘉恒进销存"
+                query[kSecUseOperationPrompt as String] = reason
                 var result: CFTypeRef?
                 let status = SecItemCopyMatching(query as CFDictionary, &result)
                 guard status == errSecSuccess, let data = result as? Data,
@@ -588,6 +600,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private func shareFileInternal(_ call: CAPPluginCall) {
         let filename = Self.safeFilename(call.getString("filename") ?? "单据", fallbackExtension: Self.extensionFor(call.getString("mimeType")))
         let title = call.getString("title") ?? filename
+        guard let base64 = call.getString("base64") else {
+            call.resolve(["ok": false, "error": "文件内容为空或格式错误"])
+            return
+        }
         // v2.1.94：Base64 解码与写盘挪进分享队列（与 ZIP 分享共用同一条串行队列）。旧代码在 Capacitor 的
         // 调用线程上解一个最大 64MB 的 Base64 并写盘，UI 会卡住；失败分支也没清掉已经建好的临时目录。
         zipTransferQueue.async { [weak self] in
@@ -598,7 +614,14 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
             // v2.2.03：与 ZIP 分享共用同一串行队列，顺手清掉过期的 ZIP 分享临时目录（旧代码只在
             // beginShareZipTransferInternal 里清理，普通 shareFile 永远不回收）
             self.cleanupExpiredZipShareTransfers()
-            guard let data = self.decodeFile(call) else { return }
+            let data: Data
+            switch self.decodeBase64OffMain(base64) {
+            case .success(let decoded):
+                data = decoded
+            case .failure(let message):
+                call.resolve(["ok": false, "error": message])
+                return
+            }
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("jh-share", isDirectory: true)
                 .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -917,7 +940,10 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         // 拦截所有 http(s) 子资源、导航代理只放行 about:blank 与 data:，排版完成后把 viewPrintFormatter() 交给
         // UIPrintInteractionController。
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self else {
+                call.resolve(["ok": false, "error": "打印模块已释放"])
+                return
+            }
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             config.defaultWebpagePreferences.allowsContentJavaScript = false

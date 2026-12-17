@@ -5,6 +5,7 @@ import { getClientIp, requireAuth } from '@/lib/auth';
 import { requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { round2 } from '@/lib/money';
+import { MAX_DECIMAL_12_2, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 
 /**
  * POST /api/customers/recalc-debt
@@ -27,8 +28,12 @@ export async function POST(req: NextRequest) {
   const result = await prisma.$transaction(async (tx) => {
     // v2.1.84：预览分支是纯只读查询，绝不能带 `FOR UPDATE`——它会把整张 customers 表行锁按住，
     // 期间所有开单、收款、客户改档都排在后面等锁（一次全表重算越长，线上越像「卡死」）。
-    // 正式执行分支按 `id` 升序取行锁，与全库统一锁序一致，避免与并发客户改档/开单的锁序相反成死锁。
-    const lockClause = dryRun ? Prisma.empty : Prisma.sql`ORDER BY c.id FOR UPDATE OF c`;
+    // v2.2.22：正式执行分支拆为两条先后语句——先按 `id` 升序锁齐全部 customers 行，
+    // 再用新语句在 READ COMMITTED 下获取全新快照重算关联单据与流水，避免 PostgreSQL EPQ 只刷新
+    // customers 行却复用旧快照读取 sales_orders / fund_flows 导致静默回滚并发开单/收款欠款。
+    if (!dryRun) {
+      await tx.$queryRaw`SELECT id FROM customers ORDER BY id FOR UPDATE`;
+    }
     // v1.37：先算出每个客户的「单据口径」欠款 = 期初欠款单 + 有效销售/退货未收 − 未核销到单据的客户收款
     const computed = await tx.$queryRaw<Array<{ id: string; current_debt: number; target_debt: number }>>(Prisma.sql`
       SELECT c.id, c.debt_balance::float8 AS current_debt, (
@@ -57,7 +62,7 @@ export async function POST(req: NextRequest) {
         ), 0)
       )::float8 AS target_debt
       FROM customers c
-      ${lockClause}
+      ORDER BY c.id
     `);
     const changes = computed
       .map((row) => ({ id: row.id, before: round2(Number(row.current_debt)), after: round2(Number(row.target_debt)) }))
@@ -65,6 +70,10 @@ export async function POST(req: NextRequest) {
 
     if (dryRun) {
       return { dryRun: true as const, changes };
+    }
+
+    if (changes.some((row) => exceedsDecimalLimit(row.after, MAX_DECIMAL_12_2))) {
+      return { overflow: true as const };
     }
 
     if (changes.length > 0) {
@@ -102,6 +111,10 @@ export async function POST(req: NextRequest) {
       debtorCount: totalAgg._count.id,
     };
   });
+
+  if ('overflow' in result && result.overflow) {
+    return NextResponse.json({ error: '重算后的客户欠款超出系统金额上限' }, { status: 400 });
+  }
 
   if (result.dryRun) {
     const names = await prisma.customer.findMany({ where: { id: { in: result.changes.slice(0, 200).map((c) => c.id) } }, select: { id: true, name: true } });

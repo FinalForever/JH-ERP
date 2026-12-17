@@ -315,8 +315,8 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     const databasePath = uploadedXdb && !unavailablePaths.has(uploadedXdb) && fileExists(uploadedXdb) ? uploadedXdb : builtinXdb;
     if (unavailablePaths.has(databasePath)) return { status: 'error' };
     if (!fileExists(databasePath)) return { status: 'missing' };
+    const searcherKey = `${family}:${databasePath}`;
     try {
-      const searcherKey = `${family}:${databasePath}`;
       let searcher = xdbSearchers.get(searcherKey);
       if (!searcher) {
         searcher = createSearcher(family, databasePath);
@@ -325,6 +325,9 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
       const fallback = formatIp2RegionResult(await searcher.search(ip));
       return fallback ? { status: 'hit', location: fallback, detailed: fallback.split(' ').length > 1 } : { status: 'nomatch' };
     } catch (error) {
+      // v2.2.16：查询异常标记不可用时同步关闭并移除已缓存的句柄，避免文件描述符泄漏
+      try { xdbSearchers.get(searcherKey)?.close?.(); } catch { /* ignore */ }
+      xdbSearchers.delete(searcherKey);
       unavailablePaths.add(databasePath);
       const reason = error instanceof Error ? error.message : '未知错误';
       warnOnce(`unavailable:${databasePath}`, `无法读取 IPv${family} 数据库 ${databasePath}：${reason}`);

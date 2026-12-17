@@ -179,7 +179,7 @@ function idleLockStatus(event) {
     idleMinutes: config.idleMinutes,
     hasPin: Boolean(config.pin),
     hasHello,
-    helloSupported: process.platform === 'win32' && Boolean(details?.secure),
+    helloSupported: process.platform === 'win32' && Boolean(details?.secure && details?.rpId && /^[A-Za-z0-9.-]{1,253}$/.test(details.rpId)),
     locked: isIdleLocked,
     storageNeedsRepair: idleLockStorageCorrupt,
   };
@@ -467,9 +467,13 @@ function createWindow() {
   });
 
   mainWindow.on('resize', () => {
-    if (!mainWindow || mainWindow.isMaximized()) return;
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized()) return;
     const [width, height] = mainWindow.getSize();
     store.set('windowBounds', { width, height });
+  });
+  // v2.2.14：窗口关闭后清空 mainWindow 引用，并在 F5 刷新 / get-printers 中校验未销毁
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 
   const menu = Menu.buildFromTemplate([
@@ -480,7 +484,7 @@ function createWindow() {
           label: '切换服务器地址',
           click: () => { if (!isIdleLocked) loadSetupPage(); },
         },
-        { label: '刷新页面', accelerator: 'F5', click: () => { if (!isIdleLocked) mainWindow.webContents.reload(); } },
+        { label: '刷新页面', accelerator: 'F5', click: () => { if (!isIdleLocked && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload(); } },
         { type: 'separator' },
         { label: '退出', accelerator: 'Alt+F4', role: 'quit' },
       ],
@@ -756,7 +760,7 @@ ipcMain.handle('quit-app', (event) => {
 ipcMain.handle('get-printers', async (event) => {
   assertTrusted(event);
   assertClientUnlocked();
-  if (!mainWindow) return { printers: [], lastPrinter: '' };
+  if (!mainWindow || mainWindow.isDestroyed()) return { printers: [], lastPrinter: '' };
   const printers = await mainWindow.webContents.getPrintersAsync();
   return {
     printers: printers.map((p) => ({
@@ -989,8 +993,9 @@ ipcMain.handle('export-pdf', async (event, payload) => {
   const safeStyleCss = safeCss(styleCss);
   const safeWidth = boundedNumber(widthMm, 210, 50, 500);
   const safeHeight = boundedNumber(heightMm, 297, 50, 1000);
-  if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?\"<>|]/.test(filename)) throw new Error('文件名无效');
+  if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
   if (!html) return { ok: false, error: '导出内容为空' };
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
 
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
     title: '导出单据 PDF',
@@ -1076,7 +1081,8 @@ ipcMain.handle('save-image-png', async (event, payload) => {
   try {
     const { dataUrl, filename = '单据.png' } = payload || {};
     safePng(dataUrl);
-    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?\"<>|]/.test(filename)) throw new Error('文件名无效');
+    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: '导出单据图片 (PNG)',
       defaultPath: filename.endsWith('.png') ? filename : `${filename}.png`,
@@ -1112,7 +1118,8 @@ ipcMain.handle('save-image-png-bytes', async (event, payload) => {
   try {
     const { bytes: value, filename = '单据.png' } = payload || {};
     const bytes = safePngBytes(value);
-    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?\"<>|]/.test(filename)) throw new Error('文件名无效');
+    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: '导出单据图片 (PNG)',
       defaultPath: filename.endsWith('.png') ? filename : `${filename}.png`,
@@ -1132,7 +1139,8 @@ ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
   try {
     const { bytes: value, filename = '单据.zip' } = payload || {};
     const bytes = safeZipBytes(value);
-    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|]/.test(filename)) throw new Error('文件名无效');
+    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: '导出分段图片 (ZIP)',
       defaultPath: filename.endsWith('.zip') ? filename : `${filename}.zip`,
@@ -1156,6 +1164,7 @@ ipcMain.handle('begin-image-zip-transfer', async (event, payload) => {
     if (!Number.isSafeInteger(totalBytes) || totalBytes < 22 || totalBytes > MAX_DESKTOP_ZIP_TRANSFER_BYTES) {
       throw new Error('ZIP 文件大小无效或超出 1 GiB 安全限制');
     }
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: '导出分段图片 (ZIP)',
       defaultPath: filename,

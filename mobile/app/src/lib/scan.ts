@@ -96,15 +96,15 @@ export function matchBarcode<P extends ScanProduct>(products: P[], rawCode: stri
   const tryCodes = [code, upcAlternative(code)].filter((value): value is string => Boolean(value));
   for (const candidate of tryCodes) {
     const exact = findExactBarcodeMatch(products, candidate);
-    if (exact.kind === 'variant') return { kind: 'variant', code, product: exact.product, variant: exact.variant as ScanVariant };
+    if (exact.kind === 'variant') return { kind: 'variant', code: candidate, product: exact.product, variant: exact.variant as ScanVariant };
     if (exact.kind === 'product') {
       // v2.2.08：findExactBarcodeMatch 对「多规格但子规格全停用」会回退为 product，这里必须拦住
       if (exact.product.hasMultiSpec && !(exact.product.variants || []).some((variant) => !variant.isDisabled)) {
         return { kind: 'no-active-variant', code, product: exact.product };
       }
-      return { kind: 'product', code, product: exact.product };
+      return { kind: 'product', code: candidate, product: exact.product };
     }
-    if (exact.kind === 'multi-spec-parent') return { kind: 'multi-spec-parent', code, product: exact.product };
+    if (exact.kind === 'multi-spec-parent') return { kind: 'multi-spec-parent', code: candidate, product: exact.product };
   }
   for (const candidate of tryCodes) {
     const unit = matchUnitBarcode(products, candidate);

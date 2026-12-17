@@ -302,9 +302,11 @@ export function PrintTemplateEditor({
 
   // 同步商品设置中的自定义属性到打印模板表格列设置
   useEffect(() => {
-    fetch('/api/settings')
-      .then((r) => r.json())
+    const ac = new AbortController();
+    fetch('/api/settings', { signal: ac.signal })
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
+        if (ac.signal.aborted || !d) return;
         const customAttrs = d?.settings?.productFieldConfig?.customAttributes;
         if (Array.isArray(customAttrs) && customAttrs.length > 0) {
           setElements((prev) =>
@@ -317,6 +319,7 @@ export function PrintTemplateEditor({
         }
       })
       .catch(() => {});
+    return () => ac.abort();
   }, [initialTemplate]);
 
   const commitElements = useCallback(

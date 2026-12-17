@@ -109,6 +109,8 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
         else if (result.error) setTip(`打印失败：${result.error}`);
         return;
       }
+      // v2.2.16：桌面浏览器打印同步序列化计算样式，保留布局网格、对齐与印章定位
+      const snapshot = serializeElementWithComputedStyles(sheetRef.current);
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);
@@ -116,12 +118,10 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       if (doc) {
         doc.open();
         doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(order.flowNo)}</title><style${getDocumentCspNonceAttribute()}>
-          *{box-sizing:border-box;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
-          body{background:#fff;color:#111;padding:12mm;}
-          table{width:100%;border-collapse:collapse;font-size:12px;}
-          th,td{border:1px solid #333;padding:5px 8px;}
-          th{background:#f5f7fa;font-weight:600;}
-        </style></head><body>${sheetRef.current.innerHTML}</body></html>`);
+          @page{margin:10mm;}
+          body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
+          ${snapshot.styleCss}
+        </style></head><body>${snapshot.html}</body></html>`);
         doc.close();
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();

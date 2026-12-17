@@ -1,4 +1,4 @@
-# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.53；iOS Build 2 / Android Build 2；服务端 v2.2.13，最低兼容 App 2.1.38）
+# 嘉恒进销存 iOS / iPadOS 与 Android 客户端（App v2.1.53；iOS Build 2 / Android Build 2；服务端 v2.2.23，最低兼容 App 2.1.38）
 
 本客户端采用 **Capacitor 9 + WKWebView**。自 Build 6 起，App 内置一套独立的**原生风格移动端界面**（`mobile/app`，Vite + React + TypeScript，hash 路由），不再打包电脑版 Next.js 静态导出；自建服务器只提供登录、业务数据和文件等 `/api` 接口，不负责下发 App 页面。界面只通过 `window.erpMobile` 调用原生能力；v2.1.15 起 Android 壳（`mobile/android`）实现了同名桥（`JHNative` 插件），与 iOS 共用同一套界面。
 
@@ -6,7 +6,7 @@
 - 首次打开填写服务器地址，可测试连接并随时切换；服务器须部署在根路径，不支持反向代理子路径。
 - 交付目标：iOS / iPadOS（未签名 IPA）与 Android 8.0 及以上（签名 APK，侧载安装）。
 - **版本轨道**：服务端与电脑版/Windows 使用服务端版本；iOS 与 Android App 仅在移动端功能有变化时升级。v2.1.53 优化多页图片导出：按页克隆并捕获，保持 2 倍 PNG 清晰度与页间虚线；在 Chromium 合成的 125 页/1000 项基准中，耗时由 55.8 秒降至 24.3 秒。移动端分享直接调用同一导出函数；同一 App 版本重建时递增末尾构建号。当前目标标签为 `ios-v2.1.53-2`、`android-v2.1.53-2`，Android 默认 versionCode 为 `2015302`。移动端 ZIP 通过 1 MiB Base64 分块传输；大文件的真机峰值内存仍未测量。服务器按 `MOBILE_APP_MIN_VERSION` 判定兼容；最低版本仍为 `2.1.38`。纯服务端后续修复不要求随之升级 App。修改内置 UI、原生桥、权限或 Capacitor 插件后，需要重新构建 App。
-- **当前移动端版本**：v2.1.53 按 `sensitive.customerDebt` 权限隐藏客户「只看欠款」筛选，并在权限撤销时清空筛选状态；iOS Build 2、Android Build 2（默认 versionCode `2015302`）。服务端 v2.2.13 最低兼容 App 仍为 `2.1.38`。
+- **当前移动端版本**：v2.1.53 按 `sensitive.customerDebt` 权限隐藏客户「只看欠款」筛选，并在权限撤销时清空筛选状态；iOS Build 2、Android Build 2（默认 versionCode `2015302`）。服务端 v2.2.23 最低兼容 App 仍为 `2.1.38`。
 
 ## App 能力
 
@@ -42,7 +42,7 @@
 
 `.github/workflows/ios.yml` 在 GitHub macOS runner 上构建，无需本地 Mac：安装 Node.js 24 及依赖 → 运行 `npm run build:mobile-ui`（类型检查 + Vite 打包 `mobile/app` → `mobile/www/erp`，只依赖 `mobile/node_modules`） → `npx cap sync ios` → 用 Xcode 构建 iOS App → 打包未签名 IPA。
 
-- 只有推送 `ios-v<版本>-<构建号>` 标签才会触发工作流；标签中的版本必须与 `mobile/package.json`、服务端移动 App 标识和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。当前目标标签为 `ios-v2.1.53-2`，生成 App v2.1.53、Build 2 的 IPA；Android 对应标签 `android-v2.1.53-2`。只有标签触发才会创建 GitHub Release。
+- 推送 `ios-v<版本>-<构建号>` 标签会触发工作流并创建对应标签的 GitHub Release；标签中的版本必须与 `mobile/package.json`、服务端移动 App 标识和 Xcode `MARKETING_VERSION` 一致，末尾数字写入 Xcode `CURRENT_PROJECT_VERSION`。当前目标标签为 `ios-v2.1.53-2`，生成 App v2.1.53、Build 2 的 IPA；Android 对应标签 `android-v2.1.53-2`。此外，涉及移动端文件的 `pull_request` 会触发只做编译检查的构建（不创建 Release），手动触发 `workflow_dispatch` 会按输入构建号打包并创建 `build-<run_number>` GitHub Release。
 - 未签名 IPA **不能直接安装到 iPhone/iPad，也不能提交 TestFlight 或 App Store**；它用于核验编译和供后续使用有效 Apple 开发者证书签名。签名或上架不属于当前工作流。
 - Capacitor 9 构建要求使用受支持的 Node.js、Xcode 与 iOS SDK。当前任务环境没有 macOS/Xcode，因此不能在本地完成 iOS 编译、真机扫码、分享或 AirPrint 验收；最终以 GitHub Actions 构建结果及后续真机测试为准。
 

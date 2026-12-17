@@ -111,6 +111,7 @@ const stocktakeSchema = z.object({
       })
     )
     .min(1, '请至少盘点一个商品')
+    .max(500, '单次盘点最多 500 行商品')
     .superRefine((items, ctx) => {
       const seen = new Set<string>();
       items.forEach((item, index) => {
@@ -142,7 +143,7 @@ export async function POST(req: NextRequest) {
   try {
     result = await prisma.$transaction(async (tx) => {
     const now = new Date();
-    const orderNo = await generateDocNo(tx, 'PDD', now);
+    let orderNo: string | null = null;
     const createdItems = [];
 
     // 先按确定性顺序（去重 + 排序）一次性取得行锁，再逐行处理：
@@ -217,6 +218,7 @@ export async function POST(req: NextRequest) {
         } else {
           await tx.product.update({ where: { id: p.id }, data: { stockQty: actualQty } });
         }
+        if (!orderNo) orderNo = await generateDocNo(tx, 'PDD', now);
         await tx.inventoryLog.create({
           data: {
             productId: p.id,
@@ -245,7 +247,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (createdItems.length === 0 || createdItems.every((item) => item.diffQty === 0)) return null;
+    if (createdItems.length === 0 || createdItems.every((item) => item.diffQty === 0) || !orderNo) return null;
 
     const order = await tx.stocktakeOrder.create({
       data: {

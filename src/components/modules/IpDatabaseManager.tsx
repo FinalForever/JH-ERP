@@ -128,15 +128,29 @@ export function IpDatabaseManager() {
     setDisabled(Array.isArray(snap.disabled) ? snap.disabled : []);
   }, []);
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const load = useCallback(async (manual = false) => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     try {
-      const res = await fetch(IP_DB_API, { cache: 'no-store' });
+      const res = await fetch(IP_DB_API, { cache: 'no-store', signal: controller.signal });
       const text = await res.text();
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!res.ok) throw new Error(describeHttpError(res.status, text));
       apply(JSON.parse(text) as Snapshot);
       setLoadError('');
       if (manual) say('ok', '已刷新');
     } catch (e) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       const message = e instanceof Error ? e.message : '加载失败';
       setLoadError(`读取 IP 库状态失败：${message}`);
       say('err', `读取 IP 库状态失败：${message}`);

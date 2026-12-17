@@ -107,17 +107,20 @@ export default function LoginPage() {
       // ignore
     }
 
-    fetch('/api/tenants/register', { cache: 'no-store' })
-      .then((r) => r.json())
+    const controller = new AbortController();
+    fetch('/api/tenants/register', { cache: 'no-store', signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
+        if (controller.signal.aborted || !d) return;
         setAllowRegister(Boolean(d.allowPublicRegistration));
         setRequireInviteCode(Boolean(d.requireInviteCode));
       })
       .catch(() => {});
 
-    fetch('/api/superadmin/setup', { cache: 'no-store' })
-      .then((r) => r.json())
+    fetch('/api/superadmin/setup', { cache: 'no-store', signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
+        if (controller.signal.aborted || !d) return;
         const inited = d.initialized !== false;
         setSaInitialized(inited);
         if (!inited && d.totpSetup) {
@@ -125,6 +128,7 @@ export default function LoginPage() {
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
 
   async function loadRecoverySessions(token: string) {

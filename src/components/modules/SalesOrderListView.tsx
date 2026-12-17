@@ -271,22 +271,27 @@ export function SalesOrderListView({
   useEffect(() => {
     // 无 sales.view 时不拉 facets（保留视图本身不出现筛选结果）
     if (!showAdvanced || !canViewSales) return;
-    fetch('/api/sales?facets=1')
-      .then((r) => r.json())
+    const controller = new AbortController();
+    fetch('/api/sales?facets=1', { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
+        if (controller.signal.aborted || !d) return;
         if (Array.isArray(d.salespeople)) setSalespeopleOptions(d.salespeople);
         if (Array.isArray(d.creators)) setCreatorOptions(d.creators);
       })
       .catch(() => {});
-    if (!canViewCustomers) return;
-    fetch('/api/customers?page=1&pageSize=100&includeDisabled=1')
-      .then((r) => r.json())
-      .then((d) => {
-        if (Array.isArray(d.items)) {
-          setCustomerOptions(d.items.map((c: { id: string; name: string; pinyin?: string }) => ({ id: c.id, name: c.name, pinyin: c.pinyin })));
-        }
-      })
-      .catch(() => {});
+    if (canViewCustomers) {
+      fetch('/api/customers?page=1&pageSize=100&includeDisabled=1', { signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (controller.signal.aborted || !d) return;
+          if (Array.isArray(d.items)) {
+            setCustomerOptions(d.items.map((c: { id: string; name: string; pinyin?: string }) => ({ id: c.id, name: c.name, pinyin: c.pinyin })));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => controller.abort();
   }, [showAdvanced, canViewCustomers, canViewSales]);
 
   function applyDatePreset(preset: typeof datePreset) {

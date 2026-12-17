@@ -53,11 +53,11 @@ export async function POST(req: NextRequest) {
   if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
-  const password = String(body.password || '');
+  const password = typeof body.password === 'string' ? body.password : '';
   const totpCode = String(body.totpCode || '').trim();
 
-  if (!password) {
-    return noStoreJson({ error: '请输入当前管理员登录密码' }, { status: 400 });
+  if (!password || password.length > 128) {
+    return noStoreJson({ error: '请输入有效的当前管理员登录密码' }, { status: 400 });
   }
   const ip = getClientIp(req);
   const credentialSubject = tenantCredentialSubject(auth.user);

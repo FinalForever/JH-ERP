@@ -228,7 +228,7 @@ export function buildReconciliationStatementWorkbook(input: ReconciliationStatem
     '', '', '',
     showItems ? round2(totals.qty) : '',
     '',
-    showItems ? round2(totals.goodsAmount) : '',
+    showItems && canExportUnitPrice ? round2(totals.goodsAmount) : '',
     round2(totals.freightAmount),
     round2(totals.discountAmount),
     round2(totals.receivableAmount),

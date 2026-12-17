@@ -22,7 +22,10 @@ export function qty(value: unknown, decimals = 2): string {
 }
 
 export function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const scaled = Math.abs(value) * 100;
+  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
 }
 
 /** 某个时刻在东八区的 YYYY-MM-DD。 */

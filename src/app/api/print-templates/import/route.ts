@@ -103,13 +103,15 @@ export async function POST(req: NextRequest) {
 
       let finalName = item.name;
       if (nameSet.has(finalName)) {
+        const makeCandidate = (suffix: string) =>
+          `${item.name.slice(0, Math.max(1, PRINT_TEMPLATE_NAME_MAX - suffix.length))}${suffix}`;
         let idx = 1;
-        let candidate = `${item.name} (导入)`;
+        let candidate = makeCandidate(' (导入)');
         while (nameSet.has(candidate)) {
           idx += 1;
-          candidate = `${item.name} (导入 ${idx})`;
+          candidate = makeCandidate(` (导入 ${idx})`);
         }
-        finalName = candidate.slice(0, PRINT_TEMPLATE_NAME_MAX);
+        finalName = candidate;
       }
       nameSet.add(finalName);
 

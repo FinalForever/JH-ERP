@@ -69,17 +69,33 @@ export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
   const testBusyRef = useRef(false); const [testing, setTesting] = useState(''); const [notice, setNotice] = useState(''); const [error, setError] = useState('');
   const [presetNote, setPresetNote] = useState('');
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setError('');
     try {
-      const r = await fetch(apiBase, { cache: 'no-store' });
+      const r = await fetch(apiBase, { cache: 'no-store', signal: controller.signal });
       const d = await r.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!r.ok) throw new Error(d.error || loadErrorFallback);
       const c: Config = d.config;
       if (!c) throw new Error('服务端未返回通知配置。');
       setConfig(c); setChatId(c.telegramChatId || '');
       setTab(c.emailEnabled ? 'email' : c.telegramEnabled ? 'telegram' : c.webhookEnabled ? 'webhook' : 'email');
-    } catch (e) { setError(e instanceof Error ? e.message : '读取失败'); }
+    } catch (e) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+      setError(e instanceof Error ? e.message : '读取失败');
+    }
   }, [apiBase, loadErrorFallback]);
   useEffect(() => { void load(); }, [load]);
 

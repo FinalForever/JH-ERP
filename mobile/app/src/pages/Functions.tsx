@@ -59,7 +59,7 @@ export const FUNCTION_GROUPS: readonly FunctionGroup[] = [
       // v2.1.93：对账页与 /api/finance/reconciliation 都要「欠款」敏感权限（客户或以供应商任一）
       { label: '对账', icon: 'doc', path: '/reconciliation', color: '#ef6c57', permission: 'finance.view', requiresAny: ['sensitive.customerDebt', 'sensitive.supplierDebt'] },
       { label: '资金流水', icon: 'swap', path: '/finance/flows', color: '#3b82f6', permission: 'finance.view' },
-      { label: '账户', icon: 'bank', path: '/finance/accounts', color: '#64748b', permission: 'finance.view' },
+      { label: '账户', icon: 'bank', path: '/finance/accounts', color: '#64748b', permission: '', requiresAny: ['finance.view', 'finance.account.manage'] },
     ],
   },
 ];

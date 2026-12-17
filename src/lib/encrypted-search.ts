@@ -336,15 +336,29 @@ export interface AggregateSelection {
   _count?: Record<string, unknown> | true | null;
 }
 
+function pickEnabledFields(value: unknown): Record<string, true> | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const out: Record<string, true> = {};
+  for (const [field, enabled] of Object.entries(value as Record<string, unknown>)) {
+    if (enabled === true) out[field] = true;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function pickAggregateSelection(args: Record<string, unknown>): AggregateSelection {
   const selection: AggregateSelection = {};
-  const nonEmpty = (value: unknown): value is Record<string, unknown> =>
-    Boolean(value) && typeof value === 'object' && Object.keys(value as Record<string, unknown>).length > 0;
-  if (nonEmpty(args._sum)) selection._sum = args._sum;
-  if (nonEmpty(args._min)) selection._min = args._min;
-  if (nonEmpty(args._max)) selection._max = args._max;
+  // v2.2.14：只保留显式启用的字段（enabled === true），忽略 false/undefined 键
+  const sum = pickEnabledFields(args._sum);
+  if (sum) selection._sum = sum;
+  const min = pickEnabledFields(args._min);
+  if (min) selection._min = min;
+  const max = pickEnabledFields(args._max);
+  if (max) selection._max = max;
   if (args._count === true) selection._count = true;
-  else if (nonEmpty(args._count)) selection._count = args._count;
+  else {
+    const count = pickEnabledFields(args._count);
+    if (count) selection._count = count;
+  }
   return selection;
 }
 
@@ -355,6 +369,17 @@ function toNumber(value: unknown): number {
     return (value as { toNumber: () => number }).toNumber();
   }
   return Number(value);
+}
+
+function toComparableExtreme(value: unknown): number | string | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    const t = value.getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+  if (typeof value === 'string') return value;
+  const numeric = toNumber(value);
+  return Number.isNaN(numeric) ? null : numeric;
 }
 
 /**
@@ -380,30 +405,43 @@ export async function aggregateMatchedIds(
   if (matched === 0) {
     if (selection._sum) {
       const sums: Record<string, number> = {};
-      for (const field of Object.keys(selection._sum)) sums[field] = 0;
+      for (const [field, enabled] of Object.entries(selection._sum)) {
+        if (enabled === true) sums[field] = 0;
+      }
       result._sum = sums;
     }
     if (selection._min) {
       const mins: Record<string, null> = {};
-      for (const field of Object.keys(selection._min)) mins[field] = null;
+      for (const [field, enabled] of Object.entries(selection._min)) {
+        if (enabled === true) mins[field] = null;
+      }
       result._min = mins;
     }
     if (selection._max) {
       const maxes: Record<string, null> = {};
-      for (const field of Object.keys(selection._max)) maxes[field] = null;
+      for (const [field, enabled] of Object.entries(selection._max)) {
+        if (enabled === true) maxes[field] = null;
+      }
       result._max = maxes;
     }
     if (selection._count && selection._count !== true) {
       const counts: Record<string, number> = {};
-      for (const field of Object.keys(selection._count)) counts[field] = 0;
+      for (const [field, enabled] of Object.entries(selection._count)) {
+        if (enabled === true) counts[field] = 0;
+      }
       result._count = counts;
     }
     return result;
   }
 
+  // v2.2.15：仅请求 _count: true（或无有效聚合列）时直接返回，避免无意义的分块空查询
+  if (!selection._sum && !selection._min && !selection._max && !(selection._count && selection._count !== true)) {
+    return result;
+  }
+
   const sums: Record<string, number> = {};
-  const mins: Record<string, number> = {};
-  const maxes: Record<string, number> = {};
+  const mins: Record<string, { raw: unknown; comp: number | string }> = {};
+  const maxes: Record<string, { raw: unknown; comp: number | string }> = {};
   const counts: Record<string, number> = {};
 
   for (const chunk of chunkIds(ids, AGGREGATE_ID_CHUNK)) {
@@ -416,33 +454,41 @@ export async function aggregateMatchedIds(
 
     if (selection._sum) {
       const partialSums = (partial._sum ?? {}) as Record<string, unknown>;
-      for (const field of Object.keys(selection._sum)) {
+      for (const [field, enabled] of Object.entries(selection._sum)) {
+        if (enabled !== true) continue;
         sums[field] = (sums[field] ?? 0) + toNumber(partialSums[field] ?? 0);
       }
     }
     if (selection._min) {
       const partialMins = (partial._min ?? {}) as Record<string, unknown>;
-      for (const field of Object.keys(selection._min)) {
+      for (const [field, enabled] of Object.entries(selection._min)) {
+        if (enabled !== true) continue;
         const value = partialMins[field];
-        if (value === null || value === undefined) continue;
-        const numeric = toNumber(value);
-        if (Number.isNaN(numeric)) continue;
-        mins[field] = mins[field] === undefined ? numeric : Math.min(mins[field], numeric);
+        const comp = toComparableExtreme(value);
+        if (comp === null) continue;
+        const prev = mins[field];
+        if (prev === undefined || comp < prev.comp) {
+          mins[field] = { raw: value, comp };
+        }
       }
     }
     if (selection._max) {
       const partialMaxes = (partial._max ?? {}) as Record<string, unknown>;
-      for (const field of Object.keys(selection._max)) {
+      for (const [field, enabled] of Object.entries(selection._max)) {
+        if (enabled !== true) continue;
         const value = partialMaxes[field];
-        if (value === null || value === undefined) continue;
-        const numeric = toNumber(value);
-        if (Number.isNaN(numeric)) continue;
-        maxes[field] = maxes[field] === undefined ? numeric : Math.max(maxes[field], numeric);
+        const comp = toComparableExtreme(value);
+        if (comp === null) continue;
+        const prev = maxes[field];
+        if (prev === undefined || comp > prev.comp) {
+          maxes[field] = { raw: value, comp };
+        }
       }
     }
     if (selection._count && selection._count !== true) {
       const partialCounts = (partial._count ?? {}) as Record<string, unknown>;
-      for (const field of Object.keys(selection._count)) {
+      for (const [field, enabled] of Object.entries(selection._count)) {
+        if (enabled !== true) continue;
         counts[field] = (counts[field] ?? 0) + toNumber(partialCounts[field] ?? 0);
       }
     }
@@ -450,22 +496,30 @@ export async function aggregateMatchedIds(
 
   if (selection._sum) {
     const rounded: Record<string, number> = {};
-    for (const field of Object.keys(selection._sum)) rounded[field] = Number((sums[field] ?? 0).toFixed(2));
+    for (const [field, enabled] of Object.entries(selection._sum)) {
+      if (enabled === true) rounded[field] = Number((sums[field] ?? 0).toFixed(2));
+    }
     result._sum = rounded;
   }
   if (selection._min) {
-    const out: Record<string, number | null> = {};
-    for (const field of Object.keys(selection._min)) out[field] = mins[field] ?? null;
+    const out: Record<string, unknown> = {};
+    for (const [field, enabled] of Object.entries(selection._min)) {
+      if (enabled === true) out[field] = mins[field]?.raw ?? null;
+    }
     result._min = out;
   }
   if (selection._max) {
-    const out: Record<string, number | null> = {};
-    for (const field of Object.keys(selection._max)) out[field] = maxes[field] ?? null;
+    const out: Record<string, unknown> = {};
+    for (const [field, enabled] of Object.entries(selection._max)) {
+      if (enabled === true) out[field] = maxes[field]?.raw ?? null;
+    }
     result._max = out;
   }
   if (selection._count && selection._count !== true) {
     const out: Record<string, number> = {};
-    for (const field of Object.keys(selection._count)) out[field] = counts[field] ?? 0;
+    for (const [field, enabled] of Object.entries(selection._count)) {
+      if (enabled === true) out[field] = counts[field] ?? 0;
+    }
     result._count = out;
   }
   return result;

@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { Prisma } from '@/generated/prisma/client';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { z } from 'zod';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
@@ -129,7 +130,15 @@ export async function PATCH(req: NextRequest) {
     const target = await publicPrisma.tenant.findUnique({ where: { id: String(body.id || '') } });
     if (!target) return noStoreJson({ error: '主账号不存在' }, { status: 404 });
     const remark = String(body.remark ?? '').trim().slice(0, 200);
-    const updated = await publicPrisma.tenant.update({ where: { id: target.id }, data: { remark } });
+    let updated;
+    try {
+      updated = await publicPrisma.tenant.update({ where: { id: target.id }, data: { remark } });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        return noStoreJson({ error: '主账号不存在' }, { status: 404 });
+      }
+      throw err;
+    }
     enterTenantSchema('public');
     await writeAuditLog({
       username: auth.user.username,
@@ -151,10 +160,18 @@ export async function PATCH(req: NextRequest) {
     if (target.isOwner && !body.isActive) {
       return noStoreJson({ error: '不能停用平台初始主账套' }, { status: 400 });
     }
-    const updated = await publicPrisma.tenant.update({
-      where: { id: target.id },
-      data: { isActive: body.isActive },
-    });
+    let updated;
+    try {
+      updated = await publicPrisma.tenant.update({
+        where: { id: target.id },
+        data: { isActive: body.isActive },
+      });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        return noStoreJson({ error: '主账号不存在' }, { status: 404 });
+      }
+      throw err;
+    }
 
     enterTenantSchema('public');
     await writeAuditLog({

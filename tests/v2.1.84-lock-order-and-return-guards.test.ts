@@ -264,17 +264,20 @@ test('withAllocationRetry：AllocationRetryError 与 40P01 可重试，业务错
 
 // ---------------------------------------------------------------- 4. recalc-debt
 
-test('客户欠款重算：dryRun 预览不带 FOR UPDATE，正式执行按 id 升序取锁', () => {
-  assert.match(recalcDebt, /const lockClause = dryRun \? Prisma\.empty : Prisma\.sql`ORDER BY c\.id FOR UPDATE OF c`;/);
+test('客户欠款重算：dryRun 预览不带 FOR UPDATE，正式执行先按 id 升序取锁再开新快照聚合', () => {
+  assert.match(recalcDebt, /if \(!dryRun\) \{\s*await tx\.\$queryRaw`SELECT id FROM customers ORDER BY id FOR UPDATE`;\s*\}/);
   const forUpdateLines = sqlForUpdateLines(recalcDebt);
-  assert.equal(forUpdateLines.length, 1, '整个文件只有一条 FOR UPDATE，且只出现在正式执行分支的锁子句里');
+  assert.equal(forUpdateLines.length, 1, '整个文件只有一条 FOR UPDATE，且只出现在 !dryRun 独立加锁语句里');
   assert.match(
     recalcDebt.split('\n')[forUpdateLines[0]],
-    /lockClause/,
-    'FOR UPDATE 必须在条件拼接的锁子句里，不能写在公共查询里',
+    /SELECT id FROM customers ORDER BY id FOR UPDATE/,
+    'FOR UPDATE 必须在 !dryRun 的独立锁表语句里，不能写在公共聚合查询里',
   );
   assert.match(recalcDebt, /await tx\.\$queryRaw<Array<\{ id: string; current_debt: number; target_debt: number \}>>\(Prisma\.sql`/, '查询走 Prisma.sql 拼接，参数化不变');
-  assert.match(recalcDebt, /ORDER BY c\.id FOR UPDATE OF c/, '取锁顺序与全库统一锁序一致（按 id 升序）');
+  assert.ok(
+    recalcDebt.indexOf('SELECT id FROM customers ORDER BY id FOR UPDATE') < recalcDebt.indexOf('SELECT c.id, c.debt_balance::float8 AS current_debt'),
+    '必须先锁齐全部 customers 行，再用下一条语句在 READ COMMITTED 新快照下聚合，避免 EPQ 过期快照',
+  );
   assert.match(recalcDebt, /if \(dryRun\) \{\s*return \{ dryRun: true as const, changes \};/, '预览分支仍然只读返回改动清单');
   assert.doesNotMatch(recalcDebt, /^\s*FOR UPDATE OF c\s*$/m, '不能再有无条件 FOR UPDATE');
 });

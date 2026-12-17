@@ -16,7 +16,11 @@ function effectiveVariantCost(variant: VariantCostInput): number {
  */
 function weightedVariantCost(variants: readonly VariantCostInput[], zeroStockFallback: number, decimals: number): number {
   const scale = 10 ** decimals;
-  const round = (value: number) => Math.round((value + Number.EPSILON) * scale) / scale;
+  const round = (value: number) => {
+    if (!Number.isFinite(value) || value === 0) return 0;
+    const sign = value < 0 ? -1 : 1;
+    return (sign * Math.round(Math.abs(value) * scale * (1 + Number.EPSILON))) / scale || 0;
+  };
   // v2.1.91：只对正库存规格加权。负库存规格计入会使分母趋近 0 或分子变负，
   // 父商品 costPrice 算出负数或暴涨；全部无正库存时沿用零库存回退（调用方传入的
   // 最近进货价/原成本），与既有零库存口径一致。

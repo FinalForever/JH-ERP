@@ -122,7 +122,15 @@ export async function PATCH(req: NextRequest) {
   }
   const existing = await publicPrisma.registrationInvite.findUnique({ where: { id } });
   if (!existing) return noStoreJson({ error: '邀请码不存在' }, 404);
-  const invite = await publicPrisma.registrationInvite.update({ where: { id }, data });
+  let invite;
+  try {
+    invite = await publicPrisma.registrationInvite.update({ where: { id }, data });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return noStoreJson({ error: '邀请码不存在' }, 404);
+    }
+    throw error;
+  }
   enterTenantSchema('public');
   await writeAuditLog({
     username: auth.user.username,

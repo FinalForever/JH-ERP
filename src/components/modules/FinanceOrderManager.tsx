@@ -3,6 +3,7 @@
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
 import { uploadFilesToServer } from '@/lib/upload-client';
+import { openApiDownload } from '@/lib/mobile-bridge';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import { getImageVariantUrl } from '@/lib/image-variant-url';
@@ -864,7 +865,7 @@ export function FinanceOrderManager({
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedParty, splits, discountAmount, kind, isReceipt, bizDate, salespersonName, selectedAllocs, remark, attachments, editingId, continueAfterSave]
+    [selectedParty, splits, discountAmount, kind, isReceipt, bizDate, salespersonName, selectedAllocs, remark, attachments, editingId, editingBaseUpdatedAt, partySearch, continueAfterSave]
   );
 
   // 快捷键 Alt+S 保存 / Alt+D 保存并打印
@@ -963,7 +964,7 @@ export function FinanceOrderManager({
     if (submittedFilters.dateFrom) sp.set('dateFrom', submittedFilters.dateFrom);
     if (submittedFilters.dateTo) sp.set('dateTo', submittedFilters.dateTo);
     if (submittedFilters.q) sp.set('q', submittedFilters.q);
-    window.open(`/api/finance/orders/export?${sp}`, '_blank');
+    openApiDownload(`/api/finance/orders/export?${sp}`);
   }
 
   const filteredParties = useMemo(() => {

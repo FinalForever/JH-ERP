@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { Prisma } from '@/generated/prisma/client';
 import { noStoreJson } from '@/lib/api-cache';
 import { hashPassword } from '@/lib/password-hash';
 import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prisma';
@@ -108,16 +109,23 @@ export async function PATCH(
       return noStoreJson({ error: USER_PASSWORD_POLICY_ERROR }, { status: 400 });
     }
     const passwordHash = await hashPassword(newPassword);
-    await tp.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: targetUser.id },
-        data: { passwordHash, sessionVersion: { increment: 1 } },
+    try {
+      await tp.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: targetUser.id },
+          data: { passwordHash, sessionVersion: { increment: 1 } },
+        });
+        await tx.deviceSession.updateMany({
+          where: { userId: targetUser.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
       });
-      await tx.deviceSession.updateMany({
-        where: { userId: targetUser.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-    });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        return noStoreJson({ error: '目标用户不存在' }, { status: 404 });
+      }
+      throw err;
+    }
 
     // 自动清除可能存在的登录爆破锁定记录，确保重置后可立即登录
     const lockKeys = [
@@ -141,16 +149,23 @@ export async function PATCH(
 
   // 2. 强制关闭/解绑 2FA 双重验证（找回丢失验证器的账号）
   if (action === 'reset_2fa') {
-    await tp.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: targetUser.id },
-        data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
+    try {
+      await tp.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: targetUser.id },
+          data: { totpEnabled: false, totpSecret: null, sessionVersion: { increment: 1 } },
+        });
+        await tx.deviceSession.updateMany({
+          where: { userId: targetUser.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
       });
-      await tx.deviceSession.updateMany({
-        where: { userId: targetUser.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-    });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        return noStoreJson({ error: '目标用户不存在' }, { status: 404 });
+      }
+      throw err;
+    }
 
     enterTenantSchema('public');
     await writeAuditLog({
@@ -188,16 +203,23 @@ export async function PATCH(
 
   // 4. 启用 / 停用子账号
   if (action === 'toggle_active' && typeof body.isActive === 'boolean') {
-    await tp.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: targetUser.id },
-        data: { isActive: body.isActive, sessionVersion: { increment: 1 } },
+    try {
+      await tp.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: targetUser.id },
+          data: { isActive: body.isActive, sessionVersion: { increment: 1 } },
+        });
+        await tx.deviceSession.updateMany({
+          where: { userId: targetUser.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
       });
-      await tx.deviceSession.updateMany({
-        where: { userId: targetUser.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-    });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        return noStoreJson({ error: '目标用户不存在' }, { status: 404 });
+      }
+      throw err;
+    }
 
     enterTenantSchema('public');
     await writeAuditLog({

@@ -2,7 +2,7 @@
 
 import { appAlert, appPrompt } from '@/lib/app-dialog';
 import { uploadFilesToServer } from '@/lib/upload-client';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ImagePlus, Plus, Sparkles, X } from 'lucide-react';
 import Image from 'next/image';
 import { getImageVariantUrl } from '@/lib/image-variant-url';
@@ -138,6 +138,13 @@ export function ProductMultiSpecEditor({
   const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
   // v2.1.98：同步闩拦重复上传，variantsRef 始终基于最新规格数组回写图片
   const uploadingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const variantsRef = useRef(variants);
   variantsRef.current = variants;
 
@@ -225,19 +232,34 @@ export function ProductMultiSpecEditor({
 
   async function handleUploadSpecImage(idx: number, file: File) {
     if (uploadingRef.current) return;
+    const targetVariant = variantsRef.current[idx];
+    if (!targetVariant) return;
+    const targetId = targetVariant.id;
+    const targetSpecName = targetVariant.specName;
     uploadingRef.current = true;
     setUploadingIdx(idx);
     try {
       // v1.51.2：原来请求的是不存在的 /api/upload（少了 s）
       const result = await uploadFilesToServer([file]);
+      if (!mountedRef.current) return;
       if (result.ok) {
-        onChange(variantsRef.current.map((v, i) => (i === idx ? { ...v, image: result.urls[0] } : v)));
+        const current = variantsRef.current;
+        const resolvedIdx = targetId
+          ? current.findIndex((v) => v.id === targetId)
+          : current.indexOf(targetVariant) >= 0
+            ? current.indexOf(targetVariant)
+            : targetSpecName
+              ? current.findIndex((v) => !v.id && v.specName === targetSpecName)
+              : -1;
+        if (resolvedIdx >= 0) {
+          onChange(current.map((v, i) => (i === resolvedIdx ? { ...v, image: result.urls[0] } : v)));
+        }
       } else {
         appAlert(`规格图片上传失败：${result.error}`);
       }
     } finally {
       uploadingRef.current = false;
-      setUploadingIdx(null);
+      if (mountedRef.current) setUploadingIdx(null);
     }
   }
 

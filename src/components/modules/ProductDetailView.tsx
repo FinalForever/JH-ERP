@@ -78,9 +78,10 @@ export function ProductDetailView({ productId, currentUser, refreshKey = 0, onBa
   const rowsForPrice: Array<{ key: string; spec?: string; disabled?: boolean; units: ProductOrderUnitOption[]; skuCode: string }> = p.hasMultiSpec
     ? variants.map((v, idx) => ({ key: v.id || `v${idx}`, spec: v.specName, disabled: Boolean(v.isDisabled), units: getProductOrderUnitOptions(p, v, true), skuCode: v.skuCode || p.skuCode || '' }))
     : [{ key: 'main', units: unitOptions, skuCode: p.skuCode || '' }];
-  const stockRows: Array<{ key: string; spec?: string; stock: number; initial: number; cost: number }> = p.hasMultiSpec
-    ? variants.map((v, idx) => ({ key: v.id || `v${idx}`, spec: v.specName, stock: Number(v.stockQty) || 0, initial: Number(v.initialStock) || 0, cost: Number(v.initialCost ?? v.purchasePrice) || 0 }))
-    : [{ key: 'main', stock: Number(p.stockQty) || 0, initial: Number(p.initialStock) || 0, cost: Number(p.initialCost ?? p.costPrice) || 0 }];
+  const toNullableCost = (raw: unknown): number | null => (raw === undefined || raw === null || raw === '' || !Number.isFinite(Number(raw)) ? null : Number(raw));
+  const stockRows: Array<{ key: string; spec?: string; stock: number; initial: number; cost: number | null }> = p.hasMultiSpec
+    ? variants.map((v, idx) => ({ key: v.id || `v${idx}`, spec: v.specName, stock: Number(v.stockQty) || 0, initial: Number(v.initialStock) || 0, cost: toNullableCost(v.initialCost ?? v.purchasePrice) }))
+    : [{ key: 'main', stock: Number(p.stockQty) || 0, initial: Number(p.initialStock) || 0, cost: toNullableCost(p.initialCost ?? p.costPrice) }];
   const rate = activeStockUnit?.rate || 1;
   const stockText = (qty: number) => {
     const unit = activeStockUnit?.unit || p.primaryUnit;
@@ -238,7 +239,7 @@ export function ProductDetailView({ productId, currentUser, refreshKey = 0, onBa
                   {p.hasMultiSpec && <td className={td}>{row.spec}</td>}
                   <td className={td}>{p.primaryUnit}</td>
                   <td className={td}>{fmtQty(row.initial)}</td>
-                  {canSeeCost && <td className={td}>{money(row.cost)}</td>}
+                  {canSeeCost && <td className={td}>{row.cost === null ? '—' : money(row.cost)}</td>}
                 </tr>
               ))}
             </tbody>

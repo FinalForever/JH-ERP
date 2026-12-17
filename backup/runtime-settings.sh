@@ -30,8 +30,11 @@ load_backup_runtime_settings() {
   local result threshold=85
   if result=$(psql --no-psqlrc -XAtq -v ON_ERROR_STOP=1 -c \
     "SELECT COALESCE(backup_disk_low_used_percent, 85) FROM public.platform_settings WHERE id = 1" 2>/dev/null); then
-    if [[ "$result" =~ ^[0-9]{1,2}$ ]] && (( result >= 1 && result <= 99 )); then
-      threshold="$result"
+    if [[ "$result" =~ ^[0-9]{1,2}$ ]]; then
+      local parsed=$((10#$result))
+      if (( parsed >= 1 && parsed <= 99 )); then
+        threshold="$parsed"
+      fi
     fi
   fi
   BACKUP_DISK_LOW_USED_PERCENT="$threshold"

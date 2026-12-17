@@ -161,15 +161,13 @@ public class JHNativePlugin extends Plugin {
             return;
         }
         requireLocalPage(call, () -> {
+            ServerStore.save(getContext(), url);
             JSObject result = new JSObject();
             result.put("ok", true);
             result.put("url", url);
             call.resolve(result);
-            // 先回复 JS，再切换到业务界面
-            main.postDelayed(() -> {
-                ServerStore.save(getContext(), url);
-                loadLocal(ServerStore.APP_START_URL);
-            }, 150);
+            // 落盘完成再回复 JS，延迟 150ms 切换到业务界面
+            main.postDelayed(() -> loadLocal(ServerStore.APP_START_URL), 150);
         });
     }
 
@@ -255,7 +253,6 @@ public class JHNativePlugin extends Plugin {
         if (localSelfSigned && connection instanceof javax.net.ssl.HttpsURLConnection) {
             javax.net.ssl.HttpsURLConnection https = (javax.net.ssl.HttpsURLConnection) connection;
             https.setSSLSocketFactory(ServerStore.localSelfSignedSocketFactory());
-            https.setHostnameVerifier((hostname, session) -> true);
         }
         return connection;
     }
@@ -284,9 +281,14 @@ public class JHNativePlugin extends Plugin {
 
     @PluginMethod
     public void openServerSettings(PluginCall call) {
-        // v2.1.93：只允许 App 内置业务界面把 WebView 切到设置页——否则服务器页面（远程内容）也能把
-        // 用户导去改服务器地址/重新走初始化流程。
-        requireBundledPage(call, () -> {
+        // v2.1.93：只允许 App 内置业务界面与内置错误页（/error.html）把 WebView 切到设置页——
+        // 服务器页面（远程内容）仍不得引导用户修改服务器地址。
+        main.post(() -> {
+            String path = currentLocalPath();
+            if (path == null || !(path.equals("/erp") || path.startsWith("/erp/") || path.equals("/error.html"))) {
+                resolveError(call, "仅 App 内置界面可调用此功能");
+                return;
+            }
             ServerStore.openSetup();
             resolveOk(call);
             main.postDelayed(() -> loadLocal(ServerStore.SETUP_URL), 100);

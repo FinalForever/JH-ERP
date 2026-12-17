@@ -213,8 +213,9 @@ export async function POST(req: NextRequest) {
    * 旧代码只认 `sales.pdf`：被授了「财务导出」「客户对账单」「进货查看」但没被授销售 PDF 的员工，
    * 在对应页面点「导出 PDF」一律 403。改为相关权限任一即可。
    */
+  // v2.2.15：补齐仅持有 finance.collect / finance.pay / purchases.create 权限的开单/收付款导出 PDF 入口
   const permissionError0 = requireAnyPermission(auth.user, [
-    'sales.pdf', 'sales.print', 'finance.export', 'finance.view', 'customers.statement', 'purchases.view',
+    'sales.pdf', 'sales.print', 'finance.export', 'finance.view', 'finance.collect', 'finance.pay', 'customers.statement', 'purchases.view', 'purchases.create',
   ]);
   if (permissionError0) return withNoStore(permissionError0);
   const tenantSchema = auth.user.tenantSchema;

@@ -222,7 +222,7 @@ test('v2.1.93 #9 进货建单/改单的行金额在写库前就拦（不再 2200
   for (const file of ['src/app/api/purchases/route.ts', 'src/app/api/purchases/[id]/route.ts']) {
     const source = codeOnly(read(file));
     // v2.1.93 补齐（第 2 项）：改单侧先按权限解析出 unitPrice（无权时沿用原单），再算行金额并断言
-    assert.match(source, /const amount = round2\(row\.qty \* (?:row\.)?unitPrice\);\s*\n\s*assertLineAmountWithinLimit\(amount, idx \+ 1\);/, `${file} 先算行金额再断言`);
+    assert.match(source, /const amount = round2\((?:row\.)?qty \* (?:row\.)?unitPrice\);\s*\n\s*assertLineAmountWithinLimit\(amount, idx \+ 1\);/, `${file} 先算行金额再断言`);
     assert.match(source, /assertDocumentAmountWithinLimit\(payableAmount, '进货单应付金额'\);/, `${file} 单据应付合计上限`);
   }
 });
@@ -306,7 +306,7 @@ test('v2.1.93 #12 打印模板范围：新建与导入共用一套常量，导�
     assert.doesNotMatch(source, /max\(50\)\b/, `${file} 不再有更严的边距上限`);
   }
   const importRoute = codeOnly(read('src/app/api/print-templates/import/route.ts'));
-  assert.match(importRoute, /finalName = candidate\.slice\(0, PRINT_TEMPLATE_NAME_MAX\);/, '同名后缀截断也用同一上限');
+  assert.match(importRoute, /PRINT_TEMPLATE_NAME_MAX - suffix\.length/, '同名后缀截断也用同一上限');
 
   const exportedMax = {
     name: '长'.repeat(PRINT_TEMPLATE_NAME_MAX),

@@ -81,7 +81,12 @@ export interface OrderLine {
   image?: string | null;
 }
 
-const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const round2 = (value: number): number => {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const scaled = Math.abs(value) * 100;
+  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
+};
 
 /**
  * v2.1.91：盘点扫码的累加量（主单位）。
@@ -225,7 +230,7 @@ export function buildLine(
     productName: product.name,
     spec: variant?.specName || product.spec || '',
     skuCode: variant?.skuCode || product.skuCode || '',
-    barcode: variant?.barcode || product.barcode || '',
+    barcode: unitOption.barcode || variant?.barcode || product.barcode || '',
     unit: unitOption.unit,
     unitRate: unitOption.rate,
     unitOptions,
@@ -249,13 +254,19 @@ export function changeLineUnit(line: OrderLine, unit: string, mode: LineMode): O
     : option.rate === 1
       ? round2(line.basePrice)
       : line.priceFromCustomer ? round2(line.basePrice * option.rate) : salesUnitPrice(option, line.basePrice);
-  return { ...line, unit: option.unit, unitRate: option.rate, unitPrice };
+  return { ...line, unit: option.unit, unitRate: option.rate, unitPrice, barcode: option.barcode || line.unitOptions[0]?.barcode || '' };
 }
 
-/** 扫码合并（系统设置「扫码时合并相同商品」）：同一商品同规格同条码则数量 +1。 */
+function upcAltBarcode(code: string): string | null {
+  return /^0\d{12}$/.test(code) ? code.slice(1) : null;
+}
+
+/** 扫码合并（系统设置「扫码时合并相同商品」）：同一商品同规格同条码（含 iOS 13 位前导 0 UPC-A）则数量 +1。 */
 export function addOrMergeLine(lines: OrderLine[], line: OrderLine, scannedCode: string | null, mergeOnScan: boolean): OrderLine[] {
   const code = (scannedCode || '').trim();
-  if (mergeOnScan && code && code === (line.barcode || '').trim()) {
+  const lineBarcode = (line.barcode || '').trim();
+  const barcodeMatched = Boolean(code && lineBarcode && (code === lineBarcode || upcAltBarcode(code) === lineBarcode));
+  if (mergeOnScan && barcodeMatched) {
     const index = lines.findIndex((item) => item.productId === line.productId && (item.variantId || '') === (line.variantId || '')
       && item.spec === line.spec && item.skuCode === line.skuCode && item.barcode === line.barcode && item.unit === line.unit);
     if (index >= 0) {

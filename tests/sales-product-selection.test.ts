@@ -105,7 +105,8 @@ test('desktop and mobile multi-spec selection persist variant IDs through save, 
   assert.equal((salesEditor.match(/chooseSalesVariant\(idx, prod, v, row\.productName\)/g) || []).length, 2);
   assert.match(salesEditor, /variantId: selectedVariantId/);
   assert.match(salesEditor, /variantId: r\.variantId \|\| null/);
-  assert.equal((salesEditor.match(/variantId: it\.variantId \|\| null/g) || []).length, 3);
+  assert.equal((salesEditor.match(/variantId: it\.variantId \|\| null/g) || []).length, 2);
+  assert.match(salesEditor, /applyOrderToForm\(dr\);/);
 });
 
 test('multi-spec picker supports bounded per-variant keyboard selection on desktop and mobile', () => {

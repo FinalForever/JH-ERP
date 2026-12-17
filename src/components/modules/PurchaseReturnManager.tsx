@@ -95,7 +95,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
     setLoading(true); setError('');
     try {
       const res = await fetch(`/api/purchases/returns?page=${page}&pageSize=${pageSize}&hideVoided=1`, { signal: controller.signal });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (sequence !== listSequenceRef.current) return;
       if (!res.ok) throw new Error(data.error || '采购退货列表加载失败');
       setRecords(data.items || []); setTotal(Number(data.total || 0)); setTotalPages(Number(data.totalPages || Math.max(1, Math.ceil((data.total || 0) / pageSize))));
@@ -177,7 +177,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
     supplierRequestRef.current = { controller, sequence };
     try {
       const res = await fetch(`/api/purchases/returns?sourceOrders=1&supplierId=${encodeURIComponent(id)}`, { signal: controller.signal });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (sequence !== supplierSequenceRef.current) return;
       if (!res.ok) throw new Error(data.error || '可退采购单加载失败');
       setSources(data.sourceOrders || []); setAccounts(data.accounts || []);
@@ -216,7 +216,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
           idempotencyRef.current = { fingerprint, key: crypto.randomUUID() };
         }
         const res = await fetch('/api/purchases/returns', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyRef.current.key }, body: JSON.stringify(payload) });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) { await appAlert(data.error || '创建采购退货失败'); return; }
         const order = data.order;
         if (order) await appAlert(`退货单已创建：${order.returnNo || ''}，服务端确认金额 ¥${money(Number(order.returnAmount ?? order.totalAmount ?? 0))}，抵扣欠款 ¥${money(Number(order.debtOffsetAmount || 0))}，退款 ¥${money(Number(order.cashRefundAmount || 0))}`);

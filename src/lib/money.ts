@@ -1,7 +1,10 @@
 import { PaymentStatus, RoundingRule } from '@/generated/prisma/enums';
 
 export function round2(n: number): number {
-  return Math.round((n + Number.EPSILON) * 100) / 100;
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const sign = n < 0 ? -1 : 1;
+  const scaled = Math.abs(n) * 100;
+  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
 }
 
 /**

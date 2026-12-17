@@ -52,11 +52,24 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
   const rowBusyRef = useRef(false);
   const [form, setForm] = useState({ code: '', note: '', validity: '7', customEnd: '', unlimited: false, maxUses: '1' });
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     try {
-      const res = await fetch('/api/superadmin/invites', { cache: 'no-store' });
+      const res = await fetch('/api/superadmin/invites', { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       // v2.1.94：「刷新」按钮就在旁边，接口 401/403/500 时旧代码只在 res.ok 时写列表，失败一片空白
       // 也不提示——看着像「邀请码全没了」。现在失败也把原因说清楚。
       if (!res.ok) {
@@ -66,10 +79,11 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
       }
       setInvites(d.invites || []);
     } catch {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       // v2.1.93：读取失败要有提示，旧代码只有 finally
       appAlert('读取邀请码列表失败，请检查服务器连接');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 

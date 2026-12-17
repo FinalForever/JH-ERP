@@ -1,7 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { navigateWithFullReload } from '@/lib/full-page-navigation';
 import { useSessionGuard } from '@/lib/use-session-guard';
 import Image from 'next/image';
@@ -25,7 +25,7 @@ import {
 import { CurrentUser, SalesOrderRow, SystemSettings } from '@/lib/types';
 import { hasModuleAccess } from '@/lib/permissions';
 import { hasUserPermission } from '@/lib/ui-permissions';
-import { canCloseWorkspaceTab, replaceSalesCreationTabWithDetail } from '@/lib/document-navigation';
+import { canCloseWorkspaceTab, replaceSalesCreationTabWithDetail, salesDetailTabKey } from '@/lib/document-navigation';
 import { insertWorkspaceTab } from '@/lib/workspace-tabs';
 import { QuickPriceModal } from '@/components/QuickPriceModal';
 import { DashboardView } from '@/components/modules/DashboardView';
@@ -143,30 +143,37 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     setMobileMenuOpen(false);
   }
 
-  async function closeTab(key: string) {
-    const closingTab = tabs.find((tab) => tab.key === key);
-    // v1.51：应用内确认框是异步的，先问再关
-    const discard = closingTab?.hasUnsavedChanges
-      ? await appConfirm(`「${closingTab?.title || '此标签'}」中有未保存的单据内容，关闭后将丢失。确认关闭吗？`)
-      : true;
-    if (!canCloseWorkspaceTab(closingTab, () => discard)) return;
+  const closingTabsRef = useRef<Set<string>>(new Set());
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
 
-    setTabs((prev) => {
-      const next = prev.filter((t) => t.key !== key);
-      if (activeKey === key) {
-        setActiveKey(next[next.length - 1]?.key || 'home');
-      }
-      return next;
-    });
+  async function closeTab(key: string) {
+    if (closingTabsRef.current.has(key)) return;
+    const closingTab = tabsRef.current.find((tab) => tab.key === key);
+    closingTabsRef.current.add(key);
+    try {
+      // v1.51：应用内确认框是异步的，先问再关
+      const discard = closingTab?.hasUnsavedChanges
+        ? await appConfirm(`「${closingTab?.title || '此标签'}」中有未保存的单据内容，关闭后将丢失。确认关闭吗？`)
+        : true;
+      if (!canCloseWorkspaceTab(closingTab, () => discard)) return;
+
+      const fallbackKey = tabsRef.current.filter((t) => t.key !== key).slice(-1)[0]?.key || 'home';
+      setTabs((prev) => prev.filter((t) => t.key !== key));
+      setActiveKey((current) => (current === key ? fallbackKey : current));
+    } finally {
+      closingTabsRef.current.delete(key);
+    }
   }
 
   /** 保存成功或主动放弃后直接关闭（不再弹未保存确认） */
   function forceCloseTab(key: string, nextActive?: string) {
-    setTabs((prev) => {
-      const next = prev.filter((t) => t.key !== key);
-      setActiveKey((current) => (current === key ? nextActive && next.some((t) => t.key === nextActive) ? nextActive : next[next.length - 1]?.key || 'home' : current));
-      return next;
-    });
+    const remaining = tabsRef.current.filter((t) => t.key !== key);
+    const resolvedNext = nextActive && remaining.some((t) => t.key === nextActive)
+      ? nextActive
+      : remaining[remaining.length - 1]?.key || 'home';
+    setTabs((prev) => prev.filter((t) => t.key !== key));
+    setActiveKey((current) => (current === key ? resolvedNext : current));
   }
 
   // v1.39：商品新增 / 查看 / 编辑 / 复制都在独立标签页中打开
@@ -337,11 +344,12 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
           onOpenHistory={() => openTab(listKey, undefined, undefined, tab.key)}
           onSaved={(order) => {
             setSalesListRefresh((n) => n + 1);
-            const transition = replaceSalesCreationTabWithDetail(tabs, tab.key, order);
-            if (transition.converted) {
-              setTabs(transition.tabs);
-              setActiveKey(transition.activeKey);
-            }
+            if (!order?.id) return;
+            setTabs((prev) => {
+              const transition = replaceSalesCreationTabWithDetail(prev, tab.key, order);
+              return transition.converted ? transition.tabs : prev;
+            });
+            setActiveKey((prevActive) => (prevActive === tab.key ? salesDetailTabKey(order.id) : prevActive));
           }}
         />
       );

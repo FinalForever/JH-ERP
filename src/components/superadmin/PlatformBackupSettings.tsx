@@ -33,21 +33,35 @@ export function PlatformBackupSettings() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setError('');
     try {
-      const response = await fetch('/api/superadmin/runtime-settings', { cache: 'no-store' });
+      const response = await fetch('/api/superadmin/runtime-settings', { cache: 'no-store', signal: controller.signal });
       const data = await response.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!response.ok || !data.settings) throw new Error(data.error || '读取平台设置失败。');
       setSettings(data.settings as PlatformRuntimeSettings);
       setProxySecretDraft('');
       setClearProxySecret(false);
       setLoaded(true);
     } catch (cause) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setError(cause instanceof Error ? cause.message : '读取平台设置失败。');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 

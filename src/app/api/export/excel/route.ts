@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 import { invalidEnumQuery } from '@/lib/query-enum';
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -94,9 +95,10 @@ async function persistExportFile(filename: string, buffer: Buffer, metadata: His
   for (const dir of getExportDirs()) {
     try {
       await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(path.join(dir, filename), buffer);
+      // v2.2.15：独占创建导出文件与元数据，防止同秒并发导出覆盖配对导致越权下载
+      await fs.writeFile(path.join(dir, filename), buffer, { flag: 'wx' });
       try {
-        await fs.writeFile(path.join(dir, `${filename}.meta.json`), JSON.stringify(metadata), { mode: 0o600 });
+        await fs.writeFile(path.join(dir, `${filename}.meta.json`), JSON.stringify(metadata), { flag: 'wx', mode: 0o600 });
       } catch (error) {
         await fs.unlink(path.join(dir, filename)).catch(() => {});
         throw error;
@@ -123,7 +125,7 @@ function makeTimestamp(): string {
   const now = new Date();
   const shanghai = new Date(now.getTime() + 8 * 60 * 60 * 1000);
   const pad = (n: number, l = 2) => String(n).padStart(l, '0');
-  return `${shanghai.getUTCFullYear()}${pad(shanghai.getUTCMonth() + 1)}${pad(shanghai.getUTCDate())}${pad(shanghai.getUTCHours())}${pad(shanghai.getUTCMinutes())}${pad(shanghai.getUTCSeconds())}`;
+  return `${shanghai.getUTCFullYear()}${pad(shanghai.getUTCMonth() + 1)}${pad(shanghai.getUTCDate())}${pad(shanghai.getUTCHours())}${pad(shanghai.getUTCMinutes())}${pad(shanghai.getUTCSeconds())}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
 async function cleanupOldExports(dir: string) {

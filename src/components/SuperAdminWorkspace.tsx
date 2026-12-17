@@ -220,11 +220,29 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     setTimeout(() => setNotice(''), 3500);
   }
 
+  const tenantsSeqRef = useRef(0);
+  const tenantsAbortRef = useRef<AbortController | null>(null);
+  const securitySeqRef = useRef(0);
+  const securityAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    tenantsSeqRef.current += 1;
+    tenantsAbortRef.current?.abort();
+    tenantsAbortRef.current = null;
+    securitySeqRef.current += 1;
+    securityAbortRef.current?.abort();
+    securityAbortRef.current = null;
+  }, []);
+
   const loadTenants = useCallback(async () => {
+    const seq = ++tenantsSeqRef.current;
+    tenantsAbortRef.current?.abort();
+    const controller = new AbortController();
+    tenantsAbortRef.current = controller;
     setLoadingTenants(true);
     try {
-      const res = await fetch('/api/tenants', { cache: 'no-store' });
+      const res = await fetch('/api/tenants', { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== tenantsSeqRef.current) return;
       if (res.ok) {
         setTenants(d.tenants || []);
         setAllowReg(Boolean(d.platformSetting?.allowPublicRegistration));
@@ -233,16 +251,22 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
         appAlert(d.error || '读取主账号列表失败');
       }
     } catch {
+      if (controller.signal.aborted || seq !== tenantsSeqRef.current) return;
       appAlert('读取主账号列表失败，请检查服务器连接');
     } finally {
-      setLoadingTenants(false);
+      if (seq === tenantsSeqRef.current) setLoadingTenants(false);
     }
   }, []);
 
   const loadSecurity = useCallback(async () => {
+    const seq = ++securitySeqRef.current;
+    securityAbortRef.current?.abort();
+    const controller = new AbortController();
+    securityAbortRef.current = controller;
     try {
-      const res = await fetch('/api/superadmin/security', { cache: 'no-store' });
+      const res = await fetch('/api/superadmin/security', { cache: 'no-store', signal: controller.signal });
       const d = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== securitySeqRef.current) return;
       if (!res.ok) {
         appAlert(d.error || '读取安全信息失败');
         return;
@@ -252,6 +276,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       setTotpSetup(d.totpSetup || null);
       setAuditLogs(d.auditLogs || []);
     } catch {
+      if (controller.signal.aborted || seq !== securitySeqRef.current) return;
       appAlert('读取安全信息失败，请检查服务器连接');
     }
   }, []);

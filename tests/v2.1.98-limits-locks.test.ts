@@ -134,8 +134,8 @@ test('v2.1.98 #6 ProductMultiSpecEditor 补同步 uploadingRef 与最新 variant
   const guard = body.indexOf('if (uploadingRef.current) return;');
   const lock = body.indexOf('uploadingRef.current = true;');
   assert.ok(guard >= 0 && lock > guard, '入口要判锁并上锁');
-  assert.match(body, /onChange\(variantsRef\.current\.map\(\(v, i\) => \(i === idx \? \{ \.\.\.v, image: result\.urls\[0\] \} : v\)\)\);/, '要基于最新规格数组回写图片');
-  assert.match(body, /finally \{\s*uploadingRef\.current = false;\s*setUploadingIdx\(null\);/s, 'finally 必须释放');
+  assert.match(body, /const current = variantsRef\.current;[\s\S]*?onChange\(current\.map\(\(v, i\) => \(i === resolvedIdx \? \{ \.\.\.v, image: result\.urls\[0\] \} : v\)\)\);/, '要基于最新规格数组按稳定标识回写图片');
+  assert.match(body, /finally \{\s*uploadingRef\.current = false;\s*if \(mountedRef\.current\) setUploadingIdx\(null\);/s, 'finally 必须释放');
 });
 
 // ================================================================ 7. CustomersView 客户详情

@@ -85,7 +85,14 @@ export function encryptField(plain: string | null | undefined): string | null | 
   if (isDecryptionErrorValue(plain)) {
     throw new Error('[ERP][CRYPTO] 拒绝写入解密错误标记；请先恢复原值或录入已核实的新值。');
   }
-  if (plain.startsWith(ENC_PREFIX)) return plain;
+  if (plain.startsWith(ENC_PREFIX)) {
+    try {
+      decryptFieldUsingKey(plain, getEncryptionKey());
+      return plain;
+    } catch {
+      // 非法或伪造的 enc:v1: 前缀明文仍按正常明文加密落库，避免绕过加密并损坏读取
+    }
+  }
 
   const key = getEncryptionKey();
   const iv = crypto.randomBytes(12);
@@ -112,8 +119,12 @@ function decryptFieldUsingKey(value: string | null | undefined, key: Buffer): st
   }
   const iv = Buffer.from(parts[0], 'base64');
   const tag = Buffer.from(parts[1], 'base64');
+  // v2.2.14：严格校验 AES-256-GCM 12 字节 IV 与 16 字节认证标签，拒绝截断 tag
+  if (iv.length !== 12 || tag.length !== 16) {
+    throw new Error('密文格式损坏，无法解密');
+  }
   const ciphertext = Buffer.from(parts[2], 'base64');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
   const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   return decrypted.toString('utf8');
@@ -276,11 +287,37 @@ export function encryptWriteData(model: string, data: unknown): void {
         const cm = rObj.createMany as Record<string, unknown>;
         if (cm.data) encryptWriteData(targetModel, cm.data);
       }
-      if (rObj.update) encryptWriteData(targetModel, rObj.update);
-      if (rObj.upsert && typeof rObj.upsert === 'object') {
-        const up = rObj.upsert as Record<string, unknown>;
-        if (up.create) encryptWriteData(targetModel, up.create);
-        if (up.update) encryptWriteData(targetModel, up.update);
+      const encryptNestedUpdate = (entry: unknown) => {
+        if (Array.isArray(entry)) {
+          for (const item of entry) encryptNestedUpdate(item);
+          return;
+        }
+        if (!entry || typeof entry !== 'object') return;
+        const itemObj = entry as Record<string, unknown>;
+        if (itemObj.data && typeof itemObj.data === 'object') {
+          encryptWriteData(targetModel, itemObj.data);
+        } else {
+          encryptWriteData(targetModel, itemObj);
+        }
+      };
+      if (rObj.update) encryptNestedUpdate(rObj.update);
+      if (rObj.updateMany) encryptNestedUpdate(rObj.updateMany);
+      if (rObj.upsert) {
+        const upserts = Array.isArray(rObj.upsert) ? rObj.upsert : [rObj.upsert];
+        for (const item of upserts) {
+          if (!item || typeof item !== 'object') continue;
+          const up = item as Record<string, unknown>;
+          if (up.create) encryptWriteData(targetModel, up.create);
+          if (up.update) encryptWriteData(targetModel, up.update);
+        }
+      }
+      if (rObj.connectOrCreate) {
+        const items = Array.isArray(rObj.connectOrCreate) ? rObj.connectOrCreate : [rObj.connectOrCreate];
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const cc = item as Record<string, unknown>;
+          if (cc.create) encryptWriteData(targetModel, cc.create);
+        }
       }
     }
   }
@@ -475,11 +512,12 @@ function collectWhereSelectInto(
   const relMap = RELATION_MODEL_MAP[model] || {};
 
   for (const [key, val] of Object.entries(w)) {
-    if (val === undefined || val === null) continue;
+    // v2.2.14：保留 val === null（如 OR/NOT 中的 { field: null }），避免该列未查出导致解密过滤误判
+    if (val === undefined) continue;
     if (key === 'OR' || key === 'AND' || key === 'NOT') {
       const arr = Array.isArray(val) ? val : [val];
       arr.forEach((sub) => collectWhereSelectInto(model, sub, select));
-    } else if (relMap[key] && typeof val === 'object') {
+    } else if (relMap[key] && (val === null || typeof val === 'object')) {
       const current = select[key] as { select?: Record<string, unknown> } | undefined;
       const nestedSelect = current?.select || { id: true };
       select[key] = { select: nestedSelect };

@@ -31,7 +31,10 @@ export function calculatePurchaseInventoryPosting(input: PurchaseInventoryPostin
 }
 
 function round4(value: number): number {
-  return Math.round((value + Number.EPSILON) * 10000) / 10000;
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const scaled = Math.abs(value) * 10000;
+  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 10000 || 0;
 }
 
 /** v2.1.98：进货入库写库前校验数量与成本列（Decimal(12,2) / Decimal(14,4) 同为 10 位整数上限） */

@@ -25,19 +25,33 @@ export function EmployeeAccountSecurityManager() {
   // 双击「停用」能发两次 PATCH，重设密码同理。
   const actionBusyRef = useRef(false);
 
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+  }, []);
+
   const loadUsers = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     setError('');
     try {
-      const response = await fetch('/api/users', { cache: 'no-store' });
+      const response = await fetch('/api/users', { cache: 'no-store', signal: controller.signal });
       const data = await response.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       if (!response.ok) throw new Error(data.error || '无法读取员工账号');
       const items = Array.isArray(data.items) ? data.items as StaffUser[] : [];
       setUsers(items.filter((item) => item.role === 'STAFF'));
     } catch (cause) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setError(cause instanceof Error ? cause.message : '无法读取员工账号');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 

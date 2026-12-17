@@ -58,7 +58,12 @@ const toNumber = (value: unknown): number => {
   return Number.isFinite(num) ? num : 0;
 };
 
-const round2 = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
+const round2 = (value: number): number => {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const scaled = Math.abs(value) * 100;
+  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
+};
 
 /**
  * @param order 单据（销售单 / 退货单 / 报价单）

@@ -100,16 +100,18 @@ test('v2.1.93 #11 Android printHtml：长度上限 + 标签净化 + 禁网 + 只
   assert.doesNotMatch(body, /loadDataWithBaseURL\([^)]*ServerStore/, '打印页不再带服务器 baseUrl');
 });
 
-test('v2.1.93 #12 Android：8 个敏感原生方法都校验来源页面（requireBundledPage）', () => {
+test('v2.1.93 #12 Android：8 个敏感原生方法都校验来源页面（requireBundledPage / openServerSettings 本地错误页白名单）', () => {
   const java = codeOnly(read(javaPath));
-  const methods = ['openServerSettings', 'shareFile', 'beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml'];
+  const methods = ['shareFile', 'beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml'];
   for (const name of methods) {
     const body = javaMethod(java, name);
     assert.match(body, /requireBundledPage\(call, \(\) -> [\w]+(Internal)?\(call\)\)|requireBundledPage\(call, \(\) -> \{|requireBundledPage\(call, \(\) -> (?:io\.execute|runIo)\(/, `${name} 必须校验来源`);
   }
-  // openServerSettings / shareFile 直接在守卫里完成，其余方法公开入口只做校验、委托给 Internal 实现
-  // v2.1.96：shareFile 把 base64 解码也搬进了守卫闭包里的 io 队列
-  assert.match(javaMethod(java, 'openServerSettings'), /requireBundledPage\(call, \(\) -> \{/, 'openServerSettings 在守卫闭包内执行');
+  // v2.2.13：openServerSettings 额外允许本地内置 /error.html，以便断网离线页的「切换服务器」可用，仍严格限制同源
+  const openSettingsBody = javaMethod(java, 'openServerSettings');
+  assert.match(openSettingsBody, /String path = currentLocalPath\(\);/, 'openServerSettings 必须经 currentLocalPath() 校验本地 Capacitor 来源');
+  assert.match(openSettingsBody, /path\.equals\("\/error\.html"\)/, 'openServerSettings 允许本地 /error.html');
+  assert.match(openSettingsBody, /resolveError\(call, "仅 App 内置界面可调用此功能"\)/, 'openServerSettings 非法来源必须明确拒绝');
   // v2.2.08：io 提交统一走 runIo(call, ...)（插件销毁后 io.shutdown 的 RejectedExecutionException 兜底）
   assert.match(javaMethod(java, 'shareFile'), /requireBundledPage\(call, \(\) -> runIo\(call, \(\) -> \{/, 'shareFile 在守卫闭包内的 io 队列里执行');
   for (const name of ['beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml']) {
@@ -123,13 +125,16 @@ test('v2.1.93 #12 Android：8 个敏感原生方法都校验来源页面（requi
 
 // ================================================================ 13. iOS 原生
 
-test('v2.1.93 #13 Swift：8 个敏感原生方法都校验来源页面（requireBundledPage）', () => {
+test('v2.1.93 #13 Swift：8 个敏感原生方法都校验来源页面（requireBundledPage / openServerSettings 本地错误页白名单）', () => {
   const swift = codeOnly(read(swiftPath));
-  const methods = ['openServerSettings', 'shareFile', 'beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml'];
+  const methods = ['shareFile', 'beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml'];
   for (const name of methods) {
     const body = swiftMethod(swift, name);
     assert.match(body, new RegExp(`requireBundledPage\\(call\\) \\{`), `${name} 必须校验来源`);
   }
+  const openSettingsBody = swiftMethod(swift, 'openServerSettings');
+  assert.match(openSettingsBody, /path == "\/error\.html"/, 'openServerSettings 允许本地 /error.html');
+  assert.match(openSettingsBody, /"仅 App 内置界面可调用此功能"/, 'openServerSettings 非法来源必须明确拒绝');
   for (const name of ['shareFile', 'beginShareZipTransfer', 'appendShareZipChunk', 'completeShareZipTransfer', 'cancelShareZipTransfer', 'printPdf', 'printHtml']) {
     const body = swiftMethod(swift, name);
     assert.match(body, new RegExp(`requireBundledPage\\(call\\) \\{ self\\.${name}Internal\\(call\\) \\}`), `${name} 委托给 ${name}Internal`);

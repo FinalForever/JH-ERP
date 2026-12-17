@@ -29,6 +29,8 @@ if (Test-Path $out) { Remove-Item $out -Force }
 $jobPath = Join-Path $OutDir 'jh-native-job.json'
 $resultPath = Join-Path $OutDir 'jh-native-job.result.json'
 $cache = Join-Path $OutDir 'jh-gdi-cache\JhGdiPrint.dll'
+$hashPath = Join-Path $OutDir 'jh-gdi-cache\JhGdiPrint.dll.sha256'
+if (Test-Path $hashPath) { Remove-Item $hashPath -Force }
 $layout = [System.IO.File]::ReadAllText((Join-Path $here 'sample-layout.json'), [System.Text.Encoding]::UTF8)
 function Esc([string]$s) { return $s.Replace('\', '\\').Replace('"', '\"') }
 $job = '{"printer":"' + (Esc $printer) + '","copies":1,"widthMm":241,"heightMm":139.7,"dpi":0,"color":false,' +
@@ -36,7 +38,7 @@ $job = '{"printer":"' + (Esc $printer) + '","copies":1,"widthMm":241,"heightMm":
 [System.IO.File]::WriteAllText($jobPath, $job, (New-Object System.Text.UTF8Encoding($false)))
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'jh-gdi-print.ps1') -Source (Join-Path $here 'JhGdiPrint.cs') -Job $jobPath -Cache $cache -Result $resultPath
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'jh-gdi-print.ps1') -Source (Join-Path $here 'JhGdiPrint.cs') -Job $jobPath -Cache $cache -HashOut $hashPath -Result $resultPath
 $code = $LASTEXITCODE
 Write-Host ''
 Write-Host "helper exit code $code in $($sw.ElapsedMilliseconds) ms"
@@ -46,6 +48,10 @@ $r = $result | ConvertFrom-Json
 if ($code -ne 0 -or -not $r.ok) { throw "native print failed: $($r.error) $($r.detail)" }
 if ($r.pages -ne 2) { throw "expected 2 pages, got $($r.pages)" }
 if (-not (Test-Path -LiteralPath $cache)) { throw 'compiled DLL cache was not written' }
+if (-not (Test-Path -LiteralPath $hashPath)) { throw 'compiled DLL hash was not written' }
+$dllHash = [System.IO.File]::ReadAllText($hashPath, [System.Text.Encoding]::UTF8).Trim()
+if ($dllHash -notmatch '^[0-9a-fA-F]{64}$') { throw "invalid DLL cache hash: $dllHash" }
+$cacheMtimeBefore = (Get-Item -LiteralPath $cache).LastWriteTimeUtc
 
 # The spooler finishes the file asynchronously: wait until it exists and its size is stable.
 $deadline = (Get-Date).AddSeconds(90); $last = -1
@@ -68,11 +74,13 @@ Remove-Item $resultPath -Force
 $out2 = Join-Path $OutDir "jh-native-sample-cached.$ext"
 $job2 = $job.Replace((Esc $out), (Esc $out2))
 [System.IO.File]::WriteAllText($jobPath, $job2, (New-Object System.Text.UTF8Encoding($false)))
-& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'jh-gdi-print.ps1') -Source (Join-Path $here 'JhGdiPrint.cs') -Job $jobPath -Cache $cache -Result $resultPath
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'jh-gdi-print.ps1') -Source (Join-Path $here 'JhGdiPrint.cs') -Job $jobPath -Cache $cache -ExpectedCacheHash $dllHash -Result $resultPath
+$code2 = $LASTEXITCODE
 Write-Host ''
-Write-Host "cached run exit code $LASTEXITCODE in $($sw.ElapsedMilliseconds) ms"
+Write-Host "cached run exit code $code2 in $($sw.ElapsedMilliseconds) ms"
 $r2 = [System.IO.File]::ReadAllText($resultPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-if (-not $r2.ok) { throw "cached native print failed: $($r2.error)" }
+if ($code2 -ne 0 -or -not $r2.ok) { throw "cached native print failed: $($r2.error)" }
+if ((Get-Item -LiteralPath $cache).LastWriteTimeUtc -ne $cacheMtimeBefore) { throw 'cached run recompiled DLL instead of loading cache' }
 
 if ($ext -eq 'pdf') {
   $bytes = [System.IO.File]::ReadAllBytes($out)

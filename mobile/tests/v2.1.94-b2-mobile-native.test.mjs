@@ -290,7 +290,7 @@ test('v2.1.94-b2 #16 shareFile 的解码与写盘在分享队列，失败清掉�
   assert.ok(start > 0);
   const body = swift.slice(start, swift.indexOf('@objc func beginShareZipTransfer', start));
   const queueAt = body.indexOf('zipTransferQueue.async { [weak self] in');
-  const decodeAt = body.indexOf('guard let data = self.decodeFile(call) else { return }');
+  const decodeAt = body.indexOf('switch self.decodeBase64OffMain(base64)');
   const writeAt = body.indexOf('try data.write(to: fileURL, options: [.atomic, .completeFileProtection])');
   assert.ok(queueAt > 0, '必须在分享队列里执行');
   assert.ok(decodeAt > queueAt, 'Base64 解码在队列内');

@@ -69,6 +69,7 @@ verify() { # 校验密文 HMAC；失败直接退出（密钥由 helper 从环境
   actual=$(python3 "$HMAC_HELPER" backup-mac "$1") || { echo "[Restore][ERROR] 无法计算备份认证标签：$1"; exit 1; }
   expected=$(tr -d '\r\n' < "$1.mac")
   [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "[Restore][ERROR] 认证标签格式无效：$1.mac"; exit 1; }
+  expected=$(printf '%s' "$expected" | tr 'A-F' 'a-f')
   if ! printf '%s' "$actual" | cmp -s - <(printf '%s' "$expected"); then echo "[Restore][ERROR] 认证失败：$1 损坏或密钥错误，未执行恢复"; exit 1; fi
 }
 

@@ -55,7 +55,7 @@ test('v2.1.93-2 #1 客户/供应商的对账按钮同口径：finance.view 且�
   const parties = codeOnly(read('../app/src/pages/Parties.tsx'));
   assert.match(parties, /\{can\('finance\.view'\) && can\('sensitive\.customerDebt'\) \? <button type="button" className="option" onClick=\{\(\) => \{ setMenuFor\(null\); navigate\(`\/reconciliation\/customer\/\$\{menuFor\.id\}`\); \}\}>对账单<\/button> : null\}/, '客户列表「对账单」菜单项');
   assert.match(parties, /\{can\('finance\.view'\) && can\('sensitive\.customerDebt'\) \? <button type="button" className="btn ghost" onClick=\{\(\) => navigate\(`\/reconciliation\/customer\/\$\{customer\.id\}`\)\}>对账<\/button> : null\}/, '客户详情「对账」按钮');
-  assert.match(parties, /\{can\('finance\.view'\) && can\('sensitive\.supplierDebt'\) \? <button type="button" className="btn ghost" onClick=\{\(\) => navigate\(`\/reconciliation\/supplier\/\$\{id\}`\)\}>对账<\/button> : null\}/, '供应商「对账」按钮');
+  assert.match(parties, /\{can\('finance\.view'\) && can\('sensitive\.supplierDebt'\) \? <button type="button" className="btn ghost" onClick=\{\(\) => guardNav\(\(\) => navigate\(`\/reconciliation\/supplier\/\$\{id\}`\)\)\}>对账<\/button> : null\}/, '供应商「对账」按钮');
   assert.doesNotMatch(parties, /\{can\('finance\.view'\) \? <button[^>]*>对账/, '旧的只看 finance.view 的门控已移除');
 });
 
@@ -95,7 +95,7 @@ test('v2.1.93-2 #3 跨模块快捷跳转按目标页面权限门控', () => {
 
   const salesEditor = codeOnly(read('../app/src/pages/SalesEditor.tsx'));
   assert.match(salesEditor, /const canViewSales = can\('sales\.view'\);/, '取 sales.view');
-  assert.match(salesEditor, /\{canViewSales \? <button type="button" onClick=\{\(\) => navigate\('\/sales'\)\}><Icon name="doc" size=\{14\} \/>查看历史单据<\/button> : null\}/, '「查看历史单据」要 sales.view');
+  assert.match(salesEditor, /\{canViewSales \? <button type="button" onClick=\{\(\) => \(dirty \? setSheet\('leave-sales'\) : navigate\('\/sales'\)\)\}><Icon name="doc" size=\{14\} \/>查看历史单据<\/button> : null\}/, '「查看历史单据」要 sales.view');
   assert.match(
     salesEditor,
     /if \(!canViewSales\) \{\s*\n\s*if \(!editId\) resetForm\(\);\s*\n\s*else back\('\/'\);\s*\n\s*return;\s*\n\s*\}/,
@@ -104,7 +104,7 @@ test('v2.1.93-2 #3 跨模块快捷跳转按目标页面权限门控', () => {
 
   const purchases = codeOnly(read('../app/src/pages/Purchases.tsx'));
   assert.match(purchases, /const canViewPurchases = can\('purchases\.view'\);/, '取 purchases.view');
-  assert.match(purchases, /\{canViewPurchases \? <button type="button" onClick=\{\(\) => navigate\('\/purchases'\)\}>/, '紧凑样式「返回列表」要 purchases.view');
+  assert.match(purchases, /\{canViewPurchases \? <button type="button" onClick=\{\(\) => \(dirty \? setSheet\('leave-list'\) : navigate\('\/purchases'\)\)\}>/, '紧凑样式「返回列表」要 purchases.view');
   assert.match(purchases, /if \(!canViewPurchases\) \{ navigate\('\/', undefined, \{ replace: true \}\); return; \}/, '保存后无 purchases.view 时回首页');
 
   const quickPrice = codeOnly(read('../app/src/pages/QuickPrice.tsx'));

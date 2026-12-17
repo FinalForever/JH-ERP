@@ -1,3 +1,4 @@
+import { calcPaymentStatus } from '@/lib/money';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, PaymentStatus, Prisma } from '@/generated/prisma/client';
@@ -22,7 +23,7 @@ const schema = z.object({
   accountId: z.string().nullable().optional(),
   remark: z.string().trim().max(500).nullable().optional(),
   // v2.1.93：退货数量也要装得进 Decimal(12,2)，超限直接 400（旧代码只有 `.positive()`）
-  items: z.array(z.object({ sourcePurchaseOrderItemId: z.string().min(1), qty: z.number().finite().positive().max(MAX_DECIMAL_12_2, '退货数量超出可处理范围') })).min(1),
+  items: z.array(z.object({ sourcePurchaseOrderItemId: z.string().min(1), qty: z.number().finite().positive().max(MAX_DECIMAL_12_2, '退货数量超出可处理范围') })).min(1).max(500, '单张退货单最多 500 行商品'),
 }).superRefine((data, ctx) => {
   const seen = new Set<string>();
   data.items.forEach((item, index) => {
@@ -35,10 +36,9 @@ const schema = z.object({
     }
   });
 });
-const paymentStatus = (payable: number, paid: number): PaymentStatus =>
-  paid <= 0 ? PaymentStatus.UNPAID : paid + 0.005 >= payable ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
 
 class IdempotencyConflictError extends Error {}
+class PermissionDeniedError extends Error {}
 
 function replayResponse(existing: unknown, requestHash: string) {
   const order = existing as { requestHash?: string | null } | null;
@@ -237,7 +237,11 @@ export async function POST(req: NextRequest) {
         if (qty > round2(Number(item.qty) - (returnedByItem.get(item.id) || 0))) {
           throw new Error(`商品“${item.productName}”退货数量超过可退数量`);
         }
-        return { source: item, qty, amount: round2(Number(item.unitPrice) * qty) };
+        const basicQty = round2(qty * Number(item.unitRate));
+        if (basicQty <= 0) {
+          throw new Error(`商品“${item.productName}”换算后退货数量必须大于 0`);
+        }
+        return { source: item, qty, basicQty, amount: round2(Number(item.unitPrice) * qty) };
       });
       const total = round2(lines.reduce((sum, line) => sum + line.amount, 0));
       // v2.1.93：退货单合计也落 Decimal(12,2)，超限给 400 而不是写库时 22003 → 500
@@ -251,7 +255,7 @@ export async function POST(req: NextRequest) {
         // 于是「退款超过供应商应付、需要走资金账户」的采购退货对所有人都 403。与 `POST /api/finance` 的
         // 付款口径一致，改用真实存在的 `finance.pay`。
         const financePermissionError = requirePermission(auth.user, 'finance.pay');
-        if (financePermissionError) throw new Error('无供应商退款权限（需要「供应商付款核销」权限）');
+        if (financePermissionError) throw new PermissionDeniedError('无供应商退款权限（需要「供应商付款核销」权限）');
       }
 
       const productIds = [...new Set(lines.map((line) => line.source.productId))].sort();
@@ -332,7 +336,7 @@ export async function POST(req: NextRequest) {
         const payableAmount = round2(Number(debtOrder.payableAmount) - allocation);
         await tx.purchaseOrder.update({
           where: { id: debtOrder.id },
-          data: { payableAmount, unpaidAmount, paymentStatus: paymentStatus(payableAmount, Number(debtOrder.paidAmount)) },
+          data: { payableAmount, unpaidAmount, paymentStatus: calcPaymentStatus(payableAmount, Number(debtOrder.paidAmount)) },
         });
         await tx.purchaseReturnDebtAllocation.create({ data: { returnId: created.id, purchaseOrderId: debtOrder.id, amount: allocation } });
         remainingOffset = round2(remainingOffset - allocation);
@@ -343,7 +347,7 @@ export async function POST(req: NextRequest) {
       const settings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
       const allowNegativeStock = settings?.allowNegativeStock ?? true;
       for (const line of lines) {
-        const basicQty = round2(line.qty * Number(line.source.unitRate));
+        const basicQty = line.basicQty;
         if (line.source.variantId) {
           const rows = await tx.$queryRaw<Array<{ stock_qty: number; initial_cost: number }>>`
             SELECT stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost
@@ -385,6 +389,10 @@ export async function POST(req: NextRequest) {
       }
 
       if (cashRefund > 0) {
+        const accRows = await tx.$queryRaw<Array<{ balance: number }>>`SELECT balance::float8 AS balance FROM fund_accounts WHERE id = ${data.accountId!}`;
+        if (accRows.length && exceedsDecimalLimit(round2(Number(accRows[0].balance) + cashRefund), MAX_DECIMAL_12_2)) {
+          throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+        }
         await tx.fundAccount.update({ where: { id: data.accountId! }, data: { balance: { increment: cashRefund } } });
         await tx.fundFlow.create({
           data: {
@@ -411,6 +419,7 @@ export async function POST(req: NextRequest) {
     const createdOrder = result.order ? withReturnDisplayFields(result.order as PurchaseReturnDisplaySource) : result.order;
     return NextResponse.json(serializeForRole({ order: createdOrder, replayed: result.replayed }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   } catch (error) {
+    if (error instanceof PermissionDeniedError) return NextResponse.json({ error: error.message }, { status: 403 });
     if (error instanceof IdempotencyConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
     const existing = await prisma.purchaseReturn.findUnique({ where: { idempotencyKey }, include: { items: true, allocations: true, supplier: { select: { name: true } }, sourcePurchaseOrder: { select: { orderNo: true } } } }).catch(() => null);
     if (existing) {

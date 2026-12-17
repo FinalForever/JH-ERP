@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
-import { Page, Tabs, SearchBar, Amount, ErrorBox, LoadMore, Loading, Field, Fab, KV, usePagedList } from '../components/ui.tsx';
+import { Page, Tabs, SearchBar, Amount, ErrorBox, LoadMore, Loading, Field, Fab, KV, ConfirmSheet, usePagedList } from '../components/ui.tsx';
 import { PriceInput } from '../components/LineItems.tsx';
 import { OptionSheet, PartyPicker, loadAccounts, type AccountOption, type PartyOption } from '../components/pickers.tsx';
 import { describeError } from '../lib/api.ts';
@@ -98,7 +98,8 @@ export function FinanceOrderEditorPage() {
   // 「没有未结清的单据」——员工会以为这个客户真的没欠款，不勾单直接冲总欠款，按单核销被静默绕过）
   const [unpaidError, setUnpaidError] = useState<unknown>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [sheet, setSheet] = useState<'' | 'party' | 'account'>('');
+  const [sheet, setSheet] = useState<'' | 'party' | 'account' | 'leave'>('');
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   // v2.1.96：收付款保存的同步闩（state 判定挡不住同一 tick 的连点，会建出两张收/付款单、核销两遍）
   const savingRef = useRef(false);
@@ -176,16 +177,17 @@ export function FinanceOrderEditorPage() {
 
   return (
     <Page title={`新建${label}单`} plain backFallback={backFallback}
+      onBack={() => (dirty ? setSheet('leave') : back(backFallback))}
       footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : `确认${label}`}</button>}>
       <div className="form">
         <Field label={kind === 'RECEIPT' ? '客户' : '供应商'} required onClick={canViewParty ? () => setSheet('party') : undefined}><span className="value ellipsis">{party?.name || <span className="muted">{canViewParty ? '请选择' : (kind === 'RECEIPT' ? '无客户档案权限' : '无供应商档案权限')}</span>}</span></Field>
         {party && party.debtBalance !== undefined ? <Field label="当前欠款"><span className="value danger"><Amount value={party.debtBalance} hide={hideAmounts} /></span></Field> : null}
         {party && party.payableBalance !== undefined ? <Field label="当前应付"><span className="value danger"><Amount value={party.payableBalance} hide={hideAmounts} /></span></Field> : null}
-        <Field label={`${label}金额`} required><PriceInput value={amount} onChange={setAmount} /></Field>
-        <Field label="优惠金额"><PriceInput value={discount} onChange={setDiscount} /></Field>
+        <Field label={`${label}金额`} required><PriceInput value={amount} onChange={(v) => { setAmount(v); setDirty(true); }} /></Field>
+        <Field label="优惠金额"><PriceInput value={discount} onChange={(v) => { setDiscount(v); setDirty(true); }} /></Field>
         <Field label="结算账户" required onClick={() => setSheet('account')}><span className="value">{accounts.find((a) => a.id === accountId)?.name || <span className="muted">请选择</span>}</span></Field>
-        <Field label="日期"><input type="date" value={bizDate} onChange={(e) => setBizDate(e.target.value)} /></Field>
-        <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>
+        <Field label="日期"><input type="date" value={bizDate} onChange={(e) => { setBizDate(e.target.value); setDirty(true); }} /></Field>
+        <Field label="备注"><input value={remark} onChange={(e) => { setRemark(e.target.value); setDirty(true); }} placeholder="选填" /></Field>
       </div>
       {party && canSeeUnpaid ? (
         <section className="card">
@@ -195,7 +197,7 @@ export function FinanceOrderEditorPage() {
             const alloc = allocations.find((a) => a.orderId === order.id);
             return (
               <button key={order.id} type="button" className={`option ${selected.has(order.id) ? 'selected' : ''}`}
-                onClick={() => setSelected((prev) => { const next = new Set(prev); if (next.has(order.id)) next.delete(order.id); else next.add(order.id); return next; })}>
+                onClick={() => { setDirty(true); setSelected((prev) => { const next = new Set(prev); if (next.has(order.id)) next.delete(order.id); else next.add(order.id); return next; }); }}>
                 <div className="grow"><div>{order.orderNo}</div><div className="sub">{shanghaiDate(order.orderDate)} · 单据 <Amount value={order.totalAmount} hide={hideAmounts} /></div></div>
                 <div style={{ textAlign: 'right' }}><div className="danger">未结 <Amount value={order.unpaidAmount} hide={hideAmounts} /></div>{alloc ? <div className="sub accent">本次核销 <Amount value={alloc.amount} hide={hideAmounts} /></div> : null}</div>
               </button>
@@ -203,14 +205,15 @@ export function FinanceOrderEditorPage() {
           })}
           {orders && orders.length > 0 ? (
             <div className="row between" style={{ marginTop: 10 }}>
-              <button type="button" className="chip" onClick={() => { setSelected(new Set(orders.map((o) => o.id))); if (!amount) setAmount(round2(orders.reduce((s, o) => s + Number(o.unpaidAmount), 0))); }}>全选并带出金额</button>
+              <button type="button" className="chip" onClick={() => { setDirty(true); setSelected(new Set(orders.map((o) => o.id))); if (!amount) setAmount(round2(orders.reduce((s, o) => s + Number(o.unpaidAmount), 0))); }}>全选并带出金额</button>
               <span className="sub">已勾选未结 <Amount value={selectedUnpaid} hide={hideAmounts} /></span>
             </div>
           ) : null}
         </section>
       ) : null}
-      {sheet === 'party' && canViewParty ? <PartyPicker kind={kind === 'RECEIPT' ? 'customer' : 'supplier'} selectedId={party?.id} onClose={() => setSheet('')} onPick={(p) => { setParty(p); setSheet(''); }} /> : null}
-      {sheet === 'account' ? <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={setAccountId} /> : null}
+      {sheet === 'party' && canViewParty ? <PartyPicker kind={kind === 'RECEIPT' ? 'customer' : 'supplier'} selectedId={party?.id} onClose={() => setSheet('')} onPick={(p) => { setParty(p); setDirty(true); setSheet(''); }} /> : null}
+      {sheet === 'account' ? <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={(v) => { setAccountId(v); setDirty(true); }} /> : null}
+      {sheet === 'leave' ? <ConfirmSheet title="放弃编辑" danger confirmText="放弃" message={`当前${label}单尚未保存，确定放弃吗？`} onClose={() => setSheet('')} onConfirm={() => { setSheet(''); back(backFallback); }} /> : null}
     </Page>
   );
 }
@@ -271,6 +274,8 @@ export function DailyFinanceEditorPage() {
   const [bizDate, setBizDate] = useState(shanghaiDate());
   const [remark, setRemark] = useState('');
   const [sheet, setSheet] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
   const [saving, setSaving] = useState(false);
   // v2.1.96：记一笔的同步闩（同一 tick 连点两下会多记一笔收支）
   const savingRef = useRef(false);
@@ -307,19 +312,20 @@ export function DailyFinanceEditorPage() {
   }
 
   return (
-    <Page title="记一笔" plain backFallback={dailyBackFallback} header={<Tabs value={type} onChange={setType} options={[{ value: 'OTHER_OUT', label: '支出' }, { value: 'OTHER_IN', label: '收入' }]} />}
+    <Page title="记一笔" plain backFallback={dailyBackFallback} onBack={() => (dirty ? setConfirmLeave(true) : back(dailyBackFallback))} header={<Tabs value={type} onChange={(v) => { setType(v); setDirty(true); }} options={[{ value: 'OTHER_OUT', label: '支出' }, { value: 'OTHER_IN', label: '收入' }]} />}
       footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
       <div className="form">
-        <Field label="金额" required><PriceInput value={amount} onChange={setAmount} placeholder="0.00" /></Field>
+        <Field label="金额" required><PriceInput value={amount} onChange={(v) => { setAmount(v); setDirty(true); }} placeholder="0.00" /></Field>
         <Field label="资金账户" required onClick={() => setSheet(true)}><span className="value">{accounts.find((a) => a.id === accountId)?.name || <span className="muted">请选择</span>}</span></Field>
-        <Field label="日期"><input type="date" value={bizDate} onChange={(e) => setBizDate(e.target.value)} /></Field>
-        <Field label="类别"><input value={category} onChange={(e) => setCategory(e.target.value)} placeholder="如 房租、水电" /></Field>
-        <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>
+        <Field label="日期"><input type="date" value={bizDate} onChange={(e) => { setBizDate(e.target.value); setDirty(true); }} /></Field>
+        <Field label="类别"><input value={category} onChange={(e) => { setCategory(e.target.value); setDirty(true); }} placeholder="如 房租、水电" /></Field>
+        <Field label="备注"><input value={remark} onChange={(e) => { setRemark(e.target.value); setDirty(true); }} placeholder="选填" /></Field>
       </div>
       <div className="chips" style={{ marginTop: 12 }}>
-        {CATEGORY_PRESETS[type].map((name) => <button key={name} type="button" className={`chip ${category === name ? 'active' : ''}`} onClick={() => setCategory(name)}>{name}</button>)}
+        {CATEGORY_PRESETS[type].map((name) => <button key={name} type="button" className={`chip ${category === name ? 'active' : ''}`} onClick={() => { setCategory(name); setDirty(true); }}>{name}</button>)}
       </div>
-      {sheet ? <OptionSheet title="选择资金账户" value={accountId} onClose={() => setSheet(false)} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={setAccountId} /> : null}
+      {sheet ? <OptionSheet title="选择资金账户" value={accountId} onClose={() => setSheet(false)} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={(v) => { setAccountId(v); setDirty(true); }} /> : null}
+      {confirmLeave ? <ConfirmSheet title="放弃编辑" danger confirmText="放弃" message="当前收支记录尚未保存，确定放弃吗？" onClose={() => setConfirmLeave(false)} onConfirm={() => { setConfirmLeave(false); back(dailyBackFallback); }} /> : null}
     </Page>
   );
 }

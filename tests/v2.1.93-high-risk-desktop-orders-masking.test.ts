@@ -73,7 +73,7 @@ test('v2.1.93 #2 进货改单：无 sensitive.purchasePrice 时按行沿用原�
     '落库单价：有权用请求值，无权按行取回原单值'
   );
   // 写库字段用的是算好的 unitPrice（不是原始的 row.unitPrice）
-  assert.match(route, /qty: round2\(row\.qty\),\s*\n\s*unitPrice,\s*\n\s*amount,/, 'itemsData 使用沿用后的 unitPrice');
+  assert.match(route, /(?:qty: round2\(row\.qty\)|qty),\s*\n\s*unitPrice,\s*\n\s*amount,/, 'itemsData 使用沿用后的 unitPrice');
   assert.doesNotMatch(route, /unitPrice: round2\(row\.unitPrice\),/, '旧写法（直接落地请求单价）已移除');
 });
 

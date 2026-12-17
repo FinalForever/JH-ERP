@@ -29,7 +29,12 @@ export interface ReconTotals {
   debtDelta: number;
 }
 
-const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const round2 = (value: number): number => {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  const sign = value < 0 ? -1 : 1;
+  const scaled = Math.abs(value) * 100;
+  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
+};
 
 export function sumReconTotals(entries: readonly ReconTotalsEntry[], returnDocTypes: ReadonlySet<string>): ReconTotals {
   return entries.reduce<ReconTotals>((acc, entry) => {

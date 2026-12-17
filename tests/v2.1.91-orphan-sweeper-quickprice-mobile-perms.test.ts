@@ -83,7 +83,8 @@ test('v2.1.91 移动端：收款/付款、记一笔、新建盘点、去进货�
   assert.match(finance, /right=\{allowed && data && can\('finance\.export'\) \? <button type="button" className="sub accent" disabled=\{exporting\} onClick=\{exportExcel\}>\{exporting \? '导出中…' : '导出'\}<\/button> : undefined\}/, '对账导出按 finance.export + 往来欠款权限');
 
   const inventory = codeOnly(read('mobile/app/src/pages/Inventory.tsx'));
-  assert.match(inventory, /\{can\('inventory\.stocktake'\) && <Fab label="新建盘点"/, '新建盘点按 inventory.stocktake');
+  assert.match(inventory, /const canStocktake = can\('inventory\.stocktake'\);/, '新建盘点按 inventory.stocktake');
+  assert.match(inventory, /\{canStocktake && <Fab label="新建盘点"/, '新建盘点入口受限');
   assert.match(inventory, /\{can\('purchases\.create'\) && <Fab label="去进货"/, '去进货按 purchases.create');
 
   assert.match(codeOnly(read('mobile/app/src/pages/Purchases.tsx')), /\{can\('purchases\.create'\) && <Fab label="进货"/, '进货按 purchases.create');

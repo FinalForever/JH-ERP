@@ -155,8 +155,8 @@ const createOrderSchema = z.object({
   salespersonName: z.string().max(50).optional().nullable(),
   discountAmount: z.number().finite().min(0).max(9_999_999_999.99, '优惠金额超出可处理范围').default(0),
   prepayDeduct: z.number().finite().min(0).max(9_999_999_999.99, '预存抵扣金额超出可处理范围').default(0),
-  accountSplits: z.array(splitSchema).min(1, '请至少选择一个结算账户'),
-  allocations: z.array(allocSchema).optional().default([]),
+  accountSplits: z.array(splitSchema).min(1, '请至少选择一个结算账户').max(20, '单张单据最多 20 个结算账户拆分'),
+  allocations: z.array(allocSchema).max(500, '单张单据最多核销 500 笔单据').optional().default([]),
   remark: z.string().max(500).optional().nullable(),
   attachments: z.array(z.string().refine(isValidAttachmentUploadReference, '附件必须使用本站上传的图片或 PDF 文件')).max(5).optional().default([]),
 });
@@ -246,6 +246,9 @@ export async function POST(req: NextRequest) {
         if (!acc || !lockedAccounts.has(sp.accountId) || !acc.isActive) throw new Error('所选结算账户不存在或已停用');
         if (amt > 0) {
           if (!isReceipt && round2(Number(lockedAccounts.get(sp.accountId)?.balance) - amt) < 0) throw new Error('付款金额超过锁定后的账户可用余额');
+          if (isReceipt && exceedsDecimalLimit(round2(Number(lockedAccounts.get(sp.accountId)?.balance) + amt), MAX_DECIMAL_12_2)) {
+            throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+          }
           await tx.fundAccount.update({
             where: { id: acc.id },
             data: { balance: isReceipt ? { increment: amt } : { decrement: amt } },

@@ -158,7 +158,10 @@ export async function PATCH(
       },
     });
   } catch (err) {
-    if (err instanceof Error && err.message === 'PRINT_TEMPLATE_NOT_FOUND') {
+    if (
+      (err instanceof Error && err.message === 'PRINT_TEMPLATE_NOT_FOUND') ||
+      (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025')
+    ) {
       return NextResponse.json({ error: '打印模板不存在' }, { status: 404 });
     }
     if (err instanceof Error && err.message === 'PRINT_TEMPLATE_DEFAULT_KEEP') {

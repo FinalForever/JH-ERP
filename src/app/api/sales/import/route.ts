@@ -24,6 +24,7 @@ import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustom
 import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
 import { ledgerCustomerBlockReason, ledgerProductBlockReason } from '@/lib/master-data-write-guards';
 import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
+import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
@@ -65,6 +66,7 @@ function validateSalesImportLine(input: { qty: number; unitPrice: number; discou
     if (value > SALES_IMPORT_MAX_DECIMAL) throw new Error(`${label}超出可处理范围（最大 ${SALES_IMPORT_MAX_DECIMAL}），请检查是否误填条码/手机号等超长数字`);
   }
   if (!hasAtMostDecimalPlaces(qty, 2)) throw new Error('明细数量最多支持两位小数');
+  if (!hasAtMostDecimalPlaces(discountPercent, 2)) throw new Error('折扣比例最多支持两位小数');
   if (Math.abs(unitPrice * 100 - Math.round(unitPrice * 100)) > 1e-7 || Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-7) throw new Error('明细单价和金额最多支持两位小数');
   const calculated = round2(qty * unitPrice * discountPercent / 100);
   if (Math.abs(calculated - amount) > 0.005) throw new Error(`明细金额不一致：应为 ${calculated.toFixed(2)}`);
@@ -78,6 +80,7 @@ function validateSalesImportTotals(input: { goodsAmount: number; discountPercent
   for (const [label, value] of [['商品金额', goodsAmount], ['折后金额', discountedAmount], ['运费', freightAmount], ['应收金额', receivableAmount], ['实收金额', receivedAmount]] as const) {
     if (value > SALES_IMPORT_MAX_DECIMAL) throw new Error(`${label}超出可处理范围（最大 ${SALES_IMPORT_MAX_DECIMAL}），请检查是否误填条码/手机号等超长数字`);
   }
+  if (!hasAtMostDecimalPlaces(discountPercent, 2)) throw new Error('折扣比例最多支持两位小数');
   for (const [label, value] of [['折后金额', discountedAmount], ['运费', freightAmount], ['应收金额', receivableAmount], ['实收金额', receivedAmount]] as const) {
     if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-7) throw new Error(`${label}最多支持两位小数`);
   }
@@ -313,19 +316,25 @@ export async function POST(req: NextRequest) {
           const normalizedDate = normalizeImportDate(rawDate);
           if (!normalizedDate || !isValidBusinessDate(normalizedDate)) parseErrors.push(`第 ${r} 行单据 ${orderNo} 的日期「${rawDate || '（留空）'}」无效或超过允许的未来日期范围`);
           if (!/^[A-Za-z0-9_-]{1,40}$/.test(orderNo)) parseErrors.push(`第 ${r} 行单据编号「${orderNo}」只能包含字母、数字、横线和下划线，最多 40 位`);
+          const customerName = (colIdx.customerName ? cellText(row.getCell(colIdx.customerName).value) : '') || '零售客户';
+          const orderRemark = colIdx.orderRemark ? cellText(row.getCell(colIdx.orderRemark).value) || null : null;
+          const salespersonName = (colIdx.salespersonName ? cellText(row.getCell(colIdx.salespersonName).value) : '') || auth.user.name;
+          if (customerName.length > ORDER_SHORT_TEXT_MAX) parseErrors.push(`第 ${r} 行客户名称不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`);
+          if (orderRemark && orderRemark.length > ORDER_DOC_REMARK_MAX) parseErrors.push(`第 ${r} 行整单备注不能超过 ${ORDER_DOC_REMARK_MAX} 个字符`);
+          if (salespersonName.length > ORDER_TINY_TEXT_MAX) parseErrors.push(`第 ${r} 行业务员名称不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`);
           current = {
             orderNo,
             firstRow: r,
             orderDate: normalizedDate || '',
             invoiceStatus: invText.includes('已开票') ? InvoiceStatus.INVOICED : InvoiceStatus.UNINVOICED,
-            customerName: (colIdx.customerName ? cellText(row.getCell(colIdx.customerName).value) : '') || '零售客户',
+            customerName,
             discountPercent: colIdx.orderDiscount && cellText(row.getCell(colIdx.orderDiscount).value) ? cellNum(row.getCell(colIdx.orderDiscount).value, '整单折扣') : 100,
             discountedAmount: colIdx.discountedAmount && cellText(row.getCell(colIdx.discountedAmount).value) ? cellNum(row.getCell(colIdx.discountedAmount).value, '折后金额') : -1,
             freightAmount: colIdx.freightAmount && cellText(row.getCell(colIdx.freightAmount).value) ? cellNum(row.getCell(colIdx.freightAmount).value, '运费') : 0,
             receivableAmount: colIdx.receivableAmount && cellText(row.getCell(colIdx.receivableAmount).value) ? cellNum(row.getCell(colIdx.receivableAmount).value, '应收金额') : -1,
             receivedAmount: colIdx.receivedAmount && cellText(row.getCell(colIdx.receivedAmount).value) ? cellNum(row.getCell(colIdx.receivedAmount).value, '实收金额') : 0,
-            remark: colIdx.orderRemark ? cellText(row.getCell(colIdx.orderRemark).value) || null : null,
-            salespersonName: (colIdx.salespersonName ? cellText(row.getCell(colIdx.salespersonName).value) : '') || auth.user.name,
+            remark: orderRemark,
+            salespersonName,
             items: [],
           };
           groupMap.set(orderNo, current);
@@ -342,19 +351,30 @@ export async function POST(req: NextRequest) {
         const rawAmt = colIdx.amount && cellText(row.getCell(colIdx.amount).value) ? cellNum(row.getCell(colIdx.amount).value, '明细金额') : calcLineAmt;
         validateSalesImportLine({ qty: safeQty, unitPrice, discountPercent: lineDisc, amount: rawAmt });
 
+        const barcode = colIdx.barcode ? cellText(row.getCell(colIdx.barcode).value) || null : null;
+        const spec = colIdx.spec ? cellText(row.getCell(colIdx.spec).value) || null : null;
+        const skuCode = colIdx.skuCode ? cellText(row.getCell(colIdx.skuCode).value) || null : null;
+        const unit = colIdx.unit ? cellText(row.getCell(colIdx.unit).value) : '';
+        const itemRemark = colIdx.itemRemark ? cellText(row.getCell(colIdx.itemRemark).value) || null : null;
+        if (productName.length > 200) parseErrors.push(`第 ${r} 行商品名称不能超过 200 个字符`);
+        if (barcode && barcode.length > ORDER_SHORT_TEXT_MAX) parseErrors.push(`第 ${r} 行条码不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`);
+        if (spec && spec.length > ORDER_SHORT_TEXT_MAX) parseErrors.push(`第 ${r} 行规格不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`);
+        if (skuCode && skuCode.length > ORDER_SHORT_TEXT_MAX) parseErrors.push(`第 ${r} 行货号不能超过 ${ORDER_SHORT_TEXT_MAX} 个字符`);
+        if (unit.length > ORDER_TINY_TEXT_MAX) parseErrors.push(`第 ${r} 行单位不能超过 ${ORDER_TINY_TEXT_MAX} 个字符`);
+        if (itemRemark && itemRemark.length > ORDER_ITEM_REMARK_MAX) parseErrors.push(`第 ${r} 行明细备注不能超过 ${ORDER_ITEM_REMARK_MAX} 个字符`);
         current.items.push({
           rowNo: r,
           productName,
-          barcode: colIdx.barcode ? cellText(row.getCell(colIdx.barcode).value) || null : null,
-          spec: colIdx.spec ? cellText(row.getCell(colIdx.spec).value) || null : null,
-          skuCode: colIdx.skuCode ? cellText(row.getCell(colIdx.skuCode).value) || null : null,
+          barcode,
+          spec,
+          skuCode,
           // v1.51：单位留空 = 商品主单位（导入时按档案解析），不再默认写成「件」
-          unit: colIdx.unit ? cellText(row.getCell(colIdx.unit).value) : '',
+          unit,
           qty: safeQty,
           unitPrice,
           discountPercent: lineDisc,
           amount: rawAmt,
-          remark: colIdx.itemRemark ? cellText(row.getCell(colIdx.itemRemark).value) || null : null,
+          remark: itemRemark,
         });
       }
       } catch (err) {
@@ -673,6 +693,7 @@ export async function POST(req: NextRequest) {
               batchCreatedCustomers++;
             }
 
+            const orderType = g.orderNo.startsWith('XST') ? OrderType.RETURN : g.orderNo.startsWith('BJD') ? OrderType.QUOTE : OrderType.SALE;
             // 确保每个明细商品存在
             const resolvedItems: PreparedImportItem[] = [];
             // v2.2.05：与 `resolvedItems` 同下标，逐行记下进货价与 Excel 行号。
@@ -724,7 +745,11 @@ export async function POST(req: NextRequest) {
 
               const resolvedUnit = resolveImportUnit(prodInfo.units, prodInfo.primaryUnit, it.unit);
               if (!resolvedUnit) throw new Error(`第 ${it.rowNo} 行「${it.productName}」的单位「${it.unit}」不在商品档案里（可用：${Object.keys(prodInfo.units).join('、')}）`);
-              const costAmount = round2(it.qty * resolvedUnit.rate * prodInfo.cost);
+              const baseQty = round2(it.qty * resolvedUnit.rate);
+              if (applyLedger && orderType !== OrderType.QUOTE && baseQty <= 0) {
+                throw new Error(`第 ${it.rowNo} 行「${it.productName}」换算后出/入库数量必须大于 0`);
+              }
+              const costAmount = round2(baseQty * prodInfo.cost);
               const grossProfit = round2(it.amount - costAmount);
               // v2.1.97：行级成本与毛利也是 Decimal(12,2) 列（`costAmount` / `grossProfit`）。
               // 数量与单价各自合规、相乘后仍可溢出（间接创建的商品成本从档案带出），
@@ -759,7 +784,6 @@ export async function POST(req: NextRequest) {
             // v2.1.98：行数量各自合规，合计仍可能溢出 SalesOrder.totalQty（Decimal(12,2)）
             assertQtyWithinLimit(totalQty, '销售单总数量');
             const goodsAmount = round2(resolvedItems.reduce((s, x) => s + x.amount, 0));
-            const orderType = g.orderNo.startsWith('XST') ? OrderType.RETURN : g.orderNo.startsWith('BJD') ? OrderType.QUOTE : OrderType.SALE;
             // v2.2.05：低于进货价开单的权限闸门（与 `POST /api/sales` 共用 `src/lib/below-purchase-guard.ts`）。
             // 勾选「同步扣库存/欠款」时导入的 SALE 单会真的产生销售毛利，逐行核算
             // 「折后基础单位成交价 = 单价 × 行折扣% × 整单折扣% ÷ 换算率」；没有 `sensitive.belowPurchase`
@@ -964,7 +988,8 @@ export async function POST(req: NextRequest) {
                 if (!productState) throw new Error(`商品不存在：${item.productId}`);
                 if (productState.hasMultiSpec && !item.variantId) throw new Error(`多规格商品“${item.productName}”缺少规格 ID`);
                 if (!productState.hasMultiSpec && item.variantId) throw new Error(`单规格商品“${item.productName}”不能关联规格 ID`);
-                const changeQty = round2(item.qty * item.unitRate * stockSign);
+                const changeQty = round2(round2(item.qty * item.unitRate) * stockSign);
+                if (changeQty === 0) throw new Error(`商品“${item.productName}”换算后出/入库数量必须大于 0`);
                 // v2.1.97：`InventoryLog.changeQty` 是 Decimal(12,2)；数量与换算率各自合规、相乘后仍可溢出。
                 if (exceedsDecimalLimit(changeQty, MAX_DECIMAL_12_2)) {
                   throw new Error(`商品“${item.productName}”的本次出/入库数量（${changeQty}）超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
@@ -1008,6 +1033,7 @@ export async function POST(req: NextRequest) {
                 const isReturn = orderType === OrderType.RETURN;
                 const nextBalance = round2(account.balance + (isReturn ? -receivedAmount : receivedAmount));
                 if (isReturn && nextBalance < 0) throw new Error('默认资金账户余额不足，不能同步退货退款');
+                if (!isReturn && exceedsDecimalLimit(nextBalance, MAX_DECIMAL_12_2)) throw new Error(`默认资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
                 accountById.set(account.id, { ...account, balance: nextBalance });
                 await tx.fundAccount.update({ where: { id: account.id }, data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } } });
                 await tx.fundFlow.create({

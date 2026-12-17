@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
   const sortBy = sp.get('sortBy') || 'cumulativeDebt';
   const sortDir: 'asc' | 'desc' = sp.get('sortDir') === 'asc' ? 'asc' : 'desc';
   const rawPage = Number(sp.get('page') || 1);
-  const page = Number.isFinite(rawPage) ? Math.max(1, rawPage) : 1;
+  const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
   const exportAll = sp.get('exportAll') === '1';
   // v2.1.91：exportAll 拉全量汇总等同导出，须具备 finance.export（导出路由内部调用时已先校验同一权限，不受影响）
   if (exportAll) {
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
     if (exportPermissionError) return exportPermissionError;
   }
   const rawPageSize = Number(sp.get('pageSize') || 20);
-  const pageSize = Number.isFinite(rawPageSize) ? Math.min(200, Math.max(1, rawPageSize)) : 20;
+  const pageSize = Number.isFinite(rawPageSize) ? Math.min(200, Math.max(1, Math.trunc(rawPageSize))) : 20;
 
   const startDt = new Date(`${dateFrom}T00:00:00+08:00`);
   const endDt = new Date(`${dateTo}T23:59:59.999+08:00`);

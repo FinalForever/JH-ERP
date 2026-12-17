@@ -172,9 +172,9 @@ test('销售保存失败时表单不转换；成功回调只接收已创建的�
   assert.ok(successCallback > errorReturn);
   assert.ok(formReset > failedResponse);
   assert.ok(salesEditorSource.includes("if (!continueAfterSave && mode !== 'DRAFT' && !openPrintAfter) onSaved?.(data.order)"));
-  assert.ok(workspaceSource.includes('replaceSalesCreationTabWithDetail(tabs, tab.key, order)'));
-  assert.ok(workspaceSource.includes('setTabs(transition.tabs)'));
-  assert.ok(workspaceSource.includes('setActiveKey(transition.activeKey)'));
+  assert.ok(workspaceSource.includes('replaceSalesCreationTabWithDetail(prev, tab.key, order)'));
+  assert.ok(workspaceSource.includes('return transition.converted ? transition.tabs : prev;'));
+  assert.ok(workspaceSource.includes('salesDetailTabKey(order.id)'));
   assert.ok(salesDetailSource.includes("loadDocumentDetailById('/api/sales', initialOrder.id, initialOrder)"));
   assert.ok(salesDetailSource.includes('detail.orderType === initialOrder.orderType'));
 });

@@ -13,6 +13,13 @@ import { BALANCE_SETTLED_EPSILON } from './money';
 export type CustomerPatchValidation = { ok: true } | { ok: false; error: string };
 
 const NULLABLE_TEXT_FIELDS = ['phone', 'contact', 'address', 'paymentTerms', 'remark'] as const;
+const TEXT_FIELD_MAX_LENGTHS: Record<(typeof NULLABLE_TEXT_FIELDS)[number], number> = {
+  phone: 32,
+  contact: 50,
+  address: 200,
+  paymentTerms: 50,
+  remark: 500,
+};
 
 export function validateCustomerPatchBody(body: unknown): CustomerPatchValidation {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -27,6 +34,9 @@ export function validateCustomerPatchBody(body: unknown): CustomerPatchValidatio
   if (record.name !== undefined && typeof record.name !== 'string') {
     return { ok: false, error: '客户名称必须是文本' };
   }
+  if (typeof record.name === 'string' && record.name.trim().length > 100) {
+    return { ok: false, error: '客户名称不能超过 100 个字符' };
+  }
   if (record.creditLimit !== undefined && (typeof record.creditLimit !== 'number' || !Number.isFinite(record.creditLimit))) {
     return { ok: false, error: '信用额度必须是有效数字' };
   }
@@ -34,6 +44,9 @@ export function validateCustomerPatchBody(body: unknown): CustomerPatchValidatio
     const value = record[field];
     if (value !== undefined && value !== null && typeof value !== 'string' && typeof value !== 'number') {
       return { ok: false, error: `${field} 必须是文本` };
+    }
+    if (value !== undefined && value !== null && String(value).trim().length > TEXT_FIELD_MAX_LENGTHS[field]) {
+      return { ok: false, error: `${field} 不能超过 ${TEXT_FIELD_MAX_LENGTHS[field]} 个字符` };
     }
   }
   return { ok: true };

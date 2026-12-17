@@ -58,7 +58,7 @@ test('v2.1.73 #3：保留加密字段查询的解密匹配与 ID 回查完整结
   assert.match(prisma, /transactionContext\?\.schema === safe \? transactionContext\.tx : baseClient/);
   assert.match(prisma, /const scan = \(queryArgs: Record<string, unknown>\) => scanFindMany\(queryArgs\)/);
   assert.match(prisma, /encryptedWhereInternalScanStorage\.run\(safe, \(\) => findManyRaw\(queryArgs\)\)/);
-  assert.match(prisma, /const detailRows = await scan\(detailArgs\)/);
+  assert.match(prisma, /for \(const chunk of chunkIds\(ids, DETAIL_FETCH_CHUNK\)\)/);
 });
 
 test('v2.1.73 #4：无客户欠款权限时网页/移动端不展示筛选且不提交筛选参数', () => {

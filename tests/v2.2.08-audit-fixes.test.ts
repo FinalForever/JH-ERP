@@ -184,10 +184,11 @@ test('v2.2.08 #16 载入挂单前把不在首屏列表的客户补录进 custome
   const code = read('../src/components/modules/SalesOrderEditor.tsx');
   const start = code.indexOf('// v2.2.08：挂单客户可能不在首屏客户列表里');
   assert.ok(start >= 0, '挂单按钮 onClick 要先补录客户');
-  const block = code.slice(start, code.indexOf('changeCustomerId(dr.customerId);', start) + 'changeCustomerId(dr.customerId);'.length);
+  const block = code.slice(start, code.indexOf('applyOrderToForm(dr);', start) + 'applyOrderToForm(dr);'.length);
   assert.match(block, /if \(dr\.customerId && !customers\.some\(\(c\) => c\.id === dr\.customerId\)\) \{/, '按 id 判断是否已在客户列表');
   assert.match(block, /setCustomers\(\(prev\) => prev\.some\(\(c\) => c\.id === dr\.customerId\) \? prev : \[\.\.\.prev, \{/, '按 id 去重追加');
   assert.match(block, /id: dr\.customerId,/, '补录档带客户 id');
   assert.match(block, /name: dr\.customerName \|\| '挂单客户',/, '补录档带客户名');
-  assert.ok(block.indexOf('setCustomers(') < block.indexOf('changeCustomerId(dr.customerId);'), '先补录再切换客户');
+  assert.ok(block.indexOf('setCustomers(') < block.indexOf('applyOrderToForm(dr);'), '先补录再通过 applyOrderToForm 切换客户');
+  assert.match(code, /const applyOrderToForm = useCallback\([\s\S]*?changeCustomerId\(ord\.customerId\);/, 'applyOrderToForm 内部调用 changeCustomerId');
 });

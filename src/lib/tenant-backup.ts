@@ -479,12 +479,33 @@ async function createTenantBackupUnlocked(
   await fs.writeFile(tmpPath, Buffer.concat([MAGIC, iv]), { mode: 0o600 });
   const out = createWriteStream(tmpPath, { flags: 'a' });
   const done = pipeline(gzip, cipher, out);
+  done.catch(() => undefined);
 
   const write = (text: string) =>
     new Promise<void>((resolve, reject) => {
-      const ok = gzip.write(text, (err) => (err ? reject(err) : undefined));
-      if (ok) resolve();
-      else gzip.once('drain', resolve);
+      let settled = false;
+      const cleanup = () => {
+        gzip.off('drain', onDrain);
+        gzip.off('error', onError);
+        gzip.off('close', onClose);
+      };
+      const onDrain = () => {
+        if (!settled) { settled = true; cleanup(); resolve(); }
+      };
+      const onError = (err: Error) => {
+        if (!settled) { settled = true; cleanup(); reject(err); }
+      };
+      const onClose = () => {
+        if (!settled) { settled = true; cleanup(); reject(new Error('备份写入流异常关闭')); }
+      };
+      const ok = gzip.write(text, (err) => { if (err) onError(err); });
+      if (ok) {
+        if (!settled) { settled = true; resolve(); }
+        return;
+      }
+      gzip.once('drain', onDrain);
+      gzip.once('error', onError);
+      gzip.once('close', onClose);
     });
 
   const attachmentsMap = await listTenantAttachments(schema);

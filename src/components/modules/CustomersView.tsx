@@ -8,6 +8,11 @@ import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
+import { escapeHtmlText } from '@/lib/html-escape';
+import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
+import { getMobileBridge } from '@/lib/mobile-bridge';
+import { requestPdfExport } from '@/lib/export-pdf';
+import { serializeElementWithComputedStyles } from '@/lib/export-html';
 import { CustomerItem, CurrentUser, SystemSettings, fmtMoney } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
 import { buildCustomerCreatePayload, buildCustomerEditPayload, type CustomerEditForm } from '@/lib/customer-form-payload';
@@ -195,6 +200,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const [stmtStart, setStmtStart] = useState(() => currentBusinessMonth().from);
   const [stmtEnd, setStmtEnd] = useState(() => formatBusinessDate(new Date()));
   const stmtPrintRef = useRef<HTMLDivElement>(null);
+  const statementPrintBusyRef = useRef(false);
   const [stmtData, setStmtData] = useState<{
     shop: { shopName: string; shopPhone: string; shopAddress: string };
     summary: {
@@ -314,7 +320,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     setViewCustomerLoading(true);
     try {
       const res = await fetch(`/api/customers/${c.id}`, { signal: controller.signal });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (seq !== viewSeq.current) return;
       if (!res.ok) throw new Error(data.error || '读取客户详情失败');
       setViewCustomer(data.customer ? { ...data.customer, unpaidOrders: data.unpaidOrders || [] } : null);
@@ -418,6 +424,57 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       await appAlert(e instanceof Error && e.message ? e.message : '导出对账单图片失败，请重试');
     } finally {
       statementShareBusyRef.current = false;
+    }
+  }
+
+  /** v2.2.17：客户对账单打印改用计算样式序列化 + 隔离打印 iframe（移动端走 AirPrint），避免 #erp-print-area 的 position:fixed 截断多页 */
+  async function handlePrintStatement() {
+    if (statementPrintBusyRef.current) return;
+    if (!stmtPrintRef.current || !statementCustomer) return;
+    statementPrintBusyRef.current = true;
+    try {
+      const docTitle = `客户欠款对账单-${statementCustomer.name}`;
+      const snapshot = serializeElementWithComputedStyles(stmtPrintRef.current);
+      const bridge = getMobileBridge();
+      if (bridge) {
+        const pdf = await requestPdfExport({
+          html: snapshot.html,
+          styleCss: snapshot.styleCss,
+          filename: `${docTitle}.pdf`,
+          widthMm: 210,
+          heightMm: 297,
+        });
+        const { blobToBase64 } = await import('@/lib/mobile-bridge');
+        const result = await bridge.printPdf({ base64: await blobToBase64(pdf), jobName: docTitle });
+        if (!result.ok && result.error !== 'cancelled') {
+          await appAlert(`打印失败：${result.error || '未知错误'}`);
+        }
+        return;
+      }
+      const iframe = document.createElement('iframe');
+      iframe.className = 'jh-print-iframe';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(docTitle)}</title><style${getDocumentCspNonceAttribute()}>
+        @page{margin:10mm;}
+        body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
+        ${snapshot.styleCss}
+      </style></head><body>${snapshot.html}</body></html>`);
+        doc.close();
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      }
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 1500);
+    } catch (e) {
+      if (!(e instanceof Error && e.name === 'AbortError')) {
+        await appAlert(e instanceof Error && e.message ? e.message : '打印对账单失败，请重试');
+      }
+    } finally {
+      statementPrintBusyRef.current = false;
     }
   }
 
@@ -1072,13 +1129,14 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                 <input type="date" value={stmtEnd} onChange={(e) => setStmtEnd(e.target.value)} className="h-7 px-1.5 rounded-sm text-slate-900" />
                 <button type="button" onClick={() => loadStatement(statementCustomer, stmtStart, stmtEnd)} className="px-2.5 py-1 bg-brand-500 rounded-sm">查询</button>
                 <button type="button" onClick={() => { void handleShareStatementImage(); }} className="px-2.5 py-1 bg-brand-500 rounded-sm flex items-center gap-1"><Share2 className="w-3.5 h-3.5" /> 高清图片发微信</button>
-                <button type="button" onClick={() => window.print()} className="px-2.5 py-1 bg-emerald-600 rounded-sm flex items-center gap-1">
+                <button type="button" onClick={() => { void handlePrintStatement(); }} className="px-2.5 py-1 bg-emerald-600 rounded-sm flex items-center gap-1">
                   <Printer className="w-3.5 h-3.5" /> 打印
                 </button>
                 <button type="button" onClick={closeStatement}><X className="w-4 h-4" /></button>
               </div>
             </div>
-            <div ref={stmtPrintRef} id="erp-print-area" className="flex-1 overflow-auto p-6 space-y-4 text-xs bg-white">
+            <div className="flex-1 overflow-auto">
+            <div ref={stmtPrintRef} className="p-6 space-y-4 text-xs bg-white">
               <div className="text-center border-b pb-3">
                 <h2 className="text-lg font-bold">{stmtData.shop.shopName} · 客户往来对账单</h2>
                 <div className="text-slate-500 mt-1">
@@ -1176,6 +1234,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   </tbody>
                 </table>
               )}
+            </div>
             </div>
           </div>
         </div>

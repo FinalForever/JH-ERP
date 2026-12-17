@@ -53,8 +53,8 @@ export function sortProductsByRelevance<T extends ProductSearchCandidate>(produc
   return products
     .map((product, index) => ({ product, index, score: scoreProductRelevance(product, keyword) }))
     .sort((a, b) => {
-      const scoreDelta = a.score - b.score;
-      if (scoreDelta !== 0) return scoreDelta;
+      // v2.2.16：避免双方均为 Infinity 时相减得到 NaN 而跳过 updatedAt/id 稳定排序
+      if (a.score !== b.score) return a.score < b.score ? -1 : 1;
       const dateDelta = new Date(String(b.product.updatedAt || 0)).getTime() - new Date(String(a.product.updatedAt || 0)).getTime();
       if (Number.isFinite(dateDelta) && dateDelta !== 0) return dateDelta;
       return a.product.id.localeCompare(b.product.id) || a.index - b.index;

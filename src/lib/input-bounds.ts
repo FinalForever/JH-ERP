@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { formatBusinessDate } from '@/lib/business-date';
 
 /** 历史回溯不设下限；仅限制最多提前五年，避免异常远未来单据。 */
 export const MAX_FUTURE_BUSINESS_YEARS = 5;
@@ -13,7 +14,8 @@ export function isValidBusinessDate(value: string, now = new Date()): boolean {
   const [year, month, day] = value.split('-').map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false;
-  const limit = new Date(Date.UTC(now.getFullYear() + MAX_FUTURE_BUSINESS_YEARS, now.getMonth(), now.getDate()));
+  const [curYear, curMonth, curDay] = formatBusinessDate(now).split('-').map(Number);
+  const limit = new Date(Date.UTC(curYear + MAX_FUTURE_BUSINESS_YEARS, curMonth - 1, curDay));
   return date.getTime() <= limit.getTime();
 }
 export const businessDateSchema = z.string().refine((value) => isValidBusinessDate(value), '单据日期无效，或超过允许的未来日期范围（最多提前五年）');

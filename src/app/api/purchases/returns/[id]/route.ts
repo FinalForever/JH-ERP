@@ -1,3 +1,4 @@
+import { calcPaymentStatus } from '@/lib/money';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { InventoryBizType, OrderStatus, PaymentStatus } from '@/generated/prisma/client';
@@ -15,8 +16,6 @@ import { withReturnDisplayFields } from '@/lib/purchase-return-display';
 import { voidPartyBlockReason } from '@/lib/party-document-guards';
 
 const bodySchema = z.object({ action: z.literal('void') });
-const paymentStatus = (payable: number, paid: number): PaymentStatus =>
-  paid <= 0 ? PaymentStatus.UNPAID : paid + 0.005 >= payable ? PaymentStatus.PAID : PaymentStatus.PARTIAL;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -171,7 +170,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
         const unpaidAmount = round2(Number(purchaseOrder.unpaidAmount) + Number(allocation.amount));
         await tx.purchaseOrder.update({
           where: { id: allocation.purchaseOrderId },
-          data: { payableAmount, unpaidAmount, paymentStatus: paymentStatus(payableAmount, Number(purchaseOrder.paidAmount)) },
+          data: { payableAmount, unpaidAmount, paymentStatus: calcPaymentStatus(payableAmount, Number(purchaseOrder.paidAmount)) },
         });
       }
       await tx.supplier.update({ where: { id: order.supplierId }, data: { payableBalance: { increment: order.debtOffsetAmount } } });

@@ -67,6 +67,7 @@ export function ZoomViewer({ images, title, onClose }: { images: string[]; title
       const state = pinch.current;
       if (!state || event.touches.length < 2) return;
       event.preventDefault();
+      if (!(state.distance > 0)) return;
       const next = Math.min(5, Math.max(1, state.scale * (distance(event.touches) / state.distance)));
       scaleRef.current = next;
       setScale(next);

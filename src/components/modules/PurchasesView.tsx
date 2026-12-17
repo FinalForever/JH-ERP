@@ -29,6 +29,7 @@ import {
 import { ProductItem, ProductVariantItem, SalesOrderRow, SystemSettings, fmtMaskedMoney, fmtMoney } from '@/lib/types';
 import type { CurrentUser } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
+import { resolveLineTaxCode } from '@/lib/line-tax-code';
 import {
   buildPurchaseListParams,
   canFilterPurchaseItemRemark,
@@ -131,6 +132,7 @@ interface PurchaseGridRow {
   weight: string;
   origin: string;
   taxCode: string;
+  productTaxCode: string;
   customAttrs: Record<string, string>;
   primaryUnit: string;
   multiUnits: ProductItem['multiUnits'];
@@ -162,6 +164,7 @@ function makeBlankRow(idx: number): PurchaseGridRow {
     weight: '',
     origin: '',
     taxCode: '',
+    productTaxCode: '',
     customAttrs: {},
     primaryUnit: '',
     multiUnits: null,
@@ -239,6 +242,7 @@ function toPrintableOrder(po: PurchaseRow): SalesOrderRow {
       id: it.id,
       lineNo: it.lineNo,
       productId: it.productId,
+      variantId: it.variantId ?? null,
       productName: it.productName,
       spec: it.spec,
       skuCode: it.skuCode,
@@ -646,7 +650,7 @@ export function PurchasesView({
     if (subTab === 'suppliers') loadSuppliers();
   }, [subTab, loadSuppliers]);
 
-  async function loadEditorBaseData(signal: AbortSignal, seq: number, selectSupplierId?: string, selectAccountId?: string | null) {
+  async function loadEditorBaseData(signal: AbortSignal, seq: number, selectSupplierId?: string, selectAccountId?: string | null, selectSupplierName?: string) {
     // v2.2.00：开单/改单的基础数据（供应商 + 结算账户）也纳入 orderDetail 的序号与中止句柄。
     // 旧代码两个 fetch 既不接 signal 也不比序号：点了改单又马上查看另一张单时，旧的供应商/账户列表
     // 后回来会把新单的下拉框与默认账户覆盖掉。
@@ -668,7 +672,22 @@ export function PurchasesView({
         fetch('/api/finance/accounts?options=1', { signal }).then((r) => (r.ok ? r.json() : { items: [] })).catch(ignoreAbort),
       ]);
       if (seq !== orderDetailSeq.current) return;
-      const supList: SupplierItem[] = supRes.items || [];
+      const rawSupList: SupplierItem[] = supRes.items || [];
+      const supList: SupplierItem[] =
+        selectSupplierId && !rawSupList.some((s) => s.id === selectSupplierId)
+          ? [
+              ...rawSupList,
+              {
+                id: selectSupplierId,
+                name: selectSupplierName || '当前供应商',
+                phone: null,
+                contact: null,
+                address: null,
+                payableBalance: undefined as unknown as number,
+                remark: null,
+              } as SupplierItem,
+            ]
+          : rawSupList;
       const accList: Array<{ id: string; name: string }> = finRes.items || [];
       setAllSuppliers(supList);
       setEditorSupplierQ('');
@@ -740,6 +759,11 @@ export function PurchasesView({
     setActiveSuggestionIdx(-1);
     setEditingOrderId(null);
     setEditingOrderNo('');
+    setEditingBaseUpdatedAt('');
+    setConflictState(null);
+    setComparePhase(null);
+    setMyPurchaseSnapshot(null);
+    setLatestPurchaseCache(null);
     setRows(makeDefaultRows());
     setPaidInput('');
     setRemark('');
@@ -839,7 +863,8 @@ export function PurchasesView({
       supplierName: it.product?.supplierName || '',
       weight: it.product?.weight || '',
       origin: it.product?.origin || '',
-      taxCode: it.product?.taxCode || '',
+      taxCode: resolveLineTaxCode(it),
+      productTaxCode: it.product?.taxCode || '',
       customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
       primaryUnit: it.product?.primaryUnit || it.unit || '件',
       multiUnits: it.product?.multiUnits || null,
@@ -853,7 +878,7 @@ export function PurchasesView({
       remark: it.remark || '',
     }));
     setRows(ensureAtLeastSixRows(loadedRows));
-    await loadEditorBaseData(controller.signal, seq, target.supplierId, target.accountId);
+    await loadEditorBaseData(controller.signal, seq, target.supplierId, target.accountId, target.supplierName);
     if (seq !== orderDetailSeq.current) return;
     setMode('edit');
   }
@@ -945,13 +970,14 @@ export function PurchasesView({
         productName: prod.name,
         spec: variant?.specName || prod.spec || '',
         skuCode: variant?.skuCode || prod.skuCode || '',
-        barcode: variant?.barcode || prod.barcode || '',
+        barcode: primaryOption?.barcode || variant?.barcode || prod.barcode || '',
         brand: prod.brand || '',
         category: prod.category || '',
         supplierName: prod.supplierName || '',
         weight: prod.weight || '',
         origin: prod.origin || '',
-        taxCode: prod.taxCode || '',
+        taxCode: variant?.taxCode || prod.taxCode || '',
+        productTaxCode: prod.taxCode || '',
         customAttrs: (prod.customAttrs as Record<string, string>) || {},
         primaryUnit,
         multiUnits: prod.multiUnits || null,
@@ -1010,8 +1036,8 @@ export function PurchasesView({
       variantId: variant.id || null,
       spec: variant.specName,
       skuCode: variant.skuCode || '',
-      barcode: variant.barcode || '',
-      taxCode: variant.taxCode || '',
+      barcode: primaryOption?.barcode || variant.barcode || '',
+      taxCode: variant.taxCode || row?.productTaxCode || '',
       unit: primaryOption?.unit || row?.primaryUnit || '件',
       unitRate: primaryOption?.rate || 1,
       unitOptions,
@@ -1085,7 +1111,8 @@ export function PurchasesView({
       supplierName: it.product?.supplierName || '',
       weight: it.product?.weight || '',
       origin: it.product?.origin || '',
-      taxCode: it.product?.taxCode || '',
+      taxCode: resolveLineTaxCode(it),
+      productTaxCode: it.product?.taxCode || '',
       customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
       primaryUnit: it.product?.primaryUnit || it.unit || '件',
       multiUnits: it.product?.multiUnits || null,
@@ -1296,26 +1323,29 @@ export function PurchasesView({
 
   function renderViewCell(col: SalesGridColumnPref, it: PurchaseOrderItemRow) {
     const p = it.product;
+    const matchedVariant = it.variantId ? p?.variants?.find((v) => v.id === it.variantId) : undefined;
+    const variantImage = matchedVariant?.image ?? null;
+    const lineBarcode = matchedVariant?.barcode || it.barcode || p?.barcode || '';
     if (col.key === 'productName') {
       return (
         <div className="flex items-center gap-2 min-w-0">
-          <ProductThumb src={p?.images?.[0]} alt={it.productName} size="sm" />
+          <ProductThumb src={variantImage || p?.images?.[0]} alt={it.productName} size="sm" />
           <div className="min-w-0">
             <div className="font-medium text-slate-900 truncate">{it.productName}</div>
-            {p?.barcode && <div className="text-[11px] leading-tight text-slate-400 font-mono truncate">{p.barcode}</div>}
+            {lineBarcode && <div className="text-[11px] leading-tight text-slate-400 font-mono truncate">{lineBarcode}</div>}
           </div>
         </div>
       );
     }
     if (col.key === 'spec') return <span className="text-slate-600">{it.spec || '--'}</span>;
     if (col.key === 'skuCode') return <span className="font-mono text-slate-600">{it.skuCode || '--'}</span>;
-    if (col.key === 'barcode') return <span className="font-mono text-slate-600">{p?.barcode || '--'}</span>;
+    if (col.key === 'barcode') return <span className="font-mono text-slate-600">{lineBarcode || '--'}</span>;
     if (col.key === 'brand') return <span className="text-slate-600">{p?.brand || '--'}</span>;
     if (col.key === 'category') return <span className="text-slate-600">{p?.category || '--'}</span>;
     if (col.key === 'supplierName') return <span className="text-slate-600">{p?.supplierName || '--'}</span>;
     if (col.key === 'weight') return <span className="text-slate-600">{p?.weight || '--'}</span>;
     if (col.key === 'origin') return <span className="text-slate-600">{p?.origin || '--'}</span>;
-    if (col.key === 'taxCode') return <span className="font-mono text-slate-600">{p?.taxCode || '--'}</span>;
+    if (col.key === 'taxCode') return <span className="font-mono text-slate-600">{resolveLineTaxCode(it) || '--'}</span>;
     if (col.key === 'unit') return <span>{it.unit}</span>;
     if (col.key === 'qty') return <span className="font-mono">{it.qty}</span>;
     if (col.key === 'unitPrice') return <span className="font-mono">{fmtMaskedMoney(it.unitPrice)}</span>;
@@ -1452,7 +1482,10 @@ export function PurchasesView({
               onChange={(e) => {
                 const variant = row.variantOptions.find((v) => v.id === e.target.value);
                 if (variant) applyVariantToRow(idx, variant);
-                else updateRow(idx, { variantId: null, spec: '', skuCode: '', barcode: '', unitPrice: '0' });
+                else {
+                  const baseUnits = getProductOrderUnitOptions({ primaryUnit: row.primaryUnit || '件', multiUnits: row.multiUnits, purchasePrice: 0 }, null, settings?.enableMultiUnit ?? true);
+                  updateRow(idx, { variantId: null, spec: '', skuCode: '', barcode: '', taxCode: row.productTaxCode || '', unit: row.primaryUnit || '件', unitRate: 1, unitOptions: baseUnits, basePurchasePrice: 0, unitPrice: '0' });
+                }
               }}
               className="w-full h-9 px-1 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-600"
             >
@@ -1480,7 +1513,7 @@ export function PurchasesView({
           onChange={(e) => {
             const option = row.unitOptions.find((item) => item.unit === e.target.value);
             if (!option) return;
-            updateRow(idx, { unit: option.unit, unitRate: option.rate, unitPrice: String(getPurchaseUnitPrice(option, row.basePurchasePrice)) });
+            updateRow(idx, { unit: option.unit, unitRate: option.rate, unitPrice: String(getPurchaseUnitPrice(option, row.basePurchasePrice)), barcode: option.barcode || '' });
           }}
           className="w-full h-9 px-1 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-center"
         >
@@ -1883,7 +1916,7 @@ export function PurchasesView({
               >
                 <Plus className="w-3.5 h-3.5" /> 新建
               </button>}
-              {selectedSupplier && (
+              {selectedSupplier && typeof selectedSupplier.payableBalance === 'number' && (
                 canSeeSupplierDebt ? <span className="px-2 py-1 rounded-sm bg-slate-100 text-slate-600 font-mono">
                   当前应付欠款：¥{fmtMoney(selectedSupplier.payableBalance)}
                 </span> : null
@@ -1935,7 +1968,10 @@ export function PurchasesView({
                           onChange={(e) => {
                             const variant = row.variantOptions.find((v) => v.id === e.target.value);
                             if (variant) applyVariantToRow(idx, variant);
-                            else updateRow(idx, { variantId: null, spec: '', skuCode: '', barcode: '', unitPrice: '0' });
+                            else {
+                              const baseUnits = getProductOrderUnitOptions({ primaryUnit: row.primaryUnit || '件', multiUnits: row.multiUnits, purchasePrice: 0 }, null, settings?.enableMultiUnit ?? true);
+                              updateRow(idx, { variantId: null, spec: '', skuCode: '', barcode: '', taxCode: row.productTaxCode || '', unit: row.primaryUnit || '件', unitRate: 1, unitOptions: baseUnits, basePurchasePrice: 0, unitPrice: '0' });
+                            }
                           }}
                           className={fieldCls}
                         >
@@ -1959,7 +1995,7 @@ export function PurchasesView({
                           onChange={(e) => {
                             const option = row.unitOptions.find((item) => item.unit === e.target.value);
                             if (!option) return;
-                            updateRow(idx, { unit: option.unit, unitRate: option.rate, unitPrice: String(getPurchaseUnitPrice(option, row.basePurchasePrice)) });
+                            updateRow(idx, { unit: option.unit, unitRate: option.rate, unitPrice: String(getPurchaseUnitPrice(option, row.basePurchasePrice)), barcode: option.barcode || '' });
                           }}
                           className={`${fieldCls.replace('px-2', 'px-1')} text-center`}
                         >

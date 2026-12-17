@@ -2,6 +2,8 @@
 import { CspStyled } from '@/lib/csp-nonce';
 import { formatBusinessDate } from '@/lib/business-date';
 import { resolveDiscountPercent } from '@/lib/discount-percent';
+import { belowPurchaseEffectiveUnitPrice } from '@/lib/below-purchase-guard';
+import { resolveLineTaxCode } from '@/lib/line-tax-code';
 
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -333,7 +335,9 @@ export function SalesOrderEditor({
 
   const [rows, setRows] = useState<GridRow[]>(() => {
     if (editingOrder && editingOrder.items.length > 0) {
-      const mapped: GridRow[] = editingOrder.items.map((it, idx) => ({
+      const mapped: GridRow[] = editingOrder.items.map((it, idx) => {
+        const matchedVariant = it.variantId ? it.product?.variants?.find((v) => v.id === it.variantId) : undefined;
+        return {
         rowKey: `edit_${idx}_${it.id}`,
         productId: it.productId,
         variantId: it.variantId || null,
@@ -345,7 +349,10 @@ export function SalesOrderEditor({
         unit: it.unit,
         unitRate: Number(it.unitRate || 1),
         unitOptions: buildSalesRowUnitOptions(it.product, it.variantId, it.unit, Number(it.unitRate || 1), settings.enableMultiUnit),
-        baseUnitPrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
+        baseUnitPrice: Number(matchedVariant?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
+        purchasePrice: matchedVariant?.purchasePrice ?? it.product?.purchasePrice,
+        wholesalePrice: matchedVariant?.wholesalePrice ?? it.product?.wholesalePrice,
+        retailPrice: matchedVariant?.retailPrice ?? it.product?.retailPrice,
         qty: String(it.qty),
         unitPrice: String(it.unitPrice),
         discountPercent: String(resolveDiscountPercent(it.discountPercent)),
@@ -355,9 +362,10 @@ export function SalesOrderEditor({
         supplierName: it.product?.supplierName || '',
         weight: it.product?.weight || '',
         origin: it.product?.origin || '',
-        taxCode: it.product?.taxCode || '',
+        taxCode: resolveLineTaxCode(it),
         customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
-      }));
+      };
+      });
       return ensureAtLeastEightRows(mapped);
     }
     return makeDefaultRows();
@@ -409,6 +417,15 @@ export function SalesOrderEditor({
   const productSearchRequestId = useRef(0);
   const productSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const productSearchAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    productSearchRequestId.current += 1;
+    if (productSearchTimer.current) {
+      clearTimeout(productSearchTimer.current);
+      productSearchTimer.current = null;
+    }
+    productSearchAbort.current?.abort();
+    productSearchAbort.current = null;
+  }, []);
   const customerPriceRefreshRequestId = useRef(0);
   const customerPriceRefreshAbort = useRef<AbortController | null>(null);
   const [searchingProducts, setSearchingProducts] = useState(false);
@@ -541,7 +558,9 @@ export function SalesOrderEditor({
     changeCustomerId(ord.customerId);
     if (ord.salespersonId) setSalespersonId(ord.salespersonId);
     setAccountId(ord.accountId || '');
-    const mapped: GridRow[] = (ord.items || []).map((it, idx) => ({
+    const mapped: GridRow[] = (ord.items || []).map((it, idx) => {
+      const matchedVariant = it.variantId ? it.product?.variants?.find((v) => v.id === it.variantId) : undefined;
+      return {
       rowKey: `latest_${idx}_${it.id}`,
       productId: it.productId,
       variantId: it.variantId || null,
@@ -553,7 +572,10 @@ export function SalesOrderEditor({
       unit: it.unit,
       unitRate: Number(it.unitRate || 1),
       unitOptions: buildSalesRowUnitOptions(it.product, it.variantId, it.unit, Number(it.unitRate || 1), settings.enableMultiUnit),
-      baseUnitPrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
+      baseUnitPrice: Number(matchedVariant?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
+      purchasePrice: matchedVariant?.purchasePrice ?? it.product?.purchasePrice,
+      wholesalePrice: matchedVariant?.wholesalePrice ?? it.product?.wholesalePrice,
+      retailPrice: matchedVariant?.retailPrice ?? it.product?.retailPrice,
       qty: String(it.qty),
       unitPrice: String(it.unitPrice),
       discountPercent: String(resolveDiscountPercent(it.discountPercent)),
@@ -563,9 +585,10 @@ export function SalesOrderEditor({
       supplierName: it.product?.supplierName || '',
       weight: it.product?.weight || '',
       origin: it.product?.origin || '',
-      taxCode: it.product?.taxCode || '',
+      taxCode: resolveLineTaxCode(it),
       customAttrs: (it.product?.customAttrs as Record<string, string>) || {},
-    }));
+    };
+    });
     const nextRows = ensureAtLeastEightRows(mapped);
     setRows(nextRows);
     setMobileVisibleRows(nextRows.length);
@@ -854,9 +877,9 @@ export function SalesOrderEditor({
     if (requestedCustomerId) params.set('customerId', requestedCustomerId);
     try {
       const res = await fetch(`/api/products/quick-price?${params}`, { signal: controller.signal });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (requestId !== productSearchRequestId.current || customerIdRef.current !== requestedCustomerId) return;
-      setSuggestions(data.items || []);
+      setSuggestions(res.ok ? data.items || [] : []);
       setActiveSuggestionIdx(-1);
     } catch {
       if (requestId !== productSearchRequestId.current || customerIdRef.current !== requestedCustomerId) return;
@@ -909,7 +932,7 @@ export function SalesOrderEditor({
         productName: prod.name,
         spec: prod.spec || '',
         skuCode: prod.skuCode || '',
-        barcode: prod.barcode || '',
+        barcode: defaultOption?.barcode || prod.barcode || '',
         primaryUnit: prod.primaryUnit || '件',
         unit: startUnit,
         unitRate: startRate,
@@ -1167,7 +1190,16 @@ export function SalesOrderEditor({
     setAttachments([]);
     setDeliveryCompany('');
     setTrackingNo('');
-  }, [customers, changeCustomerId, setReceivedInputUntracked]);
+    setDeliveryAddress('');
+    setReceiverName('');
+    setReceiverPhone('');
+    setShowDelivery(false);
+    setOrderDate(initialNewOrderDate.current);
+    setSalespersonId(user.id || '');
+    setAccountId(initialNewAccountId.current || accounts[0]?.id || '');
+    setOrderType(effectiveInitialOrderType);
+    setCustomerSearchQuery('');
+  }, [customers, accounts, user.id, effectiveInitialOrderType, changeCustomerId, setReceivedInputUntracked]);
 
   const handleSave = useCallback(
     async (mode: 'COMPLETED' | 'DRAFT', openPrintAfter = false, forceOverwrite = false) => {
@@ -1463,7 +1495,7 @@ export function SalesOrderEditor({
                 }}
                 onChange={(e) => {
                   const val = e.target.value;
-                  updateRow(idx, { productName: val, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, ...(val.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
+                  updateRow(idx, { productName: val, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, priceFromCustomer: false, ...(val.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
                   searchProductsForRow(idx, val);
                 }}
                 onKeyDown={(e) => handleProductSuggestionKeyDown(e, idx)}
@@ -1638,7 +1670,7 @@ export function SalesOrderEditor({
                     unitRate: option.rate,
                     // v1.37：价格来自客户历史/专属价时按「每基本单位价 × 换算率」，不被单位档案价覆盖
                     unitPrice: String(row.priceFromCustomer ? Math.round(Number(row.baseUnitPrice) * option.rate * 100) / 100 : getSalesUnitPrice(option, row.baseUnitPrice)),
-                    barcode: option.barcode || row.barcode,
+                    barcode: option.barcode || '',
                   });
                 }}
                 className="grid-input text-center"
@@ -2012,13 +2044,22 @@ export function SalesOrderEditor({
                 const p = Number(row.unitPrice) || 0;
                 const d = settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) / 100 : 1;
                 const lineAmt = Math.round(q * p * d * 100) / 100;
+                const effectiveUnitPrice = belowPurchaseEffectiveUnitPrice(
+                  {
+                    unitPrice: p,
+                    unitRate: row.unitRate || 1,
+                    discountPercent: settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) : 100,
+                  },
+                  resolveDiscountPercent(discountPercent),
+                );
                 const belowPurchase =
                   settings.warnBelowPurchasePrice &&
                   canSeePurchasePrice &&
+                  Boolean(row.productId) &&
                   row.purchasePrice != null &&
                   row.purchasePrice > 0 &&
                   p > 0 &&
-                  p < row.purchasePrice;
+                  effectiveUnitPrice < row.purchasePrice - 1e-4;
 
                 return (
                   <tr key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="hover:bg-brand-50/30">
@@ -2114,7 +2155,7 @@ export function SalesOrderEditor({
                         onFocus={() => searchProductsForRow(idx, row.productName, true)}
                         onChange={(e) => {
                           const value = e.target.value;
-                          updateRow(idx, { productName: value, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, ...(value.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
+                          updateRow(idx, { productName: value, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, priceFromCustomer: false, ...(value.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
                           searchProductsForRow(idx, value);
                         }}
                         onKeyDown={(e) => handleProductSuggestionKeyDown(e, idx)}
@@ -2211,7 +2252,15 @@ export function SalesOrderEditor({
                     const p = Number(row.unitPrice) || 0;
                     const d = settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) / 100 : 1;
                     const lineAmt = Math.round(q * p * d * 100) / 100;
-                    const belowPurchase = settings.warnBelowPurchasePrice && canSeePurchasePrice && row.purchasePrice != null && row.purchasePrice > 0 && p > 0 && p < row.purchasePrice;
+                    const effectiveUnitPrice = belowPurchaseEffectiveUnitPrice(
+                      {
+                        unitPrice: p,
+                        unitRate: row.unitRate || 1,
+                        discountPercent: settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) : 100,
+                      },
+                      resolveDiscountPercent(discountPercent),
+                    );
+                    const belowPurchase = settings.warnBelowPurchasePrice && canSeePurchasePrice && Boolean(row.productId) && row.purchasePrice != null && row.purchasePrice > 0 && p > 0 && effectiveUnitPrice < row.purchasePrice - 1e-4;
                     const showRemark = visibleColumns.some((c) => c.key === 'remark');
                     const showDiscount = Boolean(settings.enableLineDiscount);
                     const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
@@ -2243,7 +2292,7 @@ export function SalesOrderEditor({
                                     unit: option.unit,
                                     unitRate: option.rate,
                                     unitPrice: String(row.priceFromCustomer ? Math.round(Number(row.baseUnitPrice) * option.rate * 100) / 100 : getSalesUnitPrice(option, row.baseUnitPrice)),
-                                    barcode: option.barcode || row.barcode,
+                                    barcode: option.barcode || '',
                                   });
                                 }}
                                 className={`${fieldCls.replace('px-2', 'px-1')} text-center`}
@@ -2601,7 +2650,7 @@ export function SalesOrderEditor({
             <input required autoFocus placeholder="客户名称*" value={newCustName} onChange={(e) => setNewCustName(e.target.value)} className="w-full h-9 px-3 border border-slate-300 rounded-sm text-xs" />
             <input placeholder="联系电话" value={newCustPhone} onChange={(e) => setNewCustPhone(e.target.value)} className="w-full h-9 px-3 border border-slate-300 rounded-sm text-xs" />
             <div className="flex justify-end gap-2 pt-1">
-              <button type="button" onClick={() => setShowNewCustomer(false)} className="px-3 py-1.5 border rounded-sm text-xs">取消</button>
+              <button type="button" onClick={() => { setShowNewCustomer(false); setNewCustName(''); setNewCustPhone(''); setQuickCustomerError(''); }} className="px-3 py-1.5 border rounded-sm text-xs">取消</button>
               <button type="submit" disabled={quickCustomerSubmitting} className="px-4 py-1.5 bg-brand-500 text-white rounded-sm text-xs disabled:opacity-50">{quickCustomerSubmitting ? '保存中...' : '保存并选用'}</button>
             </div>
           </form>
@@ -2653,31 +2702,9 @@ export function SalesOrderEditor({
                           }]);
                           if (canViewCustomers) backfillCustomerDetail(dr.customerId);
                         }
-                        changeCustomerId(dr.customerId);
-                        setOrderType(dr.orderType);
-                        setOrderDate(formatBusinessDate(dr.orderDate));
-                        setRemark(dr.remark || '');
-                        const loaded: GridRow[] = dr.items.map((it, i) => ({
-                          rowKey: `draft_${i}_${it.id}`,
-                          productId: it.productId,
-                          variantId: it.variantId || null,
-                          productName: it.productName,
-                          spec: it.spec || '',
-                          skuCode: it.skuCode || '',
-                          barcode: it.barcode || '',
-                          primaryUnit: it.product?.primaryUnit || it.unit || '件',
-                          unit: it.unit,
-                          unitRate: Number(it.unitRate || 1),
-                          unitOptions: buildSalesRowUnitOptions(it.product, it.variantId, it.unit, Number(it.unitRate || 1), settings.enableMultiUnit),
-                          baseUnitPrice: Number(it.product?.variants?.find((v) => v.id === it.variantId)?.wholesalePrice ?? it.product?.wholesalePrice ?? (Number(it.unitPrice) / Number(it.unitRate || 1))),
-                          qty: String(it.qty),
-                          unitPrice: String(it.unitPrice),
-                          discountPercent: String(resolveDiscountPercent(it.discountPercent)),
-                          remark: it.remark || '',
-                        }));
-                        const nextRows = ensureAtLeastEightRows(loaded);
-                        setRows(nextRows);
-                        setMobileVisibleRows(nextRows.length);
+                        if (!dr.salespersonId) setSalespersonId(user.id || '');
+                        applyOrderToForm(dr);
+                        setShowDelivery(Boolean(dr.deliveryCompany || dr.trackingNo || dr.deliveryAddress || dr.receiverName || dr.receiverPhone));
                         setShowDraftsModal(false);
                       }}
                       className="px-3 py-1 bg-brand-500 text-white rounded-sm text-xs"

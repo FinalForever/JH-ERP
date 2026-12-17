@@ -13,7 +13,7 @@ test('v2.1.74 #1：加密筛选保留混合标量条件、关系量词与活动�
   assert.match(matcher, /isNot/);
   assert.match(prisma, /transactionContext\?\.schema === safe \? transactionContext\.tx : baseClient/);
   // 完整记录回查改为分块（同一批命中 id 一次回查），不再受 id 参数上限与整表行对象影响
-  assert.match(prisma, /const detailRows = await scan\(detailArgs\)/);
+  assert.match(prisma, /for \(const chunk of chunkIds\(ids, DETAIL_FETCH_CHUNK\)\)/);
   assert.match(prisma, /for \(const chunk of chunkIds\(pageIds, DETAIL_FETCH_CHUNK\)\)/);
 });
 
@@ -32,7 +32,7 @@ test('v2.1.74 #3：CSV 备注按权限导出并防公式前缀，Excel 毛利和
   assert.match(csv, /const canExportRemark = canViewRemark/);
   // v2.1.92：公式前缀转义抽到 src/lib/spreadsheet-text.ts（sanitizeSpreadsheetText），销售 CSV 改为复用
   assert.match(csv, /import \{ sanitizeSpreadsheetText \} from '@\/lib\/spreadsheet-text'/);
-  assert.match(read('src/lib/spreadsheet-text.ts'), /\/\^\[-=\+@\\t\\r\]\//);
+  assert.match(read('src/lib/spreadsheet-text.ts'), /\/\^\[-=\+@\\t\\r\\n\]\//);
   assert.match(csv, /csvText\(canExportRemark \? r\.remark : ''\)/);
 
   const excel = read('src/app/api/export/excel/route.ts');

@@ -102,23 +102,29 @@ export function PaperPrinterSettings() {
    *  后来选好的选项盖回去，失败提示也会盖在新状态上。 */
   const printOptionsSeqRef = useRef(0);
 
+  const refreshSeqRef = useRef(0);
+
   const refresh = useCallback(async (activeBridge: DesktopPrinterBridge) => {
     if (!activeBridge.getPrinters) return;
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
     setError('');
     try {
       const result = await activeBridge.getPrinters();
+      if (seq !== refreshSeqRef.current) return;
       setPrinters(Array.isArray(result.printers) ? result.printers : []);
       setMappings({ ...EMPTY_MAPPINGS, ...(result.printerMappings || {}) });
       setLoaded(true);
     } catch (err) {
+      if (seq !== refreshSeqRef.current) return;
       setError(err instanceof Error ? err.message : '读取本机打印机失败');
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     const candidate = (window as unknown as { erpDesktop?: DesktopPrinterBridge }).erpDesktop || null;
     const isSupported = Boolean(candidate?.isDesktop && candidate.getPrinters && candidate.savePrinterMappings);
     setBridge(candidate);
@@ -127,11 +133,17 @@ export function PaperPrinterSettings() {
     if (isSupported && candidate) void refresh(candidate);
     if (candidate?.isDesktop && candidate.getPrintOptions) {
       void candidate.getPrintOptions().then((result) => {
+        if (cancelled || printOptionsSeqRef.current !== 0) return;
         if (result?.printOptions) setPrintOptions(result.printOptions);
         setAppVersion(result?.appVersion || '');
         setNativeAvailable(Boolean(result?.nativeAvailable && candidate.printNative));
       }).catch(() => undefined);
     }
+    return () => {
+      cancelled = true;
+      refreshSeqRef.current += 1;
+      printOptionsSeqRef.current += 1;
+    };
   }, [refresh]);
 
   async function savePrintOptions(next: DesktopPrintOptions) {

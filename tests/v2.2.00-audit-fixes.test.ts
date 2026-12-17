@@ -122,7 +122,7 @@ test('v2.2.00 #5 PurchasesView.loadEditorBaseData 接收 signal 与 seq 并比�
   const fn = sliceBetween(code, 'async function loadEditorBaseData(', 'async function loadEditorSuppliers(');
   assert.match(
     fn,
-    /async function loadEditorBaseData\(signal: AbortSignal, seq: number, selectSupplierId\?: string, selectAccountId\?: string \| null\) \{/,
+    /async function loadEditorBaseData\(signal: AbortSignal, seq: number, selectSupplierId\?: string, selectAccountId\?: string \| null, selectSupplierName\?: string\) \{/,
     '签名要带 signal 与 seq',
   );
   assert.equal(count(fn, /\{ signal \}/g), 2, '供应商与账户两个 fetch 都要透传 signal');
@@ -136,7 +136,7 @@ test('v2.2.00 #5 PurchasesView.loadEditorBaseData 接收 signal 与 seq 并比�
   const create = sliceBetween(code, 'async function openCreateOrder()', 'async function openViewOrder(');
   assert.match(create, /await loadEditorBaseData\(controller\.signal, seq\);/, '开单要传 controller.signal 与 seq');
   const edit = sliceBetween(code, 'async function openEditOrder(', 'async function handleVoidOrder(');
-  assert.match(edit, /await loadEditorBaseData\(controller\.signal, seq, target\.supplierId, target\.accountId\);/, '改单要传 controller.signal 与 seq');
+  assert.match(edit, /await loadEditorBaseData\(controller\.signal, seq, target\.supplierId, target\.accountId, target\.supplierName\);/, '改单要传 controller.signal 与 seq');
   const saveSupplier = sliceBetween(code, 'async function handleSaveSupplier(', 'async function handleDeleteSupplier(');
   assert.match(saveSupplier, /loadEditorBaseData\(detailController\.signal, orderDetailSeq\.current, createdId, accountId\)/, '新建供应商后重拉基础数据也要带 signal 与序号');
 });
