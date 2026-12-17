@@ -1075,7 +1075,7 @@ export function SalesOrderListView({
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={13} className="py-10 text-center text-slate-400">{canViewSales ? (loadError ? '加载失败，请点上方的「重试」' : '暂无符合条件的销售单据') : '当前账号无查看历史单据权限，可通过上方按钮新增单据'}</td>
+                <td colSpan={13} className="py-10 text-center text-slate-400">{canViewSales ? (loadError ? '加载失败，请点上方的「重试」' : '暂无符合条件的销售单据') : (canCreateCurrentType || canImportSales) ? '当前账号无查看历史单据权限，可通过上方按钮新增单据' : '当前账号无查看历史单据权限'}</td>
               </tr>
             ) : (
               items.map((o, idx) => {
@@ -1170,16 +1170,18 @@ export function SalesOrderListView({
               })
             )}
           </tbody>
-          <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-xs sticky bottom-0">
-            <tr>
-              <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
-              <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.receivableAmount)}</td>
-              <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.receivedAmount)}</td>
-              <td className="py-2 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>
-              <td colSpan={4} />
-              <td />
-            </tr>
-          </tfoot>
+          {canViewSales && (
+            <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-xs sticky bottom-0">
+              <tr>
+                <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
+                <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.receivableAmount)}</td>
+                <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.receivedAmount)}</td>
+                <td className="py-2 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>
+                <td colSpan={4} />
+                <td />
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 

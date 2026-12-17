@@ -272,7 +272,7 @@ test('v2.1.96 #14 客户编辑页补加载序号，卸载与换 id 都作废旧�
   const body = sliceBetween(src, 'export function CustomerEditorPage()', 'export function SuppliersPage()');
   assert.match(body, /const loadSeq = useRef\(0\);/, '缺加载序号');
   assert.match(body, /useEffect\(\(\) => \(\) => \{ loadSeq\.current \+= 1; \}, \[\]\);/, '卸载时要作废在途请求');
-  const load = sliceBetween(body, 'const load = useCallback(async () =>', '}, [api, id]);');
+  const load = sliceBetween(body, 'const load = useCallback(async () =>', '}, [api, id, canViewCustomers]);');
   assert.match(load, /const seq = \+\+loadSeq\.current;/, 'load 入口要自增序号');
   assert.match(load, /setLoaded\(false\);\s*\n\s*setLoadError\(null\);/, '入口要立即回到 loading 并清掉旧错误');
   const formAt = load.indexOf('setForm({ name: customer.name');

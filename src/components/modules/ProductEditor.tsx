@@ -717,7 +717,6 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
       const target = event.target;
       if (target instanceof HTMLInputElement && target.type !== 'submit' && target.type !== 'button') {
         event.preventDefault();
-        event.stopPropagation();
       }
     }} className="flex flex-col h-full bg-white relative">
       <datalist id={`unit-options-${sid}`}>

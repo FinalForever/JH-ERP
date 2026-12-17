@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { sortProductsByRelevance } from '@/lib/product-relevance';
 import { searchProducts } from '@/lib/search-cache';
 
@@ -16,16 +16,24 @@ export async function GET(req: NextRequest) {
   if (auth.error) return auth.error;
   const sp = req.nextUrl.searchParams;
   // v1.50：采购开单也用这个轻量联想接口（for=purchase）；按进货权限放行，不返回客户历史价与全局历史价
+  // v2.2.13：销售开单/改单的选品联想（mode=suggest）允许仅具备开单/改单权限的员工使用，
+  // 无 sales.quickPrice.view 时不返回客户历史成交价与全局历史价（与 for=purchase 同一脱敏口径）。
   const purchaseScope = sp.get('for') === 'purchase';
+  const rawMode = sp.get('mode');
+  const canViewQuickPrice = !purchaseScope && hasPermission(auth.user, 'sales.quickPrice.view');
   const permissionError0 = purchaseScope
-    ? requirePermission(auth.user, 'purchases.create') && requirePermission(auth.user, 'purchases.edit')
-    : requirePermission(auth.user, 'sales.quickPrice.view');
+    ? requireAnyPermission(auth.user, ['purchases.create', 'purchases.edit'])
+    : canViewQuickPrice
+      ? null
+      : rawMode === 'suggest'
+        ? requireAnyPermission(auth.user, ['sales.create', 'sales.edit', 'sales.return.create', 'sales.quote.create'])
+        : requirePermission(auth.user, 'sales.quickPrice.view');
   if (permissionError0) return permissionError0;
   enterTenantSchema(auth.user.tenantSchema);
 
   const q = (sp.get('q') || '').trim();
-  const customerId = purchaseScope ? '' : (sp.get('customerId') || '').trim();
-  const productIds = purchaseScope
+  const customerId = (purchaseScope || !canViewQuickPrice) ? '' : (sp.get('customerId') || '').trim();
+  const productIds = (purchaseScope || !canViewQuickPrice)
     ? []
     : [...new Set((sp.get('productIds') || '').split(',').map((id) => id.trim()).filter(Boolean))].slice(0, 30);
   // 先判有限数再钳位——`parseInt('abc')` 是 NaN，`Math.max(5, NaN)` 仍是 NaN，

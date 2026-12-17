@@ -18,6 +18,7 @@ import {
   verifySystemInitAccessToken,
 } from './system-init-access';
 import { DEVELOPMENT_JWT_SECRET, isConfiguredJwtSecret } from './jwt-secret-config';
+import { sanitizeRolePermissions } from './permissions';
 
 export const SESSION_COOKIE_NAME = 'erp_session';
 export const ELEVATED_COOKIE_NAME = 'erp_elevated';
@@ -465,7 +466,12 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     name: dbUser.name,
     role: dbUser.role,
     roleLabel: dbUser.customRole?.name || dbUser.roleLabel,
-    permissions: (dbUser.customRole?.permissions as Record<string, boolean> | null) ?? null,
+    permissions: dbUser.customRole
+      ? sanitizeRolePermissions(
+          dbUser.customRole.permissions as Record<string, boolean> | null | undefined,
+          dbUser.role
+        )
+      : null,
     tenantId: parsed.tenantId,
     tenantSchema,
     isSuperAdmin: false,

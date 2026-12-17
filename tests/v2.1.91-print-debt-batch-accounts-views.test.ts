@@ -182,7 +182,7 @@ test('v2.1.91 仪表盘：无 sensitive.customerDebt 时不渲染假欠款卡片
 test('v2.1.91 结算账户接口：单据权限也能读，但无 finance.view 时不带余额', () => {
   const code = codeOnly(read('src/app/api/finance/accounts/route.ts'));
   assert.match(code, /const ACCOUNT_USAGE_PERMISSIONS = \[/, '单据权限白名单');
-  for (const key of ['finance.collect', 'sales.create', 'sales.edit', 'purchases.create', 'purchases.edit', 'purchases.return.create']) {
+  for (const key of ['finance.collect', 'finance.account.manage', 'sales.create', 'sales.edit', 'purchases.create', 'purchases.edit']) {
     assert.ok(code.includes(`'${key}'`), `包含 ${key}`);
   }
   assert.match(code, /const canViewFinance = hasPermission\(auth\.user, 'finance\.view'\);/, '区分是否可看余额');

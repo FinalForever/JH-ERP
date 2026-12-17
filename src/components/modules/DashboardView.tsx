@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { FilePlus2, AlertTriangle, TrendingUp, Users, ArrowRight, RefreshCw } from 'lucide-react';
 import { CurrentUser, fmtMoney } from '@/lib/types';
-import { hasUserPermission } from '@/lib/ui-permissions';
+import { hasAnyUserPermission, hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
 
 interface DashboardData {
@@ -26,6 +26,14 @@ interface DashboardData {
     paymentStatus: string;
   }>;
 }
+
+const EMPTY_DASHBOARD_DATA: DashboardData = {
+  today: { orderCount: 0, salesAmount: 0, receivedAmount: 0 },
+  month: { orderCount: 0, salesAmount: 0, receivedAmount: 0 },
+  topDebtors: [],
+  lowStockProducts: [],
+  recentOrders: [],
+};
 
 interface DashboardViewProps {
   /** v2.1.91：毛利卡片按 sensitive.grossProfit（旧代码只看 role === 'ADMIN'） */
@@ -50,14 +58,24 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
   const canSeeCustomerDebt = canViewCustomers && hasUserPermission(currentUser, 'sensitive.customerDebt');
   const canViewInventory = hasUserPermission(currentUser, 'inventory.view');
   const canSeeInventoryData = canViewInventory || hasUserPermission(currentUser, 'analytics.view');
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  // v2.2.13：与服务端 GET /api/dashboard 权限口径对齐；无看板查看权限时跳过请求，避免全屏 403 遮蔽快捷入口。
+  const canLoadDashboard = hasAnyUserPermission(currentUser, [
+    'analytics.view', 'sales.view', 'inventory.view', 'customers.view', 'finance.view',
+  ]);
+  const [data, setData] = useState<DashboardData | null>(canLoadDashboard ? null : EMPTY_DASHBOARD_DATA);
+  const [loading, setLoading] = useState(canLoadDashboard);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
 
   // v2.1.84：首载失败（网络中断、5xx/HTML 错误页、响应体不是 JSON）原先会抛未捕获异常或把 data 留成 null，
   // 页面就永久卡在「正在加载经营数据...」；现在统一走 fetchJson，失败时明确报错并给「重试」按钮。
   useEffect(() => {
+    if (!canLoadDashboard) {
+      setData(EMPTY_DASHBOARD_DATA);
+      setError(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -82,7 +100,7 @@ export function DashboardView({ currentUser, onNavigate }: DashboardViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [reloadToken]);
+  }, [reloadToken, canLoadDashboard]);
 
   if (loading) {
     return <div className="p-8 text-center text-slate-400">正在加载经营数据...</div>;

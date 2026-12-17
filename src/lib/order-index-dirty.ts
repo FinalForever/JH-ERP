@@ -37,8 +37,9 @@ export const MAX_TRACKED_IDS = 4096;
 const MAX_OVERFLOW_SCHEMAS = 64;
 
 interface OverflowState {
-  sales: boolean;
-  purchase: boolean;
+  /** 0 表示未溢出；>0 为单调递增代次，用于 ack 时防止淘汰前旧快照误清零新的溢出标记（v2.2.13） */
+  sales: number;
+  purchase: number;
 }
 
 /**
@@ -52,6 +53,7 @@ interface OrderIndexDirtyRegistry {
   states: Map<string, SchemaDirtyState>;
   overflow: Map<string, OverflowState>;
   openTransactions: Map<string, number>;
+  seq: number;
 }
 
 const globalForOrderIndex = globalThis as unknown as {
@@ -62,7 +64,13 @@ const dirtyRegistry = (globalForOrderIndex.__jhErpOrderIndexDirty ??= {
   states: new Map<string, SchemaDirtyState>(),
   overflow: new Map<string, OverflowState>(),
   openTransactions: new Map<string, number>(),
+  seq: 0,
 });
+
+function nextDirtyVersion(): number {
+  dirtyRegistry.seq = (dirtyRegistry.seq ?? 0) + 1;
+  return dirtyRegistry.seq;
+}
 
 const states = dirtyRegistry.states;
 
@@ -74,8 +82,8 @@ const openTransactions = dirtyRegistry.openTransactions;
 
 function markOverflow(schema: string, kinds: OrderIndexKind[]): void {
   if (kinds.length === 0) return;
-  const entry = overflow.get(schema) ?? { sales: false, purchase: false };
-  for (const kind of kinds) entry[kind] = true;
+  const entry = overflow.get(schema) ?? { sales: 0, purchase: 0 };
+  for (const kind of kinds) entry[kind] = nextDirtyVersion();
   overflow.delete(schema);
   overflow.set(schema, entry);
   while (overflow.size > MAX_OVERFLOW_SCHEMAS) {
@@ -149,6 +157,19 @@ function stateFor(schema: string): SchemaDirtyState {
     return existing;
   }
   const created: SchemaDirtyState = { sales: emptyState(), purchase: emptyState() };
+  // v2.2.13：重新进入 states 时，将尚未销账的 overflow 标记吸收回 state（保持同一 schema 不会同时存在于 states 与 overflow）
+  const prevOverflow = overflow.get(schema);
+  if (prevOverflow) {
+    if (prevOverflow.sales > 0) {
+      created.sales.full = true;
+      created.sales.version = prevOverflow.sales;
+    }
+    if (prevOverflow.purchase > 0) {
+      created.purchase.full = true;
+      created.purchase.version = prevOverflow.purchase;
+    }
+    overflow.delete(schema);
+  }
   states.set(schema, created);
   while (states.size > MAX_TRACKED_SCHEMAS) {
     const oldest = states.keys().next();
@@ -170,7 +191,7 @@ function stateFor(schema: string): SchemaDirtyState {
 export function markOrderIndexDirty(schema: string, kind: OrderIndexKind, ids?: readonly string[] | null): void {
   if (typeof schema !== 'string' || schema.length === 0) return;
   const state = stateFor(schema)[kind];
-  state.version += 1;
+  state.version = nextDirtyVersion();
   if (!ids) {
     state.full = true;
     state.ids.clear();
@@ -205,10 +226,10 @@ export interface OrderIndexDirtySnapshot {
 /** 读取（不清空）当前登记：刷新成功后用 `ackOrderIndexDirty` 精确销账 */
 export function orderIndexDirtySnapshot(schema: string, kind: OrderIndexKind): OrderIndexDirtySnapshot {
   const state = states.get(schema);
-  const version = state ? state[kind].version : 0;
   const open = openTransactions.get(schema) ?? 0;
-  // 槽位被淘汰前还有未销账写入：强制全量重载（宁可慢一次，也不丢这次变更）
-  if (overflow.get(schema)?.[kind]) return { version, full: true, ids: [], openTransactions: open };
+  // 槽位被淘汰前还有未销账写入：强制全量重载，返回溢出代次供 ack 校验（宁可慢一次，也不丢这次变更）
+  const overflowEpoch = overflow.get(schema)?.[kind] ?? 0;
+  if (overflowEpoch > 0) return { version: overflowEpoch, full: true, ids: [], openTransactions: open };
   if (!state) return { version: 0, full: false, ids: [], openTransactions: open };
   const target = state[kind];
   return { version: target.version, full: target.full, ids: Array.from(target.ids), openTransactions: open };
@@ -236,16 +257,20 @@ export function ackOrderIndexDirty(
   if (snapshotOpenTransactions > 0) return;
   if ((openTransactions.get(schema) ?? 0) > 0) return;
   const state = states.get(schema);
-  if (state && state[kind].version !== version) return;
+  if (state) {
+    if (state[kind].version !== version) return;
+    const target = state[kind];
+    target.full = false;
+    target.ids.clear();
+    return;
+  }
   const over = overflow.get(schema);
-  if (over?.[kind]) {
-    over[kind] = false;
+  if (over && over[kind] > 0) {
+    // v2.2.13：仅允许观察到本次溢出代次的快照执行销账，淘汰前的旧快照不得误清零溢出标记
+    if (over[kind] !== version) return;
+    over[kind] = 0;
     if (!over.sales && !over.purchase) overflow.delete(schema);
   }
-  if (!state) return;
-  const target = state[kind];
-  target.full = false;
-  target.ids.clear();
 }
 
 /** 测试/账套销毁用：丢弃登记 */

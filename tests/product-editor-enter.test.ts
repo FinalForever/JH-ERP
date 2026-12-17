@@ -9,7 +9,8 @@ const layout = readFileSync('src/app/layout.tsx', 'utf8');
 test('商品编辑表单拦截扫码枪 Enter，不能隐式保存并关闭', () => {
   assert.match(editor, /onKeyDownCapture=\{\(event\) => \{/);
   assert.match(editor, /event\.key !== 'Enter'/);
-  assert.match(editor, /event\.preventDefault\(\);\s*event\.stopPropagation\(\);/);
+  assert.match(editor, /event\.preventDefault\(\);/);
+  assert.doesNotMatch(editor, /event\.stopPropagation\(\);/);
   assert.match(editor, /<form onSubmit=\{handleSave\} onKeyDownCapture=/);
 });
 

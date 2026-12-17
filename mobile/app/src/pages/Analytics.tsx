@@ -30,6 +30,7 @@ export function AnalyticsPage() {
   const dates = range === 'custom' ? custom : quickRange(range);
   // v2.1.93：趋势图逐日读的是 GET /api/sales（要 sales.view）。无权限时旧代码仍会发 2×7/30 个请求，
   // 每个都是 403——既浪费流量又在审计日志里刷一串失败，直接不发。
+  const canViewAnalytics = can('analytics.view');
   const canViewSales = can('sales.view');
   // v2.1.94：其他收支读 GET /api/finance（finance.view）、进货统计读 GET /api/purchases（purchases.view）。
   // 旧代码无条件发这两个请求，没权限的员工每次切区间都吃两个 403；进货金额还属供应商应付敏感项
@@ -39,6 +40,7 @@ export function AnalyticsPage() {
   const canSeeSupplierDebt = can('sensitive.supplierDebt');
 
   const load = useCallback(async () => {
+    if (!canViewAnalytics) return;
     // v2.1.93：切换时间范围、连续点日期时旧慢响应不能覆盖新状态（序号不一致的一律丢弃）
     const id = ++loadSeq.current;
     setError(null);
@@ -72,19 +74,19 @@ export function AnalyticsPage() {
       .then((res) => { if (id === loadSeq.current) setPurchase({ count: res.total, amount: Number(res.summary.payableAmount || 0) }); })
       .catch(() => { if (id === loadSeq.current) setPurchase(null); });
     await Promise.all([analytics, finance, purchases]);
-  }, [api, dates.startDate, dates.endDate, canViewFinance, canViewPurchases]);
+  }, [api, dates.startDate, dates.endDate, canViewAnalytics, canViewFinance, canViewPurchases]);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     let alive = true;
     setTrend(null);
     setTrendError(null);
-    if (!canViewSales) return () => { alive = false; };
+    if (!canViewAnalytics || !canViewSales) return () => { alive = false; };
     const today = shanghaiDate();
     const days = daysBetween(addDays(today, trendDays === '7' ? -6 : -29), today);
     loadDailySales(api, days, today).then((points) => { if (alive) setTrend(points); }).catch((err) => { if (alive) setTrendError(err); });
     return () => { alive = false; };
-  }, [api, trendDays, canViewSales]);
+  }, [api, trendDays, canViewAnalytics, canViewSales]);
 
   const overview = data?.overview;
   const otherIn = other?.totalIn ?? 0;
@@ -93,6 +95,10 @@ export function AnalyticsPage() {
   const expense = overview?.costAmount !== undefined ? Number(overview.costAmount) + otherOut : undefined;
   const profit = overview?.grossProfit !== undefined ? Number(overview.grossProfit) + otherIn - otherOut : undefined;
   const trendTotal = trend?.reduce((sum, p) => sum + p.value, 0) ?? 0;
+
+  if (!canViewAnalytics) {
+    return <Page tabbar back={false} title="经营分析"><div className="empty">权限不足</div></Page>;
+  }
 
   return (
     <Page tabbar back={false} title="经营分析" header={(

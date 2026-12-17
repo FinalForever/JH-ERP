@@ -111,7 +111,8 @@ function countSqlForUpdate(source: string): number {
 test('POST /api/sales 先锁 customers，再 lockProducts → lockProductVariants → lockFundAccounts', () => {
   const customerLock = indexOfOrFail(salesCreate, 'FROM customers WHERE id = ${d.customerId} FOR UPDATE', '客户行锁');
   const products = indexOfOrFail(salesCreate, 'await lockProducts(tx, uniqueProdIds)', '商品批量锁');
-  const variants = indexOfOrFail(salesCreate, 'await lockProductVariants(tx, sortedUniqueIds(resolvedItems.map((i) => i.variantId)))', '规格批量锁');
+  indexOfOrFail(salesCreate, 'const uniqueVariantIds = sortedUniqueIds(resolvedItems.map((i) => i.variantId));', '规格 ID 排序去重');
+  const variants = indexOfOrFail(salesCreate, 'await lockProductVariants(tx, uniqueVariantIds)', '规格批量锁');
   const accounts = indexOfOrFail(salesCreate, 'await lockFundAccounts(tx, [accountId])', '资金账户锁');
   assert.ok(customerLock < products && products < variants && variants < accounts,
     '锁序必须是 customers → products → product_variants → fund_accounts');

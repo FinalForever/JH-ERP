@@ -1,6 +1,7 @@
 export interface PermissionAction {
   key: string;
   label: string;
+  adminOnly?: boolean;
 }
 
 export interface PermissionSubModule {
@@ -204,7 +205,7 @@ export const PERMISSION_MODULES: PermissionModuleGroup[] = [
         key: 'settings.users',
         label: '员工与角色权限',
         actions: [
-          { key: 'settings.users.manage', label: '管理员工账号与角色权限' },
+          { key: 'settings.users.manage', label: '管理员工账号与角色权限', adminOnly: true },
         ],
       },
       {
@@ -218,7 +219,7 @@ export const PERMISSION_MODULES: PermissionModuleGroup[] = [
         key: 'settings.init',
         label: '备份与系统初始化',
         actions: [
-          { key: 'settings.init.manage', label: '全量备份与系统初始化' },
+          { key: 'settings.init.manage', label: '全量备份与系统初始化', adminOnly: true },
         ],
       },
     ],
@@ -288,10 +289,38 @@ export function getAllPermissionKeys(): string[] {
   return keys;
 }
 
+export const ADMIN_ONLY_PERMISSION_KEYS: ReadonlySet<string> = new Set(
+  PERMISSION_MODULES.flatMap((mod) =>
+    mod.subModules.flatMap((sub) =>
+      sub.actions.filter((act) => act.adminOnly).map((act) => act.key)
+    )
+  )
+);
+
 export function buildPermissionMap(fill: boolean): Record<string, boolean> {
   const map: Record<string, boolean> = {};
   for (const k of getAllPermissionKeys()) {
     map[k] = fill;
+  }
+  return map;
+}
+
+/**
+ * 规范化角色权限映射：
+ * 1) 仅保留已定义的合法权限键（白名单，剔除未知/伪造键）；
+ * 2) 非 ADMIN 角色强制将 adminOnly 权限位置为 false，
+ *    覆盖前端全选/联动勾选、直调接口写入与 ADMIN→STAFF 降级残留路径。
+ */
+export function sanitizeRolePermissions(
+  raw: Record<string, boolean> | null | undefined,
+  baseRole: 'ADMIN' | 'STAFF',
+): Record<string, boolean> {
+  const map = buildPermissionMap(false);
+  if (!raw) return map;
+  for (const key of Object.keys(map)) {
+    if (raw[key] === true) {
+      map[key] = baseRole === 'ADMIN' || !ADMIN_ONLY_PERMISSION_KEYS.has(key);
+    }
   }
   return map;
 }
@@ -418,7 +447,7 @@ export function hasModuleAccess(
     );
   }
   if (navKey === 'customers') return Boolean(permissions['customers.view']);
-  if (navKey === 'purchases') return Boolean(permissions['purchases.view'] || permissions['suppliers.view']);
+  if (navKey === 'purchases') return Boolean(permissions['purchases.view'] || permissions['purchases.create'] || permissions['suppliers.view']);
   if (navKey === 'inventory') return Boolean(permissions['inventory.view']);
   if (navKey === 'finance') {
     return Boolean(
@@ -428,12 +457,10 @@ export function hasModuleAccess(
   }
   if (navKey === 'analytics') return Boolean(permissions['analytics.view']);
   if (navKey === 'settings') {
-    // 权限目录里没有 settings.product.edit / settings.roles.manage：
-    // 商品字段设置是 products.settings.edit，员工与角色合用 settings.users.manage。
+    // 员工/角色管理与系统初始化严格限定为管理员（ADMIN）专属，不作为员工进入设置页的门控条件
     return Boolean(
       permissions['settings.view'] || permissions['settings.edit'] || permissions['settings.auditLogs.view'] ||
-      permissions['products.settings.edit'] || permissions['settings.users.manage'] ||
-      permissions['settings.print.manage']
+      permissions['products.settings.edit'] || permissions['settings.print.manage']
     );
   }
   return true;
@@ -447,6 +474,7 @@ import type { SessionUser } from '@/lib/auth';
 export function hasPermission(user: SessionUser, key: string): boolean {
   if (user.isSuperAdmin) return false;
   if (user.role === 'ADMIN') return true;
+  if (ADMIN_ONLY_PERMISSION_KEYS.has(key)) return false;
   return user.role === 'STAFF' && user.permissions?.[key] === true;
 }
 export function hasAnyPermission(user: SessionUser, keys: string[]): boolean {

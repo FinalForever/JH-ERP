@@ -23,18 +23,24 @@ interface PurchaseRow {
 
 export function PurchasesPage() {
   const { api, navigate, hideAmounts, can } = useApp();
+  const canViewPurchases = can('purchases.view');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const [range, setRange] = useState<'' | 'today' | 'thisMonth' | 'lastMonth'>('');
   const dates = range ? quickRange(range) : { startDate: '', endDate: '' };
   const list = usePagedList<PurchaseRow>(async (page) => {
+    if (!canViewPurchases) return { items: [], total: 0, totalPages: 1, extra: null };
     const data = await api.get<{ items: PurchaseRow[]; total: number; totalPages: number; summary: { payableAmount: number } }>('/api/purchases', { q, page, pageSize: 20, ...dates });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
-  }, [q, range]);
+  }, [q, range, canViewPurchases]);
   const summary = list.extra as { payableAmount?: number } | null;
   // v2.1.91：应付/已付按 sensitive.supplierDebt（查看供应商应付）、未付按 sensitive.unpaidAmount；
   // 无权限或字段被后端剔除（undefined）时显示 ***，不渲染假 ¥0.00（hideAmounts 另行脱敏）。
   const canSeePayable = can('sensitive.supplierDebt');
+
+  if (!canViewPurchases) {
+    return <Page title="进货单" backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
 
   return (
     <Page title="进货单" backFallback="/" header={(
@@ -78,6 +84,8 @@ export function PurchasesPage() {
 
 export function PurchaseDetailPage() {
   const { api, route, toast, can, hideAmounts } = useApp();
+  const canViewPurchases = can('purchases.view');
+  const detailBackFallback = canViewPurchases ? '/purchases' : '/';
   const id = route.params.id;
   const [order, setOrder] = useState<PurchaseRow | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -85,9 +93,10 @@ export function PurchaseDetailPage() {
   // v2.1.91：作废防重锁——ConfirmSheet 只禁用自身确认按钮，关框重开仍可重复提交，故页面层再锁
   const [voiding, setVoiding] = useState(false);
   const load = useCallback(async () => {
+    if (!canViewPurchases) return;
     setError(null);
     try { setOrder((await api.get<{ order: PurchaseRow }>(`/api/purchases/${id}`)).order); } catch (err) { setError(err); }
-  }, [api, id]);
+  }, [api, id, canViewPurchases]);
   useEffect(() => { void load(); }, [load]);
   const printable = useMemo(
     () => (order
@@ -100,8 +109,9 @@ export function PurchaseDetailPage() {
     [order, can],
   );
 
-  if (error) return <Page title="进货单" backFallback="/purchases"><ErrorBox error={error} onRetry={load} /></Page>;
-  if (!order || !printable) return <Page title="进货单" backFallback="/purchases"><Loading /></Page>;
+  if (!canViewPurchases) return <Page title="进货单" backFallback={detailBackFallback}><div className="empty">权限不足</div></Page>;
+  if (error) return <Page title="进货单" backFallback={detailBackFallback}><ErrorBox error={error} onRetry={load} /></Page>;
+  if (!order || !printable) return <Page title="进货单" backFallback={detailBackFallback}><Loading /></Page>;
   const voided = order.status === 'VOIDED';
   // v2.1.91：打印/导出权限与服务端 POST /api/export/pdf 的放行清单对齐
   // （sales.pdf / sales.print / finance.export / finance.view / customers.statement / purchases.view）。
@@ -171,6 +181,7 @@ export function PurchaseEditorPage() {
   // v2.1.93：保存成功后跳单据详情（GET /api/purchases/:id）要 purchases.view；只有建单权限的员工
   // 旧代码会被直接送进 403 页面。无权限时保存后回首页，紧凑样式的「返回列表」也不显示。
   const canViewPurchases = can('purchases.view');
+  const canViewSuppliers = can('suppliers.view');
   const [supplier, setSupplier] = useState<PartyOption | null>(() => {
     const id = route.query.get('supplierId');
     return id ? { id, name: route.query.get('supplierName') || '' } : null;
@@ -222,14 +233,16 @@ export function PurchaseEditorPage() {
     }
   }
 
+  const purchaseBackFallback = canViewPurchases ? '/purchases' : '/';
+
   if (!canCreate) {
-    return <Page title="进货单" plain backFallback="/purchases"><div className="empty">权限不足</div></Page>;
+    return <Page title="进货单" plain backFallback={purchaseBackFallback}><div className="empty">权限不足</div></Page>;
   }
 
   if (entryStyle === 'compact') {
     // v2.1.20：紧凑 = 整页复刻服务器手机网页「新增进货入库单」（PurchasesView ≤767px）
     return (
-      <Page title="新增进货入库单" plain backFallback="/purchases" className="web-entry"
+      <Page title="新增进货入库单" plain backFallback={purchaseBackFallback} className="web-entry"
         footer={(
           <div className="we-actionbar" data-mobile-actionbar>
             <div className="we-actions two">
@@ -247,7 +260,11 @@ export function PurchaseEditorPage() {
         </div>
         <div className="we-head">
           <WebHeadRow label="供应商" required stack>
-            <WebPartyCombo kind="supplier" value={supplier} placeholder="搜索全部供应商..." onPick={setSupplier} />
+            {canViewSuppliers ? (
+              <WebPartyCombo kind="supplier" value={supplier} placeholder="搜索全部供应商..." onPick={setSupplier} />
+            ) : (
+              <span className="we-input ro">{supplier?.name || '无供应商档案权限'}</span>
+            )}
           </WebHeadRow>
           {supplier && supplier.payableBalance !== undefined ? (
             <div className="we-head-tag"><span className="we-tag">当前应付欠款：<Amount value={supplier.payableBalance} hide={hideAmounts} /></span></div>
@@ -280,7 +297,7 @@ export function PurchaseEditorPage() {
   }
 
   return (
-    <Page title="进货单" plain backFallback="/purchases"
+    <Page title="进货单" plain backFallback={purchaseBackFallback}
       footer={(
         <>
           <div className="grow"><div className="sub">共 {lines.length} 种</div><div className="totals"><span className="sum num"><Amount value={total} hide={hideAmounts} /></span></div></div>
@@ -288,7 +305,7 @@ export function PurchaseEditorPage() {
         </>
       )}>
       <div className="form">
-        <Field label="供应商" required onClick={() => setSheet('supplier')}><span className="value ellipsis">{supplier?.name || <span className="muted">请选择供应商</span>}</span></Field>
+        <Field label="供应商" required onClick={canViewSuppliers ? () => setSheet('supplier') : undefined}><span className="value ellipsis">{supplier?.name || <span className="muted">{canViewSuppliers ? '请选择供应商' : '无供应商档案权限'}</span>}</span></Field>
         <Field label="单据日期"><input type="date" value={orderDate} onChange={(e) => setOrderDate(e.target.value)} /></Field>
       </div>
       <LineItemsEditor lines={lines} setLines={setLines} mode="purchase" source="purchase" priceLabel="进货价" />
@@ -299,7 +316,7 @@ export function PurchaseEditorPage() {
         <Field label="备注"><input value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="选填" /></Field>
       </div>
       <div style={{ height: 20 }} />
-      {sheet === 'supplier' ? <PartyPicker kind="supplier" selectedId={supplier?.id} onClose={() => setSheet('')} onPick={(party) => { setSupplier(party); setSheet(''); }} /> : null}
+      {sheet === 'supplier' && canViewSuppliers ? <PartyPicker kind="supplier" selectedId={supplier?.id} onClose={() => setSheet('')} onPick={(party) => { setSupplier(party); setSheet(''); }} /> : null}
       {sheet === 'account' ? <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={setAccountId} /> : null}
     </Page>
   );

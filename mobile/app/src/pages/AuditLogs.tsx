@@ -17,7 +17,8 @@ const RANGES: Array<[RangeKey, string]> = [['today', '今日'], ['last7', '近7�
  * 服务器仅允许管理员或被授权 settings.auditLogs.view 的人员查看；其他情况返回 403 → 显示「权限不足」。
  */
 export function AuditLogsPage() {
-  const { api } = useApp();
+  const { api, can } = useApp();
+  const canViewAuditLogs = can('settings.auditLogs.view');
   const [range, setRange] = useState<RangeKey>('last7');
   const [custom, setCustom] = useState(() => quickRange('last7'));
   const [userId, setUserId] = useState('');
@@ -30,12 +31,13 @@ export function AuditLogsPage() {
   const filters: AuditFilters = { startDate: dates.startDate, endDate: dates.endDate, userId, category, q };
 
   const list = usePagedList<AuditLogRow>(async (page) => {
+    if (!canViewAuditLogs) return { items: [], total: 0, totalPages: 1 };
     const data = await api.get<{ items: AuditLogRow[]; total: number; totalPages: number; operators?: AuditOperator[] }>('/api/audit-logs', auditQuery(filters, page));
     if (page === 1 && data.operators) setOperators(data.operators);
     return { items: data.items || [], total: data.total, totalPages: data.totalPages };
-  }, [dates.startDate, dates.endDate, userId, category, q]);
+  }, [dates.startDate, dates.endDate, userId, category, q, canViewAuditLogs]);
 
-  const forbidden = isAuditForbidden(list.error);
+  const forbidden = !canViewAuditLogs || isAuditForbidden(list.error);
   const operatorLabel = userId ? (operators.find((o) => o.id === userId)?.name || '操作人') : '全部操作人';
   const categoryLabel = AUDIT_CATEGORY_OPTIONS.find((o) => o.value === category)?.label || '全部模块';
 

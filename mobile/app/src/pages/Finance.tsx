@@ -39,16 +39,21 @@ function FlowCard({ row, hide }: { row: FlowRow; hide: boolean }) {
 /** 收付款单（客户收款 / 供应商付款）。 */
 export function FinanceOrdersPage() {
   const { api, navigate, route, hideAmounts, can } = useApp();
+  const canViewFinance = can('finance.view');
   const [kind, setKind] = useState<'RECEIPT' | 'PAYMENT'>(route.query.get('kind') === 'PAYMENT' ? 'PAYMENT' : 'RECEIPT');
   // v2.1.91：没有收/付款权限的员工不再看到能点进去却 403 的入口
   const canCreateOrder = kind === 'RECEIPT' ? can('finance.collect') : can('finance.pay');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const list = usePagedList<FlowRow>(async (page) => {
+    if (!canViewFinance) return { items: [], total: 0, totalPages: 1, extra: null };
     const data = await api.get<{ items: FlowRow[]; total: number; totalPages: number; summary: { totalAmount: number } }>('/api/finance/orders', { kind, q, page, pageSize: 20 });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
-  }, [kind, q]);
+  }, [kind, q, canViewFinance]);
   const summary = list.extra as { totalAmount: number } | null;
+  if (!canViewFinance) {
+    return <Page title="收付款" backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="收付款" backFallback="/" header={(
       <>
@@ -78,6 +83,8 @@ export function FinanceOrderEditorPage() {
   // sensitive.unpaidAmount 才拉取（与后端 /api/finance/unpaid-orders 一致）。
   const canCreate = can(kind === 'RECEIPT' ? 'finance.collect' : 'finance.pay');
   const canSeeUnpaid = can('sensitive.unpaidAmount');
+  const canViewParty = can(kind === 'RECEIPT' ? 'customers.view' : 'suppliers.view');
+  const backFallback = can('finance.view') ? '/finance/orders' : '/';
   const presetId = route.query.get('partyId');
   const [party, setParty] = useState<PartyOption | null>(presetId ? { id: presetId, name: route.query.get('partyName') || '' } : null);
   const [amount, setAmount] = useState(0);
@@ -164,14 +171,14 @@ export function FinanceOrderEditorPage() {
   }
 
   if (!canCreate) {
-    return <Page title={`新建${label}单`} plain backFallback="/finance/orders"><div className="empty">权限不足</div></Page>;
+    return <Page title={`新建${label}单`} plain backFallback={backFallback}><div className="empty">权限不足</div></Page>;
   }
 
   return (
-    <Page title={`新建${label}单`} plain backFallback="/finance/orders"
+    <Page title={`新建${label}单`} plain backFallback={backFallback}
       footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : `确认${label}`}</button>}>
       <div className="form">
-        <Field label={kind === 'RECEIPT' ? '客户' : '供应商'} required onClick={() => setSheet('party')}><span className="value ellipsis">{party?.name || <span className="muted">请选择</span>}</span></Field>
+        <Field label={kind === 'RECEIPT' ? '客户' : '供应商'} required onClick={canViewParty ? () => setSheet('party') : undefined}><span className="value ellipsis">{party?.name || <span className="muted">{canViewParty ? '请选择' : (kind === 'RECEIPT' ? '无客户档案权限' : '无供应商档案权限')}</span>}</span></Field>
         {party && party.debtBalance !== undefined ? <Field label="当前欠款"><span className="value danger"><Amount value={party.debtBalance} hide={hideAmounts} /></span></Field> : null}
         {party && party.payableBalance !== undefined ? <Field label="当前应付"><span className="value danger"><Amount value={party.payableBalance} hide={hideAmounts} /></span></Field> : null}
         <Field label={`${label}金额`} required><PriceInput value={amount} onChange={setAmount} /></Field>
@@ -202,7 +209,7 @@ export function FinanceOrderEditorPage() {
           ) : null}
         </section>
       ) : null}
-      {sheet === 'party' ? <PartyPicker kind={kind === 'RECEIPT' ? 'customer' : 'supplier'} selectedId={party?.id} onClose={() => setSheet('')} onPick={(p) => { setParty(p); setSheet(''); }} /> : null}
+      {sheet === 'party' && canViewParty ? <PartyPicker kind={kind === 'RECEIPT' ? 'customer' : 'supplier'} selectedId={party?.id} onClose={() => setSheet('')} onPick={(p) => { setParty(p); setSheet(''); }} /> : null}
       {sheet === 'account' ? <OptionSheet title="选择结算账户" value={accountId} onClose={() => setSheet('')} options={accounts.map((a) => ({ value: a.id, label: a.name }))} onPick={setAccountId} /> : null}
     </Page>
   );
@@ -211,14 +218,19 @@ export function FinanceOrderEditorPage() {
 /** 日常收支（其他收入 / 其他支出）。 */
 export function DailyFinancePage() {
   const { api, navigate, hideAmounts, can } = useApp();
+  const canViewFinance = can('finance.view');
   const [type, setType] = useState<'OTHER_OUT' | 'OTHER_IN'>('OTHER_OUT');
   const [range, setRange] = useState<'thisMonth' | 'lastMonth' | 'today'>('thisMonth');
   const list = usePagedList<FlowRow>(async (page) => {
+    if (!canViewFinance) return { items: [], total: 0, totalPages: 1, extra: null };
     const r = quickRange(range);
     const data = await api.get<{ items: FlowRow[]; total: number; totalPages: number; summary: { totalIn: number; totalOut: number } }>('/api/finance', { flowType: type, dateFrom: r.startDate, dateTo: r.endDate, page, pageSize: 20 });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
-  }, [type, range]);
+  }, [type, range, canViewFinance]);
   const summary = list.extra as { totalIn: number; totalOut: number } | null;
+  if (!canViewFinance) {
+    return <Page title="日常收支" backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="日常收支" backFallback="/" header={(
       <>
@@ -288,12 +300,14 @@ export function DailyFinanceEditorPage() {
     }
   }
 
+  const dailyBackFallback = can('finance.view') ? '/finance/daily' : '/';
+
   if (!canRecord) {
-    return <Page title="记一笔" plain backFallback="/finance/daily"><div className="empty">权限不足</div></Page>;
+    return <Page title="记一笔" plain backFallback={dailyBackFallback}><div className="empty">权限不足</div></Page>;
   }
 
   return (
-    <Page title="记一笔" plain backFallback="/finance/daily" header={<Tabs value={type} onChange={setType} options={[{ value: 'OTHER_OUT', label: '支出' }, { value: 'OTHER_IN', label: '收入' }]} />}
+    <Page title="记一笔" plain backFallback={dailyBackFallback} header={<Tabs value={type} onChange={setType} options={[{ value: 'OTHER_OUT', label: '支出' }, { value: 'OTHER_IN', label: '收入' }]} />}
       footer={<button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
       <div className="form">
         <Field label="金额" required><PriceInput value={amount} onChange={setAmount} placeholder="0.00" /></Field>
@@ -311,17 +325,22 @@ export function DailyFinanceEditorPage() {
 }
 
 export function FundFlowsPage() {
-  const { api, hideAmounts } = useApp();
+  const { api, hideAmounts, can } = useApp();
+  const canViewFinance = can('finance.view');
   const [accountId, setAccountId] = useState('');
   const [range, setRange] = useState<'today' | 'thisMonth' | 'lastMonth'>('thisMonth');
   const [accounts, setAccounts] = useState<AccountOption[]>([]);
   const list = usePagedList<FlowRow>(async (page) => {
+    if (!canViewFinance) return { items: [], total: 0, totalPages: 1, extra: null };
     const r = quickRange(range);
     const data = await api.get<{ items: FlowRow[]; total: number; totalPages: number; accounts: AccountOption[]; summary: { totalIn: number; totalOut: number; netAmount: number } }>('/api/finance', { accountId, dateFrom: r.startDate, dateTo: r.endDate, page, pageSize: 20 });
     if (page === 1) setAccounts(data.accounts || []);
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
-  }, [accountId, range]);
+  }, [accountId, range, canViewFinance]);
   const summary = list.extra as { totalIn: number; totalOut: number; netAmount: number } | null;
+  if (!canViewFinance) {
+    return <Page title="资金流水" backFallback="/functions"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="资金流水" backFallback="/functions" header={(
       <>
@@ -350,14 +369,19 @@ export function FundFlowsPage() {
 }
 
 export function AccountsPage() {
-  const { api, hideAmounts } = useApp();
+  const { api, hideAmounts, can } = useApp();
+  const canViewAccounts = can('finance.view') || can('finance.account.manage');
   const [data, setData] = useState<{ items: AccountOption[]; totalBalance?: number } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const load = useCallback(async () => {
+    if (!canViewAccounts) return;
     setError(null);
     try { setData(await api.get('/api/finance/accounts')); } catch (err) { setError(err); }
-  }, [api]);
+  }, [api, canViewAccounts]);
   useEffect(() => { void load(); }, [load]);
+  if (!canViewAccounts) {
+    return <Page title="账户" backFallback="/functions"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="账户" backFallback="/functions">
       <ErrorBox error={error} onRetry={load} />
@@ -399,7 +423,7 @@ export function ReconciliationPage() {
     const r = quickRange(range);
     const data = await api.get<{ items: ReconRow[]; total: number; totalPages: number; summary: { cumulativeDebt: number; periodDebt: number } }>('/api/finance/reconciliation', { kind, dateFrom: r.startDate, dateTo: r.endDate, q, page, pageSize: 20 });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
-  }, [kind, range, q]);
+  }, [kind, range, q, tabOptions.length]);
   const summary = list.extra as { cumulativeDebt: number; periodDebt: number } | null;
   return (
     <Page title="对账" backFallback="/" header={(

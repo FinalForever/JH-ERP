@@ -143,9 +143,9 @@ test('v2.2.12 #3 search-cache：refresh 回报是否提交，ensureFresh 补刷�
     '要读这一轮是否真的提交',
   );
   assert.match(ensure, /if \(committed && caches\.get\(schema\) === state\) return state;/, '提交成功且归属未变才直接返回');
-  assert.match(ensure, /const target = caches\.get\(schema\) \?\? state;/, '否则针对当前登记的 state 补刷');
+  assert.match(ensure, /let target = caches\.get\(schema\);\s*if \(!target\) \{\s*target = emptyState<T>\(\);\s*caches\.set\(schema, target\);\s*\}/, '否则针对当前登记的 state（被驱逐则新建并注册）补刷');
   assert.match(ensure, /const retried = await target\.refreshing;/, '补刷同样走单飞');
-  assert.match(ensure, /const fallback = cloneState\(caches\.get\(schema\) \?\? target\);/, '补刷仍不成功就回退脱离副本');
+  assert.match(ensure, /const currentShared = caches\.get\(schema\);\s*const fallback = currentShared \? cloneState\(currentShared\) : emptyState<T>\(\);/, '补刷仍不成功就回退脱离副本');
   assert.match(ensure, /detachedStates\.add\(fallback\);/, '回退副本要标脱离，避免排后台校正');
   assert.match(ensure, /await refresh\(schema, fallback, undefined, fallbackCaches\);/, '回退副本用本地的登记表刷新');
   assert.match(ensure, /return fallback;/, '回退副本作为本次调用的结果返回');
@@ -219,15 +219,15 @@ test('v2.2.12 #5 FinanceView：补 finance.view（对账/流水入口、三路�
   const loadFlows = sliceBetween(code, 'const loadFlows = useCallback(async () => {', 'const id = ++flowSeq.current;');
   assert.match(loadFlows, /if \(!canViewFinance\) return;/, '无权限不发流水请求');
 
-  // 切栏兜底：无 finance.view 时不能停在 flows
-  assert.match(code, /else if \(section === 'flows' && !canViewFinance\) \{\s*setSection\('receipts'\);/, '无权时把流水栏落到收款单');
+  // 切栏兜底：无权停留在当前子标签时自动回落到首个可见子标签
+  assert.match(code, /const isCurrentSectionAllowed = checkFinanceSectionAccess\(section, sectionPerms\);[\s\S]*if \(!isCurrentSectionAllowed\) \{\s*setSection\(firstVisibleSection\);/, '无权时自动回落到首个可见子标签');
 
   // 筛选区只在能看时渲染，新增按钮保留
   assert.match(code, /\{canViewFinance && \(<>\s*<select\s*value=\{flowAccFilter\}/, '无权限隐藏流水筛选条件');
   const otherInButton = sliceBetween(code, "{section === 'other-in' && canRecordFinance && (", "</button>");
   assert.match(otherInButton, /新增其他收入/, '新增其他收入按钮保留');
-  assert.match(code, /canViewFinance \? '暂无资金流水' : '当前账号无查看资金流水权限，可通过上方按钮记一笔收支'/, '空态给出引导');
-  assert.match(code, /canViewFinance \? '暂无转账记录' : '当前账号无查看转账记录权限，可通过上方按钮发起账户转账'/, '转账空态给出引导');
+  assert.match(code, /canViewFinance \? '暂无资金流水' : canRecordFinance \? '当前账号无查看资金流水权限，可通过上方按钮记一笔收支' : '当前账号无查看资金流水权限'/, '空态给出引导');
+  assert.match(code, /canViewFinance \? '暂无转账记录' : canRecordFinance \? '当前账号无查看转账记录权限，可通过上方按钮发起账户转账' : '当前账号无查看转账记录权限'/, '转账空态给出引导');
 });
 
 test('v2.2.12 #5 ErpWorkspace：悬浮资金菜单的对账/流水入口按 finance.view 显隐', () => {
@@ -272,7 +272,7 @@ test('v2.2.12 #6 FinanceOrderManager：补 finance.view（列表/详情请求、
   assert.doesNotMatch(toolbar, /canViewFinance/, '工具栏不能依赖查看权限');
   assert.match(
     code,
-    /canViewFinance \? `暂无\$\{docLabel\}数据` : `当前账号无查看\$\{docLabel\}权限，可通过上方按钮新增\$\{docLabel\}`/,
+    /canViewFinance \? `暂无\$\{docLabel\}数据` : canMutate \? `当前账号无查看\$\{docLabel\}权限，可通过上方按钮新增\$\{docLabel\}` : `当前账号无查看\$\{docLabel\}权限`/,
     '空态按权限给出引导',
   );
 });

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireElevatedAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
-import { PRESET_ROLES, buildPermissionMap } from '@/lib/permissions';
+import { PRESET_ROLES, buildPermissionMap, sanitizeRolePermissions } from '@/lib/permissions';
 import { hasNameConflict } from '@/lib/name-identity';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -65,7 +65,10 @@ export async function GET() {
       description: r.description || '',
       isSystem: r.isSystem,
       baseRole: r.baseRole,
-      permissions: (r.permissions as Record<string, boolean>) || {},
+      permissions: sanitizeRolePermissions(
+        r.permissions as Record<string, boolean> | null | undefined,
+        r.baseRole
+      ),
       userCount: r._count.users,
     })),
   });
@@ -107,7 +110,7 @@ export async function POST(req: NextRequest) {
           description: parsed.data.description || '',
           isSystem: false,
           baseRole: parsed.data.baseRole,
-          permissions: parsed.data.permissions || buildPermissionMap(false),
+          permissions: sanitizeRolePermissions(parsed.data.permissions, parsed.data.baseRole),
         },
       });
       await writeAuditLog({
@@ -186,8 +189,20 @@ export async function PATCH(req: NextRequest) {
       const nextBaseRole = isBuiltInAdmin ? 'ADMIN' : (parsed.data.baseRole ?? target.baseRole);
       const nextPerms = isBuiltInAdmin
         ? buildPermissionMap(true)
-        : (parsed.data.permissions ?? (target.permissions as Record<string, boolean>));
-      const accessChanged = parsed.data.baseRole !== undefined || parsed.data.permissions !== undefined;
+        : sanitizeRolePermissions(
+            parsed.data.permissions ?? (target.permissions as Record<string, boolean> | undefined),
+            nextBaseRole,
+          );
+      const prevPerms = isBuiltInAdmin
+        ? buildPermissionMap(true)
+        : sanitizeRolePermissions(
+            target.permissions as Record<string, boolean> | undefined,
+            target.baseRole,
+          );
+      const permsChanged = Object.keys(nextPerms).some(
+        (k) => Boolean(nextPerms[k]) !== Boolean(prevPerms[k])
+      );
+      const accessChanged = !isBuiltInAdmin && (nextBaseRole !== target.baseRole || permsChanged);
       const lockedBaseRole = target.baseRole;
       if (lockedBaseRole === 'ADMIN' && nextBaseRole !== 'ADMIN') {
         const operator = await tx.user.findUnique({ where: { id: auth.user.userId }, select: { customRoleId: true } });

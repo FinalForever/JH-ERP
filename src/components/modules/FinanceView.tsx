@@ -99,6 +99,50 @@ function getTodayStr() {
   return formatBusinessDate(new Date());
 }
 
+const FINANCE_SECTION_ORDER: FinanceSection[] = [
+  'receipts',
+  'payments',
+  'accounts',
+  'transfers',
+  'other-in',
+  'other-out',
+  'customer-recon',
+  'supplier-recon',
+  'flows',
+];
+
+function checkFinanceSectionAccess(
+  sec: FinanceSection,
+  perms: {
+    canViewFinance: boolean;
+    canManageAccount: boolean;
+    canCollectFinance: boolean;
+    canPayFinance: boolean;
+    canRecordFinance: boolean;
+    canViewCustomerRecon: boolean;
+    canViewSupplierRecon: boolean;
+  }
+): boolean {
+  switch (sec) {
+    case 'accounts':
+      return perms.canViewFinance || perms.canManageAccount;
+    case 'transfers':
+    case 'other-in':
+    case 'other-out':
+      return perms.canViewFinance || perms.canRecordFinance;
+    case 'receipts':
+      return perms.canViewFinance || perms.canCollectFinance;
+    case 'payments':
+      return perms.canViewFinance || perms.canPayFinance;
+    case 'customer-recon':
+      return perms.canViewCustomerRecon;
+    case 'supplier-recon':
+      return perms.canViewSupplierRecon;
+    case 'flows':
+      return perms.canViewFinance;
+  }
+}
+
 export function FinanceView({
   currentUser,
   settings,
@@ -107,45 +151,6 @@ export function FinanceView({
   navNonce = 0,
   onUnsavedChangesChange,
 }: Props) {
-  const [section, setSection] = useState<FinanceSection>(initialSection);
-  const [orderInitialView, setOrderInitialView] = useState<'list' | 'create'>(initialOrderAction);
-  const [orderViewKey, setOrderViewKey] = useState(0);
-  const [hasUnsavedOrderForm, setHasUnsavedOrderForm] = useState(false);
-
-  // 响应外部菜单跳转（如左侧悬浮菜单直达某一项或点 + 新建）
-  useEffect(() => {
-    setSection(initialSection);
-    setOrderInitialView(initialOrderAction);
-    setOrderViewKey((n) => n + 1);
-  }, [initialSection, initialOrderAction, navNonce]);
-
-  // 全局账户列表
-  const [accounts, setAccounts] = useState<AccountItem[]>([]);
-  const [totalBalance, setTotalBalance] = useState<number | undefined>(undefined);
-  /** v2.2.01：三路财务查询（账户 / 转账 / 流水）各自的请求序号 + 中止句柄，切栏与卸载时统一作废 */
-  const accountSeq = useRef(0);
-  const accountAbortRef = useRef<AbortController | null>(null);
-
-  const loadAccounts = useCallback(async () => {
-    // v2.2.01：账户列表补请求序号 + AbortController（旧代码两者都没有：切栏/刷新重入时旧响应会盖新结果）
-    const seq = ++accountSeq.current;
-    accountAbortRef.current?.abort();
-    const controller = new AbortController();
-    accountAbortRef.current = controller;
-    const res = await fetchJson<{ items?: AccountItem[]; totalBalance?: number }>('/api/finance/accounts', { signal: controller.signal }, '加载资金账户失败');
-    if (controller.signal.aborted || seq !== accountSeq.current) return;
-    if (!res.ok) {
-      appAlert(res.error);
-      return;
-    }
-    setAccounts(res.data.items || []);
-    setTotalBalance(typeof res.data.totalBalance === 'number' ? res.data.totalBalance : undefined);
-  }, []);
-
-  useEffect(() => {
-    loadAccounts();
-  }, [loadAccounts]);
-
   // v2.1.91：资金操作按钮按权限显示（旧代码全员可见，点进去才 403）
   const canCollectFinance = hasUserPermission(currentUser, 'finance.collect');
   const canPayFinance = hasUserPermission(currentUser, 'finance.pay');
@@ -162,17 +167,69 @@ export function FinanceView({
   // 对账入口需要「能看资金」+ 对应的敏感欠款权限，两者缺一就只看到空表
   const canViewCustomerRecon = canViewFinance && canViewCustomerDebt;
   const canViewSupplierRecon = canViewFinance && canViewSupplierDebt;
+  const canLoadAccounts = canViewFinance || canManageAccount || canCollectFinance || canPayFinance || canRecordFinance;
+  const sectionPerms = {
+    canViewFinance,
+    canManageAccount,
+    canCollectFinance,
+    canPayFinance,
+    canRecordFinance,
+    canViewCustomerRecon,
+    canViewSupplierRecon,
+  };
+  const firstVisibleSection: FinanceSection =
+    FINANCE_SECTION_ORDER.find((sec) => checkFinanceSectionAccess(sec, sectionPerms)) ?? 'receipts';
+  const resolvedInitialSection: FinanceSection = checkFinanceSectionAccess(initialSection, sectionPerms)
+    ? initialSection
+    : firstVisibleSection;
 
-  // 当前对账子标签被权限过滤掉时落到可见的第一个（都无权则落到资金流水，再无权则回收付款单）
+  const [section, setSection] = useState<FinanceSection>(resolvedInitialSection);
+  const [orderInitialView, setOrderInitialView] = useState<'list' | 'create'>(initialOrderAction);
+  const [orderViewKey, setOrderViewKey] = useState(0);
+  const [hasUnsavedOrderForm, setHasUnsavedOrderForm] = useState(false);
+
+  // 响应外部菜单跳转（如左侧悬浮菜单直达某一项或点 + 新建）
   useEffect(() => {
-    if (section === 'customer-recon' && !canViewCustomerRecon) {
-      setSection(canViewSupplierRecon ? 'supplier-recon' : canViewFinance ? 'flows' : 'receipts');
-    } else if (section === 'supplier-recon' && !canViewSupplierRecon) {
-      setSection(canViewCustomerRecon ? 'customer-recon' : canViewFinance ? 'flows' : 'receipts');
-    } else if (section === 'flows' && !canViewFinance) {
-      setSection('receipts');
+    setSection(resolvedInitialSection);
+    setOrderInitialView(initialOrderAction);
+    setOrderViewKey((n) => n + 1);
+  }, [resolvedInitialSection, initialOrderAction, navNonce]);
+
+  // 全局账户列表
+  const [accounts, setAccounts] = useState<AccountItem[]>([]);
+  const [totalBalance, setTotalBalance] = useState<number | undefined>(undefined);
+  /** v2.2.01：三路财务查询（账户 / 转账 / 流水）各自的请求序号 + 中止句柄，切栏与卸载时统一作废 */
+  const accountSeq = useRef(0);
+  const accountAbortRef = useRef<AbortController | null>(null);
+
+  const loadAccounts = useCallback(async () => {
+    if (!canLoadAccounts) return;
+    // v2.2.01：账户列表补请求序号 + AbortController（旧代码两者都没有：切栏/刷新重入时旧响应会盖新结果）
+    const seq = ++accountSeq.current;
+    accountAbortRef.current?.abort();
+    const controller = new AbortController();
+    accountAbortRef.current = controller;
+    const res = await fetchJson<{ items?: AccountItem[]; totalBalance?: number }>('/api/finance/accounts', { signal: controller.signal }, '加载资金账户失败');
+    if (controller.signal.aborted || seq !== accountSeq.current) return;
+    if (!res.ok) {
+      appAlert(res.error);
+      return;
     }
-  }, [section, canViewFinance, canViewCustomerRecon, canViewSupplierRecon]);
+    setAccounts(res.data.items || []);
+    setTotalBalance(typeof res.data.totalBalance === 'number' ? res.data.totalBalance : undefined);
+  }, [canLoadAccounts]);
+
+  useEffect(() => {
+    loadAccounts();
+  }, [loadAccounts]);
+
+  // 当前子标签无权访问时自动回落到首个可见子标签（如只有 finance.pay 或 finance.account.manage 时）
+  const isCurrentSectionAllowed = checkFinanceSectionAccess(section, sectionPerms);
+  useEffect(() => {
+    if (!isCurrentSectionAllowed) {
+      setSection(firstVisibleSection);
+    }
+  }, [isCurrentSectionAllowed, firstVisibleSection]);
 
   // 新增账户弹窗
   const [accModalOpen, setAccModalOpen] = useState(false);
@@ -500,7 +557,9 @@ export function FinanceView({
       ],
     },
   ];
-  const navGroups = navGroupsAll.filter((grp) => grp.tabs.length > 0);
+  const navGroups = navGroupsAll
+    .map((grp) => ({ ...grp, tabs: grp.tabs.filter((t) => checkFinanceSectionAccess(t.key, sectionPerms)) }))
+    .filter((grp) => grp.tabs.length > 0);
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -642,20 +701,22 @@ export function FinanceView({
                   <div className="text-xl font-bold font-mono text-slate-900">{canViewAccountBalance && typeof acc.balance === 'number' ? `¥${fmtMoney(acc.balance)}` : '—'}</div>
                   <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[11px]">
                     <span className="text-slate-400">{acc.isDefault ? '默认结算账户' : '可用账户'}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFlowAccFilter(acc.id);
-                        // v2.1.91：流水列表按 `submittedFlowFilters` 查询，只改 `flowAccFilter`（草稿态）
-                        // 切过去还是上一个账户（或全部）的流水，看起来像「点了没反应」。
-                        setSubmittedFlowFilters((prev) => ({ ...prev, accountId: acc.id }));
-                        setSection('flows');
-                        setFlowPage(1);
-                      }}
-                      className="text-brand-600 hover:underline"
-                    >
-                      查看流水
-                    </button>
+                    {canViewFinance && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFlowAccFilter(acc.id);
+                          // v2.1.91：流水列表按 `submittedFlowFilters` 查询，只改 `flowAccFilter`（草稿态）
+                          // 切过去还是上一个账户（或全部）的流水，看起来像「点了没反应」。
+                          setSubmittedFlowFilters((prev) => ({ ...prev, accountId: acc.id }));
+                          setSection('flows');
+                          setFlowPage(1);
+                        }}
+                        className="text-brand-600 hover:underline"
+                      >
+                        查看流水
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -686,7 +747,7 @@ export function FinanceView({
             <div className="flex-1 min-w-0 overflow-auto">
               <div className="md:hidden p-3 space-y-3">
                 {transfers.length === 0 ? (
-                  <div className="py-12 text-center text-slate-400">{canViewFinance ? '暂无转账记录' : '当前账号无查看转账记录权限，可通过上方按钮发起账户转账'}</div>
+                  <div className="py-12 text-center text-slate-400">{canViewFinance ? '暂无转账记录' : canRecordFinance ? '当前账号无查看转账记录权限，可通过上方按钮发起账户转账' : '当前账号无查看转账记录权限'}</div>
                 ) : transfers.map((t) => (
                   <article key={t.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                     <div className="flex items-start justify-between gap-3"><span className="font-mono text-brand-600 break-all">{t.transferNo}</span><span className="shrink-0 font-mono font-semibold">¥{fmtMoney(t.amount)}</span></div>
@@ -711,7 +772,7 @@ export function FinanceView({
                 <tbody className="divide-y divide-slate-100">
                   {transfers.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-16 text-center text-slate-400">{canViewFinance ? '暂无转账记录' : '当前账号无查看转账记录权限，可通过上方按钮发起账户转账'}</td>
+                      <td colSpan={7} className="py-16 text-center text-slate-400">{canViewFinance ? '暂无转账记录' : canRecordFinance ? '当前账号无查看转账记录权限，可通过上方按钮发起账户转账' : '当前账号无查看转账记录权限'}</td>
                     </tr>
                   ) : (
                     transfers.map((t) => (
@@ -848,7 +909,7 @@ export function FinanceView({
             <div className="flex-1 min-w-0 overflow-auto">
               <div className="md:hidden p-3 space-y-3">
                 {flows.length === 0 ? (
-                  <div className="py-12 text-center text-slate-400">{canViewFinance ? '暂无资金流水' : '当前账号无查看资金流水权限，可通过上方按钮记一笔收支'}</div>
+                  <div className="py-12 text-center text-slate-400">{canViewFinance ? '暂无资金流水' : canRecordFinance ? '当前账号无查看资金流水权限，可通过上方按钮记一笔收支' : '当前账号无查看资金流水权限'}</div>
                 ) : flows.map((f) => (
                   <article key={f.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                     <div className="flex items-start justify-between gap-3"><span className="font-mono text-brand-600 break-all">{f.flowNo}</span><span className={`shrink-0 font-mono font-bold ${f.direction === 'IN' ? 'text-emerald-600' : 'text-rose-600'}`}>{f.direction === 'IN' ? '+' : '-'}¥{fmtMoney(f.amount)}</span></div>
@@ -857,11 +918,13 @@ export function FinanceView({
                     {f.remark && <div className="border-t border-slate-100 pt-2 text-slate-500 break-words">{f.remark}</div>}
                   </article>
                 ))}
-                <div className="rounded-lg bg-slate-50 p-3 space-y-1 font-medium">
-                  <div>总收入 <span className="text-emerald-600 font-mono">¥{fmtMoney(flowSummary.totalIn)}</span></div>
-                  <div>总支出 <span className="text-rose-600 font-mono">¥{fmtMoney(flowSummary.totalOut)}</span></div>
-                  <div>净流入 <span className="text-slate-900 font-mono">¥{fmtMoney(flowSummary.netAmount)}</span></div>
-                </div>
+                {canViewFinance && (
+                  <div className="rounded-lg bg-slate-50 p-3 space-y-1 font-medium">
+                    <div>总收入 <span className="text-emerald-600 font-mono">¥{fmtMoney(flowSummary.totalIn)}</span></div>
+                    <div>总支出 <span className="text-rose-600 font-mono">¥{fmtMoney(flowSummary.totalOut)}</span></div>
+                    <div>净流入 <span className="text-slate-900 font-mono">¥{fmtMoney(flowSummary.netAmount)}</span></div>
+                  </div>
+                )}
               </div>
               <div className="hidden md:block min-w-max">
               <table className="w-full text-left border-collapse">
@@ -880,7 +943,7 @@ export function FinanceView({
                 <tbody className="divide-y divide-slate-100">
                   {flows.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-16 text-center text-slate-400">{canViewFinance ? '暂无资金流水' : '当前账号无查看资金流水权限，可通过上方按钮记一笔收支'}</td>
+                      <td colSpan={8} className="py-16 text-center text-slate-400">{canViewFinance ? '暂无资金流水' : canRecordFinance ? '当前账号无查看资金流水权限，可通过上方按钮记一笔收支' : '当前账号无查看资金流水权限'}</td>
                     </tr>
                   ) : (
                     flows.map((f) => (
@@ -903,16 +966,18 @@ export function FinanceView({
                     ))
                   )}
                 </tbody>
-                <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold sticky bottom-0">
-                  <tr>
-                    <td colSpan={5} className="py-2 px-3">
-                      汇总：总收入 <span className="text-emerald-600 font-mono">¥{fmtMoney(flowSummary.totalIn)}</span>
-                      　|　总支出 <span className="text-rose-600 font-mono">¥{fmtMoney(flowSummary.totalOut)}</span>
-                      　|　净流入 <span className="text-slate-900 font-mono">¥{fmtMoney(flowSummary.netAmount)}</span>
-                    </td>
-                    <td colSpan={3} />
-                  </tr>
-                </tfoot>
+                {canViewFinance && (
+                  <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold sticky bottom-0">
+                    <tr>
+                      <td colSpan={5} className="py-2 px-3">
+                        汇总：总收入 <span className="text-emerald-600 font-mono">¥{fmtMoney(flowSummary.totalIn)}</span>
+                        　|　总支出 <span className="text-rose-600 font-mono">¥{fmtMoney(flowSummary.totalOut)}</span>
+                        　|　净流入 <span className="text-slate-900 font-mono">¥{fmtMoney(flowSummary.netAmount)}</span>
+                      </td>
+                      <td colSpan={3} />
+                    </tr>
+                  </tfoot>
+                )}
               </table>
               </div>
             </div>

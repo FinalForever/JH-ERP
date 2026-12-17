@@ -219,7 +219,17 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     }
   }
 
-  // 9 项左侧导航（根据当前角色权限自动过滤可见模块）
+  // v2.2.10：底部「开单」与左下「快捷开单」打开的都是销售开单页（sales-new），只认 sales.create。
+  // 旧代码用 hasAnyUserPermission(['sales.create','sales.return.create','sales.quote.create'])：
+  // 只有退货或报价权限的员工也看到「开单」，点进去 POST /api/sales 直接 403。
+  const canQuickCreateSales = hasUserPermission(currentUser, 'sales.create');
+  const canViewSales = hasUserPermission(currentUser, 'sales.view');
+  const canImportSales = hasUserPermission(currentUser, 'sales.import');
+  const canAccessSalesList = canViewSales || canQuickCreateSales || canImportSales;
+  const canAccessSalesReturnList = canViewSales || (canQuickCreateSales && hasUserPermission(currentUser, 'sales.return.create')) || canImportSales;
+  const canAccessSalesQuoteList = canViewSales || (canQuickCreateSales && hasUserPermission(currentUser, 'sales.quote.create')) || canImportSales;
+
+  // 9 项左侧导航（根据当前角色权限自动过滤可见模块；销售/退货/报价按各自单据权限精确过滤）
   const navItems = [
     { key: 'home', label: '首页', icon: Home },
     { key: 'products', label: '商品', icon: Package },
@@ -232,16 +242,19 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     { key: 'finance', label: '资金', icon: Wallet },
     { key: 'analytics', label: '分析', icon: BarChart3 },
     { key: 'settings', label: '设置', icon: Settings },
-  ].filter((item) => hasModuleAccess(item.key === 'sales-return-list' || item.key === 'sales-quote-list' ? 'sales-list' : item.key, currentUser.role, currentUser.permissions));
+  ].filter((item) => {
+    if (item.key === 'sales-list') return canAccessSalesList;
+    if (item.key === 'sales-return-list') return canAccessSalesReturnList;
+    if (item.key === 'sales-quote-list') return canAccessSalesQuoteList;
+    return hasModuleAccess(item.key, currentUser.role, currentUser.permissions);
+  });
 
-  // v2.2.10：底部「开单」与左下「快捷开单」打开的都是销售开单页（sales-new），只认 sales.create。
-  // 旧代码用 hasAnyUserPermission(['sales.create','sales.return.create','sales.quote.create'])：
-  // 只有退货或报价权限的员工也看到「开单」，点进去 POST /api/sales 直接 403。
-  const canQuickCreateSales = hasUserPermission(currentUser, 'sales.create');
   // v2.1.93：资金悬浮菜单逐项按权限显隐（与服务端 requirePermission 同一口径），
   // 旧代码「+ 新增收款/付款」「客户对账/供应商对账」对所有能进资金页的人都显示，点下去才 403。
   const canCollectFinance = hasUserPermission(currentUser, 'finance.collect');
   const canPayFinance = hasUserPermission(currentUser, 'finance.pay');
+  const canRecordFinance = hasUserPermission(currentUser, 'finance.record');
+  const canManageAccount = hasUserPermission(currentUser, 'finance.account.manage');
   // v2.2.12：悬浮菜单的「资金流水」入口与对账入口都依赖 finance.view（/api/finance 与
   // /api/finance/reconciliation 都按它拦），无该权限只剩空表 + 错误提示。
   const canViewFinance = hasUserPermission(currentUser, 'finance.view');
@@ -251,7 +264,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
   // 旧代码是写死的四项，没有 products.view / customers.view 的员工照样看到入口，点进去才 403。
   const mobileNavItems = [
     ...(canQuickCreateSales ? [{ key: 'sales-new', label: '开单', icon: FilePlus2 }] : []),
-    { key: 'sales-list', label: '单据', icon: FileText },
+    ...(canAccessSalesList ? [{ key: 'sales-list', label: '单据', icon: FileText }] : []),
     { key: 'products', label: '商品', icon: Package },
     { key: 'customers', label: '客户', icon: Users },
   ].filter((item) => hasModuleAccess(item.key, currentUser.role, currentUser.permissions));
@@ -501,43 +514,59 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
                     <div className="absolute left-full top-0 pl-1 z-50">
                       <div className="bg-white rounded-lg shadow-xl border border-slate-200 p-4 w-[420px] grid grid-cols-3 gap-4 text-xs">
                         <div className="space-y-1.5">
-                          <div className="font-semibold text-slate-800 pb-1">账户</div>
-                          <button type="button" onClick={() => openFinance('accounts')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
-                            账户概览
-                          </button>
-                          <button type="button" onClick={() => openFinance('transfers')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
-                            转账
-                          </button>
+                          {(canViewFinance || canManageAccount || canRecordFinance) && (
+                            <div className="font-semibold text-slate-800 pb-1">账户</div>
+                          )}
+                          {(canViewFinance || canManageAccount) && (
+                            <button type="button" onClick={() => openFinance('accounts')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
+                              账户概览
+                            </button>
+                          )}
+                          {(canViewFinance || canRecordFinance) && (
+                            <button type="button" onClick={() => openFinance('transfers')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
+                              转账
+                            </button>
+                          )}
                         </div>
                         <div className="space-y-1.5">
-                          <div className="font-semibold text-slate-800 pb-1">收支</div>
-                          <div className="flex items-center rounded-sm bg-slate-50 hover:bg-brand-50 overflow-hidden">
-                            <button type="button" onClick={() => openFinance('receipts', 'list')} className="flex-1 text-left px-2.5 py-1.5 text-slate-700 hover:text-brand-600">
-                              收款
-                            </button>
-                            {/* v2.1.93：悬浮菜单里的「+」也要看权限——旧代码对所有人可点，点进去表单再 403 */}
-                            {canCollectFinance && (
-                              <button type="button" onClick={() => openFinance('receipts', 'create')} title="新增收款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
-                                +
+                          {(canViewFinance || canCollectFinance || canPayFinance || canRecordFinance) && (
+                            <div className="font-semibold text-slate-800 pb-1">收支</div>
+                          )}
+                          {(canViewFinance || canCollectFinance) && (
+                            <div className="flex items-center rounded-sm bg-slate-50 hover:bg-brand-50 overflow-hidden">
+                              <button type="button" onClick={() => openFinance('receipts', 'list')} className="flex-1 text-left px-2.5 py-1.5 text-slate-700 hover:text-brand-600">
+                                收款
                               </button>
-                            )}
-                          </div>
-                          <div className="flex items-center rounded-sm bg-slate-50 hover:bg-brand-50 overflow-hidden">
-                            <button type="button" onClick={() => openFinance('payments', 'list')} className="flex-1 text-left px-2.5 py-1.5 text-slate-700 hover:text-brand-600">
-                              付款
-                            </button>
-                            {canPayFinance && (
-                              <button type="button" onClick={() => openFinance('payments', 'create')} title="新增付款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
-                                +
+                              {/* v2.1.93：悬浮菜单里的「+」也要看权限——旧代码对所有人可点，点进去表单再 403 */}
+                              {canCollectFinance && (
+                                <button type="button" onClick={() => openFinance('receipts', 'create')} title="新增收款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
+                                  +
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {(canViewFinance || canPayFinance) && (
+                            <div className="flex items-center rounded-sm bg-slate-50 hover:bg-brand-50 overflow-hidden">
+                              <button type="button" onClick={() => openFinance('payments', 'list')} className="flex-1 text-left px-2.5 py-1.5 text-slate-700 hover:text-brand-600">
+                                付款
                               </button>
-                            )}
-                          </div>
-                          <button type="button" onClick={() => openFinance('other-in')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
-                            其他收入
-                          </button>
-                          <button type="button" onClick={() => openFinance('other-out')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
-                            其他支出
-                          </button>
+                              {canPayFinance && (
+                                <button type="button" onClick={() => openFinance('payments', 'create')} title="新增付款单" className="px-2 py-1.5 text-slate-400 hover:text-brand-600 font-bold">
+                                  +
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {(canViewFinance || canRecordFinance) && (
+                            <>
+                              <button type="button" onClick={() => openFinance('other-in')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
+                                其他收入
+                              </button>
+                              <button type="button" onClick={() => openFinance('other-out')} className="w-full text-left px-2.5 py-1.5 rounded-sm bg-slate-50 hover:bg-brand-50 hover:text-brand-600 text-slate-700">
+                                其他支出
+                              </button>
+                            </>
+                          )}
                         </div>
                         <div className="space-y-1.5">
                           {(canCustomerRecon || canSupplierRecon || canViewFinance) && (
@@ -663,26 +692,28 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
         </main>
       </div>
 
-      {/* 手机端自动折叠为底部 4 个高频 Tab：开单 / 单据 / 商品 / 客户 */}
-      <nav className="md:hidden h-[calc(3.5rem+env(safe-area-inset-bottom))] bg-white border-t border-slate-200 grid shrink-0 pb-[env(safe-area-inset-bottom)]" style={{ gridTemplateColumns: `repeat(${mobileNavItems.length}, minmax(0, 1fr))` }}>
-        {mobileNavItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeKey === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => openTab(item.key)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] ${
-                active ? 'text-brand-600 font-semibold' : 'text-slate-500'
-              }`}
-            >
-              <Icon className="w-5 h-5" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* 手机端自动折叠为底部高频 Tab：开单 / 单据 / 商品 / 客户 */}
+      {mobileNavItems.length > 0 && (
+        <nav className="md:hidden h-[calc(3.5rem+env(safe-area-inset-bottom))] bg-white border-t border-slate-200 flex shrink-0 pb-[env(safe-area-inset-bottom)]">
+          {mobileNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeKey === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => openTab(item.key)}
+                className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 text-[11px] ${
+                  active ? 'text-brand-600 font-semibold' : 'text-slate-500'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* 顶部快速查价弹窗 */}
       <QuickPriceModal

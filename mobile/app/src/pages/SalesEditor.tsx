@@ -80,6 +80,7 @@ export function SalesEditorPage() {
   // 新单页要有任一开单权限（sales.create + 对应类型细分权限）
   const canAccessEditor = editId ? can('sales.edit') && can('sales.view') : allowedTypes.length > 0;
   const canViewCustomers = can('customers.view');
+  const canViewQuickPrice = can('sales.quickPrice.view');
 
   useEffect(() => {
     if (!canAccessEditor) return;
@@ -208,8 +209,9 @@ export function SalesEditorPage() {
   const typeOptions: Array<{ value: OrderType; label: string; sub?: string }> = ([
     { value: 'SALE', label: '销售单' }, { value: 'RETURN', label: '销售退货单' }, { value: 'QUOTE', label: '报价单', sub: '不扣库存、不产生欠款' },
   ] as Array<{ value: OrderType; label: string; sub?: string }>).filter((option) => allowedTypes.includes(option.value));
+  const salesFallback = can('sales.view') ? '/sales' : '/';
   if (editId ? !(can('sales.edit') && can('sales.view')) : allowedTypes.length === 0) {
-    return <Page title={editId ? '编辑单据' : TYPE_TITLES[orderType]} backFallback="/sales"><div className="empty">权限不足</div></Page>;
+    return <Page title={editId ? '编辑单据' : TYPE_TITLES[orderType]} backFallback={salesFallback}><div className="empty">权限不足</div></Page>;
   }
   if (loading) return <Page title="编辑单据"><Loading /></Page>;
   if (loadError) return <Page title="编辑单据"><ErrorBox error={loadError} /></Page>;
@@ -249,8 +251,12 @@ export function SalesEditorPage() {
         </div>
         <div className="we-head">
           <WebHeadRow label="客户" required stack>
-            <WebPartyCombo kind="customer" value={customer} placeholder="搜索名称或拼音首字母"
-              onPick={(party) => { setCustomer(party); setReceived(null); setDirty(true); }} />
+            {canViewCustomers ? (
+              <WebPartyCombo kind="customer" value={customer} placeholder="搜索名称或拼音首字母"
+                onPick={(party) => { setCustomer(party); setReceived(null); setDirty(true); }} />
+            ) : (
+              <span className="we-input ro">{customer?.name || '无客户档案权限'}</span>
+            )}
           </WebHeadRow>
           {customer && customer.debtBalance !== undefined ? (
             <div className="we-head-tag"><span className={Number(customer.debtBalance) > 0 ? 'we-tag red' : 'we-tag'}>累计欠款：<Amount value={customer.debtBalance} hide={hideAmounts} /></span></div>
@@ -267,7 +273,7 @@ export function SalesEditorPage() {
           </WebHeadRow>
         </div>
 
-        <WebLineRows key={formSeq} lines={lines} setLines={setLines} mode="sale" source="sale" customerId={customer?.id} showDiscount={showDiscount} />
+        <WebLineRows key={formSeq} lines={lines} setLines={setLines} mode="sale" source="sale" customerId={canViewQuickPrice ? customer?.id : undefined} showDiscount={showDiscount} />
 
         <div className="we-settle">
           <label className="we-settle-row"><span className="we-settle-label">整单折扣</span>
@@ -303,7 +309,7 @@ export function SalesEditorPage() {
         <div style={{ height: 12 }} />
         {sheet === 'leave' ? (
           <ConfirmSheet title="放弃编辑" message="当前单据尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
-            onConfirm={() => { setSheet(''); back('/sales'); }} />
+            onConfirm={() => { setSheet(''); back(salesFallback); }} />
         ) : null}
       </Page>
     );
@@ -325,8 +331,8 @@ export function SalesEditorPage() {
         </>
       )}>
       <div className="form">
-        <Field label="客户" required onClick={() => setSheet('customer')}>
-          <span className="value ellipsis">{customer?.name || <span className="muted">请选择客户</span>}</span>
+        <Field label="客户" required onClick={canViewCustomers ? () => setSheet('customer') : undefined}>
+          <span className="value ellipsis">{customer?.name || <span className="muted">{canViewCustomers ? '请选择客户' : '无客户档案权限'}</span>}</span>
         </Field>
         <Field label="单据日期">
           <input type="date" value={orderDate} onChange={(e) => { setOrderDate(e.target.value); setDirty(true); }} />
@@ -336,7 +342,7 @@ export function SalesEditorPage() {
         </Field>
       </div>
 
-      <LineItemsEditor lines={lines} setLines={setLines} mode="sale" source="sale" customerId={customer?.id} showDiscount={showDiscount} />
+      <LineItemsEditor lines={lines} setLines={setLines} mode="sale" source="sale" customerId={canViewQuickPrice ? customer?.id : undefined} showDiscount={showDiscount} />
 
       <div className="form">
         <Field label="商品金额"><span className="value num"><Amount value={totals.goodsAmount} hide={hideAmounts} /></span></Field>
@@ -370,7 +376,7 @@ export function SalesEditorPage() {
         <OptionSheet title="切换单据类型" value={orderType} onClose={() => setSheet('')} onPick={(value) => setOrderType(value)}
           options={typeOptions} />
       ) : null}
-      {sheet === 'customer' ? (
+      {sheet === 'customer' && canViewCustomers ? (
         <PartyPicker kind="customer" selectedId={customer?.id} onClose={() => setSheet('')}
           onPick={(party) => { setCustomer(party); setReceived(null); setDirty(true); setSheet(''); }} />
       ) : null}
@@ -385,7 +391,7 @@ export function SalesEditorPage() {
       ) : null}
       {sheet === 'leave' ? (
         <ConfirmSheet title="放弃编辑" message="当前单据尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
-          onConfirm={() => { setSheet(''); back('/sales'); }} />
+          onConfirm={() => { setSheet(''); back(salesFallback); }} />
       ) : null}
     </Page>
   );

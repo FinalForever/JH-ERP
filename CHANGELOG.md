@@ -3,6 +3,60 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.13（2026-12-17）
+- 服务端与 Windows 客户端升至 `2.2.13`；Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更，无依赖升级。
+- 本版历经四轮全仓逐文件逐行审查，共收口 **36 项**真实代码缺陷（首轮 11 项 + 二轮 16 项 + 三轮 5 项 + 四轮 4 项），同步修复 10 处静态回归测试断言与多处文档口径，覆盖前后端细粒度权限链路、`adminOnly` 权限读写与会话全链路收敛、CSP 合规底栏、销售单持锁重算进货价防竞态、缓存驱逐/溢出并发一致性、多规格/自定义属性回车事件恢复，以及移动端全量页面级权限守卫、防假 0 与深链动态回退。
+
+### 一、高危（3 项）
+
+1. **无 `sales.quickPrice.view` 的销售开单员在 Web 与移动端搜商品全部 403**（`src/app/api/products/quick-price/route.ts`、`src/components/modules/SalesOrderEditor.tsx`、`mobile/app/src/pages/SalesEditor.tsx`、`mobile/app/src/components/WebEntry.tsx`）：`/api/products/quick-price?mode=suggest` 放行 `sales.create` / `sales.edit` / `sales.return.create` / `sales.quote.create`，无 `sales.quickPrice.view` 时强制剥离 `customerId` 与 `productIds`（不返回客户历史价与最近成交价）；Web 切客刷新（`mode=refresh`）与客户联想搜索按 `sales.quickPrice.view` / `customers.view` 门控；移动端 `WebEntry` 补齐 `source === 'products'` 分支，`SalesEditor` 门控客户选择器与客户历史价传参。
+2. **仅持有 `finance.account.manage` 的账号打不开账户列表**（`src/app/api/finance/accounts/route.ts`）：`GET /api/finance/accounts` 的权限列表补入 `finance.account.manage`，避免创建账户后回刷账户列表返回 403。
+3. **仅持有 `purchases.create` 的账号无法在采购退货页加载来源采购单**（`src/app/api/purchases/returns/route.ts`）：`GET /api/purchases/returns?sourceOrders=1` 放行 `purchases.view` 或 `purchases.create`，保证无查看历史权限但有新建退货权限的账号可正常选单退货。
+
+### 二、中危（6 项）
+
+4. **销售单新增接口 `POST /api/sales` 低于进货价校验存在 TOCTOU 竞态**（`src/app/api/sales/route.ts`）：在事务内 `lockProducts` 与 `lockProductVariants` 持锁后，当 `postsLedger && orderType === 'SALE' && !canBelowPurchase` 时，按最新持锁行重读 `products.purchasePrice` 与 `product_variants.purchasePrice` 再跑一次 `firstBelowPurchaseLineNo`，防止预读到落库窗口内调高进货价导致绕过低价保护。
+5. **搜索缓存 `ensureFresh` 在账套被驱逐后仍退回旧 `state` 导致死缓存**（`src/lib/search-cache.ts`）：`caches.get(schema)` 不存在时新建并注册全新 `emptyState` 替代已被驱逐的旧对象；最终 `fallback` 脱离副本也仅从当前已注册缓存克隆或新建空态，不再污染或复用已淘汰对象。
+6. **订单索引溢出标记 `overflow` 在并发标记与确认间存在丢更新竞态**（`src/lib/order-index-dirty.ts`）：将溢出状态从布尔值改为与脏版本号共享的单调递增 `seq` 纪元，重入 `stateFor` 时吸收溢出纪元并置 `full=true`，`orderIndexDirtySnapshot` 返回 `overflowEpoch`，`ackOrderIndexDirty` 严格校验 `over[kind] === version` 才清零，彻底避免并发写入被误清。
+7. **Web 首页仪表盘与资金页（`DashboardView` / `FinanceView` / `ErpWorkspace` / `FinanceOrderManager`）细粒度权限收口**：`DashboardView` 无看板五项任一查看权时跳过 `/api/dashboard` 保留快捷入口；`FinanceView` 与 `ErpWorkspace` 按子项权限过滤全部子标签、悬浮菜单、「查看流水」按钮、账户预加载及流水合计条；`FinanceOrderManager` 按 `customers.view`/`suppliers.view` 门控往来方加载，无 `finance.view` 时修改刚建单据复用内存对象、隐藏假 0 合计行。
+8. **Web 进货/销售子模块空态文案与筛选区权限收口**（`PurchasesView`、`PurchaseReturnManager`、`SalesOrderListView`、`ErpWorkspace`）：无 `purchases.view` 时隐藏进货筛选区并给出准确空态引导；左侧导航与底部移动导航按销售/退货/报价各自权限过滤，避免把仅有退货或报价权的账号导进无权空表。
+9. **移动端多处页面与导航权限门控收口**（`Home.tsx`、`Mine.tsx`、`ui.tsx`、`Analytics.tsx`、`Purchases.tsx`、`Finance.tsx`）：`Home`/`Mine`/`MessagesPage` 统一门控 `/api/dashboard` 与消息中心入口；底部 `TabBar` 与 `AnalyticsPage` 门控 `analytics.view`；`Purchases` 与 `Finance` 表单门控往来方选择器；`FinanceOrdersPage` / `DailyFinancePage` / `FundFlowsPage` / `AccountsPage` 补齐页面级权限守卫与回退路径。
+
+### 三、低危（2 项）
+
+10. **无操作权限时的空态引导文案误导**：`FinanceView`、`FinanceOrderManager`、`PurchasesView`、`PurchaseReturnManager`、`SalesOrderListView` 在既无查看权限又无新增权限时不再提示「可通过上方按钮新增」。
+11. **移动端收付款/日常收支新建页 `backFallback` 写死为列表路由**：无 `finance.view` 的录入员点返回不再落进 403 列表页，自动回退首页 `/`。
+
+### 四、二轮全仓逐行复审新增收口（16 项）
+
+12. **`hasModuleAccess('purchases')` 遗漏 `purchases.create`**（`src/lib/permissions.ts`）：仅具采购开单权的员工不再丢失左侧「进货」导航入口。
+13. **管理员专属权限在普通角色中暴露且给出空设置入口**（`src/lib/permissions.ts`、`src/components/modules/RolePermissionsManager.tsx`）：`settings.users.manage` 与 `settings.init.manage` 标记 `adminOnly: true` 并在普通角色权限矩阵中禁用，同时从 `hasModuleAccess('settings')` 移除 `settings.users.manage`。
+14. **进货开单页在无 `suppliers.view` 时搜索/翻页供应商白发 403**（`src/components/modules/PurchasesView.tsx`）：`loadEditorSuppliers` 入口补 `canViewSuppliers` 守卫，无权时隐藏搜索框与翻页控件。
+15. **进货单保存后及详情页点击「修改」在无 `purchases.view` 时白发 403**（`src/components/modules/PurchasesView.tsx`）：无 `purchases.view` 时跳过 `GET /api/purchases/[id]`，直接复用保存返回或内存中的单据对象。
+16. **进货入库单与销售单列表在无查看权时底部显示假 `0.00` 合计行**（`PurchasesView.tsx`、`SalesOrderListView.tsx`）：`<tfoot>` 补 `canViewPurchases` / `canViewSales` 门控。
+17. **供应商列表空态在无 `suppliers.manage` 时仍提示「点击左上角新增供应商」**（`PurchasesView.tsx`）：按 `canManageSuppliers` 区分空态文案。
+18. **销售单编辑器编辑模式在无 `sales.view` 时白发 `GET /api/sales/[id]` 403**（`SalesOrderEditor.tsx`）：编辑回查门控补 `&& canViewSales`。
+19. **收付款单详情页无 `finance.view` 时作废后状态未刷新**（`FinanceOrderManager.tsx`）：作废成功后原地更新 `detailOrder` 为已作废态。
+20. **商品编辑表单捕获阶段 `stopPropagation()` 阻断多规格与自定义属性弹窗的回车新增**（`ProductEditor.tsx`）：移除 `event.stopPropagation()`，仅保留 `event.preventDefault()` 阻止表单隐式提交。
+21. **移动端全量业务列表/详情/管理页补齐前置权限守卫与动态回退路径**（`SalesEditor.tsx`、`SalesList.tsx`、`SalesDetail.tsx`、`Purchases.tsx`、`Mine.tsx`、`Parties.tsx`、`Inventory.tsx`、`ProductEditor.tsx`）：覆盖 `PurchasesPage`、`PurchaseDetailPage`、`DevicesPage`、`SalesListPage`、`SalesDetailPage`、`CustomersPage`、`CustomerDetailPage`、`CustomerEditorPage`、`SuppliersPage`、`SupplierEditorPage`、`StockAlertsPage`，无权时跳过请求并展示「权限不足」；删除/放弃/返回路径按查看权动态回退 `/`；清理 `accounts/route.ts` 冗余权限键并同步 5 个单测文件断言。
+
+### 五、三轮全仓逐行复审新增收口（5 项代码缺陷 + 4 处测试同步 + 2 处文档同步）
+
+22. **`adminOnly` 权限边界前后端与角色编辑矩阵全链路收敛**（`src/lib/permissions.ts`、`src/lib/ui-permissions.ts`、`src/app/api/roles/route.ts`、`src/components/modules/RolePermissionsManager.tsx`）：新增 `ADMIN_ONLY_PERMISSION_KEYS` 与 `sanitizeRolePermissions()` 白名单归一化函数，`hasPermission`/`hasUserPermission` 对非 `ADMIN` 用户直接拒绝 `adminOnly` 权限键；`POST/PATCH /api/roles` 落库前按 `baseRole` 统一过滤未知键与非管理员 `adminOnly` 键（同步封堵 `ADMIN → STAFF` 降级残留）；`RolePermissionsManager` 的「全部勾选」、一级/二级联动复选框、`setPermsBatch` 及编辑初始化均过滤 `adminOnly` 项并禁用纯管理员子模块复选框。
+23. **移动端首页看板未加载或失败时「销售额」显示假 `¥0.00` 且文案卡在「正在加载…」**（`mobile/app/src/pages/Home.tsx`）：`block === null` 时销售额渲染 `—`，加载失败且无缓存时间时底部显示「加载失败」。
+24. **移动端操作日志页缺少前置权限门控，无权直达白发 403**（`mobile/app/src/pages/AuditLogs.tsx`）：增加 `can('settings.auditLogs.view')` 前置短路，无权时跳过 `/api/audit-logs` 请求直接展示权限不足态。
+25. **移动端商品编辑页/详情页无 `products.view` 时早退分支硬编码回退 `/products`**（`mobile/app/src/pages/ProductEditor.tsx`、`mobile/app/src/pages/Products.tsx`）：统一按 `canViewProducts` 动态回退 `/`（详情页无权直接回退 `/`），避免深链返回二次命中无权列表页。
+26. **移动端对账列表页 `usePagedList` 依赖数组遗漏权限状态**（`mobile/app/src/pages/Finance.tsx`）：`ReconciliationPage` 依赖数组补入 `tabOptions.length`，会话权限刷新后自动重载列表。
+27. **同步 4 处静态回归测试断言与 2 处文档口径**：同步 `tests/product-editor-enter.test.ts`、`tests/v2.1.81-lock-order-and-guards.test.ts`、`tests/v2.1.91-print-debt-batch-accounts-views.test.ts`、`mobile/tests/v2.1.93-medium-batch2-mobile-native.test.mjs`，并同步更新 `INSTALL.md` 与 `AI-AGENT-HANDOFF.md` 的 v2.2.13 版本概览。
+
+### 六、四轮全仓逐行复审新增收口（4 项代码缺陷 + 1 处测试同步 + 3 处文档同步）
+
+28. **角色读取与登录/会话下发未清洗历史脏 `adminOnly` 与未知权限键**（`src/app/api/roles/route.ts`、`src/app/api/auth/login/route.ts`、`src/lib/auth.ts`）：`GET /api/roles`、`POST /api/auth/login` 与 `getCurrentUser()` 统一经 `sanitizeRolePermissions(..., role)` 清洗返回，彻底隔离旧数据或旧备份恢复的脏权限键。
+29. **`PATCH /api/roles` 误判 `accessChanged` 导致编辑内置管理员描述或仅改角色名时踢掉全部在线用户**（`src/app/api/roles/route.ts`）：改为对比清洗前后实际权限与 `baseRole` 差异，且内置管理员角色始终视为 `accessChanged = false`，避免保存描述即吊销全部管理员会话。
+30. **Web 移动端底部导航栏残留内联 `style` 触发 CSP `style-src-attr 'none'` 违例，且空项时渲染空白底栏**（`src/components/ErpWorkspace.tsx`）：移除内联 `style`，改用 Tailwind `flex` + `flex-1 min-w-0` 等分布局，并在 `mobileNavItems.length === 0` 时不渲染底栏。
+31. **移动端客户/供应商列表顶部统计栏判空错用 `=== undefined`，无敏感欠款权限员工永久看到假 `¥0.00`**（`mobile/app/src/pages/Parties.tsx`）：适配 `usePagedList` 的 `extra ?? null` 约定，改为 `totalDebt == null` 与 `totalPayable == null` 判空。
+32. **同步 1 处移动端高危测试断言与 3 处文档版本口径**：同步 `mobile/tests/v2.1.93-high-risk-mobile.test.mjs` L62 的 `backFallback="/"` 断言，修正 `AI-AGENT-HANDOFF.md` L5 修复项描述与 L48 Next.js `16.5.2` 版本号，并同步 `mobile/README-移动端.md` 的服务端版本号至 `v2.2.13`。
+
 ## v2.2.12（2026-12-17）
 - 服务端与 Windows 客户端升至 `2.2.12`；本版没有移动端功能版本变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App 仍为 `2.1.38`。数据库角色 schema 仍为 `8`，无新增环境变量，无表结构与索引变更，无依赖升级。
 - 本版收口 **8 项**全仓审查清单（高危 1 + 中危 5 + 低危 2），其中第 1 项是 v2.2.11 引入的回归。8 项逐条先对源码核实，均成立、无跳项；修完补了回归单测（`tests/v2.2.12-audit-fixes.test.ts` 11 项），并做了反向破坏验证（8 项共 9 处破坏点，逐处改回旧写法后对应用例全部转红、恢复即全绿；脚本 `rev-destroy.py`）。

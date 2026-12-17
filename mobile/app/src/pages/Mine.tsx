@@ -31,7 +31,8 @@ function MenuItem({ icon, color, label, value, onClick }: { icon: string; color:
 }
 
 export function MinePage() {
-  const { user, settings, navigate, logout } = useApp();
+  const { user, settings, navigate, logout, can } = useApp();
+  const canLoadDashboard = can('analytics.view') || can('sales.view') || can('inventory.view') || can('customers.view') || can('finance.view');
   const [app, setApp] = useState<{ version: string; build: string }>({ version: '', build: '' });
   const [server, setServer] = useState('');
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -58,7 +59,7 @@ export function MinePage() {
         {user?.role === 'ADMIN' ? <MenuItem icon="device" color="#6366f1" label="在线设备" onClick={() => navigate('/devices')} /> : null}
       </div>
       <div className="menu">
-        <MenuItem icon="bell" color="#ef6c57" label="消息中心" onClick={() => navigate('/messages')} />
+        {canLoadDashboard ? <MenuItem icon="bell" color="#ef6c57" label="消息中心" onClick={() => navigate('/messages')} /> : null}
         <MenuItem icon="gear" color="#64748b" label="设置" onClick={() => navigate('/settings')} />
         {isNativeApp() ? <MenuItem icon="server" color="#00b4c8" label="切换服务器" value={server.replace(/^https?:\/\//, '').replace(/\/$/, '')} onClick={() => void openServerSettings()} /> : null}
       </div>
@@ -119,7 +120,8 @@ interface DeviceSession { id: string; deviceType: 'PC' | 'MOBILE'; deviceName: s
 
 /** 在线设备（管理员）：App 登录计入「手机/平板」，可强制下线。 */
 export function DevicesPage() {
-  const { api, toast } = useApp();
+  const { api, toast, user } = useApp();
+  const isAdmin = user?.role === 'ADMIN';
   const [data, setData] = useState<{ sessions: DeviceSession[]; limits: { pc: number; mobile: number }; counts: { pc: number; mobile: number } } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [kick, setKick] = useState<DeviceSession | null>(null);
@@ -127,10 +129,14 @@ export function DevicesPage() {
   // 第二次拿到的会话已不存在，弹一个无关的错误）
   const kickBusyRef = useRef(false);
   const load = useCallback(async () => {
+    if (!isAdmin) return;
     setError(null);
     try { setData(await api.get('/api/device-sessions')); } catch (err) { setError(err); }
-  }, [api]);
+  }, [api, isAdmin]);
   useEffect(() => { void load(); }, [load]);
+  if (!isAdmin) {
+    return <Page title="在线设备" backFallback="/mine"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="在线设备" backFallback="/mine">
       <ErrorBox error={error} onRetry={load} />
@@ -176,6 +182,7 @@ interface Reminder { key: string; title: string; text: string; path: string; ton
 /** 消息中心：库存预警、客户欠款提醒等业务提醒（数据来自首页看板接口）。 */
 export function MessagesPage() {
   const { api, navigate, hideAmounts, can } = useApp();
+  const canLoadDashboard = can('analytics.view') || can('sales.view') || can('inventory.view') || can('customers.view') || can('finance.view');
   const [data, setData] = useState<{
     lowStockProducts?: Array<{ id: string; name: string; stock_qty: number; min_stock: number; primary_unit: string }>;
     topDebtors?: Array<{ id: string; name: string; debtBalance: number; creditLimit: number }>;
@@ -184,7 +191,13 @@ export function MessagesPage() {
     today?: { orderCount: number; salesAmount: number; unpaidAmount?: number };
   } | null>(null);
   const [error, setError] = useState<unknown>(null);
-  useEffect(() => { api.get('/api/dashboard').then((d) => setData(d as typeof data)).catch(setError); }, [api]);
+  useEffect(() => {
+    if (!canLoadDashboard) return;
+    api.get('/api/dashboard').then((d) => setData(d as typeof data)).catch(setError);
+  }, [api, canLoadDashboard]);
+  if (!canLoadDashboard) {
+    return <Page title="消息中心" backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
   const reminders: Reminder[] = [];
   for (const product of data?.lowStockProducts || []) {
     // v2.1.93：提醒本身来自看板（inventory.view），但点进去是商品详情（products.view）；无权限时只展示不可点

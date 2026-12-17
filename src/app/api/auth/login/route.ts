@@ -23,6 +23,7 @@ import {
 } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { isDecryptionErrorValue } from '@/lib/crypto-field';
+import { sanitizeRolePermissions } from '@/lib/permissions';
 import { createTenantDeviceSession, DeviceLimitError, describeDevice } from '@/lib/device-sessions';
 import { dispatchPlatformNotification, dispatchTenantNotification } from '@/lib/notifications';
 import { lookupIpLocation } from '@/lib/ip-location';
@@ -389,7 +390,12 @@ export async function POST(req: NextRequest) {
         role: user.role,
         // v2.1.91：与 /api/auth/me 同口径下发细粒度权限与角色名，移动端 can(...) 依赖它做门控。
         roleLabel: user.customRole?.name || user.roleLabel || null,
-        permissions: (user.customRole?.permissions as Record<string, boolean> | null) ?? null,
+        permissions: user.customRole
+          ? sanitizeRolePermissions(
+              user.customRole.permissions as Record<string, boolean> | null | undefined,
+              user.role
+            )
+          : null,
         isSuperAdmin: false,
         totpEnabled: user.totpEnabled,
       },

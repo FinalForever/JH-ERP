@@ -59,7 +59,7 @@ test('v2.1.93 #8 商品/库存页与商品详情：无 products.view 时不请�
   );
   assert.match(page, /const canViewProductDetail = can\('products\.view'\);/, '详情页同样判权限');
   assert.match(page, /if \(!canViewProductDetail\) return;\s*\n\s*try \{\s*\n\s*const data = await api\.get<\{ product: ProductRow \}>\(`\/api\/products\/\$\{id\}`\)/, '无权限不发 /api/products/:id');
-  assert.match(page, /if \(!canViewProductDetail\) \{\s*\n\s*return <Page title="商品详情" backFallback="\/products"><div className="empty">没有「查看商品」权限/, '详情页无权限给提示而不是空白/403');
+  assert.match(page, /if \(!canViewProductDetail\) \{\s*\n\s*return <Page title="商品详情" backFallback="\/"><div className="empty">没有「查看商品」权限/, '详情页无权限给提示而不是空白/403');
 });
 
 // ================================================================ 9. 经营分析不发 403
@@ -68,13 +68,13 @@ test('v2.1.93 #9 经营分析：无 sales.view 时不调用 loadDailySales（不
   const page = codeOnly(read('../app/src/pages/Analytics.tsx'));
   assert.match(page, /const canViewSales = can\('sales\.view'\);/, '取 sales.view');
   const effect = page.slice(page.indexOf('useEffect(() => {'), page.indexOf('const overview = data?.overview;'));
-  const guardIndex = effect.indexOf('if (!canViewSales) return');
+  const guardIndex = effect.indexOf('if (!canViewAnalytics || !canViewSales) return');
   const callIndex = effect.indexOf('loadDailySales(api, days, today)');
   assert.ok(guardIndex >= 0, 'effect 里有权限早退');
   assert.ok(callIndex > guardIndex, '早退必须在发请求之前');
   assert.match(page, /\{!canViewSales \? \(\s*\n\s*<div className="sub">没有「查看销售」权限，无法显示销售趋势<\/div>/, '无权限时给出说明而不是一直转圈');
   // 依赖里要有 canViewSales，切换账号后重新判断
-  assert.match(page, /\}, \[api, trendDays, canViewSales\]\);/, 'effect 依赖包含权限');
+  assert.match(page, /\}, \[api, trendDays, canViewAnalytics, canViewSales\]\);/, 'effect 依赖包含权限');
 });
 
 // ================================================================ 11 & 12. Android 原生

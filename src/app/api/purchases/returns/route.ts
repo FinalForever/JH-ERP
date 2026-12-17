@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, PaymentStatus, Prisma } from '@/generated/prisma/client';
 import { prisma, enterTenantSchema } from '@/lib/prisma';
 import { requireAuth, getClientIp } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { generateDocNo } from '@/lib/sequence';
 import { parsePagination, round2 } from '@/lib/money';
@@ -50,12 +50,16 @@ function replayResponse(existing: unknown, requestHash: string) {
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  const permissionError = requirePermission(auth.user, 'purchases.view');
+  const params = req.nextUrl.searchParams;
+  const isSourceOrders = params.get('sourceOrders') === '1';
+  // v2.2.13：新建采购退货时需拉取来源采购单选项（sourceOrders=1），允许仅有 purchases.create 的录入员访问
+  const permissionError = isSourceOrders
+    ? requireAnyPermission(auth.user, ['purchases.view', 'purchases.create'])
+    : requirePermission(auth.user, 'purchases.view');
   if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
-  const params = req.nextUrl.searchParams;
-  if (params.get('sourceOrders') === '1') {
+  if (isSourceOrders) {
     const supplierId = params.get('supplierId');
     if (!supplierId) {
       // v2.1.93：没有 suppliers.view 的员工也要能建退货单（他可能只有 purchases.create）。

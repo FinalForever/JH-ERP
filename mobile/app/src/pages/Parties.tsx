@@ -40,6 +40,7 @@ function customerTag(row: CustomerRow) {
 
 export function CustomersPage() {
   const { api, navigate, hideAmounts, can, toast } = useApp();
+  const canViewCustomers = can('customers.view');
   const canViewCustomerDebt = can('sensitive.customerDebt');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
@@ -65,10 +66,15 @@ export function CustomersPage() {
     if (!canViewCustomerDebt) setOnlyDebtors(false);
   }, [canViewCustomerDebt]);
   const list = usePagedList<CustomerRow>(async (page) => {
+    if (!canViewCustomers) return { items: [], total: 0, totalPages: 1, extra: undefined };
     const data = await api.get<{ items: CustomerRow[]; total: number; totalPages: number; totalDebt?: number }>('/api/customers', { q, page, pageSize: 50, includeDisabled: '1', onlyDebtors: canViewCustomerDebt && onlyDebtors ? '1' : undefined });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.totalDebt };
-  }, [q, onlyDebtors, canViewCustomerDebt]);
-  const totalDebt = list.extra as number | undefined;
+  }, [q, onlyDebtors, canViewCustomerDebt, canViewCustomers]);
+  const totalDebt = list.extra as number | null | undefined;
+
+  if (!canViewCustomers) {
+    return <Page title="客户" backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
 
   return (
     <Page title="客户" backFallback="/"
@@ -81,7 +87,7 @@ export function CustomersPage() {
           </div> : null}
           <div className="summary">
             <span>客户数量 <b>{list.total}</b></span><span className="sep" />
-            <span>客户欠款 <b className="danger">{totalDebt === undefined ? '—' : <Amount value={totalDebt} hide={hideAmounts} />}</b></span>
+            <span>客户欠款 <b className="danger">{totalDebt == null ? '—' : <Amount value={totalDebt} hide={hideAmounts} />}</b></span>
           </div>
         </>
       )}>
@@ -127,11 +133,14 @@ export function CustomerDetailPage() {
   // 员工会以为这个客户确实没开过单（而不是没读到），进而重新开单或把欠款当成 0。
   const [ordersError, setOrdersError] = useState<unknown>(null);
 
+  const canViewCustomers = can('customers.view');
+  const customerBackFallback = canViewCustomers ? '/customers' : '/';
   // v2.1.91：无 sales.view 时不请求销售单、也不渲染「最近单据」区块（避免无谓 403 与空区块）
   const canViewSales = can('sales.view');
   /** v2.1.95：详情与「最近单据」是两路异步请求，先发的慢响应后回来会把另一个客户的资料与单据盖过来 */
   const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    if (!canViewCustomers) return;
     const seq = ++loadSeq.current;
     setError(null);
     setOrdersError(null);
@@ -153,11 +162,12 @@ export function CustomerDetailPage() {
       if (seq !== loadSeq.current) return;
       setError(err);
     }
-  }, [api, id, canViewSales]);
+  }, [api, id, canViewSales, canViewCustomers]);
   useEffect(() => { void load(); }, [load]);
 
-  if (error) return <Page title="客户详情" backFallback="/customers"><ErrorBox error={error} onRetry={load} /></Page>;
-  if (!customer) return <Page title="客户详情" backFallback="/customers"><Loading /></Page>;
+  if (!canViewCustomers) return <Page title="客户详情" backFallback={customerBackFallback}><div className="empty">权限不足</div></Page>;
+  if (error) return <Page title="客户详情" backFallback={customerBackFallback}><ErrorBox error={error} onRetry={load} /></Page>;
+  if (!customer) return <Page title="客户详情" backFallback={customerBackFallback}><Loading /></Page>;
 
   return (
     <Page title="客户详情" backFallback="/customers"
@@ -226,9 +236,12 @@ export function CustomerEditorPage() {
 
   useEffect(() => () => { loadSeq.current += 1; }, []);
 
+  const canViewCustomers = can('customers.view');
+  const editorBackFallback = canViewCustomers ? '/customers' : '/';
+
   /** 读取客户档案：成功填表，失败记 loadError（页面给可重试的 ErrorBox），无论成败都结束 loading。 */
   const load = useCallback(async () => {
-    if (!id) { setLoaded(true); return; }
+    if (!id || !canViewCustomers) { setLoaded(true); return; }
     const seq = ++loadSeq.current;
     setLoaded(false);
     setLoadError(null);
@@ -243,7 +256,7 @@ export function CustomerEditorPage() {
     } finally {
       if (seq === loadSeq.current) setLoaded(true);
     }
-  }, [api, id]);
+  }, [api, id, canViewCustomers]);
 
   useEffect(() => {
     if (!id) return;
@@ -286,7 +299,8 @@ export function CustomerEditorPage() {
     try {
       await api.del(`/api/customers/${id}`);
       toast('客户已删除');
-      navigate('/customers', undefined, { replace: true });
+      if (canViewCustomers) navigate('/customers', undefined, { replace: true });
+      else back('/');
     } catch (err) {
       toast(describeError(err, '删除失败'));
     } finally {
@@ -294,10 +308,11 @@ export function CustomerEditorPage() {
     }
   }
 
-  if (!loaded) return <Page title="编辑客户"><Loading /></Page>;
-  if (loadError) return <Page title={id ? '编辑客户' : '新增客户'} backFallback="/customers"><ErrorBox error={loadError} onRetry={load} /></Page>;
+  if (id && !canViewCustomers) return <Page title="编辑客户" backFallback={editorBackFallback}><div className="empty">权限不足</div></Page>;
+  if (!loaded) return <Page title="编辑客户" backFallback={editorBackFallback}><Loading /></Page>;
+  if (loadError) return <Page title={id ? '编辑客户' : '新增客户'} backFallback={editorBackFallback}><ErrorBox error={loadError} onRetry={load} /></Page>;
   return (
-    <Page title={id ? '编辑客户' : '新增客户'} plain backFallback="/customers"
+    <Page title={id ? '编辑客户' : '新增客户'} plain backFallback={editorBackFallback}
       footer={readOnly ? undefined : <button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
       <div className="form">
         <Field label="客户名称" required><input value={form.name} readOnly={readOnly} onChange={(e) => set({ name: e.target.value })} placeholder="必填" /></Field>
@@ -319,13 +334,18 @@ export function CustomerEditorPage() {
 
 export function SuppliersPage() {
   const { api, navigate, hideAmounts, can } = useApp();
+  const canViewSuppliers = can('suppliers.view');
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const list = usePagedList<SupplierRow>(async (page) => {
+    if (!canViewSuppliers) return { items: [], total: 0, totalPages: 1, extra: undefined };
     const data = await api.get<{ items: SupplierRow[]; total: number; totalPages: number; totalPayable?: number }>('/api/suppliers', { q, page, pageSize: 50 });
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.totalPayable };
-  }, [q]);
-  const totalPayable = list.extra as number | undefined;
+  }, [q, canViewSuppliers]);
+  const totalPayable = list.extra as number | null | undefined;
+  if (!canViewSuppliers) {
+    return <Page title="供应商" backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="供应商" backFallback="/"
       right={can('suppliers.manage') ? <button type="button" className="icon-btn" aria-label="新增供应商" onClick={() => navigate('/suppliers/new')}><Icon name="plus" /></button> : undefined}
@@ -334,7 +354,7 @@ export function SuppliersPage() {
           <SearchBar value={draft} onChange={setDraft} onSubmit={setQ} placeholder="供应商名称 / 简拼 / 联系人" />
           <div className="summary">
             <span>供应商数量 <b>{list.total}</b></span><span className="sep" />
-            <span>应付欠款 <b className="danger">{totalPayable === undefined ? '—' : <Amount value={totalPayable} hide={hideAmounts} />}</b></span>
+            <span>应付欠款 <b className="danger">{totalPayable == null ? '—' : <Amount value={totalPayable} hide={hideAmounts} />}</b></span>
           </div>
         </>
       )}>
@@ -367,8 +387,11 @@ export function SupplierEditorPage() {
   const savingRef = useRef(false);
   const set = (patch: Partial<typeof form>) => setForm((prev) => ({ ...prev, ...patch }));
 
+  const canViewSuppliers = can('suppliers.view');
+  const supplierBackFallback = canViewSuppliers ? '/suppliers' : '/';
+
   useEffect(() => {
-    if (!id) {
+    if (!id || !canViewSuppliers) {
       setLoaded(true);
       return undefined;
     }
@@ -403,7 +426,7 @@ export function SupplierEditorPage() {
       }
     })();
     return () => { alive = false; };
-  }, [api, id]);
+  }, [api, id, canViewSuppliers]);
 
   async function save() {
     if (savingRef.current) return;
@@ -430,11 +453,12 @@ export function SupplierEditorPage() {
     }
   }
 
-  if (!loaded) return <Page title="供应商"><Loading /></Page>;
-  if (loadError) return <Page title={id ? '供应商资料' : '新增供应商'} backFallback="/suppliers"><ErrorBox error={loadError} /></Page>;
+  if (id && !canViewSuppliers) return <Page title="供应商资料" backFallback={supplierBackFallback}><div className="empty">权限不足</div></Page>;
+  if (!loaded) return <Page title="供应商" backFallback={supplierBackFallback}><Loading /></Page>;
+  if (loadError) return <Page title={id ? '供应商资料' : '新增供应商'} backFallback={supplierBackFallback}><ErrorBox error={loadError} /></Page>;
   const readOnly = !can('suppliers.manage');
   return (
-    <Page title={id ? '供应商资料' : '新增供应商'} plain backFallback="/suppliers"
+    <Page title={id ? '供应商资料' : '新增供应商'} plain backFallback={supplierBackFallback}
       footer={readOnly ? undefined : <button type="button" className="btn primary block" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button>}>
       <div className="form">
         <Field label="供应商名称" required><input value={form.name} readOnly={readOnly} onChange={(e) => set({ name: e.target.value })} placeholder="必填" /></Field>

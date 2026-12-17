@@ -470,7 +470,13 @@ async function ensureFresh<T>(
   if (committed && caches.get(schema) === state) return state;
 
   // 对「当前」的 state 补刷一次（同一账套的并发刷新仍走单飞）
-  const target = caches.get(schema) ?? state;
+  // v2.2.13：若 invalidateSearchCache 已将 schema 从 caches 删除，必须新建并注册 emptyState，
+  // 不能回退到已逐出的旧 state（否则 caches.get(schema) === target 恒为 false，且后续 fallback 会克隆旧数据）。
+  let target = caches.get(schema);
+  if (!target) {
+    target = emptyState<T>();
+    caches.set(schema, target);
+  }
   if (!target.refreshing) {
     const s = target;
     s.refreshing = refresh(schema, s, undefined, caches).finally(() => {
@@ -482,7 +488,8 @@ async function ensureFresh<T>(
 
   // 仍有并发刷新在持续改写（或调用方传入的 refresh 无法提交）：放弃共享状态，
   // 回退到脱离副本刷新——本次调用至少读到一份一致快照，且绝不写回进程级缓存。
-  const fallback = cloneState(caches.get(schema) ?? target);
+  const currentShared = caches.get(schema);
+  const fallback = currentShared ? cloneState(currentShared) : emptyState<T>();
   detachedStates.add(fallback);
   const fallbackCaches = new Map<string, CacheState<T>>([[schema, fallback]]);
   await refresh(schema, fallback, undefined, fallbackCaches);

@@ -14,6 +14,8 @@ type DetailOrder = SalesOrderRow & {
 
 export function SalesDetailPage() {
   const { api, route, navigate, toast, can, hideAmounts } = useApp();
+  const canViewSales = can('sales.view');
+  const salesBackFallback = canViewSales ? '/sales' : '/';
   const id = route.params.id;
   const [order, setOrder] = useState<DetailOrder | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -25,6 +27,7 @@ export function SalesDetailPage() {
   const actionBusyRef = useRef(false);
 
   const load = useCallback(async () => {
+    if (!canViewSales) return;
     setError(null);
     try {
       const data = await api.get<{ order: DetailOrder }>(`/api/sales/${id}`);
@@ -32,7 +35,7 @@ export function SalesDetailPage() {
     } catch (err) {
       setError(err);
     }
-  }, [api, id]);
+  }, [api, id, canViewSales]);
   useEffect(() => { void load(); }, [load]);
 
   async function toggleInvoice() {
@@ -71,8 +74,9 @@ export function SalesDetailPage() {
     }
   }
 
-  if (error) return <Page title="单据详情" backFallback="/sales"><ErrorBox error={error} onRetry={load} /></Page>;
-  if (!order) return <Page title="单据详情" backFallback="/sales"><Loading /></Page>;
+  if (!canViewSales) return <Page title="单据详情" backFallback={salesBackFallback}><div className="empty">权限不足</div></Page>;
+  if (error) return <Page title="单据详情" backFallback={salesBackFallback}><ErrorBox error={error} onRetry={load} /></Page>;
+  if (!order) return <Page title="单据详情" backFallback={salesBackFallback}><Loading /></Page>;
 
   const voided = order.status === 'VOIDED';
   const discount = orderDiscountInfo(order);
@@ -80,7 +84,7 @@ export function SalesDetailPage() {
   const typeLabel = order.status === 'DRAFT' ? `${ORDER_TYPE_LABELS[order.orderType]}（草稿）` : ORDER_TYPE_LABELS[order.orderType];
 
   return (
-    <Page title={typeLabel} backFallback="/sales"
+    <Page title={typeLabel} backFallback={salesBackFallback}
       right={!voided && can('sales.edit') ? <button type="button" className="sub accent" onClick={() => navigate(`/sales/${order.id}/edit`)}>编辑</button> : undefined}
       footer={!voided ? (
         <div style={{ width: '100%' }}>

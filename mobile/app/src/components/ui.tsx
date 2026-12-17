@@ -65,10 +65,10 @@ export function Page({
 }
 
 export function TabBar() {
-  const { route, navigate } = useApp();
+  const { route, navigate, can } = useApp();
   const items = [
     { path: '/', label: '首页', icon: 'home' },
-    { path: '/analytics', label: '分析', icon: 'chart' },
+    ...(can('analytics.view') ? [{ path: '/analytics', label: '分析', icon: 'chart' }] : []),
     { path: '/mine', label: '我的', icon: 'user' },
   ];
   return (

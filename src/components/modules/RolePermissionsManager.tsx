@@ -5,9 +5,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, ShieldCheck, Users, X, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { CurrentUser } from '@/lib/types';
 import {
+  ADMIN_ONLY_PERMISSION_KEYS,
   PERMISSION_MODULES,
   SENSITIVE_PERMISSIONS,
   buildPermissionMap,
+  sanitizeRolePermissions,
 } from '@/lib/permissions';
 
 interface ManagedUser {
@@ -305,8 +307,12 @@ export function RolePermissionsManager({
   function setPermsBatch(keys: string[], checked: boolean) {
     setEditingRole((prev) => {
       if (!prev) return prev;
+      const allowAdminOnly = prev.isSystem && prev.baseRole === 'ADMIN';
       const next = { ...prev.permissions };
-      for (const k of keys) next[k] = checked;
+      for (const k of keys) {
+        if (!allowAdminOnly && ADMIN_ONLY_PERMISSION_KEYS.has(k)) continue;
+        next[k] = checked;
+      }
       return { ...prev, permissions: next };
     });
   }
@@ -394,7 +400,12 @@ export function RolePermissionsManager({
             <div className="space-x-3 text-brand-600">
               <button
                 type="button"
-                onClick={() => setEditingRole({ ...editingRole, permissions: buildPermissionMap(true) })}
+                onClick={() =>
+                  setEditingRole({
+                    ...editingRole,
+                    permissions: sanitizeRolePermissions(buildPermissionMap(true), 'STAFF'),
+                  })
+                }
                 className="hover:underline"
               >
                 全部勾选
@@ -454,11 +465,17 @@ export function RolePermissionsManager({
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {PERMISSION_MODULES.map((mod) => {
-                  const modKeys = mod.subModules.flatMap((s) => s.actions.map((a) => a.key));
-                  const modAllChecked = modKeys.every((k) => Boolean(editingRole.permissions[k]));
+                  const modKeys = mod.subModules.flatMap((s) =>
+                    s.actions.filter((a) => isBuiltInAdmin || !a.adminOnly).map((a) => a.key)
+                  );
+                  const modAllChecked = modKeys.length > 0 && modKeys.every((k) => Boolean(editingRole.permissions[k]));
+                  const modDisabled = isBuiltInAdmin || modKeys.length === 0;
                   return mod.subModules.map((sub, subIdx) => {
-                    const subKeys = sub.actions.map((a) => a.key);
-                    const subAllChecked = subKeys.every((k) => Boolean(editingRole.permissions[k]));
+                    const subKeys = sub.actions
+                      .filter((a) => isBuiltInAdmin || !a.adminOnly)
+                      .map((a) => a.key);
+                    const subAllChecked = subKeys.length > 0 && subKeys.every((k) => Boolean(editingRole.permissions[k]));
+                    const subDisabled = isBuiltInAdmin || subKeys.length === 0;
                     return (
                       <tr key={sub.key} className="hover:bg-slate-50/50">
                         {subIdx === 0 && (
@@ -466,10 +483,10 @@ export function RolePermissionsManager({
                             rowSpan={mod.subModules.length}
                             className="py-2.5 px-3 border-r align-middle bg-slate-50/40 font-medium text-slate-700"
                           >
-                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                            <label className={`inline-flex items-center gap-2 ${modDisabled ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer'}`}>
                               <input
                                 type="checkbox"
-                                disabled={isBuiltInAdmin}
+                                disabled={modDisabled}
                                 checked={modAllChecked}
                                 onChange={(e) => setPermsBatch(modKeys, e.target.checked)}
                                 className="accent-brand-500"
@@ -479,10 +496,10 @@ export function RolePermissionsManager({
                           </td>
                         )}
                         <td className="py-2.5 px-3 border-r text-slate-700">
-                          <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <label className={`inline-flex items-center gap-2 ${subDisabled ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer'}`}>
                             <input
                               type="checkbox"
-                              disabled={isBuiltInAdmin}
+                              disabled={subDisabled}
                               checked={subAllChecked}
                               onChange={(e) => setPermsBatch(subKeys, e.target.checked)}
                               className="accent-brand-500"
@@ -492,18 +509,25 @@ export function RolePermissionsManager({
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="flex flex-wrap gap-x-5 gap-y-1.5">
-                            {sub.actions.map((act) => (
-                              <label key={act.key} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
-                                <input
-                                  type="checkbox"
-                                  disabled={isBuiltInAdmin}
-                                  checked={Boolean(editingRole.permissions[act.key])}
-                                  onChange={(e) => setPermsBatch([act.key], e.target.checked)}
-                                  className="accent-brand-500"
-                                />
-                                <span>{act.label}</span>
-                              </label>
-                            ))}
+                            {sub.actions.map((act) => {
+                              const lockedAdminOnly = Boolean(act.adminOnly) && !isBuiltInAdmin;
+                              return (
+                                <label
+                                  key={act.key}
+                                  className={`inline-flex items-center gap-1.5 ${lockedAdminOnly ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer text-slate-700'}`}
+                                  title={lockedAdminOnly ? '该操作仅限账套管理员使用，不可授予普通角色' : undefined}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={isBuiltInAdmin || lockedAdminOnly}
+                                    checked={lockedAdminOnly ? false : Boolean(editingRole.permissions[act.key])}
+                                    onChange={(e) => setPermsBatch([act.key], e.target.checked)}
+                                    className="accent-brand-500"
+                                  />
+                                  <span>{act.label}{lockedAdminOnly ? '（仅管理员）' : ''}</span>
+                                </label>
+                              );
+                            })}
                           </div>
                         </td>
                       </tr>
@@ -784,7 +808,10 @@ export function RolePermissionsManager({
                             description: r.description,
                             isSystem: r.isSystem,
                             baseRole: r.baseRole,
-                            permissions: { ...buildPermissionMap(false), ...r.permissions },
+                            permissions:
+                              r.isSystem && r.baseRole === 'ADMIN'
+                                ? buildPermissionMap(true)
+                                : sanitizeRolePermissions(r.permissions, 'STAFF'),
                           })
                         }
                         className="text-brand-600 hover:underline font-medium"

@@ -116,6 +116,7 @@ export function FinanceOrderManager({
   // v2.1.91：未结金额按 sensitive.unpaidAmount、往来欠款按 sensitive.customerDebt/supplierDebt 展示（无权限/字段缺失不显示假 0.00）
   const canViewUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
   const canViewPartyDebt = hasUserPermission(currentUser, isReceipt ? 'sensitive.customerDebt' : 'sensitive.supplierDebt');
+  const canViewPartyArchive = hasUserPermission(currentUser, isReceipt ? 'customers.view' : 'suppliers.view');
   const docLabel = isReceipt ? '收款单' : '付款单';
   const partyLabel = isReceipt ? '客户' : '供应商';
   const amountLabel = isReceipt ? '收款金额' : '付款金额';
@@ -324,6 +325,10 @@ export function FinanceOrderManager({
 
   // 加载客户/供应商列表
   const loadParties = useCallback(async (search = '') => {
+    if (!canViewPartyArchive) {
+      setParties([]);
+      return;
+    }
     const endpoint = isReceipt
       ? `/api/customers?pageSize=100&includeDisabled=1&q=${encodeURIComponent(search)}`
       : `/api/suppliers?pageSize=100&q=${encodeURIComponent(search)}`;
@@ -338,7 +343,7 @@ export function FinanceOrderManager({
       return;
     }
     setParties(res.data.items || []);
-  }, [isReceipt]);
+  }, [isReceipt, canViewPartyArchive]);
 
   useEffect(() => {
     if (mode === 'form') {
@@ -427,28 +432,32 @@ export function FinanceOrderManager({
     }
   }
 
-  // 打开编辑
-  async function openEditForm(id: string) {
+  // 打开编辑（无 finance.view 时复用新建返回/详情里的内存单据，避免回查 GET /api/finance/orders/[id] 触发 403）
+  async function openEditForm(id: string, preloaded?: FinanceOrderDetail) {
     let ord: FinanceOrderDetail;
     const seq = ++detailSeq.current;
     detailAbortRef.current?.abort();
-    const controller = new AbortController();
-    detailAbortRef.current = controller;
-    try {
-      const res = await fetch(`/api/finance/orders/${id}`, { signal: controller.signal });
-      const d = await res.json().catch(() => ({}));
-      if (seq !== detailSeq.current) return;
-      if (!res.ok || !d.order) {
-        appAlert(d.error || '加载单据详情失败，请重试');
+    if (preloaded && !canViewFinance) {
+      ord = preloaded;
+    } else {
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      try {
+        const res = await fetch(`/api/finance/orders/${id}`, { signal: controller.signal });
+        const d = await res.json().catch(() => ({}));
+        if (seq !== detailSeq.current) return;
+        if (!res.ok || !d.order) {
+          appAlert(d.error || '加载单据详情失败，请重试');
+          return;
+        }
+        ord = d.order;
+      } catch (err) {
+        if (seq !== detailSeq.current || (err instanceof Error && err.name === 'AbortError')) return;
+        appAlert('加载单据详情失败，请检查服务器连接');
         return;
       }
-      ord = d.order;
-    } catch (err) {
-      if (seq !== detailSeq.current || (err instanceof Error && err.name === 'AbortError')) return;
-      appAlert('加载单据详情失败，请检查服务器连接');
-      return;
+      if (seq !== detailSeq.current) return;
     }
-    if (seq !== detailSeq.current) return;
     if (ord.status === 'VOIDED') {
       appAlert('已作废单据不可修改');
       return;
@@ -892,7 +901,11 @@ export function FinanceOrderManager({
         }
         onAccountsChanged?.();
         if (mode === 'detail') {
-          await openDetail(id);
+          if (canViewFinance) {
+            await openDetail(id);
+          } else {
+            setDetailOrder((prev) => d.order || (prev ? { ...prev, status: 'VOIDED' } : null));
+          }
         } else {
           await loadList();
         }
@@ -1091,7 +1104,7 @@ export function FinanceOrderManager({
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-16 text-center text-slate-400">{canViewFinance ? `暂无${docLabel}数据` : `当前账号无查看${docLabel}权限，可通过上方按钮新增${docLabel}`}</td>
+                  <td colSpan={12} className="py-16 text-center text-slate-400">{canViewFinance ? `暂无${docLabel}数据` : canMutate ? `当前账号无查看${docLabel}权限，可通过上方按钮新增${docLabel}` : `当前账号无查看${docLabel}权限`}</td>
                 </tr>
               ) : (
                 items.map((item, idx) => {
@@ -1184,17 +1197,19 @@ export function FinanceOrderManager({
                 })
               )}
             </tbody>
-            <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-slate-800 sticky bottom-0">
-              <tr>
-                <td colSpan={6} className="py-2 px-3">合计（当前筛选条件，不含已作废）</td>
-                <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalAmount)}</td>
-                <td />
-                <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalDiscount)}</td>
-                <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalPrepay)}</td>
-                <td />
-                <td />
-              </tr>
-            </tfoot>
+            {canViewFinance && (
+              <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-slate-800 sticky bottom-0">
+                <tr>
+                  <td colSpan={6} className="py-2 px-3">合计（当前筛选条件，不含已作废）</td>
+                  <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalAmount)}</td>
+                  <td />
+                  <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalDiscount)}</td>
+                  <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.totalPrepay)}</td>
+                  <td />
+                  <td />
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
 
@@ -1262,7 +1277,7 @@ export function FinanceOrderManager({
               <>
                 <button
                   type="button"
-                  onClick={() => openEditForm(detailOrder.id)}
+                  onClick={() => openEditForm(detailOrder.id, detailOrder)}
                   className="flex items-center gap-1 text-slate-700 hover:text-brand-600"
                 >
                   <Pencil className="w-3.5 h-3.5" /> 修改

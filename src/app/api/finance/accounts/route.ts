@@ -19,8 +19,8 @@ import { lockFundAccounts } from '@/lib/row-locks';
  * 但**没有 `finance.view` 时不返回余额**（只给 id/name/type/isDefault）。
  */
 const ACCOUNT_USAGE_PERMISSIONS = [
-  'finance.collect', 'finance.pay', 'finance.record',
-  'sales.create', 'sales.edit', 'purchases.create', 'purchases.edit', 'purchases.return.create',
+  'finance.collect', 'finance.pay', 'finance.record', 'finance.account.manage',
+  'sales.create', 'sales.edit', 'purchases.create', 'purchases.edit',
 ];
 
 export async function GET() {

@@ -689,6 +689,7 @@ export function PurchasesView({
   }
 
   async function loadEditorSuppliers(q: string, page: number) {
+    if (!canViewSuppliers) return;
     // v2.1.95：开单页的供应商搜索框边打边查，旧关键词的响应后回来会把新关键词的下拉框覆盖掉
     // v2.2.06：除了序号再给上一路请求发 abort——旧写法只有序号，请求照样跑完；
     // 离开编辑页（返回列表 / 切子标签 / 卸载）后迟到的响应没人要，还可能弹一个已经无关的失败提示。
@@ -788,19 +789,23 @@ export function PurchasesView({
     setSuggestions([]);
     setActiveSuggestionIdx(-1);
     let target: PurchaseRow;
-    try {
-      const res = await fetch(`/api/purchases/${order.id}`, { signal: controller.signal });
-      const d = await res.json().catch(() => ({}));
-      if (seq !== orderDetailSeq.current) return;
-      if (!res.ok || !d.order) {
-        appAlert(d.error || '加载进货单详情失败，请重试');
+    if (!canViewPurchases) {
+      target = order;
+    } else {
+      try {
+        const res = await fetch(`/api/purchases/${order.id}`, { signal: controller.signal });
+        const d = await res.json().catch(() => ({}));
+        if (seq !== orderDetailSeq.current) return;
+        if (!res.ok || !d.order) {
+          appAlert(d.error || '加载进货单详情失败，请重试');
+          return;
+        }
+        target = d.order;
+      } catch {
+        if (seq !== orderDetailSeq.current) return;
+        appAlert('加载进货单详情失败，请检查服务器连接');
         return;
       }
-      target = d.order;
-    } catch {
-      if (seq !== orderDetailSeq.current) return;
-      appAlert('加载进货单详情失败，请检查服务器连接');
-      return;
     }
     if (target.status === 'VOIDED') {
       appAlert('已作废的进货单不可修改');
@@ -1190,7 +1195,9 @@ export function PurchasesView({
       if (isEdit) {
         setMode('list');
       } else {
-        const detail = await loadDocumentDetailById('/api/purchases', savedOrder.id, savedOrder);
+        const detail = canViewPurchases
+          ? await loadDocumentDetailById('/api/purchases', savedOrder.id, savedOrder)
+          : savedOrder;
         setViewingOrder(detail);
         setMode('view');
       }
@@ -1200,7 +1207,7 @@ export function PurchasesView({
       savingRef.current = false;
       setSaving(false);
     }
-  }, [supplierId, rows, orderDate, paidInput, accountId, remark, mode, editingOrderId, editingBaseUpdatedAt, loadOrders]);
+  }, [supplierId, rows, orderDate, paidInput, accountId, remark, mode, editingOrderId, editingBaseUpdatedAt, loadOrders, canViewPurchases]);
 
   useEffect(() => {
     if (mode !== 'create' && mode !== 'edit') return;
@@ -1828,18 +1835,20 @@ export function PurchasesView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 min-w-0">
               <span className="text-slate-600 font-medium">供应商</span>
-              <input
-                type="search"
-                value={editorSupplierQ}
-                onChange={(e) => {
-                  const q = e.target.value;
-                  setEditorSupplierQ(q);
-                  void loadEditorSuppliers(q, 1);
-                }}
-                placeholder="搜索全部供应商..."
-                aria-label="搜索供应商"
-                className="h-8 w-44 px-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
-              />
+              {canViewSuppliers && (
+                <input
+                  type="search"
+                  value={editorSupplierQ}
+                  onChange={(e) => {
+                    const q = e.target.value;
+                    setEditorSupplierQ(q);
+                    void loadEditorSuppliers(q, 1);
+                  }}
+                  placeholder="搜索全部供应商..."
+                  aria-label="搜索供应商"
+                  className="h-8 w-44 px-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                />
+              )}
               <select
                 value={supplierId}
                 onChange={(e) => setSupplierId(e.target.value)}
@@ -1854,9 +1863,13 @@ export function PurchasesView({
                   </option>
                 ))}
               </select>
-              <button type="button" disabled={editorSupplierPage <= 1} onClick={() => void loadEditorSuppliers(editorSupplierQ, editorSupplierPage - 1)} className="h-8 px-2 border border-slate-300 rounded-sm disabled:opacity-40">上一页</button>
-              <span className="text-xs text-slate-500">{editorSupplierPage}/{editorSupplierTotalPages}</span>
-              <button type="button" disabled={editorSupplierPage >= editorSupplierTotalPages} onClick={() => void loadEditorSuppliers(editorSupplierQ, editorSupplierPage + 1)} className="h-8 px-2 border border-slate-300 rounded-sm disabled:opacity-40">下一页</button>
+              {canViewSuppliers && (
+                <>
+                  <button type="button" disabled={editorSupplierPage <= 1} onClick={() => void loadEditorSuppliers(editorSupplierQ, editorSupplierPage - 1)} className="h-8 px-2 border border-slate-300 rounded-sm disabled:opacity-40">上一页</button>
+                  <span className="text-xs text-slate-500">{editorSupplierPage}/{editorSupplierTotalPages}</span>
+                  <button type="button" disabled={editorSupplierPage >= editorSupplierTotalPages} onClick={() => void loadEditorSuppliers(editorSupplierQ, editorSupplierPage + 1)} className="h-8 px-2 border border-slate-300 rounded-sm disabled:opacity-40">下一页</button>
+                </>
+              )}
               {canManageSuppliers && <button
                 type="button"
                 onClick={() =>
@@ -2291,6 +2304,7 @@ export function PurchasesView({
       {subTab === 'returns' ? <PurchaseReturnManager currentUser={currentUser} /> : subTab === 'orders' ? (
         <>
           <div className="p-3 border-b border-slate-200 space-y-2.5 min-w-0">
+            {canViewPurchases && (<>
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-slate-600">单据日期</span>
@@ -2402,6 +2416,7 @@ export function PurchasesView({
                 </div>
               </div>
             )}
+            </>)}
 
             <div data-mobile-toolbar className="flex flex-row flex-wrap items-stretch sm:items-center gap-2">
               {canCreatePurchase && <button
@@ -2452,7 +2467,7 @@ export function PurchasesView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {items.length === 0 ? (
-                  <tr><td colSpan={11} className="py-10 text-center text-slate-400">{listError ? '加载失败，请点上方的「重试」' : '暂无符合条件的进货入库单'}</td></tr>
+                  <tr><td colSpan={11} className="py-10 text-center text-slate-400">{canViewPurchases ? (listError ? '加载失败，请点上方的「重试」' : '暂无符合条件的进货入库单') : canCreatePurchase ? '当前账号无查看进货历史权限，可通过上方按钮新增进货入库单' : '当前账号无查看进货历史权限'}</td></tr>
                 ) : (
                   items.map((r, idx) => {
                     const isVoided = r.status === 'VOIDED';
@@ -2506,16 +2521,18 @@ export function PurchasesView({
                   })
                 )}
               </tbody>
-              <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-xs sticky bottom-0">
-                <tr>
-                  <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
-                  <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.payableAmount)}</td>
-                  <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.paidAmount)}</td>
-                  <td className="py-2 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>
-                  <td colSpan={2} />
-                  <td />
-                </tr>
-              </tfoot>
+              {canViewPurchases && (
+                <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-xs sticky bottom-0">
+                  <tr>
+                    <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
+                    <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.payableAmount)}</td>
+                    <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.paidAmount)}</td>
+                    <td className="py-2 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>
+                    <td colSpan={2} />
+                    <td />
+                  </tr>
+                </tfoot>
+              )}
             </table>
             </div>
           </div>
@@ -2631,7 +2648,7 @@ export function PurchasesView({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {suppliers.length === 0 ? (
-                  <tr><td colSpan={7} className="py-10 text-center text-slate-400">暂无供应商，请点击左上角「新增供应商」</td></tr>
+                  <tr><td colSpan={7} className="py-10 text-center text-slate-400">{canManageSuppliers ? '暂无供应商，请点击左上角「新增供应商」' : '暂无供应商'}</td></tr>
                 ) : (
                   suppliers.map((s) => (
                     <tr key={s.id} className="hover:bg-slate-50">

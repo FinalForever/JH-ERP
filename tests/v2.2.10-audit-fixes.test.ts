@@ -343,7 +343,7 @@ test('v2.2.10 #9 取挂单与查看历史单据按 sales.view 门控', () => {
   assert.match(code, /const canViewSales = hasUserPermission\(user, 'sales\.view'\);/, '要有 sales.view 判定');
   assert.match(code, /\{canViewSales && \(\s*<button\s*type="button"\s*onClick=\{loadDrafts\}/, '「取挂单」按钮要门控');
   assert.match(code, /\{onOpenHistory && canViewSales && \(/, '「查看历史单据」按钮要门控');
-  assert.equal((code.match(/canViewSales/g) || []).length, 3, '声明一次 + 两个按钮各用一次');
+  assert.equal((code.match(/canViewSales/g) || []).length, 5, '声明一次 + 原单据详情加载门控 + 依赖项 + 两个按钮各用一次');
 
   // 后端口径：销售单 GET 在「新建」场景放宽到 sales.create，其余一律 sales.view
   const api = codeOnly(read('../src/app/api/sales/route.ts'));

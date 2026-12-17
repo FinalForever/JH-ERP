@@ -182,20 +182,21 @@ test('v2.1.96 #8 详情/编辑共用序号 + AbortController，仅最新请求�
   const code = codeOnly(read('src/components/modules/FinanceOrderManager.tsx'));
   assert.match(code, /const detailSeq = useRef\(0\);/, '缺详情序号');
   assert.match(code, /const detailAbortRef = useRef<AbortController \| null>\(null\);/, '缺详情 AbortController');
-  for (const fn of ['async function openDetail(id: string)', 'async function openEditForm(id: string)']) {
-    const body = sliceBetween(code, fn, fn.startsWith('async function openDetail') ? 'async function openEditForm(id: string)' : 'async function openUnpaidPicker()');
+  const editSig = 'async function openEditForm(id: string, preloaded?: FinanceOrderDetail)';
+  for (const fn of ['async function openDetail(id: string)', editSig]) {
+    const body = sliceBetween(code, fn, fn.startsWith('async function openDetail') ? editSig : 'async function openUnpaidPicker()');
     assert.match(body, /const seq = \+\+detailSeq\.current;/, `${fn} 缺序号自增`);
     assert.match(body, /detailAbortRef\.current\?\.abort\(\);/, `${fn} 没中止上一个请求`);
     assert.match(body, /fetch\(`\/api\/finance\/orders\/\$\{id\}`, \{ signal: controller\.signal \}\)/, `${fn} 的 fetch 没带 signal`);
     assert.match(body, /if \(seq !== detailSeq\.current\) return;/, `${fn} 没校验序号`);
   }
   // openDetail 写回前必须校验（setDetailOrder 之前）
-  const detail = sliceBetween(code, 'async function openDetail(id: string)', 'async function openEditForm(id: string)');
+  const detail = sliceBetween(code, 'async function openDetail(id: string)', editSig);
   const writeAt = detail.indexOf('setDetailOrder(d.order);');
   assert.ok(writeAt > 0);
   assert.ok(detail.lastIndexOf('if (seq !== detailSeq.current) return;', writeAt) > 0, 'setDetailOrder 之前必须比对序号');
   // openEditForm 在 setEditingId 之前也要再比一次
-  const edit = sliceBetween(code, 'async function openEditForm(id: string)', 'async function openUnpaidPicker()');
+  const edit = sliceBetween(code, editSig, 'async function openUnpaidPicker()');
   const setIdAt = edit.indexOf('setEditingId(ord.id);');
   assert.ok(edit.lastIndexOf('if (seq !== detailSeq.current) return;', setIdAt) > 0, 'setEditingId 之前必须比对序号');
 });

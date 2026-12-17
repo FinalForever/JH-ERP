@@ -131,7 +131,12 @@ type TenantBackupDbLock = {
 
 /** 在独占连接上取该账套的会话级咨询锁；拿不到返回 null（等待超过 waitMs）。 */
 async function acquireTenantBackupDbLock(schema: string, waitMs: number): Promise<TenantBackupDbLock | null> {
-  const connectionString = buildPgConnectionString(schema);
+  // v2.2.13-fix：账套被删除后，它的账套 LOGIN 角色会被置为 `NOLOGIN PASSWORD NULL`（见
+  // database/roles/application-roles.sql 的 retire 函数），用 `buildPgConnectionString(schema)` 派生的
+  // 该账套角色去开锁连接必然 `password authentication failed`——于是「恢复/删除已删除账套的遗留备份」
+  // 一律 500。咨询锁按数据库作用（键是 hashtext('jh-erp:tenant-backup:<schema>')），换共享运行账号取锁
+  // 不改变互斥语义：另一个进程无论用哪个角色取同一把锁仍然互斥。
+  const connectionString = buildPgConnectionString('public') || buildPgConnectionString(schema);
   if (!connectionString) throw new Error('无法连接数据库：DATABASE_URL 缺失');
   // v2.1.93：备份期间这条连接只“握着咨询锁”闲置，真正干活的是 Prisma 的连接池；
   // 空闲被防火墙/服务端断开时 `pg.Client` 会发 `error` 事件，没有监听器就变成

@@ -252,7 +252,7 @@ test('v2.1.93-2 #9 客户编辑页加载失败渲染可重试的 ErrorBox，不�
   // v2.1.96：catch / finally 里先校验加载序号（换 id 或卸载后不再 setState）
   assert.match(editor, /const load = useCallback\(async \(\) => \{[\s\S]*?catch \(err\) \{\s*\n\s*if \(seq !== loadSeq\.current\) return;\s*\n\s*setLoadError\(err\);/, 'load 捕获错误');
   assert.match(editor, /finally \{\s*\n\s*if \(seq === loadSeq\.current\) setLoaded\(true\);/, '无论成败都结束 loading（仅最新请求）');
-  assert.match(editor, /if \(loadError\) return <Page title=\{id \? '编辑客户' : '新增客户'\} backFallback="\/customers"><ErrorBox error=\{loadError\} onRetry=\{load\} \/><\/Page>;/, '失败时可重试');
+  assert.match(editor, /if \(loadError\) return <Page title=\{id \? '编辑客户' : '新增客户'\} backFallback=\{editorBackFallback\}><ErrorBox error=\{loadError\} onRetry=\{load\} \/><\/Page>;/, '失败时可重试');
   assert.doesNotMatch(editor, /\.catch\(\(err\) => toast\(describeError\(err\)\)\);/, '不再只 toast 一下就卡住');
 });
 

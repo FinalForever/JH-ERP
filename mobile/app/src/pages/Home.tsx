@@ -45,7 +45,10 @@ export function HomePage() {
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [scope, setScope] = useState<'today' | 'month'>('today');
 
+  const canLoadDashboard = can('analytics.view') || can('sales.view') || can('inventory.view') || can('customers.view') || can('finance.view');
+
   const load = useCallback(async () => {
+    if (!canLoadDashboard) return;
     setError(null);
     try {
       setData(await api.get<Dashboard>('/api/dashboard'));
@@ -53,7 +56,7 @@ export function HomePage() {
     } catch (err) {
       setError(err);
     }
-  }, [api]);
+  }, [api, canLoadDashboard]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -72,9 +75,11 @@ export function HomePage() {
         <div className="grow">
           <div className="name ellipsis">{settings?.shopName || '嘉恒进销存'}</div>
         </div>
-        <button type="button" className="icon-btn" aria-label="消息中心" onClick={() => navigate('/messages')}>
-          <Icon name="bell" />
-        </button>
+        {canLoadDashboard ? (
+          <button type="button" className="icon-btn" aria-label="消息中心" onClick={() => navigate('/messages')}>
+            <Icon name="bell" />
+          </button>
+        ) : null}
       </div>
     )}>
       {canViewKpi ? (
@@ -95,7 +100,7 @@ export function HomePage() {
         <div className="kpi" onClick={() => { if (can('analytics.view')) navigate('/analytics'); }} role="button">
           <div>
             <div className="label">销售额</div>
-            <div className="value"><Amount value={block?.salesAmount} hide={hideAmounts} /></div>
+            <div className="value">{block === null ? <span className="muted">—</span> : <Amount value={block.salesAmount} hide={hideAmounts} />}</div>
             <div className="hint">{block ? `${block.orderCount} 笔销售单` : '—'}</div>
           </div>
           <div>
@@ -105,7 +110,7 @@ export function HomePage() {
           </div>
         </div>
         <div className="row between sub" style={{ marginTop: 10 }}>
-          <span>{updatedAt ? `更新于 ${shanghaiDate(updatedAt)} ${shanghaiTime(updatedAt)}` : '正在加载…'}</span>
+          <span>{updatedAt ? `更新于 ${shanghaiDate(updatedAt)} ${shanghaiTime(updatedAt)}` : error ? '加载失败' : '正在加载…'}</span>
           <button type="button" className="accent" onClick={() => void load()}>刷新</button>
         </div>
         <ErrorBox error={error} onRetry={load} />

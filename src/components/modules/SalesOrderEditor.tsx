@@ -420,6 +420,7 @@ export function SalesOrderEditor({
   const canQuickCreateCustomer = hasUserPermission(user, 'customers.create');
   /** v2.2.09：回填占位客户真实欠款需要 GET /api/customers/[id]（`customers.view`），没权限就不发请求。 */
   const canViewCustomers = hasUserPermission(user, 'customers.view');
+  const canViewQuickPrice = hasUserPermission(user, 'sales.quickPrice.view');
   // v2.2.10：「取挂单」拉 GET /api/sales?status=DRAFT、「查看历史单据」打开已有单据，两者都走后端
   // `requirePermission('sales.view')`（销售类 GET 只在「新建」场景放宽到 sales.create）。
   // 旧代码不判权限就显示，没有 sales.view 的员工点了只会拿到 403 提示。
@@ -615,7 +616,7 @@ export function SalesOrderEditor({
     setRows((previous) => previous.map((row) => row.productId
       ? { ...row, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null }
       : row));
-    if (!requestedCustomerId || targets.length === 0) {
+    if (!canViewQuickPrice || !requestedCustomerId || targets.length === 0) {
       customerPriceRefreshAbort.current = null;
       return () => {
         if (customerPriceRefreshRequestId.current === requestId) customerPriceRefreshRequestId.current += 1;
@@ -653,7 +654,7 @@ export function SalesOrderEditor({
       controller.abort();
       if (customerPriceRefreshRequestId.current === requestId) customerPriceRefreshRequestId.current += 1;
     };
-  }, [customerId]);
+  }, [customerId, canViewQuickPrice]);
 
   // v1.50：客户下拉改为服务端关键词搜索（防抖 + 取消旧请求）；结果回来前先用已缓存的客户即时过滤
   const [remoteCustomerResults, setRemoteCustomerResults] = useState<{ query: string; items: CustomerItem[]; total: number } | null>(null);
@@ -661,7 +662,7 @@ export function SalesOrderEditor({
   useEffect(() => {
     const query = customerSearchQuery.trim();
     customerSearchAbort.current?.abort();
-    if (!query) {
+    if (!canViewCustomers || !query) {
       setRemoteCustomerResults(null);
       return;
     }
@@ -687,7 +688,7 @@ export function SalesOrderEditor({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [customerSearchQuery]);
+  }, [customerSearchQuery, canViewCustomers]);
   const customerPickerResults = useMemo(() => {
     const query = customerSearchQuery.trim();
     if (query && remoteCustomerResults?.query === query) {
@@ -726,11 +727,13 @@ export function SalesOrderEditor({
     Promise.all([
       // v1.50：不再一次拉取全部客户（最多 5000），首屏只取默认客户 + 前 50 位，其余按关键词到服务端搜索
       // v2.1.91：客户/业务员任一请求失败（403/5xx/非 JSON）只兜底为空列表，不拖垮整组初始化（账户/原单据照常加载）
-      fetch(`/api/customers?sort=picker&page=1&pageSize=${CUSTOMER_PICKER_RESULT_LIMIT}`).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
+      canViewCustomers
+        ? fetch(`/api/customers?sort=picker&page=1&pageSize=${CUSTOMER_PICKER_RESULT_LIMIT}`).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] }))
+        : Promise.resolve({ items: [] }),
       fetch('/api/users?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
       // v2.1.91：结算账户下拉框改用账户接口（销售员/仓管没有 `finance.view`，旧接口 403 导致拉不到账户）
       fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
-      editingOrder?.id
+      editingOrder?.id && canViewSales
         ? fetch(`/api/sales/${editingOrder.id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
         : Promise.resolve(null),
     ]).then(([custData, userData, finData, freshOrderRes]) => {
@@ -794,7 +797,7 @@ export function SalesOrderEditor({
     return () => {
       cancelled = true;
     };
-  }, [editingOrder, applyOrderToForm, changeCustomerId, backfillCustomerDetail, canViewCustomers]);
+  }, [editingOrder, applyOrderToForm, changeCustomerId, backfillCustomerDetail, canViewCustomers, canViewSales]);
 
   const totals = useMemo(() => {
     let totalQty = 0;

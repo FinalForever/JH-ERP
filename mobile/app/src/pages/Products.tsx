@@ -206,7 +206,7 @@ export function ProductDetailPage() {
   useEffect(() => { void load(); }, [load]);
 
   if (!canViewProductDetail) {
-    return <Page title="商品详情" backFallback="/products"><div className="empty">没有「查看商品」权限，请联系管理员开通后重试。</div></Page>;
+    return <Page title="商品详情" backFallback="/"><div className="empty">没有「查看商品」权限，请联系管理员开通后重试。</div></Page>;
   }
   if (error) return <Page title="商品详情" backFallback="/products"><ErrorBox error={error} onRetry={load} /></Page>;
   if (!product) return <Page title="商品详情" backFallback="/products"><Loading /></Page>;

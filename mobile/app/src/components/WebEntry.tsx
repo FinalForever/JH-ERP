@@ -228,9 +228,11 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
     setSearching(true);
     setSuggestError(null);
     try {
-      const data = source === 'purchase'
-        ? await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { for: 'purchase', q: text, limit: 20 })
-        : await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { q: text, limit: 20, mode: 'suggest', customerId: customerId || undefined });
+      const data = source === 'products'
+        ? await api.get<{ items?: LineProduct[] }>('/api/products', { q: text, page: 1, pageSize: 20 })
+        : source === 'purchase'
+          ? await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { for: 'purchase', q: text, limit: 20 })
+          : await api.get<{ items?: LineProduct[] }>('/api/products/quick-price', { q: text, limit: 20, mode: 'suggest', customerId: customerId || undefined });
       if (id !== seq.current) return;
       const items = data.items || [];
       setSuggestions(items);

@@ -114,7 +114,8 @@ export function ProductEditorPage() {
     }
   }
 
-  const close = () => (dirty ? setSheet('leave') : back('/products'));
+  const productBackFallback = canViewProducts ? '/products' : '/';
+  const close = () => (dirty ? setSheet('leave') : back(productBackFallback));
   const title = id ? '编辑商品' : '新增商品';
   const units = useMemo(() => {
     const list = [...COMMON_UNITS];
@@ -128,10 +129,10 @@ export function ProductEditorPage() {
   // 只有 products.edit 时旧代码会跳过详情请求、loaded 永远是 false，但页面已经越过 <Loading />，于是渲染一张全空表单；
   // 用户点保存就把原商品的名称/价格/库存全部覆盖成空值。改为先判权限、再等详情，加载未完成绝不渲染表单。
   if (id ? (!can('products.edit') || !canViewProducts) : !can('products.create')) {
-    return <Page title={title} backIcon="close" backFallback="/products"><div className="empty">权限不足</div></Page>;
+    return <Page title={title} backIcon="close" backFallback={productBackFallback}><div className="empty">权限不足</div></Page>;
   }
-  if (error) return <Page title={title} backIcon="close" backFallback="/products"><ErrorBox error={error} /></Page>;
-  if (!loaded) return <Page title={title} backIcon="close" backFallback="/products"><Loading /></Page>;
+  if (error) return <Page title={title} backIcon="close" backFallback={productBackFallback}><ErrorBox error={error} /></Page>;
+  if (!loaded) return <Page title={title} backIcon="close" backFallback={productBackFallback}><Loading /></Page>;
 
   return (
     <Page title={title} plain backIcon="close" onBack={close}
@@ -268,7 +269,7 @@ export function ProductEditorPage() {
       ) : null}
       {sheet === 'leave' ? (
         <ConfirmSheet title="放弃编辑" message="商品信息尚未保存，确定放弃吗？" confirmText="放弃" danger onClose={() => setSheet('')}
-          onConfirm={() => { setSheet(''); back('/products'); }} />
+          onConfirm={() => { setSheet(''); back(canViewProducts ? '/products' : '/'); }} />
       ) : null}
       {duplicate ? (
         <ConfirmSheet title="条码已存在" confirmText={canViewProducts ? '打开该商品' : '知道了'}

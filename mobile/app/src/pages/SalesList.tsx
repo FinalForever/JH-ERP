@@ -62,6 +62,7 @@ registerSessionCacheReset(() => {
 
 export function SalesListPage() {
   const { api, navigate, route, hideAmounts, can } = useApp();
+  const canViewSales = can('sales.view');
   const initialTab = (route.query.get('tab') as OrderType | null) || memory.tab;
   const [tab, setTab] = useState<OrderType>(['SALE', 'QUOTE', 'RETURN'].includes(initialTab) ? initialTab : 'SALE');
   const [draft, setDraft] = useState(memory.q);
@@ -72,11 +73,16 @@ export function SalesListPage() {
   useEffect(() => { memory.tab = tab; memory.q = q; memory.filters = filters; }, [tab, q, filters]);
 
   const list = usePagedList<SalesRow>(async (page) => {
+    if (!canViewSales) return { items: [], total: 0, totalPages: 1, extra: null };
     const data = await api.get<{ items: SalesRow[]; total: number; totalPages: number; summary: { receivableAmount: number } }>('/api/sales', salesQuery(tab, q, filters, page));
     return { items: data.items, total: data.total, totalPages: data.totalPages, extra: data.summary };
-  }, [tab, q, filters]);
+  }, [tab, q, filters, canViewSales]);
   const summary = list.extra as { receivableAmount: number } | null;
   const activeCount = countActiveFilters(filters);
+
+  if (!canViewSales) {
+    return <Page title="销售单" backFallback="/"><div className="empty">权限不足</div></Page>;
+  }
 
   return (
     <Page title="销售单" backFallback="/" header={(

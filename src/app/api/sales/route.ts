@@ -772,8 +772,42 @@ export async function POST(req: NextRequest) {
       const postsLedger = d.status === 'COMPLETED' && d.orderType !== 'QUOTE';
       const uniqueProdIds = postsLedger ? sortedUniqueIds(resolvedItems.map((i) => i.productId)) : [];
       if (postsLedger) {
+        const uniqueVariantIds = sortedUniqueIds(resolvedItems.map((i) => i.variantId));
         await lockProducts(tx, uniqueProdIds);
-        await lockProductVariants(tx, sortedUniqueIds(resolvedItems.map((i) => i.variantId)));
+        await lockProductVariants(tx, uniqueVariantIds);
+        // v2.2.13：持锁后重读商品/规格最新进货价复检低于进货价权限，消除锁前快照与并发调价之间的 TOCTOU
+        if (d.orderType === 'SALE' && !canBelowPurchase) {
+          const lockedProductRows = uniqueProdIds.length
+            ? await tx.product.findMany({
+                where: { id: { in: uniqueProdIds } },
+                select: { id: true, purchasePrice: true },
+              })
+            : [];
+          const lockedVariantRows = uniqueVariantIds.length
+            ? await tx.productVariant.findMany({
+                where: { id: { in: uniqueVariantIds } },
+                select: { id: true, purchasePrice: true },
+              })
+            : [];
+          const lockedProductPrices = new Map(lockedProductRows.map((p) => [p.id, Number(p.purchasePrice ?? 0)]));
+          const lockedVariantPrices = new Map(lockedVariantRows.map((v) => [v.id, Number(v.purchasePrice ?? 0)]));
+          const lockedBelowLineNo = firstBelowPurchaseLineNo(
+            d.items.map((row, idx) => {
+              const resolved = resolvedItems[idx];
+              return {
+                lineNo: idx + 1,
+                unitPrice: row.unitPrice,
+                unitRate: resolved.unitRate,
+                discountPercent: row.discountPercent,
+                purchasePrice: resolved.variantId
+                  ? (lockedVariantPrices.get(resolved.variantId) ?? 0)
+                  : (lockedProductPrices.get(resolved.productId) ?? 0),
+              };
+            }),
+            d.discountPercent,
+          );
+          if (lockedBelowLineNo !== null) throw new BelowPurchasePriceError(lockedBelowLineNo);
+        }
       }
       if (postsLedger && receivedAmount > 0) {
         if (!accountId) throw new Error('存在实收/退款金额时必须选择有效的结算账户');

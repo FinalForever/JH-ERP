@@ -163,6 +163,7 @@ export function StockAlertsPage() {
   const { api, navigate, toast, can } = useApp();
   // v2.1.93：预警页本身只要 inventory.view，但商品详情要 products.view；旧代码无条件跳 /products/:id，
   // 只有库存权限的员工点进去就是 403
+  const canViewInventory = can('inventory.view');
   const canViewProducts = can('products.view');
   function openProductDetail(productId: string) {
     if (!canViewProducts) {
@@ -172,9 +173,13 @@ export function StockAlertsPage() {
     navigate(`/products/${productId}`);
   }
   const list = usePagedList<AlertRow>(async (page) => {
+    if (!canViewInventory) return { items: [], total: 0, totalPages: 1 };
     const data = await api.get<{ items: AlertRow[]; total: number; totalPages: number }>('/api/inventory', { tab: 'alerts', page, pageSize: 50 });
     return { items: data.items, total: data.total, totalPages: data.totalPages };
-  }, []);
+  }, [canViewInventory]);
+  if (!canViewInventory) {
+    return <Page title="库存预警" backFallback="/functions"><div className="empty">权限不足</div></Page>;
+  }
   return (
     <Page title="库存预警" backFallback="/functions" header={<div className="summary"><span>低于预警值的商品 <b className="danger">{list.total}</b> 个</span></div>}>
       <ErrorBox error={list.error} onRetry={list.reload} />
