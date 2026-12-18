@@ -17,7 +17,7 @@ import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { normalizeUniqueName } from '@/lib/name-identity';
 import { normalizeProductIdentityPart, productIdentityKey } from '@/lib/product-identity';
 import { customerPriceVariantKey, toBaseUnitPrice } from '@/lib/customer-price';
-import { getCustomerSearchRows } from '@/lib/search-cache';
+import { getCustomerSearchRows, getProductSearchRows } from '@/lib/search-cache';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { normalizeImportDate, resolveImportUnit } from '@/lib/import-helpers';
 import { buildCustomerPriceImportUpserts, CustomerPriceImportWrite, recordCustomerPriceImportWrite } from '@/lib/sales-import-prices';
@@ -390,18 +390,48 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. 预加载现有单号、客户、商品
-    const [existingOrders, existingCustomers, existingProducts] = await Promise.all([
+    // v2.2.34：10 万级商品/客户库下，旧代码每次导入都全表 findMany + 逐行 AES-GCM 解密，
+    // 叠加批内条码刷新全表重扫，极易超过 HTTPS 反向代理超时（HTTP 504）。
+    // 改为先通过进程内已解密的增量检索索引（getCustomerSearchRows / getProductSearchRows）
+    // 定位本次表格实际涉及的 ID，再按 id IN 分块回表加载完整字段。
+    const productImportSelect = {
+      id: true, name: true, spec: true, skuCode: true, brand: true, barcode: true, costPrice: true, purchasePrice: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true,
+      variants: { select: { id: true, specName: true, skuCode: true, barcode: true, initialCost: true, purchasePrice: true, subPrices: true } },
+    } as const;
+    const wantedInitialCustomerKeys = new Set(groups.map((g) => normalizeUniqueName(g.customerName)));
+    const wantedInitialProductNames = new Set(groups.flatMap((g) => g.items.map((item) => normalizeProductIdentityPart(item.productName))));
+    const wantedInitialBarcodes = new Set(groups.flatMap((g) => g.items.map((item) => item.barcode?.trim() || '').filter(Boolean)));
+    const [existingOrders, customerSearchRows, productSearchRows] = await Promise.all([
       prisma.salesOrder.findMany({ where: { orderNo: { in: groups.map((g) => g.orderNo) } }, select: { orderNo: true } }),
-      // v2.1.91：已软删除客户/商品不能进入导入的匹配集合——旧代码把它们一并预加载，
-      // 「同名客户」会命中回收站档案、条码查重也会被停用商品占用，导致导入静默挂账到幽灵档案。
-      prisma.customer.findMany({ where: { isActive: true }, select: { id: true, name: true, isDefaultWalkIn: true } }),
-      prisma.product.findMany({
-        where: { isActive: true },
-        select: {
-          id: true, name: true, spec: true, skuCode: true, brand: true, barcode: true, costPrice: true, purchasePrice: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true,
-          variants: { select: { id: true, specName: true, skuCode: true, barcode: true, initialCost: true, purchasePrice: true, subPrices: true } },
-        },
-      }),
+      // v2.1.91：已软删除客户/商品不能进入导入的匹配集合
+      getCustomerSearchRows(auth.user.tenantSchema),
+      getProductSearchRows(auth.user.tenantSchema),
+    ]);
+    const initialCustomerIds = customerSearchRows
+      .filter((row) => row.isActive === true && wantedInitialCustomerKeys.has(normalizeUniqueName(row.name)))
+      .map((row) => row.id);
+    const initialProductIds = productSearchRows
+      .filter((row) => row.isActive === true && (
+        wantedInitialProductNames.has(normalizeProductIdentityPart(row.name))
+        || (row.barcode && wantedInitialBarcodes.has(row.barcode.trim()))
+        || row.variants.some((v) => v.barcode && wantedInitialBarcodes.has(v.barcode.trim()))
+      ))
+      .map((row) => row.id);
+    const [existingCustomers, existingProducts] = await Promise.all([
+      initialCustomerIds.length > 0
+        ? Promise.all(
+            chunkArray(initialCustomerIds, 1000).map((ids) =>
+              prisma.customer.findMany({ where: { id: { in: ids }, isActive: true }, select: { id: true, name: true, isDefaultWalkIn: true } }),
+            ),
+          ).then((chunks) => chunks.flat())
+        : Promise.resolve([] as Array<{ id: string; name: string; isDefaultWalkIn: boolean }>),
+      initialProductIds.length > 0
+        ? Promise.all(
+            chunkArray(initialProductIds, 1000).map((ids) =>
+              prisma.product.findMany({ where: { id: { in: ids }, isActive: true }, select: productImportSelect }),
+            ),
+          ).then((chunks) => chunks.flat())
+        : Promise.resolve([] as Array<Prisma.ProductGetPayload<{ select: typeof productImportSelect }>>),
     ]);
 
     const existingOrderNos = new Set(existingOrders.map((o) => o.orderNo));
@@ -611,19 +641,41 @@ export async function POST(req: NextRequest) {
             customerWalkInMap.set(customer.id, customer.isDefaultWalkIn);
           }
 
+          // v2.2.34：持咨询锁后在事务内重查本批单号，防止 HTTPS 代理超时重试或并发导入
+          // 命中已由前一请求提交的单号而抛出 P2002 (sales_orders_order_no_key)。
+          const batchOrderNos = batch.map((group) => group.orderNo).filter((no) => !existingOrderNos.has(no));
+          const txExistingOrderNos = new Set<string>(existingOrderNos);
+          if (batchOrderNos.length > 0) {
+            const existingInTx = await tx.salesOrder.findMany({
+              where: { orderNo: { in: batchOrderNos } },
+              select: { orderNo: true },
+            });
+            for (const row of existingInTx) txExistingOrderNos.add(row.orderNo);
+          }
+
           const batchBarcodes = Array.from(new Set(batch.flatMap((group) => group.items.map((item) => item.barcode).filter((barcode): barcode is string => Boolean(barcode)))))
             .filter((barcode) => !productByBarcode.has(barcode));
           if (batchBarcodes.length > 0) {
             // Product/variant barcodes are randomized AES-GCM ciphertext. Never filter them in SQL;
-            // project the rows in this transaction, let the Prisma field layer decrypt them, then
-            // compare only in process memory. This also sees products committed since the cache load.
-            const barcodeProducts = await tx.product.findMany({
-              where: { isActive: true },
-              select: {
-                id: true, name: true, spec: true, skuCode: true, brand: true, barcode: true, costPrice: true, purchasePrice: true, hasMultiSpec: true, primaryUnit: true, multiUnits: true,
-                variants: { select: { id: true, specName: true, skuCode: true, barcode: true, initialCost: true, purchasePrice: true, subPrices: true } },
-              },
-            });
+            // resolve matching product IDs via the decrypted in-memory search index in this transaction,
+            // then load only those matched active rows by ID instead of full-table scanning 100k+ products per batch.
+            const wantedBatchBarcodes = new Set(batchBarcodes);
+            const matchedBarcodeProductIds = (await getProductSearchRows(auth.user.tenantSchema, tx))
+              .filter((row) => row.isActive === true && (
+                (row.barcode && wantedBatchBarcodes.has(row.barcode.trim()))
+                || row.variants.some((v) => v.barcode && wantedBatchBarcodes.has(v.barcode.trim()))
+              ))
+              .map((row) => row.id);
+            const barcodeProducts = matchedBarcodeProductIds.length > 0
+              ? (await Promise.all(
+                  chunkArray(matchedBarcodeProductIds, 1000).map((ids) =>
+                    tx.product.findMany({
+                      where: { id: { in: ids }, isActive: true },
+                      select: productImportSelect,
+                    }),
+                  ),
+                )).flat()
+              : [];
             for (const product of barcodeProducts) registerExistingProduct(product, productByIdentity, productByBarcode, productLoose);
           }
 
@@ -671,10 +723,11 @@ export async function POST(req: NextRequest) {
           }> = [];
 
           for (const g of batch) {
-            if (existingOrderNos.has(g.orderNo) || g.items.length === 0) {
+            if (txExistingOrderNos.has(g.orderNo) || g.items.length === 0) {
               batchSkippedOrders++;
               continue;
             }
+            txExistingOrderNos.add(g.orderNo);
 
             // 确保客户存在
             const customerKey = normalizeUniqueName(g.customerName);

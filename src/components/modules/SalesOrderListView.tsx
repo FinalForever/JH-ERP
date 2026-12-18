@@ -1,7 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   ChevronDown,
@@ -14,11 +14,19 @@ import {
   Printer,
   History,
   GripVertical,
+  Settings,
   X,
 } from 'lucide-react';
 import { CurrentUser, SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
 import { formatBusinessDate } from '@/lib/business-date';
 import { SortableColumnHeader } from '@/components/SortableColumnHeader';
+import {
+  ColumnConfigModal,
+  TableColumnPref,
+  loadTableColumns,
+  saveTableColumns,
+  startAdjacentColumnResize,
+} from '@/components/ColumnConfigModal';
 import { getDateRangeForLastDays, SortDirection } from '@/lib/list-sorting';
 import { PaginationBar } from '@/components/PaginationBar';
 import { PrintOrderModal } from '@/components/PrintOrderModal';
@@ -95,6 +103,23 @@ const DEFAULT_EXPORT_COLS = [
 
 const EXPORT_COLS_STORAGE_KEY = 'erp_sales_export_cols_v1';
 
+const SALES_COL_STORAGE_KEY_PREFIX = 'jh_erp_sales_orders_cols_v1';
+
+function buildDefaultSalesColumns(): TableColumnPref[] {
+  return [
+    { key: 'orderDate', label: '业务日期', visible: true, widthPx: 105, minWidthPx: 85, align: 'left' },
+    { key: 'orderNo', label: '单据编号', visible: true, widthPx: 195, minWidthPx: 120, align: 'left', locked: true },
+    { key: 'customerName', label: '客户', visible: true, widthPx: 150, minWidthPx: 90, align: 'left' },
+    { key: 'receivableAmount', label: '应收金额', visible: true, widthPx: 110, minWidthPx: 80, align: 'right' },
+    { key: 'receivedAmount', label: '实收金额', visible: true, widthPx: 110, minWidthPx: 80, align: 'right' },
+    { key: 'unpaidAmount', label: '待收金额', visible: true, widthPx: 110, minWidthPx: 80, align: 'right' },
+    { key: 'paymentStatus', label: '收款状态', visible: true, widthPx: 90, minWidthPx: 75, align: 'left' },
+    { key: 'invoiceStatus', label: '开票状态', visible: true, widthPx: 90, minWidthPx: 75, align: 'left' },
+    { key: 'remark', label: '备注', visible: true, widthPx: 160, minWidthPx: 85, align: 'left' },
+    { key: 'printStatus', label: '打印状态', visible: true, widthPx: 90, minWidthPx: 75, align: 'left' },
+  ];
+}
+
 export function SalesOrderListView({
   currentUser,
   settings,
@@ -142,6 +167,31 @@ export function SalesOrderListView({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [initialDateRange] = useState(() => getDateRangeForLastDays(30));
   const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'orderDate', direction: 'desc' });
+  const orderTypeLabel = fixedOrderType === 'RETURN' ? '销售退货单' : fixedOrderType === 'QUOTE' ? '报价单' : '销售单';
+  const colStorageKey = `${SALES_COL_STORAGE_KEY_PREFIX}_${fixedOrderType}`;
+  const defaultSalesCols = useMemo(() => buildDefaultSalesColumns(), []);
+  const [columns, setColumns] = useState<TableColumnPref[]>(() => buildDefaultSalesColumns());
+  const [showColModal, setShowColModal] = useState(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setColumns(loadTableColumns(colStorageKey, defaultSalesCols));
+  }, [colStorageKey, defaultSalesCols]);
+
+  useEffect(() => () => {
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = null;
+  }, []);
+
+  const updateColumns = useCallback((next: TableColumnPref[], commit = true) => {
+    setColumns(next);
+    if (commit) saveTableColumns(colStorageKey, next);
+  }, [colStorageKey]);
+
+  const visibleColumns = useMemo(
+    () => columns.filter((c) => c.locked || c.visible),
+    [columns]
+  );
 
   // 多选复选框（图 26 & 27）
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
@@ -409,9 +459,7 @@ export function SalesOrderListView({
     setPage(1);
   }
 
-  function renderSortHeader(label: string, key: string, align: 'left' | 'right' = 'left') {
-    return <SortableColumnHeader label={label} sortKey={key} activeSortKey={sort.key} direction={sort.direction} onSort={handleSort} align={align} className={`py-2 px-2 ${align === 'right' ? 'text-right' : ''}`} />;
-  }
+
 
   function toggleAllChecked() {
     setCheckedIds((previous) => togglePageSelection(previous, currentPageIds));
@@ -602,6 +650,10 @@ export function SalesOrderListView({
       const res = await fetch('/api/sales/import', { method: 'POST', body: fd });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 504) {
+          appAlert('导入超时（HTTP 504）：若通过 HTTPS 反向代理访问，请调大代理超时时间（如 Nginx proxy_read_timeout 300s）。后台已提交的批次已保留，稍等片刻后重新上传同一文件会自动跳过已导入单据。');
+          return;
+        }
         appAlert(d.error || `导入失败（HTTP ${res.status}）`);
         return;
       }
@@ -1005,6 +1057,17 @@ export function SalesOrderListView({
               )}
             </div>}
 
+            {canViewSales && (
+              <button
+                type="button"
+                onClick={() => setShowColModal(true)}
+                title={`自定义${orderTypeLabel}列表显示列与顺序`}
+                className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600 hover:text-brand-600 bg-white"
+              >
+                <Settings className="w-3.5 h-3.5" /> 自定义列/顺序
+              </button>
+            )}
+
             {checkedIds.length > 0 && (
               <span className="text-xs text-brand-600 font-medium">
                 已勾选 {checkedIds.length} 单
@@ -1052,39 +1115,71 @@ export function SalesOrderListView({
 
       {/* 列表主表格（含左侧复选框多选，对标图 26/27） */}
       <div className="flex-1 min-w-0 max-w-full overflow-auto overscroll-x-contain">
-        <table className="erp-list-table w-full min-w-[1050px] sm:min-w-0 text-left border-collapse text-xs">
+        <table className="erp-list-table w-full text-left border-collapse text-xs table-fixed min-w-full">
           <thead className="bg-[#f2f5f9] text-slate-600 sticky top-0 z-10 border-b border-slate-200">
             <tr className="divide-x divide-slate-300/80">
-              <th className="py-2 px-2 text-center w-9">
-                <input
-                  type="checkbox"
-                  checked={allChecked}
-                  onChange={toggleAllChecked}
-                  className="w-4 h-4 accent-brand-500 cursor-pointer align-middle"
-                />
+              <th className="py-2 px-1 text-center w-14">
+                <div className="inline-flex items-center justify-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    onChange={toggleAllChecked}
+                    className="w-4 h-4 accent-brand-500 cursor-pointer align-middle"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowColModal(true)}
+                    title="自定义列显示与顺序"
+                    className="inline-flex items-center justify-center p-1 rounded-sm text-slate-500 hover:text-brand-600 hover:bg-slate-200/70"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </th>
               <th className="py-2 px-2 text-center w-10">#</th>
-              {renderSortHeader('业务日期', 'orderDate')}
-              {renderSortHeader('单据编号', 'orderNo')}
-              {renderSortHeader('客户', 'customerName')}
-              {renderSortHeader('应收金额', 'receivableAmount', 'right')}
-              {renderSortHeader('实收金额', 'receivedAmount', 'right')}
-              {renderSortHeader('待收金额', 'unpaidAmount', 'right')}
-              {renderSortHeader('收款状态', 'paymentStatus')}
-              {renderSortHeader('开票状态', 'invoiceStatus')}
-              {renderSortHeader('备注', 'remark')}
-              {renderSortHeader('打印状态', 'printStatus')}
-              <th className="py-2 px-2 text-right">操作</th>
+              {visibleColumns.map((col, idx) => {
+                const nextCol = visibleColumns[idx + 1];
+                const style = { width: `${col.widthPx}px`, minWidth: `${col.minWidthPx ?? 60}px` };
+                const alignClass = col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left';
+                const resizeHandle = nextCol && (
+                  <span
+                    role="separator"
+                    onMouseDown={(e) => {
+                      activeDragCleanupRef.current?.();
+                      activeDragCleanupRef.current = startAdjacentColumnResize(e, col.key, nextCol.key, columns, updateColumns);
+                    }}
+                    title="拖动调整列宽"
+                    className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-400/60"
+                  />
+                );
+                return (
+                  <SortableColumnHeader
+                    key={col.key}
+                    label={col.label}
+                    sortKey={col.key}
+                    activeSortKey={sort.key}
+                    direction={sort.direction}
+                    onSort={handleSort}
+                    align={col.align || 'left'}
+                    dataColKey={col.key}
+                    cssStyle={style}
+                    className={`py-2 px-2 ${alignClass}`}
+                  >
+                    {resizeHandle}
+                  </SortableColumnHeader>
+                );
+              })}
+              <th className="py-2 px-2 w-[150px] text-right">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {loading ? (
               <tr>
-                <td colSpan={13} className="py-10 text-center text-slate-400">正在加载销售单列表...</td>
+                <td colSpan={visibleColumns.length + 3} className="py-10 text-center text-slate-400">正在加载销售单列表...</td>
               </tr>
             ) : items.length === 0 ? (
               <tr>
-                <td colSpan={13} className="py-10 text-center text-slate-400">{canViewSales ? (loadError ? '加载失败，请点上方的「重试」' : '暂无符合条件的销售单据') : (canCreateCurrentType || canImportSales) ? '当前账号无查看历史单据权限，可通过上方按钮新增单据' : '当前账号无查看历史单据权限'}</td>
+                <td colSpan={visibleColumns.length + 3} className="py-10 text-center text-slate-400">{canViewSales ? (loadError ? '加载失败，请点上方的「重试」' : '暂无符合条件的销售单据') : (canCreateCurrentType || canImportSales) ? '当前账号无查看历史单据权限，可通过上方按钮新增单据' : '当前账号无查看历史单据权限'}</td>
               </tr>
             ) : (
               items.map((o, idx) => {
@@ -1111,56 +1206,77 @@ export function SalesOrderListView({
                       />
                     </td>
                     <td className="py-2 px-2 text-center text-slate-400">{(page - 1) * pageSize + idx + 1}</td>
-                    <td className="py-2 px-2 whitespace-nowrap">{formatBusinessDate(o.orderDate)}</td>
-                    <td className="py-2.5 px-2 font-mono text-brand-600 font-medium whitespace-nowrap">
-                      <button type="button" onClick={(e) => { e.stopPropagation(); onViewOrder(o); }} className="hover:underline">
-                        {o.orderNo}
-                      </button>
-                      {o.status === 'DRAFT' && (
-                        <span className="ml-1 px-1 py-0.5 text-[10px] bg-amber-100 text-amber-700 rounded-sm">挂单</span>
-                      )}
-                    </td>
-                    <td className="py-2 px-2 font-medium text-slate-800">{o.customerName}</td>
-                    <td className="py-2 px-2 text-right font-mono">{fmtMoney(o.receivableAmount)}</td>
-                    <td className="py-2 px-2 text-right font-mono text-emerald-600">{o.orderType === 'QUOTE' ? '—' : fmtMoney(o.receivedAmount)}</td>
-                    <td className="py-2 px-2 text-right font-mono font-medium text-red-600">{o.orderType === 'QUOTE' ? '—' : canSeeUnpaidAmount && o.unpaidAmount != null ? fmtMoney(o.unpaidAmount) : '***'}</td>
-                    <td className="py-2 px-2">
-                      {o.orderType === 'QUOTE' ? (
-                        <span className="text-sky-700">报价单</span>
-                      ) : o.paymentStatus === 'PAID' ? (
-                        <span className="text-emerald-600">已结清</span>
-                      ) : o.paymentStatus === 'PARTIAL' ? (
-                        <span className="text-amber-600">部分结清</span>
-                      ) : (
-                        <span className="text-red-500">未结清</span>
-                      )}
-                    </td>
-                    {/* v2.2.06：只有「有开票权限 + 未作废 + 非报价单」才是可点的切换按钮；
-                        报价单没有开票概念，显示静态「—」；无权限或已作废显示静态文本，且不再 stopPropagation
-                        （旧写法整格无条件拦截冒泡，点这一格既改不了状态、也进不去单据详情）。 */}
-                    {canInvoiceSales && !isVoided && o.orderType !== 'QUOTE' ? (
-                      <td className="py-2 px-2" onClick={(e) => { e.stopPropagation(); toggleInvoice(o); }}>
-                        <button type="button" title="点击一键切换开票状态" className={`hover:underline ${o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}`}>
-                          {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
-                        </button>
-                      </td>
-                    ) : (
-                      <td className="py-2 px-2">
-                        {o.orderType === 'QUOTE' ? (
-                          <span className="text-slate-400">—</span>
-                        ) : (
-                          <span className={o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}>
-                            {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
-                          </span>
-                        )}
-                      </td>
-                    )}
-                    <td className="py-2 px-2 max-w-[160px] truncate text-slate-500">{o.remark || ''}</td>
-                    <td className="py-2 px-2">
-                      <span className={o.printStatus === 'PRINTED' ? 'text-slate-500' : 'text-red-500'}>
-                        {o.printStatus === 'PRINTED' ? '已打印' : '未打印'}
-                      </span>
-                    </td>
+                    {visibleColumns.map((col) => {
+                      switch (col.key) {
+                        case 'orderDate':
+                          return <td key={col.key} className="py-2 px-2 whitespace-nowrap truncate">{formatBusinessDate(o.orderDate)}</td>;
+                        case 'orderNo':
+                          return (
+                            <td key={col.key} className="py-2.5 px-2 font-mono text-brand-600 font-medium whitespace-nowrap truncate">
+                              <button type="button" onClick={(e) => { e.stopPropagation(); onViewOrder(o); }} className="hover:underline">
+                                {o.orderNo}
+                              </button>
+                              {o.status === 'DRAFT' && (
+                                <span className="ml-1 px-1 py-0.5 text-[10px] bg-amber-100 text-amber-700 rounded-sm">挂单</span>
+                              )}
+                            </td>
+                          );
+                        case 'customerName':
+                          return <td key={col.key} className="py-2 px-2 font-medium text-slate-800 truncate" title={o.customerName}>{o.customerName}</td>;
+                        case 'receivableAmount':
+                          return <td key={col.key} className="py-2 px-2 text-right font-mono truncate">{fmtMoney(o.receivableAmount)}</td>;
+                        case 'receivedAmount':
+                          return <td key={col.key} className="py-2 px-2 text-right font-mono text-emerald-600 truncate">{o.orderType === 'QUOTE' ? '—' : fmtMoney(o.receivedAmount)}</td>;
+                        case 'unpaidAmount':
+                          return <td key={col.key} className="py-2 px-2 text-right font-mono font-medium text-red-600 truncate">{o.orderType === 'QUOTE' ? '—' : canSeeUnpaidAmount && o.unpaidAmount != null ? fmtMoney(o.unpaidAmount) : '***'}</td>;
+                        case 'paymentStatus':
+                          return (
+                            <td key={col.key} className="py-2 px-2 truncate">
+                              {o.orderType === 'QUOTE' ? (
+                                <span className="text-sky-700">报价单</span>
+                              ) : o.paymentStatus === 'PAID' ? (
+                                <span className="text-emerald-600">已结清</span>
+                              ) : o.paymentStatus === 'PARTIAL' ? (
+                                <span className="text-amber-600">部分结清</span>
+                              ) : (
+                                <span className="text-red-500">未结清</span>
+                              )}
+                            </td>
+                          );
+                        case 'invoiceStatus':
+                          /* v2.2.06：只有「有开票权限 + 未作废 + 非报价单」才是可点的切换按钮；
+                             报价单没有开票概念，显示静态「—」；无权限或已作废显示静态文本，且不再 stopPropagation */
+                          return canInvoiceSales && !isVoided && o.orderType !== 'QUOTE' ? (
+                            <td key={col.key} className="py-2 px-2 truncate" onClick={(e) => { e.stopPropagation(); toggleInvoice(o); }}>
+                              <button type="button" title="点击一键切换开票状态" className={`hover:underline ${o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}`}>
+                                {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
+                              </button>
+                            </td>
+                          ) : (
+                            <td key={col.key} className="py-2 px-2 truncate">
+                              {o.orderType === 'QUOTE' ? (
+                                <span className="text-slate-400">—</span>
+                              ) : (
+                                <span className={o.invoiceStatus === 'INVOICED' ? 'text-emerald-600' : 'text-red-500'}>
+                                  {o.invoiceStatus === 'INVOICED' ? '已开票' : '未开票'}
+                                </span>
+                              )}
+                            </td>
+                          );
+                        case 'remark':
+                          return <td key={col.key} className="py-2 px-2 truncate text-slate-500" title={o.remark || ''}>{o.remark || ''}</td>;
+                        case 'printStatus':
+                          return (
+                            <td key={col.key} className="py-2 px-2 truncate">
+                              <span className={o.printStatus === 'PRINTED' ? 'text-slate-500' : 'text-red-500'}>
+                                {o.printStatus === 'PRINTED' ? '已打印' : '未打印'}
+                              </span>
+                            </td>
+                          );
+                        default:
+                          return <td key={col.key} className="py-2 px-2" />;
+                      }
+                    })}
                     <td className="py-2 px-2 text-right text-brand-600" onClick={(e) => e.stopPropagation()}>
                       {/* v2.1.21：操作列固定在右侧（erp-list-table），去掉「打印」（在详情页打印），按钮间距收紧 */}
                       <span className="erp-op-actions">
@@ -1182,11 +1298,19 @@ export function SalesOrderListView({
           {canViewSales && (
             <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-xs sticky bottom-0">
               <tr>
-                <td colSpan={5} className="py-2 px-3">合计（当前筛选条件）</td>
-                <td className="py-2 px-2 text-right font-mono">{fmtMoney(summary.receivableAmount)}</td>
-                <td className="py-2 px-2 text-right font-mono text-emerald-700">{fmtMoney(summary.receivedAmount)}</td>
-                <td className="py-2 px-2 text-right font-mono text-red-600">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>
-                <td colSpan={4} />
+                <td colSpan={2} className="py-2 px-2 whitespace-nowrap">合计</td>
+                {visibleColumns.map((col) => {
+                  if (col.key === 'receivableAmount') {
+                    return <td key={col.key} className="py-2 px-2 text-right font-mono truncate">{fmtMoney(summary.receivableAmount)}</td>;
+                  }
+                  if (col.key === 'receivedAmount') {
+                    return <td key={col.key} className="py-2 px-2 text-right font-mono text-emerald-700 truncate">{fmtMoney(summary.receivedAmount)}</td>;
+                  }
+                  if (col.key === 'unpaidAmount') {
+                    return <td key={col.key} className="py-2 px-2 text-right font-mono text-red-600 truncate">{canSeeUnpaidAmount && summary.unpaidAmount != null ? fmtMoney(summary.unpaidAmount) : '***'}</td>;
+                  }
+                  return <td key={col.key} />;
+                })}
                 <td />
               </tr>
             </tfoot>
@@ -1561,6 +1685,15 @@ export function SalesOrderListView({
           }
         />
       )}
+
+      <ColumnConfigModal
+        open={showColModal}
+        title={`自定义${orderTypeLabel}列表列显示与顺序`}
+        columns={columns}
+        onChange={(next) => updateColumns(next, true)}
+        onReset={() => updateColumns(buildDefaultSalesColumns(), true)}
+        onClose={() => setShowColModal(false)}
+      />
     </div>
   );
 }

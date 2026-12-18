@@ -74,8 +74,8 @@ test('v2.2.06 #1 开票单元格只在有权限且未作废、非报价单时可
   // 报价单显示静态「—」
   const cell = sliceBetween(
     code,
-    "{canInvoiceSales && !isVoided && o.orderType !== 'QUOTE' ? (",
-    '<td className="py-2 px-2 max-w-[160px] truncate text-slate-500">',
+    "return canInvoiceSales && !isVoided && o.orderType !== 'QUOTE' ? (",
+    "case 'remark':",
   );
   assert.match(cell, /o\.orderType === 'QUOTE' \? \(\s*<span className="text-slate-400">—<\/span>/, '报价单显示静态 —');
   assert.doesNotMatch(cell, /<button[^>]*toggleInvoice/, '静态分支里不能还有可点按钮');

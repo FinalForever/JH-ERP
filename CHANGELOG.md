@@ -3,6 +3,15 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.34 (2026-12-18)
+
+### 修复与优化
+- **销售单批量导入性能与并发冲突修复**（`src/app/api/sales/import/route.ts`）：
+  - 预加载与批内条码刷新改走进程内增量解密索引（`getCustomerSearchRows` / `getProductSearchRows`）定位命中的 ID 后按 `id IN` 分块回表，消除 10 万级商品库下每次导入及每批次全表解密导致 HTTPS 反向代理超时（HTTP 504）的问题。
+  - 批次事务持咨询锁后在事务内重查 `tx.salesOrder.findMany` 并去重 `orderNo`，彻底修复代理超时重试或并发导入触发 `Unique constraint failed on the constraint: sales_orders_order_no_key`（P2002）的报错；前端收到 HTTP 504 时给出调大代理超时与重传自动跳过的明确提示。
+- **销售单 / 销售退货单 / 报价单列表自定义列与列宽拖动**（`src/components/modules/SalesOrderListView.tsx`）：
+  - 补齐工具栏「自定义列/顺序」按钮、表头齿轮入口、列显示/隐藏与排序弹窗（`ColumnConfigModal`）以及相邻列宽拖动调整（`startAdjacentColumnResize`，全量兼容生产 CSP `style-src-attr 'none'`），合计行金额列与动态列顺序自动对齐，按单据类型独立持久化。
+
 ## v2.2.33（2026-12-17）
 
 - **ARM64 测试环境 10 阶段真机与安全验收缺陷收口**：基于 `v2.2.32` 在 ARM64 测试环境 真机隔离环境完成 10 阶段全量验收（0 严重、0 高危），收口实测发现的全部 **5 项缺陷**（3 中危 + 2 低危），无数据库迁移与依赖变更：

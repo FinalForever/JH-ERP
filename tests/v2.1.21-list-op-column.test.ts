@@ -45,7 +45,7 @@ test('v2.1.21 销售单 / 进货单列表行内去掉「打印」（在详情页
   // 详情里仍可打印
   assert.match(sales, /打印此单/);
   assert.match(purchases, /setPrintMode\('print'\); setPrintTarget\(viewingOrder\)/);
-  assert.match(sales, /<td colSpan=\{4\} \/>\s*<td \/>/);
+  assert.match(sales, /<tfoot[\s\S]*?<td \/>\s*<\/tr>\s*<\/tfoot>/);
   assert.match(purchases, /<td colSpan=\{2\} \/>\s*<td \/>/);
   for (const src of [sales, purchases]) assert.doesNotMatch(src, /text-right whitespace-nowrap space-x-2 text-brand-600/);
 });
