@@ -34,7 +34,7 @@ import ExcelJS from 'exceljs';
  * 记账顺序铺数据（同 `POST /api/purchases`、`POST /api/purchases/returns`、`PATCH /api/purchases/returns/[id]`）。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

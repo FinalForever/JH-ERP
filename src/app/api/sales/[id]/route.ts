@@ -38,8 +38,6 @@ export async function GET(
 ) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
-  const permissionError = requirePermission(auth.user, 'sales.view');
-  if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
   const { id } = await context.params;
@@ -53,6 +51,14 @@ export async function GET(
     },
   });
   if (!order) return NextResponse.json({ error: '单据不存在' }, { status: 404 });
+  // v2.2.38：只有退货/报价开单权限的员工可以查看对应类型的单据详情（列表入口已放开，详情同步放开）。
+  const canViewThisOrder = hasPermission(auth.user, 'sales.view')
+    || (order.orderType === 'RETURN' && hasPermission(auth.user, 'sales.return.create'))
+    || (order.orderType === 'QUOTE' && hasPermission(auth.user, 'sales.quote.create'));
+  if (!canViewThisOrder) {
+    const permissionError = requirePermission(auth.user, 'sales.view');
+    if (permissionError) return permissionError;
+  }
 
   const syncedOrder = {
     ...order,
@@ -154,7 +160,7 @@ export async function PATCH(
         if (existingAllocations > 0) throw new Error('该单已有按单收款核销，请先作废相关收款单后再作废销售单');
 
         // 仅已完成且非报价单需要回滚库存、欠款与资金账户
-        if (order.status === OrderStatus.COMPLETED && order.orderType !== 'QUOTE') {
+        if (order.status === OrderStatus.COMPLETED && order.orderType !== 'QUOTE' && order.ledgerApplied !== false) {
           const settings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
           const allowNeg = settings?.allowNegativeStock ?? true;
 
@@ -424,6 +430,17 @@ export async function PUT(
 
   const { id } = await context.params;
   enterTenantSchema(auth.user.tenantSchema);
+  // v2.2.38：修改退货单/报价单除了 sales.edit 还必须分别具备 sales.return.create / sales.quote.create，
+  // 与开单（POST /api/sales）同一口径；旧代码只有 sales.edit 就能改任意退货/报价单。
+  // 单据类型不可通过改单变更（事务内会拒绝 orderType 不一致），因此这里预读的类型与事务内一致。
+  const existingOrderMeta = await prisma.salesOrder.findUnique({ where: { id }, select: { orderType: true } });
+  if (!existingOrderMeta) return NextResponse.json({ error: '原单据不存在' }, { status: 404 });
+  const specializedEditPermissionError = existingOrderMeta.orderType === 'RETURN'
+    ? requirePermission(auth.user, 'sales.return.create')
+    : existingOrderMeta.orderType === 'QUOTE'
+      ? requirePermission(auth.user, 'sales.quote.create')
+      : null;
+  if (specializedEditPermissionError) return specializedEditPermissionError;
   const jsonBody = await readJsonBody(req);
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
@@ -434,6 +451,15 @@ export async function PUT(
   }
   const d = parsed.data;
   const ip = getClientIp(req);
+  // v2.2.38：业务员改动同样必须指向账套里真实存在且启用中的账号，姓名取库里的账号姓名（与开单同口径）。
+  let resolvedSalesperson: { id: string; name: string } | null = null;
+  if (d.salespersonId && d.salespersonId !== auth.user.userId) {
+    const sp = await prisma.user.findFirst({ where: { id: d.salespersonId, isActive: true }, select: { id: true, name: true } });
+    if (!sp) return NextResponse.json({ error: '所选业务员不存在或已停用' }, { status: 400 });
+    resolvedSalesperson = { id: sp.id, name: sp.name };
+  } else if (d.salespersonId === auth.user.userId) {
+    resolvedSalesperson = { id: auth.user.userId, name: auth.user.name };
+  }
 
   const expectedUpdatedAt = typeof d.expectedUpdatedAt === 'string' ? d.expectedUpdatedAt.trim() : '';
   const forceOverwrite = d.forceOverwrite === true;
@@ -487,7 +513,14 @@ export async function PUT(
       const roundingRule = settings?.roundingRule ?? 'NONE';
 
       const newCustomerId = String(d.customerId || oldOrder.customerId);
-      const newStatus: OrderStatus = d.status === 'DRAFT' ? OrderStatus.DRAFT : OrderStatus.COMPLETED;
+      const newStatus: OrderStatus = d.status
+        ? (d.status === 'DRAFT' ? OrderStatus.DRAFT : OrderStatus.COMPLETED)
+        : oldOrder.status;
+      if (oldOrder.status === OrderStatus.COMPLETED && newStatus === OrderStatus.DRAFT) {
+        throw new Error('已完成单据不可直接改回草稿，请使用作废功能');
+      }
+      const oldLedgerApplied = oldOrder.ledgerApplied !== false;
+      const targetLedgerApplied = oldOrder.status === OrderStatus.COMPLETED ? oldLedgerApplied : true;
       const newItemsRaw = d.items;
       if (newItemsRaw.length === 0) throw new Error('请至少保留一行商品明细');
       const autoCreate = settings?.autoCreateProduct ?? true;
@@ -513,7 +546,7 @@ export async function PUT(
         });
         if (customerSwitchBlockReason) throw new Error(customerSwitchBlockReason);
         // 回滚量：原单已生效（COMPLETED 且非 QUOTE）才有台账，退货单回滚方向相反
-        const postsOldLedgerForSwitch = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+        const postsOldLedgerForSwitch = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && oldLedgerApplied;
         const switchRollbackDebt = postsOldLedgerForSwitch ? round2(Number(oldOrder.unpaidAmount)) : 0;
         const oldCustomerBlockReason = editPartyBalanceBlockReason(
           'customer',
@@ -591,7 +624,7 @@ export async function PUT(
 
       // v2.1.81：资金账户——旧流水涉及账户 + 新账户合并去重后按 id 升序一次锁齐（在 products/product_variants 之后）。
       // 旧代码只锁新账户，旧流水账户完全未锁，作废旧流水时可能与其他收付款并发覆盖余额。
-      const oldFlows = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE'
+      const oldFlows = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && oldLedgerApplied
         ? await tx.fundFlow.findMany({ where: { salesOrderId: oldOrder.id, status: { not: OrderStatus.VOIDED } } })
         : [];
       const newAccountId = oldOrder.orderType === 'QUOTE' ? null : d.accountId || oldOrder.accountId || null;
@@ -622,7 +655,7 @@ export async function PUT(
       }
 
       // 第一步：若原单已生效（COMPLETED 且非 QUOTE），先精确回滚原库存、原欠款与原随单收款
-      if (oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE') {
+      if (oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && oldLedgerApplied) {
         const oldReverseSign = oldOrder.orderType === 'RETURN' ? -1 : 1;
         for (const oldItem of oldOrder.items) {
           const st = stockMap.get(oldItem.productId);
@@ -749,7 +782,7 @@ export async function PUT(
           };
         });
 
-      const discountPercent = Number(d.discountPercent ?? 100);
+      const discountPercent = Number(d.discountPercent ?? Number(oldOrder.discountPercent));
       // v2.2.04：销售单任何一行折后基础单位成交价低于进货价，都要 `sensitive.belowPurchase`（退货单 / 报价单不拦）。
       // 进货价取明细行对应规格（有规格时）否则商品的 purchase_price，口径与开单一致。
       if (oldOrder.orderType === 'SALE' && !canBelowPurchase) {
@@ -769,7 +802,7 @@ export async function PUT(
         );
         if (belowLineNo !== null) throw new BelowPurchasePriceError(belowLineNo);
       }
-      const freightAmount = round2(Number(d.freightAmount ?? 0));
+      const freightAmount = round2(Number(d.freightAmount ?? Number(oldOrder.freightAmount)));
       const totalQty = round2(resolvedItems.reduce((s: number, r: { qty: number }) => s + r.qty, 0));
       assertQtyWithinLimit(totalQty, '销售单总数量');
       const goodsAmount = round2(resolvedItems.reduce((s: number, r: { amount: number }) => s + r.amount, 0));
@@ -789,17 +822,17 @@ export async function PUT(
         status: newStatus,
         isDefaultWalkIn: Boolean(newCust.isDefaultWalkIn),
         receivableAmount,
-        requestedReceivedAmount: Number(d.receivedAmount ?? 0),
+        requestedReceivedAmount: Number(d.receivedAmount ?? Number(oldOrder.receivedAmount)),
       });
       const { receivedAmount, unpaidAmount, paymentStatus } = settlement;
       // v2.1.91：客户未切换时不拦历史单据（v2.1.88 的口径），但如果本次改单会让该客户的欠款净变动——
       // 草稿单转正挂账（unpaidAmount !== 0）、或金额变化导致未收余额变化——余额就被写回一份已删除档案。
       // 作废有 `voidPartyBlockReason` 闸门，改金额不能成为绕过它的入口。净变动 = 回滚原单欠款 + 新单挂账。
       if (newCustomerId === oldOrder.customerId) {
-        const postsOldLedger = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+        const postsOldLedger = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && oldLedgerApplied;
         const oldUnpaidForGuard = postsOldLedger ? round2(Number(oldOrder.unpaidAmount)) : 0;
         const rollbackDebtDelta = oldUnpaidForGuard === 0 ? 0 : (oldOrder.orderType === 'RETURN' ? oldUnpaidForGuard : -oldUnpaidForGuard);
-        const postsNewLedgerForGuard = newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+        const postsNewLedgerForGuard = newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && targetLedgerApplied;
         const applyDebtDelta = postsNewLedgerForGuard && unpaidAmount !== 0
           ? (oldOrder.orderType === 'RETURN' ? -unpaidAmount : unpaidAmount)
           : 0;
@@ -811,7 +844,7 @@ export async function PUT(
       assertDocumentAmountWithinLimit(totalCost, '成本金额合计');
       assertDocumentAmountWithinLimit(totalProfit, '毛利合计');
       // v2.1.81：按「旧流水回滚 + 新流水入账/出账」的净变动校验每个受影响账户最终余额 >= 0
-      const postsNewLedger = newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE';
+      const postsNewLedger = newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && targetLedgerApplied;
       const balancesAfterLock = new Map(lockedAccounts.map((account) => [account.id, Number(account.balance)]));
       const accountDeltas = accumulateAccountDeltas([
         ...oldFlows.map((flow) => ({
@@ -836,7 +869,7 @@ export async function PUT(
       }
 
       // 第三步：若新状态为 COMPLETED 且非 QUOTE，应用新库存、新欠款与新资金流水
-      if (newStatus === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE') {
+      if (postsNewLedger) {
         const applySign = oldOrder.orderType === 'RETURN' ? 1 : -1;
         for (const item of resolvedItems) {
           const st = stockMap.get(item.productId);
@@ -954,8 +987,8 @@ export async function PUT(
           orderDate: d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : oldOrder.orderDate,
           customerId: newCust.id,
           customerName: newCust.name,
-          salespersonId: d.salespersonId || oldOrder.salespersonId,
-          salespersonName: d.salespersonName || oldOrder.salespersonName,
+          salespersonId: resolvedSalesperson?.id || oldOrder.salespersonId,
+          salespersonName: resolvedSalesperson?.name || oldOrder.salespersonName,
           totalQty,
           goodsAmount,
           discountPercent,

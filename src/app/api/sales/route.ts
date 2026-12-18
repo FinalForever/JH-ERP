@@ -61,9 +61,18 @@ export async function GET(req: NextRequest) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
   const facetsOnly = req.nextUrl.searchParams.get('facets') === '1';
+  // v2.2.38：只有退货/报价开单权限、没有 sales.view 的员工也能打开对应的列表页：
+  // 列表按 orderType=RETURN / QUOTE 查询时，分别允许 sales.return.create / sales.quote.create。
+  const listOrderType = req.nextUrl.searchParams.get('orderType');
   const permissionError = facetsOnly
-    ? requireAnyPermission(auth.user, ['sales.view', 'sales.create'])
-    : requirePermission(auth.user, 'sales.view');
+    ? requireAnyPermission(auth.user, ['sales.view', 'sales.create', 'sales.return.create', 'sales.quote.create'])
+    : hasPermission(auth.user, 'sales.view')
+      ? null
+      : listOrderType === 'RETURN'
+        ? requirePermission(auth.user, 'sales.return.create')
+        : listOrderType === 'QUOTE'
+          ? requirePermission(auth.user, 'sales.quote.create')
+          : requirePermission(auth.user, 'sales.view');
   if (permissionError) return permissionError;
   enterTenantSchema(auth.user.tenantSchema);
 
@@ -580,6 +589,16 @@ export async function POST(req: NextRequest) {
   // 接口层完全不拦：没有该权限的销售一样能以任意低价开单（毛利被负着往下扣）。退货单与
   // 报价单不涉及销售毛利，沿用原口径不拦（报价单只是报价，不改库存与欠款）。
   const canBelowPurchase = hasPermission(auth.user, BELOW_PURCHASE_PERMISSION);
+  // v2.2.38：业务员必须指向账套里真实存在且启用中的账号，姓名一律用库里的账号姓名。
+  // 旧代码直接采用前端传来的 salespersonId / salespersonName，能任意伪造业绩归属。
+  let resolvedSalespersonId = auth.user.userId;
+  let resolvedSalespersonName = auth.user.name;
+  if (d.salespersonId && d.salespersonId !== auth.user.userId) {
+    const sp = await prisma.user.findFirst({ where: { id: d.salespersonId, isActive: true }, select: { id: true, name: true } });
+    if (!sp) return NextResponse.json({ error: '所选业务员不存在或已停用' }, { status: 400 });
+    resolvedSalespersonId = sp.id;
+    resolvedSalespersonName = sp.name;
+  }
   const ip = getClientIp(req);
 
   try {
@@ -826,8 +845,8 @@ export async function POST(req: NextRequest) {
           orderDate,
           customerId: customer.id,
           customerName: customer.name,
-          salespersonId: d.salespersonId || auth.user.userId,
-          salespersonName: d.salespersonName || auth.user.name,
+          salespersonId: resolvedSalespersonId,
+          salespersonName: resolvedSalespersonName,
           creatorId: auth.user.userId,
           creatorName: auth.user.name,
           totalQty,

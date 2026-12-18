@@ -195,10 +195,16 @@ export async function PATCH(req: NextRequest) {
           name: d.name,
           pinyin: toPinyinInitials(d.name),
           ...(hasPermission(auth.user, 'sensitive.customerPhone')
-            ? { phone: d.phone ?? null, contact: d.contact ?? null }
+            ? {
+                ...(d.phone !== undefined ? { phone: d.phone ?? null } : {}),
+                ...(d.contact !== undefined ? { contact: d.contact ?? null } : {}),
+              }
             : {}),
           ...(hasPermission(auth.user, 'sensitive.customerAddress')
-            ? { address: d.address ?? null, remark: d.remark ?? null }
+            ? {
+                ...(d.address !== undefined ? { address: d.address ?? null } : {}),
+                ...(d.remark !== undefined ? { remark: d.remark ?? null } : {}),
+              }
             : {}),
         },
       });

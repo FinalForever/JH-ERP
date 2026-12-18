@@ -373,8 +373,10 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   if (operation === 'updateManyAndReturn') {
                     const returnedRows: unknown[] = [];
                     for (const chunk of chunkIds(match.ids, DETAIL_FETCH_CHUNK)) {
+                      // v2.2.38：写回时保留剥离后的原始 SQL 筛选条件（AND sqlWhere），不再只按 id 下推、
+                      // 丢掉原来的筛选条件；扫描后被改到不再满足条件的行不会被误伤。
                       // match.ids 均来自当前模型的 id 回查，按 typeof args 收窄以通过 Prisma 全模型联合参数类型检查
-                      const chunkArgs = { ...a, where: { id: { in: chunk } } } as unknown as typeof args;
+                      const chunkArgs = { ...a, where: { AND: [sqlWhere, { id: { in: chunk } }] } } as unknown as typeof args;
                       const chunkRes = await query(chunkArgs);
                       noteOrderIndexWrite(safe, model, operation, chunkArgs, chunkRes);
                       if (Array.isArray(chunkRes)) returnedRows.push(...chunkRes);
@@ -383,7 +385,8 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   }
                   let totalCount = 0;
                   for (const chunk of chunkIds(match.ids, DETAIL_FETCH_CHUNK)) {
-                    const chunkArgs = { ...a, where: { id: { in: chunk } } } as unknown as typeof args;
+                    // v2.2.38：同 updateManyAndReturn，写回时保留原始 SQL 筛选条件
+                    const chunkArgs = { ...a, where: { AND: [sqlWhere, { id: { in: chunk } }] } } as unknown as typeof args;
                     const chunkRes = await query(chunkArgs);
                     noteOrderIndexWrite(safe, model, operation, chunkArgs, chunkRes);
                     totalCount += Number((chunkRes as { count?: number } | null | undefined)?.count ?? 0);

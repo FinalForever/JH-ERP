@@ -185,6 +185,16 @@ export async function PATCH(req: NextRequest) {
       const target = await tx.roleDefinition.findUnique({ where: { id: parsed.data.id } });
       if (!target) throw new Error('ROLE_NOT_FOUND');
       const isBuiltInAdmin = isBuiltInAdminOf(target as { isSystem: boolean; baseRole: 'ADMIN' | 'STAFF' });
+      // v2.2.38：账套管理员不能管理其他管理员账号（users 路由已有同一规则）。
+      // 旧代码只拦了用户管理，管理员 A 仍可修改管理员 B 绑定的自定义角色（改权限/基础角色/名称），
+      // 变相降权或洗澡其他管理员。这里把“角色已被其他启用中的管理员占用”的情况一并拦下。
+      if (!isBuiltInAdmin) {
+        const otherBoundAdmin = await tx.user.findFirst({
+          where: { customRoleId: target.id, role: 'ADMIN', isActive: true, id: { not: auth.user.userId } },
+          select: { id: true },
+        });
+        if (otherBoundAdmin) throw new Error('ROLE_BOUND_OTHER_ADMIN');
+      }
       const nextName = isBuiltInAdmin ? target.name : (parsed.data.name ?? target.name);
       const nextBaseRole = isBuiltInAdmin ? 'ADMIN' : (parsed.data.baseRole ?? target.baseRole);
       const nextPerms = isBuiltInAdmin
@@ -271,6 +281,9 @@ export async function PATCH(req: NextRequest) {
         { error: '该角色关联着账套里最后一个启用中的管理员，降级后账套将没有管理员；请先指定其他管理员' },
         { status: 400 }
       );
+    }
+    if (err instanceof Error && err.message === 'ROLE_BOUND_OTHER_ADMIN') {
+      return noStoreJson({ error: '账套管理员不能修改其他管理员正在使用的角色' }, { status: 403 });
     }
     throw err;
   }

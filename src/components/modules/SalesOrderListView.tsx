@@ -1094,7 +1094,7 @@ export function SalesOrderListView({
               type="button"
               onClick={openExportHistory}
               className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600"
-              title="查看近 30 天导出记录"
+              title="查看近 7 天导出记录"
             >
               <History className="w-3.5 h-3.5" /> 导出记录
             </button>}
@@ -1557,7 +1557,7 @@ export function SalesOrderListView({
         </div>
       )}
 
-      {/* 导出记录弹窗（对标图 28：保留 30 天，一键重新下载） */}
+      {/* 导出记录弹窗（保留 7 天，一键重新下载） */}
       {showExportHistory && (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
           <div className="bg-white rounded-lg shadow-2xl w-full max-w-2xl overflow-hidden text-xs">
@@ -1567,7 +1567,7 @@ export function SalesOrderListView({
               <button type="button" onClick={closeExportHistory} className="text-slate-400 hover:text-slate-700"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-4 space-y-2">
-              <div className="text-[11px] text-slate-400">仅保存 30 天内导出的数据，支持随时重新下载</div>
+              <div className="text-[11px] text-slate-400">仅保存 7 天内导出的数据，支持随时重新下载</div>
               <div className="max-h-80 overflow-auto border rounded-sm">
                 <table className="w-full text-left border-collapse">
                   <thead className="bg-slate-50 border-b text-slate-600">

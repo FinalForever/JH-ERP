@@ -100,7 +100,17 @@ export function InventoryView({
       if (scanned) {
         const exactProduct = listedProducts.find((product) => product.barcode === scanned || product.variants?.some((variant) => variant.barcode === scanned));
         if (exactProduct) {
-          const exactVariant = exactProduct.variants?.find((variant) => variant.barcode === scanned && !variant.isDisabled);
+          // v2.2.38：扫到已停用的规格/条码时不得自动换成第一个可用规格去盘点（会把库存调到别的规格上）。
+          const matchedVariant = exactProduct.variants?.find((variant) => variant.barcode === scanned);
+          if (matchedVariant?.isDisabled) {
+            setStProdId(exactProduct.id);
+            setStVariantId('');
+            setStActual('');
+            initialStocktakeProduct.current = null;
+            appAlert('所扫条码对应的商品规格已停用，不能对该规格盘点');
+            return;
+          }
+          const exactVariant = matchedVariant || undefined;
           const firstVariant = exactVariant || (exactProduct.hasMultiSpec ? exactProduct.variants?.find((variant) => variant.id && !variant.isDisabled) : undefined);
           const quantity = exactProduct.hasMultiSpec ? Number(firstVariant?.stockQty ?? 0) : Number(exactProduct.stockQty ?? 0);
           setStProdId(exactProduct.id);

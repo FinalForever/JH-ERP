@@ -664,7 +664,7 @@ export function PurchasesView({
     if (subTab === 'suppliers') loadSuppliers();
   }, [subTab, loadSuppliers]);
 
-  async function loadEditorBaseData(signal: AbortSignal, seq: number, selectSupplierId?: string, selectAccountId?: string | null, selectSupplierName?: string) {
+  async function loadEditorBaseData(signal: AbortSignal, seq: number, selectSupplierId?: string, selectAccountId?: string | null, selectSupplierName?: string, preserveAccountSelection = false) {
     // v2.2.00：开单/改单的基础数据（供应商 + 结算账户）也纳入 orderDetail 的序号与中止句柄。
     // 旧代码两个 fetch 既不接 signal 也不比序号：点了改单又马上查看另一张单时，旧的供应商/账户列表
     // 后回来会把新单的下拉框与默认账户覆盖掉。
@@ -713,7 +713,11 @@ export function PurchasesView({
       } else {
         setSupplierId('');
       }
-      if (selectAccountId) {
+      if (preserveAccountSelection) {
+        // v2.2.38：编辑历史进货单时，旧单没有付款账户（accountId=null）就保持“不指定”，
+        // 不再自动选中第一个账户，避免保存时凭空产生资金流水。
+        setAccountId(selectAccountId || '');
+      } else if (selectAccountId) {
         setAccountId(selectAccountId);
       } else if (accList[0]) {
         setAccountId(accList[0].id);
@@ -892,7 +896,7 @@ export function PurchasesView({
       remark: it.remark || '',
     }));
     setRows(ensureAtLeastSixRows(loadedRows));
-    await loadEditorBaseData(controller.signal, seq, target.supplierId, target.accountId, target.supplierName);
+    await loadEditorBaseData(controller.signal, seq, target.supplierId, target.accountId, target.supplierName, true);
     if (seq !== orderDetailSeq.current) return;
     setMode('edit');
   }
@@ -1160,6 +1164,26 @@ export function PurchasesView({
       setToast({ type: 'err', text: '请先选择或新建供应商' });
       return;
     }
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const hasAnyInput = Boolean(r.productId || r.productName.trim() || String(r.qty || '').trim() || String(r.unitPrice || '').trim());
+      if (!hasAnyInput) continue;
+      if (!r.productId) {
+        setToast({ type: 'err', text: `第 ${i + 1} 行未从商品下拉中选择有效商品，请重新选择或清空该行` });
+        return;
+      }
+      const qVal = Number(r.qty);
+      if (!Number.isFinite(qVal) || qVal <= 0) {
+        setToast({ type: 'err', text: `第 ${i + 1} 行进货数量必须大于 0` });
+        return;
+      }
+      const priceStr = String(r.unitPrice ?? '').trim();
+      const pVal = priceStr === '' ? 0 : Number(priceStr);
+      if (!Number.isFinite(pVal) || pVal < 0) {
+        setToast({ type: 'err', text: `第 ${i + 1} 行进货单价无效（不能为负数或非数字）` });
+        return;
+      }
+    }
     const validItems = rows
       .filter((r) => r.productId && Number(r.qty) > 0)
       .map((r) => ({
@@ -1171,7 +1195,7 @@ export function PurchasesView({
         unit: r.unit || '件',
         unitRate: Number(r.unitRate || 1),
         qty: Number(r.qty),
-        unitPrice: Number(r.unitPrice) || 0,
+        unitPrice: String(r.unitPrice ?? '').trim() === '' ? 0 : Number(r.unitPrice),
         remark: r.remark || null,
       }));
 
@@ -1862,6 +1886,7 @@ export function PurchasesView({
           onViewLatestAgain={() => {
             if (latestPurchaseCache) {
               applyPurchaseToForm(latestPurchaseCache);
+              if (conflictState?.latestUpdatedAt) setEditingBaseUpdatedAt(conflictState.latestUpdatedAt);
               setComparePhase('viewing_latest');
             }
           }}
@@ -2198,6 +2223,7 @@ export function PurchasesView({
                 onChange={(e) => setAccountId(e.target.value)}
                 className="h-8 px-2 border border-slate-300 rounded-sm bg-white"
               >
+                <option value="">不指定付款账户</option>
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}

@@ -583,15 +583,31 @@ export function FinanceOrderManager({
 
   // 根据已选核销单据 + 优惠金额，自动同步收付款金额
   function syncPayAmountFromAllocs(nextAllocs: SelectedAlloc[], nextDiscountStr: string) {
-    if (nextAllocs.length === 0) return;
+    if (nextAllocs.length === 0) {
+      setSplits((prev) =>
+        prev.length === 0
+          ? [{ accountId: accounts[0]?.id || '', amount: '0.00' }]
+          : prev.map((sp) => ({ ...sp, amount: '0.00' }))
+      );
+      return;
+    }
     const sumAlloc = nextAllocs.reduce((s, a) => s + (Number(a.allocateAmount) || 0), 0);
     const disc = Number(nextDiscountStr) || 0;
     const pay = Math.max(0, Number((sumAlloc - disc).toFixed(2)));
     setSplits((prev) => {
       if (prev.length === 0) return [{ accountId: accounts[0]?.id || '', amount: pay.toFixed(2) }];
       const otherSum = prev.slice(1).reduce((s, sp) => s + (Number(sp.amount) || 0), 0);
-      const firstAmt = Math.max(0, Number((pay - otherSum).toFixed(2)));
-      return [{ ...prev[0], amount: firstAmt.toFixed(2) }, ...prev.slice(1)];
+      if (otherSum <= pay) {
+        const firstAmt = Number((pay - otherSum).toFixed(2));
+        return [{ ...prev[0], amount: firstAmt.toFixed(2) }, ...prev.slice(1)];
+      }
+      let remaining = pay;
+      return prev.map((sp) => {
+        const cur = Math.max(0, Number(sp.amount) || 0);
+        const keep = Math.min(cur, remaining);
+        remaining = Number((remaining - keep).toFixed(2));
+        return { ...sp, amount: keep.toFixed(2) };
+      });
     });
   }
 
@@ -632,11 +648,16 @@ export function FinanceOrderManager({
       const diff = Number((totalPay - Math.floor(totalPay)).toFixed(2));
       if (diff > 0) {
         setDiscountAmount(diff.toFixed(2));
-        setSplits((prev) =>
-          prev.map((sp, i) =>
-            i === 0 ? { ...sp, amount: Math.max(0, Number(sp.amount) - diff).toFixed(2) } : sp
-          )
-        );
+        setSplits((prev) => {
+          let toDeduct = diff;
+          return prev.map((sp) => {
+            if (toDeduct <= 0) return sp;
+            const cur = Math.max(0, Number(sp.amount) || 0);
+            const cut = Math.min(cur, toDeduct);
+            toDeduct = Number((toDeduct - cut).toFixed(2));
+            return { ...sp, amount: Number((cur - cut).toFixed(2)).toFixed(2) };
+          });
+        });
       }
     }
   }
@@ -1558,6 +1579,7 @@ export function FinanceOrderManager({
             onViewLatestAgain={() => {
               if (latestFinCache) {
                 applyFinanceOrderToForm(latestFinCache);
+                if (conflictState?.latestUpdatedAt) setEditingBaseUpdatedAt(conflictState.latestUpdatedAt);
                 setComparePhase('viewing_latest');
               }
             }}
@@ -1619,10 +1641,19 @@ export function FinanceOrderManager({
                           type="button"
                           onMouseDown={(e) => {
                             e.preventDefault();
+                            const partyChanged = selectedParty?.id !== p.id;
                             setSelectedParty(p);
                             setPartySearch(p.name);
                             setPartyDropdownOpen(false);
                             setSelectedAllocs([]);
+                            if (partyChanged) {
+                              setDiscountAmount('');
+                              setSplits((prev) =>
+                                prev.length === 0
+                                  ? [{ accountId: accounts[0]?.id || '', amount: '' }]
+                                  : prev.map((sp) => ({ ...sp, amount: '' }))
+                              );
+                            }
                           }}
                           className="w-full px-3 py-1.5 text-left hover:bg-brand-50 flex items-center justify-between gap-2"
                         >

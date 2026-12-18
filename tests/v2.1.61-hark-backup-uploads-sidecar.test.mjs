@@ -12,7 +12,9 @@ test('附件备份排除 app 私有的 .upload-auth sidecar（backup 默认 UID 
   const tarLine = backup.split('\n').find((line) => /tar -C "\$UPLOADS_SRC"/.test(line)) || '';
   assert.match(tarLine, /--exclude='\.upload-auth'/);
   assert.match(tarLine, /--exclude='\.image-cache'/);
-  assert.ok(backup.includes("-type d \\( -name '.image-cache' -o -name '.upload-auth' \\) -prune -o -type f ! -name '*.xlsx.meta.json' -print"));
+  // v2.2.38：uploads/exports 下的明文导出文件也是 0600（7 天临时产物），随附件备份一起排除
+  assert.match(tarLine, /--exclude='\.\/exports'/);
+  assert.ok(backup.includes("-type d \\( -name '.image-cache' -o -name '.upload-auth' -o -path \"$UPLOADS_SRC/exports\" \\) -prune -o -type f ! -name '*.xlsx.meta.json' -print"));
   // upload.ts 仍以 0600 写 sidecar；若将来改为备份 sidecar，必须同时解决跨 UID 读取问题。
   const upload = readFileSync(join(root, 'src/lib/upload.ts'), 'utf8');
   assert.match(upload, /\.upload-auth/);

@@ -313,7 +313,19 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
     smtpUsername = input.smtpUsername.trim() || null;
     data.notificationSmtpUsername = smtpUsername;
   }
+  // v2.2.38：只要旧主机存在、新主机为空或不同，都视为“换了主机”。
+  // 旧写法要求新旧主机都非空，先 PATCH 清空 smtpHost（密码仍留在库里）再 PATCH 新主机，
+  // smtpHostChanged 为 false → 旧密码原样沿用到新主机，测试发信就把旧密码发给了别人。
+  const smtpHostChanged =
+    Boolean(current.notificationSmtpHost) &&
+    (smtpHost || '').toLowerCase() !== current.notificationSmtpHost!.toLowerCase();
   let smtpPassword = current.notificationSmtpPassword;
+  let providedNewSmtpPassword = false;
+  // v2.2.38：清空 SMTP 主机时同步清空密码，不让旧密码在库里悬空留作下一步沿用。
+  if (smtpHostChanged && !smtpHost) {
+    smtpPassword = null;
+    data.notificationSmtpPassword = null;
+  }
   if (input.clearSmtpPassword === true) {
     smtpPassword = null;
     data.notificationSmtpPassword = null;
@@ -322,7 +334,11 @@ export function parseNotificationConfigPatch(current: StoredNotificationConfig, 
     if (input.smtpPassword.length > 0) {
       smtpPassword = input.smtpPassword;
       data.notificationSmtpPassword = smtpPassword;
+      providedNewSmtpPassword = true;
     }
+  }
+  if (smtpHostChanged && Boolean(smtpHost) && Boolean(current.notificationSmtpPassword) && input.clearSmtpPassword !== true && !providedNewSmtpPassword) {
+    return { ok: false, error: '更换 SMTP 主机时请重新输入密码（为防密码泄露，不允许沿用旧服务器的密码）' };
   }
   let emailFrom = current.notificationEmailFrom;
   if (input.emailFrom !== undefined) {

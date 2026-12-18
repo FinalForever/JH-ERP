@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { InventoryBizType, OrderStatus, PaymentStatus } from '@/generated/prisma/client';
 import { prisma, enterTenantSchema } from '@/lib/prisma';
 import { requireAuth, getClientIp } from '@/lib/auth';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { safeErrorMessage } from '@/lib/api-error';
 import { round2 } from '@/lib/money';
@@ -21,6 +21,13 @@ class NotFoundError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'NotFoundError';
+  }
+}
+
+class PermissionDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PermissionDeniedError';
   }
 }
 
@@ -109,6 +116,9 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
         if (rows[0]) variantOwners.set(variantId, rows[0].product_id);
       }
       if (order.cashRefundAmount.gt(0)) {
+        if (!hasPermission(auth.user, 'finance.pay')) {
+          throw new PermissionDeniedError('作废涉及资金退款的采购退货单需要「付款」权限');
+        }
         if (!order.accountId) throw new Error('原退款账户缺失');
         const accountRows = await tx.$queryRaw<Array<{ balance: number }>>`
           SELECT balance::float8 AS balance FROM fund_accounts WHERE id = ${order.accountId} FOR UPDATE
@@ -219,6 +229,9 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
       replayed: result.replayed,
     });
   } catch (error) {
+    if (error instanceof PermissionDeniedError) {
+      return NextResponse.json({ error: error.message }, { status: 403 });
+    }
     if (error instanceof NotFoundError) {
       return NextResponse.json({ error: error.message }, { status: 404 });
     }

@@ -142,7 +142,7 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
       const keepCount = Number(d.keepCount);
       if (keepCount < t.policy.keepCount) {
         const autoCount = backups.filter((b) => b.schemaName === t.schemaName && b.kind === 'AUTO').length;
-        if (autoCount > keepCount && !(await appConfirm(`保留份数从 ${t.policy.keepCount} 改为 ${keepCount}，会立即删除最早的 ${autoCount - keepCount} 份定时备份，确定吗？`))) return;
+        if (autoCount > keepCount && !(await appConfirm(`保留份数从 ${t.policy.keepCount} 改为 ${keepCount}，将在下次定时备份轮换时生效（现有备份不会被立即删除），确定保存吗？`))) return;
       }
       setBusyTenant(t.id);
       const res = await fetch('/api/superadmin/backups', {

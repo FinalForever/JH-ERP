@@ -702,6 +702,9 @@ export async function POST(req: NextRequest) {
             grossProfit: number;
             remark: string | null;
           }
+          const importSetting = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { autoCreateProduct: true } });
+          const allowAutoCreateProduct = importSetting?.autoCreateProduct ?? true;
+
           const prepared: Array<{
             group: ParsedOrderGroup;
             customerId: string;
@@ -771,6 +774,9 @@ export async function POST(req: NextRequest) {
               }
 
               if (!prodInfo) {
+                if (!allowAutoCreateProduct) {
+                  throw new Error(`第 ${it.rowNo} 行商品「${it.productName}」不存在，系统已关闭自动建档，请先在商品管理中建档后再导入`);
+                }
                 const safeBarcode = it.barcode && !productByBarcode.has(it.barcode) ? it.barcode : null;
                 const newProd = await tx.product.create({
                   data: {
@@ -997,6 +1003,7 @@ export async function POST(req: NextRequest) {
                 orderNo: g.orderNo,
                 orderType,
                 status: OrderStatus.COMPLETED,
+                ledgerApplied: applyLedger,
                 orderDate,
                 customerId,
                 customerName: g.customerName,

@@ -172,6 +172,11 @@ export function RolePermissionsManager({
     // v2.1.93/v2.1.95：防重入——旧代码只有按钮 disabled，回车连按/慢网重复提交仍会发出两个 POST/PATCH
     // （创建用户会撞 username 唯一键，改档会两次写审计）。
     if (savingRef.current) return;
+    // v2.2.38：未选角色时下拉框看起来默认选了第一项、实际提交的是空值；改为先校验并拒绝提交。
+    if (!userModal.customRoleId) {
+      appAlert('请先选择分配角色');
+      return;
+    }
     savingRef.current = true;
     setSaving(true);
     try {
@@ -326,7 +331,7 @@ export function RolePermissionsManager({
   function setPermsBatch(keys: string[], checked: boolean) {
     setEditingRole((prev) => {
       if (!prev) return prev;
-      const allowAdminOnly = prev.isSystem && prev.baseRole === 'ADMIN';
+      const allowAdminOnly = prev.baseRole === 'ADMIN';
       const next = { ...prev.permissions };
       for (const k of keys) {
         if (!allowAdminOnly && ADMIN_ONLY_PERMISSION_KEYS.has(k)) continue;
@@ -400,6 +405,7 @@ export function RolePermissionsManager({
   // 若正在编辑/新增角色，展示完整三段式权限矩阵（对标图 35 & 36）
   if (editingRole) {
     const isBuiltInAdmin = editingRole.isSystem && editingRole.baseRole === 'ADMIN';
+    const isAdminBase = editingRole.baseRole === 'ADMIN';
     return (
       <div className="space-y-5">
         <div className="flex items-center justify-between border-b pb-3">
@@ -422,7 +428,7 @@ export function RolePermissionsManager({
                 onClick={() =>
                   setEditingRole({
                     ...editingRole,
-                    permissions: sanitizeRolePermissions(buildPermissionMap(true), 'STAFF'),
+                    permissions: sanitizeRolePermissions(buildPermissionMap(true), editingRole.baseRole),
                   })
                 }
                 className="hover:underline"
@@ -485,13 +491,13 @@ export function RolePermissionsManager({
               <tbody className="divide-y divide-slate-200">
                 {PERMISSION_MODULES.map((mod) => {
                   const modKeys = mod.subModules.flatMap((s) =>
-                    s.actions.filter((a) => isBuiltInAdmin || !a.adminOnly).map((a) => a.key)
+                    s.actions.filter((a) => isAdminBase || !a.adminOnly).map((a) => a.key)
                   );
                   const modAllChecked = modKeys.length > 0 && modKeys.every((k) => Boolean(editingRole.permissions[k]));
                   const modDisabled = isBuiltInAdmin || modKeys.length === 0;
                   return mod.subModules.map((sub, subIdx) => {
                     const subKeys = sub.actions
-                      .filter((a) => isBuiltInAdmin || !a.adminOnly)
+                      .filter((a) => isAdminBase || !a.adminOnly)
                       .map((a) => a.key);
                     const subAllChecked = subKeys.length > 0 && subKeys.every((k) => Boolean(editingRole.permissions[k]));
                     const subDisabled = isBuiltInAdmin || subKeys.length === 0;
@@ -529,7 +535,7 @@ export function RolePermissionsManager({
                         <td className="py-2.5 px-3">
                           <div className="flex flex-wrap gap-x-5 gap-y-1.5">
                             {sub.actions.map((act) => {
-                              const lockedAdminOnly = Boolean(act.adminOnly) && !isBuiltInAdmin;
+                              const lockedAdminOnly = Boolean(act.adminOnly) && !isAdminBase;
                               return (
                                 <label
                                   key={act.key}
@@ -830,7 +836,7 @@ export function RolePermissionsManager({
                             permissions:
                               r.isSystem && r.baseRole === 'ADMIN'
                                 ? buildPermissionMap(true)
-                                : sanitizeRolePermissions(r.permissions, 'STAFF'),
+                                : sanitizeRolePermissions(r.permissions, r.baseRole),
                           })
                         }
                         className="text-brand-600 hover:underline font-medium"
@@ -930,6 +936,7 @@ export function RolePermissionsManager({
                   }}
                   className="w-full h-8 px-2.5 border rounded-sm bg-white"
                 >
+                  <option value="">请选择角色</option>
                   {roles.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name}（{r.baseRole === 'ADMIN' ? '管理员级' : '员工级'}）

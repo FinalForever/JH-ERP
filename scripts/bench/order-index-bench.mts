@@ -89,6 +89,14 @@ async function seed() {
     return;
   }
   if (process.env.BENCH_RESET === '1') {
+    // v2.2.38：BENCH_RESET=1 会清空 DATABASE_URL 所指向库的全部订单。
+    // 非测试库（库名不含 bench/test/qa）必须先显式加 BENCH_ALLOW_DESTRUCTIVE=1 才允许执行。
+    let dbName = '';
+    try { dbName = decodeURIComponent(new URL(process.env.DATABASE_URL || '').pathname.replace(/^\//, '')); } catch { /* ignore */ }
+    const looksLikeTestDb = /(bench|test|qa)/i.test(dbName);
+    if (!looksLikeTestDb && process.env.BENCH_ALLOW_DESTRUCTIVE !== '1') {
+      throw new Error(`拒绝在非测试库「${dbName || '未知'}」上执行 BENCH_RESET=1（会清空全部订单）；如确认请显式设置 BENCH_ALLOW_DESTRUCTIVE=1`);
+    }
     console.log('[seed] BENCH_RESET=1：清空重建');
     await prisma.salesOrderItem.deleteMany({});
     await prisma.salesOrder.deleteMany({});

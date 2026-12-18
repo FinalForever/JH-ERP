@@ -222,8 +222,10 @@ UPLOAD_COUNT=0
 if [ -d "$UPLOADS_SRC" ]; then
   # app 以 UID 1001 写入的附件授权 sidecar（.upload-auth/*.json）权限为 0600，且按设计不进入附件备份；
   # backup 以 BACKUP_UID（默认 1011）运行时读不到它们，不排除会让 tar 退出码 2、整次备份（含数据库）失败。
-  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type d \( -name '.image-cache' -o -name '.upload-auth' \) -prune -o -type f ! -name '*.xlsx.meta.json' -print | wc -l | tr -d ' ')
-  tar -C "$UPLOADS_SRC" --exclude='.image-cache' --exclude='.upload-auth' --exclude='*.xlsx.meta.json' -czf - . \
+  # v2.2.38：uploads/exports 下的明文导出文件自 v2.2.37 起以 0600 写入，backup 用户（BACKUP_UID）同样读不到；
+  # 导出件属于 7 天自动清理的临时产物、不是业务附件，随附件备份一起排除，避免 tar 退出码 2 拖垮整次备份。
+  UPLOAD_COUNT=$(find "$UPLOADS_SRC" -type d \( -name '.image-cache' -o -name '.upload-auth' -o -path "$UPLOADS_SRC/exports" \) -prune -o -type f ! -name '*.xlsx.meta.json' -print | wc -l | tr -d ' ')
+  tar -C "$UPLOADS_SRC" --exclude='.image-cache' --exclude='.upload-auth' --exclude='*.xlsx.meta.json' --exclude='./exports' --exclude='./exports/*' -czf - . \
     | openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass env:BACKUP_ENCRYPTION_KEY -out "$UTMP"
   seal "$UTMP"
 else

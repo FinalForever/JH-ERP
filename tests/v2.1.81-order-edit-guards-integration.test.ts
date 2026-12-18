@@ -12,7 +12,7 @@ import test from 'node:test';
  *  4. 作废与改单的资金账户校验按「旧流水回滚 + 新流水」的净变动算，余额不足要拒绝。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

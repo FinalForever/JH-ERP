@@ -160,6 +160,16 @@ export async function PATCH(req: NextRequest) {
     if (target.isOwner && !body.isActive) {
       return noStoreJson({ error: '不能停用平台初始主账套' }, { status: 400 });
     }
+    // v2.2.38：停用/启用整租户会让该账套所有人立即无法登录，属于超管高危操作，
+    // 必须与删除账套一样验证超级管理员登录密码（已开启 2FA 时还需动态口令）。
+    const reauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip: getClientIp(req),
+      password: body.password,
+      totpCode: body.totpCode,
+      actionLabel: body.isActive ? '启用账套' : '停用账套',
+    });
+    if (reauthError) return withNoStore(reauthError);
     let updated;
     try {
       updated = await publicPrisma.tenant.update({

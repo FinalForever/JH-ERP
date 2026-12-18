@@ -7,6 +7,7 @@ import { getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { readJsonBody } from '@/lib/request-json';
+import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 
 /**
  * 超级管理员跨租户账号管理：
@@ -101,6 +102,25 @@ export async function PATCH(
   }
 
   const ip = getClientIp(req);
+
+  // v2.2.38：强制重置密码、解绑 2FA、启用/停用子账号都是超管高危操作，必须验证超级管理员登录密码
+  // （已开启 2FA 时还需动态口令），与删除账套保持同一安全边界。
+  const highRiskActionLabels: Record<string, string> = {
+    reset_password: '重置用户密码',
+    reset_2fa: '解绑用户 2FA',
+    toggle_active: '启用/停用用户账号',
+  };
+  const reauthLabel = highRiskActionLabels[action];
+  if (reauthLabel) {
+    const reauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip,
+      password: body.password,
+      totpCode: body.totpCode,
+      actionLabel: reauthLabel,
+    });
+    if (reauthError) return reauthError;
+  }
 
   // 1. 强制修改/重置密码（同时清除该账号的登录锁定记录）
   if (action === 'reset_password') {

@@ -11,7 +11,7 @@ import test from 'node:test';
  *  2. 异步建事务被 reject（SQL 报错回滚）之后计数归零，不会让该账套此后永久无法销账。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

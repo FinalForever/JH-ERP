@@ -117,7 +117,7 @@ test('v2.1.97 #4 进货开单/查看/改单共用 orderDetailSeq 与 orderDetail
   assert.match(edit, /fetch\(`\/api\/purchases\/\$\{order\.id\}`, \{ signal: controller\.signal \}\)/, '改单缺 signal');
   // 每个 await 之后都要比对序号
   assert.match(view, /const d = await res\.json\(\)\.catch\(\(\) => \(\{\}\)\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '查看缺 await 后的序号比对');
-  assert.match(edit, /await loadEditorBaseData\(controller\.signal, seq, target\.supplierId, target\.accountId, target\.supplierName\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '改单缺基础数据加载后的序号比对');
+  assert.match(edit, /await loadEditorBaseData\(controller\.signal, seq, target\.supplierId, target\.accountId, target\.supplierName(?:, true)?\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '改单缺基础数据加载后的序号比对');
   const create = sliceBetween(code, 'async function openCreateOrder()', 'async function openViewOrder(');
   assert.match(create, /await loadEditorBaseData\(controller\.signal, seq\);\s*if \(seq !== orderDetailSeq\.current\) return;/, '开单缺基础数据加载后的序号比对');
 });

@@ -497,6 +497,8 @@ export function SalesOrderEditor({
    * 且刻意**不在 `resetForm()` 里清空**——重置表单不能影响已经冻结好的打印数据。
    */
   const [printCustomerDebt, setPrintCustomerDebt] = useState<number | undefined>(undefined);
+  const [loadedDraftOrder, setLoadedDraftOrder] = useState<SalesOrderRow | null>(null);
+  const activeEditOrder = editingOrder ?? loadedDraftOrder;
   const [baseUpdatedAt, setBaseUpdatedAt] = useState<string>(editingOrder?.updatedAt || '');
   const [conflictState, setConflictState] = useState<{
     open: boolean;
@@ -1033,14 +1035,14 @@ export function SalesOrderEditor({
       } else if (exactProduct && !(exactProduct.hasMultiSpec && exactProduct.variants?.some((variant) => !variant.isDisabled))) {
         applyProductToRow(idx, exactProduct, barcode);
       } else {
-        updateRow(idx, { productName: '', productId: null, variantId: null, qty: '', unit: '' });
+        updateRow(idx, { productName: '', productId: null, variantId: null, spec: '', skuCode: '', barcode: '', qty: '', unit: '', unitPrice: '', baseUnitPrice: 0, priceFromCustomer: false, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, taxCode: '' });
         setToast({ type: 'err', text: `未找到条码「${barcode}」，未创建商品` });
         setSuggestions([]);
         setActiveRowIdx(null);
       }
     } catch {
       if (requestId !== productSearchRequestId.current || customerIdRef.current !== requestedCustomerId) return;
-      updateRow(idx, { productName: '', productId: null, variantId: null, qty: '', unit: '' });
+      updateRow(idx, { productName: '', productId: null, variantId: null, spec: '', skuCode: '', barcode: '', qty: '', unit: '', unitPrice: '', baseUnitPrice: 0, priceFromCustomer: false, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, taxCode: '' });
       setToast({ type: 'err', text: `条码「${barcode}」查询失败，未创建商品` });
     } finally {
       if (requestId === productSearchRequestId.current && customerIdRef.current === requestedCustomerId) setSearchingProducts(false);
@@ -1213,6 +1215,8 @@ export function SalesOrderEditor({
     setAccountId(initialNewAccountId.current || accounts[0]?.id || '');
     setOrderType(effectiveInitialOrderType);
     setCustomerSearchQuery('');
+    setLoadedDraftOrder(null);
+    setBaseUpdatedAt('');
   }, [customers, accounts, user.id, effectiveInitialOrderType, changeCustomerId, setReceivedInputUntracked]);
 
   const handleSave = useCallback(
@@ -1230,7 +1234,7 @@ export function SalesOrderEditor({
           barcode: r.barcode || null,
           unit: r.unit || '件',
           unitRate: r.unitRate || 1,
-          qty: Number(r.qty),
+          qty: round2(Number(r.qty)),
           unitPrice: Number(r.unitPrice) || 0,
           discountPercent: settings.enableLineDiscount ? resolveDiscountPercent(r.discountPercent) : 100,
           remark: r.remark || null,
@@ -1258,7 +1262,7 @@ export function SalesOrderEditor({
           salespersonId,
           salespersonName,
           discountPercent: resolveDiscountPercent(discountPercent),
-          freightAmount: Number(freightAmount) || 0,
+          freightAmount: round2(Number(freightAmount) || 0),
           receivedAmount: isQuoteOrder ? 0 : isWalkInFullPay ? totals.receivable : (receivedInput.trim() === '' ? 0 : Number(receivedInput) || 0),
           accountId: isQuoteOrder ? null : accountId || null,
           deliveryCompany: deliveryCompany || null,
@@ -1269,11 +1273,11 @@ export function SalesOrderEditor({
           remark: remark || null,
           attachments,
           items: validItems,
-          ...(editingOrder ? { expectedUpdatedAt: baseUpdatedAt || undefined, forceOverwrite } : {}),
+          ...(activeEditOrder ? { expectedUpdatedAt: baseUpdatedAt || undefined, forceOverwrite } : {}),
         };
 
-        const url = editingOrder ? `/api/sales/${editingOrder.id}` : '/api/sales';
-        const method = editingOrder ? 'PUT' : 'POST';
+        const url = activeEditOrder ? `/api/sales/${activeEditOrder.id}` : '/api/sales';
+        const method = activeEditOrder ? 'PUT' : 'POST';
 
         const res = await fetch(url, {
           method,
@@ -1309,7 +1313,7 @@ export function SalesOrderEditor({
           text:
             mode === 'DRAFT'
               ? `挂单成功：${data.order.orderNo}`
-              : editingOrder
+              : activeEditOrder
               ? `修改成功：${data.order.orderNo}（库存与欠款已事务重算）`
               : `开单成功：${data.order.orderNo}`,
         });
@@ -1361,6 +1365,7 @@ export function SalesOrderEditor({
       attachments,
       captureLocalSnapshot,
       editingOrder,
+      activeEditOrder,
       continueAfterSave,
       isQuoteOrder,
       isWalkInFullPay,
@@ -1878,6 +1883,7 @@ export function SalesOrderEditor({
         onViewLatestAgain={() => {
           if (latestOrderCache) {
             applyOrderToForm(latestOrderCache);
+            if (conflictState?.latestUpdatedAt) setBaseUpdatedAt(conflictState.latestUpdatedAt);
             setComparePhase('viewing_latest');
           }
         }}
@@ -2081,11 +2087,14 @@ export function SalesOrderEditor({
                       <span className="group-hover:hidden">{idx + 1}</span>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setActiveRowIdx(null);
+                          setVariantPicker(null);
+                          setSuggestions([]);
                           setRows((prev) =>
                             prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]
-                          )
-                        }
+                          );
+                        }}
                         className="hidden group-hover:inline-flex text-red-500"
                         title="删除行"
                       >
@@ -2179,9 +2188,12 @@ export function SalesOrderEditor({
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]))
-                      }
+                      onClick={() => {
+                        setActiveRowIdx(null);
+                        setVariantPicker(null);
+                        setSuggestions([]);
+                        setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]));
+                      }}
                       className="min-w-11 min-h-11 shrink-0 inline-flex items-center justify-center text-red-500"
                       aria-label={`删除第 ${idx + 1} 行商品`}
                     >
@@ -2717,6 +2729,8 @@ export function SalesOrderEditor({
                           if (canViewCustomers) backfillCustomerDetail(dr.customerId);
                         }
                         if (!dr.salespersonId) setSalespersonId(user.id || '');
+                        setLoadedDraftOrder(dr);
+                        setBaseUpdatedAt(dr.updatedAt || '');
                         applyOrderToForm(dr);
                         setShowDelivery(Boolean(dr.deliveryCompany || dr.trackingNo || dr.deliveryAddress || dr.receiverName || dr.receiverPhone));
                         setShowDraftsModal(false);

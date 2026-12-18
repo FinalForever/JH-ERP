@@ -374,6 +374,9 @@ export async function POST(req: NextRequest) {
     const warnings: string[] = [];
     const seenFileIdentities = new Set<string>();
     let skipped = 0;
+    // v2.2.38：商品导入若带库存列（「当前库存 / 初始库存」）并填写了数值，会直接改写库存并生成盘点/期初流水；
+    // 旧代码只要求 products.import，可绕过 inventory.stocktake。
+    let touchesStock = false;
 
     // v1.51：逐行严格校验，任何一行有错整份拒绝（不再把填错的数字静默当 0、把缺换算率的辅单位静默丢掉）
     const rowErrors: string[] = [];
@@ -529,6 +532,7 @@ export async function POST(req: NextRequest) {
       const minStock = minStockRaw ? num(row, 'minStock', '预警下限', r) : null;
       const rawCost = canWriteCostPrice ? num(row, 'costPrice', '成本', r) : 0;
       if (/示例.*(可修改|可删除)|（(单|多)规格示例）/.test(name)) continue; // 模板自带示例行
+      if (hasValue(row, 'stockQty')) touchesStock = true;
       const costPrice = rawCost || purchasePrice;
       const category = colIdx.category ? cellText(row.getCell(colIdx.category).value) || null : null;
       const supplierName = colIdx.supplierName ? cellText(row.getCell(colIdx.supplierName).value) || null : null;
@@ -721,6 +725,9 @@ export async function POST(req: NextRequest) {
     }
     if (rowErrors.length) {
       return NextResponse.json({ error: `表格有 ${rowErrors.length} 处问题，未导入任何商品，请修改后重新上传：${rowErrors.slice(0, 20).join('；')}${rowErrors.length > 20 ? '……' : ''}`, rowErrors }, { status: 400 });
+    }
+    if (touchesStock && !hasPermission(auth.user, 'inventory.stocktake')) {
+      return NextResponse.json({ error: '导入表格包含库存列，直接修改库需要「库存盘点」权限；请清空库存列后重试，或联系管理员授予库存盘点权限' }, { status: 403 });
     }
     const fileBarcodeOwners = new Map<string, (typeof importBarcodeCandidates)[number]>();
     for (const candidate of importBarcodeCandidates) {

@@ -573,13 +573,41 @@ export async function generateTotpSetup(username: string, shopName = '嘉恒进�
 // otplib 12 生成的旧密钥只有 10 字节，13 默认要求至少 16 字节；放宽下限以免已绑定的 2FA 全部失效
 const TOTP_GUARDRAILS = createGuardrails({ MIN_SECRET_BYTES: 10 });
 
+const TOTP_REPLAY_TTL_MS = 95_000;
+const TOTP_REPLAY_MAX_ENTRIES = 10_000;
+const usedTotpCodes: Map<string, number> = (() => {
+  const g = globalThis as unknown as { __jhErpUsedTotpCodes?: Map<string, number> };
+  if (!g.__jhErpUsedTotpCodes) g.__jhErpUsedTotpCodes = new Map<string, number>();
+  return g.__jhErpUsedTotpCodes;
+})();
+
+function consumeTotpReplaySlot(secret: string, code: string): boolean {
+  const now = Date.now();
+  for (const [k, exp] of usedTotpCodes) {
+    if (exp <= now) usedTotpCodes.delete(k);
+    else break;
+  }
+  const key = createHash('sha256').update(`${secret}:${code}`).digest('hex');
+  const existingExp = usedTotpCodes.get(key);
+  if (existingExp && existingExp > now) return false;
+  if (usedTotpCodes.size >= TOTP_REPLAY_MAX_ENTRIES) {
+    const oldest = usedTotpCodes.keys().next().value;
+    if (oldest) usedTotpCodes.delete(oldest);
+  }
+  usedTotpCodes.set(key, now + TOTP_REPLAY_TTL_MS);
+  return true;
+}
+
 export function verifyTotpCode(token: string, secret: string): boolean {
   if (isDecryptionErrorValue(secret)) return false;
   const code = token.replace(/\s+/g, '');
   if (!/^\d{6}$/.test(code)) return false;
   try {
     // 允许前后各 1 个 30 秒时间片，避免手机时间略有偏差或刚好跨过时间片边界时被误判
-    return verifySync({ secret, token: code, guardrails: TOTP_GUARDRAILS, epochTolerance: 30 }).valid;
+    const valid = verifySync({ secret, token: code, guardrails: TOTP_GUARDRAILS, epochTolerance: 30 }).valid;
+    if (!valid) return false;
+    // v2.2.37：同一动态口令在 95 秒重放窗口内仅允许成功使用一次
+    return consumeTotpReplaySlot(secret, code);
   } catch {
     return false;
   }

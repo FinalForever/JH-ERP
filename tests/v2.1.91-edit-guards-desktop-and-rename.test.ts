@@ -45,9 +45,10 @@ test('v2.1.91 销售改单：客户未切换且余额净变动时拒绝（草稿
   // 回滚旧欠款发生在结算之前，靠事务回滚兜住；闸门只需在新欠款落库之前
   assert.ok(applyDebt > guard, '闸门在新单挂账之前');
   assert.match(put, /if \(newCustomerId === oldOrder\.customerId\) \{/);
-  assert.match(put, /const postsOldLedger = oldOrder\.status === OrderStatus\.COMPLETED && oldOrder\.orderType !== 'QUOTE';/);
+  // v2.2.35 新增 ledgerApplied 守卫：未入账单不回滚欠款；断言同步
+  assert.match(put, /const postsOldLedger = oldOrder\.status === OrderStatus\.COMPLETED && oldOrder\.orderType !== 'QUOTE' && oldLedgerApplied;/);
   assert.match(put, /const rollbackDebtDelta = oldUnpaidForGuard === 0 \? 0 : \(oldOrder\.orderType === 'RETURN' \? oldUnpaidForGuard : -oldUnpaidForGuard\);/);
-  assert.match(put, /const postsNewLedgerForGuard = newStatus === OrderStatus\.COMPLETED && oldOrder\.orderType !== 'QUOTE';/);
+  assert.match(put, /const postsNewLedgerForGuard = newStatus === OrderStatus\.COMPLETED && oldOrder\.orderType !== 'QUOTE' && targetLedgerApplied;/);
   assert.match(put, /editPartyBalanceBlockReason\('customer', \{ isActive: newCust\.isActive \}, round2\(rollbackDebtDelta \+ applyDebtDelta\)\)/);
 });
 

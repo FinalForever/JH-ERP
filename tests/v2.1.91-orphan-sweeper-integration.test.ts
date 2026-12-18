@@ -9,7 +9,7 @@ import test from 'node:test';
  * 未被任何表引用的文件名不得命中。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

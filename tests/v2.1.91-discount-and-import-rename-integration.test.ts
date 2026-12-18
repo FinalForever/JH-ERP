@@ -21,7 +21,7 @@ import test from 'node:test';
  * `tests/v2.1.91-mobile-discount-and-lock-guards.test.ts` 钉在源码形态上。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

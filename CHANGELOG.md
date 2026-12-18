@@ -3,6 +3,57 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.38 (2026-12-18)
+
+- **全仓 184 项审查清单（v2.2.34 版报告）VPS 真机核查与分批修复**：ARM64 测试环境 隔离环境（`/tmp/erp_qa_v2237_184`、Compose 项目 `erp_qa_test`、回环端口 13037/15439/13445）上先跑通 v2.2.37 基线，再按 P1→P4 边测边修。184 条逐条台账与最终汇总见随包交付的 `REPORT-FULL.md`。
+- **P1 公网安全与权限边界**：
+  - 平台超管高危操作补 `verifySuperAdminReauth`：`PATCH /api/tenants/[id]/users` 的 `reset_password` / `reset_2fa` / `toggle_active` 与 `PATCH /api/tenants` 的停用/启用账套，必须在请求体带超级管理员登录密码（开启 2FA 时还需动态口令）；`SuperAdminWorkspace.tsx` 接入 `SuperAdminReauthDialog` 统一收集并回传 `password`/`totpCode`。
+  - `PUT /api/sales/[id]` 修改退货单/报价单叠加 `sales.return.create` / `sales.quote.create` 权限；`GET /api/sales/[id]` 与 `GET /api/sales?orderType=RETURN|QUOTE` 同步放开给对应开单权限，`ErpWorkspace` 的退货/报价列表入口不再叠在 `sales.create` 上。
+  - `POST /api/products/import` 表格含库存列（当前库存/初始库存）且填写了数值时要求 `inventory.stocktake`，否则 403。
+  - 开单/改单业务员必须指向账套内启用中的真实账号，姓名取库值（`sales/route.ts`、`sales/[id]/route.ts`）。
+  - `PATCH /api/roles` 不允许修改其他启用中管理员绑定的自定义角色（补上「管理员不能管理其他管理员」的绕过路径）。
+  - `PATCH /api/notifications`（及测试发信）清空 `smtpHost` 时同步清空 `smtpPassword`，并把“旧主机有值、新主机为空”计为换主机，堵住「先清主机再换主机沿用旧密码」的两步绕过。
+  - 真库 PostgreSQL 实测 `jh_erp_meta.*` 的 3 个 `SECURITY DEFINER` 函数：运行时角色无 EXECUTE、租户角色连 schema USAGE 都没有，调用均被拒绝（保持了角色 schema 8，不改 `application-roles.sql`）。
+- **P2 账目 / 并发 / 数据正确性**：`FinanceOrderManager`、`SalesOrderEditor`、`PurchasesView` 三端冲突横幅的「再次查看最新」同步刷新 `latestUpdatedAt` 基线；`PurchasesView` 编辑无付款账户历史单时不再自动选中第一个账户（下拉新增「不指定付款账户」）；加密检索排序分页遇到游标行被删时退回按 id 续扫；`encrypted` 条件 `updateMany`/`deleteMany` 分块写回时保留原 SQL 筛选条件；`fund_flows`/`purchase_returns`/`purchase_return_items` 补关联查询索引；`scripts/bench/order-index-bench.mts` 的 `BENCH_RESET=1` 在非测试库上需显式 `BENCH_ALLOW_DESTRUCTIVE=1`。
+- **P3 前端交互 / 校验**：`RolePermissionsManager` 管理员专属权限矩阵与 `baseRole` 对齐（自定义 ADMIN 角色可勾选/反映真实状态）；用户编辑弹窗角色下拉加「请选择角色」占位并在未选角色时拦截提交；Excel 导出记录 7 天文案与接口提示对齐；对账单抬头周期改为显示实际查询区间；盘点扫到已停用规格条码时不再自动换成第一个可用规格；对账页下拉补齐明细往来方；关闭多单位设置时保留商品既有辅单位/换算率/价格/条码；商品删除当前页最后一件自动回退一页；收付款打印单补「预收抵扣」；`NumericInputSafety` 失焦时将非法数字还原为聚焦前的值并同步表单状态。
+- **回归修复（v2.2.37 引入）**：`backup/backup.sh` 附件归档排除 `uploads/exports`（`0o600` 明文导出件属 7 天临时产物，跨 UID 读取会让 tar 退出码 2 拖垮整次备份）；同步 3 处因 v2.2.35 改动而失效的旧单测断言（供应商 PATCH 两处、`v2.1.91` 改单欠款闸门一处）。
+- **验证**：`tsc --noEmit` 0 错；`npm run lint` 0 错 4 条既有警告；TS 单测 1476 项全通过（含新增 `tests/v2.2.38-audit-fixes.test.ts` 8 项）+ Node `.mjs` 179 项全通过；独立 `TEST_DATABASE_URL` 真库集成 32/32；`next build` + 四容器 Compose 健康；Playwright 1440px 107/107 与 390px 冒烟 `console.error=0`、`CSP=0`；10 万商品库 HTTPS 销售导入 200（2.4s）不 504；备份/恢复演练数据与密文摘要一致。
+
+## v2.2.37 (2026-12-18)
+
+- **公网 HTTPS 安全纵深加固（3 项）**：
+  - **2FA 动态口令防重放**：`src/lib/auth.ts` 的 `verifyTotpCode` 新增 95 秒内存消费记录（SHA-256 哈希键 + 自动过期清理），同一 6 位动态口令在容差窗口内只能成功验证一次。
+  - **SMTP 更换主机防旧密码外泄**：`src/lib/notifications.ts` 在修改 `smtpHost` 时禁止沿用库内既有 `smtpPassword`（保存配置与测试发信均生效），必须显式重新输入密码或先清除密码，同步更新 `tests/v2.1.10-email-notifications.test.ts`。
+  - **Excel 明文导出存储加固**：`src/app/api/export/excel/route.ts` 移除失败降级到系统共享 `os.tmpdir()` 的路径，将导出 `.xlsx` 文件权限收紧为 `0o600`，并将磁盘保留期由 30 天缩短为 7 天。
+- **v2.2.36 三处前端细节收尾**：`SalesOrderEditor.tsx` 窄屏卡片视图（`md:hidden`）删除行同步关闭选品与规格弹窗；`FinanceView.tsx` 新建账户期初余额输入框改为 `type="text" inputMode="decimal"`（同步兼容未保存检测）以真正支持粘贴千分位数字；`RolePermissionsManager.tsx`「全部勾选」按 `editingRole.baseRole` 保留自定义管理员角色的管理员专属权限。
+
+## v2.2.36 (2026-12-18)
+
+- **后端权限与资金汇总口径修复（中危）**：
+  - `PATCH /api/purchases/returns/[id]`：作废涉及现金退款（`cashRefundAmount > 0`）的采购退货单时校验 `finance.pay` 权限，无权限返回 `403`。
+  - `GET /api/finance`：未限定单个账户或流水类型时，资金汇总 `totalIn`/`totalOut` 自动排除 `TRANSFER` 内部转账，避免账户间划转同时虚高总收入与总支出。
+- **收付款单与进货/销售表单防错（中危）**：
+  - `FinanceOrderManager.tsx`：多账户核销同步时若非首行金额超出应付/应收总额则按顺序收敛，保证账户拆分合计与实收/实付一致；快捷抹零在首账户余额不足时自动跨账户扣减足额差额；切换往来方时清空原优惠金额与拆分金额。
+  - `PurchasesView.tsx`：保存前校验所有非空明细行，拦截未从下拉选择有效商品的行、非正数量及非法/负单价，不再静默丢行或把错误单价折算为 `0`。
+  - `SalesOrderEditor.tsx`：条码扫码未命中或查询失败时同步清空残留旧单价、规格与参考价；提交前对 `qty` 与 `freightAmount` 执行 `round2` 两位小数规整；删除行时同步关闭选品与多规格弹窗，防止回写到错行。
+  - `FinanceView.tsx`：新建资金账户的期初余额自动兼容千分位逗号与空格，并对非数字输入弹窗拦截而非静默存成 `0`。
+  - `RolePermissionsManager.tsx`：编辑以管理员为基础的自定义角色时按 `r.baseRole` 过滤权限，不再误用 `'STAFF'` 剥离管理员专属权限。
+
+## v2.2.35 (2026-12-18)
+
+- **历史销售导入未入账单据防误回滚（严重）**：`prisma/schema.prisma` 的 `SalesOrder` 新增 `ledgerApplied Boolean @default(true) @map("ledger_applied")`；`POST /api/sales/import` 按是否勾选「同步扣减库存与累加欠款」写入 `ledgerApplied`；`PUT/DELETE /api/sales/[id]` 在改单与作废时仅对 `ledgerApplied !== false` 的已完成单据回滚库存、欠款与资金，避免未入账历史单据被作废/修改时凭空加回库存或冲减欠款。
+- **权限边界与安全加固（高危）**：
+  - `PUT /api/sales/[id]` 显式拒绝将 `COMPLETED` 单据直接改回 `DRAFT`（须走具备 `sales.void` 权限的作废流程），未传 `status` 时保持原状态；同时未传 `discountPercent`、`freightAmount`、`receivedAmount` 时沿用原单数值而非重置为 `100 / 0 / 0`。
+  - `PATCH /api/products/[id]` 在单规格或新增/修改多规格库存变动时强制校验 `inventory.stocktake` 权限（缺权限返回 `403`）。
+  - `POST /api/auth/reauth` 仅在请求同时满足受信任移动端标识且携带 `Authorization: Bearer` 令牌时授予 15 分钟二次验证有效期，防止网页 Cookie 会话伪造请求头拉长 60 秒二次验证窗口。
+  - `PATCH /api/superadmin/backups` 调小保留份数时仅保存策略、不再未经二次验证立即物理删除历史备份（交由后续定时轮换或带二次验证的手动删除执行），同步更新 `TenantBackupPanel.tsx` 确认文案。
+- **前后端数据正确性修复（高危 + 中危）**：
+  - `SalesOrderEditor.tsx` 载入挂单时记录 `loadedDraftOrder` 与 `baseUpdatedAt`，保存时以 `PUT /api/sales/[id]` 原地更新原挂单而非重复新建单据。
+  - `FinanceOrderManager.tsx` 在删光已选核销单据时自动将收付款拆分金额清零为 `0.00`，避免残留旧金额被误存为直接收付款。
+  - `PATCH /api/suppliers` 改为仅更新请求中显式提供的 `phone`、`contact`、`address`、`remark`，避免只改供应商名称时清空其他字段。
+  - `POST /api/sales/import` 读取系统设置 `autoCreateProduct`，关闭自动建档时遇到未建档商品拒绝隐式新建并给出明确行号提示。
+- **测试隔离安全（严重）**：27 个数据库集成测试统一移除 `|| process.env.DATABASE_URL` 回退（仅在显式提供 `TEST_DATABASE_URL` 时连接测试库）；`tests/v2.1.91-print-default-and-role-lock-integration.test.ts` 在测试前记录既有默认 `SALES_ORDER` 打印模板并在 `finally` 中恢复。
+
 ## v2.2.34 (2026-12-18)
 
 ### 修复与优化

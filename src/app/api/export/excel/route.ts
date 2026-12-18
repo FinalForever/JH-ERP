@@ -3,7 +3,6 @@ import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 import { invalidEnumQuery } from '@/lib/query-enum';
 import crypto from 'crypto';
 import fs from 'fs/promises';
-import os from 'os';
 import path from 'path';
 import ExcelJS from 'exceljs';
 import { OrderStatus, OrderType, PaymentStatus, Prisma, UserRole } from '@/generated/prisma/client';
@@ -86,9 +85,8 @@ const DEFAULT_SALES_EXPORT_KEYS = [
 
 function getExportDirs(): string[] {
   const schema = getCurrentTenantSchema();
-  const primary = path.join(getUploadDir(), 'exports', schema);
-  const fallback = path.join(os.tmpdir(), 'jh-erp-exports', schema);
-  return primary === fallback ? [primary] : [primary, fallback];
+  // v2.2.37：不再降级写入系统共享临时目录 os.tmpdir()，避免明文导出表暴露在公共临时目录
+  return [path.join(getUploadDir(), 'exports', schema)];
 }
 
 async function persistExportFile(filename: string, buffer: Buffer, metadata: HistoricalExportMetadata): Promise<void> {
@@ -96,7 +94,7 @@ async function persistExportFile(filename: string, buffer: Buffer, metadata: His
     try {
       await fs.mkdir(dir, { recursive: true });
       // v2.2.15：独占创建导出文件与元数据，防止同秒并发导出覆盖配对导致越权下载
-      await fs.writeFile(path.join(dir, filename), buffer, { flag: 'wx' });
+      await fs.writeFile(path.join(dir, filename), buffer, { flag: 'wx', mode: 0o600 });
       try {
         await fs.writeFile(path.join(dir, `${filename}.meta.json`), JSON.stringify(metadata), { flag: 'wx', mode: 0o600 });
       } catch (error) {
@@ -131,7 +129,8 @@ function makeTimestamp(): string {
 async function cleanupOldExports(dir: string) {
   try {
     const entries = await fs.readdir(dir);
-    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    // v2.2.37：明文导出记录留存期由 30 天收紧为 7 天
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     for (const name of entries) {
       if (!name.endsWith('.xlsx')) continue;
       const st = await fs.stat(path.join(dir, name)).catch(() => null);
@@ -147,7 +146,7 @@ async function cleanupOldExports(dir: string) {
 
 /**
  * 统一 Excel (.xlsx) 导出接口：
- * - ?history=1 -> 返回近 30 天导出记录列表
+ * - ?history=1 -> 返回近 7 天导出记录列表
  * - ?download=<filename> -> 重新下载历史导出文件
  * - ?type=sales&ids=...&cols=... -> 导出带明细的销售单 .xlsx（支持勾选单据与自定义导出列）
  * - ?type=products / customers -> 导出商品/客户欠款表
@@ -160,7 +159,7 @@ export async function GET(req: NextRequest) {
 
   const sp = req.nextUrl.searchParams;
 
-  // 1. 查询导出记录（保留 30 天，同时兼容挂载目录与容器内降级目录）
+  // 1. 查询导出记录（保留 7 天，同时兼容挂载目录与容器内降级目录）
   if (sp.get('history') === '1') {
     const historyPermissionError = requireAnyPermission(auth.user, ['sales.export', 'products.export', 'customers.export']);
     if (historyPermissionError) return withNoStore(historyPermissionError);
@@ -233,7 +232,7 @@ export async function GET(req: NextRequest) {
       }
     }
     if (deniedByFileOwner) return noStoreJson({ error: '该历史导出文件包含其他操作人的数据或当前账号无权查看其中的敏感字段' }, { status: 403 });
-    return noStoreJson({ error: '该导出文件不存在或已超过 30 天被自动清理' }, { status: 404 });
+    return noStoreJson({ error: '该导出文件不存在或已超过 7 天被自动清理' }, { status: 404 });
   }
 
   const type = sp.get('type') || 'sales';
@@ -632,7 +631,7 @@ export async function GET(req: NextRequest) {
 
   const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
 
-  // 持久化保存最近 30 天导出记录，供「导出记录」弹窗随时再次下载
+  // 持久化保存最近 7 天导出记录，供「导出记录」弹窗随时再次下载
   await persistExportFile(filename, buffer, { ownerId: auth.user.userId, sensitivePermissions });
 
   await writeAuditLog({

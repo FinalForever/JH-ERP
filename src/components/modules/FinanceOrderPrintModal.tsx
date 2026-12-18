@@ -364,6 +364,12 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
                   <span className="text-slate-500">优惠金额：</span>
                   <span className="font-mono font-semibold">¥{fmtMoney(order.discountAmount || 0)}</span>
                 </div>
+                {Number(order.prepayDeduct || 0) > 0 && (
+                  <div>
+                    <span className="text-slate-500">预收抵扣：</span>
+                    <span className="font-mono font-semibold">¥{fmtMoney(order.prepayDeduct)}</span>
+                  </div>
+                )}
                 <div>
                   <span className="text-slate-500">{amountLabel}：</span>
                   <span className="font-mono font-bold text-sm text-slate-900">¥{fmtMoney(order.amount)}</span>

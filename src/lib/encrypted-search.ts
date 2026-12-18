@@ -133,7 +133,26 @@ export async function scanEncryptedMatchIds(
         : combineWhere(input.sqlWhere, { id: { gt: lastId } });
     }
 
-    const batch = await delegate.findMany(args);
+    // v2.2.38：排序扫描用游标分页；若上一批尾行在翻页间隙被删除，游标定位会失败/返回空，
+    // 整次扫描就会悄悄提前结束。这里对这种情况退回按 id 续扫，保证不漏数据。
+    const runBatch = async (qArgs: Record<string, unknown>) =>
+      (await delegate.findMany(qArgs)) as Array<Record<string, unknown>>;
+    let batch: Array<Record<string, unknown>>;
+    try {
+      batch = await runBatch(args);
+    } catch (err) {
+      if (!(orderBy && lastId !== undefined)) throw err;
+      batch = [];
+    }
+    if (orderBy && lastId !== undefined && batch.length === 0) {
+      const restArgs: Record<string, unknown> = {
+        select: input.select,
+        take: batchSize,
+        orderBy: [{ id: 'asc' }],
+        where: combineWhere(input.sqlWhere, { id: { gt: lastId } }),
+      };
+      batch = await runBatch(restArgs);
+    }
     batches += 1;
     scannedRows += batch.length;
     if (batch.length === 0) break;

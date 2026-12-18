@@ -11,7 +11,7 @@ import test from 'node:test';
  *     真库上能正常更新名称/基础角色/权限，且「降级最后一个 ADMIN」被拒。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 
@@ -60,6 +60,13 @@ test('打印模板默认锁与角色 PATCH 锁后重读（真库）', { skip: !c
       if (locked.isDefault) throw new Error('PRINT_TEMPLATE_DEFAULT_KEEP');
       return tx.printTemplate.update({ where: { id }, data: { isDefault: false } });
     });
+
+  const originalDefaultTemplateIds = (
+    await db.printTemplate.findMany({
+      where: { docType: 'SALES_ORDER', isDefault: true },
+      select: { id: true },
+    })
+  ).map((row) => row.id);
 
   try {
     // ================================================================ 1. 打印模板默认锁
@@ -150,6 +157,9 @@ test('打印模板默认锁与角色 PATCH 锁后重读（真库）', { skip: !c
     if (userIds.length) await db.user.deleteMany({ where: { id: { in: userIds } } }).catch(() => {});
     if (roleIds.length) await db.roleDefinition.deleteMany({ where: { id: { in: roleIds } } }).catch(() => {});
     if (templateIds.length) await db.printTemplate.deleteMany({ where: { id: { in: templateIds } } }).catch(() => {});
+    if (originalDefaultTemplateIds.length) {
+      await db.printTemplate.updateMany({ where: { id: { in: originalDefaultTemplateIds } }, data: { isDefault: true } }).catch(() => {});
+    }
 
     assert.deepEqual(
       { printTemplates: await db.printTemplate.count(), roles: await db.roleDefinition.count(), users: await db.user.count() },

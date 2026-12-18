@@ -14,7 +14,6 @@ import {
   deleteTenantBackup,
   getTenantBackupRoot,
   restoreTenantBackup,
-  rotateAutoBackups,
 } from '@/lib/tenant-backup';
 import { readJsonBody } from '@/lib/request-json';
 
@@ -120,8 +119,8 @@ export async function PATCH(req: NextRequest) {
     update: { enabled, intervalHours, keepCount },
     create: { tenantId: tenant.id, enabled, intervalHours, keepCount },
   });
-  // 调小保留份数后立即按新份数清理最早的定时备份
-  const removed = await rotateAutoBackups(tenant.schemaName, keepCount);
+  // v2.2.35：调小保留份数不再未经二次验证立即物理删除历史备份，留待下次定时备份轮换或经二次验证手动删除
+  const removed = 0;
   enterTenantSchema('public');
   await writeAuditLog({
     username: auth.user.username,

@@ -390,7 +390,7 @@ test('行数变多但最大 updated_at 没有前进（新增行带着旧时间�
   }
 });
 
-const integrationDatabaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const integrationDatabaseUrl = process.env.TEST_DATABASE_URL;
 const canRunIntegration = Boolean(
   integrationDatabaseUrl && (process.env.DATA_ENCRYPTION_KEY || '').trim().length >= 32,
 );

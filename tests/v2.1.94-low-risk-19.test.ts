@@ -171,7 +171,9 @@ test('v2.1.94-低危 #28 四处 Web 异步提交补同步防重入锁', () => {
   const superadmin = codeOnly(read('src/components/SuperAdminWorkspace.tsx'));
   assert.match(superadmin, /const tenantBusyRef = useRef\(false\);/);
   assert.match(superadmin, /async function handleCreateTenant\(e: React\.FormEvent\) \{\s*\n\s*e\.preventDefault\(\);\s*\n[\s\S]{0,200}?if \(tenantBusyRef\.current\) return;\s*\n\s*tenantBusyRef\.current = true;/);
-  assert.match(superadmin, /async function toggleTenant\(t: TenantRow\) \{\s*\n\s*if \(tenantBusyRef\.current\) return;\s*\n\s*tenantBusyRef\.current = true;/);
+  // v2.2.38：停用/启用账套改为先过 SuperAdminReauthDialog，提交逻辑在 submitToggleTenant 里（仍用 tenantBusyRef 同步闩）
+  assert.match(superadmin, /function toggleTenant\(t: TenantRow\) \{\s*\n\s*if \(tenantBusyRef\.current \|\| tenantReauth\) return;\s*\n\s*setTenantReauth\(\{ kind: 'toggle_tenant', tenant: t \}\);/);
+  assert.match(superadmin, /async function submitToggleTenant\(t: TenantRow, password: string, totpCode: string\): Promise<string \| null> \{\s*\n\s*if \(tenantBusyRef\.current\) return '操作进行中，请稍候';\s*\n\s*tenantBusyRef\.current = true;/);
 });
 
 // ================================================================ 29. Web 列表竞态

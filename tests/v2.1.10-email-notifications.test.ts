@@ -123,20 +123,22 @@ test('blank passwords preserve stored credentials; explicit clear is required an
   assert.equal(JSON.stringify(response).includes('synthetic-smtp-password'), false);
 });
 
-test('email test merges unsaved SMTP form data, keeps blank saved password, and ignores notification toggle', async () => {
+test('email test merges unsaved SMTP form data, keeps blank saved password on same host, and blocks reusing password on changed host', async () => {
   const stored = config({ ...configuredEmail, notificationEmailEnabled: false, notificationSmtpHost: 'old.example.test' });
-  const form = { channel: 'email', smtpHost: 'new.example.test', smtpPort: 465, smtpSecure: true, smtpUsername: 'alerts@example.test', smtpPassword: '', emailFrom: 'new-from@example.test', emailTo: 'new-to@example.test' };
-  const parsed = parseEmailTestConfig(stored, form);
+  const changedHostForm = { channel: 'email', smtpHost: 'new.example.test', smtpPort: 465, smtpSecure: true, smtpUsername: 'alerts@example.test', smtpPassword: '', emailFrom: 'new-from@example.test', emailTo: 'new-to@example.test' };
+  const blocked = parseEmailTestConfig(stored, changedHostForm);
+  assert.equal(blocked.ok, false);
+  const sameHostForm = { ...changedHostForm, smtpHost: 'old.example.test' };
+  const parsed = parseEmailTestConfig(stored, sameHostForm);
   assert.equal(parsed.ok, true);
   if (!parsed.ok) return;
   assert.equal(parsed.config.notificationEmailEnabled, false);
-  assert.equal(parsed.config.notificationSmtpHost, 'new.example.test');
+  assert.equal(parsed.config.notificationSmtpHost, 'old.example.test');
   assert.equal(parsed.config.notificationSmtpPassword, 'synthetic-smtp-password');
-  assert.equal(stored.notificationSmtpHost, 'old.example.test');
   let passed: NotificationMailConfig | undefined;
   const result = await sendTestNotification(parsed.config, '账套', 'email', async (settings) => { passed = settings; });
   assert.deepEqual(result, { sent: 1, errors: [] });
-  assert.equal(passed?.notificationSmtpHost, 'new.example.test');
+  assert.equal(passed?.notificationSmtpHost, 'old.example.test');
   assert.equal(passed?.notificationSmtpPassword, 'synthetic-smtp-password');
 });
 

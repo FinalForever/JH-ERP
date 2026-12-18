@@ -205,6 +205,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   // v2.1.93：对账单默认区间按 Asia/Shanghai 业务月（当月起 → 今天），不用浏览器本地时区
   const [stmtStart, setStmtStart] = useState(() => currentBusinessMonth().from);
   const [stmtEnd, setStmtEnd] = useState(() => formatBusinessDate(new Date()));
+  // v2.2.38：对账单抬头「周期」显示实际查询的区间，不再跟着输入框当前值变
+  const [stmtRange, setStmtRange] = useState<{ start: string; end: string }>({ start: '', end: '' });
   const stmtPrintRef = useRef<HTMLDivElement>(null);
   const statementPrintBusyRef = useRef(false);
   const [stmtData, setStmtData] = useState<{
@@ -402,6 +404,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       return;
     }
     setStatementCustomer(c);
+    setStmtRange({ start: s, end: e });
     setStmtData(res.data);
   }
 
@@ -1152,7 +1155,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
               <div className="text-center border-b pb-3">
                 <h2 className="text-lg font-bold">{stmtData.shop.shopName} · 客户往来对账单</h2>
                 <div className="text-slate-500 mt-1">
-                  对账客户：<b>{statementCustomer.name}</b> | 周期：{stmtStart} 至 {stmtEnd}
+                  对账客户：<b>{statementCustomer.name}</b> | 周期：{stmtRange.start || stmtStart} 至 {stmtRange.end || stmtEnd}
                 </div>
               </div>
               {/* v2.1.89：期初 / 本期销售 / 本期退货 / 本期收款（含抹零、预收） / 本期现金退款 / 期末 */}

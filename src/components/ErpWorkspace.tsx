@@ -233,8 +233,10 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
   const canViewSales = hasUserPermission(currentUser, 'sales.view');
   const canImportSales = hasUserPermission(currentUser, 'sales.import');
   const canAccessSalesList = canViewSales || canQuickCreateSales || canImportSales;
-  const canAccessSalesReturnList = canViewSales || (canQuickCreateSales && hasUserPermission(currentUser, 'sales.return.create')) || canImportSales;
-  const canAccessSalesQuoteList = canViewSales || (canQuickCreateSales && hasUserPermission(currentUser, 'sales.quote.create')) || canImportSales;
+  // v2.2.38：只有退货/报价开单权限（无 sales.create）的员工也要能看到对应列表入口；
+  // 旧写法叠在 canQuickCreateSales（sales.create）上，结果只拿退货/报价权限的员工根本看不到列表。
+  const canAccessSalesReturnList = canViewSales || hasUserPermission(currentUser, 'sales.return.create') || canImportSales;
+  const canAccessSalesQuoteList = canViewSales || hasUserPermission(currentUser, 'sales.quote.create') || canImportSales;
 
   // 9 项左侧导航（根据当前角色权限自动过滤可见模块；销售/退货/报价按各自单据权限精确过滤）
   const navItems = [

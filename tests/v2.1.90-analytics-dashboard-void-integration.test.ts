@@ -21,7 +21,7 @@ import test from 'node:test';
  *   5. 商品改档级联：多规格明细的专属规格名与盘点规格后缀不被覆盖；旧写法确实会覆盖（反面对照）。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

@@ -198,6 +198,14 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   const [resetTarget, setResetTarget] = useState<TenantUserRow | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [resettingPwd, setResettingPwd] = useState(false);
+  // v2.2.38：超管高危操作（停用/启用账套、强制重置密码、解绑 2FA、启停子账号）
+  // 统一先过 SuperAdminReauthDialog，提交超级管理员密码（及 2FA）后再发请求。
+  const [tenantReauth, setTenantReauth] = useState<
+    | { kind: 'toggle_tenant'; tenant: TenantRow }
+    | { kind: 'reset_password'; tenantId: string; userId: string; username: string; newPassword: string }
+    | { kind: 'reset_2fa' | 'toggle_active'; tenant: TenantRow; user: TenantUserRow }
+    | null
+  >(null);
 
   // 自身安全设置与审计日志
   const [totpEnabled, setTotpEnabled] = useState(false);
@@ -377,25 +385,29 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     }
   }
 
-  async function toggleTenant(t: TenantRow) {
-    if (tenantBusyRef.current) return;
+  function toggleTenant(t: TenantRow) {
+    if (tenantBusyRef.current || tenantReauth) return;
+    setTenantReauth({ kind: 'toggle_tenant', tenant: t });
+  }
+
+  async function submitToggleTenant(t: TenantRow, password: string, totpCode: string): Promise<string | null> {
+    if (tenantBusyRef.current) return '操作进行中，请稍候';
     tenantBusyRef.current = true;
     try {
       const res = await fetch('/api/tenants', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: t.id, isActive: !t.isActive }),
+        body: JSON.stringify({ id: t.id, isActive: !t.isActive, password, totpCode }),
       });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '操作失败');
-        return;
-      }
+      if (!res.ok) return d.error || '操作失败';
+      setTenantReauth(null);
       flash(`${t.isActive ? '已停用' : '已启用'}主账号 ${t.accountCode}`);
       await loadTenants();
       loadSecurity();
+      return null;
     } catch {
-      appAlert('操作失败，请检查服务器连接');
+      return '操作失败，请检查服务器连接';
     } finally {
       tenantBusyRef.current = false;
     }
@@ -512,50 +524,93 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
       appAlert('新密码至少 8 位');
       return;
     }
+    // v2.2.38：先弹超级管理员二次验证，验证通过后才发 PATCH
+    setTenantReauth({
+      kind: 'reset_password',
+      tenantId: inspectTenant.id,
+      userId: resetTarget.id,
+      username: resetTarget.username,
+      newPassword: newPasswordInput,
+    });
+  }
+
+  async function submitTenantReauth(password: string, totpCode: string): Promise<string | null> {
+    const act = tenantReauth;
+    if (!act) return null;
+    if (act.kind === 'toggle_tenant') return submitToggleTenant(act.tenant, password, totpCode);
+    if (superAdminBusyRef.current) return '操作进行中，请稍候';
     superAdminBusyRef.current = true;
-    setResettingPwd(true);
     try {
-      const res = await fetch(`/api/tenants/${inspectTenant.id}/users`, {
+      if (act.kind === 'reset_password') {
+        setResettingPwd(true);
+        const res = await fetch(`/api/tenants/${act.tenantId}/users`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'reset_password',
+            userId: act.userId,
+            newPassword: act.newPassword,
+            password,
+            totpCode,
+          }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) return d.error || '密码重置失败';
+        setTenantReauth(null);
+        setResetTarget(null);
+        setNewPasswordInput('');
+        flash(d.message || '密码已强制修改');
+        loadSecurity();
+        return null;
+      }
+      const targetTenant = act.tenant;
+      const u = act.user;
+      setQuickActionUserId(u.id);
+      const res = await fetch(`/api/tenants/${targetTenant.id}/users`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'reset_password',
-          userId: resetTarget.id,
-          newPassword: newPasswordInput,
+          action: act.kind,
+          userId: u.id,
+          ...(act.kind === 'toggle_active' ? { isActive: !u.isActive } : {}),
+          password,
+          totpCode,
         }),
       });
       const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '密码重置失败');
-        return;
+      if (!res.ok) return d.error || '操作失败';
+      setTenantReauth(null);
+      flash(d.message || '操作成功');
+      if (inspectTenantIdRef.current === targetTenant.id) {
+        await openTenantUsers(targetTenant);
       }
-      flash(d.message || '密码已强制修改');
-      setResetTarget(null);
-      setNewPasswordInput('');
       loadSecurity();
+      return null;
     } catch {
-      appAlert('密码重置失败，请检查服务器连接');
+      return '操作失败，请检查服务器连接';
     } finally {
       superAdminBusyRef.current = false;
       setResettingPwd(false);
+      setQuickActionUserId(null);
     }
   }
 
   async function handleUserQuickAction(u: TenantUserRow, action: 'reset_2fa' | 'unlock_login' | 'toggle_active') {
     if (!inspectTenant || superAdminBusyRef.current) return;
     const targetTenant = inspectTenant;
+    // 解绑 2FA、启用/停用子账号需要超管二次验证；解除登录锁定风险较低，保持直接执行
+    if (action !== 'unlock_login') {
+      if (action === 'reset_2fa' && !(await appConfirm(`确认强制解绑「${u.username}」的 2FA 双重验证吗？`))) return;
+      setTenantReauth({ kind: action, tenant: targetTenant, user: u });
+      return;
+    }
     superAdminBusyRef.current = true;
     try {
-      if (action === 'reset_2fa' && !(await appConfirm(`确认强制解绑「${u.username}」的 2FA 双重验证吗？`))) return;
       setQuickActionUserId(u.id);
       const res = await fetch(`/api/tenants/${targetTenant.id}/users`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action,
-          userId: u.id,
-          ...(action === 'toggle_active' ? { isActive: !u.isActive } : {}),
-        }),
+        body: JSON.stringify({ action, userId: u.id }),
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1459,6 +1514,31 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
             </div>
           </div>
         </div>
+      )}
+
+      {tenantReauth && (
+        <SuperAdminReauthDialog
+          title={
+            tenantReauth.kind === 'toggle_tenant'
+              ? (tenantReauth.tenant.isActive ? '停用账套' : '启用账套')
+              : tenantReauth.kind === 'reset_password'
+                ? '强制重置用户密码'
+                : tenantReauth.kind === 'reset_2fa' ? '强制解绑 2FA' : '启用/停用子账号'
+          }
+          totpEnabled={totpEnabled}
+          confirmLabel="确认执行"
+          description={
+            tenantReauth.kind === 'toggle_tenant'
+              ? `${tenantReauth.tenant.isActive ? '停用' : '启用'}主账号「${tenantReauth.tenant.accountCode}（${tenantReauth.tenant.shopName}）」属高危操作，${tenantReauth.tenant.isActive ? '停用后该账套所有账号将立即无法登录和使用。' : '启用后该账套所有账号恢复登录。'}\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+              : tenantReauth.kind === 'reset_password'
+                ? `即将强制重置用户「${tenantReauth.username}」的登录密码并解除登录锁定，该账号现有登录会话会被立即下线。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+                : tenantReauth.kind === 'reset_2fa'
+                  ? `即将强制解绑用户「${tenantReauth.user.username}」的 2FA 双重验证，该账号现有登录会话会被立即下线。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+                  : `即将${tenantReauth.user.isActive ? '停用' : '启用'}主账号「${tenantReauth.tenant.accountCode}」下的用户「${tenantReauth.user.username}」。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+          }
+          onSubmit={submitTenantReauth}
+          onClose={() => setTenantReauth(null)}
+        />
       )}
 
       {deleteTarget && (

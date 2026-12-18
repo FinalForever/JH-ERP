@@ -95,7 +95,8 @@ export async function POST(req: NextRequest) {
   }
 
   await clearSensitiveCredentialFailures(ip, credentialSubject);
-  const mobile = isTrustedMobileRequest(req.headers);
+  const hasMobileBearer = /^Bearer\s+\S+/i.test(req.headers.get('authorization') || '');
+  const mobile = isTrustedMobileRequest(req.headers) && hasMobileBearer;
   const ttlSeconds = mobile ? MOBILE_ELEVATED_REAUTH_TTL_SECONDS : ELEVATED_REAUTH_TTL_SECONDS;
   const token = await signElevatedToken({
     userId: auth.user.userId,

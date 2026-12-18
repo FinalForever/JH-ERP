@@ -250,7 +250,9 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
       setDeletingId(p.id);
       const res = await fetch(`/api/products/${p.id}`, { method: 'DELETE' });
       if (res.ok) {
-        loadProducts();
+        // v2.2.38：删掉当前页最后一件商品时回退一页，不再停在空页上
+        if (items.length <= 1 && page > 1) setPage(page - 1);
+        else loadProducts();
       } else {
         const d = await res.json().catch(() => ({}));
         appAlert(d.error || '删除商品失败');

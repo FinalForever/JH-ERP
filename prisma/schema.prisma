@@ -468,6 +468,7 @@ model SalesOrder {
   orderNo         String      @unique @map("order_no")
   orderType       OrderType   @default(SALE) @map("order_type")
   status          OrderStatus @default(COMPLETED)
+  ledgerApplied   Boolean     @default(true) @map("ledger_applied")
   orderDate       DateTime    @map("order_date")
   customerId      String      @map("customer_id")
   customerName    String      @map("customer_name")
@@ -718,6 +719,10 @@ model FundFlow {
   @@index([accountId, bizDate(sort: Desc)])
   @@index([customerId, bizDate(sort: Desc)])
   @@index([supplierId, bizDate(sort: Desc)])
+  // v2.2.38：资金流水按单据/转账组关联回查的索引（v2.2.37 审查清单中危项）
+  @@index([salesOrderId])
+  @@index([purchaseOrderId])
+  @@index([transferGroupNo])
   @@map("fund_flows")
 }
 
@@ -977,6 +982,10 @@ model PurchaseReturn {
   allocations           PurchaseReturnDebtAllocation[]
 
   @@index([supplierId, orderDate])
+  // v2.2.38：采购退货关联回查索引
+  @@index([sourcePurchaseOrderId])
+  @@index([accountId])
+  @@index([status, orderDate])
   @@map("purchase_returns")
 }
 
@@ -997,6 +1006,8 @@ model PurchaseReturnItem {
   sourceItem                PurchaseOrderItem @relation(fields: [sourcePurchaseOrderItemId], references: [id])
 
   @@index([sourcePurchaseOrderItemId])
+  @@index([returnId])
+  @@index([productId])
   @@map("purchase_return_items")
 }
 

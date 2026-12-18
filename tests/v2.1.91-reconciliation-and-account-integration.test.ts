@@ -11,7 +11,7 @@ import test from 'node:test';
  *     停用账户不能设为默认、当前默认不能直接取消；切换默认必须先把另一个启用账户设为默认。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

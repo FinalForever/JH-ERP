@@ -11,7 +11,7 @@ import test from 'node:test';
  * 旧写法（不加状态/类型条件、退货正着加）在同一批数据上会得到明显不同的数字。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

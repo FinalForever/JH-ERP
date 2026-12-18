@@ -335,13 +335,16 @@ test('v2.1.96 #19 打印模板设为默认 / 删除补同步闩，删除的锁�
 test('v2.1.96 #19 超管控制台四处写操作补同步闩，主账号快捷操作的锁在确认框之前', () => {
   const code = codeOnly(read('src/components/SuperAdminWorkspace.tsx'));
   assert.match(code, /const superAdminBusyRef = useRef\(false\);/, '缺同步闩');
-  const reset = sliceBetween(code, 'async function handleForceResetPassword(', 'async function handleUserQuickAction(');
-  assert.match(reset, /if \(superAdminBusyRef\.current\) return;/);
+  // v2.2.38：重置密码/解绑 2FA/启停用户改走 SuperAdminReauthDialog 二次验证，请求本身统一在 submitTenantReauth 里发
+  // （旧版本直接在 handleForceResetPassword / handleUserQuickAction 里 fetch）。
+  const reset = sliceBetween(code, 'async function submitTenantReauth(', 'async function handleUserQuickAction(');
+  assert.match(reset, /if \(superAdminBusyRef\.current\) return/);
   assert.match(reset, /finally \{\s*superAdminBusyRef\.current = false;/s);
+  const resetForm = sliceBetween(code, 'async function handleForceResetPassword(', 'async function submitTenantReauth(');
+  assert.match(resetForm, /setTenantReauth\(\{/, '重置密码必须先弹超管二次验证');
   const quick = sliceBetween(code, 'async function handleUserQuickAction(', 'async function handleUpdateSelfPassword(');
-  const lockAt = quick.indexOf('superAdminBusyRef.current = true;');
-  const confirmAt = quick.indexOf('await appConfirm(');
-  assert.ok(lockAt > 0 && confirmAt > lockAt, '快捷操作的锁必须在 appConfirm 之前');
+  assert.match(quick, /setTenantReauth\(\{ kind: action, tenant: targetTenant, user: u \}\)/, '解绑 2FA/启停用户先弹超管二次验证');
+  assert.match(quick, /unlock_login/, '解除登录锁定仍可直接执行');
   const selfPwd = sliceBetween(code, 'async function handleUpdateSelfPassword(', 'async function handleToggleSelf2fa(');
   assert.match(selfPwd, /if \(superAdminBusyRef\.current\) return;/);
   assert.match(selfPwd, /finally \{\s*setTotpCode\(''\);\s*superAdminBusyRef\.current = false;/s);

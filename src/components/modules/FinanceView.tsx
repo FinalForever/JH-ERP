@@ -248,6 +248,12 @@ export function FinanceView({
 
   async function handleCreateAccount(e: React.FormEvent) {
     e.preventDefault();
+    const cleanedBalance = String(newAccBalance ?? '').replace(/[,，\s]/g, '');
+    const parsedBalance = cleanedBalance === '' ? 0 : Number(cleanedBalance);
+    if (!Number.isFinite(parsedBalance)) {
+      appAlert('请输入有效的期初余额');
+      return;
+    }
     if (createAccountBusyRef.current) return;
     createAccountBusyRef.current = true;
     setCreatingAccount(true);
@@ -258,7 +264,7 @@ export function FinanceView({
         body: JSON.stringify({
           name: newAccName,
           type: newAccType,
-          balance: Number(newAccBalance) || 0,
+          balance: parsedBalance,
           isDefault: newAccDefault,
         }),
       });
@@ -404,7 +410,7 @@ export function FinanceView({
       otherCategory !== (otherModal === 'OTHER_IN' ? '其他收入' : '房租水电')
     )) ||
     Boolean(accModalOpen && (
-      Boolean(newAccName.trim()) || Number(newAccBalance) !== 0 || newAccDefault || newAccType !== 'BANK'
+      Boolean(newAccName.trim()) || Number(String(newAccBalance ?? '').replace(/[,，\s]/g, '')) !== 0 || newAccDefault || newAccType !== 'BANK'
     ));
 
   useEffect(() => {
@@ -1066,8 +1072,8 @@ export function FinanceView({
             <div>
               <label className="block text-slate-600 mb-1">期初余额 (元)</label>
               <input
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
                 value={newAccBalance}
                 onChange={(e) => setNewAccBalance(e.target.value)}
                 className="w-full h-8 px-2.5 border border-slate-300 rounded-sm font-mono"

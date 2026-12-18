@@ -373,7 +373,10 @@ export async function PATCH(
       const hasStockChange = body.stockQty !== undefined &&
         (body.stockQtyAtOpen === undefined || Math.abs(Number(body.stockQty) - Number(body.stockQtyAtOpen)) > 0.0001) &&
         Math.abs(Number(body.stockQty) - oldStock) > 0.0001;
-      if (hasStockChange && !(body.hasMultiSpec === true && incomingVariants?.length)) updateData.stockQty = body.stockQty;
+      if (hasStockChange && !(body.hasMultiSpec === true && incomingVariants?.length)) {
+        if (!hasPermission(auth.user, 'inventory.stocktake')) throw new Error('FORBIDDEN_STOCKTAKE');
+        updateData.stockQty = body.stockQty;
+      }
       // v1.38：名称是密文，改为经内存检索索引精确匹配出 ID（原 where name= 会触发全表解密扫描）
       const sameNameIds = (await findProductIdsByExactName(auth.user.tenantSchema, nextName, tx)).filter((pid) => pid !== id);
       const concurrentSameName = await tx.product.findMany({
@@ -453,6 +456,7 @@ export async function PATCH(
               await tx.productVariant.update({ where: { id: v.id }, data: vData });
               const afterQty = Number(vData.stockQty);
               if (stockWasExplicitlyChanged && Math.abs(afterQty - beforeQty) > 0.0001) {
+                if (!hasPermission(auth.user, 'inventory.stocktake')) throw new Error('FORBIDDEN_STOCKTAKE');
                 const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;
                 // v2.1.97：多规格的调整量同样写进 `InventoryLog.changeQty`（Decimal(12,2)）。
                 // 单规格分支（见下方 `hasStockChange` 处）已经拦了，多规格分支漏了：
@@ -469,6 +473,9 @@ export async function PATCH(
             }
           }
           // v2.1.97：新建规格的期初库存也写 `changeQty`（Decimal(12,2)），写库前先拦上限。
+          if (Number(vData.stockQty) !== 0 && !hasPermission(auth.user, 'inventory.stocktake')) {
+            throw new Error('FORBIDDEN_STOCKTAKE');
+          }
           if (Number(vData.stockQty) !== 0 && exceedsDecimalLimit(Number(vData.stockQty), MAX_DECIMAL_12_2)) {
             throw new Error(`规格「${specName}」的库存超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请分批录入`);
           }
@@ -598,6 +605,9 @@ export async function PATCH(
     }
     if (err instanceof Error && err.message === 'PRODUCT_IDENTITY_DUPLICATE') {
       return NextResponse.json({ error: '已存在名称、规格、型号和品牌完全相同的商品，不能保存重复档案' }, { status: 409 });
+    }
+    if (err instanceof Error && err.message === 'FORBIDDEN_STOCKTAKE') {
+      return NextResponse.json({ error: '修改商品库存需要「库存盘点」权限' }, { status: 403 });
     }
     if (err instanceof Error && err.message === 'PRODUCT_INACTIVE') {
       return NextResponse.json({ error: '该商品已被删除，请先在商品档案中恢复后再修改' }, { status: 400 });

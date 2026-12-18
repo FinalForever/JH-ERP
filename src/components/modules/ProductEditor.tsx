@@ -584,7 +584,9 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
     setSaving(true);
     setErrMsg('');
     try {
-      const unitList = validAux;
+      // v2.2.38：全局关闭「多单位」设置时，仍保留商品原有的辅单位/换算率/辅单位价格/条码，
+      // 旧代码此时 validAux 为空，保存一次就会把 multifUnits 与辅单位价格全部清掉。
+      const unitList = multiUnitAllowed ? validAux : auxUnits.filter((a) => a.unit.trim() && toNum(a.rate) > 0);
       const base = mainRow.prices.base || emptyCell();
       const payload: Record<string, unknown> = {
         name: form.name.trim(),

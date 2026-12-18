@@ -320,6 +320,14 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
     [kind]
   );
 
+  // v2.2.38：若当前选中的往来方不在前 200 条档案里（或没有档案查看权限），把明细里的往来方补进下拉选项，
+  // 避免下拉框显示第一个人、明细却是另一个人。
+  useEffect(() => {
+    const p = detail?.party;
+    if (!p || !p.id) return;
+    setAllParties((prev) => (prev.some((x) => x.id === p.id) ? prev : [{ id: p.id, name: p.name }, ...prev]));
+  }, [detail]);
+
   useEffect(() => {
     if (selectedPartyId && canViewPartyArchive) {
       // v2.2.03：换往来方 / 切 kind / 卸载时中止上一份档案请求并丢弃迟到响应，

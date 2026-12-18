@@ -82,11 +82,21 @@ export async function GET(req: NextRequest) {
     }),
     prisma.fundFlow.count({ where }),
     prisma.fundFlow.aggregate({
-      where: { ...where, direction: FundDirection.IN, status: { not: OrderStatus.VOIDED } },
+      where: {
+        ...where,
+        ...(!accountId && !flowType ? { flowType: { not: FundFlowType.TRANSFER } } : {}),
+        direction: FundDirection.IN,
+        status: { not: OrderStatus.VOIDED },
+      },
       _sum: { amount: true },
     }),
     prisma.fundFlow.aggregate({
-      where: { ...where, direction: FundDirection.OUT, status: { not: OrderStatus.VOIDED } },
+      where: {
+        ...where,
+        ...(!accountId && !flowType ? { flowType: { not: FundFlowType.TRANSFER } } : {}),
+        direction: FundDirection.OUT,
+        status: { not: OrderStatus.VOIDED },
+      },
       _sum: { amount: true },
     }),
   ]);

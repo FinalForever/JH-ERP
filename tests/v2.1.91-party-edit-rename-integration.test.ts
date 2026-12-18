@@ -19,7 +19,7 @@ import test from 'node:test';
  * `CUSTOMER_NAME_CHANGED_RETRY` 分支由 `tests/v2.1.91-edit-guards-desktop-and-rename.test.ts` 钉住源码位置。
  */
 
-const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const encryptionKey = process.env.DATA_ENCRYPTION_KEY;
 const canRunIntegration = Boolean(databaseUrl && encryptionKey && encryptionKey.trim().length >= 32);
 

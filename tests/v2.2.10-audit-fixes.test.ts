@@ -345,9 +345,12 @@ test('v2.2.10 #9 取挂单与查看历史单据按 sales.view 门控', () => {
   assert.match(code, /\{onOpenHistory && canViewSales && \(/, '「查看历史单据」按钮要门控');
   assert.equal((code.match(/canViewSales/g) || []).length, 5, '声明一次 + 原单据详情加载门控 + 依赖项 + 两个按钮各用一次');
 
-  // 后端口径：销售单 GET 在「新建」场景放宽到 sales.create，其余一律 sales.view
+  // 后端口径：销售单 GET 的 facets 放宽到 sales.view / sales.create（v2.2.38 再叠加退货/报价开单权限，支持对应列表），
+  // 普通列表默认仍要求 sales.view，按 orderType=RETURN/QUOTE 查列表时允许对应开单权限。
   const api = codeOnly(read('../src/app/api/sales/route.ts'));
-  const getGuard = sliceBetween(api, "? requireAnyPermission(auth.user, ['sales.view', 'sales.create'])", "requirePermission(auth.user, 'sales.view')");
+  const getGuard = sliceBetween(api, 'const permissionError = facetsOnly', 'if (permissionError) return permissionError;');
   assert.ok(getGuard.length > 0);
-  assert.match(api, /\? requireAnyPermission\(auth\.user, \['sales\.view', 'sales\.create'\]\)\s*: requirePermission\(auth\.user, 'sales\.view'\);/);
+  assert.match(getGuard, /requireAnyPermission\(auth\.user, \['sales\.view', 'sales\.create', 'sales\.return\.create', 'sales\.quote\.create'\]\)/);
+  assert.match(getGuard, /hasPermission\(auth\.user, 'sales\.view'\)/);
+  assert.match(getGuard, /requirePermission\(auth\.user, 'sales\.view'\)/);
 });
