@@ -1293,9 +1293,16 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    /// Swift 的标准 Result<Success, Failure> 要求 Failure 遵循 Error（String 不符合 Error），
+    /// 使用专用枚举避免全局扩展 String: Error 并在 Swift 6 下保持零警告。
+    private enum FileDecodeResult {
+        case success(Data)
+        case failure(String)
+    }
+
     /// v2.1.97：只做解码、不回调的版本，供 `printPdfInternal` 在后台队列使用
     /// （`decodeFile` 会在失败时直接 resolve，放在后台线程调不安全）。
-    private func decodeFileDataOffMain(_ call: CAPPluginCall) -> Result<Data, String> {
+    private func decodeFileDataOffMain(_ call: CAPPluginCall) -> FileDecodeResult {
         guard let base64 = call.getString("base64") else {
             return .failure("文件内容为空或格式错误")
         }
@@ -1303,7 +1310,7 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// v2.1.98：纯 Swift 的 Base64 解码与大小校验（不读 CAPPluginCall、不碰 UI，可在后台队列调用）
-    private func decodeBase64OffMain(_ base64: String) -> Result<Data, String> {
+    private func decodeBase64OffMain(_ base64: String) -> FileDecodeResult {
         let maxEncodedBytes = ((Self.maxFileBytes + 2) / 3) * 4
         if base64.utf8.count > maxEncodedBytes {
             let validCount = base64.utf8.reduce(0) { acc, b in

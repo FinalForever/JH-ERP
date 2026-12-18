@@ -63,13 +63,13 @@ test('v2.1.97 #13 printPdfInternal 把 PDF 解码放到后台队列，回主线�
 
 test('v2.1.97 #13 新增不回调的解码函数，decodeFile 仍按原语义在失败时 resolve', () => {
   const src = codeOnly(read(swiftPath));
-  const helper = sliceBetween(src, 'private func decodeFileDataOffMain(_ call: CAPPluginCall) -> Result<Data, String> {', 'static var appVersion');
+  const helper = sliceBetween(src, 'private func decodeFileDataOffMain(_ call: CAPPluginCall) -> FileDecodeResult {', 'static var appVersion');
   assert.match(helper, /guard let base64 = call\.getString\("base64"\)/, '缺 base64 读取');
   assert.match(helper, /return \.failure\("文件内容为空或格式错误"\)/, '空内容要返回 failure 而不是 resolve');
   assert.match(helper, /guard data\.count <= Self\.maxFileBytes else \{\s*return \.failure\("文件过大（超过 64MB）"\)/, '大小上限要返回 failure');
   assert.match(helper, /return \.success\(data\)/, '成功要返回 success');
   // 旧的 decodeFile 委派给新函数并保留 resolve 语义（其他调用方行为不变）
-  const legacy = sliceBetween(src, 'private func decodeFile(_ call: CAPPluginCall) -> Data? {', 'private func decodeFileDataOffMain(_ call: CAPPluginCall) -> Result<Data, String> {');
+  const legacy = sliceBetween(src, 'private func decodeFile(_ call: CAPPluginCall) -> Data? {', 'private func decodeFileDataOffMain(_ call: CAPPluginCall) -> FileDecodeResult {');
   assert.match(legacy, /switch decodeFileDataOffMain\(call\) \{/, 'decodeFile 应复用新函数');
   assert.match(legacy, /case \.failure\(let message\):\s*call\.resolve\(\["ok": false, "error": message\]\)/, 'decodeFile 仍要在失败时 resolve');
 });

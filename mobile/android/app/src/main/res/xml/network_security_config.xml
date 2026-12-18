@@ -20,8 +20,8 @@
     <!-- 本机回环与 .local 局域网主机名：允许明文，并保留用户安装 CA 的自签名能力 -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">localhost</domain>
-        <domain>127.0.0.1</domain>
-        <domain>::1</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">::1</domain>
         <domain includeSubdomains="true">local</domain>
         <trust-anchors>
             <certificates src="system" />

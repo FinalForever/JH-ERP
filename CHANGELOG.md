@@ -11,6 +11,8 @@
   3. **【中危】`updateMany`/`updateManyAndReturn`/`deleteMany` 加密字段 `where` 静默匹配 0 行修复**（`src/lib/prisma.ts`）：当批量更新/删除的 `where` 命中加密列时，先经 `scanEncryptedMatchIds` 解密扫描定位命中主键，再按 `id IN` 分块下推写操作并汇总 `count`/解密返回行，消除随机 IV 密文直接匹配恒为 0 行的问题。
   4. **【低危】加密字段 `orderBy` 按密文排序修复**（`src/lib/crypto-field.ts`、`src/lib/prisma.ts`）：导出 `compareScalars` 并新增 `hasEncryptedOrderBy` / `sortRowsByOrderBy`，当 `findMany`/`findFirst`/`findFirstOrThrow`/`count`/`aggregate` 的 `orderBy` 命中加密列时退出 SQL 排序与分批路径，在内存中解密后按明文（支持 `asc`/`desc` 与 `nulls`）精确排序并兼容内存游标分页。
   5. **【低危】`PATCH /api/customers/[id]` 传入 `debtBalance` 静默返回 200 修复**（`src/lib/customer-patch.ts`）：`validateCustomerPatchBody` 显式拒绝只读欠款余额字段 `debtBalance` 并返回 HTTP `400`，提示通过单据或收款核销调整。
+  6. **【iOS CI 编译修复】Swift `Result<Data, String>` 不满足 `Failure: Error` 约束修复**（`mobile/ios/App/App/JHNativePlugin.swift`、`mobile/tests/v2.1.97-mobile-native-locks.test.mjs`、`mobile/tests/v2.1.98-mobile-native-locks.test.mjs`）：新增内部 `FileDecodeResult` 枚举替代 `Result<Data, String>`，消除 Xcode/Swift 编译报错并同步 3 处移动端单测签名断言。
+  7. **【Android CI 配置修复】`network_security_config.xml` 补齐 `includeSubdomains` 属性**（`mobile/android/app/src/main/res/xml/network_security_config.xml`）：为 `127.0.0.1` 与 `::1` 的 `<domain>` 补齐 `includeSubdomains="false"`，满足 Android 资源校验规范。
 - **版本策略**：服务端 / Windows 客户端升级至 `2.2.33`；移动端 App 保持 `2.1.53`（Build 2 / `versionCode 2015302`，最低兼容 `2.1.38`）；数据库角色 schema 版本保持 `8`。
 
 ## v2.2.32（2026-12-17）

@@ -55,7 +55,7 @@ test('v2.1.98 #1 printPdfInternal 参数在主线程读，后台只做纯 Swift 
   assert.match(body, /guard let self else \{\s*DispatchQueue\.main\.async \{ call\.resolve\(\["ok": false, "error": "打印失败，请重试"\]\) \}\s*return\s*\}/, '后台 self 释放时要 resolve');
   assert.match(body, /DispatchQueue\.main\.async \{ call\.resolve\(\["ok": false, "error": message\]\) \}/, '解码失败要回主线程 resolve');
   // 纯 Swift 解码辅助函数不碰 CAPPluginCall
-  const helper = sliceBetween(src, 'private func decodeBase64OffMain(_ base64: String) -> Result<Data, String> {', 'static var appVersion');
+  const helper = sliceBetween(src, 'private func decodeBase64OffMain(_ base64: String) -> FileDecodeResult {', 'static var appVersion');
   assert.doesNotMatch(helper, /CAPPluginCall|call\./, '纯 Swift 解码函数不能读 CAPPluginCall');
   assert.match(helper, /guard let data = Data\(base64Encoded: base64, options: \.ignoreUnknownCharacters\), !data\.isEmpty else \{/, '缺 Base64 解码');
   assert.match(helper, /guard data\.count <= Self\.maxFileBytes else \{\s*return \.failure\("文件过大（超过 64MB）"\)/, '缺大小上限');
