@@ -338,7 +338,11 @@ test('v2.1.93-2 #12 iOS：getBiometricLoginCredential 在 URL 校验后把 Keych
   assert.ok(guardIndex >= 0, '仍先校验服务器地址');
   assert.ok(dispatchIndex > guardIndex, '校验完成之后才派发');
   assert.ok(copyIndex > dispatchIndex, 'SecItemCopyMatching 在后台队列里执行');
-  assert.match(body, /call\.resolve\(\["ok": true, "credential":/, '结果仍通过同一个 call 回报');
+  assert.match(
+    body,
+    /let payload: \[String: Any\] = \["ok": true, "credential":[\s\S]{0,200}?DispatchQueue\.main\.async \{ call\.resolve\(payload\) \}/,
+    '结果仍通过同一个 call 回到主队列回报',
+  );
 });
 
 // ================================================================ 13. iOS 分享 ZIP

@@ -218,7 +218,7 @@ export async function proxy(request: NextRequest) {
     const configured = process.env.JWT_SECRET;
     if (!isConfiguredJwtSecret(configured) && process.env.NODE_ENV === 'production') throw new Error('JWT_SECRET invalid');
     const secret = isConfiguredJwtSecret(configured) ? configured.trim() : DEVELOPMENT_JWT_SECRET;
-    const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), { algorithms: ['HS256'] });
     if (pathname.startsWith('/api/')) {
       const key = getApiRateLimitKey(payload, access.clientIp);
       if (!memoryLimiters.api.hit(key, API_RATE_LIMIT.limit, API_RATE_LIMIT.windowMs)) return withCsp(NextResponse.json({ error: '请求过于频繁，请稍后再试' }, { status: 429, headers: { 'Cache-Control': 'no-store' } }));

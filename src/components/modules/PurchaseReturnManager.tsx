@@ -5,6 +5,7 @@ import { Plus, RotateCcw, Ban } from 'lucide-react';
 import { PaginationBar } from '@/components/PaginationBar';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { formatBusinessDate } from '@/lib/business-date';
+import { round2 } from '@/lib/money';
 import type { CurrentUser } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
 
@@ -192,11 +193,11 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   // 无 sensitive.purchasePrice / sensitive.supplierDebt 时单价与应付余额被脱敏（undefined）：
   // 预估金额/抵扣/退款随之未知，展示 *** 而不是假 ¥0.00，提交时以服务端计算为准
   const estimateUnknown = selectedItems.some((item) => item.unitPrice === undefined || item.unitPrice === null);
-  const estimate = selectedItems.reduce((sum, item) => sum + Number(quantities[item.id]) * Number(item.unitPrice || 0), 0);
+  const estimate = round2(selectedItems.reduce((sum, item) => sum + round2(round2(Number(quantities[item.id])) * Number(item.unitPrice || 0)), 0));
   const payableUnknown = !source || source.supplierPayableBalance === undefined || source.supplierPayableBalance === null;
   const supplierPayableBalance = Math.max(0, Number(source?.supplierPayableBalance || 0));
-  const debtOffset = Math.min(estimate, supplierPayableBalance);
-  const cashRefund = Math.max(0, estimate - debtOffset);
+  const debtOffset = round2(Math.min(estimate, supplierPayableBalance));
+  const cashRefund = round2(Math.max(0, estimate - debtOffset));
   const offsetUnknown = estimateUnknown || payableUnknown;
 
   async function submitReturn() {

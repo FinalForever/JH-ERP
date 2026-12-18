@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { describeError } from '../lib/api.ts';
 import { prepareImageForUpload } from '../lib/image-upload.ts';
@@ -21,6 +21,11 @@ export function ImageUploader({ urls, onChange, max = 5, keepPng = false, label 
   // 额度只扣了 urls 里的张数、没扣在途的，两批加起来就会超出 max（服务端与界面都按 max 控制）；
   // 计数器又旧代码是每次 `setUploading(files.length)` 直接赋值，第二批写上去会把第一批的计数冲掉。
   const uploadingRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [uploading, setUploading] = useState(0);
 
   async function handleFiles(list: FileList | null) {
@@ -32,18 +37,20 @@ export function ImageUploader({ urls, onChange, max = 5, keepPng = false, label 
     setUploading((count) => count + files.length);
     const added: string[] = [];
     for (const file of files) {
+      if (!mountedRef.current) break;
       try {
         const prepared = await prepareImageForUpload(file, { keepPng });
         const saved = await api.upload(prepared.blob, prepared.filename);
+        if (!mountedRef.current) break;
         added.push(saved.url);
       } catch (error) {
-        toast(`图片上传失败：${describeError(error)}`);
+        if (mountedRef.current) toast(`图片上传失败：${describeError(error)}`);
       } finally {
         uploadingRef.current = Math.max(0, uploadingRef.current - 1);
-        setUploading((count) => Math.max(0, count - 1));
+        if (mountedRef.current) setUploading((count) => Math.max(0, count - 1));
       }
     }
-    if (added.length) {
+    if (mountedRef.current && added.length) {
       const merged = [...urlsRef.current, ...added].slice(0, max);
       urlsRef.current = merged;
       onChange(merged);
@@ -64,7 +71,7 @@ export function ImageUploader({ urls, onChange, max = 5, keepPng = false, label 
           <Icon name="plus" size={28} stroke={1.6} />
         </button>
       ) : null}
-      <input ref={input} type="file" accept="image/*" multiple={max - urls.length > 1} hidden onChange={(event) => void handleFiles(event.target.files)} />
+      <input ref={input} type="file" accept="image/*" multiple={max - urls.length - uploading > 1} hidden onChange={(event) => void handleFiles(event.target.files)} />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScanBarcode } from 'lucide-react';
 import { appAlert } from '@/lib/app-dialog';
 import { getMobileBridge, scanWithMobileCamera } from '@/lib/mobile-bridge';
@@ -29,25 +29,36 @@ export function MobileScanButton({
   // 首屏与服务端渲染保持一致（都不显示），挂载后再检测原生桥，避免 hydration 不一致。
   const [available, setAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const onScanRef = useRef(onScan);
+  onScanRef.current = onScan;
 
   useEffect(() => {
+    mountedRef.current = true;
     setAvailable(getMobileBridge() !== null);
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
   if (!available) return null;
 
   async function handleClick() {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const outcome = await scanWithMobileCamera(getMobileBridge(), prompt);
+      if (!mountedRef.current) return;
       if (outcome.status === 'ok') {
-        await onScan(outcome.text);
+        await onScanRef.current(outcome.text);
       } else if (outcome.status === 'error') {
         await appAlert(`扫码失败：${outcome.message}`);
       }
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 

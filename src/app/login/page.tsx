@@ -145,6 +145,7 @@ export default function LoginPage() {
       if (res.status === 401 || res.status === 409) {
         setDeviceRecovery(null);
         setRecoverySessions([]);
+        setRecoveryConfirmId('');
         setError('');
         setRecoveryMessage(data.error || '恢复验证已失效，请重新登录');
         return;
@@ -254,6 +255,7 @@ export default function LoginPage() {
         if (res.status === 401 || res.status === 409) {
           setDeviceRecovery(null);
           setRecoverySessions([]);
+          setRecoveryConfirmId('');
           setError(data.error || '恢复验证已失效，请重新登录');
         }
         return;
@@ -476,7 +478,7 @@ export default function LoginPage() {
                 <button
                   type="button"
                   disabled={recoveryLoading || Boolean(recoveryActionId)}
-                  onClick={() => void loadRecoverySessions(deviceRecovery.token)}
+                  onClick={() => { setRecoveryConfirmId(''); void loadRecoverySessions(deviceRecovery.token); }}
                   className="text-xs font-medium text-amber-900 underline disabled:opacity-50"
                 >
                   刷新设备列表
@@ -484,7 +486,7 @@ export default function LoginPage() {
                 <button
                   type="button"
                   disabled={Boolean(recoveryActionId)}
-                  onClick={() => { setDeviceRecovery(null); setRecoverySessions([]); setRecoveryError(''); }}
+                  onClick={() => { setDeviceRecovery(null); setRecoverySessions([]); setRecoveryConfirmId(''); setRecoveryError(''); }}
                   className="ml-3 text-xs font-medium text-slate-700 underline disabled:opacity-50"
                 >
                   取消恢复

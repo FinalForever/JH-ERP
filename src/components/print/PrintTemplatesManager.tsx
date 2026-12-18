@@ -128,9 +128,12 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
     load();
   }, [load]);
 
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current); }, []);
   function flash(msg: string) {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 3500);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => { setNotice(''); noticeTimerRef.current = null; }, 3500);
   }
 
   function openNewTemplate(docType: PrintDocType) {
@@ -458,7 +461,7 @@ export function PrintTemplatesManager({ shopLogoUrl, shopStampUrl, canManagePrin
                   type="button"
                   disabled={importing || selectedPickIdx.length === 0}
                   onClick={() => {
-                    const picked = selectedPickIdx
+                    const picked = [...selectedPickIdx]
                       .sort((a, b) => a - b)
                       .map((i) => pendingPickList[i])
                       .filter(Boolean);

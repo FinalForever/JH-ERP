@@ -9,7 +9,7 @@
  * 多规格商品的规格 / 条码 / 价格不在 App 内编辑（请在电脑端设置）。
  */
 
-import { matchBarcode, normalizeScanText, type LookupApi, type ScanProduct } from './scan.ts';
+import { matchBarcode, normalizeScanText, upcAlternative, type LookupApi, type ScanProduct } from './scan.ts';
 
 export const COMMON_UNITS = ['个', '件', '台', '箱', '包', '袋', '瓶', '盒', '卷', '套', '只', '把', '条', '张', '片', '根', '支', '本', '双', '对', '打', '桶', '罐', '米', '千克', '斤', '吨', '升', '组', '次'];
 export const REMARK_MAX = 200;
@@ -148,7 +148,12 @@ export async function findProductByBarcode(api: LookupApi, rawCode: string, excl
   const code = normalizeScanText(rawCode) || String(rawCode || '').trim();
   if (!code) return null;
   const data = await api.get<{ items?: ScanProduct[] }>('/api/products', { q: code, page: 1, pageSize: 20 });
-  const result = matchBarcode(data?.items || [], code);
+  let result = matchBarcode(data?.items || [], code);
+  const alt = upcAlternative(code);
+  if (result.kind === 'none' && alt) {
+    const retry = await api.get<{ items?: ScanProduct[] }>('/api/products', { q: alt, page: 1, pageSize: 20 });
+    result = matchBarcode(retry?.items || [], code);
+  }
   if (result.kind === 'none' || result.product.id === excludeId) return null;
   return { id: result.product.id, name: result.product.name, specName: result.kind === 'variant' ? result.variant.specName : undefined };
 }

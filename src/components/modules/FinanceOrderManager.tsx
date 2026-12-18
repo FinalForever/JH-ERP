@@ -225,6 +225,9 @@ export function FinanceOrderManager({
   const [saving, setSaving] = useState(false);
   // v2.1.93：同步防重锁——Alt+S / Alt+D 不看按钮的 disabled，保存请求返回前再按会重复建单
   const savingRef = useRef(false);
+  const onAccountsChangedRef = useRef(onAccountsChanged);
+  onAccountsChangedRef.current = onAccountsChanged;
+  const openCreateFormRef = useRef<() => void>(() => {});
   const [formError, setFormError] = useState('');
   const [uploading, setUploading] = useState(false);
 
@@ -389,6 +392,7 @@ export function FinanceOrderManager({
   }
 
   // 重置表单进入新增
+  openCreateFormRef.current = openCreateForm;
   function openCreateForm() {
     invalidateDetail();
     setEditingId(null);
@@ -839,14 +843,14 @@ export function FinanceOrderManager({
         setConflictState(null);
         setComparePhase(null);
 
-        onAccountsChanged?.();
+        onAccountsChangedRef.current?.();
         const savedOrder: FinanceOrderDetail | undefined = d.order;
         if (andPrint && savedOrder) {
           setPrintModal({ order: savedOrder, mode: 'print' });
         }
 
         if (continueAfterSave && !editingId) {
-          openCreateForm();
+          openCreateFormRef.current();
         } else if (savedOrder) {
           setDetailOrder(savedOrder);
           setDetailRemarkDraft(savedOrder.remark || '');
@@ -1500,7 +1504,10 @@ export function FinanceOrderManager({
                     multiple
                     accept="image/*,.pdf"
                     className="hidden"
-                    onChange={(e) => e.target.files && uploadFiles(e.target.files, 'detail')}
+                    onChange={(e) => {
+                      if (e.target.files) uploadFiles(e.target.files, 'detail');
+                      e.target.value = '';
+                    }}
                   />
                 </label>
               )}
@@ -1884,7 +1891,10 @@ export function FinanceOrderManager({
               multiple
               accept="image/*,.pdf"
               className="hidden"
-              onChange={(e) => e.target.files && uploadFiles(e.target.files, 'form')}
+              onChange={(e) => {
+                if (e.target.files) uploadFiles(e.target.files, 'form');
+                e.target.value = '';
+              }}
             />
             <div className="text-[11px] text-slate-400 leading-relaxed">
               <div>最多上传 5 个附件，每个附件最大 10MB</div>

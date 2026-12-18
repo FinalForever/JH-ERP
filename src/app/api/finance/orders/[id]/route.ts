@@ -27,6 +27,13 @@ import { lockFundAccounts, lockFundFlows } from '@/lib/row-locks';
 import { voidPartyBlockReason } from '@/lib/party-document-guards';
 import { readJsonBody } from '@/lib/request-json';
 
+class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFoundError';
+  }
+}
+
 interface AccountSplit {
   accountId: string;
   accountName?: string;
@@ -139,11 +146,19 @@ async function rollbackFlowEffects(
     Number(existing.amount) + Number(existing.discountAmount || 0) + Number(existing.prepayDeduct || 0)
   );
   if (isReceipt && existing.customerId) {
+    const custRows = await tx.$queryRaw<Array<{ debt_balance: number }>>`SELECT debt_balance::float8 AS debt_balance FROM customers WHERE id = ${existing.customerId}`;
+    if (custRows.length && exceedsDecimalLimit(round2(Number(custRows[0].debt_balance) + oldTotalSettled), MAX_DECIMAL_12_2)) {
+      throw new Error(`回滚后客户累计欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+    }
     await tx.customer.update({
       where: { id: existing.customerId },
       data: { debtBalance: { increment: oldTotalSettled } },
     });
   } else if (isSupplierPayment && existing.supplierId) {
+    const supRows = await tx.$queryRaw<Array<{ payable_balance: number }>>`SELECT payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${existing.supplierId}`;
+    if (supRows.length && exceedsDecimalLimit(round2(Number(supRows[0].payable_balance) + oldTotalSettled), MAX_DECIMAL_12_2)) {
+      throw new Error(`回滚后供应商应付欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+    }
     await tx.supplier.update({
       where: { id: existing.supplierId },
       data: { payableBalance: { increment: oldTotalSettled } },
@@ -301,7 +316,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const txResult = await withAllocationRetry(() =>
       prisma.$transaction(async (tx) => {
         const snapshot = await tx.fundFlow.findUnique({ where: { id }, include: { allocations: true } });
-        if (!snapshot) throw new Error('单据不存在');
+        if (!snapshot) throw new NotFoundError('单据不存在');
         if (snapshot.status === OrderStatus.VOIDED) throw new Error('已作废单据不能修改');
         if (snapshot.flowType !== FundFlowType.CUSTOMER_RECEIPT && snapshot.flowType !== FundFlowType.SUPPLIER_PAYMENT) {
           throw new Error('仅支持修改收款单或付款单');
@@ -368,7 +383,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         // ⑤ 资金单据本身最后锁
         await lockFundFlows(tx, [id]);
         const existing = await tx.fundFlow.findUnique({ where: { id }, include: flowDetailInclude });
-        if (!existing) throw new Error('单据不存在');
+        if (!existing) throw new NotFoundError('单据不存在');
         if (existing.status === OrderStatus.VOIDED) throw new Error('已作废单据不能修改');
         // ⑥ 复查：并发换过客户/账户/核销单据时快照作废，整笔重跑
         assertSameLockTargets(lockTargetsOf(existing), snapshotTargets);
@@ -426,11 +441,19 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
         const primaryAccId = enrichedSplits.find((s) => s.amount > 0)?.accountId || enrichedSplits[0].accountId;
 
         if (isReceipt && targetCustomerId) {
+          const custRows = await tx.$queryRaw<Array<{ debt_balance: number }>>`SELECT debt_balance::float8 AS debt_balance FROM customers WHERE id = ${targetCustomerId}`;
+          if (custRows.length && exceedsDecimalLimit(round2(Number(custRows[0].debt_balance) - totalSettled), MAX_DECIMAL_12_2)) {
+            throw new Error(`修改后客户累计欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+          }
           await tx.customer.update({
             where: { id: targetCustomerId },
             data: { debtBalance: { decrement: totalSettled } },
           });
         } else if (!isReceipt && targetSupplierId) {
+          const supRows = await tx.$queryRaw<Array<{ payable_balance: number }>>`SELECT payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${targetSupplierId}`;
+          if (supRows.length && exceedsDecimalLimit(round2(Number(supRows[0].payable_balance) - totalSettled), MAX_DECIMAL_12_2)) {
+            throw new Error(`修改后供应商应付欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+          }
           await tx.supplier.update({
             where: { id: targetSupplierId },
             data: { payableBalance: { decrement: totalSettled } },
@@ -525,6 +548,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
     return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));
   } catch (err) {
+    if (err instanceof NotFoundError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     const message = safeErrorMessage(err, '修改单据失败');
     return NextResponse.json({ error: message }, { status: 400 });
   }
@@ -558,7 +584,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         prisma.$transaction(async (tx) => {
           // 统一锁序（v2.1.82）：核销单据 → 往来方 → 资金账户 → 资金单据本身。
           const snapshot = await tx.fundFlow.findUnique({ where: { id }, include: { allocations: true } });
-          if (!snapshot) throw new Error('单据不存在');
+          if (!snapshot) throw new NotFoundError('单据不存在');
           if (snapshot.status === OrderStatus.VOIDED) throw new Error('该单据已作废');
 
           if (snapshot.flowType === FundFlowType.TRANSFER) {
@@ -619,7 +645,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
           await lockFundFlows(tx, [id]);
           const existing = await tx.fundFlow.findUnique({ where: { id }, include: { allocations: true } });
-          if (!existing) throw new Error('单据不存在');
+          if (!existing) throw new NotFoundError('单据不存在');
           if (existing.status === OrderStatus.VOIDED) throw new Error('该单据已作废');
           assertSameLockTargets(lockTargetsOf(existing), snapshotTargets);
 
@@ -665,6 +691,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
       return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));
     } catch (err) {
+      if (err instanceof NotFoundError) {
+        return NextResponse.json({ error: err.message }, { status: 404 });
+      }
       const message = safeErrorMessage(err, '作废失败');
       return NextResponse.json({ error: message }, { status: 400 });
     }

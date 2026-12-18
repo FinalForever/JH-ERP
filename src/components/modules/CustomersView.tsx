@@ -136,7 +136,13 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
   const [importing, setImporting] = useState(false);
   /** v2.1.94：客户导入的同步防重入闩（`importing` 是异步 state，同一个 tick 里的第二次提交拦不住） */
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = null;
+  }, []);
   const importBusyRef = useRef(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [importResult, setImportResult] = useState<{ created: number; updated: number; skipped: number } | null>(null);
   const [newForm, setNewForm] = useState({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
 
@@ -454,21 +460,26 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);
-      const doc = iframe.contentDocument;
-      if (doc) {
-        doc.open();
-        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(docTitle)}</title><style${getDocumentCspNonceAttribute()}>
+      try {
+        const doc = iframe.contentDocument;
+        if (doc) {
+          doc.open();
+          doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(docTitle)}</title><style${getDocumentCspNonceAttribute()}>
         @page{margin:10mm;}
         body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
         ${snapshot.styleCss}
       </style></head><body>${snapshot.html}</body></html>`);
-        doc.close();
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
+          doc.close();
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        }
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      } catch (printErr) {
+        iframe.remove();
+        throw printErr;
       }
-      setTimeout(() => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-      }, 1500);
     } catch (e) {
       if (!(e instanceof Error && e.name === 'AbortError')) {
         await appAlert(e instanceof Error && e.message ? e.message : '打印对账单失败，请重试');
@@ -496,6 +507,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       const notes = [d.error, ...((d.warnings as string[] | undefined) || []).slice(0, 10)].filter(Boolean);
       if (notes.length) appAlert(notes.join('\n'));
       setImportFile(null);
+      if (importInputRef.current) importInputRef.current.value = '';
       loadCustomers();
     } catch {
       appAlert('导入失败，请检查服务器连接');
@@ -869,7 +881,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                 const style = { width: `${col.widthPx}px`, minWidth: `${col.minWidthPx ?? 60}px` };
                 const alignClass = col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left';
                 const resizeHandle = nextCol && (
-                  <span role="separator" onMouseDown={(e) => startAdjacentColumnResize(e, col.key, nextCol.key, columns, updateColumns)} title="拖动调整列宽" className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-400/60" />
+                  <span role="separator" onMouseDown={(e) => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = startAdjacentColumnResize(e, col.key, nextCol.key, columns, updateColumns); }} title="拖动调整列宽" className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-400/60" />
                 );
                 return sortKey ? (
                   <SortableColumnHeader key={col.key} label={col.label} sortKey={sortKey} activeSortKey={sort.key} direction={sort.direction} onSort={handleSort} align={col.align || 'left'} dataColKey={col.key} cssStyle={style} className={`py-2 px-2.5 ${alignClass}`}>
@@ -1155,7 +1167,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                 <div><div className="text-slate-500">期末欠款</div><div className="font-mono font-bold text-sm text-red-600">{stmtDebtText(stmtSummary.closingDebt)}</div></div>
               </div>
               <div className="text-slate-600 leading-5 bg-slate-50 border rounded-sm px-3 py-2">
-                结算口径：期初 {stmtDebtText(stmtSummary.openingDebt)} ＋ 本期销售 ¥{fmtMoney(stmtSummary.periodSales)} － 本期退货 ¥{fmtMoney(stmtSummary.periodReturns)} － 本期收款 ¥{fmtMoney(stmtSummary.periodReceived)}（含抹零 ¥{fmtMoney(stmtSummary.periodDiscount)}、预收抵扣 ¥{fmtMoney(stmtSummary.periodPrepayDeduct)}）＋ 本期现金退款 ¥{fmtMoney(stmtSummary.periodCashRefund)}{stmtSummary.periodOpeningDoc ? ` ＋ 本期期初欠款单 ¥${fmtMoney(stmtSummary.periodOpeningDoc)}` : ''} ＝ 期末 {stmtDebtText(stmtSummary.closingDebt)}
+                结算口径：期初 {stmtDebtText(stmtSummary.openingDebt)} ＋ 本期销售 ¥{fmtMoney(stmtSummary.periodSales)} － 本期退货 ¥{fmtMoney(stmtSummary.periodReturns)} － 本期收款 ¥{fmtMoney(stmtSummary.periodReceived)}（含抹零 ¥{fmtMoney(stmtSummary.periodDiscount)}、预收抵扣 ¥{fmtMoney(stmtSummary.periodPrepayDeduct)}）＋ 本期现金退款 ¥{fmtMoney(stmtSummary.periodCashRefund)}{canSeeCustomerDebt && stmtSummary.periodOpeningDoc ? ` ＋ 本期期初欠款单 ¥${fmtMoney(stmtSummary.periodOpeningDoc)}` : ''} ＝ 期末 {stmtDebtText(stmtSummary.closingDebt)}
                 {!canSeeCustomerDebt && (
                   <span className="block text-slate-500">欠款余额字段（期初/期末/结余）需「查看客户欠款」权限</span>
                 )}
@@ -1190,7 +1202,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.discountAmount ? `¥${fmtMoney(entry.discountAmount)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.prepayDeduct ? `¥${fmtMoney(entry.prepayDeduct)}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap">{entry.kind === 'CASH_REFUND' ? `¥${fmtMoney(entry.receivedAmount + entry.discountAmount + entry.prepayDeduct)}` : '—'}</td>
-                        <td className={`border py-1 px-1 text-right font-mono whitespace-nowrap ${entry.debtDelta > 0 ? 'text-red-600' : entry.debtDelta < 0 ? 'text-emerald-600' : 'text-slate-400'}`}>{!canSeeCustomerDebt ? '—' : entry.debtDelta > 0 ? `+¥${fmtMoney(entry.debtDelta)}` : entry.debtDelta < 0 ? `−¥${fmtMoney(Math.abs(entry.debtDelta))}` : '—'}</td>
+                        <td className={`border py-1 px-1 text-right font-mono whitespace-nowrap ${canSeeCustomerDebt && entry.debtDelta > 0 ? 'text-red-600' : canSeeCustomerDebt && entry.debtDelta < 0 ? 'text-emerald-600' : 'text-slate-400'}`}>{!canSeeCustomerDebt || entry.debtDelta === undefined ? '—' : entry.debtDelta > 0 ? `+¥${fmtMoney(entry.debtDelta)}` : entry.debtDelta < 0 ? `−¥${fmtMoney(Math.abs(entry.debtDelta))}` : '—'}</td>
                         <td className="border py-1 px-1 text-right font-mono whitespace-nowrap font-semibold">{canSeeCustomerDebt ? `¥${fmtMoney(entry.cumulativeDebt)}` : '—'}</td>
                       </tr>
                     ))}
@@ -1256,7 +1268,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   <a href="/api/customers/import?template=1" className="text-brand-600 font-semibold underline">下载标准客户导入模板 (.xlsx)</a>
                 </div>
               </div>
-              <input type="file" accept=".xlsx" required onChange={(e) => setImportFile(e.target.files?.[0] || null)} className="w-full p-2 border border-dashed border-slate-300 rounded-sm bg-slate-50" />
+              <input ref={importInputRef} type="file" accept=".xlsx" required onChange={(e) => setImportFile(e.target.files?.[0] || null)} className="w-full p-2 border border-dashed border-slate-300 rounded-sm bg-slate-50" />
               <div className="flex gap-4">
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input type="radio" name="cImportMode" checked={importMode === 'skip'} onChange={() => setImportMode('skip')} className="accent-brand-500" />

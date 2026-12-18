@@ -199,6 +199,7 @@ export function SalesOrderListView({
   /** v2.1.95：销售单行的写操作全部要同步上锁——`importing` / 确认框状态都是异步 state，
    *  同一 tick 内连点（或回车连发）会在锁生效前再进一次，同一批单据被提交两遍。 */
   const importBusyRef = useRef(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const batchBusyRef = useRef(false);
   const rowBusyRef = useRef(false);
   /** v2.1.95：列表请求序号（只让最新一次请求写回列表与加载态） */
@@ -605,7 +606,10 @@ export function SalesOrderListView({
         return;
       }
       setImportResult(d);
-      if (!d.partial) setImportFile(null);
+      if (!d.partial) {
+        setImportFile(null);
+        if (importInputRef.current) importInputRef.current.value = '';
+      }
       fetchOrders();
     } catch {
       appAlert('导入失败，请检查服务器连接');
@@ -1501,7 +1505,7 @@ export function SalesOrderListView({
                   <span className="ml-2 text-[11px] text-slate-500">（含多行商品单据示例与填写说明）</span>
                 </div>
               </div>
-              <input type="file" accept=".xlsx" required onChange={(e) => setImportFile(e.target.files?.[0] || null)} className="w-full p-2 border border-dashed border-slate-300 rounded-sm bg-slate-50" />
+              <input ref={importInputRef} type="file" accept=".xlsx" required onChange={(e) => setImportFile(e.target.files?.[0] || null)} className="w-full p-2 border border-dashed border-slate-300 rounded-sm bg-slate-50" />
               <label className="flex items-start gap-2 cursor-pointer p-2.5 bg-amber-50 border border-amber-200 rounded-sm text-amber-800">
                 <input type="checkbox" checked={applyLedger} onChange={(e) => setApplyLedger(e.target.checked)} className="accent-brand-500 mt-0.5" />
                 <div>

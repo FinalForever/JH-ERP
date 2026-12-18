@@ -34,7 +34,8 @@ test('upload preview access is limited to the uploader, tenant and active sessio
 test('upload helpers reject missing or invalid schema instead of falling back to public', async () => {
   const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
   const missingSchema = undefined as unknown as string;
+  const missingFilename = '00000000-0000-4000-8000-000000000000.jpg';
   await assert.rejects(saveValidatedUpload(jpegHeader, missingSchema), /缺失或非法的上传账套 schema/);
-  await assert.rejects(readUploadedFile('missing.jpg', missingSchema), /缺失或非法的上传账套 schema/);
-  await assert.rejects(isRecentUploadOwner('missing.jpg', 'public;drop', 'user-1'), /缺失或非法的上传账套 schema/);
+  await assert.rejects(readUploadedFile(missingFilename, missingSchema), /缺失或非法的上传账套 schema/);
+  await assert.rejects(isRecentUploadOwner(missingFilename, 'public;drop', 'user-1'), /缺失或非法的上传账套 schema/);
 });

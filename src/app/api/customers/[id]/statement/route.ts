@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
-import { requirePermission } from '@/lib/permissions';
+import { hasPermission, requirePermission } from '@/lib/permissions';
+import { round2 } from '@/lib/money';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 import { currentBusinessMonth } from '@/lib/business-date';
 import { loadCustomerStatement } from '@/lib/customer-statement';
@@ -17,6 +18,8 @@ const STATEMENT_DEBT_FIELD_PERMISSIONS = {
   periodDebt: 'sensitive.customerDebt',
   closingDebt: 'sensitive.customerDebt',
   cumulativeDebt: 'sensitive.customerDebt',
+  periodOpeningDoc: 'sensitive.customerDebt',
+  debtDelta: 'sensitive.customerDebt',
 } as const;
 
 /**
@@ -66,6 +69,22 @@ export async function GET(
 
   const { statement, orders, flows } = loaded;
   const { summary, entries, totals } = statement;
+  // v2.2.33：无 sensitive.customerDebt 权限时，除通过 STATEMENT_DEBT_FIELD_PERMISSIONS
+  // 剔除 periodOpeningDoc / debtDelta 等余额字段外，同步过滤掉期初欠款单（kind === 'OPENING'）
+  // 行并从 totals.receivableAmount 扣除其金额，避免期初欠款通过 entries[0].receivableAmount 泄露。
+  const canSeeCustomerDebt = hasPermission(auth.user, 'sensitive.customerDebt');
+  let filteredEntries = entries;
+  let filteredTotals = totals;
+  if (!canSeeCustomerDebt) {
+    const openingReceivable = entries
+      .filter((entry) => entry.kind === 'OPENING')
+      .reduce((acc, entry) => acc + entry.receivableAmount, 0);
+    filteredEntries = entries.filter((entry) => entry.kind !== 'OPENING');
+    filteredTotals = {
+      ...totals,
+      receivableAmount: round2(totals.receivableAmount - openingReceivable),
+    };
+  }
 
   return NextResponse.json(
     serializeForRole(
@@ -81,8 +100,8 @@ export async function GET(
         // 字段保持向后兼容（periodSales / periodReturns / periodReceived / currentDebtBalance 仍在），
         // 新增期初、期末、抹零、预收抵扣与现金退款，前端可以按新口径排一张闭合的流水账。
         summary,
-        entries,
-        totals,
+        entries: filteredEntries,
+        totals: filteredTotals,
         orders,
         // 旧字段：收款流水列表（现在也包含退货现金退款，带 flowType 供调用方区分）
         receipts: flows,

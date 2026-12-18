@@ -79,13 +79,13 @@ export function startAdjacentColumnResize(
   nextColKey: string | undefined,
   columns: TableColumnPref[],
   onUpdate: (nextCols: TableColumnPref[], commit: boolean) => void
-): void {
+): () => void {
   e.preventDefault();
   e.stopPropagation();
 
   const th = (e.currentTarget as HTMLElement).closest('th');
   const tr = th?.parentElement;
-  if (!th || !tr) return;
+  if (!th || !tr) return () => {};
 
   const actualWidths = new Map<string, number>();
   tr.querySelectorAll<HTMLElement>('th[data-col-key]').forEach((el) => {
@@ -136,16 +136,27 @@ export function startAdjacentColumnResize(
     onUpdate(latestCols, false);
   };
 
-  const onUp = () => {
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     window.removeEventListener('mousemove', onMove);
     window.removeEventListener('mouseup', onUp);
+    window.removeEventListener('blur', onUp);
     document.body.classList.remove('jh-column-resize-cursor');
+  };
+
+  const onUp = () => {
+    if (cleaned) return;
+    cleanup();
     onUpdate(latestCols, true);
   };
 
   document.body.classList.add('jh-column-resize-cursor');
   window.addEventListener('mousemove', onMove);
   window.addEventListener('mouseup', onUp);
+  window.addEventListener('blur', onUp);
+  return cleanup;
 }
 
 interface ColumnConfigModalProps {

@@ -12,7 +12,7 @@ if exist "!CONF!" (
 )
 
 :: 校验已保存地址是否以 http:// 或 https:// 开头，自动丢弃旧的坏配置（如“ECHO 处于关闭状态。”）
-call :validate_url "!ERP_URL!"
+call :validate_url
 if errorlevel 1 (
   if exist "!CONF!" (
     echo [提示] 检测到旧配置文件地址无效，已自动清除并重新引导输入。
@@ -33,7 +33,7 @@ if "!ERP_URL!"=="" (
   echo   （注意：局域网用 http:// 访问时，本机 IP 必须在超管「平台运行与备份设置」的 HTTP 允许网段白名单内）
   echo.
   set /p "ERP_URL=请输入地址后回车："
-  call :validate_url "!ERP_URL!"
+  call :validate_url
   if errorlevel 1 (
     echo [错误] 地址格式无效！必须以 http:// 或 https:// 开头，且不能包含空格。
     set "ERP_URL="
@@ -62,15 +62,9 @@ start "" "!ERP_URL!"
 exit /b 0
 
 :validate_url
-set "CHECK_URL=%~1"
-if "!CHECK_URL!"=="" exit /b 1
-if not "!CHECK_URL: =!"=="!CHECK_URL!" exit /b 1
-if /i "!CHECK_URL:~0,7!"=="http://" (
-  if "!CHECK_URL:~7!"=="" exit /b 1
-  exit /b 0
-)
-if /i "!CHECK_URL:~0,8!"=="https://" (
-  if "!CHECK_URL:~8!"=="" exit /b 1
-  exit /b 0
-)
-exit /b 1
+setlocal DisableDelayedExpansion
+if not defined ERP_URL exit /b 1
+set "ERP_URL" | findstr /b /c:"ERP_URL=" | findstr /i /r /c:"^ERP_URL=http://..*$" /c:"^ERP_URL=https://..*$" >nul || exit /b 1
+set "ERP_URL" | findstr /b /c:"ERP_URL=" | findstr /r /c:"&" /c:"|" /c:"<" /c:">" /c:"\^" /c:"!" /c:" " /c:"	" >nul && exit /b 1
+set "ERP_URL" | findstr /b /c:"ERP_URL=" | findstr /r /c:"^ERP_URL=[A-Za-z0-9:/._?#@=+~;,-]*$" >nul || exit /b 1
+exit /b 0

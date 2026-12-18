@@ -23,6 +23,7 @@ function safeSchema(schema: string): string {
 const UPLOAD_PREVIEW_TTL_MS = 12 * 60 * 60 * 1000;
 
 export async function isRecentUploadOwner(filename: string, schema: string, userId: string): Promise<boolean> {
+  if (!isSafeUploadFilename(filename)) return false;
   const tenant = safeSchema(schema);
   const metadataPaths = [
     path.join(getUploadDir(), tenant, '.upload-auth', `${filename}.json`),
@@ -42,6 +43,9 @@ export async function isRecentUploadOwner(filename: string, schema: string, user
 }
 
 export async function readUploadedFile(filename: string, schema: string): Promise<Buffer> {
+  if (!isSafeUploadFilename(filename)) {
+    throw new Error('非法文件名');
+  }
   const tenant = safeSchema(schema);
   const candidates = [path.join(getUploadDir(), tenant, filename), path.join(getFallbackUploadDir(), tenant, filename), ...(tenant === 'public' ? [path.join(getUploadDir(), filename), path.join(getFallbackUploadDir(), filename)] : [])];
   for (const p of candidates) {

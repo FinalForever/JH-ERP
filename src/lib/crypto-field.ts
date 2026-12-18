@@ -225,26 +225,77 @@ export const ENCRYPTED_MODEL_FIELDS: Record<string, string[]> = {
  * 关联子表映射（用于嵌套写入 items.create / variants.create 时自动递归加密，以及查询拦截时识别关联模型）
  */
 export const RELATION_MODEL_MAP: Record<string, Record<string, string>> = {
-  Product: { variants: 'ProductVariant' },
-  SalesOrder: { items: 'SalesOrderItem', customer: 'Customer' },
-  SalesOrderItem: { product: 'Product', order: 'SalesOrder' },
-  PurchaseOrder: { items: 'PurchaseOrderItem', supplier: 'Supplier' },
-  PurchaseOrderItem: { product: 'Product', order: 'PurchaseOrder' },
-  StocktakeOrder: { items: 'StocktakeItem' },
-  FundFlow: { customer: 'Customer', supplier: 'Supplier', salesOrder: 'SalesOrder', purchaseOrder: 'PurchaseOrder' },
-  PaymentAllocation: { fundFlow: 'FundFlow', salesOrder: 'SalesOrder', purchaseOrder: 'PurchaseOrder' },
-  InventoryLog: { product: 'Product' },
-  CustomerPrice: { customer: 'Customer', product: 'Product' },
+  RoleDefinition: { users: 'User' },
+  User: { customRole: 'RoleDefinition', auditLogs: 'AuditLog', deviceSessions: 'DeviceSession' },
   AuditLog: { user: 'User' },
-  PurchaseReturn: {
-    items: 'PurchaseReturnItem',
-    supplier: 'Supplier',
-    sourcePurchaseOrder: 'PurchaseOrder',
+  DeviceSession: { user: 'User' },
+  Product: {
+    variants: 'ProductVariant',
+    customerPrices: 'CustomerPrice',
+    salesItems: 'SalesOrderItem',
+    purchaseItems: 'PurchaseOrderItem',
+    inventoryLogs: 'InventoryLog',
+    stocktakeItems: 'StocktakeItem',
+  },
+  ProductVariant: { product: 'Product' },
+  Customer: {
+    salesOrders: 'SalesOrder',
+    customerPrices: 'CustomerPrice',
+    fundFlows: 'FundFlow',
+    openingDebt: 'CustomerOpeningDebt',
+  },
+  CustomerPrice: { customer: 'Customer', product: 'Product' },
+  CustomerOpeningDebt: { customer: 'Customer' },
+  Supplier: { purchaseOrders: 'PurchaseOrder', fundFlows: 'FundFlow', purchaseReturns: 'PurchaseReturn' },
+  FundAccount: {
+    salesOrders: 'SalesOrder',
+    purchaseOrders: 'PurchaseOrder',
+    fundFlows: 'FundFlow',
+    purchaseReturns: 'PurchaseReturn',
+  },
+  SalesOrder: {
+    customer: 'Customer',
     account: 'FundAccount',
+    items: 'SalesOrderItem',
+    allocations: 'PaymentAllocation',
+    fundFlows: 'FundFlow',
+  },
+  SalesOrderItem: { order: 'SalesOrder', product: 'Product' },
+  PurchaseOrder: {
+    supplier: 'Supplier',
+    account: 'FundAccount',
+    items: 'PurchaseOrderItem',
+    allocations: 'PaymentAllocation',
+    fundFlows: 'FundFlow',
+    purchaseReturns: 'PurchaseReturn',
+    debtReturnAllocations: 'PurchaseReturnDebtAllocation',
+  },
+  PurchaseOrderItem: { order: 'PurchaseOrder', product: 'Product', returnItems: 'PurchaseReturnItem' },
+  InventoryLog: { product: 'Product' },
+  StocktakeOrder: { items: 'StocktakeItem' },
+  StocktakeItem: { order: 'StocktakeOrder', product: 'Product' },
+  FundFlow: {
+    account: 'FundAccount',
+    customer: 'Customer',
+    supplier: 'Supplier',
+    salesOrder: 'SalesOrder',
+    purchaseOrder: 'PurchaseOrder',
+    purchaseReturn: 'PurchaseReturn',
+    allocations: 'PaymentAllocation',
+  },
+  PaymentAllocation: { fundFlow: 'FundFlow', salesOrder: 'SalesOrder', purchaseOrder: 'PurchaseOrder' },
+  PlatformAdmin: { sessions: 'PlatformAdminSession' },
+  PlatformAdminSession: { platformAdmin: 'PlatformAdmin' },
+  PurchaseReturn: {
+    sourcePurchaseOrder: 'PurchaseOrder',
+    supplier: 'Supplier',
+    account: 'FundAccount',
+    refundFlow: 'FundFlow',
+    items: 'PurchaseReturnItem',
     allocations: 'PurchaseReturnDebtAllocation',
   },
   PurchaseReturnItem: { return: 'PurchaseReturn', sourceItem: 'PurchaseOrderItem' },
-  CustomerOpeningDebt: { customer: 'Customer' },
+  PurchaseReturnDebtAllocation: { return: 'PurchaseReturn', purchaseOrder: 'PurchaseOrder' },
 };
 
 export function isEncryptedField(model: string, field: string): boolean {
@@ -252,15 +303,46 @@ export function isEncryptedField(model: string, field: string): boolean {
   return Boolean(list && list.includes(field));
 }
 
-export function encryptWriteData(model: string, data: unknown): void {
+/**
+ * v2.2.33：与 prisma/schema.prisma 中加密列上的 @default(...) 保持一致。
+ * 创建记录未显式传入这些字段时，写入中间件先补齐默认值再统一 AES-256-GCM 加密，
+ * 避免 PostgreSQL 落库明文默认值（零迁移兼容）。
+ */
+export const ENCRYPTED_CREATE_DEFAULTS: Record<string, Record<string, string>> = {
+  Customer: { category: '未分类' },
+  Supplier: { category: '未分类' },
+  SystemSetting: {
+    shopName: '嘉恒进销存',
+    defaultCustomerName: '零售客户',
+    defaultWholesaleCustomerName: '批发客户',
+    defaultPaymentTerms: '月结30天',
+  },
+  PlatformAdmin: { name: '超级管理员' },
+};
+
+export interface EncryptWriteOptions {
+  applyCreateDefaults?: boolean;
+}
+
+export function encryptWriteData(model: string, data: unknown, options?: EncryptWriteOptions): void {
   if (!data || typeof data !== 'object') return;
 
   if (Array.isArray(data)) {
-    for (const row of data) encryptWriteData(model, row);
+    for (const row of data) encryptWriteData(model, row, options);
     return;
   }
 
   const obj = data as Record<string, unknown>;
+  if (options?.applyCreateDefaults) {
+    const defaults = ENCRYPTED_CREATE_DEFAULTS[model];
+    if (defaults) {
+      for (const [field, defaultVal] of Object.entries(defaults)) {
+        if (obj[field] === undefined) {
+          obj[field] = defaultVal;
+        }
+      }
+    }
+  }
   const fields = ENCRYPTED_MODEL_FIELDS[model] || [];
 
   for (const field of fields) {
@@ -282,10 +364,10 @@ export function encryptWriteData(model: string, data: unknown): void {
       const relVal = obj[relKey];
       if (!relVal || typeof relVal !== 'object') continue;
       const rObj = relVal as Record<string, unknown>;
-      if (rObj.create) encryptWriteData(targetModel, rObj.create);
+      if (rObj.create) encryptWriteData(targetModel, rObj.create, { applyCreateDefaults: true });
       if (rObj.createMany && typeof rObj.createMany === 'object') {
         const cm = rObj.createMany as Record<string, unknown>;
-        if (cm.data) encryptWriteData(targetModel, cm.data);
+        if (cm.data) encryptWriteData(targetModel, cm.data, { applyCreateDefaults: true });
       }
       const encryptNestedUpdate = (entry: unknown) => {
         if (Array.isArray(entry)) {
@@ -307,7 +389,7 @@ export function encryptWriteData(model: string, data: unknown): void {
         for (const item of upserts) {
           if (!item || typeof item !== 'object') continue;
           const up = item as Record<string, unknown>;
-          if (up.create) encryptWriteData(targetModel, up.create);
+          if (up.create) encryptWriteData(targetModel, up.create, { applyCreateDefaults: true });
           if (up.update) encryptWriteData(targetModel, up.update);
         }
       }
@@ -316,7 +398,7 @@ export function encryptWriteData(model: string, data: unknown): void {
         for (const item of items) {
           if (!item || typeof item !== 'object') continue;
           const cc = item as Record<string, unknown>;
-          if (cc.create) encryptWriteData(targetModel, cc.create);
+          if (cc.create) encryptWriteData(targetModel, cc.create, { applyCreateDefaults: true });
         }
       }
     }
@@ -547,13 +629,25 @@ function comparableNumber(value: unknown): number | null {
   return null;
 }
 
+function toDateTimestamp(value: unknown): number | null {
+  if (value instanceof Date) {
+    const t = value.getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const t = Date.parse(value);
+    return Number.isNaN(t) ? null : t;
+  }
+  return null;
+}
+
 function scalarEquals(actual: unknown, expected: unknown, insensitive = false): boolean {
   if (actual === expected) return true;
   if (actual === null || actual === undefined || expected === null || expected === undefined) return false;
   if (actual instanceof Date || expected instanceof Date) {
-    const a = actual instanceof Date ? actual.getTime() : Number.NaN;
-    const b = expected instanceof Date ? expected.getTime() : Number.NaN;
-    return a === b;
+    const a = toDateTimestamp(actual);
+    const b = toDateTimestamp(expected);
+    return a !== null && b !== null && a === b;
   }
   const actualNumber = comparableNumber(actual);
   const expectedNumber = comparableNumber(expected);
@@ -564,11 +658,13 @@ function scalarEquals(actual: unknown, expected: unknown, insensitive = false): 
   return false;
 }
 
-function compareScalars(actual: unknown, expected: unknown, insensitive = false): number | null {
+export function compareScalars(actual: unknown, expected: unknown, insensitive = false): number | null {
   if (actual === null || actual === undefined || expected === null || expected === undefined) return null;
   if (actual instanceof Date || expected instanceof Date) {
-    if (!(actual instanceof Date) || !(expected instanceof Date)) return null;
-    return actual.getTime() - expected.getTime();
+    const a = toDateTimestamp(actual);
+    const b = toDateTimestamp(expected);
+    if (a === null || b === null) return null;
+    return a - b;
   }
   const actualNumber = comparableNumber(actual);
   const expectedNumber = comparableNumber(expected);
@@ -581,9 +677,31 @@ function compareScalars(actual: unknown, expected: unknown, insensitive = false)
   return null;
 }
 
-function matchScalarCondition(actual: unknown, cond: unknown, inheritedInsensitive = false): boolean {
-  if (isDecryptionErrorValue(actual)) return false;
+type TriBool = true | false | null;
+
+function andTri(a: TriBool, b: TriBool): TriBool {
+  if (a === false || b === false) return false;
+  if (a === null || b === null) return null;
+  return true;
+}
+
+function orTri(a: TriBool, b: TriBool): TriBool {
+  if (a === true || b === true) return true;
+  if (a === null || b === null) return null;
+  return false;
+}
+
+function notTri(v: TriBool): TriBool {
+  return v === null ? null : !v;
+}
+
+function matchScalarCondition(actual: unknown, cond: unknown, inheritedInsensitive = false): TriBool {
+  if (isDecryptionErrorValue(actual)) return null;
+  const isActualNull = actual === null || actual === undefined;
+  if (cond === undefined) return true;
   if (cond === null || typeof cond !== 'object' || cond instanceof Date || Array.isArray(cond)) {
+    if (cond === null) return isActualNull;
+    if (isActualNull) return null;
     return scalarEquals(actual, cond, inheritedInsensitive);
   }
 
@@ -591,101 +709,160 @@ function matchScalarCondition(actual: unknown, cond: unknown, inheritedInsensiti
   const insensitive = c.mode === 'insensitive' || inheritedInsensitive;
   const operators = ['equals', 'in', 'notIn', 'not', 'gt', 'gte', 'lt', 'lte', 'contains', 'startsWith', 'endsWith'];
   if (!operators.some((operator) => Object.prototype.hasOwnProperty.call(c, operator))) {
+    if (isActualNull) return null;
     return scalarEquals(actual, cond, insensitive);
   }
 
-  if (Object.prototype.hasOwnProperty.call(c, 'equals') && !scalarEquals(actual, c.equals, insensitive)) return false;
-  if (Array.isArray(c.in) && !c.in.some((candidate) => scalarEquals(actual, candidate, insensitive))) return false;
-  if (Array.isArray(c.notIn) && c.notIn.some((candidate) => scalarEquals(actual, candidate, insensitive))) return false;
-  if (Object.prototype.hasOwnProperty.call(c, 'not') && matchScalarCondition(actual, c.not, insensitive)) return false;
+  let result: TriBool = true;
+  if (Object.prototype.hasOwnProperty.call(c, 'equals') && c.equals !== undefined) {
+    const eq: TriBool =
+      c.equals === null
+        ? isActualNull
+        : isActualNull
+          ? null
+          : scalarEquals(actual, c.equals, insensitive);
+    result = andTri(result, eq);
+  }
+  if (Array.isArray(c.in)) {
+    const inRes: TriBool =
+      c.in.length === 0
+        ? false
+        : isActualNull
+          ? null
+          : c.in.some((candidate) => scalarEquals(actual, candidate, insensitive));
+    result = andTri(result, inRes);
+  }
+  if (Array.isArray(c.notIn)) {
+    const notInRes: TriBool =
+      c.notIn.length === 0
+        ? true
+        : isActualNull
+          ? null
+          : !c.notIn.some((candidate) => scalarEquals(actual, candidate, insensitive));
+    result = andTri(result, notInRes);
+  }
+  if (Object.prototype.hasOwnProperty.call(c, 'not') && c.not !== undefined) {
+    result = andTri(result, notTri(matchScalarCondition(actual, c.not, insensitive)));
+  }
 
   for (const operator of ['gt', 'gte', 'lt', 'lte'] as const) {
-    if (!Object.prototype.hasOwnProperty.call(c, operator)) continue;
+    if (!Object.prototype.hasOwnProperty.call(c, operator) || c[operator] === undefined) continue;
+    if (isActualNull) {
+      result = andTri(result, null);
+      continue;
+    }
     const comparison = compareScalars(actual, c[operator], insensitive);
-    if (comparison === null) return false;
-    if (operator === 'gt' && comparison <= 0) return false;
-    if (operator === 'gte' && comparison < 0) return false;
-    if (operator === 'lt' && comparison >= 0) return false;
-    if (operator === 'lte' && comparison > 0) return false;
+    if (comparison === null) {
+      result = andTri(result, false);
+    } else {
+      const ok =
+        operator === 'gt'
+          ? comparison > 0
+          : operator === 'gte'
+            ? comparison >= 0
+            : operator === 'lt'
+              ? comparison < 0
+              : comparison <= 0;
+      result = andTri(result, ok);
+    }
   }
 
   if (typeof c.contains === 'string') {
-    if (actual === null || actual === undefined) return false;
-    const value = String(actual);
-    const target = insensitive ? c.contains.toLowerCase() : c.contains;
-    if (!(insensitive ? value.toLowerCase() : value).includes(target)) return false;
+    if (isActualNull) {
+      result = andTri(result, null);
+    } else {
+      const value = String(actual);
+      const target = insensitive ? c.contains.toLowerCase() : c.contains;
+      result = andTri(result, (insensitive ? value.toLowerCase() : value).includes(target));
+    }
   }
   if (typeof c.startsWith === 'string') {
-    if (actual === null || actual === undefined) return false;
-    const value = String(actual);
-    const target = insensitive ? c.startsWith.toLowerCase() : c.startsWith;
-    if (!(insensitive ? value.toLowerCase() : value).startsWith(target)) return false;
+    if (isActualNull) {
+      result = andTri(result, null);
+    } else {
+      const value = String(actual);
+      const target = insensitive ? c.startsWith.toLowerCase() : c.startsWith;
+      result = andTri(result, (insensitive ? value.toLowerCase() : value).startsWith(target));
+    }
   }
   if (typeof c.endsWith === 'string') {
-    if (actual === null || actual === undefined) return false;
-    const value = String(actual);
-    const target = insensitive ? c.endsWith.toLowerCase() : c.endsWith;
-    if (!(insensitive ? value.toLowerCase() : value).endsWith(target)) return false;
+    if (isActualNull) {
+      result = andTri(result, null);
+    } else {
+      const value = String(actual);
+      const target = insensitive ? c.endsWith.toLowerCase() : c.endsWith;
+      result = andTri(result, (insensitive ? value.toLowerCase() : value).endsWith(target));
+    }
   }
-  return true;
+  return result;
+}
+
+function evalWhere(model: string, row: Record<string, unknown>, where: unknown): TriBool {
+  if (!where || typeof where !== 'object') return true;
+  const w = where as Record<string, unknown>;
+  const relMap = RELATION_MODEL_MAP[model] || {};
+  let result: TriBool = true;
+
+  for (const [key, val] of Object.entries(w)) {
+    if (val === undefined) continue;
+    if (key === 'OR') {
+      const arr = Array.isArray(val) ? val : [val];
+      const orRes = arr.reduce<TriBool>((acc, sub) => orTri(acc, evalWhere(model, row, sub)), false);
+      result = andTri(result, orRes);
+    } else if (key === 'AND') {
+      const arr = Array.isArray(val) ? val : [val];
+      const andRes = arr.reduce<TriBool>((acc, sub) => andTri(acc, evalWhere(model, row, sub)), true);
+      result = andTri(result, andRes);
+    } else if (key === 'NOT') {
+      const arr = Array.isArray(val) ? val : [val];
+      const notRes = arr.reduce<TriBool>((acc, sub) => andTri(acc, notTri(evalWhere(model, row, sub))), true);
+      result = andTri(result, notRes);
+    } else if (relMap[key] && typeof val === 'object' && val !== null) {
+      const target = relMap[key];
+      const relCond = val as Record<string, unknown>;
+      const relData = row[key];
+      let relMatch = true;
+      if (Object.prototype.hasOwnProperty.call(relCond, 'some')) {
+        if (!Array.isArray(relData) || !relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.some))) relMatch = false;
+      }
+      if (relMatch && Object.prototype.hasOwnProperty.call(relCond, 'every')) {
+        if (!Array.isArray(relData) || !relData.every((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.every))) relMatch = false;
+      }
+      if (relMatch && Object.prototype.hasOwnProperty.call(relCond, 'none')) {
+        if (!Array.isArray(relData) || relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.none))) relMatch = false;
+      }
+      if (relMatch && Object.prototype.hasOwnProperty.call(relCond, 'is')) {
+        if (relCond.is === null) {
+          if (relData !== null && relData !== undefined) relMatch = false;
+        } else if (!relData || typeof relData !== 'object' || !matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.is)) {
+          relMatch = false;
+        }
+      }
+      if (relMatch && Object.prototype.hasOwnProperty.call(relCond, 'isNot')) {
+        if (relCond.isNot === null) {
+          if (relData === null || relData === undefined) relMatch = false;
+        } else if (relData && typeof relData === 'object' && matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.isNot)) {
+          relMatch = false;
+        }
+      }
+      const relationOperators = ['some', 'every', 'none', 'is', 'isNot'];
+      if (relMatch && !relationOperators.some((operator) => Object.prototype.hasOwnProperty.call(relCond, operator))) {
+        if (!relData || typeof relData !== 'object' || !matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond)) relMatch = false;
+      }
+      result = andTri(result, relMatch);
+    } else {
+      result = andTri(result, matchScalarCondition(row[key], val));
+    }
+    if (result === false) return false;
+  }
+  return result;
 }
 
 /**
  * 在解密后的对象上执行完整的 Prisma where 过滤匹配
  */
 export function matchesDecryptedWhere(model: string, row: Record<string, unknown>, where: unknown): boolean {
-  if (!where || typeof where !== 'object') return true;
-  const w = where as Record<string, unknown>;
-  const relMap = RELATION_MODEL_MAP[model] || {};
-
-  for (const [key, val] of Object.entries(w)) {
-    if (val === undefined) continue;
-    if (key === 'OR') {
-      const arr = Array.isArray(val) ? val : [val];
-      if (!arr.some((sub) => matchesDecryptedWhere(model, row, sub))) return false;
-    } else if (key === 'AND') {
-      const arr = Array.isArray(val) ? val : [val];
-      if (!arr.every((sub) => matchesDecryptedWhere(model, row, sub))) return false;
-    } else if (key === 'NOT') {
-      const arr = Array.isArray(val) ? val : [val];
-      if (arr.some((sub) => matchesDecryptedWhere(model, row, sub))) return false;
-    } else if (relMap[key] && typeof val === 'object' && val !== null) {
-      const target = relMap[key];
-      const relCond = val as Record<string, unknown>;
-      const relData = row[key];
-      if (Object.prototype.hasOwnProperty.call(relCond, 'some')) {
-        if (!Array.isArray(relData) || !relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.some))) return false;
-      }
-      if (Object.prototype.hasOwnProperty.call(relCond, 'every')) {
-        if (!Array.isArray(relData) || !relData.every((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.every))) return false;
-      }
-      if (Object.prototype.hasOwnProperty.call(relCond, 'none')) {
-        if (!Array.isArray(relData) || relData.some((item) => matchesDecryptedWhere(target, item as Record<string, unknown>, relCond.none))) return false;
-      }
-      if (Object.prototype.hasOwnProperty.call(relCond, 'is')) {
-        if (relCond.is === null) {
-          if (relData !== null && relData !== undefined) return false;
-        } else if (!relData || typeof relData !== 'object' || !matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.is)) {
-          return false;
-        }
-      }
-      if (Object.prototype.hasOwnProperty.call(relCond, 'isNot')) {
-        if (relCond.isNot === null) {
-          if (relData === null || relData === undefined) return false;
-        } else if (relData && typeof relData === 'object' && matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond.isNot)) {
-          return false;
-        }
-      }
-      const relationOperators = ['some', 'every', 'none', 'is', 'isNot'];
-      if (!relationOperators.some((operator) => Object.prototype.hasOwnProperty.call(relCond, operator))) {
-        if (!relData || typeof relData !== 'object') return false;
-        if (!matchesDecryptedWhere(target, relData as Record<string, unknown>, relCond)) return false;
-      }
-    } else {
-      if (!matchScalarCondition(row[key], val)) return false;
-    }
-  }
-  return true;
+  return evalWhere(model, row, where) === true;
 }
 
 /** v1.52：从字段加密主密钥按用途派生独立子密钥（例如账套备份文件加密），与字段密文互不复用 */

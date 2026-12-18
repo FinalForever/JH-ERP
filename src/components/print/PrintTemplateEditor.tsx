@@ -206,12 +206,27 @@ export function PrintTemplateEditor({
   // v2.1.98：上传图片是异步的，完成后必须基于最新画布元素回写（旧闭包会把期间改动的元素覆盖掉）
   const elementsRef = useRef(elements);
   elementsRef.current = elements;
-  const [history, setHistory] = useState<PrintElement[][]>([normalizedInit]);
-  const [histIdx, setHistIdx] = useState(0);
+  const tplRef = useRef(tpl);
+  tplRef.current = tpl;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // v2.2.30：合并 history 与 histIdx 为原子状态，避免异步回调（如上传图片）捕获过期 histIdx 截断历史栈导致撤销崩溃
+  const [historyState, setHistoryState] = useState<{ stack: PrintElement[][]; idx: number }>(() => ({
+    stack: [normalizedInit],
+    idx: 0,
+  }));
+  const { stack: history, idx: histIdx } = historyState;
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [resizingCol, setResizingCol] = useState(false);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = null; }, []);
   const [snapGrid, setSnapGrid] = useState(true);
   // 智能参考线与吸附（拖动 / 缩放时对齐其他元素的边与中心、页面与内容区中心线），按住 Alt 临时不吸附
   const [smartGuides, setSmartGuides] = useState(true);
@@ -284,6 +299,7 @@ export function PrintTemplateEditor({
     setUploadingImg(true);
     try {
       const result = await uploadFilesToServer([file]);
+      if (!mountedRef.current) return;
       if (result.ok) {
         const uploadedUrl = result.urls[0];
         commitElements(elementsRef.current.map((item) => (item.id === elId ? { ...item, imageUrl: uploadedUrl } : item)));
@@ -322,19 +338,16 @@ export function PrintTemplateEditor({
     return () => ac.abort();
   }, [initialTemplate]);
 
-  const commitElements = useCallback(
-    (raw: PrintElement[]) => {
-      // 动态表格（不固定行数）：每次提交后按打印规则重排表格高度与下方随动内容，编辑器即所打
-      const next = syncDynamicTableLayout(tpl, raw);
-      setElements(next);
-      setHistory((prev) => {
-        const sliced = prev.slice(0, histIdx + 1);
-        return [...sliced, next].slice(-40);
-      });
-      setHistIdx((i) => Math.min(39, i + 1));
-    },
-    [histIdx, tpl]
-  );
+  const commitElements = useCallback((raw: PrintElement[]) => {
+    // 动态表格（不固定行数）：每次提交后按打印规则重排表格高度与下方随动内容，编辑器即所打
+    const next = syncDynamicTableLayout(tplRef.current, raw);
+    setElements(next);
+    setHistoryState((prev) => {
+      const sliced = prev.stack.slice(0, prev.idx + 1);
+      const nextStack = [...sliced, next].slice(-40);
+      return { stack: nextStack, idx: nextStack.length - 1 };
+    });
+  }, []);
 
   // 纸张高度或页脚分隔线变化会影响「页脚区固定元素」判定：同步一次动态表格排版
   useEffect(() => {
@@ -343,16 +356,20 @@ export function PrintTemplateEditor({
 
   const undo = useCallback(() => {
     if (histIdx <= 0) return;
-    const nextIdx = histIdx - 1;
-    setHistIdx(nextIdx);
-    setElements(history[nextIdx]);
+    const nextIdx = Math.min(history.length - 1, histIdx - 1);
+    const target = history[nextIdx];
+    if (!target) return;
+    setHistoryState((prev) => ({ ...prev, idx: nextIdx }));
+    setElements(target);
   }, [histIdx, history]);
 
   const redo = useCallback(() => {
     if (histIdx >= history.length - 1) return;
     const nextIdx = histIdx + 1;
-    setHistIdx(nextIdx);
-    setElements(history[nextIdx]);
+    const target = history[nextIdx];
+    if (!target) return;
+    setHistoryState((prev) => ({ ...prev, idx: nextIdx }));
+    setElements(target);
   }, [histIdx, history]);
 
   const primarySelected = useMemo(
@@ -607,6 +624,7 @@ export function PrintTemplateEditor({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp, { once: true });
     window.addEventListener('pointercancel', onUp, { once: true });
+    activeDragCleanupRef.current = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp); };
   }
 
   function startFooterLineDrag(startClientY: number) {
@@ -624,6 +642,7 @@ export function PrintTemplateEditor({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp, { once: true });
     window.addEventListener('pointercancel', onUp, { once: true });
+    activeDragCleanupRef.current = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp); };
   }
 
   function handleExportCurrent() {
@@ -816,6 +835,7 @@ export function PrintTemplateEditor({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp, { once: true });
     window.addEventListener('pointercancel', onUp, { once: true });
+    activeDragCleanupRef.current = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp); };
   }
 
   /** 从标尺拖出参考线（或拖动已有参考线）；拖回标尺 / 拖出纸张即删除 */
@@ -846,6 +866,7 @@ export function PrintTemplateEditor({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    activeDragCleanupRef.current = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp); };
   }
 
   /** 右侧「位置与尺寸」：X / Y / 宽 / 高 (mm) 数值输入，适用于所有元素（横线只改长度，竖线只改高度） */

@@ -169,6 +169,14 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   /** v2.1.97：字段显示配置也走 PATCH /api/settings，`savingCfg` 是异步 state，同一 tick 内双击「保存」
    *  会发两次写入，后一次用提交时捕获的旧 draftCfg 把前一次新增的属性/开关覆盖回去。 */
   const savingCfgRef = useRef(false);
+  const dialogBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [errMsg, setErrMsg] = useState('');
   const [activeAnchor, setActiveAnchor] = useState<'basic' | 'price' | 'stock'>('basic');
   const [suppliers, setSuppliers] = useState<Array<{ id: string; name: string }>>([]);
@@ -274,14 +282,16 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
         });
         setMainRow(main);
 
+        const parentTaxCode = (p.taxCode || '').trim();
         const rows: RowState[] = (p.variants || []).map((v: ProductVariantItem) => {
           const subs: ProductVariantSubPrice[] = Array.isArray(v.subPrices) ? v.subPrices : [];
+          const variantTaxCode = (v.taxCode || '').trim();
           const row: RowState = {
             key: newRowKey(),
             id: copy ? undefined : v.id,
             specName: v.specName,
             skuCode: v.skuCode || '',
-            taxCode: v.taxCode || '',
+            taxCode: variantTaxCode && variantTaxCode !== parentTaxCode ? variantTaxCode : '',
             image: v.image || '',
             isDisabled: Boolean(v.isDisabled),
             stockQty: copy ? '0' : numStr(v.stockQty),
@@ -368,26 +378,38 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   }
 
   async function batchPrice(field: 'purchasePrice' | 'retailPrice' | 'wholesalePrice', label: string) {
-    const input = (await appPrompt(`批量设置${label}（主单位价格，辅单位按换算率自动计算；留空取消）`));
-    if (input === null || input.trim() === '') return;
-    const value = Number(input);
-    if (!Number.isFinite(value) || value < 0) {
-      appAlert('请输入不小于 0 的数字');
-      return;
-    }
-    applyToAllRows((r) => {
-      const prices: Record<string, PriceCell> = { ...r.prices, base: { ...(r.prices.base || emptyCell()), [field]: String(value) } };
-      validAux.forEach((aux) => {
-        prices[aux.slot] = { ...(prices[aux.slot] || emptyCell()), [field]: String(Math.round(value * toNum(aux.rate) * 100) / 100) };
+    if (dialogBusyRef.current) return;
+    dialogBusyRef.current = true;
+    try {
+      const input = (await appPrompt(`批量设置${label}（主单位价格，辅单位按换算率自动计算；留空取消）`));
+      if (input === null || input.trim() === '' || !mountedRef.current) return;
+      const value = Number(input);
+      if (!Number.isFinite(value) || value < 0) {
+        appAlert('请输入不小于 0 的数字');
+        return;
+      }
+      applyToAllRows((r) => {
+        const prices: Record<string, PriceCell> = { ...r.prices, base: { ...(r.prices.base || emptyCell()), [field]: String(value) } };
+        validAux.forEach((aux) => {
+          prices[aux.slot] = { ...(prices[aux.slot] || emptyCell()), [field]: String(Math.round(value * toNum(aux.rate) * 100) / 100) };
+        });
+        return { ...r, prices };
       });
-      return { ...r, prices };
-    });
+    } finally {
+      dialogBusyRef.current = false;
+    }
   }
 
   async function batchSku() {
-    const input = (await appPrompt('批量设置编号/货号（应用到所有规格；留空取消）'));
-    if (input === null || input.trim() === '') return;
-    applyToAllRows((r) => ({ ...r, skuCode: input.trim() }));
+    if (dialogBusyRef.current) return;
+    dialogBusyRef.current = true;
+    try {
+      const input = (await appPrompt('批量设置编号/货号（应用到所有规格；留空取消）'));
+      if (input === null || input.trim() === '' || !mountedRef.current) return;
+      applyToAllRows((r) => ({ ...r, skuCode: input.trim() }));
+    } finally {
+      dialogBusyRef.current = false;
+    }
   }
 
   function autoGenerateBarcodes() {
@@ -450,7 +472,7 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
     const parts = specInput.split(/[,，、;；\n]+/).map((s) => s.trim()).filter(Boolean);
     if (parts.length === 0) return;
     const existing = new Set(variantRows.map((r) => r.specName));
-    const added = parts.filter((p) => !existing.has(p) && (existing.add(p), true)).map((p) => emptyRow(p, auxUnits, form.taxCode));
+    const added = parts.filter((p) => !existing.has(p) && (existing.add(p), true)).map((p) => emptyRow(p, auxUnits, ''));
     if (added.length) {
       setVariantRows((prev) => [...prev, ...added]);
       markDirty();
@@ -459,10 +481,17 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   }
 
   async function removeSpec(rowKey: string) {
-    const row = variantRows.find((r) => r.key === rowKey);
-    if (row?.id && Number(row.stockQty) !== 0 && !(await appConfirm(`规格「${row.specName}」当前库存不为 0，确定删除吗？`))) return;
-    setVariantRows((prev) => prev.filter((r) => r.key !== rowKey));
-    markDirty();
+    if (dialogBusyRef.current) return;
+    dialogBusyRef.current = true;
+    try {
+      const row = variantRows.find((r) => r.key === rowKey);
+      if (row?.id && Number(row.stockQty) !== 0 && !(await appConfirm(`规格「${row.specName}」当前库存不为 0，确定删除吗？`))) return;
+      if (!mountedRef.current) return;
+      setVariantRows((prev) => prev.filter((r) => r.key !== rowKey));
+      markDirty();
+    } finally {
+      dialogBusyRef.current = false;
+    }
   }
 
   function moveSpec(index: number, delta: -1 | 1) {
@@ -644,10 +673,17 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   }
 
   async function handleCancel() {
-    if (dirtyRef.current && !(await appConfirm('有未保存的修改，确定放弃吗？'))) return;
-    dirtyRef.current = false;
-    onDirtyChange?.(false);
-    onCancel();
+    if (dialogBusyRef.current) return;
+    dialogBusyRef.current = true;
+    try {
+      if (dirtyRef.current && !(await appConfirm('有未保存的修改，确定放弃吗？'))) return;
+      if (!mountedRef.current) return;
+      dirtyRef.current = false;
+      onDirtyChange?.(false);
+      onCancel();
+    } finally {
+      dialogBusyRef.current = false;
+    }
   }
 
   async function saveFieldConfig() {

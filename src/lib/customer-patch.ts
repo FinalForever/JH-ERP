@@ -26,6 +26,10 @@ export function validateCustomerPatchBody(body: unknown): CustomerPatchValidatio
     return { ok: false, error: '请求内容必须是 JSON 对象' };
   }
   const record = body as Record<string, unknown>;
+  // v2.2.33：显式拒绝只读欠款余额字段，避免调用方误以为直接改写 debtBalance 已生效
+  if (Object.prototype.hasOwnProperty.call(record, 'debtBalance') && record.debtBalance !== undefined) {
+    return { ok: false, error: '客户欠款余额不支持直接修改，请通过单据或收款核销调整' };
+  }
   for (const field of ['isActive', 'isEnabled'] as const) {
     if (record[field] !== undefined && typeof record[field] !== 'boolean') {
       return { ok: false, error: `${field} 必须是布尔值 true 或 false` };

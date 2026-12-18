@@ -949,9 +949,13 @@ export async function POST(req: NextRequest) {
           await tx.product.update({ where: { id: pid }, data: { stockQty: currentQty } });
         }
 
-        // 原子更新客户累计欠款
+        // 原子更新客户累计欠款（v2.2.30：持锁后校验 Decimal(12,2) 上限，避免写库 22003 报错）
         const debtDelta = d.orderType === 'RETURN' ? -unpaidAmount : unpaidAmount;
         if (debtDelta !== 0) {
+          const debtRows = await tx.$queryRaw<Array<{ debt_balance: number }>>`SELECT debt_balance::float8 AS debt_balance FROM customers WHERE id = ${customer.id}`;
+          if (debtRows.length && exceedsDecimalLimit(round2(Number(debtRows[0].debt_balance) + debtDelta), MAX_DECIMAL_12_2)) {
+            throw new Error(`客户累计欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+          }
           await tx.customer.update({
             where: { id: customer.id },
             data: { debtBalance: { increment: debtDelta } },

@@ -107,7 +107,7 @@ export function CustomersPage() {
       <LoadMore hasMore={list.hasMore} loading={list.loading} onMore={list.loadMore} count={list.items.length} />
       {menuFor ? (
         <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
-          {can('sales.create') && menuFor.isEnabled !== false ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/sales/new', { customerId: menuFor.id, customerName: menuFor.name }); }}>给该客户开单</button> : null}
+          {can('sales.create') && menuFor.isEnabled !== false ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/sales/new', { customerId: menuFor.id, customerName: menuFor.name, ...(menuFor.isDefaultWalkIn ? { walkIn: '1' } : {}) }); }}>给该客户开单</button> : null}
           {can('finance.collect') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: menuFor.id, partyName: menuFor.name }); }}>收款</button> : null}
           {can('finance.view') && can('sensitive.customerDebt') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/reconciliation/customer/${menuFor.id}`); }}>对账单</button> : null}
           {can('customers.edit') ? <button type="button" className="option" onClick={() => { setMenuFor(null); navigate(`/customers/${menuFor.id}/edit`); }}>编辑资料</button> : null}
@@ -181,7 +181,7 @@ export function CustomerDetailPage() {
         {/* v2.1.91：已停用 / 已删除的客户不显示「开单」——服务端 `salesCreateCustomerBlockReason` 会直接拒绝，
             列表页的「更多操作」也早已按 `isEnabled !== false` 隐藏，详情页漏了这一处。 */}
         {can('sales.create') && customer.isEnabled !== false && customer.isActive !== false ? (
-          <button type="button" className="btn blue" onClick={() => navigate('/sales/new', { customerId: customer.id, customerName: customer.name })}>开单</button>
+          <button type="button" className="btn blue" onClick={() => navigate('/sales/new', { customerId: customer.id, customerName: customer.name, ...(customer.isDefaultWalkIn ? { walkIn: '1' } : {}) })}>开单</button>
         ) : null}
         {can('finance.collect') ? <button type="button" className="btn primary" onClick={() => navigate('/finance/orders/new', { kind: 'RECEIPT', partyId: customer.id, partyName: customer.name })}>收款</button> : null}
         {can('finance.view') && can('sensitive.customerDebt') ? <button type="button" className="btn ghost" onClick={() => navigate(`/reconciliation/customer/${customer.id}`)}>对账</button> : null}

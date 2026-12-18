@@ -469,8 +469,12 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      // 未付部分挂供应商应付账款
+      // 未付部分挂供应商应付账款（v2.2.30：持锁后校验 Decimal(12,2) 上限）
       if (unpaidAmount > 0) {
+        const supRows = await tx.$queryRaw<Array<{ payable_balance: number }>>`SELECT payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${sup.id}`;
+        if (supRows.length && exceedsDecimalLimit(round2(Number(supRows[0].payable_balance) + unpaidAmount), MAX_DECIMAL_12_2)) {
+          throw new Error(`供应商应付欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+        }
         await tx.supplier.update({
           where: { id: sup.id },
           data: { payableBalance: { increment: unpaidAmount } },

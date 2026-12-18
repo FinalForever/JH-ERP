@@ -862,16 +862,18 @@ export async function POST(req: NextRequest) {
           // v2.2.12：低价闸门要拿持锁后的最新进货价复核（见第二遍之前的重检）
           const lockedProductPrices = new Map<string, number>();
           const lockedVariantPrices = new Map<string, number>();
+          const customerDebtById = new Map<string, number>();
           if (applyLedger) {
             const lockedCustomers = prepared.length > 0
               ? await tx.customer.findMany({
                   where: { id: { in: sortedUniqueIds(prepared.map((entry) => entry.customerId)) } },
-                  select: { id: true, name: true, isActive: true },
+                  select: { id: true, name: true, isActive: true, debtBalance: true },
                 })
               : [];
             for (const customer of lockedCustomers) {
               const blockReason = ledgerCustomerBlockReason(customer);
               if (blockReason) throw new Error(blockReason);
+              customerDebtById.set(customer.id, Number(customer.debtBalance));
             }
             const lockedProducts = batchProductIds.length > 0
               ? await tx.product.findMany({ where: { id: { in: batchProductIds } }, select: { id: true, name: true, isActive: true, purchasePrice: true } })
@@ -1024,7 +1026,17 @@ export async function POST(req: NextRequest) {
               }
 
               const debtDelta = orderType === OrderType.RETURN ? -unpaidAmount : unpaidAmount;
-              if (debtDelta !== 0) await tx.customer.update({ where: { id: customerId }, data: { debtBalance: { increment: debtDelta } } });
+              if (debtDelta !== 0) {
+                const currentDebt = customerDebtById.get(customerId);
+                if (currentDebt !== undefined) {
+                  const nextDebt = round2(currentDebt + debtDelta);
+                  if (exceedsDecimalLimit(nextDebt, MAX_DECIMAL_12_2)) {
+                    throw new Error(`客户“${g.customerName}”累计欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+                  }
+                  customerDebtById.set(customerId, nextDebt);
+                }
+                await tx.customer.update({ where: { id: customerId }, data: { debtBalance: { increment: debtDelta } } });
+              }
 
               if (receivedAmount > 0) {
                 if (!ledgerAccountId) throw new Error('同步实收/退款流水需要一个有效的默认资金账户');

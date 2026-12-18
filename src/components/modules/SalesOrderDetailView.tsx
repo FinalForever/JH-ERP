@@ -120,6 +120,8 @@ export function SalesOrderDetailView({
   }
 
   // 鼠标拖动表头分隔线实时调整列宽（与开单页共用列宽记忆）
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = null; }, []);
   function startColResize(colKey: string, e: React.MouseEvent<HTMLSpanElement>) {
     const visIdx = visibleColumns.findIndex((c) => c.key === colKey);
     if (visIdx < 0 || visIdx >= visibleColumns.length - 1) return;
@@ -156,13 +158,24 @@ export function SalesOrderDetailView({
       });
       setColumns(latestCols);
     }
-    function onUp() {
+    activeDragCleanupRef.current?.();
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (activeDragCleanupRef.current === cleanup) activeDragCleanupRef.current = null;
+    };
+    function onUp() {
+      cleanup();
       saveSalesGridColumns(latestCols);
     }
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+    activeDragCleanupRef.current = cleanup;
   }
 
   async function toggleInvoice() {

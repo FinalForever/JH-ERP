@@ -416,21 +416,26 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);
-      const doc = iframe.contentDocument;
-      if (doc) {
-        doc.open();
-        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(`${docTitle}-${detail.party.name}`)}</title><style${getDocumentCspNonceAttribute()}>
+      try {
+        const doc = iframe.contentDocument;
+        if (doc) {
+          doc.open();
+          doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(`${docTitle}-${detail.party.name}`)}</title><style${getDocumentCspNonceAttribute()}>
         @page{margin:10mm;}
         body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
         ${snapshot.styleCss}
       </style></head><body>${snapshot.html}</body></html>`);
-        doc.close();
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
+          doc.close();
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        }
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      } catch (printErr) {
+        iframe.remove();
+        throw printErr;
       }
-      setTimeout(() => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-      }, 1500);
     } catch (error) {
       setShareTip(error instanceof Error && error.name === 'AbortError' ? '' : error instanceof Error ? error.message : '打印失败');
     } finally {

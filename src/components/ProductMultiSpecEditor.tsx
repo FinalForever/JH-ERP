@@ -138,6 +138,7 @@ export function ProductMultiSpecEditor({
   const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
   // v2.1.98：同步闩拦重复上传，variantsRef 始终基于最新规格数组回写图片
   const uploadingRef = useRef(false);
+  const batchFillingRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -147,6 +148,8 @@ export function ProductMultiSpecEditor({
   }, []);
   const variantsRef = useRef(variants);
   variantsRef.current = variants;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   const hasSubUnit = enableMultiUnit && Boolean(subUnitName.trim()) && subUnitRate > 0;
   const activeUnitMode = hasSubUnit ? priceUnitMode : 'main';
@@ -208,9 +211,15 @@ export function ProductMultiSpecEditor({
   }
 
   async function batchFill(field: keyof VariantDraft, label: string, initialVal = '') {
-    const input = (await appPrompt(`批量设置所有规格的「${label}」：`, initialVal));
-    if (input === null) return;
-    onChange(variants.map((v) => ({ ...v, [field]: input.trim() })));
+    if (batchFillingRef.current) return;
+    batchFillingRef.current = true;
+    try {
+      const input = (await appPrompt(`批量设置所有规格的「${label}」：`, initialVal));
+      if (input === null || !mountedRef.current) return;
+      onChangeRef.current(variantsRef.current.map((v) => ({ ...v, [field]: input.trim() })));
+    } finally {
+      batchFillingRef.current = false;
+    }
   }
 
   function autoGenerateBarcodes() {
@@ -252,7 +261,7 @@ export function ProductMultiSpecEditor({
               ? current.findIndex((v) => !v.id && v.specName === targetSpecName)
               : -1;
         if (resolvedIdx >= 0) {
-          onChange(current.map((v, i) => (i === resolvedIdx ? { ...v, image: result.urls[0] } : v)));
+          onChangeRef.current(current.map((v, i) => (i === resolvedIdx ? { ...v, image: result.urls[0] } : v)));
         }
       } else {
         appAlert(`规格图片上传失败：${result.error}`);
@@ -338,9 +347,10 @@ export function ProductMultiSpecEditor({
                       <input
                         type="file"
                         accept="image/*"
-                        disabled={uploadingIdx === idx}
+                        disabled={uploadingIdx !== null}
                         onChange={(e) => {
                           const f = e.target.files?.[0];
+                          e.target.value = '';
                           if (f) handleUploadSpecImage(idx, f);
                         }}
                         className="hidden"

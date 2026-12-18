@@ -418,7 +418,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
         />
       );
     }
-    if (tab.key === 'analytics') return <AnalyticsView role={initialUser.role} />;
+    if (tab.key === 'analytics') return <AnalyticsView role={currentUser.role} />;
     if (tab.key === 'settings') {
       return <SettingsView user={currentUser} settings={settings} onSettingsUpdated={setSettings} onCurrentUserUpdated={(u) => setCurrentUser((prev) => ({ ...prev, ...u }))} />;
     }

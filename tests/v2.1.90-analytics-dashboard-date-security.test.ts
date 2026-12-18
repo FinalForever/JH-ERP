@@ -349,7 +349,7 @@ test('v2.1.90 采购退货与期初欠款补入字段级加密白名单', async 
       );
     }
   }
-  assert.match(crypto, /PurchaseReturn: \{\s*items: 'PurchaseReturnItem'/);
+  assert.match(crypto, /PurchaseReturn: \{[^}]*items: 'PurchaseReturnItem'/);
   assert.match(crypto, /PurchaseReturnItem: \{ return: 'PurchaseReturn', sourceItem: 'PurchaseOrderItem' \}/);
   assert.match(crypto, /CustomerOpeningDebt: \{ customer: 'Customer' \}/);
   const { isEncryptedField } = await import('../src/lib/crypto-field');

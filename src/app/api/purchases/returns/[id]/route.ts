@@ -17,6 +17,13 @@ import { voidPartyBlockReason } from '@/lib/party-document-guards';
 
 const bodySchema = z.object({ action: z.literal('void') });
 
+class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFoundError';
+  }
+}
+
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(_req: NextRequest, ctx: RouteContext) {
@@ -60,7 +67,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
         where: { id },
         select: { supplierId: true, sourcePurchaseOrderId: true, accountId: true },
       });
-      if (!header) throw new Error('采购退货单不存在');
+      if (!header) throw new NotFoundError('采购退货单不存在');
       const allocationHeaders = await tx.purchaseReturnDebtAllocation.findMany({ where: { returnId: id }, select: { purchaseOrderId: true } });
       const purchaseOrderIds = [...new Set([header.sourcePurchaseOrderId, ...allocationHeaders.map((row) => row.purchaseOrderId)])].sort();
       // Same stable lock order as creation and purchase document edits: purchase rows before supplier.
@@ -73,7 +80,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
       if (!suppliers.length) throw new Error('供应商不存在');
       await tx.$queryRaw`SELECT id FROM purchase_returns WHERE id = ${id} FOR UPDATE`;
       const order = await tx.purchaseReturn.findUnique({ where: { id }, include: { items: true, allocations: true } });
-      if (!order) throw new Error('采购退货单不存在');
+      if (!order) throw new NotFoundError('采购退货单不存在');
       if (order.status === OrderStatus.VOIDED) return { order, replayed: true as const };
       // v2.1.90：作废会把 `debt_offset_amount` 加回供应商应付；供应商已软删除且本次确实会改动余额时拒绝。
       // 供应商行已在上面以 `FOR UPDATE` 锁住，这里读到的是锁后的 `is_active`。
@@ -173,6 +180,13 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
           data: { payableAmount, unpaidAmount, paymentStatus: calcPaymentStatus(payableAmount, Number(purchaseOrder.paidAmount)) },
         });
       }
+      const debtOffset = round2(Number(order.debtOffsetAmount));
+      if (debtOffset !== 0) {
+        const supRows = await tx.$queryRaw<Array<{ payable_balance: number }>>`SELECT payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${order.supplierId}`;
+        if (supRows.length && exceedsDecimalLimit(round2(Number(supRows[0].payable_balance) + debtOffset), MAX_DECIMAL_12_2)) {
+          throw new Error(`作废后供应商应付欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+        }
+      }
       await tx.supplier.update({ where: { id: order.supplierId }, data: { payableBalance: { increment: order.debtOffsetAmount } } });
 
       if (order.cashRefundAmount.gt(0) && order.accountId) {
@@ -205,6 +219,9 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
       replayed: result.replayed,
     });
   } catch (error) {
+    if (error instanceof NotFoundError) {
+      return NextResponse.json({ error: error.message }, { status: 404 });
+    }
     return NextResponse.json({ error: safeErrorMessage(error, '作废采购退货失败') }, { status: 400 });
   }
 }

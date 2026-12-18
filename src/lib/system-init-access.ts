@@ -90,7 +90,7 @@ export async function verifySystemInitAccessToken(
   secret: Uint8Array,
 ): Promise<boolean> {
   try {
-    const { payload } = await jwtVerify(token, secret);
+    const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
     return isSystemInitGrantPayloadValid(payload, principal);
   } catch {
     return false;

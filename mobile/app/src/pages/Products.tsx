@@ -6,7 +6,7 @@ import { Page, SearchBar, Tabs, Amount, ErrorBox, LoadMore, Loading, Thumb, KV, 
 import { Icon } from '../components/Icon.tsx';
 import { OptionSheet, thumbUrl } from '../components/pickers.tsx';
 import { describeError } from '../lib/api.ts';
-import { matchBarcode, normalizeScanText } from '../lib/scan.ts';
+import { matchBarcode, normalizeScanText, upcAlternative } from '../lib/scan.ts';
 import { INVENTORY_BIZ_LABELS, qty, shanghaiDate } from '../lib/format.ts';
 
 export interface ProductRow {
@@ -85,7 +85,12 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
     setDraft(clean);
     try {
       const data = await api.get<{ items: ProductRow[] }>('/api/products', { q: clean, page: 1, pageSize: 20 });
-      const result = matchBarcode(data.items as never[], clean);
+      let result = matchBarcode(data.items as never[], clean);
+      const alt = upcAlternative(clean);
+      if (result.kind === 'none' && alt) {
+        const retry = await api.get<{ items: ProductRow[] }>('/api/products', { q: alt, page: 1, pageSize: 20 });
+        result = matchBarcode(retry.items as never[], clean);
+      }
       if (result.kind !== 'none') { openProductDetail((result.product as ProductRow).id); return; }
       toast(`未找到条码「${clean}」`);
     } catch (err) {

@@ -43,6 +43,7 @@ import { PrintOrderModal } from '@/components/PrintOrderModal';
 import { ConflictCompareBanner, ConflictResolutionModal } from '@/components/ConflictResolutionModal';
 import { ProductThumb } from '@/components/ProductThumb';
 import { getProductOrderUnitOptions, getPurchaseUnitPrice, pickDefaultUnitOption, withHistoricalOrderUnit, type ProductOrderUnitOption, type ProductOrderUnitSource } from '@/lib/order-units';
+import { round2 } from '@/lib/money';
 import { ensureBlankRowImmediatelyBelow, ensureMinimumRowsAndTrailingBlank, insertBlankRowImmediatelyBelow } from '@/lib/line-editor-rows';
 import { loadDocumentDetailById } from '@/lib/document-navigation';
 import { PurchaseReturnManager } from '@/components/modules/PurchaseReturnManager';
@@ -379,6 +380,8 @@ export function PurchasesView({
     updateColumns(next);
   }
 
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = null; }, []);
   function startColResize(colKey: string, e: React.MouseEvent<HTMLSpanElement>) {
     const visIdx = visibleColumns.findIndex((c) => c.key === colKey);
     if (visIdx < 0 || visIdx >= visibleColumns.length - 1) return;
@@ -415,13 +418,24 @@ export function PurchasesView({
       });
       setColumns(latestCols);
     }
-    function onUp() {
+    activeDragCleanupRef.current?.();
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (activeDragCleanupRef.current === cleanup) activeDragCleanupRef.current = null;
+    };
+    function onUp() {
+      cleanup();
       savePurchaseGridColumns(latestCols);
     }
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+    activeDragCleanupRef.current = cleanup;
   }
 
   // 进货单列表
@@ -1082,11 +1096,11 @@ export function PurchasesView({
       const q = Number(r.qty) || 0;
       const p = Number(r.unitPrice) || 0;
       totalQty += q;
-      totalAmount += q * p;
+      totalAmount = round2(totalAmount + round2(round2(q) * round2(p)));
     }
     return {
-      totalQty: Math.round(totalQty * 100) / 100,
-      totalAmount: Math.round(totalAmount * 100) / 100,
+      totalQty: round2(totalQty),
+      totalAmount: round2(totalAmount),
     };
   }, [rows]);
 
@@ -1939,7 +1953,7 @@ export function PurchasesView({
             {rows.map((row, idx) => {
               // 手机上只显示已填写的行 + 前 mobileBlankRows 个空行（电脑表格的预置空行不占屏）
               if (!row.productName.trim() && rows.slice(0, idx).filter((r) => !r.productName.trim()).length >= mobileBlankRows) return null;
-              const lineAmt = Math.round((Number(row.qty) || 0) * (Number(row.unitPrice) || 0) * 100) / 100;
+              const lineAmt = round2(round2(Number(row.qty) || 0) * round2(Number(row.unitPrice) || 0));
               const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
               const showRemark = visibleColumns.some((c) => c.key === 'remark');
               return (
@@ -2095,7 +2109,7 @@ export function PurchasesView({
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {rows.map((row, idx) => {
-                  const lineAmt = (Number(row.qty) || 0) * (Number(row.unitPrice) || 0);
+                  const lineAmt = round2(round2(Number(row.qty) || 0) * round2(Number(row.unitPrice) || 0));
                   return (
                     <tr key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="divide-x divide-slate-200 hover:bg-slate-50/40">
                       <td className="py-1.5 px-2 text-center text-slate-400 font-mono">{idx + 1}</td>

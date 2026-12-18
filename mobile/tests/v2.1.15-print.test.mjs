@@ -155,7 +155,7 @@ test('编辑器：固定行数时不收缩；勾选固定行数时表格框扩�
 
 test('编辑器 / 渲染器接入：两个独立选项、不再迁移旧格式、动态表格只允许左右缩放、实测行高', () => {
   const editor = read('../../src/components/print/PrintTemplateEditor.tsx');
-  assert.match(editor, /syncDynamicTableLayout\(tpl, raw\)/);
+  assert.match(editor, /syncDynamicTableLayout\(tplRef\.current, raw\)/);
   assert.doesNotMatch(editor, /normalizeTableElementFlags|withExactPaperSize/);
   assert.match(editor, /updateTable\(\{ fixedRowHeight: e\.target\.checked \}\)/);
   assert.match(editor, /expandTableForFixedRows/);

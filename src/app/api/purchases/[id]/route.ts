@@ -42,6 +42,12 @@ function calculatePurchaseCost(initialQty: number, initialCost: number, entries:
 }
 
 class PurchaseInventoryHistoryConflict extends Error {}
+class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFoundError';
+  }
+}
 
 type PurchaseRollbackItem = {
   id: string;
@@ -329,7 +335,7 @@ export async function PUT(
           account: true,
         },
       });
-      if (!existing) throw new Error('进货单不存在');
+      if (!existing) throw new NotFoundError('进货单不存在');
       if (existing.status === OrderStatus.VOIDED) throw new Error('已作废的进货单不可修改');
       if (await tx.purchaseReturn.count({ where: { sourcePurchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } } })) throw new Error('该进货单已有有效退货，不能修改');
       // v2.1.86：本单还可能是「别人退货单的 FIFO 冲抵对象」——对同供应商另一张进货单退货时，
@@ -567,6 +573,10 @@ export async function PUT(
       // 3. 回滚原供应商应付欠款与原随单付款流水
       const oldUnpaid = round2(Number(existing.unpaidAmount));
       if (oldUnpaid > 0) {
+        const supRows = await tx.$queryRaw<Array<{ payable_balance: number }>>`SELECT payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${existing.supplierId}`;
+        if (supRows.length && exceedsDecimalLimit(round2(Number(supRows[0].payable_balance) - oldUnpaid), MAX_DECIMAL_12_2)) {
+          throw new Error(`改单回滚后供应商应付欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+        }
         await tx.supplier.update({
           where: { id: existing.supplierId },
           data: { payableBalance: { decrement: oldUnpaid } },
@@ -750,6 +760,10 @@ export async function PUT(
       }
 
       if (unpaidAmount > 0) {
+        const supRows = await tx.$queryRaw<Array<{ payable_balance: number }>>`SELECT payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${newSup.id}`;
+        if (supRows.length && exceedsDecimalLimit(round2(Number(supRows[0].payable_balance) + unpaidAmount), MAX_DECIMAL_12_2)) {
+          throw new Error(`改单后供应商应付欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+        }
         await tx.supplier.update({
           where: { id: newSup.id },
           data: { payableBalance: { increment: unpaidAmount } },
@@ -812,6 +826,9 @@ export async function PUT(
     });
     return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   } catch (err) {
+    if (err instanceof NotFoundError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     return NextResponse.json({ error: safeErrorMessage(err, '修改进货单失败') }, { status: 400 });
   }
 }
@@ -848,7 +865,7 @@ export async function PATCH(
         where: { id },
         include: { items: true },
       });
-      if (!existing) throw new Error('进货单不存在');
+      if (!existing) throw new NotFoundError('进货单不存在');
       if (existing.status === OrderStatus.VOIDED) throw new Error('该进货单已作废');
       if (await tx.purchaseReturn.count({ where: { sourcePurchaseOrderId: existing.id, status: { not: OrderStatus.VOIDED } } })) throw new Error('该进货单已有有效退货，不能作废');
       // v2.1.86：同改单——本单若已被别的采购退货单 FIFO 冲抵过应付，作废会按「已被冲小的」
@@ -953,6 +970,10 @@ export async function PATCH(
 
       const oldUnpaid = round2(Number(existing.unpaidAmount));
       if (oldUnpaid > 0) {
+        const supRows = await tx.$queryRaw<Array<{ payable_balance: number }>>`SELECT payable_balance::float8 AS payable_balance FROM suppliers WHERE id = ${existing.supplierId}`;
+        if (supRows.length && exceedsDecimalLimit(round2(Number(supRows[0].payable_balance) - oldUnpaid), MAX_DECIMAL_12_2)) {
+          throw new Error(`作废后供应商应付欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+        }
         await tx.supplier.update({
           where: { id: existing.supplierId },
           data: { payableBalance: { decrement: oldUnpaid } },
@@ -1018,6 +1039,9 @@ export async function PATCH(
     });
     return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions, PURCHASE_SERIALIZATION_OPTIONS));
   } catch (err) {
+    if (err instanceof NotFoundError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     return NextResponse.json({ error: safeErrorMessage(err, '作废进货单失败') }, { status: 400 });
   }
 }

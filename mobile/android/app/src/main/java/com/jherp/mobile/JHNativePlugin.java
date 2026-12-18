@@ -1491,6 +1491,20 @@ public class JHNativePlugin extends Plugin {
 
     private byte[] decodeFile(PluginCall call) {
         String base64 = call.getString("base64");
+        if (base64 != null) {
+            int maxEncodedChars = ((MAX_FILE_BYTES + 2) / 3) * 4;
+            if (base64.length() > maxEncodedChars) {
+                int validCount = 0;
+                for (int i = 0; i < base64.length(); i++) {
+                    char c = base64.charAt(i);
+                    if (c != ' ' && c != '\n' && c != '\r' && c != '\t') validCount++;
+                }
+                if (validCount > maxEncodedChars) {
+                    resolveError(call, "文件过大（超过 64MB）");
+                    return null;
+                }
+            }
+        }
         byte[] data;
         try {
             data = base64 == null ? null : Base64.decode(base64, Base64.DEFAULT);

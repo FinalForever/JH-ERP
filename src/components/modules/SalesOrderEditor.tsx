@@ -43,6 +43,7 @@ import {
 import { findScannedDuplicateSalesRowIndex } from '@/lib/sales-product-selection';
 import { stepVariantPickerIndex } from '@/lib/sales-variant-picker';
 import { getProductOrderUnitOptions, getSalesUnitPrice, pickDefaultUnitOption, withHistoricalOrderUnit, type ProductOrderUnitOption } from '@/lib/order-units';
+import { round2 } from '@/lib/money';
 import { CUSTOMER_PICKER_RESULT_LIMIT, searchCustomerPicker } from '@/lib/customer-picker';
 import { DEFAULT_SALES_PRICE_HINT_FIELDS } from '@/lib/sales-price-hint';
 import { ensureBlankRowImmediatelyBelow, ensureMinimumRowsAndTrailingBlank, insertBlankRowImmediatelyBelow } from '@/lib/line-editor-rows';
@@ -271,6 +272,8 @@ export function SalesOrderEditor({
     saveSalesGridColumns(next);
   }
 
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = null; }, []);
   function startColResize(colKey: string, e: React.MouseEvent<HTMLSpanElement>) {
     const visIdx = visibleColumns.findIndex((c) => c.key === colKey);
     if (visIdx < 0 || visIdx >= visibleColumns.length - 1) return;
@@ -307,13 +310,24 @@ export function SalesOrderEditor({
       });
       setColumns(latestCols);
     }
-    function onUp() {
+    activeDragCleanupRef.current?.();
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      if (activeDragCleanupRef.current === cleanup) activeDragCleanupRef.current = null;
+    };
+    function onUp() {
+      cleanup();
       saveSalesGridColumns(latestCols);
     }
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+    activeDragCleanupRef.current = cleanup;
   }
 
   function moveColumn(idx: number, dir: -1 | 1) {
@@ -830,22 +844,23 @@ export function SalesOrderEditor({
       const q = Number(r.qty) || 0;
       const p = Number(r.unitPrice) || 0;
       const d = settings.enableLineDiscount ? resolveDiscountPercent(r.discountPercent) / 100 : 1;
+      const lineAmt = round2(round2(q) * round2(p) * d);
       totalQty += q;
-      goodsAmount += q * p * d;
+      goodsAmount = round2(goodsAmount + lineAmt);
     }
     // v2.1.91：0% 是合法整单折扣（免单），`Number(discountPercent) || 100` 会把它吞回全价
     const orderDisc = Math.min(100, Math.max(0, resolveDiscountPercent(discountPercent))) / 100;
-    const discountedAmount = Math.round(goodsAmount * orderDisc * 100) / 100;
-    const freight = Number(freightAmount) || 0;
-    let receivable = Math.round((discountedAmount + freight) * 100) / 100;
+    const discountedAmount = round2(goodsAmount * orderDisc);
+    const freight = round2(Number(freightAmount) || 0);
+    let receivable = round2(discountedAmount + freight);
     if (orderType === 'SALE') {
       if (settings.roundingRule === 'DROP_FEN') receivable = Math.floor(receivable * 10) / 10;
       if (settings.roundingRule === 'DROP_JIAO') receivable = Math.floor(receivable);
       if (settings.roundingRule === 'ROUND_YUAN') receivable = Math.round(receivable);
     }
     return {
-      totalQty: Math.round(totalQty * 100) / 100,
-      goodsAmount: Math.round(goodsAmount * 100) / 100,
+      totalQty: round2(totalQty),
+      goodsAmount: round2(goodsAmount),
       discountedAmount,
       receivable,
     };
@@ -1145,7 +1160,7 @@ export function SalesOrderEditor({
     }
     if (isWalkInFullPay) {
       setReceivedInputAutomatically(
-        totals.receivable > 0 ? totals.receivable.toFixed(settings.priceDecimals) : '0',
+        totals.receivable > 0 ? totals.receivable.toFixed(2) : '0',
         'walkIn'
       );
       return;
@@ -1153,7 +1168,7 @@ export function SalesOrderEditor({
     if (!editingOrder && settings.defaultFullPayment && totals.receivable > 0) {
       const previousAuto = autoReceivedAmountRef.current;
       if (previousAuto?.source === 'default' || receivedInputRef.current.trim() === '') {
-        setReceivedInputAutomatically(totals.receivable.toFixed(settings.priceDecimals), 'default');
+        setReceivedInputAutomatically(totals.receivable.toFixed(2), 'default');
       }
       return;
     }
@@ -1167,7 +1182,6 @@ export function SalesOrderEditor({
     selectedCustomer,
     isWalkInFullPay,
     totals.receivable,
-    settings.priceDecimals,
     settings.defaultFullPayment,
     editingOrder,
     setReceivedInputUntracked,
@@ -2043,7 +2057,7 @@ export function SalesOrderEditor({
                 const q = Number(row.qty) || 0;
                 const p = Number(row.unitPrice) || 0;
                 const d = settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) / 100 : 1;
-                const lineAmt = Math.round(q * p * d * 100) / 100;
+                const lineAmt = round2(round2(q) * round2(p) * d);
                 const effectiveUnitPrice = belowPurchaseEffectiveUnitPrice(
                   {
                     unitPrice: p,
@@ -2251,7 +2265,7 @@ export function SalesOrderEditor({
                     const q = Number(row.qty) || 0;
                     const p = Number(row.unitPrice) || 0;
                     const d = settings.enableLineDiscount ? resolveDiscountPercent(row.discountPercent) / 100 : 1;
-                    const lineAmt = Math.round(q * p * d * 100) / 100;
+                    const lineAmt = round2(round2(q) * round2(p) * d);
                     const effectiveUnitPrice = belowPurchaseEffectiveUnitPrice(
                       {
                         unitPrice: p,
@@ -2451,7 +2465,7 @@ export function SalesOrderEditor({
               step="any"
               readOnly={isWalkInFullPay || isQuoteOrder}
               placeholder={isQuoteOrder ? '报价单不收款' : isWalkInFullPay ? '零售客户货款全收' : '留空即 0 (全额赊销挂账)'}
-              value={isQuoteOrder ? '0' : isWalkInFullPay ? totals.receivable.toFixed(settings.priceDecimals) : receivedInput}
+              value={isQuoteOrder ? '0' : isWalkInFullPay ? totals.receivable.toFixed(2) : receivedInput}
               onChange={(e) => !isWalkInFullPay && !isQuoteOrder && setReceivedInputManually(e.target.value)}
               className={`col-span-2 sm:col-span-auto w-full sm:w-44 h-11 sm:h-8 px-2 border rounded-sm font-mono focus:outline-hidden ${
                 isQuoteOrder
@@ -2483,7 +2497,7 @@ export function SalesOrderEditor({
             ) : (
               <button
                 type="button"
-                onClick={() => setReceivedInputManually(totals.receivable.toFixed(settings.priceDecimals))}
+                onClick={() => setReceivedInputManually(totals.receivable.toFixed(2))}
                 className="text-brand-600 hover:underline text-xs"
               >
                 填入全额

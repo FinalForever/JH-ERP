@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, X, FileText } from 'lucide-react';
 import Image from 'next/image';
 import { getImageVariantUrl } from '@/lib/image-variant-url';
@@ -22,8 +22,17 @@ export function AttachmentUploader({
   const inputRef = useRef<HTMLInputElement>(null);
   // v2.1.98：同步闩拦同一 tick 的第二次上传；urlsRef 始终读最新附件列表，上传期间删掉的附件不会被写回
   const uploadingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const urlsRef = useRef(urls);
   urlsRef.current = urls;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
 
@@ -41,18 +50,21 @@ export function AttachmentUploader({
     setUploading(true);
     try {
       const result = await uploadFilesToServer(files);
+      if (!mountedRef.current) return;
       if (!result.ok) {
         setError(result.error);
         return;
       }
       const next = [...urlsRef.current, ...result.urls].slice(0, maxCount);
       urlsRef.current = next;
-      onChange(next);
+      onChangeRef.current(next);
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : '附件上传失败，请检查服务器连接');
+      if (mountedRef.current) {
+        setError(err instanceof Error && err.message ? err.message : '附件上传失败，请检查服务器连接');
+      }
     } finally {
       uploadingRef.current = false;
-      setUploading(false);
+      if (mountedRef.current) setUploading(false);
     }
   }
 

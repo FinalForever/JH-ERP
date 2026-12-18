@@ -985,6 +985,15 @@ ipcMain.handle('print-native', async (event, payload) => {
 /**
  * Windows 客户端原生矢量 PDF 导出（文字可选、无锯齿、精确毫米纸张尺寸）
  */
+function normalizeExportFilename(filename, ext, fallback) {
+  if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) {
+    throw new Error('文件名无效');
+  }
+  const trimmed = filename.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') return fallback;
+  return trimmed.endsWith(ext) ? trimmed : `${trimmed}${ext}`;
+}
+
 ipcMain.handle('export-pdf', async (event, payload) => {
   assertTrusted(event);
   assertClientUnlocked();
@@ -993,13 +1002,13 @@ ipcMain.handle('export-pdf', async (event, payload) => {
   const safeStyleCss = safeCss(styleCss);
   const safeWidth = boundedNumber(widthMm, 210, 50, 500);
   const safeHeight = boundedNumber(heightMm, 297, 50, 1000);
-  if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
+  const safeDefaultPath = normalizeExportFilename(filename, '.pdf', '单据.pdf');
   if (!html) return { ok: false, error: '导出内容为空' };
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
 
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
     title: '导出单据 PDF',
-    defaultPath: filename.endsWith('.pdf') ? filename : `${filename}.pdf`,
+    defaultPath: safeDefaultPath,
     filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
   });
   if (canceled || !filePath) return { ok: false, error: 'cancelled' };
@@ -1081,11 +1090,11 @@ ipcMain.handle('save-image-png', async (event, payload) => {
   try {
     const { dataUrl, filename = '单据.png' } = payload || {};
     safePng(dataUrl);
-    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
+    const safeDefaultPath = normalizeExportFilename(filename, '.png', '单据.png');
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: '导出单据图片 (PNG)',
-      defaultPath: filename.endsWith('.png') ? filename : `${filename}.png`,
+      defaultPath: safeDefaultPath,
       filters: [{ name: 'PNG 图片', extensions: ['png'] }],
     });
     if (canceled || !filePath) return { ok: false, error: 'cancelled' };
@@ -1118,11 +1127,11 @@ ipcMain.handle('save-image-png-bytes', async (event, payload) => {
   try {
     const { bytes: value, filename = '单据.png' } = payload || {};
     const bytes = safePngBytes(value);
-    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
+    const safeDefaultPath = normalizeExportFilename(filename, '.png', '单据.png');
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: '导出单据图片 (PNG)',
-      defaultPath: filename.endsWith('.png') ? filename : `${filename}.png`,
+      defaultPath: safeDefaultPath,
       filters: [{ name: 'PNG 图片', extensions: ['png'] }],
     });
     if (canceled || !filePath) return { ok: false, error: 'cancelled' };
@@ -1139,11 +1148,11 @@ ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
   try {
     const { bytes: value, filename = '单据.zip' } = payload || {};
     const bytes = safeZipBytes(value);
-    if (typeof filename !== 'string' || filename.length > 128 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename)) throw new Error('文件名无效');
+    const safeDefaultPath = normalizeExportFilename(filename, '.zip', '单据.zip');
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: '导出分段图片 (ZIP)',
-      defaultPath: filename.endsWith('.zip') ? filename : `${filename}.zip`,
+      defaultPath: safeDefaultPath,
       filters: [{ name: 'ZIP 压缩文件', extensions: ['zip'] }],
     });
     if (canceled || !filePath) return { ok: false, error: 'cancelled' };

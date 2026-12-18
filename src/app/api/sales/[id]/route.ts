@@ -25,6 +25,13 @@ import { decryptField } from '@/lib/crypto-field';
 import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
 import { accumulateAccountDeltas, findInsufficientFundAccount, findNegativeFinalStock, rollbackAccountDelta, signedAccountDelta } from '@/lib/order-edit-guards';
 
+class NotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotFoundError';
+  }
+}
+
 export async function GET(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -141,7 +148,7 @@ export async function PATCH(
           where: { id },
           include: { items: true },
         });
-        if (!order) throw new Error('单据不存在');
+        if (!order) throw new NotFoundError('单据不存在');
         if (order.status === OrderStatus.VOIDED) throw new Error('单据已作废，请勿重复操作');
         const existingAllocations = await tx.paymentAllocation.count({ where: { salesOrderId: order.id } });
         if (existingAllocations > 0) throw new Error('该单已有按单收款核销，请先作废相关收款单后再作废销售单');
@@ -248,6 +255,10 @@ export async function PATCH(
 
           // 回滚客户欠款（客户已软删除且本次会改动余额时上面已拒绝）
           if (voidDebtDelta !== 0) {
+            const debtRows = await tx.$queryRaw<Array<{ debt_balance: number }>>`SELECT debt_balance::float8 AS debt_balance FROM customers WHERE id = ${order.customerId}`;
+            if (debtRows.length && exceedsDecimalLimit(round2(Number(debtRows[0].debt_balance) + voidDebtDelta), MAX_DECIMAL_12_2)) {
+              throw new Error(`作废后客户累计欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+            }
             await tx.customer.update({
               where: { id: order.customerId },
               data: { debtBalance: { increment: voidDebtDelta } },
@@ -305,6 +316,9 @@ export async function PATCH(
       });
       return NextResponse.json(serializeForRole({ order: voided }, auth.user.role, auth.user.permissions));
     } catch (err) {
+      if (err instanceof NotFoundError) {
+        return NextResponse.json({ error: err.message }, { status: 404 });
+      }
       return NextResponse.json({ error: safeErrorMessage(err, '作废失败') }, { status: 400 });
     }
   }
@@ -457,7 +471,7 @@ export async function PUT(
           account: true,
         },
       });
-      if (!oldOrder) throw new Error('原单据不存在');
+      if (!oldOrder) throw new NotFoundError('原单据不存在');
       if (oldOrder.status === OrderStatus.VOIDED) throw new Error('已作废单据不可修改');
       if (d.orderType && d.orderType !== oldOrder.orderType) throw new Error('改单不能变更单据类型');
       const existingAllocations = await tx.paymentAllocation.count({ where: { salesOrderId: oldOrder.id } });
@@ -651,6 +665,10 @@ export async function PUT(
         const oldUnpaid = round2(Number(oldOrder.unpaidAmount));
         if (oldUnpaid !== 0) {
           const rollbackDebt = oldOrder.orderType === 'RETURN' ? oldUnpaid : -oldUnpaid;
+          const debtRows = await tx.$queryRaw<Array<{ debt_balance: number }>>`SELECT debt_balance::float8 AS debt_balance FROM customers WHERE id = ${oldOrder.customerId}`;
+          if (debtRows.length && exceedsDecimalLimit(round2(Number(debtRows[0].debt_balance) + rollbackDebt), MAX_DECIMAL_12_2)) {
+            throw new Error(`改单回滚后客户累计欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+          }
           await tx.customer.update({
             where: { id: oldOrder.customerId },
             data: { debtBalance: { increment: rollbackDebt } },
@@ -858,6 +876,10 @@ export async function PUT(
 
         if (unpaidAmount !== 0) {
           const newDebtDelta = oldOrder.orderType === 'RETURN' ? -unpaidAmount : unpaidAmount;
+          const debtRows = await tx.$queryRaw<Array<{ debt_balance: number }>>`SELECT debt_balance::float8 AS debt_balance FROM customers WHERE id = ${newCustomerId}`;
+          if (debtRows.length && exceedsDecimalLimit(round2(Number(debtRows[0].debt_balance) + newDebtDelta), MAX_DECIMAL_12_2)) {
+            throw new Error(`改单后客户累计欠款超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
+          }
           await tx.customer.update({
             where: { id: newCustomerId },
             data: { debtBalance: { increment: newDebtDelta } },
@@ -1013,6 +1035,9 @@ export async function PUT(
     });
     return NextResponse.json(serializeForRole({ order: txResult.order }, auth.user.role, auth.user.permissions));
   } catch (err) {
+    if (err instanceof NotFoundError) {
+      return NextResponse.json({ error: err.message }, { status: 404 });
+    }
     if (err instanceof BelowPurchasePriceError) {
       return NextResponse.json({ error: err.message }, { status: 403 });
     }

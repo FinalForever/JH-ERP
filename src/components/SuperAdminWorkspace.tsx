@@ -215,9 +215,12 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   // 旧代码判的都是 state，而且 `handleUserQuickAction` 先 await appConfirm 才 set，同一 tick 的第二次点击照样发出去。
   const superAdminBusyRef = useRef(false);
 
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current); }, []);
   function flash(msg: string) {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 3500);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => { setNotice(''); noticeTimerRef.current = null; }, 3500);
   }
 
   const tenantsSeqRef = useRef(0);

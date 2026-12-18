@@ -49,7 +49,7 @@ if errorlevel 1 (
 
 echo.
 echo ============================================================
-echo   Build Success! Output folder: %~dp0dist
+echo   Build Success! Output folder: "%~dp0dist"
 echo ============================================================
 explorer "%~dp0dist"
 pause

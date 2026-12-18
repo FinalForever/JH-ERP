@@ -128,7 +128,7 @@ export async function revokePlatformAdminSession(session: SessionUser, token: st
 
 export async function verifySessionToken(token: string): Promise<SessionUser | null> {
   try {
-    const { payload } = await jwtVerify(token, getJwtSecret());
+    const { payload } = await jwtVerify(token, getJwtSecret(), { algorithms: ['HS256'] });
     if (
       typeof payload.userId === 'string' &&
       typeof payload.username === 'string' &&
@@ -268,7 +268,7 @@ export async function verifyElevatedAccess(session: SessionUser): Promise<boolea
     const cookieStore = await cookies();
     const token = cookieStore.get(ELEVATED_COOKIE_NAME)?.value || await trustedMobileHeader('x-jh-elevated-token');
     if (!token) return false;
-    const { payload } = await jwtVerify(token, getJwtSecret());
+    const { payload } = await jwtVerify(token, getJwtSecret(), { algorithms: ['HS256'] });
     return (
       payload.elevated === true &&
       payload.userId === session.userId &&

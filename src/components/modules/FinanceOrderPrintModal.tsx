@@ -114,21 +114,26 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);
-      const doc = iframe.contentDocument;
-      if (doc) {
-        doc.open();
-        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(order.flowNo)}</title><style${getDocumentCspNonceAttribute()}>
+      try {
+        const doc = iframe.contentDocument;
+        if (doc) {
+          doc.open();
+          doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(order.flowNo)}</title><style${getDocumentCspNonceAttribute()}>
           @page{margin:10mm;}
           body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
           ${snapshot.styleCss}
         </style></head><body>${snapshot.html}</body></html>`);
-        doc.close();
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
+          doc.close();
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        }
+        setTimeout(() => {
+          if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        }, 1500);
+      } catch (printErr) {
+        iframe.remove();
+        throw printErr;
       }
-      setTimeout(() => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-      }, 1500);
     } catch (e) {
       // v2.1.91：旧代码只写 finally，PDF 导出失败/被拦截时控制台报错但界面没有任何提示，
       // 点击“打印”看着像没反应。

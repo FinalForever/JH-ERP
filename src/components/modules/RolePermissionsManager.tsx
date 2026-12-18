@@ -130,9 +130,12 @@ export function RolePermissionsManager({
     loadAll();
   }, [loadAll]);
 
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current); }, []);
   function flash(msg: string) {
     setNotice(msg);
-    setTimeout(() => setNotice(''), 2500);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => { setNotice(''); noticeTimerRef.current = null; }, 2500);
   }
 
   function openCreateUser() {

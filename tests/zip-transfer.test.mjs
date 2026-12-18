@@ -10,7 +10,9 @@ test('Electron package includes the preload ZIP transfer helper', () => {
   const manifest = require('../desktop/package.json');
   const preload = readFileSync(new URL('../desktop/preload.js', import.meta.url), 'utf8');
   assert.ok(manifest.build.files.includes('zip-transfer.js'));
-  assert.match(preload, /require\('\.\/zip-transfer'\)/);
+  assert.doesNotMatch(preload, /require\(['"]\.\//, 'sandbox: true preload must not require relative local modules');
+  assert.match(preload, /async function transferZipBytesInChunks\(/);
+  assert.match(preload, /saveImageZipBytesChunked:/);
 });
 
 test('sends a ZIP as sequential chunks with exact first, middle, and final boundaries', async () => {

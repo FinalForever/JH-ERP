@@ -130,7 +130,7 @@ test('成交价 upsert 在批次事务回调内执行；执行失败会从回调
 
 test('partial import response is shown as partial and keeps the selected file available for retry', () => {
   assert.match(salesList, /partial\?: boolean/);
-  assert.match(salesList, /if \(!d\.partial\) setImportFile\(null\)/);
+  assert.match(salesList, /if \(!d\.partial\) \{\s*setImportFile\(null\);\s*if \(importInputRef\.current\) importInputRef\.current\.value = '';\s*\}/);
   assert.match(salesList, /importResult\.partial \? '部分导入完成：' : '导入完成！'/);
   assert.match(salesList, /importResult\.retryHint/);
   assert.match(salesList, /importResult\?\.partial && importFile \? '修复后重传'/);

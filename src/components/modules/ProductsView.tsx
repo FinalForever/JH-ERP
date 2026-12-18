@@ -124,7 +124,13 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
   const [importing, setImporting] = useState(false);
   /** v2.1.94：导入的同步防重入闩（`importing` 是异步 state，拦不住同一个 tick 里的第二次提交） */
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    activeDragCleanupRef.current?.();
+    activeDragCleanupRef.current = null;
+  }, []);
   const importBusyRef = useRef(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   // v2.1.96：删除商品的同步闩（见 handleDeleteProduct）
   const deletingRef = useRef(false);
   /** v2.1.95：商品列表的请求序号 + AbortController（只让最新一次请求写回列表与加载态） */
@@ -225,6 +231,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
       }
       setImportResult(d);
       setImportFile(null);
+      if (importInputRef.current) importInputRef.current.value = '';
       loadProducts();
     } catch {
       appAlert('导入失败，请检查服务器连接');
@@ -433,7 +440,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
                 const style = { width: `${col.widthPx}px`, minWidth: `${col.minWidthPx ?? 60}px` };
                 const alignClass = col.align === 'right' ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left';
                 const resizeHandle = nextCol && (
-                  <span role="separator" onMouseDown={(e) => startAdjacentColumnResize(e, col.key, nextCol.key, columns, updateColumns)} title="拖动调整列宽" className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-400/60" />
+                  <span role="separator" onMouseDown={(e) => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = startAdjacentColumnResize(e, col.key, nextCol.key, columns, updateColumns); }} title="拖动调整列宽" className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-400/60" />
                 );
                 return sortKey ? (
                   <SortableColumnHeader key={col.key} label={col.label} sortKey={sortKey} activeSortKey={sort.key} direction={sort.direction} onSort={handleSort} align={col.align || 'left'} dataColKey={col.key} cssStyle={style} className={`py-2 px-2.5 ${alignClass}`}>
@@ -703,6 +710,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
               <div className="space-y-1.5">
                 <label className="font-semibold text-slate-700 block">选择 Excel 文件 (.xlsx，最大 20MB)</label>
                 <input
+                  ref={importInputRef}
                   type="file"
                   accept=".xlsx"
                   required

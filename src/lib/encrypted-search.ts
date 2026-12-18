@@ -331,6 +331,7 @@ export const DETAIL_FETCH_CHUNK = DETAIL_ID_CHUNK;
 
 export interface AggregateSelection {
   _sum?: Record<string, unknown> | null;
+  _avg?: Record<string, unknown> | null;
   _min?: Record<string, unknown> | null;
   _max?: Record<string, unknown> | null;
   _count?: Record<string, unknown> | true | null;
@@ -350,6 +351,8 @@ function pickAggregateSelection(args: Record<string, unknown>): AggregateSelecti
   // v2.2.14：只保留显式启用的字段（enabled === true），忽略 false/undefined 键
   const sum = pickEnabledFields(args._sum);
   if (sum) selection._sum = sum;
+  const avg = pickEnabledFields(args._avg);
+  if (avg) selection._avg = avg;
   const min = pickEnabledFields(args._min);
   if (min) selection._min = min;
   const max = pickEnabledFields(args._max);
@@ -410,6 +413,13 @@ export async function aggregateMatchedIds(
       }
       result._sum = sums;
     }
+    if (selection._avg) {
+      const avgs: Record<string, null> = {};
+      for (const [field, enabled] of Object.entries(selection._avg)) {
+        if (enabled === true) avgs[field] = null;
+      }
+      result._avg = avgs;
+    }
     if (selection._min) {
       const mins: Record<string, null> = {};
       for (const [field, enabled] of Object.entries(selection._min)) {
@@ -435,21 +445,35 @@ export async function aggregateMatchedIds(
   }
 
   // v2.2.15：仅请求 _count: true（或无有效聚合列）时直接返回，避免无意义的分块空查询
-  if (!selection._sum && !selection._min && !selection._max && !(selection._count && selection._count !== true)) {
+  if (!selection._sum && !selection._avg && !selection._min && !selection._max && !(selection._count && selection._count !== true)) {
     return result;
   }
 
   const sums: Record<string, number> = {};
+  const avgSums: Record<string, number> = {};
+  const avgCounts: Record<string, number> = {};
   const mins: Record<string, { raw: unknown; comp: number | string }> = {};
   const maxes: Record<string, { raw: unknown; comp: number | string }> = {};
   const counts: Record<string, number> = {};
 
+  const mergedSumSelect: Record<string, true> | undefined =
+    selection._sum || selection._avg
+      ? { ...(selection._sum as Record<string, true> | undefined), ...(selection._avg as Record<string, true> | undefined) }
+      : undefined;
+  const mergedCountSelect: Record<string, true> | undefined =
+    (selection._count && selection._count !== true) || selection._avg
+      ? {
+          ...(selection._count && selection._count !== true ? (selection._count as Record<string, true>) : undefined),
+          ...(selection._avg as Record<string, true> | undefined),
+        }
+      : undefined;
+
   for (const chunk of chunkIds(ids, AGGREGATE_ID_CHUNK)) {
     const chunkArgs: Record<string, unknown> = { where: { id: { in: chunk } } };
-    if (selection._sum) chunkArgs._sum = selection._sum;
+    if (mergedSumSelect) chunkArgs._sum = mergedSumSelect;
     if (selection._min) chunkArgs._min = selection._min;
     if (selection._max) chunkArgs._max = selection._max;
-    if (selection._count && selection._count !== true) chunkArgs._count = selection._count;
+    if (mergedCountSelect) chunkArgs._count = mergedCountSelect;
     const partial = await delegate.aggregate(chunkArgs);
 
     if (selection._sum) {
@@ -457,6 +481,15 @@ export async function aggregateMatchedIds(
       for (const [field, enabled] of Object.entries(selection._sum)) {
         if (enabled !== true) continue;
         sums[field] = (sums[field] ?? 0) + toNumber(partialSums[field] ?? 0);
+      }
+    }
+    if (selection._avg) {
+      const partialSums = (partial._sum ?? {}) as Record<string, unknown>;
+      const partialCounts = (partial._count ?? {}) as Record<string, unknown>;
+      for (const [field, enabled] of Object.entries(selection._avg)) {
+        if (enabled !== true) continue;
+        avgSums[field] = (avgSums[field] ?? 0) + toNumber(partialSums[field] ?? 0);
+        avgCounts[field] = (avgCounts[field] ?? 0) + toNumber(partialCounts[field] ?? 0);
       }
     }
     if (selection._min) {
@@ -500,6 +533,15 @@ export async function aggregateMatchedIds(
       if (enabled === true) rounded[field] = Number((sums[field] ?? 0).toFixed(2));
     }
     result._sum = rounded;
+  }
+  if (selection._avg) {
+    const out: Record<string, number | null> = {};
+    for (const [field, enabled] of Object.entries(selection._avg)) {
+      if (enabled !== true) continue;
+      const cnt = avgCounts[field] ?? 0;
+      out[field] = cnt > 0 ? (avgSums[field] ?? 0) / cnt : null;
+    }
+    result._avg = out;
   }
   if (selection._min) {
     const out: Record<string, unknown> = {};

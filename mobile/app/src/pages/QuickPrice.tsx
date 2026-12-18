@@ -3,7 +3,7 @@ import { useApp } from '../lib/app-context.tsx';
 import { Page, SearchBar, Amount, ErrorBox, Loading, Empty, Thumb } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { PartyPicker, thumbUrl, type PartyOption } from '../components/pickers.tsx';
-import { matchBarcode, normalizeScanText } from '../lib/scan.ts';
+import { matchBarcode, normalizeScanText, upcAlternative } from '../lib/scan.ts';
 import { qty } from '../lib/format.ts';
 import type { LineProduct, PriceRecord } from '../lib/order-lines.ts';
 
@@ -35,11 +35,19 @@ export function QuickPricePage() {
     // v2.2.08：新请求发出前先清掉上一客户的结果，避免在途/失败期间残留上一客户的价格
     setItems([]);
     setHighlight(null);
-    void api.get<{ items: PriceProduct[] }>('/api/products/quick-price', { q, limit: 20, customerId: canViewCustomers ? customer?.id : undefined }).then((data) => {
+    void api.get<{ items: PriceProduct[] }>('/api/products/quick-price', { q, limit: 20, customerId: canViewCustomers ? customer?.id : undefined }).then(async (data) => {
       if (id !== seq.current) return;
-      const list = data.items || [];
-      // 条码精确命中的商品置顶（规则与扫码枪回车一致）
-      const match = q ? matchBarcode(list, q) : { kind: 'none' as const };
+      let list = data.items || [];
+      // 条码精确命中的商品置顶（规则与扫码枪回车一致，兼容 UPC-A 前置 0）
+      let match = q ? matchBarcode(list, q) : { kind: 'none' as const };
+      const alt = q ? upcAlternative(q) : null;
+      if (match.kind === 'none' && alt) {
+        const retry = await api.get<{ items: PriceProduct[] }>('/api/products/quick-price', { q: alt, limit: 20, customerId: canViewCustomers ? customer?.id : undefined });
+        if (id !== seq.current) return;
+        const more = retry.items || [];
+        match = matchBarcode(more, q);
+        if (match.kind !== 'none' || list.length === 0) list = more;
+      }
       if (match.kind !== 'none') {
         const hit = (match as { product: PriceProduct }).product;
         setHighlight(hit.id);

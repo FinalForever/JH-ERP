@@ -97,7 +97,11 @@ export function SalesEditorPage() {
     if (editId) return;
     const presetId = route.query.get('customerId');
     if (presetId) {
-      setCustomer({ id: presetId, name: route.query.get('customerName') || '' });
+      setCustomer({
+        id: presetId,
+        name: route.query.get('customerName') || '',
+        isDefaultWalkIn: route.query.get('walkIn') === '1',
+      });
       return;
     }
     // v2.2.06：默认零售客户是 GET /api/customers（要 customers.view）；

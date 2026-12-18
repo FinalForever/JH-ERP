@@ -229,7 +229,7 @@ export function PrintOrderModal({
     const controller = new AbortController();
     setTemplatesForOrderKey(null);
     fetch(`/api/print-templates?docType=${docType}`, { signal: controller.signal })
-      .then((r) => r.json())
+      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
       .then((d) => {
         const list: PrintTemplateRecord[] = d.items && d.items.length > 0
           ? d.items
@@ -463,19 +463,24 @@ export function PrintOrderModal({
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);
-      const doc = iframe.contentDocument || iframe.contentWindow?.document;
-      if (doc) {
-        doc.open();
-        doc.write(buildBrowserPrintDocument({ styleCss: exportSnapshot.styleCss, html: sheetHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute() }));
-        doc.close();
-        // v2.1.21：等 iframe 内的内置字体真正就绪后再打印（否则首次打印可能用回退字体）
-        await waitForPrintFonts(doc);
-        await new Promise((r) => setTimeout(r, 120));
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-        const marked = await markPrinted();
-        if (!marked) setTip('已打开打印，但「已打印」标记保存失败，单据仍显示未打印');
-        setTimeout(() => { if (iframe.parentNode) document.body.removeChild(iframe); }, 1000);
+      try {
+        const doc = iframe.contentDocument || iframe.contentWindow?.document;
+        if (doc) {
+          doc.open();
+          doc.write(buildBrowserPrintDocument({ styleCss: exportSnapshot.styleCss, html: sheetHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute() }));
+          doc.close();
+          // v2.1.21：等 iframe 内的内置字体真正就绪后再打印（否则首次打印可能用回退字体）
+          await waitForPrintFonts(doc);
+          await new Promise((r) => setTimeout(r, 120));
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          const marked = await markPrinted();
+          if (!marked) setTip('已打开打印，但「已打印」标记保存失败，单据仍显示未打印');
+        }
+        setTimeout(() => { if (iframe.parentNode) iframe.remove(); }, 1000);
+      } catch (printErr) {
+        iframe.remove();
+        throw printErr;
       }
     } catch (err) {
       setTip(err instanceof Error ? err.message : '打印预览未就绪，请重试');

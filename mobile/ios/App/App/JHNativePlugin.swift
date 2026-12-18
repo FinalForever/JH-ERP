@@ -441,10 +441,12 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     let cancelled = status == errSecUserCanceled
                     let missing = status == errSecItemNotFound
-                    call.resolve(["ok": false, "error": cancelled ? "cancelled" : (missing ? "没有可用的生物识别登录凭据" : "生物识别验证失败或凭据已失效，请使用密码登录"), "code": cancelled ? "CANCELLED" : (missing ? "NO_CREDENTIAL" : "CREDENTIAL_INVALID")])
+                    let payload: [String: Any] = ["ok": false, "error": cancelled ? "cancelled" : (missing ? "没有可用的生物识别登录凭据" : "生物识别验证失败或凭据已失效，请使用密码登录"), "code": cancelled ? "CANCELLED" : (missing ? "NO_CREDENTIAL" : "CREDENTIAL_INVALID")]
+                    DispatchQueue.main.async { call.resolve(payload) }
                     return
                 }
-                call.resolve(["ok": true, "credential": ["serverUrl": expectedServer, "account": account, "username": username, "password": password]])
+                let payload: [String: Any] = ["ok": true, "credential": ["serverUrl": expectedServer, "account": account, "username": username, "password": password]]
+                DispatchQueue.main.async { call.resolve(payload) }
             }
         }
     }
@@ -1302,6 +1304,15 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// v2.1.98：纯 Swift 的 Base64 解码与大小校验（不读 CAPPluginCall、不碰 UI，可在后台队列调用）
     private func decodeBase64OffMain(_ base64: String) -> Result<Data, String> {
+        let maxEncodedBytes = ((Self.maxFileBytes + 2) / 3) * 4
+        if base64.utf8.count > maxEncodedBytes {
+            let validCount = base64.utf8.reduce(0) { acc, b in
+                (b == 0x20 || b == 0x0A || b == 0x0D || b == 0x09) ? acc : acc + 1
+            }
+            if validCount > maxEncodedBytes {
+                return .failure("文件过大（超过 64MB）")
+            }
+        }
         guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters), !data.isEmpty else {
             return .failure("文件内容为空或格式错误")
         }

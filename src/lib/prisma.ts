@@ -6,9 +6,11 @@ import { BudgetedPgClient, getPgPoolMax } from './pg-connection-budget';
 import { tenantLoginCredentials, tenantRoleName } from './tenant-login-credentials.mjs';
 import {
   collectWhereSelect,
+  compareScalars,
   decryptResultDeep,
   encryptWriteData,
   hasEncryptedWhereFilter,
+  isEncryptedField,
   matchesDecryptedWhere,
   stripEncryptedWhere,
 } from './crypto-field';
@@ -27,6 +29,119 @@ import {
   type SharedMatchCache,
 } from './encrypted-search';
 import { noteOrderIndexWrite, trackOrderIndexTransaction } from './order-index-dirty';
+
+type ParsedOrderTerm = {
+  field: string;
+  direction: 'asc' | 'desc';
+  nulls?: 'first' | 'last';
+};
+
+function parseOrderByTerms(orderBy: unknown): ParsedOrderTerm[] {
+  if (!orderBy || typeof orderBy !== 'object') return [];
+  const items = Array.isArray(orderBy) ? orderBy : [orderBy];
+  const terms: ParsedOrderTerm[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    for (const [field, spec] of Object.entries(item as Record<string, unknown>)) {
+      if (spec === 'asc' || spec === 'desc') {
+        terms.push({ field, direction: spec });
+      } else if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+        const obj = spec as { sort?: unknown; nulls?: unknown };
+        if (obj.sort === 'asc' || obj.sort === 'desc') {
+          terms.push({
+            field,
+            direction: obj.sort,
+            nulls: obj.nulls === 'first' || obj.nulls === 'last' ? obj.nulls : undefined,
+          });
+        }
+      }
+    }
+  }
+  return terms;
+}
+
+function hasEncryptedOrderBy(model: string, orderBy: unknown): boolean {
+  return parseOrderByTerms(orderBy).some((term) => isEncryptedField(model, term.field));
+}
+
+function sortRowsByOrderBy(
+  rows: Array<Record<string, unknown>>,
+  orderBy: unknown,
+): Array<Record<string, unknown>> {
+  const terms = parseOrderByTerms(orderBy);
+  if (terms.length === 0 || rows.length <= 1) return rows;
+  return [...rows].sort((left, right) => {
+    for (const term of terms) {
+      const a = left[term.field];
+      const b = right[term.field];
+      const aNull = a === null || a === undefined;
+      const bNull = b === null || b === undefined;
+      if (aNull && bNull) continue;
+      if (aNull || bNull) {
+        const nullsFirst = term.nulls ? term.nulls === 'first' : term.direction === 'desc';
+        if (aNull) return nullsFirst ? -1 : 1;
+        return nullsFirst ? 1 : -1;
+      }
+      const cmp = compareScalars(a, b);
+      if (cmp !== null && cmp !== 0) {
+        return term.direction === 'desc' ? -cmp : cmp;
+      }
+      if (typeof a === 'boolean' && typeof b === 'boolean' && a !== b) {
+        const boolCmp = Number(a) - Number(b);
+        return term.direction === 'desc' ? -boolCmp : boolCmp;
+      }
+    }
+    return 0;
+  });
+}
+
+function hasEncryptedAggregateExtreme(model: string, args: Record<string, unknown>): boolean {
+  for (const key of ['_min', '_max'] as const) {
+    const selected = args[key];
+    if (!selected || typeof selected !== 'object') continue;
+    for (const [field, enabled] of Object.entries(selected as Record<string, unknown>)) {
+      if (enabled === true && isEncryptedField(model, field)) return true;
+    }
+  }
+  return false;
+}
+
+function normalizeDistinctFields(distinct: unknown): string[] {
+  if (typeof distinct === 'string' && distinct.trim()) return [distinct.trim()];
+  if (Array.isArray(distinct)) {
+    return distinct.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => f.trim());
+  }
+  return [];
+}
+
+function serializeDistinctValue(value: unknown): unknown {
+  if (value === undefined) return { __t: 'undefined' };
+  if (value === null) return { __t: 'null' };
+  if (value instanceof Date) return { __t: 'date', v: value.toISOString() };
+  if (typeof value === 'bigint') return { __t: 'bigint', v: value.toString() };
+  if (Buffer.isBuffer(value)) return { __t: 'bytes', v: value.toString('base64') };
+  if (typeof value === 'object' && value !== null) {
+    const ctorName = (value as { constructor?: { name?: string } }).constructor?.name;
+    if (ctorName === 'Decimal') return { __t: 'decimal', v: String(value) };
+  }
+  return value;
+}
+
+function deduplicateByDistinct(
+  rows: Array<Record<string, unknown>>,
+  distinctFields: string[],
+): Array<Record<string, unknown>> {
+  if (distinctFields.length === 0 || rows.length <= 1) return rows;
+  const seen = new Set<string>();
+  const out: Array<Record<string, unknown>> = [];
+  for (const row of rows) {
+    const key = JSON.stringify(distinctFields.map((f) => serializeDistinctValue(row[f])));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row);
+  }
+  return out;
+}
 
 const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
@@ -198,31 +313,104 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
           if (model && args && typeof args === 'object') {
             const a = args as Record<string, unknown>;
 
-            // 1. 写入前全量 AES-256-GCM 加密（含嵌套子表 items/variants）
+            // 1. 写入前全量 AES-256-GCM 加密（含嵌套子表 items/variants；创建操作同步加密 schema @default 默认值）
             if (
               operation === 'create' ||
-              operation === 'update' ||
               operation === 'createMany' ||
-              operation === 'createManyAndReturn' ||
-              operation === 'updateMany'
+              operation === 'createManyAndReturn'
+            ) {
+              encryptWriteData(model, a.data, { applyCreateDefaults: true });
+            } else if (
+              operation === 'update' ||
+              operation === 'updateMany' ||
+              operation === 'updateManyAndReturn'
             ) {
               encryptWriteData(model, a.data);
             } else if (operation === 'upsert') {
-              encryptWriteData(model, a.create);
+              encryptWriteData(model, a.create, { applyCreateDefaults: true });
               encryptWriteData(model, a.update);
             }
-            // 写操作后同一请求内的密文命中集合立即失效
-            if (/^(create|update|delete|upsert)/.test(operation)) {
+            // 写操作前先失效同一请求内的密文命中集合（写完成后再次失效以消除并发读竞态）
+            const isWriteOp = /^(create|update|delete|upsert)/.test(operation);
+            if (isWriteOp) {
               encryptedMatchCacheStorage.getStore()?.clear();
             }
 
-            // 2. 查询条件命中加密字段时，自动将非加密条件下推 SQL + 内存中严格解密后精确过滤
+            // 1.5 v2.2.33：updateMany / updateManyAndReturn / deleteMany 的 where 命中加密字段时，
+            // 先按密文扫描定位命中主键，再按 id IN 分块下推写操作，避免直接按明文条件静默匹配 0 行。
             if (
-              (operation === 'findMany' || operation === 'findFirst' || operation === 'count' || operation === 'aggregate') &&
+              (operation === 'updateMany' || operation === 'updateManyAndReturn' || operation === 'deleteMany') &&
               a.where &&
               hasEncryptedWhereFilter(model, a.where)
             ) {
               const originalWhere = a.where as Record<string, unknown>;
+              const sqlWhere = stripEncryptedWhere(model, originalWhere);
+              const transactionContext = encryptedWhereTransactionStorage.getStore();
+              const queryClient = transactionContext?.schema === safe ? transactionContext.tx : baseClient;
+              const delegate = (queryClient as Record<string, {
+                findMany?: (q: unknown) => Promise<unknown[]>;
+              }>)[model.charAt(0).toLowerCase() + model.slice(1)];
+
+              if (delegate && typeof delegate.findMany === 'function') {
+                const findManyRaw = delegate.findMany.bind(delegate);
+                const scanFindMany = async (queryArgs: Record<string, unknown>) =>
+                  (await encryptedWhereInternalScanStorage.run(safe, () => findManyRaw(queryArgs))) as Array<Record<string, unknown>>;
+                const match = await scanEncryptedMatchIds(
+                  { findMany: scanFindMany },
+                  {
+                    model,
+                    where: originalWhere,
+                    sqlWhere,
+                    select: collectWhereSelect(model, originalWhere),
+                  },
+                );
+                if (match.ids.length === 0) {
+                  encryptedMatchCacheStorage.getStore()?.clear();
+                  return operation === 'updateManyAndReturn' ? [] : { count: 0 };
+                }
+
+                try {
+                  if (operation === 'updateManyAndReturn') {
+                    const returnedRows: unknown[] = [];
+                    for (const chunk of chunkIds(match.ids, DETAIL_FETCH_CHUNK)) {
+                      // match.ids 均来自当前模型的 id 回查，按 typeof args 收窄以通过 Prisma 全模型联合参数类型检查
+                      const chunkArgs = { ...a, where: { id: { in: chunk } } } as unknown as typeof args;
+                      const chunkRes = await query(chunkArgs);
+                      noteOrderIndexWrite(safe, model, operation, chunkArgs, chunkRes);
+                      if (Array.isArray(chunkRes)) returnedRows.push(...chunkRes);
+                    }
+                    return decryptResultDeep(returnedRows, { model });
+                  }
+                  let totalCount = 0;
+                  for (const chunk of chunkIds(match.ids, DETAIL_FETCH_CHUNK)) {
+                    const chunkArgs = { ...a, where: { id: { in: chunk } } } as unknown as typeof args;
+                    const chunkRes = await query(chunkArgs);
+                    noteOrderIndexWrite(safe, model, operation, chunkArgs, chunkRes);
+                    totalCount += Number((chunkRes as { count?: number } | null | undefined)?.count ?? 0);
+                  }
+                  return { count: totalCount };
+                } finally {
+                  encryptedMatchCacheStorage.getStore()?.clear();
+                }
+              }
+            }
+
+            // 2. 查询条件、orderBy、distinct 或 aggregate _min/_max 命中加密字段时，内存中严格解密后精确过滤、排序、去重与聚合
+            const distinctFields = normalizeDistinctFields(a.distinct);
+            const hasEncryptedDistinct = distinctFields.some((f) => isEncryptedField(model, f));
+            const hasEncryptedAggExtreme = operation === 'aggregate' && hasEncryptedAggregateExtreme(model, a);
+            const isFindFirst = operation === 'findFirst' || operation === 'findFirstOrThrow';
+            const hasEncryptedOrder =
+              (operation === 'findMany' || isFindFirst || operation === 'count' || operation === 'aggregate') &&
+              hasEncryptedOrderBy(model, a.orderBy);
+            const throwNotFound = (): never => {
+              throw Object.assign(new Error(`No ${model} found`), { name: 'NotFoundError', code: 'P2025' });
+            };
+            if (
+              (operation === 'findMany' || isFindFirst || operation === 'count' || operation === 'aggregate') &&
+              ((a.where && hasEncryptedWhereFilter(model, a.where)) || hasEncryptedDistinct || hasEncryptedAggExtreme || hasEncryptedOrder)
+            ) {
+              const originalWhere = (a.where && typeof a.where === 'object' ? a.where : {}) as Record<string, unknown>;
               const sqlWhere = stripEncryptedWhere(model, originalWhere);
               const transactionContext = encryptedWhereTransactionStorage.getStore();
               const queryClient = transactionContext?.schema === safe ? transactionContext.tx : baseClient;
@@ -246,7 +434,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 // findFirst 的分页参数先按 Prisma 引擎规则校验：加密条件走应用层扫描时引擎不再校验，
                 // 不校验会让 take 非法 / skip 为负的调用在两条路径上表现不一致。
                 if (operation === 'findMany') assertFindManyPageArgs(a);
-                if (operation === 'findFirst') assertFindFirstPageArgs(a);
+                if (isFindFirst) assertFindFirstPageArgs(a);
 
                 // distinct / cursor / count.select / aggregate.skip|take 无法用命中 id 集合等价重建，
                 // 这些少数情形继续走原来的单次扫描路径。
@@ -254,6 +442,8 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 const canBatch =
                   a.distinct === undefined &&
                   a.cursor === undefined &&
+                  !hasEncryptedAggExtreme &&
+                  !hasEncryptedOrder &&
                   !(operation === 'count' && a.select !== undefined) &&
                   !((operation === 'count' || operation === 'aggregate') && (a.skip !== undefined || a.take !== undefined));
 
@@ -263,7 +453,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   // 缓存键分两层：`(model, where)` 决定命中集合，`orderBy` 决定返回顺序。
                   // 只有 findMany / findFirst 的返回顺序受 orderBy 影响；count / aggregate 不关心顺序，
                   // 传 null 以复用同一 (model, where) 下任意一次已注册的扫描（含 findMany 的）。
-                  const scanOrder = operation === 'findMany' || operation === 'findFirst' ? a.orderBy : undefined;
+                  const scanOrder = operation === 'findMany' || isFindFirst ? a.orderBy : undefined;
                   const normalizedOrder = normalizeScanOrderBy(scanOrder);
                   const match = await plannedMatch(
                     encryptedMatchCacheStorage.getStore(),
@@ -292,9 +482,9 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   // skip 超出命中数时为空页，findFirst 因而返回 null。
                   const pageIds = sliceMatchPage(
                     match.ids,
-                    operation === 'findFirst' ? { skip: origSkip, take: origTake ?? 1 } : { skip: origSkip, take: origTake },
+                    isFindFirst ? { skip: origSkip, take: origTake ?? 1 } : { skip: origSkip, take: origTake },
                   );
-                  if (pageIds.length === 0) return operation === 'findFirst' ? null : [];
+                  if (pageIds.length === 0) return operation === 'findFirstOrThrow' ? throwNotFound() : operation === 'findFirst' ? null : [];
 
                   const detailArgs: Record<string, unknown> = { ...a };
                   delete detailArgs.skip;
@@ -321,19 +511,23 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                     .map((id) => byId.get(String(id)))
                     .filter((row): row is Record<string, unknown> => Boolean(row));
                   if (requestedSelect && !requestedId) orderedRows.forEach((row) => delete row.id);
-                  return operation === 'findFirst' ? orderedRows[0] ?? null : orderedRows;
+                  return operation === 'findFirstOrThrow' ? (orderedRows[0] ?? throwNotFound()) : operation === 'findFirst' ? orderedRows[0] ?? null : orderedRows;
                 }
 
                 const scan = (queryArgs: Record<string, unknown>) => scanFindMany(queryArgs);
                 if (operation === 'count' || operation === 'aggregate') {
                   const scanSelect = collectWhereSelect(model, originalWhere);
+                  for (const field of distinctFields) scanSelect[field] = true;
+                  if (hasEncryptedOrder) {
+                    for (const term of parseOrderByTerms(a.orderBy)) scanSelect[term.field] = true;
+                  }
                   if (operation === 'count' && a.select && typeof a.select === 'object') {
                     for (const [field, enabled] of Object.entries(a.select as Record<string, unknown>)) {
                       if (field !== '_all' && enabled === true) scanSelect[field] = true;
                     }
                   }
                   if (operation === 'aggregate') {
-                    for (const key of ['_sum', '_min', '_max', '_count']) {
+                    for (const key of ['_sum', '_avg', '_min', '_max', '_count']) {
                       const selected = a[key];
                       if (!selected || typeof selected !== 'object') continue;
                       for (const [field, enabled] of Object.entries(selected as Record<string, unknown>)) {
@@ -345,43 +539,64 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   const origSkip = typeof a.skip === 'number' ? a.skip : 0;
                   const origTake = typeof a.take === 'number' ? a.take : undefined;
                   const negativeTake = origTake !== undefined && origTake < 0;
+                  const resolveCursorInMemory = a.cursor !== undefined && (negativeTake || distinctFields.length > 0 || hasEncryptedOrder);
                   let cursorId: string | number | undefined;
-                  if (negativeTake && a.cursor !== undefined) {
-                    if (!findUniqueRaw) throw new Error('JH-ERP: 当前数据模型不支持解析负数 take 的唯一游标');
+                  let forwardCursorMissing = false;
+                  if (resolveCursorInMemory) {
+                    if (!findUniqueRaw) {
+                      throw new Error(
+                        negativeTake
+                          ? 'JH-ERP: 当前数据模型不支持解析负数 take 的唯一游标'
+                          : 'JH-ERP: 当前数据模型不支持解析 distinct 的唯一游标',
+                      );
+                    }
                     const cursorRow = await encryptedWhereInternalScanStorage.run(safe, () =>
                       findUniqueRaw({ where: a.cursor, select: { id: true } }),
                     );
                     const resolvedCursorId = cursorRow?.id;
                     if (typeof resolvedCursorId !== 'string' && typeof resolvedCursorId !== 'number') {
-                      throw new Error('JH-ERP: 密文条件下负数 take 需要一个可解析的 Prisma 唯一游标');
+                      if (negativeTake) {
+                        throw new Error('JH-ERP: 密文条件下负数 take 需要一个可解析的 Prisma 唯一游标');
+                      }
+                      forwardCursorMissing = true;
+                    } else {
+                      cursorId = resolvedCursorId;
                     }
-                    cursorId = resolvedCursorId;
                   }
                   const scanArgs: Record<string, unknown> = { where: sqlWhere, select: scanSelect };
-                  if (a.orderBy !== undefined) scanArgs.orderBy = a.orderBy;
-                  if (a.cursor !== undefined && !negativeTake) scanArgs.cursor = a.cursor;
-                  if (a.distinct !== undefined) scanArgs.distinct = a.distinct;
-                  const rawRows = await scan(scanArgs);
+                  if (a.orderBy !== undefined && !hasEncryptedOrder) scanArgs.orderBy = a.orderBy;
+                  if (a.cursor !== undefined && !resolveCursorInMemory) scanArgs.cursor = a.cursor;
+                  const rawRows = forwardCursorMissing ? [] : await scan(scanArgs);
                   const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
                   const forwardCursorFilteredOut =
-                    a.cursor !== undefined && !negativeTake && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
-                  const matchedAll = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
+                    a.cursor !== undefined && !resolveCursorInMemory && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
+                  const filteredCountRows = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
+                  const orderedCountRows = hasEncryptedOrder
+                    ? sortRowsByOrderBy(filteredCountRows, a.orderBy)
+                    : filteredCountRows;
+                  const matchedAll = deduplicateByDistinct(orderedCountRows, distinctFields);
                   let cursorIndex: number | undefined;
-                  if (negativeTake && cursorId !== undefined) {
-                    cursorIndex = matchedAll.findIndex((row) => row.id !== undefined && row.id !== null && String(row.id) === String(cursorId));
-                    if (cursorIndex < 0) {
-                      throw new Error('JH-ERP: 密文条件下负数 take 的游标行不在命中集合中，无法定位分页窗口');
+                  let windowSource = matchedAll;
+                  if (resolveCursorInMemory && !forwardCursorMissing && cursorId !== undefined) {
+                    const foundIdx = matchedAll.findIndex((row) => row.id !== undefined && row.id !== null && String(row.id) === String(cursorId));
+                    if (negativeTake) {
+                      if (foundIdx < 0) {
+                        throw new Error('JH-ERP: 密文条件下负数 take 的游标行不在命中集合中，无法定位分页窗口');
+                      }
+                      cursorIndex = foundIdx;
+                    } else {
+                      windowSource = foundIdx < 0 ? [] : matchedAll.slice(foundIdx);
                     }
                   }
                   const effectiveSkip = forwardCursorFilteredOut && origSkip > 0 ? origSkip - 1 : origSkip;
                   const matched =
                     a.skip !== undefined || a.take !== undefined || cursorIndex !== undefined
-                      ? sliceMatchPage(matchedAll, {
+                      ? sliceMatchPage(windowSource, {
                           skip: effectiveSkip,
                           take: origTake,
                           cursorIndex,
                         })
-                      : matchedAll;
+                      : windowSource;
 
                   if (operation === 'count') {
                     if (a.select && typeof a.select === 'object') {
@@ -410,12 +625,26 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                     }
                   }
                   if (a._sum && typeof a._sum === 'object') {
-                    const sOut: Record<string, number> = {};
+                    const sOut: Record<string, number | null> = {};
                     for (const [k, enabled] of Object.entries(a._sum as Record<string, unknown>)) {
                       if (enabled !== true) continue;
-                      sOut[k] = Number(matched.reduce((acc, r) => acc + Number(r[k] ?? 0), 0).toFixed(2));
+                      const values = matched.map((r) => r[k]).filter((v) => v !== null && v !== undefined);
+                      sOut[k] = values.length === 0
+                        ? null
+                        : Math.round(values.reduce((acc: number, v) => acc + Number(v), 0) * 100) / 100;
                     }
                     aggRes._sum = sOut;
+                  }
+                  if (a._avg && typeof a._avg === 'object') {
+                    const avgOut: Record<string, number | null> = {};
+                    for (const [k, enabled] of Object.entries(a._avg as Record<string, unknown>)) {
+                      if (enabled !== true) continue;
+                      const values = matched.map((r) => r[k]).filter((v) => v !== null && v !== undefined);
+                      avgOut[k] = values.length === 0
+                        ? null
+                        : values.reduce((acc: number, v) => acc + Number(v), 0) / values.length;
+                    }
+                    aggRes._avg = avgOut;
                   }
                   const pickExtreme = (key: string, mode: 'min' | 'max'): unknown => {
                     let best: unknown = null;
@@ -462,58 +691,86 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 } else {
                 const origSkip = typeof a.skip === 'number' ? a.skip : 0;
                 const origTake = typeof a.take === 'number' ? a.take : undefined;
-                // 负数 take 要取游标之前的行，但带游标扫描只读到游标之后；因此这类情形去掉游标扫完整命中集合，
-                // 再按 Prisma 唯一游标定位出的 id 在命中列表中的位置定位分页窗口（窗口右端含游标行本身）。
+                // 负数 take 或 distinct + cursor 都不能先把游标下推到 SQL（否则会跳过前置去重行或游标前的行）；
+                // 统一先扫完整命中集合、解密并去重后，再按唯一游标定位分页窗口。
                 const negativeTake = origTake !== undefined && origTake < 0;
+                const resolveCursorInMemory = a.cursor !== undefined && (negativeTake || distinctFields.length > 0 || hasEncryptedOrder);
                 let cursorId: string | number | undefined;
-                if (negativeTake && a.cursor !== undefined) {
-                  if (!findUniqueRaw) throw new Error('JH-ERP: 当前数据模型不支持解析负数 take 的唯一游标');
+                let forwardCursorMissing = false;
+                if (resolveCursorInMemory) {
+                  if (!findUniqueRaw) {
+                    throw new Error(
+                      negativeTake
+                        ? 'JH-ERP: 当前数据模型不支持解析负数 take 的唯一游标'
+                        : 'JH-ERP: 当前数据模型不支持解析 distinct 的唯一游标',
+                    );
+                  }
                   const cursorRow = await encryptedWhereInternalScanStorage.run(safe, () =>
                     findUniqueRaw({ where: a.cursor, select: { id: true } }),
                   );
                   const resolvedCursorId = cursorRow?.id;
                   if (typeof resolvedCursorId !== 'string' && typeof resolvedCursorId !== 'number') {
-                    throw new Error('JH-ERP: 密文条件下负数 take 需要一个可解析的 Prisma 唯一游标');
+                    if (negativeTake) {
+                      throw new Error('JH-ERP: 密文条件下负数 take 需要一个可解析的 Prisma 唯一游标');
+                    }
+                    forwardCursorMissing = true;
+                  } else {
+                    cursorId = resolvedCursorId;
                   }
-                  cursorId = resolvedCursorId;
+                }
+                const scanSelect = collectWhereSelect(model, originalWhere);
+                for (const field of distinctFields) scanSelect[field] = true;
+                if (hasEncryptedOrder) {
+                  for (const term of parseOrderByTerms(a.orderBy)) scanSelect[term.field] = true;
                 }
                 const scanArgs: Record<string, unknown> = {
                   where: sqlWhere,
-                  select: collectWhereSelect(model, originalWhere),
+                  select: scanSelect,
                 };
-                if (a.orderBy !== undefined) scanArgs.orderBy = a.orderBy;
-                if (a.cursor !== undefined && !negativeTake) scanArgs.cursor = a.cursor;
-                if (a.distinct !== undefined) scanArgs.distinct = a.distinct;
+                if (a.orderBy !== undefined && !hasEncryptedOrder) scanArgs.orderBy = a.orderBy;
+                if (a.cursor !== undefined && !resolveCursorInMemory) scanArgs.cursor = a.cursor;
 
-                const rawRows = await scan(scanArgs);
+                const rawRows = forwardCursorMissing ? [] : await scan(scanArgs);
                 const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
                 const forwardCursorFilteredOut =
-                  a.cursor !== undefined && !negativeTake && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
-                const matched = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
+                  a.cursor !== undefined && !resolveCursorInMemory && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
+                const filteredRows = decRows.filter((row) => matchesDecryptedWhere(model, row, originalWhere));
+                const orderedRowsBeforeDistinct = hasEncryptedOrder
+                  ? sortRowsByOrderBy(filteredRows, a.orderBy)
+                  : filteredRows;
+                const matched = deduplicateByDistinct(orderedRowsBeforeDistinct, distinctFields);
                 let cursorIndex: number | undefined;
-                if (negativeTake && cursorId !== undefined) {
-                  cursorIndex = matched.findIndex((row) => row.id !== undefined && row.id !== null && String(row.id) === String(cursorId));
-                  if (cursorIndex < 0) {
-                    throw new Error('JH-ERP: 密文条件下负数 take 的游标行不在命中集合中，无法定位分页窗口');
+                let windowSource = matched;
+                if (resolveCursorInMemory && !forwardCursorMissing && cursorId !== undefined) {
+                  const foundIdx = matched.findIndex((row) => row.id !== undefined && row.id !== null && String(row.id) === String(cursorId));
+                  if (negativeTake) {
+                    if (foundIdx < 0) {
+                      throw new Error('JH-ERP: 密文条件下负数 take 的游标行不在命中集合中，无法定位分页窗口');
+                    }
+                    cursorIndex = foundIdx;
+                  } else {
+                    windowSource = foundIdx < 0 ? [] : matched.slice(foundIdx);
                   }
                 }
                 const effectiveSkip = forwardCursorFilteredOut && origSkip > 0 ? origSkip - 1 : origSkip;
                 // findFirst 只取一条：按 skip（以及 ±1 的 take）定位，不能直接取首条；越界为空 → null。
                 const pageRows = sliceMatchPage(
-                  matched,
-                  operation === 'findFirst'
+                  windowSource,
+                  isFindFirst
                     ? { skip: effectiveSkip, take: origTake ?? 1, cursorIndex }
                     : { skip: effectiveSkip, take: origTake, cursorIndex },
                 );
                 const ids = pageRows
                   .map((row) => row.id)
                   .filter((id): id is string | number => typeof id === 'string' || typeof id === 'number');
-                if (ids.length === 0) return operation === 'findFirst' ? null : [];
+                if (ids.length === 0) return operation === 'findFirstOrThrow' ? throwNotFound() : operation === 'findFirst' ? null : [];
 
                 const detailBaseArgs: Record<string, unknown> = { ...a };
                 delete detailBaseArgs.skip;
                 delete detailBaseArgs.take;
                 delete detailBaseArgs.cursor;
+                delete detailBaseArgs.distinct;
+                if (hasEncryptedOrder) delete detailBaseArgs.orderBy;
                 const requestedSelect =
                   detailBaseArgs.select && typeof detailBaseArgs.select === 'object'
                     ? (detailBaseArgs.select as Record<string, unknown>)
@@ -535,13 +792,21 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                   .map((id) => byId.get(String(id)))
                   .filter((row): row is Record<string, unknown> => Boolean(row));
                 if (requestedSelect && !requestedId) orderedRows.forEach((row) => delete row.id);
-                return operation === 'findFirst' ? orderedRows[0] ?? null : orderedRows;
+                return operation === 'findFirstOrThrow' ? (orderedRows[0] ?? throwNotFound()) : operation === 'findFirst' ? orderedRows[0] ?? null : orderedRows;
                 }
               }
             }
           }
 
-          const result = await query(args);
+          const isWriteOperation = typeof model === 'string' && /^(create|update|delete|upsert)/.test(operation);
+          let result: unknown;
+          try {
+            result = await query(args);
+          } finally {
+            if (isWriteOperation) {
+              encryptedMatchCacheStorage.getStore()?.clear();
+            }
+          }
           // 单据解密检索索引的写后失效：只登记受影响单据主键，不接触任何业务明文
           if (typeof model === 'string') noteOrderIndexWrite(safe, model, operation, args, result);
           return decryptResultDeep(result, { model });

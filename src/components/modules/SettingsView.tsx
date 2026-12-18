@@ -52,6 +52,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
   const passwordBusyRef = useRef(false);
   const systemBackupBusyRef = useRef(false);
   const [msg, setMsg] = useState('');
+  const msgTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (msgTimerRef.current) clearTimeout(msgTimerRef.current); }, []);
   const [serverVersion, setServerVersion] = useState('');
   const [serverVersionLoading, setServerVersionLoading] = useState(true);
   const [uiFontPx, setUiFontPx] = useState<number>(() => {
@@ -487,7 +489,8 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
         setForm(d.settings);
         onSettingsUpdated(d.settings);
         setMsg('配置已保存并立即生效');
-        setTimeout(() => setMsg(''), 2500);
+        if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+        msgTimerRef.current = setTimeout(() => { setMsg(''); msgTimerRef.current = null; }, 2500);
       } else {
         setMsg(d.error || '保存失败');
       }
@@ -881,7 +884,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                   {canEditSettings ? (
                     <AttachmentUploader
                       urls={form.shopLogoUrl ? [form.shopLogoUrl] : []}
-                      onChange={(urls) => setForm({ ...form, shopLogoUrl: urls[0] || null })}
+                      onChange={(urls) => setForm((prev) => ({ ...prev, shopLogoUrl: urls[0] || null }))}
                       label="上传店铺 Logo"
                       maxCount={1}
                     />
