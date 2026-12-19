@@ -69,12 +69,10 @@ test('v2.1.93-低危 #11 iOS：ServerStore 补齐局域网/公网明文策略，
   const store = codeOnly(read('../ios/App/App/ServerStore.swift'));
   assert.match(store, /static func isLocalNetworkHost\(_ hostname: String\) -> Bool \{/);
   assert.match(store, /if host == "localhost" \|\| host\.hasSuffix\("\.local"\) \{ return true \}/);
-  assert.match(store, /if !host\.contains\("\."\) && !host\.contains\(":"\) \{/);
-  // v2.1.94：无点主机名分支不再无条件放行，纯十进制 / 0x 十六进制主机名（IPv4 的另一种写法）被排除
-  assert.match(store, /return !isNumericIPv4Host\(host\)/);
-  assert.match(store, /private static func isNumericIPv4Host\(_ host: String\) -> Bool \{/);
+  // v2.2.55：收紧局域网判定，不再放行单标签无点主机名与 CGNAT 100.64.0.0/10
+  assert.doesNotMatch(store, /if !host\.contains\("\."\) && !host\.contains\(":"\)/);
   assert.match(store, /a == 10 \|\| a == 127 \|\| \(a == 172 && b >= 16 && b <= 31\) \|\| \(a == 192 && b == 168\)/);
-  assert.match(store, /a == 100 && b >= 64 && b <= 127/);
+  assert.doesNotMatch(store, /a == 100 && b >= 64 && b <= 127/);
   assert.match(store, /a == 169 && b == 254/);
   // v2.1.94：IPv6 ULA/链路本地收紧为完整 4 位首组加冒号（详见 v2.1.94-b2-mobile-native.test.mjs #15）
   assert.match(store, /host\.range\(of: "\^f\[cd\]\[0-9a-f\]\{2\}:", options: \.regularExpression\) != nil/);

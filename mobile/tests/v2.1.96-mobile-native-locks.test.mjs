@@ -116,12 +116,23 @@ function unescapeLikeNative(value) {
   return out;
 }
 
-/** 双端 pass 的整体语义：转义还原 → 剥离注释 → 规则链，循环到不动点 */
+/** v2.2.55：仅对 <style> 块与 style= 属性做 CSS 转义还原与注释剥离 */
+function normalizePrintCssLikeNative(html) {
+  const norm = (css) => unescapeLikeNative(css).replace(/\/\*[\s\S]*?\*\//g, '');
+  const afterTags = html.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi, (_, a, b, c) => a + norm(b) + c);
+  return afterTags.replace(/(?<![\w-])(style\s*=\s*)(?:"([^"]*)"|\'([^\']*)\'|([^\s>"\']+))/gi, (_, prefix, dq, sq, bare) => {
+    if (dq !== undefined) return `${prefix}"${norm(dq)}"`;
+    if (sq !== undefined) return `${prefix}'${norm(sq)}'`;
+    return `${prefix}${norm(bare)}`;
+  });
+}
+
+/** 双端 pass 的整体语义：CSS 块/属性转义还原与注释剥离 → 规则链，循环到不动点 */
 function sanitizeLikeNative(input, rules) {
   let cleaned = input;
   for (let pass = 0; pass < 6; pass += 1) {
     const before = cleaned;
-    cleaned = applyRules(unescapeLikeNative(cleaned), rules);
+    cleaned = applyRules(normalizePrintCssLikeNative(cleaned), rules);
     if (cleaned === before) break;
   }
   return cleaned;
@@ -145,22 +156,22 @@ test('v2.1.96 #6 双端 unescapeCssEscapes 在 digits == 0 分支丢掉反斜杠
   assert.doesNotMatch(swiftFn, /if digits == 0 \{\s*out\.unicodeScalars\.append\(scalar\)\s*\n\s*i \+= 1\s*\n\s*continue/, '旧的「原样输出反斜杠」已移除');
 });
 
-test('v2.1.96 #6 双端在 CSS 清洗之前先剥离注释', () => {
+test('v2.1.96 #6 / v2.2.55 #68 双端仅在 CSS 块与 style 属性内还原转义并剥离注释', () => {
   const java = codeOnly(read(javaPath));
   const swift = codeOnly(read(swiftPath));
+  const javaNorm = sliceBetween(java, 'private static String normalizeCssText(String css)', 'private static String sanitizePrintHtmlPass');
+  assert.match(javaNorm, /unescapeCssEscapes\(css\)\.replaceAll\("\(\?s\)\/\\\\\*\.\*\?\\\\\*\/", ""\)/, 'Java 在 normalizeCssText 内先还原转义再剥注释');
   const javaPass = sliceBetween(java, 'private static String sanitizePrintHtmlPass(String html)', 'private static String unescapeCssEscapes');
-  const unescapeAt = javaPass.indexOf('String cleaned = unescapeCssEscapes(html);');
-  const stripAt = javaPass.indexOf('cleaned = cleaned.replaceAll("(?s)/\\\\*.*?\\\\*/", "");');
+  const normAt = javaPass.indexOf('String cleaned = normalizePrintCss(html);');
   const firstRuleAt = javaPass.indexOf('<script');
-  assert.ok(unescapeAt > 0 && stripAt > unescapeAt, 'Java 必须在转义还原之后、规则之前剥注释');
-  assert.ok(firstRuleAt > stripAt, '剥离注释要排在标签规则之前');
+  assert.ok(normAt > 0 && firstRuleAt > normAt, 'Java 必须在标签规则之前调用 normalizePrintCss');
 
+  const swiftNorm = sliceBetween(swift, 'private static func normalizeCssText(_ css: String) -> String', 'private static func sanitizePrintHtmlPass');
+  assert.match(swiftNorm, /unescapeCssEscapes\(css\)\.replacingOccurrences\([\s\S]*?"\(\?s\)\/\\\\\*\.\*\?\\\\\*\/"/, 'Swift 在 normalizeCssText 内先还原转义再剥注释');
   const swiftPass = sliceBetween(swift, 'private static func sanitizePrintHtmlPass(_ html: String) -> String', 'static func unescapeCssEscapes');
-  const sUnescape = swiftPass.indexOf('var cleaned = unescapeCssEscapes(html)');
-  const sStrip = swiftPass.indexOf('cleaned = cleaned.replacingOccurrences(of: "(?s)/\\\\*.*?\\\\*/"');
+  const sNorm = swiftPass.indexOf('var cleaned = normalizePrintCss(html)');
   const sFirstRule = swiftPass.indexOf('<script');
-  assert.ok(sUnescape >= 0 && sStrip > sUnescape, 'Swift 必须在转义还原之后、规则之前剥注释');
-  assert.ok(sFirstRule > sStrip, '剥离注释要排在标签规则之前');
+  assert.ok(sNorm >= 0 && sFirstRule > sNorm, 'Swift 必须在标签规则之前调用 normalizePrintCss');
 });
 
 test('v2.1.96 #6 反斜杠转义与注释拼接出的 url( 都会被清掉，正常内容保留', () => {
@@ -178,9 +189,9 @@ test('v2.1.96 #6 反斜杠转义与注释拼接出的 url( 都会被清掉，正
   assert.ok(!hex.includes('evil.example'), `十六进制转义的 url 必须清掉：${hex}`);
   // CSS 注释整段消失
   assert.ok(!clean('<style>/* https://evil.example/d.png */</style>').includes('evil.example'), '注释内容要随注释一起删掉');
-  // 正常内容不能被误伤：反斜杠续行、正文里的 \ 都要留着
-  const kept = clean('<table><tr><td style="border:1px solid #000">单据 100\\50 元</td></tr></table>');
-  assert.ok(kept.includes('单据'), '正文保留');
+  // 正常内容不能被误伤：正文里的反斜杠与 /*...*/ 字面量原样保留
+  const kept = clean('<table><tr><td style="border:1px solid #000">单据 100\\50 元 C:\\data /* 备注 */</td></tr></table>');
+  assert.ok(kept.includes('单据 100\\50 元 C:\\data /* 备注 */'), `正文反斜杠与注释字面量应原样保留：${kept}`);
   assert.ok(kept.includes('<table>'), '正常表格保留');
 });
 

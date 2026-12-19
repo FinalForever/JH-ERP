@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { parseBusinessDate } from '@/lib/business-date';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, OrderStatus } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
@@ -33,7 +34,8 @@ export async function GET(req: NextRequest) {
   const where = {
     flowType: FundFlowType.TRANSFER,
     direction: FundDirection.OUT,
-    status: { not: OrderStatus.VOIDED },
+    status: OrderStatus.COMPLETED,
+    transferGroupNo: { not: null },
   };
 
   const [outFlows, total] = await Promise.all([
@@ -134,7 +136,7 @@ export async function POST(req: NextRequest) {
     if (round2(toLocked.balance + amount) > 9_999_999_999.99) {
       throw new TransferValidationError('转入账户余额超出可处理范围');
     }
-    const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : new Date();
+    const bizDate = parseBusinessDate(d.bizDate);
     const transferNo = await generateDocNo(tx, 'ZZD', bizDate);
 
     const fromAcc = await tx.fundAccount.update({

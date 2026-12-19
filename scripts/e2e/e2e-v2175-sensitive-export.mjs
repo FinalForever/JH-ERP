@@ -38,6 +38,24 @@ function totp(secret, time = Date.now()) {
   return String(binary % 1_000_000).padStart(6, '0');
 }
 function wrongTotp(code) { return `${(Number(code[0]) + 1) % 10}${code.slice(1)}`; }
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const usedTotpCodes = new Set();
+async function nextTotp(secret) {
+  for (;;) {
+    const pos = Date.now() % 30_000;
+    const offsets = [0];
+    if (pos >= 2000) offsets.push(1);
+    if (pos <= 28_000) offsets.push(-1);
+    for (const offset of offsets) {
+      const code = totp(secret, Date.now() + offset * 30_000);
+      if (!usedTotpCodes.has(code)) {
+        usedTotpCodes.add(code);
+        return code;
+      }
+    }
+    await sleep(30_000 - (Date.now() % 30_000) + 500);
+  }
+}
 function cookies(s) { return [...s.jar].map(([k, v]) => `${k}=${v}`).join('; '); }
 async function createRoleAndStaff(admin, label, permissions) {
   const role = await admin.call('POST', '/api/roles', {
@@ -504,7 +522,7 @@ async function main() {
   const passwordSessions = await sessionCounts(tenant.schemaName, passwordUser.userId);
   check('超管改密前目标用户有活跃设备会话', passwordSessions.active >= 1, JSON.stringify(passwordSessions));
   const newPassword = 'V2175-ResetPwd-123!';
-  result = await sa.call('PATCH', `/api/tenants/${tenant.id}/users`, { action: 'reset_password', userId: passwordUser.userId, newPassword });
+  result = await sa.call('PATCH', `/api/tenants/${tenant.id}/users`, { action: 'reset_password', userId: passwordUser.userId, newPassword, password: SUPERADMIN_PASSWORD });
   check('超管真实 API 成功重置员工密码', result.status === 200, info(result));
   await assertRevoked('超管重置密码', tenant.schemaName, passwordUser.userId, passwordUser.loggedIn);
   const resetLogin = session();
@@ -517,9 +535,8 @@ async function main() {
   const secret = setup.body?.secret;
   check('员工可读取仅用于合成验收的 TOTP 配置', setup.status === 200 && typeof secret === 'string', info(setup));
   if (!secret) throw new Error('TOTP 测试密钥未生成');
-  let code = totp(secret);
-  let enable = await totpUser.loggedIn.call('POST', '/api/auth/2fa', { action: 'enable', password: STAFF_PASSWORD, secret, code });
-  if (enable.status !== 200) { code = totp(secret, Date.now() - 30_000); enable = await totpUser.loggedIn.call('POST', '/api/auth/2fa', { action: 'enable', password: STAFF_PASSWORD, secret, code }); }
+  const code = await nextTotp(secret);
+  const enable = await totpUser.loggedIn.call('POST', '/api/auth/2fa', { action: 'enable', password: STAFF_PASSWORD, secret, code });
   check('员工真实启用 TOTP 双因素验证', enable.status === 200 && enable.body?.totpEnabled === true, info(enable));
   const missingTotp = await totpUser.loggedIn.call('POST', '/api/auth/password', {
     currentPassword: STAFF_PASSWORD, newPassword: 'V2175-TotpChange-123!', confirmPassword: 'V2175-TotpChange-123!',
@@ -529,7 +546,7 @@ async function main() {
     currentPassword: STAFF_PASSWORD, newPassword: 'V2175-TotpChange-123!', confirmPassword: 'V2175-TotpChange-123!', totpCode: wrongTotp(totp(secret)),
   });
   check('错误动态口令被拒绝并计入敏感操作失败保护', invalidTotp.status === 400, info(invalidTotp));
-  const validTotp = totp(secret);
+  const validTotp = await nextTotp(secret);
   const validChange = await totpUser.loggedIn.call('POST', '/api/auth/password', {
     currentPassword: STAFF_PASSWORD, newPassword: 'V2175-TotpChange-123!', confirmPassword: 'V2175-TotpChange-123!', totpCode: validTotp,
   });
@@ -543,7 +560,7 @@ async function main() {
     const row = await beforeReset2faDb.query('SELECT session_version FROM users WHERE id = $1', [totpUser.userId]);
     sessionVersionBeforeReset2fa = row.rows[0]?.session_version;
   } finally { await beforeReset2faDb.end(); }
-  const reset2fa = await sa.call('PATCH', `/api/tenants/${tenant.id}/users`, { action: 'reset_2fa', userId: totpUser.userId });
+  const reset2fa = await sa.call('PATCH', `/api/tenants/${tenant.id}/users`, { action: 'reset_2fa', userId: totpUser.userId, password: SUPERADMIN_PASSWORD });
   check('超管真实 API 解绑员工 TOTP', reset2fa.status === 200, info(reset2fa));
   await assertRevoked('超管解绑 2FA', tenant.schemaName, totpUser.userId, totpUser.loggedIn);
   const dbCheck = await db(tenant.schemaName);
@@ -555,7 +572,7 @@ async function main() {
   const inactiveUser = await createStaff(admin, 'deactivate');
   const inactiveSessions = await sessionCounts(tenant.schemaName, inactiveUser.userId);
   check('超管停用前目标用户有活跃设备会话', inactiveSessions.active >= 1, JSON.stringify(inactiveSessions));
-  const inactive = await sa.call('PATCH', `/api/tenants/${tenant.id}/users`, { action: 'toggle_active', userId: inactiveUser.userId, isActive: false });
+  const inactive = await sa.call('PATCH', `/api/tenants/${tenant.id}/users`, { action: 'toggle_active', userId: inactiveUser.userId, isActive: false, password: SUPERADMIN_PASSWORD });
   check('超管真实 API 停用员工', inactive.status === 200, info(inactive));
   await assertRevoked('超管停用账号', tenant.schemaName, inactiveUser.userId, inactiveUser.loggedIn);
   const activeCheck = await db(tenant.schemaName);

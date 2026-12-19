@@ -237,6 +237,7 @@ test('图片上传：multipart 不手动设置 Content-Type；压缩尺寸与文
   assert.deepEqual(fitWithin(800, 600), { width: 800, height: 600 });
   assert.equal(uploadFilename('IMG_0001.HEIC', 'image/jpeg'), 'IMG_0001.jpg');
   assert.equal(uploadFilename('logo.png', 'image/png'), 'logo.png');
+  assert.equal(uploadFilename('photo.webp', 'image/webp'), 'photo.webp');
 });
 
 // ---------------------------------------------------------------- 店铺信息

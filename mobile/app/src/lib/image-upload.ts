@@ -17,7 +17,8 @@ export function fitWithin(width: number, height: number, maxSide = UPLOAD_MAX_SI
 
 export function uploadFilename(original: string, mime: string): string {
   const base = String(original || 'image').replace(/\.[^.]+$/, '').replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 40) || 'image';
-  return `${base}.${mime === 'image/png' ? 'png' : 'jpg'}`;
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+  return `${base}.${ext}`;
 }
 
 function loadImage(file: Blob): Promise<HTMLImageElement> {
@@ -36,7 +37,7 @@ export async function prepareImageForUpload(file: File, options: { keepPng?: boo
   const image = await loadImage(file);
   const size = fitWithin(image.naturalWidth || image.width, image.naturalHeight || image.height);
   const small = file.size <= 2 * 1024 * 1024 && /^image\/(jpeg|png|webp)$/.test(file.type) && size.width === (image.naturalWidth || image.width);
-  if (small) return { blob: file, filename: uploadFilename(file.name, file.type === 'image/png' ? 'image/png' : 'image/jpeg') };
+  if (small) return { blob: file, filename: uploadFilename(file.name, file.type) };
   const canvas = document.createElement('canvas');
   canvas.width = size.width;
   canvas.height = size.height;

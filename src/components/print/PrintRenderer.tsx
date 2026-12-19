@@ -1,5 +1,6 @@
 'use client';
 import { CspStyled } from '@/lib/csp-nonce';
+import { sumDecimal4 } from '@/lib/money';
 
 
 import React, { forwardRef, memo, useEffect, useMemo, useRef, useState } from 'react';
@@ -126,7 +127,7 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
     const maskedSum = (value: number) => (Number.isFinite(value) ? `¥${fmtMoney(value)}` : MASKED_MONEY_TEXT);
     // v2.1.94：脱敏文本不能前置 ¥（旧代码在 `receivable_amount` 为空、合计又是 NaN 时印成 `¥***`）
     const yuanText = (text: string) => (text === MASKED_MONEY_TEXT ? MASKED_MONEY_TEXT : `¥${text}`);
-    const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
+    const totalOrderQty = sumDecimal4(context.items.map((i) => i.qty));
     const tableMeasureRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const [measuredTableHeights, setMeasuredTableHeights] = useState<Record<number, number>>({});
     // CspStyled 把样式 class 在 passive effect 中注册，且样式表稍后经 microtask 更新；

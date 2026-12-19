@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { createPgClient } from './pg-client.mjs';
 import { ensureOrderSearchIndexes, ensureOrderUpdatedAtIndexes, ensureTrgmExtension } from './order-search-indexes.mjs';
+import { ensureDefaultUniqueIndexes } from './order-search-indexes.mjs';
 import { buildSchemaDatabaseUrl, isTenantSchema } from './tenant-schema-sync-utils.mjs';
 import { tenantDatabaseNameFromUrl, tenantLoginCredentials, tenantRoleName } from '../src/lib/tenant-login-credentials.mjs';
 
@@ -76,6 +77,8 @@ async function main() {
         for (const warning of result.warnings) console.warn(`[ERP][WARN] ${warning}`);
         // v2.1.77：单据解密检索索引的 max(updated_at) 指纹需要 updated_at 索引（与 pg_trgm 无关）
         const updatedAt = await ensureOrderUpdatedAtIndexes(indexClient, schemaName);
+        const defaultUnique = await ensureDefaultUniqueIndexes(indexClient, schemaName);
+        for (const w of defaultUnique.warnings) console.warn(`[sync-tenant-columns] ${w}`);
         for (const warning of updatedAt.warnings) console.warn(`[ERP][WARN] ${warning}`);
       }
       if (trgmReady) console.log(`[ERP] 已就绪 ${created} 个单据号模糊搜索索引`);

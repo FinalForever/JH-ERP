@@ -10,3 +10,4 @@ export declare const MASKED_MONEY_TEXT: string;
 export declare function isKnownAmount(value: unknown): boolean;
 /** 小计 / 合计求和；任一行缺失即整项未知（NaN），由调用方渲染成 `***`。 */
 export declare function sumKnownAmounts(values: ReadonlyArray<unknown>): number;
+export function sumRounded2(values: ReadonlyArray<unknown>): number;

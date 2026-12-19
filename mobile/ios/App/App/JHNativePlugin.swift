@@ -1121,13 +1121,54 @@ public class JHNativePlugin: CAPPlugin, CAPBridgedPlugin {
         return cleaned
     }
 
+    private static let printStyleTagRegex = try! NSRegularExpression(
+        pattern: "(?is)(<style\\b[^>]*>)(.*?)(</style\\s*>)",
+        options: []
+    )
+    private static let printStyleAttrRegex = try! NSRegularExpression(
+        pattern: "(?is)(?<![\\w-])(style\\s*=\\s*)(?:\"([^\"]*)\"|'([^']*)'|([^\\s>\"']+))",
+        options: []
+    )
+
+    private static func normalizeCssText(_ css: String) -> String {
+        // v2.1.94 / v2.1.96：先还原 CSS 转义（`\75rl(...)` / `ur\l(...)`），再剥离 CSS 注释（`u/**/rl(...)`）
+        return unescapeCssEscapes(css).replacingOccurrences(
+            of: "(?s)/\\*.*?\\*/",
+            with: "",
+            options: .regularExpression
+        )
+    }
+
+    /// v2.2.53：仅在 `<style>` 块与内联 `style=` 属性内做 CSS 转义还原与注释剥离，避免误伤 HTML 正文中的反斜杠或注释字面量。
+    private static func normalizePrintCss(_ html: String) -> String {
+        var out = html
+        let styleMatches = printStyleTagRegex.matches(in: out, range: NSRange(out.startIndex..., in: out))
+        for match in styleMatches.reversed() {
+            guard let fullRange = Range(match.range, in: out),
+                  let openRange = Range(match.range(at: 1), in: out),
+                  let bodyRange = Range(match.range(at: 2), in: out),
+                  let closeRange = Range(match.range(at: 3), in: out) else { continue }
+            let replacement = String(out[openRange]) + normalizeCssText(String(out[bodyRange])) + String(out[closeRange])
+            out.replaceSubrange(fullRange, with: replacement)
+        }
+        let attrMatches = printStyleAttrRegex.matches(in: out, range: NSRange(out.startIndex..., in: out))
+        for match in attrMatches.reversed() {
+            guard let fullRange = Range(match.range, in: out),
+                  let prefixRange = Range(match.range(at: 1), in: out) else { continue }
+            let prefix = String(out[prefixRange])
+            if let dqRange = Range(match.range(at: 2), in: out) {
+                out.replaceSubrange(fullRange, with: prefix + "\"" + normalizeCssText(String(out[dqRange])) + "\"")
+            } else if let sqRange = Range(match.range(at: 3), in: out) {
+                out.replaceSubrange(fullRange, with: prefix + "'" + normalizeCssText(String(out[sqRange])) + "'")
+            } else if let bareRange = Range(match.range(at: 4), in: out) {
+                out.replaceSubrange(fullRange, with: prefix + normalizeCssText(String(out[bareRange])))
+            }
+        }
+        return out
+    }
+
     private static func sanitizePrintHtmlPass(_ html: String) -> String {
-        // v2.1.94：先把 CSS 十六进制转义还原（`\75rl(...)` 在 CSS 里就是 `url(...)`），再走同一套规则——
-        // 还原后拼出来的 url(/image-set( 会被下面的规则连地址一起清掉。
-        var cleaned = unescapeCssEscapes(html)
-        // v2.1.96：接着剥离 CSS 注释。注释在 CSS 里等同于不存在，`u/**/rl(...)` 浏览器会当成 `url(...)`，
-        // 而下面的规则是按字面 string 匹配的——不先把注释删掉，这类写法一波就过。
-        cleaned = cleaned.replacingOccurrences(of: "(?s)/\\*.*?\\*/", with: "", options: .regularExpression)
+        var cleaned = normalizePrintCss(html)
         let tagPatterns = [
             "(?is)<script\\b[^>]*>.*?</script\\s*>",
             "(?is)<script\\b[^>]*/?>",

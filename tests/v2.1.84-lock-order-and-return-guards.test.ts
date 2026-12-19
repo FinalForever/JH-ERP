@@ -297,7 +297,7 @@ test('DashboardView：首载走 fetchJson，失败时报错并给「重试」，
 
 test('PurchasesView.loadSuppliers：走 fetchJson，失败时提示错误并保留原列表', () => {
   const loaderStart = indexOfOrFail(purchasesView, 'const loadSuppliers = useCallback(async () => {', 'loadSuppliers');
-  const loaderEnd = indexOfOrFail(purchasesView.slice(loaderStart), '}, [supPage, supPageSize, submittedSupQ]);', 'loadSuppliers 结束') + loaderStart;
+  const loaderEnd = indexOfOrFail(purchasesView.slice(loaderStart), '}, [supPage, supPageSize, submittedSupQ, canViewSuppliers]);', 'loadSuppliers 结束') + loaderStart;
   const loader = purchasesView.slice(loaderStart, loaderEnd);
 
   assert.match(loader, /fetchJson<\{\s*items\?: SupplierItem\[\];/, '供应商列表走 fetchJson');

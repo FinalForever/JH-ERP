@@ -147,7 +147,7 @@ test('打印 / PDF：@page 精确尺寸零边距，每页容器以毫米定高�
   assert.match(pdfRoute, /printSheetSizeCss\(widthMm, heightMm\)/);
   const modal = read('../../src/components/PrintOrderModal.tsx');
   // v2.1.19：浏览器打印文档由 buildBrowserPrintDocument 生成（内部同样套用 printSheetSizeCss 毫米定高）
-  assert.match(modal, /buildBrowserPrintDocument\(\{ styleCss: exportSnapshot\.styleCss, html: sheetHtml, widthMm: activeTemplate\.widthMm, heightMm: activeTemplate\.heightMm/);
+  assert.match(modal, /buildBrowserPrintDocument\(\{ styleCss: multiCopyCss, html: multiCopyHtml, widthMm: activeTemplate\.widthMm, heightMm: activeTemplate\.heightMm/);
   assert.match(layout, /\$\{printSheetSizeCss\(opts\.widthMm, opts\.heightMm\)\}/);
   const electron = read('../../desktop/main.js');
   assert.match(electron, /width: safeWidth \/ 25\.4,\s*height: safeHeight \/ 25\.4/);

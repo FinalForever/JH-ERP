@@ -58,6 +58,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -1092,9 +1094,9 @@ public class JHNativePlugin extends Plugin {
      * `<link rel=preload>`、`on*=` 内联事件与 `http(s)://` 外链图片——打印一张单据就足以把内容外发、甚至跳转。
      * 现在三件事一起做：
      *   1. 长度上限（1,000,000 字符）+ 标签净化（去 script/iframe/frame/object/embed/meta/link/base、on* 事件、
-     *      javascript:/vbscript: 与所有非 `data:image/` 的 src/href/url()）；
+     *      javascript:/vbscript: 与所有非位图 `data:image/(png|jpeg|jpg|gif|webp|bmp)` 的 src/href/url()）；
      *   2. WebView 设置：禁网（setBlockNetworkLoads / setBlockNetworkImage）、禁文件与 content 访问；
-     *   3. shouldInterceptRequest 兜底：只放行 `data:image/`（与 about:blank），其余请求一律返回空响应。
+     *   3. shouldInterceptRequest 兜底：只放行位图 `data:image/(png|jpeg|jpg|gif|webp|bmp)`（与 about:blank），其余请求一律返回空响应。
      */
     private void printHtmlInternal(PluginCall call) {
         String raw = call.getString("html");
@@ -1331,13 +1333,45 @@ public class JHNativePlugin extends Plugin {
         return cleaned;
     }
 
+    private static final Pattern PRINT_STYLE_TAG = Pattern.compile("(?is)(<style\\b[^>]*>)(.*?)(</style\\s*>)");
+    private static final Pattern PRINT_STYLE_ATTR = Pattern.compile("(?is)(?<![\\w-])(style\\s*=\\s*)(?:\"([^\"]*)\"|'([^']*)'|([^\\s>\"']+))");
+
+    private static String normalizeCssText(String css) {
+        // v2.1.94 / v2.1.96：先还原 CSS 转义（`\75rl(...)` / `ur\l(...)`），再剥离 CSS 注释（`u/**/rl(...)`）
+        return unescapeCssEscapes(css).replaceAll("(?s)/\\*.*?\\*/", "");
+    }
+
+    /** v2.2.53：仅在 `<style>` 块与内联 `style=` 属性内做 CSS 转义还原与注释剥离，避免误伤 HTML 正文中的反斜杠或注释字面量。 */
+    private static String normalizePrintCss(String html) {
+        StringBuffer sb = new StringBuffer(html.length());
+        Matcher tagMatcher = PRINT_STYLE_TAG.matcher(html);
+        while (tagMatcher.find()) {
+            String replacement = tagMatcher.group(1) + normalizeCssText(tagMatcher.group(2)) + tagMatcher.group(3);
+            tagMatcher.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+        }
+        tagMatcher.appendTail(sb);
+        String afterTags = sb.toString();
+
+        StringBuffer sb2 = new StringBuffer(afterTags.length());
+        Matcher attrMatcher = PRINT_STYLE_ATTR.matcher(afterTags);
+        while (attrMatcher.find()) {
+            String prefix = attrMatcher.group(1);
+            String replacement;
+            if (attrMatcher.group(2) != null) {
+                replacement = prefix + "\"" + normalizeCssText(attrMatcher.group(2)) + "\"";
+            } else if (attrMatcher.group(3) != null) {
+                replacement = prefix + "'" + normalizeCssText(attrMatcher.group(3)) + "'";
+            } else {
+                replacement = prefix + normalizeCssText(attrMatcher.group(4));
+            }
+            attrMatcher.appendReplacement(sb2, Matcher.quoteReplacement(replacement));
+        }
+        attrMatcher.appendTail(sb2);
+        return sb2.toString();
+    }
+
     private static String sanitizePrintHtmlPass(String html) {
-        // v2.1.94：先把 CSS 十六进制转义还原（`\75rl(...)` 在 CSS 里就是 `url(...)`），再走同一套规则——
-        // 还原后拼出来的 url(/image-set( 会被下面的规则连地址一起清掉。
-        String cleaned = unescapeCssEscapes(html);
-        // v2.1.96：接着剥离 CSS 注释。注释在 CSS 里等同于不存在，`u/**/rl(...)` 浏览器会当成 `url(...)`，
-        // 而下面的规则是按字面 string 匹配的——不先把注释删掉，这类写法一波就过。
-        cleaned = cleaned.replaceAll("(?s)/\\*.*?\\*/", "");
+        String cleaned = normalizePrintCss(html);
         cleaned = cleaned
             .replaceAll("(?is)<script\\b[^>]*>.*?</script\\s*>", "")
             .replaceAll("(?is)<script\\b[^>]*/?>", "")

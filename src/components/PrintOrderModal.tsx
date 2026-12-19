@@ -466,8 +466,15 @@ export function PrintOrderModal({
       try {
         const doc = iframe.contentDocument || iframe.contentWindow?.document;
         if (doc) {
+          const safeCopies = Math.max(1, Math.min(20, Math.floor(Number(copies) || 1)));
+          const multiCopyHtml = safeCopies > 1
+            ? Array.from({ length: safeCopies }, (_, idx) => (idx < safeCopies - 1 ? `<div class="jh-copy-page">${sheetHtml}</div>` : `<div>${sheetHtml}</div>`)).join('')
+            : sheetHtml;
+          const multiCopyCss = safeCopies > 1
+            ? `${exportSnapshot.styleCss}\n.jh-copy-page{break-after:page;page-break-after:always;}`
+            : exportSnapshot.styleCss;
           doc.open();
-          doc.write(buildBrowserPrintDocument({ styleCss: exportSnapshot.styleCss, html: sheetHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute() }));
+          doc.write(buildBrowserPrintDocument({ styleCss: multiCopyCss, html: multiCopyHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute() }));
           doc.close();
           // v2.1.21：等 iframe 内的内置字体真正就绪后再打印（否则首次打印可能用回退字体）
           await waitForPrintFonts(doc);

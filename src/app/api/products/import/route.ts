@@ -1,4 +1,5 @@
 import { safeErrorMessage } from '@/lib/api-error';
+import { sumMoney } from '@/lib/money';
 import { NextRequest, NextResponse } from 'next/server';
 import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_BYTES, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
 import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
@@ -718,7 +719,7 @@ export async function POST(req: NextRequest) {
     // 合计却能溢出（几十个规格都填接近上限的值）；旧代码到 `product.create` 才由 PostgreSQL 抛 22003，
     // 整份导入 500、也不说哪一行。这里按组汇总，把问题行的行号写进 rowErrors（同一份 400 提示）。
     for (const rows of multiSpecGroups.values()) {
-      const groupStock = Math.round(rows.reduce((sum, row) => sum + row.stockQty, 0) * 100) / 100;
+      const groupStock = sumMoney(rows.map((row) => row.stockQty));
       if (exceedsDecimalLimit(groupStock, MAX_DECIMAL_12_2)) {
         rowErrors.push(`第 ${rows[0].rowNo} 行开始的商品「${rows[0].name}」多规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请拆成多个商品或调小库存`);
       }

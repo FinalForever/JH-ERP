@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
 import { Page, Amount, ErrorBox } from '../components/ui.tsx';
 import { Icon } from '../components/Icon.tsx';
@@ -46,19 +46,27 @@ export function HomePage() {
   const [scope, setScope] = useState<'today' | 'month'>('today');
 
   const canLoadDashboard = can('analytics.view') || can('sales.view') || can('inventory.view') || can('customers.view') || can('finance.view');
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
     if (!canLoadDashboard) return;
+    const seq = ++loadSeq.current;
     setError(null);
     try {
-      setData(await api.get<Dashboard>('/api/dashboard'));
+      const res = await api.get<Dashboard>('/api/dashboard');
+      if (seq !== loadSeq.current) return;
+      setData(res);
       setUpdatedAt(new Date());
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err);
     }
   }, [api, canLoadDashboard]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { loadSeq.current += 1; };
+  }, [load]);
 
   const block = data ? data[scope] : null;
   const lowStock = data?.lowStockProducts?.length || 0;

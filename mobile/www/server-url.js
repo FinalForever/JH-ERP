@@ -19,18 +19,13 @@
     var a = Number(m[1]);
     var b = Number(m[2]);
     if ([a, b, Number(m[3]), Number(m[4])].some(function (n) { return n > 255; })) return false;
-    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254);
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
   }
 
   function isLocalNetworkHost(hostname) {
     var host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
     if (!host) return false;
     if (host === 'localhost' || host.endsWith('.local')) return true;
-    // v2.1.94：无点主机名放行，但纯整数（2130706433）与 0x 十六进制（0x7f000001）是 IPv4 的另一种写法，
-    // 不算局域网主机名（与原生端同一口径）。
-    if (host.indexOf('.') === -1 && host.indexOf(':') === -1) {
-      return !/^\d+$/.test(host) && !/^0x[0-9a-f]+$/.test(host);
-    }
     if (isPrivateIPv4(host)) return true;
     if (host.indexOf(':') !== -1) return /^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host) || host === '::1';
     return false;

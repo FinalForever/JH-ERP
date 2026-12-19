@@ -157,8 +157,8 @@ test('v2.1.93-b3 #15 对账：汇总与明细都有序号守卫，欠款合计�
   assert.match(view, /fetchJson<PartyDetail>\(`\/api\/finance\/reconciliation\?\$\{sp\}`, \{ signal: controller\.signal \}, '加载对账明细失败'\)/, '明细请求可中止');
   assert.match(
     view,
-    /detail\.unpaidOrders\.some\(\(u\) => u\.unpaidAmount === undefined \|\| u\.unpaidAmount === null\)\s*\n\s*\? '\*\*\*'\s*\n\s*: fmtMoney\(detail\.unpaidOrders\.reduce/,
-    '欠款合计：有脱敏行时整格 ***',
+    /detail\.unpaidOrders\.some\(\(u\) => u\.unpaidAmount === undefined \|\| u\.unpaidAmount === null\)\s*\n\s*\? '\*\*\*'\s*\n\s*: fmtMoney\(sumMoney\(detail\.unpaidOrders\.map\(\(u\) => u\.unpaidAmount \?\? 0\)\)\)\}/,
+    '欠款合计：有脱敏行时整格 ***，无脱敏时按整数分累加（sumMoney）',
   );
   assert.doesNotMatch(view, /\{fmtMoney\(detail\.unpaidOrders\.reduce\(\(s, u\) => s \+ Number\(u\.unpaidAmount \?\? 0\), 0\)\)\}/, '旧的 0 兜底合计已移除');
 });

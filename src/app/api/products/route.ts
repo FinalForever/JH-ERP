@@ -5,7 +5,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { toPinyinInitials } from '@/lib/pinyin';
-import { parsePagination } from '@/lib/money';
+import { parsePagination, sumMoney } from '@/lib/money';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { hasDuplicateProductIdentities, productIdentityKey, productIdentityKeys } from '@/lib/product-identity';
@@ -75,12 +75,10 @@ export async function GET(req: NextRequest) {
   }
   const requestedSortBy = sp.get('sortBy') || '';
   const sortDirection = sp.get('sortDir') === 'desc' ? 'desc' : 'asc';
-  const sortableFields = new Set(['name', 'spec', 'barcode', 'skuCode', 'brand', 'category', 'stockQty', 'purchasePrice', 'wholesalePrice', 'retailPrice', 'customPrice', 'supplierName', 'weight', 'origin', 'taxCode', 'remark', 'updatedAt', 'createdAt']);
+  const sortableFields = new Set(['name', 'spec', 'barcode', 'skuCode', 'brand', 'category', 'stockQty', 'purchasePrice', 'wholesalePrice', 'retailPrice', 'customPrice', 'supplierName', 'weight', 'origin', 'taxCode', 'updatedAt', 'createdAt']);
   let sortBy = sortableFields.has(requestedSortBy) ? requestedSortBy : '';
   const canSortPurchasePrice = canSeePurchasePrice;
-  const canSortRemark = canSeeRemark;
   if (sortBy === 'purchasePrice' && !canSortPurchasePrice) sortBy = '';
-  if (sortBy === 'remark' && !canSortRemark) sortBy = '';
 
   if (filters.lowStockOnly) {
     const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
@@ -273,10 +271,10 @@ export async function POST(req: NextRequest) {
    * 静默用规格的现存量顶上去，父级库存与用户填的不一致。
    */
   const aggregatedInitialStock = d.hasMultiSpec && d.variants && d.variants.length > 0
-    ? Math.round(d.variants.reduce((s, v) => s + Number(v.initialStock ?? v.stockQty ?? 0), 0) * 100) / 100
+    ? sumMoney(d.variants.map((v) => v.initialStock ?? v.stockQty ?? 0))
     : d.initialStock;
   const aggregatedStockQty = d.hasMultiSpec && d.variants && d.variants.length > 0
-    ? Math.round(d.variants.reduce((s, v) => s + Number(v.stockQty ?? v.initialStock ?? 0), 0) * 100) / 100
+    ? sumMoney(d.variants.map((v) => v.stockQty ?? v.initialStock ?? 0))
     : d.initialStock;
   if (exceedsDecimalLimit(aggregatedInitialStock, MAX_DECIMAL_12_2) || exceedsDecimalLimit(aggregatedStockQty, MAX_DECIMAL_12_2)) {
     return NextResponse.json({ error: `规格期初库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请精简规格或调小数量` }, { status: 400 });

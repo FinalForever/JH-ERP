@@ -29,6 +29,7 @@ import {
 } from './print-template';
 import { MASKED_MONEY_TEXT, computePrintPlacement, printCellText, printMoneyText, scaledPrintFontPt, sumKnownAmounts, type PrintRenderMode } from './print-geometry';
 import { type PrintFontKey } from './print-layout';
+import { sumRounded2 } from './print-amounts.mjs';
 import { toChineseMoney } from './types';
 
 export const NATIVE_PRINT_LAYOUT_VERSION = 1;
@@ -200,7 +201,7 @@ export function buildNativePrintLayout(
   const sheets = paginatePrintTemplate(template, context.items, { measuredRowHeightsMm: measured });
   // v2.1.93：任何一行金额被权限剔除时合计未知（NaN），打印层渲染 `***`，不印假的 ¥0.00
   const totalOrderAmount = sumKnownAmounts(context.items.map((item) => item.amount));
-  const totalOrderQty = context.items.reduce((s, i) => s + Number(i.qty || 0), 0);
+  const totalOrderQty = sumRounded2(context.items.map((i) => i.qty || 0));
   const itemIndex = new Map(context.items.map((it, i) => [it, i]));
 
   function elementOps(el: PrintElement, vars: Record<string, string>, yOffsetMm: number): NativeOp[] {

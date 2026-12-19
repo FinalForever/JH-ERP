@@ -1,4 +1,5 @@
 import { hasAtMostDecimalPlaces, optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { parseBusinessDate } from '@/lib/business-date';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { recomputeCustomerSalePrices } from '@/lib/customer-price';
@@ -627,12 +628,18 @@ export async function PUT(
       const oldFlows = oldOrder.status === OrderStatus.COMPLETED && oldOrder.orderType !== 'QUOTE' && oldLedgerApplied
         ? await tx.fundFlow.findMany({ where: { salesOrderId: oldOrder.id, status: { not: OrderStatus.VOIDED } } })
         : [];
-      const newAccountId = oldOrder.orderType === 'QUOTE' ? null : d.accountId || oldOrder.accountId || null;
+      // v2.2.52（#121/#122）：显式传入 null/'' 时允许清空结算账户；传入非空账户 ID 时校验其真实存在
+      const newAccountId = oldOrder.orderType === 'QUOTE'
+        ? null
+        : (d.accountId !== undefined ? (d.accountId || null) : (oldOrder.accountId || null));
       const lockedAccountIds = await lockFundAccounts(tx, [...oldFlows.map((flow) => flow.accountId), newAccountId]);
       const lockedAccounts = lockedAccountIds.length
         ? await tx.fundAccount.findMany({ where: { id: { in: lockedAccountIds } }, select: { id: true, name: true, isActive: true, balance: true } })
         : [];
       const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
+      if (newAccountId && !lockedAccountById.has(newAccountId)) {
+        throw new Error('所选结算账户不存在');
+      }
       // 本次改单新增的规格不能是已停用规格（原单已有规格即使已停用也允许保留，不堵存量单据改单；
       // 销售退货单 RETURN 豁免，与新建销售单口径一致）
       const originalVariantIds = new Set(oldOrder.items.map((item) => item.variantId).filter((id): id is string => Boolean(id)));
@@ -741,21 +748,33 @@ export async function PUT(
       // 第二步：重算新单据明细与金额
       // 无 sensitive.customerAddress 权限时，明细行备注沿用原明细（按 商品+规格 依次匹配），新增行置 null。
       const preservedItemRemarks = new Map<string, string[]>();
+      // v2.2.52（#120）：历史改单保留原明细的 unitCost 快照，避免按当前最新进价重算历史毛利
+      const preservedUnitCosts = new Map<string, number[]>();
       for (const item of oldOrder.items) {
         const key = `${item.productId}|${item.variantId ?? ''}`;
         const queue = preservedItemRemarks.get(key) ?? [];
         if (item.remark) queue.push(item.remark);
         preservedItemRemarks.set(key, queue);
+        const costQueue = preservedUnitCosts.get(key) ?? [];
+        costQueue.push(Number(item.unitCost ?? 0));
+        preservedUnitCosts.set(key, costQueue);
       }
       const takePreservedRemark = (row: { productId?: string | null; variantId?: string | null }) => {
         const queue = preservedItemRemarks.get(`${row.productId ?? ''}|${row.variantId ?? ''}`);
         return queue && queue.length > 0 ? queue.shift()! : null;
       };
+      const takePreservedUnitCost = (row: { productId: string; variantId?: string | null }) => {
+        const queue = preservedUnitCosts.get(`${row.productId}|${row.variantId ?? ''}`);
+        return queue && queue.length > 0 ? queue.shift()! : undefined;
+      };
       const resolvedItems = normalizedItems.map((row, idx) => {
           const disc = Number(row.discountPercent ?? 100);
           const lineTotals = calculateOrderLineTotals({ qty: Number(row.qty), unitRate: Number(row.unitRate ?? 1), unitPrice: Number(row.unitPrice), discountPercent: disc, lineNo: idx + 1 });
           const { unitRate, qty, unitPrice, amount } = lineTotals;
-          const unitCost = row.variantId ? variantMap.get(row.variantId)?.cost ?? 0 : stockMap.get(row.productId)?.cost ?? 0;
+          const preservedCost = takePreservedUnitCost(row);
+          const unitCost = preservedCost !== undefined
+            ? preservedCost
+            : (row.variantId ? variantMap.get(row.variantId)?.cost ?? 0 : stockMap.get(row.productId)?.cost ?? 0);
           const costAmount = round2(lineTotals.baseQty * unitCost);
           const grossProfit = round2(amount - costAmount);
           // v2.1.93：成本金额与毛利是 Decimal(12,2)，算出来就拦，别等写库 22003
@@ -931,7 +950,7 @@ export async function PUT(
             where: { id: newAccountId },
             data: { balance: isReturn ? { decrement: receivedAmount } : { increment: receivedAmount } },
           });
-          const flowDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : oldOrder.orderDate;
+          const flowDate = d.orderDate ? parseBusinessDate(d.orderDate) : oldOrder.orderDate;
           const flowNo = await generateDocNo(tx, isReturn ? 'FKD' : 'SKD', flowDate);
           await tx.fundFlow.create({
             data: {
@@ -984,7 +1003,7 @@ export async function PUT(
         where: { id },
         data: {
           status: newStatus,
-          orderDate: d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : oldOrder.orderDate,
+          orderDate: d.orderDate ? parseBusinessDate(d.orderDate) : oldOrder.orderDate,
           customerId: newCust.id,
           customerName: newCust.name,
           salespersonId: resolvedSalesperson?.id || oldOrder.salespersonId,

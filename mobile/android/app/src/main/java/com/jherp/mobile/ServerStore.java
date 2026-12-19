@@ -113,29 +113,19 @@ final class ServerStore {
     /** v2.1.94：IPv6 ULA（fc00::/7）与链路本地（fe80::/10）要按完整 4 位首组加冒号判定 */
     private static final Pattern IPV6_ULA = Pattern.compile("^f[cd][0-9a-f]{2}:");
     private static final Pattern IPV6_LINK_LOCAL = Pattern.compile("^fe[89ab][0-9a-f]:");
-    /** v2.1.94：纯十进制（2130706433）与十六进制（0x7f000001）主机名不能被当成「无点局域网主机名」 */
-    private static final Pattern DECIMAL_HOST = Pattern.compile("^\\d+$");
-    private static final Pattern HEX_HOST = Pattern.compile("^0x[0-9a-f]+$");
-
-    /** 与 server-url.js isLocalNetworkHost 一致：私网 IP、.local、localhost、无点主机名、IPv6 ULA/链路本地。 */
+    /** 与 server-url.js isLocalNetworkHost 一致：仅允许 RFC1918/回环/链路本地 IPv4、.local、localhost、IPv6 ULA/链路本地/::1（不再豁免 CGNAT 100.64.0.0/10 与单标签无点主机名）。 */
     static boolean isLocalNetworkHost(String hostname) {
         if (hostname == null) return false;
         String host = hostname.toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
         if (host.isEmpty()) return false;
         if (host.equals("localhost") || host.endsWith(".local")) return true;
-        if (!host.contains(".") && !host.contains(":")) {
-            // v2.1.94：无点主机名（局域网 DNS）放行，但纯数字/0x 十六进制形式其实是 IPv4 的另一种写法
-            // （2130706433 / 0x7f000001 = 127.0.0.1），Uri.parse 不会把它归一化；旧代码一律当内网主机，
-            // 于是明文 http 与自签证书都会对「实际指向公网地址」的数字主机名放行。
-            return !DECIMAL_HOST.matcher(host).matches() && !HEX_HOST.matcher(host).matches();
-        }
         Matcher m = IPV4.matcher(host);
         if (m.matches()) {
             int a = Integer.parseInt(m.group(1));
             int b = Integer.parseInt(m.group(2));
             for (int i = 1; i <= 4; i++) if (Integer.parseInt(m.group(i)) > 255) return false;
             return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
-                || (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254);
+                || (a == 169 && b == 254);
         }
         // v2.1.94：旧写法 startsWith("fd")/startsWith("fe80") 过宽也过窄——`fdzz::1` 这类非地址会被当成
         // 局域网，而 fe90::/fea0::/feb0::（同属链路本地 fe80::/10）反而落不进来。按完整首组加冒号匹配。
@@ -149,7 +139,7 @@ final class ServerStore {
     static String cleartextPolicyError(String normalizedUrl) {
         Uri uri = Uri.parse(normalizedUrl);
         if ("http".equals(uri.getScheme()) && !isLocalNetworkHost(uri.getHost())) {
-            return "公网地址请使用 https://（明文 http 仅允许局域网 IP、.local 或局域网主机名）";
+            return "公网地址请使用 https://（明文 http 仅允许局域网 IP、.local 或 localhost）";
         }
         return null;
     }

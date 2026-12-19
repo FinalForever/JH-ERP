@@ -141,7 +141,7 @@ test('备份必须匹配当前账套标识，避免误将其他账套数据导�
   if (!result.ok) return;
   assert.equal(backupMatchesCurrentTenant(result.payload, { orgAccount: 'tenant-a' }), true);
   assert.equal(backupMatchesCurrentTenant(result.payload, { orgAccount: 'tenant-b' }), false);
-  assert.equal(backupMatchesCurrentTenant(result.payload, null), true);
+  assert.equal(backupMatchesCurrentTenant(result.payload, null), false);
 });
 
 test('恢复身份校验在管理员未启用 2FA 时不要求口令，启用时必须验证有效 TOTP', () => {

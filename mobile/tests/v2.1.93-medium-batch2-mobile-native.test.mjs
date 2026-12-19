@@ -372,7 +372,7 @@ test('v2.1.93-2 附加：打印金额判定抽到纯 JS 模块，print-template 
   assert.equal(sumKnownAmounts([1, 2.005]), 3.01);
   assert.ok(Number.isNaN(sumKnownAmounts([1, undefined])), '任一行缺失即整项未知');
   const template = codeOnly(read('../../src/lib/print-template.ts'));
-  assert.match(template, /import \{ sumKnownAmounts \} from '\.\/print-amounts\.mjs';/, 'print-template 只从纯 JS 模块取值');
+  assert.match(template, /import \{ sumKnownAmounts, sumRounded2 \} from '\.\/print-amounts\.mjs';/, 'print-template 只从纯 JS 模块取值');
   assert.doesNotMatch(template, /from '\.\/print-geometry'/, '不再有 Node 解析不了的扩展名导入');
   const geometry = codeOnly(read('../../src/lib/print-geometry.ts'));
   assert.match(geometry, /export \{ MASKED_MONEY_TEXT, isKnownAmount, sumKnownAmounts \};/, '原有导入路径保持不变');

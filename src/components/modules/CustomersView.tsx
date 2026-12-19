@@ -45,7 +45,7 @@ type CustomerDetail = CustomerItem & {
 };
 
 const CUSTOMERS_COL_STORAGE_KEY = 'jh_erp_customers_cols_v1';
-const CUSTOMER_SORT_KEYS: Record<string, string> = { name: 'name', contact: 'contact', phone: 'phone', address: 'address', paymentTerms: 'paymentTerms', creditLimit: 'creditLimit', debtBalance: 'debtBalance', remark: 'remark' };
+const CUSTOMER_SORT_KEYS: Record<string, string> = { name: 'name', contact: 'contact', phone: 'phone', address: 'address', paymentTerms: 'paymentTerms', creditLimit: 'creditLimit', debtBalance: 'debtBalance' };
 
 
 
@@ -383,12 +383,23 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     }
   }
 
-  async function loadStatement(c: CustomerItem, s = stmtStart, e = stmtEnd) {
+  async function loadStatement(c: CustomerItem, startArg?: string, endArg?: string) {
     /**
      * v2.1.91：先判状态再渲染。旧代码 `const data = await res.json(); setStmtData(data)` 不管 HTTP 状态，
      * 接口返回 400/403/404/500（或 HTML 错误页）时 `stmtData.shop.shopName` 直接抛异常，对账单弹窗白屏崩溃。
      * 失败时给出明确提示并清掉本次的客户与数据，弹窗回到「未打开」状态。
      */
+    // v2.2.57：从客户列表打开对账单（未显式传起止日期）时重置为当月默认区间，避免沿用上一客户的自定义筛选
+    const isInitialOpen = startArg === undefined && endArg === undefined;
+    const s = isInitialOpen ? currentBusinessMonth().from : (startArg ?? stmtStart);
+    const e = isInitialOpen ? formatBusinessDate(new Date()) : (endArg ?? stmtEnd);
+    if (isInitialOpen) {
+      setStmtStart(s);
+      setStmtEnd(e);
+    }
+    if (statementCustomer?.id !== c.id) {
+      setStmtData(null);
+    }
     const seq = ++stmtSeq.current;
     stmtAbortRef.current?.abort();
     const controller = new AbortController();
@@ -426,7 +437,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     try {
       await exportOrShareHdPng(
         stmtPrintRef.current,
-        `对账单_${statementCustomer.name}_${stmtStart}_${stmtEnd}.png`,
+        `对账单_${statementCustomer.name}_${stmtRange.start || stmtStart}_${stmtRange.end || stmtEnd}.png`,
         `客户对账单 ${statementCustomer.name}`
       );
     } catch (e) {
@@ -537,7 +548,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
         return;
       }
       setEditCustomer(null);
-      loadCustomers();
+      await loadCustomers();
     } catch {
       appAlert('保存客户修改失败，请检查服务器连接');
     } finally {
@@ -675,7 +686,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
       }
       setShowNew(false);
       setNewForm({ name: '', phone: '', contact: '', address: '', creditLimit: '0', debtBalance: '0', paymentTerms: '', remark: '' });
-      loadCustomers();
+      await loadCustomers();
     } catch {
       appAlert('新增客户失败，请检查服务器连接');
     } finally {
@@ -734,7 +745,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
           >
             <Upload className="w-3.5 h-3.5" /> 导入<span className="hidden sm:inline">客户 (.xlsx)</span>
           </button>}
-          {canExportCustomers && <a href={`/api/export/excel?type=customers${canEditCustomerDebt && appliedFilters.onlyDebtors ? '&onlyDebtors=1' : ''}&q=${encodeURIComponent(appliedFilters.q)}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> 导出<span className="hidden sm:inline"> Excel (.xlsx)</span></a>}
+          {canExportCustomers && <a href={`/api/export/excel?type=customers${canEditCustomerDebt && appliedFilters.onlyDebtors ? '&onlyDebtors=1' : ''}&q=${encodeURIComponent(appliedFilters.q)}${checkedIds.length > 0 ? `&ids=${encodeURIComponent(checkedIds.join(','))}` : ''}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> {checkedIds.length > 0 ? `导出勾选 (${checkedIds.length})` : <>导出<span className="hidden sm:inline"> Excel (.xlsx)</span></>}</a>}
           {canRecalcCustomerDebt && <button
             type="button"
             disabled={recalcSubmitting}

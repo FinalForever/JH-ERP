@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { sumMoney } from '@/lib/money';
 import { escapeHtmlText } from '@/lib/html-escape';
 import {
   ArrowLeft,
@@ -1119,16 +1120,16 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                 <tr>
                   <td colSpan={3} className="py-2 px-3">合计（{detail.unpaidOrders.length} 笔）</td>
                   <td className="py-2 px-3 text-right font-mono">
-                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.receivableAmount, 0))}
+                    {fmtMoney(sumMoney(detail.unpaidOrders.map((u) => u.receivableAmount)))}
                   </td>
                   <td className="py-2 px-3 text-right font-mono text-emerald-600">
-                    {fmtMoney(detail.unpaidOrders.reduce((s, u) => s + u.receivedAmount, 0))}
+                    {fmtMoney(sumMoney(detail.unpaidOrders.map((u) => u.receivedAmount)))}
                   </td>
                   {canSeeUnpaidAmount && <td className="py-2 px-3 text-right font-mono text-rose-600">
                     {/* v2.1.93：任一行未付金额被脱敏（undefined/null）时合计不能算成 ¥0.00，整格显示 *** */}
                     {detail.unpaidOrders.some((u) => u.unpaidAmount === undefined || u.unpaidAmount === null)
                       ? '***'
-                      : fmtMoney(detail.unpaidOrders.reduce((s, u) => s + Number(u.unpaidAmount ?? 0), 0))}
+                      : fmtMoney(sumMoney(detail.unpaidOrders.map((u) => u.unpaidAmount ?? 0)))}
                   </td>}
                   <td />
                 </tr>

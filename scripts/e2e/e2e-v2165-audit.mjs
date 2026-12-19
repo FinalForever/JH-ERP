@@ -41,6 +41,23 @@ function totp(secret, offset = 0) {
   return String((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const usedTotpCodes = new Set();
+async function nextTotp(secret) {
+  for (;;) {
+    const pos = Date.now() % 30_000;
+    const offsets = [0];
+    if (pos >= 2000) offsets.push(1);
+    if (pos <= 28_000) offsets.push(-1);
+    for (const offset of offsets) {
+      const code = totp(secret, offset);
+      if (!usedTotpCodes.has(code)) {
+        usedTotpCodes.add(code);
+        return code;
+      }
+    }
+    await sleep(30_000 - (Date.now() % 30_000) + 500);
+  }
+}
 const cookieHeader = (s) => [...s.jar].map(([key, value]) => `${key}=${value}`).join('; ');
 async function loadWorkbook(s, path) {
   const response = await fetch(BASE + path, { headers: { origin: BASE, cookie: cookieHeader(s) } });
@@ -284,19 +301,19 @@ if (!superSecurity || superSecurity.totp_enabled) {
   check('超管 TOTP 改密复测前置条件：当前未启用', false, `enabled=${Boolean(superSecurity?.totp_enabled)}`);
 } else {
   const secret = base32Encode(crypto.randomBytes(20));
-  r = await sa.call('POST', '/api/superadmin/security', { action: 'enable', currentPassword: SA_PASS, secret, code: totp(secret) });
+  r = await sa.call('POST', '/api/superadmin/security', { action: 'enable', currentPassword: SA_PASS, secret, code: await nextTotp(secret) });
   check('为超管启用 TOTP', r.status === 200, `HTTP ${r.status}`);
   if (r.status === 200) {
     const newPassword = `V2165!${crypto.randomBytes(18).toString('base64url')}a9`;
     const missingCode = await sa.call('PATCH', '/api/superadmin/security', { currentPassword: SA_PASS, newPassword });
     check('启用 TOTP 后超管无动态口令改密被拒绝', missingCode.status === 400, `HTTP ${missingCode.status}`);
-    const change = await sa.call('PATCH', '/api/superadmin/security', { currentPassword: SA_PASS, newPassword, totpCode: totp(secret) });
+    const change = await sa.call('PATCH', '/api/superadmin/security', { currentPassword: SA_PASS, newPassword, totpCode: await nextTotp(secret) });
     check('启用 TOTP 后超管凭正确动态口令改密成功', change.status === 200, `HTTP ${change.status}`);
     if (change.status === 200) {
       const relogin = session();
-      const loggedIn = await relogin.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: newPassword, totpCode: totp(secret) });
+      const loggedIn = await relogin.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: newPassword, totpCode: await nextTotp(secret) });
       check('超管改密后可凭新密码与 TOTP 重新登录', loggedIn.status === 200, `HTTP ${loggedIn.status}`);
-      const disable = await relogin.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: newPassword, code: totp(secret) });
+      const disable = await relogin.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: newPassword, code: await nextTotp(secret) });
       check('复测结束后关闭合成超管 TOTP', disable.status === 200, `HTTP ${disable.status}`);
       if (disable.status === 200) {
         const restoreSession = session();
@@ -309,7 +326,7 @@ if (!superSecurity || superSecurity.totp_enabled) {
         check('超管原合成密码复原后可重新登录', originalLogin.status === 200, `HTTP ${originalLogin.status}`);
       }
     } else {
-      const disable = await sa.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: SA_PASS, code: totp(secret) });
+      const disable = await sa.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: SA_PASS, code: await nextTotp(secret) });
       check('改密探针失败后仍清除合成 TOTP', disable.status === 200, `HTTP ${disable.status}`);
     }
   }

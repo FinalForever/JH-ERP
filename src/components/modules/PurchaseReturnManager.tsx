@@ -5,7 +5,7 @@ import { Plus, RotateCcw, Ban } from 'lucide-react';
 import { PaginationBar } from '@/components/PaginationBar';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { formatBusinessDate } from '@/lib/business-date';
-import { round2 } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import type { CurrentUser } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
 
@@ -29,7 +29,7 @@ const maskedMoney = (value: number | undefined | null) => (value === undefined |
 const displayAmount = (record: PurchaseReturn) => record.returnAmount ?? record.totalAmount;
 const displaySupplier = (record: PurchaseReturn) => record.supplierName || record.supplier?.name || '—';
 const displaySourceNo = (record: PurchaseReturn) => record.sourceOrderNo || record.sourcePurchaseOrder?.orderNo || '—';
-const displayTotalQty = (record: PurchaseReturn) => record.totalQty ?? (record.items || []).reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+const displayTotalQty = (record: PurchaseReturn) => record.totalQty ?? (record.items || []).reduce((sum, item) => round2(sum + (Number(item.qty) || 0)), 0);
 
 export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUser }) {
   // v2.2.12：采购退货列表属于进货单据，后端按 `purchases.view` 拦截；无该权限时不发请求，
@@ -193,7 +193,7 @@ export function PurchaseReturnManager({ currentUser }: { currentUser?: CurrentUs
   // 无 sensitive.purchasePrice / sensitive.supplierDebt 时单价与应付余额被脱敏（undefined）：
   // 预估金额/抵扣/退款随之未知，展示 *** 而不是假 ¥0.00，提交时以服务端计算为准
   const estimateUnknown = selectedItems.some((item) => item.unitPrice === undefined || item.unitPrice === null);
-  const estimate = round2(selectedItems.reduce((sum, item) => sum + round2(round2(Number(quantities[item.id])) * Number(item.unitPrice || 0)), 0));
+  const estimate = sumMoney(selectedItems.map((item) => round2(round2(Number(quantities[item.id])) * Number(item.unitPrice || 0))));
   const payableUnknown = !source || source.supplierPayableBalance === undefined || source.supplierPayableBalance === null;
   const supplierPayableBalance = Math.max(0, Number(source?.supplierPayableBalance || 0));
   const debtOffset = round2(Math.min(estimate, supplierPayableBalance));

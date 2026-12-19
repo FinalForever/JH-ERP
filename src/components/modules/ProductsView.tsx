@@ -43,7 +43,7 @@ interface ProductsViewProps {
 
 
 const PRODUCTS_COL_STORAGE_KEY = 'jh_erp_products_cols_v1';
-const PRODUCT_SORT_KEYS: Record<string, string> = { name: 'name', spec: 'spec', barcode: 'barcode', skuCode: 'skuCode', brand: 'brand', category: 'category', stockQty: 'stockQty', purchasePrice: 'purchasePrice', wholesalePrice: 'wholesalePrice', retailPrice: 'retailPrice', customPrice: 'customPrice', supplierName: 'supplierName', weight: 'weight', origin: 'origin', taxCode: 'taxCode', remark: 'remark' };
+const PRODUCT_SORT_KEYS: Record<string, string> = { name: 'name', spec: 'spec', barcode: 'barcode', skuCode: 'skuCode', brand: 'brand', category: 'category', stockQty: 'stockQty', purchasePrice: 'purchasePrice', wholesalePrice: 'wholesalePrice', retailPrice: 'retailPrice', customPrice: 'customPrice', supplierName: 'supplierName', weight: 'weight', origin: 'origin', taxCode: 'taxCode' };
 
 
 
@@ -232,7 +232,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
       setImportResult(d);
       setImportFile(null);
       if (importInputRef.current) importInputRef.current.value = '';
-      loadProducts();
+      await loadProducts();
     } catch {
       appAlert('导入失败，请检查服务器连接');
     } finally {

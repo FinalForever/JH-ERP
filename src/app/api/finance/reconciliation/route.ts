@@ -3,7 +3,7 @@ import { FundFlowType, OrderStatus, OrderType } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
-import { round2 } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import { currentBusinessMonth, formatBusinessDate } from '@/lib/business-date';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { businessDateSchema } from '@/lib/input-bounds';
@@ -60,6 +60,7 @@ export async function GET(req: NextRequest) {
 
   const startDt = new Date(`${dateFrom}T00:00:00+08:00`);
   const endDt = new Date(`${dateTo}T23:59:59.999+08:00`);
+  if (startDt > endDt) return NextResponse.json({ error: '开始日期不能晚于结束日期' }, { status: 400 });
 
   if (kind === 'CUSTOMER') {
     if (!partyId) {
@@ -140,7 +141,7 @@ export async function GET(req: NextRequest) {
       }
       for (const f of periodFlows) {
         if (!f.customerId) continue;
-        const settled = Number(f.amount) + Number(f.discountAmount || 0) + Number(f.prepayDeduct || 0);
+        const settled = sumMoney([f.amount, f.discountAmount || 0, f.prepayDeduct || 0]);
         const delta = f.flowType === FundFlowType.SALE_REFUND ? settled : -settled;
         periodMap.set(f.customerId, round2((periodMap.get(f.customerId) || 0) + delta));
       }
@@ -151,7 +152,7 @@ export async function GET(req: NextRequest) {
       }
       for (const f of afterFlows) {
         if (!f.customerId) continue;
-        const settled = Number(f.amount) + Number(f.discountAmount || 0) + Number(f.prepayDeduct || 0);
+        const settled = sumMoney([f.amount, f.discountAmount || 0, f.prepayDeduct || 0]);
         const delta = f.flowType === FundFlowType.SALE_REFUND ? settled : -settled;
         afterMap.set(f.customerId, round2((afterMap.get(f.customerId) || 0) + delta));
       }
@@ -288,7 +289,7 @@ export async function GET(req: NextRequest) {
       afterDelta = round2(afterDelta + (s.orderType === OrderType.RETURN ? -Number(s.receivableAmount) : Number(s.receivableAmount)));
     }
     for (const f of afterFlows) {
-      const settled = Number(f.amount) + Number(f.discountAmount || 0) + Number(f.prepayDeduct || 0);
+      const settled = sumMoney([f.amount, f.discountAmount || 0, f.prepayDeduct || 0]);
       afterDelta = round2(afterDelta + (f.flowType === FundFlowType.SALE_REFUND ? settled : -settled));
     }
 
@@ -299,9 +300,7 @@ export async function GET(req: NextRequest) {
 
     for (const o of periodOrders) {
       const isReturn = o.orderType === OrderType.RETURN;
-      const orderImmediatePaid = round2(
-        o.fundFlows.reduce((s, fl) => s + Number(fl.amount), 0)
-      );
+      const orderImmediatePaid = sumMoney(o.fundFlows.map((fl) => fl.amount));
       const goodsTotal = round2(Number(o.goodsAmount));
       const discountedAmt = round2(Number(o.discountedAmount));
       const discountAmt = round2(Math.max(0, goodsTotal - discountedAmt));

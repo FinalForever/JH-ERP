@@ -76,8 +76,8 @@ test('v2.1.94-b2 #4 经营分析默认 endDate 是东八区当日 23:59:59.999�
 test('v2.1.94-b2 #5 多规格父级期初/库存汇总用 ?? 且校验 Decimal(12,2)', () => {
   const code = codeOnly(read('src/app/api/products/route.ts'));
   assert.match(code, /const aggregatedInitialStock = d\.hasMultiSpec && d\.variants && d\.variants\.length > 0/);
-  assert.match(code, /s \+ Number\(v\.initialStock \?\? v\.stockQty \?\? 0\)/, '零库存不能被 || 当成缺失');
-  assert.match(code, /s \+ Number\(v\.stockQty \?\? v\.initialStock \?\? 0\)/);
+  assert.match(code, /sumMoney\(d\.variants\.map\(\(v\) => v\.initialStock \?\? v\.stockQty \?\? 0\)\)/, '零库存不能被 || 当成缺失');
+  assert.match(code, /sumMoney\(d\.variants\.map\(\(v\) => v\.stockQty \?\? v\.initialStock \?\? 0\)\)/);
   assert.doesNotMatch(code, /v\.initialStock \|\| v\.stockQty \|\| 0/, '旧的 || 汇总已移除');
   assert.match(
     code,

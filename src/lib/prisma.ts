@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'async_hooks';
+import { sumDecimal4 } from '@/lib/money';
 import { PrismaClient } from '@/generated/prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Pool } from 'pg';
@@ -632,9 +633,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                     for (const [k, enabled] of Object.entries(a._sum as Record<string, unknown>)) {
                       if (enabled !== true) continue;
                       const values = matched.map((r) => r[k]).filter((v) => v !== null && v !== undefined);
-                      sOut[k] = values.length === 0
-                        ? null
-                        : Math.round(values.reduce((acc: number, v) => acc + Number(v), 0) * 100) / 100;
+                      sOut[k] = values.length === 0 ? null : sumDecimal4(values);
                     }
                     aggRes._sum = sOut;
                   }
@@ -643,9 +642,7 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                     for (const [k, enabled] of Object.entries(a._avg as Record<string, unknown>)) {
                       if (enabled !== true) continue;
                       const values = matched.map((r) => r[k]).filter((v) => v !== null && v !== undefined);
-                      avgOut[k] = values.length === 0
-                        ? null
-                        : values.reduce((acc: number, v) => acc + Number(v), 0) / values.length;
+                      avgOut[k] = values.length === 0 ? null : sumDecimal4(values) / values.length;
                     }
                     aggRes._avg = avgOut;
                   }

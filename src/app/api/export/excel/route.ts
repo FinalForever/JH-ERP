@@ -260,7 +260,8 @@ export async function GET(req: NextRequest) {
     if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return noStoreJson({ error: '日期无效' }, { status: 400 });
     const hideVoided = sp.get('hideVoided') !== '0';
     const idsParam = (sp.get('ids') || '').trim();
-    const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    if (idsParam.length > 40000) return noStoreJson({ error: '勾选单据过多，请分批导出' }, { status: 400 });
+    const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2000) : [];
     const colsParam = (sp.get('cols') || '').trim();
     const requestedKeys = colsParam
       ? colsParam.split(',').map((s) => s.trim()).filter(Boolean)
@@ -572,9 +573,13 @@ export async function GET(req: NextRequest) {
     if (sensitivePermissionError) return withNoStore(sensitivePermissionError);
     const canSearchCustomerPhone = hasPermission(auth.user, 'sensitive.customerPhone');
     const onlyDebtors = sp.get('onlyDebtors') === '1';
+    const customerIdsParam = (sp.get('ids') || '').trim();
+    if (customerIdsParam.length > 40000) return withNoStore(noStoreJson({ error: '勾选客户过多，请分批导出' }, { status: 400 }));
+    const exportCustomerIds = customerIdsParam ? customerIdsParam.split(',').map((v) => v.trim()).filter(Boolean).slice(0, 2000) : [];
     const customers = await prisma.customer.findMany({
       where: {
         isActive: true,
+        ...(exportCustomerIds.length > 0 ? { id: { in: exportCustomerIds } } : {}),
         ...(onlyDebtors ? { debtBalance: { gt: 0 } } : {}),
         ...(q
           ? {

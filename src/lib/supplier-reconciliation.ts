@@ -1,7 +1,7 @@
 import { FundFlowType, OrderStatus, type PrismaClient } from '@/generated/prisma/client';
 import { sumSupplierReconTotals, type ReconTotalsEntry } from './reconciliation-totals';
 import { formatBusinessDate } from '@/lib/business-date';
-import { round2 } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 
 /**
  * 供应商对账（应付）口径（v2.1.87）
@@ -107,9 +107,7 @@ export function settledPaymentAmount(flow: {
   discountAmount?: unknown;
   prepayDeduct?: unknown;
 }): number {
-  return round2(
-    Number(flow.amount) + Number(flow.discountAmount || 0) + Number(flow.prepayDeduct || 0)
-  );
+  return sumMoney([flow.amount, flow.discountAmount || 0, flow.prepayDeduct || 0]);
 }
 
 /**

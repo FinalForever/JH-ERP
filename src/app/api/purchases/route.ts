@@ -1,4 +1,5 @@
 import { hasAtMostDecimalPlaces, optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { parseBusinessDate } from '@/lib/business-date';
 import { purchaseSummaryWhere } from '@/lib/order-list-summary';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptField, decryptResultDeep } from '@/lib/crypto-field';
@@ -375,13 +376,17 @@ export async function POST(req: NextRequest) {
       if (paidAmount > payableAmount + 0.005) throw new Error('实付金额不能超过进货单应付金额');
       const unpaidAmount = round2(Math.max(0, payableAmount - paidAmount));
       const paymentStatus = calcPaymentStatus(payableAmount, paidAmount);
-      const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : new Date();
+      const orderDate = parseBusinessDate(d.orderDate);
       const orderNo = await generateDocNo(tx, 'JHD', orderDate);
 
       let accountId = d.accountId || null;
       if (paidAmount > 0 && !accountId) {
         const defAcc = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true } });
         accountId = defAcc?.id ?? null;
+      }
+      if (accountId && paidAmount <= 0) {
+        const existingAcc = await tx.fundAccount.findUnique({ where: { id: accountId }, select: { id: true } });
+        if (!existingAcc) throw new Error('所选结算账户不存在');
       }
       if (paidAmount > 0) {
         if (!accountId) throw new Error('存在实付金额时必须选择有效的结算账户');
@@ -428,12 +433,19 @@ export async function POST(req: NextRequest) {
         if (item.variantId) {
           const variant = variants.get(item.variantId);
           if (!variant) throw new Error(`商品规格不存在：${item.variantId}`);
-          const oldCost = variant.initialCost || variant.purchasePrice;
-          const posting = calculatePurchaseInventoryPosting({ beforeQty: variant.stockQty, currentCost: oldCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
+          // v2.2.57：持锁后重读规格库存与成本，避免并发进货复用锁前快照
+          const lockedVariants = await tx.$queryRaw<Array<{ id: string; stock_qty: number; initial_cost: number; purchase_price: number }>>`
+            SELECT id, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price
+            FROM product_variants WHERE id = ${item.variantId} FOR UPDATE
+          `;
+          if (lockedVariants.length === 0) throw new Error(`商品规格不存在：${item.variantId}`);
+          const lockedVariant = lockedVariants[0];
+          const oldCost = lockedVariant.initial_cost || lockedVariant.purchase_price;
+          const posting = calculatePurchaseInventoryPosting({ beforeQty: lockedVariant.stock_qty, currentCost: oldCost, qty: item.qty, unitRate: item.unitRate, unitPrice: item.unitPrice });
           ({ beforeQty, afterQty, addQty, unitBasePrice } = posting);
           // v2.1.98：换算后的入库数量、折算单价与移动加权成本可能超过 Decimal(12,2)（换算率可小至 0.0001）
           assertPurchasePostingWithinLimit(item.productName, posting);
-          await tx.purchaseOrderItem.update({ where: { id: createdItem.id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: oldCost, purchasePriceBefore: variant.purchasePrice } });
+          await tx.purchaseOrderItem.update({ where: { id: createdItem.id }, data: { inventoryQtyBefore: beforeQty, stockCostBefore: oldCost, purchasePriceBefore: lockedVariant.purchase_price } });
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty, purchasePrice: unitBasePrice, initialCost: posting.weightedCost } });
           variants.set(item.variantId, { ...variant, stockQty: afterQty, purchasePrice: unitBasePrice, initialCost: posting.weightedCost });
           const aggregate = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });

@@ -152,8 +152,8 @@ test('v2.2.03 #4 InventoryView：切标签 / 返回流水 / 发起 /api/inventor
   // 从盘点单「返回库存流水」按钮
   assert.match(
     code,
-    /onClick=\{\(\) => \{ setItems\(\[\]\); setTotal\(0\); setTotalPages\(1\); setTab\('logs'\); \}\}/,
-    '从盘点单返回库存流水时要同步清空列表/总数/分页',
+    /onClick=\{\(\) => \{ setItems\(\[\]\); setTotal\(0\); setTotalPages\(1\); setTab\('logs'\); setPage\(1\); \}\}/,
+    '从盘点单返回库存流水时要同步清空列表/总数/分页并重置页码',
   );
 });
 

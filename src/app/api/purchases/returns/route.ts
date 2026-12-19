@@ -1,4 +1,4 @@
-import { calcPaymentStatus } from '@/lib/money';
+import { parseBusinessDate } from '@/lib/business-date';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, PaymentStatus, Prisma } from '@/generated/prisma/client';
@@ -7,7 +7,7 @@ import { requireAuth, getClientIp } from '@/lib/auth';
 import { requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { generateDocNo } from '@/lib/sequence';
-import { parsePagination, round2 } from '@/lib/money';
+import { calcPaymentStatus, parsePagination, round2, sumMoney } from '@/lib/money';
 import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, assertDocumentAmountWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { hashPurchaseReturnIntent, isValidIdempotencyKey } from '@/lib/purchase-return-idempotency';
@@ -98,9 +98,12 @@ export async function GET(req: NextRequest) {
       supplierPayableBalance: Number(order.supplier.payableBalance),
       unpaidAmount: Number(order.unpaidAmount),
       items: order.items.map((item) => {
-        const returned = order.purchaseReturns.flatMap((ret) => ret.items)
-          .filter((line) => line.sourcePurchaseOrderItemId === item.id)
-          .reduce((sum, line) => sum + Number(line.qty), 0);
+        const returned = sumMoney(
+          order.purchaseReturns
+            .flatMap((ret) => ret.items)
+            .filter((line) => line.sourcePurchaseOrderItemId === item.id)
+            .map((line) => line.qty)
+        );
         return {
           id: item.id,
           productId: item.productId,
@@ -226,7 +229,7 @@ export async function POST(req: NextRequest) {
       const returnedByItem = new Map<string, number>();
       for (const ret of allReturns) {
         for (const item of ret.items) {
-          returnedByItem.set(item.sourcePurchaseOrderItemId, (returnedByItem.get(item.sourcePurchaseOrderItemId) || 0) + Number(item.qty));
+          returnedByItem.set(item.sourcePurchaseOrderItemId, round2((returnedByItem.get(item.sourcePurchaseOrderItemId) || 0) + Number(item.qty)));
         }
       }
       const sourceItems = new Map(source.items.map((item) => [item.id, item]));
@@ -291,7 +294,7 @@ export async function POST(req: NextRequest) {
 
       // v2.1.84：FIFO 候选集（`debtOrders`）已在锁完供应商之后重查并校验过「全部落在已锁集合内」，
       // 这里直接用它冲应付：这些 purchase_orders 行都已在手上，不会再反向去抢别人的锁。
-      const orderDate = new Date();
+      const orderDate = parseBusinessDate();
       const returnNo = await generateDocNo(tx, 'PDD', orderDate);
       const created = await tx.purchaseReturn.create({
         data: {

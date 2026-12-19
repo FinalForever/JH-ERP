@@ -3,6 +3,142 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.61（2026-12-19）
+
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.61`（Android 默认 `versionCode 2026101` / iOS Build `1`，最低兼容 App `2.1.38`，数据库角色 Schema 版本 `8`）。本版本基于 ARM64 测试环境 六阶段全量实测验收报告（`0` 严重 / `0` 高危 / `0` 中危），仅同步 4 处包内测试资产断言与安全策略，不改动任何已通过实测验收的生产业务代码。
+
+### 修复（测试资产与 E2E 同步）
+- **单测断言同步（L-1）**：
+  - `tests/list-selection.test.ts`：更新 `SalesOrderListView.tsx` 拉取 `useEffect` 的源码锚点以匹配 `v2.2.59` 新增的 `prevFixedOrderTypeRef` 切换单据类型守卫。
+  - `tests/v2.1.91-print-debt-batch-accounts-views.test.ts`：放宽 `SalesOrderEditor.tsx` 账户接口正则以兼容 `v2.2.60` 接入的 `{ signal }` 取消参数（与 `PurchasesView.tsx` 保持一致）。
+- **E2E 脚本安全策略同步（L-2）**：
+  - `scripts/e2e/e2e-v2173-audit-fixes.mjs` 与 `scripts/e2e/e2e-v2175-sensitive-export.mjs`：引入与 `e2e-v2165-audit.mjs` 一致的 `nextTotp()` 轮换时间片助手，避免 95s 内 TOTP 同码复用被防重放策略拒绝；为两处 `toggle_active` 停用员工接口补齐 `password: SUPERADMIN_PASSWORD` 超管二次验证参数。
+
+## v2.2.60（2026-12-19）
+
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.60`（Android 默认 `versionCode 2026001` / iOS Build `1`，最低兼容 App 仍为 `2.1.38`，数据库角色 Schema 版本仍为 `8`，`.env` 无新增必填项）。
+
+### 修复与加固（v2.2.59 全仓深度复审收口）
+1. **加密表聚合 4 位小数升级为 `BigInt` 定点数累加（中危/低危）**：`src/lib/money.ts` 的 `sumDecimal4` 与 `src/lib/encrypted-search.ts` 的 `aggregateMatchedIds` 改为 `BigInt`（`×10000n`）定点数累加，彻底消除超大额 `Decimal(14,4)` 跨分块聚合超过 `Number.MAX_SAFE_INTEGER` 时的低位精度丢失，并同步更新 `encrypted-search.ts` 注释。
+2. **对账单明细汇总改用 `sumMoney`（中危）**：`src/lib/reconciliation-totals.ts` 移除私有 `round2` 改为复用 `@/lib/money` 的 `round2`/`sumMoney`，消除明细行 `qty`/`amount` 裸浮点累加尾差。
+3. **经营分析与往来对账接口补齐倒置日期区间 400 校验（低危）**：`GET /api/analytics` 与 `GET /api/finance/reconciliation` 校验 `startDate > endDate` / `dateFrom > dateTo` 直接返回 HTTP `400`。
+4. **Web 前端核销合计、多规格库存与打印数量合计改用定点累加（低危）**：`FinanceOrderManager.tsx`（编辑态 `allocTotals` 与详情态 `allocSum`）改用 `sumMoney`；`ProductMultiSpecEditor.tsx`（多规格总库存）与 `PrintRenderer.tsx`（打印单据总数量）改用 `sumDecimal4`。
+5. **Web 前端商品编辑与销售开单补齐 `AbortController` 与挂单请求序号守卫（低危）**：`ProductEditor.tsx` 商品详情请求、`SalesOrderEditor.tsx` 初始化 `Promise.all` 与 `loadDrafts()` 接入 `AbortController` 及 `draftsSeqRef` 卸载/重入中止。
+6. **移动端定点累加、定时器清理、首页请求序号守卫与文档同步（低危）**：`mobile/app/src/pages/Products.tsx` 库存合计改为 4 位小数定点数累加，`Analytics.tsx` 经营分析 KPI 与趋势合计改为整数分累加，`WebEntry.tsx` 聚焦 `setTimeout` 纳入 `focusTimer` 卸载清理，`Home.tsx` 首页看板补齐 `loadSeq` 防过期响应覆盖，`mobile/README-移动端.md` 同步修正过期的目标标签说明。
+
+## v2.2.59（2026-12-19）
+
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.59`（Android 默认 `versionCode 2025901` / iOS Build `1`，最低兼容 App 仍为 `2.1.38`，数据库角色 Schema 版本仍为 `8`，`.env` 无新增必填项）。
+
+### 修复与加固（v2.2.58 全仓复审收口）
+1. **加密表分批聚合 `_sum / _avg` 补齐 4 位小数定点数精度（中危）**：将 `sumDecimal4` 抽至 `src/lib/money.ts` 供 `src/lib/prisma.ts` 与前端复用；`src/lib/encrypted-search.ts` 的 `aggregateMatchedIds` 改为按 `×10000` 整数定点数跨分块累加 `_sum` 与 `_avg`，消除 `round2`/`.toFixed(2)` 对 `Decimal(14,4)`/`Decimal(12,4)` 列的跨块舍入截断。
+2. **`PurchasesView` 供应商列表补齐 `canViewSuppliers` 守卫（中危）**：`loadSuppliers()` 与其 `useEffect` 增加 `canViewSuppliers` 判断（并同步更新 `tests/v2.1.84-lock-order-and-return-guards.test.ts` 依赖断言），避免无权限时触发 403 请求。
+3. **`FinanceOrderManager` / `SalesOrderListView` 消除切换单据类型时的冗余中止请求（低危）**：在列表拉取 `useEffect` 中校验 `prevKindRef`/`prevFixedOrderTypeRef` 并将复位 `useEffect` 置于其后，切类型时直接等复位状态提交后只发一次干净请求。
+4. **`SalesOrderListView` 打印完成后同步更新底部详情抽屉状态（低危）**：`PrintOrderModal` 的 `onPrinted` 同步刷新 `selectedOrder.printStatus = 'PRINTED'`。
+5. **`CustomersView` 对账单导出图片文件名对齐已加载周期（低危）**：`handleShareStatementImage` 文件名优先使用 `stmtRange.start` / `stmtRange.end`，避免未点查询修改日期框导致文件名与图片内容周期错配。
+6. **`PurchaseReturnManager` 数量与金额汇总改用定点累加（低危）**：`displayTotalQty` 兜底求和改用 `round2` 步进累加，`estimate` 改用 `sumMoney` 消除浮点尾差。
+7. **`ProductDetailView` 补齐 `AbortController` 与 4 位库存汇总（低危）**：商品详情 `fetch` 接入 `AbortController` 卸载/切换中止，多规格库存合计改用 `sumDecimal4`。
+8. **iOS `ServerStore.swift` / `Info.plist` 明文 HTTP 提示文案与注释对齐（低危）**：`cleartextPolicyError` 与 `Info.plist` 注释同步改为「局域网 IP、.local 或 localhost」，与实际局域网判定逻辑及 Android 文案一致。
+
+## v2.2.58（2026-12-19）
+
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.58`（Android 默认 `versionCode 2025801` / iOS Build `1`，最低兼容 App 仍为 `2.1.38`，数据库角色 Schema 版本仍为 `8`，`.env` 无新增必填项）。
+
+### 修复与加固（全仓 916 文件逐行审查收口）
+1. **加密表 `aggregate(_sum / _avg)` 4 位小数精度保留（中危）**：`src/lib/prisma.ts` 非分批加密聚合兜底路径由 2 位 `sumMoney` 改为 4 位小数定点数累加 `sumDecimal4`（`×10000` 四舍五入后再除 `10000`），避免 `Decimal(14,4)` / `Decimal(12,4)` 成本与单价列在 `_sum` / `_avg` 中被截断为 2 位小数，同时移除不再使用的 `sumMoney` 导入。
+2. **移除无效的密文条码唯一索引（中危）**：`prisma/order-search-indexes.mjs` 移除对随机 IV 加密列 `product_variants.barcode` 建立的 `product_variants_barcode_uidx` 索引（密文列建库层唯一索引无法拦截明文重复；条码唯一性由应用层在 `jh-erp:product-identity-unique` 事务顾问锁内解密校验保证）。
+3. **销售单 Excel 导出 `ids` 长度与条数上限对齐（低危）**：`src/app/api/export/excel/route.ts` 的 `type === 'sales'` 分支补齐 `idsParam.length > 40000` 返回 `400` 与 `selectedIds.slice(0, 2000)`，与商品/客户导出口径一致。
+4. **财务转账列表分页大小联动（低危）**：`src/components/modules/FinanceView.tsx` 新增 `transferPageSize` 状态并接入 `/api/finance/transfers?page=${transferPage}&pageSize=${transferPageSize}` 与 `PaginationBar` 的 `onPageSizeChange`（切每页条数时同步重置 `transferPage = 1`）。
+5. **收付款单 / 销售单列表切换类型完整复位（低危）**：`src/components/modules/FinanceOrderManager.tsx` 切换 `kind` 时同步重置 `datePreset`、`dateFrom`、`dateTo` 与完整 `submittedFilters`；`src/components/modules/SalesOrderListView.tsx` 切换 `fixedOrderType` 时同步重置 `datePreset`、`startDate`、`endDate`、`hideVoided`、`q`、`adv` 与 `appliedFilters`。
+
+## v2.2.57（2026-12-19）
+
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.57`（Android 默认 `versionCode 2025701` / iOS Build `1`，最低兼容 App 仍为 `2.1.38`，数据库角色 Schema 版本仍为 `8`，`.env` 无新增必填项）。
+
+### 并发成本、加密字段排序与前端切换体验收口
+- **#119 进货与销售开单持锁后重读成本**：
+  - `src/app/api/purchases/route.ts`：多规格入库在锁定父商品后同步对 `product_variants` 行加 `FOR UPDATE` 锁并读取最新库存、期初/加权成本与进货价，不再复用锁前快照。
+  - `src/app/api/sales/route.ts`：`postsLedger` 路径在 `lockProducts` + `lockProductVariants` 持锁后批量重读商品与规格最新成本与进货价，刷新明细 `unitCost` / `costAmount` / `grossProfit` 与单据 `totalCost` / `totalProfit`（并复检 `Decimal(12,2)` 上限），同一批锁定快照同步用于低于进货价权限复检。
+- **#123 禁止列表按加密备注排序**：
+  - 后端 `src/app/api/customers/route.ts`、`src/app/api/products/route.ts`、`src/app/api/sales/route.ts` 从 `sortableFields` 移除 `remark`（同步清理无效权限分支）。
+  - 前端 `CustomersView.tsx`、`ProductsView.tsx` 移除 `remark` 排序键，`SalesOrderListView.tsx` 将备注列改为不可排序表头（`CspStyled as="th"`，保持 0 CSP 违规）。
+- **#135 / #136 / #139 / #142 / #143 前端切换与清空状态重置**：
+  - `PurchasesView.tsx`：切换至供应商子标签时同步重置 `supPage` 为 1。
+  - `SalesOrderListView.tsx`：切换单据类型（`fixedOrderType`）时重置页码、勾选集合、选中详情与排序；高级筛选点击「清空」同步重置页码。
+  - `FinanceOrderManager.tsx`：切换收款单/付款单（`kind`）时重置页码、关键词、隐藏作废与排序筛选。
+  - `CustomersView.tsx`：从客户列表打开对账单（未显式传日期）时自动复位为当月默认区间，且切换客户时清空上一客户旧数据，避免沿用另一客户的自定义筛选区间。
+
+## v2.2.56（2026-12-19）
+
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.56`（Android 默认 `versionCode 2025601` / iOS Build `1`，最低兼容 App 仍为 `2.1.38`，数据库角色 Schema 版本仍为 `8`，`.env` 无新增必填项）。
+
+### 缺陷修复（ARM64 测试环境 v2.2.55 全量验收检出）
+- **F-01【中】超管二次验证错误密码不再消耗 TOTP 防重放槽位**（`src/lib/superadmin-reauth.ts`）：`passwordOk` 为 `false` 时短路跳过 `verifyTotpCode`，防止「错误密码 + 有效动态口令」写入 95 秒防重放缓存导致紧随其后的正确「密码 + 同一动态口令」重试被误判为「2FA 动态口令不正确」并触发锁定级联。
+- **F-02【低】打印模板编辑器自定义商品属性异步加载同步保存基线**（`src/components/print/PrintTemplateEditor.tsx`）：`/api/settings` 异步加载 `productFieldConfig.customAttributes` 并对 `elements` 与 `historyState.stack` 应用 `applyCustomAttrs` 时，同步对 `savedSnapshotRef.current` 中的 `elements` 应用相同转换，修复租户启用自定义商品属性后打开模板未作任何修改直接关闭仍弹出「未保存修改」确认框的问题。
+
+### 测试与 E2E 资产同步
+- **合并 v2.2.55 6 处单测源码断言同步**（`ReconciliationView` / `print-amounts` / `products` / `products/import` / `InventoryView` / 移动端 `v2.1.93`）。
+- **F-03 E2E 脚本适配 v2.2.37/v2.2.38 安全策略**：
+  - `scripts/e2e/e2e-v2173-audit-fixes.mjs` 与 `scripts/e2e/e2e-v2175-sensitive-export.mjs`：超管 `PATCH /api/tenants/[id]/users` 的 `reset_password` 与 `reset_2fa` 请求补传 `password: SUPERADMIN_PASSWORD`。
+  - `scripts/e2e/e2e-v2165-audit.mjs` 与 `scripts/e2e/e2e-superadmin.mjs`：新增 `nextTotp()` 依次取用 `[-1, 0, +1]` 有效 30 秒时间片并在耗尽后等待下一窗口，避免连续操作复用同一 6 位口令触发 v2.2.37 防重放拦截（`e2e-superadmin.mjs` 错误密码负向用例保留 `totp(totpSecret)` 以持续回归验证 F-01）。
+
+## v2.2.55（2026-12-19）— 全仓金额/数量整数分累加统一与安全校验收紧
+
+- **金额与数量整数分累加统一（#83–#105）**：
+  - `src/lib/money.ts` 新增 `sumMoney()`，并在零依赖打印模块 `src/lib/print-amounts.mjs` 同步新增 `sumRounded2()` 与整数分版 `sumKnownAmounts()`，统一按整数分（`×100` 四舍五入）累加后再除 `100`，消除二进制浮点累加尾差。
+  - 全仓 22 处聚合/打印/对账/展示累加统一收口：包括 `src/lib/prisma.ts`（`_sum`/`_avg`）、`src/lib/encrypted-search.ts`、`src/lib/print-template.ts`、`src/lib/print-native-layout.ts`、`src/lib/purchase-return-display.ts`、`src/lib/supplier-reconciliation.ts`，以及 `ReconciliationView`、`FinanceOrderPrintModal`、`ProductDetailView`、`FinanceOrderManager` 与 `customers/[id]/statement`、`purchases/[id]`、`purchases/returns`、`finance/reconciliation`、`products`、`products/import` 接口。
+- **安全与缓存微调（#110 / #56）**：
+  - `src/lib/backup-restore.ts` 的 `backupMatchesCurrentTenant` 在系统设置行缺失时改为默认拒绝（fail-closed，`return false`），并同步更新 `tests/backup-restore.test.ts`（#110）。
+  - `src/lib/search-cache.ts` 与 `src/lib/order-search-cache.ts` 的全量校准周期 `FULL_RELOAD_MS` 由 30 分钟缩短至 5 分钟（#56）。
+- **v2.2.53/v2.2.54 复验问题修复（4 项）**：
+  - **【阻断修复】** `mobile/android/app/src/main/java/com/jherp/mobile/TokenStore.java` 移除 multi-catch 中与父类 `BadPaddingException` 存在继承关系的 `AEADBadTagException`（及多余 import），消除 Android `javac` 编译报错。
+  - `tests/unified-version.test.ts` 默认 `versionCode` 断言同步为 Build 1（`+ 1`），与 `build.gradle` 和 `tests/v2.1.58-mobile-version-policy.test.mjs` 一致。
+  - `mobile/tests/mobile-app.test.mjs` 两处遗留 `2.1.53` 断言（`MOBILE_APP_VERSION`、`MARKETING_VERSION`）同步至 `2.2.55`。
+  - `mobile/tests/v2.1.14-features.test.mjs` 同步 `PrintOrderModal.tsx` 多份打印（#161）后的 `multiCopyCss` / `multiCopyHtml` 断言。
+- **版本同步**：服务端 / 桌面端 / 移动端统一同步至 `v2.2.55`（Android `versionCode 2025501`，iOS `2.2.55` Build `1`，标签 `ios-v2.2.55-1` / `android-v2.2.55-1`，最低兼容 App 版本维持 `2.1.38`，数据库角色 schema 维持 `8`）。
+
+## v2.2.54（2026-12-19）— 数据库唯一索引、默认业务日期统一与前端交互/异常处理收口
+
+- **数据库与接口（#114 / #124）**：
+  - `prisma/order-search-indexes.mjs` 新增 `product_variants_barcode_uidx` PostgreSQL 非空部分唯一索引（`WHERE barcode IS NOT NULL AND barcode <> ''`），允许空条码的同时从库层彻底拦截重复规格条码；确认 `rate_limits`（#118）已由 `key @id` 主键唯一约束保障。
+  - 统一销售单、进货单、采购退货、资金流水、收付款单、资金转账等后端接口的默认业务日期解析，全部复用 `parseBusinessDate()`（`src/lib/business-date.ts`），消除手写拼接差异。
+- **前端错误样式、异常捕获与条码校验位（#155–#156 / #158 / #160 / #163 / #164 / #168）**：
+  - `PaperPrinterSettings.tsx` 拆分 `optionError` / `nativeTestError` 状态，打印模式保存或原生测试打印失败改用红色告警样式（`role="alert" text-red-600`），不再套用成功绿色样式（#168）。
+  - `ProductMultiSpecEditor.tsx` 规格图片上传补齐 `catch` 分支拦截异常并弹窗提示（#158）；`PrintTemplateEditor.tsx` 画布 `onDrop` 的 `JSON.parse` 包裹 `try/catch` 防止畸形拖放数据抛未捕获异常（#160），并在自定义属性列异步加载后同步更新撤销栈基线（#163）。
+  - `ProductsView.tsx` / `CustomersView.tsx` 在导入、新建、编辑保存后 `await` 列表刷新，确保刷新异常提示顺序可控（#155/#156）；`InventoryView.tsx`、`FinanceView.tsx`、`PurchasesView.tsx` 补齐切栏/返回列表时的页码重置（#140/#144/#145）。
+  - `src/lib/barcode-generate.ts` 新增 `computeEan13CheckDigit`：纯数字前缀生成 13 位条码时自动计算标准 GS1 EAN-13 第 13 位校验位，并同步更新 `tests/v2.1.91-reconciliation-sort-received-stocktake-barcode.test.ts`（#164）。
+- **版本同步**：服务端 / 桌面端 / 移动端统一同步至 `v2.2.54`（Android `versionCode 2025401`，iOS `2.2.54` Build `1`，标签 `ios-v2.2.54-1` / `android-v2.2.54-1`，最低兼容 App 版本维持 `2.1.38`，数据库角色 schema 维持 `8`）。
+
+## v2.2.53 (2026-12-18)
+
+### 移动端与原生端安全及体验收口（App v2.2.53 / Build 1）
+- **#12 / #24 局域网判定与自签证书豁免收紧**：Android `ServerStore.java`、iOS `ServerStore.swift` 与 `mobile/www/server-url.js` 的 `isLocalNetworkHost` 移除 CGNAT `100.64.0.0/10` 与单标签无点主机名豁免，仅允许 `localhost`、`.local`、RFC1918 私网、回环、链路本地及 IPv6 ULA/链路本地/`::1`，同步收窄明文 HTTP 与局域网自签证书放行范围。
+- **#68 原生打印 HTML 净化不误伤正文**：Android `JHNativePlugin.java` 与 iOS `JHNativePlugin.swift` 新增 `normalizePrintCss` / `normalizeCssText`，将 CSS 十六进制/反斜杠转义还原与 `/*...*/` 注释剥离严格限定在 `<style>...</style>` 块及内联 `style=` 属性内，正文中的路径反斜杠或注释字面量不再被篡改，同时保持 CSS 绕过防御有效。
+- **#169 生物识别解锁后立刻切后台补记时间**：`mobile/app/src/lib/biometric-lock.ts` 的 `BiometricLockController.appState` 在 `ignoreUntil` 窗口内收到切后台（`isActive === false`）时仍记录 `backgroundAt`，仅在窗口内返回前台时忽略锁屏，修复解锁后立即切后台长时间返回漏锁的问题。
+- **#170 Android 令牌瞬时读取异常不删令牌**：`mobile/android/app/src/main/java/com/jherp/mobile/TokenStore.java` 仅在密文损坏或密钥永久失效（`AEADBadTagException` / `BadPaddingException` / `IllegalBlockSizeException` / `IllegalArgumentException` / `KeyPermanentlyInvalidatedException`）时清理已存令牌，瞬时 Keystore 不可用仅返回 `null` 以便后续重试。
+- **#171 WebP 图片上传保留 `.webp` 扩展名**：`mobile/app/src/lib/image-upload.ts` 的 `uploadFilename` 新增 `image/webp -> .webp` 分支，小图直传不再将 WebP 误命名为 `.jpg`。
+- **#172 原生注释同步**：更新 `JHNativePlugin.java` 与 `ServerStore` 注释，与位图内联图片白名单及收紧后的局域网规则保持一致。
+
+### 版本说明
+- 服务端 / Windows 客户端升级至 `2.2.53`；iOS / Android 移动 App 同步升级至 `2.2.53`（iOS Build 1 / Android Build 1，默认 `versionCode 2025301`，目标标签 `ios-v2.2.53-1` / `android-v2.2.53-1`）；最低兼容 App 版本保持 `2.1.38`；数据库角色 schema 版本保持 `8`。
+
+## v2.2.52 (2026-12-18)
+
+- **数据库唯一约束与历史成本快照（#115/#116/#117/#120）**：
+  - `prisma/schema.prisma`：`SalesOrderItem` 与 `PurchaseOrderItem` 新增 `@@unique([orderId, lineNo])` 唯一约束，杜绝同单重复行号。
+  - `prisma/order-search-indexes.mjs`、`prisma/sync-tenant-columns.mjs`、`scripts/schema-provisioner.mjs`：新增 `ensureDefaultUniqueIndexes`，为 `fund_accounts(is_default)`、`customers(is_default_walk_in)`、`customers(is_default_wholesale)` 建立 PostgreSQL `WHERE ... = true` 部分唯一索引，从数据库层保证默认账户与默认散客唯一。
+  - `src/app/api/sales/[id]/route.ts`：修改历史销售单时按原明细 `productId + variantId` 队列保留历史 `unitCost` 快照，不再按商品当前最新成本覆盖历史毛利（新增商品行仍取当前成本）。
+- **资金与业务接口收口（#121/#122/#125）**：
+  - `src/app/api/sales/[id]/route.ts`：显式传入 `accountId: null/""` 且零实收时允许清空结算账户。
+  - `src/app/api/sales/route.ts`、`src/app/api/sales/[id]/route.ts`、`src/app/api/purchases/route.ts`、`src/app/api/purchases/[id]/route.ts`：即使实收/实付为 0，只要传入了非空 `accountId` 即校验账户真实存在，避免外键 500。
+  - `src/app/api/finance/transfers/route.ts`：列表查询与 `count` 统一限定 `status: COMPLETED` 且 `transferGroupNo: { not: null }`，修正分页总数口径。
+- **前端高频交互与打印/导出体验（#67/#154/#159/#161/#162/#167）**：
+  - `src/components/SuperAdminWorkspace.tsx`：复制临时密码改用 `async/await` 并捕获剪贴板失败，不再失败时仍提示复制成功。
+  - `src/components/MobileScanButton.tsx`：扫码流程补齐 `catch` 异常提示，消除未捕获 Promise 拒绝。
+  - `src/components/PrintOrderModal.tsx`：普通浏览器打印模式按所选 `copies`（1–20）输出分页副本，份数设置生效。
+  - `src/components/print/PrintTemplateEditor.tsx`：纸张宽/高上限由 1000/2000 对齐后端 600/1000；关闭按钮检测模板是否修改并弹出未保存确认。
+  - `src/components/modules/CustomersView.tsx` 与 `src/app/api/export/excel/route.ts`：客户导出支持传递 `ids`，勾选客户后点击导出仅导出勾选项。
+
 ## v2.2.51 (2026-12-18)
 
 - **修复 v2.2.50 真机复测发现的残留缺陷 D-03（桌面端销售开单单价框聚焦全选丢失）**：

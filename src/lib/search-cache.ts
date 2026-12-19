@@ -21,7 +21,7 @@ export type ProductStructuredFilters = Partial<Record<ProductStructuredFilterFie
  * 明文只存在于应用进程内存（与原先请求期间的解密结果同一信任边界），不落盘、不写日志。
  */
 
-const FULL_RELOAD_MS = 30 * 60 * 1000;
+const FULL_RELOAD_MS = 5 * 60 * 1000;
 /**
  * 单次搜索最多解析成 5000 个明文外键。5000 个 cuid 约 150KB 参数，PostgreSQL 处理良好；
  * 再收紧会让「一个字」这类宽泛关键字静默漏单，因此保持 5000，并在命中上限时置 truncated=true，

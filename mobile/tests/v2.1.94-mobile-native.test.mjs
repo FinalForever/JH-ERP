@@ -121,23 +121,14 @@ test('v2.1.94 #22 Android onReceivedSslError 只放行单纯 UNTRUSTED，并对 
 
 // ================================================================ 23. 数字主机名
 
-test('v2.1.94 #23 双端 isLocalNetworkHost 排除纯十进制与十六进制主机名', () => {
+test('v2.1.94 #23 / v2.2.55 #24 双端 isLocalNetworkHost 不再放行无点主机名（含数字写法）与 CGNAT', () => {
   const java = codeOnly(read(javaDir + 'ServerStore.java'));
-  assert.match(java, /private static final Pattern DECIMAL_HOST = Pattern\.compile\("\^\\\\d\+\$"\);/);
-  assert.match(java, /private static final Pattern HEX_HOST = Pattern\.compile\("\^0x\[0-9a-f\]\+\$"\);/);
-  assert.match(
-    java,
-    /if \(!host\.contains\("\."\) && !host\.contains\(":"\)\) \{[\s\S]{0,600}?return !DECIMAL_HOST\.matcher\(host\)\.matches\(\) && !HEX_HOST\.matcher\(host\)\.matches\(\);/,
-    '无点主机名分支排除数字写法',
-  );
-  assert.doesNotMatch(java, /if \(!host\.contains\("\."\) && !host\.contains\(":"\)\) return true;/, '旧的无条件放行已移除');
+  assert.doesNotMatch(java, /if \(!host\.contains\("\."\) && !host\.contains\(":"\)\)/, '无点主机名分支已彻底移除');
+  assert.doesNotMatch(java, /a == 100 && b >= 64 && b <= 127/, 'CGNAT 100.64.0.0/10 已移除');
 
   const swift = codeOnly(read(swiftDir + 'ServerStore.swift'));
-  assert.match(swift, /private static func isNumericIPv4Host\(_ host: String\) -> Bool \{/);
-  assert.match(swift, /if !host\.isEmpty && host\.allSatisfy\(\{ \$0 >= "0" && \$0 <= "9" \}\) \{ return true \}/, '纯十进制');
-  assert.match(swift, /guard host\.hasPrefix\("0x"\) else \{ return false \}/, '0x 前缀');
-  assert.match(swift, /return !isNumericIPv4Host\(host\)/, '无点主机名分支复用同一判定');
-  assert.doesNotMatch(swift, /if !host\.contains\("\."\) && !host\.contains\(":"\) \{ return true \}/, '旧的无条件放行已移除');
+  assert.doesNotMatch(swift, /if !host\.contains\("\."\) && !host\.contains\(":"\)/, '无点主机名分支已彻底移除');
+  assert.doesNotMatch(swift, /a == 100 && b >= 64 && b <= 127/, 'CGNAT 100.64.0.0/10 已移除');
 });
 
 // ================================================================ 24. shareFile 与 ZIP 会话

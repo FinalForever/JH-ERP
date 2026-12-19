@@ -98,10 +98,11 @@ export function AnalyticsPage() {
   const overview = data?.overview;
   const otherIn = other?.totalIn ?? 0;
   const otherOut = other?.totalOut ?? 0;
-  const income = overview ? Number(overview.salesAmount) + otherIn : 0;
-  const expense = overview?.costAmount !== undefined ? Number(overview.costAmount) + otherOut : undefined;
-  const profit = overview?.grossProfit !== undefined ? Number(overview.grossProfit) + otherIn - otherOut : undefined;
-  const trendTotal = trend?.reduce((sum, p) => sum + p.value, 0) ?? 0;
+  const toCents = (v: number) => (!Number.isFinite(v) || v === 0 ? 0 : (v < 0 ? -1 : 1) * Math.round(Math.abs(v) * 100 * (1 + Number.EPSILON)));
+  const income = overview ? (toCents(Number(overview.salesAmount)) + toCents(otherIn)) / 100 : 0;
+  const expense = overview?.costAmount !== undefined ? (toCents(Number(overview.costAmount)) + toCents(otherOut)) / 100 : undefined;
+  const profit = overview?.grossProfit !== undefined ? (toCents(Number(overview.grossProfit)) + toCents(otherIn) - toCents(otherOut)) / 100 : undefined;
+  const trendTotal = trend ? trend.reduce((sum, p) => sum + toCents(p.value), 0) / 100 : 0;
 
   if (!canViewAnalytics) {
     return <Page tabbar back={false} title="经营分析"><div className="empty">权限不足</div></Page>;

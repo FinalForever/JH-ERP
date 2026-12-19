@@ -6,7 +6,7 @@ import { MOBILE_ANDROID_CLIENT_ID, MOBILE_APP_MIN_VERSION, MOBILE_APP_VERSION, M
 const json = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 const iosWorkflow = readFileSync('.github/workflows/ios.yml', 'utf8');
 const androidWorkflow = readFileSync('.github/workflows/android.yml', 'utf8');
-test('当前服务端与 Windows 版本一致；移动 App 版本独立，仅随移动功能更新', () => {
+test('当前服务端、Windows 与移动 App 版本同步；默认 Android 构建号为 Build 1', () => {
   const serverVersion = json('package.json').version as string;
   assert.match(serverVersion, /^\d+\.\d+\.\d+$/);
   assert.equal(json('package-lock.json').version, serverVersion);
@@ -28,7 +28,7 @@ test('当前服务端与 Windows 版本一致；移动 App 版本独立，仅随
   const androidGradle = readFileSync('mobile/android/app/build.gradle', 'utf8');
   assert.match(androidGradle, new RegExp(`versionName "${esc}"`));
   const [ma, mi, pa] = appVersion.split('.').map(Number);
-  assert.match(androidGradle, new RegExp(`versionCode\\(\\(project\\.findProperty\\('jhVersionCode'\\) \\?: '${ma * 1000000 + mi * 10000 + pa * 100 + 2}'\\) as Integer\\)`));
+  assert.match(androidGradle, new RegExp(`versionCode\\(\\(project\\.findProperty\\('jhVersionCode'\\) \\?: '${ma * 1000000 + mi * 10000 + pa * 100 + 1}'\\) as Integer\\)`));
   assert.match(androidGradle, /parse\(file\('\.\.\/\.\.\/\.\.\/package\.json'\)\)\.version/);
   assert.match(androidGradle, /info\.appVersion != jhExpectedAppVersion/);
   assert.match(androidGradle, /if \(info\.version != jhExpectedUiVersion\)/);

@@ -59,16 +59,16 @@ function loadAndroidBridge({ fetchImpl, href = 'https://localhost/erp/index.html
   return { window, nativeCalls, callbacks, fetchCalls, history };
 }
 
-test('Android：客户端标识 jh-mobile-android/2.1.53，/api 请求从 https://localhost 改写到服务器并附 Bearer', async () => {
+test('Android：客户端标识 jh-mobile-android/2.2.61，/api 请求从 https://localhost 改写到服务器并附 Bearer', async () => {
   const env = loadAndroidBridge();
   const bridge = env.window.erpMobile;
   assert.equal(bridge.platform, 'android');
-  assert.equal(bridge.clientId, 'jh-mobile-android/2.1.53');
+  assert.equal(bridge.clientId, 'jh-mobile-android/2.2.61');
   assert.equal(bridge.appVersion, JSON.parse(read('../package.json')).version);
   await env.window.fetch('/api/auth/me?x=1');
   const sent = env.fetchCalls[0];
   assert.equal(sent.url, SERVER + '/api/auth/me?x=1');
-  assert.equal(sent.init.headers.get('X-JH-Client'), 'jh-mobile-android/2.1.53');
+  assert.equal(sent.init.headers.get('X-JH-Client'), 'jh-mobile-android/2.2.61');
   assert.equal(sent.init.headers.get('Authorization'), 'Bearer tok-android');
   assert.equal(sent.init.mode, 'cors');
   assert.equal(sent.init.credentials, 'omit');
@@ -188,7 +188,7 @@ test('Android 服务器地址规则与 server-url.js 一致（局域网判定、
   const req = createRequire(import.meta.url);
   const js = req('../www/server-url.js');
   // Java 中的私网判断条件与 JS 相同
-  for (const cond of ['a == 10', 'a == 127', '(a == 172 && b >= 16 && b <= 31)', '(a == 192 && b == 168)', '(a == 100 && b >= 64 && b <= 127)', '(a == 169 && b == 254)']) {
+  for (const cond of ['a == 10', 'a == 127', '(a == 172 && b >= 16 && b <= 31)', '(a == 192 && b == 168)', '(a == 169 && b == 254)']) {
     assert.ok(store.includes(cond), cond);
   }
   assert.equal(js.isLocalNetworkHost('192.168.1.88'), true);

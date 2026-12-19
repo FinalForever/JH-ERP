@@ -238,7 +238,7 @@ export function InventoryView({
               <h2 className="text-lg font-bold text-slate-800">库存盘点单</h2>
               <div className="mt-1 font-mono text-brand-600">单据编号：{stocktakeDetail.orderNo}</div>
             </div>
-            <button type="button" onClick={() => { setItems([]); setTotal(0); setTotalPages(1); setTab('logs'); }} className="min-h-11 sm:min-h-0 shrink-0 px-3 py-1.5 rounded-sm border border-slate-300 text-slate-600 hover:border-brand-500">
+            <button type="button" onClick={() => { setItems([]); setTotal(0); setTotalPages(1); setTab('logs'); setPage(1); }} className="min-h-11 sm:min-h-0 shrink-0 px-3 py-1.5 rounded-sm border border-slate-300 text-slate-600 hover:border-brand-500">
               返回库存流水
             </button>
           </div>

@@ -120,13 +120,13 @@ test('v2.1.91 条码生成：前缀截 11 位、空值回退 690、结果 13 位
   assert.equal(barcodePrefixOf('123456789012345'), '12345678901', '超长前缀截到 11 位');
 
   const code = generateUniqueBarcode('690', new Set(), () => 0);
-  assert.equal(code, '6900000000000');
+  assert.equal(code, '6900000000007');
   assert.equal(code.length, 13);
-  assert.equal(generateUniqueBarcode('123456789012345', new Set(), () => 0.5), '1234567890150', '超长前缀先截 11 位再拼随机位');
+  assert.equal(generateUniqueBarcode('123456789012345', new Set(), () => 0.5), '1234567890159', '超长前缀先截 11 位再拼随机位并附带 EAN-13 校验位');
 
   // 撞到已用编码要换一个，而不是原样返回
-  const taken = new Set(['6900000000000']);
-  assert.equal(generateUniqueBarcode('690', taken, () => 0.5), '6905000000000');
+  const taken = new Set(['6900000000007']);
+  assert.equal(generateUniqueBarcode('690', taken, () => 0.5), '6905000000002');
   // 随机数不变时每个候选都撞车 → 重试到上限后抛错（而不是返回已占用的编码）
   let retries = 0;
   assert.throws(

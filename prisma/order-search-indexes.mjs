@@ -96,3 +96,32 @@ export async function ensureOrderUpdatedAtIndexes(client, schemaName) {
   }
   return { created, warnings };
 }
+
+/**
+ * v2.2.52（#115/#116）：默认账户与默认零售/批发散客部分唯一索引（PostgreSQL partial unique index）。
+ * 幂等执行，失败只记录告警不阻断启动。
+ */
+const DEFAULT_UNIQUE_INDEXES = [
+  { table: 'fund_accounts', column: 'is_default', name: 'fund_accounts_single_default_uidx' },
+  { table: 'customers', column: 'is_default_walk_in', name: 'customers_single_default_walk_in_uidx' },
+  { table: 'customers', column: 'is_default_wholesale', name: 'customers_single_default_wholesale_uidx' },
+];
+
+export async function ensureDefaultUniqueIndexes(client, schemaName) {
+  const schema = quoteIdent(schemaName);
+  let created = 0;
+  const warnings = [];
+  for (const index of DEFAULT_UNIQUE_INDEXES) {
+    try {
+      await client.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS ${quoteIdent(index.name)} ON ${schema}.${quoteIdent(index.table)} (${quoteIdent(index.column)}) WHERE ${quoteIdent(index.column)} = true`
+      );
+      created += 1;
+    } catch (err) {
+      warnings.push(`建立唯一索引 ${index.name}（${schemaName}）失败：${err?.message || err}`);
+    }
+  }
+  // v2.2.58：ProductVariant.barcode 为随机 IV 的 AES-256-GCM 密文列，数据库层对密文建唯一索引无法拦截明文重复；
+  // 条码唯一性由应用层在 pg_advisory_xact_lock('jh-erp:product-identity-unique') 锁内解密校验保证。
+  return { created, warnings };
+}

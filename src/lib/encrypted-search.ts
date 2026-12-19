@@ -407,7 +407,7 @@ function toComparableExtreme(value: unknown): number | string | null {
 /**
  * 汇总在“命中 id 集合”上分块执行，每块走主键索引，只回传聚合值；
  * 与旧实现（把全部命中行读进内存再累加）结果一致，但不产生整表行对象。
- * `_sum` 按与旧实现相同的两位小数收口，`_min` / `_max` / `_count` 逐块归并。
+ * `_sum` / `_avg` 按 4 位小数 BigInt 定点数跨块累加，`_min` / `_max` / `_count` 逐块归并。
  */
 export async function aggregateMatchedIds(
   delegate: Pick<EncryptedSearchDelegate, 'aggregate'>,
@@ -468,8 +468,14 @@ export async function aggregateMatchedIds(
     return result;
   }
 
-  const sums: Record<string, number> = {};
-  const avgSums: Record<string, number> = {};
+  // v2.2.60：跨分块 _sum / _avg 统一按 4 位小数 BigInt 定点数（×10000n）累计，保留 Decimal(14,4)/Decimal(12,4) 精度并避免超大额跨块溢出
+  const scaleDecimal4 = (val: number): bigint => {
+    if (!Number.isFinite(val) || val === 0) return 0n;
+    const sign = val < 0 ? -1n : 1n;
+    return sign * BigInt(Math.round(Math.abs(val) * 10000 * (1 + Number.EPSILON)));
+  };
+  const sums: Record<string, bigint> = {};
+  const avgSums: Record<string, bigint> = {};
   const avgCounts: Record<string, number> = {};
   const mins: Record<string, { raw: unknown; comp: number | string }> = {};
   const maxes: Record<string, { raw: unknown; comp: number | string }> = {};
@@ -499,7 +505,7 @@ export async function aggregateMatchedIds(
       const partialSums = (partial._sum ?? {}) as Record<string, unknown>;
       for (const [field, enabled] of Object.entries(selection._sum)) {
         if (enabled !== true) continue;
-        sums[field] = (sums[field] ?? 0) + toNumber(partialSums[field] ?? 0);
+        sums[field] = (sums[field] ?? 0n) + scaleDecimal4(toNumber(partialSums[field] ?? 0));
       }
     }
     if (selection._avg) {
@@ -507,7 +513,7 @@ export async function aggregateMatchedIds(
       const partialCounts = (partial._count ?? {}) as Record<string, unknown>;
       for (const [field, enabled] of Object.entries(selection._avg)) {
         if (enabled !== true) continue;
-        avgSums[field] = (avgSums[field] ?? 0) + toNumber(partialSums[field] ?? 0);
+        avgSums[field] = (avgSums[field] ?? 0n) + scaleDecimal4(toNumber(partialSums[field] ?? 0));
         avgCounts[field] = (avgCounts[field] ?? 0) + toNumber(partialCounts[field] ?? 0);
       }
     }
@@ -549,7 +555,10 @@ export async function aggregateMatchedIds(
   if (selection._sum) {
     const rounded: Record<string, number> = {};
     for (const [field, enabled] of Object.entries(selection._sum)) {
-      if (enabled === true) rounded[field] = Number((sums[field] ?? 0).toFixed(2));
+      if (enabled === true) {
+        const scaled = sums[field] ?? 0n;
+        rounded[field] = scaled === 0n ? 0 : Number(scaled) / 10000;
+      }
     }
     result._sum = rounded;
   }
@@ -558,7 +567,8 @@ export async function aggregateMatchedIds(
     for (const [field, enabled] of Object.entries(selection._avg)) {
       if (enabled !== true) continue;
       const cnt = avgCounts[field] ?? 0;
-      out[field] = cnt > 0 ? (avgSums[field] ?? 0) / cnt : null;
+      const scaled = avgSums[field] ?? 0n;
+      out[field] = cnt > 0 ? (scaled === 0n ? 0 : Number(scaled) / 10000) / cnt : null;
     }
     result._avg = out;
   }

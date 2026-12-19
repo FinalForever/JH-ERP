@@ -36,7 +36,7 @@
 	<string>嘉恒进销存需要访问本地网络，以连接您部署在局域网内的进销存服务器（例如 http://192.168.1.88:3000）。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<!-- 允许明文 http 访问局域网：私网 IP、.local 域名和无点主机名。公网地址仍强制 HTTPS（不开启 NSAllowsArbitraryLoads）。 -->
+		<!-- 允许明文 http 访问局域网：私网 IP、.local 域名与 localhost。公网地址仍强制 HTTPS（不开启 NSAllowsArbitraryLoads）。 -->
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>

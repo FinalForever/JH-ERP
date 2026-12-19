@@ -6,6 +6,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ImagePlus, Plus, Sparkles, X } from 'lucide-react';
 import Image from 'next/image';
 import { getImageVariantUrl } from '@/lib/image-variant-url';
+import { sumDecimal4 } from '@/lib/money';
 import { ProductVariantItem, ProductVariantSubPrice, Role } from '@/lib/types';
 
 export interface VariantDraft {
@@ -266,13 +267,17 @@ export function ProductMultiSpecEditor({
       } else {
         appAlert(`规格图片上传失败：${result.error}`);
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        appAlert(err instanceof Error && err.message ? `规格图片上传失败：${err.message}` : '规格图片上传失败，请检查服务器连接');
+      }
     } finally {
       uploadingRef.current = false;
       if (mountedRef.current) setUploadingIdx(null);
     }
   }
 
-  const totalStock = Math.round(variants.reduce((s, v) => s + (Number(v.stockQty) || 0), 0) * 100) / 100;
+  const totalStock = sumDecimal4(variants.map((v) => v.stockQty));
 
   return (
     <div className="space-y-6">

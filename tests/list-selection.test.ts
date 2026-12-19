@@ -53,7 +53,7 @@ test('客户列表的分页加载不改选择，规范化筛选实际变化才�
 
 test('销售单、销售退货单与报价单共用跨页选择；当前页全选/取消不影响其他页，筛选变化清空旧范围', () => {
   const loadStart = sales.indexOf('const fetchOrders = useCallback');
-  const loadEnd = sales.indexOf('useEffect(() => {\n    fetchOrders();', loadStart);
+  const loadEnd = sales.indexOf('useEffect(() => {\n    if (prevFixedOrderTypeRef.current !== fixedOrderType) return;\n    fetchOrders();', loadStart);
   assert.ok(loadStart >= 0 && loadEnd > loadStart);
   assert.doesNotMatch(sales.slice(loadStart, loadEnd), /setCheckedIds\s*\(/);
   assert.match(sales, /isPageFullySelected\(currentPageIds, checkedIds\)/);

@@ -178,12 +178,14 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
   /** v2.2.08：同步追踪当前聚焦行 key，避免 onBlur 的 180ms 定时器用陈旧闭包误杀新行的搜索与规格面板 */
   const activeKeyRef = useRef<string | null>(null);
   const blurTimer = useRef<number | null>(null);
+  const focusTimer = useRef<number | null>(null);
   /** v2.2.06：回车时「等搜索回来再选第一项」的待办（key + 当时的输入） */
   const pendingPick = useRef<{ key: string; text: string } | null>(null);
   // v2.2.06：卸载时清掉在途的防抖定时器并作废在途请求，回调不再往已卸载的组件写 state
   useEffect(() => () => {
     if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
     if (blurTimer.current) { window.clearTimeout(blurTimer.current); blurTimer.current = null; }
+    if (focusTimer.current) { window.clearTimeout(focusTimer.current); focusTimer.current = null; }
     seq.current += 1;
     pendingPick.current = null;
     activeKeyRef.current = null;
@@ -280,7 +282,9 @@ export function WebLineRows({ lines, setLines, mode, source, customerId, showDis
       setLines((prev) => prev.map((item) => (item.key === key ? { ...line, key, qty: item.qty > 0 ? item.qty : line.qty, remark: item.remark } : item)));
     }
     closeSearch(key);
-    window.setTimeout(() => {
+    if (focusTimer.current) { window.clearTimeout(focusTimer.current); focusTimer.current = null; }
+    focusTimer.current = window.setTimeout(() => {
+      focusTimer.current = null;
       const target = document.querySelector<HTMLInputElement>(`[data-we-qty="${key.startsWith(BLANK_PREFIX) ? line.key : key}"]`);
       target?.focus();
     }, 50);

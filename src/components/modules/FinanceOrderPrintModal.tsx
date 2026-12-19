@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import { sumMoney } from '@/lib/money';
 import { escapeHtmlText } from '@/lib/html-escape';
 import Image from 'next/image';
 import { Printer, Copy, ImageDown, FileDown, X } from 'lucide-react';
@@ -85,7 +86,7 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       ? order.accountSplits.filter((s) => Number(s.amount) > 0)
       : [{ accountId: order.account.id, accountName: order.account.name, amount: Number(order.amount) }];
 
-  const totalAllocated = order.allocations.reduce((s, a) => s + Number(a.amount || 0), 0);
+  const totalAllocated = sumMoney(order.allocations.map((a) => a.amount || 0));
   // v2.1.91：未结金额被脱敏（字段缺失）时整列隐藏，避免打印假 0.00 误导对账
   const canSeeUnpaidAmount = order.allocations.some((a) => {
     const doc = isReceipt ? a.salesOrder : a.purchaseOrder;

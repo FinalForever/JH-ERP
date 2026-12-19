@@ -1,4 +1,5 @@
 import { hasAtMostDecimalPlaces, optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { parseBusinessDate } from '@/lib/business-date';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -6,7 +7,7 @@ import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } fr
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
-import { calcPaymentStatus, round2 } from '@/lib/money';
+import { calcPaymentStatus, round2, sumMoney } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
@@ -438,6 +439,9 @@ export async function PUT(
         ? await tx.fundAccount.findMany({ where: { id: { in: lockedAccountIds } }, select: { id: true, name: true, isActive: true, balance: true } })
         : [];
       const lockedAccountById = new Map(lockedAccounts.map((account) => [account.id, account]));
+      if (accountId && !lockedAccountById.has(accountId)) {
+        throw new Error('所选结算账户不存在');
+      }
       const rollbackPlans = await buildPurchaseRollbackPlans(tx, existing.id, existing.items);
       // v2.1.93：原单每行单价（按 商品+规格+单位+换算率 定位），供无进货价权限的改单沿用。
       // 旧实现是 Map<string, number>，同一 key 在原单里出现多行且单价不同时只留第一行，并给后续所有
@@ -684,16 +688,18 @@ export async function PUT(
         const partyBlockReason = editPartyBalanceBlockReason('supplier', { isActive: newSup.isActive }, round2(-oldUnpaid + unpaidAmount));
         if (partyBlockReason) throw new Error(partyBlockReason);
       }
-      const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : existing.orderDate;
+      const orderDate = d.orderDate ? parseBusinessDate(d.orderDate) : existing.orderDate;
 
       if (round2(paidAmount) > 0) {
         if (!accountId) throw new Error('存在实付金额时必须选择有效的结算账户');
         const lockedAccount = lockedAccountById.get(accountId);
         if (!lockedAccount?.isActive) throw new Error('所选结算账户不存在或已停用');
         // 旧流水回滚已在上面写入同一事务：用锁定时的余额 + 回滚净额得到回滚后余额，再扣本次实付
-        const rollbackDelta = oldFlows
-          .filter((flow) => flow.accountId === accountId)
-          .reduce((sum, flow) => sum + (flow.direction === FundDirection.OUT ? Number(flow.amount) : -Number(flow.amount)), 0);
+        const rollbackDelta = sumMoney(
+          oldFlows
+            .filter((flow) => flow.accountId === accountId)
+            .map((flow) => (flow.direction === FundDirection.OUT ? Number(flow.amount) : -Number(flow.amount)))
+        );
         const balanceAfterRollback = round2(Number(lockedAccount.balance) + rollbackDelta);
         if (round2(balanceAfterRollback - paidAmount) < 0) throw new Error('实付金额超过锁定后的账户可用余额');
       }

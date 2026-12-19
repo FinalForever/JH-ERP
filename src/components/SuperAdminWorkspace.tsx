@@ -1389,9 +1389,17 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                     {newPasswordInput && (
                       <button
                         type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(newPasswordInput);
-                          flash('已复制新密码到剪贴板');
+                        onClick={async () => {
+                          if (!navigator.clipboard?.writeText) {
+                            await appAlert('当前环境不支持自动复制，请手动复制临时密码');
+                            return;
+                          }
+                          try {
+                            await navigator.clipboard.writeText(newPasswordInput);
+                            flash('已复制新密码到剪贴板');
+                          } catch {
+                            await appAlert('复制到剪贴板失败，请手动复制临时密码');
+                          }
                         }}
                         className="px-2.5 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded-sm flex items-center gap-1"
                       >

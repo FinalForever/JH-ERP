@@ -35,7 +35,10 @@ export async function verifySuperAdminReauth(opts: {
     return noStoreJson({ error: `${opts.actionLabel}需要输入 6 位 2FA 动态口令`, requireReauth: true }, { status: 400 });
   }
   const passwordOk = await verifyPassword(password, sa.passwordHash);
-  const totpOk = !sa.totpEnabled || (sa.totpSecret ? verifyTotpCode(totpCode, sa.totpSecret) : false);
+  // 密码未通过时短路跳过 verifyTotpCode，避免错误密码消耗 95 秒 TOTP 防重放槽位导致立即重试被误拒
+  const totpOk = !passwordOk
+    ? false
+    : !sa.totpEnabled || (sa.totpSecret ? verifyTotpCode(totpCode, sa.totpSecret) : false);
   if (!passwordOk || !totpOk) {
     try {
       await recordLoginFailure(opts.ip, lockName);

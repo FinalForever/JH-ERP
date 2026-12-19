@@ -124,7 +124,7 @@ test('v2.1.96 #4 导入的 num() 带列上限、parseRate() 限 Decimal(12,4)', 
 test('v2.1.96 #4 多规格汇总库存在入库前按组校验，并在事务内再拦一道', () => {
   const code = codeOnly(read('src/app/api/products/import/route.ts'));
   const groupCheck = sliceBetween(code, 'for (const rows of multiSpecGroups.values()) {', 'if (rowErrors.length) {');
-  assert.match(groupCheck, /const groupStock = Math\.round\(rows\.reduce/, '缺按组汇总');
+  assert.match(groupCheck, /const groupStock = sumMoney\(rows\.map\(\(row\) => row\.stockQty\)\)/, '缺按组汇总');
   assert.match(groupCheck, /if \(exceedsDecimalLimit\(groupStock, MAX_DECIMAL_12_2\)\) \{/, '缺上限判断');
   assert.match(groupCheck, /rowErrors\.push\(`第 \$\{rows\[0\]\.rowNo\} 行/, '违规行要带行号记进 rowErrors');
   // 创建路径

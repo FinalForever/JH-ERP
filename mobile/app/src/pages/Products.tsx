@@ -69,7 +69,15 @@ export function ProductsPage({ mode = 'products' }: { mode?: 'products' | 'inven
     return { items: data.items, total: data.total, totalPages: data.totalPages };
   }, [q, category, sort, lowOnly, canViewProducts]);
 
-  const loadedStock = useMemo(() => list.items.reduce((sum, item) => sum + Number(item.stockQty || 0), 0), [list.items]);
+  const loadedStock = useMemo(() => {
+    let scaled = 0;
+    for (const item of list.items) {
+      const n = Number(item.stockQty || 0);
+      if (!Number.isFinite(n) || n === 0) continue;
+      scaled += (n < 0 ? -1 : 1) * Math.round(Math.abs(n) * 10000 * (1 + Number.EPSILON));
+    }
+    return scaled === 0 ? 0 : scaled / 10000;
+  }, [list.items]);
   const allLoaded = !list.hasMore;
 
   function openProductDetail(productId: string) {

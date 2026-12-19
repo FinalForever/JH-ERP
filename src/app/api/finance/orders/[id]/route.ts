@@ -1,4 +1,5 @@
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
+import { parseBusinessDate } from '@/lib/business-date';
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
@@ -496,7 +497,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
           }
         }
 
-        const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : existing.bizDate;
+        const bizDate = d.bizDate ? parseBusinessDate(d.bizDate) : existing.bizDate;
         const saved = await tx.fundFlow.update({
           where: { id: existing.id },
           data: {

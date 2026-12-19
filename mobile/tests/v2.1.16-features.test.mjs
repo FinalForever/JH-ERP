@@ -131,6 +131,9 @@ test('生物识别锁定状态机：启动锁定、宽限时间、验证中忽�
   assert.equal(c.appState(false, 1000), true, '验证中（系统弹窗）忽略');
   assert.equal(c.endAuth(true, 1000), false);
   assert.equal(c.appState(true, 1000 + BIOMETRIC_SETTLE_MS - 1), false, '验证结束后短暂忽略');
+  c.appState(false, 1000 + 100);
+  assert.equal(c.appState(true, 1000 + 100 + 30_000), true, '解锁后立刻切后台且超宽限返回仍应锁定');
+  c.endAuth(true, 35_000);
   c.appState(false, 10_000);
   assert.equal(c.appState(true, 10_000 + 29_000), false, '宽限期内返回不锁');
   c.appState(false, 50_000);

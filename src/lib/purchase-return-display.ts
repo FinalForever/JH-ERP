@@ -17,7 +17,13 @@ export type PurchaseReturnDisplaySource = {
 
 export function withReturnDisplayFields<T extends PurchaseReturnDisplaySource>(row: T) {
   const items = Array.isArray(row.items) ? row.items : [];
-  const totalQty = Math.round(items.reduce((sum, item) => sum + Number(item.qty || 0), 0) * 100) / 100;
+  let totalQtyCents = 0;
+  for (const item of items) {
+    const n = Number(item.qty || 0);
+    if (!Number.isFinite(n) || n === 0) continue;
+    totalQtyCents += (n < 0 ? -1 : 1) * Math.round(Math.abs(n) * 100 * (1 + Number.EPSILON));
+  }
+  const totalQty = totalQtyCents === 0 ? 0 : totalQtyCents / 100;
   return {
     ...row,
     returnAmount: row.totalAmount ?? null,

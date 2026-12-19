@@ -172,7 +172,7 @@ export function backupMatchesCurrentTenant(
   payload: FullBackupPayload,
   currentSetting: { orgAccount: string } | null,
 ): boolean {
-  if (!currentSetting) return true;
+  if (!currentSetting) return false;
   const backupAccount = payload.data.systemSettings[0]?.orgAccount;
   return typeof backupAccount === 'string' && backupAccount.trim() === currentSetting.orgAccount.trim();
 }

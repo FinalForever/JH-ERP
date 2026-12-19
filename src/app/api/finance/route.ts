@@ -1,4 +1,5 @@
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
+import { parseBusinessDate } from '@/lib/business-date';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { invalidEnumQuery } from '@/lib/query-enum';
@@ -213,7 +214,7 @@ export async function POST(req: NextRequest) {
       throw new Error(`资金账户余额超出可处理范围（上限 ¥${MAX_DECIMAL_12_2_TEXT}）`);
     }
 
-    const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : new Date();
+    const bizDate = parseBusinessDate(d.bizDate);
     const prefix =
       d.flowType === 'OTHER_IN'
         ? 'QTS'

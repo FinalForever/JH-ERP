@@ -3,13 +3,16 @@ package com.jherp.mobile;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
 import java.util.List;
+import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
+import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
@@ -57,9 +60,13 @@ final class TokenStore {
             cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, all, 0, 12));
             byte[] plain = cipher.doFinal(all, 12, all.length - 12);
             return new String(plain, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            // 密钥被系统清除或数据损坏：丢弃令牌，用户重新登录即可
+        } catch (BadPaddingException | IllegalBlockSizeException
+                | IllegalArgumentException | KeyPermanentlyInvalidatedException e) {
+            // 仅在密文损坏、认证标签不匹配或密钥被系统永久失效时丢弃令牌，用户重新登录即可
             prefs(context).edit().remove(account).apply();
+            return null;
+        } catch (Exception e) {
+            // 偶发 Keystore 不可用/锁屏未就绪等瞬时读取异常：保留已存密文，下次重试
             return null;
         }
     }

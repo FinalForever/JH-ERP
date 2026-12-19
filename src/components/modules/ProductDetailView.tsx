@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { sumDecimal4 } from '@/lib/money';
 import Image from 'next/image';
 import { ImageIcon } from 'lucide-react';
 import { ProductItem, ProductVariantItem, CurrentUser, fmtMoney } from '@/lib/types';
@@ -43,18 +44,19 @@ export function ProductDetailView({ productId, currentUser, refreshKey = 0, onBa
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setError('');
-    fetch(`/api/products/${productId}`)
+    fetch(`/api/products/${productId}`, { signal: controller.signal })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '读取商品详情失败');
         return data.product as ProductItem;
       })
       .then((p) => { if (!cancelled) setProduct(p); })
-      .catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : '读取商品详情失败'); })
+      .catch((err: unknown) => { if (!cancelled && !controller.signal.aborted) setError(err instanceof Error ? err.message : '读取商品详情失败'); })
       .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [productId, refreshKey]);
 
   const variants: ProductVariantItem[] = useMemo(() => (product?.hasMultiSpec ? product.variants || [] : []), [product]);
@@ -214,7 +216,7 @@ export function ProductDetailView({ productId, currentUser, refreshKey = 0, onBa
                 <tr className="border-t border-slate-200 bg-slate-50 font-semibold">
                   <td className={td}>合计</td>
                   <td className={td}>{activeStockUnit?.unit || p.primaryUnit}</td>
-                  <td className={td}>{stockText(stockRows.reduce((s, r) => s + r.stock, 0))}</td>
+                  <td className={td}>{stockText(sumDecimal4(stockRows.map((r) => r.stock)))}</td>
                 </tr>
               )}
             </tbody>

@@ -29,19 +29,14 @@ export interface ReconTotals {
   debtDelta: number;
 }
 
-const round2 = (value: number): number => {
-  if (!Number.isFinite(value) || value === 0) return 0;
-  const sign = value < 0 ? -1 : 1;
-  const scaled = Math.abs(value) * 100;
-  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
-};
+import { round2, sumMoney } from '@/lib/money';
 
 export function sumReconTotals(entries: readonly ReconTotalsEntry[], returnDocTypes: ReadonlySet<string>): ReconTotals {
   return entries.reduce<ReconTotals>((acc, entry) => {
     const sign = returnDocTypes.has(entry.docType) ? -1 : 1;
     return {
-      qty: round2(acc.qty + sign * entry.items.reduce((sum, item) => sum + Number(item.qty || 0), 0)),
-      goodsAmount: round2(acc.goodsAmount + sign * entry.items.reduce((sum, item) => sum + Number(item.amount || 0), 0)),
+      qty: round2(acc.qty + sign * sumMoney(entry.items.map((item) => item.qty))),
+      goodsAmount: round2(acc.goodsAmount + sign * sumMoney(entry.items.map((item) => item.amount))),
       freightAmount: round2(acc.freightAmount + sign * Number(entry.freightAmount || 0)),
       discountAmount: round2(acc.discountAmount + sign * Number(entry.discountAmount || 0)),
       receivableAmount: round2(acc.receivableAmount + Number(entry.receivableAmount || 0)),

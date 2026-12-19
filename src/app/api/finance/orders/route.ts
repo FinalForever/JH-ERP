@@ -1,4 +1,5 @@
 import { firstInvalidBusinessDateQueryParam, optionalBusinessDateSchema } from '@/lib/input-bounds';
+import { parseBusinessDate } from '@/lib/business-date';
 import { safeErrorMessage } from '@/lib/api-error';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -235,7 +236,7 @@ export async function POST(req: NextRequest) {
         lockedAccounts.set(accountId, rows[0]);
       }
 
-      const bizDate = d.bizDate ? new Date(`${d.bizDate}T12:00:00+08:00`) : new Date();
+      const bizDate = parseBusinessDate(d.bizDate);
       const flowNo = await generateDocNo(tx, isReceipt ? 'SKD' : 'FKD', bizDate);
 
       // 校验并更新各结算账户余额（收款增加资金，付款减少资金）

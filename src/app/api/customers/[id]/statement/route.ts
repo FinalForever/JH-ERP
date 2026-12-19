@@ -3,7 +3,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { hasPermission, requirePermission } from '@/lib/permissions';
-import { round2 } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 import { currentBusinessMonth } from '@/lib/business-date';
 import { loadCustomerStatement } from '@/lib/customer-statement';
@@ -76,9 +76,9 @@ export async function GET(
   let filteredEntries = entries;
   let filteredTotals = totals;
   if (!canSeeCustomerDebt) {
-    const openingReceivable = entries
-      .filter((entry) => entry.kind === 'OPENING')
-      .reduce((acc, entry) => acc + entry.receivableAmount, 0);
+    const openingReceivable = sumMoney(
+      entries.filter((entry) => entry.kind === 'OPENING').map((entry) => entry.receivableAmount)
+    );
     filteredEntries = entries.filter((entry) => entry.kind !== 'OPENING');
     filteredTotals = {
       ...totals,

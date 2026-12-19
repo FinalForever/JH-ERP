@@ -361,6 +361,8 @@ export function PurchasesView({
     supplierListAbortRef.current = null;
     invalidateOrderDetail();
     setSubTab(next);
+    if (next === 'orders') setPage(1);
+    if (next === 'suppliers') setSupPage(1);
   }, [canViewPurchases, canViewSuppliers, canCreatePurchase, invalidateOrderDetail, subTab]);
   // v2.1.96：供应商建档/修改/删除共用的同步闩（见 handleSaveSupplier / handleDeleteSupplier）
   const supplierBusyRef = useRef(false);
@@ -629,6 +631,8 @@ export function PurchasesView({
   }, []);
 
   const loadSuppliers = useCallback(async () => {
+    // v2.2.59：无 suppliers.view 时不发起供应商列表请求，避免 403 弹窗
+    if (!canViewSuppliers) return;
     // v2.1.95：供应商列表分页/搜索的请求序号——先发的慢响应后回来会把新页与应付合计盖成旧页
     const seq = ++supplierListSeq.current;
     supplierListAbortRef.current?.abort();
@@ -654,15 +658,15 @@ export function PurchasesView({
     setSupTotal(d.total || 0);
     setSupTotalPages(d.totalPages || 1);
     setTotalPayable(Number(d.totalPayable || 0));
-  }, [supPage, supPageSize, submittedSupQ]);
+  }, [supPage, supPageSize, submittedSupQ, canViewSuppliers]);
 
   useEffect(() => {
     if (subTab === 'orders' && mode === 'list') loadOrders();
   }, [subTab, mode, loadOrders]);
 
   useEffect(() => {
-    if (subTab === 'suppliers') loadSuppliers();
-  }, [subTab, loadSuppliers]);
+    if (subTab === 'suppliers' && canViewSuppliers) loadSuppliers();
+  }, [subTab, canViewSuppliers, loadSuppliers]);
 
   async function loadEditorBaseData(signal: AbortSignal, seq: number, selectSupplierId?: string, selectAccountId?: string | null, selectSupplierName?: string, preserveAccountSelection = false) {
     // v2.2.00：开单/改单的基础数据（供应商 + 结算账户）也纳入 orderDetail 的序号与中止句柄。

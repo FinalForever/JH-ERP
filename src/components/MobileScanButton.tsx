@@ -56,6 +56,10 @@ export function MobileScanButton({
       } else if (outcome.status === 'error') {
         await appAlert(`扫码失败：${outcome.message}`);
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        await appAlert(err instanceof Error && err.message ? `扫码处理失败：${err.message}` : '扫码处理失败');
+      }
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);

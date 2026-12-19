@@ -217,10 +217,15 @@ export function SalesOrderEditor({
    */
   const customerDetailSeq = useRef<Map<string, number>>(new Map());
   const customerDetailMounted = useRef(true);
+  const draftsSeqRef = useRef(0);
+  const draftsAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     customerDetailMounted.current = true;
     return () => {
       customerDetailMounted.current = false;
+      draftsSeqRef.current += 1;
+      draftsAbortRef.current?.abort();
+      draftsAbortRef.current = null;
     };
   }, []);
   const backfillCustomerDetail = useCallback((customerId: string) => {
@@ -763,17 +768,19 @@ export function SalesOrderEditor({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     Promise.all([
       // v1.50：不再一次拉取全部客户（最多 5000），首屏只取默认客户 + 前 50 位，其余按关键词到服务端搜索
       // v2.1.91：客户/业务员任一请求失败（403/5xx/非 JSON）只兜底为空列表，不拖垮整组初始化（账户/原单据照常加载）
       canViewCustomers
-        ? fetch(`/api/customers?sort=picker&page=1&pageSize=${CUSTOMER_PICKER_RESULT_LIMIT}`).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] }))
+        ? fetch(`/api/customers?sort=picker&page=1&pageSize=${CUSTOMER_PICKER_RESULT_LIMIT}`, { signal }).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] }))
         : Promise.resolve({ items: [] }),
-      fetch('/api/users?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
+      fetch('/api/users?options=1', { signal }).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
       // v2.1.91：结算账户下拉框改用账户接口（销售员/仓管没有 `finance.view`，旧接口 403 导致拉不到账户）
-      fetch('/api/finance/accounts?options=1').then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
+      fetch('/api/finance/accounts?options=1', { signal }).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })),
       editingOrder?.id && canViewSales
-        ? fetch(`/api/sales/${editingOrder.id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        ? fetch(`/api/sales/${editingOrder.id}`, { signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
         : Promise.resolve(null),
     ]).then(([custData, userData, finData, freshOrderRes]) => {
       if (cancelled) return;
@@ -834,7 +841,7 @@ export function SalesOrderEditor({
       }
     });
     return () => {
-      cancelled = true;
+      cancelled = true; controller.abort();
     };
   }, [editingOrder, applyOrderToForm, changeCustomerId, backfillCustomerDetail, canViewCustomers, canViewSales]);
 
@@ -1424,9 +1431,14 @@ export function SalesOrderEditor({
   }
 
   async function loadDrafts() {
+    const seq = ++draftsSeqRef.current;
+    draftsAbortRef.current?.abort();
+    const controller = new AbortController();
+    draftsAbortRef.current = controller;
     try {
-      const res = await fetch('/api/sales?status=DRAFT&page=1&pageSize=20');
+      const res = await fetch('/api/sales?status=DRAFT&page=1&pageSize=20', { signal: controller.signal });
       const data = await res.json().catch(() => ({}));
+      if (controller.signal.aborted || seq !== draftsSeqRef.current) return;
       if (!res.ok) {
         // 失败不覆盖已有挂单列表、不打开弹窗，避免把失败误报成「暂无挂单」
         setToast({ type: 'err', text: data.error || '加载挂单失败，请重试' });
@@ -1435,6 +1447,7 @@ export function SalesOrderEditor({
       setDrafts(data.items || []);
       setShowDraftsModal(true);
     } catch {
+      if (controller.signal.aborted || seq !== draftsSeqRef.current) return;
       setToast({ type: 'err', text: '加载挂单失败，请检查服务器连接' });
     }
   }

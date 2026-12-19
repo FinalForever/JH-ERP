@@ -191,7 +191,7 @@ test('v2.1.91 结算账户接口：单据权限也能读，但无 finance.view �
   assert.match(code, /return NextResponse\.json\(\{ items: options \}\);/, '脱敏分支不带 totalBalance');
 
   // 三个前端入口都改走账户接口
-  assert.match(codeOnly(read('src/components/modules/SalesOrderEditor.tsx')), /fetch\('\/api\/finance\/accounts\?options=1'\)/);
+  assert.match(codeOnly(read('src/components/modules/SalesOrderEditor.tsx')), /fetch\('\/api\/finance\/accounts\?options=1'(?:, \{ signal \})?\)/);
   assert.match(codeOnly(read('src/components/modules/PurchasesView.tsx')), /fetch\('\/api\/finance\/accounts\?options=1'(?:, \{ signal \})?\)/);
   assert.match(codeOnly(read('mobile/app/src/components/pickers.tsx')), /api\.get<\{ items: AccountOption\[\] \}>\('\/api\/finance\/accounts\?options=1'\)/);
   assert.match(codeOnly(read('src/components/modules/CustomersView.tsx')), /fetch\('\/api\/finance\/accounts\?options=1'(?:, \{ signal: controller\.signal \})?\)/);

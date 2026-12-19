@@ -1,6 +1,6 @@
 import { hasAtMostDecimalPlaces, optionalBusinessDateSchema } from '@/lib/input-bounds';
 import { netSalesSummary, resolveSalesListSummaryMode, salesSummaryWhere, type SalesAmountSummary } from '@/lib/order-list-summary';
-import { formatBusinessDate } from '@/lib/business-date';
+import {formatBusinessDate, parseBusinessDate } from '@/lib/business-date';
 import { sanitizeSpreadsheetText } from '@/lib/spreadsheet-text';
 import { safeErrorMessage } from '@/lib/api-error';
 import { decryptResultDeep } from '@/lib/crypto-field';
@@ -111,12 +111,10 @@ export async function GET(req: NextRequest) {
   if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return NextResponse.json({ error: '日期无效' }, { status: 400 });
   const requestedSortBy = sp.get('sortBy') || 'orderDate';
   const sortDirection = sp.get('sortDir') === 'asc' ? 'asc' : 'desc';
-  const sortableFields = new Set(['orderDate', 'orderNo', 'customerName', 'receivableAmount', 'receivedAmount', 'unpaidAmount', 'paymentStatus', 'invoiceStatus', 'status', 'printStatus', 'remark']);
+  const sortableFields = new Set(['orderDate', 'orderNo', 'customerName', 'receivableAmount', 'receivedAmount', 'unpaidAmount', 'paymentStatus', 'invoiceStatus', 'status', 'printStatus']);
   let sortBy = sortableFields.has(requestedSortBy) ? requestedSortBy : 'orderDate';
   const canSortUnpaidAmount = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.unpaidAmount'] === true;
-  const canSortRemark = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerAddress'] === true;
   if (sortBy === 'unpaidAmount' && !canSortUnpaidAmount) sortBy = 'orderDate';
-  if (sortBy === 'remark' && !canSortRemark) sortBy = 'orderDate';
   const sortCustomerInMemory = sortBy === 'customerName';
 
   // 高级查询条件
@@ -770,12 +768,12 @@ export async function POST(req: NextRequest) {
         requestedReceivedAmount: d.receivedAmount,
       });
       const { receivedAmount, unpaidAmount, paymentStatus } = settlement;
-      const totalCost = round2(resolvedItems.reduce((s, r) => s + r.costAmount, 0));
-      const totalProfit = round2(receivableAmount - freightAmount - totalCost);
+      let totalCost = round2(resolvedItems.reduce((s, r) => s + r.costAmount, 0));
+      let totalProfit = round2(receivableAmount - freightAmount - totalCost);
       assertDocumentAmountWithinLimit(totalCost, '成本金额合计');
       assertDocumentAmountWithinLimit(totalProfit, '毛利合计');
 
-      const orderDate = d.orderDate ? new Date(`${d.orderDate}T12:00:00+08:00`) : new Date();
+      const orderDate = parseBusinessDate(d.orderDate);
       const prefix = d.orderType === 'RETURN' ? 'XST' : d.orderType === 'QUOTE' ? 'BJD' : 'XSD';
       const orderNo = await generateDocNo(tx, prefix, orderDate);
 
@@ -783,6 +781,10 @@ export async function POST(req: NextRequest) {
       if (receivedAmount > 0 && !accountId) {
         const defAcc = await tx.fundAccount.findFirst({ where: { isDefault: true, isActive: true } });
         accountId = defAcc?.id ?? null;
+      }
+      if (accountId && receivedAmount <= 0) {
+        const existingAcc = await tx.fundAccount.findUnique({ where: { id: accountId }, select: { id: true } });
+        if (!existingAcc) throw new Error('所选结算账户不存在');
       }
 
       // v2.1.81：统一全库锁序——主单据之前先锁 customers（上面已锁），本单涉及的
@@ -795,22 +797,41 @@ export async function POST(req: NextRequest) {
         const uniqueVariantIds = sortedUniqueIds(resolvedItems.map((i) => i.variantId));
         await lockProducts(tx, uniqueProdIds);
         await lockProductVariants(tx, uniqueVariantIds);
+        // v2.2.57：持锁后统一重读商品/规格最新成本与进货价，同步刷新行成本/毛利与低于进货价复检
+        const lockedProductRows = uniqueProdIds.length
+          ? await tx.product.findMany({
+              where: { id: { in: uniqueProdIds } },
+              select: { id: true, costPrice: true, purchasePrice: true },
+            })
+          : [];
+        const lockedVariantRows = uniqueVariantIds.length
+          ? await tx.productVariant.findMany({
+              where: { id: { in: uniqueVariantIds } },
+              select: { id: true, initialCost: true, purchasePrice: true },
+            })
+          : [];
+        const lockedProductMap = new Map(lockedProductRows.map((p) => [p.id, p]));
+        const lockedVariantMap = new Map(lockedVariantRows.map((v) => [v.id, v]));
+        for (let idx = 0; idx < resolvedItems.length; idx++) {
+          const resolved = resolvedItems[idx];
+          const lockedUnitCost = resolved.variantId
+            ? Number(lockedVariantMap.get(resolved.variantId)?.initialCost || lockedVariantMap.get(resolved.variantId)?.purchasePrice || 0)
+            : Number(lockedProductMap.get(resolved.productId)?.costPrice || lockedProductMap.get(resolved.productId)?.purchasePrice || 0);
+          const lockedBaseQty = round2(resolved.qty * resolved.unitRate);
+          const lockedCostAmount = round2(lockedBaseQty * lockedUnitCost);
+          const lockedGrossProfit = round2(resolved.amount - lockedCostAmount);
+          assertLineAmountWithinLimit(lockedCostAmount, idx + 1, '成本金额');
+          assertLineAmountWithinLimit(lockedGrossProfit, idx + 1, '毛利');
+          resolved.unitCost = lockedUnitCost;
+          resolved.costAmount = lockedCostAmount;
+          resolved.grossProfit = lockedGrossProfit;
+        }
+        totalCost = round2(resolvedItems.reduce((s, r) => s + r.costAmount, 0));
+        totalProfit = round2(receivableAmount - freightAmount - totalCost);
+        assertDocumentAmountWithinLimit(totalCost, '成本金额合计');
+        assertDocumentAmountWithinLimit(totalProfit, '毛利合计');
         // v2.2.13：持锁后重读商品/规格最新进货价复检低于进货价权限，消除锁前快照与并发调价之间的 TOCTOU
         if (d.orderType === 'SALE' && !canBelowPurchase) {
-          const lockedProductRows = uniqueProdIds.length
-            ? await tx.product.findMany({
-                where: { id: { in: uniqueProdIds } },
-                select: { id: true, purchasePrice: true },
-              })
-            : [];
-          const lockedVariantRows = uniqueVariantIds.length
-            ? await tx.productVariant.findMany({
-                where: { id: { in: uniqueVariantIds } },
-                select: { id: true, purchasePrice: true },
-              })
-            : [];
-          const lockedProductPrices = new Map(lockedProductRows.map((p) => [p.id, Number(p.purchasePrice ?? 0)]));
-          const lockedVariantPrices = new Map(lockedVariantRows.map((v) => [v.id, Number(v.purchasePrice ?? 0)]));
           const lockedBelowLineNo = firstBelowPurchaseLineNo(
             d.items.map((row, idx) => {
               const resolved = resolvedItems[idx];
@@ -820,8 +841,8 @@ export async function POST(req: NextRequest) {
                 unitRate: resolved.unitRate,
                 discountPercent: row.discountPercent,
                 purchasePrice: resolved.variantId
-                  ? (lockedVariantPrices.get(resolved.variantId) ?? 0)
-                  : (lockedProductPrices.get(resolved.productId) ?? 0),
+                  ? Number(lockedVariantMap.get(resolved.variantId)?.purchasePrice ?? 0)
+                  : Number(lockedProductMap.get(resolved.productId)?.purchasePrice ?? 0),
               };
             }),
             d.discountPercent,

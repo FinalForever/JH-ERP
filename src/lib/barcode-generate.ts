@@ -19,8 +19,18 @@ export function barcodePrefixOf(raw: unknown): string {
   return text ? text.slice(0, BARCODE_PREFIX_MAX_LENGTH) : '690';
 }
 
+/** 计算 12 位纯数字前缀的 EAN-13 校验位（GS1 模 10 权重 1/3 交替）。 */
+export function computeEan13CheckDigit(digits12: string): string {
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) {
+    const d = digits12.charCodeAt(i) - 48;
+    sum += i % 2 === 0 ? d : d * 3;
+  }
+  return String((10 - (sum % 10)) % 10);
+}
+
 /**
- * 生成一个不在 `used` 里的 13 位条码（前缀 + 随机数字，截到 13 位）。
+ * 生成一个不在 `used` 里的 13 位条码（纯数字前缀时自动附带标准 EAN-13 第 13 位校验位）。
  * `used` 只读，调用方自己负责把结果登记进去；`random` 供测试注入。
  */
 export function generateUniqueBarcode(
@@ -29,9 +39,15 @@ export function generateUniqueBarcode(
   random: () => number = Math.random,
 ): string {
   const head = barcodePrefixOf(prefix);
+  const numericHead = /^\d+$/.test(head);
   for (let attempt = 0; attempt < BARCODE_MAX_ATTEMPTS; attempt += 1) {
     const body = String(Math.floor(random() * 1e12)).padStart(12, '0');
-    const code = (head + body).slice(0, 13);
+    const code = numericHead
+      ? (() => {
+          const base12 = (head + body).slice(0, 12);
+          return base12 + computeEan13CheckDigit(base12);
+        })()
+      : (head + body).slice(0, 13);
     if (!used.has(code)) return code;
   }
   throw new Error(

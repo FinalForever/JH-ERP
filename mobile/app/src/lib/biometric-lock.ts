@@ -132,9 +132,13 @@ export class BiometricLockController {
   }
 
   appState(isActive: boolean, now: number): boolean {
-    if (this.authenticating || now < this.ignoreUntil) return this.locked;
+    if (this.authenticating) return this.locked;
     if (!isActive) {
       if (this.backgroundAt == null) this.backgroundAt = now;
+      return this.locked;
+    }
+    if (now < this.ignoreUntil) {
+      this.backgroundAt = null;
       return this.locked;
     }
     if (this.backgroundAt != null) {

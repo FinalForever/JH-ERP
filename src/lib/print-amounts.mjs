@@ -25,10 +25,29 @@ export function isKnownAmount(value) {
  * @returns {number}
  */
 export function sumKnownAmounts(values) {
-  let sum = 0;
+  let cents = 0;
   for (const value of values) {
     if (!isKnownAmount(value)) return Number.NaN;
-    sum += Number(value);
+    const n = Number(value);
+    if (n === 0) continue;
+    const sign = n < 0 ? -1 : 1;
+    cents += sign * Math.round(Math.abs(n) * 100 * (1 + Number.EPSILON));
   }
-  return Math.round(sum * 100) / 100;
+  return cents === 0 ? 0 : cents / 100;
+}
+
+/**
+ * 按整数分（×100 四舍五入）累加数量/金额后再除 100，消除普通二进制浮点累加尾差（纯 JS，无依赖）。
+ * @param {ReadonlyArray<unknown>} values
+ * @returns {number}
+ */
+export function sumRounded2(values) {
+  let cents = 0;
+  for (const raw of values) {
+    const n = Number(raw ?? 0);
+    if (!Number.isFinite(n) || n === 0) continue;
+    const sign = n < 0 ? -1 : 1;
+    cents += sign * Math.round(Math.abs(n) * 100 * (1 + Number.EPSILON));
+  }
+  return cents === 0 ? 0 : cents / 100;
 }

@@ -2,7 +2,7 @@ import { currentPrintTemplateLayoutError as layoutError } from './print-template
 // v2.1.93：本页小计/合计求和抽到 ./print-amounts.mjs（纯 JS，无依赖）——
 // 旧行 `import ... from './print-geometry'` 没有扩展名，Node 直接运行时解析不了，
 // mobile/tests 下 3 个 import 本模块的单测文件会整体报 ERR_MODULE_NOT_FOUND。
-import { sumKnownAmounts } from './print-amounts.mjs';
+import { sumKnownAmounts, sumRounded2 } from './print-amounts.mjs';
 export type PrintDocType =
   | 'SALES_ORDER'
   | 'QUOTE'
@@ -1150,7 +1150,7 @@ export function paginatePrintTemplate(
         items,
         emptyPadCount: 0,
         pageSubtotal: sumKnownAmounts(items.map((i) => i.amount)),
-        pageQtySubtotal: items.reduce((s, i) => s + i.qty, 0),
+        pageQtySubtotal: sumRounded2(items.map((i) => i.qty)),
         headerElements: elements,
         tableElement: null,
         footerElements: [],
@@ -1200,7 +1200,7 @@ export function paginatePrintTemplate(
       // v2.1.93：任何一行金额被权限剔除（undefined/null）时整页小计为 NaN → 打印层渲染 `***`，
       // 不再把「看不见」当成 0 印成「¥0.00 本页小计」。
       pageSubtotal: sumKnownAmounts(chunk.map((r) => r.amount)),
-      pageQtySubtotal: Math.round(chunk.reduce((s, r) => s + Number(r.qty || 0), 0) * 100) / 100,
+      pageQtySubtotal: sumRounded2(chunk.map((r) => r.qty || 0)),
       headerElements: isFirst || template.repeatHeader ? headerElements : [],
       tableElement: tableEl,
       footerElements: isLast ? footerElements : nonLastFooter,

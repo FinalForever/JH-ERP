@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
   const includeDisabled = sp.get('includeDisabled') === '1';
   const requestedSortBy = sp.get('sortBy') || '';
   const sortDirection = sp.get('sortDir') === 'asc' ? 'asc' : 'desc';
-  const sortableFields = new Set(['name', 'contact', 'phone', 'address', 'paymentTerms', 'creditLimit', 'debtBalance', 'remark', 'updatedAt']);
+  const sortableFields = new Set(['name', 'contact', 'phone', 'address', 'paymentTerms', 'creditLimit', 'debtBalance', 'updatedAt']);
   const canViewCustomerDebt = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerDebt'] === true;
   const canViewCustomerPhone = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerPhone'] === true;
   const canViewCustomerAddress = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.customerAddress'] === true;
@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
   let sortBy = sortableFields.has(requestedSortBy) ? requestedSortBy : '';
   if ((sortBy === 'debtBalance' || sortBy === 'creditLimit') && !canViewCustomerDebt) sortBy = '';
   if ((sortBy === 'phone' || sortBy === 'contact') && !canViewCustomerPhone) sortBy = '';
-  if ((sortBy === 'address' || sortBy === 'remark') && !canViewCustomerAddress) sortBy = '';
+  if (sortBy === 'address' && !canViewCustomerAddress) sortBy = '';
   const querySort = (requestedSortBy === 'debtBalance' || requestedSortBy === 'creditLimit') && !canViewCustomerDebt ? 'updated' : sort;
 
   const where: Prisma.CustomerWhereInput = { isActive: true };

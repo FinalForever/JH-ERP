@@ -91,9 +91,11 @@ export function PaperPrinterSettings() {
   const [printOptions, setPrintOptions] = useState<DesktopPrintOptions | null>(null);
   const [appVersion, setAppVersion] = useState('');
   const [optionMessage, setOptionMessage] = useState('');
+  const [optionError, setOptionError] = useState('');
   const [nativeAvailable, setNativeAvailable] = useState(false);
   const [testingNative, setTestingNative] = useState(false);
   const [nativeTestMessage, setNativeTestMessage] = useState('');
+  const [nativeTestError, setNativeTestError] = useState('');
   /** v2.1.99：同步闩。`saving` / `testingNative` 是异步 state，同一 tick 内双击（或回车连发）能进去两次：
    *  打印机分配会写两遍、原生测试页会打两张。 */
   const saveBusyRef = useRef(false);
@@ -153,6 +155,7 @@ export function PaperPrinterSettings() {
     const previous = printOptions;
     setPrintOptions(next);
     setOptionMessage('');
+    setOptionError('');
     try {
       const result = await bridge.savePrintOptions(next);
       if (seq !== printOptionsSeqRef.current) return;
@@ -162,7 +165,7 @@ export function PaperPrinterSettings() {
     } catch (err) {
       if (seq !== printOptionsSeqRef.current) return;
       setPrintOptions(previous);
-      setOptionMessage(err instanceof Error ? err.message : '保存打印模式失败');
+      setOptionError(err instanceof Error ? err.message : '保存打印模式失败');
     }
   }
 
@@ -173,6 +176,7 @@ export function PaperPrinterSettings() {
     nativeTestBusyRef.current = true;
     setTestingNative(true);
     setNativeTestMessage('');
+    setNativeTestError('');
     const deviceName = mappings.NEEDLE || mappings.A4 || '';
     try {
       const result = await bridge.printNative({ layout: nativeTestPrintLayout(), deviceName, copies: 1, docName: '嘉恒进销存 原生打印测试页' });
@@ -180,7 +184,7 @@ export function PaperPrinterSettings() {
       const faces = result.faces ? Object.entries(result.faces).map(([want, got]) => (want === got ? got : `${want}→${got}`)).join('、') : '';
       setNativeTestMessage(`已用 Windows 原生（GDI）打印测试页到「${result.printer || deviceName || '默认打印机'}」：${result.dpiX || '?'}×${result.dpiY || '?'} dpi${faces ? `，字体 ${faces}` : ''}。`);
     } catch (err) {
-      setNativeTestMessage(`原生测试打印失败：${err instanceof Error ? err.message : String(err)}`);
+      setNativeTestError(`原生测试打印失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       nativeTestBusyRef.current = false;
       setTestingNative(false);
@@ -310,7 +314,8 @@ export function PaperPrinterSettings() {
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 rounded-sm text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50" data-native-test-print>
                         <Printer className="w-3.5 h-3.5" /> {testingNative ? '正在打印…' : '测试打印（原生）'}
                       </button>
-                      {nativeTestMessage && <span role="status" className="text-[11px] text-slate-600">{nativeTestMessage}</span>}
+                      {nativeTestMessage && <span role="status" className="text-[11px] text-emerald-700">{nativeTestMessage}</span>}
+                      {nativeTestError && <span role="alert" className="text-[11px] text-red-600">{nativeTestError}</span>}
                     </div>
                     <p className="md:col-span-2 text-[11px] text-slate-500">
                       Windows 原生：像其它 Windows 软件一样用 GDI 把文字（默认宋体）直接交给打印驱动，由驱动按打印机精度带 hinting 光栅化，宋体细横笔不再缺点；表格、行高、分页、本页小计 / 合计、页码与网页打印同一套排版。原生打印失败时自动改用浏览器（Chromium）打印并提示。
@@ -341,6 +346,7 @@ export function PaperPrinterSettings() {
                   </p>
                 )}
                 {optionMessage && <span role="status" className="text-xs text-emerald-700">{optionMessage}</span>}
+                {optionError && <span role="alert" className="text-xs text-red-600">{optionError}</span>}
               </div>
             ) : (
               <div className="p-2 bg-amber-50 border border-amber-200 rounded-sm text-[11px] text-amber-800">

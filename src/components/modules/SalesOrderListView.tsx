@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { CurrentUser, SalesOrderRow, SystemSettings, fmtMoney } from '@/lib/types';
 import { formatBusinessDate } from '@/lib/business-date';
+import { CspStyled } from '@/lib/csp-nonce';
 import { SortableColumnHeader } from '@/components/SortableColumnHeader';
 import {
   ColumnConfigModal,
@@ -173,6 +174,7 @@ export function SalesOrderListView({
   const [columns, setColumns] = useState<TableColumnPref[]>(() => buildDefaultSalesColumns());
   const [showColModal, setShowColModal] = useState(false);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const prevFixedOrderTypeRef = useRef(fixedOrderType);
 
   useEffect(() => {
     setColumns(loadTableColumns(colStorageKey, defaultSalesCols));
@@ -433,8 +435,49 @@ export function SalesOrderListView({
   }, [buildParams, canViewSales]);
 
   useEffect(() => {
+    if (prevFixedOrderTypeRef.current !== fixedOrderType) return;
     fetchOrders();
-  }, [fetchOrders, queryVersion]);
+  }, [fixedOrderType, fetchOrders, queryVersion]);
+
+  // v2.2.59：置于拉取 effect 之后，切换单据类型时先跳过旧筛选拉取，再完整复位状态触发一次干净请求
+  useEffect(() => {
+    if (prevFixedOrderTypeRef.current === fixedOrderType) return;
+    prevFixedOrderTypeRef.current = fixedOrderType;
+    const emptyAdv = {
+      productName: '',
+      spec: '',
+      skuCode: '',
+      taxCode: '',
+      barcode: '',
+      customerId: '',
+      customerName: '',
+      salespersonName: '',
+      creatorName: '',
+      paymentStatus: '',
+      invoiceStatus: '',
+      orderType: '',
+      trackingNo: '',
+      remark: '',
+      itemRemark: '',
+    };
+    setPage(1);
+    setCheckedIds([]);
+    setSelectedOrder(null);
+    setSort({ key: 'orderDate', direction: 'desc' });
+    setDatePreset('last30');
+    setStartDate(initialDateRange.startDate);
+    setEndDate(initialDateRange.endDate);
+    setHideVoided(true);
+    setQ('');
+    setAdv(emptyAdv);
+    setAppliedFilters({
+      startDate: initialDateRange.startDate,
+      endDate: initialDateRange.endDate,
+      hideVoided: true,
+      q: '',
+      adv: { ...emptyAdv },
+    });
+  }, [fixedOrderType, initialDateRange.startDate, initialDateRange.endDate]);
 
   const currentPageIds = items.map((order) => order.id);
   const allChecked = isPageFullySelected(currentPageIds, checkedIds);
@@ -1004,6 +1047,7 @@ export function SalesOrderListView({
                     setStartDate('');
                     setEndDate('');
                     setQ('');
+                    setPage(1);
                   }}
                   className="min-h-11 sm:min-h-0 px-4 h-11 sm:h-8 border border-slate-300 hover:border-brand-500 rounded-sm bg-white text-slate-700"
                 >
@@ -1152,6 +1196,14 @@ export function SalesOrderListView({
                     className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-brand-400/60"
                   />
                 );
+                if (col.key === 'remark') {
+                  return (
+                    <CspStyled as="th" key={col.key} data-col-key={col.key} cssStyle={style} className={`py-2 px-2 relative select-none truncate ${alignClass}`}>
+                      <span>{col.label}</span>
+                      {resizeHandle}
+                    </CspStyled>
+                  );
+                }
                 return (
                   <SortableColumnHeader
                     key={col.key}
@@ -1680,9 +1732,10 @@ export function SalesOrderListView({
           initialMode={printModalMode}
           settings={settings}
           onClose={() => setPrintOrder(null)}
-          onPrinted={(id) =>
-            setItems((prev) => prev.map((o) => (o.id === id ? { ...o, printStatus: 'PRINTED' } : o)))
-          }
+          onPrinted={(id) => {
+            setItems((prev) => prev.map((o) => (o.id === id ? { ...o, printStatus: 'PRINTED' } : o)));
+            setSelectedOrder((prev) => (prev && prev.id === id ? { ...prev, printStatus: 'PRINTED' } : prev));
+          }}
         />
       )}
 

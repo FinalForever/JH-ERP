@@ -3,7 +3,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 import { EditorNumberInput } from '@/components/print/EditorNumberInput';
 
 
-import { appAlert } from '@/lib/app-dialog';
+import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { uploadFilesToServer } from '@/lib/upload-client';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
@@ -249,6 +249,13 @@ export function PrintTemplateEditor({
   /** v2.1.95：保存模板是写操作，`saving` 是异步 state，同一 tick 内的第二次提交拦不住，
    *  连点「保存」会建出两份同名模板（另存为时尤其明显）。 */
   const savingRef = useRef(false);
+  const savedSnapshotRef = useRef<string>('');
+  useEffect(() => {
+    if (!savedSnapshotRef.current) {
+      savedSnapshotRef.current = JSON.stringify({ tpl, elements, userGuides });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; elementId: string } | null>(null);
   const [uploadingImg, setUploadingImg] = useState(false);
   /** v2.1.98：同步闩拦同一 tick 的重复上传 */
@@ -325,13 +332,34 @@ export function PrintTemplateEditor({
         if (ac.signal.aborted || !d) return;
         const customAttrs = d?.settings?.productFieldConfig?.customAttributes;
         if (Array.isArray(customAttrs) && customAttrs.length > 0) {
-          setElements((prev) =>
-            prev.map((el) =>
+          const applyCustomAttrs = (list: PrintElement[]) =>
+            list.map((el) =>
               el.type === 'table'
                 ? { ...el, columns: normalizeTableColumnsForEditor(initialTemplate, el.columns, customAttrs) }
                 : el
-            )
-          );
+            );
+          setElements((prev) => applyCustomAttrs(prev));
+          setHistoryState((prev) => ({
+            ...prev,
+            stack: prev.stack.map((snapshot) => applyCustomAttrs(snapshot)),
+          }));
+          if (savedSnapshotRef.current) {
+            try {
+              const parsed = JSON.parse(savedSnapshotRef.current) as {
+                tpl?: unknown;
+                elements?: PrintElement[];
+                userGuides?: unknown;
+              };
+              if (Array.isArray(parsed.elements)) {
+                savedSnapshotRef.current = JSON.stringify({
+                  ...parsed,
+                  elements: applyCustomAttrs(parsed.elements),
+                });
+              }
+            } catch {
+              // ignore malformed snapshot
+            }
+          }
         }
       })
       .catch(() => {});
@@ -721,6 +749,7 @@ export function PrintTemplateEditor({
         return;
       }
       setTpl(data.template);
+      savedSnapshotRef.current = JSON.stringify({ tpl: data.template, elements, userGuides });
       onSaved(data.template);
       appAlert(saveAsNew ? `已另存为新模板「${data.template.name}」` : '打印模板保存成功！');
     } catch (err) {
@@ -1101,7 +1130,18 @@ export function PrintTemplateEditor({
           <button type="button" disabled={saving} onClick={() => handleSave(false)} className="px-3.5 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 text-white font-medium flex items-center gap-1">
             <Save className="w-3.5 h-3.5" /> {saving ? '保存中' : '保存'}
           </button>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-sm hover:bg-slate-100 text-slate-500">
+          <button
+            type="button"
+            onClick={async () => {
+              const currentSnap = JSON.stringify({ tpl, elements, userGuides });
+              if (savedSnapshotRef.current && currentSnap !== savedSnapshotRef.current) {
+                const ok = await appConfirm('当前打印模板有未保存的修改，确定直接关闭吗？');
+                if (!ok) return;
+              }
+              onClose();
+            }}
+            className="p-1.5 rounded-sm hover:bg-slate-100 text-slate-500"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -1228,7 +1268,13 @@ export function PrintTemplateEditor({
                 e.preventDefault();
                 const raw = e.dataTransfer.getData('application/erp-field');
                 if (!raw || !canvasRef.current) return;
-                const field = JSON.parse(raw) as PaletteField;
+                let field: PaletteField;
+                try {
+                  field = JSON.parse(raw) as PaletteField;
+                } catch {
+                  return;
+                }
+                if (!field || typeof field !== 'object') return;
                 const rect = canvasRef.current.getBoundingClientRect();
                 const xMm = pxToMm((e.clientX - rect.left) / zoom);
                 const yMm = pxToMm((e.clientY - rect.top) / zoom);
@@ -1580,7 +1626,7 @@ export function PrintTemplateEditor({
                       <EditorNumberInput
                         ariaLabel="纸张宽 (mm)"
                         min={20}
-                        max={1000}
+                        max={600}
                         decimals={1}
                         value={tpl.widthMm}
                         onCommit={(v) => setTpl({ ...tpl, widthMm: v })}
@@ -1593,7 +1639,7 @@ export function PrintTemplateEditor({
                       <EditorNumberInput
                         ariaLabel="纸张高 (mm)"
                         min={20}
-                        max={2000}
+                        max={1000}
                         decimals={1}
                         value={tpl.heightMm}
                         onCommit={(v) => setTpl({ ...tpl, heightMm: v })}

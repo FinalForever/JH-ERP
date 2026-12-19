@@ -35,6 +35,23 @@ function totp(secret, offset = 0) {
   const o = h[h.length - 1] & 0xf;
   return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
 }
+const usedTotpCodes = new Set();
+async function nextTotp(secret) {
+  for (;;) {
+    const pos = Date.now() % 30_000;
+    const offsets = [0];
+    if (pos >= 2000) offsets.push(1);
+    if (pos <= 28_000) offsets.push(-1);
+    for (const offset of offsets) {
+      const code = totp(secret, offset);
+      if (!usedTotpCodes.has(code)) {
+        usedTotpCodes.add(code);
+        return code;
+      }
+    }
+    await sleep(30_000 - (Date.now() % 30_000) + 500);
+  }
+}
 
 const pub = await db('public');
 const q = async (c, s, p) => (await c.query(s, p)).rows;
@@ -63,7 +80,7 @@ let totpSecret = null;
 r = await sa.call('GET', '/api/superadmin/security');
 if (!r.body?.admin?.totpEnabled) {
   totpSecret = r.body.totpSetup.secret;
-  r = await sa.call('POST', '/api/superadmin/security', { action: 'enable', currentPassword: SA_PASS, secret: totpSecret, code: totp(totpSecret) });
+  r = await sa.call('POST', '/api/superadmin/security', { action: 'enable', currentPassword: SA_PASS, secret: totpSecret, code: await nextTotp(totpSecret) });
   check('超管开启 2FA（用于验证删除/恢复的 2FA 校验）', r.status === 200, `${r.status} ${r.body?.error || ''}`);
   if (r.status !== 200) {
     console.error('E2E abort: failed to enable 2FA; destructive test sections skipped');
@@ -74,7 +91,7 @@ if (!r.body?.admin?.totpEnabled) {
   console.log('超管已开启 2FA，跳过需要动态口令的检查');
   process.exit(1);
 }
-const reauth = () => ({ password: SA_PASS, totpCode: totp(totpSecret) });
+const reauth = async () => ({ password: SA_PASS, totpCode: await nextTotp(totpSecret) });
 
 try {
   // ---------- 1. 注册邀请码 ----------
@@ -216,7 +233,7 @@ try {
   r = await sa.call('POST', '/api/superadmin/backups', { action: 'restore', backupId: preInit.id, targetTenantId: tenantB.id, password: SA_PASS, totpCode: '000000' });
   check('恢复 2FA 错误被拒绝', r.status === 401 && /动态口令不正确/.test(r.body?.error || ''), `${r.status} ${r.body?.error}`);
   check('密码/2FA 错误时数据未改动', JSON.stringify(await counts()) === JSON.stringify(afterInit));
-  r = await sa.call('POST', '/api/superadmin/backups', { action: 'restore', backupId: preInit.id, targetTenantId: tenantB.id, ...reauth() });
+  r = await sa.call('POST', '/api/superadmin/backups', { action: 'restore', backupId: preInit.id, targetTenantId: tenantB.id, ...(await reauth()) });
   check('密码 + 2FA 正确后恢复成功', r.status === 200 && r.body.attachmentsRestored === 1, `${r.status} ${JSON.stringify(r.body)}`);
   const afterRestore = await counts();
   check('恢复后商品、客户、员工数量与初始化前一致', JSON.stringify(afterRestore) === JSON.stringify(before), `${JSON.stringify(before)} vs ${JSON.stringify(afterRestore)}`);
@@ -239,7 +256,7 @@ try {
   // ---------- 7. 删除备份需二次验证 ----------
   r = await sa.call('POST', '/api/superadmin/backups', { action: 'delete', backupId: manual.id, password: SA_PASS });
   check('删除备份缺 2FA 被拒绝', r.status === 400, `${r.status} ${r.body?.error}`);
-  r = await sa.call('POST', '/api/superadmin/backups', { action: 'delete', backupId: manual.id, ...reauth() });
+  r = await sa.call('POST', '/api/superadmin/backups', { action: 'delete', backupId: manual.id, ...(await reauth()) });
   check('删除备份成功，记录与文件都删除', r.status === 200 && !fs.existsSync(bkFile) && (await q(pub, 'select count(*)::int n from tenant_backups where id=$1', [manual.id]))[0].n === 0, `${r.status}`);
 
   // ---------- 8. 删除账套需二次验证；保留最终备份 ----------
@@ -251,7 +268,7 @@ try {
   check('旧方式（只带 id、不验证）删除账套被拒绝', r.status === 400, `${r.status} ${r.body?.error}`);
   const stillThere = (await q(pub, "select count(*)::int n from information_schema.schemata where schema_name=$1", [S]))[0].n;
   check('验证失败时账套数据库仍在', stillThere === 1);
-  r = await sa.call('DELETE', '/api/tenants', { id: tenantB.id, confirmAccountCode: ACC, keepFinalBackup: true, ...reauth() });
+  r = await sa.call('DELETE', '/api/tenants', { id: tenantB.id, confirmAccountCode: ACC, keepFinalBackup: true, ...(await reauth()) });
   check('密码 + 2FA 正确后删除账套成功并保留最终备份', r.status === 200 && Boolean(r.body.finalBackupId), `${r.status} ${JSON.stringify(r.body)}`);
   const gone = (await q(pub, "select count(*)::int n from information_schema.schemata where schema_name=$1", [S]))[0].n;
   check('账套数据库已删除', gone === 0);
@@ -263,7 +280,7 @@ try {
   const ACC_C = `${PREFIX}c`;
   r = await sa.call('POST', '/api/tenants', { accountCode: ACC_C, shopName: '新账套', adminUsername: 'boss', adminName: '新老板', adminPassword: ADMIN_PASS });
   const tenantC = r.body.tenant;
-  r = await sa.call('POST', '/api/superadmin/backups', { action: 'restore', backupId: finalB.id, targetTenantId: tenantC.id, ...reauth() });
+  r = await sa.call('POST', '/api/superadmin/backups', { action: 'restore', backupId: finalB.id, targetTenantId: tenantC.id, ...(await reauth()) });
   check('已删除账套的备份恢复到新账套成功', r.status === 200, `${r.status} ${r.body?.error}`);
   const tc = await db(tenantC.schemaName);
   const cCounts = (await q(tc, 'select (select count(*)::int from products) p, (select count(*)::int from customers) c, (select count(*)::int from users) u'))[0];
@@ -283,7 +300,7 @@ try {
 } finally {
   // 关闭 2FA，保持其他 e2e 套件可用
   await sleep(1000);
-  const off = await sa.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: SA_PASS, code: totp(totpSecret) });
+  const off = await sa.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: SA_PASS, code: await nextTotp(totpSecret) });
   console.log('超管 2FA 已关闭', off.status);
   await pub.end();
 }

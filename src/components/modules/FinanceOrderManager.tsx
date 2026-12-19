@@ -1,6 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { sumMoney } from '@/lib/money';
 import { fetchJson } from '@/lib/client-fetch';
 import { uploadFilesToServer } from '@/lib/upload-client';
 import { openApiDownload } from '@/lib/mobile-bridge';
@@ -278,6 +279,8 @@ export function FinanceOrderManager({
     partiesAbortRef.current = null;
   }, []);
 
+  const prevKindRef = useRef(kind);
+
   // 同步默认账户
   useEffect(() => {
     if (accounts.length > 0 && splits.length === 1 && !splits[0].accountId) {
@@ -326,10 +329,33 @@ export function FinanceOrderManager({
   }, [kind, page, pageSize, submittedFilters, canViewFinance]);
 
   useEffect(() => {
+    if (prevKindRef.current !== kind) return;
     if (mode === 'list') {
       loadList();
     }
-  }, [mode, loadList]);
+  }, [kind, mode, loadList]);
+
+  // v2.2.59：置于拉取 effect 之后，切换收款单 / 付款单类型时先跳过旧筛选拉取，再完整复位状态触发一次干净请求
+  useEffect(() => {
+    if (prevKindRef.current === kind) return;
+    prevKindRef.current = kind;
+    setPage(1);
+    setDatePreset('all');
+    setDateFrom('');
+    setDateTo('');
+    setQ('');
+    setHideVoided(true);
+    setSortBy('bizDate');
+    setSortDir('desc');
+    setSubmittedFilters({
+      dateFrom: '',
+      dateTo: '',
+      hideVoided: true,
+      q: '',
+      sortBy: 'bizDate',
+      sortDir: 'desc',
+    });
+  }, [kind]);
 
   // 加载客户/供应商列表
   const loadParties = useCallback(async (search = '') => {
@@ -591,12 +617,12 @@ export function FinanceOrderManager({
       );
       return;
     }
-    const sumAlloc = nextAllocs.reduce((s, a) => s + (Number(a.allocateAmount) || 0), 0);
+    const sumAlloc = sumMoney(nextAllocs.map((a) => a.allocateAmount || 0));
     const disc = Number(nextDiscountStr) || 0;
     const pay = Math.max(0, Number((sumAlloc - disc).toFixed(2)));
     setSplits((prev) => {
       if (prev.length === 0) return [{ accountId: accounts[0]?.id || '', amount: pay.toFixed(2) }];
-      const otherSum = prev.slice(1).reduce((s, sp) => s + (Number(sp.amount) || 0), 0);
+      const otherSum = sumMoney(prev.slice(1).map((sp) => sp.amount || 0));
       if (otherSum <= pay) {
         const firstAmt = Number((pay - otherSum).toFixed(2));
         return [{ ...prev[0], amount: firstAmt.toFixed(2) }, ...prev.slice(1)];
@@ -636,7 +662,7 @@ export function FinanceOrderManager({
 
   // 快捷优惠（抹零：抹去角分，或抹去核销合计与实付金额的差额）
   function handleQuickDiscount() {
-    const sumAlloc = selectedAllocs.reduce((s, a) => s + (Number(a.allocateAmount) || 0), 0);
+    const sumAlloc = sumMoney(selectedAllocs.map((a) => a.allocateAmount || 0));
     if (sumAlloc > 0) {
       const floored = Math.floor(sumAlloc);
       const diff = Number((sumAlloc - floored).toFixed(2));
@@ -644,7 +670,7 @@ export function FinanceOrderManager({
       setDiscountAmount(nextDisc);
       syncPayAmountFromAllocs(selectedAllocs, nextDisc);
     } else {
-      const totalPay = splits.reduce((s, sp) => s + (Number(sp.amount) || 0), 0);
+      const totalPay = sumMoney(splits.map((sp) => sp.amount || 0));
       const diff = Number((totalPay - Math.floor(totalPay)).toFixed(2));
       if (diff > 0) {
         setDiscountAmount(diff.toFixed(2));
@@ -800,7 +826,7 @@ export function FinanceOrderManager({
       const validSplits = splits
         .filter((s) => s.accountId)
         .map((s) => ({ accountId: s.accountId, amount: Number(s.amount) || 0 }));
-      const totalPay = validSplits.reduce((s, x) => s + x.amount, 0);
+      const totalPay = sumMoney(validSplits.map((x) => x.amount));
       const disc = Number(discountAmount) || 0;
       if (totalPay + disc <= 0) {
         setFormError(`${amountLabel}与优惠金额不能同时为 0`);
@@ -998,18 +1024,13 @@ export function FinanceOrderManager({
     return parties.filter((p) => p.name.toLowerCase().includes(kw) || (p.phone || '').includes(kw)).slice(0, 30);
   }, [parties, partySearch]);
 
-  const allocTotals = useMemo(() => {
-    const totals = selectedAllocs.reduce(
-      (acc, a) => ({
-        totalAmount: acc.totalAmount + a.totalAmount,
-        paidAmount: acc.paidAmount + a.paidAmount,
-        unpaidAmount: acc.unpaidAmount + a.unpaidAmount,
-        allocateAmount: acc.allocateAmount + (Number(a.allocateAmount) || 0),
-      }),
-      { totalAmount: 0, paidAmount: 0, unpaidAmount: 0, allocateAmount: 0 }
-    );
-    return { ...totals, unpaidAmountMissing: selectedAllocs.some((a) => a.unpaidAmountMissing) };
-  }, [selectedAllocs]);
+  const allocTotals = useMemo(() => ({
+    totalAmount: sumMoney(selectedAllocs.map((a) => a.totalAmount)),
+    paidAmount: sumMoney(selectedAllocs.map((a) => a.paidAmount)),
+    unpaidAmount: sumMoney(selectedAllocs.map((a) => a.unpaidAmount)),
+    allocateAmount: sumMoney(selectedAllocs.map((a) => a.allocateAmount)),
+    unpaidAmountMissing: selectedAllocs.some((a) => a.unpaidAmountMissing),
+  }), [selectedAllocs]);
 
   const partyDebtValue = selectedParty
     ? (isReceipt ? selectedParty.debtBalance : selectedParty.payableBalance)
@@ -1287,21 +1308,16 @@ export function FinanceOrderManager({
       Array.isArray(detailOrder.accountSplits) && detailOrder.accountSplits.length > 0
         ? detailOrder.accountSplits.filter((s) => Number(s.amount) > 0)
         : [{ accountId: detailOrder.account.id, accountName: detailOrder.account.name, amount: Number(detailOrder.amount) }];
-    const allocSum = detailOrder.allocations.reduce(
-      (acc, a) => {
+    const allocSum = {
+      total: sumMoney(detailOrder.allocations.map((a) => (isReceipt ? a.salesOrder?.receivableAmount ?? 0 : a.purchaseOrder?.payableAmount ?? 0))),
+      paid: sumMoney(detailOrder.allocations.map((a) => (isReceipt ? a.salesOrder?.receivedAmount ?? 0 : a.purchaseOrder?.paidAmount ?? 0))),
+      unpaid: sumMoney(detailOrder.allocations.map((a) => {
         const doc = isReceipt ? a.salesOrder : a.purchaseOrder;
-        const tot = isReceipt ? Number(a.salesOrder?.receivableAmount ?? 0) : Number(a.purchaseOrder?.payableAmount ?? 0);
-        const paid = isReceipt ? Number(a.salesOrder?.receivedAmount ?? 0) : Number(a.purchaseOrder?.paidAmount ?? 0);
-        return {
-          total: acc.total + tot,
-          paid: acc.paid + paid,
-          unpaid: acc.unpaid + (typeof doc?.unpaidAmount === 'number' ? doc.unpaidAmount : 0),
-          unpaidMissing: acc.unpaidMissing || doc?.unpaidAmount == null,
-          alloc: acc.alloc + Number(a.amount || 0),
-        };
-      },
-      { total: 0, paid: 0, unpaid: 0, unpaidMissing: false, alloc: 0 }
-    );
+        return typeof doc?.unpaidAmount === 'number' ? doc.unpaidAmount : 0;
+      })),
+      unpaidMissing: detailOrder.allocations.some((a) => (isReceipt ? a.salesOrder : a.purchaseOrder)?.unpaidAmount == null),
+      alloc: sumMoney(detailOrder.allocations.map((a) => a.amount)),
+    };
 
     return (
       <div className="flex flex-col h-full bg-white">
@@ -2135,13 +2151,13 @@ export function FinanceOrderManager({
                   <tr>
                     <td colSpan={4} className="py-2 px-3">已选合计</td>
                     <td className="py-2 px-2 text-right font-mono">
-                      {fmtMoney(unpaidDocs.filter((d) => pickerChecked.has(d.id)).reduce((s, d) => s + d.totalAmount, 0))}
+                      {fmtMoney(sumMoney(unpaidDocs.filter((d) => pickerChecked.has(d.id)).map((d) => d.totalAmount)))}
                     </td>
                     <td className="py-2 px-2 text-right font-mono">
-                      {fmtMoney(unpaidDocs.filter((d) => pickerChecked.has(d.id)).reduce((s, d) => s + d.paidAmount, 0))}
+                      {fmtMoney(sumMoney(unpaidDocs.filter((d) => pickerChecked.has(d.id)).map((d) => d.paidAmount)))}
                     </td>
                     <td className="py-2 px-2 text-right font-mono text-rose-600">
-                      {fmtMoney(unpaidDocs.filter((d) => pickerChecked.has(d.id)).reduce((s, d) => s + d.unpaidAmount, 0))}
+                      {fmtMoney(sumMoney(unpaidDocs.filter((d) => pickerChecked.has(d.id)).map((d) => d.unpaidAmount)))}
                     </td>
                     <td />
                   </tr>

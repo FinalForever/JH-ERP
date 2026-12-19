@@ -85,7 +85,8 @@ test('v2.1.94-b2 #1/#15 设置页的 server-url.js 与原生端同口径', async
   assert.equal(js.isLocalNetworkHost('010.0.0.1'), false);
   assert.equal(js.isLocalNetworkHost('2130706433'), false, '纯整数是 IPv4 的另一种写法');
   assert.equal(js.isLocalNetworkHost('0x7f000001'), false);
-  assert.equal(js.isLocalNetworkHost('nas'), true, '无点局域网主机名仍放行');
+  assert.equal(js.isLocalNetworkHost('nas'), false, 'v2.2.55：单标签无点主机名不再豁免');
+  assert.equal(js.isLocalNetworkHost('100.64.0.1'), false, 'v2.2.55：CGNAT 100.64.0.0/10 不再豁免');
   assert.equal(js.isLocalNetworkHost('fd00::1'), true);
   assert.equal(js.isLocalNetworkHost('fe90::1'), true, 'fe90:: 同属链路本地 fe80::/10');
   assert.equal(js.isLocalNetworkHost('fdc::1'), false, '首组不是 4 位十六进制');

@@ -549,6 +549,7 @@ model SalesOrderItem {
   @@index([orderId])
   // v2.1.76：按商品反查单据（采购历史、综合搜索的 items.some 子查询）用覆盖索引，避免全表扫明细
   @@index([productId, orderId])
+  @@unique([orderId, lineNo])
   @@index([skuCode])
   @@index([barcode])
   @@map("sales_order_items")
@@ -616,6 +617,7 @@ model PurchaseOrderItem {
   @@index([orderId])
   // v2.1.76：按商品反查进货单（items.some 子查询）用覆盖索引
   @@index([productId, orderId])
+  @@unique([orderId, lineNo])
   @@index([variantId])
   @@map("purchase_order_items")
 }

@@ -222,9 +222,10 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
   useEffect(() => {
     if (mode === 'new' || !productId) return;
     let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setLoadError('');
-    fetch(`/api/products/${productId}`)
+    fetch(`/api/products/${productId}`, { signal: controller.signal })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '读取商品失败');
@@ -314,12 +315,12 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : '读取商品失败');
+        if (!cancelled && !controller.signal.aborted) setLoadError(err instanceof Error ? err.message : '读取商品失败');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, productId]);
 

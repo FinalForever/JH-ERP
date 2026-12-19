@@ -291,6 +291,7 @@ export function FinanceView({
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [transferTotal, setTransferTotal] = useState(0);
   const [transferPage, setTransferPage] = useState(1);
+  const [transferPageSize, setTransferPageSize] = useState(20);
   const [transferTotalPages, setTransferTotalPages] = useState(1);
   const [transferModalOpen, setTransferModalOpen] = useState(false);
   const [fromAccId, setFromAccId] = useState('');
@@ -312,7 +313,7 @@ export function FinanceView({
     transferAbortRef.current?.abort();
     const controller = new AbortController();
     transferAbortRef.current = controller;
-    const res = await fetchJson<{ items?: TransferItem[]; total?: number; totalPages?: number }>(`/api/finance/transfers?page=${transferPage}&pageSize=20`, { signal: controller.signal }, '加载转账记录失败');
+    const res = await fetchJson<{ items?: TransferItem[]; total?: number; totalPages?: number }>(`/api/finance/transfers?page=${transferPage}&pageSize=${transferPageSize}`, { signal: controller.signal }, '加载转账记录失败');
     // v2.1.95：切页时先发的慢响应后回来会把新页的记录与合计盖成旧页
     // v2.2.01：主动 abort（切栏/卸载）的那次不算失败，也不提示错误
     if (controller.signal.aborted || seq !== transferSeq.current) return;
@@ -323,7 +324,7 @@ export function FinanceView({
     setTransfers(res.data.items || []);
     setTransferTotal(res.data.total || 0);
     setTransferTotalPages(res.data.totalPages || 1);
-  }, [transferPage, canViewFinance]);
+  }, [transferPage, transferPageSize, canViewFinance]);
 
   useEffect(() => {
     if (section === 'transfers') loadTransfers();
@@ -590,6 +591,7 @@ export function FinanceView({
                     setSection(t.key);
                     setOrderInitialView('list');
                     setFlowPage(1);
+                    setTransferPage(1);
                   }}
                   className={`min-h-10 sm:min-h-0 px-2.5 py-2 sm:py-1 rounded-sm transition ${
                     active
@@ -806,11 +808,11 @@ export function FinanceView({
             </div>
             <PaginationBar
               page={transferPage}
-              pageSize={20}
+              pageSize={transferPageSize}
               total={transferTotal}
               totalPages={transferTotalPages}
               onPageChange={setTransferPage}
-              onPageSizeChange={() => {}}
+              onPageSizeChange={(s) => { setTransferPageSize(s); setTransferPage(1); }}
             />
           </div>
         )}

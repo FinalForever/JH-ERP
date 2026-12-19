@@ -42,7 +42,7 @@ test('v2.1.93 print-amounts：printMoneyText 对缺失/脱敏统一输出 ***，
 test('v2.1.93 print-amounts：print-template 只从纯 JS 模块取求和，不再有 Node 解析不了的导入', () => {
   const codeOnly = (source: string) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
   const template = codeOnly(read('../src/lib/print-template.ts'));
-  assert.match(template, /import \{ sumKnownAmounts \} from '\.\/print-amounts\.mjs';/, '从 .mjs 导入');
+  assert.match(template, /import \{ sumKnownAmounts, sumRounded2 \} from '\.\/print-amounts\.mjs';/, '从 .mjs 导入');
   assert.doesNotMatch(template, /from '\.\/print-geometry'/, '不再出现无扩展名导入');
   const geometry = read('../src/lib/print-geometry.ts');
   assert.match(geometry, /export \{ MASKED_MONEY_TEXT, isKnownAmount, sumKnownAmounts \};/, '原有导入路径保持不变');
