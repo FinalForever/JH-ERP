@@ -1040,8 +1040,11 @@ export function FinanceOrderManager({
               type="date"
               value={dateFrom}
               onChange={(e) => {
+                const v = e.target.value;
                 setDatePreset('custom');
-                setDateFrom(e.target.value);
+                setDateFrom(v);
+                if (v && dateTo && v > dateTo) setDateTo(v);
+                setPage(1);
               }}
               className="h-7 px-2 border border-slate-300 rounded-sm bg-white text-slate-700"
             />
@@ -1050,8 +1053,11 @@ export function FinanceOrderManager({
               type="date"
               value={dateTo}
               onChange={(e) => {
+                const v = e.target.value;
                 setDatePreset('custom');
-                setDateTo(e.target.value);
+                setDateTo(v);
+                if (v && dateFrom && v < dateFrom) setDateFrom(v);
+                setPage(1);
               }}
               className="h-7 px-2 border border-slate-300 rounded-sm bg-white text-slate-700"
             />
@@ -1505,17 +1511,27 @@ export function FinanceOrderManager({
             </div>
 
             <div className="flex flex-wrap items-start gap-3">
-              {(detailOrder.attachments || []).map((url, idx) => (
-                <a
-                  key={idx}
-                  href={url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-20 h-20 rounded-sm border border-slate-200 overflow-hidden bg-slate-50 flex items-center justify-center hover:border-brand-400"
-                >
-                  <Image src={getImageVariantUrl(url, 160)} alt={`附件${idx + 1}`} width={80} height={80} unoptimized className="w-full h-full object-cover" />
-                </a>
-              ))}
+              {(detailOrder.attachments || []).map((url, idx) => {
+                const isPdf = url.toLowerCase().endsWith('.pdf');
+                return (
+                  <a
+                    key={idx}
+                    href={url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="w-20 h-20 rounded-sm border border-slate-200 overflow-hidden bg-slate-50 flex items-center justify-center hover:border-brand-400"
+                  >
+                    {isPdf ? (
+                      <span className="flex flex-col items-center justify-center text-[11px] font-medium text-rose-600 px-1 text-center">
+                        <span className="text-xs font-bold">PDF</span>
+                        <span className="text-[10px] text-slate-500 mt-0.5">点击查看</span>
+                      </span>
+                    ) : (
+                      <Image src={getImageVariantUrl(url, 160)} alt={`附件${idx + 1}`} width={80} height={80} unoptimized className="w-full h-full object-cover" />
+                    )}
+                  </a>
+                );
+              })}
               {!isVoided && canMutate && (detailOrder.attachments || []).length < 5 && (
                 <label className="w-20 h-20 rounded-sm border border-dashed border-slate-300 bg-slate-50 hover:border-brand-400 flex flex-col items-center justify-center gap-1 text-slate-500 cursor-pointer">
                   <Upload className="w-4 h-4" />
@@ -1894,9 +1910,18 @@ export function FinanceOrderManager({
               if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files, 'form');
             }}
           >
-            {attachments.map((url, idx) => (
-              <div key={idx} className="relative w-20 h-20 rounded-sm border border-slate-200 overflow-hidden bg-slate-50">
-                <Image src={getImageVariantUrl(url, 160)} alt={`附件${idx + 1}`} width={80} height={80} unoptimized className="w-full h-full object-cover" />
+            {attachments.map((url, idx) => {
+              const isPdf = url.toLowerCase().endsWith('.pdf');
+              return (
+              <div key={idx} className="relative w-20 h-20 rounded-sm border border-slate-200 overflow-hidden bg-slate-50 flex items-center justify-center">
+                {isPdf ? (
+                  <a href={url} target="_blank" rel="noreferrer" className="flex flex-col items-center justify-center text-[11px] font-medium text-rose-600 px-1 text-center">
+                    <span className="text-xs font-bold">PDF</span>
+                    <span className="text-[10px] text-slate-500 mt-0.5">附件{idx + 1}</span>
+                  </a>
+                ) : (
+                  <Image src={getImageVariantUrl(url, 160)} alt={`附件${idx + 1}`} width={80} height={80} unoptimized className="w-full h-full object-cover" />
+                )}
                 <button
                   type="button"
                   onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
@@ -1905,7 +1930,8 @@ export function FinanceOrderManager({
                   <X className="w-2.5 h-2.5" />
                 </button>
               </div>
-            ))}
+              );
+            })}
             {attachments.length < 5 && (
               <button
                 type="button"
@@ -2003,14 +2029,14 @@ export function FinanceOrderManager({
                   <input
                     type="date"
                     value={pickerDateFrom}
-                    onChange={(e) => setPickerDateFrom(e.target.value)}
+                    onChange={(e) => { const v = e.target.value; setPickerDateFrom(v); if (v && pickerDateTo && v > pickerDateTo) setPickerDateTo(v); }}
                     className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                   />
                   <span className="text-slate-400">至</span>
                   <input
                     type="date"
                     value={pickerDateTo}
-                    onChange={(e) => setPickerDateTo(e.target.value)}
+                    onChange={(e) => { const v = e.target.value; setPickerDateTo(v); if (v && pickerDateFrom && v < pickerDateFrom) setPickerDateFrom(v); }}
                     className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                   />
                 </div>

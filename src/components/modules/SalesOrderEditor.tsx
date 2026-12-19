@@ -1729,7 +1729,9 @@ export function SalesOrderEditor({
                 type="number"
                 step="any"
                 value={row.unitPrice}
-                onFocus={() => setPriceHintIdx(idx)}
+                onFocus={() => {
+                  if (row.productId && visiblePriceHintFields.length > 0) setPriceHintIdx(idx);
+                }}
                 onBlur={() => setTimeout(() => setPriceHintIdx(null), 200)}
                 onChange={(e) => updateRow(idx, { unitPrice: e.target.value })}
                 className={`grid-input text-right font-mono ${belowPurchase ? 'text-red-600 font-bold' : ''}`}

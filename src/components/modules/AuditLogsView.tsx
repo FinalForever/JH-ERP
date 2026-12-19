@@ -243,14 +243,14 @@ export function AuditLogsView() {
           <input
             type="date"
             value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
+            onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }}
             className="h-8 px-2 border border-slate-300 rounded-sm bg-white"
           />
           <span className="text-slate-400">至</span>
           <input
             type="date"
             value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
+            onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }}
             className="h-8 px-2 border border-slate-300 rounded-sm bg-white"
           />
         </div>

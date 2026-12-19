@@ -749,9 +749,9 @@ export function SalesOrderListView({
               <option value="lastMonth">上月</option>
               <option value="thisYear">本年</option>
             </select>
-            <input type="date" value={startDate} onChange={(e) => { setDatePreset('custom'); setStartDate(e.target.value); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
+            <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setDatePreset('custom'); setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
             <span className="text-slate-400">至</span>
-            <input type="date" value={endDate} onChange={(e) => { setDatePreset('custom'); setEndDate(e.target.value); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
+            <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setDatePreset('custom'); setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
             <label className="inline-flex items-center gap-1.5 ml-2 cursor-pointer text-slate-700">
               <input type="checkbox" checked={hideVoided} onChange={(e) => setHideVoided(e.target.checked)} className="accent-brand-500" />
               <span>隐藏作废单据</span>

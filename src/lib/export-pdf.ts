@@ -94,7 +94,8 @@ export async function exportOrderSheetsToPdf(
   heightMm: number,
   onRateLimited?: (delayMs: number) => void
 ): Promise<{ saved: boolean; cancelled?: boolean }> {
-  const cleanName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
+  const sanitizedBase = filename.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').trim() || '单据';
+  const cleanName = sanitizedBase.endsWith('.pdf') ? sanitizedBase : `${sanitizedBase}.pdf`;
   const exportSnapshot = serializeElementWithComputedStyles(containerNode);
 
   const blob = await requestPdfExport({

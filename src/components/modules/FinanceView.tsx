@@ -878,14 +878,14 @@ export function FinanceView({
                 <input
                   type="date"
                   value={flowDateFrom}
-                  onChange={(e) => setFlowDateFrom(e.target.value)}
+                  onChange={(e) => { const v = e.target.value; setFlowDateFrom(v); if (v && flowDateTo && v > flowDateTo) setFlowDateTo(v); setFlowPage(1); }}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
                 <span className="hidden sm:inline text-slate-400">至</span>
                 <input
                   type="date"
                   value={flowDateTo}
-                  onChange={(e) => setFlowDateTo(e.target.value)}
+                  onChange={(e) => { const v = e.target.value; setFlowDateTo(v); if (v && flowDateFrom && v < flowDateFrom) setFlowDateFrom(v); setFlowPage(1); }}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
                 </>)}

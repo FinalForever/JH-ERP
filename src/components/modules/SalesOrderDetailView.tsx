@@ -493,11 +493,21 @@ export function SalesOrderDetailView({
             <div className="space-y-1.5">
               <div className="text-slate-600">单据附件：</div>
               <div className="flex flex-wrap gap-2">
-                {order.attachments.map((url, idx) => (
-                  <a key={url + idx} href={url} target="_blank" rel="noreferrer" className="w-20 h-20 border rounded-sm overflow-hidden block hover:border-brand-500">
-                    <Image src={getImageVariantUrl(url, 160)} alt="附件" width={80} height={80} unoptimized className="w-full h-full object-cover" />
-                  </a>
-                ))}
+                {order.attachments.map((url, idx) => {
+                  const isPdf = url.toLowerCase().endsWith('.pdf');
+                  return (
+                    <a key={url + idx} href={url} target="_blank" rel="noreferrer" className="w-20 h-20 border rounded-sm overflow-hidden bg-slate-50 flex items-center justify-center hover:border-brand-500">
+                      {isPdf ? (
+                        <span className="flex flex-col items-center justify-center text-[11px] font-medium text-rose-600 px-1 text-center">
+                          <span className="text-xs font-bold">PDF</span>
+                          <span className="text-[10px] text-slate-500 mt-0.5">点击查看</span>
+                        </span>
+                      ) : (
+                        <Image src={getImageVariantUrl(url, 160)} alt="附件" width={80} height={80} unoptimized className="w-full h-full object-cover" />
+                      )}
+                    </a>
+                  );
+                })}
               </div>
             </div>
           )}

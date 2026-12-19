@@ -101,9 +101,9 @@ export function AnalyticsView({ role }: { role: Role }) {
     <div className="p-4 space-y-4 overflow-auto h-full">
       <div className="bg-white p-3 rounded-lg border flex flex-wrap items-center gap-2 text-xs">
         <span className="font-semibold text-slate-700">统计区间：</span>
-        <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-8 px-2 border rounded-sm" />
+        <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); }} className="h-8 px-2 border rounded-sm" />
         <span>至</span>
-        <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-8 px-2 border rounded-sm" />
+        <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); }} className="h-8 px-2 border rounded-sm" />
         <button type="button" onClick={() => {
           setSubmittedStartDate(startDate);
           setSubmittedEndDate(endDate);

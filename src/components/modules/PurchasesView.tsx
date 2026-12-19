@@ -2388,9 +2388,9 @@ export function PurchasesView({
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-slate-600">单据日期</span>
-                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-sm" />
+                <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }} className="h-8 px-2 border border-slate-300 rounded-sm" />
                 <span className="text-slate-400">至</span>
-                <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-8 px-2 border border-slate-300 rounded-sm" />
+                <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }} className="h-8 px-2 border border-slate-300 rounded-sm" />
                 <label className="inline-flex items-center gap-1.5 ml-2 cursor-pointer text-slate-700">
                   <input type="checkbox" checked={hideVoided} onChange={(e) => setHideVoided(e.target.checked)} className="accent-brand-500" />
                   <span>隐藏作废单据</span>

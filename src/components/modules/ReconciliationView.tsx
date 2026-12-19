@@ -552,8 +552,11 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                   type="date"
                   value={dateFrom}
                   onChange={(e) => {
+                    const v = e.target.value;
                     setPeriodPreset('custom');
-                    setDateFrom(e.target.value);
+                    setDateFrom(v);
+                    if (v && dateTo && v > dateTo) setDateTo(v);
+                    setPage(1);
                   }}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
@@ -561,8 +564,11 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                   type="date"
                   value={dateTo}
                   onChange={(e) => {
+                    const v = e.target.value;
                     setPeriodPreset('custom');
-                    setDateTo(e.target.value);
+                    setDateTo(v);
+                    if (v && dateFrom && v < dateFrom) setDateFrom(v);
+                    setPage(1);
                   }}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
@@ -773,8 +779,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
             type="date"
             value={dateFrom}
             onChange={(e) => {
+              const v = e.target.value;
               setPeriodPreset('custom');
-              setDateFrom(e.target.value);
+              setDateFrom(v);
+              if (v && dateTo && v > dateTo) setDateTo(v);
             }}
             className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
           />
@@ -782,8 +790,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
             type="date"
             value={dateTo}
             onChange={(e) => {
+              const v = e.target.value;
               setPeriodPreset('custom');
-              setDateTo(e.target.value);
+              setDateTo(v);
+              if (v && dateFrom && v < dateFrom) setDateFrom(v);
             }}
             className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
           />

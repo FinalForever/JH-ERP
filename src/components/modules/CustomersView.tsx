@@ -1139,9 +1139,9 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
             <div className="px-4 py-2.5 bg-slate-800 text-white flex flex-wrap items-center justify-between gap-2 text-xs no-print">
               <span className="font-semibold">客户欠款对账单 · {statementCustomer.name}</span>
               <div className="flex items-center gap-2">
-                <input type="date" value={stmtStart} onChange={(e) => setStmtStart(e.target.value)} className="h-7 px-1.5 rounded-sm text-slate-900" />
+                <input type="date" value={stmtStart} onChange={(e) => { const v = e.target.value; setStmtStart(v); if (v && stmtEnd && v > stmtEnd) setStmtEnd(v); }} className="h-7 px-1.5 rounded-sm text-slate-900" />
                 <span>至</span>
-                <input type="date" value={stmtEnd} onChange={(e) => setStmtEnd(e.target.value)} className="h-7 px-1.5 rounded-sm text-slate-900" />
+                <input type="date" value={stmtEnd} onChange={(e) => { const v = e.target.value; setStmtEnd(v); if (v && stmtStart && v < stmtStart) setStmtStart(v); }} className="h-7 px-1.5 rounded-sm text-slate-900" />
                 <button type="button" onClick={() => loadStatement(statementCustomer, stmtStart, stmtEnd)} className="px-2.5 py-1 bg-brand-500 rounded-sm">查询</button>
                 <button type="button" onClick={() => { void handleShareStatementImage(); }} className="px-2.5 py-1 bg-brand-500 rounded-sm flex items-center gap-1"><Share2 className="w-3.5 h-3.5" /> 高清图片发微信</button>
                 <button type="button" onClick={() => { void handlePrintStatement(); }} className="px-2.5 py-1 bg-emerald-600 rounded-sm flex items-center gap-1">

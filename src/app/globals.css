@@ -335,6 +335,17 @@ body.jh-column-resize-cursor * {
   }
 }
 
+/* v2.2.50：常规数字输入框常显并加大 ▲▼ 步进按钮热区（不设 height: 100%，避免 Chromium 159 隐藏箭头） */
+input[type='number']::-webkit-inner-spin-button {
+  opacity: 0.85;
+  cursor: pointer;
+  width: 20px;
+  margin-left: 4px;
+}
+input[type='number']::-webkit-inner-spin-button:hover {
+  opacity: 1;
+}
+
 /* v2.1.17：打印模板编辑器隐藏原生数字上下箭头（数字统一用 EditorNumberInput：草稿 + ✓ 确认） */
 [data-print-template-editor] input[type='number'] {
   appearance: textfield;

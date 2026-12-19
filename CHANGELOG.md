@@ -3,6 +3,29 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.51 (2026-12-18)
+
+- **修复 v2.2.50 真机复测发现的残留缺陷 D-03（桌面端销售开单单价框聚焦全选丢失）**：
+  - `src/components/NumericInputSafety.tsx`：在 `onFocusIn` 执行 `target.select()` 后同步将选区写入 `lastSelection`，并在 `MutationObserver` 恢复 `type='text'` 时若尚未发生键盘输入则兜底重新全选，防止任何带 `onFocus` 重渲染的数字输入框丢掉聚焦全选状态。
+  - `src/components/modules/SalesOrderEditor.tsx`：桌面端单价框 `onFocus` 仅在 `row.productId && visiblePriceHintFields.length > 0` 时调用 `setPriceHintIdx(idx)`，消除无价格提示时的无效重渲染。
+
+## v2.2.50 (2026-12-18)
+
+- **修复 v2.2.39 真机验收发现的 2 项数字输入框缺陷（D-01 / D-02）**：
+  - **D-01（`▲▼` 步进按钮在 Chromium 159 中消失不可点）**：删除 `src/app/globals.css` 中 `input[type='number']::-webkit-inner-spin-button` 的 `height: 100%`，保留 `opacity: 0.85`（hover `1`）、`cursor: pointer`、`width: 20px`、`margin-left: 4px`，恢复 `▲▼` 正常渲染与点击增减，且不引入内联样式（CSP 0 违规）。
+  - **D-02（非法输入失焦未还原原值）**：`src/components/NumericInputSafety.tsx` 新增聚焦期 `MutationObserver`（监听 `type` 属性并在 React 受控重渲染将其同步回 `number` 时立即维持 `text` 与草稿/光标）与捕获阶段 `input` 草稿记录，失焦校验非法值时通过 `HTMLInputElement.prototype.value` 原生 setter 恢复聚焦前数值并派发 `input` 事件同步 React 状态，修复误敲字母或重复小数点导致原值被清空的问题。
+
+## v2.2.39 (2026-12-18)
+
+- **数字输入框 `▲▼` 增减按钮修复与手感优化**：
+  - `src/components/NumericInputSafety.tsx` 新增捕获阶段 `pointerdown` 监测：当用户点击 `input[type="number"]` 右侧 `28px` 增减按钮区域时，跳过 `focusin` 阶段把 `type` 切为 `text` 的动作，避免原生 `▲▼` 控件在鼠标按下瞬间被销毁导致点不到；同时对聚焦中的数字输入框拦截滚轮 `wheel` 默认事件，防止滚动页面误改数值。
+  - `src/app/globals.css` 为非打印编辑器内的 `input[type="number"]::-webkit-inner-spin-button` 设置常显透明度（0.85 / hover 1.0）、`cursor: pointer` 与更宽的点击热区（`width: 20px; height: 100%; margin-left: 4px`），不引入任何内联样式（保持 CSP `style-src-attr 'none'`）。
+- **附件与导出体验补齐**：
+  - `src/components/modules/FinanceOrderManager.tsx`（详情与编辑表单两处）与 `src/components/modules/SalesOrderDetailView.tsx`：对 `.pdf` 附件改用清晰的 PDF 卡片占位展示并支持点击新标签打开，不再用 `<Image>` 强行渲染导致破图。
+  - `src/lib/export-pdf.ts`：`exportOrderSheetsToPdf` 导出文件名统一清洗 `[\\/:*?"<>|\u0000-\u001f]` 字符，避免客户/单据名称含特殊字符导致下载文件名异常。
+- **全模块日期区间 `start > end` 自动钳制与分页重置**：
+  - 覆盖 8 个日期范围筛选模块（`AnalyticsView`、`AuditLogsView`、`CustomersView`、`FinanceOrderManager` 列表与核销选择器、`FinanceView`、`PurchasesView`、`ReconciliationView` 汇总与明细、`SalesOrderListView`）：当开始日期晚于结束日期或结束日期早于开始日期时自动对齐另一端，并在分页列表中同步重置回第 1 页。
+
 ## v2.2.38 (2026-12-18)
 
 - **全仓 184 项审查清单（v2.2.34 版报告）VPS 真机核查与分批修复**：ARM64 测试环境 隔离环境（`/tmp/erp_qa_v2237_184`、Compose 项目 `erp_qa_test`、回环端口 13037/15439/13445）上先跑通 v2.2.37 基线，再按 P1→P4 边测边修。184 条逐条台账与最终汇总见随包交付的 `REPORT-FULL.md`。
