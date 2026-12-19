@@ -3,6 +3,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Eye, Edit2, Trash2, Download, Upload, X, Settings, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
@@ -123,6 +124,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   /** v2.1.94：导入的同步防重入闩（`importing` 是异步 state，拦不住同一个 tick 里的第二次提交） */
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => {
@@ -219,14 +221,17 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
     importBusyRef.current = true;
     setImporting(true);
     setImportResult(null);
+    setImportProgress('正在上传文件并创建导入任务…');
     try {
       const fd = new FormData();
       fd.append('file', importFile);
       fd.append('mode', importMode);
-      const res = await fetch('/api/products/import', { method: 'POST', body: fd });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || `导入失败（HTTP ${res.status}）`);
+      const result = await submitAsyncImport('/api/products/import', fd, {
+        onProgress: (message) => setImportProgress(message),
+      });
+      const d = result.body as NonNullable<typeof importResult> & { error?: string };
+      if (result.status < 200 || result.status >= 300) {
+        appAlert(d.error || `导入失败（HTTP ${result.status}）`);
         return;
       }
       setImportResult(d);
@@ -238,6 +243,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
     } finally {
       importBusyRef.current = false;
       setImporting(false);
+      setImportProgress('');
     }
   }
 
@@ -695,7 +701,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
           <form onSubmit={handleImportExcel} className="bg-white rounded-lg shadow-2xl w-full max-w-lg overflow-hidden text-xs">
             <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
               <span className="font-semibold text-sm">批量导入商品（支持原版导入模板与全量导出表）</span>
-              <button type="button" onClick={() => setShowImport(false)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { if (!importing) setShowImport(false); }} disabled={importing} className="disabled:opacity-40"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-5 space-y-4">
               <div className="bg-brand-50 border border-brand-200 text-brand-800 rounded-sm p-3 leading-5">
@@ -735,6 +741,11 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
                 </div>
               </div>
 
+              {importing && importProgress && (
+                <div role="status" aria-live="polite" className="p-2.5 bg-brand-50 border border-brand-200 text-brand-800 rounded-sm">
+                  {importProgress}
+                </div>
+              )}
               {importResult && (
                 <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-sm space-y-1">
                   <div className="font-semibold">
@@ -749,7 +760,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
               )}
 
               <div className="flex justify-end gap-2 pt-2 border-t">
-                <button type="button" onClick={() => setShowImport(false)} className="px-4 py-1.5 border rounded-sm text-slate-600">
+                <button type="button" onClick={() => { if (!importing) setShowImport(false); }} disabled={importing} className="px-4 py-1.5 border rounded-sm text-slate-600 disabled:opacity-40">
                   关闭
                 </button>
                 <button
@@ -757,7 +768,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
                   disabled={!importFile || importing}
                   className="px-5 py-1.5 bg-brand-500 hover:bg-brand-600 text-white rounded-sm font-medium disabled:opacity-50"
                 >
-                  {importing ? '正在高速批量导入...' : '开始导入'}
+                  {importing ? '后台导入中…' : '开始导入'}
                 </button>
               </div>
             </div>

@@ -3,6 +3,17 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.62（2026-12-19）
+
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.62`（Android 默认 `versionCode 2026201` / iOS Build `1`，最低兼容 App `2.1.38`，数据库角色 Schema 版本 `8`，不改表结构、`.env` 必填项或 `.github/workflows`）。
+
+### 升级与改造
+1. **升级 Next.js 至 `16.5.3`（精确锁定）**：`package.json` 使用 `"next": "16.5.3"`，同步更新 `package-lock.json`。
+2. **大批量 Excel 导入异步化（防 504）**：`POST /api/sales/import`、`/api/products/import`、`/api/customers/import` 保留默认同步行为以兼容既有单测与 E2E，新增 `?async=1` 显式异步模式：POST 仅做鉴权、权限与 `readFormDataWithLimit` 文件接收校验，通过后立即生成租户隔离的后台任务并返回 `202 Accepted { jobId, status: 'queued' }`；后台执行 `loadGuardedXlsxWorkbook`、全表预校验与分批事务写库，并实时更新阶段（`parsing` / `validating` / `importing`）、当前批次/总批次、已处理/总条数与最终结果（含 HTTP 等效状态码、报错详情与 `rowErrors`）。
+3. **进度查询接口**：新增 `GET /api/import-jobs/[jobId]`，严格校验登录态、`tenantSchema` 与 `userId`（仅任务发起人或同租户管理员可查，跨租户/越权统一 404）；任务完成后保留 30 分钟 TTL 并自动清理过期记录，内存任务表设上限防泄漏。
+4. **前端三处导入弹窗**：销售单、商品、客户导入统一改走 `submitAsyncImport()`（`?async=1` + 每秒轮询），界面实时显示「正在解析校验…」「正在导入第 X / Y 批…（已处理 N / M 条）」，导入中禁用关闭与重复提交，完成后沿用原成功/失败提示与列表刷新。
+5. **测试**：新增 `tests/v2.2.62-async-import-jobs.test.ts`（11 项），覆盖任务状态机、分批进度与钳制、校验失败透传、207 部分成功、未预期异常 500、跨租户/越权隔离、TTL 自动清理、前端轮询助手与三处路由接入。
+
 ## v2.2.61（2026-12-19）
 
 > 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.61`（Android 默认 `versionCode 2026101` / iOS Build `1`，最低兼容 App `2.1.38`，数据库角色 Schema 版本 `8`）。本版本基于 ARM64 测试环境 六阶段全量实测验收报告（`0` 严重 / `0` 高危 / `0` 中危），仅同步 4 处包内测试资产断言与安全策略，不改动任何已通过实测验收的生产业务代码。

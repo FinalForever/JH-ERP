@@ -1,6 +1,7 @@
 'use client';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { submitAsyncImport } from '@/lib/async-import-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
@@ -248,6 +249,7 @@ export function SalesOrderListView({
   const [importFile, setImportFile] = useState<File | null>(null);
   const [applyLedger, setApplyLedger] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   /** v2.1.95：销售单行的写操作全部要同步上锁——`importing` / 确认框状态都是异步 state，
    *  同一 tick 内连点（或回车连发）会在锁生效前再进一次，同一批单据被提交两遍。 */
   const importBusyRef = useRef(false);
@@ -686,18 +688,21 @@ export function SalesOrderListView({
     importBusyRef.current = true;
     setImporting(true);
     setImportResult(null);
+    setImportProgress('正在上传文件并创建导入任务…');
     try {
       const fd = new FormData();
       fd.append('file', importFile);
       fd.append('applyLedger', applyLedger ? '1' : '0');
-      const res = await fetch('/api/sales/import', { method: 'POST', body: fd });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        if (res.status === 504) {
-          appAlert('导入超时（HTTP 504）：若通过 HTTPS 反向代理访问，请调大代理超时时间（如 Nginx proxy_read_timeout 300s）。后台已提交的批次已保留，稍等片刻后重新上传同一文件会自动跳过已导入单据。');
-          return;
-        }
-        appAlert(d.error || `导入失败（HTTP ${res.status}）`);
+      const result = await submitAsyncImport('/api/sales/import', fd, {
+        onProgress: (message) => setImportProgress(message),
+      });
+      const d = result.body as NonNullable<typeof importResult>;
+      if (result.status === 504) {
+        appAlert('导入超时（HTTP 504）：若通过 HTTPS 反向代理访问，请调大代理超时时间（如 Nginx proxy_read_timeout 300s）。后台已提交的批次已保留，稍等片刻后重新上传同一文件会自动跳过已导入单据。');
+        return;
+      }
+      if (result.status < 200 || result.status >= 300) {
+        appAlert(d.error || `导入失败（HTTP ${result.status}）`);
         return;
       }
       setImportResult(d);
@@ -711,6 +716,7 @@ export function SalesOrderListView({
     } finally {
       importBusyRef.current = false;
       setImporting(false);
+      setImportProgress('');
     }
   }
 
@@ -1665,7 +1671,7 @@ export function SalesOrderListView({
           <form onSubmit={handleImportSales} className="bg-white rounded-lg shadow-2xl w-full max-w-lg overflow-hidden text-xs">
             <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
               <span className="font-semibold text-sm">批量导入历史销售单 (.xlsx)</span>
-              <button type="button" onClick={() => setShowImport(false)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { if (!importing) setShowImport(false); }} disabled={importing} className="disabled:opacity-40"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-5 space-y-4">
               <div className="bg-brand-50 border border-brand-200 text-brand-800 rounded-sm p-3 leading-5 space-y-1.5">
@@ -1689,6 +1695,11 @@ export function SalesOrderListView({
                   <div className="text-[11px] mt-0.5">若你已经通过商品表和客户表导入了最新库存与欠款，保持不勾选可避免重复扣减。</div>
                 </div>
               </label>
+              {importing && importProgress && (
+                <div role="status" aria-live="polite" className="p-2.5 bg-brand-50 border border-brand-200 text-brand-800 rounded-sm">
+                  {importProgress}
+                </div>
+              )}
               {importResult && (
                 <div className={`p-3 rounded-sm space-y-1.5 ${importResult.partial ? 'bg-amber-50 border border-amber-300 text-amber-900' : 'bg-emerald-50 border border-emerald-200 text-emerald-800'}`}>
                   <div className="font-medium">
@@ -1715,9 +1726,9 @@ export function SalesOrderListView({
                 </div>
               )}
               <div className="flex justify-end gap-2 pt-2 border-t">
-                <button type="button" onClick={() => setShowImport(false)} className="px-4 py-1.5 border rounded-sm">关闭</button>
+                <button type="button" onClick={() => { if (!importing) setShowImport(false); }} disabled={importing} className="px-4 py-1.5 border rounded-sm disabled:opacity-40">关闭</button>
                 <button type="submit" disabled={!importFile || importing} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
-                  {importing ? '正在解析导入...' : importResult?.partial && importFile ? '修复后重传' : '开始导入'}
+                  {importing ? '后台导入中…' : importResult?.partial && importFile ? '修复后重传' : '开始导入'}
                 </button>
               </div>
             </div>

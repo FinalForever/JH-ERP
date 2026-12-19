@@ -1,6 +1,6 @@
 {
   "name": "jh-erp",
-  "version": "2.2.61",
+  "version": "2.2.62",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -25,7 +25,7 @@
     "jose": "^6.2.18",
     "lucide-react": "^1.84.0",
     "mmdb-lib": "^3.0.5",
-    "next": "16.5.2",
+    "next": "16.5.3",
     "nodemailer": "^10.6.2",
     "otplib": "^13.6.0",
     "parse5": "7.3.0",

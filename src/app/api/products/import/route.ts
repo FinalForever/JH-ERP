@@ -18,6 +18,7 @@ import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { lockProductVariants, lockProducts } from '@/lib/row-locks';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
+import { createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -230,6 +231,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: '仅支持真实 .xlsx 格式的 Excel 文件' }, { status: 400 });
     }
 
+    // v2.2.62：解析、全表预校验与批量写库抽成可复用执行体；同步模式（默认）与异步模式共用同一套逻辑。
+    const runProductsImport = async (reportProgress: (patch: ImportJobProgressPatch) => void): Promise<NextResponse> => {
+    try {
+    reportProgress({ phase: 'parsing' });
     const wb = new ExcelJS.Workbook();
     await loadGuardedXlsxWorkbook(wb, buffer);
     const ws = wb.getWorksheet('商品导入模板') || wb.getWorksheet('商品') || wb.worksheets[0];
@@ -333,6 +338,7 @@ export async function POST(req: NextRequest) {
     if (!colIdx.name) {
       return NextResponse.json({ error: '未能识别到“商品名称”列，请确认上传的是标准商品导入模板或导出表' }, { status: 400 });
     }
+    reportProgress({ phase: 'validating', currentBatch: 0, totalBatches: 0, processed: 0, total: Math.max(0, ws.rowCount - dataStartRow + 1) });
 
     // 预加载现有商品
     const existingList = await prisma.product.findMany({
@@ -744,6 +750,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const plannedProductBatches = Math.ceil(toCreateSingle.length / 500) + Math.ceil(toUpdateSingleMap.size / 100) + multiSpecGroups.size;
+    const plannedProductItems = toCreateSingle.length + toUpdateSingleMap.size + multiSpecGroups.size;
+    let progressBatch = 0;
+    let progressProcessed = 0;
+    reportProgress({ phase: 'importing', currentBatch: 0, totalBatches: plannedProductBatches, processed: 0, total: plannedProductItems });
     const importResult = await prisma.$transaction(async (tx) => {
     const identityLockName = 'jh-erp:product-identity-unique';
     await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${identityLockName})) IS NULL AS locked`;
@@ -794,6 +805,9 @@ export async function POST(req: NextRequest) {
         if (qty !== 0) initialLogs.push({ productId: product.id, changeQty: qty, beforeQty: 0, afterQty: qty, unitCost: canWriteCostPrice ? Number(product.initialCost || product.purchasePrice || 0) : 0, bizType: InventoryBizType.INIT, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `Excel 导入单规格期初库存：${product.name}` });
       }
       for (let j = 0; j < initialLogs.length; j += 500) await tx.inventoryLog.createMany({ data: initialLogs.slice(j, j + 500) });
+      progressBatch += 1;
+      progressProcessed += batch.length;
+      reportProgress({ phase: 'importing', currentBatch: progressBatch, totalBatches: plannedProductBatches, processed: progressProcessed, total: plannedProductItems });
     }
 
     const toUpdateList = Array.from(toUpdateSingleMap.entries()).map(([id, data]) => ({ id, data }));
@@ -877,6 +891,9 @@ export async function POST(req: NextRequest) {
       }
       if (stockLogs.length) await tx.inventoryLog.createMany({ data: stockLogs });
       updatedCount += chunk.length;
+      progressBatch += 1;
+      progressProcessed += chunk.length;
+      reportProgress({ phase: 'importing', currentBatch: progressBatch, totalBatches: plannedProductBatches, processed: progressProcessed, total: plannedProductItems });
     }
 
     // 2. 写入多规格商品（每个商品及其所有规格变体在事务内原子落库）
@@ -1081,6 +1098,9 @@ export async function POST(req: NextRequest) {
       createdCount++;
       createdMultiProducts++;
       createdVariants += variantPayloads.length;
+      progressBatch += 1;
+      progressProcessed += rows.length;
+      reportProgress({ phase: 'importing', currentBatch: progressBatch, totalBatches: plannedProductBatches, processed: progressProcessed, total: plannedProductItems });
     }
     for (let i = 0; i < multiInitialLogs.length; i += 500) await tx.inventoryLog.createMany({ data: multiInitialLogs.slice(i, i + 500) });
     for (let i = 0; i < multiStockLogs.length; i += 500) await tx.inventoryLog.createMany({ data: multiStockLogs.slice(i, i + 500) });
@@ -1120,6 +1140,38 @@ export async function POST(req: NextRequest) {
     console.error('Product import error:', err);
     return NextResponse.json(
       // v2.1.93：原始 err.message 会带出 Excel 解析器/数据库的内部细节，统一过滤后再回给前端。
+      { error: `导入失败：${safeErrorMessage(err, 'Excel 解析或导入失败')}` },
+      { status: 400 }
+    );
+  }
+    };
+
+    // v2.2.62：`?async=1` 时只做鉴权、权限与文件接收校验，立刻返回 202 + jobId，
+    // 解析/全表校验/批量写库在后台继续并实时更新进度；默认仍同步执行以兼容既有调用方与 E2E。
+    if (req.nextUrl.searchParams.get('async') === '1') {
+      const job = createImportJob({
+        kind: 'products',
+        tenantSchema: auth.user.tenantSchema,
+        userId: auth.user.userId,
+        fileName: file.name,
+      });
+      setImmediate(() => {
+        void runImportJob(job.jobId, async () => {
+          const response = await runProductsImport((patch) => updateImportJobProgress(job.jobId, patch));
+          const body = await response.json().catch(() => ({}));
+          return { httpStatus: response.status, body };
+        });
+      });
+      return NextResponse.json({ jobId: job.jobId, status: 'queued' }, { status: 202, headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    return runProductsImport(() => {});
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
+    }
+    console.error('Product import request error:', err);
+    return NextResponse.json(
       { error: `导入失败：${safeErrorMessage(err, 'Excel 解析或导入失败')}` },
       { status: 400 }
     );

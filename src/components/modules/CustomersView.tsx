@@ -4,6 +4,7 @@ import { formatBusinessDate, currentBusinessMonth } from '@/lib/business-date';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
@@ -135,6 +136,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importMode, setImportMode] = useState<'skip' | 'update'>('skip');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
   /** v2.1.94：客户导入的同步防重入闩（`importing` 是异步 state，同一个 tick 里的第二次提交拦不住） */
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => {
@@ -510,14 +512,17 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     importBusyRef.current = true;
     setImporting(true);
     setImportResult(null);
+    setImportProgress('正在上传文件并创建导入任务…');
     try {
       const fd = new FormData();
       fd.append('file', importFile);
       fd.append('mode', importMode);
-      const res = await fetch('/api/customers/import', { method: 'POST', body: fd });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) { appAlert(d.error || '导入失败'); return; }
-      setImportResult(d);
+      const result = await submitAsyncImport('/api/customers/import', fd, {
+        onProgress: (message) => setImportProgress(message),
+      });
+      const d = result.body as NonNullable<typeof importResult> & { error?: string; warnings?: string[] };
+      if (result.status < 200 || result.status >= 300) { appAlert(d.error || `导入失败（HTTP ${result.status}）`); return; }
+      setImportResult({ created: d.created, updated: d.updated, skipped: d.skipped });
       const notes = [d.error, ...((d.warnings as string[] | undefined) || []).slice(0, 10)].filter(Boolean);
       if (notes.length) appAlert(notes.join('\n'));
       setImportFile(null);
@@ -528,6 +533,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
     } finally {
       importBusyRef.current = false;
       setImporting(false);
+      setImportProgress('');
     }
   }
 
@@ -1271,7 +1277,7 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
           <form onSubmit={handleImportCustomers} className="bg-white rounded-lg shadow-2xl w-full max-w-md overflow-hidden text-xs">
             <div className="px-4 py-3 bg-[#0d2247] text-white flex items-center justify-between">
               <span className="font-semibold text-sm">批量导入客户 (.xlsx)</span>
-              <button type="button" onClick={() => setShowImport(false)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={() => { if (!importing) setShowImport(false); }} disabled={importing} className="disabled:opacity-40"><X className="w-4 h-4" /></button>
             </div>
             <div className="p-5 space-y-4">
               <div className="bg-brand-50 border border-brand-200 text-brand-800 rounded-sm p-3 leading-5">
@@ -1293,15 +1299,20 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
                   <span>覆盖更新联系信息与地址</span>
                 </label>
               </div>
+              {importing && importProgress && (
+                <div role="status" aria-live="polite" className="p-2.5 bg-brand-50 border border-brand-200 text-brand-800 rounded-sm">
+                  {importProgress}
+                </div>
+              )}
               {importResult && (
                 <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-sm font-medium">
                   导入完成！新增 {importResult.created} 家，更新 {importResult.updated} 家，跳过 {importResult.skipped} 家。
                 </div>
               )}
               <div className="flex justify-end gap-2 pt-2 border-t">
-                <button type="button" onClick={() => setShowImport(false)} className="px-4 py-1.5 border rounded-sm">关闭</button>
+                <button type="button" onClick={() => { if (!importing) setShowImport(false); }} disabled={importing} className="px-4 py-1.5 border rounded-sm disabled:opacity-40">关闭</button>
                 <button type="submit" disabled={!importFile || importing} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm font-medium disabled:opacity-50">
-                  {importing ? '正在导入...' : '开始导入'}
+                  {importing ? '后台导入中…' : '开始导入'}
                 </button>
               </div>
             </div>

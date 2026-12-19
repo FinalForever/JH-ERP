@@ -16,6 +16,7 @@ import { normalizeUniqueName } from '@/lib/name-identity';
 import { generateDocNo } from '@/lib/sequence';
 import { lockCustomers } from '@/lib/row-locks';
 import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
+import { createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 
@@ -161,6 +162,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: '仅支持真实 .xlsx 格式的 Excel 文件' }, { status: 400 });
     }
 
+    // v2.2.62：解析、全表预校验与分批写库抽成可复用执行体；同步模式（默认）与异步模式共用同一套逻辑。
+    const runCustomersImport = async (reportProgress: (patch: ImportJobProgressPatch) => void): Promise<NextResponse> => {
+    try {
+    reportProgress({ phase: 'parsing' });
     const wb = new ExcelJS.Workbook();
     await loadGuardedXlsxWorkbook(wb, buffer);
     const ws = wb.getWorksheet('客户数据') || wb.worksheets[0];
@@ -198,6 +203,7 @@ export async function POST(req: NextRequest) {
     if (!colIdx.name) {
       return NextResponse.json({ error: '未识别到“客户名称”列，请确认上传的是客户导入表' }, { status: 400 });
     }
+    reportProgress({ phase: 'validating', currentBatch: 0, totalBatches: 0, processed: 0, total: Math.max(0, ws.rowCount - headerRow) });
 
     // v1.38：客户名称为密文，改从内存检索索引取（不再全表解密）
     const existingList = await getCustomerSearchRows(auth.user.tenantSchema);
@@ -337,6 +343,11 @@ export async function POST(req: NextRequest) {
     let committedBatches = 0;
     const failedBatches: Array<{ kind: '新增' | '更新'; from: number; to: number; error: string }> = [];
 
+    const plannedCustomerBatches = Math.ceil(toCreate.length / 500) + Math.ceil(toUpdateMap.size / 500);
+    const plannedCustomerItems = toCreate.length + toUpdateMap.size;
+    let progressBatch = 0;
+    let progressProcessed = 0;
+    reportProgress({ phase: 'importing', currentBatch: 0, totalBatches: plannedCustomerBatches, processed: 0, total: plannedCustomerItems });
     for (let i = 0; i < toCreate.length; i += BATCH) {
       const batch = toCreate.slice(i, i + BATCH);
       try {
@@ -376,6 +387,9 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         failedBatches.push({ kind: '新增', from: i + 1, to: i + batch.length, error: safeErrorMessage(err, '该批写入失败') });
       }
+      progressBatch += 1;
+      progressProcessed += batch.length;
+      reportProgress({ phase: 'importing', currentBatch: progressBatch, totalBatches: plannedCustomerBatches, processed: progressProcessed, total: plannedCustomerItems });
     }
 
     const toUpdate = Array.from(toUpdateMap.entries()).map(([id, data]) => ({ id, data }));
@@ -403,6 +417,9 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         failedBatches.push({ kind: '更新', from: i + 1, to: i + batch.length, error: safeErrorMessage(err, '该批更新失败') });
       }
+      progressBatch += 1;
+      progressProcessed += batch.length;
+      reportProgress({ phase: 'importing', currentBatch: progressBatch, totalBatches: plannedCustomerBatches, processed: progressProcessed, total: plannedCustomerItems });
     }
 
     await writeAuditLog({
@@ -438,6 +455,38 @@ export async function POST(req: NextRequest) {
     if (err instanceof XlsxLimitError) {
       return NextResponse.json({ error: err.message }, { status: 400 });
     }
+    return NextResponse.json(
+      { error: `导入失败：${safeErrorMessage(err, '客户 Excel 解析失败')}` },
+      { status: 400 }
+    );
+  }
+    };
+
+    // v2.2.62：`?async=1` 时只做鉴权、权限与文件接收校验，立刻返回 202 + jobId，
+    // 解析/全表校验/分批写库在后台继续并实时更新进度；默认仍同步执行以兼容既有调用方与 E2E。
+    if (req.nextUrl.searchParams.get('async') === '1') {
+      const job = createImportJob({
+        kind: 'customers',
+        tenantSchema: auth.user.tenantSchema,
+        userId: auth.user.userId,
+        fileName: file.name,
+      });
+      setImmediate(() => {
+        void runImportJob(job.jobId, async () => {
+          const response = await runCustomersImport((patch) => updateImportJobProgress(job.jobId, patch));
+          const body = await response.json().catch(() => ({}));
+          return { httpStatus: response.status, body };
+        });
+      });
+      return NextResponse.json({ jobId: job.jobId, status: 'queued' }, { status: 202, headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    return runCustomersImport(() => {});
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
+    }
+    console.error('Customer import request error:', err);
     return NextResponse.json(
       { error: `导入失败：${safeErrorMessage(err, '客户 Excel 解析失败')}` },
       { status: 400 }

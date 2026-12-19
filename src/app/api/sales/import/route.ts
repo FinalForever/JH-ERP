@@ -25,6 +25,7 @@ import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sor
 import { ledgerCustomerBlockReason, ledgerProductBlockReason } from '@/lib/master-data-write-guards';
 import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
+import { createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
@@ -239,6 +240,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: '仅支持真实 .xlsx 格式的 Excel 文件' }, { status: 400 });
     }
 
+    // v2.2.62：解析、预校验与分批写库抽成可复用执行体；同步模式（默认）与异步模式共用同一套逻辑。
+    const runSalesImport = async (reportProgress: (patch: ImportJobProgressPatch) => void): Promise<NextResponse> => {
+    try {
+    reportProgress({ phase: 'parsing' });
     const wb = new ExcelJS.Workbook();
     await loadGuardedXlsxWorkbook(wb, buffer);
     const ws = wb.getWorksheet('销售单') || wb.worksheets[0];
@@ -388,6 +393,8 @@ export async function POST(req: NextRequest) {
     if (groups.length === 0) {
       return NextResponse.json({ error: '表格中未解析到任何有效销售单记录' }, { status: 400 });
     }
+    const totalSalesBatches = Math.ceil(groups.length / SALES_IMPORT_BATCH_SIZE);
+    reportProgress({ phase: 'validating', currentBatch: 0, totalBatches: totalSalesBatches, processed: 0, total: groups.length });
 
     // 2. 预加载现有单号、客户、商品
     // v2.2.34：10 万级商品/客户库下，旧代码每次导入都全表 findMany + 逐行 AES-GCM 解密，
@@ -604,6 +611,7 @@ export async function POST(req: NextRequest) {
     const warnings: string[] = [];
 
     for (const [batchIndex, batch] of chunkArray(groups, SALES_IMPORT_BATCH_SIZE).entries()) {
+      reportProgress({ phase: 'importing', currentBatch: batchIndex + 1, totalBatches: totalSalesBatches, processed: Math.min(batchIndex * SALES_IMPORT_BATCH_SIZE, groups.length), total: groups.length });
       try {
         const batchResult = await prisma.$transaction(async (tx) => {
           const customerMap = new Map(customerMapCache);
@@ -1161,6 +1169,7 @@ export async function POST(req: NextRequest) {
         productLooseCache = batchResult.productLoose;
         for (const group of batch) existingOrderNos.add(group.orderNo);
         committedBatches++;
+        reportProgress({ phase: 'importing', currentBatch: batchIndex + 1, totalBatches: totalSalesBatches, processed: Math.min((batchIndex + 1) * SALES_IMPORT_BATCH_SIZE, groups.length), total: groups.length });
       } catch (err) {
         // v2.2.05：低于进货价属于权限问题——整份表格都不该写入，也不能报告成「第 N 批失败、重传即可」（重传还是同样结果）。
         // v2.2.11：只有「第一批就撞上」时才整份 403（那时确实一张单都没落库）。
@@ -1234,6 +1243,38 @@ export async function POST(req: NextRequest) {
     console.error('Sales import error:', err);
     return NextResponse.json(
       // v2.1.93：原始 err.message 会带出 Excel 解析器/数据库的内部细节，统一过滤后再回给前端。
+      { error: `导入失败：${safeErrorMessage(err, '销售单 Excel 解析失败')}` },
+      { status: 400 }
+    );
+  }
+    };
+
+    // v2.2.62：`?async=1` 时只做鉴权、权限与文件接收校验，立刻返回 202 + jobId，
+    // 解析/预校验/分批写库在后台继续并实时更新任务进度；默认仍同步执行以兼容既有调用方与 E2E。
+    if (req.nextUrl.searchParams.get('async') === '1') {
+      const job = createImportJob({
+        kind: 'sales',
+        tenantSchema: auth.user.tenantSchema,
+        userId: auth.user.userId,
+        fileName: file.name,
+      });
+      setImmediate(() => {
+        void runImportJob(job.jobId, async () => {
+          const response = await runSalesImport((patch) => updateImportJobProgress(job.jobId, patch));
+          const body = await response.json().catch(() => ({}));
+          return { httpStatus: response.status, body };
+        });
+      });
+      return NextResponse.json({ jobId: job.jobId, status: 'queued' }, { status: 202, headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    return runSalesImport(() => {});
+  } catch (err) {
+    if (err instanceof RequestBodyTooLargeError) {
+      return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
+    }
+    console.error('Sales import request error:', err);
+    return NextResponse.json(
       { error: `导入失败：${safeErrorMessage(err, '销售单 Excel 解析失败')}` },
       { status: 400 }
     );
