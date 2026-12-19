@@ -13,6 +13,7 @@
 3. **进度查询接口**：新增 `GET /api/import-jobs/[jobId]`，严格校验登录态、`tenantSchema` 与 `userId`（仅任务发起人或同租户管理员可查，跨租户/越权统一 404）；任务完成后保留 30 分钟 TTL 并自动清理过期记录，内存任务表设上限防泄漏。
 4. **前端三处导入弹窗**：销售单、商品、客户导入统一改走 `submitAsyncImport()`（`?async=1` + 每秒轮询），界面实时显示「正在解析校验…」「正在导入第 X / Y 批…（已处理 N / M 条）」，导入中禁用关闭与重复提交，完成后沿用原成功/失败提示与列表刷新。
 5. **测试**：新增 `tests/v2.2.62-async-import-jobs.test.ts`（11 项），覆盖任务状态机、分批进度与钳制、校验失败透传、207 部分成功、未预期异常 500、跨租户/越权隔离、TTL 自动清理、前端轮询助手与三处路由接入。
+6. **高级查询「商品名称」只匹配名称**：`GET /api/sales/route.ts`（销售单/退货单/报价单列表）与 `GET /api/purchases/route.ts`（进货单列表）的 `productName` 条件原先误调全字段 `searchProducts(..., productName)`，会把条形码/货号/规格含关键字的商品一起带出；改为 `searchProductsByFilters(..., '', { name: productName })`，通用 `q` 与 `barcode` 条件保持原全字段/条码口径。新增 `tests/v2.2.62-product-name-search.test.ts`（2 项）验证名称不含 `99` 但条码含 `99` 不被 `productName=99` 命中、而 `q=99` / `barcode=99` 仍命中。
 
 ## v2.2.61（2026-12-19）
 

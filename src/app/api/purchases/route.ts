@@ -9,7 +9,7 @@ import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } fr
 import { buildPurchaseItemWhere, buildPurchaseRemarkWhere, buildPurchaseSearchWhere } from '@/lib/purchase-search.mjs';
 import { intersectProductIdSets, isItemMasterFilterTermTooLong, resolveBarcodeProductIds } from '@/lib/item-master-filters';
 import { resolveOrderIdsByProducts } from '@/lib/order-item-match.mjs';
-import { limitIds, searchProducts, searchSuppliers } from '@/lib/search-cache';
+import { limitIds, searchProducts, searchProductsByFilters, searchSuppliers } from '@/lib/search-cache';
 import {
   buildPurchaseOrderMatchCriteria,
   filterPurchaseOrderIdsByStatus,
@@ -91,7 +91,8 @@ export async function GET(req: NextRequest) {
   // 采购明细的规格 / 货号 / 行备注（及商品名称）也接入同一索引。
   let itemProductIds: string[] | null = null;
   if (productName) {
-    const products = limitIds(await searchProducts(auth.user.tenantSchema, productName));
+    // v2.2.62：高级查询的「商品名称」只匹配商品名称（含多规格名），不再误走全字段搜索把条形码/货号/规格含关键字的商品也带出来。
+    const products = limitIds(await searchProductsByFilters(auth.user.tenantSchema, '', { name: productName }));
     searchTruncated = searchTruncated || products.truncated;
     itemProductIds = products.ids;
   }

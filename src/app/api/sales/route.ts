@@ -34,7 +34,7 @@ import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseL
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
-import { customerNameRanks, limitIds, searchCustomers, searchProducts } from '@/lib/search-cache';
+import { customerNameRanks, limitIds, searchCustomers, searchProducts, searchProductsByFilters } from '@/lib/search-cache';
 import { lockFundAccounts, lockProductVariants, lockProducts, sortedUniqueIds } from '@/lib/row-locks';
 import {
   buildSalesOrderMatchCriteria,
@@ -208,7 +208,8 @@ export async function GET(req: NextRequest) {
   const itemConditions: Prisma.SalesOrderItemWhereInput = {};
   let itemProductIds: string[] | null = null;
   if (productName) {
-    const prod = limitIds(await searchProducts(searchSchema, productName));
+    // v2.2.62：高级查询的「商品名称」只匹配商品名称（含多规格名），不再误走全字段搜索把条形码/货号/规格含关键字的商品也带出来。
+    const prod = limitIds(await searchProductsByFilters(searchSchema, '', { name: productName }));
     searchTruncated = searchTruncated || prod.truncated;
     itemProductIds = prod.ids;
   }
