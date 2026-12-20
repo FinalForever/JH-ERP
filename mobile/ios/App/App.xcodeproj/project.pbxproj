@@ -312,6 +312,11 @@
 								"$(inherited)",
 								"@executable_path/Frameworks",
 							);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					SwiftUICore,
+				);
 								MARKETING_VERSION = 2.2.62;
 								OTHER_SWIFT_FLAGS = "$(inherited) \"-D\" \"COCOAPODS\" \"-DDEBUG\"";
 								PRODUCT_BUNDLE_IDENTIFIER = com.jherp.mobile;
@@ -334,6 +339,11 @@
 								"$(inherited)",
 								"@executable_path/Frameworks",
 							);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-weak_framework",
+					SwiftUICore,
+				);
 								MARKETING_VERSION = 2.2.62;
 								PRODUCT_BUNDLE_IDENTIFIER = com.jherp.mobile;
 								PRODUCT_NAME = "$(TARGET_NAME)";

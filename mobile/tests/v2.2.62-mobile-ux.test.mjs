@@ -1,4 +1,5 @@
 // v2.2.62 移动端体验（4 项）：左边缘右滑返回、销售统计跟随顶部日期、深色模式、销售单筛选条件补全
+// 另含 iOS 16/17 兼容：App 目标弱链接 SwiftUICore，避免启动时因强链接 SwiftUICore.framework 闪退
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -288,4 +289,20 @@ test('销售单筛选：补全单据状态/商品名称/条形码/规格/货号/
   // 不破坏既有源码断言：开单按钮权限、会话重置
   assert.match(src, /\{can\('sales\.create'\) && can\(tab === 'RETURN' \? 'sales\.return\.create' : tab === 'QUOTE' \? 'sales\.quote\.create' : 'sales\.create'\) && <Fab label="开单"/);
   assert.match(src, /memory\.tab = 'SALE';\s*memory\.q = '';\s*memory\.filters = EMPTY_SALES_FILTERS;/);
+});
+
+// ================================================================ 5. iOS 16/17 SwiftUICore 弱链接
+
+test('iOS 构建配置：App 目标 Debug/Release 均以 -weak_framework 弱链接 SwiftUICore，避免 iOS 16/17 启动闪退', () => {
+  const pbx = read('../ios/App/App.xcodeproj/project.pbxproj');
+  for (const [id, name] of [['504EC3171FED79650016851F', 'Debug'], ['504EC3181FED79650016851F', 'Release']]) {
+    const block = pbx.match(new RegExp(`\\t\\t${id} /\\* ${name} \\*/ = \\{[\\s\\S]*?\\n\\t\\t\\t\\};`));
+    assert.ok(block, `找到 App 目标 ${name} 构建配置`);
+    const ldflags = block[0].match(/OTHER_LDFLAGS = \(([\s\S]*?)\);/);
+    assert.ok(ldflags, `${name} 配置存在 OTHER_LDFLAGS`);
+    const tokens = [...ldflags[1].matchAll(/"([^"]+)"|([A-Za-z0-9_.\-]+)/g)].map((m) => m[1] ?? m[2]);
+    assert.deepEqual(tokens, ['$(inherited)', '-weak_framework', 'SwiftUICore'], `${name} 仅弱链接 SwiftUICore 且保留继承参数`);
+  }
+  // 只改 App 目标的两段配置，不外溢到工程级或 Swift Package 依赖目标
+  assert.equal((pbx.match(/OTHER_LDFLAGS = /g) || []).length, 2);
 });
