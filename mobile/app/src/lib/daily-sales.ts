@@ -1,6 +1,21 @@
 import type { ApiClient } from './api';
 import { shanghaiDate } from './format';
 import { registerSessionCacheReset } from './session-cache';
+import {
+  buildSalesTrendPlan,
+  clearSalesTrendCache,
+  loadSalesTrendWith,
+  TREND_DAILY_MAX_DAYS,
+  TREND_MAX_DAYS,
+  WEEKLY_CACHE_LIMIT,
+  dateRangeDays,
+  type SalesTrendBucket,
+  type SalesTrendPlan,
+  type SalesTrendResult,
+} from './sales-trend';
+
+export { buildSalesTrendPlan, dateRangeDays, TREND_DAILY_MAX_DAYS, TREND_MAX_DAYS, WEEKLY_CACHE_LIMIT };
+export type { SalesTrendBucket, SalesTrendPlan, SalesTrendResult };
 
 export interface DailySalesPoint {
   label: string;
@@ -8,7 +23,7 @@ export interface DailySalesPoint {
 }
 
 /**
- * 已结束的日期汇总不会再变化，按「日期」缓存，切换 7/30 天不重复请求。
+ * 已结束的日期汇总不会再变化，按「日期」缓存，切换区间不重复请求。
  *
  * v2.1.91：缓存只在一个会话内有效——
  *   · 登出 / 换账号 / 切换服务器时由 `session-cache` 清空（否则新账号会看到上一个账号的销售额）；
@@ -21,6 +36,7 @@ const dailyCache = new Map<string, number>();
 /** 清空逐日销售额缓存（会话重置、下拉刷新都可以调用） */
 export function clearAnalyticsDailyCache(): void {
   dailyCache.clear();
+  clearSalesTrendCache();
 }
 registerSessionCacheReset(clearAnalyticsDailyCache);
 
@@ -56,3 +72,15 @@ export async function loadDailySales(api: ApiClient, days: string[], today = sha
   return days.map((day) => ({ label: day.slice(5).replace('-', '/'), value: values.get(day) || 0 }));
 }
 
+/**
+ * v2.2.62：按顶部日期区间拉取销售趋势（替代固定近 7/30 天）。
+ * 按日复用 loadDailySales 的逐日缓存；>90 天按周聚合；>365 天只显示最近 365 天。
+ */
+export function loadSalesTrend(
+  api: ApiClient,
+  startDate: string,
+  endDate: string,
+  today = shanghaiDate(),
+): Promise<SalesTrendResult> {
+  return loadSalesTrendWith(api, startDate, endDate, today, (days) => loadDailySales(api, days, today));
+}

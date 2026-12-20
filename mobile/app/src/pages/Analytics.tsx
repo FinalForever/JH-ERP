@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../lib/app-context.tsx';
-import { Page, Amount, ErrorBox, Loading, Tabs } from '../components/ui.tsx';
+import { Page, Amount, ErrorBox, Loading } from '../components/ui.tsx';
 import { LineChart, type ChartPoint } from '../components/LineChart.tsx';
-import { addDays, daysBetween, quickRange, shanghaiDate, type QuickRange } from '../lib/format.ts';
-import { loadDailySales } from '../lib/daily-sales.ts';
+import { quickRange, type QuickRange } from '../lib/format.ts';
+import { buildSalesTrendPlan, loadSalesTrend, TREND_MAX_DAYS } from '../lib/daily-sales.ts';
 
 interface AnalyticsData {
   range: { startDate: string; endDate: string };
@@ -26,10 +26,10 @@ export function AnalyticsPage() {
   const [purchaseError, setPurchaseError] = useState<unknown>(null);
   const [purchaseLoading, setPurchaseLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [trendDays, setTrendDays] = useState<'7' | '30'>('7');
   const [trend, setTrend] = useState<ChartPoint[] | null>(null);
   const [trendError, setTrendError] = useState<unknown>(null);
   const loadSeq = useRef(0);
+  const trendSeq = useRef(0);
   const dates = range === 'custom' ? custom : quickRange(range);
   // v2.1.93：趋势图逐日读的是 GET /api/sales（要 sales.view）。无权限时旧代码仍会发 2×7/30 个请求，
   // 每个都是 403——既浪费流量又在审计日志里刷一串失败，直接不发。
@@ -84,16 +84,24 @@ export function AnalyticsPage() {
   }, [api, dates.startDate, dates.endDate, canViewAnalytics, canViewFinance, canViewPurchases]);
   useEffect(() => { void load(); }, [load]);
 
+  // v2.2.62：销售统计直接跟随顶部选中的日期区间（不再固定「近7天 / 近30天」）。
+  // 1–90 天按日拉取；>90 天按周聚合；>365 天只显示最近 365 天（buildSalesTrendPlan）。
+  // 用递增序号防竞态：快速切换「今日 / 昨日 / 本月 / 上月」时旧慢响应不能覆盖新区间。
   useEffect(() => {
+    const id = ++trendSeq.current;
     let alive = true;
     setTrend(null);
     setTrendError(null);
     if (!canViewAnalytics || !canViewSales) return () => { alive = false; };
-    const today = shanghaiDate();
-    const days = daysBetween(addDays(today, trendDays === '7' ? -6 : -29), today);
-    loadDailySales(api, days, today).then((points) => { if (alive) setTrend(points); }).catch((err) => { if (alive) setTrendError(err); });
+    loadSalesTrend(api, dates.startDate, dates.endDate).then((result) => {
+      if (alive && id === trendSeq.current) setTrend(result.points);
+    }).catch((err) => {
+      if (alive && id === trendSeq.current) setTrendError(err);
+    });
     return () => { alive = false; };
-  }, [api, trendDays, canViewAnalytics, canViewSales]);
+  }, [api, dates.startDate, dates.endDate, canViewAnalytics, canViewSales]);
+
+  const trendPlan = buildSalesTrendPlan(dates.startDate, dates.endDate);
 
   const overview = data?.overview;
   const otherIn = other?.totalIn ?? 0;
@@ -153,17 +161,24 @@ export function AnalyticsPage() {
       <section className="card">
         <div className="card-title">
           销售统计
-          <Tabs value={trendDays} onChange={setTrendDays} options={[{ value: '7', label: '近7天' }, { value: '30', label: '近30天' }]} />
+          <small>{dates.startDate} 至 {dates.endDate}{trendPlan.aggregate === 'week' && trendPlan.buckets.length > 0 ? '（按周汇总）' : ''}</small>
         </div>
-        <ErrorBox error={trendError} />
-        {!canViewSales ? (
-          <div className="sub">没有「查看销售」权限，无法显示销售趋势</div>
-        ) : trend ? (
+        {trendPlan.truncated ? <div className="sub" style={{ marginBottom: 6 }}>区间超过 {TREND_MAX_DAYS} 天，仅显示最近 {TREND_MAX_DAYS} 天（按周汇总）</div> : null}
+        {trendPlan.buckets.length === 0 ? (
+          <div className="sub">日期区间无效或开始日期晚于结束日期</div>
+        ) : (
           <>
-            <div className="sub">合计 <b className="num" style={{ color: 'var(--text)' }}><Amount value={trendTotal} hide={hideAmounts} /></b></div>
-            <LineChart points={trend} hide={hideAmounts} />
+            <ErrorBox error={trendError} />
+            {!canViewSales ? (
+              <div className="sub">没有「查看销售」权限，无法显示销售趋势</div>
+            ) : trend ? (
+              <>
+                <div className="sub">合计 <b className="num" style={{ color: 'var(--text)' }}><Amount value={trendTotal} hide={hideAmounts} /></b></div>
+                <LineChart points={trend} hide={hideAmounts} />
+              </>
+            ) : !trendError ? <Loading /> : null}
           </>
-        ) : !trendError ? <Loading /> : null}
+        )}
       </section>
 
       <section className="card">
@@ -189,7 +204,7 @@ export function AnalyticsPage() {
                 <span className="num"><Amount value={item.amount} hide={hideAmounts} /></span>
               </div>
               <div className="row" style={{ marginTop: 4 }}>
-                <div style={{ flex: 1, height: 6, background: '#f1f4f8', borderRadius: 3 }}>
+                <div style={{ flex: 1, height: 6, background: 'var(--track)', borderRadius: 3 }}>
                   <div style={{ width: `${Math.max(2, (item.amount / max) * 100)}%`, height: 6, borderRadius: 3, background: 'linear-gradient(90deg, var(--accent), var(--accent-2))' }} />
                 </div>
                 <span className="sub" style={{ width: 70, textAlign: 'right' }}>{item.qty} 件</span>

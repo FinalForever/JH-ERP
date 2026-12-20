@@ -198,7 +198,7 @@ export function ProductEditorPage() {
           </div>
         </>
       ) : (
-        <div className="error-box" style={{ background: '#fff8e6', color: '#b45309' }}>多规格商品的规格、条码与价格请在电脑端维护，这里只修改基础资料。</div>
+        <div className="error-box" style={{ background: 'var(--warn-bg)', color: 'var(--warn-text)' }}>多规格商品的规格、条码与价格请在电脑端维护，这里只修改基础资料。</div>
       )}
 
       <div className="section-title">库存</div>

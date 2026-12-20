@@ -258,14 +258,14 @@ export function LoginPage() {
           </div>
         ) : null}
         {error ? <div className="error-box">{error}</div> : null}
-        {recoveryMessage ? <div style={{ marginTop: 10, padding: 10, border: '1px solid #86efac', borderRadius: 8, background: '#f0fdf4', color: '#166534', fontSize: 13 }}>{recoveryMessage}</div> : null}
+        {recoveryMessage ? <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--info-border)', borderRadius: 8, background: 'var(--info-bg)', color: 'var(--info-text)', fontSize: 13 }}>{recoveryMessage}</div> : null}
         {deviceRecovery ? (
-          <section aria-live="polite" style={{ marginTop: 12, padding: 12, border: '1px solid #fbbf24', borderRadius: 10, background: '#fffbeb', color: '#78350f' }}>
+          <section aria-live="polite" style={{ marginTop: 12, padding: 12, border: '1px solid var(--recovery-border)', borderRadius: 10, background: 'var(--recovery-bg)', color: 'var(--recovery-text)' }}>
             <div style={{ fontWeight: 700, fontSize: 15 }}>{deviceRecovery.deviceType === 'PC' ? '电脑' : '手机/平板'}设备已达上限</div>
             <div style={{ marginTop: 5, fontSize: 12, lineHeight: 1.5 }}>
               管理员密码{requireTotp ? '及双重验证' : ''}已验证。此处仅列出当前账套的在线{deviceRecovery.deviceType === 'PC' ? '电脑' : '手机/平板'}设备；选择一台踢下线后，请重新提交登录。（{deviceRecovery.current}/{deviceRecovery.limit}）
             </div>
-            {recoveryError ? <div style={{ marginTop: 8, color: '#b91c1c', fontSize: 12 }}>{recoveryError}</div> : null}
+            {recoveryError ? <div style={{ marginTop: 8, color: 'var(--danger-text)', fontSize: 12 }}>{recoveryError}</div> : null}
             {recoveryLoading ? (
               <div style={{ marginTop: 10, fontSize: 12 }}>正在安全读取设备列表…</div>
             ) : recoverySessions.length === 0 ? (
@@ -273,17 +273,17 @@ export function LoginPage() {
             ) : (
               <div style={{ marginTop: 10, display: 'grid', gap: 8, maxHeight: 260, overflowY: 'auto' }}>
                 {recoverySessions.map((session) => (
-                  <div key={session.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 9, border: '1px solid #fde68a', borderRadius: 8, background: '#fff' }}>
-                    <div style={{ minWidth: 0, fontSize: 11, lineHeight: 1.5, color: '#334155' }}>
+                  <div key={session.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 9, border: '1px solid var(--recovery-border)', borderRadius: 8, background: 'var(--surface)' }}>
+                    <div style={{ minWidth: 0, fontSize: 11, lineHeight: 1.5, color: 'var(--text-strong)' }}>
                       <div style={{ fontWeight: 700 }}>{session.deviceName}</div>
                       <div>{session.username} · {session.userName || '未设置姓名'}</div>
                       <div style={{ overflowWrap: 'anywhere' }}>IP {session.ipAddress}</div>
                       <div>最近活动 {new Date(session.lastSeenAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</div>
                       {recoveryConfirmId === session.id ? (
-                        <div style={{ marginTop: 8, padding: 8, borderRadius: 6, background: '#fef2f2', color: '#991b1b' }}>
+                        <div style={{ marginTop: 8, padding: 8, borderRadius: 6, background: 'var(--danger-soft)', color: 'var(--danger-text)' }}>
                           <div>确认撤销这台设备？对方将需要重新登录。</div>
                           <div className="row" style={{ gap: 8, marginTop: 6 }}>
-                            <button type="button" disabled={Boolean(recoveryActionId)} onClick={() => void revokeRecoverySession(session)} style={{ padding: '6px 9px', border: 0, borderRadius: 6, background: '#dc2626', color: '#fff', fontSize: 12 }}>确认踢下线</button>
+                            <button type="button" disabled={Boolean(recoveryActionId)} onClick={() => void revokeRecoverySession(session)} style={{ padding: '6px 9px', border: 0, borderRadius: 6, background: 'var(--danger-text)', color: '#fff', fontSize: 12 }}>确认踢下线</button>
                             <button type="button" onClick={() => setRecoveryConfirmId('')} className="btn ghost">取消</button>
                           </div>
                         </div>
@@ -294,7 +294,7 @@ export function LoginPage() {
                         type="button"
                         disabled={Boolean(recoveryActionId)}
                         onClick={() => setRecoveryConfirmId(session.id)}
-                        style={{ flexShrink: 0, padding: '7px 10px', border: 0, borderRadius: 6, background: '#dc2626', color: '#fff', fontSize: 12, fontWeight: 600, opacity: recoveryActionId ? 0.6 : 1 }}
+                        style={{ flexShrink: 0, padding: '7px 10px', border: 0, borderRadius: 6, background: 'var(--danger-text)', color: '#fff', fontSize: 12, fontWeight: 600, opacity: recoveryActionId ? 0.6 : 1 }}
                       >{recoveryActionId === session.id ? '处理中…' : '踢下线'}</button>
                     ) : null}
                   </div>

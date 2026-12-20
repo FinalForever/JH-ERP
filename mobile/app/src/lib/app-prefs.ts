@@ -209,3 +209,149 @@ export const ORDER_ENTRY_STYLE_PERSISTENCE_LABELS: Record<OrderEntryStylePersist
   memory: '本机存储不可用，仅本次运行有效',
   default: '默认',
 };
+
+/**
+ * v2.2.62 外观模式（深色模式，仅本机）：
+ * - system：跟随系统（默认），由 matchMedia('(prefers-color-scheme: dark)') 解析生效主题；
+ * - light：浅色；
+ * - dark：深色。
+ * 与开单界面样式同一套存储策略：localStorage + App 原生本机存储（getUiPref/setUiPref），
+ * 原生存储可用时以原生值为准，localStorage 写入失败时退回本次运行内存副本。
+ */
+export type ThemeMode = 'system' | 'light' | 'dark';
+export type EffectiveTheme = 'light' | 'dark';
+export const THEME_MODE_KEY = 'jh.mobile.pref.themeMode';
+export const THEME_MODE_DEFAULT: ThemeMode = 'system';
+export const THEME_MODE_OPTIONS: ReadonlyArray<{ value: ThemeMode; label: string }> = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+];
+
+export function normalizeThemeMode(raw: unknown): ThemeMode {
+  return raw === 'system' || raw === 'light' || raw === 'dark' ? raw : THEME_MODE_DEFAULT;
+}
+
+/** 把外观偏好与系统当前深浅色解析为实际生效主题（纯函数）。 */
+export function resolveEffectiveTheme(mode: ThemeMode, systemPrefersDark: boolean): EffectiveTheme {
+  if (mode === 'dark') return 'dark';
+  if (mode === 'light') return 'light';
+  return systemPrefersDark ? 'dark' : 'light';
+}
+
+let themeModeMemory: ThemeMode | null = null;
+let themeModeVolatile = false;
+const themeModeListeners = new Set<() => void>();
+let themeModePersistence: OrderEntryStylePersistence = 'default';
+let themeModeWriteEpoch = 0;
+
+function notifyThemeMode(): void {
+  for (const listener of [...themeModeListeners]) listener();
+}
+
+export function getThemeModePersistence(store: StorageLike | null = storage()): OrderEntryStylePersistence {
+  if (themeModePersistence !== 'default') return themeModePersistence;
+  try {
+    const raw = store?.getItem(THEME_MODE_KEY);
+    if (raw === 'system' || raw === 'light' || raw === 'dark') return 'local';
+  } catch { /* ignore */ }
+  return 'default';
+}
+
+/** App 启动时读取原生本机存储里的外观偏好；有值则以它为准并回写 localStorage。 */
+export async function hydrateThemeModeFromNative(store: StorageLike | null = storage()): Promise<ThemeMode | null> {
+  const native = nativeUiPrefs();
+  if (!native?.getUiPref) return null;
+  const epoch = themeModeWriteEpoch;
+  let raw: string | null = null;
+  try { raw = await native.getUiPref(THEME_MODE_KEY); } catch { raw = null; }
+  if (epoch !== themeModeWriteEpoch) return null;
+  if (raw !== 'system' && raw !== 'light' && raw !== 'dark') {
+    try {
+      const local = store?.getItem(THEME_MODE_KEY);
+      if (local === 'system' || local === 'light' || local === 'dark') {
+        const migrated = await native.setUiPref!(THEME_MODE_KEY, local);
+        if (epoch !== themeModeWriteEpoch) return null;
+        if (migrated) themeModePersistence = 'native';
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+  themeModeMemory = raw;
+  themeModeVolatile = true;
+  themeModePersistence = 'native';
+  try { store?.setItem(THEME_MODE_KEY, raw); } catch { /* ignore */ }
+  notifyThemeMode();
+  return raw;
+}
+
+export function readThemeMode(store: StorageLike | null = storage()): ThemeMode {
+  if (themeModeVolatile && themeModeMemory !== null) return themeModeMemory;
+  try {
+    const raw = store?.getItem(THEME_MODE_KEY);
+    if (raw === 'system' || raw === 'light' || raw === 'dark') return raw;
+    if (raw != null) return THEME_MODE_DEFAULT;
+  } catch {
+    // 读取失败时用内存副本
+  }
+  return themeModeMemory ?? THEME_MODE_DEFAULT;
+}
+
+/** 写入并通知；返回是否已持久化到 localStorage（false 时仅本次运行有效）。 */
+export function writeThemeMode(value: ThemeMode, store: StorageLike | null = storage()): boolean {
+  const epoch = ++themeModeWriteEpoch;
+  const next = normalizeThemeMode(value);
+  themeModeMemory = next;
+  let persisted = false;
+  try {
+    store?.setItem(THEME_MODE_KEY, next);
+    persisted = store?.getItem(THEME_MODE_KEY) === next;
+  } catch {
+    persisted = false;
+  }
+  themeModeVolatile = true;
+  themeModePersistence = persisted ? 'local' : 'memory';
+  const native = nativeUiPrefs();
+  if (native?.setUiPref) {
+    void native.setUiPref(THEME_MODE_KEY, next).then((ok) => {
+      if (epoch !== themeModeWriteEpoch) return;
+      if (ok) themeModePersistence = 'native';
+      notifyThemeMode();
+    }, () => undefined);
+  }
+  notifyThemeMode();
+  return persisted;
+}
+
+export function subscribeThemeMode(listener: () => void): () => void {
+  themeModeListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === THEME_MODE_KEY) {
+      themeModeVolatile = false;
+      themeModeMemory = event.key ? normalizeThemeMode(event.newValue) : null;
+      listener();
+    }
+  };
+  if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
+  return () => {
+    themeModeListeners.delete(listener);
+    if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage);
+  };
+}
+
+/** React：当前外观偏好（设置里切换后已挂载的监听立即更新）。 */
+export function useThemeMode(): ThemeMode {
+  return useSyncExternalStore(subscribeThemeMode, () => readThemeMode(), () => THEME_MODE_DEFAULT);
+}
+
+export function useThemeModeStatus(): { mode: ThemeMode; persistence: OrderEntryStylePersistence } {
+  const snapshot = useSyncExternalStore(
+    subscribeThemeMode,
+    () => `${readThemeMode()}|${getThemeModePersistence()}`,
+    () => `${THEME_MODE_DEFAULT}|default`,
+  );
+  const [mode, persistence] = snapshot.split('|') as [ThemeMode, OrderEntryStylePersistence];
+  return { mode, persistence };
+}
+
+export const THEME_MODE_PERSISTENCE_LABELS: Record<OrderEntryStylePersistence, string> = ORDER_ENTRY_STYLE_PERSISTENCE_LABELS;

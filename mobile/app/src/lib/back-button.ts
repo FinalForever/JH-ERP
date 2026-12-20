@@ -29,6 +29,19 @@ export function dispatchBackForTest(): boolean {
   return !window.dispatchEvent(event);
 }
 
+/** v2.2.62：当前是否有通过 useBackClose 注册的弹层（Sheet / ZoomViewer 等）打开。 */
+export function hasOpenOverlay(): boolean {
+  return stack.length > 0;
+}
+
+/** v2.2.62：关闭最上层弹层；返回 true 表示确实有关闭了一个弹层。 */
+export function closeTopOverlay(): boolean {
+  const top = stack[stack.length - 1];
+  if (!top) return false;
+  top.close();
+  return true;
+}
+
 export function useBackClose(onClose: () => void, active = true): void {
   const ref = useRef(onClose);
   useEffect(() => { ref.current = onClose; }, [onClose]);

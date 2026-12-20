@@ -64,17 +64,18 @@ test('v2.1.93 #8 商品/库存页与商品详情：无 products.view 时不请�
 
 // ================================================================ 9. 经营分析不发 403
 
-test('v2.1.93 #9 经营分析：无 sales.view 时不调用 loadDailySales（不再连发 /api/sales 403）', () => {
+test('v2.1.93 #9 经营分析：无 sales.view 时不调用趋势接口（不再连发 /api/sales 403）', () => {
   const page = codeOnly(read('../app/src/pages/Analytics.tsx'));
   assert.match(page, /const canViewSales = can\('sales\.view'\);/, '取 sales.view');
   const effect = page.slice(page.indexOf('useEffect(() => {'), page.indexOf('const overview = data?.overview;'));
   const guardIndex = effect.indexOf('if (!canViewAnalytics || !canViewSales) return');
-  const callIndex = effect.indexOf('loadDailySales(api, days, today)');
+  // v2.2.62：销售统计改为跟随顶部日期区间，按日/按周统一走 loadSalesTrend
+  const callIndex = effect.indexOf('loadSalesTrend(api, dates.startDate, dates.endDate)');
   assert.ok(guardIndex >= 0, 'effect 里有权限早退');
   assert.ok(callIndex > guardIndex, '早退必须在发请求之前');
   assert.match(page, /\{!canViewSales \? \(\s*\n\s*<div className="sub">没有「查看销售」权限，无法显示销售趋势<\/div>/, '无权限时给出说明而不是一直转圈');
-  // 依赖里要有 canViewSales，切换账号后重新判断
-  assert.match(page, /\}, \[api, trendDays, canViewAnalytics, canViewSales\]\);/, 'effect 依赖包含权限');
+  // 依赖里要有 canViewSales，切换账号后重新判断；日期变化同样重新拉取
+  assert.match(page, /\}, \[api, dates\.startDate, dates\.endDate, canViewAnalytics, canViewSales\]\);/, 'effect 依赖包含日期与权限');
 });
 
 // ================================================================ 11 & 12. Android 原生

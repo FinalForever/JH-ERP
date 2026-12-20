@@ -4,7 +4,7 @@ import { Page, KV, Loading, ErrorBox, Amount, ConfirmSheet, Switch } from '../co
 import { Icon } from '../components/Icon.tsx';
 import { getAppInfo, getServerUrl, isNativeApp, openServerSettings } from '../lib/bridge.ts';
 import { describeError } from '../lib/api.ts';
-import { readBoolPref, writeBoolPref, useOrderEntryStyleStatus, writeOrderEntryStyle, ORDER_ENTRY_STYLE_OPTIONS, ORDER_ENTRY_STYLE_PERSISTENCE_LABELS, type OrderEntryStyle } from '../lib/app-prefs.ts';
+import { readBoolPref, writeBoolPref, useOrderEntryStyleStatus, writeOrderEntryStyle, ORDER_ENTRY_STYLE_OPTIONS, ORDER_ENTRY_STYLE_PERSISTENCE_LABELS, type OrderEntryStyle, useThemeModeStatus, writeThemeMode, THEME_MODE_OPTIONS, THEME_MODE_PERSISTENCE_LABELS, type ThemeMode } from '../lib/app-prefs.ts';
 import { UI_BUILD, describeUiBuild, uiBuildMatchesApp } from '../lib/ui-build.ts';
 import {
   BIOMETRIC_GRACE_OPTIONS,
@@ -312,7 +312,7 @@ function BiometricSettings() {
               ? `不可用：${status.reason || '当前设备无法使用生物识别'}`
               : `开启后，打开 App 或从后台返回（超过所选时间）时需验证${label}，失败可改用设备密码。仅对本机生效。`}
       </p>
-      {message ? <p className="sub" style={{ margin: '4px 6px 0', color: '#d92d20' }}>{message}</p> : null}
+      {message ? <p className="sub" style={{ margin: '4px 6px 0', color: 'var(--danger)' }}>{message}</p> : null}
     </>
   );
 }
@@ -451,7 +451,7 @@ function BiometricLoginSettings() {
       <p className="sub" style={{ margin: '4px 6px 0' }}>
         {!native ? '仅支持已构建此功能的 iOS / Android App。' : !status ? '正在检测设备…' : !available && !enabled ? `不可用：${status.reason || '当前设备无法使用强生物识别'}` : '默认关闭。开启前验证当前账套密码与已启用的 TOTP；密码仅由 iOS Keychain / Android Keystore 以当前生物识别集合保护，切换服务器会清除，不保存动态验证码。'}
       </p>
-      {message ? <p className="sub" role="status" style={{ margin: '4px 6px 0', color: message.startsWith('已开启') || message.startsWith('已关闭') ? undefined : '#d92d20' }}>{message}</p> : null}
+      {message ? <p className="sub" role="status" style={{ margin: '4px 6px 0', color: message.startsWith('已开启') || message.startsWith('已关闭') ? undefined : 'var(--danger)' }}>{message}</p> : null}
     </>
   );
 }
@@ -463,11 +463,13 @@ export function SettingsPage() {
   const [showStockLog, setShowStockLog] = useState(() => readBoolPref('showProductStockLog'));
   const toggleStockLog = (value: boolean) => { setShowStockLog(value); writeBoolPref('showProductStockLog', value); };
   const { style: entryStyle, persistence: entryStylePersistence } = useOrderEntryStyleStatus();
+  const { mode: themeMode, persistence: themePersistence } = useThemeModeStatus();
   const [entryStyleNote, setEntryStyleNote] = useState('');
   const chooseEntryStyle = (value: OrderEntryStyle) => {
     const persisted = writeOrderEntryStyle(value);
     setEntryStyleNote(persisted ? '' : '本机存储不可用：本次运行有效，重启 App 后恢复默认');
   };
+  const chooseThemeMode = (value: ThemeMode) => { writeThemeMode(value); };
   const [app, setApp] = useState<{ version: string; build: string; platform: string }>({ version: '', build: '', platform: '' });
   const [server, setServer] = useState('');
   const [serverVersion, setServerVersion] = useState('');
@@ -505,6 +507,20 @@ export function SettingsPage() {
         </div>
       </div>
       <p className="sub" style={{ margin: '4px 6px 0' }}>仅对本机生效，默认关闭；开启后商品详情底部显示最近 20 条库存流水。</p>
+      <div className="form" data-theme-mode>
+        <div className="field">
+          <span className="label" style={{ width: 'auto' }}>外观模式</span><span className="grow" />
+          <div className="grace-options" role="radiogroup" aria-label="外观模式">
+            {THEME_MODE_OPTIONS.map((option) => (
+              <button type="button" key={option.value} role="radio" aria-checked={themeMode === option.value} className={themeMode === option.value ? 'on' : ''} onClick={() => chooseThemeMode(option.value)}>{option.label}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <p className="sub" style={{ margin: '4px 6px 0' }} data-theme-mode-effective={themeMode}>
+        当前生效：<b>{THEME_MODE_OPTIONS.find((o) => o.value === themeMode)?.label}</b> · {THEME_MODE_PERSISTENCE_LABELS[themePersistence]}
+      </p>
+      <p className="sub" style={{ margin: '4px 6px 0' }}>跟随系统：按手机的浅色 / 深色自动切换；仅对本机生效，不影响电脑版。</p>
       <div className="form" data-order-entry-style>
         <div className="field">
           <span className="label" style={{ width: 'auto' }}>开单界面样式</span><span className="grow" />
@@ -518,7 +534,7 @@ export function SettingsPage() {
       <p className="sub" style={{ margin: '4px 6px 0' }} data-order-entry-style-effective={entryStyle}>
         当前生效：<b>{ORDER_ENTRY_STYLE_OPTIONS.find((o) => o.value === entryStyle)?.label}</b> · {ORDER_ENTRY_STYLE_PERSISTENCE_LABELS[entryStylePersistence]}
       </p>
-      {entryStyleNote ? <p className="sub" style={{ margin: '4px 6px 0', color: '#d92d20' }}>{entryStyleNote}</p> : null}
+      {entryStyleNote ? <p className="sub" style={{ margin: '4px 6px 0', color: 'var(--danger)' }}>{entryStyleNote}</p> : null}
       <p className="sub" style={{ margin: '4px 6px 0' }}>开单、改单、进货的商品明细显示方式，仅对本机生效。经典：原有卡片（默认）；紧凑：与手机网页开单相同，逐行显示规格、单位、数量、单价、金额。</p>
       <BiometricLoginSettings />
       <BiometricSettings />

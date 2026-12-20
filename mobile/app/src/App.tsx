@@ -2,6 +2,7 @@ import { useEffect, type ReactElement } from 'react';
 import { useApp } from './lib/app-context.tsx';
 import { guardRoute, type RoutePattern } from './lib/router.ts';
 import { bridge, isNativeApp, openServerSettings } from './lib/bridge.ts';
+import { isSwipeBackAllowedPath, useSwipeBack } from './lib/swipe-back.ts';
 import { LoginPage } from './pages/Login.tsx';
 import { HomePage } from './pages/Home.tsx';
 import { FunctionsPage } from './pages/Functions.tsx';
@@ -68,8 +69,13 @@ const PAGES: Record<RoutePattern, () => ReactElement> = {
 };
 
 export function App() {
-  const { route, user, booting, bootError, refreshSession, navigate } = useApp();
+  const { route, user, booting, bootError, refreshSession, navigate, back } = useApp();
   const redirect = booting || bootError ? null : guardRoute(route.path, Boolean(user));
+  // v2.2.62：左侧边缘右滑返回（仅非一级 Tab / 非登录页；弹层或输入中不误触）
+  const swipeBack = useSwipeBack(
+    !booting && !bootError && Boolean(user) && !user?.isSuperAdmin && !redirect && isSwipeBackAllowedPath(route.path),
+    () => back('/'),
+  );
 
   useEffect(() => {
     if (redirect) navigate(redirect, undefined, { replace: true });
@@ -113,5 +119,12 @@ export function App() {
   if (!render) {
     return <Page title="页面不存在" backFallback="/"><div className="empty">页面不存在，<button type="button" className="accent" onClick={() => navigate('/', undefined, { replace: true })}>返回首页</button></div></Page>;
   }
-  return <div className="app" key={route.path}>{render()}</div>;
+  return (
+    <>
+      <div className="app" key={route.path}>{render()}</div>
+      <div className={`swipe-back-indicator${swipeBack.active ? ' active' : ''}`} style={{ opacity: swipeBack.active ? 0.35 + swipeBack.progress * 0.65 : 0 }} aria-hidden="true">
+        <span style={{ transform: `translateX(${Math.round(swipeBack.progress * 14)}px)` }} />
+      </div>
+    </>
+  );
 }
