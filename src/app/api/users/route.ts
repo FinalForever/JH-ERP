@@ -238,7 +238,14 @@ export async function PATCH(req: NextRequest) {
       const data: Record<string, unknown> = {};
       const accessChanged = isActive !== undefined || role !== undefined || customRoleId !== undefined;
       if (isActive !== undefined) data.isActive = isActive;
-      if (role !== undefined) data.role = role;
+      if (role !== undefined) {
+        data.role = role;
+        // v2.2.63 (L6): 仅切换基础角色而未传 customRoleId 时，解绑旧自定义角色与角色标签
+        if (customRoleId === undefined && role !== targetUser.role) {
+          data.customRoleId = null;
+          if (roleLabel === undefined) data.roleLabel = null;
+        }
+      }
       if (name !== undefined) data.name = name;
       if (phone !== undefined) data.phone = phone || null;
       if (email !== undefined) data.email = email || null;

@@ -539,7 +539,7 @@ test('v2.1.90 四个编辑接口：无权限时敏感备注/地址/电话保留�
 
   const finance = read('src/app/api/finance/orders/[id]/route.ts');
   assert.match(finance, /const canWriteFlowRemark = hasPermission\(auth\.user, 'sensitive\.customerAddress'\)/);
-  assert.match(finance, /remark: canWriteFlowRemark \? \(d\.remark\?\.trim\(\) \?\? null\) : \(existing\.remark \?\? null\)/);
+  assert.match(finance, /remark: canWriteFlowRemark && d\.remark !== undefined \? \(d\.remark\?\.trim\(\) \|\| null\) : \(existing\.remark \?\? null\)/);
 
   const products = read('src/app/api/products/[id]/route.ts');
   assert.match(products, /if \(body\.remark !== undefined && hasPermission\(auth\.user, 'sensitive\.customerAddress'\)\) updateData\.remark/);

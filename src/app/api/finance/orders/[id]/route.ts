@@ -306,6 +306,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!forceOverwrite && !expectedUpdatedAt) return NextResponse.json({ error: '改单必须提供有效的 expectedUpdatedAt；如需覆盖并发修改请明确设置 forceOverwrite' }, { status: 400 });
   if (!forceOverwrite && Number.isNaN(Date.parse(expectedUpdatedAt))) return NextResponse.json({ error: 'expectedUpdatedAt 无效' }, { status: 400 });
 
+  // v2.2.63 (M1): 改单传入业务员时校验其为当前账套启用账号，姓名以数据库为准
+  let resolvedSalesperson: { id: string; name: string } | null = null;
+  if (d.salespersonId) {
+    const sp = await prisma.user.findFirst({ where: { id: d.salespersonId, isActive: true }, select: { id: true, name: true } });
+    if (!sp) return NextResponse.json({ error: '所选业务员不存在或已停用' }, { status: 400 });
+    resolvedSalesperson = sp;
+  }
+
   try {
     /**
      * 统一锁序（v2.1.82）：
@@ -509,10 +517,10 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
             receiptMode,
             customerId: targetCustomerId,
             supplierId: targetSupplierId,
-            salespersonId: d.salespersonId ?? existing.salespersonId,
-            salespersonName: d.salespersonName?.trim() ?? existing.salespersonName,
+            salespersonId: resolvedSalesperson?.id ?? existing.salespersonId,
+            salespersonName: resolvedSalesperson?.name ?? existing.salespersonName,
             bizDate,
-            remark: canWriteFlowRemark ? (d.remark?.trim() ?? null) : (existing.remark ?? null),
+            remark: canWriteFlowRemark && d.remark !== undefined ? (d.remark?.trim() || null) : (existing.remark ?? null),
             ...(d.attachments !== undefined ? { attachments: d.attachments } : {}),
           },
           include: flowDetailInclude,

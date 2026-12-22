@@ -3,6 +3,17 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.63 (2026-12-21)
+
+收口 v2.2.62 全仓深度代码审查报告中核实的 6 项安全与逻辑缺陷（1 中危 + 4 低危 + 1 纵深加固），不改变数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：
+
+- **M1 财务收付款单业务员校验**：`POST /api/finance/orders` 与 `PUT /api/finance/orders/[id]` 补齐 `salespersonId` 账套启用账号校验（不存在或已停用返回 400），并强制以数据库真实姓名为准，不再信任客户端传入的 `salespersonName`（与 `POST/PUT /api/sales` 口径完全对齐）。
+- **L1 销售单 Excel 导入业务员一致性**：`POST /api/sales/import` 将表格中的业务员姓名与本账套启用账号（按姓名/用户名）匹配，命中则成对写入对应 `salespersonId` 与库中真实姓名，未命中回退为当前导入人，消除 `salespersonId` 与 `salespersonName` 错配。
+- **L2 实收/实付金额敏感权限门控**：`src/lib/security.ts` 将 `receivedAmount` 与 `paidAmount` 纳入 `STAFF_FORBIDDEN_FIELDS` 及 `sensitive.unpaidAmount` 权限映射；`src/app/api/export/excel/route.ts` 同步门控 `receivedAmount` 导出列与审计记录，堵住无 `sensitive.unpaidAmount` 权限时通过 `receivableAmount - receivedAmount` 反推未收金额的侧信道。
+- **L5 财务收付款单局部更新保留备注**：`PUT /api/finance/orders/[id]` 增加 `d.remark !== undefined` 判断，避免省略 `remark` 字段时误将已有备注清空为 `null`。
+- **L6 用户角色切换解绑残留自定义角色**：`PATCH /api/users` 仅变更基础 `role` 且未传 `customRoleId` 时自动清空旧 `customRoleId`（以及未显式传入时的旧 `roleLabel`）。
+- **I3 PDF 附件下载加固**：`GET /api/uploads/[filename]` 对 `application/pdf` 响应补齐 `Content-Disposition: attachment` 响应头，避免浏览器内联渲染。
+
 ## v2.2.62（2026-12-19）
 
 > 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.62`（Android 默认 `versionCode 2026201` / iOS Build `1`，最低兼容 App `2.1.38`，数据库角色 Schema 版本 `8`，不改表结构、`.env` 必填项或 `.github/workflows`）。

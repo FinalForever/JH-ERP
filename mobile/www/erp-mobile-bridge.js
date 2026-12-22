@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.2.62';
+  var APP_VERSION = '2.2.63';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;

@@ -76,6 +76,9 @@ export async function GET(
       Vary: 'Accept',
       ETag: etag,
     });
+    if (contentType === 'application/pdf') {
+      headers.set('Content-Disposition', `attachment; filename="${filename}"`);
+    }
     if (req.headers.get('if-none-match')?.split(',').map((value) => value.trim()).includes(etag)) {
       return new NextResponse(null, { status: 304, headers });
     }

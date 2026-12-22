@@ -274,13 +274,14 @@ export async function GET(req: NextRequest) {
       && (c.key !== 'orderRemark' || hasPermission(auth.user, 'sensitive.customerAddress'))
       && (c.key !== 'itemRemark' || canViewRemark)
       && (c.key !== 'unpaidAmount' || hasPermission(auth.user, 'sensitive.unpaidAmount'))
+      && (c.key !== 'receivedAmount' || hasPermission(auth.user, 'sensitive.unpaidAmount'))
       && (c.key !== 'receiverPhone' || hasPermission(auth.user, 'sensitive.customerPhone'))
       && (c.key !== 'deliveryAddress' || hasPermission(auth.user, 'sensitive.customerAddress'));
     const activeCols = requestedKeys.map((k) => colMap.get(k)).filter((c): c is SalesExportColDef => Boolean(c && canExportColumn(c)));
     const finalCols = activeCols.length > 0 ? activeCols : SALES_EXPORT_COLUMNS.filter((c) => DEFAULT_SALES_EXPORT_KEYS.includes(c.key) && canExportColumn(c));
     sensitivePermissions = [
       ...(finalCols.some((c) => c.key === 'grossProfit') && hasPermission(auth.user, 'sensitive.grossProfit') ? ['sensitive.grossProfit'] : []),
-      ...(finalCols.some((c) => c.key === 'unpaidAmount') && hasPermission(auth.user, 'sensitive.unpaidAmount') ? ['sensitive.unpaidAmount'] : []),
+      ...(finalCols.some((c) => c.key === 'unpaidAmount' || c.key === 'receivedAmount') && hasPermission(auth.user, 'sensitive.unpaidAmount') ? ['sensitive.unpaidAmount'] : []),
       ...(finalCols.some((c) => c.key === 'receiverPhone') && hasPermission(auth.user, 'sensitive.customerPhone') ? ['sensitive.customerPhone'] : []),
       ...(finalCols.some((c) => c.key === 'deliveryAddress' || c.key === 'orderRemark' || c.key === 'itemRemark') && canViewRemark ? ['sensitive.customerAddress'] : []),
     ];
@@ -434,7 +435,7 @@ export async function GET(req: NextRequest) {
               case 'discountedAmount': rowObj[col.key] = Number(o.discountedAmount); break;
               case 'freightAmount': rowObj[col.key] = Number(o.freightAmount); break;
               case 'receivableAmount': rowObj[col.key] = Number(o.receivableAmount); break;
-              case 'receivedAmount': rowObj[col.key] = Number(o.receivedAmount); break;
+              case 'receivedAmount': rowObj[col.key] = hasPermission(auth.user, 'sensitive.unpaidAmount') ? Number(o.receivedAmount) : ''; break;
               case 'unpaidAmount': rowObj[col.key] = hasPermission(auth.user, 'sensitive.unpaidAmount') ? Number(o.unpaidAmount) : ''; break;
               case 'grossProfit': rowObj[col.key] = hasPermission(auth.user, 'sensitive.grossProfit') ? Number(o.grossProfit) : ''; break;
               case 'paymentStatus': rowObj[col.key] = payMap[o.paymentStatus]; break;

@@ -35,7 +35,7 @@ test('新员工默认最小权限，管理员角色提升须经授权，编辑�
   assert.match(createHandler, /role: resolvedRole/);
   assert.match(createHandler, /指定的角色不存在/);
   assert.match(users, /role: z\.enum\(\['ADMIN', 'STAFF'\]\)\.optional\(\)/);
-  assert.match(users, /if \(role !== undefined\) data\.role = role/);
+  assert.match(users, /if \(role !== undefined\) \{\s*data\.role = role;/);
   assert.match(roleManager, /roles\.find\(\(r\) => r\.baseRole === 'STAFF'\)/);
   assert.doesNotMatch(roleManager, /roles\[0\]/);
   assert.match(roleManager, /role: 'STAFF'/);

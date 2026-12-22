@@ -1003,8 +1003,22 @@ export async function POST(req: NextRequest) {
           }
 
           // ===== 第二遍：创建单据并应用库存/欠款/资金流水 =====
+          // v2.2.63 (L1): 导入业务员姓名按本账套启用账号匹配，未命中回退为当前导入人，保证 ID 与姓名一致
+          const activeSalespeople = await tx.user.findMany({
+            where: { isActive: true },
+            select: { id: true, name: true, username: true },
+          });
+          const salespersonByName = new Map<string, { id: string; name: string }>();
+          for (const u of activeSalespeople) {
+            const n = u.name.trim();
+            if (n && !salespersonByName.has(n)) salespersonByName.set(n, { id: u.id, name: u.name });
+            const un = u.username.trim();
+            if (un && !salespersonByName.has(un)) salespersonByName.set(un, { id: u.id, name: u.name });
+          }
+
           for (const entry of prepared) {
             const { group: g, customerId, orderType, resolvedItems, totalQty, goodsAmount, discountedAmount, receivableAmount, receivedAmount, unpaidAmount, totalCost, grossProfit, paymentStatus, orderDate, ledgerAccountId } = entry;
+            const matchedSp = g.salespersonName ? salespersonByName.get(g.salespersonName.trim()) : undefined;
 
             const order = await tx.salesOrder.create({
               data: {
@@ -1015,8 +1029,8 @@ export async function POST(req: NextRequest) {
                 orderDate,
                 customerId,
                 customerName: g.customerName,
-                salespersonId: auth.user.userId,
-                salespersonName: g.salespersonName,
+                salespersonId: matchedSp?.id ?? auth.user.userId,
+                salespersonName: matchedSp?.name ?? auth.user.name,
                 creatorId: auth.user.userId,
                 creatorName: auth.user.name,
                 totalQty,

@@ -215,6 +215,16 @@ export async function POST(req: NextRequest) {
   const partyId = isReceipt ? d.customerId! : d.supplierId!;
   const ip = getClientIp(req);
 
+  // v2.2.63 (M1): 业务员必须来自当前账套启用中的真实账号，姓名以数据库为准
+  let resolvedSalespersonId = auth.user.userId;
+  let resolvedSalespersonName = auth.user.name;
+  if (d.salespersonId) {
+    const sp = await prisma.user.findFirst({ where: { id: d.salespersonId, isActive: true }, select: { id: true, name: true } });
+    if (!sp) return NextResponse.json({ error: '所选业务员不存在或已停用' }, { status: 400 });
+    resolvedSalespersonId = sp.id;
+    resolvedSalespersonName = sp.name;
+  }
+
   try {
     const created = await prisma.$transaction(async (tx) => {
       // 统一锁序（v2.1.82）：核销单据（按 id 升序）→ 往来方 → 资金账户。
@@ -292,8 +302,8 @@ export async function POST(req: NextRequest) {
           receiptMode,
           customerId: isReceipt ? d.customerId! : null,
           supplierId: !isReceipt ? d.supplierId! : null,
-          salespersonId: d.salespersonId || auth.user.userId,
-          salespersonName: d.salespersonName?.trim() || auth.user.name,
+          salespersonId: resolvedSalespersonId,
+          salespersonName: resolvedSalespersonName,
           bizDate,
           operatorId: auth.user.userId,
           operatorName: auth.user.name,
