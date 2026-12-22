@@ -8,7 +8,7 @@ const read = (path) => readFileSync(new URL(path, root), 'utf8');
 test('客户导出入口同时要求导出和客户欠款敏感权限，欠款重算入口仅管理员可见', () => {
   const view = read('src/components/modules/CustomersView.tsx');
   assert.match(view, /canExportCustomers\s*=\s*currentUser\.role === 'ADMIN' \|\| \(currentUser\.permissions\?\.\['customers\.export'\] === true && currentUser\.permissions\?\.\['sensitive\.customerDebt'\] === true\)/);
-  assert.match(view, /\{canExportCustomers && <a href=\{`\/api\/export\/excel\?type=customers/);
+  assert.match(view, /\{canExportCustomers && <button[\s\S]*?downloadExcelWithAlert\(\s*`\/api\/export\/excel\?type=customers/);
   assert.match(view, /canRecalcCustomerDebt\s*=\s*currentUser\.role === 'ADMIN'/);
   assert.match(view, /\{canRecalcCustomerDebt && <button[\s\S]*?onClick=\{handleRecalcDebt\}/);
 });

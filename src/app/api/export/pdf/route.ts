@@ -10,6 +10,7 @@ import { forEachWithConcurrency } from '@/lib/async-concurrency';
 import { isSafeUploadFilename, readUploadedFile } from '@/lib/upload';
 import { canReadUploadedFile } from '@/lib/upload-access';
 import { requireAnyPermission } from '@/lib/permissions';
+import { PRINT_TEMPLATE_HEIGHT_MM, PRINT_TEMPLATE_WIDTH_MM } from '@/lib/print-template-limits';
 import {
   buildPdfCsp,
   PdfHtmlLimitError,
@@ -243,8 +244,8 @@ export async function POST(req: NextRequest) {
   } catch {
     return noStoreJson({ error: 'PDF 导出样式无效或包含不允许的 CSS' }, { status: 400 });
   }
-  const widthMm = Math.max(40, Math.min(500, Number(body.widthMm) || 210));
-  const heightMm = Math.max(40, Math.min(500, Number(body.heightMm) || 297));
+  const widthMm = Math.max(PRINT_TEMPLATE_WIDTH_MM.min, Math.min(PRINT_TEMPLATE_WIDTH_MM.max, Number(body.widthMm) || 210));
+  const heightMm = Math.max(PRINT_TEMPLATE_HEIGHT_MM.min, Math.min(PRINT_TEMPLATE_HEIGHT_MM.max, Number(body.heightMm) || 297));
   const rawFilename = typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim() : '单据.pdf';
   const filename = rawFilename.endsWith('.pdf') ? rawFilename : `${rawFilename}.pdf`;
 

@@ -3,6 +3,7 @@ import { CspStyled } from '@/lib/csp-nonce';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { downloadExcelWithAlert } from '@/lib/excel-download';
 import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -293,12 +294,16 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
           >
             <Upload className="w-3.5 h-3.5" /> 导入商品 (.xlsx)
           </button>}
-          {canExportProducts && <a
-            href={`/api/export/excel?type=products&${buildProductSearchParams(appliedSearch).toString()}${checkedIds.length > 0 ? `&ids=${encodeURIComponent(checkedIds.join(','))}` : ''}`}
+          {canExportProducts && <button
+            type="button"
+            onClick={() => void downloadExcelWithAlert(
+              `/api/export/excel?type=products&${buildProductSearchParams(appliedSearch).toString()}${checkedIds.length > 0 ? `&ids=${encodeURIComponent(checkedIds.join(','))}` : ''}`,
+              '商品列表.xlsx',
+            )}
             className="flex items-center justify-center gap-1 min-h-11 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-600 sm:min-h-0"
           >
             <Download className="w-3.5 h-3.5" /> 导出 Excel (.xlsx){checkedIds.length > 0 ? `（已勾选 ${checkedIds.length} 个）` : ''}
-          </a>}
+          </button>}
           <button
             type="button"
             onClick={() => setShowColModal(true)}

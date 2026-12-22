@@ -73,13 +73,27 @@ export async function GET(req: NextRequest) {
   });
   const userMap = new Map(tenantUsers.map((u) => [u.id, u]));
 
+  // v2.2.64：单页内按 IP 去重定位，避免重复查询 GeoIP
+  const ipCache = new Map<string, Promise<string>>();
+  const resolveIpLocation = (ip: string) => {
+    let p = ipCache.get(ip);
+    if (!p) {
+      p = lookupIpLocation(ip).catch(() => '未定位');
+      ipCache.set(ip, p);
+    }
+    return p;
+  };
+
   // 当存在关键词搜索时，因为 username/ipAddress/summary 为严格 AES-256-GCM 加密，先按非加密条件拉取后在内存中解密匹配
   if (q) {
-    const allMatched = await prisma.auditLog.findMany({
+    const AUDIT_SEARCH_SCAN_LIMIT = 2000;
+    const rawMatched = await prisma.auditLog.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: 2000,
+      take: AUDIT_SEARCH_SCAN_LIMIT + 1,
     });
+    const truncated = rawMatched.length > AUDIT_SEARCH_SCAN_LIMIT;
+    const allMatched = truncated ? rawMatched.slice(0, AUDIT_SEARCH_SCAN_LIMIT) : rawMatched;
     const filtered = allMatched.filter((l) => {
       const u = l.userId ? userMap.get(l.userId) : undefined;
       return (
@@ -98,7 +112,7 @@ export async function GET(req: NextRequest) {
       return {
         ...l,
         operatorName: u?.name || l.username,
-        ipLocation: await lookupIpLocation(l.ipAddress).catch(() => '未定位'),
+        ipLocation: await resolveIpLocation(l.ipAddress),
       };
     }));
 
@@ -108,6 +122,8 @@ export async function GET(req: NextRequest) {
       page,
       pageSize,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      truncated,
+      scanLimit: AUDIT_SEARCH_SCAN_LIMIT,
       operators: tenantUsers,
     });
   }
@@ -129,7 +145,7 @@ export async function GET(req: NextRequest) {
       return {
         ...l,
         operatorName: u?.name || l.username,
-        ipLocation: await lookupIpLocation(l.ipAddress).catch(() => '未定位'),
+        ipLocation: await resolveIpLocation(l.ipAddress),
       };
     })),
     total,

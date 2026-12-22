@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.2.63';
+  var APP_VERSION = '2.2.64';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -202,6 +202,7 @@
   }
 
   // 通过 Authorization 拉取受保护图片，再以本地 blob URL 显示；不把会话令牌放进 URL/Referer。
+  var MAX_IMAGE_BLOB_CACHE = 100;
   var imageBlobCache = new Map();
   /**
    * 清空图片缓存并释放所有已解析的 blob URL。
@@ -254,6 +255,17 @@
         return response.blob();
       }).then(function (blob) { return URL.createObjectURL(blob); });
       imageBlobCache.set(key, blobPromise);
+      while (imageBlobCache.size > MAX_IMAGE_BLOB_CACHE) {
+        var oldestKey = imageBlobCache.keys().next().value;
+        if (oldestKey === undefined || oldestKey === key) break;
+        var oldestPromise = imageBlobCache.get(oldestKey);
+        imageBlobCache.delete(oldestKey);
+        if (oldestPromise) {
+          oldestPromise.then(function (oldUrl) {
+            try { URL.revokeObjectURL(oldUrl); } catch (_e) {}
+          }, function () {});
+        }
+      }
     }
     blobPromise.then(function (blobUrl) {
       // v2.2.15：若在途请求期间 clearImageBlobCache() 已撤销该 blob，禁止把已失效 URL 赋给 <img>，并清标记以便下次重拉

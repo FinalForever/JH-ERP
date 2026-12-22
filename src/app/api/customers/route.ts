@@ -132,8 +132,8 @@ export async function GET(req: NextRequest) {
         await tx.customer.update({ where: { id: wholesale.id }, data: { isActive: true } });
       }
     }, { maxWait: 15_000, timeout: 120_000 });
-  } catch {
-    // ignore
+  } catch (err) {
+    console.warn('[ERP][CUSTOMERS] 同步默认批发客户状态失败：', err instanceof Error ? err.message : err);
   }
 
   // v1.37：按明文列（额度/欠款/更新时间）排序走 SQL；按加密列排序只取 ID，用内存已解密排序键排好本页后再取整行
@@ -143,7 +143,9 @@ export async function GET(req: NextRequest) {
   const cachedSort = sortBy && (CUSTOMER_CACHED_SORT_FIELDS as readonly string[]).includes(sortBy);
   const [total, debtAgg] = await Promise.all([
     prisma.customer.count({ where }),
-    prisma.customer.aggregate({ where, _sum: { debtBalance: true } }),
+    canViewCustomerDebt
+      ? prisma.customer.aggregate({ where, _sum: { debtBalance: true } })
+      : Promise.resolve(null),
   ]);
   let items;
   if (cachedSort) {
@@ -166,7 +168,7 @@ export async function GET(req: NextRequest) {
       {
         items,
         total,
-        totalDebt: debtAgg._sum.debtBalance ?? 0,
+        totalDebt: debtAgg?._sum.debtBalance ?? 0,
         page,
         pageSize,
         totalPages: Math.max(1, Math.ceil(total / pageSize)),

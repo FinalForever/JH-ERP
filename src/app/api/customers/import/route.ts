@@ -16,7 +16,7 @@ import { normalizeUniqueName } from '@/lib/name-identity';
 import { generateDocNo } from '@/lib/sequence';
 import { lockCustomers } from '@/lib/row-locks';
 import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
-import { createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
+import { checkImportJobConcurrency, createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 
@@ -465,6 +465,10 @@ export async function POST(req: NextRequest) {
     // v2.2.62：`?async=1` 时只做鉴权、权限与文件接收校验，立刻返回 202 + jobId，
     // 解析/全表校验/分批写库在后台继续并实时更新进度；默认仍同步执行以兼容既有调用方与 E2E。
     if (req.nextUrl.searchParams.get('async') === '1') {
+      const concurrency = checkImportJobConcurrency(auth.user.tenantSchema);
+      if (!concurrency.allowed) {
+        return NextResponse.json({ error: concurrency.error }, { status: 429, headers: { 'Cache-Control': 'no-store' } });
+      }
       const job = createImportJob({
         kind: 'customers',
         tenantSchema: auth.user.tenantSchema,

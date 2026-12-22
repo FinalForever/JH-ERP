@@ -36,7 +36,7 @@ const FONT_RE = /^[\p{L}\p{N} _-]{1,64}$/u;
 function validateNativeLayout(layout) {
   if (!layout || typeof layout !== 'object' || Array.isArray(layout)) throw new Error('原生打印版面无效');
   if (layout.version !== NATIVE_LAYOUT_VERSION) throw new Error('原生打印版面版本不匹配，请刷新网页后重试');
-  const widthMm = finite(layout.widthMm, 20, 500, 'widthMm');
+  const widthMm = finite(layout.widthMm, 20, 600, 'widthMm');
   const heightMm = finite(layout.heightMm, 20, 1000, 'heightMm');
   if (!Array.isArray(layout.pages) || layout.pages.length === 0 || layout.pages.length > MAX_PAGES) throw new Error('原生打印页数无效');
   let imageBytes = 0;

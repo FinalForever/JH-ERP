@@ -4,6 +4,7 @@ import { formatBusinessDate, currentBusinessMonth } from '@/lib/business-date';
 
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { downloadExcelWithAlert } from '@/lib/excel-download';
 import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -751,7 +752,14 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
           >
             <Upload className="w-3.5 h-3.5" /> 导入<span className="hidden sm:inline">客户 (.xlsx)</span>
           </button>}
-          {canExportCustomers && <a href={`/api/export/excel?type=customers${canEditCustomerDebt && appliedFilters.onlyDebtors ? '&onlyDebtors=1' : ''}&q=${encodeURIComponent(appliedFilters.q)}${checkedIds.length > 0 ? `&ids=${encodeURIComponent(checkedIds.join(','))}` : ''}`} className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"><Download className="w-3.5 h-3.5" /> {checkedIds.length > 0 ? `导出勾选 (${checkedIds.length})` : <>导出<span className="hidden sm:inline"> Excel (.xlsx)</span></>}</a>}
+          {canExportCustomers && <button
+            type="button"
+            onClick={() => void downloadExcelWithAlert(
+              `/api/export/excel?type=customers${canEditCustomerDebt && appliedFilters.onlyDebtors ? '&onlyDebtors=1' : ''}&q=${encodeURIComponent(appliedFilters.q)}${checkedIds.length > 0 ? `&ids=${encodeURIComponent(checkedIds.join(','))}` : ''}`,
+              '客户列表.xlsx',
+            )}
+            className="flex min-h-11 sm:min-h-0 items-center justify-center gap-1 px-3 py-2 sm:py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-slate-600"
+          ><Download className="w-3.5 h-3.5" /> {checkedIds.length > 0 ? `导出勾选 (${checkedIds.length})` : <>导出<span className="hidden sm:inline"> Excel (.xlsx)</span></>}</button>}
           {canRecalcCustomerDebt && <button
             type="button"
             disabled={recalcSubmitting}

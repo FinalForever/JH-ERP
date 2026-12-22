@@ -64,6 +64,10 @@ interface ImportJobStore {
 export const IMPORT_JOB_TTL_MS = 30 * 60 * 1000;
 /** 内存中最多保留的任务数，超出后优先清理最早已结束的记录。 */
 export const IMPORT_JOB_MAX_RECORDS = 200;
+/** 单租户同时允许排队/运行中的异步导入任务上限（防并发大文件导入耗尽连接与内存）。 */
+export const IMPORT_JOB_MAX_CONCURRENT_PER_TENANT = 2;
+/** 全局同时允许排队/运行中的异步导入任务上限。 */
+export const IMPORT_JOB_MAX_CONCURRENT_GLOBAL = 6;
 /** 前端轮询间隔。 */
 export const IMPORT_JOB_POLL_INTERVAL_MS = 1000;
 
@@ -137,6 +141,37 @@ function normalizePatch(job: ImportJobInternal, patch: ImportJobProgressPatch): 
     const next = sanitizeCount(patch.processed, job.processed);
     job.processed = job.total > 0 ? Math.min(next, job.total) : next;
   }
+}
+
+/** 检查当前租户与全局运行中/排队中的导入任务数是否超限。 */
+export function checkImportJobConcurrency(
+  tenantSchema: string,
+  nowMs = Date.now(),
+): { allowed: true } | { allowed: false; scope: 'tenant' | 'global'; error: string } {
+  const store = getStore();
+  pruneJobs(store, nowMs);
+  let tenantActive = 0;
+  let globalActive = 0;
+  for (const job of store.jobs.values()) {
+    if (isFinished(job)) continue;
+    globalActive += 1;
+    if (job.tenantSchema === tenantSchema) tenantActive += 1;
+  }
+  if (tenantActive >= IMPORT_JOB_MAX_CONCURRENT_PER_TENANT) {
+    return {
+      allowed: false,
+      scope: 'tenant',
+      error: `当前账套已有 ${tenantActive} 个导入任务正在进行，请等待完成后再提交`,
+    };
+  }
+  if (globalActive >= IMPORT_JOB_MAX_CONCURRENT_GLOBAL) {
+    return {
+      allowed: false,
+      scope: 'global',
+      error: '系统当前并发导入任务繁忙，请稍后再试',
+    };
+  }
+  return { allowed: true };
 }
 
 export function createImportJob(

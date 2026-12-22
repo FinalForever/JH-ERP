@@ -12,7 +12,7 @@ import { serializeForRole } from '@/lib/security';
 import { round2 } from '@/lib/money';
 import { assertDocumentAmountWithinLimit } from '@/lib/order-amount-limits';
 import { writeAuditLog } from '@/lib/audit';
-import { hasPermission, requirePermission } from '@/lib/permissions';
+import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import {
   AllocationRetryError,
   type AllocationKind,
@@ -296,8 +296,11 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     return NextResponse.json({ error: parsed.error.issues[0]?.message || '单据参数错误' }, { status: 400 });
   }
   const d = parsed.data;
+  const prePermErr = requireAnyPermission(auth.user, ['finance.collect', 'finance.pay']);
+  if (prePermErr) return prePermErr;
   const existingFlow = await prisma.fundFlow.findUnique({ where: { id }, select: { flowType: true } });
-  const permissionError = requirePermission(auth.user, existingFlow?.flowType === FundFlowType.SUPPLIER_PAYMENT ? 'finance.pay' : 'finance.collect');
+  if (!existingFlow) return NextResponse.json({ error: '单据不存在' }, { status: 404 });
+  const permissionError = requirePermission(auth.user, existingFlow.flowType === FundFlowType.SUPPLIER_PAYMENT ? 'finance.pay' : 'finance.collect');
   if (permissionError) return permissionError;
   const ip = getClientIp(req);
 
@@ -582,7 +585,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
   enterTenantSchema(auth.user.tenantSchema);
+  const prePermErr = requireAnyPermission(auth.user, ['finance.collect', 'finance.pay', 'finance.record']);
+  if (prePermErr) return prePermErr;
   const existingFlow = await prisma.fundFlow.findUnique({ where: { id }, select: { flowType: true } });
+  if (!existingFlow) return NextResponse.json({ error: '单据不存在' }, { status: 404 });
   const permissionError = requirePermission(auth.user, getPatchPermission(existingFlow?.flowType));
   if (permissionError) return permissionError;
   const ip = getClientIp(req);

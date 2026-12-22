@@ -143,7 +143,7 @@ test('v2.2.12 #3 search-cache：refresh 回报是否提交，ensureFresh 补刷�
     '要读这一轮是否真的提交',
   );
   assert.match(ensure, /if \(committed && caches\.get\(schema\) === state\) return state;/, '提交成功且归属未变才直接返回');
-  assert.match(ensure, /let target = caches\.get\(schema\);\s*if \(!target\) \{\s*target = emptyState<T>\(\);\s*caches\.set\(schema, target\);\s*\}/, '否则针对当前登记的 state（被驱逐则新建并注册）补刷');
+  assert.match(ensure, /let target = caches\.get\(schema\);\s*if \(!target\) \{\s*target = emptyState<T>\(\);\s*touchSchemaCache\(caches, schema, target\);\s*\}/, '否则针对当前登记的 state（被驱逐则新建并注册）补刷');
   assert.match(ensure, /const retried = await target\.refreshing;/, '补刷同样走单飞');
   assert.match(ensure, /const currentShared = caches\.get\(schema\);\s*const fallback = currentShared \? cloneState\(currentShared\) : emptyState<T>\(\);/, '补刷仍不成功就回退脱离副本');
   assert.match(ensure, /detachedStates\.add\(fallback\);/, '回退副本要标脱离，避免排后台校正');
@@ -290,7 +290,7 @@ test('v2.2.12 #7 customerNameRanks：缓存版本键带上 generation', () => {
   );
   assert.match(
     ranks,
-    /if \(customerCaches\.get\(schema\) === state\) customerRankCache\.set\(schema, \{ version, rank \}\);/,
+    /if \(customerCaches\.get\(schema\) === state\) touchSchemaCache\(customerRankCache, schema, \{ version, rank \}\);/,
     '仍只回写当前登记的 state',
   );
 });

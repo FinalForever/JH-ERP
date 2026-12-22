@@ -70,6 +70,7 @@ const EXPORT_COL_OPTIONS: Array<{ key: string; label: string; group: 'order' | '
   { key: 'deliveryAddress', label: '配送地址', group: 'order' },
   { key: 'productName', label: '商品名称', group: 'item' },
   { key: 'spec', label: '规格', group: 'item' },
+  { key: 'skuCode', label: '型号/货号', group: 'item' },
   { key: 'barcode', label: '条形码', group: 'item' },
   { key: 'brand', label: '品牌', group: 'item' },
   { key: 'category', label: '商品类别', group: 'item' },

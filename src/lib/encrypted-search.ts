@@ -111,6 +111,8 @@ export async function scanEncryptedMatchIds(
   const orderBy = normalizeScanOrderBy(input.orderBy);
   const ids: MatchId[] = [];
   let lastId: MatchId | undefined;
+  let tailIds: MatchId[] = [];
+  const seenIds = new Set<string>();
   let scannedRows = 0;
   let batches = 0;
 
@@ -133,43 +135,83 @@ export async function scanEncryptedMatchIds(
         : combineWhere(input.sqlWhere, { id: { gt: lastId } });
     }
 
-    // v2.2.38：排序扫描用游标分页；若上一批尾行在翻页间隙被删除，游标定位会失败/返回空，
-    // 整次扫描就会悄悄提前结束。这里对这种情况退回按 id 续扫，保证不漏数据。
+    // v2.2.64：排序扫描保留本批末尾若干候选游标 ID。若上一批尾行在翻页间隙被删除导致游标定位失败，
+    // 沿原 orderBy 顺次向前退一格重定位并配合 seenIds 去重，绝不错误切换为 `orderBy: id asc` + `id > lastId`。
     const runBatch = async (qArgs: Record<string, unknown>) =>
       (await delegate.findMany(qArgs)) as Array<Record<string, unknown>>;
     let batch: Array<Record<string, unknown>>;
+    let cursorErrored = false;
     try {
       batch = await runBatch(args);
     } catch (err) {
       if (!(orderBy && lastId !== undefined)) throw err;
       batch = [];
+      cursorErrored = true;
     }
-    if (orderBy && lastId !== undefined && batch.length === 0) {
-      const restArgs: Record<string, unknown> = {
-        select: input.select,
-        take: batchSize,
-        orderBy: [{ id: 'asc' }],
-        where: combineWhere(input.sqlWhere, { id: { gt: lastId } }),
-      };
-      batch = await runBatch(restArgs);
+    if (orderBy && lastId !== undefined && batch.length === 0 && (cursorErrored || tailIds.length > 1)) {
+      for (let idx = tailIds.length - 2; idx >= 0; idx -= 1) {
+        const fallbackId = tailIds[idx];
+        const retryArgs: Record<string, unknown> = {
+          select: input.select,
+          take: batchSize,
+          orderBy,
+          where: input.sqlWhere,
+          cursor: { id: fallbackId },
+          skip: 1,
+        };
+        try {
+          const retried = await runBatch(retryArgs);
+          const unseen = retried.filter((row) => {
+            const rid = row.id;
+            return (typeof rid === 'string' || typeof rid === 'number') && !seenIds.has(String(rid));
+          });
+          if (unseen.length > 0) {
+            batch = retried;
+            break;
+          }
+          if (retried.length > 0) {
+            // 游标有效但后续全是已访问行，说明已真正到达末尾
+            break;
+          }
+        } catch {
+          // 该候选尾行也被并发删除，继续向前退一格
+        }
+      }
     }
     batches += 1;
     scannedRows += batch.length;
     if (batch.length === 0) break;
 
-    // 就地解密本批，命中判定后只保留 id；批内行对象随后即可被回收
-    decryptResultDeep(batch, { model: input.model });
+    const batchRowIds: MatchId[] = [];
+    const newRows: Array<Record<string, unknown>> = [];
     for (const row of batch) {
+      const rid = row.id;
+      if (typeof rid === 'string' || typeof rid === 'number') {
+        batchRowIds.push(rid);
+        const key = String(rid);
+        if (!seenIds.has(key)) {
+          seenIds.add(key);
+          newRows.push(row);
+        }
+      } else {
+        newRows.push(row);
+      }
+    }
+    if (newRows.length === 0) break;
+
+    // 就地解密本批未访问行，命中判定后只保留 id；批内行对象随后即可被回收
+    decryptResultDeep(newRows, { model: input.model });
+    for (const row of newRows) {
       if (!matchesDecryptedWhere(input.model, row, input.where)) continue;
       const id = row.id;
       if (typeof id === 'string' || typeof id === 'number') ids.push(id);
     }
 
-    const tail = batch[batch.length - 1];
-    const tailId = tail ? tail.id : undefined;
-    if (typeof tailId !== 'string' && typeof tailId !== 'number') break;
+    const tailId = batchRowIds[batchRowIds.length - 1];
+    if (tailId === undefined) break;
     if (lastId !== undefined && String(tailId) === String(lastId)) break;
     lastId = tailId;
+    tailIds = batchRowIds.slice(-8);
     if (batch.length < batchSize) break;
   }
 

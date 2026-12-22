@@ -80,5 +80,5 @@ test('products API clears cache-backed encrypted text predicates before building
   assert.match(productApi, /if \(matched\.truncated\)/);
   assert.match(productApi, /filters\.q = keyword;/);
   assert.match(productApi, /filters\[field\] = structuredFilters\[field\] \|\| '';/);
-  assert.match(productApi, /id: \{ in: cachedIds \}/);
+  assert.match(productApi, /id: \{ in: finalIdFilter \}/);
 });

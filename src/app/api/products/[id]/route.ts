@@ -154,9 +154,7 @@ export async function PATCH(
     ];
     for (const [field, precision, scale] of productMoneyFields) {
       if (body[field] === undefined) continue;
-      const ok = field === 'costPrice' || field === 'initialCost' || field === 'purchasePrice'
-        ? isNonNegativeDecimal(body[field], precision, scale)
-        : isNonNegativeDecimal(body[field], precision, scale);
+      const ok = isNonNegativeDecimal(body[field], precision, scale);
       if (!ok) return NextResponse.json({ error: `${field} 必须非负且符合 Decimal(${precision},${scale}) 精度范围` }, { status: 400 });
     }
     for (const field of ['stockQty'] as const) {
@@ -288,13 +286,15 @@ export async function PATCH(
     if (body.specLabel !== undefined) updateData.specLabel = body.specLabel ? String(body.specLabel).trim() : null;
     if (typeof body.hasMultiSpec === 'boolean') updateData.hasMultiSpec = body.hasMultiSpec;
 
-    if (body.hasMultiSpec && incomingVariants && incomingVariants.length > 0) {
-      updateData.spec = incomingVariants
+    const syncedVariants = body.hasMultiSpec && incomingVariants && incomingVariants.length > 0 ? incomingVariants : null;
+    const syncedFromMultiSpec = syncedVariants !== null;
+    if (syncedVariants) {
+      updateData.spec = syncedVariants
         .map((v: { specName?: string }) => String(v.specName || '').trim())
         .filter(Boolean)
         .join(' / ')
         .slice(0, 120);
-      const firstV = incomingVariants[0];
+      const firstV = syncedVariants[0];
       if (firstV) {
         updateData.retailPrice = Number(firstV.retailPrice) || 0;
         updateData.wholesalePrice = Number(firstV.wholesalePrice) || 0;
@@ -303,7 +303,7 @@ export async function PATCH(
         }
       }
       const sumStock = Math.round(
-        incomingVariants.reduce((s: number, v: { stockQty?: number }) => s + (Number(v.stockQty) || 0), 0) * 100
+        syncedVariants.reduce((s: number, v: { stockQty?: number }) => s + (Number(v.stockQty) || 0), 0) * 100
       ) / 100;
       // v2.1.96：多规格汇总库存也是 Decimal(12,2) 列。单规格各自合规、合计却可以溢出
       // （几十个规格都填接近上限的值），旧代码到 `product.update` 才由 PostgreSQL 抛 22003 → 500。
@@ -313,8 +313,8 @@ export async function PATCH(
       updateData.stockQty = sumStock;
     }
     if (Array.isArray(body.images)) updateData.images = body.images.slice(0, 5);
-    if (typeof body.retailPrice === 'number' && Number.isFinite(body.retailPrice)) updateData.retailPrice = body.retailPrice;
-    if (typeof body.wholesalePrice === 'number' && Number.isFinite(body.wholesalePrice)) updateData.wholesalePrice = body.wholesalePrice;
+    if (!syncedFromMultiSpec && typeof body.retailPrice === 'number' && Number.isFinite(body.retailPrice)) updateData.retailPrice = body.retailPrice;
+    if (!syncedFromMultiSpec && typeof body.wholesalePrice === 'number' && Number.isFinite(body.wholesalePrice)) updateData.wholesalePrice = body.wholesalePrice;
     if (typeof body.customPrice === 'number' && Number.isFinite(body.customPrice)) updateData.customPrice = body.customPrice;
     if (typeof body.stockAlertEnabled === 'boolean') updateData.stockAlertEnabled = body.stockAlertEnabled;
     if (typeof body.minStock === 'number' && Number.isFinite(body.minStock)) updateData.minStock = body.minStock;
@@ -322,7 +322,7 @@ export async function PATCH(
     // 与 DELETE 一致：软删除时释放主条码，允许后续复用
     if (softDeleteChange === 'delete') updateData.barcode = null;
 
-    if (canManagePurchasePrice && typeof body.purchasePrice === 'number' && Number.isFinite(body.purchasePrice)) {
+    if (!syncedFromMultiSpec && canManagePurchasePrice && typeof body.purchasePrice === 'number' && Number.isFinite(body.purchasePrice)) {
       updateData.purchasePrice = body.purchasePrice;
     }
     if (canManageCostPrice) {

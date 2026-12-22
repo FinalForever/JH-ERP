@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getPrismaForSchema, publicPrisma } from './prisma';
 import { parseOwnedUploadUrl, removeUploadIfUnreferenced, uploadRootsForSchema } from './product-image-orphan-cleanup';
 import { getPlatformRuntimeSettings, type PlatformRuntimeSettings } from './platform-runtime-settings';
+import { cleanupAllTenantExports } from './export-cleanup';
 
 /**
  * v2.1.30：后台孤儿上传文件清理。
@@ -145,6 +146,7 @@ export async function sweepAllUploadOrphans(): Promise<SweepResult> {
     for (const key of Object.keys(total) as Array<keyof SweepResult>) total[key] += r[key];
     if (budget.left <= 0) break;
   }
+  await cleanupAllTenantExports();
   return total;
 }
 

@@ -231,9 +231,9 @@ test('v2.1.91 商品列表：清空同时重置已应用条件、页码与勾选
   assert.match(code, /checkedIds\.length > 0 \? `&ids=\$\{encodeURIComponent\(checkedIds\.join\(','\)\)\}` : ''/, '导出链接带勾选 ids');
 
   const excel = codeOnly(read('src/app/api/export/excel/route.ts'));
-  const branch = excel.slice(excel.indexOf("} else if (type === 'products') {"), excel.indexOf('const products = await prisma.product.findMany'));
-  assert.match(branch, /const exportIds = idsParam \? idsParam\.split\(','\)/, '解析 ids');
-  assert.match(branch, /where\.AND = \[\.\.\.existingAnd, \{ id: \{ in: exportIds \} \}\];/, '按勾选过滤导出');
+  const branch = excel.slice(excel.indexOf("} else if (type === 'products') {"), excel.indexOf("const sheet = workbook.addWorksheet('商品档案列表'"));
+  assert.match(branch, /let targetExportIds: string\[\] \| null = idsParam \? idsParam\.split\(','\)/, '解析 ids');
+  assert.match(branch, /where\.AND = \[\.\.\.existingAnd, \{ id: \{ in: targetExportIds \} \}\];/, '按勾选过滤导出');
 });
 
 // ================================================================ 72. 附件上传

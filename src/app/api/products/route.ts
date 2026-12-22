@@ -69,10 +69,6 @@ export async function GET(req: NextRequest) {
   // v2.1.91：与 parseProductSearchFilters 同口径传 canSeePurchasePrice，旧写法误传 isAdmin，
   // 有 sensitive.purchasePrice 的非管理员员工的进货价区间条件会在这里被静默丢弃。
   const where = buildProductSearchWhere(filters, canSeePurchasePrice) as Prisma.ProductWhereInput;
-  if (cachedIds) {
-    const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
-    where.AND = [...existingAnd, { id: { in: cachedIds } }];
-  }
   const requestedSortBy = sp.get('sortBy') || '';
   const sortDirection = sp.get('sortDir') === 'desc' ? 'desc' : 'asc';
   const sortableFields = new Set(['name', 'spec', 'barcode', 'skuCode', 'brand', 'category', 'stockQty', 'purchasePrice', 'wholesalePrice', 'retailPrice', 'customPrice', 'supplierName', 'weight', 'origin', 'taxCode', 'updatedAt', 'createdAt']);
@@ -80,13 +76,25 @@ export async function GET(req: NextRequest) {
   const canSortPurchasePrice = canSeePurchasePrice;
   if (sortBy === 'purchasePrice' && !canSortPurchasePrice) sortBy = '';
 
+  // v2.2.64：cachedIds 与 lowIds 在内存求交集后再写入单组 IN 条件，并限制单次 IN 绑定规模防止触发 PG 65535 参数上限
+  let finalIdFilter: string[] | null = cachedIds;
   if (filters.lowStockOnly) {
     const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM products
       WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+      LIMIT 30000
     `;
+    const lowIdList = lowIds.map((r) => r.id);
+    if (finalIdFilter) {
+      const lowSet = new Set(lowIdList);
+      finalIdFilter = finalIdFilter.filter((id) => lowSet.has(id));
+    } else {
+      finalIdFilter = lowIdList;
+    }
+  }
+  if (finalIdFilter) {
     const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
-    where.AND = [...existingAnd, { id: { in: lowIds.map((r) => r.id) } }];
+    where.AND = [...existingAnd, { id: { in: finalIdFilter } }];
   }
 
   // v1.37：按明文列排序直接 SQL ORDER BY + 分页；按加密列排序只取 ID，用内存已解密排序键排好本页后再取整行

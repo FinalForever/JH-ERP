@@ -316,7 +316,7 @@ test('v2.2.11 #3 search-cache：克隆副本、归属 / 代次校验与客户排
   const ranks = sliceBetween(code, 'export async function customerNameRanks');
   assert.match(
     ranks,
-    /if \(customerCaches\.get\(schema\) === state\) customerRankCache\.set\(schema, \{ version, rank \}\);/,
+    /if \(customerCaches\.get\(schema\) === state\) touchSchemaCache\(customerRankCache, schema, \{ version, rank \}\);/,
     '客户排行只回写当前登记的 state',
   );
 });

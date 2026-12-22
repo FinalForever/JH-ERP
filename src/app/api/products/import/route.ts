@@ -18,7 +18,7 @@ import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { lockProductVariants, lockProducts } from '@/lib/row-locks';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
-import { createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
+import { checkImportJobConcurrency, createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -1149,6 +1149,10 @@ export async function POST(req: NextRequest) {
     // v2.2.62：`?async=1` 时只做鉴权、权限与文件接收校验，立刻返回 202 + jobId，
     // 解析/全表校验/批量写库在后台继续并实时更新进度；默认仍同步执行以兼容既有调用方与 E2E。
     if (req.nextUrl.searchParams.get('async') === '1') {
+      const concurrency = checkImportJobConcurrency(auth.user.tenantSchema);
+      if (!concurrency.allowed) {
+        return NextResponse.json({ error: concurrency.error }, { status: 429, headers: { 'Cache-Control': 'no-store' } });
+      }
       const job = createImportJob({
         kind: 'products',
         tenantSchema: auth.user.tenantSchema,

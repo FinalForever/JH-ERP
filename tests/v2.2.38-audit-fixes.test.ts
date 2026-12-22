@@ -202,8 +202,8 @@ test('v2.2.38 前端交互与校验项', () => {
 
 test('v2.2.38 后端健壮性：加密搜索游标回退、加密批量写回保留 SQL 筛选、bench 破坏性重置保护', () => {
   const search = codeOnly(read('../src/lib/encrypted-search.ts'));
-  assert.match(search, /if \(orderBy && lastId !== undefined && batch\.length === 0\) \{/);
-  assert.match(search, /where: combineWhere\(input\.sqlWhere, \{ id: \{ gt: lastId \} \}\)/);
+  assert.match(search, /if \(orderBy && lastId !== undefined && batch\.length === 0 && \(cursorErrored \|\| tailIds\.length > 1\)\) \{/);
+  assert.match(search, /cursor: \{ id: fallbackId \}/);
 
   const prisma = codeOnly(read('../src/lib/prisma.ts'));
   assert.match(prisma, /where: \{ AND: \[sqlWhere, \{ id: \{ in: chunk \} \}\] \}/);

@@ -79,7 +79,7 @@ test('v2.1.91 商品进货价与成本：接口与编辑器按 sensitive.purchas
   assert.match(patch, /const canManagePurchasePrice = isAdmin \|\| hasPermission\(auth\.user, 'sensitive\.purchasePrice'\);/, '编辑进货价权限');
   assert.match(patch, /const canManageCostPrice = isAdmin \|\| hasPermission\(auth\.user, 'sensitive\.costPrice'\);/, '编辑成本权限');
   assert.match(patch, /mergeSubUnitPurchasePrices\(incomingUnits, existing\.multiUnits, providedUnitPriceNames\(incomingUnits\), canManagePurchasePrice\)/, '辅单位进货价按权限合并');
-  assert.match(patch, /if \(canManagePurchasePrice && typeof body\.purchasePrice === 'number'/, '主档进货价按权限');
+  assert.match(patch, /if \(!syncedFromMultiSpec && canManagePurchasePrice && typeof body\.purchasePrice === 'number'/, '主档进货价按权限');
   assert.match(patch, /if \(canManageCostPrice\) \{/, '成本按权限');
 
   const editor = read('src/components/modules/ProductEditor.tsx');

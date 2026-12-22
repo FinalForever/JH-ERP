@@ -123,6 +123,19 @@ const productCaches = searchCacheRegistry.productCaches;
 const customerCaches = searchCacheRegistry.customerCaches;
 const supplierCaches = searchCacheRegistry.supplierCaches;
 
+/** v2.2.64：基础资料搜索缓存按租户数 LRU 淘汰上限，防止多租户长期运行堆高内存 */
+const SEARCH_CACHE_MAX_SCHEMAS = 16;
+
+function touchSchemaCache<V>(map: Map<string, V>, schema: string, value: V): void {
+  if (map.has(schema)) map.delete(schema);
+  map.set(schema, value);
+  while (map.size > SEARCH_CACHE_MAX_SCHEMAS) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined || oldestKey === schema) break;
+    map.delete(oldestKey);
+  }
+}
+
 function lower(value: unknown): string {
   return String(value ?? '').trim().toLocaleLowerCase();
 }
@@ -444,7 +457,9 @@ async function ensureFresh<T>(
   let state = caches.get(schema);
   if (!state) {
     state = emptyState<T>();
-    caches.set(schema, state);
+    touchSchemaCache(caches, schema, state);
+  } else {
+    touchSchemaCache(caches, schema, state);
   }
   if (client) {
     // 事务内：用本事务的连接直接刷新，不等待可能卡在连接池上的共享刷新。
@@ -476,7 +491,7 @@ async function ensureFresh<T>(
   let target = caches.get(schema);
   if (!target) {
     target = emptyState<T>();
-    caches.set(schema, target);
+    touchSchemaCache(caches, schema, target);
   }
   if (!target.refreshing) {
     const s = target;
@@ -577,18 +592,28 @@ export async function searchCustomers(schema: string, keyword: string, opts: { a
   });
 }
 
-/** 纯匹配器：searchSuppliers 与测试共用（大小写不敏感、去空格） */
+/** 纯匹配器：searchSuppliers 与测试共用（大小写不敏感、去空格；支持按权限限制搜索字段） */
 export function filterSupplierSearchRows(
   rows: readonly SupplierSearchEntry[],
   keyword: string,
-  opts: { activeOnly?: boolean } = {},
+  opts: { activeOnly?: boolean; fields?: Array<'name' | 'pinyin' | 'phone' | 'contact'> } = {},
 ): SupplierSearchEntry[] {
   const kw = lower(keyword);
-  return rows.filter((r) => (!opts.activeOnly || r.isActive) && (!kw || r.haystack.includes(kw)));
+  const fields = opts.fields;
+  return rows.filter((r) => {
+    if (opts.activeOnly && !r.isActive) return false;
+    if (!kw) return true;
+    if (!fields) return r.haystack.includes(kw);
+    return fields.some((f) => lower(r[f]).includes(kw));
+  });
 }
 
-/** 名称/拼音/电话/联系人包含关键字的供应商（采购单综合搜索用） */
-export async function searchSuppliers(schema: string, keyword: string, opts: { activeOnly?: boolean } = {}): Promise<SupplierSearchEntry[]> {
+/** 名称/拼音/电话/联系人包含关键字的供应商（采购单综合搜索与供应商列表共用） */
+export async function searchSuppliers(
+  schema: string,
+  keyword: string,
+  opts: { activeOnly?: boolean; fields?: Array<'name' | 'pinyin' | 'phone' | 'contact'> } = {},
+): Promise<SupplierSearchEntry[]> {
   return filterSupplierSearchRows(await getSupplierSearchRows(schema), keyword, opts);
 }
 
@@ -681,6 +706,6 @@ export async function customerNameRanks(schema: string): Promise<Map<string, num
   // v2.2.11：只缓存「当前登记的这份 state」算出来的排行。旧代码无条件写回：刷新期间账套被归档 /
   // 分区被重建时，一份来自废弃 state 的排行会占着 schema 位置，后续查询按新 state 的版本号
   // 才发现不匹配、白算一遍；更糟的是它包含的行已经不是库里应有的行。
-  if (customerCaches.get(schema) === state) customerRankCache.set(schema, { version, rank });
+  if (customerCaches.get(schema) === state) touchSchemaCache(customerRankCache, schema, { version, rank });
   return rank;
 }

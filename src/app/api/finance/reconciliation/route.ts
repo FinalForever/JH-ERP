@@ -234,12 +234,6 @@ export async function GET(req: NextRequest) {
         },
         include: {
           items: { orderBy: { lineNo: 'asc' } },
-          fundFlows: {
-            where: {
-              status: { not: OrderStatus.VOIDED },
-              flowType: { in: [FundFlowType.SALE_RECEIPT, FundFlowType.SALE_REFUND] },
-            },
-          },
         },
         orderBy: [{ orderDate: 'asc' }, { createdAt: 'asc' }],
       }),
@@ -256,7 +250,7 @@ export async function GET(req: NextRequest) {
         where: {
           customerId: partyId,
           status: { not: OrderStatus.VOIDED },
-          flowType: FundFlowType.CUSTOMER_RECEIPT,
+          flowType: { in: [FundFlowType.SALE_RECEIPT, FundFlowType.CUSTOMER_RECEIPT, FundFlowType.SALE_REFUND] },
           bizDate: { gte: startDt, lte: endDt },
         },
         include: { account: { select: { name: true } } },
@@ -298,16 +292,17 @@ export async function GET(req: NextRequest) {
     // 合并按时间排序
     const rawEntries: Array<Omit<ReconLedgerEntry, 'seq' | 'cumulativeDebt'> & { sortKey: string }> = [];
 
+    // v2.2.64：与汇总及客户对账单（customer-statement.ts）统一口径：
+    // 订单行仅按 receivableAmount 入账；随单收款/收款单/退货现金退款统一按自身 bizDate 独立入账，
+    // 且按 amount + discountAmount + prepayDeduct 结算欠款变动，避免跨期收退款或抹零/预收抵扣造成明细与汇总偏差。
     for (const o of periodOrders) {
       const isReturn = o.orderType === OrderType.RETURN;
-      const orderImmediatePaid = sumMoney(o.fundFlows.map((fl) => fl.amount));
       const goodsTotal = round2(Number(o.goodsAmount));
       const discountedAmt = round2(Number(o.discountedAmount));
       const discountAmt = round2(Math.max(0, goodsTotal - discountedAmt));
       const freightAmt = round2(Number(o.freightAmount));
       const receivable = isReturn ? -round2(Number(o.receivableAmount)) : round2(Number(o.receivableAmount));
-      const received = isReturn ? -orderImmediatePaid : orderImmediatePaid;
-      const debtDelta = round2(receivable - received);
+      const debtDelta = receivable;
 
       rawEntries.push({
         id: o.id,
@@ -326,28 +321,35 @@ export async function GET(req: NextRequest) {
         freightAmount: freightAmt,
         discountAmount: discountAmt,
         receivableAmount: receivable,
-        receivedAmount: received,
+        receivedAmount: 0,
         debtDelta,
         remark: o.remark || '',
       });
     }
 
     for (const f of periodFlows) {
+      const isRefund = f.flowType === FundFlowType.SALE_REFUND;
       const disc = round2(Number(f.discountAmount || 0));
       const recv = round2(Number(f.amount));
       const prep = round2(Number(f.prepayDeduct || 0));
-      const debtDelta = -round2(recv + disc + prep);
+      const settled = round2(recv + disc + prep);
+      const debtDelta = isRefund ? settled : -settled;
+      const docType = isRefund
+        ? '退货现金退款'
+        : f.flowType === FundFlowType.SALE_RECEIPT
+          ? '随单收款'
+          : '收款单';
       rawEntries.push({
         id: f.id,
         sortKey: `${f.bizDate.toISOString()}_${f.createdAt.toISOString()}`,
         bizDate: formatBusinessDate(f.bizDate),
         docNo: f.flowNo,
-        docType: '收款单',
+        docType,
         items: [],
         freightAmount: 0,
-        discountAmount: disc,
+        discountAmount: isRefund ? -disc : disc,
         receivableAmount: 0,
-        receivedAmount: recv,
+        receivedAmount: isRefund ? -recv : recv,
         debtDelta,
         remark: f.remark || `结算账户：${f.account.name}`,
       });

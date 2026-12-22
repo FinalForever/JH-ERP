@@ -3,6 +3,29 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.64 (2026-12-22)
+
+收口 v2.2.63-fix 全仓静态代码审查中核实的全部第一类（核心缺陷）与第二类（低风险修复）问题，共 14 项改动，不改变数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：
+
+### 核心缺陷修复（第一类）
+- **#1 密文检索带 `orderBy` 游标回退**：`src/lib/encrypted-search.ts` 移除空批时回退 `orderBy: [{ id: 'asc' }], where: { id: { gt: lastId } }` 的错误逻辑，改为沿原始 `orderBy` 逐级回退 `tailIds`（最近 8 条锚点）并配合 `seenIds` 去重，避免破坏排序或漏扫/重复扫描。
+- **#2 财务往来对账客户明细口径对齐**：`GET /api/finance/reconciliation`（`partyId` 客户明细分支）改为按资金流水自身 `bizDate` 独立查询 `SALE_RECEIPT` / `CUSTOMER_RECEIPT` / `SALE_REFUND` 并计入 `amount + discountAmount + prepayDeduct`，与汇总分支及客户对账单（`customer-statement.ts`）保持严格一致。
+- **#3 异步导入并发限流**：`src/lib/import-jobs.ts` 新增 `IMPORT_JOB_MAX_CONCURRENT_PER_TENANT = 2` 与 `IMPORT_JOB_MAX_CONCURRENT_GLOBAL = 6` 及 `checkImportJobConcurrency()`，销售单、客户、商品三处 `?async=1` 异步导入入口超限时返回 HTTP `429`。
+- **#5 销售单导入停用商品条码冲突拦截**：`POST /api/sales/import` 在自动建品前检查 `isActive = false` 但仍占用同一唯一条码的历史商品，直接给出明确报错而非触发 `P2002` 整批回滚。
+- **#12 多规格商品改单价格保护与代码清理**：`PATCH /api/products/[id]` 在多规格已同步主商品参考价时阻止顶层 `retailPrice`/`wholesalePrice`/`purchasePrice` 覆盖，并清理重复三元表达式。
+
+### 低风险修复与边界加固（第二类）
+- **#6 明文 Excel 导出全局定时清扫**：新增 `src/lib/export-cleanup.ts` 抽离过期导出文件清理逻辑，接入 `src/lib/upload-orphan-sweeper.ts` 周期性全局清理所有账套过期明文 `.xlsx`。
+- **#7 超管安全事件审计白名单补全**：`GET /api/superadmin/security` 补齐 `TENANT_REGISTER`、`PLATFORM_RUNTIME_SETTINGS_UPDATE`、`PLATFORM_NOTIFICATION_SETTINGS_UPDATE`、`IP_DB_UPLOAD`、`IP_DB_ORDER`、`IP_DB_DELETE` 6 类平台高危操作。
+- **#8 打印纸张尺寸上限四端统一**：`POST /api/export/pdf`、`desktop/main.js`、`desktop/native-print.js` 统一与 `print-template-limits.ts` 对齐为宽 `20–600` mm、高 `20–1000` mm。
+- **#9 低库存查询与导出安全上限**：`GET /api/products` 与 `GET /api/export/excel` 为低库存 ID 集合补齐相交裁剪与分块查询（列表 `LIMIT 30000`、导出 5000 条分块），避免超大 `IN` 列表。
+- **#10 审计日志密文扫描截断标记与同页 IP 去重**：`GET /api/audit-logs` 在密文关键词检索超过 2000 条上限时返回 `truncated: true` 与 `scanLimit: 2000`，并对当前页重复 IP 做查询去重缓存。
+- **#11 财务单据改单权限校验前移**：`PUT /api/finance/orders/[id]` 先校验任一财务写权限（`requireAnyPermission`）再查单据，不存在返回 `404` 后按单据类型精确校验对应权限。
+- **#12 导出体验与客户列表细节**：销售单 Excel 导出与前端列配置补齐 `skuCode`（货号）；`GET /api/customers` 在无 `sensitive.customerDebt` 时跳过欠款聚合并在 `catch` 记录告警日志；新增 `src/lib/excel-download.ts`，客户/商品列表导出改为 `fetch + Blob + appAlert` 以便直出权限/频率错误提示。
+- **#13 缓存上限保护**：`src/lib/search-cache.ts` 新增 `SEARCH_CACHE_MAX_SCHEMAS = 16` 的 LRU 淘汰；`mobile/www/erp-mobile-bridge.js` 为 `imageBlobCache` 新增 `MAX_IMAGE_BLOB_CACHE = 100` 上限并在淘汰时调用 `URL.revokeObjectURL`。
+- **#15 供应商搜索按权限裁剪手机号字段**：`src/lib/search-cache.ts` 为 `filterSupplierSearchRows` / `searchSuppliers` 新增 `fields` 参数，`GET /api/suppliers` 无 `sensitive.supplierPhone` 时仅按名称/联系人/备注检索，阻断密文搜索侧信道。
+- **#17 桌面端空锁解锁减少冗余落盘**：`desktop/main.js` 的 `completeIdleUnlock()` 合并为单次 `persistIdleLockConfig` 写盘。
+
 ## v2.2.63 (2026-12-21)
 
 收口 v2.2.62 全仓深度代码审查报告中核实的 6 项安全与逻辑缺陷（1 中危 + 4 低危 + 1 纵深加固），不改变数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：

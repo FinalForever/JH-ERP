@@ -10,6 +10,7 @@ import { enterTenantSchema, getCurrentTenantSchema, prisma } from '@/lib/prisma'
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { getUploadDir } from '@/lib/upload';
+import { cleanupOldExports } from '@/lib/export-cleanup';
 import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { canAccessHistoricalExport, type HistoricalExportMetadata } from '@/lib/export-access';
 import { buildProductSearchWhere, parseProductSearchFilters } from '@/lib/product-search';
@@ -37,6 +38,7 @@ const SALES_EXPORT_COLUMNS: SalesExportColDef[] = [
   { key: 'productName', header: '商品名称', width: 24, level: 'item' },
   { key: 'barcode', header: '条形码', width: 17, level: 'item' },
   { key: 'spec', header: '规格', width: 15, level: 'item' },
+  { key: 'skuCode', header: '型号/货号', width: 15, level: 'item' },
   { key: 'brand', header: '品牌', width: 12, level: 'item' },
   { key: 'category', header: '商品类别', width: 14, level: 'item' },
   { key: 'taxCode', header: '税收分类编码', width: 16, level: 'item' },
@@ -126,23 +128,7 @@ function makeTimestamp(): string {
   return `${shanghai.getUTCFullYear()}${pad(shanghai.getUTCMonth() + 1)}${pad(shanghai.getUTCDate())}${pad(shanghai.getUTCHours())}${pad(shanghai.getUTCMinutes())}${pad(shanghai.getUTCSeconds())}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
-async function cleanupOldExports(dir: string) {
-  try {
-    const entries = await fs.readdir(dir);
-    // v2.2.37：明文导出记录留存期由 30 天收紧为 7 天
-    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    for (const name of entries) {
-      if (!name.endsWith('.xlsx')) continue;
-      const st = await fs.stat(path.join(dir, name)).catch(() => null);
-      if (st && st.mtimeMs < cutoff) {
-        await fs.unlink(path.join(dir, name)).catch(() => {});
-        await fs.unlink(path.join(dir, `${name}.meta.json`)).catch(() => {});
-      }
-    }
-  } catch {
-    // ignore
-  }
-}
+// cleanupOldExports 已抽离至 @/lib/export-cleanup，与全局后台清扫任务共用
 
 /**
  * 统一 Excel (.xlsx) 导出接口：
@@ -505,23 +491,44 @@ export async function GET(req: NextRequest) {
     // 旧导出接口忽略勾选，全部按筛选条件导出。
     const idsParam = (sp.get('ids') || '').trim();
     if (idsParam.length > 40000) return noStoreJson({ error: '勾选商品过多，请分批导出' }, { status: 400 });
-    const exportIds = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 2000) : [];
-    if (exportIds.length > 0) {
-      const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
-      where.AND = [...existingAnd, { id: { in: exportIds } }];
-    }
+    let targetExportIds: string[] | null = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 2000) : null;
+    if (targetExportIds && targetExportIds.length === 0) targetExportIds = null;
     if (filters.lowStockOnly) {
       const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM products
         WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
       `;
-      const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
-      where.AND = [...existingAnd, { id: { in: lowIds.map((row) => row.id) } }];
+      const lowIdList = lowIds.map((row) => row.id);
+      if (targetExportIds) {
+        const lowSet = new Set(lowIdList);
+        targetExportIds = targetExportIds.filter((id) => lowSet.has(id));
+      } else {
+        targetExportIds = lowIdList;
+      }
     }
-    const products = await prisma.product.findMany({
-      where,
-      orderBy: { updatedAt: 'desc' },
-    });
+    let products: Awaited<ReturnType<typeof prisma.product.findMany>>;
+    if (targetExportIds && targetExportIds.length > 5000) {
+      const chunks: string[][] = [];
+      for (let i = 0; i < targetExportIds.length; i += 5000) chunks.push(targetExportIds.slice(i, i + 5000));
+      const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
+      const fetched = (await Promise.all(
+        chunks.map((chunk) => prisma.product.findMany({
+          where: { ...where, AND: [...existingAnd, { id: { in: chunk } }] },
+          orderBy: { updatedAt: 'desc' },
+        })),
+      )).flat();
+      fetched.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+      products = fetched;
+    } else {
+      if (targetExportIds) {
+        const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
+        where.AND = [...existingAnd, { id: { in: targetExportIds } }];
+      }
+      products = await prisma.product.findMany({
+        where,
+        orderBy: { updatedAt: 'desc' },
+      });
+    }
 
     const sheet = workbook.addWorksheet('商品档案列表', { views: [{ state: 'frozen', ySplit: 1 }] });
     sheet.columns = [

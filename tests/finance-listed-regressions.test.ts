@@ -8,7 +8,7 @@ const salesCreate = readFileSync('src/app/api/sales/route.ts', 'utf8');
 const salesEdit = readFileSync('src/app/api/sales/[id]/route.ts', 'utf8');
 test('仅收款权限不能创建或修改供应商付款单', () => {
  assert.match(create, /d\.kind === 'RECEIPT' \? 'finance\.collect' : 'finance\.pay'/);
- assert.equal((edit.match(/existingFlow\?\.flowType === FundFlowType\.SUPPLIER_PAYMENT \? 'finance\.pay' : 'finance\.collect'/g) || []).length, 1);
+ assert.equal((edit.match(/existingFlow\??\.flowType === FundFlowType\.SUPPLIER_PAYMENT \? 'finance\.pay' : 'finance\.collect'/g) || []).length, 1);
 });
 test('PATCH 按流水类型映射记录、收款和付款权限', () => {
  assert.match(edit, /function getPatchPermission\(flowType: FundFlowType \| undefined\): 'finance\.record' \| 'finance\.collect' \| 'finance\.pay'/);

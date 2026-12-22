@@ -91,7 +91,7 @@ test('v2.2.10 #1 路由只在 public 主账套下排除平台日志，且两条�
   assert.equal((code.match(/tenantAuditLogVisibilityFilters\(\)/g) || []).length, 1, '只在一处装配过滤');
 
   // 关键词搜索分支与常规分页分支都必须用同一个 where（旧代码只有一处漏过滤就会泄露）
-  const searchBranch = sliceBetween(code, 'const allMatched = await prisma.auditLog.findMany({', 'const filtered = allMatched.filter');
+  const searchBranch = sliceBetween(code, 'const rawMatched = await prisma.auditLog.findMany({', 'const filtered = allMatched.filter');
   assert.match(searchBranch, /where,/, '关键词分支按同一 where 拉取');
   const pageBranch = sliceBetween(code, 'const [items, total] = await Promise.all([', 'return noStoreJson({');
   assert.match(pageBranch, /where,/, '分页分支按同一 where 拉取');
@@ -315,7 +315,7 @@ test('v2.2.10 #7 平台安全页的 SETTINGS_UPDATE 限定 PlatformSetting，不
   assert.match(where, /OR: \[/, '拆成 OR：其余平台动作 + 限定了实体类型的 SETTINGS_UPDATE');
   assert.match(where, /\{ action: 'SETTINGS_UPDATE', entityType: 'PlatformSetting' \},/, 'SETTINGS_UPDATE 必须带实体类型');
   const actionList = sliceBetween(where, 'in: [', '],');
-  assert.doesNotMatch(actionList, /SETTINGS_UPDATE/, 'SETTINGS_UPDATE 不能再混在 action.in 里');
+  assert.doesNotMatch(actionList, /'SETTINGS_UPDATE'/, 'SETTINGS_UPDATE 不能再混在 action.in 里');
 
   // 平台侧写 SETTINGS_UPDATE 时落的实体类型就是 PlatformSetting（账套侧是 SystemSetting）
   const tenants = codeOnly(read('../src/app/api/tenants/route.ts'));

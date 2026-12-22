@@ -112,7 +112,8 @@ test('login notifications query only the server-resolved client IP and no reques
   assert.match(route, /lookupIpLocation\(ip\)/);
   assert.match(route, /lookupIpLocation\(input\.ip\)/);
   assert.doesNotMatch(route, /x-vercel-ip-city|cf-ipcity|x-vercel-ip-country|cf-ipcountry/i);
-  assert.match(auditRoute, /lookupIpLocation\(l\.ipAddress\)/);
+  assert.match(auditRoute, /lookupIpLocation\(ip\)/);
+  assert.match(auditRoute, /resolveIpLocation\(l\.ipAddress\)/);
   assert.match(auditView, /来源 IP[\s\S]*?l\.ipAddress[\s\S]*?l\.ipLocation/);
 });
 

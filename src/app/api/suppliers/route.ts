@@ -7,6 +7,7 @@ import { parsePagination } from '@/lib/money';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
+import { limitIds, searchSuppliers } from '@/lib/search-cache';
 import { hasNameConflict } from '@/lib/name-identity';
 import { safeErrorMessage } from '@/lib/api-error';
 import { readJsonBody } from '@/lib/request-json';
@@ -27,17 +28,31 @@ export async function GET(req: NextRequest) {
   const canViewSupplierDebt = hasPermission(auth.user, 'sensitive.supplierDebt');
   const canViewSupplierPhone = hasPermission(auth.user, 'sensitive.customerPhone');
 
+  // v2.2.64：复用内存 searchSuppliers 索引并严格按 canViewSupplierPhone 门控 contact 字段，避免并发触发 3 次全表密文扫描
+  let cachedSupplierIds: string[] | null = null;
+  if (q) {
+    const matched = limitIds(
+      await searchSuppliers(auth.user.tenantSchema, q, {
+        activeOnly: true,
+        fields: canViewSupplierPhone ? ['name', 'pinyin', 'contact'] : ['name', 'pinyin'],
+      }),
+      20000,
+    );
+    if (!matched.truncated) cachedSupplierIds = matched.ids;
+  }
   const where = {
     isActive: true,
-    ...(q
-      ? {
-          OR: [
-            { name: { contains: q, mode: 'insensitive' as const } },
-            { pinyin: { contains: q.toLowerCase() } },
-            ...(canViewSupplierPhone ? [{ contact: { contains: q, mode: 'insensitive' as const } }] : []),
-          ],
-        }
-      : {}),
+    ...(cachedSupplierIds !== null
+      ? { id: { in: cachedSupplierIds } }
+      : q
+        ? {
+            OR: [
+              { name: { contains: q, mode: 'insensitive' as const } },
+              { pinyin: { contains: q.toLowerCase() } },
+              ...(canViewSupplierPhone ? [{ contact: { contains: q, mode: 'insensitive' as const } }] : []),
+            ],
+          }
+        : {}),
   };
   const orderBy = canViewSupplierDebt
     ? [{ payableBalance: 'desc' as const }, { updatedAt: 'desc' as const }]

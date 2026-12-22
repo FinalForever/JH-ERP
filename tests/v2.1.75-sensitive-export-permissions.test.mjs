@@ -49,7 +49,7 @@ test('v2.1.75：商品、收付款、对账和销售 Web 导出入口按各自�
   const products = read('src/components/modules/ProductsView.tsx');
   // v2.1.92：商品导出按钮改按 hasUserPermission('products.export') 判定（与接口权限键一致）
   assert.match(products, /canExportProducts = hasUserPermission\(currentUser, 'products\.export'\)/);
-  assert.match(products, /canExportProducts && <a/);
+  assert.match(products, /canExportProducts && <button[\s\S]*?downloadExcelWithAlert\(/);
   assert.match(read('src/components/ErpWorkspace.tsx'), /<ProductsView[\s\S]*?currentUser=\{currentUser\}/);
 
   const financeOrders = read('src/components/modules/FinanceOrderManager.tsx');

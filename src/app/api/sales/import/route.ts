@@ -25,7 +25,7 @@ import { lockCustomers, lockFundAccounts, lockProductVariants, lockProducts, sor
 import { ledgerCustomerBlockReason, ledgerProductBlockReason } from '@/lib/master-data-write-guards';
 import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
-import { createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
+import { checkImportJobConcurrency, createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
@@ -417,6 +417,12 @@ export async function POST(req: NextRequest) {
     const initialCustomerIds = customerSearchRows
       .filter((row) => row.isActive === true && wantedInitialCustomerKeys.has(normalizeUniqueName(row.name)))
       .map((row) => row.id);
+    const inactiveBarcodeOwner = new Map<string, string>();
+    for (const row of productSearchRows) {
+      if (row.isActive !== true && row.barcode && row.barcode.trim()) {
+        inactiveBarcodeOwner.set(row.barcode.trim(), row.name);
+      }
+    }
     const initialProductIds = productSearchRows
       .filter((row) => row.isActive === true && (
         wantedInitialProductNames.has(normalizeProductIdentityPart(row.name))
@@ -784,6 +790,9 @@ export async function POST(req: NextRequest) {
               if (!prodInfo) {
                 if (!allowAutoCreateProduct) {
                   throw new Error(`第 ${it.rowNo} 行商品「${it.productName}」不存在，系统已关闭自动建档，请先在商品管理中建档后再导入`);
+                }
+                if (it.barcode && !productByBarcode.has(it.barcode) && inactiveBarcodeOwner.has(it.barcode)) {
+                  throw new Error(`第 ${it.rowNo} 行条形码「${it.barcode}」已被停用商品「${inactiveBarcodeOwner.get(it.barcode)}」占用，请先恢复该商品或清空其条形码`);
                 }
                 const safeBarcode = it.barcode && !productByBarcode.has(it.barcode) ? it.barcode : null;
                 const newProd = await tx.product.create({
@@ -1266,6 +1275,10 @@ export async function POST(req: NextRequest) {
     // v2.2.62：`?async=1` 时只做鉴权、权限与文件接收校验，立刻返回 202 + jobId，
     // 解析/预校验/分批写库在后台继续并实时更新任务进度；默认仍同步执行以兼容既有调用方与 E2E。
     if (req.nextUrl.searchParams.get('async') === '1') {
+      const concurrency = checkImportJobConcurrency(auth.user.tenantSchema);
+      if (!concurrency.allowed) {
+        return NextResponse.json({ error: concurrency.error }, { status: 429, headers: { 'Cache-Control': 'no-store' } });
+      }
       const job = createImportJob({
         kind: 'sales',
         tenantSchema: auth.user.tenantSchema,

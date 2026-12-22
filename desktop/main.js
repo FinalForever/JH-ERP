@@ -205,7 +205,8 @@ function setIdleLockLocked(locked) {
   mainWindow.focus();
 }
 function completeIdleUnlock() {
-  setIdleLockLocked(false);
+  isIdleLocked = false;
+  idleLockUiReady = false;
   try {
     persistIdleLockConfig({ ...readIdleLockConfig(), locked: false, pinFailures: 0, pinLockUntil: 0 });
   } catch (error) {
@@ -878,8 +879,8 @@ ipcMain.handle('print-html', async (event, payload) => {
 
   hardenPrintHtml(html);
   const safeStyleCss = safeCss(styleCss);
-  const safeWidth = boundedNumber(widthMm, 241, 50, 500);
-  const safeHeight = boundedNumber(heightMm, 139.7, 50, 1000);
+  const safeWidth = boundedNumber(widthMm, 241, 20, 600);
+  const safeHeight = boundedNumber(heightMm, 139.7, 20, 1000);
   const safeCopies = boundedNumber(copies, 1, 1, 20);
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   if (!html) return { ok: false, error: '打印内容为空' };
@@ -1000,8 +1001,8 @@ ipcMain.handle('export-pdf', async (event, payload) => {
   const { html, styleCss = '', filename = '单据.pdf', widthMm = 210, heightMm = 297 } = payload || {};
   hardenPrintHtml(html);
   const safeStyleCss = safeCss(styleCss);
-  const safeWidth = boundedNumber(widthMm, 210, 50, 500);
-  const safeHeight = boundedNumber(heightMm, 297, 50, 1000);
+  const safeWidth = boundedNumber(widthMm, 210, 20, 600);
+  const safeHeight = boundedNumber(heightMm, 297, 20, 1000);
   const safeDefaultPath = normalizeExportFilename(filename, '.pdf', '单据.pdf');
   if (!html) return { ok: false, error: '导出内容为空' };
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口已关闭' };
