@@ -351,7 +351,7 @@ test('v2.1.93-低危 #9 原生打印缓存 .ps1/.cs 复用前校验 SHA-256，DL
     assert.equal(fs.existsSync(dll), false, '没有安全存储锚点时 DLL 一律删除重建');
     assert.equal(fs.existsSync(stamp), false, '旧版 stamp 文件顺手清掉');
     const lastArgs = spawnedArgs.at(-1)!;
-    assert.equal(lastArgs[lastArgs.indexOf('-ExpectedCacheHash') + 1], '', '无锚点时下发空锚点，ps1 不加载缓存');
+    assert.equal(lastArgs.includes('-ExpectedCacheHash'), false, '无锚点时不下发 -ExpectedCacheHash，ps1 用默认空锚点');
 
     // 安全存储里的锚点与 DLL 一致 → 缓存复用，锚点原样下发给 ps1
     fs.writeFileSync(dll, 'valid-cached-dll');

@@ -74,7 +74,7 @@ test('v2.1.21 每条打印路径都带 @font-face 并等待字体', () => {
   assert.match(printBundledFontFaceCss(), /font-weight: 400;/);
   // 网页（浏览器 iframe）
   assert.match(globals, /@font-face \{\s*font-family: "JHPrint Sans SC";\s*src: url\("\/fonts\/jh-print-sans\.woff2"\)/);
-  assert.match(modal, /await waitForPrintFonts\(document\);\s*await waitForPrintRenderReady\(printNode\);\s*const exportSnapshot/);
+  assert.match(modal, /await waitForPrintFonts\(document\);\s*\}\s*await waitForPrintRenderReady\(printNode\);\s*const exportSnapshot/);
   assert.match(modal, /await waitForPrintFonts\(doc\);[\s\S]{0,200}iframe\.contentWindow\?\.print\(\)/);
   // Windows 客户端
   assert.match(desktopMain, /\$\{bundledFontFaceCss\(fs, BUNDLED_FONT_PATH\)\}/);

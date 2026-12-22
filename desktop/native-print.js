@@ -20,6 +20,7 @@ const MAX_OPS_PER_PAGE = 5000;
 const MAX_TEXT = 2000;
 const MAX_IMAGE_DATA = 8 * 1024 * 1024;
 const NATIVE_TIMEOUT_MS = 90_000;
+const NATIVE_DIALOG_TIMEOUT_MS = 10 * 60 * 1000;
 
 function finite(v, min, max, label) {
   const n = Number(v);
@@ -30,7 +31,7 @@ function oneOf(v, list, label) {
   if (!list.includes(v)) throw new Error(`原生打印版面取值无效：${label}`);
   return v;
 }
-const FONT_RE = /^[\p{L}\p{N} _-]{1,64}$/u;
+const FONT_RE = /^[\p{L}\p{N} _.\-&()]{1,64}$/u;
 
 /** 严格校验网页传来的版面（只允许 text / box / image 三种指令与有限的字段） */
 function validateNativeLayout(layout) {
@@ -137,7 +138,8 @@ function runNativePrint(job, deps) {
 }
 
 function runNativePrintLocked(job, deps, dir, hash) {
-  const { fs, childProcess, timeoutMs = NATIVE_TIMEOUT_MS } = deps;
+  const defaultTimeout = (job && (job.showDialog || deps.elevate)) ? NATIVE_DIALOG_TIMEOUT_MS : NATIVE_TIMEOUT_MS;
+  const { fs, childProcess, timeoutMs = defaultTimeout, elevate = false } = deps;
   fs.mkdirSync(dir, { recursive: true });
   // v2.1.93：缓存目录在 userData 下可被本机其他程序改写——复用前逐个校验 SHA-256，不匹配则删除并用随包源码重建。
   for (const f of NATIVE_SOURCE_FILES) {
@@ -207,7 +209,7 @@ function runNativePrintLocked(job, deps, dir, hash) {
     '-Job', jobPath,
     '-Cache', dllPath,
     '-Result', resultPath,
-    '-ExpectedCacheHash', expectedCacheHash,
+    ...(expectedCacheHash ? ['-ExpectedCacheHash', expectedCacheHash] : []),
     '-HashOut', builtHashPath,
   ];
   const powershellExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -228,12 +230,21 @@ function runNativePrintLocked(job, deps, dir, hash) {
     try {
       // v2.1.94：用系统目录的结对路径（SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe），
       // 不再按 PATH 查 `powershell.exe`——当前目录/被改写的 PATH 里的同名程序会先被找到。
-      child = childProcess.spawn(powershellExe, args, { windowsHide: true });
+      if (elevate) {
+        // 仅针对单次 registerForms 触发一次性 UAC 提权，避免用户用管理员身份运行整个 Electron 导致 %APPDATA% / DPAPI 串账户
+        const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+        const winArgQuote = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
+        const argListExpr = `@(${args.map((a) => psQuote(winArgQuote(a))).join(',')})`;
+        const cmd = `$p = Start-Process -FilePath ${psQuote(powershellExe)} -ArgumentList ${argListExpr} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode`;
+        child = childProcess.spawn(powershellExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true });
+      } else {
+        child = childProcess.spawn(powershellExe, args, { windowsHide: true });
+      }
     } catch (err) {
       done({ ok: false, error: `无法启动 Windows PowerShell：${err?.message || err}` });
       return;
     }
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } done({ ok: false, error: '原生打印超时' }); }, timeoutMs);
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } done({ ok: false, timedOut: true, error: '原生打印超时' }); }, timeoutMs);
     child.stdout?.on('data', (d) => { stdout += d; });
     child.stderr?.on('data', (d) => { stderr += d; });
     child.on('error', (err) => { clearTimeout(timer); done({ ok: false, error: `无法启动 Windows PowerShell：${err?.message || err}` }); });

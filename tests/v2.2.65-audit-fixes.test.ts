@@ -64,9 +64,9 @@ test('v2.2.65 #5: async import endpoints check concurrency limit before reading 
     'src/app/api/products/import/route.ts',
   ]) {
     const src = read(rel);
-    const earlyCheckIdx = src.indexOf('checkImportJobConcurrency(auth.user.tenantSchema)');
+    const earlyCheckIdx = src.indexOf('acquireImportReservation(auth.user.tenantSchema)');
     const readFormIdx = src.indexOf('readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES)');
-    assert.ok(earlyCheckIdx > 0, `${rel} should call checkImportJobConcurrency`);
+    assert.ok(earlyCheckIdx > 0, `${rel} should call acquireImportReservation`);
     assert.ok(readFormIdx > 0, `${rel} should call readFormDataWithLimit`);
     assert.ok(earlyCheckIdx < readFormIdx, `${rel} must check async concurrency before readFormDataWithLimit`);
     assert.match(src.slice(earlyCheckIdx, readFormIdx), /if\s*\(!busy\.allowed\)\s*return NextResponse\.json\(\{\s*error:\s*busy\.error\s*\},\s*\{\s*status:\s*429\s*\}\)/, `${rel} must check !busy.allowed and return busy.error`);

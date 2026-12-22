@@ -123,7 +123,7 @@ const NON_NATIVE_CSS_FAMILIES = new Set([
   'songti sc',
   'heiti sc',
 ]);
-const SAFE_NATIVE_FONT_RE = /^[\p{L}\p{N} _-]{1,64}$/u;
+const SAFE_NATIVE_FONT_RE = /^[\p{L}\p{N} _.\-&()]{1,64}$/u;
 
 export function nativeFaceFromCss(family: string | null | undefined): string | null {
   if (!family) return null;

@@ -46,7 +46,7 @@ test('v2.2.66 #2: Electron print-html and buildBrowserPrintDocument inject 3MB b
 
   const mainJs = read('desktop/main.js');
   assert.match(mainJs, /const normalizedPrintFont = \(printFont === 'simsun' \|\| printFont === 'simhei' \|\| printFont === 'yahei' \|\| printFont === 'template' \|\| printFont === 'bundled'\) \? printFont : 'bundled';/);
-  assert.match(mainJs, /const useBundledFont = shouldInjectBundledFont\(normalizedPrintFont, html\);/);
+  assert.match(mainJs, /const useBundledFont = shouldInjectBundledFont\(normalizedPrintFont, safeStyleCss\);/);
   assert.match(mainJs, /ipcMain\.handle\('get-system-fonts'/);
   assert.match(mainJs, /ipcMain\.handle\('register-paper-forms'/);
 
@@ -91,4 +91,37 @@ test('v2.2.66 #4: PrintOrderModal, TemplateEditor, PaperPrinterSettings & Financ
   ]) {
     assert.match(read(rel), /desktopBridge\?\.isDesktop && desktopBridge\.printHtml/, `${rel} should route desktop printing via desktopBridge.printHtml`);
   }
+});
+
+test('v2.2.66 fix3: desktop printHtml inlines upload images, ReconciliationView avoids double rotation, and date/reservation guards exist', () => {
+  const modal = read('src/components/PrintOrderModal.tsx');
+  assert.match(modal, /const htmlSnapshot = await inlineSameOriginUploadImages\(exportSnapshot, window\.location\.origin\);/);
+  assert.match(modal, /if \(useSystemDialog && res\.timedOut\)/);
+
+  const finModal = read('src/components/modules/FinanceOrderPrintModal.tsx');
+  assert.match(finModal, /inlineSameOriginUploadImages\(snapshot, window\.location\.origin\)/);
+  assert.match(finModal, /printerMappings\?\.A4/);
+
+  const recon = read('src/components/modules/ReconciliationView.tsx');
+  assert.match(recon, /inlineSameOriginUploadImages\(snapshot, window\.location\.origin\)/);
+  assert.match(recon, /widthMm:\s*210,\s*heightMm:\s*297,\s*landscape:\s*true/);
+  assert.match(recon, /printerMappings\?\.A4/);
+
+  const cust = read('src/components/modules/CustomersView.tsx');
+  assert.match(cust, /inlineSameOriginUploadImages\(snapshot, window\.location\.origin\)/);
+  assert.match(cust, /printerMappings\?\.A4/);
+
+  const stmt = read('src/app/api/customers/[id]/statement/route.ts');
+  assert.match(stmt, /startDateValue && endDateValue && startDateValue > endDateValue/);
+
+  const audit = read('src/app/api/audit-logs/route.ts');
+  assert.match(audit, /startDate && endDate && startDate > endDate/);
+
+  const jobs = read('src/lib/import-jobs.ts');
+  assert.match(jobs, /export function acquireImportReservation/);
+
+  const cs = read('desktop/native/JhGdiPrint.cs');
+  assert.match(cs, /OpenPrinterW\(null, out hPrinter/);
+  assert.match(cs, /!ff\.Name\.StartsWith\("@"\)/);
+  assert.match(cs, /dlg\.ShowDialog\(owner\)/);
 });

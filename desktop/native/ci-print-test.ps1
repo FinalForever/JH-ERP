@@ -91,4 +91,33 @@ if ($ext -eq 'pdf') {
   if (-not $r.faces.SimSun) { throw 'helper did not report the SimSun face' }
   Write-Host "GDI face for SimSun: $($r.faces.SimSun)"
 }
-Write-Host 'native GDI print smoke test passed'
+# Third run: listFonts action (verifies InstalledFontCollection and no @-prefixed vertical fonts).
+$fontsJobPath = Join-Path $OutDir 'jh-native-fonts-job.json'
+$fontsResultPath = Join-Path $OutDir 'jh-native-fonts.result.json'
+if (Test-Path $fontsResultPath) { Remove-Item $fontsResultPath -Force }
+$fontsJob = '{"action":"listFonts","resultPath":"' + (Esc $fontsResultPath) + '"}'
+[System.IO.File]::WriteAllText($fontsJobPath, $fontsJob, (New-Object System.Text.UTF8Encoding($false)))
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'jh-gdi-print.ps1') -Source (Join-Path $here 'JhGdiPrint.cs') -Job $fontsJobPath -Cache $cache -ExpectedCacheHash $dllHash -Result $fontsResultPath
+$code3 = $LASTEXITCODE
+$r3 = [System.IO.File]::ReadAllText($fontsResultPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+if ($code3 -ne 0 -or -not $r3.ok -or -not $r3.fonts -or $r3.fonts.Count -lt 5) { throw "listFonts failed: $($r3.error)" }
+foreach ($fn in $r3.fonts) { if ($fn.StartsWith('@')) { throw "vertical font leaked in listFonts: $fn" } }
+Write-Host "listFonts ok: $($r3.fonts.Count) fonts"
+
+# Fourth run: landscape=true print smoke test.
+$landJobPath = Join-Path $OutDir 'jh-native-landscape-job.json'
+$landResultPath = Join-Path $OutDir 'jh-native-landscape.result.json'
+$outLand = Join-Path $OutDir "jh-native-landscape.$ext"
+if (Test-Path $outLand) { Remove-Item $outLand -Force }
+if (Test-Path $landResultPath) { Remove-Item $landResultPath -Force }
+$landJob = '{"action":"print","printer":"' + (Esc $printer) + '","copies":1,"widthMm":241,"heightMm":139.7,"landscape":true,"dpi":0,"color":false,' +
+  '"outputFile":"' + (Esc $outLand) + '","docName":"JH-ERP native CI landscape","resultPath":"' + (Esc $landResultPath) + '","layout":' + $layout + '}'
+[System.IO.File]::WriteAllText($landJobPath, $landJob, (New-Object System.Text.UTF8Encoding($false)))
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'jh-gdi-print.ps1') -Source (Join-Path $here 'JhGdiPrint.cs') -Job $landJobPath -Cache $cache -ExpectedCacheHash $dllHash -Result $landResultPath
+$code4 = $LASTEXITCODE
+$r4 = [System.IO.File]::ReadAllText($landResultPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+if ($code4 -ne 0 -or -not $r4.ok -or $r4.pages -ne 2) { throw "landscape print failed: $($r4.error)" }
+if ($r4.actualWidthMm -le 0 -or $r4.actualHeightMm -le 0) { throw "landscape actual dimensions missing" }
+Write-Host "landscape print ok: $($r4.actualWidthMm)x$($r4.actualHeightMm)mm"
+
+Write-Host 'native GDI print smoke test passed' 

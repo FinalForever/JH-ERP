@@ -137,20 +137,52 @@ public static class JhGdiPrint
         }
         if (showDialog && string.IsNullOrEmpty(output))
         {
-            ps.Copies = (short)copies;
+            int requestedCopies = copies;
+            int maxCopies = Math.Max(1, (int)ps.MaximumCopies);
+            ps.Copies = (short)Math.Min(requestedCopies, maxCopies);
             ps.DefaultPageSettings.Landscape = landscape;
-            if (chosen != null && chosen.RawKind != 0) ps.DefaultPageSettings.PaperSize = chosen;
+            if (chosen != null && chosen.RawKind != 0)
+            {
+                ps.DefaultPageSettings.PaperSize = chosen;
+            }
+            else if (chosen != null && chosen.RawKind == 0)
+            {
+                IntPtr hPreDm = ps.GetHdevmode(pg);
+                IntPtr pPreDm = GlobalLock(hPreDm);
+                try
+                {
+                    if (pPreDm != IntPtr.Zero) ApplyCustomPaperToDevMode(ps.PrinterName, pPreDm, widthMm, heightMm, landscape);
+                }
+                finally
+                {
+                    GlobalUnlock(hPreDm);
+                    try { ps.SetHdevmode(hPreDm); } catch { }
+                    GlobalFree(hPreDm);
+                }
+            }
+            using (var owner = new Form())
             using (var dlg = new PrintDialog())
             {
+                owner.TopMost = true;
+                owner.ShowInTaskbar = false;
+                owner.StartPosition = FormStartPosition.CenterScreen;
+                owner.Width = 1;
+                owner.Height = 1;
+                owner.Opacity = 0;
+                owner.Show();
+                owner.Activate();
                 dlg.UseEXDialog = true;
                 dlg.AllowSomePages = false;
                 dlg.AllowSelection = false;
                 dlg.PrinterSettings = ps;
-                if (dlg.ShowDialog() != DialogResult.OK)
+                DialogResult dr = dlg.ShowDialog(owner);
+                owner.Close();
+                if (dr != DialogResult.OK)
                 {
                     return "{\"ok\":false,\"error\":\"cancelled\"}";
                 }
-                copies = Math.Max(1, Math.Min(20, (int)ps.Copies));
+                int dialogCopies = Math.Max(1, Math.Min(20, (int)ps.Copies));
+                copies = (maxCopies <= 1 && dialogCopies == 1 && requestedCopies > 1) ? requestedCopies : dialogCopies;
                 pg = (PageSettings)ps.DefaultPageSettings.Clone();
                 if (pg.PaperSize != null) chosen = pg.PaperSize;
                 landscape = pg.Landscape;
@@ -166,11 +198,12 @@ public static class JhGdiPrint
         IntPtr hdc = IntPtr.Zero;
         var faces = new Dictionary<string, string>();
         int dpiX = 0, dpiY = 0, offX = 0, offY = 0, physW = 0, physH = 0, printedPages = 0;
+        bool customPaperApplied = true;
         try
         {
-            if (!showDialog && chosen.RawKind == 0 && pDevMode != IntPtr.Zero)
+            if (chosen.RawKind == 0 && pDevMode != IntPtr.Zero)
             {
-                ApplyCustomPaperToDevMode(ps.PrinterName, pDevMode, widthMm, heightMm, landscape);
+                customPaperApplied = ApplyCustomPaperToDevMode(ps.PrinterName, pDevMode, widthMm, heightMm, landscape);
             }
             hdc = CreateDCW("WINSPOOL", ps.PrinterName, null, pDevMode);
             if (hdc == IntPtr.Zero) throw new Exception("无法打开打印机设备「" + ps.PrinterName + "」（错误 " + Marshal.GetLastWin32Error() + "）");
@@ -217,8 +250,10 @@ public static class JhGdiPrint
 
         double actualWidthMm = dpiX > 0 ? Math.Round(physW * 25.4 / dpiX * 10.0) / 10.0 : 0;
         double actualHeightMm = dpiY > 0 ? Math.Round(physH * 25.4 / dpiY * 10.0) / 10.0 : 0;
-        double expectedHeightMm = landscape ? widthMm : heightMm;
-        bool paperMismatch = !showDialog && actualHeightMm > 0 && Math.Abs(actualHeightMm - expectedHeightMm) > 3.0;
+        double expectedHeightMm = (showDialog && chosen != null && chosen.RawKind != 0)
+            ? ((landscape ? chosen.Width : chosen.Height) * 25.4 / 100.0)
+            : (landscape ? widthMm : heightMm);
+        bool paperMismatch = (actualHeightMm > 0 && Math.Abs(actualHeightMm - expectedHeightMm) > 3.0) || !customPaperApplied;
 
         var sb = new StringBuilder();
         sb.Append("{\"ok\":true,\"engine\":\"gdi\",\"printer\":").Append(Json.Quote(ps.PrinterName));
@@ -238,7 +273,7 @@ public static class JhGdiPrint
         return sb.ToString();
     }
 
-    static void ApplyCustomPaperToDevMode(string printerName, IntPtr pDevMode, double widthMm, double heightMm, bool landscape)
+    static bool ApplyCustomPaperToDevMode(string printerName, IntPtr pDevMode, double widthMm, double heightMm, bool landscape)
     {
         try
         {
@@ -251,19 +286,18 @@ public static class JhGdiPrint
             Marshal.WriteInt16(pDevMode, DEVMODEW_OFFSET_PAPERWIDTH, (short)Math.Round(widthMm * 10.0));
 
             IntPtr hPrinter;
-            if (OpenPrinterW(printerName, out hPrinter, IntPtr.Zero))
+            if (!OpenPrinterW(printerName, out hPrinter, IntPtr.Zero)) return false;
+            try
             {
-                try
-                {
-                    DocumentPropertiesW(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, DM_IN_BUFFER | DM_OUT_BUFFER);
-                }
-                finally
-                {
-                    ClosePrinter(hPrinter);
-                }
+                int rc = DocumentPropertiesW(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, DM_IN_BUFFER | DM_OUT_BUFFER);
+                return rc >= 0;
+            }
+            finally
+            {
+                ClosePrinter(hPrinter);
             }
         }
-        catch { }
+        catch { return false; }
     }
 
     static string ListInstalledFonts()
@@ -274,7 +308,7 @@ public static class JhGdiPrint
         {
             foreach (FontFamily ff in col.Families)
             {
-                if (ff != null && !string.IsNullOrEmpty(ff.Name) && seen.Add(ff.Name))
+                if (ff != null && !string.IsNullOrEmpty(ff.Name) && !ff.Name.StartsWith("@") && seen.Add(ff.Name))
                 {
                     names.Add(ff.Name);
                 }
@@ -294,13 +328,19 @@ public static class JhGdiPrint
     static string RegisterStandardForms(Dictionary<string, object> job)
     {
         string printer = Str(job, "printer", "");
-        var ps = new PrinterSettings();
-        if (!string.IsNullOrEmpty(printer)) ps.PrinterName = printer;
-        if (!ps.IsValid) throw new Exception("找不到可用打印机，请先安装打印机驱动");
+        string targetLabel = "本机打印服务器";
         IntPtr hPrinter;
-        if (!OpenPrinterW(ps.PrinterName, out hPrinter, IntPtr.Zero))
+        // 优先直接打开本机打印服务器（OpenPrinterW(null)），避免因默认打印机为网络/虚拟驱动导致写入表单失败
+        if (!OpenPrinterW(null, out hPrinter, IntPtr.Zero))
         {
-            throw new Exception("无法打开打印机「" + ps.PrinterName + "」（错误 " + Marshal.GetLastWin32Error() + "）");
+            var ps = new PrinterSettings();
+            if (!string.IsNullOrEmpty(printer)) ps.PrinterName = printer;
+            if (!ps.IsValid) throw new Exception("无法打开本机打印服务器，且找不到可用打印机");
+            if (!OpenPrinterW(ps.PrinterName, out hPrinter, IntPtr.Zero))
+            {
+                throw new Exception("无法打开打印机「" + ps.PrinterName + "」（错误 " + Marshal.GetLastWin32Error() + "）");
+            }
+            targetLabel = ps.PrinterName;
         }
         var defs = new object[][] {
             new object[] { "JH-ERP 二等分 241x140", 241000, 139700 },
@@ -341,7 +381,7 @@ public static class JhGdiPrint
         {
             return "{\"ok\":false,\"needsAdmin\":true,\"error\":\"需要 Windows 管理员权限才能写入打印服务器纸型表单，请右键「以管理员身份运行」客户端后再试。\"}";
         }
-        return "{\"ok\":true,\"added\":" + added + ",\"existed\":" + existed + ",\"printer\":" + Json.Quote(ps.PrinterName) + "}";
+        return "{\"ok\":true,\"added\":" + added + ",\"existed\":" + existed + ",\"printer\":" + Json.Quote(targetLabel) + "}";
     }
 
     // ------------------------------------------------------------------ 绘制

@@ -183,7 +183,7 @@ ${PRINT_STROKE_CSS}
 /** 浏览器隔离 iframe 打印文档（PrintOrderModal 使用；测试可直接渲染校验输出为纯黑矢量文字） */
 export function buildBrowserPrintDocument(opts: { styleCss: string; html: string; widthMm: number; heightMm: number; nonceAttr?: string; fontUrl?: string; printFont?: PrintFontKey }): string {
   // v2.2.66：仅在选用内置字体（或模板元素显式指定 JHPrint Sans SC）时才注入 3MB @font-face
-  const useBundled = !opts.printFont || opts.printFont === 'bundled' || (opts.printFont === 'template' && opts.html.includes(PRINT_BUNDLED_FONT_FAMILY));
+  const useBundled = !opts.printFont || opts.printFont === 'bundled' || (opts.printFont === 'template' && (opts.styleCss.includes(PRINT_BUNDLED_FONT_FAMILY) || /font-family\s*:[^;"']*JHPrint Sans SC/i.test(opts.html)));
   const bodyFontStack = useBundled
     ? PRINT_BUNDLED_FONT_STACK
     : (resolvePrintFontFamily(opts.printFont) || '"Microsoft YaHei", "微软雅黑", "SimSun", "宋体", sans-serif');

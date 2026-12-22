@@ -24,6 +24,7 @@ export interface NativePrintResult {
   actualWidthMm?: number;
   actualHeightMm?: number;
   paperMismatch?: boolean;
+  timedOut?: boolean;
   faces?: Record<string, string>;
 }
 

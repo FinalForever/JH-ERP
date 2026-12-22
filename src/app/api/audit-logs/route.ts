@@ -40,6 +40,7 @@ export async function GET(req: NextRequest) {
   const startDate = (sp.get('startDate') || '').trim();
   const endDate = (sp.get('endDate') || '').trim();
   if (firstInvalidBusinessDateQueryParam(sp, ['startDate', 'endDate'])) return noStoreJson({ error: '日期无效' }, { status: 400 });
+  if (startDate && endDate && startDate > endDate) return noStoreJson({ error: '开始日期不能晚于结束日期' }, { status: 400 });
 
   const where: Prisma.AuditLogWhereInput = {};
   if (action) {

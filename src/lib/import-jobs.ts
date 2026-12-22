@@ -56,8 +56,14 @@ export interface ImportJobAccessUser {
   role?: string | null;
 }
 
+interface ImportJobReservation {
+  tenantSchema: string;
+  expiresAtMs: number;
+}
+
 interface ImportJobStore {
   jobs: Map<string, ImportJobInternal>;
+  reservations: Map<string, ImportJobReservation>;
 }
 
 /** 任务完成后保留时长（30 分钟），期间发起人或同租户管理员可查看结果。 */
@@ -70,12 +76,15 @@ export const IMPORT_JOB_MAX_CONCURRENT_PER_TENANT = 2;
 export const IMPORT_JOB_MAX_CONCURRENT_GLOBAL = 6;
 /** 前端轮询间隔。 */
 export const IMPORT_JOB_POLL_INTERVAL_MS = 1000;
+/** 读上传体窗口期预占位令牌的安全超时（5 分钟）。 */
+const IMPORT_RESERVATION_TTL_MS = 5 * 60 * 1000;
 
 const STORE_KEY = Symbol.for('jh-erp.import-jobs');
 
 function getStore(): ImportJobStore {
   const holder = globalThis as typeof globalThis & { [STORE_KEY]?: ImportJobStore };
-  if (!holder[STORE_KEY]) holder[STORE_KEY] = { jobs: new Map() };
+  if (!holder[STORE_KEY]) holder[STORE_KEY] = { jobs: new Map(), reservations: new Map() };
+  if (!holder[STORE_KEY].reservations) holder[STORE_KEY].reservations = new Map();
   return holder[STORE_KEY];
 }
 
@@ -106,6 +115,9 @@ function isFinished(job: ImportJobInternal): boolean {
 
 /** 清理过期任务；必要时再按结束时间从旧到新裁剪，防止内存无限增长。 */
 function pruneJobs(store: ImportJobStore, nowMs: number): void {
+  for (const [token, res] of store.reservations) {
+    if (nowMs >= res.expiresAtMs) store.reservations.delete(token);
+  }
   for (const [jobId, job] of store.jobs) {
     if (job.finishedAtMs !== null && nowMs - job.finishedAtMs >= IMPORT_JOB_TTL_MS) {
       store.jobs.delete(jobId);
@@ -157,6 +169,10 @@ export function checkImportJobConcurrency(
     globalActive += 1;
     if (job.tenantSchema === tenantSchema) tenantActive += 1;
   }
+  for (const res of store.reservations.values()) {
+    globalActive += 1;
+    if (res.tenantSchema === tenantSchema) tenantActive += 1;
+  }
   if (tenantActive >= IMPORT_JOB_MAX_CONCURRENT_PER_TENANT) {
     return {
       allowed: false,
@@ -172,6 +188,27 @@ export function checkImportJobConcurrency(
     };
   }
   return { allowed: true };
+}
+
+/** 同步预占异步导入并发槽位，防止并发大文件在读取上传体期间绕过并发检查（TOCTOU）。 */
+export function acquireImportReservation(
+  tenantSchema: string,
+  nowMs = Date.now(),
+): { allowed: true; release: () => void } | { allowed: false; scope: 'tenant' | 'global'; error: string } {
+  const check = checkImportJobConcurrency(tenantSchema, nowMs);
+  if (!check.allowed) return check;
+  const store = getStore();
+  const token = randomUUID();
+  store.reservations.set(token, { tenantSchema, expiresAtMs: nowMs + IMPORT_RESERVATION_TTL_MS });
+  let released = false;
+  return {
+    allowed: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      store.reservations.delete(token);
+    },
+  };
 }
 
 export function createImportJob(

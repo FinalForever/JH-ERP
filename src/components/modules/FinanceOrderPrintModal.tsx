@@ -11,6 +11,7 @@ import { exportOrderSheetsToPdf, requestPdfExport } from '@/lib/export-pdf';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { blobToBase64, getMobileBridge } from '@/lib/mobile-bridge';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
+import { inlineSameOriginUploadImages } from '@/lib/export-html-images';
 import { formatBusinessDate } from '@/lib/business-date';
 
 export interface FinanceOrderDetail {
@@ -113,12 +114,16 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
       // v2.2.16 / v2.2.66：优先走 Windows 桌面客户端打印引擎（支持系统弹窗与本机字体），浏览器再退回隐藏 iframe
       const snapshot = serializeElementWithComputedStyles(sheetRef.current);
       const desktopBridge = typeof window !== 'undefined'
-        ? (window as unknown as { erpDesktop?: { isDesktop?: boolean; printHtml?: (p: Record<string, unknown>) => Promise<{ ok: boolean; error?: string | null }> } }).erpDesktop
+        ? (window as unknown as { erpDesktop?: { isDesktop?: boolean; getPrinters?: () => Promise<{ printerMappings?: { A4?: string } }>; printHtml?: (p: Record<string, unknown>) => Promise<{ ok: boolean; error?: string | null }> } }).erpDesktop
         : null;
       if (desktopBridge?.isDesktop && desktopBridge.printHtml) {
+        const inlined = await inlineSameOriginUploadImages(snapshot, window.location.origin);
+        let deviceName = '';
+        try { deviceName = (await desktopBridge.getPrinters?.())?.printerMappings?.A4 || ''; } catch { /* ignore */ }
         const res = await desktopBridge.printHtml({
-          html: snapshot.html,
-          styleCss: snapshot.styleCss,
+          html: inlined.html,
+          styleCss: inlined.styleCss,
+          deviceName,
           widthMm: 210,
           heightMm: 148,
           landscape: false,

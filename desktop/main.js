@@ -918,7 +918,7 @@ ipcMain.handle('print-html', async (event, payload) => {
   try {
     // v2.2.66：仅在选用内置字体（或模板显式包含 JHPrint Sans SC）时才内联 3MB woff2 与等待字体加载
     const normalizedPrintFont = (printFont === 'simsun' || printFont === 'simhei' || printFont === 'yahei' || printFont === 'template' || printFont === 'bundled') ? printFont : 'bundled';
-    const useBundledFont = shouldInjectBundledFont(normalizedPrintFont, html);
+    const useBundledFont = shouldInjectBundledFont(normalizedPrintFont, safeStyleCss);
     const bodyFontStack = useBundledFont ? PRINT_BUNDLED_FONT_STACK : resolveDesktopPrintFontStack(normalizedPrintFont);
     const fullDoc = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1002,10 +1002,20 @@ ipcMain.handle('register-paper-forms', async (event, payload) => {
   const deviceName = typeof payload?.deviceName === 'string' ? payload.deviceName : '';
   if (deviceName.length > 256) throw new Error('打印机名称无效');
   try {
-    return await runNativePrint(
+    const workDir = path.join(app.getPath('userData'), 'native-print');
+    const first = await runNativePrint(
       { action: 'registerForms', printer: deviceName },
-      { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print'), nativeTrust: nativePrintTrust },
+      { fs, childProcess, workDir, nativeTrust: nativePrintTrust },
     );
+    if (first && !first.ok && first.needsAdmin) {
+      const elevated = await runNativePrint(
+        { action: 'registerForms', printer: deviceName },
+        { fs, childProcess, workDir, nativeTrust: nativePrintTrust, elevate: true },
+      );
+      if (elevated && elevated.ok) return elevated;
+      return { ok: false, needsAdmin: true, error: (elevated && elevated.error) || first.error || '用户取消了管理员授权，未能写入系统纸型' };
+    }
+    return first;
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   }

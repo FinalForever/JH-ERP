@@ -23,6 +23,7 @@ import { getMobileBridge, openApiDownload } from '@/lib/mobile-bridge';
 import { appAlert } from '@/lib/app-dialog';
 import { hasUserPermission } from '@/lib/ui-permissions';
 import { fetchJson } from '@/lib/client-fetch';
+import { inlineSameOriginUploadImages } from '@/lib/export-html-images';
 import { serializeElementWithComputedStyles } from '@/lib/export-html';
 import { currentBusinessMonth } from '@/lib/business-date';
 
@@ -423,14 +424,18 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
       // v2.2.16 / v2.2.66：优先走 Windows 桌面客户端打印引擎，浏览器再退回隐藏 iframe
       const snapshot = serializeElementWithComputedStyles(printSheetRef.current);
       const desktopBridge = typeof window !== 'undefined'
-        ? (window as unknown as { erpDesktop?: { isDesktop?: boolean; printHtml?: (p: Record<string, unknown>) => Promise<{ ok: boolean; error?: string | null }> } }).erpDesktop
+        ? (window as unknown as { erpDesktop?: { isDesktop?: boolean; getPrinters?: () => Promise<{ printerMappings?: { A4?: string } }>; printHtml?: (p: Record<string, unknown>) => Promise<{ ok: boolean; error?: string | null }> } }).erpDesktop
         : null;
       if (desktopBridge?.isDesktop && desktopBridge.printHtml) {
+        const inlined = await inlineSameOriginUploadImages(snapshot, window.location.origin);
+        let deviceName = '';
+        try { deviceName = (await desktopBridge.getPrinters?.())?.printerMappings?.A4 || ''; } catch { /* ignore */ }
         const res = await desktopBridge.printHtml({
-          html: snapshot.html,
-          styleCss: snapshot.styleCss,
-          widthMm: 297,
-          heightMm: 210,
+          html: inlined.html,
+          styleCss: inlined.styleCss,
+          deviceName,
+          widthMm: 210,
+          heightMm: 297,
           landscape: true,
           silent: false,
           printFont: 'template',

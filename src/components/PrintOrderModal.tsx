@@ -196,7 +196,6 @@ export function PrintOrderModal({
       : null;
   const isElectron = Boolean(desktopBridge?.isDesktop && desktopBridge?.printHtml);
   const isNativeDesktop = isElectron && desktopEngine === 'native' && Boolean(desktopBridge?.printNative);
-  const previewFontFamily = isNativeDesktop && printFont === 'bundled' ? '"SimSun", "宋体", serif' : printFontFamily;
   const mobileBridge = typeof window !== 'undefined' ? getMobileBridge() : null;
   const isShareMode = initialMode === 'share' || initialMode === 'pdf';
   const orderId = order?.id ?? null;
@@ -293,6 +292,14 @@ export function PrintOrderModal({
     () => templates.find((t) => t.id === selectedTplId) || templates[0],
     [templates, selectedTplId]
   );
+  const templateUsesBundledFont = useMemo(() => {
+    const els = activeTemplate?.layoutJson?.elements;
+    if (!Array.isArray(els)) return false;
+    return els.some((el) => typeof el?.fontFamily === 'string' && el.fontFamily.includes('JHPrint Sans SC'));
+  }, [activeTemplate]);
+  const previewFontFamily = isNativeDesktop && (printFont === 'bundled' || (printFont === 'template' && templateUsesBundledFont))
+    ? '"SimSun", "宋体", serif'
+    : printFontFamily;
 
   useEffect(() => {
     if (!activeTemplate) return;
@@ -418,8 +425,10 @@ export function PrintOrderModal({
     setPrinting(true);
     setTip('');
     try {
-      // v2.1.21：先确保内置打印字体已加载，快照/行高测量与最终输出用同一字体
-      await waitForPrintFonts(document);
+      // v2.1.21 / v2.2.66：仅在确实需要内置清晰字体时等待 3MB woff2 加载（原生 GDI 或系统字体路径直接跳过）
+      if (!isNativeDesktop && (printFont === 'bundled' || (printFont === 'template' && templateUsesBundledFont))) {
+        await waitForPrintFonts(document);
+      }
       await waitForPrintRenderReady(printNode);
       const exportSnapshot = serializeElementWithComputedStyles(printNode);
       const sheetHtml = exportSnapshot.html;
@@ -456,6 +465,10 @@ export function PrintOrderModal({
             setTip('');
             return;
           }
+          if (useSystemDialog && res.timedOut) {
+            setTip('系统打印对话框停留超时，已取消本次打印，请重新点击打印。');
+            return;
+          }
           nativeFallbackNote = `Windows 原生打印失败（${res.error || '未知错误'}），已改用浏览器（Chromium）打印。`;
         } catch (err) {
           nativeFallbackNote = `Windows 原生打印失败（${err instanceof Error ? err.message : String(err)}），已改用浏览器（Chromium）打印。`;
@@ -463,9 +476,10 @@ export function PrintOrderModal({
         setTip(nativeFallbackNote);
       }
       if (isElectron && desktopBridge?.printHtml) {
+        const htmlSnapshot = await inlineSameOriginUploadImages(exportSnapshot, window.location.origin);
         const res = await desktopBridge.printHtml({
-          html: sheetHtml,
-          styleCss: exportSnapshot.styleCss,
+          html: htmlSnapshot.html,
+          styleCss: htmlSnapshot.styleCss,
           deviceName: selectedPrinter,
           copies,
           widthMm: activeTemplate.widthMm,
@@ -529,7 +543,9 @@ export function PrintOrderModal({
     setPrinting(true);
     setTip('');
     try {
-      await waitForPrintFonts(document);
+      if (printFont === 'bundled' || (printFont === 'template' && templateUsesBundledFont)) {
+        await waitForPrintFonts(document);
+      }
       await waitForPrintRenderReady(printNode);
       const exportSnapshot = await inlineSameOriginUploadImages(serializeElementWithComputedStyles(printNode), window.location.origin);
       const pdf = await requestPdfExport(

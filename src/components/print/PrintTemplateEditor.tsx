@@ -237,8 +237,8 @@ export function PrintTemplateEditor({
     if (!bridge?.getSystemFonts) return;
     void bridge.getSystemFonts().then((res) => {
       if (!active || !res?.ok || !Array.isArray(res.fonts)) return;
-      const defaults = new Set(['JHPrint Sans SC', 'Microsoft YaHei', 'SimSun', 'SimHei']);
-      setSystemFonts(res.fonts.filter((f) => typeof f === 'string' && f.trim() && !defaults.has(f)));
+      const defaults = new Set(['JHPrint Sans SC', 'Microsoft YaHei', 'SimSun', 'NSimSun', 'SimHei', '微软雅黑', '宋体', '新宋体', '黑体']);
+      setSystemFonts(res.fonts.filter((f) => typeof f === 'string' && f.trim() && !f.startsWith('@') && !defaults.has(f.trim())));
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);

@@ -18,7 +18,7 @@ import { calculateWeightedVariantCost } from '@/lib/product-cost';
 import { hasForbiddenNegativeStock } from '@/lib/product-stock-validation';
 import { lockProductVariants, lockProducts } from '@/lib/row-locks';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
-import { checkImportJobConcurrency, createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
+import { acquireImportReservation, checkImportJobConcurrency, createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
 
 function collectBarcodeValues(value: unknown, key = ''): string[] {
   if (Array.isArray(value)) return value.flatMap((item) => collectBarcodeValues(item));
@@ -212,10 +212,12 @@ export async function POST(req: NextRequest) {
   const canWriteCostPrice = hasPermission(auth.user, 'sensitive.costPrice');
   const ip = getClientIp(req);
 
+  let releaseAsyncSlot: (() => void) | null = null;
   try {
     if (req.nextUrl.searchParams.get('async') === '1') {
-      const busy = checkImportJobConcurrency(auth.user.tenantSchema);
+      const busy = acquireImportReservation(auth.user.tenantSchema);
       if (!busy.allowed) return NextResponse.json({ error: busy.error }, { status: 429 });
+      releaseAsyncSlot = busy.release;
     }
     const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
     enterTenantSchema(auth.user.tenantSchema);
@@ -1153,6 +1155,9 @@ export async function POST(req: NextRequest) {
     // v2.2.62：`?async=1` 时只做鉴权、权限与文件接收校验，立刻返回 202 + jobId，
     // 解析/全表校验/批量写库在后台继续并实时更新进度；默认仍同步执行以兼容既有调用方与 E2E。
     if (req.nextUrl.searchParams.get('async') === '1') {
+      // 同步释放读体窗口预占位并立即做最终并发核验与建任务（无 await 间隙，原子交接）
+      releaseAsyncSlot?.();
+      releaseAsyncSlot = null;
       const concurrency = checkImportJobConcurrency(auth.user.tenantSchema);
       if (!concurrency.allowed) {
         return NextResponse.json({ error: concurrency.error }, { status: 429, headers: { 'Cache-Control': 'no-store' } });
@@ -1183,5 +1188,7 @@ export async function POST(req: NextRequest) {
       { error: `导入失败：${safeErrorMessage(err, 'Excel 解析或导入失败')}` },
       { status: 400 }
     );
+  } finally {
+    releaseAsyncSlot?.();
   }
 }

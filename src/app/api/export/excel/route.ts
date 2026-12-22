@@ -494,17 +494,19 @@ export async function GET(req: NextRequest) {
     let targetExportIds: string[] | null = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 2000) : null;
     if (targetExportIds && targetExportIds.length === 0) targetExportIds = null;
     if (filters.lowStockOnly) {
-      const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM products
-        WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
-      `;
-      const lowIdList = lowIds.map((row) => row.id);
-      if (targetExportIds) {
-        const lowSet = new Set(lowIdList);
-        targetExportIds = targetExportIds.filter((id) => lowSet.has(id));
-      } else {
-        targetExportIds = lowIdList;
-      }
+      const lowIds = targetExportIds
+        ? await prisma.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM products
+            WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+              AND id = ANY(${targetExportIds}::text[])
+          `
+        : await prisma.$queryRaw<Array<{ id: string }>>`
+            SELECT id FROM products
+            WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+            ORDER BY updated_at DESC, id ASC
+            LIMIT 30000
+          `;
+      targetExportIds = lowIds.map((row) => row.id);
     }
     let products: Awaited<ReturnType<typeof prisma.product.findMany>>;
     if (targetExportIds && targetExportIds.length > 5000) {
