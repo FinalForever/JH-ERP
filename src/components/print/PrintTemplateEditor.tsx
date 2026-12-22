@@ -228,6 +228,20 @@ export function PrintTemplateEditor({
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = null; }, []);
   const [snapGrid, setSnapGrid] = useState(true);
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    const bridge = typeof window !== 'undefined'
+      ? (window as unknown as { erpDesktop?: { getSystemFonts?: () => Promise<{ ok?: boolean; fonts?: string[] }> } }).erpDesktop
+      : null;
+    if (!bridge?.getSystemFonts) return;
+    void bridge.getSystemFonts().then((res) => {
+      if (!active || !res?.ok || !Array.isArray(res.fonts)) return;
+      const defaults = new Set(['JHPrint Sans SC', 'Microsoft YaHei', 'SimSun', 'SimHei']);
+      setSystemFonts(res.fonts.filter((f) => typeof f === 'string' && f.trim() && !defaults.has(f)));
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
   // 智能参考线与吸附（拖动 / 缩放时对齐其他元素的边与中心、页面与内容区中心线），按住 Alt 临时不吸附
   const [smartGuides, setSmartGuides] = useState(true);
   const [showRulers, setShowRulers] = useState(true);
@@ -987,12 +1001,24 @@ export function PrintTemplateEditor({
             value={primarySelected?.fontFamily || 'Microsoft YaHei'}
             disabled={selectedIds.length === 0}
             onChange={(e) => updateSelectedProps({ fontFamily: e.target.value })}
-            className="h-7 px-1.5 border border-slate-200 rounded-sm bg-white disabled:opacity-40"
+            className="h-7 px-1.5 border border-slate-200 rounded-sm bg-white disabled:opacity-40 max-w-[180px]"
           >
             <option value="JHPrint Sans SC">内置清晰字体 (针打推荐)</option>
             <option value="Microsoft YaHei">微软雅黑</option>
-            <option value="SimSun">宋体 (横笔细，针打易缺点)</option>
+            <option value="SimSun">宋体 (原生 GDI 清晰)</option>
             <option value="SimHei">黑体</option>
+            {primarySelected?.fontFamily &&
+              !['JHPrint Sans SC', 'Microsoft YaHei', 'SimSun', 'SimHei'].includes(primarySelected.fontFamily) &&
+              !systemFonts.includes(primarySelected.fontFamily) && (
+                <option value={primarySelected.fontFamily}>{primarySelected.fontFamily}</option>
+              )}
+            {systemFonts.length > 0 && (
+              <optgroup label="本机系统字体">
+                {systemFonts.map((font) => (
+                  <option key={font} value={font}>{font}</option>
+                ))}
+              </optgroup>
+            )}
           </select>
 
           <button type="button" disabled={selectedIds.length === 0} onClick={() => updateSelectedProps({ bold: !primarySelected?.bold })} className={`p-1.5 rounded-sm disabled:opacity-30 ${primarySelected?.bold ? 'bg-brand-50 text-brand-600' : 'hover:bg-slate-100'}`} title="加粗">

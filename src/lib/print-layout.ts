@@ -103,6 +103,7 @@ export const PRINT_FONT_OPTIONS: Array<{ key: PrintFontKey; label: string; famil
 export const PRINT_FONT_STORAGE_KEY = 'jh-erp.print.font.v2121';
 export const PRINT_BOLD_STORAGE_KEY = 'jh-erp.print.bold';
 export const PRINT_STROKE_STORAGE_KEY = 'jh-erp.print.stroke';
+export const PRINT_SYSTEM_DIALOG_STORAGE_KEY = 'jh-erp.print.systemDialog';
 
 export function normalizePrintFontKey(raw: unknown): PrintFontKey {
   return PRINT_FONT_OPTIONS.some((o) => o.key === raw) ? (raw as PrintFontKey) : 'bundled';
@@ -180,13 +181,23 @@ ${PRINT_STROKE_CSS}
 `;
 
 /** 浏览器隔离 iframe 打印文档（PrintOrderModal 使用；测试可直接渲染校验输出为纯黑矢量文字） */
-export function buildBrowserPrintDocument(opts: { styleCss: string; html: string; widthMm: number; heightMm: number; nonceAttr?: string; fontUrl?: string }): string {
+export function buildBrowserPrintDocument(opts: { styleCss: string; html: string; widthMm: number; heightMm: number; nonceAttr?: string; fontUrl?: string; printFont?: PrintFontKey }): string {
+  // v2.2.66：仅在选用内置字体（或模板元素显式指定 JHPrint Sans SC）时才注入 3MB @font-face
+  const useBundled = !opts.printFont || opts.printFont === 'bundled' || (opts.printFont === 'template' && opts.html.includes(PRINT_BUNDLED_FONT_FAMILY));
+  const bodyFontStack = useBundled
+    ? PRINT_BUNDLED_FONT_STACK
+    : (resolvePrintFontFamily(opts.printFont) || '"Microsoft YaHei", "微软雅黑", "SimSun", "宋体", sans-serif');
+  // v2.2.66：非宽纸（高 >= 宽，如 A4 / 一等分 / 80mm 小票）恢复声明 @page size，避免每次回落默认纸型；
+  // 宽 > 高的二等分/三等分仍保留仅 margin: 0，规避 Chromium 强制 90° 横向旋转。
+  const pageRule = opts.heightMm >= opts.widthMm
+    ? `@page { size: ${cssMm(opts.widthMm)} ${cssMm(opts.heightMm)}; margin: 0; }`
+    : '@page { margin: 0; }';
   return `<!DOCTYPE html><html><head><meta charset="utf-8" /><style${opts.nonceAttr || ''}>
-          ${printBundledFontFaceCss(opts.fontUrl || PRINT_BUNDLED_FONT_URL)}
+          ${useBundled ? printBundledFontFaceCss(opts.fontUrl || PRINT_BUNDLED_FONT_URL) : ''}
           ${opts.styleCss}
           * { box-sizing: border-box; }
-          html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${PRINT_BUNDLED_FONT_STACK}; }
-          @page { margin: 0; }
+          html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${bodyFontStack}; }
+          ${pageRule}
           .tractor-holes-deco { display: none !important; }
           ${PRINT_LAYOUT_CSS}
           ${printSheetSizeCss(opts.widthMm, opts.heightMm)}

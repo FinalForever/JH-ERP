@@ -110,8 +110,25 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
         else if (result.error) setTip(`打印失败：${result.error}`);
         return;
       }
-      // v2.2.16：桌面浏览器打印同步序列化计算样式，保留布局网格、对齐与印章定位
+      // v2.2.16 / v2.2.66：优先走 Windows 桌面客户端打印引擎（支持系统弹窗与本机字体），浏览器再退回隐藏 iframe
       const snapshot = serializeElementWithComputedStyles(sheetRef.current);
+      const desktopBridge = typeof window !== 'undefined'
+        ? (window as unknown as { erpDesktop?: { isDesktop?: boolean; printHtml?: (p: Record<string, unknown>) => Promise<{ ok: boolean; error?: string | null }> } }).erpDesktop
+        : null;
+      if (desktopBridge?.isDesktop && desktopBridge.printHtml) {
+        const res = await desktopBridge.printHtml({
+          html: snapshot.html,
+          styleCss: snapshot.styleCss,
+          widthMm: 210,
+          heightMm: 148,
+          landscape: false,
+          silent: false,
+          printFont: 'template',
+        });
+        if (res.ok) setTip('已发送至打印机');
+        else if (res.error && res.error !== 'cancelled') setTip(`打印失败：${res.error}`);
+        return;
+      }
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);

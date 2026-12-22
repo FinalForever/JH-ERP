@@ -76,20 +76,27 @@ export async function GET(req: NextRequest) {
   const canSortPurchasePrice = canSeePurchasePrice;
   if (sortBy === 'purchasePrice' && !canSortPurchasePrice) sortBy = '';
 
-  // v2.2.64：cachedIds 与 lowIds 在内存求交集后再写入单组 IN 条件，并限制单次 IN 绑定规模防止触发 PG 65535 参数上限
+  // v2.2.65：已有 cachedIds 时直接在 SQL 层求交集，避免无序 LIMIT 30000 漏掉命中项；无 cachedIds 时按 updated_at DESC 有序截断
   let finalIdFilter: string[] | null = cachedIds;
   if (filters.lowStockOnly) {
-    const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM products
-      WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
-      LIMIT 30000
-    `;
-    const lowIdList = lowIds.map((r) => r.id);
     if (finalIdFilter) {
-      const lowSet = new Set(lowIdList);
-      finalIdFilter = finalIdFilter.filter((id) => lowSet.has(id));
+      if (finalIdFilter.length > 0) {
+        const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM products
+          WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+            AND id = ANY(${finalIdFilter}::text[])
+        `;
+        const lowSet = new Set(lowIds.map((r) => r.id));
+        finalIdFilter = finalIdFilter.filter((id) => lowSet.has(id));
+      }
     } else {
-      finalIdFilter = lowIdList;
+      const lowIds = await prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM products
+        WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
+        ORDER BY updated_at DESC, id ASC
+        LIMIT 30000
+      `;
+      finalIdFilter = lowIds.map((r) => r.id);
     }
   }
   if (finalIdFilter) {

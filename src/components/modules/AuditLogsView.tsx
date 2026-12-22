@@ -109,6 +109,8 @@ export function AuditLogsView() {
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [truncated, setTruncated] = useState(false);
+  const [scanLimit, setScanLimit] = useState(10000);
   /** v2.1.95：审计日志列表的请求序号 + AbortController（只让最新一次请求写回日志、总数与加载态） */
   const loadSeq = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -158,17 +160,21 @@ export function AuditLogsView() {
       if (!res.ok) {
         setError(d.error || '无权查看操作日志');
         setItems([]);
+        setTruncated(false);
         return;
       }
       setItems(d.items || []);
       setTotal(d.total || 0);
       setTotalPages(d.totalPages || 1);
+      setTruncated(Boolean(d.truncated));
+      if (typeof d.scanLimit === 'number' && d.scanLimit > 0) setScanLimit(d.scanLimit);
       if (Array.isArray(d.operators)) setOperators(d.operators);
     } catch {
       // v2.1.91：网络中断/非 JSON 响应时旧代码会把异常抛到 finally 外，热屏上只有空表没有任何提示。
       if (seq !== loadSeq.current) return;
       setError('加载操作日志失败，请稍后重试');
       setItems([]);
+      setTruncated(false);
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -280,6 +286,13 @@ export function AuditLogsView() {
           <Search className="w-3 h-3" /> 查询
         </button>
       </div>
+
+      {!error && truncated && (
+        <div className="px-3.5 py-2.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-md flex items-center gap-2 text-xs">
+          <ShieldAlert className="w-4 h-4 shrink-0 text-amber-600" />
+          <span>关键词检索仅扫描最近 {scanLimit.toLocaleString()} 条日志，可能未包含更早记录；请配合日期范围或操作人缩小筛选范围。</span>
+        </div>
+      )}
 
       {error ? (
         <div className="p-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-sm flex items-center gap-2">

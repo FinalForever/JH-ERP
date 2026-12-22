@@ -6,7 +6,7 @@ const { normalizePrinterMappings, validatePrinterMappings } = require('./printer
 const { isSetupFileUrl, isTrustedSender: isTrustedWebContentsSender } = require('./trusted-sender');
 const { loadUrlWithSetupFallback } = require('./navigation');
 const { PRINT_SANDBOX_PARTITION, PRINT_SANDBOX_CSP, hardenPrintHtml, isAllowedPrintSandboxRequest } = require('./print-sandbox');
-const { PRINT_CHROMIUM_SWITCHES, DEFAULT_PRINT_OPTIONS, normalizePrintOptions, validatePrintOptions, buildWebContentsPrintOptions, PRINT_BUNDLED_FONT_STACK, PRINT_STROKE_CSS, WAIT_FONTS_SCRIPT, bundledFontFaceCss } = require('./print-options');
+const { PRINT_CHROMIUM_SWITCHES, DEFAULT_PRINT_OPTIONS, normalizePrintOptions, validatePrintOptions, buildWebContentsPrintOptions, PRINT_BUNDLED_FONT_STACK, PRINT_STROKE_CSS, WAIT_FONTS_SCRIPT, bundledFontFaceCss, resolveDesktopPrintFontStack, shouldInjectBundledFont } = require('./print-options');
 const { validateNativeLayout, buildNativeJob, runNativePrint } = require('./native-print');
 const childProcess = require('child_process');
 const os = require('os');
@@ -204,14 +204,25 @@ function setIdleLockLocked(locked) {
   mainWindow.show();
   mainWindow.focus();
 }
-function completeIdleUnlock() {
+function completeIdleUnlock(extraConfigPatch = null) {
   isIdleLocked = false;
   idleLockUiReady = false;
+  lastIdleActivityAt = Date.now();
   try {
-    persistIdleLockConfig({ ...readIdleLockConfig(), locked: false, pinFailures: 0, pinLockUntil: 0 });
+    persistIdleLockConfig({
+      ...readIdleLockConfig(),
+      ...(extraConfigPatch && typeof extraConfigPatch === 'object' ? extraConfigPatch : {}),
+      locked: false,
+      pinFailures: 0,
+      pinLockUntil: 0,
+    });
   } catch (error) {
     console.warn('[ERP][IDLE-LOCK] 清除 PIN 失败计数失败：', error && error.message ? error.message : error);
   }
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('desktop-idle-lock-state', { locked: false });
+  mainWindow.show();
+  mainWindow.focus();
 }
 function currentHelloChallenge(event, purpose) {
   if (process.platform !== 'win32') throw new Error('Windows Hello 仅支持 Windows 客户端');
@@ -744,8 +755,7 @@ ipcMain.handle('desktop-idle-lock-unlock-hello', (event, input) => {
   if (!credential || credential.accountKey !== accountKey(config.account, config.username)) throw new Error('Windows Hello 凭据不可用');
   const result = verifyHelloAssertion(input, credential, pending);
   credential.signCount = result.signCount;
-  persistIdleLockConfig(config);
-  completeIdleUnlock();
+  completeIdleUnlock({ helloCredential: credential });
   return { ok: true };
 });
 
@@ -836,19 +846,21 @@ function hardenOffscreenWindow(win) {
   win.webContents.on('will-navigate', (event) => event.preventDefault());
 }
 
-async function loadPrintDocument(win, fullDoc) {
+async function loadPrintDocument(win, fullDoc, waitForBundledFont = true) {
   const tmpPath = path.join(os.tmpdir(), `jh-erp-print-${crypto.randomUUID()}.html`);
   fs.writeFileSync(tmpPath, fullDoc, 'utf8');
   const cleanup = () => { try { fs.unlinkSync(tmpPath); } catch { /* ignore */ } };
   try {
     await win.loadFile(tmpPath);
-    let fontReady = false;
-    try {
-      fontReady = Boolean(await Promise.race([
-        win.webContents.executeJavaScript(WAIT_FONTS_SCRIPT, true),
-        new Promise((r) => setTimeout(() => r(false), 8000)),
-      ]));
-    } catch { fontReady = false; }
+    let fontReady = !waitForBundledFont;
+    if (waitForBundledFont) {
+      try {
+        fontReady = Boolean(await Promise.race([
+          win.webContents.executeJavaScript(WAIT_FONTS_SCRIPT, true),
+          new Promise((r) => setTimeout(() => r(false), 8000)),
+        ]));
+      } catch { fontReady = false; }
+    }
     // 图片解码 / 合成留一点余量
     await new Promise((r) => setTimeout(r, 150));
     return { fontReady, cleanup };
@@ -875,6 +887,7 @@ ipcMain.handle('print-html', async (event, payload) => {
     heightMm = 139.7,
     landscape = false,
     silent = true,
+    printFont = 'bundled',
   } = payload || {};
 
   hardenPrintHtml(html);
@@ -903,16 +916,20 @@ ipcMain.handle('print-html', async (event, payload) => {
 
   let cleanupDoc = null;
   try {
+    // v2.2.66：仅在选用内置字体（或模板显式包含 JHPrint Sans SC）时才内联 3MB woff2 与等待字体加载
+    const normalizedPrintFont = (printFont === 'simsun' || printFont === 'simhei' || printFont === 'yahei' || printFont === 'template' || printFont === 'bundled') ? printFont : 'bundled';
+    const useBundledFont = shouldInjectBundledFont(normalizedPrintFont, html);
+    const bodyFontStack = useBundledFont ? PRINT_BUNDLED_FONT_STACK : resolveDesktopPrintFontStack(normalizedPrintFont);
     const fullDoc = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="${PRINT_SANDBOX_CSP}" />
   <style>
-    ${bundledFontFaceCss(fs, BUNDLED_FONT_PATH)}
+    ${useBundledFont ? bundledFontFaceCss(fs, BUNDLED_FONT_PATH) : ''}
     ${safeStyleCss}
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${PRINT_BUNDLED_FONT_STACK}; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${bodyFontStack}; }
     @page { margin: 0; }
     .tractor-holes-deco { display: none !important; }
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
@@ -925,8 +942,8 @@ ipcMain.handle('print-html', async (event, payload) => {
 <body>${html}</body>
 </html>`;
 
-    // v2.1.21：临时文件 + 等待内置字体就绪（document.fonts）后再打印
-    const loaded = await loadPrintDocument(printWin, fullDoc);
+    // v2.1.21 / v2.2.66：临时文件 + 按需等待内置字体就绪后再打印
+    const loaded = await loadPrintDocument(printWin, fullDoc, useBundledFont);
     cleanupDoc = loaded.cleanup;
 
     const result = await new Promise((resolve) => {
@@ -957,10 +974,47 @@ ipcMain.handle('print-html', async (event, payload) => {
  * v2.1.21 Windows 原生（GDI）打印：网页传来按模板展开的毫米坐标绘制指令（src/lib/print-native-layout.ts），
  * 由 native/JhGdiPrint.cs 在打印机 DC 上用 ExtTextOutW 输出真实文字。失败时返回错误，网页提示后改走 Chromium（print-html）。
  */
+let cachedSystemFonts = null;
+ipcMain.handle('get-system-fonts', async (event) => {
+  assertTrusted(event);
+  assertClientUnlocked();
+  if (process.platform !== 'win32') return { ok: true, fonts: [] };
+  if (Array.isArray(cachedSystemFonts)) return { ok: true, fonts: cachedSystemFonts };
+  try {
+    const result = await runNativePrint(
+      { action: 'listFonts' },
+      { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print'), nativeTrust: nativePrintTrust },
+    );
+    if (result && result.ok && Array.isArray(result.fonts)) {
+      cachedSystemFonts = result.fonts.filter((f) => typeof f === 'string' && f.trim()).slice(0, 500);
+      return { ok: true, fonts: cachedSystemFonts };
+    }
+    return { ok: false, fonts: [], error: (result && result.error) || '读取本机字体失败' };
+  } catch (err) {
+    return { ok: false, fonts: [], error: String(err?.message || err) };
+  }
+});
+
+ipcMain.handle('register-paper-forms', async (event, payload) => {
+  assertTrusted(event);
+  assertClientUnlocked();
+  if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 客户端支持自动注册系统纸型' };
+  const deviceName = typeof payload?.deviceName === 'string' ? payload.deviceName : '';
+  if (deviceName.length > 256) throw new Error('打印机名称无效');
+  try {
+    return await runNativePrint(
+      { action: 'registerForms', printer: deviceName },
+      { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print'), nativeTrust: nativePrintTrust },
+    );
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
 ipcMain.handle('print-native', async (event, payload) => {
   assertTrusted(event);
   assertClientUnlocked();
-  const { layout, deviceName = '', copies = 1, docName = '' } = payload || {};
+  const { layout, deviceName = '', copies = 1, docName = '', landscape = false, showDialog = false } = payload || {};
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   const safeLayout = validateNativeLayout(layout);
   const safeCopies = boundedNumber(copies, 1, 1, 20);
@@ -971,12 +1025,14 @@ ipcMain.handle('print-native', async (event, payload) => {
     copies: safeCopies,
     widthMm: safeLayout.widthMm,
     heightMm: safeLayout.heightMm,
+    landscape: Boolean(landscape),
+    showDialog: Boolean(showDialog),
     printOptions: normalizePrintOptions(store.get('printOptions')),
     docName: typeof docName === 'string' ? docName.slice(0, 120) : '',
   });
   try {
     const result = await runNativePrint(job, { fs, childProcess, workDir: path.join(app.getPath('userData'), 'native-print'), nativeTrust: nativePrintTrust });
-    if (result && result.ok && deviceName) store.set('lastPrinter', deviceName);
+    if (result && result.ok && (result.printer || deviceName)) store.set('lastPrinter', result.printer || deviceName);
     return result;
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };

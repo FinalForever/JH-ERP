@@ -222,6 +222,10 @@ export async function POST(req: NextRequest) {
   const canBelowPurchase = hasPermission(auth.user, BELOW_PURCHASE_PERMISSION);
 
   try {
+    if (req.nextUrl.searchParams.get('async') === '1') {
+      const busy = checkImportJobConcurrency(auth.user.tenantSchema);
+      if (!busy.allowed) return NextResponse.json({ error: busy.error }, { status: 429 });
+    }
     const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
     enterTenantSchema(auth.user.tenantSchema);
     const file = formData.get('file');

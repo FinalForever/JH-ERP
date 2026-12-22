@@ -33,6 +33,8 @@ interface DesktopPrinterBridge {
   savePrintOptions?: (options: DesktopPrintOptions) => Promise<{ ok: boolean; printOptions?: DesktopPrintOptions; error?: string }>;
   /** v2.1.21 Windows 原生（GDI）打印（旧版客户端没有） */
   printNative?: NativePrintBridge['printNative'];
+  /** v2.2.66 一键向 Windows 打印服务器注册常用针打纸型 */
+  registerPaperForms?: (payload?: { deviceName?: string }) => Promise<{ ok: boolean; added?: number; existed?: number; needsAdmin?: boolean; error?: string }>;
 }
 
 export interface DesktopPrintOptions {
@@ -96,10 +98,14 @@ export function PaperPrinterSettings() {
   const [testingNative, setTestingNative] = useState(false);
   const [nativeTestMessage, setNativeTestMessage] = useState('');
   const [nativeTestError, setNativeTestError] = useState('');
+  const [registeringForms, setRegisteringForms] = useState(false);
+  const [formMessage, setFormMessage] = useState('');
+  const [formError, setFormError] = useState('');
   /** v2.1.99：同步闩。`saving` / `testingNative` 是异步 state，同一 tick 内双击（或回车连发）能进去两次：
    *  打印机分配会写两遍、原生测试页会打两张。 */
   const saveBusyRef = useRef(false);
   const nativeTestBusyRef = useRef(false);
+  const registerFormsBusyRef = useRef(false);
   /** v2.1.99：打印模式保存是连点选项就会发的写操作，序号丢弃过期响应：慢的旧保存先回会把
    *  后来选好的选项盖回去，失败提示也会盖在新状态上。 */
   const printOptionsSeqRef = useRef(0);
@@ -314,8 +320,35 @@ export function PaperPrinterSettings() {
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 rounded-sm text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50" data-native-test-print>
                         <Printer className="w-3.5 h-3.5" /> {testingNative ? '正在打印…' : '测试打印（原生）'}
                       </button>
+                      {bridge?.registerPaperForms && (
+                        <button type="button" disabled={registeringForms} onClick={async () => {
+                          if (!bridge?.registerPaperForms || registerFormsBusyRef.current) return;
+                          registerFormsBusyRef.current = true;
+                          setRegisteringForms(true);
+                          setFormMessage('');
+                          setFormError('');
+                          try {
+                            const res = await bridge.registerPaperForms({ deviceName: mappings.NEEDLE || '' });
+                            if (res?.ok) {
+                              setFormMessage(`已完成：新增 ${res.added || 0} 个、已存在 ${res.existed || 0} 个常用针打纸型（241×139.7 / 93.1 / 279.4mm）`);
+                            } else {
+                              setFormError(res?.error || '注册系统纸型失败');
+                            }
+                          } catch (err) {
+                            setFormError(err instanceof Error ? err.message : '注册系统纸型失败');
+                          } finally {
+                            setRegisteringForms(false);
+                            registerFormsBusyRef.current = false;
+                          }
+                        }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 rounded-sm text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-50" data-register-paper-forms>
+                          {registeringForms ? '正在注册…' : '一键注册常用针打纸型'}
+                        </button>
+                      )}
                       {nativeTestMessage && <span role="status" className="text-[11px] text-emerald-700">{nativeTestMessage}</span>}
                       {nativeTestError && <span role="alert" className="text-[11px] text-red-600">{nativeTestError}</span>}
+                      {formMessage && <span role="status" className="text-[11px] text-emerald-700">{formMessage}</span>}
+                      {formError && <span role="alert" className="text-[11px] text-red-600">{formError}</span>}
                     </div>
                     <p className="md:col-span-2 text-[11px] text-slate-500">
                       Windows 原生：像其它 Windows 软件一样用 GDI 把文字（默认宋体）直接交给打印驱动，由驱动按打印机精度带 hinting 光栅化，宋体细横笔不再缺点；表格、行高、分页、本页小计 / 合计、页码与网页打印同一套排版。原生打印失败时自动改用浏览器（Chromium）打印并提示。

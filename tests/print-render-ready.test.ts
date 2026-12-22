@@ -39,5 +39,5 @@ test('export fails closed when an image is missing or a preview is detached', as
 
 test('all print and share outputs wait for settled content before capture', () => {
   const modal = readFileSync('src/components/PrintOrderModal.tsx', 'utf8');
-  assert.equal((modal.match(/await waitForPrintRenderReady\(/g) || []).length, 4);
+  assert.equal((modal.match(/await waitForPrintRenderReady\(/g) || []).length, 5);
 });

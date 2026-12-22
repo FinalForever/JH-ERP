@@ -12,6 +12,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Printing;
+using System.Drawing.Text;
+using System.Windows.Forms;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -26,6 +28,12 @@ public static class JhGdiPrint
     public struct RECT { public int left; public int top; public int right; public int bottom; }
     [StructLayout(LayoutKind.Sequential)]
     public struct SIZE { public int cx; public int cy; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SIZEL { public int cx; public int cy; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECTL { public int left; public int top; public int right; public int bottom; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct FORM_INFO_1W { public uint Flags; public string pName; public SIZEL Size; public RECTL ImageableArea; }
 
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDCW(string driver, string device, string output, IntPtr devmode);
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
@@ -50,8 +58,16 @@ public static class JhGdiPrint
     [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr h);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinterW(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
+    [DllImport("winspool.drv", SetLastError = true)] static extern bool ClosePrinter(IntPtr hPrinter);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern int DocumentPropertiesW(IntPtr hwnd, IntPtr hPrinter, string pDeviceName, IntPtr pDevModeOutput, IntPtr pDevModeInput, int fMode);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool AddFormW(IntPtr hPrinter, int Level, ref FORM_INFO_1W pForm);
 
     const int LOGPIXELSX = 88, LOGPIXELSY = 90, PHYSICALWIDTH = 110, PHYSICALHEIGHT = 111, PHYSICALOFFSETX = 112, PHYSICALOFFSETY = 113;
+    const int DM_OUT_BUFFER = 2, DM_IN_BUFFER = 8;
+    const int DM_ORIENTATION = 0x00000001, DM_PAPERSIZE = 0x00000002, DM_PAPERLENGTH = 0x00000004, DM_PAPERWIDTH = 0x00000008;
+    const short DMORIENT_PORTRAIT = 1, DMORIENT_LANDSCAPE = 2, DMPAPER_USER = 256;
+    const int DEVMODEW_OFFSET_FIELDS = 72, DEVMODEW_OFFSET_ORIENTATION = 76, DEVMODEW_OFFSET_PAPERSIZE = 78, DEVMODEW_OFFSET_PAPERLENGTH = 80, DEVMODEW_OFFSET_PAPERWIDTH = 82;
     const int MM_TEXT = 1, TRANSPARENT = 1, BLACK_BRUSH = 4;
     const uint ETO_CLIPPED = 4, TA_TOP_LEFT = 0;
     const uint DEFAULT_CHARSET = 1, OUT_DEFAULT_PRECIS = 0, CLIP_DEFAULT_PRECIS = 0, NONANTIALIASED_QUALITY = 3, DEFAULT_PITCH = 0;
@@ -67,7 +83,10 @@ public static class JhGdiPrint
             var job = Json.Parse(File.ReadAllText(jobPath, Encoding.UTF8)) as Dictionary<string, object>;
             if (job == null) throw new Exception("打印任务格式无效");
             resultPath = Str(job, "resultPath", null);
-            result = Print(job);
+            string action = Str(job, "action", "print");
+            if (action == "listFonts") result = ListInstalledFonts();
+            else if (action == "registerForms") result = RegisterStandardForms(job);
+            else result = Print(job);
         }
         catch (Exception ex)
         {
@@ -84,6 +103,8 @@ public static class JhGdiPrint
         double widthMm = Num(job, "widthMm", 241), heightMm = Num(job, "heightMm", 139.7);
         int dpi = (int)Num(job, "dpi", 0);
         bool color = Bool(job, "color", false);
+        bool landscape = Bool(job, "landscape", false);
+        bool showDialog = Bool(job, "showDialog", false);
         string output = Str(job, "outputFile", null);
         string docName = Str(job, "docName", "嘉恒进销存单据");
         var layout = job["layout"] as Dictionary<string, object>;
@@ -95,7 +116,7 @@ public static class JhGdiPrint
         if (!string.IsNullOrEmpty(printer)) ps.PrinterName = printer;
         if (!ps.IsValid) throw new Exception("找不到打印机「" + ps.PrinterName + "」");
         var pg = (PageSettings)ps.DefaultPageSettings.Clone();
-        pg.Landscape = false;
+        pg.Landscape = landscape;
         pg.Margins = new Margins(0, 0, 0, 0);
         pg.Color = color;
         // 纸张：先找驱动里尺寸一致（±1mm）的纸型，找不到再用自定义尺寸（单位 1/100 英寸）
@@ -114,6 +135,27 @@ public static class JhGdiPrint
                 if (r.Kind == PrinterResolutionKind.Custom && r.X == dpi && (r.Y == dpi || r.Y <= 0)) { pg.PrinterResolution = r; break; }
             }
         }
+        if (showDialog && string.IsNullOrEmpty(output))
+        {
+            ps.Copies = (short)copies;
+            ps.DefaultPageSettings.Landscape = landscape;
+            if (chosen != null && chosen.RawKind != 0) ps.DefaultPageSettings.PaperSize = chosen;
+            using (var dlg = new PrintDialog())
+            {
+                dlg.UseEXDialog = true;
+                dlg.AllowSomePages = false;
+                dlg.AllowSelection = false;
+                dlg.PrinterSettings = ps;
+                if (dlg.ShowDialog() != DialogResult.OK)
+                {
+                    return "{\"ok\":false,\"error\":\"cancelled\"}";
+                }
+                copies = Math.Max(1, Math.Min(20, (int)ps.Copies));
+                pg = (PageSettings)ps.DefaultPageSettings.Clone();
+                if (pg.PaperSize != null) chosen = pg.PaperSize;
+                landscape = pg.Landscape;
+            }
+        }
         // 驱动不支持多份时自己循环整份打印
         int loops = 1;
         if (copies > 1 && ps.MaximumCopies >= copies) { ps.Copies = (short)copies; ps.Collate = true; }
@@ -126,6 +168,10 @@ public static class JhGdiPrint
         int dpiX = 0, dpiY = 0, offX = 0, offY = 0, physW = 0, physH = 0, printedPages = 0;
         try
         {
+            if (!showDialog && chosen.RawKind == 0 && pDevMode != IntPtr.Zero)
+            {
+                ApplyCustomPaperToDevMode(ps.PrinterName, pDevMode, widthMm, heightMm, landscape);
+            }
             hdc = CreateDCW("WINSPOOL", ps.PrinterName, null, pDevMode);
             if (hdc == IntPtr.Zero) throw new Exception("无法打开打印机设备「" + ps.PrinterName + "」（错误 " + Marshal.GetLastWin32Error() + "）");
             dpiX = GetDeviceCaps(hdc, LOGPIXELSX); dpiY = GetDeviceCaps(hdc, LOGPIXELSY);
@@ -169,6 +215,11 @@ public static class JhGdiPrint
             GlobalFree(hDevMode);
         }
 
+        double actualWidthMm = dpiX > 0 ? Math.Round(physW * 25.4 / dpiX * 10.0) / 10.0 : 0;
+        double actualHeightMm = dpiY > 0 ? Math.Round(physH * 25.4 / dpiY * 10.0) / 10.0 : 0;
+        double expectedHeightMm = landscape ? widthMm : heightMm;
+        bool paperMismatch = !showDialog && actualHeightMm > 0 && Math.Abs(actualHeightMm - expectedHeightMm) > 3.0;
+
         var sb = new StringBuilder();
         sb.Append("{\"ok\":true,\"engine\":\"gdi\",\"printer\":").Append(Json.Quote(ps.PrinterName));
         sb.Append(",\"pages\":").Append(printedPages);
@@ -176,12 +227,121 @@ public static class JhGdiPrint
         sb.Append(",\"dpiX\":").Append(dpiX).Append(",\"dpiY\":").Append(dpiY);
         sb.Append(",\"offsetX\":").Append(offX).Append(",\"offsetY\":").Append(offY);
         sb.Append(",\"physicalWidth\":").Append(physW).Append(",\"physicalHeight\":").Append(physH);
+        sb.Append(",\"actualWidthMm\":").Append(actualWidthMm.ToString("0.#", CultureInfo.InvariantCulture));
+        sb.Append(",\"actualHeightMm\":").Append(actualHeightMm.ToString("0.#", CultureInfo.InvariantCulture));
+        sb.Append(",\"paperMismatch\":").Append(paperMismatch ? "true" : "false");
         sb.Append(",\"paper\":").Append(Json.Quote(chosen.PaperName + " " + chosen.Width + "x" + chosen.Height));
         sb.Append(",\"faces\":{");
         bool first = true;
         foreach (var kv in faces) { if (!first) sb.Append(','); first = false; sb.Append(Json.Quote(kv.Key)).Append(':').Append(Json.Quote(kv.Value)); }
         sb.Append("}}");
         return sb.ToString();
+    }
+
+    static void ApplyCustomPaperToDevMode(string printerName, IntPtr pDevMode, double widthMm, double heightMm, bool landscape)
+    {
+        try
+        {
+            int fields = Marshal.ReadInt32(pDevMode, DEVMODEW_OFFSET_FIELDS);
+            fields |= DM_ORIENTATION | DM_PAPERSIZE | DM_PAPERLENGTH | DM_PAPERWIDTH;
+            Marshal.WriteInt32(pDevMode, DEVMODEW_OFFSET_FIELDS, fields);
+            Marshal.WriteInt16(pDevMode, DEVMODEW_OFFSET_ORIENTATION, landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT);
+            Marshal.WriteInt16(pDevMode, DEVMODEW_OFFSET_PAPERSIZE, DMPAPER_USER);
+            Marshal.WriteInt16(pDevMode, DEVMODEW_OFFSET_PAPERLENGTH, (short)Math.Round(heightMm * 10.0));
+            Marshal.WriteInt16(pDevMode, DEVMODEW_OFFSET_PAPERWIDTH, (short)Math.Round(widthMm * 10.0));
+
+            IntPtr hPrinter;
+            if (OpenPrinterW(printerName, out hPrinter, IntPtr.Zero))
+            {
+                try
+                {
+                    DocumentPropertiesW(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, DM_IN_BUFFER | DM_OUT_BUFFER);
+                }
+                finally
+                {
+                    ClosePrinter(hPrinter);
+                }
+            }
+        }
+        catch { }
+    }
+
+    static string ListInstalledFonts()
+    {
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var col = new InstalledFontCollection())
+        {
+            foreach (FontFamily ff in col.Families)
+            {
+                if (ff != null && !string.IsNullOrEmpty(ff.Name) && seen.Add(ff.Name))
+                {
+                    names.Add(ff.Name);
+                }
+            }
+        }
+        names.Sort(StringComparer.CurrentCultureIgnoreCase);
+        var sb = new StringBuilder("{\"ok\":true,\"fonts\":[");
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append(Json.Quote(names[i]));
+        }
+        sb.Append("]}");
+        return sb.ToString();
+    }
+
+    static string RegisterStandardForms(Dictionary<string, object> job)
+    {
+        string printer = Str(job, "printer", "");
+        var ps = new PrinterSettings();
+        if (!string.IsNullOrEmpty(printer)) ps.PrinterName = printer;
+        if (!ps.IsValid) throw new Exception("找不到可用打印机，请先安装打印机驱动");
+        IntPtr hPrinter;
+        if (!OpenPrinterW(ps.PrinterName, out hPrinter, IntPtr.Zero))
+        {
+            throw new Exception("无法打开打印机「" + ps.PrinterName + "」（错误 " + Marshal.GetLastWin32Error() + "）");
+        }
+        var defs = new object[][] {
+            new object[] { "JH-ERP 二等分 241x140", 241000, 139700 },
+            new object[] { "JH-ERP 三等分 241x93", 241000, 93100 },
+            new object[] { "JH-ERP 一等分 241x279", 241000, 279400 },
+        };
+        int added = 0, existed = 0;
+        bool needsAdmin = false;
+        try
+        {
+            foreach (var d in defs)
+            {
+                string name = (string)d[0];
+                int wUm = (int)d[1], hUm = (int)d[2];
+                var form = new FORM_INFO_1W();
+                form.Flags = 0;
+                form.pName = name;
+                form.Size = new SIZEL { cx = wUm, cy = hUm };
+                form.ImageableArea = new RECTL { left = 0, top = 0, right = wUm, bottom = hUm };
+                if (AddFormW(hPrinter, 1, ref form))
+                {
+                    added++;
+                }
+                else
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == 80 || err == 183) existed++;
+                    else if (err == 5) { needsAdmin = true; break; }
+                    else throw new Exception("写入纸型「" + name + "」失败（错误 " + err + "）");
+                }
+            }
+        }
+        finally
+        {
+            ClosePrinter(hPrinter);
+        }
+        if (needsAdmin)
+        {
+            return "{\"ok\":false,\"needsAdmin\":true,\"error\":\"需要 Windows 管理员权限才能写入打印服务器纸型表单，请右键「以管理员身份运行」客户端后再试。\"}";
+        }
+        return "{\"ok\":true,\"added\":" + added + ",\"existed\":" + existed + ",\"printer\":" + Json.Quote(ps.PrinterName) + "}";
     }
 
     // ------------------------------------------------------------------ 绘制

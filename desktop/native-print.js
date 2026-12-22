@@ -84,13 +84,16 @@ function validateNativeLayout(layout) {
 }
 
 /** 生成任务 JSON（打印机名只出现在 JSON 文件里，不拼进命令行） */
-function buildNativeJob({ layout, deviceName, copies, widthMm, heightMm, printOptions, outputFile, docName, resultPath }) {
+function buildNativeJob({ layout, deviceName, copies, widthMm, heightMm, landscape = false, showDialog = false, printOptions, outputFile, docName, resultPath }) {
   const opts = printOptions || {};
   return {
+    action: 'print',
     printer: typeof deviceName === 'string' ? deviceName : '',
     copies: Math.max(1, Math.min(20, Math.floor(Number(copies) || 1))),
     widthMm,
     heightMm,
+    landscape: Boolean(landscape),
+    showDialog: Boolean(showDialog),
     dpi: [180, 360].includes(Number(opts.dpi)) ? Number(opts.dpi) : 0,
     color: opts.colorMode === 'color',
     outputFile: outputFile || null,

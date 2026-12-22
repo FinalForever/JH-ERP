@@ -78,7 +78,7 @@ test('v2.1.21 每条打印路径都带 @font-face 并等待字体', () => {
   assert.match(modal, /await waitForPrintFonts\(doc\);[\s\S]{0,200}iframe\.contentWindow\?\.print\(\)/);
   // Windows 客户端
   assert.match(desktopMain, /\$\{bundledFontFaceCss\(fs, BUNDLED_FONT_PATH\)\}/);
-  assert.equal((desktopMain.match(/\$\{bundledFontFaceCss\(fs, BUNDLED_FONT_PATH\)\}/g) || []).length, 2, 'print-html 与 export-pdf 都要内联字体');
+  assert.equal((desktopMain.match(/bundledFontFaceCss\(fs, BUNDLED_FONT_PATH\)/g) || []).length, 2, 'print-html（按需）与 export-pdf 都要支持内联字体');
   assert.match(desktopMain, /executeJavaScript\(WAIT_FONTS_SCRIPT/);
   assert.doesNotMatch(desktopMain, /loadURL\(`data:text\/html/);
   assert.match(desktopPo.WAIT_FONTS_SCRIPT, /document\.fonts\.ready/);

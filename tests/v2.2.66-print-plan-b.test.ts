@@ -1,0 +1,94 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { buildBrowserPrintDocument } from '../src/lib/print-layout';
+import { nativeFaceFromCss, resolveNativeFontFace } from '../src/lib/print-native-layout';
+
+const require = createRequire(import.meta.url);
+const desktopPo = require('../desktop/print-options.js');
+const nativePrint = require('../desktop/native-print.js');
+const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+
+test('v2.2.66 #1: JhGdiPrint writes DEVMODEW custom paper via DocumentPropertiesW, honors landscape & showDialog, and reports paperMismatch', () => {
+  const cs = read('desktop/native/JhGdiPrint.cs');
+  assert.match(cs, /DocumentPropertiesW\(/);
+  assert.match(cs, /ApplyCustomPaperToDevMode\(/);
+  assert.match(cs, /DMPAPER_USER = 256/);
+  assert.match(cs, /pg\.Landscape = landscape;/);
+  assert.match(cs, /new PrintDialog\(\)/);
+  assert.match(cs, /paperMismatch/);
+  assert.match(cs, /AddFormW\(/);
+  assert.match(cs, /InstalledFontCollection/);
+  assert.doesNotMatch(cs, /DrawString|TextRenderer|\$"|\?\./, 'must preserve C# 5 syntax');
+
+  const job = nativePrint.buildNativeJob({
+    layout: { version: 1, widthMm: 241, heightMm: 139.7, pages: [] },
+    deviceName: 'Jolimark',
+    copies: 2,
+    widthMm: 241,
+    heightMm: 139.7,
+    landscape: true,
+    showDialog: true,
+  });
+  assert.equal(job.action, 'print');
+  assert.equal(job.landscape, true);
+  assert.equal(job.showDialog, true);
+});
+
+test('v2.2.66 #2: Electron print-html and buildBrowserPrintDocument inject 3MB bundled font only on demand', () => {
+  assert.equal(desktopPo.shouldInjectBundledFont('bundled', ''), true);
+  assert.equal(desktopPo.shouldInjectBundledFont('simsun', ''), false);
+  assert.equal(desktopPo.shouldInjectBundledFont('simhei', ''), false);
+  assert.equal(desktopPo.shouldInjectBundledFont('template', '<div>plain</div>'), false);
+  assert.equal(desktopPo.shouldInjectBundledFont('template', '<div style="font-family:JHPrint Sans SC">x</div>'), true);
+
+  const mainJs = read('desktop/main.js');
+  assert.match(mainJs, /const normalizedPrintFont = \(printFont === 'simsun' \|\| printFont === 'simhei' \|\| printFont === 'yahei' \|\| printFont === 'template' \|\| printFont === 'bundled'\) \? printFont : 'bundled';/);
+  assert.match(mainJs, /const useBundledFont = shouldInjectBundledFont\(normalizedPrintFont, html\);/);
+  assert.match(mainJs, /ipcMain\.handle\('get-system-fonts'/);
+  assert.match(mainJs, /ipcMain\.handle\('register-paper-forms'/);
+
+  const sysDoc = buildBrowserPrintDocument({ styleCss: '', html: '<div>ok</div>', widthMm: 210, heightMm: 297, printFont: 'simsun' });
+  assert.doesNotMatch(sysDoc, /@font-face/);
+  assert.match(sysDoc, /@page \{ size: 210mm 297mm; margin: 0; \}/);
+
+  const wideDoc = buildBrowserPrintDocument({ styleCss: '', html: '<div>ok</div>', widthMm: 241, heightMm: 139.7, printFont: 'bundled' });
+  assert.match(wideDoc, /@font-face/);
+  assert.match(wideDoc, /@page \{ margin: 0; \}/);
+});
+
+test('v2.2.66 #3: nativeFaceFromCss allows custom Windows / dot-matrix fonts while keeping JHPrint Sans SC mapped to SimSun', () => {
+  assert.equal(nativeFaceFromCss('Consolas, monospace'), 'Consolas');
+  assert.equal(nativeFaceFromCss('Draft 10cpi'), 'Draft 10cpi');
+  assert.equal(nativeFaceFromCss('方正书宋简体'), '方正书宋简体');
+  assert.equal(nativeFaceFromCss('JHPrint Sans SC'), null);
+  assert.equal(resolveNativeFontFace('bundled', 'JHPrint Sans SC'), 'SimSun');
+  assert.equal(nativeFaceFromCss('Bad"Font;Drop'), null);
+});
+
+test('v2.2.66 #4: PrintOrderModal, TemplateEditor, PaperPrinterSettings & Finance/Reconciliation modals wire up Plan B controls', () => {
+  const modal = read('src/components/PrintOrderModal.tsx');
+  assert.match(modal, /data-print-system-dialog/);
+  assert.match(modal, /showDialog:\s*useSystemDialog/);
+  assert.match(modal, /silent:\s*useSystemDialog \? false : Boolean\(selectedPrinter\)/);
+  assert.match(modal, /data-browser-pdf-print/);
+  assert.match(modal, /data-native-font-hint/);
+
+  const editor = read('src/components/print/PrintTemplateEditor.tsx');
+  assert.match(editor, /getSystemFonts/);
+  assert.match(editor, /本机系统字体/);
+
+  const settings = read('src/components/print/PaperPrinterSettings.tsx');
+  assert.match(settings, /data-register-paper-forms/);
+  assert.match(settings, /registerPaperForms/);
+
+  for (const rel of [
+    'src/components/modules/FinanceOrderPrintModal.tsx',
+    'src/components/modules/ReconciliationView.tsx',
+    'src/components/modules/CustomersView.tsx',
+  ]) {
+    assert.match(read(rel), /desktopBridge\?\.isDesktop && desktopBridge\.printHtml/, `${rel} should route desktop printing via desktopBridge.printHtml`);
+  }
+});

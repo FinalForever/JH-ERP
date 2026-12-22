@@ -508,15 +508,16 @@ export async function GET(req: NextRequest) {
     }
     let products: Awaited<ReturnType<typeof prisma.product.findMany>>;
     if (targetExportIds && targetExportIds.length > 5000) {
-      const chunks: string[][] = [];
-      for (let i = 0; i < targetExportIds.length; i += 5000) chunks.push(targetExportIds.slice(i, i + 5000));
       const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
-      const fetched = (await Promise.all(
-        chunks.map((chunk) => prisma.product.findMany({
+      const fetched: Awaited<ReturnType<typeof prisma.product.findMany>> = [];
+      for (let i = 0; i < targetExportIds.length; i += 5000) {
+        const chunk = targetExportIds.slice(i, i + 5000);
+        const batch = await prisma.product.findMany({
           where: { ...where, AND: [...existingAnd, { id: { in: chunk } }] },
           orderBy: { updatedAt: 'desc' },
-        })),
-      )).flat();
+        });
+        fetched.push(...batch);
+      }
       fetched.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
       products = fetched;
     } else {

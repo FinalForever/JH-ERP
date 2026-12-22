@@ -13,7 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 try {
   if (-not ('JhGdiPrint' -as [type])) {
-    $refs = @('System.Drawing')
+    $refs = @('System.Drawing', 'System.Windows.Forms')
     $loadedFromCache = $false
     # v2.1.93: the cached DLL is loaded only when its SHA-256 equals the anchor the desktop main process keeps in
     # Windows safeStorage and passes in as -ExpectedCacheHash. The old side-by-side .sha256 file lived in the same

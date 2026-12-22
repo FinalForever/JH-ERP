@@ -74,6 +74,21 @@ function buildWebContentsPrintOptions({ silent, deviceName, copies, landscape, w
  */
 const PRINT_BUNDLED_FONT_FAMILY = 'JHPrint Sans SC';
 const PRINT_BUNDLED_FONT_STACK = `"${PRINT_BUNDLED_FONT_FAMILY}", "Microsoft YaHei", "微软雅黑", "SimHei", sans-serif`;
+const DESKTOP_PRINT_FONT_STACKS = Object.freeze({
+  bundled: PRINT_BUNDLED_FONT_STACK,
+  template: '"Microsoft YaHei", "微软雅黑", "SimSun", "宋体", sans-serif',
+  simsun: '"SimSun", "宋体", "NSimSun", serif',
+  simhei: '"SimHei", "黑体", sans-serif',
+  yahei: '"Microsoft YaHei", "微软雅黑", sans-serif',
+});
+function resolveDesktopPrintFontStack(printFont) {
+  return DESKTOP_PRINT_FONT_STACKS[printFont] || PRINT_BUNDLED_FONT_STACK;
+}
+function shouldInjectBundledFont(printFont, html = '') {
+  if (!printFont || printFont === 'bundled') return true;
+  if (printFont === 'template') return typeof html === 'string' && html.includes(PRINT_BUNDLED_FONT_FAMILY);
+  return false;
+}
 const PRINT_STROKE_WIDTHS = Object.freeze({ light: 0.1, medium: 0.2, strong: 0.3 });
 /** 与 src/lib/print-layout.ts PRINT_STROKE_CSS 一致（网页把 data-print-stroke 写在 #erp-print-area 上） */
 const PRINT_STROKE_CSS = Object.entries(PRINT_STROKE_WIDTHS)
@@ -104,6 +119,8 @@ const WAIT_FONTS_SCRIPT = `(async () => {
 module.exports = {
   PRINT_BUNDLED_FONT_FAMILY,
   PRINT_BUNDLED_FONT_STACK,
+  resolveDesktopPrintFontStack,
+  shouldInjectBundledFont,
   PRINT_STROKE_CSS,
   WAIT_FONTS_SCRIPT,
   bundledFontFaceCss,

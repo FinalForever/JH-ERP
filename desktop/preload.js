@@ -70,6 +70,8 @@ contextBridge.exposeInMainWorld('erpDesktop', {
   savePrintOptions: (options) => ipcRenderer.invoke('save-print-options', options),
   printHtml: (payload) => ipcRenderer.invoke('print-html', payload),
   printNative: (payload) => ipcRenderer.invoke('print-native', payload),
+  getSystemFonts: () => ipcRenderer.invoke('get-system-fonts'),
+  registerPaperForms: (payload) => ipcRenderer.invoke('register-paper-forms', payload),
   exportPdf: (payload) => ipcRenderer.invoke('export-pdf', payload),
   copyImagePng: (dataUrl) => ipcRenderer.invoke('copy-image-png', dataUrl),
   saveImagePng: (payload) => ipcRenderer.invoke('save-image-png', payload),

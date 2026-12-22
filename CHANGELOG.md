@@ -3,6 +3,25 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.66 (2026-12-22)
+
+按「方案 B」全面升级 Windows 桌面端、原生 GDI 与网页打印链路，解决二等分/三等分连续纸走纸偏位、无法弹出系统打印框、无法选用本机系统字体及无条件注入 3MB 内置字体的问题；同步升级版本号至 `2.2.66`（Android 默认 `versionCode` `2026601` / iOS Build 1，最低兼容 App 仍为 `2.1.38`），不改数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：
+
+- **#1 原生 GDI 自定义纸型两级兜底与横向透传**：`desktop/native/JhGdiPrint.cs` 在未匹配到预注册表单（`RawKind == 0`）时显式向 `DEVMODEW` 写入 `DMPAPER_USER` / `dmPaperWidth` / `dmPaperLength` / `dmOrientation` 并调用 `DocumentPropertiesW(DM_IN_BUFFER | DM_OUT_BUFFER)` 让驱动校验生效；取消 `pg.Landscape = false` 硬编码并透传前端 `landscape`；打印后按 `GetDeviceCaps(PHYSICALHEIGHT / LOGPIXELSY)` 自动检测驱动实际纸高，偏差 > 3mm 时回报 `paperMismatch` 与 `actualHeightMm` 提示用户。同时新增 `registerForms` 动作（Win32 `AddFormW`），在「设置 → 打印机」提供「一键注册常用针打纸型（241×139.7 / 93.1 / 279.4mm）」按钮。
+- **#2 放开系统打印框入口 & 统一财务/对账单桌面打印**：`PrintOrderModal` 新增「弹出系统打印框」开关（按本机偏好记住）：Chromium 路径传 `silent: false`，原生 GDI 路径透传 `showDialog: true` 调起 Windows `PrintDialog`；取消弹窗时静默中止不再误回退 Chromium。财务收付款单（`FinanceOrderPrintModal`）、往来对账单（`ReconciliationView`）与客户对账单（`CustomersView`）在桌面客户端下统一接入 `desktopBridge.printHtml`。
+- **#3 按需加载 3MB 内置字体 & 开放本机系统字体**：`desktop/main.js`（`print-html`）与 `buildBrowserPrintDocument` 改为仅在选用 `bundled` 或模板含 `JHPrint Sans SC` 时才注入 `woff2` 与等待字体加载，选用系统字体时零开销直出；新增 `get-system-fonts` IPC（基于 `InstalledFontCollection` 缓存），`PrintTemplateEditor` 支持直接选择本机全部已安装字体；`print-native-layout.ts` 放开 8 字体硬编码白名单，合法 Windows/针打硬件字体名直接透传给 `CreateFontW`；原生 GDI 模式下 `PrintOrderModal` 预览字体与实打字体保持一致，并修正 `printFont` `catch` 分支回退 `'bundled'`。
+- **#4 纯网页端纸型区分与宽纸 PDF 兜底**：`buildBrowserPrintDocument` 对高 ≥ 宽的纸型（A4、一等分、80mm 小票）恢复输出 `@page { size: w h; margin: 0; }`，宽 > 高的二等分/三等分保留防横转策略并在打印弹窗提供「PDF 打印（防横转）」按钮。
+
+## v2.2.65 (2026-12-22)
+
+收口 v2.2.64 复查检出的全部 5 项问题（含 1 项桌面端高危回归与 4 项前后端/移动端边界优化），同步升级服务端、Windows 桌面端与移动 App 至 `2.2.65`（Android 默认 `versionCode` `2026501` / iOS Build 1，最低兼容 App 仍为 `2.1.38`），不改变数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：
+
+- **#1 修复桌面端闲置锁解锁后立即重锁回归（高危）**：`desktop/main.js` 的 `completeIdleUnlock(extraConfigPatch)` 恢复 `lastIdleActivityAt = Date.now()`、`mainWindow.webContents.send('desktop-idle-lock-state', { locked: false })`、`mainWindow.show()` 与 `mainWindow.focus()`；同时 `desktop-idle-lock-unlock-hello` 通过 `completeIdleUnlock({ helloCredential: credential })` 合并为单次安全存储写入。
+- **#2 前后端审计日志截断提示对齐**：Web 端 `AuditLogsView.tsx` 与移动端 `mobile/app/src/pages/AuditLogs.tsx` 消费 `GET /api/audit-logs` 返回的 `truncated` 与 `scanLimit`，当密文关键词检索触发扫描上限时显式展示黄色提示条，引导配合日期范围或操作人缩小筛选。
+- **#3 低库存检索 SQL 交集与导出串行分块**：`GET /api/products` 在已有 `cachedIds` 时直接在 SQL 层通过 `AND id = ANY(...::text[])` 求低库存交集（避免无序 `LIMIT 30000` 漏掉命中项），无 `cachedIds` 时补 `ORDER BY updated_at DESC, id ASC LIMIT 30000`；`GET /api/export/excel` 商品导出分块查询由 `Promise.all` 改为顺序 `for` 循环，避免大批量导出并发占满单租户连接池。
+- **#4 移动端图片 Blob 缓存改为 LRU 并在撤销前检查 DOM 引用**：`mobile/www/erp-mobile-bridge.js` 在缓存命中时刷新 LRU 顺序，并在淘汰旧条目调用 `URL.revokeObjectURL()` 前检查当前 DOM 中是否存在仍引用该 `blob:` 地址的 `<img>`，避免可见图片裂图。
+- **#5 异步导入并发上限前置拦截**：销售单、客户、商品三处 `POST /api/*/import` 在 `?async=1` 时于 `readFormDataWithLimit()` 读取上传体之前先执行 `checkImportJobConcurrency()`，繁忙时立即返回 HTTP `429`，避免先耗尽内存/带宽读取 20MB 文件后再拒绝。
+
 ## v2.2.64 (2026-12-22)
 
 收口 v2.2.63-fix 全仓静态代码审查中核实的全部第一类（核心缺陷）与第二类（低风险修复）问题，共 14 项改动，不改变数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：

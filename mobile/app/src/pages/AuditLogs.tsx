@@ -26,14 +26,23 @@ export function AuditLogsPage() {
   const [draft, setDraft] = useState('');
   const [q, setQ] = useState('');
   const [operators, setOperators] = useState<AuditOperator[]>([]);
+  const [truncated, setTruncated] = useState(false);
+  const [scanLimit, setScanLimit] = useState(10000);
   const [sheet, setSheet] = useState<'' | 'user' | 'category'>('');
   const dates = range === 'custom' ? custom : quickRange(range);
   const filters: AuditFilters = { startDate: dates.startDate, endDate: dates.endDate, userId, category, q };
 
   const list = usePagedList<AuditLogRow>(async (page) => {
-    if (!canViewAuditLogs) return { items: [], total: 0, totalPages: 1 };
-    const data = await api.get<{ items: AuditLogRow[]; total: number; totalPages: number; operators?: AuditOperator[] }>('/api/audit-logs', auditQuery(filters, page));
-    if (page === 1 && data.operators) setOperators(data.operators);
+    if (!canViewAuditLogs) {
+      setTruncated(false);
+      return { items: [], total: 0, totalPages: 1 };
+    }
+    const data = await api.get<{ items: AuditLogRow[]; total: number; totalPages: number; operators?: AuditOperator[]; truncated?: boolean; scanLimit?: number }>('/api/audit-logs', auditQuery(filters, page));
+    if (page === 1) {
+      if (data.operators) setOperators(data.operators);
+      setTruncated(Boolean(data.truncated));
+      if (typeof data.scanLimit === 'number' && data.scanLimit > 0) setScanLimit(data.scanLimit);
+    }
     return { items: data.items || [], total: data.total, totalPages: data.totalPages };
   }, [dates.startDate, dates.endDate, userId, category, q, canViewAuditLogs]);
 
@@ -71,6 +80,11 @@ export function AuditLogsPage() {
       ) : (
         <>
           <ErrorBox error={list.error} onRetry={list.reload} />
+          {!list.error && truncated ? (
+            <div style={{ background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', borderRadius: 10, padding: '8px 12px', fontSize: 12, lineHeight: 1.5, marginBottom: 8 }}>
+              关键词检索仅扫描最近 {scanLimit.toLocaleString()} 条日志，可能未包含更早记录；请配合日期范围或操作人缩小筛选范围。
+            </div>
+          ) : null}
           {groupByDay(list.items, (row) => row.createdAt).map((group) => (
             <div key={group.day}>
               <div className="day-head">{dayHeading(group.day)}</div>

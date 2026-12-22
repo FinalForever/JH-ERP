@@ -420,8 +420,25 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
         else if (!result.ok) setShareTip(`打印失败：${result.error || '未知错误'}`);
         return;
       }
-      // v2.2.16：桌面浏览器打印同步序列化计算样式，保留标题居中、表头行与金额右对齐
+      // v2.2.16 / v2.2.66：优先走 Windows 桌面客户端打印引擎，浏览器再退回隐藏 iframe
       const snapshot = serializeElementWithComputedStyles(printSheetRef.current);
+      const desktopBridge = typeof window !== 'undefined'
+        ? (window as unknown as { erpDesktop?: { isDesktop?: boolean; printHtml?: (p: Record<string, unknown>) => Promise<{ ok: boolean; error?: string | null }> } }).erpDesktop
+        : null;
+      if (desktopBridge?.isDesktop && desktopBridge.printHtml) {
+        const res = await desktopBridge.printHtml({
+          html: snapshot.html,
+          styleCss: snapshot.styleCss,
+          widthMm: 297,
+          heightMm: 210,
+          landscape: true,
+          silent: false,
+          printFont: 'template',
+        });
+        if (res.ok) setShareTip('已发送至打印机');
+        else if (res.error && res.error !== 'cancelled') setShareTip(`打印失败：${res.error}`);
+        return;
+      }
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);

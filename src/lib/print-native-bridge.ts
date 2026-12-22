@@ -21,11 +21,21 @@ export interface NativePrintResult {
   pages?: number;
   dpiX?: number;
   dpiY?: number;
+  actualWidthMm?: number;
+  actualHeightMm?: number;
+  paperMismatch?: boolean;
   faces?: Record<string, string>;
 }
 
 export interface NativePrintBridge {
-  printNative?: (payload: { layout: NativePrintLayout; deviceName?: string; copies?: number; docName?: string }) => Promise<NativePrintResult>;
+  printNative?: (payload: {
+    layout: NativePrintLayout;
+    deviceName?: string;
+    copies?: number;
+    docName?: string;
+    landscape?: boolean;
+    showDialog?: boolean;
+  }) => Promise<NativePrintResult>;
 }
 
 async function toDataUrl(src: string): Promise<string | null> {

@@ -102,11 +102,38 @@ const KNOWN_WINDOWS_FACES: Array<[RegExp, string]> = [
   [/^(times new roman)$/i, 'Times New Roman'],
 ];
 
+const NON_NATIVE_CSS_FAMILIES = new Set([
+  'jhprint sans sc',
+  'sans-serif',
+  'serif',
+  'monospace',
+  'system-ui',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace',
+  'cursive',
+  'fantasy',
+  '-apple-system',
+  'blinkmacsystemfont',
+  'pingfang sc',
+  'noto sans cjk sc',
+  'noto sans sc',
+  'noto serif cjk sc',
+  'noto serif sc',
+  'songti sc',
+  'heiti sc',
+]);
+const SAFE_NATIVE_FONT_RE = /^[\p{L}\p{N} _-]{1,64}$/u;
+
 export function nativeFaceFromCss(family: string | null | undefined): string | null {
   if (!family) return null;
   for (const part of family.split(',')) {
     const name = part.replace(/["']/g, '').trim();
+    if (!name) continue;
     for (const [re, face] of KNOWN_WINDOWS_FACES) if (re.test(name)) return face;
+    // v2.2.66：放开白名单，允许合法的本机 Windows 字体或针打硬件字库名直接透传给 CreateFontW
+    if (NON_NATIVE_CSS_FAMILIES.has(name.toLowerCase())) continue;
+    if (SAFE_NATIVE_FONT_RE.test(name)) return name;
   }
   return null;
 }

@@ -37,6 +37,7 @@ import {
   resolvePrintFontFamily,
   PRINT_STROKE_OPTIONS,
   PRINT_STROKE_STORAGE_KEY,
+  PRINT_SYSTEM_DIALOG_STORAGE_KEY,
   PrintStrokeKey,
   normalizePrintStrokeKey,
   waitForPrintFonts,
@@ -148,8 +149,15 @@ export function PrintOrderModal({
   const [printing, setPrinting] = useState(false);
   // v2.1.19：针式打印字体 / 加粗（按本机浏览器保存；默认模板字体 + 不加粗，输出始终纯黑矢量文字）
   const [printFont, setPrintFont] = useState<PrintFontKey>(() => {
-    try { return normalizePrintFontKey(typeof window !== 'undefined' ? window.localStorage.getItem(PRINT_FONT_STORAGE_KEY) : null); } catch { return 'template'; }
+    try { return normalizePrintFontKey(typeof window !== 'undefined' ? window.localStorage.getItem(PRINT_FONT_STORAGE_KEY) : null); } catch { return 'bundled'; }
   });
+  const [useSystemDialog, setUseSystemDialog] = useState<boolean>(() => {
+    try { return typeof window !== 'undefined' && window.localStorage.getItem(PRINT_SYSTEM_DIALOG_STORAGE_KEY) === '1'; } catch { return false; }
+  });
+  function changeUseSystemDialog(next: boolean) {
+    setUseSystemDialog(next);
+    try { window.localStorage.setItem(PRINT_SYSTEM_DIALOG_STORAGE_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+  }
   const [printBold, setPrintBold] = useState<boolean>(() => {
     try { return typeof window !== 'undefined' && window.localStorage.getItem(PRINT_BOLD_STORAGE_KEY) === '1'; } catch { return false; }
   });
@@ -187,6 +195,8 @@ export function PrintOrderModal({
       ? ((window as unknown as { erpDesktop?: DesktopBridge }).erpDesktop ?? null)
       : null;
   const isElectron = Boolean(desktopBridge?.isDesktop && desktopBridge?.printHtml);
+  const isNativeDesktop = isElectron && desktopEngine === 'native' && Boolean(desktopBridge?.printNative);
+  const previewFontFamily = isNativeDesktop && printFont === 'bundled' ? '"SimSun", "宋体", serif' : printFontFamily;
   const mobileBridge = typeof window !== 'undefined' ? getMobileBridge() : null;
   const isShareMode = initialMode === 'share' || initialMode === 'pdf';
   const orderId = order?.id ?? null;
@@ -423,13 +433,27 @@ export function PrintOrderModal({
       }
       let nativeFallbackNote = '';
       if (isElectron && desktopEngine === 'native' && desktopBridge?.printNative) {
-        // v2.1.21 Windows 原生（GDI）打印：由模板 + 单据数据直接排版（不截图 HTML），失败时提示并改走 Chromium
+        // v2.1.21 / v2.2.66 Windows 原生（GDI）打印：透传横向与系统打印弹窗选项，并检测驱动走纸高度偏差
         try {
           const layout = await inlineNativeLayoutImages(buildNativePrintLayout(activeTemplate, renderContext!, { mode: 'hardware_print', printFont, bold: printBold }));
-          const res = await desktopBridge.printNative({ layout, deviceName: selectedPrinter, copies, docName: `${getOrderDocLabel()}_${order!.orderNo}` });
+          const res = await desktopBridge.printNative({
+            layout,
+            deviceName: selectedPrinter,
+            copies,
+            docName: `${getOrderDocLabel()}_${order!.orderNo}`,
+            landscape,
+            showDialog: useSystemDialog,
+          });
           if (res.ok) {
             const marked = await markPrinted();
-            setTip(`已用 Windows 原生打印发送至「${res.printer || selectedPrinter || '默认打印机'}」（${copies} 份）${marked ? '' : '，但「已打印」标记保存失败，单据仍显示未打印'}`);
+            const mismatchNote = res.paperMismatch && res.actualHeightMm
+              ? `；检测到驱动实际纸高 ${res.actualHeightMm}mm，若连续纸走偏请到「设置 → 打印机」点击「一键注册常用针打纸型」`
+              : '';
+            setTip(`已用 Windows 原生打印发送至「${res.printer || selectedPrinter || '默认打印机'}」（${copies} 份）${marked ? '' : '，但「已打印」标记保存失败，单据仍显示未打印'}${mismatchNote}`);
+            return;
+          }
+          if (res.error === 'cancelled') {
+            setTip('');
             return;
           }
           nativeFallbackNote = `Windows 原生打印失败（${res.error || '未知错误'}），已改用浏览器（Chromium）打印。`;
@@ -447,7 +471,7 @@ export function PrintOrderModal({
           widthMm: activeTemplate.widthMm,
           heightMm: activeTemplate.heightMm,
           landscape,
-          silent: Boolean(selectedPrinter),
+          silent: useSystemDialog ? false : Boolean(selectedPrinter),
           printFont,
         });
         if (res.ok) {
@@ -474,7 +498,7 @@ export function PrintOrderModal({
             ? `${exportSnapshot.styleCss}\n.jh-copy-page{break-after:page;page-break-after:always;}`
             : exportSnapshot.styleCss;
           doc.open();
-          doc.write(buildBrowserPrintDocument({ styleCss: multiCopyCss, html: multiCopyHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute() }));
+          doc.write(buildBrowserPrintDocument({ styleCss: multiCopyCss, html: multiCopyHtml, widthMm: activeTemplate.widthMm, heightMm: activeTemplate.heightMm, nonceAttr: getDocumentCspNonceAttribute(), printFont }));
           doc.close();
           // v2.1.21：等 iframe 内的内置字体真正就绪后再打印（否则首次打印可能用回退字体）
           await waitForPrintFonts(doc);
@@ -491,6 +515,49 @@ export function PrintOrderModal({
       }
     } catch (err) {
       setTip(err instanceof Error ? err.message : '打印预览未就绪，请重试');
+    } finally {
+      actionBusyRef.current = false;
+      setPrinting(false);
+    }
+  }
+
+  async function handlePrintViaPdf() {
+    const printNode = hardwarePrintRef.current || renderRef.current;
+    if (!printNode || !order || !templatesReady) return;
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
+    setPrinting(true);
+    setTip('');
+    try {
+      await waitForPrintFonts(document);
+      await waitForPrintRenderReady(printNode);
+      const exportSnapshot = await inlineSameOriginUploadImages(serializeElementWithComputedStyles(printNode), window.location.origin);
+      const pdf = await requestPdfExport(
+        {
+          html: exportSnapshot.html,
+          styleCss: exportSnapshot.styleCss,
+          filename: `${getOrderDocLabel()}_${order.orderNo}.pdf`,
+          widthMm: activeTemplate.widthMm,
+          heightMm: activeTemplate.heightMm,
+        },
+        undefined,
+        (delayMs) => setTip(`PDF 生成繁忙，${Math.ceil(delayMs / 1000)} 秒后自动重试…`),
+      );
+      const blobUrl = URL.createObjectURL(pdf);
+      const opened = window.open(blobUrl, '_blank');
+      if (opened) {
+        opened.opener = null;
+      } else {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `${getOrderDocLabel()}_${order.orderNo}.pdf`;
+        a.click();
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      const marked = await markPrinted();
+      setTip(`已生成精确尺寸矢量 PDF（${activeTemplate.widthMm}×${activeTemplate.heightMm}mm），请在 PDF 预览中选择「实际大小」打印${marked ? '' : '（已打印标记保存失败）'}`);
+    } catch (err) {
+      setTip(err instanceof Error ? `PDF 打印准备失败：${err.message}` : 'PDF 打印准备失败，请重试');
     } finally {
       actionBusyRef.current = false;
       setPrinting(false);
@@ -720,7 +787,7 @@ export function PrintOrderModal({
                   context={renderContext}
                   showTractorHoles={!isShareMode}
                   mode={isShareMode ? 'image' : 'print'}
-                  fontFamilyOverride={isShareMode ? null : printFontFamily}
+                  fontFamilyOverride={isShareMode ? null : previewFontFamily}
                   boldOverride={isShareMode ? false : printBold}
                   strokeKey={isShareMode ? null : printStroke}
                 />
@@ -817,9 +884,14 @@ export function PrintOrderModal({
                 ))}
               </select>
             </div>
-            {printFont === 'simsun' && (
+            {!isNativeDesktop && printFont === 'simsun' && (
               <div className="text-xs text-amber-700" data-print-font-warning>
                 系统宋体横笔很细，针式打印机（180/360dpi）上容易整段缺点、像草稿字；建议改用「内置清晰字体」。
+              </div>
+            )}
+            {isNativeDesktop && printFont === 'bundled' && (
+              <div className="text-xs text-sky-700" data-native-font-hint>
+                当前为 Windows 原生 GDI 引擎，将使用系统宋体真文字输出（不会缺点），预览已同步按宋体显示。
               </div>
             )}
 
@@ -850,15 +922,26 @@ export function PrintOrderModal({
             </div>
 
             {isElectron && (
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={landscape}
-                  onChange={(e) => setLandscape(e.target.checked)}
-                  className="accent-brand-500"
-                />
-                <span>横向旋转 90°（针式二等分保持不勾选）</span>
-              </label>
+              <>
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={landscape}
+                    onChange={(e) => setLandscape(e.target.checked)}
+                    className="accent-brand-500"
+                  />
+                  <span>横向旋转 90°（针式二等分保持不勾选）</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer" data-print-system-dialog>
+                  <input
+                    type="checkbox"
+                    checked={useSystemDialog}
+                    onChange={(e) => changeUseSystemDialog(e.target.checked)}
+                    className="accent-brand-500"
+                  />
+                  <span>弹出系统打印框</span>
+                </label>
+              </>
             )}
           </div>
 
@@ -870,6 +953,19 @@ export function PrintOrderModal({
             >
               取 消
             </button>
+            {!isElectron && !mobileBridge && activeTemplate.widthMm > activeTemplate.heightMm && (
+              <button
+                type="button"
+                disabled={!templatesReady || printing}
+                onClick={handlePrintViaPdf}
+                data-browser-pdf-print
+                title="浏览器直接打印二等分易被自动横转，用精确尺寸 PDF 打印可避免走纸错位"
+                className="px-4 py-1.5 rounded-sm border border-brand-500 text-brand-700 hover:bg-brand-50 font-medium flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <FileDown className="w-4 h-4" />
+                PDF 打印（防横转）
+              </button>
+            )}
             <button
               type="button"
               disabled={!templatesReady || printing}

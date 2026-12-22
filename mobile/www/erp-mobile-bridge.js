@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.2.64';
+  var APP_VERSION = '2.2.66';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -247,9 +247,23 @@
     if (image.dataset.jhMobileImageSource === target.href) return true;
     image.dataset.jhMobileImageSource = target.href;
     setImageSrcNative(image, 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=');
+    function isBlobUrlReferencedInDom(url) {
+      if (!url || typeof document === 'undefined' || !document.querySelectorAll) return false;
+      try {
+        var imgs = document.querySelectorAll('img[src]');
+        for (var i = 0; i < imgs.length; i += 1) {
+          if (imgs[i].getAttribute('src') === url || imgs[i].src === url) return true;
+        }
+      } catch (_e) {}
+      return false;
+    }
     var key = target.href;
     var blobPromise = imageBlobCache.get(key);
-    if (!blobPromise) {
+    if (blobPromise) {
+      // v2.2.66：命中缓存时刷新 LRU 顺序，避免高频图片被误淘汰
+      imageBlobCache.delete(key);
+      imageBlobCache.set(key, blobPromise);
+    } else {
       blobPromise = window.fetch(target.pathname + target.search).then(function (response) {
         if (!response.ok) throw new Error('图片请求失败');
         return response.blob();
@@ -262,7 +276,9 @@
         imageBlobCache.delete(oldestKey);
         if (oldestPromise) {
           oldestPromise.then(function (oldUrl) {
-            try { URL.revokeObjectURL(oldUrl); } catch (_e) {}
+            if (!isBlobUrlReferencedInDom(oldUrl)) {
+              try { URL.revokeObjectURL(oldUrl); } catch (_e) {}
+            }
           }, function () {});
         }
       }

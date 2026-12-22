@@ -474,6 +474,24 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
         }
         return;
       }
+      const desktopBridge = typeof window !== 'undefined'
+        ? (window as unknown as { erpDesktop?: { isDesktop?: boolean; printHtml?: (p: Record<string, unknown>) => Promise<{ ok: boolean; error?: string | null }> } }).erpDesktop
+        : null;
+      if (desktopBridge?.isDesktop && desktopBridge.printHtml) {
+        const res = await desktopBridge.printHtml({
+          html: snapshot.html,
+          styleCss: snapshot.styleCss,
+          widthMm: 210,
+          heightMm: 297,
+          landscape: false,
+          silent: false,
+          printFont: 'template',
+        });
+        if (!res.ok && res.error && res.error !== 'cancelled') {
+          await appAlert(`打印失败：${res.error}`);
+        }
+        return;
+      }
       const iframe = document.createElement('iframe');
       iframe.className = 'jh-print-iframe';
       document.body.appendChild(iframe);
