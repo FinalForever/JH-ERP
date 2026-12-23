@@ -469,6 +469,7 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 680,
     title: '嘉恒进销存',
+    icon: path.join(__dirname, 'assets', 'icon.ico'),
     backgroundColor: '#0d2247',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

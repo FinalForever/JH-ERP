@@ -76,10 +76,14 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "嘉恒进销存"
+      "shortcutName": "嘉恒进销存",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico"
     },
     "portable": {
       "artifactName": "${productName}-绿色免安装版-${version}.${ext}"
-    }
+    },
+    "afterPack": "./after-pack.js"
   }
 }
