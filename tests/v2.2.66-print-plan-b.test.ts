@@ -225,4 +225,14 @@ test('v2.2.69: report fitWidthCss prevents footer overlap & mid-digit wrap, and 
   assert.match(batchModal, /desktopBridge\.printNative/);
   assert.match(batchModal, /desktopBridge\.printHtml/);
   assert.match(batchModal, /printStatus:\s*'PRINTED'/);
+  assert.doesNotMatch(batchModal, /d\.templates/, 'must read d.items from /api/print-templates');
+  assert.match(batchModal, /Array\.isArray\(d\.items\)/);
+  assert.match(batchModal, /data\?\.order\?\.id/);
+  assert.match(batchModal, /initialOrdersRef\.current = initialOrders/);
+  assert.match(batchModal, /templatesReady/);
+  assert.match(batchModal, /querySelectorAll<HTMLElement>\('#erp-print-area'\)/);
+  assert.match(batchModal, /wrapper\?\.querySelector<HTMLElement>\('#erp-print-area'\)/);
+  assert.match(batchModal, /<div ref=\{batchContainerRef\} className="jh-batch-root">/);
+  assert.match(batchModal, /html body \.jh-batch-root \{ position: static !important;/);
+  assert.match(batchModal, /const inlinedSnapshot = await inlineSameOriginUploadImages\(snapshot, window\.location\.origin\);[\s\S]*?await requestPdfExport\(/);
 });

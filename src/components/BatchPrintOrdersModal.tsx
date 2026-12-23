@@ -114,7 +114,9 @@ export function BatchPrintOrdersModal({
 }: BatchPrintOrdersModalProps) {
   const [orders, setOrders] = useState<SalesOrderRow[]>(initialOrders);
   const [loadingOrders, setLoadingOrders] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [templates, setTemplates] = useState<PrintTemplateRecord[]>(FALLBACK_TEMPLATES);
+  const [templatesReady, setTemplatesReady] = useState(false);
   const [selectedTplId, setSelectedTplId] = useState<string>('fallback_half');
   const [printers, setPrinters] = useState<Array<{ name: string; displayName: string; isDefault: boolean }>>([]);
   const [printerMappings, setPrinterMappings] = useState<PaperPrinterMappings>({});
@@ -149,6 +151,8 @@ export function BatchPrintOrdersModal({
   const [tip, setTip] = useState<string>('');
 
   const batchContainerRef = useRef<HTMLDivElement>(null);
+  const initialOrdersRef = useRef(initialOrders);
+  initialOrdersRef.current = initialOrders;
   const actionBusyRef = useRef(false);
   const cancelRef = useRef(false);
   const mountedRef = useRef(true);
@@ -169,53 +173,77 @@ export function BatchPrintOrdersModal({
   const printFontFamily = resolvePrintFontFamily(printFont);
   const docType = orderType === 'QUOTE' ? 'QUOTE' : 'SALES_ORDER';
   const docLabel = orderType === 'RETURN' ? '销售退货单' : orderType === 'QUOTE' ? '报价单' : '销售单';
+  const orderIdsKey = orderIds.join(',');
 
-  // 补齐跨页勾选而不在当前页列表中的单据详情
+  // 补齐跨页勾选而不在当前页列表中的单据详情；仅在选中单据 ID 集合变化时触发，避免父列表刷新 printStatus 重跑
   useEffect(() => {
-    const knownById = new Map(initialOrders.map((o) => [o.id, o]));
-    const missingIds = orderIds.filter((id) => !knownById.has(id));
+    const targetIds = orderIdsKey ? orderIdsKey.split(',').filter(Boolean) : [];
+    const knownById = new Map(initialOrdersRef.current.map((o) => [o.id, o]));
+    const missingIds = targetIds.filter((id) => !knownById.has(id));
+    setLoadError('');
     if (missingIds.length === 0) {
-      setOrders(orderIds.map((id) => knownById.get(id)!).filter(Boolean));
+      setOrders(targetIds.map((id) => knownById.get(id)).filter((o): o is SalesOrderRow => Boolean(o)));
       return;
     }
     let cancelled = false;
     setLoadingOrders(true);
     void (async () => {
+      let failedCount = 0;
       try {
         for (const id of missingIds) {
           if (cancelled) return;
-          const res = await fetch(`/api/sales/${encodeURIComponent(id)}`);
-          if (res.ok) {
-            const data = await res.json();
-            if (data?.id) knownById.set(data.id, data as SalesOrderRow);
+          try {
+            const res = await fetch(`/api/sales/${encodeURIComponent(id)}`);
+            if (!res.ok) {
+              failedCount += 1;
+              continue;
+            }
+            const data = await res.json().catch(() => null);
+            const fetchedOrder = (data?.order?.id ? data.order : data?.id ? data : null) as SalesOrderRow | null;
+            if (fetchedOrder?.id) {
+              knownById.set(fetchedOrder.id, fetchedOrder);
+            } else {
+              failedCount += 1;
+            }
+          } catch {
+            failedCount += 1;
           }
         }
         if (!cancelled) {
-          setOrders(orderIds.map((id) => knownById.get(id)).filter((o): o is SalesOrderRow => Boolean(o)));
+          setOrders(targetIds.map((id) => knownById.get(id)).filter((o): o is SalesOrderRow => Boolean(o)));
+          if (failedCount > 0) {
+            setLoadError(`有 ${failedCount} 张跨页单据详情加载失败，未列入待打印列表`);
+          }
         }
       } finally {
         if (!cancelled) setLoadingOrders(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [orderIds, initialOrders]);
+  }, [orderIdsKey]);
 
   // 加载打印模板
   useEffect(() => {
     let cancelled = false;
+    setTemplatesReady(false);
     fetch(`/api/print-templates?docType=${docType}`)
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d) => {
         if (cancelled) return;
-        const list: PrintTemplateRecord[] = Array.isArray(d.templates) && d.templates.length > 0 ? d.templates : FALLBACK_TEMPLATES;
+        const list: PrintTemplateRecord[] = Array.isArray(d.items) && d.items.length > 0 ? d.items : FALLBACK_TEMPLATES;
         setTemplates(list);
         const def = list.find((t) => t.isDefault) || list[0];
         if (def) setSelectedTplId(def.id);
+        setTemplatesReady(true);
       })
       .catch(() => {
         if (cancelled) return;
         setTemplates(FALLBACK_TEMPLATES);
         setSelectedTplId(FALLBACK_TEMPLATES[0].id);
+        setTemplatesReady(true);
       });
     return () => { cancelled = true; };
   }, [docType]);
@@ -282,7 +310,7 @@ export function BatchPrintOrdersModal({
   }
 
   async function handleStartBatchPrint() {
-    if (!activeTemplate || contexts.length === 0 || actionBusyRef.current) return;
+    if (!activeTemplate || !templatesReady || contexts.length === 0 || actionBusyRef.current) return;
     actionBusyRef.current = true;
     cancelRef.current = false;
     setPrinting(true);
@@ -302,14 +330,24 @@ export function BatchPrintOrdersModal({
         if (printFont === 'bundled' || (printFont === 'template' && templateUsesBundledFont)) {
           await waitForPrintFonts(document);
         }
-        await waitForPrintRenderReady(container);
+        const sheetRoots = Array.from(container.querySelectorAll<HTMLElement>('#erp-print-area'));
+        if (sheetRoots.length === 0) throw new Error('打印内容未就绪');
+        for (const root of sheetRoots) {
+          await waitForPrintRenderReady(root);
+        }
         const snapshot = serializeElementWithComputedStyles(container);
-        const batchCss = `${snapshot.styleCss}\n.jh-batch-order:not(:last-child){break-after:page;page-break-after:always;}`;
+        const batchRootCss = [
+          'html body .jh-batch-root { position: static !important; left: auto !important; top: auto !important; opacity: 1 !important; width: auto !important; height: auto !important; overflow: visible !important; }',
+          'html body .jh-batch-order { width: auto !important; height: auto !important; overflow: visible !important; }',
+          'html body .jh-batch-order:not(:last-child) { break-after: page !important; page-break-after: always !important; }',
+        ].join('\n');
 
         if (mobileBridge) {
           setTip(`正在生成 ${contexts.length} 张单据合并 PDF…`);
+          const inlinedSnapshot = await inlineSameOriginUploadImages(snapshot, window.location.origin);
+          const batchCss = `${inlinedSnapshot.styleCss}\n${batchRootCss}`;
           const pdf = await requestPdfExport({
-            html: snapshot.html,
+            html: inlinedSnapshot.html,
             styleCss: batchCss,
             filename: `${docLabel}_批量打印_${contexts.length}张.pdf`,
             widthMm: activeTemplate.widthMm,
@@ -324,6 +362,7 @@ export function BatchPrintOrdersModal({
             return;
           }
         } else {
+          const batchCss = `${snapshot.styleCss}\n${batchRootCss}`;
           const iframe = document.createElement('iframe');
           iframe.className = 'jh-print-iframe';
           document.body.appendChild(iframe);
@@ -411,7 +450,8 @@ export function BatchPrintOrdersModal({
 
         if (!sentOk && desktopBridge?.printHtml) {
           try {
-            const node = batchContainerRef.current?.querySelector<HTMLElement>(`[data-batch-order-id="${CSS.escape(order.id)}"]`);
+            const wrapper = batchContainerRef.current?.querySelector<HTMLElement>(`[data-batch-order-id="${CSS.escape(order.id)}"]`);
+            const node = wrapper?.querySelector<HTMLElement>('#erp-print-area') || null;
             if (!node) throw new Error('打印节点未就绪');
             await waitForPrintRenderReady(node);
             const snap = serializeElementWithComputedStyles(node);
@@ -492,15 +532,19 @@ export function BatchPrintOrdersModal({
               <span className="text-slate-500 whitespace-nowrap w-16">打印模板：</span>
               <select
                 value={selectedTplId}
-                disabled={printing}
+                disabled={printing || !templatesReady}
                 onChange={(e) => setSelectedTplId(e.target.value)}
                 className="flex-1 h-8 px-2 border border-slate-300 rounded-sm bg-white disabled:opacity-50"
               >
-                {templates.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({t.widthMm}×{t.heightMm}mm)
-                  </option>
-                ))}
+                {!templatesReady ? (
+                  <option value={selectedTplId}>正在加载打印模板…</option>
+                ) : (
+                  templates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.widthMm}×{t.heightMm}mm)
+                    </option>
+                  ))
+                )}
               </select>
             </label>
 
@@ -659,6 +703,12 @@ export function BatchPrintOrdersModal({
             </div>
           </div>
 
+          {loadError && (
+            <div role="alert" className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-sm px-3 py-2">
+              {loadError}
+            </div>
+          )}
+
           {tip && (
             <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-sm px-3 py-2">
               {tip}
@@ -686,7 +736,7 @@ export function BatchPrintOrdersModal({
           )}
           <button
             type="button"
-            disabled={printing || loadingOrders || orders.length === 0 || !activeTemplate}
+            disabled={printing || loadingOrders || !templatesReady || orders.length === 0 || !activeTemplate}
             onClick={() => void handleStartBatchPrint()}
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-sm bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-white text-xs font-medium"
           >
@@ -695,25 +745,26 @@ export function BatchPrintOrdersModal({
           </button>
         </div>
 
-        {/* 离屏渲染容器：供 Electron Chromium 回退路径与浏览器/移动端合并打印使用 */}
+        {/* 离屏渲染容器：外层做屏幕外隐藏，内层保持静态可见以便快照序列化与浏览器/PDF分页 */}
         {activeTemplate && contexts.length > 0 && (
           <div
-            ref={batchContainerRef}
             className="fixed -left-[99999px] top-0 pointer-events-none opacity-0"
             aria-hidden="true"
           >
-            {contexts.map(({ order, context }) => (
-              <div key={order.id} data-batch-order-id={order.id} className="jh-batch-order">
-                <PrintRenderer
-                  template={activeTemplate}
-                  context={context}
-                  mode="hardware_print"
-                  fontFamilyOverride={printFontFamily}
-                  boldOverride={printBold}
-                  strokeKey={printStroke}
-                />
-              </div>
-            ))}
+            <div ref={batchContainerRef} className="jh-batch-root">
+              {contexts.map(({ order, context }) => (
+                <div key={order.id} data-batch-order-id={order.id} className="jh-batch-order">
+                  <PrintRenderer
+                    template={activeTemplate}
+                    context={context}
+                    mode="hardware_print"
+                    fontFamilyOverride={printFontFamily}
+                    boldOverride={printBold}
+                    strokeKey={printStroke}
+                  />
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
