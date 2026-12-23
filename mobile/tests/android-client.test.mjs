@@ -59,16 +59,16 @@ function loadAndroidBridge({ fetchImpl, href = 'https://localhost/erp/index.html
   return { window, nativeCalls, callbacks, fetchCalls, history };
 }
 
-test('Android：客户端标识 jh-mobile-android/2.2.67，/api 请求从 https://localhost 改写到服务器并附 Bearer', async () => {
+test('Android：客户端标识 jh-mobile-android/2.2.68，/api 请求从 https://localhost 改写到服务器并附 Bearer', async () => {
   const env = loadAndroidBridge();
   const bridge = env.window.erpMobile;
   assert.equal(bridge.platform, 'android');
-  assert.equal(bridge.clientId, 'jh-mobile-android/2.2.67');
+  assert.equal(bridge.clientId, 'jh-mobile-android/2.2.68');
   assert.equal(bridge.appVersion, JSON.parse(read('../package.json')).version);
   await env.window.fetch('/api/auth/me?x=1');
   const sent = env.fetchCalls[0];
   assert.equal(sent.url, SERVER + '/api/auth/me?x=1');
-  assert.equal(sent.init.headers.get('X-JH-Client'), 'jh-mobile-android/2.2.67');
+  assert.equal(sent.init.headers.get('X-JH-Client'), 'jh-mobile-android/2.2.68');
   assert.equal(sent.init.headers.get('Authorization'), 'Bearer tok-android');
   assert.equal(sent.init.mode, 'cors');
   assert.equal(sent.init.credentials, 'omit');

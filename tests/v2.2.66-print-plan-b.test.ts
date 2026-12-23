@@ -188,3 +188,23 @@ test('v2.2.66 fix6: fitWidthCss overrides .jh-pdf-N specificity, browser report 
   assert.match(excelRoute, /PRODUCTS_EXPORT_MAX_ROWS = 30000/);
   assert.match(excelRoute, /CUSTOMERS_EXPORT_MAX_ROWS = 30000/);
 });
+
+test('v2.2.68: PrintTemplateEditor wires system-font refresh button, lowStockOnly excel export enforces 30000 cap with 400, and docker-entrypoint guards recursive chown', () => {
+  const editor = read('src/components/print/PrintTemplateEditor.tsx');
+  assert.match(editor, /bridge\.getSystemFonts\(\{\s*refresh:\s*true\s*\}\)/);
+  assert.match(editor, /刷新本机字体列表/);
+
+  const excelRoute = read('src/app/api/export/excel/route.ts');
+  assert.match(excelRoute, /LIMIT 30001/);
+  assert.match(excelRoute, /if \(lowIds\.length > PRODUCTS_EXPORT_MAX_ROWS\)/);
+
+  const entrypoint = read('docker-entrypoint.sh');
+  assert.match(entrypoint, /ERP_FORCE_CHOWN/);
+  assert.match(entrypoint, /stat -c '%u:%g' "\$UPLOAD_PATH"/);
+  assert.match(entrypoint, /chown -R nextjs:nodejs "\$UPLOAD_PATH"/);
+  assert.match(entrypoint, /chown -R nextjs:nodejs "\$TENANT_BACKUP_PATH"/);
+
+  const handoff = read('AI-AGENT-HANDOFF.md');
+  assert.doesNotMatch(handoff, /当前 `v2\.2\.68` Build 1（`ios-v2\.2\.66-1`）/);
+  assert.match(handoff, /当前 `v2\.2\.68` Build 1（`ios-v2\.2\.68-1`）/);
+});

@@ -42,6 +42,7 @@ import {
   ArrowUpToLine,
   FoldVertical,
   ArrowDownToLine,
+  RefreshCw,
 } from 'lucide-react';
 import {
   DEFAULT_TABLE_COLUMNS,
@@ -229,19 +230,29 @@ export function PrintTemplateEditor({
   useEffect(() => () => { activeDragCleanupRef.current?.(); activeDragCleanupRef.current = null; }, []);
   const [snapGrid, setSnapGrid] = useState(true);
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
-  useEffect(() => {
-    let active = true;
+  const [hasDesktopFontsBridge, setHasDesktopFontsBridge] = useState(false);
+  const [refreshingFonts, setRefreshingFonts] = useState(false);
+  const loadSystemFonts = useCallback(async (refresh = false) => {
     const bridge = typeof window !== 'undefined'
-      ? (window as unknown as { erpDesktop?: { getSystemFonts?: () => Promise<{ ok?: boolean; fonts?: string[] }> } }).erpDesktop
+      ? (window as unknown as { erpDesktop?: { getSystemFonts?: (opts?: { refresh?: boolean }) => Promise<{ ok?: boolean; fonts?: string[] }> } }).erpDesktop
       : null;
     if (!bridge?.getSystemFonts) return;
-    void bridge.getSystemFonts().then((res) => {
-      if (!active || !res?.ok || !Array.isArray(res.fonts)) return;
+    if (mountedRef.current) setHasDesktopFontsBridge(true);
+    if (refresh && mountedRef.current) setRefreshingFonts(true);
+    try {
+      const res = await (refresh ? bridge.getSystemFonts({ refresh: true }) : bridge.getSystemFonts());
+      if (!mountedRef.current || !res?.ok || !Array.isArray(res.fonts)) return;
       const defaults = new Set(['JHPrint Sans SC', 'Microsoft YaHei', 'SimSun', 'NSimSun', 'SimHei', '微软雅黑', '宋体', '新宋体', '黑体']);
       setSystemFonts(res.fonts.filter((f) => typeof f === 'string' && f.trim() && !f.startsWith('@') && !defaults.has(f.trim())));
-    }).catch(() => undefined);
-    return () => { active = false; };
+    } catch {
+      // 忽略本机字体枚举异常
+    } finally {
+      if (refresh && mountedRef.current) setRefreshingFonts(false);
+    }
   }, []);
+  useEffect(() => {
+    void loadSystemFonts(false);
+  }, [loadSystemFonts]);
   // 智能参考线与吸附（拖动 / 缩放时对齐其他元素的边与中心、页面与内容区中心线），按住 Alt 临时不吸附
   const [smartGuides, setSmartGuides] = useState(true);
   const [showRulers, setShowRulers] = useState(true);
@@ -1020,6 +1031,17 @@ export function PrintTemplateEditor({
               </optgroup>
             )}
           </select>
+          {hasDesktopFontsBridge && (
+            <button
+              type="button"
+              disabled={refreshingFonts}
+              onClick={() => void loadSystemFonts(true)}
+              className="p-1.5 rounded-sm hover:bg-slate-100 disabled:opacity-40 text-slate-600"
+              title="刷新本机字体列表（新装字体后可点击刷新）"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingFonts ? 'animate-spin' : ''}`} />
+            </button>
+          )}
 
           <button type="button" disabled={selectedIds.length === 0} onClick={() => updateSelectedProps({ bold: !primarySelected?.bold })} className={`p-1.5 rounded-sm disabled:opacity-30 ${primarySelected?.bold ? 'bg-brand-50 text-brand-600' : 'hover:bg-slate-100'}`} title="加粗">
             <Bold className="w-4 h-4" />

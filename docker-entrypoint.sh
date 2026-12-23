@@ -7,19 +7,24 @@ if [ "$SERVICE_MODE" = "provisioner" ] && [ "$(id -u)" = "0" ]; then
   exec su-exec nextjs:nodejs "$0" "$@"
 fi
 
-# v1.51.2：root 身份启动时，先修正附件目录归属，再降权为 nextjs 重新执行本脚本
+# v1.51.2 / v2.2.68：root 身份启动时，按需修正附件与备份目录归属，再降权为 nextjs 重新执行本脚本
 if [ "$(id -u)" = "0" ]; then
+  APP_OWNER="$(id -u nextjs 2>/dev/null || echo 1001):$(id -g nextjs 2>/dev/null || echo 1001)"
   UPLOAD_PATH="${UPLOAD_DIR:-/app/uploads}"
   mkdir -p "$UPLOAD_PATH"
-  if ! chown -R nextjs:nodejs "$UPLOAD_PATH" 2>/dev/null; then
-    echo "[ERP][WARN] 无法修改 ${UPLOAD_PATH} 的归属（如 NAS 共享目录禁止 chown），请在宿主机执行：chown -R 1001:1001 ./uploads"
+  if [ "${ERP_FORCE_CHOWN:-0}" = "1" ] || [ "$(stat -c '%u:%g' "$UPLOAD_PATH" 2>/dev/null || true)" != "$APP_OWNER" ]; then
+    if ! chown -R nextjs:nodejs "$UPLOAD_PATH" 2>/dev/null; then
+      echo "[ERP][WARN] 无法修改 ${UPLOAD_PATH} 的归属（如 NAS 共享目录禁止 chown），请在宿主机执行：chown -R 1001:1001 ./uploads"
+    fi
   fi
   # v1.52：账套全量备份目录（只有超级管理员能通过界面访问）
   TENANT_BACKUP_PATH="${TENANT_BACKUP_DIR:-/app/tenant-backups}"
   mkdir -p "$TENANT_BACKUP_PATH"
   chmod 700 "$TENANT_BACKUP_PATH" 2>/dev/null || true
-  if ! chown -R nextjs:nodejs "$TENANT_BACKUP_PATH" 2>/dev/null; then
-    echo "[ERP][WARN] 无法修改 ${TENANT_BACKUP_PATH} 的归属，请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
+  if [ "${ERP_FORCE_CHOWN:-0}" = "1" ] || [ "$(stat -c '%u:%g' "$TENANT_BACKUP_PATH" 2>/dev/null || true)" != "$APP_OWNER" ]; then
+    if ! chown -R nextjs:nodejs "$TENANT_BACKUP_PATH" 2>/dev/null; then
+      echo "[ERP][WARN] 无法修改 ${TENANT_BACKUP_PATH} 的归属（如 NAS 共享目录禁止 chown），请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
+    fi
   fi
   exec su-exec nextjs:nodejs "$0" "$@"
 fi

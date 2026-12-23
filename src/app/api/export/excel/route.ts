@@ -500,6 +500,7 @@ export async function GET(req: NextRequest) {
     let targetExportIds: string[] | null = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean) : null;
     if (targetExportIds && targetExportIds.length > 2000) return noStoreJson({ error: '单次最多勾选 2000 条导出，请分批操作' }, { status: 400 });
     if (targetExportIds && targetExportIds.length === 0) targetExportIds = null;
+    const PRODUCTS_EXPORT_MAX_ROWS = 30000;
     if (filters.lowStockOnly) {
       const lowIds = targetExportIds
         ? await prisma.$queryRaw<Array<{ id: string }>>`
@@ -511,8 +512,11 @@ export async function GET(req: NextRequest) {
             SELECT id FROM products
             WHERE is_active = true AND stock_alert_enabled = true AND stock_qty <= min_stock
             ORDER BY updated_at DESC, id ASC
-            LIMIT 30000
+            LIMIT 30001
           `;
+      if (lowIds.length > PRODUCTS_EXPORT_MAX_ROWS) {
+        return noStoreJson({ error: `符合条件的商品超过 ${PRODUCTS_EXPORT_MAX_ROWS.toLocaleString()} 条，请缩小筛选条件后分批导出` }, { status: 400 });
+      }
       targetExportIds = lowIds.map((row) => row.id);
     }
     let products: Awaited<ReturnType<typeof prisma.product.findMany>>;
@@ -534,7 +538,6 @@ export async function GET(req: NextRequest) {
         const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
         where.AND = [...existingAnd, { id: { in: targetExportIds } }];
       }
-      const PRODUCTS_EXPORT_MAX_ROWS = 30000;
       products = await prisma.product.findMany({
         where,
         orderBy: { updatedAt: 'desc' },

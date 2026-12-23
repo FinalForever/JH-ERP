@@ -3,6 +3,15 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.68 (2026-12-23)
+
+收口 v2.2.67 终审的 4 项低危体验与运维细节，发布终版 `2.2.68`（服务端、Windows 桌面端与移动 App 同步为 `2.2.68`，Android 默认 `versionCode` `2026801` / iOS Build 1，最低兼容 App 仍为 `2.1.38`，不改数据库角色 schema 版本 `8`、表结构或 `.env` 必填项）：
+
+- **#1 打印模板编辑器接入本机字体刷新按钮**：`PrintTemplateEditor.tsx` 字体下拉框旁新增桌面端「刷新本机字体列表」按钮，点击调用 `getSystemFonts({ refresh: true })` 绕过进程缓存，运行中新装 Windows 字体无需重启客户端即可选用。
+- **#2 低库存商品 Excel 导出超限口径统一**：`src/app/api/export/excel/route.ts` 的 `lowStockOnly` 分支由 `LIMIT 30000` 静默截断升级为 `LIMIT 30001` 判超限返回 HTTP `400`，与常规商品/销售单/往来单位导出上限提示保持一致。
+- **#3 Docker 启动按需 `chown` 优化**：`docker-entrypoint.sh` 在 `uploads` 与 `tenant-backups` 顶层目录属主已为 `nextjs:nodejs` 时跳过重复递归 `chown -R`（大文件量 NAS 重启更快），首次初始化或设置 `ERP_FORCE_CHOWN=1` 时仍完整修复归属。
+- **#4 文档笔误修正**：修正 `AI-AGENT-HANDOFF.md` 中旧 iOS Tag 标注。
+
 ## v2.2.67 (2026-12-23)
 
 收口 v2.2.66 审查检出的报表打印窄纸适配、Excel 导出超限保护与系统字体缓存刷新问题，并修复相关单测与移动端裸 Node 导入回归，同步升级服务端、Windows 桌面端与移动 App 至 `2.2.67`（Android 默认 `versionCode` `2026701` / iOS Build 1，最低兼容 App 仍为 `2.1.38`），不改数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：
