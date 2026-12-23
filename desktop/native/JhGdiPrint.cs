@@ -34,6 +34,8 @@ public static class JhGdiPrint
     public struct RECTL { public int left; public int top; public int right; public int bottom; }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct FORM_INFO_1W { public uint Flags; public string pName; public SIZEL Size; public RECTL ImageableArea; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct PRINTER_DEFAULTS { public string pDatatype; public IntPtr pDevMode; public uint DesiredAccess; }
 
     [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDCW(string driver, string device, string output, IntPtr devmode);
     [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
@@ -59,10 +61,13 @@ public static class JhGdiPrint
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
     [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr h);
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinterW(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinterW(string pPrinterName, out IntPtr phPrinter, ref PRINTER_DEFAULTS pDefault);
     [DllImport("winspool.drv", SetLastError = true)] static extern bool ClosePrinter(IntPtr hPrinter);
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern int DocumentPropertiesW(IntPtr hwnd, IntPtr hPrinter, string pDeviceName, IntPtr pDevModeOutput, IntPtr pDevModeInput, int fMode);
     [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool AddFormW(IntPtr hPrinter, int Level, ref FORM_INFO_1W pForm);
 
+    const uint SERVER_ACCESS_ADMINISTER = 0x00000001;
+    const uint PRINTER_ALL_ACCESS = 0x000F000C;
     const int LOGPIXELSX = 88, LOGPIXELSY = 90, PHYSICALWIDTH = 110, PHYSICALHEIGHT = 111, PHYSICALOFFSETX = 112, PHYSICALOFFSETY = 113;
     const int DM_OUT_BUFFER = 2, DM_IN_BUFFER = 8;
     const int DM_ORIENTATION = 0x00000001, DM_PAPERSIZE = 0x00000002, DM_PAPERLENGTH = 0x00000004, DM_PAPERWIDTH = 0x00000008;
@@ -128,11 +133,12 @@ public static class JhGdiPrint
         }
         if (chosen == null) chosen = new PaperSize("JH-ERP " + widthMm.ToString("0.#", CultureInfo.InvariantCulture) + "x" + heightMm.ToString("0.#", CultureInfo.InvariantCulture) + "mm", wH, hH);
         pg.PaperSize = chosen;
+        PrinterResolution chosenResolution = null;
         if (dpi > 0)
         {
             foreach (PrinterResolution r in ps.PrinterResolutions)
             {
-                if (r.Kind == PrinterResolutionKind.Custom && r.X == dpi && (r.Y == dpi || r.Y <= 0)) { pg.PrinterResolution = r; break; }
+                if (r.Kind == PrinterResolutionKind.Custom && r.X == dpi && (r.Y == dpi || r.Y <= 0)) { chosenResolution = r; pg.PrinterResolution = r; break; }
             }
         }
         if (showDialog && string.IsNullOrEmpty(output))
@@ -141,6 +147,9 @@ public static class JhGdiPrint
             int maxCopies = Math.Max(1, (int)ps.MaximumCopies);
             ps.Copies = (short)Math.Min(requestedCopies, maxCopies);
             ps.DefaultPageSettings.Landscape = landscape;
+            ps.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
+            ps.DefaultPageSettings.Color = color;
+            if (chosenResolution != null) ps.DefaultPageSettings.PrinterResolution = chosenResolution;
             if (chosen != null && chosen.RawKind != 0)
             {
                 ps.DefaultPageSettings.PaperSize = chosen;
@@ -159,6 +168,9 @@ public static class JhGdiPrint
                     try { ps.SetHdevmode(hPreDm); } catch { }
                     GlobalFree(hPreDm);
                 }
+                ps.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
+                ps.DefaultPageSettings.Color = color;
+                if (chosenResolution != null) ps.DefaultPageSettings.PrinterResolution = chosenResolution;
             }
             using (var owner = new Form())
             using (var dlg = new PrintDialog())
@@ -184,6 +196,7 @@ public static class JhGdiPrint
                 int dialogCopies = Math.Max(1, Math.Min(20, (int)ps.Copies));
                 copies = (maxCopies <= 1 && dialogCopies == 1 && requestedCopies > 1) ? requestedCopies : dialogCopies;
                 pg = (PageSettings)ps.DefaultPageSettings.Clone();
+                pg.Margins = new Margins(0, 0, 0, 0);
                 if (pg.PaperSize != null) chosen = pg.PaperSize;
                 landscape = pg.Landscape;
             }
@@ -330,15 +343,27 @@ public static class JhGdiPrint
         string printer = Str(job, "printer", "");
         string targetLabel = "本机打印服务器";
         IntPtr hPrinter;
-        // 优先直接打开本机打印服务器（OpenPrinterW(null)），避免因默认打印机为网络/虚拟驱动导致写入表单失败
-        if (!OpenPrinterW(null, out hPrinter, IntPtr.Zero))
+        var serverDefaults = new PRINTER_DEFAULTS { pDatatype = null, pDevMode = IntPtr.Zero, DesiredAccess = SERVER_ACCESS_ADMINISTER };
+        // 优先以 SERVER_ACCESS_ADMINISTER 打开本机打印服务器（传 null 时 pDefault 若为空则只得只读句柄，提权后 AddFormW 仍会报 Error 5）
+        if (!OpenPrinterW(null, out hPrinter, ref serverDefaults))
         {
+            int serverErr = Marshal.GetLastWin32Error();
+            if (serverErr == 5)
+            {
+                return "{\"ok\":false,\"needsAdmin\":true,\"error\":\"需要 Windows 管理员权限才能写入打印服务器纸型表单，请确认管理员授权后再试。\"}";
+            }
             var ps = new PrinterSettings();
             if (!string.IsNullOrEmpty(printer)) ps.PrinterName = printer;
             if (!ps.IsValid) throw new Exception("无法打开本机打印服务器，且找不到可用打印机");
-            if (!OpenPrinterW(ps.PrinterName, out hPrinter, IntPtr.Zero))
+            var printerDefaults = new PRINTER_DEFAULTS { pDatatype = null, pDevMode = IntPtr.Zero, DesiredAccess = PRINTER_ALL_ACCESS };
+            if (!OpenPrinterW(ps.PrinterName, out hPrinter, ref printerDefaults))
             {
-                throw new Exception("无法打开打印机「" + ps.PrinterName + "」（错误 " + Marshal.GetLastWin32Error() + "）");
+                int printerErr = Marshal.GetLastWin32Error();
+                if (printerErr == 5)
+                {
+                    return "{\"ok\":false,\"needsAdmin\":true,\"error\":\"需要 Windows 管理员权限才能写入打印服务器纸型表单，请确认管理员授权后再试。\"}";
+                }
+                throw new Exception("无法打开打印机「" + ps.PrinterName + "」（错误 " + printerErr + "）");
             }
             targetLabel = ps.PrinterName;
         }
@@ -379,7 +404,7 @@ public static class JhGdiPrint
         }
         if (needsAdmin)
         {
-            return "{\"ok\":false,\"needsAdmin\":true,\"error\":\"需要 Windows 管理员权限才能写入打印服务器纸型表单，请右键「以管理员身份运行」客户端后再试。\"}";
+            return "{\"ok\":false,\"needsAdmin\":true,\"error\":\"需要 Windows 管理员权限才能写入打印服务器纸型表单，请确认管理员授权后再试。\"}";
         }
         return "{\"ok\":true,\"added\":" + added + ",\"existed\":" + existed + ",\"printer\":" + Json.Quote(targetLabel) + "}";
     }

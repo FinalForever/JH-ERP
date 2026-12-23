@@ -129,6 +129,8 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
           landscape: false,
           silent: false,
           printFont: 'template',
+          pageMarginMm: 5,
+          fitToPageWidth: true,
         });
         if (res.ok) setTip('已发送至打印机');
         else if (res.error && res.error !== 'cancelled') setTip(`打印失败：${res.error}`);

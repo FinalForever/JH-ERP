@@ -878,7 +878,7 @@ async function loadPrintDocument(win, fullDoc, waitForBundledFont = true) {
 ipcMain.handle('print-html', async (event, payload) => {
   assertTrusted(event);
   assertClientUnlocked();
-    const {
+  const {
     html,
     styleCss = '',
     deviceName = '',
@@ -888,6 +888,8 @@ ipcMain.handle('print-html', async (event, payload) => {
     landscape = false,
     silent = true,
     printFont = 'bundled',
+    pageMarginMm = 0,
+    fitToPageWidth = false,
   } = payload || {};
 
   hardenPrintHtml(html);
@@ -895,6 +897,10 @@ ipcMain.handle('print-html', async (event, payload) => {
   const safeWidth = boundedNumber(widthMm, 241, 20, 600);
   const safeHeight = boundedNumber(heightMm, 139.7, 20, 1000);
   const safeCopies = boundedNumber(copies, 1, 1, 20);
+  const safePageMargin = boundedNumber(pageMarginMm, 0, 0, 30);
+  const fitWidthCss = fitToPageWidth
+    ? 'html, body { width: auto !important; max-width: 100% !important; } body > * { width: 100% !important; max-width: 100% !important; box-sizing: border-box !important; } table { max-width: 100% !important; }'
+    : '';
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   if (!html) return { ok: false, error: '打印内容为空' };
   // v2.1.91：lastPrinter 只在打印成功回调后写入，失败/取消不记住这台打印机（见下方回调）。
@@ -930,7 +936,8 @@ ipcMain.handle('print-html', async (event, payload) => {
     ${safeStyleCss}
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${bodyFontStack}; }
-    @page { margin: 0; }
+    @page { margin: ${cssMm(safePageMargin)}; }
+    ${fitWidthCss}
     .tractor-holes-deco { display: none !important; }
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
     .erp-print-sheet { position: relative !important; display: block !important; overflow: hidden !important; box-shadow: none !important; border: none !important; margin: 0 !important; page-break-after: auto !important; break-after: auto !important; page-break-inside: avoid !important; break-inside: avoid !important; }
@@ -950,7 +957,7 @@ ipcMain.handle('print-html', async (event, payload) => {
       printWin.webContents.print(
         // v2.1.20：printBackground:false、color 按 打印模式（默认黑白）、scaleFactor 100、微米纸张、可选 dpi
         buildWebContentsPrintOptions(
-          { silent, deviceName, copies: safeCopies, landscape, widthMm: safeWidth, heightMm: safeHeight },
+          { silent, deviceName, copies: safeCopies, landscape, widthMm: safeWidth, heightMm: safeHeight, pageMarginMm: safePageMargin },
           store.get('printOptions'),
         ),
         (success, failureReason) => {
@@ -1013,7 +1020,10 @@ ipcMain.handle('register-paper-forms', async (event, payload) => {
         { fs, childProcess, workDir, nativeTrust: nativePrintTrust, elevate: true },
       );
       if (elevated && elevated.ok) return elevated;
-      return { ok: false, needsAdmin: true, error: (elevated && elevated.error) || first.error || '用户取消了管理员授权，未能写入系统纸型' };
+      const errMsg = elevated && elevated.error === 'cancelled'
+        ? '已取消 Windows 管理员授权，未能写入系统纸型'
+        : ((elevated && elevated.error) || first.error || '未能写入系统纸型');
+      return { ok: false, needsAdmin: true, error: errMsg };
     }
     return first;
   } catch (err) {

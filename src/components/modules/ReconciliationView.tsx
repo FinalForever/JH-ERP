@@ -439,6 +439,8 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
           landscape: true,
           silent: false,
           printFont: 'template',
+          pageMarginMm: 8,
+          fitToPageWidth: true,
         });
         if (res.ok) setShareTip('已发送至打印机');
         else if (res.error && res.error !== 'cancelled') setShareTip(`打印失败：${res.error}`);

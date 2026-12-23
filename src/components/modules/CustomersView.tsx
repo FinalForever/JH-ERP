@@ -491,6 +491,8 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
           landscape: false,
           silent: false,
           printFont: 'template',
+          pageMarginMm: 8,
+          fitToPageWidth: true,
         });
         if (!res.ok && res.error && res.error !== 'cancelled') {
           await appAlert(`打印失败：${res.error}`);

@@ -122,6 +122,29 @@ function serializeNativePrintDir(dir, fn) {
   return run.finally(() => { if (nativePrintChains.get(dir) === tail) nativePrintChains.delete(dir); });
 }
 
+function hasTrustedNativeCache(fs, dir, hash, deps) {
+  try {
+    if (!deps.nativeTrust) return false;
+    const anchor = String(deps.nativeTrust.get(hash) || '').trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(anchor)) return false;
+    const dllPath = path.join(dir, 'JhGdiPrint.dll');
+    if (!fs.existsSync(dllPath)) return false;
+    for (const f of NATIVE_SOURCE_FILES) {
+      const target = path.join(dir, f);
+      if (!fs.existsSync(target)) return false;
+      const bundled = fs.readFileSync(path.join(NATIVE_DIR, f));
+      const cached = fs.readFileSync(target);
+      if (crypto.createHash('sha256').update(bundled).digest('hex') !== crypto.createHash('sha256').update(cached).digest('hex')) {
+        return false;
+      }
+    }
+    const dllHash = crypto.createHash('sha256').update(fs.readFileSync(dllPath)).digest('hex');
+    return dllHash === anchor;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 运行原生打印。deps 注入 fs / child_process / workDir 便于测试。
  * 源文件在 asar 包内，PowerShell 读不到，所以先复制到 workDir/<hash>/。
@@ -131,6 +154,10 @@ function runNativePrint(job, deps) {
   if (platform !== 'win32') return Promise.resolve({ ok: false, error: '原生 GDI 打印仅支持 Windows' });
   const hash = nativeSourceHash(fs);
   const dir = path.join(workDir, `gdi-${hash}`);
+  // 交互式系统打印框最长等待 10 分钟；当缓存源码与 DLL 均已通过可信校验时不再占住目录编译锁，避免阻塞 getSystemFonts 或其它打印请求。
+  if (job && job.showDialog && !deps.elevate && hasTrustedNativeCache(fs, dir, hash, deps)) {
+    return runNativePrintLocked(job, deps, dir, hash);
+  }
   // v2.1.94：同一个缓存目录（gdi-<源码哈希>）下的「校验/重建 DLL + 写 job 文件 + 起 ps1 + 读结果」串行执行。
   // 并发打印两张单时，旧代码会同时：① 两个子进程一起编译同一个 JhGdiPrint.dll（互相覆盖成半截文件）；
   // ② 一个进程清理 job-*.json 时把另一个进程正在读的文件删掉。锁粒度按目录，不阻塞不同版本的客户端。
@@ -235,7 +262,7 @@ function runNativePrintLocked(job, deps, dir, hash) {
         const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
         const winArgQuote = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
         const argListExpr = `@(${args.map((a) => psQuote(winArgQuote(a))).join(',')})`;
-        const cmd = `$p = Start-Process -FilePath ${psQuote(powershellExe)} -ArgumentList ${argListExpr} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode`;
+        const cmd = `$ErrorActionPreference = 'Stop'; try { $p = Start-Process -FilePath ${psQuote(powershellExe)} -ArgumentList ${argListExpr} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($null -eq $p) { exit 1223 }; exit $p.ExitCode } catch { exit 1223 }`;
         child = childProcess.spawn(powershellExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true });
       } else {
         child = childProcess.spawn(powershellExe, args, { windowsHide: true });
@@ -258,6 +285,10 @@ function runNativePrintLocked(job, deps, dir, hash) {
       if (parsed && typeof parsed === 'object') {
         const ok = Boolean(parsed.ok) && code === 0;
         done({ ...parsed, ok }, { remember: ok });
+        return;
+      }
+      if (elevate && code === 1223) {
+        done({ ok: false, error: 'cancelled' });
         return;
       }
       done({ ok: false, error: `原生打印失败（退出码 ${code}）${stderr ? `：${stderr.trim().slice(0, 500)}` : ''}` });

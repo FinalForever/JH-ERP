@@ -48,7 +48,7 @@ function validatePrintOptions(raw) {
  * 生成 webContents.print 选项：不打印背景、缩放 100%、页边距 0、纸张按微米、不自动横向；
  * 黑白模式 color:false；dpi 仅在用户选定时传入。
  */
-function buildWebContentsPrintOptions({ silent, deviceName, copies, landscape, widthMm, heightMm }, options) {
+function buildWebContentsPrintOptions({ silent, deviceName, copies, landscape, widthMm, heightMm, pageMarginMm = 0 }, options) {
   const opts = normalizePrintOptions(options);
   const result = {
     silent: Boolean(silent),
@@ -58,7 +58,7 @@ function buildWebContentsPrintOptions({ silent, deviceName, copies, landscape, w
     copies,
     landscape: Boolean(landscape),
     scaleFactor: 100,
-    margins: { marginType: 'none' },
+    margins: Number(pageMarginMm) > 0 ? { marginType: 'default' } : { marginType: 'none' },
     pageSize: { width: Math.round(widthMm * 1000), height: Math.round(heightMm * 1000) },
   };
   if (opts.dpi > 0) result.dpi = { horizontal: opts.dpi, vertical: opts.dpi };

@@ -120,4 +120,17 @@ if ($code4 -ne 0 -or -not $r4.ok -or $r4.pages -ne 2) { throw "landscape print f
 if ($r4.actualWidthMm -le 0 -or $r4.actualHeightMm -le 0) { throw "landscape actual dimensions missing" }
 Write-Host "landscape print ok: $($r4.actualWidthMm)x$($r4.actualHeightMm)mm"
 
-Write-Host 'native GDI print smoke test passed' 
+# Fifth run: registerForms action (verifies OpenPrinterW SERVER_ACCESS_ADMINISTER / AddFormW or needsAdmin response).
+$formsJobPath = Join-Path $OutDir 'jh-native-forms-job.json'
+$formsResultPath = Join-Path $OutDir 'jh-native-forms.result.json'
+if (Test-Path $formsResultPath) { Remove-Item $formsResultPath -Force }
+$formsJob = '{"action":"registerForms","printer":"' + (Esc $printer) + '","resultPath":"' + (Esc $formsResultPath) + '"}'
+[System.IO.File]::WriteAllText($formsJobPath, $formsJob, (New-Object System.Text.UTF8Encoding($false)))
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'jh-gdi-print.ps1') -Source (Join-Path $here 'JhGdiPrint.cs') -Job $formsJobPath -Cache $cache -ExpectedCacheHash $dllHash -Result $formsResultPath
+$code5 = $LASTEXITCODE
+$r5 = [System.IO.File]::ReadAllText($formsResultPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+if ($code5 -ne 0 -or (-not $r5.ok -and -not $r5.needsAdmin)) { throw "registerForms failed: $($r5.error)" }
+if ($r5.ok -and (($r5.added + $r5.existed) -lt 3)) { throw "registerForms incomplete: added=$($r5.added) existed=$($r5.existed)" }
+Write-Host "registerForms ok=$($r5.ok) added=$($r5.added) existed=$($r5.existed) needsAdmin=$($r5.needsAdmin)"
+
+Write-Host 'native GDI print smoke test passed'

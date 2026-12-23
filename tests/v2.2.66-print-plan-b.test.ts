@@ -122,6 +122,40 @@ test('v2.2.66 fix3: desktop printHtml inlines upload images, ReconciliationView 
 
   const cs = read('desktop/native/JhGdiPrint.cs');
   assert.match(cs, /OpenPrinterW\(null, out hPrinter/);
+  assert.match(cs, /SERVER_ACCESS_ADMINISTER/);
+  assert.match(cs, /PRINTER_DEFAULTS/);
+  assert.match(cs, /ps\.DefaultPageSettings\.Color = color;/);
   assert.match(cs, /!ff\.Name\.StartsWith\("@"\)/);
   assert.match(cs, /dlg\.ShowDialog\(owner\)/);
+});
+
+test('v2.2.66 fix4: report printHtml sets margins/fitToPageWidth, native UAC cancel returns cancelled, and trusted showDialog skips queue lock', () => {
+  const poDefault = desktopPo.buildWebContentsPrintOptions({ widthMm: 241, heightMm: 139.7 }, undefined);
+  assert.deepEqual(poDefault.margins, { marginType: 'none' });
+  const poReport = desktopPo.buildWebContentsPrintOptions({ widthMm: 210, heightMm: 297, pageMarginMm: 8 }, undefined);
+  assert.deepEqual(poReport.margins, { marginType: 'default' });
+
+  const mainJs = read('desktop/main.js');
+  assert.match(mainJs, /pageMarginMm = 0/);
+  assert.match(mainJs, /fitToPageWidth = false/);
+  assert.match(mainJs, /@page \{ margin: \$\{cssMm\(safePageMargin\)\}; \}/);
+  assert.match(mainJs, /elevated && elevated\.error === 'cancelled'/);
+
+  for (const [rel, margin] of [
+    ['src/components/modules/ReconciliationView.tsx', 8],
+    ['src/components/modules/CustomersView.tsx', 8],
+    ['src/components/modules/FinanceOrderPrintModal.tsx', 5],
+  ] as const) {
+    const src = read(rel);
+    assert.match(src, new RegExp(`pageMarginMm:\\s*${margin}`), `${rel} should pass pageMarginMm: ${margin}`);
+    assert.match(src, /fitToPageWidth:\s*true/, `${rel} should pass fitToPageWidth: true`);
+  }
+
+  const nativeJs = read('desktop/native-print.js');
+  assert.match(nativeJs, /function hasTrustedNativeCache\(/);
+  assert.match(nativeJs, /elevate && code === 1223/);
+
+  const ciPs1 = read('desktop/native/ci-print-test.ps1');
+  assert.doesNotMatch(ciPs1, /[^\x00-\x7f]/, 'ci-print-test.ps1 must stay ASCII-only');
+  assert.match(ciPs1, /"action":"registerForms"/);
 });
