@@ -205,6 +205,24 @@ test('v2.2.68: PrintTemplateEditor wires system-font refresh button, lowStockOnl
   assert.match(entrypoint, /chown -R nextjs:nodejs "\$TENANT_BACKUP_PATH"/);
 
   const handoff = read('AI-AGENT-HANDOFF.md');
-  assert.doesNotMatch(handoff, /当前 `v2\.2\.68` Build 1（`ios-v2\.2\.66-1`）/);
-  assert.match(handoff, /当前 `v2\.2\.68` Build 1（`ios-v2\.2\.68-1`）/);
+  assert.doesNotMatch(handoff, /当前 `v2\.2\.\d+` Build 1（`ios-v2\.2\.66-1`）/);
+  assert.match(handoff, /当前 `v2\.2\.69` Build 1（`ios-v2\.2\.69-1`）/);
+});
+
+test('v2.2.69: report fitWidthCss prevents footer overlap & mid-digit wrap, and sales list bulk menu includes BatchPrintOrdersModal', () => {
+  for (const rel of ['desktop/main.js', 'src/lib/print-layout.ts']) {
+    const src = read(rel);
+    assert.match(src, /height:\s*auto !important;\s*max-height:\s*none !important;\s*min-height:\s*0 !important;/, `${rel} must reset baked container/table heights`);
+    assert.match(src, /td\.font-mono\[class\*="jh-pdf-"\][\s\S]*?white-space:\s*nowrap !important/, `${rel} must keep numeric/date cells from breaking mid-digit`);
+  }
+  const salesList = read('src/components/modules/SalesOrderListView.tsx');
+  assert.match(salesList, /hasBatchAction = canExportSales \|\| canPrintSales \|\| canInvoiceSales \|\| canVoidSales/);
+  assert.match(salesList, /批量打印单据/);
+  assert.match(salesList, /<BatchPrintOrdersModal/);
+
+  const batchModal = read('src/components/BatchPrintOrdersModal.tsx');
+  assert.match(batchModal, /buildSalesOrderPrintContext/);
+  assert.match(batchModal, /desktopBridge\.printNative/);
+  assert.match(batchModal, /desktopBridge\.printHtml/);
+  assert.match(batchModal, /printStatus:\s*'PRINTED'/);
 });

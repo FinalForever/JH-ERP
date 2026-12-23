@@ -217,12 +217,14 @@ export function buildBrowserPrintDocument(opts: { styleCss: string; html: string
 
 /** 报表/对账单自适应纸宽 CSS（高特异性覆盖 .jh-pdf-N 的 !important 固定像素宽度，避免右侧裁切） */
 export const REPORT_FIT_WIDTH_CSS = [
-  'html, body { width: auto !important; max-width: 100% !important; min-width: 0 !important; }',
+  'html, body { width: auto !important; max-width: 100% !important; min-width: 0 !important; height: auto !important; }',
   'html body [class*="jh-pdf-"] { max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; }',
+  'html body div[class*="jh-pdf-"], html body section[class*="jh-pdf-"], html body table[class*="jh-pdf-"], html body thead[class*="jh-pdf-"], html body tbody[class*="jh-pdf-"], html body tfoot[class*="jh-pdf-"], html body tr[class*="jh-pdf-"], html body th[class*="jh-pdf-"], html body td[class*="jh-pdf-"] { height: auto !important; max-height: none !important; min-height: 0 !important; }',
   'html body > [class*="jh-pdf-"], html body > * { width: 100% !important; }',
   'html body [class*="jh-pdf-"].overflow-x-auto, html body div[class*="jh-pdf-"] { overflow: visible !important; }',
   'html body table[class*="jh-pdf-"], html body table { width: 100% !important; max-width: 100% !important; table-layout: auto !important; }',
-  'html body th[class*="jh-pdf-"], html body td[class*="jh-pdf-"] { white-space: normal !important; word-break: break-word !important; }',
+  'html body th[class*="jh-pdf-"], html body td[class*="jh-pdf-"] { width: auto !important; padding: 4px 4px !important; font-size: 10.5px !important; line-height: 1.35 !important; white-space: normal !important; overflow-wrap: break-word !important; word-break: normal !important; }',
+  'html body td.font-mono[class*="jh-pdf-"], html body td.text-right[class*="jh-pdf-"], html body td.whitespace-nowrap[class*="jh-pdf-"] { white-space: nowrap !important; word-break: normal !important; }',
 ].join('\n');
 
 /** 报表/财务单浏览器回退 iframe 打印文档构造器（与桌面端 print-html 保持同一套页边距与自适应缩宽口径） */

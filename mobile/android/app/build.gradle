@@ -17,8 +17,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // App 版本与 iOS / 服务端移动标识统一（见 mobile/package.json）；CI 标签以 android-v<版本>-<构建号> 覆盖 versionCode
-        versionCode((project.findProperty('jhVersionCode') ?: '2026801') as Integer)
-        versionName "2.2.68"
+        versionCode((project.findProperty('jhVersionCode') ?: '2026901') as Integer)
+        versionName "2.2.69"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

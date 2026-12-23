@@ -3,6 +3,14 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.69 (2026-12-23)
+
+修复 Windows 实机验证发现的横向对账单打印排版问题，并在销售单/退货单/报价单列表「批量操作」中新增批量打印功能，同步升级版本号至 `2.2.69`（Android 默认 `versionCode` `2026901` / iOS Build 1，最低兼容 App 仍为 `2.1.38`，不改数据库角色 schema 版本 `8`、表结构或 `.env` 必填项）：
+
+- **对账单/报表打印防页脚重叠与防数字折行**：`desktop/main.js`（`fitWidthCss`）与 `src/lib/print-layout.ts`（`REPORT_FIT_WIDTH_CSS`）补齐容器与表格元素 `height: auto !important; max-height: none !important; min-height: 0 !important;` 覆盖 `serializeElementWithComputedStyles` 固化的屏幕像素高度，彻底消除表格换行撑高后底部「累计总欠款 / 客户签字」与「合计」行重叠；同时压缩打印单元格内边距与字号（`4px` / `10.5px`）并对金额/日期单元格（`td.font-mono` / `td.text-right` / `td.whitespace-nowrap`）保持 `white-space: nowrap !important`，杜绝金额数字被从中间折成两行。
+- **列表「批量操作」新增批量打印单据**：`SalesOrderListView.tsx` 在「批量操作」下拉菜单新增「批量打印单据」（按 `sales.print` 权限门控，单次上限 50 张），新增 `BatchPrintOrdersModal.tsx` 与公共上下文模块 `src/lib/order-print-context.ts`；支持选模板/打印机/字体/份数/横向开关、跨页勾选补齐详情、实时进度与中途停止；Windows 桌面端走原生 GDI（失败自动回退 Chromium）逐单静默直发，浏览器与移动端自动合并为单次打印任务并自动标记「已打印」。
+- **Windows 客户端图标与移动端统一**：`desktop/assets/icon.ico` 由 iOS/Android 1024×1024 主图标重新生成为多分辨率（16–256px）圆角透明图标，三端视觉保持一致。
+
 ## v2.2.68 (2026-12-23)
 
 收口 v2.2.67 终审的 4 项低危体验与运维细节，发布终版 `2.2.68`（服务端、Windows 桌面端与移动 App 同步为 `2.2.68`，Android 默认 `versionCode` `2026801` / iOS Build 1，最低兼容 App 仍为 `2.1.38`，不改数据库角色 schema 版本 `8`、表结构或 `.env` 必填项）：

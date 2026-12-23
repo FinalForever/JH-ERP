@@ -32,6 +32,7 @@ import {
 import { getDateRangeForLastDays, SortDirection } from '@/lib/list-sorting';
 import { PaginationBar } from '@/components/PaginationBar';
 import { PrintOrderModal } from '@/components/PrintOrderModal';
+import { BatchPrintOrdersModal } from '@/components/BatchPrintOrdersModal';
 import { ProductThumb } from '@/components/ProductThumb';
 import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
 import { openApiDownload } from '@/lib/mobile-bridge';
@@ -153,7 +154,7 @@ export function SalesOrderListView({
   const canShareSales = hasUserPermission(currentUser, 'sales.pdf');
   // 待收金额服务端按 sensitive.unpaidAmount 剥离：无权限时字段为 undefined，不能显示假 0.00
   const canSeeUnpaidAmount = hasUserPermission(currentUser, 'sensitive.unpaidAmount');
-  const hasBatchAction = canExportSales || canInvoiceSales || canVoidSales;
+  const hasBatchAction = canExportSales || canPrintSales || canInvoiceSales || canVoidSales;
   // 备注是密文列，服务端按 sensitive.customerAddress 丢弃条件：无权限时不渲染输入框、也不下发参数
   const canViewRemark = canFilterSensitiveRemark(currentUser);
   // 高级查询的客户下拉走 GET /api/customers，后端校验 customers.view：无权限不拉取、不渲染客户筛选
@@ -310,6 +311,20 @@ export function SalesOrderListView({
   // 打印/分享弹窗
   const [printOrder, setPrintOrder] = useState<SalesOrderRow | null>(null);
   const [printModalMode, setPrintModalMode] = useState<'print' | 'share' | 'pdf'>('print');
+  const [batchPrintIds, setBatchPrintIds] = useState<string[] | null>(null);
+
+  function openBatchPrint() {
+    setShowBatchMenu(false);
+    if (checkedIds.length === 0) {
+      void appAlert('请先勾选需要打印的单据');
+      return;
+    }
+    if (checkedIds.length > 50) {
+      void appAlert('单次最多批量打印 50 张单据，请分批勾选');
+      return;
+    }
+    setBatchPrintIds([...checkedIds]);
+  }
 
   useEffect(() => {
     try {
@@ -1092,6 +1107,9 @@ export function SalesOrderListView({
               </button>
               {showBatchMenu && (
                 <div className="absolute left-0 top-9 z-30 w-40 bg-white border border-slate-200 rounded-sm shadow-lg py-1 text-xs">
+                  {canPrintSales && <button type="button" onClick={openBatchPrint} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                    批量打印单据
+                  </button>}
                   {canExportSales && <button type="button" onClick={() => openExportModal(true)} className="w-full px-3 py-2 text-left hover:bg-brand-50">
                     导出选中单据 (.xlsx)
                   </button>}
@@ -1744,6 +1762,20 @@ export function SalesOrderListView({
           initialMode={printModalMode}
           settings={settings}
           onClose={() => setPrintOrder(null)}
+          onPrinted={(id) => {
+            setItems((prev) => prev.map((o) => (o.id === id ? { ...o, printStatus: 'PRINTED' } : o)));
+            setSelectedOrder((prev) => (prev && prev.id === id ? { ...prev, printStatus: 'PRINTED' } : prev));
+          }}
+        />
+      )}
+
+      {batchPrintIds && (
+        <BatchPrintOrdersModal
+          orderIds={batchPrintIds}
+          initialOrders={items.filter((o) => batchPrintIds.includes(o.id))}
+          orderType={fixedOrderType}
+          settings={settings}
+          onClose={() => setBatchPrintIds(null)}
           onPrinted={(id) => {
             setItems((prev) => prev.map((o) => (o.id === id ? { ...o, printStatus: 'PRINTED' } : o)));
             setSelectedOrder((prev) => (prev && prev.id === id ? { ...prev, printStatus: 'PRINTED' } : prev));
