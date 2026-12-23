@@ -10,7 +10,7 @@ import { fetchJson } from '@/lib/client-fetch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
-import { escapeHtmlText } from '@/lib/html-escape';
+import { buildReportBrowserPrintHtml } from '@/lib/print-layout';
 import { getDocumentCspNonceAttribute } from '@/lib/csp-policy';
 import { getMobileBridge } from '@/lib/mobile-bridge';
 import { requestPdfExport } from '@/lib/export-pdf';
@@ -506,11 +506,13 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
         const doc = iframe.contentDocument;
         if (doc) {
           doc.open();
-          doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(docTitle)}</title><style${getDocumentCspNonceAttribute()}>
-        @page{margin:10mm;}
-        body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
-        ${snapshot.styleCss}
-      </style></head><body>${snapshot.html}</body></html>`);
+          doc.write(buildReportBrowserPrintHtml({
+            title: docTitle,
+            styleCss: snapshot.styleCss,
+            html: snapshot.html,
+            nonceAttr: getDocumentCspNonceAttribute(),
+            pageMarginMm: 8,
+          }));
           doc.close();
           iframe.contentWindow?.focus();
           iframe.contentWindow?.print();

@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { sumMoney } from '@/lib/money';
-import { escapeHtmlText } from '@/lib/html-escape';
+import { buildReportBrowserPrintHtml } from '@/lib/print-layout';
 import Image from 'next/image';
 import { Printer, Copy, ImageDown, FileDown, X } from 'lucide-react';
 import { SystemSettings, fmtMoney, toChineseMoney } from '@/lib/types';
@@ -143,11 +143,13 @@ export function FinanceOrderPrintModal({ order, kind, settings, initialMode = 'p
         const doc = iframe.contentDocument;
         if (doc) {
           doc.open();
-          doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(order.flowNo)}</title><style${getDocumentCspNonceAttribute()}>
-          @page{margin:10mm;}
-          body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
-          ${snapshot.styleCss}
-        </style></head><body>${snapshot.html}</body></html>`);
+          doc.write(buildReportBrowserPrintHtml({
+            title: order.flowNo,
+            styleCss: snapshot.styleCss,
+            html: snapshot.html,
+            nonceAttr: getDocumentCspNonceAttribute(),
+            pageMarginMm: 5,
+          }));
           doc.close();
           iframe.contentWindow?.focus();
           iframe.contentWindow?.print();

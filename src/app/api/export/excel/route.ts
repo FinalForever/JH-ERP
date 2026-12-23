@@ -247,7 +247,8 @@ export async function GET(req: NextRequest) {
     const hideVoided = sp.get('hideVoided') !== '0';
     const idsParam = (sp.get('ids') || '').trim();
     if (idsParam.length > 40000) return noStoreJson({ error: '勾选单据过多，请分批导出' }, { status: 400 });
-    const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2000) : [];
+    const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    if (selectedIds.length > 2000) return noStoreJson({ error: '单次最多勾选 2000 条导出，请分批操作' }, { status: 400 });
     const colsParam = (sp.get('cols') || '').trim();
     const requestedKeys = colsParam
       ? colsParam.split(',').map((s) => s.trim()).filter(Boolean)
@@ -358,6 +359,7 @@ export async function GET(req: NextRequest) {
       filterWhere.items = { some: advItemWhere };
     }
 
+    const SALES_EXPORT_MAX_ORDERS = 10000;
     const orders = await prisma.salesOrder.findMany({
       where: selectedIds.length > 0 ? { AND: [filterWhere, { id: { in: selectedIds } }] } : filterWhere,
       include: {
@@ -379,7 +381,11 @@ export async function GET(req: NextRequest) {
         account: { select: { name: true } },
       },
       orderBy: [{ orderDate: 'desc' }, { createdAt: 'desc' }],
+      take: SALES_EXPORT_MAX_ORDERS + 1,
     });
+    if (orders.length > SALES_EXPORT_MAX_ORDERS) {
+      return noStoreJson({ error: `符合条件的销售单超过 ${SALES_EXPORT_MAX_ORDERS.toLocaleString()} 单，请缩小日期或筛选条件后分批导出` }, { status: 400 });
+    }
 
     const sheet = workbook.addWorksheet('销售单', { views: [{ state: 'frozen', ySplit: 1 }] });
     sheet.columns = finalCols.map((c) => ({ header: c.header, key: c.key, width: c.width }));
@@ -491,7 +497,8 @@ export async function GET(req: NextRequest) {
     // 旧导出接口忽略勾选，全部按筛选条件导出。
     const idsParam = (sp.get('ids') || '').trim();
     if (idsParam.length > 40000) return noStoreJson({ error: '勾选商品过多，请分批导出' }, { status: 400 });
-    let targetExportIds: string[] | null = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean).slice(0, 2000) : null;
+    let targetExportIds: string[] | null = idsParam ? idsParam.split(',').map((value) => value.trim()).filter(Boolean) : null;
+    if (targetExportIds && targetExportIds.length > 2000) return noStoreJson({ error: '单次最多勾选 2000 条导出，请分批操作' }, { status: 400 });
     if (targetExportIds && targetExportIds.length === 0) targetExportIds = null;
     if (filters.lowStockOnly) {
       const lowIds = targetExportIds
@@ -527,10 +534,15 @@ export async function GET(req: NextRequest) {
         const existingAnd = Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : [];
         where.AND = [...existingAnd, { id: { in: targetExportIds } }];
       }
+      const PRODUCTS_EXPORT_MAX_ROWS = 30000;
       products = await prisma.product.findMany({
         where,
         orderBy: { updatedAt: 'desc' },
+        take: PRODUCTS_EXPORT_MAX_ROWS + 1,
       });
+      if (products.length > PRODUCTS_EXPORT_MAX_ROWS) {
+        return noStoreJson({ error: `符合条件的商品超过 ${PRODUCTS_EXPORT_MAX_ROWS.toLocaleString()} 条，请缩小筛选条件后分批导出` }, { status: 400 });
+      }
     }
 
     const sheet = workbook.addWorksheet('商品档案列表', { views: [{ state: 'frozen', ySplit: 1 }] });
@@ -586,7 +598,9 @@ export async function GET(req: NextRequest) {
     const onlyDebtors = sp.get('onlyDebtors') === '1';
     const customerIdsParam = (sp.get('ids') || '').trim();
     if (customerIdsParam.length > 40000) return withNoStore(noStoreJson({ error: '勾选客户过多，请分批导出' }, { status: 400 }));
-    const exportCustomerIds = customerIdsParam ? customerIdsParam.split(',').map((v) => v.trim()).filter(Boolean).slice(0, 2000) : [];
+    const exportCustomerIds = customerIdsParam ? customerIdsParam.split(',').map((v) => v.trim()).filter(Boolean) : [];
+    if (exportCustomerIds.length > 2000) return withNoStore(noStoreJson({ error: '单次最多勾选 2000 条导出，请分批操作' }, { status: 400 }));
+    const CUSTOMERS_EXPORT_MAX_ROWS = 30000;
     const customers = await prisma.customer.findMany({
       where: {
         isActive: true,
@@ -603,7 +617,11 @@ export async function GET(req: NextRequest) {
           : {}),
       },
       orderBy: [{ debtBalance: 'desc' }, { updatedAt: 'desc' }],
+      take: CUSTOMERS_EXPORT_MAX_ROWS + 1,
     });
+    if (customers.length > CUSTOMERS_EXPORT_MAX_ROWS) {
+      return withNoStore(noStoreJson({ error: `符合条件的客户超过 ${CUSTOMERS_EXPORT_MAX_ROWS.toLocaleString()} 条，请缩小筛选条件后分批导出` }, { status: 400 }));
+    }
 
     const sheet = workbook.addWorksheet('客户欠款表', { views: [{ state: 'frozen', ySplit: 1 }] });
     sheet.columns = [

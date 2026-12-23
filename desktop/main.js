@@ -899,7 +899,14 @@ ipcMain.handle('print-html', async (event, payload) => {
   const safeCopies = boundedNumber(copies, 1, 1, 20);
   const safePageMargin = boundedNumber(pageMarginMm, 0, 0, 30);
   const fitWidthCss = fitToPageWidth
-    ? 'html, body { width: auto !important; max-width: 100% !important; } body > * { width: 100% !important; max-width: 100% !important; box-sizing: border-box !important; } table { max-width: 100% !important; }'
+    ? [
+        'html, body { width: auto !important; max-width: 100% !important; min-width: 0 !important; }',
+        'html body [class*="jh-pdf-"] { max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; }',
+        'html body > [class*="jh-pdf-"], html body > * { width: 100% !important; }',
+        'html body [class*="jh-pdf-"].overflow-x-auto, html body div[class*="jh-pdf-"] { overflow: visible !important; }',
+        'html body table[class*="jh-pdf-"], html body table { width: 100% !important; max-width: 100% !important; table-layout: auto !important; }',
+        'html body th[class*="jh-pdf-"], html body td[class*="jh-pdf-"] { white-space: normal !important; word-break: break-word !important; }',
+      ].join(' ')
     : '';
   if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
   if (!html) return { ok: false, error: '打印内容为空' };
@@ -937,6 +944,7 @@ ipcMain.handle('print-html', async (event, payload) => {
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: ${bodyFontStack}; }
     @page { margin: ${cssMm(safePageMargin)}; }
+    ${fitToPageWidth && landscape ? '@page { size: landscape; }' : ''}
     ${fitWidthCss}
     .tractor-holes-deco { display: none !important; }
     #erp-print-area { display: block !important; height: auto !important; gap: 0 !important; }
@@ -982,11 +990,11 @@ ipcMain.handle('print-html', async (event, payload) => {
  * 由 native/JhGdiPrint.cs 在打印机 DC 上用 ExtTextOutW 输出真实文字。失败时返回错误，网页提示后改走 Chromium（print-html）。
  */
 let cachedSystemFonts = null;
-ipcMain.handle('get-system-fonts', async (event) => {
+ipcMain.handle('get-system-fonts', async (event, payload) => {
   assertTrusted(event);
   assertClientUnlocked();
   if (process.platform !== 'win32') return { ok: true, fonts: [] };
-  if (Array.isArray(cachedSystemFonts)) return { ok: true, fonts: cachedSystemFonts };
+  if (!payload?.refresh && Array.isArray(cachedSystemFonts)) return { ok: true, fonts: cachedSystemFonts };
   try {
     const result = await runNativePrint(
       { action: 'listFonts' },

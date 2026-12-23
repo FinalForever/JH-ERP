@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { sumMoney } from '@/lib/money';
-import { escapeHtmlText } from '@/lib/html-escape';
+import { buildReportBrowserPrintHtml } from '@/lib/print-layout';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -453,11 +453,14 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
         const doc = iframe.contentDocument;
         if (doc) {
           doc.open();
-          doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(`${docTitle}-${detail.party.name}`)}</title><style${getDocumentCspNonceAttribute()}>
-        @page{margin:10mm;}
-        body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
-        ${snapshot.styleCss}
-      </style></head><body>${snapshot.html}</body></html>`);
+          doc.write(buildReportBrowserPrintHtml({
+            title: `${docTitle}-${detail.party.name}`,
+            styleCss: snapshot.styleCss,
+            html: snapshot.html,
+            nonceAttr: getDocumentCspNonceAttribute(),
+            pageMarginMm: 8,
+            landscape: true,
+          }));
           doc.close();
           iframe.contentWindow?.focus();
           iframe.contentWindow?.print();

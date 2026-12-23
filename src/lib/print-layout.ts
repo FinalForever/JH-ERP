@@ -1,3 +1,12 @@
+function escapeHtmlText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export const PRINT_LAYOUT_CSS = `
 #erp-print-area {
   display: block !important;
@@ -203,4 +212,38 @@ export function buildBrowserPrintDocument(opts: { styleCss: string; html: string
           ${printSheetSizeCss(opts.widthMm, opts.heightMm)}
           ${PRINT_CRISP_CSS}
         </style></head><body>${opts.html}</body></html>`;
+}
+
+
+/** 报表/对账单自适应纸宽 CSS（高特异性覆盖 .jh-pdf-N 的 !important 固定像素宽度，避免右侧裁切） */
+export const REPORT_FIT_WIDTH_CSS = [
+  'html, body { width: auto !important; max-width: 100% !important; min-width: 0 !important; }',
+  'html body [class*="jh-pdf-"] { max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; }',
+  'html body > [class*="jh-pdf-"], html body > * { width: 100% !important; }',
+  'html body [class*="jh-pdf-"].overflow-x-auto, html body div[class*="jh-pdf-"] { overflow: visible !important; }',
+  'html body table[class*="jh-pdf-"], html body table { width: 100% !important; max-width: 100% !important; table-layout: auto !important; }',
+  'html body th[class*="jh-pdf-"], html body td[class*="jh-pdf-"] { white-space: normal !important; word-break: break-word !important; }',
+].join('\n');
+
+/** 报表/财务单浏览器回退 iframe 打印文档构造器（与桌面端 print-html 保持同一套页边距与自适应缩宽口径） */
+export function buildReportBrowserPrintHtml(opts: {
+  title: string;
+  styleCss: string;
+  html: string;
+  nonceAttr?: string;
+  pageMarginMm?: number;
+  landscape?: boolean;
+}): string {
+  const marginMm = typeof opts.pageMarginMm === 'number' && Number.isFinite(opts.pageMarginMm) && opts.pageMarginMm >= 0
+    ? Math.min(30, opts.pageMarginMm)
+    : 10;
+  const pageRule = opts.landscape
+    ? `@page{size:landscape;margin:${cssMm(marginMm)};}`
+    : `@page{margin:${cssMm(marginMm)};}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlText(opts.title)}</title><style${opts.nonceAttr || ''}>
+${pageRule}
+body{background:#fff;color:#111;margin:0;padding:0;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}
+${opts.styleCss}
+${REPORT_FIT_WIDTH_CSS}
+</style></head><body>${opts.html}</body></html>`;
 }

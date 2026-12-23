@@ -3,6 +3,14 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.67 (2026-12-23)
+
+收口 v2.2.66 审查检出的报表打印窄纸适配、Excel 导出超限保护与系统字体缓存刷新问题，并修复相关单测与移动端裸 Node 导入回归，同步升级服务端、Windows 桌面端与移动 App 至 `2.2.67`（Android 默认 `versionCode` `2026701` / iOS Build 1，最低兼容 App 仍为 `2.1.38`），不改数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：
+
+- **#1 报表打印窄纸自适应与浏览器回退统一**：`desktop/main.js` 将 `fitWidthCss` 选择器提升至 `html body [class*="jh-pdf-"]` 覆盖 `.jh-pdf-N` 优先级，并对 `fitToPageWidth && landscape` 补全 `@page { size: landscape; }`；`src/lib/print-layout.ts` 新增零外部导入依赖的 `REPORT_FIT_WIDTH_CSS` 与 `buildReportBrowserPrintHtml`（内置 `<title>` HTML 转义，保持裸 Node 24 直接导入兼容），`ReconciliationView`、`CustomersView`、`FinanceOrderPrintModal` 的浏览器回退打印统一切换复用。
+- **#2 Excel 导出超限显式拦截**：`src/app/api/export/excel/route.ts` 移除勾选超过 2,000 条 ID 时的静默截断，改为返回 HTTP `400` 提示分批操作；并为全量导出增加上限保护（销售单 10,000 单、商品与往来单位各 30,000 行）。
+- **#3 系统字体列表支持按需刷新缓存**：`desktop/main.js`（`get-system-fonts`）与 `desktop/preload.js` 支持传入 `{ refresh: true }` 绕过进程内缓存重新枚举本机字体，默认无参调用保持向后兼容。
+
 ## v2.2.66 (2026-12-22)
 
 按「方案 B」全面升级 Windows 桌面端、原生 GDI 与网页打印链路，解决二等分/三等分连续纸走纸偏位、无法弹出系统打印框、无法选用本机系统字体及无条件注入 3MB 内置字体的问题；同步升级版本号至 `2.2.66`（Android 默认 `versionCode` `2026601` / iOS Build 1，最低兼容 App 仍为 `2.1.38`），不改数据库角色 schema 版本（仍为 `8`）、表结构或 `.env` 必填项：

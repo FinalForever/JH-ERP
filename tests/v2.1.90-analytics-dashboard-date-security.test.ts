@@ -443,13 +443,18 @@ test('v2.1.90 前端默认日期用本地时区，不再用 UTC toISOString().sl
 
 test('v2.1.90 打印文档 <title> 转义往来方名称与单号', async () => {
   const reconciliation = read('src/components/modules/ReconciliationView.tsx');
-  assert.match(reconciliation, /<title>\$\{escapeHtmlText\(`\$\{docTitle\}-\$\{detail\.party\.name\}`\)\}<\/title>/);
+  assert.match(reconciliation, /buildReportBrowserPrintHtml\(\{[\s\S]*?title:\s*`\$\{docTitle\}-\$\{detail\.party\.name\}`/);
   const finance = read('src/components/modules/FinanceOrderPrintModal.tsx');
-  assert.match(finance, /<title>\$\{escapeHtmlText\(order\.flowNo\)\}<\/title>/);
+  assert.match(finance, /buildReportBrowserPrintHtml\(\{[\s\S]*?title:\s*order\.flowNo/);
+  const printLayout = read('src/lib/print-layout.ts');
+  assert.match(printLayout, /<title>\$\{escapeHtmlText\(opts\.title\)\}<\/title>/);
   const { escapeHtmlText } = await import('../src/lib/html-escape');
   assert.equal(escapeHtmlText('</title><script>alert(1)</script>'), '&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;');
   assert.equal(escapeHtmlText(`A&B "C" 'D'`), 'A&amp;B &quot;C&quot; &#39;D&#39;');
   assert.equal(escapeHtmlText(undefined), '');
+  const { buildReportBrowserPrintHtml } = await import('../src/lib/print-layout');
+  const html = buildReportBrowserPrintHtml({ title: '</title><script>alert(1)</script>', styleCss: '', html: '<div>ok</div>' });
+  assert.match(html, /<title>&lt;\/title&gt;&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/title>/);
 });
 
 // ---------------------------------------------------------------- #24 设备会话续期

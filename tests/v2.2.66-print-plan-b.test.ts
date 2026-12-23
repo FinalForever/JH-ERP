@@ -159,3 +159,32 @@ test('v2.2.66 fix4: report printHtml sets margins/fitToPageWidth, native UAC can
   assert.doesNotMatch(ciPs1, /[^\x00-\x7f]/, 'ci-print-test.ps1 must stay ASCII-only');
   assert.match(ciPs1, /"action":"registerForms"/);
 });
+
+test('v2.2.66 fix6: fitWidthCss overrides .jh-pdf-N specificity, browser report fallback shares helper, excel guards >2000 ids & full-export caps, and get-system-fonts supports refresh', () => {
+  const mainJs = read('desktop/main.js');
+  assert.match(mainJs, /html body \[class\*="jh-pdf-"\]/);
+  assert.match(mainJs, /fitToPageWidth && landscape \? '@page \{ size: landscape; \}' : ''/);
+  assert.match(mainJs, /!payload\?\.refresh && Array\.isArray\(cachedSystemFonts\)/);
+
+  const preloadJs = read('desktop/preload.js');
+  assert.match(preloadJs, /getSystemFonts:\s*\(opts\)\s*=>\s*ipcRenderer\.invoke\('get-system-fonts',\s*opts\)/);
+
+  const printLayout = read('src/lib/print-layout.ts');
+  assert.match(printLayout, /export const REPORT_FIT_WIDTH_CSS/);
+  assert.match(printLayout, /export function buildReportBrowserPrintHtml/);
+
+  for (const rel of [
+    'src/components/modules/ReconciliationView.tsx',
+    'src/components/modules/CustomersView.tsx',
+    'src/components/modules/FinanceOrderPrintModal.tsx',
+  ]) {
+    assert.match(read(rel), /buildReportBrowserPrintHtml\(/, `${rel} should use buildReportBrowserPrintHtml`);
+  }
+
+  const excelRoute = read('src/app/api/export/excel/route.ts');
+  assert.equal((excelRoute.match(/\.slice\(0,\s*2000\)/g) || []).length, 0, 'export/excel must reject >2000 ids instead of silently slicing');
+  assert.equal((excelRoute.match(/单次最多勾选 2000 条导出/g) || []).length, 3, 'all 3 export types should reject >2000 ids');
+  assert.match(excelRoute, /SALES_EXPORT_MAX_ORDERS = 10000/);
+  assert.match(excelRoute, /PRODUCTS_EXPORT_MAX_ROWS = 30000/);
+  assert.match(excelRoute, /CUSTOMERS_EXPORT_MAX_ROWS = 30000/);
+});

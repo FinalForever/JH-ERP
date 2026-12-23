@@ -42,7 +42,13 @@ test('二等分纸预设为 139.7mm（5.5 英寸），渲染器测量表格并�
   assert.match(electronPrinter, /landscape: Boolean\(landscape\)/);
   assert.match(electronPrinter, /widthMm: safeWidth, heightMm: safeHeight/);
   assert.match(electronPrinter, /width: Math\.round\(widthMm \* 1000\), height: Math\.round\(heightMm \* 1000\)/);
-  assert.doesNotMatch(electronPrinter, /@page\s*\{[^}]*size\s*:/i);
+  // 针式连续纸路径不得写入带数值尺寸的 @page { size: ... }（避免 Chromium 自动 90° 横转）；
+  // 仅允许报表自适应宽度的横向开关输出 @page { size: landscape; }
+  const electronPrinterWithoutReportLandscape = electronPrinter.replace(
+    "${fitToPageWidth && landscape ? '@page { size: landscape; }' : ''}",
+    '',
+  );
+  assert.doesNotMatch(electronPrinterWithoutReportLandscape, /@page\s*\{[^}]*size\s*:/i);
 });
 
 test('动态表格：表格下方元素紧随实际表格高度移动，页码固定', () => {
