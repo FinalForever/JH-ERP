@@ -102,7 +102,7 @@
 
 ## v2.2.61（2026-12-19）
 
-> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.61`（Android 默认 `versionCode 2026101` / iOS Build `1`，最低兼容 App `2.1.38`，数据库角色 Schema 版本 `8`）。本版本基于 ARM64 测试环境 六阶段全量实测验收报告（`0` 严重 / `0` 高危 / `0` 中危），仅同步 4 处包内测试资产断言与安全策略，不改动任何已通过实测验收的生产业务代码。
+> 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.61`（Android 默认 `versionCode 2026101` / iOS Build `1`，最低兼容 App `2.1.38`，数据库角色 Schema 版本 `8`）。本版本基于 ARM64 环境 六阶段全量实测验收报告（`0` 严重 / `0` 高危 / `0` 中危），仅同步 4 处包内测试资产断言与安全策略，不改动任何已通过实测验收的生产业务代码。
 
 ### 修复（测试资产与 E2E 同步）
 - **单测断言同步（L-1）**：
@@ -169,7 +169,7 @@
 
 > 服务端 / Windows 客户端 / Android & iOS 移动 App 同步版本 `2.2.56`（Android 默认 `versionCode 2025601` / iOS Build `1`，最低兼容 App 仍为 `2.1.38`，数据库角色 Schema 版本仍为 `8`，`.env` 无新增必填项）。
 
-### 缺陷修复（ARM64 测试环境 v2.2.55 全量验收检出）
+### 缺陷修复（ARM64 环境 v2.2.55 全量验收检出）
 - **F-01【中】超管二次验证错误密码不再消耗 TOTP 防重放槽位**（`src/lib/superadmin-reauth.ts`）：`passwordOk` 为 `false` 时短路跳过 `verifyTotpCode`，防止「错误密码 + 有效动态口令」写入 95 秒防重放缓存导致紧随其后的正确「密码 + 同一动态口令」重试被误判为「2FA 动态口令不正确」并触发锁定级联。
 - **F-02【低】打印模板编辑器自定义商品属性异步加载同步保存基线**（`src/components/print/PrintTemplateEditor.tsx`）：`/api/settings` 异步加载 `productFieldConfig.customAttributes` 并对 `elements` 与 `historyState.stack` 应用 `applyCustomAttrs` 时，同步对 `savedSnapshotRef.current` 中的 `elements` 应用相同转换，修复租户启用自定义商品属性后打开模板未作任何修改直接关闭仍弹出「未保存修改」确认框的问题。
 
@@ -261,7 +261,7 @@
 
 ## v2.2.38 (2026-12-18)
 
-- **全仓 184 项审查清单（v2.2.34 版报告）VPS 真机核查与分批修复**：ARM64 测试环境 隔离环境（`/tmp/erp_qa_v2237_184`、Compose 项目 `erp_qa_test`、回环端口 13037/15439/13445）上先跑通 v2.2.37 基线，再按 P1→P4 边测边修。184 条逐条台账与最终汇总见随包交付的 `REPORT-FULL.md`。
+- **全仓 184 项审查清单（v2.2.34 版报告）真机核查与分批修复**：ARM64 隔离环境（Compose 项目 `erp_qa_test`、回环端口 13037/15439/13445）上先跑通 v2.2.37 基线，再按 P1→P4 边测边修。184 条逐条台账与最终汇总见随包交付的 `REPORT-FULL.md`。
 - **P1 公网安全与权限边界**：
   - 平台超管高危操作补 `verifySuperAdminReauth`：`PATCH /api/tenants/[id]/users` 的 `reset_password` / `reset_2fa` / `toggle_active` 与 `PATCH /api/tenants` 的停用/启用账套，必须在请求体带超级管理员登录密码（开启 2FA 时还需动态口令）；`SuperAdminWorkspace.tsx` 接入 `SuperAdminReauthDialog` 统一收集并回传 `password`/`totpCode`。
   - `PUT /api/sales/[id]` 修改退货单/报价单叠加 `sales.return.create` / `sales.quote.create` 权限；`GET /api/sales/[id]` 与 `GET /api/sales?orderType=RETURN|QUOTE` 同步放开给对应开单权限，`ErpWorkspace` 的退货/报价列表入口不再叠在 `sales.create` 上。
@@ -321,7 +321,7 @@
 
 ## v2.2.33（2026-12-17）
 
-- **ARM64 测试环境 10 阶段真机与安全验收缺陷收口**：基于 `v2.2.32` 在 ARM64 测试环境 真机隔离环境完成 10 阶段全量验收（0 严重、0 高危），收口实测发现的全部 **5 项缺陷**（3 中危 + 2 低危），无数据库迁移与依赖变更：
+- **ARM64 环境 10 阶段真机与安全验收缺陷收口**：基于 `v2.2.32` 在 ARM64 环境 真机隔离环境完成 10 阶段全量验收（0 严重、0 高危），收口实测发现的全部 **5 项缺陷**（3 中危 + 2 低危），无数据库迁移与依赖变更：
   1. **【中危】客户对账单无 `sensitive.customerDebt` 权限泄露期初欠款修复**（`src/app/api/customers/[id]/statement/route.ts`、`src/components/modules/CustomersView.tsx`）：`STATEMENT_DEBT_FIELD_PERMISSIONS` 补齐 `periodOpeningDoc` 与 `debtDelta`；无 `sensitive.customerDebt` 权限时从 `entries` 过滤 `kind === 'OPENING'` 期初欠款单行并同步从 `totals.receivableAmount` 扣除其金额（普通 `SALE` 单据 `receivableAmount` 仍正常展示）；前端结算口径与表格 `debtDelta` 同步按 `canSeeCustomerDebt` 门控。
   2. **【中危】Prisma `@default(...)` 明文默认值写入加密列修复**（`src/lib/crypto-field.ts`、`src/lib/prisma.ts`）：新增 `ENCRYPTED_CREATE_DEFAULTS` 与 `encryptWriteData(..., { applyCreateDefaults: true })`，在 `create`/`createMany`/`createManyAndReturn`/`upsert.create`（含嵌套关联创建）缺省时先补齐 `Customer.category`、`Supplier.category`、`SystemSetting.shopName`/`defaultCustomerName`/`defaultWholesaleCustomerName`/`defaultPaymentTerms` 与 `PlatformAdmin.name` 全部非空加密列默认值再统一 AES-256-GCM 加密落库，零迁移消除明文默认值。
   3. **【中危】`updateMany`/`updateManyAndReturn`/`deleteMany` 加密字段 `where` 静默匹配 0 行修复**（`src/lib/prisma.ts`）：当批量更新/删除的 `where` 命中加密列时，先经 `scanEncryptedMatchIds` 解密扫描定位命中主键，再按 `id IN` 分块下推写操作并汇总 `count`/解密返回行，消除随机 IV 密文直接匹配恒为 0 行的问题。
@@ -1618,12 +1618,12 @@
 | `npm run lint` | **0 错误**；2 条既有警告（`SettingsView` 的 `window.location.assign`，非本版引入） |
 | TS 单测（`--test-concurrency=1`，213 个文件） | **1178 项 = 1148 通过 + 30 跳过 + 0 失败**（分 3 批执行；单批一次跑完时本机 `RLIMIT_DATA` 2GB 会让 esbuild 服务被杀、个别文件整文件报错，单独或分批复跑均 0 失败） |
 | Node `.mjs` 单测 | **179 项 = 178 通过 + 1 跳过 + 0 失败** |
-| 真库集成 | **未在本机执行**：容器内只有 PostgreSQL 客户端、无服务端；跳过的 30 项正是需要 `TEST_DATABASE_URL` 的集成用例，建议在 VPS 上整轮回归 |
+| 真库集成 | **未在本机执行**：容器内只有 PostgreSQL 客户端、无服务端；跳过的 30 项正是需要 `TEST_DATABASE_URL` 的集成用例，建议在集成环境中整轮回归 |
 | Windows 桌面 / iOS App | **未实机验证**：`desktop/print-sandbox.js` 已用 node 跑 win32/posix 放行与拒绝用例；iOS Swift 改动未经 Xcode 编译 |
 | `npm run build` | 未执行（本机 `RLIMIT_DATA` 2GB，上一版已记录 webpack 编译阶段 OOM），请在 ≥4GB 可用内存的机器上执行 `npm ci && npm run build` |
 
 ### 四、已知边界
-1. 本版由第三方交付的修复包直接并入：`typecheck` 与全量单测由本次发布补齐并修正（见上表），E2E、真机、Windows/iOS 构建仍需在 VPS 与实机复核。
+1. 本版由第三方交付的修复包直接并入：`typecheck` 与全量单测由本次发布补齐并修正（见上表），E2E、真机、Windows/iOS 构建仍需在隔离环境与实机复核。
 2. 修复包「清单外发现（只记录未修）」仍然存在，本版未扩围处理：对账导出 lib 层错误响应无 `no-store`、`FinanceOrderManager` 详情核销表仍有脱敏假 0、移动端若干 `hideAmounts` 残留、Web 少数入口仍缺细分门控等。
 3. 权限口径继续收紧：内置销售员/仓管若需要看进货价、成本、毛利、客户/供应商欠款或待收金额，需在角色里勾选对应敏感权限，否则金额不返回、界面显示 `—`/`***`。
 
@@ -1971,7 +1971,7 @@
 - 验收（本机）：`npm run typecheck` 0 错误；`npm run lint` 0 错误 + 2 条既有警告（`SettingsView` 的 `window.location.assign`）；`npm run test:unit` 通过——TypeScript 917 项＝907 通过 + 10 跳过（跳过项为需真实库的集成测试、GeoLite2 mmdb、`JH_TEST_DATABASE_URL` 双连接池等既有条目），Node 179 项＝178 通过 + 1 跳过（本机缺 `/usr/bin/unzip`），0 失败；`npm run build` 生产构建通过（standalone 版本号 `2.1.82`）。
 - 真库对照（每次都是全新 PGlite / PostgreSQL 17.5 WASM 库 + `prisma db push`）：顺序跑 8 个集成测试文件 **19/19 通过、0 跳过、0 失败**——本次新增的 `v2.1.82-allocation-lock-order-integration`，以及 `v2.1.81-order-edit-guards-integration`、`prisma-transaction-guard-integration`、`crypto-field-transaction`、`item-master-filters-integration`、`v2.1.80-cache-consistency`（12 项）、`order-search-integration`（8,000 单 + 16,000 明细）、`encrypted-search-integration`（12,000 行）。每个文件跑完经 socket 直查 `sales_orders` / `sales_order_items` / `purchase_orders` / `purchase_order_items` / `payment_allocations` / `fund_flows` / `fund_accounts` / `products` / `product_variants` / `customers` / `suppliers` / `inventory_logs` / `users` / `tenants` 共 14 张表，残留均为 **0**，临时数据目录逐个删除（`dir removed: yes`）。说明：本容器的后台进程组会在单次命令结束后被回收，因此这些套件按文件分批在同一命令内「起库 → 建表 → 跑测 → 查残留 → 删库」，不影响结论。
 - 反向验证（把修复逐个改回旧写法，确认新用例抓得住，改回后全部恢复并复跑通过）：① `lockAllocationTargets` 改回「先锁往来方」→ 单测「单据先于往来方」失败；② 快捷收款把客户锁移回查询之前 → 单测「销售单 → 客户 → 收款账户」失败；③ 改单把 `lockFundFlows` 提前到快照之后 → 单测「单据 → 往来方 → 账户 → 资金单据」失败；④ `planFifoAllocations` 反序遍历 → 单测两条 FIFO 用例失败、真库用例核销顺序断言失败；⑤ `validateLockedAllocations` 去掉「超过销售单未收余额」校验 → 真库用例失败；全部改回后 typecheck/lint/单测/真库用例复跑通过。
-- 未做/边界：真库验证用 PGlite（单进程 WASM）而非多进程 PostgreSQL，**未做双连接并发压测下的死锁计数对比**；锁序正确性以「源码契约 + 真库可执行性 + 候选集复查/整笔重试」为主，真实并发下的零 40P01 仍需在 ARM64 测试环境 的 PostgreSQL 18.7 上用双后端连接压测才能给出计数结论（与 v2.1.81 同一口径）。`/api/finance` 直收直付路由本身不做按单核销，保持「往来方 → 资金账户」两级顺序并加注释，未改逻辑。
+- 未做/边界：真库验证用 PGlite（单进程 WASM）而非多进程 PostgreSQL，**未做双连接并发压测下的死锁计数对比**；锁序正确性以「源码契约 + 真库可执行性 + 候选集复查/整笔重试」为主，真实并发下的零 40P01 仍需在 ARM64 环境 的 PostgreSQL 18.7 上用双后端连接压测才能给出计数结论（与 v2.1.81 同一口径）。`/api/finance` 直收直付路由本身不做按单核销，保持「往来方 → 资金账户」两级顺序并加注释，未改逻辑。
 
 ## v2.1.81（2026-12-15）
 - 服务端与 Windows 客户端升至 `2.1.81`；本版没有移动端功能变化，Android/iOS App 保持 `2.1.53` Build 2（Android 默认 versionCode `2015302`、iOS Build 2），最低兼容 App `2.1.38`。版本号按既有同步清单统一：`package.json`、`package-lock.json`、`desktop/package.json`、`desktop/package-lock.json`、`INSTALL.md`、`AI-AGENT-HANDOFF.md`、`mobile/README-移动端.md`、`tests/v2.1.58-mobile-version-policy.test.mjs`（`mobile/package.json` 保持 `2.1.53`）。数据库角色 schema 仍为 `8`，无新增环境变量，无迁移步骤。
@@ -2052,7 +2052,7 @@
 - 验收（补丁二）：`npm run typecheck`、`npm run lint`（0 错误、2 条既有警告）、`npm run test:unit` 通过——TypeScript 778 项：774 通过 + 4 跳过；Node 176 项：175 通过 + 1 跳过；新增 `tests/encrypted-search-batching.test.ts`（分批推进、排序保留、命中集合共享、汇总归并、批大小选择、请求上下文共用）与 `tests/encrypted-search-integration.test.ts`（PGlite/PostgreSQL 19 真实库 1.2 万行：总数、分页顺序、汇总、无/部分/全命中与参照实现一致）。v2.1.73/v2.1.74 的源码形态断言按新实现（分块回查、分批扫描模块）对齐，行为断言不变。数据库 schema 与环境变量不变；验证用的容器与临时目录已删除。
 - 同日补丁三（命中缓存排序键 + 集成测试清理 + 真实行锁复核）：请求级命中缓存改为两层键——`(model, where)` 决定命中 id 集合，规范化 `orderBy` 决定有序分桶；`findMany`/`findFirst` 只复用完全相同排序的扫描，`count`/`aggregate` 仍复用同一 `(model, where)` 下任意一次已注册的扫描（含 `findMany` 刚扫出的），无序读取先到时继续先让出几个事件循环轮次。修掉同一请求内相同 `where`、不同 `orderBy` 先后查询时第二次直接拿到前一排序 `ids` 的回归（表现为列表排序/分页错位）。
 - `tests/encrypted-search-batching.test.ts` 新增 4 项回归（不同 `orderBy` 各自扫描且互不串用、相同排序重复查询复用、`count` 复用 `findMany` 命中集合、有序 `findMany` 不复用先到的无序扫描、并发 `count` 等待 `findMany`），并断言 `prisma.ts` 的键拼装形态；`tests/encrypted-search-integration.test.ts` 新增同请求 `asc`/`desc` 真库回归（`stockQty` 每行唯一，两套排序结果相反），并修复清理逻辑：按 5000 分块删完全部 12,000 行后分块复核剩余为 0（旧实现只删前 5000 行、残留 7000 行）。回归有效性已双向确认：把缓存键临时改回忽略 `orderBy` 的旧写法时该集成断言失败，恢复后通过（PGlite / PostgreSQL 19）。
-- 真实 PostgreSQL 18.7（VPS 上的临时容器，验证后删除）双连接复核 `revertTenantRegistryIdentity`：无竞争者时补偿按写入前的值生效；请求 A 写注册表后失败、请求 B 在中间改名提交时，A 的补偿为 no-op，注册表与账套侧都保持 B 的身份；`pg_stat_activity` 实测补偿后端阻塞在 `SELECT ... FROM public.tenants WHERE schema_name = $1 FOR UPDATE`（`wait_event=transactionid`），锁释放后按写入前的值生效；与补偿并发的写入者最终生效。脚本与原始输出见验证工作区（未随仓库发布）：`vpstest/for-update-race.sh`、`vpstest/verify-registry-race.mts`、`vpstest/results/for-update-race.log`。
+- 真实 PostgreSQL 18.7（隔离环境中的临时容器，验证后删除）双连接复核 `revertTenantRegistryIdentity`：无竞争者时补偿按写入前的值生效；请求 A 写注册表后失败、请求 B 在中间改名提交时，A 的补偿为 no-op，注册表与账套侧都保持 B 的身份；`pg_stat_activity` 实测补偿后端阻塞在 `SELECT ... FROM public.tenants WHERE schema_name = $1 FOR UPDATE`（`wait_event=transactionid`），锁释放后按写入前的值生效；与补偿并发的写入者最终生效。脚本与原始输出见验证工作区（未随仓库发布）：`vpstest/for-update-race.sh`、`vpstest/verify-registry-race.mts`、`vpstest/results/for-update-race.log`。
 - 验证工作区的 `vpstest/BENCH-README.md` 整理十万单基准的可复核索引：口径 A（单接口 HTTP 端到端）与口径 B（进程内 `findMany`+`count`+`aggregate` 单请求组合）分别定义并注明不可混算；`bench-run.mjs` 现在把每轮 `PER_ROUND`（含 `heapDeltaBytes`）与 `RESULT_JSON` 里的 `rounds[]` 一并落日志；新增 `vpstest/bench-inprocess.mts` 记录口径 B 的逐轮原始毫秒；`vpstest/results/compare-summary.md` 汇总 14 个请求的新旧响应 14/14 一致，原始 `compare-old.json` / `compare-new.json` 一并留档。
 - 验收（补丁三）：`npm run typecheck` 0 错误；`npm run lint` 0 错误 + 2 条既有警告；TypeScript 781 项——777 通过 + 4 跳过；Node 176 项——175 通过 + 1 跳过（本机缺 `/usr/bin/unzip`）；默认批次跳过的加密字段宽搜集成测试另以 PGlite（PostgreSQL 19）12,000 行单独跑通 1/1。数据库 schema 与环境变量不变；验证用的容器、SSH 隧道与临时数据已删除。
 - 同日补丁四（`findFirst` 的 `skip` 边界）：密文条件检索的 `findFirst` 分页曾直接取命中集合首条（`match.ids.slice(0, 1)`，回退路径同），`args.skip` 被丢弃，`findFirst({ where, orderBy, skip: 2 })` 总是返回第 1 条命中。新增 `sliceMatchPage`（`src/lib/encrypted-search.ts`）统一 `findMany` / `findFirst` 的命中页窗口：正数 `take`、省略 `take`、负数 `take` 按 Prisma 语义从末尾取，`skip` 越界为空页；分批路径与单次扫描回退路径都改为按 `skip` 定位，`findFirst` 取该窗口的首条，`skip >= 命中数` 返回 `null`。另按 Prisma 引擎规则校验 `findFirst` 的分页参数（`take` 只能是 `1` / `-1`、`skip` 不能为负，非法值报与引擎相同的 Input error），避免同一调用在有无加密条件时行为分叉；`findMany` 负数 `take` + `cursor` 改为去掉游标扫描完整命中集合后按游标 id 定位窗口（窗口右端含游标行，与无加密条件结果一致）。
