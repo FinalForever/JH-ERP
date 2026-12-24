@@ -6,6 +6,13 @@ import { AUDIT_CATEGORY_ACTIONS } from '../src/lib/audit-categories.ts';
 import { chunkProductIds, executeBatchStockAlert } from '../src/lib/batch-stock-alert.ts';
 import { isPlainEnterKey, onEnterKeyDown } from '../src/lib/keyboard-shortcuts.ts';
 import { isEditableSelectAllTarget, shouldPreventGlobalSelectAll } from '../src/lib/select-all-guard.ts';
+import {
+  buildChineseMoneyExcelFormula,
+  colIndexToExcelLetter,
+  formatChineseMoneyForSummary,
+  resolveSalesExportSummaryPlan,
+  roundSummaryAmount,
+} from '../src/lib/sales-export-summary.ts';
 
 const read = (file) => readFileSync(file, 'utf8');
 
@@ -223,4 +230,81 @@ test('Ctrl+A / Cmd+A guard blocks whole-app selection outside editable inputs wh
   assert.match(read('src/app/layout.tsx'), /<GlobalKeyboardGuard \/>/);
   assert.match(read('mobile/app/src/main.tsx'), /shouldPreventGlobalSelectAll/);
   assert.match(read('desktop/preload.js'), /isEditableSelectAllElement/);
+});
+
+test('v2.2.70: custom sales export uses 单价, supports summary row with Chinese uppercase & lowercase totals, and batch menu closes on outside click', () => {
+  const salesList = read('src/components/modules/SalesOrderListView.tsx');
+  const excelRoute = read('src/app/api/export/excel/route.ts');
+
+  assert.match(salesList, /\{\s*key:\s*'unitPrice',\s*label:\s*'单价',\s*group:\s*'item'\s*\}/);
+  assert.doesNotMatch(salesList, /原价\/单价/);
+  assert.match(excelRoute, /\{\s*key:\s*'unitPrice',\s*header:\s*'单价',\s*width:\s*12,\s*level:\s*'item'\s*\}/);
+  assert.doesNotMatch(excelRoute, /原价\/单价/);
+
+  assert.match(salesList, /includeExportSummary/);
+  assert.match(salesList, /params\.set\('summary',\s*'1'\)/);
+  assert.match(excelRoute, /const includeSummary = sp\.get\('summary'\) === '1'/);
+  assert.match(excelRoute, /resolveSalesExportSummaryPlan\(/);
+
+  // Batch menu outside-click & Escape close (preserves existing v2.2.12 container selector)
+  assert.match(salesList, /\{canViewSales && hasBatchAction && <div className="relative">/);
+  assert.match(salesList, /ref=\{batchMenuRef\}/);
+  assert.match(salesList, /document\.addEventListener\('mousedown', handlePointerDown\)/);
+  assert.match(salesList, /event\.key === 'Escape'/);
+
+  // Summary layout & formula verification
+  assert.equal(colIndexToExcelLetter(1), 'A');
+  assert.equal(colIndexToExcelLetter(9), 'I');
+  assert.equal(colIndexToExcelLetter(27), 'AA');
+  assert.equal(formatChineseMoneyForSummary(0), '零元整');
+  assert.equal(formatChineseMoneyForSummary(1234.56), '壹仟贰佰叁拾肆元伍角陆分');
+  assert.equal(formatChineseMoneyForSummary(1000), '壹仟元整');
+  assert.equal(formatChineseMoneyForSummary(-50.05), '负伍拾元零伍分');
+  assert.equal(formatChineseMoneyForSummary(0.05), '零元零伍分');
+  assert.equal(formatChineseMoneyForSummary(1000000000000), '壹万亿元整');
+  assert.equal(formatChineseMoneyForSummary(1000000000000.01), '壹万亿元零壹分');
+  assert.equal(formatChineseMoneyForSummary(1000000000001), '壹万亿零壹元整');
+  assert.equal(formatChineseMoneyForSummary(1234567890123.45), '壹万贰仟叁佰肆拾伍亿陆仟柒佰捌拾玖万零壹佰贰拾叁元肆角伍分');
+  assert.equal(formatChineseMoneyForSummary(9999999999999.99), '玖万玖仟玖佰玖拾玖亿玖仟玖佰玖拾玖万玖仟玖佰玖拾玖元玖角玖分');
+  assert.equal(formatChineseMoneyForSummary(1.005), '壹元零壹分');
+  assert.equal(formatChineseMoneyForSummary(2.675), '贰元陆角捌分');
+  assert.equal(formatChineseMoneyForSummary(0.0049), '零元整');
+  assert.equal(formatChineseMoneyForSummary(17000000000000), '壹拾柒万亿元整');
+  assert.equal(formatChineseMoneyForSummary(20000000000000), '贰拾万亿元整');
+  assert.equal(formatChineseMoneyForSummary(100000000000000), '壹佰万亿元整');
+  assert.equal(formatChineseMoneyForSummary(-100000000000000), '负壹佰万亿元整');
+  assert.equal(formatChineseMoneyForSummary(1000000000000000), '壹仟万亿元整');
+  assert.equal(formatChineseMoneyForSummary(10000000000000000), '壹亿亿元整');
+  assert.equal(formatChineseMoneyForSummary(90071992547409.91), '玖拾万零柒佰壹拾玖亿玖仟贰佰伍拾肆万柒仟肆佰零玖元玖角壹分');
+  assert.equal(formatChineseMoneyForSummary(9007199254740991), '玖仟零柒万壹仟玖佰玖拾贰亿伍仟肆佰柒拾肆万零玖佰玖拾壹元整');
+  assert.equal(formatChineseMoneyForSummary(Number.MAX_VALUE), '零元整');
+  assert.equal(roundSummaryAmount(1.005), 1.01);
+  assert.equal(roundSummaryAmount(2.675), 2.68);
+  assert.equal(roundSummaryAmount(20000000000000), 20000000000000);
+  assert.equal(roundSummaryAmount(100000000000000), 100000000000000);
+  assert.equal(roundSummaryAmount(10000000000000000), 10000000000000000);
+  assert.equal(roundSummaryAmount(90071992547409.91), 90071992547409.91);
+  assert.match(buildChineseMoneyExcelFormula('I43'), /DBNum2/);
+
+  const standardCols = ['seq', 'orderDate', 'orderNo', 'productName', 'spec', 'unit', 'qty', 'unitPrice', 'amount', 'itemRemark'].map((key) => ({ key }));
+  const standardPlan = resolveSalesExportSummaryPlan(standardCols, 42, { itemAmount: 27468, receivableAmount: 27468, discountedAmount: 27468 });
+  assert.equal(standardPlan.layout, 'standard');
+  assert.equal(standardPlan.summaryRow, 43);
+  assert.equal(standardPlan.amountCol, 9);
+  assert.equal(standardPlan.amountCellRef, 'I43');
+  assert.equal(standardPlan.amountFormula, 'SUM(I2:I42)');
+  assert.ok(standardPlan.upperFormula && standardPlan.upperFormula.includes('I43'));
+  assert.equal(standardPlan.chineseText, '贰万柒仟肆佰陆拾捌元整');
+
+  const emptyPlan = resolveSalesExportSummaryPlan(standardCols, 1, { itemAmount: 0, receivableAmount: 0, discountedAmount: 0 });
+  assert.equal(emptyPlan.amountFormula, null);
+  assert.equal(emptyPlan.chineseText, '零元整');
+
+  const singleColPlan = resolveSalesExportSummaryPlan([{ key: 'productName' }], 5, { itemAmount: 100, receivableAmount: 100, discountedAmount: 100 });
+  assert.equal(singleColPlan.layout, 'single-col');
+
+  const amountFirstPlan = resolveSalesExportSummaryPlan([{ key: 'amount' }, { key: 'productName' }, { key: 'itemRemark' }], 5, { itemAmount: 88.5, receivableAmount: 88.5, discountedAmount: 88.5 });
+  assert.equal(amountFirstPlan.layout, 'amount-first');
+  assert.equal(amountFirstPlan.amountCol, 1);
+  assert.equal(amountFirstPlan.amountFormula, 'SUM(A2:A5)');
 });

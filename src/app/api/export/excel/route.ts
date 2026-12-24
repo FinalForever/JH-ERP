@@ -19,6 +19,8 @@ import { resolveLineTaxCode } from '@/lib/line-tax-code';
 import { formatBusinessDate } from '@/lib/business-date';
 import { sanitizeSpreadsheetRow } from '@/lib/spreadsheet-text';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
+import { sumMoney } from '@/lib/money';
+import { resolveSalesExportSummaryPlan, SUMMARY_CURRENCY_NUM_FMT } from '@/lib/sales-export-summary';
 
 export interface SalesExportColDef {
   key: string;
@@ -44,7 +46,7 @@ const SALES_EXPORT_COLUMNS: SalesExportColDef[] = [
   { key: 'taxCode', header: '税收分类编码', width: 16, level: 'item' },
   { key: 'unit', header: '单位', width: 8, level: 'item' },
   { key: 'qty', header: '数量', width: 10, level: 'item' },
-  { key: 'unitPrice', header: '原价/单价', width: 12, level: 'item' },
+  { key: 'unitPrice', header: '单价', width: 12, level: 'item' },
   { key: 'lineDiscount', header: '单行折扣(%)', width: 12, level: 'item' },
   { key: 'discountedPrice', header: '折后价', width: 12, level: 'item' },
   { key: 'amount', header: '金额', width: 13, level: 'item' },
@@ -249,6 +251,7 @@ export async function GET(req: NextRequest) {
     if (idsParam.length > 40000) return noStoreJson({ error: '勾选单据过多，请分批导出' }, { status: 400 });
     const selectedIds = idsParam ? idsParam.split(',').map((s) => s.trim()).filter(Boolean) : [];
     if (selectedIds.length > 2000) return noStoreJson({ error: '单次最多勾选 2000 条导出，请分批操作' }, { status: 400 });
+    const includeSummary = sp.get('summary') === '1';
     const colsParam = (sp.get('cols') || '').trim();
     const requestedKeys = colsParam
       ? colsParam.split(',').map((s) => s.trim()).filter(Boolean)
@@ -400,9 +403,17 @@ export async function GET(req: NextRequest) {
       right: { style: 'thin', color: { argb: 'FFD9E2EC' } },
     };
 
+    const itemAmounts: number[] = [];
+    const receivableAmounts: number[] = [];
+    const discountedAmounts: number[] = [];
     let orderSeq = 0;
     for (const o of orders) {
       orderSeq++;
+      receivableAmounts.push(Number(o.receivableAmount ?? 0));
+      discountedAmounts.push(Number(o.discountedAmount ?? 0));
+      for (const line of o.items) {
+        itemAmounts.push(Number(line.amount ?? 0));
+      }
       const orderItems = o.items.length > 0 ? o.items : [null];
       const startRow = sheet.rowCount + 1;
 
@@ -476,6 +487,69 @@ export async function GET(req: NextRequest) {
           }
         });
       }
+    }
+
+    if (includeSummary) {
+      const lastDataRow = sheet.rowCount;
+      const plan = resolveSalesExportSummaryPlan(finalCols, lastDataRow, {
+        itemAmount: sumMoney(itemAmounts),
+        receivableAmount: sumMoney(receivableAmounts),
+        discountedAmount: sumMoney(discountedAmounts),
+      });
+      const summaryRow = sheet.addRow(new Array(plan.totalCols).fill(''));
+      summaryRow.height = 22;
+      summaryRow.alignment = { horizontal: 'center', vertical: 'middle' };
+
+      const amountCellVal = plan.amountFormula
+        ? { formula: plan.amountFormula, result: plan.amountValue }
+        : plan.amountValue;
+
+      if (plan.layout === 'single-col') {
+        const cell = summaryRow.getCell(1);
+        cell.value = `合计：${plan.chineseText}（¥${plan.amountValue.toFixed(2)}）`;
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+      } else if (plan.layout === 'amount-first') {
+        const amtCell = summaryRow.getCell(1);
+        amtCell.value = amountCellVal;
+        amtCell.numFmt = SUMMARY_CURRENCY_NUM_FMT;
+        amtCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        const txtCell = summaryRow.getCell(2);
+        txtCell.value = `合计：${plan.chineseText}`;
+        txtCell.alignment = { horizontal: 'left', vertical: 'middle' };
+        if (plan.totalCols > 2) {
+          sheet.mergeCells(plan.summaryRow, 2, plan.summaryRow, plan.totalCols);
+        }
+      } else if (plan.layout === 'two-col') {
+        const txtCell = summaryRow.getCell(1);
+        txtCell.value = `合计：${plan.chineseText}`;
+        txtCell.alignment = { horizontal: 'left', vertical: 'middle' };
+        const amtCell = summaryRow.getCell(2);
+        amtCell.value = amountCellVal;
+        amtCell.numFmt = SUMMARY_CURRENCY_NUM_FMT;
+        amtCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else {
+        const labelCell = summaryRow.getCell(1);
+        labelCell.value = '合计：';
+        labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
+
+        const upperCell = summaryRow.getCell(2);
+        upperCell.value = plan.upperFormula
+          ? { formula: plan.upperFormula, result: plan.chineseText }
+          : plan.chineseText;
+        upperCell.alignment = { horizontal: 'left', vertical: 'middle' };
+        if (plan.amountCol - 1 > 2) {
+          sheet.mergeCells(plan.summaryRow, 2, plan.summaryRow, plan.amountCol - 1);
+        }
+
+        const amtCell = summaryRow.getCell(plan.amountCol);
+        amtCell.value = amountCellVal;
+        amtCell.numFmt = SUMMARY_CURRENCY_NUM_FMT;
+        amtCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      }
+
+      summaryRow.eachCell({ includeEmpty: true }, (cell) => {
+        cell.border = thinBorder;
+      });
     }
 
     const headerRow = sheet.getRow(1);

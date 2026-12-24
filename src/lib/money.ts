@@ -1,25 +1,59 @@
 import { PaymentStatus, RoundingRule } from '@/generated/prisma/enums';
 
+function toAbsScaledBigInt(amount: number, decimals: number): bigint {
+  const abs = Math.abs(amount);
+  if (!Number.isFinite(abs) || abs === 0) return 0n;
+  if (!Number.isFinite(abs * 10 ** decimals)) return 0n;
+  const str = abs >= 1e12 && abs < 1e21 ? abs.toFixed(decimals) : abs.toString();
+  const [mantissa, expPart] = str.split('e');
+  const exp = expPart ? parseInt(expPart, 10) : 0;
+  const dotIdx = mantissa.indexOf('.');
+  const digits = dotIdx === -1 ? mantissa : mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1);
+  const fracLen = dotIdx === -1 ? 0 : mantissa.length - dotIdx - 1;
+  const shift = exp - fracLen + decimals;
+  if (shift >= 0) {
+    return BigInt(digits + '0'.repeat(shift));
+  }
+  const cut = digits.length + shift;
+  if (cut < 0) return 0n;
+  const intPart = cut === 0 ? 0n : BigInt(digits.slice(0, cut));
+  const roundDigit = digits.charCodeAt(cut) - 48;
+  return roundDigit >= 5 ? intPart + 1n : intPart;
+}
+
+function scaledBigIntToNumber(scaled: bigint, decimals: number): number {
+  if (scaled === 0n) return 0;
+  const sign = scaled < 0n ? '-' : '';
+  const abs = scaled < 0n ? -scaled : scaled;
+  const divisor = 10n ** BigInt(decimals);
+  const whole = abs / divisor;
+  const rem = abs % divisor;
+  if (rem === 0n) return Number(`${sign}${whole}`);
+  return Number(`${sign}${whole}.${rem.toString().padStart(decimals, '0')}`);
+}
+
 export function round2(n: number): number {
   if (!Number.isFinite(n) || n === 0) return 0;
-  const sign = n < 0 ? -1 : 1;
-  const scaled = Math.abs(n) * 100;
-  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
+  if (Math.abs(n) >= 9007199254740992) return n;
+  const cents = toAbsScaledBigInt(n, 2);
+  if (cents === 0n) return 0;
+  return scaledBigIntToNumber(n < 0 ? -cents : cents, 2);
 }
 
 /**
  * v2.2.55（#83–#105）：按整数分（×100 四舍五入）累加金额/数量后再除 100，
- * 避免普通二进制浮点累加产生的 0.1 + 0.2 = 0.30000000000000004 尾差。
+ * 避免普通二进制浮点累加产生的 0.1 + 0.2 = 0.30000000000000004 尾差；
+ * v2.2.70-fix2：改为十进制字符串 + BigInt 整数分累加，消除大额（>= 1.7e13）EPSILON 虚增与 > 2^53 分精度丢失。
  */
 export function sumMoney(values: Iterable<unknown>): number {
-  let cents = 0;
+  let cents = 0n;
   for (const raw of values) {
     const n = Number(raw ?? 0);
     if (!Number.isFinite(n) || n === 0) continue;
-    const sign = n < 0 ? -1 : 1;
-    cents += sign * Math.round(Math.abs(n) * 100 * (1 + Number.EPSILON));
+    const sign = n < 0 ? -1n : 1n;
+    cents += sign * toAbsScaledBigInt(n, 2);
   }
-  return cents === 0 ? 0 : cents / 100;
+  return scaledBigIntToNumber(cents, 2);
 }
 
 /**
@@ -32,9 +66,9 @@ export function sumDecimal4(values: Iterable<unknown>): number {
     const n = Number(raw ?? 0);
     if (!Number.isFinite(n) || n === 0) continue;
     const sign = n < 0 ? -1n : 1n;
-    scaled += sign * BigInt(Math.round(Math.abs(n) * 10000 * (1 + Number.EPSILON)));
+    scaled += sign * toAbsScaledBigInt(n, 4);
   }
-  return scaled === 0n ? 0 : Number(scaled) / 10000;
+  return scaledBigIntToNumber(scaled, 4);
 }
 
 /**

@@ -205,8 +205,10 @@ test('v2.2.68: PrintTemplateEditor wires system-font refresh button, lowStockOnl
   assert.match(entrypoint, /chown -R nextjs:nodejs "\$TENANT_BACKUP_PATH"/);
 
   const handoff = read('AI-AGENT-HANDOFF.md');
+  const currentVersion = JSON.parse(read('package.json')).version as string;
+  const escapedVersion = currentVersion.replace(/\./g, '\\.');
   assert.doesNotMatch(handoff, /当前 `v2\.2\.\d+` Build 1（`ios-v2\.2\.66-1`）/);
-  assert.match(handoff, /当前 `v2\.2\.69` Build 1（`ios-v2\.2\.69-1`）/);
+  assert.match(handoff, new RegExp(`当前 \`v${escapedVersion}\` Build 1（\`ios-v${escapedVersion}-1\`）`));
 });
 
 test('v2.2.69: report fitWidthCss prevents footer overlap & mid-digit wrap, and sales list bulk menu includes BatchPrintOrdersModal', () => {

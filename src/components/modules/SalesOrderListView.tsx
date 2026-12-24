@@ -79,7 +79,7 @@ const EXPORT_COL_OPTIONS: Array<{ key: string; label: string; group: 'order' | '
   { key: 'taxCode', label: '税收分类编码', group: 'item' },
   { key: 'unit', label: '单位', group: 'item' },
   { key: 'qty', label: '数量', group: 'item' },
-  { key: 'unitPrice', label: '原价/单价', group: 'item' },
+  { key: 'unitPrice', label: '单价', group: 'item' },
   { key: 'lineDiscount', label: '单行折扣(%)', group: 'item' },
   { key: 'discountedPrice', label: '折后价', group: 'item' },
   { key: 'amount', label: '金额', group: 'item' },
@@ -107,6 +107,7 @@ const DEFAULT_EXPORT_COLS = [
 ];
 
 const EXPORT_COLS_STORAGE_KEY = 'erp_sales_export_cols_v1';
+const EXPORT_SUMMARY_STORAGE_KEY = 'erp_sales_export_summary_v1';
 
 const SALES_COL_STORAGE_KEY_PREFIX = 'jh_erp_sales_orders_cols_v1';
 
@@ -202,6 +203,7 @@ export function SalesOrderListView({
   // 多选复选框（图 26 & 27）
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [showBatchMenu, setShowBatchMenu] = useState(false);
+  const batchMenuRef = useRef<HTMLDivElement | null>(null);
 
   // 基础筛选与快捷日期预设
   const [datePreset, setDatePreset] = useState<'all' | 'custom' | 'today' | 'yesterday' | 'last7' | 'last30' | 'thisMonth' | 'lastMonth' | 'thisYear'>('last30');
@@ -289,6 +291,7 @@ export function SalesOrderListView({
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportScope, setExportScope] = useState<'selected' | 'all'>('all');
   const [exportCols, setExportCols] = useState<string[]>(DEFAULT_EXPORT_COLS);
+  const [includeExportSummary, setIncludeExportSummary] = useState(false);
   const [dragColIdx, setDragColIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [showExportHistory, setShowExportHistory] = useState(false);
@@ -334,10 +337,33 @@ export function SalesOrderListView({
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) setExportCols(parsed);
       }
+      if (localStorage.getItem(EXPORT_SUMMARY_STORAGE_KEY) === '1') {
+        setIncludeExportSummary(true);
+      }
     } catch {
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    if (!showBatchMenu) return;
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (batchMenuRef.current && target && batchMenuRef.current.contains(target)) return;
+      setShowBatchMenu(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowBatchMenu(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showBatchMenu]);
 
   // 展开高级查询时加载客户列表、业务员与制单人选项
   useEffect(() => {
@@ -627,6 +653,15 @@ export function SalesOrderListView({
     }
   }
 
+  function saveIncludeExportSummary(next: boolean) {
+    setIncludeExportSummary(next);
+    try {
+      localStorage.setItem(EXPORT_SUMMARY_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }
+
   function toggleExportCol(key: string) {
     const next = exportCols.includes(key)
       ? exportCols.filter((k) => k !== key)
@@ -658,6 +693,9 @@ export function SalesOrderListView({
     const params = buildParams(1, 100);
     params.set('type', 'sales');
     params.set('cols', exportCols.join(','));
+    if (includeExportSummary) {
+      params.set('summary', '1');
+    }
     if (exportScope === 'selected' && checkedIds.length > 0) {
       params.set('ids', checkedIds.join(','));
     }
@@ -1111,33 +1149,35 @@ export function SalesOrderListView({
             )}
 
             {canViewSales && hasBatchAction && <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowBatchMenu((v) => !v)}
-                className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-700 bg-white"
-              >
-                <span>批量操作{checkedIds.length > 0 ? ` (${checkedIds.length})` : ''}</span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </button>
-              {showBatchMenu && (
-                <div className="absolute left-0 top-9 z-30 w-40 bg-white border border-slate-200 rounded-sm shadow-lg py-1 text-xs">
-                  {canPrintSales && <button type="button" onClick={openBatchPrint} className="w-full px-3 py-2 text-left hover:bg-brand-50">
-                    批量打印单据
-                  </button>}
-                  {canExportSales && <button type="button" onClick={() => openExportModal(true)} className="w-full px-3 py-2 text-left hover:bg-brand-50">
-                    导出选中单据 (.xlsx)
-                  </button>}
-                  {canInvoiceSales && <button type="button" onClick={() => runBatchInvoice('INVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
-                    批量标记已开票
-                  </button>}
-                  {canInvoiceSales && <button type="button" onClick={() => runBatchInvoice('UNINVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
-                    批量取消开票
-                  </button>}
-                  {canVoidSales && <button type="button" onClick={runBatchVoid} className="w-full px-3 py-2 text-left text-red-600 hover:bg-red-50">
-                    批量作废单据
-                  </button>}
-                </div>
-              )}
+              <div ref={batchMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowBatchMenu((v) => !v)}
+                  className="min-h-11 sm:min-h-0 flex items-center gap-1 px-3 py-1.5 rounded-sm border border-slate-300 hover:border-brand-500 text-xs text-slate-700 bg-white"
+                >
+                  <span>批量操作{checkedIds.length > 0 ? ` (${checkedIds.length})` : ''}</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+                {showBatchMenu && (
+                  <div className="absolute left-0 top-9 z-30 w-40 bg-white border border-slate-200 rounded-sm shadow-lg py-1 text-xs">
+                    {canPrintSales && <button type="button" onClick={openBatchPrint} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                      批量打印单据
+                    </button>}
+                    {canExportSales && <button type="button" onClick={() => openExportModal(true)} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                      导出选中单据 (.xlsx)
+                    </button>}
+                    {canInvoiceSales && <button type="button" onClick={() => runBatchInvoice('INVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                      批量标记已开票
+                    </button>}
+                    {canInvoiceSales && <button type="button" onClick={() => runBatchInvoice('UNINVOICED')} className="w-full px-3 py-2 text-left hover:bg-brand-50">
+                      批量取消开票
+                    </button>}
+                    {canVoidSales && <button type="button" onClick={runBatchVoid} className="w-full px-3 py-2 text-left text-red-600 hover:bg-red-50">
+                      批量作废单据
+                    </button>}
+                  </div>
+                )}
+              </div>
             </div>}
 
             {canViewSales && (
@@ -1552,6 +1592,19 @@ export function SalesOrderListView({
                       </label>
                     ))}
                   </div>
+                </div>
+
+                <div className="pt-2 border-t">
+                  <div className="text-[11px] text-slate-400 mb-1.5">附加导出项（自动记忆本次选择）</div>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeExportSummary}
+                      onChange={(e) => saveIncludeExportSummary(e.target.checked)}
+                      className="accent-brand-500"
+                    />
+                    <span>合计（在清单末尾增加合计行，包含中文大写与小写金额）</span>
+                  </label>
                 </div>
               </div>
 

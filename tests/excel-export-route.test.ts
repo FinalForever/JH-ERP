@@ -92,3 +92,48 @@ test('customer export requires debt permission and denies a STAFF user with an a
   assert.equal(response.status, 403);
   assert.deepEqual(await response.json(), { error: '权限不足' });
 });
+
+test('v2.2.70-fix2: sumMoney, round2, and sales export summary preserve exact cent precision up to 10,000 max-value orders', async () => {
+  const { round2, sumMoney, sumDecimal4 } = await import('../src/lib/money');
+  const { resolveSalesExportSummaryPlan } = await import('../src/lib/sales-export-summary');
+
+  assert.equal(round2(1.005), 1.01);
+  assert.equal(round2(2.675), 2.68);
+  assert.equal(round2(20000000000000), 20000000000000);
+  assert.equal(round2(100000000000000), 100000000000000);
+  assert.equal(round2(10000000000000000), 10000000000000000);
+  assert.equal(round2(90071992547409.91), 90071992547409.91);
+
+  const total25T = sumMoney(Array.from({ length: 10000 }, () => 2500000000));
+  assert.equal(total25T, 25000000000000);
+  const plan25T = resolveSalesExportSummaryPlan(
+    [{ key: 'seq' }, { key: 'productName' }, { key: 'amount' }],
+    10001,
+    { itemAmount: total25T, receivableAmount: total25T, discountedAmount: total25T },
+  );
+  assert.equal(plan25T.amountValue, 25000000000000);
+  assert.equal(plan25T.chineseText, '贰拾伍万亿元整');
+
+  const total2250Max = sumMoney(Array.from({ length: 2250 }, () => 9999999999.99));
+  assert.equal(total2250Max, 22499999999977.5);
+  const plan2250Max = resolveSalesExportSummaryPlan(
+    [{ key: 'seq' }, { key: 'productName' }, { key: 'amount' }],
+    2251,
+    { itemAmount: total2250Max, receivableAmount: total2250Max, discountedAmount: total2250Max },
+  );
+  assert.equal(plan2250Max.amountValue, 22499999999977.5);
+  assert.ok(plan2250Max.chineseText.endsWith('伍角整'));
+
+  const totalMaxRoute = sumMoney(Array.from({ length: 10000 }, () => 9999999999.99));
+  assert.equal(totalMaxRoute, 99999999999900);
+  const planMaxRoute = resolveSalesExportSummaryPlan(
+    [{ key: 'seq' }, { key: 'productName' }, { key: 'amount' }],
+    10001,
+    { itemAmount: totalMaxRoute, receivableAmount: totalMaxRoute, discountedAmount: totalMaxRoute },
+  );
+  assert.equal(planMaxRoute.amountValue, 99999999999900);
+  assert.equal(planMaxRoute.chineseText, '玖拾玖万玖仟玖佰玖拾玖亿玖仟玖佰玖拾玖万玖仟玖佰元整');
+
+  assert.equal(sumDecimal4([0.0005, 0.0005]), 0.001);
+  assert.equal(sumDecimal4([1000000000000, 0.0001]), 1000000000000.0001);
+});
