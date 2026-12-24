@@ -1,0 +1,255 @@
+name: Android APK
+
+on:
+  push:
+    tags:
+      - 'android-v*'
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'src/lib/mobile-client.ts'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+    inputs:
+      build:
+        description: 'Android 构建号（正整数，1–99；手动运行只上传 Actions artifact，不发布 Release）'
+        required: true
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: 构建 Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      code: ${{ steps.version.outputs.code }}
+      name: ${{ steps.package.outputs.name }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+      signing_mode: ${{ steps.signing.outputs.mode }}
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1（固定提交）
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 安装 Android 平台（compileSdk 37，使用 runner 预装 SDK）
+        run: |
+          set -euo pipefail
+          # 不使用 android-actions/setup-android：其默认安装已下架的 "tools" 包会直接失败
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(ls -d "${SDK}"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)"
+          echo "ANDROID_HOME=${SDK}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK}" >> "$GITHUB_ENV"
+          echo "使用 ${SDKMANAGER}"
+          yes | "${SDKMANAGER}" --licenses > /dev/null || true
+          "${SDKMANAGER}" --install "platform-tools" "platforms;android-37" "build-tools;37.0.0" \
+            || "${SDKMANAGER}" --install "platform-tools" "platforms;android-37" \
+            || echo "::warning::sdkmanager 预装 android-37 失败，交由 Gradle 自动下载"
+          "${SDKMANAGER}" --list_installed | grep -E "platforms;|build-tools;" || true
+
+      - name: 配置 Gradle 缓存
+        uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2（固定提交）
+
+      - name: 安装 Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4（固定提交）
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+
+      - name: 安装根目录依赖
+        run: npm ci --no-audit --no-fund
+
+      - name: 安装 Capacitor 依赖
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+
+      - name: 生成 Prisma 客户端
+        run: npm run db:generate
+
+      - name: 移动端回归测试（含 Android 桥接路径）
+        run: node --test mobile/tests/*.test.mjs
+
+      - name: 校验统一版本号与标签
+        id: version
+        env:
+          INPUT_BUILD: ${{ github.event.inputs.build }}
+        run: |
+          set -euo pipefail
+          ROOT_VERSION="$(node -p "require('./package.json').version")"
+          MOBILE_VERSION="$(node -p "require('./mobile/package.json').version")"
+          GRADLE_VERSION="$(sed -nE 's/^[[:space:]]*versionName "([^"]+)".*/\1/p' mobile/android/app/build.gradle)"
+          UA_MARKER="$(node -p "require('./mobile/capacitor.config.json').android.appendUserAgent")"
+          SERVER_VERSION="$(sed -nE "s/^export const MOBILE_APP_VERSION = '([^']+)';/\1/p" src/lib/mobile-client.ts)"
+          if [[ "${GRADLE_VERSION}" != "${MOBILE_VERSION}" || "${SERVER_VERSION}" != "${MOBILE_VERSION}" ]]; then
+            echo "::error::mobile/package.json (${MOBILE_VERSION})、服务端移动 App 标识 (${SERVER_VERSION}) 与 Android versionName (${GRADLE_VERSION}) 必须一致；服务器/桌面版本为 ${ROOT_VERSION}，可独立递增"
+            exit 1
+          fi
+          # v2.1.16：服务端按最低兼容版本接受 App（MOBILE_APP_MIN_VERSION），它必须不高于本次 App 版本，否则新 App 会被自己的服务端拒绝
+          MIN_VERSION="$(sed -nE "s/^export const MOBILE_APP_MIN_VERSION = '([^']+)';/\1/p" src/lib/mobile-client.ts)"
+          if [[ -z "${MIN_VERSION}" ]] || [[ "$(printf '%s\n%s\n' "${MIN_VERSION}" "${MOBILE_VERSION}" | sort -V | head -n 1)" != "${MIN_VERSION}" ]]; then
+            echo "::error::服务端 MOBILE_APP_MIN_VERSION (${MIN_VERSION}) 必须存在且不高于 App 版本 ${MOBILE_VERSION}"
+            exit 1
+          fi
+          echo "服务端接受的最低 App 版本：${MIN_VERSION}"
+          if [[ "${UA_MARKER}" != "JHERPMobile/${MOBILE_VERSION} (Android)" ]]; then
+            echo "::error::capacitor.config.json android.appendUserAgent (${UA_MARKER}) 必须为 JHERPMobile/${MOBILE_VERSION} (Android)"
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            BUILD="${INPUT_BUILD}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            BUILD="1"
+          else
+            TAG_PREFIX="android-v${MOBILE_VERSION}-"
+            if [[ "${GITHUB_REF_NAME}" != "${TAG_PREFIX}"* ]]; then
+              echo "::error::Android 标签 ${GITHUB_REF_NAME} 必须以 ${TAG_PREFIX} 开头"
+              exit 1
+            fi
+            BUILD="${GITHUB_REF_NAME#"${TAG_PREFIX}"}"
+          fi
+          if [[ ! "${BUILD}" =~ ^[1-9][0-9]?$ ]]; then
+            echo "::error::Android 构建号必须是 1–99 的正整数（当前：${BUILD}）"
+            exit 1
+          fi
+          IFS=. read -r MAJOR MINOR PATCH <<< "${MOBILE_VERSION}"
+          VERSION_CODE=$(( MAJOR * 1000000 + MINOR * 10000 + PATCH * 100 + BUILD ))
+          echo "version=${MOBILE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "server_version=${ROOT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "将构建 Android App v${MOBILE_VERSION}（build ${BUILD}，versionCode ${VERSION_CODE}）；服务器/电脑版为 v${ROOT_VERSION}"
+
+      - name: 构建 App 内置静态 UI
+        run: npm run build:mobile-ui
+
+      - name: 同步 Capacitor Android 工程
+        working-directory: mobile
+        run: npx cap sync android
+
+      - name: 准备签名密钥
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DIR="${RUNNER_TEMP}/jh-signing"
+          mkdir -p "${DIR}"
+          if [[ -n "${KEYSTORE_BASE64}" && -n "${KEYSTORE_PASSWORD}" && -n "${KEY_ALIAS}" ]]; then
+            printf '%s' "${KEYSTORE_BASE64}" | base64 -d > "${DIR}/release.p12"
+            STORE_PASS="${KEYSTORE_PASSWORD}"
+            ALIAS="${KEY_ALIAS}"
+            KEY_PASS="${KEY_PASSWORD:-${KEYSTORE_PASSWORD}}"
+            echo "mode=secrets" >> "$GITHUB_OUTPUT"
+            echo "使用仓库 Secrets 中的固定签名密钥（可覆盖安装升级）"
+          else
+            STORE_PASS="$(openssl rand -hex 16)"
+            ALIAS="jherp"
+            KEY_PASS="${STORE_PASS}"
+            keytool -genkeypair -storetype PKCS12 -keystore "${DIR}/release.p12" -alias "${ALIAS}" \
+              -keyalg RSA -keysize 2048 -validity 10950 -storepass "${STORE_PASS}" -keypass "${KEY_PASS}" \
+              -dname "CN=JH-ERP Sideload, O=JH-ERP, C=CN" -noprompt
+            echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等 Secrets：本次使用临时生成的签名密钥。APK 可直接侧载安装，但与其他构建签名不同，升级前需先卸载旧版。"
+          fi
+          echo "::add-mask::${STORE_PASS}"
+          echo "::add-mask::${KEY_PASS}"
+          {
+            echo "JH_ANDROID_KEYSTORE=${DIR}/release.p12"
+            echo "JH_ANDROID_KEYSTORE_PASSWORD=${STORE_PASS}"
+            echo "JH_ANDROID_KEY_ALIAS=${ALIAS}"
+            echo "JH_ANDROID_KEY_PASSWORD=${KEY_PASS}"
+          } >> "$GITHUB_ENV"
+
+      - name: 构建签名 Release APK
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease -PjhVersionCode=${{ steps.version.outputs.code }} 2>&1 | tee "${RUNNER_TEMP}/gradle.log"
+
+      - name: 校验并命名 APK
+        id: package
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          BUILD="${{ steps.version.outputs.build }}"
+          SRC="$(ls mobile/android/app/build/outputs/apk/release/*.apk | grep -v unsigned | head -n 1)"
+          test -f "${SRC}" || { echo "::error::未找到签名 APK"; ls -R mobile/android/app/build/outputs || true; exit 1; }
+          BT="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          "${BT}/apksigner" verify --print-certs "${SRC}"
+          BADGING="$("${BT}/aapt2" dump badging "${SRC}")"
+          echo "${BADGING}" | head -n 3
+          echo "${BADGING}" | grep -q "package: name='com.jherp.mobile' versionCode='${{ steps.version.outputs.code }}' versionName='${VERSION}'" || { echo "::error::APK 包名/版本不匹配"; exit 1; }
+          echo "${BADGING}" | grep -q "application-label:'嘉恒进销存'" || { echo "::error::APK 应用名不是 嘉恒进销存"; exit 1; }
+          # v2.1.19：APK 内置界面必须是本次构建（版本 + 提交一致）
+          UI_INFO="$(unzip -p "${SRC}" assets/public/erp/build-info.json)"
+          echo "APK 内置界面：${UI_INFO}"
+          grep -q "\"version\": \"${{ steps.version.outputs.server_version }}\"" <<< "${UI_INFO}" || { echo "::error::APK 内置界面服务端代码版本不匹配"; exit 1; }
+          grep -q "\"appVersion\": \"${VERSION}\"" <<< "${UI_INFO}" || { echo "::error::APK 内置界面目标 App 版本不匹配"; exit 1; }
+          grep -q "\"commit\": \"${GITHUB_SHA:0:12}\"" <<< "${UI_INFO}" || { echo "::error::APK 内置界面不是本次提交构建"; exit 1; }
+          unzip -p "${SRC}" 'assets/public/erp/assets/index-*.js' | grep -c 'data-entry-style-switch' > /dev/null || { echo "::error::APK 内置界面缺少开单样式切换"; exit 1; }
+          # v2.1.20：紧凑 = 网页同款整页开单
+          unzip -p "${SRC}" 'assets/public/erp/assets/index-*.js' | grep -c 'data-entry-layout' > /dev/null || { echo "::error::APK 内置界面缺少网页同款紧凑开单"; exit 1; }
+          mkdir -p build/android
+          NAME="JH-ERP-Android-v${VERSION}-${BUILD}.apk"
+          cp "${SRC}" "build/android/${NAME}"
+          ls -lh "build/android/${NAME}"
+          sha256sum "build/android/${NAME}"
+          echo "apk=build/android/${NAME}" >> "$GITHUB_OUTPUT"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "build/android/${NAME}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: 上传 Actions artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（固定提交）
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.apk }}
+
+  publish-release:
+    name: 发布 Android GitHub Release
+    needs: build-android
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0（固定提交）
+        with:
+          name: ${{ needs.build-android.outputs.name }}
+          path: build/android
+
+      - name: 发布到 GitHub Releases
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2（固定提交）
+        with:
+          name: 嘉恒进销存 Android v${{ needs.build-android.outputs.version }}-build${{ needs.build-android.outputs.build }}
+          body: |
+            JH-ERP Android App v${{ needs.build-android.outputs.version }}，build ${{ needs.build-android.outputs.build }}（versionCode ${{ needs.build-android.outputs.code }}），由标签 `${{ github.ref_name }}` 触发。
+            此 App 版本由服务端移动版本标识校验；移动 App 版本与服务器/电脑版版本独立，服务器通过最低兼容版本控制旧 App 是否受支持。
+
+            安装：下载 `${{ needs.build-android.outputs.name }}` 到手机，允许「安装未知来源应用」后安装（Android 8.0 及以上）。
+            签名：${{ needs.build-android.outputs.signing_mode == 'secrets' && '仓库固定签名密钥，可直接覆盖升级。' || '临时签名密钥（仓库未配置 ANDROID_KEYSTORE_BASE64 Secrets），若已安装其他构建，请先卸载旧版再安装。' }}
+            SHA-256：`${{ needs.build-android.outputs.sha256 }}`
+          files: build/android/${{ needs.build-android.outputs.name }}
+          fail_on_unmatched_files: true
