@@ -6,6 +6,7 @@ import { describeError } from '../lib/api.ts';
 import { bridge } from '../lib/bridge.ts';
 import { scanCamera } from '../lib/scan.ts';
 import { useBackClose } from '../lib/back-button.ts';
+import { isPlainEnterKey } from '../../../../src/lib/keyboard-shortcuts.ts';
 
 export function Page({
   title, back = true, backFallback, backIcon = 'back', onBack, right, children, footer, header, plain, tabbar, className,
@@ -163,7 +164,14 @@ export function SearchBar({ value, onChange, onSubmit, onScan, placeholder, righ
       <form className="search-box" onSubmit={(event) => { event.preventDefault(); onSubmit?.(value.trim()); (document.activeElement as HTMLElement | null)?.blur?.(); }}>
         <Icon name="search" size={18} className="muted" />
         <input type="search" enterKeyHint="search" value={value} placeholder={placeholder || '搜索'} autoFocus={autoFocus}
-          onChange={(event) => onChange(event.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (!isPlainEnterKey(event) || !onSubmit) return;
+            event.preventDefault();
+            onSubmit(value.trim());
+            (event.currentTarget as HTMLInputElement).blur();
+          }}
+          autoCapitalize="off" autoCorrect="off" spellCheck={false} />
         {value ? <button type="button" className="icon-btn" aria-label="清空" onClick={() => { onChange(''); onSubmit?.(''); }}><Icon name="close" size={16} /></button> : null}
         {onScan ? <ScanButton onScan={onScan} label="扫码搜索" /> : null}
       </form>

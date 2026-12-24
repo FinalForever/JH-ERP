@@ -165,7 +165,7 @@
 | `prisma/schema.prisma` | PostgreSQL 18 数据模型：平台管理与安全表包括 `Tenant`、`PlatformSetting`、`PlatformAdmin`/`PlatformAdminSession`、`RegistrationInvite`、`TenantBackupPolicy`/`TenantBackup`、`RateLimit`、`BackupAlertNonce`、`EncryptionKeyBinding`；另有租户账号/审计、系统配置、打印模板及进销存业务表。租户数据按独立 schema 使用同一 Prisma 模型定义。 |
 | `prisma/seed.ts` | 人工执行的幂等初始化脚本，只面向 `public`；默认拒绝执行，必须显式设置 `MANUAL_SEED=1` 并提供至少 12 位的 `SEED_ADMIN_PASSWORD`。可选创建 `sales01`（需 `SEED_SALES_PASSWORD`）及示例数据（`SEED_SAMPLE_DATA=1`）；容器不会自动运行 seed。新租户管理员由 `provisionTenantAccount()` 初始化。 |
 | `public/manifest.json` | PWA 应用清单（名称「嘉恒进销存」、standalone 显示模式、主题色）。 | 
-| `public/sw.js` | 轻量 Service Worker（缓存名 `jh-erp-static-v3`，支持移动端添加到主屏幕）。 |
+| `public/sw.js` | 轻量 Service Worker（缓存名 `jh-erp-static-v4`，支持移动端添加到主屏幕）。 |
 | `public/icon.svg` | 应用矢量图标。 |
 
 ### 5.4 核心工具库 `src/lib/`（主要文件）

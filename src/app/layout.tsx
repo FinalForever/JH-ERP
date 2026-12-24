@@ -5,6 +5,7 @@ import { PwaRegister } from '@/components/PwaRegister';
 import { DesktopIdleLockGate } from '@/components/DesktopIdleLockGate';
 import { AppDialogHost } from '@/components/AppDialogHost';
 import { NumericInputSafety } from '@/components/NumericInputSafety';
+import { GlobalKeyboardGuard } from '@/components/GlobalKeyboardGuard';
 import { CspNonceProvider } from '@/lib/csp-nonce';
 
 export const metadata: Metadata = {
@@ -40,6 +41,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <CspNonceProvider nonce={nonce}>
           <PwaRegister />
           <NumericInputSafety />
+          <GlobalKeyboardGuard />
           <DesktopIdleLockGate />
           {children}
           <AppDialogHost />

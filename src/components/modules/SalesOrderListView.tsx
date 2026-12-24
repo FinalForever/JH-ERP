@@ -2,6 +2,7 @@
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { submitAsyncImport } from '@/lib/async-import-client';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
@@ -814,9 +815,9 @@ export function SalesOrderListView({
               <option value="lastMonth">上月</option>
               <option value="thisYear">本年</option>
             </select>
-            <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setDatePreset('custom'); setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
+            <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setDatePreset('custom'); setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }} onKeyDown={onEnterKeyDown(submitQuery)} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
             <span className="text-slate-400">至</span>
-            <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setDatePreset('custom'); setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
+            <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setDatePreset('custom'); setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }} onKeyDown={onEnterKeyDown(submitQuery)} className="h-11 sm:h-8 min-w-0 max-w-full px-2 border border-slate-300 rounded-sm" />
             <label className="inline-flex items-center gap-1.5 ml-2 cursor-pointer text-slate-700">
               <input type="checkbox" checked={hideVoided} onChange={(e) => setHideVoided(e.target.checked)} className="accent-brand-500" />
               <span>隐藏作废单据</span>
@@ -829,7 +830,8 @@ export function SalesOrderListView({
                 type="text"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                                placeholder="单据编号/客户/商品名称/条码/备注"
+                onKeyDown={onEnterKeyDown(submitQuery)}
+                placeholder="单据编号/客户/商品名称/条码/备注"
                 className="w-full sm:w-56 md:w-64 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
               />
               <button type="button" onClick={submitQuery} className="min-w-11 h-11 sm:h-8 px-3 bg-brand-500 hover:bg-brand-600 text-white rounded-r flex items-center justify-center">
@@ -854,7 +856,8 @@ export function SalesOrderListView({
                   placeholder="商品名称 / 简拼 / 条码"
                   value={adv.productName}
                   onChange={(e) => setAdv({ ...adv, productName: e.target.value })}
-                                    className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  onKeyDown={onEnterKeyDown(submitQuery)}
+                  className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
               <label className="flex items-center gap-1.5">
@@ -863,7 +866,8 @@ export function SalesOrderListView({
                   placeholder="请输入规格搜索"
                   value={adv.spec}
                   onChange={(e) => setAdv({ ...adv, spec: e.target.value })}
-                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  onKeyDown={onEnterKeyDown(submitQuery)}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
               <label className="flex items-center gap-1.5">
@@ -872,7 +876,8 @@ export function SalesOrderListView({
                   placeholder="请输入货号"
                   value={adv.skuCode}
                   onChange={(e) => setAdv({ ...adv, skuCode: e.target.value })}
-                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  onKeyDown={onEnterKeyDown(submitQuery)}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
               <label className="flex items-center gap-1.5">
@@ -881,8 +886,9 @@ export function SalesOrderListView({
                   placeholder="商品税收分类编码"
                   value={adv.taxCode}
                   onChange={(e) => setAdv({ ...adv, taxCode: e.target.value })}
+                  onKeyDown={onEnterKeyDown(submitQuery)}
                   maxLength={200}
-                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
               <label className="flex items-center gap-1.5">
@@ -891,7 +897,8 @@ export function SalesOrderListView({
                   placeholder="请输入条形码"
                   value={adv.barcode}
                   onChange={(e) => setAdv({ ...adv, barcode: e.target.value })}
-                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  onKeyDown={onEnterKeyDown(submitQuery)}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
               {canViewCustomers && (
@@ -907,7 +914,11 @@ export function SalesOrderListView({
                       setAdv({ ...adv, customerId: '', customerName: e.target.value });
                       setCustomerDropdownOpen(true);
                     }}
-                                        className="w-full h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                    onKeyDown={onEnterKeyDown(() => {
+                      setCustomerDropdownOpen(false);
+                      submitQuery();
+                    })}
+                    className="w-full h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                   />
                   {customerDropdownOpen && (
                     <div className="absolute left-0 right-0 top-9 z-40 max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-sm shadow-lg py-1">
@@ -1003,6 +1014,7 @@ export function SalesOrderListView({
                     placeholder="明细行备注关键字"
                     value={adv.itemRemark}
                     onChange={(e) => setAdv({ ...adv, itemRemark: e.target.value })}
+                    onKeyDown={onEnterKeyDown(submitQuery)}
                     className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                   />
                 </label>
@@ -1018,6 +1030,7 @@ export function SalesOrderListView({
                     placeholder="单据备注关键字"
                     value={adv.remark}
                     onChange={(e) => setAdv({ ...adv, remark: e.target.value })}
+                    onKeyDown={onEnterKeyDown(submitQuery)}
                     className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                   />
                 </label>
@@ -1028,7 +1041,8 @@ export function SalesOrderListView({
                   placeholder="请输入快递单号"
                   value={adv.trackingNo}
                   onChange={(e) => setAdv({ ...adv, trackingNo: e.target.value })}
-                                    className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                  onKeyDown={onEnterKeyDown(submitQuery)}
+                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
               <label className="flex items-center gap-1.5">

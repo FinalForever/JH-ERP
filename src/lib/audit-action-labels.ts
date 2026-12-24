@@ -17,6 +17,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   PRODUCT_UPDATE: '修改商品',
   PRODUCT_DELETE: '删除商品',
   PRODUCT_IMPORT: '导入商品',
+  PRODUCT_BATCH_STOCK_ALERT: '批量调整库存预警',
   CUSTOMER_CREATE: '新增客户',
   CUSTOMER_UPDATE: '修改客户',
   CUSTOMER_DELETE: '删除客户',

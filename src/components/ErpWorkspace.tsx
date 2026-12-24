@@ -422,7 +422,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     }
     if (tab.key === 'analytics') return <AnalyticsView role={currentUser.role} />;
     if (tab.key === 'settings') {
-      return <SettingsView user={currentUser} settings={settings} onSettingsUpdated={setSettings} onCurrentUserUpdated={(u) => setCurrentUser((prev) => ({ ...prev, ...u }))} />;
+      return <SettingsView user={currentUser} settings={settings} onSettingsUpdated={setSettings} onCurrentUserUpdated={(u) => setCurrentUser((prev) => ({ ...prev, ...u }))} onProductsBatchUpdated={() => setProductRefresh((n) => n + 1)} />;
     }
     return null;
   }

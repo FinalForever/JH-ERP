@@ -6,6 +6,8 @@ import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { downloadExcelWithAlert } from '@/lib/excel-download';
 import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
+import { executeBatchStockAlert } from '@/lib/batch-stock-alert';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Eye, Edit2, Trash2, Download, Upload, X, Settings, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
 import {
@@ -136,6 +138,8 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
   const importInputRef = useRef<HTMLInputElement>(null);
   // v2.1.96：删除商品的同步闩（见 handleDeleteProduct）
   const deletingRef = useRef(false);
+  const stockAlertBusyRef = useRef(false);
+  const [stockAlertBusy, setStockAlertBusy] = useState<'enable' | 'disable' | null>(null);
   /** v2.1.95：商品列表的请求序号 + AbortController（只让最新一次请求写回列表与加载态） */
   const productListSeq = useRef(0);
   const productListAbortRef = useRef<AbortController | null>(null);
@@ -272,6 +276,31 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
     }
   }
 
+  async function handleBatchStockAlert(enabled: boolean) {
+    if (!canEditProduct || checkedIds.length === 0 || stockAlertBusyRef.current) return;
+    const actionLabel = enabled ? '开启' : '关闭';
+    if (!(await appConfirm(`确定为已勾选的 ${checkedIds.length} 个商品批量${actionLabel}库存预警吗？`))) return;
+    stockAlertBusyRef.current = true;
+    setStockAlertBusy(enabled ? 'enable' : 'disable');
+    try {
+      const result = await executeBatchStockAlert(checkedIds, enabled);
+      if (result.completedChunks > 0) await loadProducts();
+      if (!result.ok) {
+        const partialHint = result.completedChunks > 0
+          ? `（已完成前 ${result.completedChunks} 批共 ${result.activeCount} 个商品，本次变更 ${result.updatedCount} 个）`
+          : '';
+        await appAlert(`${result.error || `批量${actionLabel}库存预警失败`}${partialHint}`);
+        return;
+      }
+      await appAlert(`已为所选 ${result.activeCount} 个在售商品${actionLabel}库存预警（本次变更 ${result.updatedCount} 个）。`);
+    } catch {
+      await appAlert(`网络异常，批量${actionLabel}库存预警失败`);
+    } finally {
+      stockAlertBusyRef.current = false;
+      setStockAlertBusy(null);
+    }
+  }
+
   return (
     <div className="flex flex-col h-full bg-white">
       <div className="p-3 border-b border-slate-200 flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
@@ -313,8 +342,28 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             <Settings className="w-3.5 h-3.5" /> 自定义列/顺序
           </button>
           {checkedIds.length > 0 && (
-            <span className="inline-flex items-center gap-2 px-2 py-1 rounded-sm bg-brand-50 text-brand-700">
+            <span className="inline-flex flex-wrap items-center gap-2 px-2 py-1 rounded-sm bg-brand-50 text-brand-700">
               已勾选 {checkedIds.length} 个商品
+              {canEditProduct && (
+                <>
+                  <button
+                    type="button"
+                    disabled={stockAlertBusy !== null}
+                    onClick={() => void handleBatchStockAlert(true)}
+                    className="px-1.5 py-0.5 rounded-sm bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] disabled:opacity-50"
+                  >
+                    {stockAlertBusy === 'enable' ? '开启中…' : '批量开启预警'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={stockAlertBusy !== null}
+                    onClick={() => void handleBatchStockAlert(false)}
+                    className="px-1.5 py-0.5 rounded-sm border border-rose-300 bg-white hover:bg-rose-50 text-rose-600 text-[11px] disabled:opacity-50"
+                  >
+                    {stockAlertBusy === 'disable' ? '关闭中…' : '批量关闭预警'}
+                  </button>
+                </>
+              )}
               <button type="button" onClick={() => setCheckedIds([])} className="underline">取消选择</button>
             </span>
           )}
@@ -325,6 +374,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             type="text"
             value={searchDraft.q}
             onChange={(e) => updateSearchDraft('q', e.target.value)}
+            onKeyDown={onEnterKeyDown(submitProductSearch)}
             placeholder="名称 / 简拼 / 型号 / 条码 / 规格 / 税收编码"
             className="flex-1 min-w-0 sm:flex-none sm:w-60 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l text-xs focus:border-brand-500 focus:outline-hidden"
           />
@@ -367,6 +417,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
                 <input
                   value={searchDraft[key] as string}
                   onChange={(e) => updateSearchDraft(key, e.target.value as ProductSearchFilters[typeof key])}
+                  onKeyDown={onEnterKeyDown(submitProductSearch)}
                   placeholder={`请输入${label}`}
                   className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
@@ -385,6 +436,7 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
                   step="any"
                   value={searchDraft[key] as string}
                   onChange={(e) => updateSearchDraft(key, e.target.value as ProductSearchFilters[typeof key])}
+                  onKeyDown={onEnterKeyDown(submitProductSearch)}
                   placeholder="不限"
                   className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white font-mono focus:border-brand-500 focus:outline-hidden"
                 />

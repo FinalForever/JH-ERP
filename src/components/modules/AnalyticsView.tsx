@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { appAlert } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { Role, fmtMoney } from '@/lib/types';
 
 function shanghaiDateString(date: Date) {
@@ -25,7 +26,7 @@ interface AnalyticsData {
     grossProfit?: number;
     profitMargin?: number;
   };
-  topProducts: Array<{ productId: string; productName: string; qty: number; amount: number; grossProfit?: number }>;
+  topProducts: Array<{ productId: string; productName: string; primaryUnit?: string; qty: number; amount: number; grossProfit?: number }>;
   topCustomers: Array<{ customerId: string; customerName: string; orderCount: number; salesAmount: number; unpaidAmount?: number; grossProfit?: number }>;
 }
 
@@ -101,9 +102,9 @@ export function AnalyticsView({ role }: { role: Role }) {
     <div className="p-4 space-y-4 overflow-auto h-full">
       <div className="bg-white p-3 rounded-lg border flex flex-wrap items-center gap-2 text-xs">
         <span className="font-semibold text-slate-700">统计区间：</span>
-        <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); }} className="h-8 px-2 border rounded-sm" />
+        <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); }} onKeyDown={onEnterKeyDown(() => { setSubmittedStartDate(startDate); setSubmittedEndDate(endDate); })} className="h-8 px-2 border rounded-sm" />
         <span>至</span>
-        <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); }} className="h-8 px-2 border rounded-sm" />
+        <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); }} onKeyDown={onEnterKeyDown(() => { setSubmittedStartDate(startDate); setSubmittedEndDate(endDate); })} className="h-8 px-2 border rounded-sm" />
         <button type="button" onClick={() => {
           setSubmittedStartDate(startDate);
           setSubmittedEndDate(endDate);
@@ -155,7 +156,7 @@ export function AnalyticsView({ role }: { role: Role }) {
               {data.topProducts.map((p) => (
                 <tr key={p.productId}>
                   <td className="py-2 px-3 font-medium">{p.productName}</td>
-                  <td className="py-2 px-2 text-right font-mono">{p.qty}</td>
+                  <td className="py-2 px-2 text-right font-mono">{p.qty}{p.primaryUnit ? ` ${p.primaryUnit}` : ''}</td>
                   <td className="py-2 px-2 text-right font-mono text-brand-600">¥{fmtMoney(p.amount)}</td>
                   {canViewGrossProfit && <td className="py-2 px-3 text-right font-mono text-emerald-600">¥{fmtMoney(p.grossProfit ?? 0)}</td>}
                 </tr>

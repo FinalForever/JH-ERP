@@ -8,6 +8,7 @@ import './styles.css';
 import { hydrateOrderEntryStyleFromNative, hydrateThemeModeFromNative } from './lib/app-prefs.ts';
 import { installStatusBarStyle } from './lib/status-bar.ts';
 import { installTheme } from './lib/theme.ts';
+import { shouldPreventGlobalSelectAll } from '../../../src/lib/select-all-guard.ts';
 
 // v2.1.19：开单界面样式以原生本机存储为准（WKWebView localStorage 异步落盘可能丢失）
 void hydrateOrderEntryStyleFromNative();
@@ -16,6 +17,11 @@ installTheme();
 // v2.1.21：浅色顶栏配深色状态栏文字（iPhone 时间 / 电量可见）
 installStatusBarStyle();
 void hydrateThemeModeFromNative();
+document.addEventListener('keydown', (event) => {
+  if (shouldPreventGlobalSelectAll(event, document.activeElement)) {
+    event.preventDefault();
+  }
+}, { capture: true });
 
 /** 打印模板渲染器（PrintRenderer）通过 CspNonceProvider 生成样式表；App 内置页面没有服务器 CSP nonce，使用本地随机值。 */
 function localNonce(): string {

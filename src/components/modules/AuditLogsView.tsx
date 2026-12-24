@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { FileText, RefreshCw, Search, ShieldAlert, RotateCcw } from 'lucide-react';
 import { PaginationBar } from '@/components/PaginationBar';
 import { getAuditActionLabel } from '@/lib/audit-action-labels';
@@ -53,6 +54,7 @@ const ACTION_META: Record<string, { label: string; badge: string }> = {
   PRODUCT_UPDATE: { label: '修改商品', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   PRODUCT_DELETE: { label: '删除商品', badge: 'bg-red-50 text-red-700 border-red-200' },
   PRODUCT_IMPORT: { label: '导入商品', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  PRODUCT_BATCH_STOCK_ALERT: { label: '批量调整库存预警', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   CUSTOMER_CREATE: { label: '新增客户', badge: 'bg-teal-50 text-teal-700 border-teal-200' },
   CUSTOMER_UPDATE: { label: '修改客户', badge: 'bg-teal-50 text-teal-700 border-teal-200' },
   CUSTOMER_DELETE: { label: '删除客户', badge: 'bg-red-50 text-red-700 border-red-200' },
@@ -250,6 +252,7 @@ export function AuditLogsView() {
             type="date"
             value={startDate}
             onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }}
+            onKeyDown={onEnterKeyDown(submitFilters)}
             className="h-8 px-2 border border-slate-300 rounded-sm bg-white"
           />
           <span className="text-slate-400">至</span>
@@ -257,6 +260,7 @@ export function AuditLogsView() {
             type="date"
             value={endDate}
             onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }}
+            onKeyDown={onEnterKeyDown(submitFilters)}
             className="h-8 px-2 border border-slate-300 rounded-sm bg-white"
           />
         </div>
@@ -266,6 +270,7 @@ export function AuditLogsView() {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
+            onKeyDown={onEnterKeyDown(submitFilters)}
             placeholder="搜单号 / 商品 / 客户 / 操作摘要 / IP..."
             className="w-full h-8 pl-8 pr-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
           />

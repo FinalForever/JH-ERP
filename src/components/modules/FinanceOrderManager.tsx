@@ -3,6 +3,7 @@
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { sumMoney } from '@/lib/money';
 import { fetchJson } from '@/lib/client-fetch';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { uploadFilesToServer } from '@/lib/upload-client';
 import { openApiDownload } from '@/lib/mobile-bridge';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -1067,6 +1068,10 @@ export function FinanceOrderManager({
                 if (v && dateTo && v > dateTo) setDateTo(v);
                 setPage(1);
               }}
+              onKeyDown={onEnterKeyDown(() => {
+                setSubmittedFilters({ dateFrom, dateTo, hideVoided, q: q.trim(), sortBy, sortDir });
+                setPage(1);
+              })}
               className="h-7 px-2 border border-slate-300 rounded-sm bg-white text-slate-700"
             />
             <span className="text-slate-400">至</span>
@@ -1080,6 +1085,10 @@ export function FinanceOrderManager({
                 if (v && dateFrom && v < dateFrom) setDateFrom(v);
                 setPage(1);
               }}
+              onKeyDown={onEnterKeyDown(() => {
+                setSubmittedFilters({ dateFrom, dateTo, hideVoided, q: q.trim(), sortBy, sortDir });
+                setPage(1);
+              })}
               className="h-7 px-2 border border-slate-300 rounded-sm bg-white text-slate-700"
             />
             <label className="flex items-center gap-1.5 ml-2 text-slate-700 cursor-pointer select-none">
@@ -1098,6 +1107,10 @@ export function FinanceOrderManager({
               <input
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
+                onKeyDown={onEnterKeyDown(() => {
+                  setSubmittedFilters({ dateFrom, dateTo, hideVoided, q: q.trim(), sortBy, sortDir });
+                  setPage(1);
+                })}
                 placeholder={`${partyLabel}/单据编号/备注`}
                 className="h-7 px-2.5 w-48 outline-hidden text-xs"
               />

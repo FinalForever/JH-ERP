@@ -5,6 +5,7 @@ import { Page, SearchBar, Tabs, Sheet, Switch, Amount, ErrorBox, LoadMore, Fab, 
 import { Icon } from '../components/Icon.tsx';
 import { PartyPicker, type PartyOption } from '../components/pickers.tsx';
 import { dayHeading, groupByDay, orderStatusText, quickRange, type QuickRange } from '../lib/format.ts';
+import { onEnterKeyDown } from '../../../../src/lib/keyboard-shortcuts.ts';
 
 type OrderType = 'SALE' | 'QUOTE' | 'RETURN';
 
@@ -195,11 +196,14 @@ export function SalesFilterSheet({ value, onApply, onClose }: { value: SalesFilt
     return draft.startDate === r.startDate && draft.endDate === r.endDate;
   };
 
+  const applyFilters = () => onApply(sanitizeSalesFilters(draft, { canViewCustomers, canViewRemark }));
+  const onFilterEnter = onEnterKeyDown(applyFilters);
+
   return (
     <Sheet title="筛选" onClose={onClose} full footer={(
       <>
         <button type="button" className="btn gray" onClick={() => setDraft(EMPTY_SALES_FILTERS)}>清空条件</button>
-        <button type="button" className="btn primary" onClick={() => onApply(sanitizeSalesFilters(draft, { canViewCustomers, canViewRemark }))}>确定</button>
+        <button type="button" className="btn primary" onClick={applyFilters}>确定</button>
       </>
     )}>
       <div className="filter-label">单据日期</div>
@@ -224,40 +228,40 @@ export function SalesFilterSheet({ value, onApply, onClose }: { value: SalesFilt
       <div className="filter-label">商品信息</div>
       <div className="filter-field">
         <span className="filter-field-label">商品名称</span>
-        <input className="input" value={draft.productName} onChange={(e) => set({ productName: e.target.value })} placeholder="商品名称" aria-label="商品名称" />
+        <input className="input" value={draft.productName} onChange={(e) => set({ productName: e.target.value })} onKeyDown={onFilterEnter} placeholder="商品名称" aria-label="商品名称" />
       </div>
       <div className="filter-field">
         <span className="filter-field-label">条形码</span>
         <div className="row" style={{ gap: 6 }}>
-          <input className="input grow" value={draft.barcode} onChange={(e) => set({ barcode: e.target.value })} placeholder="请输入条形码" aria-label="条形码" inputMode="numeric" autoCapitalize="off" autoCorrect="off" />
+          <input className="input grow" value={draft.barcode} onChange={(e) => set({ barcode: e.target.value })} onKeyDown={onFilterEnter} placeholder="请输入条形码" aria-label="条形码" inputMode="numeric" autoCapitalize="off" autoCorrect="off" />
           <ScanButton onScan={(code) => set({ barcode: code })} label="扫描条形码" />
         </div>
       </div>
       <div className="filter-grid">
         <div className="filter-field">
           <span className="filter-field-label">规格</span>
-          <input className="input" value={draft.spec} onChange={(e) => set({ spec: e.target.value })} placeholder="请输入规格" aria-label="规格" />
+          <input className="input" value={draft.spec} onChange={(e) => set({ spec: e.target.value })} onKeyDown={onFilterEnter} placeholder="请输入规格" aria-label="规格" />
         </div>
         <div className="filter-field">
           <span className="filter-field-label">货号</span>
-          <input className="input" value={draft.skuCode} onChange={(e) => set({ skuCode: e.target.value })} placeholder="请输入货号" aria-label="货号" />
+          <input className="input" value={draft.skuCode} onChange={(e) => set({ skuCode: e.target.value })} onKeyDown={onFilterEnter} placeholder="请输入货号" aria-label="货号" />
         </div>
       </div>
       {canViewRemark ? (
         <div className="filter-grid">
           <div className="filter-field">
             <span className="filter-field-label">单据备注</span>
-            <input className="input" value={draft.remark} onChange={(e) => set({ remark: e.target.value })} placeholder="备注关键字" aria-label="单据备注" />
+            <input className="input" value={draft.remark} onChange={(e) => set({ remark: e.target.value })} onKeyDown={onFilterEnter} placeholder="备注关键字" aria-label="单据备注" />
           </div>
           <div className="filter-field">
             <span className="filter-field-label">明细备注</span>
-            <input className="input" value={draft.itemRemark} onChange={(e) => set({ itemRemark: e.target.value })} placeholder="行备注关键字" aria-label="明细备注" />
+            <input className="input" value={draft.itemRemark} onChange={(e) => set({ itemRemark: e.target.value })} onKeyDown={onFilterEnter} placeholder="行备注关键字" aria-label="明细备注" />
           </div>
         </div>
       ) : null}
       <div className="filter-field">
         <span className="filter-field-label">快递单号</span>
-        <input className="input" value={draft.trackingNo} onChange={(e) => set({ trackingNo: e.target.value })} placeholder="请输入快递单号" aria-label="快递单号" autoCapitalize="off" autoCorrect="off" />
+        <input className="input" value={draft.trackingNo} onChange={(e) => set({ trackingNo: e.target.value })} onKeyDown={onFilterEnter} placeholder="请输入快递单号" aria-label="快递单号" autoCapitalize="off" autoCorrect="off" />
       </div>
 
       {canViewCustomers ? (

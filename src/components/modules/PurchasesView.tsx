@@ -5,6 +5,7 @@ import { formatBusinessDate } from '@/lib/business-date';
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -1924,6 +1925,7 @@ export function PurchasesView({
                     setEditorSupplierQ(q);
                     void loadEditorSuppliers(q, 1);
                   }}
+                  onKeyDown={onEnterKeyDown(() => void loadEditorSuppliers(editorSupplierQ, 1))}
                   placeholder="搜索全部供应商..."
                   aria-label="搜索供应商"
                   className="h-8 w-44 px-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
@@ -2392,9 +2394,9 @@ export function PurchasesView({
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-slate-600">单据日期</span>
-                <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }} className="h-8 px-2 border border-slate-300 rounded-sm" />
+                <input type="date" value={startDate} onChange={(e) => { const v = e.target.value; setStartDate(v); if (v && endDate && v > endDate) setEndDate(v); setPage(1); }} onKeyDown={onEnterKeyDown(submitOrderFilters)} className="h-8 px-2 border border-slate-300 rounded-sm" />
                 <span className="text-slate-400">至</span>
-                <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }} className="h-8 px-2 border border-slate-300 rounded-sm" />
+                <input type="date" value={endDate} onChange={(e) => { const v = e.target.value; setEndDate(v); if (v && startDate && v < startDate) setStartDate(v); setPage(1); }} onKeyDown={onEnterKeyDown(submitOrderFilters)} className="h-8 px-2 border border-slate-300 rounded-sm" />
                 <label className="inline-flex items-center gap-1.5 ml-2 cursor-pointer text-slate-700">
                   <input type="checkbox" checked={hideVoided} onChange={(e) => setHideVoided(e.target.checked)} className="accent-brand-500" />
                   <span>隐藏作废单据</span>
@@ -2405,6 +2407,7 @@ export function PurchasesView({
                   <input
                     value={orderQ}
                     onChange={(e) => setOrderQ(e.target.value)}
+                    onKeyDown={onEnterKeyDown(submitOrderFilters)}
                     placeholder="进货单号 / 供应商 / 商品"
                     className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
                   />
@@ -2438,6 +2441,7 @@ export function PurchasesView({
                       placeholder="商品名称 / 简拼 / 条码"
                       value={adv.productName}
                       onChange={(e) => setAdv({ ...adv, productName: e.target.value })}
+                      onKeyDown={onEnterKeyDown(submitOrderFilters)}
                       className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                     />
                   </label>
@@ -2447,6 +2451,7 @@ export function PurchasesView({
                       placeholder="请输入规格搜索"
                       value={adv.spec}
                       onChange={(e) => setAdv({ ...adv, spec: e.target.value })}
+                      onKeyDown={onEnterKeyDown(submitOrderFilters)}
                       className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                     />
                   </label>
@@ -2456,6 +2461,7 @@ export function PurchasesView({
                       placeholder="请输入货号"
                       value={adv.skuCode}
                       onChange={(e) => setAdv({ ...adv, skuCode: e.target.value })}
+                      onKeyDown={onEnterKeyDown(submitOrderFilters)}
                       className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                     />
                   </label>
@@ -2466,6 +2472,7 @@ export function PurchasesView({
                         placeholder="单据备注关键字"
                         value={adv.remark}
                         onChange={(e) => setAdv({ ...adv, remark: e.target.value })}
+                        onKeyDown={onEnterKeyDown(submitOrderFilters)}
                         className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                       />
                     </label>
@@ -2477,6 +2484,7 @@ export function PurchasesView({
                         placeholder="明细行备注关键字"
                         value={adv.itemRemark}
                         onChange={(e) => setAdv({ ...adv, itemRemark: e.target.value })}
+                        onKeyDown={onEnterKeyDown(submitOrderFilters)}
                         className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                       />
                     </label>
@@ -2703,6 +2711,7 @@ export function PurchasesView({
               <input
                 value={supQ}
                 onChange={(e) => setSupQ(e.target.value)}
+                onKeyDown={onEnterKeyDown(() => { setSupPage(1); setSubmittedSupQ(supQ); })}
                 placeholder="供应商名称 / 拼音简拼 / 联系人"
                 className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
               />

@@ -10,7 +10,7 @@ describe('inventory stocktake variant selection regression', () => {
   it('searches the full product index by keyword and supports barcode scanning without defaulting to the first 100 products', () => {
     assert.match(view, /params\.set\('q', productSearch\.trim\(\)\)/);
     assert.match(view, /搜索\/扫码商品（条码、名称、拼音或货号）/);
-    assert.match(view, /onKeyDown=\{\(e\) =>/);
+    assert.match(view, /onKeyDown=\{onEnterKeyDown\(\(\) =>/);
     assert.match(view, /product\.barcode === scanned \|\| product\.variants\?\.some\(\(variant\) => variant\.barcode === scanned\)/);
     assert.match(view, /<option value="">请选择商品<\/option>/);
     assert.doesNotMatch(view, /if \(d\.items\?\.\[0\] && !stProdId\)/);

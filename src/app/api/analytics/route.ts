@@ -59,13 +59,13 @@ export async function GET(req: NextRequest) {
   const customerIds = rankedCustomers.map((row) => row.customerId);
   const [prodRows, custRows] = await Promise.all([
     productIds.length
-      ? prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true } })
+      ? prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, name: true, primaryUnit: true } })
       : [],
     customerIds.length
       ? prisma.customer.findMany({ where: { id: { in: customerIds } }, select: { id: true, name: true } })
       : [],
   ]);
-  const prodNameMap = new Map(prodRows.map((p) => [p.id, p.name]));
+  const prodMap = new Map(prodRows.map((p) => [p.id, p]));
   const custNameMap = new Map(custRows.map((c) => [c.id, c.name]));
 
   const salesTotal = totals.salesAmount;
@@ -91,14 +91,18 @@ export async function GET(req: NextRequest) {
           }
         : {}),
     },
-    topProducts: rankedProducts.map((row) => ({
-      productId: row.productId,
-      productName: prodNameMap.get(row.productId) || '未知商品',
-      qty: row.qty,
-      amount: row.amount,
-      ...(canViewCost ? { costAmount: row.costAmount } : {}),
-      ...(canViewGrossProfit ? { grossProfit: row.grossProfit } : {}),
-    })),
+    topProducts: rankedProducts.map((row) => {
+      const prod = prodMap.get(row.productId);
+      return {
+        productId: row.productId,
+        productName: prod?.name || '未知商品',
+        primaryUnit: prod?.primaryUnit || '件',
+        qty: row.qty,
+        amount: row.amount,
+        ...(canViewCost ? { costAmount: row.costAmount } : {}),
+        ...(canViewGrossProfit ? { grossProfit: row.grossProfit } : {}),
+      };
+    }),
     topCustomers: rankedCustomers.map((row) => ({
       customerId: row.customerId,
       customerName: custNameMap.get(row.customerId) || '未知客户',

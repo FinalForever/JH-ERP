@@ -9,7 +9,7 @@ interface AnalyticsData {
   range: { startDate: string; endDate: string };
   isAdmin: boolean;
   overview: { orderCount: number; totalQty: number; salesAmount: number; receivedAmount: number; unpaidAmount?: number; costAmount?: number; grossProfit?: number; profitMargin?: number };
-  topProducts: Array<{ productId: string; productName: string; qty: number; amount: number; grossProfit?: number }>;
+  topProducts: Array<{ productId: string; productName: string; primaryUnit?: string; qty: number; amount: number; grossProfit?: number }>;
 }
 
 // v2.1.91：逐日净销售额与缓存逻辑抽到 `lib/daily-sales.ts`（可单测、可在会话重置时清空）
@@ -207,7 +207,7 @@ export function AnalyticsPage() {
                 <div style={{ flex: 1, height: 6, background: 'var(--track)', borderRadius: 3 }}>
                   <div style={{ width: `${Math.max(2, (item.amount / max) * 100)}%`, height: 6, borderRadius: 3, background: 'linear-gradient(90deg, var(--accent), var(--accent-2))' }} />
                 </div>
-                <span className="sub" style={{ width: 70, textAlign: 'right' }}>{item.qty} 件</span>
+                <span className="sub" style={{ minWidth: 70, textAlign: 'right', flexShrink: 0 }}>{item.qty} {item.primaryUnit || '件'}</span>
               </div>
             </div>
           );

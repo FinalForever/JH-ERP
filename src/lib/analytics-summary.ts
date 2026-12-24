@@ -152,12 +152,12 @@ export async function loadTopProductSales(
 ): Promise<RankedProductSales[]> {
   const [salesRows, returnRows] = await Promise.all([
     db.salesOrderItem.groupBy({
-      by: ['productId'],
+      by: ['productId', 'unitRate'],
       where: { order: ordersInRange(range, OrderType.SALE) },
       _sum: { qty: true, amount: true, grossProfit: true, costAmount: true },
     }),
     db.salesOrderItem.groupBy({
-      by: ['productId'],
+      by: ['productId', 'unitRate'],
       where: { order: ordersInRange(range, OrderType.RETURN) },
       _sum: { qty: true, amount: true, grossProfit: true, costAmount: true },
     }),
@@ -167,7 +167,9 @@ export async function loadTopProductSales(
   const accumulate = (rows: typeof salesRows, sign: 1 | -1) => {
     for (const row of rows) {
       const current = totals.get(row.productId) ?? { qty: 0, amount: 0, costAmount: 0, grossProfit: 0 };
-      current.qty += sign * Number(row._sum.qty ?? 0);
+      const unitRate = Number(row.unitRate ?? 1);
+      const safeRate = Number.isFinite(unitRate) && unitRate > 0 ? unitRate : 1;
+      current.qty += sign * Number(row._sum.qty ?? 0) * safeRate;
       current.amount += sign * Number(row._sum.amount ?? 0);
       current.costAmount += sign * Number(row._sum.costAmount ?? 0);
       current.grossProfit += sign * Number(row._sum.grossProfit ?? 0);

@@ -3,6 +3,7 @@
 import { appAlert } from '@/lib/app-dialog';
 import { formatBusinessDate } from '@/lib/business-date';
 import { fetchJson } from '@/lib/client-fetch';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Plus,
@@ -881,6 +882,16 @@ export function FinanceView({
                   type="date"
                   value={flowDateFrom}
                   onChange={(e) => { const v = e.target.value; setFlowDateFrom(v); if (v && flowDateTo && v > flowDateTo) setFlowDateTo(v); setFlowPage(1); }}
+                  onKeyDown={onEnterKeyDown(() => {
+                    setFlowPage(1);
+                    setSubmittedFlowFilters({
+                      accountId: flowAccFilter,
+                      direction: flowDirFilter,
+                      dateFrom: flowDateFrom,
+                      dateTo: flowDateTo,
+                      q: flowQ,
+                    });
+                  })}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
                 <span className="hidden sm:inline text-slate-400">至</span>
@@ -888,6 +899,16 @@ export function FinanceView({
                   type="date"
                   value={flowDateTo}
                   onChange={(e) => { const v = e.target.value; setFlowDateTo(v); if (v && flowDateFrom && v < flowDateFrom) setFlowDateFrom(v); setFlowPage(1); }}
+                  onKeyDown={onEnterKeyDown(() => {
+                    setFlowPage(1);
+                    setSubmittedFlowFilters({
+                      accountId: flowAccFilter,
+                      direction: flowDirFilter,
+                      dateFrom: flowDateFrom,
+                      dateTo: flowDateTo,
+                      q: flowQ,
+                    });
+                  })}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
                 </>)}
@@ -898,6 +919,16 @@ export function FinanceView({
                 <input
                   value={flowQ}
                   onChange={(e) => setFlowQ(e.target.value)}
+                  onKeyDown={onEnterKeyDown(() => {
+                    setFlowPage(1);
+                    setSubmittedFlowFilters({
+                      accountId: flowAccFilter,
+                      direction: flowDirFilter,
+                      dateFrom: flowDateFrom,
+                      dateTo: flowDateTo,
+                      q: flowQ,
+                    });
+                  })}
                   placeholder="单号/往来单位/科目/备注"
                   className="h-11 sm:h-7 px-2.5 flex-1 sm:flex-none min-w-0 sm:w-44 outline-hidden"
                 />

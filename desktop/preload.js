@@ -111,3 +111,28 @@ function reportActivity() {
 for (const eventName of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
   window.addEventListener(eventName, reportActivity, { capture: true, passive: true });
 }
+
+const SELECTABLE_INPUT_TYPES = new Set([
+  '', 'text', 'search', 'email', 'password', 'url', 'tel',
+  'number', 'date', 'datetime-local', 'month', 'week', 'time',
+]);
+function isEditableSelectAllElement(target) {
+  if (!target || typeof target !== 'object') return false;
+  if (target.disabled) return false;
+  if (target.isContentEditable) return true;
+  const tag = String(target.tagName || '').toUpperCase();
+  if (tag === 'TEXTAREA') return true;
+  if (tag === 'INPUT') {
+    return SELECTABLE_INPUT_TYPES.has(String(target.type || 'text').toLowerCase());
+  }
+  if (typeof target.closest === 'function') {
+    return Boolean(target.closest('[contenteditable]:not([contenteditable="false"]), [data-allow-select-all="true"]'));
+  }
+  return false;
+}
+window.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+  if (String(event.key || '').toLowerCase() !== 'a' && event.code !== 'KeyA') return;
+  if (isEditableSelectAllElement(event.target) || isEditableSelectAllElement(document.activeElement)) return;
+  event.preventDefault();
+}, { capture: true });

@@ -2,6 +2,7 @@
 
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { CurrentUser, ProductItem } from '@/lib/types';
@@ -288,13 +289,11 @@ export function InventoryView({
                 <input
                   value={productSearchDraft}
                   onChange={(e) => setProductSearchDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key !== 'Enter') return;
-                    e.preventDefault();
+                  onKeyDown={onEnterKeyDown(() => {
                     setProductSearch(productSearchDraft.trim());
                     setStProdId('');
                     setStVariantId('');
-                  }}
+                  })}
                   placeholder="输入关键字或扫描条码后回车"
                   className="min-w-0 flex-1 h-11 sm:h-8 px-2 border rounded-sm bg-white"
                 />

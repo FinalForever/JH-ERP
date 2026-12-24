@@ -17,12 +17,14 @@ import { DeviceSessionsManager } from '@/components/modules/DeviceSessionsManage
 import { DEFAULT_SALES_PRICE_HINT_FIELDS, SALES_PRICE_HINT_OPTIONS } from '@/lib/sales-price-hint';
 import { hasUserPermission } from '@/lib/ui-permissions';
 import { ADMIN_ONLY_SETTINGS_FIELDS, PRODUCT_SETTINGS_FIELDS, SETTINGS_EDITABLE_PRODUCT_FIELDS } from '@/lib/settings-patch-permissions';
+import { appAlert, appConfirm } from '@/lib/app-dialog';
 
 interface SettingsViewProps {
   user: CurrentUser;
   settings: SystemSettings;
   onSettingsUpdated: (next: SystemSettings) => void;
   onCurrentUserUpdated?: (patch: Partial<CurrentUser>) => void;
+  onProductsBatchUpdated?: () => void;
 }
 
 type SubPage = 'basic' | 'product' | 'partner' | 'order' | 'print' | 'general' | 'security' | 'notifications' | 'devices' | 'audit' | 'init';
@@ -30,12 +32,14 @@ type SecurityView = 'account' | 'employees';
 const SECURITY_IDLE_TIMEOUT_MS = 60_000;
 const SECURITY_ACTIVITY_RENEWAL_THROTTLE_MS = 10_000;
 
-export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserUpdated }: SettingsViewProps) {
+export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserUpdated, onProductsBatchUpdated }: SettingsViewProps) {
   const [sub, setSub] = useState<SubPage>('order');
   const [form, setForm] = useState<SystemSettings>(settings);
   const [saving, setSaving] = useState(false);
   // v2.1.93：写操作防重入（同一 tick 内连点两次时 state 还没更新，必须用 ref 拦住）。
   const savingRef = useRef(false);
+  const [stockAlertBusy, setStockAlertBusy] = useState<'enable' | 'disable' | null>(null);
+  const stockAlertBusyRef = useRef(false);
   /**
    * v2.2.10：设置页在标签页切走后仍是「挂着但 hidden」的常驻面板，而这两段活动监听都绑在
    * `window` 上：只要在其他页面上动鼠标/敲键盘，隐藏的账号与安全页照样每秒最多续期一次
@@ -132,6 +136,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
    */
   const canEditSettings = isAdmin || Boolean(user.permissions?.['settings.edit']);
   const canEditProductSettings = isAdmin || Boolean(user.permissions?.['products.settings.edit']);
+  const canBatchToggleStockAlert = isAdmin || hasUserPermission(user, 'products.edit');
   const canEditAnySettings = canEditSettings || canEditProductSettings;
   // 打印模板写操作与后端 settings.print.manage 对齐（管理员天然拥有）；无此权限时只读查看模板列表
   const canManagePrintTemplates = isAdmin || hasUserPermission(user, 'settings.print.manage');
@@ -499,6 +504,40 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
     } finally {
       savingRef.current = false;
       setSaving(false);
+    }
+  }
+
+  async function handleBatchStockAlert(enabled: boolean) {
+    if (!canBatchToggleStockAlert || stockAlertBusyRef.current) return;
+    const actionLabel = enabled ? '开启' : '关闭';
+    const ok = await appConfirm(
+      `确定要一键${actionLabel}全部在售商品的库存预警吗？\n\n这只会批量修改商品的「库存预警开关」，不会改动各商品原本设置的预警下限数量。`,
+    );
+    if (!ok) return;
+    stockAlertBusyRef.current = true;
+    setStockAlertBusy(enabled ? 'enable' : 'disable');
+    try {
+      const res = await fetch('/api/products/stock-alert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        await appAlert(d.error || `批量${actionLabel}库存预警失败`);
+        return;
+      }
+      const updatedCount = Number(d.updatedCount ?? 0);
+      const activeCount = Number(d.activeCount ?? 0);
+      onProductsBatchUpdated?.();
+      setMsg(`已为全部 ${activeCount} 个在售商品${actionLabel}库存预警（本次变更 ${updatedCount} 个）`);
+      if (msgTimerRef.current) clearTimeout(msgTimerRef.current);
+      msgTimerRef.current = setTimeout(() => { setMsg(''); msgTimerRef.current = null; }, 3500);
+    } catch {
+      await appAlert(`网络异常，批量${actionLabel}库存预警失败，请重试`);
+    } finally {
+      stockAlertBusyRef.current = false;
+      setStockAlertBusy(null);
     }
   }
 
@@ -941,6 +980,37 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
             <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditProductSettings} checked={form.enableMultiSpec} onChange={(e) => setForm({ ...form, enableMultiSpec: e.target.checked })} className="accent-brand-500" /> 开启多规格管理</label>
             <label className="flex items-center gap-2"><input type="checkbox" disabled={!canEditProductSettings} checked={form.defaultLowStockAlert} onChange={(e) => setForm({ ...form, defaultLowStockAlert: e.target.checked })} className="accent-brand-500" /> 新增商品默认开启库存预警</label>
             {canEditProductSettings && <button type="button" onClick={() => saveSettings()} className="px-5 py-1.5 bg-brand-500 text-white rounded-sm">保存商品设置</button>}
+
+            <div className="pt-4 mt-2 border-t border-slate-200 max-w-xl">
+              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2.5">
+                <div className="font-semibold text-slate-800">存量商品库存预警一键开关</div>
+                <p className="text-xs text-slate-500 leading-5">
+                  上方「新增商品默认开启库存预警」仅对新建商品生效；如需对现有全部在售商品统一开启或关闭库存预警，可点击下方按钮一键批量操作（保留各商品原预警下限值，也可在「商品列表」勾选指定商品后批量操作）。
+                </p>
+                {canBatchToggleStockAlert ? (
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={stockAlertBusy !== null}
+                      onClick={() => void handleBatchStockAlert(true)}
+                      className="px-4 py-1.5 rounded-sm bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium disabled:opacity-50"
+                    >
+                      {stockAlertBusy === 'enable' ? '正在开启…' : '一键全部开启预警'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={stockAlertBusy !== null}
+                      onClick={() => void handleBatchStockAlert(false)}
+                      className="px-4 py-1.5 rounded-sm border border-rose-300 bg-white hover:bg-rose-50 text-rose-600 text-xs font-medium disabled:opacity-50"
+                    >
+                      {stockAlertBusy === 'disable' ? '正在关闭…' : '一键全部关闭预警'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs text-amber-700">当前账号缺少「商品修改」权限，暂不可批量调整存量商品库存预警。</div>
+                )}
+              </div>
+            </div>
           </div>
         )}
 

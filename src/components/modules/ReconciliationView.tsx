@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { sumMoney } from '@/lib/money';
 import { buildReportBrowserPrintHtml } from '@/lib/print-layout';
 import {
@@ -586,6 +587,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                     if (v && dateTo && v > dateTo) setDateTo(v);
                     setPage(1);
                   }}
+                  onKeyDown={onEnterKeyDown(() => {
+                    setAppliedFilters({ dateFrom, dateTo, hideZero, q, category, sortBy, sortDir });
+                    setPage(1);
+                  })}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
                 <input
@@ -598,6 +603,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                     if (v && dateFrom && v < dateFrom) setDateFrom(v);
                     setPage(1);
                   }}
+                  onKeyDown={onEnterKeyDown(() => {
+                    setAppliedFilters({ dateFrom, dateTo, hideZero, q, category, sortBy, sortDir });
+                    setPage(1);
+                  })}
                   className="h-7 px-2 border border-slate-300 rounded-sm bg-white"
                 />
               </div>
@@ -607,6 +616,10 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
                 <input
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
+                  onKeyDown={onEnterKeyDown(() => {
+                    setAppliedFilters({ dateFrom, dateTo, hideZero, q, category, sortBy, sortDir });
+                    setPage(1);
+                  })}
                   placeholder="全部"
                   className="h-7 px-2.5 w-36 border border-slate-300 rounded-sm"
                 />

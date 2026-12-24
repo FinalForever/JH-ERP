@@ -7,6 +7,7 @@ import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { downloadExcelWithAlert } from '@/lib/excel-download';
 import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
@@ -845,6 +846,13 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
             type="text"
             value={q}
             onChange={(e) => setQ(e.target.value)}
+            onKeyDown={onEnterKeyDown(() => {
+              const effectiveOnlyDebtors = canEditCustomerDebt && onlyDebtors;
+              const filtersChanged = q.trim() !== appliedFilters.q.trim() || effectiveOnlyDebtors !== appliedFilters.onlyDebtors;
+              if (filtersChanged) setCheckedIds([]);
+              setPage(1);
+              setAppliedFilters({ q, onlyDebtors: effectiveOnlyDebtors, hideDisabled });
+            })}
             placeholder="客户名称 / 拼音首字母 / 电话"
             className="flex-1 min-w-0 sm:w-56 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
           />
