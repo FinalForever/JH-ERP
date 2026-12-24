@@ -1,0 +1,261 @@
+name: iOS 未签名 IPA
+
+on:
+  push:
+    tags:
+      - 'ios-v*'
+  # PR 只做编译检查（使用 Xcode 当前构建号，不发布 Release），用于合并/打标签前验证 iOS 构建
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - 'src/lib/mobile-client.ts'
+      - 'package.json'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+    inputs:
+      build:
+        description: 'iOS 构建号（正整数；手动运行会创建 build-<run_number> Release）'
+        required: true
+        default: '2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ios:
+    name: 构建 iOS / iPadOS
+    runs-on: macos-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      name: ${{ steps.package.outputs.name }}
+    env:
+      ARCHIVE_PATH: ${{ github.workspace }}/build/App.xcarchive
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
+
+      - name: 选择最新稳定版 Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0（固定提交）
+        with:
+          xcode-version: latest-stable
+
+      - name: 显示构建环境
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: 安装 Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4（固定提交）
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+
+      - name: 安装根目录依赖
+        run: npm ci --no-audit --no-fund
+
+      - name: 安装 Capacitor 依赖
+        working-directory: mobile
+        run: npm ci --no-audit --no-fund
+
+      - name: 生成 Prisma 客户端
+        run: npm run db:generate
+
+      - name: 回归服务器地址设置与切换流程
+        run: node --test mobile/tests/*.test.mjs tests/v2.1.18-mobile-order-entry-style.test.ts
+
+      - name: 校验版本与标签
+        id: version
+        env:
+          INPUT_BUILD: ${{ github.event.inputs.build }}
+        run: |
+          set -euo pipefail
+          ROOT_VERSION="$(node -p "require('./package.json').version")"
+          IOS_VERSION="$(node -p "require('./mobile/package.json').version")"
+          SERVER_APP_VERSION="$(sed -nE "s/^export const MOBILE_APP_VERSION = '([^']+)';/\1/p" src/lib/mobile-client.ts)"
+          MIN_APP_VERSION="$(sed -nE "s/^export const MOBILE_APP_MIN_VERSION = '([^']+)';/\1/p" src/lib/mobile-client.ts)"
+          IOS_UA_MARKER="$(node -p "require('./mobile/capacitor.config.json').ios.appendUserAgent")"
+          XCODE_VERSIONS="$(grep -E '^[[:space:]]*MARKETING_VERSION = ' mobile/ios/App/App.xcodeproj/project.pbxproj | sed -E 's/.*MARKETING_VERSION = ([^;]+);/\1/')"
+          XCODE_VERSION_COUNT="$(printf '%s\n' "${XCODE_VERSIONS}" | wc -l | tr -d ' ')"
+          XCODE_UNIQUE_VERSION_COUNT="$(printf '%s\n' "${XCODE_VERSIONS}" | sort -u | wc -l | tr -d ' ')"
+          XCODE_VERSION="$(printf '%s\n' "${XCODE_VERSIONS}" | head -n 1)"
+          if [[ "${IOS_VERSION}" != "${XCODE_VERSION}" || "${IOS_VERSION}" != "${SERVER_APP_VERSION}" || "${IOS_UA_MARKER}" != "JHERPMobile/${IOS_VERSION} (iOS)" || "${XCODE_VERSION_COUNT}" != "2" || "${XCODE_UNIQUE_VERSION_COUNT}" != "1" ]]; then
+            echo "::error::mobile/package.json (${IOS_VERSION})、服务端移动 App 标识 (${SERVER_APP_VERSION})、iOS UA (${IOS_UA_MARKER}) 与 Xcode MARKETING_VERSION (${XCODE_VERSIONS//$'\n'/, }) 必须一致"
+            exit 1
+          fi
+          if [[ -z "${MIN_APP_VERSION}" ]] || ! node -e '
+            const [minimum, app] = process.argv.slice(1);
+            const parse = value => value.split(".").map(Number);
+            const a = parse(minimum), b = parse(app);
+            if ([...a, ...b].some(value => !Number.isInteger(value) || value < 0) || a.length !== 3 || b.length !== 3) process.exit(2);
+            for (let i = 0; i < 3; i++) if (a[i] !== b[i]) process.exit(a[i] < b[i] ? 0 : 1);
+            process.exit(0);
+          ' "${MIN_APP_VERSION}" "${IOS_VERSION}"; then
+            echo "::error::服务端 MOBILE_APP_MIN_VERSION (${MIN_APP_VERSION}) 必须存在且不高于 iOS App 版本 ${IOS_VERSION}"
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            XCODE_BUILD_NUMBERS="$(grep -E '^[[:space:]]*CURRENT_PROJECT_VERSION = ' mobile/ios/App/App.xcodeproj/project.pbxproj | sed -E 's/.*CURRENT_PROJECT_VERSION = ([^;]+);/\1/' || true)"
+            XCODE_BUILD_COUNT="$(printf '%s\n' "${XCODE_BUILD_NUMBERS}" | sed '/^$/d' | wc -l | tr -d ' ')"
+            XCODE_UNIQUE_BUILD_COUNT="$(printf '%s\n' "${XCODE_BUILD_NUMBERS}" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')"
+            XCODE_BUILD_NUMBER="$(printf '%s\n' "${XCODE_BUILD_NUMBERS}" | sed -n '1p')"
+            if [[ "${XCODE_BUILD_COUNT}" != "2" || "${XCODE_UNIQUE_BUILD_COUNT}" != "1" || ! "${XCODE_BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Debug 与 Release 必须设置相同的正整数 CURRENT_PROJECT_VERSION；检测到：${XCODE_BUILD_NUMBERS//$'\n'/, }"
+              exit 1
+            fi
+            IOS_BUILD_NUMBER="${XCODE_BUILD_NUMBER}"
+            echo "PR 编译检查：使用 Xcode CURRENT_PROJECT_VERSION=${IOS_BUILD_NUMBER}，不发布 Release"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            IOS_BUILD_NUMBER="${INPUT_BUILD}"
+            if [[ ! "${IOS_BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::iOS 构建号必须是无前导零的正整数"
+              exit 1
+            fi
+            echo "手动构建：使用 iOS build ${IOS_BUILD_NUMBER}，将创建手动 Release"
+          else
+            if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+              echo "::error::iOS 工作流仅接受 ios-v<版本>-<构建号> 标签"
+              exit 1
+            fi
+            TAG_PREFIX="ios-v${IOS_VERSION}-"
+            if [[ "${GITHUB_REF_NAME}" != "${TAG_PREFIX}"* ]]; then
+              echo "::error::iOS 标签 ${GITHUB_REF_NAME} 必须以 ${TAG_PREFIX} 开头"
+              exit 1
+            fi
+            IOS_BUILD_NUMBER="${GITHUB_REF_NAME#"${TAG_PREFIX}"}"
+            if [[ ! "${IOS_BUILD_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::iOS 标签 ${GITHUB_REF_NAME} 的 build suffix 必须是无前导零的正整数"
+              exit 1
+            fi
+          fi
+          echo "version=${IOS_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "server_version=${ROOT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${IOS_BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "服务器/电脑版 v${ROOT_VERSION}；iOS App 保持 v${IOS_VERSION}（build ${IOS_BUILD_NUMBER}）"
+
+      - name: 构建 App 内置静态 UI
+        run: npm run build:mobile-ui
+
+      - name: 同步 Capacitor iOS 工程
+        working-directory: mobile
+        run: npx cap sync ios
+
+      - name: 写入 App 版本号与构建号
+        run: python3 mobile/scripts/ci-ios-build-settings.py --version "${{ steps.version.outputs.version }}" --build "${{ steps.version.outputs.build }}"
+
+      - name: 构建未签名 Xcode Archive
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          set +e
+          xcodebuild \
+            -project mobile/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "${ARCHIVE_PATH}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive 2>&1 | tee build/ios-build.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [[ "${BUILD_STATUS}" -ne 0 ]]; then
+            echo "::error::xcodebuild 失败（状态 ${BUILD_STATUS}），最近日志如下："
+            tail -n 100 build/ios-build.log
+            exit "${BUILD_STATUS}"
+          fi
+          APP_PATH="${ARCHIVE_PATH}/Products/Applications/App.app"
+          test -d "${APP_PATH}" || { echo "::error::未生成 App.app，详见 build/ios-build.log"; tail -n 100 build/ios-build.log; exit 1; }
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${APP_PATH}/Info.plist")"
+          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Info.plist")"
+          APP_BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_PATH}/Info.plist")"
+          if [[ "${BUNDLE_ID}" != "com.jherp.mobile" || "${APP_VERSION}" != "${{ steps.version.outputs.version }}" || "${APP_BUILD_NUMBER}" != "${{ steps.version.outputs.build }}" ]]; then
+            echo "::error::归档 App 元信息不匹配：Bundle ID=${BUNDLE_ID}，版本=${APP_VERSION}，build=${APP_BUILD_NUMBER}"
+            exit 1
+          fi
+
+      - name: 打包并验证未签名 IPA
+        id: package
+        run: |
+          set -euo pipefail
+          NAME="JH-ERP-iOS-v${{ steps.version.outputs.version }}-${{ steps.version.outputs.build }}-unsigned.ipa"
+          mkdir -p build/unsigned/Payload
+          cp -R "${ARCHIVE_PATH}/Products/Applications/App.app" build/unsigned/Payload/
+          (cd build/unsigned && zip -qry "${NAME}" Payload)
+          unzip -tq "build/unsigned/${NAME}"
+          # v2.1.19：IPA 内置界面必须是本次构建（版本 + 提交一致）
+          UI_INFO="$(cat build/unsigned/Payload/App.app/public/erp/build-info.json)"
+          echo "IPA 内置界面：${UI_INFO}"
+          grep -q "\"version\": \"${{ steps.version.outputs.server_version }}\"" <<< "${UI_INFO}" || { echo "::error::IPA 内置界面服务器代码版本不匹配"; exit 1; }
+          grep -q "\"appVersion\": \"${{ steps.version.outputs.version }}\"" <<< "${UI_INFO}" || { echo "::error::IPA 内置界面目标 App 版本不匹配"; exit 1; }
+          grep -q "\"commit\": \"${GITHUB_SHA:0:12}\"" <<< "${UI_INFO}" || { echo "::error::IPA 内置界面不是本次提交构建"; exit 1; }
+          grep -q 'data-entry-style-switch' build/unsigned/Payload/App.app/public/erp/assets/index-*.js || { echo "::error::IPA 内置界面缺少开单样式切换"; exit 1; }
+          # v2.1.20：紧凑 = 网页同款整页开单
+          grep -q 'data-entry-layout' build/unsigned/Payload/App.app/public/erp/assets/index-*.js || { echo "::error::IPA 内置界面缺少网页同款紧凑开单"; exit 1; }
+          echo "ipa=build/unsigned/${NAME}" >> "$GITHUB_OUTPUT"
+          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "build/unsigned/${NAME}"
+
+      - name: 上传构建产物
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（固定提交）
+        with:
+          name: ios-unsigned-ipa
+          path: ${{ steps.package.outputs.ipa }}
+
+  publish-release:
+    name: 发布 iOS GitHub Release
+    needs: build-ios
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0（固定提交）
+        with:
+          name: ios-unsigned-ipa
+          path: build/unsigned
+
+      - name: 准备手动 Release 资产
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          IPA_NAME: ${{ needs.build-ios.outputs.name }}
+        run: |
+          set -euo pipefail
+          cp "build/unsigned/${IPA_NAME}" build/unsigned/UnsignedApp.ipa
+          test -s build/unsigned/UnsignedApp.ipa
+
+      - name: 发布手动构建到 GitHub Releases
+        if: github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2（固定提交）
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: 嘉恒进销存 iOS v${{ needs.build-ios.outputs.version }}-build${{ needs.build-ios.outputs.build }}（未签名，手动构建）
+          body: |
+            iOS / iPadOS v${{ needs.build-ios.outputs.version }} build ${{ needs.build-ios.outputs.build }}，由 workflow_dispatch 手动构建。
+            此 Release 使用未签名 IPA；需要使用有效 Apple 开发者证书签名后才能安装或提交 TestFlight / App Store。
+          files: build/unsigned/UnsignedApp.ipa
+          fail_on_unmatched_files: true
+
+      - name: 发布到 GitHub Releases
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2（固定提交）
+        with:
+          name: 嘉恒进销存 iOS v${{ needs.build-ios.outputs.version }}-build${{ needs.build-ios.outputs.build }}（未签名）
+          body: |
+            JH-ERP iOS / iPadOS App marketing version v${{ needs.build-ios.outputs.version }}，build ${{ needs.build-ios.outputs.build }}。
+            此版本由标签 `${{ github.ref_name }}` 触发。
+
+            此 IPA 用于核验工程构建或后续使用有效 Apple 开发者证书签名；未签名 IPA 不能直接安装，也不能提交 TestFlight / App Store。
+          files: build/unsigned/${{ needs.build-ios.outputs.name }}
+          fail_on_unmatched_files: true
