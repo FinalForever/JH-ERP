@@ -142,6 +142,7 @@ export function DesktopIdleLockGate() {
 
   return (
     <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/85 p-4" role="dialog" aria-modal="true" aria-labelledby="desktop-idle-lock-title">
+      <div className="desktop-drag-region desktop-titlebar-header fixed inset-x-0 top-0" aria-hidden="true" />
       <div className="w-full max-w-md space-y-5 rounded-2xl border border-white/10 bg-white p-6 shadow-2xl">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brand-600">嘉恒进销存 · Windows</p>

@@ -324,6 +324,16 @@ function boundedNumber(v, fallback, min, max) { const n = Number(v ?? fallback);
  */
 const DEFAULT_SESSION_ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write', 'fullscreen']);
 let defaultSessionConfigured = false;
+function revealSavedFileInFolder(filePath) {
+  if (!filePath || isIdleLocked) return;
+  try {
+    const normalizedPath = path.normalize(String(filePath));
+    if (fs.existsSync(normalizedPath)) {
+      shell.showItemInFolder(normalizedPath);
+    }
+  } catch {}
+}
+
 function ensureDefaultSessionPermissions() {
   if (defaultSessionConfigured) return;
   const defaultSession = session.defaultSession;
@@ -333,6 +343,46 @@ function ensureDefaultSessionPermissions() {
     callback(DEFAULT_SESSION_ALLOWED_PERMISSIONS.has(String(permission)));
   });
   defaultSession.setPermissionCheckHandler((_webContents, permission) => DEFAULT_SESSION_ALLOWED_PERMISSIONS.has(String(permission)));
+  // v2.2.70：桌面端导出/下载完成后，自动弹出系统文件管理器并高亮选中已下载文件
+  defaultSession.on('will-download', (event, item, webContents) => {
+    if (isIdleLocked || !mainWindow || mainWindow.isDestroyed() || webContents !== mainWindow.webContents) {
+      event.preventDefault();
+      return;
+    }
+    const chain = typeof item.getURLChain === 'function' ? item.getURLChain() : [];
+    const urls = Array.isArray(chain) && chain.length > 0
+      ? chain.map((u) => String(u || ''))
+      : [typeof item.getURL === 'function' ? String(item.getURL() || '') : ''];
+    let currentPageOrigin = '';
+    try { currentPageOrigin = new URL(mainWindow.webContents.getURL()).origin; } catch {}
+    const allAllowed = Boolean(trustedOrigin) && currentPageOrigin === trustedOrigin && urls.length > 0 && urls.every((rawUrl) => {
+      if (!rawUrl) return false;
+      if (rawUrl.startsWith('data:')) return true;
+      if (rawUrl.startsWith('blob:')) {
+        if (!trustedOrigin) return false;
+        try {
+          return new URL(rawUrl.slice(5)).origin === trustedOrigin;
+        } catch {
+          return false;
+        }
+      }
+      if (!trustedOrigin) return false;
+      try {
+        return new URL(rawUrl).origin === trustedOrigin;
+      } catch {
+        return false;
+      }
+    });
+    if (!allAllowed) {
+      event.preventDefault();
+      return;
+    }
+    item.once('done', (_doneEvent, state) => {
+      if (state !== 'completed') return;
+      const savePath = typeof item.getSavePath === 'function' ? item.getSavePath() : '';
+      revealSavedFileInFolder(savePath);
+    });
+  });
 }
 
 /**
@@ -471,6 +521,13 @@ function createWindow() {
     title: '嘉恒进销存',
     icon: path.join(__dirname, 'assets', 'icon.ico'),
     backgroundColor: '#0d2247',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#0d2247',
+      symbolColor: '#e2e8f0',
+      height: 44,
+    },
+    autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -512,6 +569,7 @@ function createWindow() {
     },
   ]);
   Menu.setApplicationMenu(menu);
+  mainWindow.setMenuBarVisibility(false);
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('did-start-loading', () => {
@@ -574,6 +632,37 @@ function createWindow() {
 }
 
 ipcMain.handle('get-server-url', (event) => { assertTrusted(event); return store.get('serverUrl'); });
+
+ipcMain.handle('open-server-setup', (event) => {
+  assertTrusted(event);
+  assertClientUnlocked();
+  loadSetupPage();
+  return true;
+});
+
+ipcMain.handle('reload-window', (event) => {
+  assertTrusted(event);
+  assertClientUnlocked();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.reload();
+  }
+  return true;
+});
+
+ipcMain.handle('adjust-zoom', (event, action) => {
+  assertTrusted(event);
+  assertClientUnlocked();
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  const wc = mainWindow.webContents;
+  const current = Number(wc.getZoomLevel() || 0);
+  let next = current;
+  if (action === 'in') next = Math.min(3, Math.round((current + 0.5) * 10) / 10);
+  else if (action === 'out') next = Math.max(-3, Math.round((current - 0.5) * 10) / 10);
+  else if (action === 'reset') next = 0;
+  else throw new Error('不支持的缩放操作');
+  wc.setZoomLevel(next);
+  return { ok: true, zoomLevel: next };
+});
 
 ipcMain.handle('return-to-server', async (event) => {
   assertTrusted(event);
@@ -1143,6 +1232,7 @@ ipcMain.handle('export-pdf', async (event, payload) => {
       },
     });
     fs.writeFileSync(filePath, pdfBuf);
+    revealSavedFileInFolder(filePath);
     return { ok: true, filePath };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
@@ -1188,6 +1278,7 @@ ipcMain.handle('save-image-png', async (event, payload) => {
     if (canceled || !filePath) return { ok: false, error: 'cancelled' };
     const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
     fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
+    revealSavedFileInFolder(filePath);
     return { ok: true, filePath };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
@@ -1224,6 +1315,7 @@ ipcMain.handle('save-image-png-bytes', async (event, payload) => {
     });
     if (canceled || !filePath) return { ok: false, error: 'cancelled' };
     fs.writeFileSync(filePath, bytes);
+    revealSavedFileInFolder(filePath);
     return { ok: true, filePath };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
@@ -1245,6 +1337,7 @@ ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
     });
     if (canceled || !filePath) return { ok: false, error: 'cancelled' };
     fs.writeFileSync(filePath, bytes);
+    revealSavedFileInFolder(filePath);
     return { ok: true, filePath };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
@@ -1350,6 +1443,7 @@ ipcMain.handle('finish-image-zip-transfer', async (event, payload) => {
     }
     const filePath = session.filePath;
     cleanupZipTransferSession(session);
+    revealSavedFileInFolder(filePath);
     return { ok: true, filePath };
   } catch (err) {
     cleanupZipTransferSession(session);

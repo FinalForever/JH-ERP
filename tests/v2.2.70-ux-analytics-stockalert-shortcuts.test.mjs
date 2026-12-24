@@ -308,3 +308,97 @@ test('v2.2.70: custom sales export uses 单价, supports summary row with Chines
   assert.equal(amountFirstPlan.amountCol, 1);
   assert.equal(amountFirstPlan.amountFormula, 'SUM(A2:A5)');
 });
+
+
+test('v2.2.70: search clear button, Explorer reveal on download, unlocked orderNo column, and single-row desktop title bar', () => {
+  const clearBtn = read('src/components/SearchClearButton.tsx');
+  assert.match(clearBtn, /aria-label="清空搜索"/);
+  for (const file of [
+    'src/components/modules/SalesOrderListView.tsx',
+    'src/components/modules/ProductsView.tsx',
+    'src/components/modules/CustomersView.tsx',
+    'src/components/modules/PurchasesView.tsx',
+    'src/components/modules/FinanceOrderManager.tsx',
+    'src/components/modules/FinanceView.tsx',
+    'src/components/modules/ReconciliationView.tsx',
+    'src/components/modules/AuditLogsView.tsx',
+    'src/components/modules/InventoryView.tsx',
+    'src/components/QuickPriceModal.tsx',
+  ]) {
+    assert.match(read(file), /SearchClearButton/, `${file} should render SearchClearButton`);
+  }
+
+  // Unlocked orderNo + at-least-1 visible column guard
+  const salesList = read('src/components/modules/SalesOrderListView.tsx');
+  assert.match(salesList, /\{\s*key:\s*'orderNo',\s*label:\s*'单据编号',\s*visible:\s*true/);
+  assert.doesNotMatch(salesList, /key:\s*'orderNo'[^}]*locked:\s*true/);
+  assert.match(read('src/components/ColumnConfigModal.tsx'), /visibleCount <= 1/);
+
+  // Desktop main.js: Explorer reveal + single-row hidden title bar + guarded IPCs
+  const mainJs = read('desktop/main.js');
+  assert.match(mainJs, /function revealSavedFileInFolder\(/);
+  assert.match(mainJs, /shell\.showItemInFolder\(/);
+  assert.match(mainJs, /will-download/);
+  assert.match(mainJs, /titleBarStyle:\s*'hidden'/);
+  assert.match(mainJs, /titleBarOverlay:\s*\{[\s\S]*color:\s*'#0d2247'[\s\S]*height:\s*44/);
+  assert.match(mainJs, /autoHideMenuBar:\s*false/);
+  assert.match(mainJs, /mainWindow\.setMenuBarVisibility\(false\)/);
+  for (const ch of ['open-server-setup', 'reload-window', 'adjust-zoom']) {
+    const idx = mainJs.indexOf(`ipcMain.handle('${ch}'`);
+    assert.ok(idx !== -1, `desktop/main.js should handle ${ch}`);
+    const body = mainJs.slice(idx, idx + 450);
+    assert.match(body, /assertTrusted\(event\)/, `${ch} must call assertTrusted(event)`);
+    assert.match(body, /assertClientUnlocked\(\)/, `${ch} must guard against idle lock`);
+  }
+
+  // Preload & CSS & UI integration
+  const preloadJs = read('desktop/preload.js');
+  assert.match(preloadJs, /hasCustomTitleBar:\s*true/);
+  assert.match(preloadJs, /openServerSetup:/);
+  assert.match(preloadJs, /reloadWindow:/);
+  assert.match(preloadJs, /adjustZoom:/);
+
+  const globalsCss = read('src/app/globals.css');
+  assert.match(globalsCss, /\.desktop-drag-region\s*\{/);
+  assert.match(globalsCss, /\.desktop-no-drag\s*\{/);
+
+  const workspace = read('src/components/ErpWorkspace.tsx');
+  assert.match(workspace, /hasCustomTitleBar/);
+  assert.match(workspace, /desktop-drag-region desktop-titlebar-header/);
+  assert.match(workspace, /切换服务器地址/);
+
+  assert.match(read('src/components/SuperAdminWorkspace.tsx'), /desktop-drag-region desktop-titlebar-pad/);
+  assert.match(globalsCss, /button\.jh-search-clear-btn\s*\{/);
+  assert.match(globalsCss, /\.desktop-titlebar-header\s*\{/);
+  assert.match(read('src/app/login/page.tsx'), /desktop-drag-region/);
+  assert.match(read('desktop/setup.html'), /class="titlebar"/);
+  assert.match(workspace, /fixed inset-0 md:static md:h-screen/);
+  assert.match(globalsCss, /\.erp-op-actions button,[\s\S]*min-width:\s*0;/);
+});
+
+test('v2.2.71: mobile table-fixed op column shrink-to-fit, SuperAdmin desktop menu, iOS safe-area header, WCO lock/setup, and backup parser guards', () => {
+  const css = read('src/app/globals.css');
+  assert.match(css, /\.erp-list-table\.table-fixed\s*\{[\s\S]*table-layout:\s*auto\s*!important/);
+  assert.match(css, /\.erp-list-table > thead > tr > th:last-child\s*\{[\s\S]*width:\s*1%\s*!important/);
+
+  const superAdmin = read('src/components/SuperAdminWorkspace.tsx');
+  assert.match(superAdmin, /aria-label="客户端菜单"/);
+  assert.match(superAdmin, /openServerSetup/);
+  assert.match(superAdmin, /reloadWindow/);
+  assert.match(superAdmin, /adjustZoom/);
+
+  const workspace = read('src/components/ErpWorkspace.tsx');
+  assert.doesNotMatch(workspace, /className="fixed inset-0[^"]*pt-\[env\(safe-area-inset-top\)\]"/);
+  assert.match(workspace, /<header className=\{`relative z-40 bg-\[#0d2247\][^`]*pt-\[env\(safe-area-inset-top\)\]/);
+
+  const lockGate = read('src/components/DesktopIdleLockGate.tsx');
+  assert.match(lockGate, /desktop-drag-region desktop-titlebar-header/);
+
+  const setupHtml = read('desktop/setup.html');
+  assert.match(setupHtml, /height:\s*max\(44px,\s*env\(titlebar-area-height,\s*44px\)\)/);
+  assert.match(setupHtml, /clamp\(144px,/);
+
+  const backupLib = read('src/lib/tenant-backup.ts');
+  assert.match(backupLib, /备份文件元数据格式损坏/);
+  assert.match(backupLib, /if \(sep < 0\) throw new Error\('备份文件数据行格式损坏'\)/);
+});

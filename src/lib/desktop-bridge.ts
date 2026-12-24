@@ -27,6 +27,10 @@ export interface DesktopActionResult {
 
 export interface DesktopBridge {
   isDesktop: true;
+  hasCustomTitleBar?: boolean;
+  openServerSetup?: () => Promise<boolean>;
+  reloadWindow?: () => Promise<boolean>;
+  adjustZoom?: (action: 'in' | 'out' | 'reset') => Promise<{ ok: boolean; zoomLevel?: number }>;
   getIdleLockStatus: () => Promise<DesktopIdleLockStatus>;
   onIdleLockState: (callback: (payload: { locked: boolean }) => void) => () => void;
   notifyIdleLockUiReady: () => void;

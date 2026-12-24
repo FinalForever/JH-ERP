@@ -117,6 +117,11 @@ body.jh-column-resize-cursor * {
     min-height: 44px;
   }
 
+  button.jh-search-clear-btn {
+    min-width: 28px;
+    min-height: 28px;
+  }
+
   input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
   select,
   textarea {
@@ -398,3 +403,58 @@ input[type='number']::-webkit-inner-spin-button:hover {
 
 /* v2.1.23：列表操作列纯文字链接（查看 收款 对账 更多），间距 10px，固定列宽度刚好容纳四个链接 */
 .erp-op-actions.erp-op-links { gap: 10px; }
+
+/* v2.2.70：Windows 桌面客户端单行融合标题栏拖拽区域（无内联样式，兼容严格 CSP） */
+.desktop-drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+.desktop-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+/* 随 Electron titleBarOverlay 原生环境变量自适应高度与右侧按钮避让宽度，缩放及修改字号均不错位 */
+.desktop-titlebar-header {
+  height: max(44px, env(titlebar-area-height, 44px));
+  min-height: max(44px, env(titlebar-area-height, 44px));
+  padding-right: clamp(144px, calc(100vw - env(titlebar-area-width, calc(100vw - 144px)) + 8px), 240px);
+}
+.desktop-titlebar-pad {
+  min-height: max(44px, env(titlebar-area-height, 44px));
+  padding-right: clamp(144px, calc(100vw - env(titlebar-area-width, calc(100vw - 144px)) + 8px), 240px);
+}
+
+/* v2.2.70：手机端表格右侧固定「操作」列紧凑排版，避免 44px 全局按钮规则与桌面固定列宽撑占半屏 */
+@media screen and (max-width: 767px) {
+  .erp-tab-pane {
+    padding-bottom: 16px;
+  }
+  .erp-list-table.table-fixed {
+    table-layout: auto !important;
+  }
+  .erp-list-table > thead > tr > th:last-child {
+    width: 1% !important;
+  }
+  .erp-list-table > thead > tr > th:last-child,
+  .erp-list-table > tbody > tr > td:last-child:not([colspan]),
+  .erp-list-table > tfoot > tr > td:last-child:not([colspan]) {
+    padding-left: 6px !important;
+    padding-right: 6px !important;
+  }
+  .erp-op-actions {
+    gap: 3px;
+  }
+  .erp-op-actions.erp-op-links {
+    gap: 5px;
+  }
+  .erp-op-actions button,
+  .erp-op-actions a,
+  .erp-op-actions [role="button"] {
+    min-width: 0;
+    min-height: 30px;
+    padding: 2px 3px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+}

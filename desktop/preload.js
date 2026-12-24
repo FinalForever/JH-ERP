@@ -60,7 +60,11 @@ function subscribe(channel, callback) {
 
 contextBridge.exposeInMainWorld('erpDesktop', {
   isDesktop: true,
+  hasCustomTitleBar: true,
   getServerUrl: () => ipcRenderer.invoke('get-server-url'),
+  openServerSetup: () => ipcRenderer.invoke('open-server-setup'),
+  reloadWindow: () => ipcRenderer.invoke('reload-window'),
+  adjustZoom: (action) => ipcRenderer.invoke('adjust-zoom', action),
   returnToServer: () => ipcRenderer.invoke('return-to-server'),
   saveServerUrl: (url) => ipcRenderer.invoke('save-server-url', url),
   quitApp: () => ipcRenderer.invoke('quit-app'),

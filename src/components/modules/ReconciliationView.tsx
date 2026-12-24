@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { sumMoney } from '@/lib/money';
 import { buildReportBrowserPrintHtml } from '@/lib/print-layout';
 import {
@@ -613,16 +614,26 @@ export function ReconciliationView({ kind, currentUser, settings, onQuickSettle 
 
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-600">{partyLabel}名称</span>
-                <input
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  onKeyDown={onEnterKeyDown(() => {
-                    setAppliedFilters({ dateFrom, dateTo, hideZero, q, category, sortBy, sortDir });
-                    setPage(1);
-                  })}
-                  placeholder="全部"
-                  className="h-7 px-2.5 w-36 border border-slate-300 rounded-sm"
-                />
+                <div className="relative">
+                  <input
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    onKeyDown={onEnterKeyDown(() => {
+                      setAppliedFilters({ dateFrom, dateTo, hideZero, q, category, sortBy, sortDir });
+                      setPage(1);
+                    })}
+                    placeholder="全部"
+                    className="h-7 pl-2.5 pr-7 w-36 border border-slate-300 rounded-sm"
+                  />
+                  <SearchClearButton
+                    visible={Boolean(q)}
+                    onClear={() => {
+                      setQ('');
+                      setAppliedFilters({ dateFrom, dateTo, hideZero, q: '', category, sortBy, sortDir });
+                      setPage(1);
+                    }}
+                  />
+                </div>
               </div>
 
               <div className="flex items-center gap-1.5">

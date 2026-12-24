@@ -4,6 +4,7 @@ import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { sumMoney } from '@/lib/money';
 import { fetchJson } from '@/lib/client-fetch';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { uploadFilesToServer } from '@/lib/upload-client';
 import { openApiDownload } from '@/lib/mobile-bridge';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -1104,16 +1105,26 @@ export function FinanceOrderManager({
 
           <div className="flex items-center gap-1.5">
             <div className="flex items-center border border-slate-300 rounded-sm overflow-hidden">
-              <input
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                onKeyDown={onEnterKeyDown(() => {
-                  setSubmittedFilters({ dateFrom, dateTo, hideVoided, q: q.trim(), sortBy, sortDir });
-                  setPage(1);
-                })}
-                placeholder={`${partyLabel}/单据编号/备注`}
-                className="h-7 px-2.5 w-48 outline-hidden text-xs"
-              />
+              <div className="relative">
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  onKeyDown={onEnterKeyDown(() => {
+                    setSubmittedFilters({ dateFrom, dateTo, hideVoided, q: q.trim(), sortBy, sortDir });
+                    setPage(1);
+                  })}
+                  placeholder={`${partyLabel}/单据编号/备注`}
+                  className="h-7 pl-2.5 pr-7 w-48 outline-hidden text-xs"
+                />
+                <SearchClearButton
+                  visible={Boolean(q)}
+                  onClear={() => {
+                    setQ('');
+                    setSubmittedFilters({ dateFrom, dateTo, hideVoided, q: '', sortBy, sortDir });
+                    setPage(1);
+                  }}
+                />
+              </div>
               <button
                 type="button"
                 onClick={() => {

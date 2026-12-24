@@ -672,11 +672,16 @@ export async function readBackupContent(schema: string, fileName: string): Promi
   for (const line of lines) {
     if (!line) continue;
     if (line.startsWith('M\t')) {
-      meta = JSON.parse(line.slice(2)) as BackupMeta;
+      try {
+        meta = JSON.parse(line.slice(2)) as BackupMeta;
+      } catch {
+        throw new Error('备份文件元数据格式损坏');
+      }
       continue;
     }
     if (line.startsWith('D\t')) {
       const sep = line.indexOf('\t', 2);
+      if (sep < 0) throw new Error('备份文件数据行格式损坏');
       const table = line.slice(2, sep);
       const json = line.slice(sep + 1);
       if (!chunks.has(table)) chunks.set(table, []);

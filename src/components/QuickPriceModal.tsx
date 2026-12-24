@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { CustomerItem, CurrentUser, ProductItem, fmtMoney } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
 
@@ -106,16 +107,31 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
         </div>
 
         <div className="p-3 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-2">
-          <input
-            type="text"
-            autoFocus
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            // v2.1.91：回车直接查询（旧代码只能点按钮，扫码枪回车后没反应）
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void submitQuickPriceSearch(); } }}
-            placeholder="输入商品名称、拼音首字母（如 zt）、规格或扫条形码..."
-            className="flex-1 min-w-[220px] h-9 px-3 border border-slate-300 rounded-sm bg-white text-sm focus:border-brand-500 focus:outline-hidden"
-          />
+          <div className="relative flex-1 min-w-[220px]">
+            <input
+              type="text"
+              autoFocus
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              // v2.1.91：回车直接查询（旧代码只能点按钮，扫码枪回车后没反应）
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void submitQuickPriceSearch(); } }}
+              placeholder="输入商品名称、拼音首字母（如 zt）、规格或扫条形码..."
+              className="w-full h-9 pl-3 pr-8 border border-slate-300 rounded-sm bg-white text-sm focus:border-brand-500 focus:outline-hidden"
+            />
+            <SearchClearButton
+              visible={Boolean(q)}
+              onClear={() => {
+                searchSeq.current += 1;
+                searchAbortRef.current?.abort();
+                searchAbortRef.current = null;
+                setQ('');
+                setItems([]);
+                setError('');
+                setHasQueried(false);
+                setLoading(false);
+              }}
+            />
+          </div>
           <button
             type="button"
             onClick={submitQuickPriceSearch}

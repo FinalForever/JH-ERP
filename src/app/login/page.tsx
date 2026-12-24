@@ -65,6 +65,7 @@ export default function LoginPage() {
   const [recoveryActionId, setRecoveryActionId] = useState('');
   const [recoveryError, setRecoveryError] = useState('');
   const [recoveryMessage, setRecoveryMessage] = useState('');
+  const [hasDesktopTitleBar, setHasDesktopTitleBar] = useState(false);
   const secretTapRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
   /** v2.1.97：登录 / 注册 / 超管初始化的提交与设备恢复按钮的同步闩。`loading` / `recoveryActionId` 是异步 state，
    *  同一 tick 内回车连发、双击「登录」都能进两次：密码错时白试两次（直接推高登录失败计数，五连错就锁号）、
@@ -89,6 +90,7 @@ export default function LoginPage() {
   }
 
   useEffect(() => {
+    setHasDesktopTitleBar(Boolean(window.erpDesktop?.hasCustomTitleBar));
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get('mode') === 'superadmin') {
@@ -389,7 +391,19 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#0d2247] via-[#133262] to-[#0b3c5d] p-4">
+    <div className={`min-h-screen flex items-center justify-center bg-gradient-to-br from-[#0d2247] via-[#133262] to-[#0b3c5d] p-4 ${hasDesktopTitleBar ? 'pt-14' : ''}`}>
+      {hasDesktopTitleBar && (
+        <div className="desktop-drag-region desktop-titlebar-header fixed top-0 left-0 right-0 z-30 flex items-center justify-between bg-[#0d2247]/85 pl-4 text-xs text-slate-200">
+          <span className="font-semibold tracking-wide">嘉恒进销存</span>
+          <button
+            type="button"
+            onClick={() => { void window.erpDesktop?.openServerSetup?.().catch(() => {}); }}
+            className="desktop-no-drag rounded-sm px-2 py-1 text-[11px] text-slate-300 hover:bg-white/10 hover:text-white"
+          >
+            切换服务器
+          </button>
+        </div>
+      )}
       <div className="w-full max-w-md bg-white rounded-xl shadow-2xl overflow-hidden">
         <div className="bg-[#0d2247] px-6 py-5 text-white flex items-center gap-3">
           <div

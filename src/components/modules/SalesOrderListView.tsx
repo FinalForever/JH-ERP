@@ -3,6 +3,7 @@
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { submitAsyncImport } from '@/lib/async-import-client';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
@@ -114,7 +115,7 @@ const SALES_COL_STORAGE_KEY_PREFIX = 'jh_erp_sales_orders_cols_v1';
 function buildDefaultSalesColumns(): TableColumnPref[] {
   return [
     { key: 'orderDate', label: '业务日期', visible: true, widthPx: 105, minWidthPx: 85, align: 'left' },
-    { key: 'orderNo', label: '单据编号', visible: true, widthPx: 195, minWidthPx: 120, align: 'left', locked: true },
+    { key: 'orderNo', label: '单据编号', visible: true, widthPx: 195, minWidthPx: 120, align: 'left' },
     { key: 'customerName', label: '客户', visible: true, widthPx: 150, minWidthPx: 90, align: 'left' },
     { key: 'receivableAmount', label: '应收金额', visible: true, widthPx: 110, minWidthPx: 80, align: 'right' },
     { key: 'receivedAmount', label: '实收金额', visible: true, widthPx: 110, minWidthPx: 80, align: 'right' },
@@ -542,6 +543,18 @@ export function SalesOrderListView({
     setQueryVersion((version) => version + 1);
   }
 
+  function clearSearchQuery() {
+    setQ('');
+    const nextFilters = { startDate, endDate, hideVoided, q: '', adv: { ...adv } };
+    if (
+      buildSalesOrderFilterParams(nextFilters, canViewRemark).toString() !==
+      buildSalesOrderFilterParams(appliedFilters, canViewRemark).toString()
+    ) setCheckedIds([]);
+    setAppliedFilters(nextFilters);
+    setPage(1);
+    setQueryVersion((version) => version + 1);
+  }
+
   function handleSort(key: string) {
     setSort((previous) => ({ key, direction: previous.key === key && previous.direction === 'asc' ? 'desc' : 'asc' }));
     setPage(1);
@@ -864,14 +877,17 @@ export function SalesOrderListView({
 
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
             <div className="flex w-full sm:w-auto min-w-0">
-              <input
-                type="text"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                onKeyDown={onEnterKeyDown(submitQuery)}
-                placeholder="单据编号/客户/商品名称/条码/备注"
-                className="w-full sm:w-56 md:w-64 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
-              />
+              <div className="relative flex-1 sm:flex-none min-w-0">
+                <input
+                  type="text"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  onKeyDown={onEnterKeyDown(submitQuery)}
+                  placeholder="单据编号/客户/商品名称/条码/备注"
+                  className="w-full sm:w-56 md:w-64 min-w-0 h-11 sm:h-8 pl-2.5 pr-7 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+                />
+                <SearchClearButton visible={Boolean(q)} onClear={clearSearchQuery} />
+              </div>
               <button type="button" onClick={submitQuery} className="min-w-11 h-11 sm:h-8 px-3 bg-brand-500 hover:bg-brand-600 text-white rounded-r flex items-center justify-center">
                 <Search className="w-3.5 h-3.5" />
               </button>

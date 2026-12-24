@@ -25,6 +25,11 @@ import {
   DatabaseBackup,
   Globe2,
   Settings2,
+  SlidersHorizontal,
+  Server,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from 'lucide-react';
 import { InviteCodePanel } from '@/components/superadmin/InviteCodePanel';
 import { SuperAdminReauthDialog } from '@/components/superadmin/SuperAdminReauthDialog';
@@ -219,6 +224,31 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   const [savingSelf, setSavingSelf] = useState(false);
   const [quickActionUserId, setQuickActionUserId] = useState<string | null>(null);
   const [togglingSelf2fa, setTogglingSelf2fa] = useState(false);
+  const [hasDesktopTitleBar, setHasDesktopTitleBar] = useState(false);
+  const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
+  const desktopMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setHasDesktopTitleBar(Boolean(window.erpDesktop?.hasCustomTitleBar));
+  }, []);
+
+  useEffect(() => {
+    if (!desktopMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (desktopMenuRef.current && !desktopMenuRef.current.contains(event.target as Node)) {
+        setDesktopMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDesktopMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [desktopMenuOpen]);
   // v2.1.96：超管控制台四个写操作（强制改密、主账号快捷操作、改自己的密码、开关 2FA）共用的同步闩。
   // 旧代码判的都是 state，而且 `handleUserQuickAction` 先 await appConfirm 才 set，同一 tick 的第二次点击照样发出去。
   const superAdminBusyRef = useRef(false);
@@ -713,7 +743,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   return (
     <div className="min-h-screen min-h-dvh flex flex-col bg-slate-100 text-slate-800 pt-[env(safe-area-inset-top)]">
       {/* 顶部独立控制台导航栏（不含任何进销存开单/商品/资金业务菜单） */}
-      <header className="min-h-14 bg-[#0d2247] text-white px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0">
+      <header className={`relative z-40 bg-[#0d2247] text-white px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0 ${hasDesktopTitleBar ? 'desktop-drag-region desktop-titlebar-pad' : 'min-h-14'}`}>
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <div className="w-8 h-8 rounded-lg bg-amber-500 text-slate-950 font-bold flex items-center justify-center">
             <ShieldCheck className="w-5 h-5" />
@@ -731,10 +761,96 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           </div>
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-4 text-xs">
+        <div className="desktop-no-drag ml-auto flex shrink-0 items-center gap-2 sm:gap-4 text-xs">
           <span className="max-w-[38vw] truncate text-slate-200 sm:max-w-none">
             {adminName} <span className="text-slate-400 font-mono">({initialAdmin.username})</span>
           </span>
+          {hasDesktopTitleBar && (
+            <div ref={desktopMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setDesktopMenuOpen((v) => !v)}
+                title="客户端菜单（服务器 / 刷新 / 缩放）"
+                aria-label="客户端菜单"
+                aria-expanded={desktopMenuOpen}
+                className="shrink-0 p-1.5 rounded-sm hover:bg-white/10 text-slate-300 hover:text-white"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+              {desktopMenuOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-44 rounded-lg border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-lg z-50">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.openServerSetup?.().catch(() => {});
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <Server className="w-3.5 h-3.5 text-slate-500" />
+                    <span>切换服务器地址</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.reloadWindow?.().catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+                      <span>刷新页面</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">F5</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.adjustZoom?.('in').catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <ZoomIn className="w-3.5 h-3.5 text-slate-500" />
+                      <span>放大</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Ctrl+=</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.adjustZoom?.('out').catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <ZoomOut className="w-3.5 h-3.5 text-slate-500" />
+                      <span>缩小</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Ctrl+-</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.adjustZoom?.('reset').catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+                      <span>重置缩放</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Ctrl+0</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={handleLogout}

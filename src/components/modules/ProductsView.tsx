@@ -8,6 +8,7 @@ import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
 import { executeBatchStockAlert } from '@/lib/batch-stock-alert';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Eye, Edit2, Trash2, Download, Upload, X, Settings, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
 import {
@@ -167,6 +168,15 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
     if (filtersChanged) setCheckedIds([]);
     setPage(1);
     setAppliedSearch({ ...searchDraft });
+  }
+
+  function clearQuickSearch() {
+    const nextDraft = { ...searchDraft, q: '' };
+    const filtersChanged = buildProductSearchParams(nextDraft).toString() !== buildProductSearchParams(appliedSearch).toString();
+    if (filtersChanged) setCheckedIds([]);
+    setSearchDraft(nextDraft);
+    setPage(1);
+    setAppliedSearch(nextDraft);
   }
 
   function applyScannedProductCode(code: string) {
@@ -370,14 +380,17 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
         </div>
 
         <div className="flex items-center min-w-0 w-full sm:w-auto">
-          <input
-            type="text"
-            value={searchDraft.q}
-            onChange={(e) => updateSearchDraft('q', e.target.value)}
-            onKeyDown={onEnterKeyDown(submitProductSearch)}
-            placeholder="名称 / 简拼 / 型号 / 条码 / 规格 / 税收编码"
-            className="flex-1 min-w-0 sm:flex-none sm:w-60 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l text-xs focus:border-brand-500 focus:outline-hidden"
-          />
+          <div className="relative flex-1 min-w-0 sm:flex-none">
+            <input
+              type="text"
+              value={searchDraft.q}
+              onChange={(e) => updateSearchDraft('q', e.target.value)}
+              onKeyDown={onEnterKeyDown(submitProductSearch)}
+              placeholder="名称 / 简拼 / 型号 / 条码 / 规格 / 税收编码"
+              className="w-full sm:w-60 h-11 sm:h-8 pl-2.5 pr-7 border border-slate-300 rounded-l text-xs focus:border-brand-500 focus:outline-hidden"
+            />
+            <SearchClearButton visible={Boolean(searchDraft.q)} onClear={clearQuickSearch} />
+          </div>
           <button
             type="button"
             onClick={submitProductSearch}

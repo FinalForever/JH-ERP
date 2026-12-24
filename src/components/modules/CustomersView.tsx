@@ -8,6 +8,7 @@ import { downloadExcelWithAlert } from '@/lib/excel-download';
 import { submitAsyncImport } from '@/lib/async-import-client';
 import { fetchJson } from '@/lib/client-fetch';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Printer, Share2, Download, Upload, RefreshCw, X, Settings } from 'lucide-react';
 import { exportOrShareHdPng } from '@/lib/share-image';
@@ -842,20 +843,33 @@ export function CustomersView({ currentUser, settings }: { currentUser: CurrentU
         </div>
 
         <div className="flex w-full sm:w-auto min-w-0">
-          <input
-            type="text"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            onKeyDown={onEnterKeyDown(() => {
-              const effectiveOnlyDebtors = canEditCustomerDebt && onlyDebtors;
-              const filtersChanged = q.trim() !== appliedFilters.q.trim() || effectiveOnlyDebtors !== appliedFilters.onlyDebtors;
-              if (filtersChanged) setCheckedIds([]);
-              setPage(1);
-              setAppliedFilters({ q, onlyDebtors: effectiveOnlyDebtors, hideDisabled });
-            })}
-            placeholder="客户名称 / 拼音首字母 / 电话"
-            className="flex-1 min-w-0 sm:w-56 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
-          />
+          <div className="relative flex-1 min-w-0 sm:flex-none">
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              onKeyDown={onEnterKeyDown(() => {
+                const effectiveOnlyDebtors = canEditCustomerDebt && onlyDebtors;
+                const filtersChanged = q.trim() !== appliedFilters.q.trim() || effectiveOnlyDebtors !== appliedFilters.onlyDebtors;
+                if (filtersChanged) setCheckedIds([]);
+                setPage(1);
+                setAppliedFilters({ q, onlyDebtors: effectiveOnlyDebtors, hideDisabled });
+              })}
+              placeholder="客户名称 / 拼音首字母 / 电话"
+              className="w-full sm:w-56 h-11 sm:h-8 pl-2.5 pr-7 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+            />
+            <SearchClearButton
+              visible={Boolean(q)}
+              onClear={() => {
+                const effectiveOnlyDebtors = canEditCustomerDebt && onlyDebtors;
+                const filtersChanged = appliedFilters.q.trim() !== '' || effectiveOnlyDebtors !== appliedFilters.onlyDebtors;
+                if (filtersChanged) setCheckedIds([]);
+                setQ('');
+                setPage(1);
+                setAppliedFilters({ q: '', onlyDebtors: effectiveOnlyDebtors, hideDisabled });
+              }}
+            />
+          </div>
           <button
             type="button"
             onClick={() => {

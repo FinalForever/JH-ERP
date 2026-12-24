@@ -50,6 +50,9 @@ export function loadTableColumns(
         merged.push({ ...d });
       }
     }
+    if (merged.length > 0 && !merged.some((c) => c.locked || c.visible)) {
+      merged[0] = { ...merged[0], visible: true };
+    }
     return merged;
   } catch {
     return defaults.map((c) => ({ ...c }));
@@ -203,17 +206,25 @@ export function ColumnConfigModal({
           <p className="text-[11px] text-slate-500 leading-relaxed">{hint}</p>
 
           <div className="max-h-80 overflow-auto divide-y divide-slate-100 border border-slate-200 rounded-sm">
-            {columns.map((col, idx) => (
+            {(() => {
+              const visibleCount = columns.filter((c) => c.locked || c.visible).length;
+              return columns.map((col, idx) => {
+                const isLastVisible = !col.locked && col.visible && visibleCount <= 1;
+                return (
               <div
                 key={col.key}
                 className="px-3 py-2 flex items-center justify-between hover:bg-slate-50"
               >
-                <label className="flex items-center gap-2 cursor-pointer select-none flex-1">
+                <label
+                  className={`flex items-center gap-2 select-none flex-1 ${col.locked || isLastVisible ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                  title={isLastVisible ? '至少保留一列显示' : undefined}
+                >
                   <input
                     type="checkbox"
-                    disabled={Boolean(col.locked)}
+                    disabled={Boolean(col.locked) || isLastVisible}
                     checked={col.locked ? true : col.visible}
                     onChange={(e) => {
+                      if (!e.target.checked && isLastVisible) return;
                       const next = columns.map((c) =>
                         c.key === col.key ? { ...c, visible: e.target.checked } : c
                       );
@@ -250,7 +261,9 @@ export function ColumnConfigModal({
                   </button>
                 </div>
               </div>
-            ))}
+                );
+              });
+            })()}
           </div>
 
           <div className="flex items-center justify-between pt-2">

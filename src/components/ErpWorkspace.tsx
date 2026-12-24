@@ -21,6 +21,12 @@ import {
   X,
   FilePlus2,
   Menu,
+  SlidersHorizontal,
+  RefreshCw,
+  Server,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from 'lucide-react';
 import { CurrentUser, SalesOrderRow, SystemSettings } from '@/lib/types';
 import { hasModuleAccess } from '@/lib/permissions';
@@ -100,6 +106,9 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     nonce: 0,
   });
   const [financeMenuOpen, setFinanceMenuOpen] = useState(false);
+  const [hasDesktopTitleBar, setHasDesktopTitleBar] = useState(false);
+  const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
+  const desktopMenuRef = useRef<HTMLDivElement | null>(null);
 
   function openFinance(section: FinanceSection, action: 'list' | 'create' = 'list') {
     setFinanceNav((prev) => ({ section, action, nonce: prev.nonce + 1 }));
@@ -113,6 +122,28 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
     const clamped = [14, 16, 18, 20].includes(saved) ? saved : 16;
     document.documentElement.dataset.erpUiFont = String(clamped);
   }, []);
+
+  useEffect(() => {
+    setHasDesktopTitleBar(Boolean(window.erpDesktop?.hasCustomTitleBar));
+  }, []);
+
+  useEffect(() => {
+    if (!desktopMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (desktopMenuRef.current && !desktopMenuRef.current.contains(event.target as Node)) {
+        setDesktopMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDesktopMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [desktopMenuOpen]);
 
   useEffect(() => {
     const bridge = window.erpDesktop;
@@ -428,14 +459,14 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
   }
 
   return (
-    <div className="h-screen h-[100dvh] min-h-0 flex flex-col overflow-hidden bg-[#f2f5f9] pt-[env(safe-area-inset-top)]">
-      {/* 顶部深蓝主栏（严格对标常见进销存截图） */}
-      <header className="min-h-11 bg-[#0d2247] text-white flex items-center justify-between gap-2 px-2.5 sm:px-3 shrink-0 shadow-xs">
+    <div className="fixed inset-0 md:static md:h-screen min-h-0 flex flex-col overflow-hidden bg-[#f2f5f9]">
+      {/* 顶部深蓝主栏（Windows 桌面端与原生窗口按钮融为单行，节省纵向空间） */}
+      <header className={`relative z-40 bg-[#0d2247] text-white flex items-center justify-between gap-2 px-2.5 sm:px-3 pt-[env(safe-area-inset-top)] shrink-0 shadow-xs ${hasDesktopTitleBar ? 'desktop-drag-region desktop-titlebar-header' : 'min-h-11'}`}>
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="md:hidden shrink-0 p-1 text-slate-200"
+            className="desktop-no-drag md:hidden shrink-0 p-1 text-slate-200"
             aria-label="展开菜单"
           >
             <Menu className="w-5 h-5" />
@@ -459,7 +490,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+        <div className="desktop-no-drag flex shrink-0 items-center gap-1.5 sm:gap-2.5">
           {/* 顶部“快速查价”胶囊按钮（v2.1.91：无 sales.quickPrice.view 不显示，避免点开才 403） */}
           {hasUserPermission(currentUser, 'sales.quickPrice.view') && (
           <button
@@ -479,6 +510,93 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
             </span>
             <span>{currentUser.name}</span>
           </div>
+
+          {hasDesktopTitleBar && (
+            <div ref={desktopMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setDesktopMenuOpen((v) => !v)}
+                title="客户端菜单（服务器 / 刷新 / 缩放）"
+                aria-label="客户端菜单"
+                aria-expanded={desktopMenuOpen}
+                className="shrink-0 p-1.5 rounded-sm hover:bg-white/10 text-slate-300 hover:text-white"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+              {desktopMenuOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-44 rounded-lg border border-slate-200 bg-white py-1 text-xs text-slate-700 shadow-lg z-50">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.openServerSetup?.().catch(() => {});
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <Server className="w-3.5 h-3.5 text-slate-500" />
+                    <span>切换服务器地址</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.reloadWindow?.().catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+                      <span>刷新页面</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">F5</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.adjustZoom?.('in').catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <ZoomIn className="w-3.5 h-3.5 text-slate-500" />
+                      <span>放大</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Ctrl+=</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.adjustZoom?.('out').catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <ZoomOut className="w-3.5 h-3.5 text-slate-500" />
+                      <span>缩小</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Ctrl+-</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      void window.erpDesktop?.adjustZoom?.('reset').catch(() => {});
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
+                      <span>重置缩放</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400">Ctrl+0</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"
@@ -636,7 +754,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
 
         {/* 移动端抽屉菜单（补充其余模块） */}
         {mobileMenuOpen && (
-          <div className="fixed inset-0 z-40 md:hidden flex" role="dialog" aria-modal="true" aria-label="全部功能模块">
+          <div className="fixed inset-0 z-50 md:hidden flex" role="dialog" aria-modal="true" aria-label="全部功能模块">
             <div className="w-[min(18rem,86vw)] bg-white shadow-xl h-full max-h-dvh flex flex-col overflow-y-auto py-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
               <div className="px-4 pb-2 border-b text-xs font-semibold text-slate-500 flex justify-between">
                 <span>全部功能模块</span>

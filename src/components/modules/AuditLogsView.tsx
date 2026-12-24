@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { FileText, RefreshCw, Search, ShieldAlert, RotateCcw } from 'lucide-react';
 import { PaginationBar } from '@/components/PaginationBar';
 import { getAuditActionLabel } from '@/lib/audit-action-labels';
@@ -272,7 +273,15 @@ export function AuditLogsView() {
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onEnterKeyDown(submitFilters)}
             placeholder="搜单号 / 商品 / 客户 / 操作摘要 / IP..."
-            className="w-full h-8 pl-8 pr-2.5 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+            className="w-full h-8 pl-8 pr-7 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+          />
+          <SearchClearButton
+            visible={Boolean(q)}
+            onClear={() => {
+              setQ('');
+              setSubmittedFilters({ category, userId, startDate, endDate, q: '' });
+              setPage(1);
+            }}
           />
         </div>
 

@@ -6,6 +6,7 @@ import { formatBusinessDate } from '@/lib/business-date';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -2404,13 +2405,23 @@ export function PurchasesView({
               </div>
               <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
                 <div className="flex w-full sm:w-auto min-w-0">
-                  <input
-                    value={orderQ}
-                    onChange={(e) => setOrderQ(e.target.value)}
-                    onKeyDown={onEnterKeyDown(submitOrderFilters)}
-                    placeholder="进货单号 / 供应商 / 商品"
-                    className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
-                  />
+                  <div className="relative flex-1 sm:flex-none min-w-0">
+                    <input
+                      value={orderQ}
+                      onChange={(e) => setOrderQ(e.target.value)}
+                      onKeyDown={onEnterKeyDown(submitOrderFilters)}
+                      placeholder="进货单号 / 供应商 / 商品"
+                      className="w-full sm:w-60 min-w-0 h-11 sm:h-8 pl-2.5 pr-7 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+                    />
+                    <SearchClearButton
+                      visible={Boolean(orderQ)}
+                      onClear={() => {
+                        setOrderQ('');
+                        setPage(1);
+                        setSubmittedOrderFilters({ q: '', startDate, endDate, hideVoided, adv: { ...adv } });
+                      }}
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={submitOrderFilters}
@@ -2708,13 +2719,23 @@ export function PurchasesView({
             </div>
 
             <div className="flex w-full sm:w-auto min-w-0">
-              <input
-                value={supQ}
-                onChange={(e) => setSupQ(e.target.value)}
-                onKeyDown={onEnterKeyDown(() => { setSupPage(1); setSubmittedSupQ(supQ); })}
-                placeholder="供应商名称 / 拼音简拼 / 联系人"
-                className="w-full sm:w-60 min-w-0 h-11 sm:h-8 px-2.5 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
-              />
+              <div className="relative flex-1 sm:flex-none min-w-0">
+                <input
+                  value={supQ}
+                  onChange={(e) => setSupQ(e.target.value)}
+                  onKeyDown={onEnterKeyDown(() => { setSupPage(1); setSubmittedSupQ(supQ); })}
+                  placeholder="供应商名称 / 拼音简拼 / 联系人"
+                  className="w-full sm:w-60 min-w-0 h-11 sm:h-8 pl-2.5 pr-7 border border-slate-300 rounded-l focus:border-brand-500 focus:outline-hidden"
+                />
+                <SearchClearButton
+                  visible={Boolean(supQ)}
+                  onClear={() => {
+                    setSupQ('');
+                    setSupPage(1);
+                    setSubmittedSupQ('');
+                  }}
+                />
+              </div>
               <button
                 type="button"
                 onClick={() => { setSupPage(1); setSubmittedSupQ(supQ); }}

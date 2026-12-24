@@ -4,6 +4,7 @@ import { appAlert } from '@/lib/app-dialog';
 import { formatBusinessDate } from '@/lib/business-date';
 import { fetchJson } from '@/lib/client-fetch';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Plus,
@@ -916,22 +917,38 @@ export function FinanceView({
 
               {canViewFinance && (
               <div className="flex w-full sm:w-auto min-w-0 items-center border border-slate-300 rounded-sm overflow-hidden">
-                <input
-                  value={flowQ}
-                  onChange={(e) => setFlowQ(e.target.value)}
-                  onKeyDown={onEnterKeyDown(() => {
-                    setFlowPage(1);
-                    setSubmittedFlowFilters({
-                      accountId: flowAccFilter,
-                      direction: flowDirFilter,
-                      dateFrom: flowDateFrom,
-                      dateTo: flowDateTo,
-                      q: flowQ,
-                    });
-                  })}
-                  placeholder="单号/往来单位/科目/备注"
-                  className="h-11 sm:h-7 px-2.5 flex-1 sm:flex-none min-w-0 sm:w-44 outline-hidden"
-                />
+                <div className="relative flex-1 sm:flex-none min-w-0">
+                  <input
+                    value={flowQ}
+                    onChange={(e) => setFlowQ(e.target.value)}
+                    onKeyDown={onEnterKeyDown(() => {
+                      setFlowPage(1);
+                      setSubmittedFlowFilters({
+                        accountId: flowAccFilter,
+                        direction: flowDirFilter,
+                        dateFrom: flowDateFrom,
+                        dateTo: flowDateTo,
+                        q: flowQ,
+                      });
+                    })}
+                    placeholder="单号/往来单位/科目/备注"
+                    className="h-11 sm:h-7 pl-2.5 pr-7 w-full sm:w-44 outline-hidden"
+                  />
+                  <SearchClearButton
+                    visible={Boolean(flowQ)}
+                    onClear={() => {
+                      setFlowQ('');
+                      setFlowPage(1);
+                      setSubmittedFlowFilters({
+                        accountId: flowAccFilter,
+                        direction: flowDirFilter,
+                        dateFrom: flowDateFrom,
+                        dateTo: flowDateTo,
+                        q: '',
+                      });
+                    }}
+                  />
+                </div>
                 <button
                   type="button"
                   onClick={() => {

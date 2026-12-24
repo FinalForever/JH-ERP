@@ -3,6 +3,21 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.71 (2026-12-24)
+
+### 全量深度审查与缺陷修复（版本号同步迭代至 2.2.71）
+
+1. **手机端 `table-fixed` 表格固定「操作」列宽错乱修复**（`src/app/globals.css`）
+   - 在 `<= 767px` 移动端下将 `.erp-list-table.table-fixed` 切换为 `table-layout: auto !important`，并将操作列 `th:last-child` 设为 `width: 1% !important`（配合 `white-space: nowrap`），彻底解决此前 `table-fixed + width: auto` 在隐藏列或宽表场景下操作列撑占半屏或塌陷裁切的问题。
+2. **Windows 桌面端超级管理员控制台补齐「客户端菜单」**（`src/components/SuperAdminWorkspace.tsx`）
+   - 补齐因隐藏原生菜单栏而缺失的顶栏客户端菜单按钮（支持点击外部与 `Escape` 关闭，提供「切换服务器地址 / 刷新页面 / 放大 / 缩小 / 重置缩放」完整入口）。
+3. **iOS 顶部安全区视觉衔接修复**（`src/components/ErpWorkspace.tsx`）
+   - 将 `pt-[env(safe-area-inset-top)]` 从浅灰根容器移至深蓝 `<header>`，消除 `viewportFit: 'cover'` 下 iOS 刘海/灵动岛区域在深蓝顶栏上方露出的浅灰条。
+4. **桌面端锁屏遮罩与服务器设置页顶栏高度对齐 WCO 环境变量**（`src/components/DesktopIdleLockGate.tsx`、`desktop/setup.html`）
+   - 统一改用 `desktop-titlebar-header` 及 `max()` / `clamp()` 保护的 `env(titlebar-area-height)` / `env(titlebar-area-width)`，确保缩放或大字号下与原生窗口按钮精准对齐。
+5. **账套备份读取解析加固**（`src/lib/tenant-backup.ts`）
+   - 为 `readBackupContent` 的元数据 `JSON.parse` 补充异常捕获，并校验 `D\t` 数据行分隔符下标，防止损坏备份文件触发未包装异常或静默截断。
+
 ## v2.2.70 (2026-12-24)
 
 优化销售单明细导出体验并修复批量操作下拉菜单交互问题，同步升级全端版本号至 `2.2.70`（Android 默认 `versionCode` `2027001` / iOS Build 1，最低兼容 App 仍为 `2.1.38`，不改数据库角色 schema 版本 `8`、表结构或 `.env` 必填项）：
@@ -11,6 +26,11 @@
   - 字段名与导出 Excel 表头由「原价/单价」统一简化为「单价」。
   - 导出弹窗新增「合计」勾选项（自动记忆选择）；勾选后会在清单末尾自动追加合计行（首列「合计：」、合并列中文大写金额公式与缓存结果、金额列 `SUM` 汇总与 `¥#,##0.00` 格式），并兼容任意列组合与排序。
 - **修复批量操作菜单点击空白处不收回**（`SalesOrderListView.tsx`）：为销售单、销售退货单、报价单列表的「批量操作」下拉菜单补充外部点击（`mousedown` / `touchstart`）与 `Escape` 键自动关闭逻辑。
+- **全站搜索框一键清空并恢复全部列表**（`src/components/SearchClearButton.tsx` 及 10 个列表/查价视图）：搜索框有输入内容时在末尾自动显示清除图标 `×`，点击立即清空关键词并回退到未搜索状态。
+- **Windows 桌面端导出/下载后自动定位文件**（`desktop/main.js`）：导出 Excel/CSV/PDF/图片/ZIP 完成后自动打开 Windows 资源管理器并高亮选中目标文件（校验窗口来源、同源链与锁屏态）。
+- **单据列表「单据编号」列解锁为可隐藏**（`SalesOrderListView.tsx`、`ColumnConfigModal.tsx`）：取消销售单、销售退货单、报价单自定义列配置中「单据编号」的必选锁定，同时保留至少显示 1 列的兜底保护。
+- **修复手机浏览器端上下遮挡/划不动与表格「操作」列过宽**（`ErpWorkspace.tsx`、`src/app/globals.css`）：移动端工作台外壳改为 `fixed inset-0` 贴合真实可视视口，根治 iOS Safari/Brave 等浏览器因 `100vh` 视口跳动导致的顶栏或底部导航被顶出屏幕且无法回滑的问题；同时收紧手机端列表右侧「操作」列内边距与按钮尺寸，避免 44px 全局最小按钮宽度撑占半屏。
+- **Windows 桌面端顶部三行合并为单行融合标题栏**（`desktop/main.js`、`desktop/preload.js`、`desktop/setup.html`、`ErpWorkspace.tsx`、`SuperAdminWorkspace.tsx`、`src/app/login/page.tsx`、`DesktopIdleLockGate.tsx`、`globals.css`）：启用 `titleBarStyle: 'hidden'` + 深蓝 `titleBarOverlay`（44px）并默认隐藏原生菜单栏，将窗口拖拽与最小化/最大化/关闭按钮直接融入顶部深蓝主栏，同时在顶栏右侧提供紧凑「客户端菜单」（切换服务器地址 / 刷新页面 / 放大 / 缩小 / 重置缩放）并保留全部快捷键。
 
 ## v2.2.69 (2026-12-23)
 

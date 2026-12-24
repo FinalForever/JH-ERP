@@ -3,6 +3,7 @@
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
+import { SearchClearButton } from '@/components/SearchClearButton';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { CurrentUser, ProductItem } from '@/lib/types';
@@ -283,24 +284,35 @@ export function InventoryView({
             <h3 className="font-semibold text-sm flex items-center gap-1.5">
               <ClipboardCheck className="w-4 h-4 text-brand-500" /> 快速库存盘点
             </h3>
-            <label className="block space-y-1">
-              <span>搜索/扫码商品（条码、名称、拼音或货号）</span>
+            <div className="space-y-1">
+              <span className="block">搜索/扫码商品（条码、名称、拼音或货号）</span>
               <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  value={productSearchDraft}
-                  onChange={(e) => setProductSearchDraft(e.target.value)}
-                  onKeyDown={onEnterKeyDown(() => {
-                    setProductSearch(productSearchDraft.trim());
-                    setStProdId('');
-                    setStVariantId('');
-                  })}
-                  placeholder="输入关键字或扫描条码后回车"
-                  className="min-w-0 flex-1 h-11 sm:h-8 px-2 border rounded-sm bg-white"
-                />
+                <div className="relative min-w-0 flex-1">
+                  <input
+                    value={productSearchDraft}
+                    onChange={(e) => setProductSearchDraft(e.target.value)}
+                    onKeyDown={onEnterKeyDown(() => {
+                      setProductSearch(productSearchDraft.trim());
+                      setStProdId('');
+                      setStVariantId('');
+                    })}
+                    placeholder="输入关键字或扫描条码后回车"
+                    className="w-full h-11 sm:h-8 pl-2 pr-7 border rounded-sm bg-white"
+                  />
+                  <SearchClearButton
+                    visible={Boolean(productSearchDraft)}
+                    onClear={() => {
+                      setProductSearchDraft('');
+                      setProductSearch('');
+                      setStProdId('');
+                      setStVariantId('');
+                    }}
+                  />
+                </div>
                 <button type="button" onClick={() => { setProductSearch(productSearchDraft.trim()); setStProdId(''); setStVariantId(''); }} className="px-3 h-11 sm:h-8 border rounded-sm bg-white">搜索</button>
                 <MobileScanButton onScan={(code) => { setProductSearchDraft(code); setProductSearch(code); setStProdId(''); setStVariantId(''); }} />
               </div>
-            </label>
+            </div>
             <label className="block space-y-1">
               <span>选择盘点商品</span>
               <select
