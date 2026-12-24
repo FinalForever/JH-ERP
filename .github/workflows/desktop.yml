@@ -1,0 +1,135 @@
+name: Windows Desktop
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'src/lib/print-native-*.ts'
+      - 'src/lib/print-geometry.ts'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-print:
+    name: 原生 GDI 打印测试（Microsoft Print to PDF）
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
+
+      - name: 编译 JhGdiPrint.cs 并打印示例销售单
+        shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop\native\ci-print-test.ps1 -OutDir "$env:RUNNER_TEMP\jh-native"
+
+      - name: 上传打印输出
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（固定提交）
+        with:
+          name: jh-native-print-sample
+          path: ${{ runner.temp }}/jh-native/*
+          if-no-files-found: warn
+
+  build-windows:
+    name: 构建 Windows 安装包
+    needs: native-print
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
+
+      - name: 安装 Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4（固定提交）
+        with:
+          node-version: 24
+
+      - name: 校验版本号与标签
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./desktop/package.json').version")"
+          ROOT="$(node -p "require('./package.json').version")"
+          [ "${VERSION}" = "${ROOT}" ] || { echo "::error::desktop/package.json ${VERSION} 与根目录 ${ROOT} 不一致"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            [[ "${GITHUB_REF_NAME}" =~ ^desktop-v${VERSION//./\\.}-[0-9]+$ ]] || { echo "::error::标签 ${GITHUB_REF_NAME} 应为 desktop-v${VERSION}-<build>"; exit 1; }
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: 安装客户端依赖（按 package-lock.json 精确安装并校验完整性）
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: 打包 NSIS 安装版 + 绿色免安装版
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --win nsis portable --x64 --publish never
+
+      - name: 整理安装包（Release 附件用 ASCII 文件名）
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -l desktop/dist
+          node -e "
+            const fs = require('fs'); const path = require('path');
+            const v = process.env.VERSION; const out = 'desktop/release'; fs.mkdirSync(out, { recursive: true });
+            const exes = fs.readdirSync('desktop/dist').filter((f) => f.endsWith('.exe'));
+            const portable = exes.find((f) => f.includes('免安装'));
+            const setup = exes.find((f) => f !== portable && f.includes('安装版'));
+            if (!setup || !portable) { console.error('missing exe', exes); process.exit(1); }
+            fs.copyFileSync(path.join('desktop/dist', setup), path.join(out, 'JH-ERP-Windows-Setup-v' + v + '.exe'));
+            fs.copyFileSync(path.join('desktop/dist', portable), path.join(out, 'JH-ERP-Windows-Portable-v' + v + '.exe'));
+          "
+          cd desktop/release && sha256sum *.exe | tee SHA256SUMS.txt && ls -l
+
+      - name: 上传 Actions artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（固定提交）
+        with:
+          name: jh-erp-windows-${{ steps.version.outputs.version }}
+          path: desktop/release/*
+
+  publish-release:
+    name: 发布 Windows GitHub Release
+    needs: build-windows
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 下载安装包产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0（固定提交）
+        with:
+          name: jh-erp-windows-${{ needs.build-windows.outputs.version }}
+          path: desktop/release
+
+      - name: 发布到 GitHub Releases
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2（固定提交）
+        with:
+          name: 嘉恒进销存 Windows 客户端 v${{ needs.build-windows.outputs.version }}（${{ github.ref_name }}）
+          body: |
+            JH-ERP Windows 桌面客户端 v${{ needs.build-windows.outputs.version }}，由标签 `${{ github.ref_name }}` 触发（未做代码签名，首次运行 Windows SmartScreen 可能提示「更多信息 → 仍要运行」）。
+            - `JH-ERP-Windows-Setup-v${{ needs.build-windows.outputs.version }}.exe`：安装版（NSIS，可选安装目录，创建桌面 / 开始菜单快捷方式）
+            - `JH-ERP-Windows-Portable-v${{ needs.build-windows.outputs.version }}.exe`：绿色免安装版（单文件）
+            打印：设置 → 打印机 → 打印引擎 默认「Windows 原生（GDI，推荐针式）」，可点「测试打印（原生）」验证。
+          files: |
+            desktop/release/*.exe
+            desktop/release/SHA256SUMS.txt
+          fail_on_unmatched_files: true
