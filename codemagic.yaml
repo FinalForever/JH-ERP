@@ -29,7 +29,39 @@ workflows:
           IOS_BUILD_NUMBER="${PROJECT_BUILD_NUMBER:-1}"
           ARCHIVE_PATH="${CM_BUILD_DIR}/build/App.xcarchive"
           NAME="JH-ERP-iOS-v${IOS_VERSION}-${IOS_BUILD_NUMBER}-unsigned.ipa"
+          echo "== 本机可用的 Xcode =="
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          # 优先选兼容的 Xcode 26 / 16，多版本并存时按版本号数字段取最新
+          pick_latest_xcode() {
+            best=""
+            best_key=""
+            for app in "$@"; do
+              [ -d "${app}" ] || continue
+              ver="${app##*/Xcode-}"
+              ver="${ver%.app}"
+              key="$(printf '%s\n' "${ver}" | awk -F. '{printf "%03d%03d%03d", $1+0, $2+0, $3+0}')"
+              if [ -z "${best}" ] || [ "${key}" -gt "${best_key}" ]; then
+                best="${app}"
+                best_key="${key}"
+              fi
+            done
+            printf '%s' "${best}"
+          }
+          LEGACY_XCODE_APP="$(pick_latest_xcode /Applications/Xcode-16*.app /Applications/Xcode-26*.app)"
+          XCODE27_ONLY=0
+          if [ -n "${LEGACY_XCODE_APP}" ]; then
+            export DEVELOPER_DIR="${LEGACY_XCODE_APP}/Contents/Developer"
+            echo "== 使用兼容版本 Xcode：${LEGACY_XCODE_APP}（DEVELOPER_DIR=${DEVELOPER_DIR}）=="
+          else
+            XCODE27_ONLY=1
+            echo "== 未找到 Xcode-26*.app / Xcode-16*.app，仅有 Xcode 27+：将在 xcodebuild 末尾追加 OTHER_LDFLAGS=\"\"（去掉 -weak_framework SwiftUICore）=="
+          fi
+          xcodebuild -version
           mkdir -p build/unsigned/Payload
+          LDFLAGS_OVERRIDE=""
+          if [ "${XCODE27_ONLY}" -eq 1 ]; then
+            LDFLAGS_OVERRIDE='OTHER_LDFLAGS='
+          fi
           xcodebuild \
             -project mobile/ios/App/App.xcodeproj \
             -scheme App \
@@ -39,7 +71,10 @@ workflows:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            archive
+            archive \
+            ${LDFLAGS_OVERRIDE:+"${LDFLAGS_OVERRIDE}"}
+          echo "== App 二进制依赖（otool -L）=="
+          otool -L "${ARCHIVE_PATH}/Products/Applications/App.app/App"
           cp -R "${ARCHIVE_PATH}/Products/Applications/App.app" build/unsigned/Payload/
           (cd build/unsigned && zip -qry "${NAME}" Payload)
           unzip -tq "build/unsigned/${NAME}"
