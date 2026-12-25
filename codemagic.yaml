@@ -1,0 +1,48 @@
+workflows:
+  ios-unsigned-ipa:
+    name: iOS 未签名 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 24
+      xcode: latest
+    scripts:
+      - name: 安装根目录与移动端依赖并生成 Prisma 客户端
+        script: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          (cd mobile && npm ci --no-audit --no-fund)
+          npm run db:generate
+      - name: 构建 App 内置静态 UI 并同步 Capacitor iOS 工程
+        script: |
+          set -euo pipefail
+          IOS_VERSION="$(node -p "require('./mobile/package.json').version")"
+          IOS_BUILD_NUMBER="${PROJECT_BUILD_NUMBER:-1}"
+          echo "Building JH-ERP iOS v${IOS_VERSION} (build ${IOS_BUILD_NUMBER}) commit ${CM_COMMIT}"
+          npm run build:mobile-ui
+          (cd mobile && npx cap sync ios)
+          python3 mobile/scripts/ci-ios-build-settings.py --version "${IOS_VERSION}" --build "${IOS_BUILD_NUMBER}"
+      - name: 构建未签名 Xcode Archive 并打包 IPA
+        script: |
+          set -euo pipefail
+          IOS_VERSION="$(node -p "require('./mobile/package.json').version")"
+          IOS_BUILD_NUMBER="${PROJECT_BUILD_NUMBER:-1}"
+          ARCHIVE_PATH="${CM_BUILD_DIR}/build/App.xcarchive"
+          NAME="JH-ERP-iOS-v${IOS_VERSION}-${IOS_BUILD_NUMBER}-unsigned.ipa"
+          mkdir -p build/unsigned/Payload
+          xcodebuild \
+            -project mobile/ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "${ARCHIVE_PATH}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive
+          cp -R "${ARCHIVE_PATH}/Products/Applications/App.app" build/unsigned/Payload/
+          (cd build/unsigned && zip -qry "${NAME}" Payload)
+          unzip -tq "build/unsigned/${NAME}"
+          ls -lh "build/unsigned/${NAME}"
+    artifacts:
+      - build/unsigned/*.ipa
