@@ -73,6 +73,24 @@
 - 附件备份会排除 `.image-cache/`、`.upload-auth/` 与 `*.xlsx.meta.json` 应用私有 sidecar；远端失败通知在同一个到期周期内去重，备份成功后新故障仍可重新告警。
 - backup 启动时由 root 在降权前准备备份与恢复所需的角色 SQL 私有副本，因此旧 ZIP 解压后 SQL 文件为 `0600` 也能使用；新源码 ZIP 显式设置普通文件 `0644`、可执行文件和目录 `0755`。修改 `BACKUP_CRON` 后会按新表达式更新未来期限，既有逾期任务仍会补跑。
 
+## 彻底卸载与清理（含数据库存储卷）
+
+- **为什么删了容器/项目还有旧数据**：PostgreSQL 18 的全部数据库数据存放在 Docker **命名卷 `pg18_data`** 中（实际卷名带 Compose 项目前缀，例如项目名 `jh-erp` 时是 `jh-erp_pg18_data`）。在 NAS 网页端删除容器/项目，或仅执行 `docker compose down`，**都不会删除该命名卷**；若不删除就直接重装，新容器会继续复用旧数据库（原有账号、密码和业务数据都还在）。
+- **操作前提醒**：如需保留数据，请先按上一节做好备份；**删除卷后数据库不可恢复**。
+- **彻底清理（以下两种方式经 SSH 执行）**：
+  1. **项目目录还在时**：SSH 登录后切到项目目录执行 `docker compose down -v`，会一并移除容器、内部网络和该项目创建的 `pg18_data` 命名卷（若 Compose 项目名与目录名不同，可加 `-p <项目名>` 指定）：
+     ```bash
+     cd /srv/JH-ERP   # 换成您的实际项目目录
+     docker compose down -v
+     ```
+  2. **已在 NAS 界面删掉容器/项目时**：SSH 登录后先查出完整卷名，再按名称删除：
+     ```bash
+     docker volume ls | grep pg18_data
+     docker volume rm <完整卷名>
+     ```
+     若提示卷仍被占用，请先确认相关容器（如 `jh-erp-db`、`jh-erp-app`、`jh-erp-provisioner`、`jh-erp-backup`）已全部移除。
+- **宿主机上的其它残留**：项目目录下的挂载目录与配置文件（`uploads/`、`backups/`、`tenant-backups/`、`restore-uploads/`、`geoip/`、`.env`、`backup/rclone.conf`）也会保留在硬盘上，确认不再需要后再连同项目文件夹一并删除。
+
 ## Windows 桌面端使用与一键打包 (.exe)
 
 1. **免编译即开即用**：直接双击根目录的 `启动嘉恒进销存-Windows客户端.bat`，输入您的服务器访问地址后即可在无地址栏的独立桌面窗口中运行（复用 Windows 10/11 自带 Edge 应用模式）。
