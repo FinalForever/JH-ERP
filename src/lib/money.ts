@@ -80,12 +80,14 @@ export const BALANCE_SETTLED_EPSILON = 0.005;
 export function applyRoundingRule(amount: number, rule: RoundingRule): number {
   const safe = round2(amount);
   switch (rule) {
-    case 'DROP_FEN':
-      return Math.floor(safe * 10) / 10;
+    case 'DROP_FEN': {
+      const cents = Math.round(safe * 100);
+      return Math.trunc(cents / 10) / 10 || 0;
+    }
     case 'DROP_JIAO':
-      return Math.floor(safe);
+      return Math.trunc(safe) || 0;
     case 'ROUND_YUAN':
-      return Math.round(safe);
+      return Math.round(safe) || 0;
     case 'NONE':
     default:
       return safe;
@@ -100,10 +102,12 @@ export function calcPaymentStatus(receivable: number, received: number): Payment
   return PaymentStatus.UNPAID;
 }
 
+export const MAX_PAGINATION_PAGE = 10_000;
+
 export function parsePagination(searchParams: URLSearchParams) {
   const rawPage = parseInt(searchParams.get('page') || '1', 10);
   const rawSize = parseInt(searchParams.get('pageSize') || '20', 10);
-  const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+  const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.min(rawPage, MAX_PAGINATION_PAGE) : 1;
   // 仅允许 20 / 50 / 100，严禁全表加载
   const pageSize = rawSize === 100 ? 100 : rawSize === 50 ? 50 : 20;
   return {

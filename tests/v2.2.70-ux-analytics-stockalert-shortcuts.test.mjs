@@ -636,7 +636,7 @@ test('v2.2.72-fix2: High & Medium audit fixes (xlsx linear scanner, ledgerApplie
   assert.match(read('src/lib/import-jobs.ts'), /user\.isSuperAdmin/);
 });
 
-test('v2.2.72-fix3: notifications use hasUsableSecret in channel/send guards and sales list summaries filter ledgerApplied', () => {
+test('v2.2.72-fix3 / v2.2.73-fix4: notifications use hasUsableSecret and sales list summaries align with analytics (include historical ledgerApplied=false orders)', () => {
   const notifications = read('src/lib/notifications.ts');
   assert.match(notifications, /function hasUsableSecret\(value\?: string \| null\): value is string/);
   assert.match(notifications, /config\.notificationTelegramEnabled && hasUsableSecret\(config\.notificationTelegramToken\) && hasUsableSecret\(config\.notificationTelegramChatId\)/);
@@ -645,10 +645,12 @@ test('v2.2.72-fix3: notifications use hasUsableSecret in channel/send guards and
   assert.match(notifications, /channels\.includes\('webhook'\) && hasUsableSecret\(config\.notificationWebhookUrl\)/);
 
   const summary = read('src/lib/order-list-summary.ts');
-  assert.match(summary, /\{\s*status:\s*'COMPLETED',\s*ledgerApplied:\s*true\s*\}/);
+  assert.match(summary, /\{\s*status:\s*'COMPLETED'\s*\}/);
+  assert.doesNotMatch(summary, /status:\s*'COMPLETED',\s*ledgerApplied:\s*true/);
 
   const searchCache = read('src/lib/order-search-cache.ts');
-  assert.match(searchCache, /AND status = 'COMPLETED' AND ledger_applied = true \$\{typeFilter\}/);
+  assert.match(searchCache, /AND status = 'COMPLETED' \$\{typeFilter\}/);
+  assert.doesNotMatch(searchCache, /AND status = 'COMPLETED' AND ledger_applied = true/);
 });
 
 test('v2.2.72-fix4: inventory cost_price fallback, ImportJobAccessUser isSuperAdmin typing, reconciliation customer detail ledgerApplied filter, and pdf worker execArgv isolation', () => {
@@ -827,4 +829,27 @@ test('v2.2.73-fix2: 日志告警根因、事务串行、CSP 引用保护、连�
   const printEditor = read('src/components/print/PrintTemplateEditor.tsx');
   assert.match(printEditor, /lastCommitKeyRef/);
   assert.match(printEditor, /shouldCoalesce/);
+});
+
+test('v2.2.73-fix5: rounding truncation, pagination page cap, bootstrap read-first, write-data clone before encrypt, tolerant user delete decrypt, and compose HTTP_ALLOWED_CIDRS', () => {
+  const money = read('src/lib/money.ts');
+  assert.match(money, /Math\.trunc\(cents \/ 10\) \/ 10 \|\| 0/);
+  assert.match(money, /Math\.trunc\(safe\) \|\| 0/);
+  assert.match(money, /export const MAX_PAGINATION_PAGE = 10_000;/);
+  assert.match(money, /Math\.min\(rawPage, MAX_PAGINATION_PAGE\)/);
+
+  const tenant = read('src/lib/tenant.ts');
+  assert.match(tenant, /publicPrisma\.platformSetting\.findUnique\(\{\s*where:\s*\{\s*id:\s*1\s*\},?\s*\}\)/);
+
+  const cryptoField = read('src/lib/crypto-field.ts');
+  assert.match(cryptoField, /export function cloneWriteDataForEncryption<T>\(value: T\): T/);
+  const prismaLib = read('src/lib/prisma.ts');
+  assert.match(prismaLib, /cloneWriteDataForEncryption\(a\.data\)/);
+  assert.match(prismaLib, /query\(queryArgs\)/);
+
+  const usersRoute = read('src/app/api/users/route.ts');
+  assert.match(usersRoute, /decryptResultDeep\(locked\[0\]\.name, \{ model: 'User', field: 'name', recordId: locked\[0\]\.id \}\)/);
+
+  const compose = read('docker-compose.yaml');
+  assert.match(compose, /HTTP_ALLOWED_CIDRS:\s*\$\{HTTP_ALLOWED_CIDRS:-\}/);
 });

@@ -60,7 +60,8 @@ test('v2.1.58 compose 保留全部安全设置与 v8 角色版本', () => {
   assert.doesNotMatch(app, /PROXY_SHARED_SECRET|TRUST_PROXY_HEADERS/);
   assert.doesNotMatch(env, /^(PROXY_SHARED_SECRET|TRUST_PROXY_HEADERS)=/m);
   assert.doesNotMatch(compose, /TRUST_PROXY_HEADERS/);
-  assert.doesNotMatch(app, /HTTP_ALLOWED_CIDRS|PDF_EXPORT_MAX_BODY_BYTES|PDF_RENDER_CONCURRENCY|UPLOAD_ORPHAN_SWEEP/);
+  assert.doesNotMatch(app, /PDF_EXPORT_MAX_BODY_BYTES|PDF_RENDER_CONCURRENCY|UPLOAD_ORPHAN_SWEEP/);
+  assert.match(app, /HTTP_ALLOWED_CIDRS: \$\{HTTP_ALLOWED_CIDRS:-\}/);
   assert.match(read('src/lib/access-guard.ts'), /DEFAULT_HTTP_ALLOWED_CIDRS = '192\.168\.0\.0\/16,10\.0\.0\.0\/8,172\.21\.0\.1\/32,fd00::\/8'/);
   assert.match(app, /host_ip: "\$\{APP_BIND_ADDR:-0\.0\.0\.0\}"/);
 });

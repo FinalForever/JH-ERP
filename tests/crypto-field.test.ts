@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  cloneWriteDataForEncryption,
   collectWhereRelations,
   collectWhereSelect,
   DECRYPTION_ERROR_MARKER,
   decryptField,
   decryptResultDeep,
   encryptField,
+  encryptWriteData,
   hasEncryptedWhereFilter,
   isDecryptionErrorValue,
   matchesDecryptedWhere,
@@ -217,4 +219,29 @@ test('encrypted relation matcher supports every, none and to-one isNot', () => {
   assert.equal(matchesDecryptedWhere('SalesOrder', notEvery, where), false);
   assert.equal(matchesDecryptedWhere('SalesOrder', failsNone, where), false);
   assert.equal(matchesDecryptedWhere('SalesOrder', failsIsNot, where), false);
+});
+
+test('v2.2.73-fix5: cloneWriteDataForEncryption preserves caller payload across retries and keeps Date/Decimal instances intact', () => {
+  const createdAt = new Date('2026-12-25T12:00:00Z');
+  const decimalLike = { d: [100], e: 2, s: 1 };
+  const original = {
+    customerName: '测试客户',
+    createdAt,
+    amount: decimalLike,
+    items: { create: [{ productName: '消毒柜', spec: '双门' }] },
+  };
+  const firstAttempt = cloneWriteDataForEncryption(original);
+  encryptWriteData('SalesOrder', firstAttempt, { applyCreateDefaults: true });
+
+  assert.equal(original.customerName, '测试客户', '调用方顶层字段不得被原地改写');
+  assert.equal(original.items.create[0].productName, '消毒柜', '调用方嵌套字段不得被原地改写');
+  assert.equal(firstAttempt.createdAt, createdAt, 'Date 实例保持原引用');
+  assert.equal(firstAttempt.amount, decimalLike, 'Prisma Decimal 实例保持原引用');
+  assert.notEqual(firstAttempt.items.create[0].productName, '消毒柜', '克隆后的嵌套加密字段已被加密');
+  assert.equal(decryptResultDeep(firstAttempt.items.create[0].productName), '消毒柜');
+
+  // 模拟事务重试复用同一 original：二次加密仍基于明文，不会双重加密
+  const retryAttempt = cloneWriteDataForEncryption(original);
+  encryptWriteData('SalesOrder', retryAttempt, { applyCreateDefaults: true });
+  assert.equal(decryptResultDeep(retryAttempt.items.create[0].productName), '消毒柜');
 });

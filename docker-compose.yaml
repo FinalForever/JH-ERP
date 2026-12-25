@@ -37,6 +37,7 @@ services:
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
       HTTP_ACCESS_GUARD: ${HTTP_ACCESS_GUARD:-on}
+      HTTP_ALLOWED_CIDRS: ${HTTP_ALLOWED_CIDRS:-}
 
       # 文件存储与 IP 定位数据库
       UPLOAD_DIR: /app/uploads

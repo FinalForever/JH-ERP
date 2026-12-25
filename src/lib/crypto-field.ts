@@ -318,6 +318,29 @@ export interface EncryptWriteOptions {
   applyCreateDefaults?: boolean;
 }
 
+/**
+ * 递归克隆写入载荷中的纯对象与数组，保留 Date / Buffer / Prisma.Decimal 等实例不变。
+ * 防止 Prisma 写入扩展原地改写调用方对象（例如事务重试循环复用同一 data 时触发二次加密），
+ * 同时保持 encryptField 严格无条件加密（不恢复 enc:v1: 短路，防止密文解密预言机）。
+ */
+export function cloneWriteDataForEncryption<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  if (value instanceof Date || Buffer.isBuffer(value)) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneWriteDataForEncryption(item)) as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  if ('d' in (value as Record<string, unknown>) && 'e' in (value as Record<string, unknown>) && 's' in (value as Record<string, unknown>)) {
+    return value;
+  }
+  const cloned: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    cloned[key] = cloneWriteDataForEncryption((value as Record<string, unknown>)[key]);
+  }
+  return cloned as T;
+}
+
 export function encryptWriteData(model: string, data: unknown, options?: EncryptWriteOptions): void {
   if (!data || typeof data !== 'object') return;
 
@@ -405,12 +428,11 @@ export function encryptWriteData(model: string, data: unknown, options?: Encrypt
  */
 export interface DecryptResultContext {
   model?: string;
-}
-
-interface DecryptFieldLocation extends DecryptResultContext {
   field?: string;
   recordId?: string | number;
 }
+
+type DecryptFieldLocation = DecryptResultContext;
 
 // 同一「模型+字段+记录」的降级告警在进程内只打一次，避免列表页批量损坏时刷屏。
 const decryptionDegradedWarned = new Set<string>();

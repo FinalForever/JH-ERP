@@ -6,6 +6,7 @@ import { Pool } from 'pg';
 import { BudgetedPgClient, getPgPoolMax } from './pg-connection-budget';
 import { tenantLoginCredentials, tenantRoleName } from './tenant-login-credentials.mjs';
 import {
+  cloneWriteDataForEncryption,
   collectWhereSelect,
   compareScalars,
   decryptResultDeep,
@@ -327,25 +328,44 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
             return query(args);
           }
 
+          let queryArgs = args;
           if (model && args && typeof args === 'object') {
-            const a = args as Record<string, unknown>;
+            let a = args as Record<string, unknown>;
 
-            // 1. 写入前全量 AES-256-GCM 加密（含嵌套子表 items/variants；创建操作同步加密 schema @default 默认值）
+            // 1. 写入前克隆并全量 AES-256-GCM 加密（含嵌套子表 items/variants；创建操作同步加密 schema @default 默认值）
+            // 克隆可避免原地改写调用方传入的 data 对象，防止事务重试复用对象时发生二次加密。
             if (
               operation === 'create' ||
               operation === 'createMany' ||
               operation === 'createManyAndReturn'
             ) {
-              encryptWriteData(model, a.data, { applyCreateDefaults: true });
+              if (a.data !== undefined) {
+                a = { ...a, data: cloneWriteDataForEncryption(a.data) };
+                encryptWriteData(model, a.data, { applyCreateDefaults: true });
+                queryArgs = a as unknown as typeof args;
+              }
             } else if (
               operation === 'update' ||
               operation === 'updateMany' ||
               operation === 'updateManyAndReturn'
             ) {
-              encryptWriteData(model, a.data);
+              if (a.data !== undefined) {
+                a = { ...a, data: cloneWriteDataForEncryption(a.data) };
+                encryptWriteData(model, a.data);
+                queryArgs = a as unknown as typeof args;
+              }
             } else if (operation === 'upsert') {
-              encryptWriteData(model, a.create, { applyCreateDefaults: true });
-              encryptWriteData(model, a.update);
+              const clonedUpsert: Record<string, unknown> = { ...a };
+              if (a.create !== undefined) {
+                clonedUpsert.create = cloneWriteDataForEncryption(a.create);
+                encryptWriteData(model, clonedUpsert.create, { applyCreateDefaults: true });
+              }
+              if (a.update !== undefined) {
+                clonedUpsert.update = cloneWriteDataForEncryption(a.update);
+                encryptWriteData(model, clonedUpsert.update);
+              }
+              a = clonedUpsert;
+              queryArgs = a as unknown as typeof args;
             }
             // 写操作前先失效同一请求内的密文命中集合（写完成后再次失效以消除并发读竞态）
             const isWriteOp = /^(create|update|delete|upsert)/.test(operation);
@@ -817,14 +837,14 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
           const isWriteOperation = typeof model === 'string' && /^(create|update|delete|upsert)/.test(operation);
           let result: unknown;
           try {
-            result = await query(args);
+            result = await query(queryArgs);
           } finally {
             if (isWriteOperation) {
               encryptedMatchCacheStorage.getStore()?.clear();
             }
           }
           // 单据解密检索索引的写后失效：只登记受影响单据主键，不接触任何业务明文
-          if (typeof model === 'string') noteOrderIndexWrite(safe, model, operation, args, result);
+          if (typeof model === 'string') noteOrderIndexWrite(safe, model, operation, queryArgs, result);
           return decryptResultDeep(result, { model });
         },
       },

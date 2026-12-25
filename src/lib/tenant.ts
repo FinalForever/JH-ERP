@@ -50,15 +50,16 @@ export function publicTenantErrorMessage(err: unknown, fallback: string): string
 }
 
 export async function ensurePlatformBootstrap() {
-  const [platformSetting] = await Promise.all([
-    publicPrisma.platformSetting.upsert({
-      where: { id: 1 },
-      update: {},
-      create: { id: 1, allowPublicRegistration: false, registrationInviteCode: '' },
-    }),
-  ]);
+  const existing = await publicPrisma.platformSetting.findUnique({
+    where: { id: 1 },
+  });
+  if (existing) return existing;
 
-  return platformSetting;
+  return publicPrisma.platformSetting.upsert({
+    where: { id: 1 },
+    update: {},
+    create: { id: 1, allowPublicRegistration: false, registrationInviteCode: '' },
+  });
 }
 
 /**

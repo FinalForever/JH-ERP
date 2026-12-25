@@ -32,12 +32,13 @@ test('销售/进货列表汇总口径（真库）', { skip: !canRunIntegration }
   try {
     const customer = await db.customer.create({ data: { name: `验收汇总客户-${suffix}`, pinyin: '' } });
     customerId = customer.id;
-    const mk = async (input: { orderNo: string; orderType: 'SALE' | 'RETURN' | 'QUOTE'; status: 'DRAFT' | 'COMPLETED' | 'VOIDED'; receivable: number; received: number; unpaid: number; gross: number }) => {
+    const mk = async (input: { orderNo: string; orderType: 'SALE' | 'RETURN' | 'QUOTE'; status: 'DRAFT' | 'COMPLETED' | 'VOIDED'; receivable: number; received: number; unpaid: number; gross: number; ledgerApplied?: boolean }) => {
       const row = await db.salesOrder.create({
         data: {
           orderNo: `${input.orderNo}-${suffix}`,
           orderType: input.orderType,
           status: input.status,
+          ledgerApplied: input.ledgerApplied ?? true,
           orderDate: new Date('2026-12-10T12:00:00+08:00'),
           customerId,
           customerName: '验收客户',
@@ -58,6 +59,7 @@ test('销售/进货列表汇总口径（真库）', { skip: !canRunIntegration }
     };
 
     await mk({ orderNo: 'XS', orderType: 'SALE', status: 'COMPLETED', receivable: 1000, received: 600, unpaid: 400, gross: 300 });
+    await mk({ orderNo: 'HIST', orderType: 'SALE', status: 'COMPLETED', receivable: 200, received: 50, unpaid: 150, gross: 60, ledgerApplied: false });
     await mk({ orderNo: 'XT', orderType: 'RETURN', status: 'COMPLETED', receivable: 300, received: 100, unpaid: 200, gross: 90 });
     await mk({ orderNo: 'BJ', orderType: 'QUOTE', status: 'COMPLETED', receivable: 5000, received: 0, unpaid: 5000, gross: 1500 });
     await mk({ orderNo: 'CG', orderType: 'SALE', status: 'DRAFT', receivable: 700, received: 0, unpaid: 700, gross: 200 });
@@ -69,8 +71,8 @@ test('销售/进货列表汇总口径（真库）', { skip: !canRunIntegration }
         receivableAmount: mixed.receivableAmount, receivedAmount: mixed.receivedAmount,
         unpaidAmount: mixed.unpaidAmount, grossProfit: mixed.grossProfit,
       },
-      { receivableAmount: 700, receivedAmount: 500, unpaidAmount: 200, grossProfit: 210 },
-      '销售 − 退货；草稿、作废、报价单都不算',
+      { receivableAmount: 900, receivedAmount: 550, unpaidAmount: 350, grossProfit: 270 },
+      '销售（含历史导入已完成单）− 退货；草稿、作废、报价单都不算',
     );
 
     const onlyReturns = await sumSalesOrderAmounts('public', orderIds, 'return');
