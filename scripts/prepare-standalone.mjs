@@ -21,4 +21,18 @@ if (existsSync(staticSource)) {
   cpSync(staticSource, staticDestination, { recursive: true, force: true });
 }
 
+const runtimeLibFiles = [
+  'pdf-sanitize-worker.mjs',
+  'pdf-html-sanitizer.mjs',
+  'upload-reference.mjs',
+];
+const standaloneLibDir = join(standaloneRoot, 'src', 'lib');
+mkdirSync(standaloneLibDir, { recursive: true });
+for (const fileName of runtimeLibFiles) {
+  const sourceFile = join(projectRoot, 'src', 'lib', fileName);
+  if (existsSync(sourceFile)) {
+    cpSync(sourceFile, join(standaloneLibDir, fileName), { force: true });
+  }
+}
+
 console.log('[ERP] Standalone server assets are ready');

@@ -50,7 +50,7 @@ test('purchase remark search stays an explicit, permission-gated filter', () => 
 });
 
 test('purchase route resolves the keyword through the decrypted caches instead of scanning encrypted columns', () => {
-  assert.match(purchaseRoute, /searchSuppliers\(auth\.user\.tenantSchema, q\)/);
+  assert.match(purchaseRoute, /searchSuppliers\(auth\.user\.tenantSchema, q,\s*\{[\s\S]*?fields: hasPermission\(auth\.user, 'sensitive\.customerPhone'\) \? undefined : \['name', 'pinyin'\]/);
   assert.match(purchaseRoute, /searchProducts\(auth\.user\.tenantSchema, q\)/);
   assert.match(purchaseRoute, /buildPurchaseSearchWhere\(q, \{[\s\S]*?supplierIds: suppliers\.ids,[\s\S]*?productIds: products\.ids,[\s\S]*?orderIds: matchedOrders && !matchedOrders\.truncated \? matchedOrders\.ids : null,/);
   assert.match(purchaseRoute, /buildPurchaseRemarkWhere\(remark, canViewRemark\)/);

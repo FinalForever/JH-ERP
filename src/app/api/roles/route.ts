@@ -190,7 +190,7 @@ export async function PATCH(req: NextRequest) {
       // 变相降权或洗澡其他管理员。这里把“角色已被其他启用中的管理员占用”的情况一并拦下。
       if (!isBuiltInAdmin) {
         const otherBoundAdmin = await tx.user.findFirst({
-          where: { customRoleId: target.id, role: 'ADMIN', isActive: true, id: { not: auth.user.userId } },
+          where: { customRoleId: target.id, role: 'ADMIN', id: { not: auth.user.userId } },
           select: { id: true },
         });
         if (otherBoundAdmin) throw new Error('ROLE_BOUND_OTHER_ADMIN');

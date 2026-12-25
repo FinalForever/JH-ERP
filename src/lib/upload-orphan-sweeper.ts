@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getPrismaForSchema, publicPrisma } from './prisma';
+import { getPrismaForSchema, isValidTenantSchema, publicPrisma } from './prisma';
 import { parseOwnedUploadUrl, removeUploadIfUnreferenced, uploadRootsForSchema } from './product-image-orphan-cleanup';
 import { getPlatformRuntimeSettings, type PlatformRuntimeSettings } from './platform-runtime-settings';
 import { cleanupAllTenantExports } from './export-cleanup';
@@ -32,6 +32,9 @@ export async function sweepSchemaUploads(
   budget = { left: 500 },
   runtimeSettings?: PlatformRuntimeSettings,
 ): Promise<SweepResult> {
+  if (!isValidTenantSchema(schema)) {
+    throw new Error(`Invalid tenant schema: ${schema}`);
+  }
   const uploadSettings = (runtimeSettings ?? await getPlatformRuntimeSettings()).uploadCleanup;
   const minAgeMs = uploadSettings.minAgeHours * HOUR;
   const trashMs = uploadSettings.trashDays * DAY;
@@ -82,6 +85,9 @@ export async function sweepSchemaUploads(
 
 /** `.trash/` 中超过保留期的文件直接删除（不占孤儿扫描预算）。 */
 export async function purgeTrashUploads(schema: string, now = Date.now(), trashMs = 30 * DAY): Promise<number> {
+  if (!isValidTenantSchema(schema)) {
+    throw new Error(`Invalid tenant schema: ${schema}`);
+  }
   let purged = 0;
   for (const root of uploadRootsForSchema(schema)) {
     for (const name of await listFiles(path.join(root, '.trash'))) {
@@ -101,6 +107,9 @@ export async function purgeTrashUploads(schema: string, now = Date.now(), trashM
  * （模板里是自由布局 JSON，直接从拼接后的文本里搜文件名最稳）。
  */
 export async function collectReferencedUploadNames(schema: string): Promise<{ names: Set<string>; layoutTexts: string[] }> {
+  if (!isValidTenantSchema(schema)) {
+    throw new Error(`Invalid tenant schema: ${schema}`);
+  }
   const db = getPrismaForSchema(schema);
   const s = `"${schema}"`;
   const rows = await db.$queryRawUnsafe<Array<{ value: string | null }>>(`

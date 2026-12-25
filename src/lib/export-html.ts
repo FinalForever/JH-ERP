@@ -44,6 +44,20 @@ export function serializeElementWithComputedStyles(element: HTMLElement): Serial
 
   for (const node of [clone, ...Array.from(clone.querySelectorAll<HTMLElement>('*'))]) {
     node.removeAttribute('style');
+    if (node.tagName === 'IMG') {
+      const mobileSource = node.getAttribute('data-jh-mobile-image-source');
+      if (mobileSource) {
+        try {
+          const parsed = new URL(mobileSource, window.location.href);
+          const restored = `${parsed.pathname}${parsed.search}`;
+          if (restored.startsWith('/api/uploads/')) {
+            node.setAttribute('src', restored);
+          }
+        } catch {
+          // 忽略非法 URL
+        }
+      }
+    }
   }
 
   return { html: clone.outerHTML, styleCss: Array.from(rules.values()).join('\n') };

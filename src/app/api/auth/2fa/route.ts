@@ -77,8 +77,22 @@ export async function POST(req: NextRequest) {
       if (nowLocked) return nowLocked;
       return noStoreJson({ error: '动态验证码校验失败，请确认验证器已正确添加且手机时间已同步' }, { status: 400 });
     }
+    let alreadyEnabled = false;
     await prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<Array<{ totp_enabled: boolean }>>`SELECT totp_enabled FROM users WHERE id = ${dbUser.id} FOR UPDATE`;
+      if (lockedRows[0]?.totp_enabled) {
+        alreadyEnabled = true;
+        return;
+      }
       await tx.user.update({ where: { id: dbUser.id }, data: { totpEnabled: true, totpSecret: secret } });
+      await tx.deviceSession.updateMany({
+        where: {
+          userId: dbUser.id,
+          revokedAt: null,
+          ...(auth.user.deviceSessionId ? { id: { not: auth.user.deviceSessionId } } : {}),
+        },
+        data: { revokedAt: new Date() },
+      });
       await writeAuditLog({
         userId: auth.user.userId,
         username: auth.user.username,
@@ -89,6 +103,7 @@ export async function POST(req: NextRequest) {
         summary: '用户为自己的账套账号开启了 TOTP 双重验证（2FA）',
       }, tx);
     });
+    if (alreadyEnabled) return noStoreJson({ error: '双重验证已经开启' }, { status: 409 });
     await clearSensitiveCredentialFailures(ip, credentialSubject);
     return noStoreJson({ totpEnabled: true });
   }

@@ -73,6 +73,9 @@ function deriveEncryptionKey(raw: string): Buffer {
 }
 
 function getEncryptionKey(): Buffer {
+  if (process.env.NODE_ENV === 'production') {
+    assertEncryptionKeyConfigured();
+  }
   const raw = resolveRawEncryptionKey();
   if (cachedKey && cachedKeyMaterial === raw) return cachedKey;
   cachedKey = deriveEncryptionKey(raw);
@@ -85,15 +88,6 @@ export function encryptField(plain: string | null | undefined): string | null | 
   if (isDecryptionErrorValue(plain)) {
     throw new Error('[ERP][CRYPTO] 拒绝写入解密错误标记；请先恢复原值或录入已核实的新值。');
   }
-  if (plain.startsWith(ENC_PREFIX)) {
-    try {
-      decryptFieldUsingKey(plain, getEncryptionKey());
-      return plain;
-    } catch {
-      // 非法或伪造的 enc:v1: 前缀明文仍按正常明文加密落库，避免绕过加密并损坏读取
-    }
-  }
-
   const key = getEncryptionKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
@@ -867,6 +861,9 @@ export function matchesDecryptedWhere(model: string, row: Record<string, unknown
 
 /** v1.52：从字段加密主密钥按用途派生独立子密钥（例如账套备份文件加密），与字段密文互不复用 */
 export function deriveSubKey(info: string, env: EncryptionKeyEnvironment = getProcessEncryptionKeyEnvironment()): Buffer {
+  if (process.env.NODE_ENV === 'production') {
+    assertEncryptionKeyConfigured(env);
+  }
   const raw = resolveRawEncryptionKey(env);
   return Buffer.from(crypto.hkdfSync('sha256', Buffer.from(raw, 'utf8'), Buffer.from('jh-erp-subkey-v1', 'utf8'), Buffer.from(info, 'utf8'), 32));
 }

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, clipboard, nativeImage, safeStorage, session, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const Store = require('electron-store');
@@ -262,7 +262,8 @@ async function verifyDesktopAccountPassword(password) {
     const cookies = await session.cookies.get({ url: server.origin, name: 'erp_session' });
     const sessionCookie = cookies.find((cookie) => cookie.name === 'erp_session' && typeof cookie.value === 'string' && cookie.value.length > 0);
     if (!sessionCookie) return { ok: false, error: '当前登录会话已失效，请重新登录后重试' };
-    const response = await fetch(unlockUrl, {
+    const fetchImpl = net && typeof net.fetch === 'function' ? net.fetch.bind(net) : fetch;
+    const response = await fetchImpl(unlockUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -554,7 +555,7 @@ function createWindow() {
           label: '切换服务器地址',
           click: () => { if (!isIdleLocked) loadSetupPage(); },
         },
-        { label: '刷新页面', accelerator: 'F5', click: () => { if (!isIdleLocked && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload(); } },
+        { label: '刷新页面', accelerator: 'F5', click: () => { if (!isIdleLocked && mainWindow && !mainWindow.isDestroyed()) { const wc = mainWindow.webContents; void wc.executeJavaScript("try{sessionStorage.setItem('jh-erp-skip-pagehide-logout-until',String(Date.now()+10000))}catch{}").catch(() => {}).finally(() => { if (mainWindow && !mainWindow.isDestroyed()) wc.reload(); }); } } },
         { type: 'separator' },
         { label: '退出', accelerator: 'Alt+F4', role: 'quit' },
       ],
@@ -640,11 +641,15 @@ ipcMain.handle('open-server-setup', (event) => {
   return true;
 });
 
-ipcMain.handle('reload-window', (event) => {
+ipcMain.handle('reload-window', async (event) => {
   assertTrusted(event);
   assertClientUnlocked();
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.reload();
+    const wc = mainWindow.webContents;
+    await wc.executeJavaScript("try{sessionStorage.setItem('jh-erp-skip-pagehide-logout-until',String(Date.now()+10000))}catch{}").catch(() => {});
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      wc.reload();
+    }
   }
   return true;
 });
@@ -670,8 +675,13 @@ ipcMain.handle('return-to-server', async (event) => {
   if (!savedUrl) return false;
   const parsed = parseServerUrl(savedUrl);
   trustedOrigin = parsed.origin;
-  await loadServerPage(parsed.origin);
-  return true;
+  try {
+    await loadServerPage(parsed.origin);
+    return true;
+  } catch {
+    await loadSetupPage();
+    return false;
+  }
 });
 
 ipcMain.handle('save-server-url', async (event, url) => {
@@ -680,12 +690,19 @@ ipcMain.handle('save-server-url', async (event, url) => {
   if (isIdleLocked) throw new Error('请先解锁后再切换服务器地址');
   const parsed = parseServerUrl(url);
   const cleaned = parsed.origin;
+  const previousOrigin = trustedOrigin;
   trustedOrigin = parsed.origin;
-  store.set('serverUrl', cleaned);
   lastIdleActivityAt = Date.now();
   if (mainWindow) {
-    await loadServerPage(cleaned);
+    try {
+      await loadServerPage(cleaned);
+    } catch {
+      trustedOrigin = previousOrigin;
+      await loadSetupPage();
+      throw new Error('无法连接到该服务器地址，请检查地址与网络后重试');
+    }
   }
+  store.set('serverUrl', cleaned);
   return cleaned;
 });
 

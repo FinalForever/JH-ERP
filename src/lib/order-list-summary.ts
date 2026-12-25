@@ -10,7 +10,7 @@ import { round2 } from './money';
  *     表尾于是和「销售 − 退货」的真实口径对不上。
  *
  * 这里把口径固化：
- *   · 汇总永远只算 `status = COMPLETED`；
+ *   · 汇总永远只算 `status = COMPLETED` 且 `ledgerApplied = true`（排除未入账的历史导入单）；
  *   · 按 `orderType` 单类型筛选时（QUOTE / RETURN），就按该类型汇总；
  *   · 混合视图排除报价单，销售退货单的金额按负数计入（净额）。
  */
@@ -28,7 +28,7 @@ export function salesSummaryWhere(
   base: Prisma.SalesOrderWhereInput,
   mode: SalesListSummaryMode,
 ): Prisma.SalesOrderWhereInput {
-  const and: Prisma.SalesOrderWhereInput[] = [base, { status: 'COMPLETED' }];
+  const and: Prisma.SalesOrderWhereInput[] = [base, { status: 'COMPLETED', ledgerApplied: true }];
   if (mode === 'quote') and.push({ orderType: 'QUOTE' });
   if (mode === 'return') and.push({ orderType: 'RETURN' });
   if (mode === 'sale-only') and.push({ orderType: 'SALE' });

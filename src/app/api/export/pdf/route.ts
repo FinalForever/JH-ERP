@@ -69,16 +69,23 @@ const MAX_CONCURRENT_PDF_UPLOADS = 2;
  * v2.1.25：只替换净化后真实 <img> 标签的 src 属性；正文文字与 alt/title 中出现的同样路径保持原样（修复旧 I1）。
  * 每个文件先做文件名与按会话 schema 的读取授权检查（v2.1.24 起）。
  */
+const MAX_PDF_INLINE_IMAGES = 100;
+const MAX_PDF_INLINE_IMAGE_BYTES = 32 * 1024 * 1024;
+
 async function inlineLocalUploadImages(html: string, uploadRefs: string[], user: SessionUser, tenantSchema: string, signal: AbortSignal): Promise<string> {
   if (uploadRefs.length === 0) return html;
   const replacements = new Map<string, string>();
-  const uniqueUploadRefs = Array.from(new Set(uploadRefs));
+  const uniqueUploadRefs = Array.from(new Set(uploadRefs)).slice(0, MAX_PDF_INLINE_IMAGES);
+  let totalImageBytes = 0;
   await forEachWithConcurrency(uniqueUploadRefs, MAX_CONCURRENT_PDF_UPLOADS, async (fname) => {
     if (signal.aborted) throw new PdfRenderAbortedError();
     if (!isSafeUploadFilename(fname)) return;
+    if (totalImageBytes >= MAX_PDF_INLINE_IMAGE_BYTES) return;
     if (!(await awaitWithAbort(canReadUploadedFile(user, tenantSchema, fname), signal))) return;
     try {
       const buf = await awaitWithAbort(readUploadedFile(fname, tenantSchema), signal);
+      if (totalImageBytes + buf.byteLength > MAX_PDF_INLINE_IMAGE_BYTES) return;
+      totalImageBytes += buf.byteLength;
       const ext = fname.split('.').pop()?.toLowerCase();
       const mime = ext === 'jpg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
       replacements.set(fname, `data:${mime};base64,${buf.toString('base64')}`);
@@ -246,8 +253,7 @@ export async function POST(req: NextRequest) {
   }
   const widthMm = Math.max(PRINT_TEMPLATE_WIDTH_MM.min, Math.min(PRINT_TEMPLATE_WIDTH_MM.max, Number(body.widthMm) || 210));
   const heightMm = Math.max(PRINT_TEMPLATE_HEIGHT_MM.min, Math.min(PRINT_TEMPLATE_HEIGHT_MM.max, Number(body.heightMm) || 297));
-  const rawFilename = typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim() : '单据.pdf';
-  const filename = rawFilename.endsWith('.pdf') ? rawFilename : `${rawFilename}.pdf`;
+  const filename = sanitizePdfFilename(body.filename);
 
   if (!rawHtml) {
     return noStoreJson({ error: '导出内容为空' }, { status: 400 });
@@ -299,6 +305,21 @@ export async function POST(req: NextRequest) {
     deadline.dispose();
     lease?.release();
   }
+}
+
+const PDF_FILENAME_MAX_LENGTH = 120;
+
+function sanitizePdfFilename(raw: unknown): string {
+  const cleaned = typeof raw === 'string'
+    ? raw
+        .replace(/[\u0000-\u001F\u007F]/g, '')
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/\.{2,}/g, '.')
+        .trim()
+    : '';
+  const withoutExt = cleaned.replace(/\.pdf$/i, '').replace(/^[.\s]+|[.\s]+$/g, '');
+  const safeBase = Array.from(withoutExt).slice(0, PDF_FILENAME_MAX_LENGTH - 4).join('').trim();
+  return `${safeBase || '单据'}.pdf`;
 }
 
 type RenderPdfInput = {

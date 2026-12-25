@@ -49,6 +49,7 @@ export async function POST(req: NextRequest) {
           FROM sales_orders s
           WHERE s.customer_id = c.id
             AND s.status = 'COMPLETED'
+            AND s.ledger_applied = true
             AND s.order_type IN ('SALE', 'RETURN')
         ), 0)
         - COALESCE((

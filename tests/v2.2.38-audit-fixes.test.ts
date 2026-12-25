@@ -110,7 +110,7 @@ test('v2.2.38 商品导入带库存列时必须具备 inventory.stocktake', () =
 test('v2.2.38 修改角色不能管理其他管理员绑定的角色', () => {
   const code = codeOnly(read('../src/app/api/roles/route.ts'));
   const patch = sliceBetween(code, 'export async function PATCH(', 'export async function DELETE(');
-  assert.match(patch, /customRoleId: target\.id, role: 'ADMIN', isActive: true, id: \{ not: auth\.user\.userId \}/);
+  assert.match(patch, /customRoleId: target\.id, role: 'ADMIN', id: \{ not: auth\.user\.userId \}/);
   assert.match(patch, /ROLE_BOUND_OTHER_ADMIN/);
   assert.match(patch, /status: 403 \}/);
 });

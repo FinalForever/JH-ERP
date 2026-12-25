@@ -118,6 +118,6 @@ test('different variants keep independent stock and costs, with first-stock cost
   });
   assert.match(purchaseCreateRoute, /const totalStock = round2\(aggregate\.reduce\(\(sum, v\) => sum \+ Number\(v\.stockQty\), 0\)\)/);
   // v2.1.99：父商品成本只对正库存规格加权（负库存规格会把分母拉小/拉负），零正库存回退本次折算单价
-  assert.match(purchaseCreateRoute, /costPrice: calculateWeightedVariantCost\(aggregate, unitBasePrice\)/);
+  assert.match(purchaseCreateRoute, /costPrice: calculateWeightedVariantCost4\(aggregate, unitBasePrice\)/);
   assert.doesNotMatch(purchaseCreateRoute, /totalValue \/ totalStock/);
 });

@@ -1,3 +1,4 @@
+import { calculateWeightedVariantCost4 } from '@/lib/product-cost';
 import { safeErrorMessage } from '@/lib/api-error';
 import { hasAtMostDecimalPlaces } from '@/lib/input-bounds';
 import { decryptResultDeep } from '@/lib/crypto-field';
@@ -207,14 +208,15 @@ export async function POST(req: NextRequest) {
       if (diffQty !== 0) {
         if (row.variantId) {
           await tx.productVariant.update({ where: { id: row.variantId }, data: { stockQty: actualQty } });
-          const variants = await tx.productVariant.findMany({ where: { productId: p.id }, select: { stockQty: true } });
+          const variants = await tx.productVariant.findMany({ where: { productId: p.id }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
           const parentStockQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
           // v2.1.97：多规格父档案库存是各规格之和，单个规格合规、合计仍可能溢出；
           // 旧代码直接 product.update 才 22003，整张盘点单白做。
           if (exceedsDecimalLimit(parentStockQty, MAX_DECIMAL_12_2)) {
             throw new Error(`多规格商品“${p.name}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存后再盘点`);
           }
-          await tx.product.update({ where: { id: p.id }, data: { stockQty: parentStockQty } });
+          const parentCostPrice = calculateWeightedVariantCost4(variants, Number(p.cost_price ?? 0));
+          await tx.product.update({ where: { id: p.id }, data: { stockQty: parentStockQty, costPrice: parentCostPrice } });
         } else {
           await tx.product.update({ where: { id: p.id }, data: { stockQty: actualQty } });
         }

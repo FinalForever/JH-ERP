@@ -1,3 +1,4 @@
+import { isDecryptionErrorValue } from './crypto-field';
 import { lookup } from 'node:dns/promises';
 import https from 'node:https';
 import { isIP } from 'node:net';
@@ -66,11 +67,22 @@ export function parseNotificationTestChannel(body: unknown): NotificationTestCha
   return channel === 'telegram' || channel === 'webhook' || channel === 'email' ? channel : null;
 }
 
+function hasUsableSecret(value?: string | null): value is string {
+  return Boolean(value && !isDecryptionErrorValue(value));
+}
+
 export function isEmailNotificationConfigured(config: StoredNotificationConfig): boolean {
+  if (
+    isDecryptionErrorValue(config.notificationSmtpHost)
+    || isDecryptionErrorValue(config.notificationSmtpUsername)
+    || isDecryptionErrorValue(config.notificationSmtpPassword)
+    || isDecryptionErrorValue(config.notificationEmailFrom)
+    || isDecryptionErrorValue(config.notificationEmailTo)
+  ) return false;
   return Boolean(config.notificationSmtpHost && resolveSmtpSender(config) && config.notificationEmailTo)
     && validateMailPort(config.notificationSmtpPort)
     && !smtpTlsModeMismatch(config.notificationSmtpPort, config.notificationSmtpSecure)
-    && (Boolean(config.notificationSmtpUsername) === Boolean(config.notificationSmtpPassword));
+    && (Boolean(config.notificationSmtpUsername) === hasUsableSecret(config.notificationSmtpPassword));
 }
 
 /** Merge only the submitted SMTP form fields into the scoped stored config; never persist this result. */
@@ -102,7 +114,7 @@ export function parseEmailTestConfig(current: StoredNotificationConfig, body: un
   if (tlsMismatch) return { ok: false, error: tlsMismatch };
   if (!resolveSmtpSender(config)) return { ok: false, error: '用户名不是邮箱地址时，请填写发件人' };
   if (!config.notificationEmailTo) return { ok: false, error: '请填写邮件收件地址' };
-  if (Boolean(config.notificationSmtpUsername) !== Boolean(config.notificationSmtpPassword)) {
+  if (Boolean(config.notificationSmtpUsername) !== hasUsableSecret(config.notificationSmtpPassword)) {
     return { ok: false, error: 'SMTP 用户名与密码必须同时配置；无认证服务器请将两者留空' };
   }
   return { ok: true, config };
@@ -111,9 +123,9 @@ export function parseEmailTestConfig(current: StoredNotificationConfig, body: un
 export function getEnabledNotificationChannels(config: StoredNotificationConfig, onlyChannel?: NotificationChannel): NotificationChannel[] {
   const candidates: NotificationChannel[] = onlyChannel ? [onlyChannel] : ['telegram', 'webhook', 'email'];
   return candidates.filter((channel) => channel === 'telegram'
-    ? config.notificationTelegramEnabled && Boolean(config.notificationTelegramToken && config.notificationTelegramChatId)
+    ? config.notificationTelegramEnabled && hasUsableSecret(config.notificationTelegramToken) && hasUsableSecret(config.notificationTelegramChatId)
     : channel === 'webhook'
-      ? config.notificationWebhookEnabled && Boolean(config.notificationWebhookUrl)
+      ? config.notificationWebhookEnabled && hasUsableSecret(config.notificationWebhookUrl)
       : config.notificationEmailEnabled && isEmailNotificationConfigured(config));
 }
 
@@ -152,9 +164,9 @@ function isSeverity(value: unknown): value is NotificationSeverity {
 }
 
 export function serializeNotificationConfig(config: StoredNotificationConfig, scope: NotificationScope = 'tenant') {
-  const hasTelegram = Boolean(config.notificationTelegramToken && config.notificationTelegramChatId);
-  const hasWebhook = Boolean(config.notificationWebhookUrl);
-  const hasSmtpPassword = Boolean(config.notificationSmtpPassword);
+  const hasTelegram = hasUsableSecret(config.notificationTelegramToken) && hasUsableSecret(config.notificationTelegramChatId);
+  const hasWebhook = hasUsableSecret(config.notificationWebhookUrl);
+  const hasSmtpPassword = hasUsableSecret(config.notificationSmtpPassword);
   return {
     telegramEnabled: config.notificationTelegramEnabled,
     telegramConfigured: hasTelegram,
@@ -595,7 +607,7 @@ export async function sendNotification(
     const label = onlyChannel === 'telegram' ? 'Telegram' : onlyChannel === 'webhook' ? 'Webhook' : '邮件 SMTP';
     return { sent: 0, errors: [`${label} 未启用或配置不完整`] };
   }
-  if (channels.includes('telegram') && config.notificationTelegramToken && config.notificationTelegramChatId) {
+  if (channels.includes('telegram') && hasUsableSecret(config.notificationTelegramToken) && hasUsableSecret(config.notificationTelegramChatId)) {
     try {
       const response = await fetch(`https://api.telegram.org/bot${encodeURIComponent(config.notificationTelegramToken)}/sendMessage`, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
@@ -613,7 +625,7 @@ export async function sendNotification(
       errors.push(`Telegram: ${safeDetail}`);
     }
   }
-  if (channels.includes('webhook') && config.notificationWebhookUrl) {
+  if (channels.includes('webhook') && hasUsableSecret(config.notificationWebhookUrl)) {
     try {
       await postWebhook(config.notificationWebhookUrl, buildWebhookPayload(config.notificationWebhookUrl, message, metadata));
       sent += 1;

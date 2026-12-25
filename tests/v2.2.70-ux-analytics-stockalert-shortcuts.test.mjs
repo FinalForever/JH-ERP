@@ -495,3 +495,212 @@ test('v2.2.71-fix2: Excel summary excludes DRAFT orders, preserves zero net rece
   assert.match(listSummary, /import \{ round2 \} from '\.\/money';/);
   assert.doesNotMatch(listSummary, /Number\.EPSILON/);
 });
+
+test('v2.2.71-fix4: top-right server update reminder detects version/build changes and wires one-click refresh in both workspaces', async () => {
+  const { parseServerVersionSnapshot, hasServerVersionChanged } = await import('../src/lib/app-update-check.ts');
+
+  const snap1 = parseServerVersionSnapshot({ version: '2.2.71' }, 'build-aaa');
+  const snap2 = parseServerVersionSnapshot({ version: '2.2.71' }, 'build-bbb');
+  const snap3 = parseServerVersionSnapshot({ version: '2.2.72' }, 'build-bbb');
+  assert.deepEqual(snap1, { version: '2.2.71', buildId: 'build-aaa' });
+  assert.equal(hasServerVersionChanged(snap1, { version: '2.2.71', buildId: 'build-aaa' }), false);
+  assert.equal(hasServerVersionChanged(snap1, snap2), true);
+  assert.equal(hasServerVersionChanged(snap2, snap3), true);
+  assert.equal(parseServerVersionSnapshot({}, null), null);
+
+  const versionRoute = read('src/app/api/version/route.ts');
+  assert.match(versionRoute, /'Cache-Control': 'no-store'/);
+  assert.match(versionRoute, /'X-App-Build-Id': SERVER_BUILD_ID/);
+
+  const updateBtn = read('src/components/ServerUpdateButton.tsx');
+  assert.match(updateBtn, /fetch\('\/api\/version', \{ cache: 'no-store' \}\)/);
+  assert.match(updateBtn, /clearClientCachesAndReload/);
+  assert.match(updateBtn, /visibilitychange/);
+
+  assert.match(read('src/components/ErpWorkspace.tsx'), /<ServerUpdateButton \/>/);
+  assert.match(read('src/components/SuperAdminWorkspace.tsx'), /<ServerUpdateButton \/>/);
+  assert.match(read('src/proxy.ts'), /\['\/api\/auth\/me', '\/api\/auth\/logout', '\/api\/version'\]\.includes\(pathname\)/);
+});
+
+test('v2.2.71-fix6: superadmin one-click update reload skips pagehide logout once without weakening tab-close revocation', async () => {
+  const {
+    markSkipNextPageHideLogout,
+    consumeSkipNextPageHideLogout,
+  } = await import('../src/lib/app-update-check.ts');
+
+  const store = new Map();
+  const mockStorage = {
+    setItem: (k, v) => store.set(k, v),
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    removeItem: (k) => store.delete(k),
+  };
+
+  assert.equal(consumeSkipNextPageHideLogout(mockStorage), false);
+  markSkipNextPageHideLogout(10_000, mockStorage);
+  assert.equal(consumeSkipNextPageHideLogout(mockStorage), true);
+  assert.equal(consumeSkipNextPageHideLogout(mockStorage), false, 'flag must be one-shot');
+
+  markSkipNextPageHideLogout(1_000, mockStorage);
+  assert.equal(consumeSkipNextPageHideLogout(mockStorage, Date.now() + 60_000), false, 'expired flag must not skip logout');
+
+  const guard = read('src/lib/use-session-guard.ts');
+  assert.match(guard, /if \(consumeSkipNextPageHideLogout\(\)\) return;/);
+  assert.match(read('src/lib/app-update-check.ts'), /markSkipNextPageHideLogout\(\);/);
+  assert.match(read('src/components/SuperAdminWorkspace.tsx'), /markSkipNextPageHideLogout\(\);/);
+});
+
+test('v2.2.72: PDF lone-surrogate DoS guard, PDF filename 120-char sanitization, and upload-orphan-sweeper schema guard', async () => {
+  const sanitizerSrc = read('src/lib/pdf-html-sanitizer.mjs');
+  assert.match(sanitizerSrc, /export function sanitizeLoneSurrogates\(/);
+  assert.match(sanitizerSrc, /const source = sanitizeLoneSurrogates\(raw\);[\s\S]{0,120}parseFragment\(source\)/);
+
+  // When parse5 is installed (Node 24 / CI / VPS), also run end-to-end sanitizePdfHtmlDetailed
+  let mod = null;
+  try {
+    mod = await import('../src/lib/pdf-html-sanitizer.mjs');
+  } catch (err) {
+    if (err?.code !== 'ERR_MODULE_NOT_FOUND') throw err;
+  }
+  if (mod) {
+    assert.equal(mod.sanitizeLoneSurrogates('\uDC00\uDC00'), '\uFFFD\uFFFD');
+    assert.equal(mod.sanitizeLoneSurrogates('A\uD800B\uDC00C😀'), 'A\uFFFDB\uFFFDC😀');
+    const res = mod.sanitizePdfHtmlDetailed('<p>测试\uDC00\uDC00😀</p>');
+    assert.equal(res.html, '<p>测试\uFFFD\uFFFD😀</p>');
+  }
+
+  const pdfRoute = read('src/app/api/export/pdf/route.ts');
+  assert.match(pdfRoute, /const PDF_FILENAME_MAX_LENGTH = 120;/);
+  assert.match(pdfRoute, /function sanitizePdfFilename\(/);
+  assert.match(pdfRoute, /const filename = sanitizePdfFilename\(body\.filename\);/);
+
+  const sweeper = read('src/lib/upload-orphan-sweeper.ts');
+  assert.match(sweeper, /import \{[^}]*isValidTenantSchema[^}]*\} from '\.\/prisma';/);
+  assert.match(sweeper, /export async function collectReferencedUploadNames\(schema: string\)[\s\S]{0,180}if \(!isValidTenantSchema\(schema\)\)/);
+});
+
+test('v2.2.72-fix1: backup.sh JSON escaping, sweeper entry schema guards, JSDoc alignment, import job filename cap, and monotonic TOTP replay slot', () => {
+  const backupSh = read('backup/backup.sh');
+  assert.match(backupSh, /python3 -c 'import json, sys; print\(json\.dumps\(/);
+
+  const sweeper = read('src/lib/upload-orphan-sweeper.ts');
+  assert.match(sweeper, /export async function sweepSchemaUploads\([\s\S]{0,220}if \(!isValidTenantSchema\(schema\)\)/);
+  assert.match(sweeper, /export async function purgeTrashUploads\([\s\S]{0,180}if \(!isValidTenantSchema\(schema\)\)/);
+
+  const sanitizer = read('src/lib/pdf-html-sanitizer.mjs');
+  assert.match(sanitizer, /@returns \{\{ html: string, uploadRefs: string\[\] \}\}\n \*\/\nexport function sanitizePdfHtmlDetailed\(/);
+
+  const importJobs = read('src/lib/import-jobs.ts');
+  assert.match(importJobs, /const IMPORT_JOB_FILENAME_MAX_LENGTH = 120;/);
+  assert.match(importJobs, /fileName: sanitizeImportJobFileName\(input\.fileName\)/);
+
+  const auth = read('src/lib/auth.ts');
+  assert.match(auth, /function consumeTotpReplaySlot\([\s\S]{0,200}const now = performance\.now\(\);/);
+  assert.doesNotMatch(auth, /function consumeTotpReplaySlot\([\s\S]{0,300}else break;/);
+});
+
+test('v2.2.72-fix2: High & Medium audit fixes (xlsx linear scanner, ledgerApplied filters, crypto oracle/prod guard, draft cost, desktop lock/GDI/CA, auth lockKey/2FA/logout, RBAC/PDF/backup flock)', () => {
+  const xlsxGuard = read('src/lib/xlsx-guard.ts');
+  assert.doesNotMatch(xlsxGuard, /const TAG_RE =/);
+  assert.match(xlsxGuard, /WATCHED_SHEET_TAGS/);
+  assert.match(xlsxGuard, /malformed\('未闭合标签'\)/);
+
+  assert.match(read('src/app/api/customers/recalc-debt/route.ts'), /AND s\.ledger_applied = true/);
+  assert.match(read('src/lib/customer-statement.ts'), /ledgerApplied: true/);
+  assert.match(read('src/app/api/finance/reconciliation/route.ts'), /ledgerApplied: true/);
+  assert.match(read('src/app/api/finance/unpaid-orders/route.ts'), /ledgerApplied: true/);
+  assert.match(read('src/lib/payment-allocation.ts'), /order\.ledgerApplied === false/);
+  assert.match(read('src/app/api/customers/[id]/collect/route.ts'), /ledgerApplied: true/);
+
+  const cryptoField = read('src/lib/crypto-field.ts');
+  assert.match(cryptoField, /if \(process\.env\.NODE_ENV === 'production'\)[\s\S]{0,80}assertEncryptionKeyConfigured\(\)/);
+  assert.doesNotMatch(cryptoField, /if \(plain\.startsWith\(ENC_PREFIX\)\)/);
+
+  assert.match(read('src/app/api/sales/[id]/route.ts'), /const preserveHistoricalCost = oldOrder\.status === OrderStatus\.COMPLETED && oldOrder\.ledgerApplied !== false;/);
+  assert.match(read('src/lib/tenant.ts'), /accountCode === 'superadmin'/);
+  assert.match(read('src/app/api/auth/login/route.ts'), /const lockKey = `tenant:\$\{/);
+  assert.match(read('src/app/api/auth/desktop-unlock/route.ts'), /const lockKey = `desktop-unlock:\$\{/);
+  assert.match(read('src/app/api/auth/2fa/route.ts'), /FOR UPDATE/);
+  assert.match(read('src/lib/auth.ts'), /if \(!parsed\.sessionId\) return null;/);
+  assert.match(read('src/app/api/auth/logout/route.ts'), /startsWith\('Bearer '\)/);
+  assert.match(read('src/app/api/sales/route.ts'), /sortBy === 'receivedAmount'/);
+  assert.match(read('src/app/api/purchases/route.ts'), /calculateWeightedVariantCost4/);
+  assert.match(read('src/app/api/inventory/route.ts'), /calculateWeightedVariantCost4/);
+  assert.match(read('src/lib/encrypted-search.ts'), /toAbsScaledBigInt\(val, 4\)/);
+  assert.doesNotMatch(read('src/lib/pdf-html-sanitizer.mjs'), /'noscript'/);
+  assert.match(read('src/app/api/export/pdf/route.ts'), /MAX_PDF_INLINE_IMAGES = 100/);
+  assert.match(read('src/lib/notifications.ts'), /isDecryptionErrorValue/);
+  assert.match(read('backup/backup.sh'), /flock -n 9/);
+  assert.match(read('desktop/main.js'), /net\.fetch\.bind\(net\)/);
+  assert.match(read('desktop/native/JhGdiPrint.cs'), /DM_FORMNAME = 0x00010000/);
+  assert.match(read('src/lib/export-html.ts'), /data-jh-mobile-image-source/);
+  assert.match(read('src/lib/import-jobs.ts'), /user\.isSuperAdmin/);
+});
+
+test('v2.2.72-fix3: notifications use hasUsableSecret in channel/send guards and sales list summaries filter ledgerApplied', () => {
+  const notifications = read('src/lib/notifications.ts');
+  assert.match(notifications, /function hasUsableSecret\(value\?: string \| null\): value is string/);
+  assert.match(notifications, /config\.notificationTelegramEnabled && hasUsableSecret\(config\.notificationTelegramToken\) && hasUsableSecret\(config\.notificationTelegramChatId\)/);
+  assert.match(notifications, /config\.notificationWebhookEnabled && hasUsableSecret\(config\.notificationWebhookUrl\)/);
+  assert.match(notifications, /channels\.includes\('telegram'\) && hasUsableSecret\(config\.notificationTelegramToken\) && hasUsableSecret\(config\.notificationTelegramChatId\)/);
+  assert.match(notifications, /channels\.includes\('webhook'\) && hasUsableSecret\(config\.notificationWebhookUrl\)/);
+
+  const summary = read('src/lib/order-list-summary.ts');
+  assert.match(summary, /\{\s*status:\s*'COMPLETED',\s*ledgerApplied:\s*true\s*\}/);
+
+  const searchCache = read('src/lib/order-search-cache.ts');
+  assert.match(searchCache, /AND status = 'COMPLETED' AND ledger_applied = true \$\{typeFilter\}/);
+});
+
+test('v2.2.72-fix4: inventory cost_price fallback, ImportJobAccessUser isSuperAdmin typing, reconciliation customer detail ledgerApplied filter, and pdf worker execArgv isolation', () => {
+  const inventory = read('src/app/api/inventory/route.ts');
+  assert.match(inventory, /calculateWeightedVariantCost4\(variants, Number\(p\.cost_price \?\? 0\)\)/);
+  assert.doesNotMatch(inventory, /p\.costPrice/);
+
+  const importJobs = read('src/lib/import-jobs.ts');
+  assert.match(importJobs, /export interface ImportJobAccessUser \{[\s\S]*?isSuperAdmin\?: boolean;/);
+
+  const recon = read('src/app/api/finance/reconciliation/route.ts');
+  const detailSlice = recon.slice(recon.indexOf('// 单个客户对账单详情'), recon.indexOf('const opening = await prisma.customerOpeningDebt.findUnique'));
+  assert.equal((detailSlice.match(/ledgerApplied: true/g) || []).length, 3);
+
+  const pdfSanitize = read('src/lib/pdf-sanitize.ts');
+  assert.match(pdfSanitize, /new Worker\(workerPath,\s*\{[\s\S]*?execArgv:\s*\[\]/);
+});
+
+test('v2.2.72-fix5: prepare-standalone copies PDF sanitizer worker ESM siblings and sanitizerWorkerPath verifies them', () => {
+  const prep = read('scripts/prepare-standalone.mjs');
+  assert.match(prep, /pdf-sanitize-worker\.mjs/);
+  assert.match(prep, /pdf-html-sanitizer\.mjs/);
+  assert.match(prep, /upload-reference\.mjs/);
+
+  const pdfSanitize = read('src/lib/pdf-sanitize.ts');
+  assert.match(pdfSanitize, /requiredSiblings = \['pdf-html-sanitizer\.mjs', 'upload-reference\.mjs'\]/);
+});
+
+test('v2.2.72-fix6: desktop F5 skip-logout key, export-html mobile URL parsing, SettingsView navigateWithFullReload, purchases supplier contact gate, superadmin 2FA lock/revoke, deriveSubKey & SMTP decryption guards', () => {
+  const desktopMain = read('desktop/main.js');
+  assert.doesNotMatch(desktopMain, /jh_skip_next_pagehide_logout/);
+  assert.equal((desktopMain.match(/jh-erp-skip-pagehide-logout-until/g) || []).length >= 2, true);
+
+  const exportHtml = read('src/lib/export-html.ts');
+  assert.match(exportHtml, /new URL\(mobileSource, window\.location\.href\)/);
+  assert.match(exportHtml, /const restored = `\$\{parsed\.pathname\}\$\{parsed\.search\}`;/);
+
+  const settingsView = read('src/components/modules/SettingsView.tsx');
+  assert.doesNotMatch(settingsView, /window\.location\.assign\('\/login'\)/);
+  assert.equal((settingsView.match(/navigateWithFullReload\('\/login'\)/g) || []).length, 2);
+
+  const purchases = read('src/app/api/purchases/route.ts');
+  assert.match(purchases, /fields: hasPermission\(auth\.user, 'sensitive\.customerPhone'\) \? undefined : \['name', 'pinyin'\]/);
+
+  const saSec = read('src/app/api/superadmin/security/route.ts');
+  assert.match(saSec, /SELECT totp_enabled FROM platform_admins WHERE id = \$\{sa\.id\} FOR UPDATE/);
+  assert.match(saSec, /platformAdminSession\.updateMany/);
+
+  const cryptoField = read('src/lib/crypto-field.ts');
+  assert.match(cryptoField, /export function deriveSubKey[\s\S]{0,200}assertEncryptionKeyConfigured\(env\)/);
+
+  const notifications = read('src/lib/notifications.ts');
+  assert.match(notifications, /isDecryptionErrorValue\(config\.notificationSmtpHost\)/);
+  assert.match(notifications, /isDecryptionErrorValue\(config\.notificationEmailTo\)/);
+});

@@ -40,10 +40,14 @@ export class PdfSanitizeTimeoutError extends Error {
 }
 
 function sanitizerWorkerPath(): string | null {
-  // 生产镜像把 src/lib/pdf-sanitize-worker.mjs 与 pdf-html-sanitizer.mjs 原样复制到 /app/src/lib；
-  // 开发 / 单测在源码根目录运行，路径相同。找不到时回退到同线程净化（仍受预扫描上限约束）。
-  const candidate = path.join(/*turbopackIgnore: true*/ process.cwd(), 'src', 'lib', 'pdf-sanitize-worker.mjs');
-  return fs.existsSync(candidate) ? candidate : null;
+  // 生产镜像与 prepare-standalone 均把 worker 及其同目录 ESM 依赖原样复制到 src/lib；
+  // 开发 / 单测在源码根目录运行，路径相同。任一缺失时回退到同线程净化（仍受预扫描上限约束）。
+  const libDir = path.join(/*turbopackIgnore: true*/ process.cwd(), 'src', 'lib');
+  const candidate = path.join(libDir, 'pdf-sanitize-worker.mjs');
+  const requiredSiblings = ['pdf-html-sanitizer.mjs', 'upload-reference.mjs'];
+  if (!fs.existsSync(candidate)) return null;
+  if (!requiredSiblings.every((file) => fs.existsSync(path.join(libDir, file)))) return null;
+  return candidate;
 }
 
 /**
@@ -70,6 +74,7 @@ export async function sanitizePdfHtmlIsolated(
   return new Promise<SanitizedPdfHtml>((resolve, reject) => {
     let settled = false;
     const worker = new Worker(workerPath, {
+      execArgv: [],
       workerData: { html: source, limits },
       resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 64, stackSizeMb: 4 },
     });

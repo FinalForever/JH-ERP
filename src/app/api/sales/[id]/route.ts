@@ -748,16 +748,19 @@ export async function PUT(
       // 第二步：重算新单据明细与金额
       // 无 sensitive.customerAddress 权限时，明细行备注沿用原明细（按 商品+规格 依次匹配），新增行置 null。
       const preservedItemRemarks = new Map<string, string[]>();
-      // v2.2.52（#120）：历史改单保留原明细的 unitCost 快照，避免按当前最新进价重算历史毛利
+      // v2.2.52（#120）：仅已入账的正式单改单时保留原明细 unitCost 快照；草稿/报价转正式单始终读取当前成本价
+      const preserveHistoricalCost = oldOrder.status === OrderStatus.COMPLETED && oldOrder.ledgerApplied !== false;
       const preservedUnitCosts = new Map<string, number[]>();
       for (const item of oldOrder.items) {
         const key = `${item.productId}|${item.variantId ?? ''}`;
         const queue = preservedItemRemarks.get(key) ?? [];
         if (item.remark) queue.push(item.remark);
         preservedItemRemarks.set(key, queue);
-        const costQueue = preservedUnitCosts.get(key) ?? [];
-        costQueue.push(Number(item.unitCost ?? 0));
-        preservedUnitCosts.set(key, costQueue);
+        if (preserveHistoricalCost) {
+          const costQueue = preservedUnitCosts.get(key) ?? [];
+          costQueue.push(Number(item.unitCost ?? 0));
+          preservedUnitCosts.set(key, costQueue);
+        }
       }
       const takePreservedRemark = (row: { productId?: string | null; variantId?: string | null }) => {
         const queue = preservedItemRemarks.get(`${row.productId ?? ''}|${row.variantId ?? ''}`);

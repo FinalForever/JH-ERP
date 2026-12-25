@@ -396,16 +396,12 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
       select: { id: true, username: true, name: true, isActive: true, sessionVersion: true },
     });
     if (!sa || !sa.isActive || sa.sessionVersion !== parsed.sessionVersion) return null;
+    if (!parsed.sessionId) return null;
     const sessionRecord = await publicPrisma.platformAdminSession.findUnique({
-      where: { id: parsed.sessionId || legacyPlatformAdminSessionId(token) },
+      where: { id: parsed.sessionId },
       select: { platformAdminId: true, expiresAt: true, revokedAt: true },
     });
-    if (parsed.sessionId) {
-      if (!sessionRecord || sessionRecord.platformAdminId !== sa.id || sessionRecord.revokedAt || sessionRecord.expiresAt <= new Date()) return null;
-    } else if (sessionRecord) {
-      // v2.0.9 及更早版本的令牌没有会话 ID；退出时仅按其令牌摘要撤销本设备令牌。
-      return null;
-    }
+    if (!sessionRecord || sessionRecord.platformAdminId !== sa.id || sessionRecord.revokedAt || sessionRecord.expiresAt <= new Date()) return null;
     return {
       userId: sa.id,
       username: sa.username,
@@ -582,10 +578,10 @@ const usedTotpCodes: Map<string, number> = (() => {
 })();
 
 function consumeTotpReplaySlot(secret: string, code: string): boolean {
-  const now = Date.now();
+  // 使用单调时钟避免系统时钟回拨导致重放窗口异常，并全量清理已过期条目
+  const now = performance.now();
   for (const [k, exp] of usedTotpCodes) {
     if (exp <= now) usedTotpCodes.delete(k);
-    else break;
   }
   const key = createHash('sha256').update(`${secret}:${code}`).digest('hex');
   const existingExp = usedTotpCodes.get(key);

@@ -6,7 +6,7 @@ import { isMutationOriginAllowed, mutationHostFromHeaders } from '../src/lib/csr
 test('Electron password unlock sends the configured same-origin Origin required by CSRF', () => {
   const main = readFileSync('desktop/main.js', 'utf8');
   const fn = main.slice(main.indexOf('async function verifyDesktopAccountPassword'), main.indexOf('function startIdleLockTimer'));
-  assert.match(fn, /fetch\(unlockUrl,[\s\S]*?Origin: server\.origin/);
+  assert.match(fn, /(?:fetch|fetchImpl)\(unlockUrl,[\s\S]*?Origin: server\.origin/);
 
   const origin = 'https://erp.example.test:8443';
   const headers = new Headers({ origin, host: new URL(origin).host });

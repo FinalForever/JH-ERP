@@ -79,6 +79,7 @@ export async function POST(
           customerId,
           status: 'COMPLETED' as const,
           orderType: 'SALE' as const,
+          ledgerApplied: true,
           unpaidAmount: { gt: 0 },
         };
 

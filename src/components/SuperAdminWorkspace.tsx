@@ -32,6 +32,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { InviteCodePanel } from '@/components/superadmin/InviteCodePanel';
+import { ServerUpdateButton } from '@/components/ServerUpdateButton';
+import { markSkipNextPageHideLogout } from '@/lib/app-update-check';
 import { SuperAdminReauthDialog } from '@/components/superadmin/SuperAdminReauthDialog';
 import { TenantBackupPanel } from '@/components/superadmin/TenantBackupPanel';
 import { IpDatabaseManager } from '@/components/modules/IpDatabaseManager';
@@ -155,6 +157,15 @@ export function generateStrongTempPassword(): string {
 
 export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) {
   useSessionGuard({ logoutOnPageHide: true });
+  useEffect(() => {
+    const onReloadShortcut = (e: KeyboardEvent) => {
+      if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) {
+        markSkipNextPageHideLogout();
+      }
+    };
+    window.addEventListener('keydown', onReloadShortcut, true);
+    return () => window.removeEventListener('keydown', onReloadShortcut, true);
+  }, []);
   const [tab, setTab] = useState<'tenants' | 'backups' | 'platform-settings' | 'notifications' | 'ipdb' | 'security' | 'audit'>('tenants');
   const [adminName, setAdminName] = useState(initialAdmin.name);
   const [notice, setNotice] = useState('');
@@ -741,9 +752,9 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
   }
 
   return (
-    <div className="min-h-screen min-h-dvh flex flex-col bg-slate-100 text-slate-800 pt-[env(safe-area-inset-top)]">
+    <div className="min-h-screen min-h-dvh flex flex-col bg-slate-100 text-slate-800">
       {/* 顶部独立控制台导航栏（不含任何进销存开单/商品/资金业务菜单） */}
-      <header className={`relative z-40 bg-[#0d2247] text-white px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0 ${hasDesktopTitleBar ? 'desktop-drag-region desktop-titlebar-pad' : 'min-h-14'}`}>
+      <header className={`relative z-40 bg-[#0d2247] text-white px-3 sm:px-5 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] flex flex-wrap items-center justify-between gap-2 shadow-xs shrink-0 ${hasDesktopTitleBar ? 'desktop-drag-region desktop-titlebar-pad' : 'min-h-14'}`}>
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
           <div className="w-8 h-8 rounded-lg bg-amber-500 text-slate-950 font-bold flex items-center justify-center">
             <ShieldCheck className="w-5 h-5" />
@@ -765,6 +776,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           <span className="max-w-[38vw] truncate text-slate-200 sm:max-w-none">
             {adminName} <span className="text-slate-400 font-mono">({initialAdmin.username})</span>
           </span>
+          <ServerUpdateButton />
           {hasDesktopTitleBar && (
             <div ref={desktopMenuRef} className="relative">
               <button
@@ -794,6 +806,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                     type="button"
                     onClick={() => {
                       setDesktopMenuOpen(false);
+                      markSkipNextPageHideLogout();
                       void window.erpDesktop?.reloadWindow?.().catch(() => {});
                     }}
                     className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50"

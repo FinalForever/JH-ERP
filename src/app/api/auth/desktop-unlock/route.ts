@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     const normalizedUsername = auth.user.username.toLowerCase();
     // v2.1.91 第 13 轮：与账套登录共用同一防爆破计数桶——归一化到 tenant.accountCode
     // （主账号/绑定邮箱两种输入不再各算一套），用户名小写口径与 login 一致。
-    const lockKey = `${tenant.accountCode.toLowerCase()}:${normalizedUsername}`;
+    const lockKey = `desktop-unlock:${tenant.accountCode.toLowerCase()}:${normalizedUsername}`;
     const lock = await checkLoginLockout(ip, lockKey);
     if (lock.locked) return noStoreJson({ error: `登录失败次数过多，请 ${lock.remainingMin} 分钟后重试` }, { status: 429 });
 

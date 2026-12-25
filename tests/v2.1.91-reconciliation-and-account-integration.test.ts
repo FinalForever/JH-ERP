@@ -133,3 +133,72 @@ test('供应商对账单退货合计取负与资金账户默认边界（真库�
     );
   }
 });
+
+test('v2.2.72-fix4 财务对账单客户明细与未结清订单均排除 ledgerApplied=false 历史单（真库）', { skip: !canRunIntegration }, async () => {
+  process.env.DATABASE_URL = databaseUrl;
+  process.env.DATA_ENCRYPTION_KEY = encryptionKey;
+
+  const { readFileSync } = await import('node:fs');
+  const reconRoute = readFileSync('src/app/api/finance/reconciliation/route.ts', 'utf8');
+  const detailSlice = reconRoute.slice(reconRoute.indexOf('// 单个客户对账单详情'), reconRoute.indexOf('const opening = await prisma.customerOpeningDebt.findUnique'));
+  assert.equal((detailSlice.match(/ledgerApplied: true/g) || []).length, 3, '单客户明细 periodOrders / afterOrders / unpaidOrders 必须全部过滤 ledgerApplied: true');
+
+  const { getPrismaForSchema } = await import('../src/lib/prisma');
+  const db = getPrismaForSchema('public');
+  const suffix = `v2272f4${Date.now().toString(36)}`;
+  const d8 = (value: string) => new Date(`${value}T12:00:00+08:00`);
+  let customerId: string | null = null;
+  const orderIds: string[] = [];
+
+  try {
+    const customer = await db.customer.create({ data: { name: `对账口径测试客户-${suffix}`, pinyin: '', debtBalance: 300 } });
+    customerId = customer.id;
+
+    const normalOrder = await db.salesOrder.create({
+      data: {
+        orderNo: `XSD-${suffix}`, status: 'COMPLETED', orderType: 'SALE', ledgerApplied: true,
+        orderDate: d8('2026-12-08'), customerId: customer.id, customerName: customer.name,
+        creatorId: `qa-${suffix}`, creatorName: '验收脚本',
+        goodsAmount: 300, discountedAmount: 300, freightAmount: 0, receivableAmount: 300,
+        receivedAmount: 0, unpaidAmount: 300, grossProfit: 100, paymentStatus: 'UNPAID',
+      },
+    });
+    const histOrder = await db.salesOrder.create({
+      data: {
+        orderNo: `HIST-${suffix}`, status: 'COMPLETED', orderType: 'SALE', ledgerApplied: false,
+        orderDate: d8('2026-12-08'), customerId: customer.id, customerName: customer.name,
+        creatorId: `qa-${suffix}`, creatorName: '验收脚本',
+        goodsAmount: 1000, discountedAmount: 1000, freightAmount: 0, receivableAmount: 1000,
+        receivedAmount: 0, unpaidAmount: 1000, grossProfit: 400, paymentStatus: 'UNPAID',
+      },
+    });
+    orderIds.push(normalOrder.id, histOrder.id);
+
+    const [periodOrders, unpaidOrders] = await Promise.all([
+      db.salesOrder.findMany({
+        where: {
+          customerId: customer.id,
+          status: 'COMPLETED',
+          ledgerApplied: true,
+          orderType: { in: ['SALE', 'RETURN'] },
+          orderDate: { gte: d8('2026-12-01'), lte: d8('2026-12-31') },
+        },
+      }),
+      db.salesOrder.findMany({
+        where: {
+          customerId: customer.id,
+          status: 'COMPLETED',
+          ledgerApplied: true,
+          orderType: 'SALE',
+          unpaidAmount: { gt: 0 },
+        },
+      }),
+    ]);
+
+    assert.deepEqual(periodOrders.map((o) => o.orderNo), [`XSD-${suffix}`]);
+    assert.deepEqual(unpaidOrders.map((o) => o.orderNo), [`XSD-${suffix}`]);
+  } finally {
+    if (orderIds.length) await db.salesOrder.deleteMany({ where: { id: { in: orderIds } } }).catch(() => {});
+    if (customerId) await db.customer.deleteMany({ where: { id: customerId } }).catch(() => {});
+  }
+});

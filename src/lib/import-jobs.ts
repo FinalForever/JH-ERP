@@ -54,6 +54,7 @@ export interface ImportJobAccessUser {
   userId: string;
   tenantSchema: string;
   role?: string | null;
+  isSuperAdmin?: boolean;
 }
 
 interface ImportJobReservation {
@@ -211,6 +212,13 @@ export function acquireImportReservation(
   };
 }
 
+const IMPORT_JOB_FILENAME_MAX_LENGTH = 120;
+
+function sanitizeImportJobFileName(fileName: string): string {
+  const cleaned = String(fileName || '').replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  return Array.from(cleaned).slice(0, IMPORT_JOB_FILENAME_MAX_LENGTH).join('');
+}
+
 export function createImportJob(
   input: { kind: ImportJobKind; tenantSchema: string; userId: string; fileName: string },
   nowMs = Date.now(),
@@ -224,7 +232,7 @@ export function createImportJob(
     kind: input.kind,
     tenantSchema: input.tenantSchema,
     userId: input.userId,
-    fileName: input.fileName,
+    fileName: sanitizeImportJobFileName(input.fileName),
     status: 'queued',
     phase: 'queued',
     currentBatch: 0,
@@ -258,7 +266,7 @@ export function canAccessImportJob(
   job: Pick<ImportJobInternal, 'tenantSchema' | 'userId'>,
   user: ImportJobAccessUser,
 ): boolean {
-  if (!user || typeof user.tenantSchema !== 'string' || typeof user.userId !== 'string') return false;
+  if (!user || user.isSuperAdmin || typeof user.tenantSchema !== 'string' || typeof user.userId !== 'string') return false;
   if (job.tenantSchema !== user.tenantSchema) return false;
   if (job.userId === user.userId) return true;
   return user.role === 'ADMIN';

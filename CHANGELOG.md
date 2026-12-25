@@ -3,6 +3,19 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.72 (2026-12-25)
+
+### 安全与稳定性加固 + 新版本一键更新（版本号同步迭代至 2.2.72）
+
+1. **PDF HTML 净化孤立 UTF-16 代理项纵深防护**（`src/lib/pdf-html-sanitizer.mjs`）
+   - 新增并导出 `sanitizeLoneSurrogates()`（优先调用原生 `String.prototype.toWellFormed()`，并保留线性兜底实现），在 `sanitizePdfHtmlDetailed()` 调用 `parseFragment()` 前将未配对高/低代理项替换为 `U+FFFD`、保留合法代理对（如 emoji），彻底规避 `parse5@7.3.0` 遇到连续低代理项（如 `\uDC00\uDC00`）抛出未捕获 `RangeError` 的拒绝服务漏洞（CVE-2026-133245）。
+2. **PDF 导出 `filename` 长度上限与字符白名单清洗**（`src/app/api/export/pdf/route.ts`）
+   - 新增 `sanitizePdfFilename()`，剥离控制字符与文件系统/响应头非法字符（`\ / : * ? " < > |`、`..`），按 Unicode 码点截断基础文件名使最终文件名不超过 120 字符（含 `.pdf`），防止超长中文文件名经 `encodeURIComponent` 膨胀后触发 Node 16KB 响应头上限导致 500。
+3. **孤儿上传文件清理入口补齐显式 Schema 白名单校验**（`src/lib/upload-orphan-sweeper.ts`）
+   - 在导出函数 `collectReferencedUploadNames(schema)` 入口显式调用 `isValidTenantSchema(schema)`，与 `product-image-orphan-cleanup.ts` 对齐，为 `$queryRawUnsafe` 拼接提供入口级纵深防御。
+4. **顶部栏服务端新版本提醒与一键刷新更新（承接 v2.2.71-fix4/fix5/fix6）**（`src/app/api/version/route.ts`、`src/lib/app-update-check.ts`、`src/components/ServerUpdateButton.tsx`、`src/proxy.ts`、`src/lib/use-session-guard.ts`、`src/components/ErpWorkspace.tsx`、`src/components/SuperAdminWorkspace.tsx`）
+   - 租户与超管工作台顶栏新增版本/构建号变更检测与一键清缓存刷新按钮；`GET /api/version` 放行超管登录态；修复超管一键刷新与桌面端菜单刷新误触 `pagehide` 退出登录的问题（一次性 10 秒 TTL 豁免，不影响真实关页撤销）。
+
 ## v2.2.71 (2026-12-24)
 
 ### 全量深度审查与缺陷修复（版本号同步迭代至 2.2.71）

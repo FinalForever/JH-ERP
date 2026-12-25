@@ -246,10 +246,27 @@ export async function POST(req: NextRequest) {
       if (nowLocked) return withNoStore(nowLocked);
       return jsonNoStore({ error: '动态口令校验失败，请确认手机时间准确后重试' }, 400);
     }
-    await publicPrisma.platformAdmin.update({
-      where: { id: sa.id },
-      data: { totpEnabled: true, totpSecret: secret },
+    let alreadyEnabled = false;
+    await publicPrisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<Array<{ totp_enabled: boolean }>>`SELECT totp_enabled FROM platform_admins WHERE id = ${sa.id} FOR UPDATE`;
+      if (lockedRows[0]?.totp_enabled) {
+        alreadyEnabled = true;
+        return;
+      }
+      await tx.platformAdmin.update({
+        where: { id: sa.id },
+        data: { totpEnabled: true, totpSecret: secret },
+      });
+      await tx.platformAdminSession.updateMany({
+        where: {
+          platformAdminId: sa.id,
+          revokedAt: null,
+          ...(auth.user.sessionId ? { id: { not: auth.user.sessionId } } : {}),
+        },
+        data: { revokedAt: new Date() },
+      });
     });
+    if (alreadyEnabled) return jsonNoStore({ error: '2FA 已经开启' }, 409);
     await clearSensitiveCredentialFailures(ip, credentialSubject);
     enterTenantSchema('public');
     await writeAuditLog({

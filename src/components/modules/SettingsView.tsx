@@ -18,6 +18,7 @@ import { DEFAULT_SALES_PRICE_HINT_FIELDS, SALES_PRICE_HINT_OPTIONS } from '@/lib
 import { hasUserPermission } from '@/lib/ui-permissions';
 import { ADMIN_ONLY_SETTINGS_FIELDS, PRODUCT_SETTINGS_FIELDS, SETTINGS_EDITABLE_PRODUCT_FIELDS } from '@/lib/settings-patch-permissions';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
+import { navigateWithFullReload } from '@/lib/full-page-navigation';
 
 interface SettingsViewProps {
   user: CurrentUser;
@@ -563,7 +564,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       setTotpInfo({ totpEnabled: action === 'enable' });
       if (action === 'disable') {
         setTotpMessage('已关闭双重验证；所有登录设备已退出，请使用密码重新登录。');
-        window.setTimeout(() => window.location.assign('/login'), 1200);
+        window.setTimeout(() => navigateWithFullReload('/login'), 1200);
       } else {
         setTotpMessage('双重验证已开启。下次登录时需要输入验证器动态口令。');
       }
@@ -601,7 +602,7 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
       }
       setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '', totpCode: '' });
       setPasswordMessage('密码已修改，所有登录设备已退出；即将返回登录页，请使用新密码登录。');
-      window.setTimeout(() => window.location.assign('/login'), 1200);
+      window.setTimeout(() => navigateWithFullReload('/login'), 1200);
     } catch {
       setPasswordError('无法连接服务器，密码未能修改');
     } finally {

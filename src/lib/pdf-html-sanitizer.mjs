@@ -51,7 +51,7 @@ const SAFE_ATTRIBUTES = new Set(['alt', 'class', 'colspan', 'dir', 'height', 'id
 
 // 预扫描只用于“快速拒绝”，必须对 HTML5 解析器的真实深度偏保守（宁可高估）。
 const PRESCAN_VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-const PRESCAN_RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript']);
+const PRESCAN_RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes']);
 
 function isAsciiLetter(code) {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -255,14 +255,47 @@ function serializeSafeTree(root, maxDepth) {
 }
 
 /**
+ * 清理孤立（未配对）UTF-16 代理项（替换为 U+FFFD），保留合法代理对（如 emoji）。
+ * 纵深防御：规避 parse5@7.3.0 Preprocessor#_processSurrogate 遇到连续低代理项
+ * （如 \uDC00\uDC00）时计算越界码点 0x110000 抛出未捕获 RangeError（CVE-2026-133245）。
+ * @param {string} input
+ * @returns {string}
+ */
+export function sanitizeLoneSurrogates(input) {
+  const str = String(input || '');
+  if (typeof str.toWellFormed === 'function') {
+    return str.toWellFormed();
+  }
+  let out = '';
+  let lastClean = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      out += str.slice(lastClean, i) + '\uFFFD';
+      lastClean = i + 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += str.slice(lastClean, i) + '\uFFFD';
+      lastClean = i + 1;
+    }
+  }
+  return lastClean === 0 ? str : out + str.slice(lastClean);
+}
+
+/**
  * 预扫描 → HTML5 解析 → 白名单非递归重建。超限抛 PdfHtmlLimitError。
  * @param {string} html
  * @param {PdfHtmlLimitsInput} [limits]
  * @returns {{ html: string, uploadRefs: string[] }}
  */
 export function sanitizePdfHtmlDetailed(html, limits = {}) {
-  const source = String(html || '');
-  prescanPdfHtml(source, limits);
+  const raw = String(html || '');
+  prescanPdfHtml(raw, limits);
+  const source = sanitizeLoneSurrogates(raw);
   const fragment = parseFragment(source);
   // 表格隐式补 tbody/tr 等会让真实深度略高于预扫描估算；这里只作兜底，不影响正常单据
   return serializeSafeTree(fragment, (limits.maxDepth ?? PDF_HTML_DEFAULT_LIMITS.maxDepth) * 4 + 16);

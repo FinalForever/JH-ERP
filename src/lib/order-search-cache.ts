@@ -1344,7 +1344,7 @@ export async function sumSalesOrderAmounts(
             COALESCE(SUM(${sign('unpaid_amount')}), 0)::text AS unpaid,
             COALESCE(SUM(${sign('gross_profit')}), 0)::text AS gross
      FROM sales_orders
-     WHERE id = ANY($1::text[]) AND status = 'COMPLETED' ${typeFilter}`,
+     WHERE id = ANY($1::text[]) AND status = 'COMPLETED' AND ledger_applied = true ${typeFilter}`,
     [...ids],
   );
   const row = rows[0];

@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
   const sortableFields = new Set(['orderDate', 'orderNo', 'customerName', 'receivableAmount', 'receivedAmount', 'unpaidAmount', 'paymentStatus', 'invoiceStatus', 'status', 'printStatus']);
   let sortBy = sortableFields.has(requestedSortBy) ? requestedSortBy : 'orderDate';
   const canSortUnpaidAmount = auth.user.role === UserRole.ADMIN || auth.user.permissions?.['sensitive.unpaidAmount'] === true;
-  if (sortBy === 'unpaidAmount' && !canSortUnpaidAmount) sortBy = 'orderDate';
+  if ((sortBy === 'unpaidAmount' || sortBy === 'receivedAmount') && !canSortUnpaidAmount) sortBy = 'orderDate';
   const sortCustomerInMemory = sortBy === 'customerName';
 
   // 高级查询条件

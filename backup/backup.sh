@@ -10,6 +10,16 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 HMAC_HELPER="${SCRIPT_DIR}/hmac-sha256.py"
 
 
+# 防止定时任务与手动执行并发碰撞（覆盖同秒 .enc / .mac 文件）
+BACKUP_LOCK_FILE="${BACKUP_LOCK_FILE:-/tmp/jh-erp-backup.lock}"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$BACKUP_LOCK_FILE"
+  if ! flock -n 9; then
+    echo '[Backup][WARN] 检测到另一备份任务正在执行，本次跳过以避免并发冲突。' >&2
+    exit 0
+  fi
+fi
+
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_FAILURE_EVENT=backup_failed
 BACKUP_STAGE='初始化'
@@ -49,7 +59,7 @@ send_backup_alert_body() {
 }
 send_backup_failure_alert() {
   local body
-  body=$(printf '{"event":"%s","detail":"备份任务在%s阶段失败，退出码 %s","runId":"%s-%s"}' "$BACKUP_FAILURE_EVENT" "$BACKUP_STAGE" "$1" "$TIMESTAMP" "$$")
+  body=$(python3 -c 'import json, sys; print(json.dumps({"event": sys.argv[1], "detail": f"备份任务在{sys.argv[2]}阶段失败，退出码 {sys.argv[3]}", "runId": f"{sys.argv[4]}-{sys.argv[5]}"}, ensure_ascii=False))' "$BACKUP_FAILURE_EVENT" "$BACKUP_STAGE" "$1" "$TIMESTAMP" "$$")
   if [ "${BACKUP_FAILURE_EVENT:-}" = backup_sync_failed ] &&
      [[ "${JH_BACKUP_PERIOD_DUE:-}" =~ ^[0-9]+$ ]] &&
      declare -F monitor_state_load >/dev/null && monitor_state_load; then

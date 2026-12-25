@@ -252,7 +252,7 @@ export async function validateLockedAllocations(
   for (const allocation of normalized) {
     if (kind === 'RECEIPT') {
       const order = await tx.salesOrder.findUnique({ where: { id: allocation.orderId } });
-      if (!order || order.status !== OrderStatus.COMPLETED || order.orderType !== 'SALE') {
+      if (!order || order.status !== OrderStatus.COMPLETED || order.orderType !== 'SALE' || order.ledgerApplied === false) {
         throw new Error('核销销售单不存在、未完成或不可核销');
       }
       if (order.customerId !== partyId) throw new Error('核销销售单所属客户与收款客户不一致');

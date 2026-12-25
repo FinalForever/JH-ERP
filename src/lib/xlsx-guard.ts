@@ -106,9 +106,10 @@ const EXCEL_MAX_ROW_INDEX = 1_048_576;
  * 例如 r='A1'、ref = "A1:XFD1048576"。属性名区分大小写（与 ExcelJS 一致），允许命名空间前缀的元素名。
  */
 const ATTR_RE = /([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-// 属性值里出现 '>' 在 XML 中合法，因此标签体按“非引号字符 | 完整的双引号串 | 完整的单引号串”匹配
-const TAG_RE = /<(?:[A-Za-z_][\w.-]*:)?(row|c|mergeCell|col|dataValidation|dimension|hyperlink|conditionalFormatting|autoFilter|selection|pane)(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
-const COMPLETE_TAG_PREFIX_RE = /^<(?:[^>"']|"[^"]*"|'[^']*')*>/;
+const WATCHED_SHEET_TAGS = new Set([
+  'row', 'c', 'mergeCell', 'col', 'dataValidation', 'dimension',
+  'hyperlink', 'conditionalFormatting', 'autoFilter', 'selection', 'pane',
+]);
 const CELL_REF_RE = /^\$?([A-Z]{1,3})\$?(\d{1,7})$/;
 const COL_ONLY_RE = /^\$?([A-Z]{1,3})$/;
 const ROW_ONLY_RE = /^\$?(\d{1,7})$/;
@@ -179,23 +180,105 @@ class SheetScanner {
 
   push(chunk: Buffer, final: boolean) {
     const text = this.carry + chunk.toString('latin1');
-    TAG_RE.lastIndex = 0;
-    let consumedTo = 0;
-    let m: RegExpExecArray | null;
-    while ((m = TAG_RE.exec(text)) !== null) {
-      consumedTo = m.index + m[0].length;
-      this.onTag(m[1], m[2]);
-    }
     this.carry = '';
-    if (final) return;
-    // 只把“最后一个尚未闭合的标签”留到下一块（XML 属性值中不允许出现 '<'，所以最后一个 '<' 就是最后一个标签的开头）。
-    const lt = text.lastIndexOf('<');
-    if (lt >= consumedTo) {
-      const tail = text.slice(lt);
-      if (!COMPLETE_TAG_PREFIX_RE.test(tail)) {
-        if (tail.length > SheetScanner.MAX_TAG) malformed('超长标签');
-        this.carry = tail;
+    const len = text.length;
+    let i = 0;
+    while (i < len) {
+      const lt = text.indexOf('<', i);
+      if (lt < 0) return;
+      if (lt + 1 >= len) {
+        if (!final) this.carry = text.slice(lt);
+        return;
       }
+      const next = text.charCodeAt(lt + 1);
+      // 注释 <!-- ... -->
+      if (next === 33 /* ! */ && text.startsWith('<!--', lt)) {
+        const end = text.indexOf('-->', lt + 4);
+        if (end < 0) {
+          if (!final) {
+            if (len - lt > SheetScanner.MAX_TAG) malformed('超长注释');
+            this.carry = text.slice(lt);
+          }
+          return;
+        }
+        i = end + 3;
+        continue;
+      }
+      // CDATA <![CDATA[ ... ]]>
+      if (next === 33 /* ! */ && text.startsWith('<![CDATA[', lt)) {
+        const end = text.indexOf(']]>', lt + 9);
+        if (end < 0) {
+          if (!final) {
+            if (len - lt > SheetScanner.MAX_TAG) malformed('超长 CDATA');
+            this.carry = text.slice(lt);
+          }
+          return;
+        }
+        i = end + 3;
+        continue;
+      }
+      // 处理指令 <? ... ?>、声明 <! ... > 或结束标签 </ ... >
+      if (next === 63 /* ? */ || next === 33 /* ! */ || next === 47 /* / */) {
+        const end = text.indexOf('>', lt + 2);
+        if (end < 0) {
+          if (!final) {
+            if (len - lt > SheetScanner.MAX_TAG) malformed('超长标签');
+            this.carry = text.slice(lt);
+          }
+          return;
+        }
+        i = end + 1;
+        continue;
+      }
+      // 起始标签：线性扫描标签名与属性，杜绝正则回溯；引号外再次遇到 '<' 直接判畸形 XML
+      let p = lt + 1;
+      let colonPos = -1;
+      while (p < len) {
+        const c = text.charCodeAt(p);
+        if (c === 58 /* : */) {
+          if (colonPos < 0) colonPos = p;
+          p += 1;
+        } else if (
+          (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+          (c >= 48 && c <= 57) || c === 95 /* _ */ || c === 45 /* - */ || c === 46 /* . */
+        ) {
+          p += 1;
+        } else {
+          break;
+        }
+      }
+      const nameEnd = p;
+      let quote = 0;
+      let tagEnd = -1;
+      while (p < len) {
+        const c = text.charCodeAt(p);
+        if (quote !== 0) {
+          if (c === quote) quote = 0;
+        } else if (c === 34 /* " */ || c === 39 /* ' */) {
+          quote = c;
+        } else if (c === 62 /* > */) {
+          tagEnd = p;
+          break;
+        } else if (c === 60 /* < */) {
+          malformed('未闭合标签');
+        }
+        p += 1;
+      }
+      if (tagEnd < 0) {
+        if (!final) {
+          if (len - lt > SheetScanner.MAX_TAG) malformed('超长标签');
+          this.carry = text.slice(lt);
+        }
+        return;
+      }
+      const localName = colonPos >= 0 ? text.slice(colonPos + 1, nameEnd) : text.slice(lt + 1, nameEnd);
+      if (WATCHED_SHEET_TAGS.has(localName)) {
+        const boundary = text.charCodeAt(nameEnd);
+        if (boundary === 62 /* > */ || boundary === 47 /* / */ || boundary <= 32) {
+          this.onTag(localName, text.slice(nameEnd, tagEnd));
+        }
+      }
+      i = tagEnd + 1;
     }
   }
 

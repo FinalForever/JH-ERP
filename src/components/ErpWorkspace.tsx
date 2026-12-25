@@ -34,6 +34,7 @@ import { hasUserPermission } from '@/lib/ui-permissions';
 import { canCloseWorkspaceTab, replaceSalesCreationTabWithDetail, salesDetailTabKey } from '@/lib/document-navigation';
 import { insertWorkspaceTab } from '@/lib/workspace-tabs';
 import { QuickPriceModal } from '@/components/QuickPriceModal';
+import { ServerUpdateButton } from '@/components/ServerUpdateButton';
 import { DashboardView } from '@/components/modules/DashboardView';
 import { ProductsView } from '@/components/modules/ProductsView';
 import { ProductEditor } from '@/components/modules/ProductEditor';
@@ -510,6 +511,8 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
             </span>
             <span>{currentUser.name}</span>
           </div>
+
+          <ServerUpdateButton />
 
           {hasDesktopTitleBar && (
             <div ref={desktopMenuRef} className="relative">

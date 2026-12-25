@@ -79,6 +79,7 @@ export async function GET(req: NextRequest) {
       customerId: partyId,
       orderType: OrderType.SALE,
       status: OrderStatus.COMPLETED,
+      ledgerApplied: true,
       ...(orderNo ? { orderNo: { contains: orderNo, mode: 'insensitive' } } : {}),
       ...(salespersonName ? { salespersonName } : {}),
       ...(remark && canViewRemark ? { remark: { contains: remark, mode: 'insensitive' } } : {}),

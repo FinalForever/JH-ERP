@@ -29,7 +29,7 @@ test('v2.1.91 销售列表汇总：只算已完成、混合视图排除报价单
 
   const mixed = salesSummaryWhere({ customerId: 'c1' }, 'mixed') as { AND: unknown[] };
   assert.equal(mixed.AND.length, 3);
-  assert.deepEqual(mixed.AND[1], { status: 'COMPLETED' });
+  assert.deepEqual(mixed.AND[1], { status: 'COMPLETED', ledgerApplied: true });
   assert.deepEqual(mixed.AND[2], { orderType: { not: 'QUOTE' } });
 
   const quote = salesSummaryWhere({}, 'quote') as { AND: Array<Record<string, unknown>> };
@@ -52,7 +52,7 @@ test('v2.1.91 销售列表汇总：只算已完成、混合视图排除报价单
   assert.match(route, /summary = await sumSalesOrderAmounts\(searchSchema, ids, summaryMode\);/);
   const cache = read('src/lib/order-search-cache.ts');
   assert.match(cache, /CASE WHEN order_type = 'RETURN' THEN -\$\{column\} ELSE \$\{column\} END/);
-  assert.match(cache, /AND status = 'COMPLETED' \$\{typeFilter\}/);
+  assert.match(cache, /AND status = 'COMPLETED' AND ledger_applied = true \$\{typeFilter\}/);
   assert.match(cache, /mode: 'mixed' \| 'quote' \| 'return' \| 'sale-only' = 'mixed'/);
 });
 

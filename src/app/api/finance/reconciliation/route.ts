@@ -88,6 +88,7 @@ export async function GET(req: NextRequest) {
               where: {
                 customerId: { in: ids },
                 status: OrderStatus.COMPLETED,
+                ledgerApplied: true,
                 orderType: { in: [OrderType.SALE, OrderType.RETURN] },
                 orderDate: { gte: startDt, lte: endDt },
               },
@@ -97,6 +98,7 @@ export async function GET(req: NextRequest) {
               where: {
                 customerId: { in: ids },
                 status: OrderStatus.COMPLETED,
+                ledgerApplied: true,
                 orderType: { in: [OrderType.SALE, OrderType.RETURN] },
                 orderDate: { gt: endDt },
               },
@@ -229,6 +231,7 @@ export async function GET(req: NextRequest) {
         where: {
           customerId: partyId,
           status: OrderStatus.COMPLETED,
+          ledgerApplied: true,
           orderType: { in: [OrderType.SALE, OrderType.RETURN] },
           orderDate: { gte: startDt, lte: endDt },
         },
@@ -241,6 +244,7 @@ export async function GET(req: NextRequest) {
         where: {
           customerId: partyId,
           status: OrderStatus.COMPLETED,
+          ledgerApplied: true,
           orderType: { in: [OrderType.SALE, OrderType.RETURN] },
           orderDate: { gt: endDt },
         },
@@ -269,6 +273,7 @@ export async function GET(req: NextRequest) {
         where: {
           customerId: partyId,
           status: OrderStatus.COMPLETED,
+          ledgerApplied: true,
           orderType: OrderType.SALE,
           unpaidAmount: { gt: 0 },
         },

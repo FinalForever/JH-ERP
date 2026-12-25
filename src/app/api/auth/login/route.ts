@@ -222,7 +222,7 @@ export async function POST(req: NextRequest) {
     // 主账号与绑定邮箱两种输入定位到同一租户时共用同一计数桶，避免交替输入使
     // 锁定前试错次数翻倍；与 desktop-unlock 的 username 小写口径保持一致。
     // 租户不存在时回退原始输入（已小写），失败记录口径不变。
-    const lockKey = `${(tenant?.accountCode || account).toLowerCase()}:${username.toLowerCase()}`;
+    const lockKey = `tenant:${(tenant?.accountCode || account).toLowerCase()}:${username.toLowerCase()}`;
 
     // 2. 校验防爆破锁定状态（仍在任何密码校验之前，锁定语义与时序防护不变）
     const lock = await checkLoginLockout(ip, lockKey);

@@ -13,7 +13,9 @@ async function responseWithClearedCookies(body: { ok: boolean; error?: string },
 }
 
 export async function POST(req: NextRequest) {
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const authHeader = req.headers.get('authorization');
+  const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : undefined;
+  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value || bearerToken;
   let user;
   try {
     user = await getCurrentUser();

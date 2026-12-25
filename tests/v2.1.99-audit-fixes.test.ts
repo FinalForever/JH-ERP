@@ -78,10 +78,10 @@ test('v2.1.99 #2 加权成本忽略负库存/零库存规格，全部无正库�
 
 test('v2.1.99 #2 进货开单与改单/作废 4 处父商品成本都改走 calculateWeightedVariantCost(4)', () => {
   const create = codeOnly(read('src/app/api/purchases/route.ts'));
-  assert.match(create, /import \{ calculateWeightedVariantCost \} from '@\/lib\/product-cost';/);
+  assert.match(create, /import \{ calculateWeightedVariantCost4 \} from '@\/lib\/product-cost';/);
   assert.match(
     create,
-    /costPrice: calculateWeightedVariantCost\(aggregate, unitBasePrice\)/,
+    /costPrice: calculateWeightedVariantCost4\(aggregate, unitBasePrice\)/,
     '进货开单：父商品成本只对正库存规格加权，零正库存回退本次折算单价',
   );
   assert.doesNotMatch(create, /round2\(totalValue \/ totalStock\)/, '旧的 totalValue/totalStock 口径必须去掉');

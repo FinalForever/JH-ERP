@@ -1,3 +1,4 @@
+import { toAbsScaledBigInt } from './money';
 import { decryptResultDeep, matchesDecryptedWhere } from './crypto-field';
 
 /**
@@ -514,7 +515,7 @@ export async function aggregateMatchedIds(
   const scaleDecimal4 = (val: number): bigint => {
     if (!Number.isFinite(val) || val === 0) return 0n;
     const sign = val < 0 ? -1n : 1n;
-    return sign * BigInt(Math.round(Math.abs(val) * 10000 * (1 + Number.EPSILON)));
+    return sign * toAbsScaledBigInt(val, 4);
   };
   const sums: Record<string, bigint> = {};
   const avgSums: Record<string, bigint> = {};

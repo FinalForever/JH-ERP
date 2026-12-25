@@ -1,6 +1,6 @@
 import { PaymentStatus, RoundingRule } from '@/generated/prisma/enums';
 
-function toAbsScaledBigInt(amount: number, decimals: number): bigint {
+export function toAbsScaledBigInt(amount: number, decimals: number): bigint {
   const abs = Math.abs(amount);
   if (!Number.isFinite(abs) || abs === 0) return 0n;
   if (!Number.isFinite(abs * 10 ** decimals)) return 0n;

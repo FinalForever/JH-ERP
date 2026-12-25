@@ -377,6 +377,7 @@ export async function loadCustomerStatement(
       where: {
         customerId,
         status: OrderStatus.COMPLETED,
+        ledgerApplied: true,
         orderType: { in: [OrderType.SALE, OrderType.RETURN] },
         orderDate: { gte: startDt, lte: endDt },
       },
@@ -409,6 +410,7 @@ export async function loadCustomerStatement(
       where: {
         customerId,
         status: OrderStatus.COMPLETED,
+        ledgerApplied: true,
         orderType: { in: [OrderType.SALE, OrderType.RETURN] },
         orderDate: { gt: endDt },
       },

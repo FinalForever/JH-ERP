@@ -105,6 +105,9 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
   if (!/^[a-z0-9_.-]{3,32}$/.test(accountCode)) {
     throw new TenantInputError('主账号仅支持 3~32 位小写字母、数字及 _.-');
   }
+  if (accountCode === 'superadmin') {
+    throw new TenantInputError('主账号不能使用系统保留名称 superadmin');
+  }
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new TenantInputError('邮箱格式不正确');
   }

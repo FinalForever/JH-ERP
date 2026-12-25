@@ -70,7 +70,7 @@ public static class JhGdiPrint
     const uint PRINTER_ALL_ACCESS = 0x000F000C;
     const int LOGPIXELSX = 88, LOGPIXELSY = 90, PHYSICALWIDTH = 110, PHYSICALHEIGHT = 111, PHYSICALOFFSETX = 112, PHYSICALOFFSETY = 113;
     const int DM_OUT_BUFFER = 2, DM_IN_BUFFER = 8;
-    const int DM_ORIENTATION = 0x00000001, DM_PAPERSIZE = 0x00000002, DM_PAPERLENGTH = 0x00000004, DM_PAPERWIDTH = 0x00000008;
+    const int DM_ORIENTATION = 0x00000001, DM_PAPERSIZE = 0x00000002, DM_PAPERLENGTH = 0x00000004, DM_PAPERWIDTH = 0x00000008, DM_FORMNAME = 0x00010000;
     const short DMORIENT_PORTRAIT = 1, DMORIENT_LANDSCAPE = 2, DMPAPER_USER = 256;
     const int DEVMODEW_OFFSET_FIELDS = 72, DEVMODEW_OFFSET_ORIENTATION = 76, DEVMODEW_OFFSET_PAPERSIZE = 78, DEVMODEW_OFFSET_PAPERLENGTH = 80, DEVMODEW_OFFSET_PAPERWIDTH = 82;
     const int MM_TEXT = 1, TRANSPARENT = 1, BLACK_BRUSH = 4;
@@ -164,9 +164,12 @@ public static class JhGdiPrint
                 }
                 finally
                 {
-                    GlobalUnlock(hPreDm);
-                    try { ps.SetHdevmode(hPreDm); } catch { }
-                    GlobalFree(hPreDm);
+                    if (hPreDm != IntPtr.Zero)
+                    {
+                        if (pPreDm != IntPtr.Zero) GlobalUnlock(hPreDm);
+                        try { ps.SetHdevmode(hPreDm); } catch { }
+                        GlobalFree(hPreDm);
+                    }
                 }
                 ps.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
                 ps.DefaultPageSettings.Color = color;
@@ -257,8 +260,11 @@ public static class JhGdiPrint
         finally
         {
             if (hdc != IntPtr.Zero) DeleteDC(hdc);
-            GlobalUnlock(hDevMode);
-            GlobalFree(hDevMode);
+            if (hDevMode != IntPtr.Zero)
+            {
+                if (pDevMode != IntPtr.Zero) GlobalUnlock(hDevMode);
+                GlobalFree(hDevMode);
+            }
         }
 
         double actualWidthMm = dpiX > 0 ? Math.Round(physW * 25.4 / dpiX * 10.0) / 10.0 : 0;
@@ -291,7 +297,7 @@ public static class JhGdiPrint
         try
         {
             int fields = Marshal.ReadInt32(pDevMode, DEVMODEW_OFFSET_FIELDS);
-            fields |= DM_ORIENTATION | DM_PAPERSIZE | DM_PAPERLENGTH | DM_PAPERWIDTH;
+            fields = (fields & ~DM_FORMNAME) | DM_ORIENTATION | DM_PAPERSIZE | DM_PAPERLENGTH | DM_PAPERWIDTH;
             Marshal.WriteInt32(pDevMode, DEVMODEW_OFFSET_FIELDS, fields);
             Marshal.WriteInt16(pDevMode, DEVMODEW_OFFSET_ORIENTATION, landscape ? DMORIENT_LANDSCAPE : DMORIENT_PORTRAIT);
             Marshal.WriteInt16(pDevMode, DEVMODEW_OFFSET_PAPERSIZE, DMPAPER_USER);
@@ -426,13 +432,16 @@ public static class JhGdiPrint
     {
         var ops = page["ops"] as List<object>;
         if (ops == null) return;
-        // 图片先画（GDI+ 仅用于图片），文字与线条随后用纯 GDI 画在上面
+        SetMapMode(c.Hdc, MM_TEXT);
+        // 图片先画（GDI+ 仅用于图片），文字与线条随后用纯 GDI 画在上面；单张坏图容错跳过
         foreach (object o in ops)
         {
             var op = o as Dictionary<string, object>;
-            if (op != null && Str(op, "k", "") == "image") DrawImage(c, op);
+            if (op != null && Str(op, "k", "") == "image")
+            {
+                try { DrawImage(c, op); } catch { }
+            }
         }
-        SetMapMode(c.Hdc, MM_TEXT);
         SetBkMode(c.Hdc, TRANSPARENT);
         SetTextColor(c.Hdc, 0x000000);
         SetTextAlign(c.Hdc, TA_TOP_LEFT);

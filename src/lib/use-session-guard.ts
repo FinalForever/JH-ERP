@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { consumeSkipNextPageHideLogout } from './app-update-check';
 import { navigateWithFullReload } from './full-page-navigation';
 
 /**
@@ -43,6 +44,7 @@ export function useSessionGuard(options: { logoutOnPageHide?: boolean } = {}): v
     };
     const onPageHide = () => {
       if (!logoutOnPageHide || pageIsLeaving) return;
+      if (consumeSkipNextPageHideLogout()) return;
       pageIsLeaving = true;
       // Keep the request alive while the tab closes; the server revokes this one platform session.
       void fetch('/api/auth/logout', {
