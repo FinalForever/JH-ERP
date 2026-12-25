@@ -402,3 +402,96 @@ test('v2.2.71: mobile table-fixed op column shrink-to-fit, SuperAdmin desktop me
   assert.match(backupLib, /备份文件元数据格式损坏/);
   assert.match(backupLib, /if \(sep < 0\) throw new Error\('备份文件数据行格式损坏'\)/);
 });
+
+test('v2.2.71-fix1: Excel summary exclusion/layouts, JHT sequence isolation, audit label completeness, QuickPrice Enter guard, and no-store guards', async () => {
+  const { AUDIT_ACTION_LABELS } = await import('../src/lib/audit-action-labels.ts');
+  const { AUDIT_CATEGORY_ACTIONS } = await import('../src/lib/audit-categories.ts');
+
+  const noAmountColsPlan = resolveSalesExportSummaryPlan(
+    [{ key: 'orderNo' }, { key: 'customerName' }, { key: 'unit' }],
+    5,
+    { itemAmount: 100, receivableAmount: 120, discountedAmount: 120 },
+  );
+  assert.equal(noAmountColsPlan.layout, 'merged-text');
+  assert.equal(noAmountColsPlan.amountFormula, null);
+  assert.equal(noAmountColsPlan.upperFormula, null);
+
+  const secondColMultiPlan = resolveSalesExportSummaryPlan(
+    [{ key: 'orderNo' }, { key: 'amount' }, { key: 'qty' }, { key: 'unit' }],
+    5,
+    { itemAmount: 300, receivableAmount: 300, discountedAmount: 300 },
+  );
+  assert.equal(secondColMultiPlan.layout, 'amount-second');
+  assert.equal(secondColMultiPlan.amountFormula, 'SUM(B2:B5)');
+  assert.ok(secondColMultiPlan.upperFormula && secondColMultiPlan.upperFormula.includes('B6'));
+
+  const twoColOnlyPlan = resolveSalesExportSummaryPlan(
+    [{ key: 'orderNo' }, { key: 'amount' }],
+    5,
+    { itemAmount: 300, receivableAmount: 300, discountedAmount: 300 },
+  );
+  assert.equal(twoColOnlyPlan.layout, 'two-col');
+
+  const noSumFormulaPlan = resolveSalesExportSummaryPlan(
+    [{ key: 'seq' }, { key: 'productName' }, { key: 'amount' }],
+    5,
+    { itemAmount: 100, receivableAmount: 100, discountedAmount: 100 },
+    { allowSumFormula: false },
+  );
+  assert.equal(noSumFormulaPlan.amountFormula, null);
+  assert.equal(noSumFormulaPlan.amountValue, 100);
+
+  const excelRoute = read('src/app/api/export/excel/route.ts');
+  assert.match(excelRoute, /hasVoidedOrExcluded/);
+  assert.match(excelRoute, /allowSumFormula:\s*!hasVoidedOrExcluded && !hasMixedSignOrders/);
+  assert.match(excelRoute, /plan\.layout === 'merged-text'/);
+  assert.match(excelRoute, /plan\.layout === 'amount-second'/);
+
+  const sequenceLib = read('src/lib/sequence.ts');
+  assert.match(sequenceLib, /prefix === 'JHT'/);
+  assert.match(sequenceLib, /UNION ALL/);
+  assert.match(read('src/app/api/purchases/returns/route.ts'), /generateDocNo\(tx,\s*'JHT'/);
+
+  for (const action of [
+    'CUSTOMER_PRICE_UPDATE',
+    'ORDER_STATUS_CHANGE',
+    'NOTIFICATION_SETTINGS_UPDATE',
+    'DEVICE_LIMIT_UPDATE',
+    'DEVICE_SESSION_REVOKE',
+    'DEVICE_RECOVERY_CHALLENGE_USED',
+    'LOGIN_DEVICE_LIMIT_REACHED',
+    'PLATFORM_RUNTIME_SETTINGS_UPDATE',
+    'PLATFORM_NOTIFICATION_SETTINGS_UPDATE',
+    'PURCHASE_RETURN_CREATE',
+    'PURCHASE_RETURN_VOID',
+  ]) {
+    assert.ok(AUDIT_ACTION_LABELS[action], `${action} must have Chinese audit label`);
+  }
+  assert.ok(AUDIT_CATEGORY_ACTIONS.purchases.includes('PURCHASE_RETURN_CREATE'));
+  assert.ok(AUDIT_CATEGORY_ACTIONS.purchases.includes('PURCHASE_RETURN_VOID'));
+  assert.ok(AUDIT_CATEGORY_ACTIONS.security.includes('SUPERADMIN_UPDATE_2FA'));
+
+  const quickPrice = read('src/components/QuickPriceModal.tsx');
+  assert.match(quickPrice, /onEnterKeyDown\(/);
+
+  assert.match(read('src/app/api/device-sessions/route.ts'), /withNoStore\(jsonBody\.response\)/);
+  assert.match(read('src/app/api/import-jobs/[jobId]/route.ts'), /withNoStore\(auth\.error\)/);
+});
+
+test('v2.2.71-fix2: Excel summary excludes DRAFT orders, preserves zero net receivable without falling back to itemAmount, and order-list-summary reuses BigInt round2', () => {
+  const zeroNetNoAmountCols = resolveSalesExportSummaryPlan(
+    [{ key: 'orderNo' }, { key: 'customerName' }, { key: 'unit' }],
+    5,
+    { itemAmount: 100, receivableAmount: 0, discountedAmount: 0 },
+  );
+  assert.equal(zeroNetNoAmountCols.layout, 'merged-text');
+  assert.equal(zeroNetNoAmountCols.amountValue, 0);
+  assert.equal(zeroNetNoAmountCols.chineseText, '零元整');
+
+  const excelRoute = read('src/app/api/export/excel/route.ts');
+  assert.match(excelRoute, /o\.status !== OrderStatus\.COMPLETED/);
+
+  const listSummary = read('src/lib/order-list-summary.ts');
+  assert.match(listSummary, /import \{ round2 \} from '\.\/money';/);
+  assert.doesNotMatch(listSummary, /Number\.EPSILON/);
+});

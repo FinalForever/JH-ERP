@@ -18,7 +18,11 @@ export interface SalesExportSummaryPlan {
   amountFormula: string | null;
   upperFormula: string | null;
   chineseText: string;
-  layout: 'standard' | 'two-col' | 'amount-first' | 'single-col';
+  layout: 'standard' | 'two-col' | 'amount-second' | 'amount-first' | 'single-col' | 'merged-text';
+}
+
+export interface SalesExportSummaryOptions {
+  allowSumFormula?: boolean;
 }
 
 export const SUMMARY_CURRENCY_NUM_FMT = '"¥"#,##0.00;"¥"\\-#,##0.00';
@@ -165,47 +169,58 @@ export function resolveSalesExportSummaryPlan(
   cols: ReadonlyArray<SalesExportSummaryColumn>,
   lastDataRow: number,
   totals: SalesExportSummaryTotals,
+  options: SalesExportSummaryOptions = {},
 ): SalesExportSummaryPlan {
   const totalCols = Math.max(1, cols.length);
   const summaryRow = Math.max(2, lastDataRow + 1);
   const hasDataRows = lastDataRow >= 2;
+  const allowSumFormula = options.allowSumFormula !== false;
 
   const findCol = (key: string) => cols.findIndex((c) => c.key === key) + 1;
   const amountIdx = findCol('amount');
   const receivableIdx = findCol('receivableAmount');
   const discountedIdx = findCol('discountedAmount');
 
+  const hasAmountCol = amountIdx > 0 || receivableIdx > 0 || discountedIdx > 0;
   let amountCol = totalCols;
-  let amountValue = roundSummaryAmount(totals.receivableAmount || totals.itemAmount);
+  let amountValue = roundSummaryAmount(
+    Number.isFinite(totals.receivableAmount) ? totals.receivableAmount : totals.itemAmount,
+  );
   let useSumFormula = false;
 
   if (amountIdx > 0) {
     amountCol = amountIdx;
     amountValue = roundSummaryAmount(totals.itemAmount);
-    useSumFormula = hasDataRows;
+    useSumFormula = hasDataRows && allowSumFormula;
   } else if (receivableIdx > 0) {
     amountCol = receivableIdx;
     amountValue = roundSummaryAmount(totals.receivableAmount);
-    useSumFormula = hasDataRows;
+    useSumFormula = hasDataRows && allowSumFormula;
   } else if (discountedIdx > 0) {
     amountCol = discountedIdx;
     amountValue = roundSummaryAmount(totals.discountedAmount);
-    useSumFormula = hasDataRows;
+    useSumFormula = hasDataRows && allowSumFormula;
   }
 
   const amountColLetter = colIndexToExcelLetter(amountCol);
   const amountCellRef = `${amountColLetter}${summaryRow}`;
   const amountFormula = useSumFormula ? `SUM(${amountColLetter}2:${amountColLetter}${lastDataRow})` : null;
-  const upperFormula = totalCols >= 3 && amountCol >= 3 ? buildChineseMoneyExcelFormula(amountCellRef) : null;
+  const upperFormula = hasAmountCol && totalCols >= 3 && amountCol >= 2
+    ? buildChineseMoneyExcelFormula(amountCellRef)
+    : null;
   const chineseText = formatChineseMoneyForSummary(amountValue);
 
   let layout: SalesExportSummaryPlan['layout'] = 'standard';
   if (totalCols === 1) {
     layout = 'single-col';
+  } else if (!hasAmountCol) {
+    layout = 'merged-text';
   } else if (amountCol === 1) {
     layout = 'amount-first';
-  } else if (amountCol === 2) {
+  } else if (amountCol === 2 && totalCols === 2) {
     layout = 'two-col';
+  } else if (amountCol === 2) {
+    layout = 'amount-second';
   }
 
   return {

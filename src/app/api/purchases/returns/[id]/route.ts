@@ -210,7 +210,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
       await writeAuditLog({
         userId: auth.user.userId,
         username: auth.user.username,
-        action: 'VOID',
+        action: 'PURCHASE_RETURN_VOID',
         entityType: 'PurchaseReturn',
         entityId: id,
         ipAddress: getClientIp(req),

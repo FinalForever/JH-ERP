@@ -406,13 +406,26 @@ export async function GET(req: NextRequest) {
     const itemAmounts: number[] = [];
     const receivableAmounts: number[] = [];
     const discountedAmounts: number[] = [];
+    let hasVoidedOrExcluded = false;
+    let hasMixedSignOrders = false;
     let orderSeq = 0;
     for (const o of orders) {
       orderSeq++;
-      receivableAmounts.push(Number(o.receivableAmount ?? 0));
-      discountedAmounts.push(Number(o.discountedAmount ?? 0));
-      for (const line of o.items) {
-        itemAmounts.push(Number(line.amount ?? 0));
+      const isExcludedStatus = o.status !== OrderStatus.COMPLETED;
+      const isQuote = o.orderType === OrderType.QUOTE;
+      const isReturn = o.orderType === OrderType.RETURN;
+      if (isExcludedStatus) {
+        hasVoidedOrExcluded = true;
+      } else if (isQuote && advOrderType !== OrderType.QUOTE) {
+        hasVoidedOrExcluded = true;
+      } else {
+        const sign = isReturn && advOrderType !== OrderType.RETURN ? -1 : 1;
+        if (sign < 0) hasMixedSignOrders = true;
+        receivableAmounts.push(sign * Number(o.receivableAmount ?? 0));
+        discountedAmounts.push(sign * Number(o.discountedAmount ?? 0));
+        for (const line of o.items) {
+          itemAmounts.push(sign * Number(line.amount ?? 0));
+        }
       }
       const orderItems = o.items.length > 0 ? o.items : [null];
       const startRow = sheet.rowCount + 1;
@@ -495,6 +508,8 @@ export async function GET(req: NextRequest) {
         itemAmount: sumMoney(itemAmounts),
         receivableAmount: sumMoney(receivableAmounts),
         discountedAmount: sumMoney(discountedAmounts),
+      }, {
+        allowSumFormula: !hasVoidedOrExcluded && !hasMixedSignOrders,
       });
       const summaryRow = sheet.addRow(new Array(plan.totalCols).fill(''));
       summaryRow.height = 22;
@@ -508,6 +523,16 @@ export async function GET(req: NextRequest) {
         const cell = summaryRow.getCell(1);
         cell.value = `合计：${plan.chineseText}（¥${plan.amountValue.toFixed(2)}）`;
         cell.alignment = { horizontal: 'left', vertical: 'middle' };
+      } else if (plan.layout === 'merged-text') {
+        const labelCell = summaryRow.getCell(1);
+        labelCell.value = '合计：';
+        labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        const txtCell = summaryRow.getCell(2);
+        txtCell.value = `${plan.chineseText}（¥${plan.amountValue.toFixed(2)}）`;
+        txtCell.alignment = { horizontal: 'left', vertical: 'middle' };
+        if (plan.totalCols > 2) {
+          sheet.mergeCells(plan.summaryRow, 2, plan.summaryRow, plan.totalCols);
+        }
       } else if (plan.layout === 'amount-first') {
         const amtCell = summaryRow.getCell(1);
         amtCell.value = amountCellVal;
@@ -527,6 +552,22 @@ export async function GET(req: NextRequest) {
         amtCell.value = amountCellVal;
         amtCell.numFmt = SUMMARY_CURRENCY_NUM_FMT;
         amtCell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else if (plan.layout === 'amount-second') {
+        const labelCell = summaryRow.getCell(1);
+        labelCell.value = '合计：';
+        labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        const amtCell = summaryRow.getCell(2);
+        amtCell.value = amountCellVal;
+        amtCell.numFmt = SUMMARY_CURRENCY_NUM_FMT;
+        amtCell.alignment = { horizontal: 'center', vertical: 'middle' };
+        const upperCell = summaryRow.getCell(3);
+        upperCell.value = plan.upperFormula
+          ? { formula: plan.upperFormula, result: plan.chineseText }
+          : plan.chineseText;
+        upperCell.alignment = { horizontal: 'left', vertical: 'middle' };
+        if (plan.totalCols > 3) {
+          sheet.mergeCells(plan.summaryRow, 3, plan.summaryRow, plan.totalCols);
+        }
       } else {
         const labelCell = summaryRow.getCell(1);
         labelCell.value = '合计：';

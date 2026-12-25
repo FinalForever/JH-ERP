@@ -300,10 +300,10 @@ test('三处导入路由接入 ?async=1 与 202 排队响应，并新增受权�
   }
   const pollRoute = read('src/app/api/import-jobs/[jobId]/route.ts');
   assert.match(pollRoute, /const auth = await requireAuth\(\);/);
-  assert.match(pollRoute, /if \(auth\.error\) return auth\.error;/);
+  assert.match(pollRoute, /if \(auth\.error\) return withNoStore\(auth\.error\);/);
   assert.match(pollRoute, /getAccessibleImportJob\(jobId, auth\.user\)/);
   assert.match(pollRoute, /status: 404/, '跨租户/越权统一返回 404');
-  assert.match(pollRoute, /'Cache-Control': 'no-store'/);
+  assert.match(pollRoute, /return noStoreJson\(job\);/);
 
   for (const file of [
     'src/components/modules/SalesOrderListView.tsx',

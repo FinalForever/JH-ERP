@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { requireAuth } from '@/lib/auth';
 import { getAccessibleImportJob } from '@/lib/import-jobs';
 
@@ -12,11 +13,11 @@ export async function GET(
   context: { params: Promise<{ jobId: string }> },
 ) {
   const auth = await requireAuth();
-  if (auth.error) return auth.error;
+  if (auth.error) return withNoStore(auth.error);
   const { jobId } = await context.params;
   const job = getAccessibleImportJob(jobId, auth.user);
   if (!job) {
-    return NextResponse.json({ error: '导入任务不存在或已过期' }, { status: 404 });
+    return noStoreJson({ error: '导入任务不存在或已过期' }, { status: 404 });
   }
-  return NextResponse.json(job, { headers: { 'Cache-Control': 'no-store' } });
+  return noStoreJson(job);
 }

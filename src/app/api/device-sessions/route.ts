@@ -39,7 +39,7 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return withNoStore(auth.error);
   if (auth.user.isSuperAdmin) return noStoreJson({ error: '平台超级管理员没有账套设备设置' }, { status: 403 });
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const parsed = limitSchema.safeParse(jsonBody.body);
   if (!parsed.success) return noStoreJson({ error: '设备上限须为 1 至 100 的整数' }, { status: 400 });
   enterTenantSchema(auth.user.tenantSchema);

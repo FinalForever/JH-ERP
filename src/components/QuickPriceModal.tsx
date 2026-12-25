@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { SearchClearButton } from '@/components/SearchClearButton';
+import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { CustomerItem, CurrentUser, ProductItem, fmtMoney } from '@/lib/types';
 import { hasUserPermission } from '@/lib/ui-permissions';
 
@@ -114,7 +115,7 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
               value={q}
               onChange={(e) => setQ(e.target.value)}
               // v2.1.91：回车直接查询（旧代码只能点按钮，扫码枪回车后没反应）
-              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void submitQuickPriceSearch(); } }}
+              onKeyDown={onEnterKeyDown(() => { void submitQuickPriceSearch(); })}
               placeholder="输入商品名称、拼音首字母（如 zt）、规格或扫条形码..."
               className="w-full h-9 pl-3 pr-8 border border-slate-300 rounded-sm bg-white text-sm focus:border-brand-500 focus:outline-hidden"
             />

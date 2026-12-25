@@ -22,7 +22,7 @@ export function getShanghaiDateStr(date: Date = new Date()): string {
  */
 export async function generateDocNo(
   tx: Prisma.TransactionClient,
-  prefix: 'XSD' | 'XST' | 'BJD' | 'JHD' | 'SKD' | 'FKD' | 'PDD' | 'ZZD' | 'QTS' | 'QTZ' | 'QCQ',
+  prefix: 'XSD' | 'XST' | 'BJD' | 'JHD' | 'JHT' | 'SKD' | 'FKD' | 'PDD' | 'ZZD' | 'QTS' | 'QTZ' | 'QCQ',
   date: Date = new Date()
 ): Promise<string> {
   const dateStr = getShanghaiDateStr(date);
@@ -49,10 +49,20 @@ export async function generateDocNo(
       FROM (SELECT regexp_replace(SUBSTRING(order_no FROM ${startPos}::int), '[^0-9]', '', 'g') AS digits FROM purchase_orders WHERE order_no LIKE ${likePattern}) tails
     `;
     existingMax = Number(res[0]?.max_seq ?? 0);
+  } else if (prefix === 'JHT') {
+    const res = await tx.$queryRaw<Array<{ max_seq: number }>>`
+      SELECT COALESCE(MAX(CASE WHEN length(digits) < 10 OR (length(digits) = 10 AND digits <= '2147483647') THEN NULLIF(digits, '')::int END), 0)::int AS max_seq
+      FROM (SELECT regexp_replace(SUBSTRING(return_no FROM ${startPos}::int), '[^0-9]', '', 'g') AS digits FROM purchase_returns WHERE return_no LIKE ${likePattern}) tails
+    `;
+    existingMax = Number(res[0]?.max_seq ?? 0);
   } else if (prefix === 'PDD') {
     const res = await tx.$queryRaw<Array<{ max_seq: number }>>`
       SELECT COALESCE(MAX(CASE WHEN length(digits) < 10 OR (length(digits) = 10 AND digits <= '2147483647') THEN NULLIF(digits, '')::int END), 0)::int AS max_seq
-      FROM (SELECT regexp_replace(SUBSTRING(order_no FROM ${startPos}::int), '[^0-9]', '', 'g') AS digits FROM stocktake_orders WHERE order_no LIKE ${likePattern}) tails
+      FROM (
+        SELECT regexp_replace(SUBSTRING(order_no FROM ${startPos}::int), '[^0-9]', '', 'g') AS digits FROM stocktake_orders WHERE order_no LIKE ${likePattern}
+        UNION ALL
+        SELECT regexp_replace(SUBSTRING(return_no FROM ${startPos}::int), '[^0-9]', '', 'g') AS digits FROM purchase_returns WHERE return_no LIKE ${likePattern}
+      ) tails
     `;
     existingMax = Number(res[0]?.max_seq ?? 0);
   } else if (prefix === 'QCQ') {

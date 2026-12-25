@@ -295,7 +295,7 @@ export async function POST(req: NextRequest) {
       // v2.1.84：FIFO 候选集（`debtOrders`）已在锁完供应商之后重查并校验过「全部落在已锁集合内」，
       // 这里直接用它冲应付：这些 purchase_orders 行都已在手上，不会再反向去抢别人的锁。
       const orderDate = parseBusinessDate();
-      const returnNo = await generateDocNo(tx, 'PDD', orderDate);
+      const returnNo = await generateDocNo(tx, 'JHT', orderDate);
       const created = await tx.purchaseReturn.create({
         data: {
           returnNo,
@@ -407,7 +407,7 @@ export async function POST(req: NextRequest) {
         });
       }
       await writeAuditLog({
-        userId: auth.user.userId, username: auth.user.username, action: 'CREATE', entityType: 'PurchaseReturn',
+        userId: auth.user.userId, username: auth.user.username, action: 'PURCHASE_RETURN_CREATE', entityType: 'PurchaseReturn',
         entityId: created.id, ipAddress, summary: `创建供应商退货 ${returnNo}，金额 ${total}`,
       }, tx);
       return { order: await tx.purchaseReturn.findUnique({ where: { id: created.id }, include: { items: true, allocations: true, supplier: { select: { name: true } }, sourcePurchaseOrder: { select: { orderNo: true } } } }), replayed: false as const };
