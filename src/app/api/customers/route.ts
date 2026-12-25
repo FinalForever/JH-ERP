@@ -84,54 +84,55 @@ export async function GET(req: NextRequest) {
     const defaultsReady =
       defaults.some((c) => c.isDefaultWalkIn && c.isActive && c.name !== '零售散客') &&
       defaults.some((c) => c.isDefaultWholesale && c.isActive);
-    if (defaultsReady) throw new Error('DEFAULT_CUSTOMERS_READY');
-    const sysSet = await prisma.systemSetting.findUnique({
-      where: { id: 1 },
-      select: { defaultCustomerName: true, defaultWholesaleCustomerName: true },
-    });
-    const retailName = (sysSet?.defaultCustomerName || '零售客户').trim() || '零售客户';
-    const wholesaleName = (sysSet?.defaultWholesaleCustomerName || '批发客户').trim() || '批发客户';
-
-    await prisma.$transaction(async (tx) => {
-      const lockName = 'jh-erp:customer-name-unique';
-      await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
-      const customers = await tx.customer.findMany({
-        select: { id: true, name: true, isDefaultWalkIn: true, isDefaultWholesale: true, isActive: true },
+    if (!defaultsReady) {
+      const sysSet = await prisma.systemSetting.findUnique({
+        where: { id: 1 },
+        select: { defaultCustomerName: true, defaultWholesaleCustomerName: true },
       });
-      let walkIn = customers.find((customer) => customer.isDefaultWalkIn);
-      const wholesale = customers.find((customer) => customer.isDefaultWholesale);
+      const retailName = (sysSet?.defaultCustomerName || '零售客户').trim() || '零售客户';
+      const wholesaleName = (sysSet?.defaultWholesaleCustomerName || '批发客户').trim() || '批发客户';
 
-      if (walkIn && walkIn.name === '零售散客' && !customers.some((customer) => customer.id !== walkIn?.id && normalizeUniqueName(customer.name) === normalizeUniqueName(retailName))) {
-        await tx.customer.update({ where: { id: walkIn.id }, data: { name: retailName, pinyin: toPinyinInitials(retailName), isActive: true } });
-        walkIn = { ...walkIn, name: retailName, isActive: true };
-      }
+      await prisma.$transaction(async (tx) => {
+        const lockName = 'jh-erp:customer-name-unique';
+        await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockName})) IS NULL AS locked`;
+        const customers = await tx.customer.findMany({
+          select: { id: true, name: true, isDefaultWalkIn: true, isDefaultWholesale: true, isActive: true },
+        });
+        let walkIn = customers.find((customer) => customer.isDefaultWalkIn);
+        const wholesale = customers.find((customer) => customer.isDefaultWholesale);
 
-      if (!walkIn) {
-        const candidate = customers.find((customer) => !customer.isDefaultWholesale && normalizeUniqueName(customer.name) === normalizeUniqueName(retailName));
-        if (candidate) {
-          await tx.customer.update({ where: { id: candidate.id }, data: { isDefaultWalkIn: true, isActive: true } });
-        } else if (!customers.some((customer) => normalizeUniqueName(customer.name) === normalizeUniqueName(retailName))) {
-          await tx.customer.create({
-            data: { name: retailName, pinyin: toPinyinInitials(retailName), isDefaultWalkIn: true, creditLimit: 0, debtBalance: 0, isActive: true },
-          });
+        if (walkIn && walkIn.name === '零售散客' && !customers.some((customer) => customer.id !== walkIn?.id && normalizeUniqueName(customer.name) === normalizeUniqueName(retailName))) {
+          await tx.customer.update({ where: { id: walkIn.id }, data: { name: retailName, pinyin: toPinyinInitials(retailName), isActive: true } });
+          walkIn = { ...walkIn, name: retailName, isActive: true };
         }
-      } else if (!walkIn.isActive) {
-        await tx.customer.update({ where: { id: walkIn.id }, data: { isActive: true } });
-      }
 
-      if (!wholesale) {
-        const candidate = customers.find((customer) => !customer.isDefaultWalkIn && normalizeUniqueName(customer.name) === normalizeUniqueName(wholesaleName));
-        if (candidate) {
-          await tx.customer.update({ where: { id: candidate.id }, data: { isDefaultWholesale: true, isActive: true } });
-        } else if (!customers.some((customer) => normalizeUniqueName(customer.name) === normalizeUniqueName(wholesaleName))) {
-          await tx.customer.create({
-            data: { name: wholesaleName, pinyin: toPinyinInitials(wholesaleName), isDefaultWholesale: true, creditLimit: 0, debtBalance: 0, isActive: true },
-          });
+        if (!walkIn) {
+          const candidate = customers.find((customer) => !customer.isDefaultWholesale && normalizeUniqueName(customer.name) === normalizeUniqueName(retailName));
+          if (candidate) {
+            await tx.customer.update({ where: { id: candidate.id }, data: { isDefaultWalkIn: true, isActive: true } });
+          } else if (!customers.some((customer) => normalizeUniqueName(customer.name) === normalizeUniqueName(retailName))) {
+            await tx.customer.create({
+              data: { name: retailName, pinyin: toPinyinInitials(retailName), isDefaultWalkIn: true, creditLimit: 0, debtBalance: 0, isActive: true },
+            });
+          }
+        } else if (!walkIn.isActive) {
+          await tx.customer.update({ where: { id: walkIn.id }, data: { isActive: true } });
         }
-      } else if (!wholesale.isActive) {
-        await tx.customer.update({ where: { id: wholesale.id }, data: { isActive: true } });
-      }
-    }, { maxWait: 15_000, timeout: 120_000 });
+
+        if (!wholesale) {
+          const candidate = customers.find((customer) => !customer.isDefaultWalkIn && normalizeUniqueName(customer.name) === normalizeUniqueName(wholesaleName));
+          if (candidate) {
+            await tx.customer.update({ where: { id: candidate.id }, data: { isDefaultWholesale: true, isActive: true } });
+          } else if (!customers.some((customer) => normalizeUniqueName(customer.name) === normalizeUniqueName(wholesaleName))) {
+            await tx.customer.create({
+              data: { name: wholesaleName, pinyin: toPinyinInitials(wholesaleName), isDefaultWholesale: true, creditLimit: 0, debtBalance: 0, isActive: true },
+            });
+          }
+        } else if (!wholesale.isActive) {
+          await tx.customer.update({ where: { id: wholesale.id }, data: { isActive: true } });
+        }
+      }, { maxWait: 15_000, timeout: 120_000 });
+    }
   } catch (err) {
     console.warn('[ERP][CUSTOMERS] 同步默认批发客户状态失败：', err instanceof Error ? err.message : err);
   }

@@ -19,5 +19,5 @@ test('dynamic print measurements refresh on image/size changes, compare before s
   assert.match(renderer, /observer\?\.disconnect\(\)/);
   assert.match(renderer, /window\.cancelAnimationFrame\(frame\)/);
   assert.match(renderer, /cancelled = true/);
-  assert.match(renderer, /\[measureRowHeights, measureTableHeights, context\.items, rawTemplate, sheets, template\.widthMm, template\.heightMm, scale, fontFamilyOverride, boldOverride\]/);
+  assert.match(renderer, /\[measureRowHeights, measureTableHeights, context\.items, rawTemplate, sheetsSignature, template\.widthMm, template\.heightMm, scale, fontFamilyOverride, boldOverride\]/);
 });

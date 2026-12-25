@@ -97,8 +97,25 @@ export class CspStyleSheetBuilder {
     const className = `jh-csp-${hashCss(canonical)}`;
     const existing = this.rules.get(className);
     if (existing && existing !== canonical) throw new Error('CSP CSS class hash collision');
+    if (existing !== undefined) {
+      // 命中时刷新 Map 插入顺序，实现真实 LRU 而非 FIFO
+      this.rules.delete(className);
+    }
     this.rules.set(className, canonical);
     return className;
+  }
+
+  pruneOldest(maxSize: number, isProtected?: (className: string) => boolean): string[] {
+    if (this.rules.size <= maxSize) return [];
+    const removed: string[] = [];
+    const target = Math.max(1, Math.floor(maxSize * 0.8));
+    for (const key of this.rules.keys()) {
+      if (this.rules.size <= target) break;
+      if (isProtected?.(key)) continue;
+      this.rules.delete(key);
+      removed.push(key);
+    }
+    return removed;
   }
 
   toCss(): string {

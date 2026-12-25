@@ -190,8 +190,13 @@ export async function POST(req: NextRequest) {
         ipAddress: ip,
         summary: `平台超级管理员 ${isDecryptionErrorValue(sa.name) ? sa.username : sa.name} 登录独立管理控制台`,
       });
-      const location = await lookupIpLocation(ip);
-      await dispatchPlatformNotification('login_success', { username: sa.username, name: isDecryptionErrorValue(sa.name) ? sa.username : sa.name, ip, location, loginMethod: sa.totpEnabled ? '密码 + TOTP 双重验证' : '密码', device: describeDevice(req.headers.get('user-agent') || '') });
+      // v2.2.73：登录成功通知改为后台异步派发，避免外部通知通道慢响应或超时阻塞登录返回
+      const safeSaName = isDecryptionErrorValue(sa.name) ? sa.username : sa.name;
+      const saDevice = describeDevice(req.headers.get('user-agent') || '');
+      const saLoginMethod = sa.totpEnabled ? '密码 + TOTP 双重验证' : '密码';
+      void lookupIpLocation(ip)
+        .then((location) => dispatchPlatformNotification('login_success', { username: sa.username, name: safeSaName, ip, location, loginMethod: saLoginMethod, device: saDevice }))
+        .catch(() => {});
 
       const res = noStoreJson({
         ...(isTrustedMobileRequest(req.headers) ? { mobileToken: token } : {}),
@@ -376,10 +381,17 @@ export async function POST(req: NextRequest) {
       ipAddress: ip,
       summary: `${isDecryptionErrorValue(user.name) ? user.username : user.name} (${user.customRole?.name || user.role}) 登录主账号 ${tenant.accountCode}`,
     });
-    await dispatchTenantNotification(tenant.schemaName, 'login_success', {
-      username: user.username, name: isDecryptionErrorValue(user.name) ? user.username : user.name, ip,
-      location: await lookupIpLocation(ip), loginMethod: user.totpEnabled ? '密码 + TOTP 双重验证' : '密码', device: deviceSession.deviceName,
-    });
+    // v2.2.73：登录成功通知改为后台异步派发，避免外部 Webhook/Telegram/SMTP 超时拖慢登录响应
+    const safeUserName = isDecryptionErrorValue(user.name) ? user.username : user.name;
+    const tenantLoginMethod = user.totpEnabled ? '密码 + TOTP 双重验证' : '密码';
+    const tenantDeviceName = deviceSession.deviceName;
+    const tenantSchemaName = tenant.schemaName;
+    void lookupIpLocation(ip)
+      .then((location) => dispatchTenantNotification(tenantSchemaName, 'login_success', {
+        username: user.username, name: safeUserName, ip,
+        location, loginMethod: tenantLoginMethod, device: tenantDeviceName,
+      }))
+      .catch(() => {});
 
     const res = noStoreJson({
       ...(isMobileAppLogin ? { mobileToken: token } : {}),

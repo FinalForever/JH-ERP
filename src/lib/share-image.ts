@@ -305,6 +305,23 @@ export async function renderElementToHdPngBlob(element: HTMLElement): Promise<Bl
   return blob;
 }
 
+const MAX_PREVIEW_CANVAS_PIXELS = 14_000_000;
+const MAX_PREVIEW_CANVAS_DIMENSION = 8192;
+
+function resolvePreviewPixelRatio(node: HTMLElement): number {
+  const baseRatio = HD_PNG_OPTIONS.pixelRatio;
+  const w = Math.max(1, node.scrollWidth || node.offsetWidth || 794);
+  const h = Math.max(1, node.scrollHeight || node.offsetHeight || 1123);
+  let ratio = baseRatio;
+  if (w * h * ratio * ratio > MAX_PREVIEW_CANVAS_PIXELS) {
+    ratio = Math.min(ratio, Math.sqrt(MAX_PREVIEW_CANVAS_PIXELS / (w * h)));
+  }
+  if (Math.max(w, h) * ratio > MAX_PREVIEW_CANVAS_DIMENSION) {
+    ratio = Math.min(ratio, MAX_PREVIEW_CANVAS_DIMENSION / Math.max(w, h));
+  }
+  return Math.max(0.75, Math.min(baseRatio, Number(ratio.toFixed(2))));
+}
+
 /** A bounded image preview: long documents show only the first six pages. */
 export async function renderElementToHdPngPreview(element: HTMLElement): Promise<{
   dataUrl: string;
@@ -316,7 +333,7 @@ export async function renderElementToHdPngPreview(element: HTMLElement): Promise
   const previewPageCount = Math.min(pageCount, MAX_IMAGE_EXPORT_PAGES_PER_FILE);
   if (pageCount <= MAX_IMAGE_EXPORT_PAGES_PER_FILE) {
     return {
-      dataUrl: await toPng(element, { ...HD_PNG_OPTIONS, cacheBust: false }),
+      dataUrl: await toPng(element, { ...HD_PNG_OPTIONS, pixelRatio: resolvePreviewPixelRatio(element), cacheBust: false }),
       pageCount,
       previewPageCount,
     };
@@ -335,7 +352,7 @@ export async function renderElementToHdPngPreview(element: HTMLElement): Promise
   document.body.appendChild(captureHost);
   try {
     return {
-      dataUrl: await toPng(clone, { ...HD_PNG_OPTIONS, cacheBust: false }),
+      dataUrl: await toPng(clone, { ...HD_PNG_OPTIONS, pixelRatio: resolvePreviewPixelRatio(clone), cacheBust: false }),
       pageCount,
       previewPageCount,
     };

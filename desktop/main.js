@@ -1361,10 +1361,15 @@ ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
   }
 });
 
+const MAX_ACTIVE_ZIP_TRANSFERS = 5;
+
 ipcMain.handle('begin-image-zip-transfer', async (event, payload) => {
   assertTrusted(event);
   assertClientUnlocked();
   expireZipTransferSessions();
+  if (activeZipTransfers.size >= MAX_ACTIVE_ZIP_TRANSFERS) {
+    return { ok: false, error: '同时进行的图片压缩包导出任务过多，请等待当前任务完成后重试' };
+  }
   try {
     const filename = validateZipTransferFilename(payload?.filename);
     const totalBytes = payload?.totalBytes;

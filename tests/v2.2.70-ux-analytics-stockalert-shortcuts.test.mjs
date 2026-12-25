@@ -704,3 +704,127 @@ test('v2.2.72-fix6: desktop F5 skip-logout key, export-html mobile URL parsing, 
   assert.match(notifications, /isDecryptionErrorValue\(config\.notificationSmtpHost\)/);
   assert.match(notifications, /isDecryptionErrorValue\(config\.notificationEmailTo\)/);
 });
+
+test('v2.2.73: 全链路日志时间戳、业务/端侧修复与性能优化回归守卫', () => {
+  const peerStamp = read('scripts/peer-stamp.cjs');
+  assert.match(peerStamp, /JH_LOG_TIMESTAMPS/);
+  assert.match(peerStamp, /HAS_TIMESTAMP_PREFIX/);
+  assert.match(peerStamp, /patchStreamWithTimestamp\(process\.stdout\)/);
+  assert.match(peerStamp, /patchStreamWithTimestamp\(process\.stderr\)/);
+
+  const dockerEntry = read('docker-entrypoint.sh');
+  assert.match(dockerEntry, /log_ts\(\)/);
+  assert.match(dockerEntry, /NODE_OPTIONS=.*peer-stamp\.cjs/);
+  const applyRoles = read('database/apply-application-roles.sh');
+  assert.match(applyRoles, /log_ts\(\)/);
+
+  const dbEntry = read('database/db-entrypoint.sh');
+  assert.match(dbEntry, /log_ts\(\)/);
+  assert.match(dbEntry, /log_err\(\)/);
+
+  // ESLint 0-warning cleanup
+  const productsRoute = read('src/app/api/products/route.ts');
+  assert.doesNotMatch(productsRoute, /\bconst canSeeRemark\b/);
+  const purchaseReturnsRoute = read('src/app/api/purchases/returns/route.ts');
+  assert.doesNotMatch(purchaseReturnsRoute, /\bPaymentStatus\b/);
+  const purchaseReturnByIdRoute = read('src/app/api/purchases/returns/[id]/route.ts');
+  assert.doesNotMatch(purchaseReturnByIdRoute, /\bPaymentStatus\b/);
+
+  // Batch 2 fixes
+  const purchaseById = read('src/app/api/purchases/[id]/route.ts');
+  assert.match(purchaseById, /oldVariantSub/);
+  assert.match(purchaseById, /newVariantAdd/);
+
+  const salesImport = read('src/app/api/sales/import/route.ts');
+  assert.match(salesImport, /inactiveCustomerNames/);
+
+  const proxyTs = read('src/proxy.ts');
+  assert.match(proxyTs, /'\/api\/auth\/logout'/);
+
+  const mobileBridge = read('mobile/www/erp-mobile-bridge.js');
+  assert.match(mobileBridge, /pendingRevokeBlobUrls/);
+  assert.match(mobileBridge, /sweepPendingRevokeBlobUrls/);
+
+  const shareImage = read('src/lib/share-image.ts');
+  assert.match(shareImage, /resolvePreviewPixelRatio/);
+  assert.match(shareImage, /14_000_000/);
+
+  const desktopMain = read('desktop/main.js');
+  assert.match(desktopMain, /MAX_ACTIVE_ZIP_TRANSFERS/);
+
+  const gdiPrint = read('desktop/native/JhGdiPrint.cs');
+  assert.match(gdiPrint, /widthCache/);
+
+  // Batch 3 optimizations
+  const tenantsRoute = read('src/app/api/tenants/route.ts');
+  assert.match(tenantsRoute, /TENANT_COUNT_CONCURRENCY/);
+
+  const prismaLib = read('src/lib/prisma.ts');
+  assert.match(prismaLib, /MAX_PRISMA_POOL_CLIENTS/);
+
+  const loginRoute = read('src/app/api/auth/login/route.ts');
+  assert.match(loginRoute, /void lookupIpLocation\(ip\)/);
+
+  const financeExport = read('src/app/api/finance/orders/export/route.ts');
+  assert.match(financeExport, /30_000/);
+  const salesRoute = read('src/app/api/sales/route.ts');
+  assert.match(salesRoute, /30_000/);
+
+  const tenantBackup = read('src/lib/tenant-backup.ts');
+  assert.match(tenantBackup, /maxOutputLength:\s*MAX_BACKUP_UNCOMPRESSED_BYTES/);
+  assert.match(tenantBackup, /WHERE ctid > \$1::tid/);
+
+  const ipGeoStore = read('src/lib/ip-geo-store.ts');
+  assert.match(ipGeoStore, /mmdbDescribeCache/);
+
+  const cspSheet = read('src/lib/csp-style-sheet.ts');
+  assert.match(cspSheet, /pruneOldest\(/);
+  const cspNonce = read('src/lib/csp-nonce.tsx');
+  assert.match(cspNonce, /MAX_CSP_STYLE_RULES/);
+
+  const printRenderer = read('src/components/print/PrintRenderer.tsx');
+  assert.match(printRenderer, /sheetsSignature/);
+
+  const printEditor = read('src/components/print/PrintTemplateEditor.tsx');
+  assert.match(printEditor, /lastCommitAtRef/);
+});
+
+test('v2.2.73-fix2: 日志告警根因、事务串行、CSP 引用保护、连接池在途保护与导出/核销守卫', () => {
+  const customersRoute = read('src/app/api/customers/route.ts');
+  assert.doesNotMatch(customersRoute, /throw new Error\('DEFAULT_CUSTOMERS_READY'\)/);
+
+  const deviceRecovery = read('src/app/api/auth/device-recovery/route.ts');
+  assert.doesNotMatch(deviceRecovery, /Promise\.all\(\[\s*tx\./);
+
+  const productById = read('src/app/api/products/[id]/route.ts');
+  assert.doesNotMatch(productById, /Promise\.all\(\[\s*tx\.salesOrderItem\.count/);
+
+  const salesImport = read('src/app/api/sales/import/route.ts');
+  assert.match(salesImport, /txInactiveCustomerNames/);
+  assert.doesNotMatch(salesImport, /Promise\.all\(\s*chunkArray\(matchedBarcodeProductIds/);
+
+  const cspSheet = read('src/lib/csp-style-sheet.ts');
+  assert.match(cspSheet, /isProtected\?:\s*\(className: string\) => boolean/);
+  const cspNonce = read('src/lib/csp-nonce.tsx');
+  assert.match(cspNonce, /activeRefs/);
+  assert.match(cspNonce, /context\.registry\.acquire\(className\)/);
+  assert.match(cspNonce, /context\.registry\.release\(className\)/);
+  assert.match(cspNonce, /pendingCommit/);
+  assert.match(cspNonce, /pruneBlockedAtSize/);
+
+  const prismaLib = read('src/lib/prisma.ts');
+  assert.match(prismaLib, /prismaPgPools/);
+  assert.match(prismaLib, /PRISMA_POOL_EVICT_GRACE_MS/);
+  assert.match(prismaLib, /candidatePgPool\.totalCount - candidatePgPool\.idleCount/);
+
+  const financeExport = read('src/app/api/finance/orders/export/route.ts');
+  assert.match(financeExport, /take:\s*MAX_FINANCE_ORDER_EXPORT_ROWS \+ 1/);
+
+  const unpaidOrders = read('src/app/api/finance/unpaid-orders/route.ts');
+  assert.match(unpaidOrders, /row\.unpaidAmount > 0\.005/);
+  assert.match(unpaidOrders, /truncated:\s*total > items\.length/);
+
+  const printEditor = read('src/components/print/PrintTemplateEditor.tsx');
+  assert.match(printEditor, /lastCommitKeyRef/);
+  assert.match(printEditor, /shouldCoalesce/);
+});

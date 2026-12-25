@@ -25,14 +25,24 @@ export async function GET() {
   });
 
   // 统计各独立账套下的用户数（安全隔离读取，仅统计人数，不暴露任何业务单据）
-  const enriched = await Promise.all(
-    tenants.map(async (t) => {
-      try {
-        const tp = getPrismaForSchema(t.schemaName);
-        const userCount = await tp.user.count();
-        return { ...t, userCount };
-      } catch {
-        return { ...t, userCount: 0 };
+  // v2.2.73：限制最大并发度为 4，避免多租户场景同时向数据库连接预算池突发申请连接
+  const TENANT_COUNT_CONCURRENCY = 4;
+  const enriched: Array<(typeof tenants)[number] & { userCount: number }> = new Array(tenants.length);
+  let cursor = 0;
+  const workers = Math.min(TENANT_COUNT_CONCURRENCY, tenants.length);
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= tenants.length) break;
+        const t = tenants[idx];
+        try {
+          const tp = getPrismaForSchema(t.schemaName);
+          const userCount = await tp.user.count();
+          enriched[idx] = { ...t, userCount };
+        } catch {
+          enriched[idx] = { ...t, userCount: 0 };
+        }
       }
     })
   );

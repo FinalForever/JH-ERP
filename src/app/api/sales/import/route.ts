@@ -423,6 +423,13 @@ export async function POST(req: NextRequest) {
     const initialCustomerIds = customerSearchRows
       .filter((row) => row.isActive === true && wantedInitialCustomerKeys.has(normalizeUniqueName(row.name)))
       .map((row) => row.id);
+    // v2.2.73：记录已软删除客户名称，预校验阶段阻止同名自动新建造成主档重复
+    const inactiveCustomerNames = new Map<string, string>();
+    for (const row of customerSearchRows) {
+      if (row.isActive !== true && row.name && row.name.trim()) {
+        inactiveCustomerNames.set(normalizeUniqueName(row.name), row.name);
+      }
+    }
     const inactiveBarcodeOwner = new Map<string, string>();
     for (const row of productSearchRows) {
       if (row.isActive !== true && row.barcode && row.barcode.trim()) {
@@ -596,7 +603,11 @@ export async function POST(req: NextRequest) {
         const discounted = g.discountedAmount < 0 ? round2(goods * g.discountPercent / 100) : g.discountedAmount;
         const receivable = g.receivableAmount < 0 ? round2(discounted + g.freightAmount) : g.receivableAmount;
         validateSalesImportTotals({ goodsAmount: goods, discountPercent: g.discountPercent, discountedAmount: discounted, freightAmount: g.freightAmount, receivableAmount: receivable, receivedAmount: g.receivedAmount });
-        const custId = customerMapCache.get(normalizeUniqueName(g.customerName));
+        const normalizedCustName = normalizeUniqueName(g.customerName);
+        const custId = customerMapCache.get(normalizedCustName);
+        if (!custId && inactiveCustomerNames.has(normalizedCustName)) {
+          throw new Error(`客户「${g.customerName}」已删除，不能在导入时重复新建同名客户，请先恢复原客户或改用其他客户名称`);
+        }
         if (isSale && custId && walkInIds.has(custId) && Math.abs(round2(g.receivedAmount) - receivable) > 0.005) {
           throw new Error(`客户「${g.customerName}」是默认零售客户，必须全额收款（实收应为 ${receivable.toFixed(2)}）；挂账请填写具体客户名称`);
         }
@@ -649,7 +660,13 @@ export async function POST(req: NextRequest) {
           // 旧写法拿原始字符串比：表格里「客户A 」与系统里已提交的「客户A」大小写/首尾空格不同时匹配不上，
           // 这一批就会按「新客户」再建一份同名档案（`normalizeUniqueName` 查重之后才把它当作重复）。
           const wantedKeys = new Set(batchCustomerNames.map(normalizeUniqueName));
-          const matchedCustomerIds = (await getCustomerSearchRows(auth.user.tenantSchema, tx))
+          const txCustomerSearchRows = await getCustomerSearchRows(auth.user.tenantSchema, tx);
+          const txInactiveCustomerNames = new Set(
+            txCustomerSearchRows
+              .filter((row) => row.isActive !== true && wantedKeys.has(normalizeUniqueName(row.name)))
+              .map((row) => normalizeUniqueName(row.name)),
+          );
+          const matchedCustomerIds = txCustomerSearchRows
             .filter((row) => row.isActive === true && wantedKeys.has(normalizeUniqueName(row.name)))
             .map((row) => row.id);
           const currentCustomers = matchedCustomerIds.length
@@ -686,16 +703,14 @@ export async function POST(req: NextRequest) {
                 || row.variants.some((v) => v.barcode && wantedBatchBarcodes.has(v.barcode.trim()))
               ))
               .map((row) => row.id);
-            const barcodeProducts = matchedBarcodeProductIds.length > 0
-              ? (await Promise.all(
-                  chunkArray(matchedBarcodeProductIds, 1000).map((ids) =>
-                    tx.product.findMany({
-                      where: { id: { in: ids }, isActive: true },
-                      select: productImportSelect,
-                    }),
-                  ),
-                )).flat()
-              : [];
+            const loadBarcodeChunk = (ids: string[]) => tx.product.findMany({
+              where: { id: { in: ids }, isActive: true },
+              select: productImportSelect,
+            });
+            const barcodeProducts: Awaited<ReturnType<typeof loadBarcodeChunk>> = [];
+            for (const ids of chunkArray(matchedBarcodeProductIds, 1000)) {
+              barcodeProducts.push(...(await loadBarcodeChunk(ids)));
+            }
             for (const product of barcodeProducts) registerExistingProduct(product, productByIdentity, productByBarcode, productLoose);
           }
 
@@ -752,10 +767,13 @@ export async function POST(req: NextRequest) {
             }
             txExistingOrderNos.add(g.orderNo);
 
-            // 确保客户存在
+            // 确保客户存在（持咨询锁后再次核对停用客户，消除预检到写库窗口的 TOCTOU）
             const customerKey = normalizeUniqueName(g.customerName);
             let customerId = customerMap.get(customerKey);
             if (!customerId) {
+              if (txInactiveCustomerNames.has(customerKey)) {
+                throw new Error(`客户「${g.customerName}」已删除，不能在导入时重复新建同名客户，请先恢复原客户或改用其他客户名称`);
+              }
               const newCust = await tx.customer.create({
                 data: {
                   name: g.customerName,

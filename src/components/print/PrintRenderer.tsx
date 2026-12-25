@@ -121,6 +121,7 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
       }),
       [template, context.items, measureRowHeights, measuredRowHeightsMm]
     );
+    const sheetsSignature = sheets.map((sheet) => sheet.pageNo).join(',');
     // v2.1.93：任何一行金额被权限剔除时合计未知（NaN），下面统一渲染 `***`
     const totalOrderAmount = sumKnownAmounts(context.items.map((item) => item.amount));
     // v2.1.93：明细金额被权限剔除（NaN）时，小计/合计不能印成 ¥0.00，统一给 ***
@@ -158,9 +159,10 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
           }
           if (measureTableHeights) {
             const next: Record<number, number> = {};
-            for (const sheet of sheets) {
-              const node = tableMeasureRefs.current.get(sheet.pageNo);
-              if (node && node.offsetHeight > 0) next[sheet.pageNo] = Math.round((node.offsetHeight * 25.4 / 96) * 100) / 100;
+            const pageNos = sheetsSignature ? sheetsSignature.split(',').map(Number) : [];
+            for (const pageNo of pageNos) {
+              const node = tableMeasureRefs.current.get(pageNo);
+              if (node && node.offsetHeight > 0) next[pageNo] = Math.round((node.offsetHeight * 25.4 / 96) * 100) / 100;
             }
             setMeasuredTableHeights((previous) => {
               const keys = Object.keys(next);
@@ -190,7 +192,7 @@ export const PrintRenderer = memo(forwardRef<HTMLDivElement, PrintRendererProps>
         observer?.disconnect();
         root?.querySelectorAll('img').forEach((image) => image.removeEventListener('load', schedule));
       };
-    }, [measureRowHeights, measureTableHeights, context.items, rawTemplate, sheets, template.widthMm, template.heightMm, scale, fontFamilyOverride, boldOverride]);
+    }, [measureRowHeights, measureTableHeights, context.items, rawTemplate, sheetsSignature, template.widthMm, template.heightMm, scale, fontFamilyOverride, boldOverride]);
 
     // =========================================================================
     // 真正生效的页边距坐标映射引擎：

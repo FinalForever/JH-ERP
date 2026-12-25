@@ -53,8 +53,18 @@ export async function GET(req: NextRequest) {
       : {}),
   };
 
+  const MAX_FINANCE_ORDER_EXPORT_ROWS = 30_000;
+  const totalCount = await prisma.fundFlow.count({ where });
+  if (totalCount > MAX_FINANCE_ORDER_EXPORT_ROWS) {
+    return noStoreJson(
+      { error: `导出记录过多（共 ${totalCount} 条，单次上限 ${MAX_FINANCE_ORDER_EXPORT_ROWS} 条），请缩小筛选范围后重试` },
+      { status: 400 },
+    );
+  }
+
   const rows = await prisma.fundFlow.findMany({
     where,
+    take: MAX_FINANCE_ORDER_EXPORT_ROWS + 1,
     include: {
       account: { select: { name: true } },
       customer: { select: { name: true } },
@@ -68,6 +78,12 @@ export async function GET(req: NextRequest) {
     },
     orderBy: [{ bizDate: 'desc' }, { createdAt: 'desc' }],
   });
+  if (rows.length > MAX_FINANCE_ORDER_EXPORT_ROWS) {
+    return noStoreJson(
+      { error: `导出记录过多（超过单次上限 ${MAX_FINANCE_ORDER_EXPORT_ROWS} 条），请缩小筛选范围后重试` },
+      { status: 400 },
+    );
+  }
 
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(isReceipt ? '收款单列表' : '付款单列表');

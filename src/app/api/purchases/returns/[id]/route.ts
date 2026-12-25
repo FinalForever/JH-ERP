@@ -1,7 +1,7 @@
 import { calcPaymentStatus } from '@/lib/money';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { InventoryBizType, OrderStatus, PaymentStatus } from '@/generated/prisma/client';
+import { InventoryBizType, OrderStatus } from '@/generated/prisma/client';
 import { prisma, enterTenantSchema } from '@/lib/prisma';
 import { requireAuth, getClientIp } from '@/lib/auth';
 import { hasPermission, requirePermission } from '@/lib/permissions';

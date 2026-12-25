@@ -3,6 +3,34 @@
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 
+## v2.2.73 (2026-12-25)
+
+### 全量日志时间戳 + 历史边界缺陷修复 + 性能/架构优化 + ESLint 零告警（版本号迭代至 2.2.73）
+
+1. **全链路容器与服务日志逐行时间戳**（`scripts/peer-stamp.cjs`、`docker-entrypoint.sh`、`database/db-entrypoint.sh`）
+   - 在 `peer-stamp.cjs` 预加载入口拦截 `process.stdout.write` / `process.stderr.write`，为每一行非空输出自动补齐本地 `YYYY-MM-DD HH:mm:ss` 前缀（已带时间戳的行自动跳过，支持 `JH_LOG_TIMESTAMPS=0` 关闭）。
+   - `docker-entrypoint.sh` 与 `database/db-entrypoint.sh` 统一使用 `log_ts` / `log_err` 辅助函数输出 `[ERP]` 与 `[JH-ERP]` 日志，并将 `schema-provisioner.mjs` 纳入 `peer-stamp.cjs` 预加载。
+2. **业务与端侧历史边界缺陷修复**
+   - **采购单编辑负库存净变动预检**（`src/app/api/purchases/[id]/route.ts`）：禁止负库存时改按多规格/单规格净变动（`当前库存 - 旧入库 + 新入库`）校验，避免合法调减采购单因中间态回滚被误拒。
+   - **销售导入停用客户拦截**（`src/app/api/sales/import/route.ts`）：预校验阶段显式拦截已停用客户名称，防止重复创建同名客户。
+   - **过期令牌退出登录放行**（`src/proxy.ts`）：将 `/api/auth/logout` 加入公开路径白名单（仍受 CSRF 与 IP 限流保护），确保 JWT 过期或缺失时仍可清理客户端 Cookie。
+   - **Android 并发打印防中断**（`mobile/android/app/src/main/java/com/jherp/mobile/JHNativePlugin.java`）：打印任务进行中拒绝并发新打印请求，避免误释放正在渲染的 `printWebView`。
+   - **移动端 Blob URL 延迟回收**（`mobile/www/erp-mobile-bridge.js`）：缓存淘汰时如仍被 DOM 引用则加入待回收队列，待脱离文档后自动 `revokeObjectURL`，避免内存泄漏。
+   - **长单据分享图画布像素上限**（`src/lib/share-image.ts`）：预览与生成统一限制画布总像素 `<= 14,000,000` 且单边 `<= 8192`，防止超长单据触发浏览器 Canvas OOM。
+   - **桌面端图片 ZIP 并发传输上限**（`desktop/main.js`）：限制同时活跃传输会话不超过 5 个。
+   - **Windows 原生 GDI 打印测量缓存与 JSON 边界保护**（`desktop/native/JhGdiPrint.cs`）：`WrapLines` 按文本缓存宽度测量值，`Json.Strng` 补充转义/Unicode 越界检查。
+3. **性能与架构优化**
+   - **租户列表统计并发池**（`src/app/api/tenants/route.ts`）：限制并发统计为 4 路，避免租户数量增长时瞬时打满数据库连接池。
+   - **多租户 PrismaClient 连接池 LRU 上限**（`src/lib/prisma.ts`）：限制最多缓存 64 个账套客户端，超出时按 LRU 淘汰并异步 `$disconnect()`（永不淘汰 `public`）。
+   - **登录成功通知非阻塞化**（`src/app/api/auth/login/route.ts`）：超管与租户登录成功后的 IP 归属地查询及通知派发改为后台异步执行，不再阻塞登录响应。
+   - **财务与销售导出行数上限**（`src/app/api/finance/orders/export/route.ts`、`src/app/api/sales/route.ts`）：单次导出超过 30,000 行返回 HTTP 400 并提示缩小筛选范围。
+   - **租户备份解压防炸弹与 `ctid` 游标分页**（`src/lib/tenant-backup.ts`）：`gunzipSync` 限制最大解压 512MB；备份导出由 `OFFSET` 改为 `ctid > $1::tid` 游标分页，消除大表 `O(N^2)` 扫描退化。
+   - **MMDB 元数据缓存**（`src/lib/ip-geo-store.ts`）：按路径、大小、修改时间缓存 MMDB 元数据（上限 16 项），避免重复同步整文件读盘。
+   - **CSP 样式表规则上限裁剪**（`src/lib/csp-style-sheet.ts`、`src/lib/csp-nonce.tsx`）：规则数超过 20,000 条时按最旧优先裁剪至 80%，防止长会话样式表无限膨胀。
+   - **打印测量依赖收敛与编辑器撤销合并**（`src/components/print/PrintRenderer.tsx`、`src/components/print/PrintTemplateEditor.tsx`）：使用 `sheetsSignature` 替代数组引用依赖；400ms 内连续属性微调自动合并撤销栈。
+4. **ESLint 零告警清理**（`src/app/api/products/route.ts`、`src/app/api/purchases/returns/route.ts`、`src/app/api/purchases/returns/[id]/route.ts`）
+   - 移除 3 处历史未使用变量与导入（`canSeeRemark`、`PaymentStatus`），全仓库 `npm run lint` 达到 0 warning。
+
 ## v2.2.72 (2026-12-25)
 
 ### 安全与稳定性加固 + 新版本一键更新（版本号同步迭代至 2.2.72）

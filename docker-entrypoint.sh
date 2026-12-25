@@ -1,6 +1,9 @@
 #!/bin/sh
 set -e
 
+log_ts() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+log_err() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
+
 # v2.1.30：同一镜像的两种角色。provisioner = 内部数据库结构服务（唯一持有迁移账号口令，不对外）；默认 = 应用。
 SERVICE_MODE="${ERP_SERVICE_MODE:-app}"
 if [ "$SERVICE_MODE" = "provisioner" ] && [ "$(id -u)" = "0" ]; then
@@ -14,7 +17,7 @@ if [ "$(id -u)" = "0" ]; then
   mkdir -p "$UPLOAD_PATH"
   if [ "${ERP_FORCE_CHOWN:-0}" = "1" ] || [ "$(stat -c '%u:%g' "$UPLOAD_PATH" 2>/dev/null || true)" != "$APP_OWNER" ]; then
     if ! chown -R nextjs:nodejs "$UPLOAD_PATH" 2>/dev/null; then
-      echo "[ERP][WARN] 无法修改 ${UPLOAD_PATH} 的归属（如 NAS 共享目录禁止 chown），请在宿主机执行：chown -R 1001:1001 ./uploads"
+      log_ts "[ERP][WARN] 无法修改 ${UPLOAD_PATH} 的归属（如 NAS 共享目录禁止 chown），请在宿主机执行：chown -R 1001:1001 ./uploads"
     fi
   fi
   # v1.52：账套全量备份目录（只有超级管理员能通过界面访问）
@@ -23,7 +26,7 @@ if [ "$(id -u)" = "0" ]; then
   chmod 700 "$TENANT_BACKUP_PATH" 2>/dev/null || true
   if [ "${ERP_FORCE_CHOWN:-0}" = "1" ] || [ "$(stat -c '%u:%g' "$TENANT_BACKUP_PATH" 2>/dev/null || true)" != "$APP_OWNER" ]; then
     if ! chown -R nextjs:nodejs "$TENANT_BACKUP_PATH" 2>/dev/null; then
-      echo "[ERP][WARN] 无法修改 ${TENANT_BACKUP_PATH} 的归属（如 NAS 共享目录禁止 chown），请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
+      log_ts "[ERP][WARN] 无法修改 ${TENANT_BACKUP_PATH} 的归属（如 NAS 共享目录禁止 chown），请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
     fi
   fi
   exec su-exec nextjs:nodejs "$0" "$@"
@@ -33,15 +36,23 @@ if [ "$SERVICE_MODE" != "provisioner" ]; then
 # 附件目录必须可写，否则上传会失败；启动时就给出明确提示
 UPLOAD_PATH="${UPLOAD_DIR:-/app/uploads}"
 if ! ( mkdir -p "$UPLOAD_PATH" && touch "$UPLOAD_PATH/.write-test" && rm -f "$UPLOAD_PATH/.write-test" ) 2>/dev/null; then
-  echo "[ERP][ERROR] 附件目录 ${UPLOAD_PATH} 不可写：图片、印章、PDF 附件都无法上传。请在宿主机执行：chown -R 1001:1001 ./uploads"
+  log_ts "[ERP][ERROR] 附件目录 ${UPLOAD_PATH} 不可写：图片、印章、PDF 附件都无法上传。请在宿主机执行：chown -R 1001:1001 ./uploads"
   exit 1
 fi
 
 TENANT_BACKUP_PATH="${TENANT_BACKUP_DIR:-/app/tenant-backups}"
 if ! ( mkdir -p "$TENANT_BACKUP_PATH" && touch "$TENANT_BACKUP_PATH/.write-test" && rm -f "$TENANT_BACKUP_PATH/.write-test" ) 2>/dev/null; then
-  echo "[ERP][ERROR] 账套备份目录 ${TENANT_BACKUP_PATH} 不可写：账套定时备份、初始化前自动备份都会失败（初始化会被拒绝）。请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
+  log_ts "[ERP][ERROR] 账套备份目录 ${TENANT_BACKUP_PATH} 不可写：账套定时备份、初始化前自动备份都会失败（初始化会被拒绝）。请在宿主机执行：chown -R 1001:1001 ./tenant-backups"
   exit 1
 fi
+fi
+
+# v2.2.73：为后续所有 Node 启动/迁移/服务子进程统一注入逐行时间戳预加载模块（可通过 JH_LOG_TIMESTAMPS=0 关闭）
+if [ "${JH_LOG_TIMESTAMPS:-1}" != "0" ] && [ -f ./peer-stamp.cjs ]; then
+  case " ${NODE_OPTIONS:-} " in
+    *"peer-stamp.cjs"*) ;;
+    *) export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }-r ${PWD}/peer-stamp.cjs" ;;
+  esac
 fi
 
 # v2.1.25（N4/N5）：生产环境在任何数据库操作之前校验 JWT_SECRET；不合规直接以 1 退出（容器显示 Exited(1)），
@@ -54,7 +65,7 @@ fi
 
 # Prefer distinct runtime and migrator credentials; URL objects encode userinfo without placing secrets in arguments or logs.
 make_database_url() {
-  DB_URL_USER="$1" DB_URL_PASSWORD="$2" DB_URL_HOST="${POSTGRES_HOST:-db}" \
+  JH_LOG_TIMESTAMPS=0 DB_URL_USER="$1" DB_URL_PASSWORD="$2" DB_URL_HOST="${POSTGRES_HOST:-db}" \
   DB_URL_PORT="${POSTGRES_PORT:-5432}" DB_URL_NAME="${POSTGRES_DB:-jh_erp}" node - <<'NODE'
 const url = new URL('postgresql://localhost:5432/jh_erp');
 url.username = process.env.DB_URL_USER || '';
@@ -68,7 +79,7 @@ NODE
 }
 
 database_url_user() {
-  DATABASE_URL_TO_CHECK="$1" node - <<'NODE'
+  JH_LOG_TIMESTAMPS=0 DATABASE_URL_TO_CHECK="$1" node - <<'NODE'
 try {
   const url = new URL(process.env.DATABASE_URL_TO_CHECK || '');
   if (url.protocol !== 'postgresql:' && url.protocol !== 'postgres:') process.exit(2);
@@ -84,11 +95,11 @@ validate_database_url_user() {
   connection_url="$2"
   variable_name="$3"
   actual_user="$(database_url_user "$connection_url")" || {
-    echo "[ERP][ERROR] ${variable_name} 必须是有效的 PostgreSQL 连接 URL；凭据已隐藏。" >&2
+    log_err "[ERP][ERROR] ${variable_name} 必须是有效的 PostgreSQL 连接 URL；凭据已隐藏。"
     return 1
   }
   if [ "$actual_user" != "$expected_user" ]; then
-    echo "[ERP][ERROR] ${variable_name} 的用户名必须与 ${variable_name} 对应的数据库角色配置一致；连接凭据已隐藏。" >&2
+    log_err "[ERP][ERROR] ${variable_name} 的用户名必须与 ${variable_name} 对应的数据库角色配置一致；连接凭据已隐藏。"
     return 1
   fi
 }
@@ -97,7 +108,7 @@ database_url_target_is_expected() {
   DATABASE_URL_TO_CHECK="$1" \
   EXPECTED_DB_HOST="${POSTGRES_HOST:-db}" \
   EXPECTED_DB_PORT="${POSTGRES_PORT:-5432}" \
-  EXPECTED_DB_NAME="${POSTGRES_DB:-jh_erp}" node - <<'NODE'
+  JH_LOG_TIMESTAMPS=0 EXPECTED_DB_NAME="${POSTGRES_DB:-jh_erp}" node - <<'NODE'
 try {
   const url = new URL(process.env.DATABASE_URL_TO_CHECK || '');
   const expectedHost = (process.env.EXPECTED_DB_HOST || 'db').toLowerCase();
@@ -127,7 +138,7 @@ elif [ -n "${ERP_SCHEMA_PROVISIONER_URL:-}" ]; then
   : "${ERP_RUNTIME_USER:?ERP_RUNTIME_USER 必须设置}"
   : "${ERP_RUNTIME_PASSWORD:?ERP_RUNTIME_PASSWORD 必须设置}"
   if [ -n "${ERP_MIGRATOR_PASSWORD:-}${DATABASE_MIGRATOR_URL:-}" ]; then
-    echo '[ERP][WARN] 已启用数据库结构服务，但 app 仍收到迁移账号口令；请从 app 的环境变量中移除 ERP_MIGRATOR_PASSWORD / DATABASE_MIGRATOR_URL。'
+    log_ts '[ERP][WARN] 已启用数据库结构服务，但 app 仍收到迁移账号口令；请从 app 的环境变量中移除 ERP_MIGRATOR_PASSWORD / DATABASE_MIGRATOR_URL。'
   fi
   unset ERP_MIGRATOR_PASSWORD DATABASE_MIGRATOR_URL
   if [ -z "${DATABASE_URL:-}" ]; then
@@ -138,10 +149,10 @@ elif [ -n "${ERP_SCHEMA_PROVISIONER_URL:-}" ]; then
 else
   case "$(printf '%s' "${ERP_ALLOW_LEGACY_SINGLE_CONTAINER:-false}" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on)
-      echo '[ERP][WARN] 已显式启用 ERP_ALLOW_LEGACY_SINGLE_CONTAINER：app 将在本进程执行数据库结构同步并持有 migrator 凭据。请迁移到独立 provisioner。'
+      log_ts '[ERP][WARN] 已显式启用 ERP_ALLOW_LEGACY_SINGLE_CONTAINER：app 将在本进程执行数据库结构同步并持有 migrator 凭据。请迁移到独立 provisioner。'
       ;;
     *)
-      echo '[ERP][ERROR] 缺少 ERP_SCHEMA_PROVISIONER_URL；为避免 app 持有建表凭据，默认拒绝启动。仅在明确接受旧单容器风险时设置 ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1。' >&2
+      log_err '[ERP][ERROR] 缺少 ERP_SCHEMA_PROVISIONER_URL；为避免 app 持有建表凭据，默认拒绝启动。仅在明确接受旧单容器风险时设置 ERP_ALLOW_LEGACY_SINGLE_CONTAINER=1。'
       exit 1
       ;;
   esac
@@ -167,16 +178,16 @@ else
     fi
     if [ -z "${DATABASE_MIGRATOR_URL:-}" ]; then
       DATABASE_MIGRATOR_URL="$DATABASE_URL"
-      echo '[ERP][WARN] 未配置迁移账号，当前使用单账号兼容模式。'
+      log_ts '[ERP][WARN] 未配置迁移账号，当前使用单账号兼容模式。'
     fi
   fi
 fi
 if ! database_url_target_is_expected "$DATABASE_URL"; then
-  echo '[ERP][ERROR] DATABASE_URL 必须指向配置的 PostgreSQL 主机、端口和数据库；连接凭据已隐藏。' >&2
+  log_err '[ERP][ERROR] DATABASE_URL 必须指向配置的 PostgreSQL 主机、端口和数据库；连接凭据已隐藏。'
   exit 1
 fi
 if ! database_url_target_is_expected "$DATABASE_MIGRATOR_URL"; then
-  echo '[ERP][ERROR] DATABASE_MIGRATOR_URL 必须指向与 DATABASE_URL 相同的 PostgreSQL 主机、端口和数据库；连接凭据已隐藏。' >&2
+  log_err '[ERP][ERROR] DATABASE_MIGRATOR_URL 必须指向与 DATABASE_URL 相同的 PostgreSQL 主机、端口和数据库；连接凭据已隐藏。'
   exit 1
 fi
 export DATABASE_URL DATABASE_MIGRATOR_URL
@@ -193,7 +204,7 @@ if [ "$SERVICE_MODE" = "provisioner" ] || [ -z "${ERP_SCHEMA_PROVISIONER_URL:-}"
 fi
 
 if [ "$SERVICE_MODE" = "provisioner" ]; then
-  echo "[ERP][PROVISIONER] 同步表结构..."
+  log_ts "[ERP][PROVISIONER] 同步表结构..."
   node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
   node ./prisma/sync-tenant-columns.mjs
   # v2.1.58：旧格式打印模板一次性迁移（幂等；无法转换的跳过并记日志，不阻止启动）
@@ -205,12 +216,12 @@ if [ -n "${ERP_SCHEMA_PROVISIONER_URL:-}" ]; then
   # 表结构已由 provisioner 在启动时同步（app 依赖其 healthy 后才启动），app 没有建表权限。
   unset DATABASE_MIGRATOR_URL
 else
-  echo "[ERP] 等待数据库就绪并同步表结构..."
+  log_ts "[ERP] 等待数据库就绪并同步表结构..."
   node ./node_modules/prisma/build/index.js db push --config ./prisma.config.ts
   node ./prisma/sync-tenant-columns.mjs
   node ./scripts/migrate-print-templates.mjs
 fi
 
-echo "[ERP] 启动 Next.js 生产服务 (Port ${PORT:-3000})..."
+log_ts "[ERP] 启动 Next.js 生产服务 (Port ${PORT:-3000})..."
 # v1.37：peer-stamp 在 Node HTTP 层写入真实来源 IP，供 http 白名单与 Cookie Secure 判定
 exec node -r ./peer-stamp.cjs server.js

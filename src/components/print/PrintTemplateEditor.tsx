@@ -391,12 +391,42 @@ export function PrintTemplateEditor({
     return () => ac.abort();
   }, [initialTemplate]);
 
+  const lastCommitAtRef = useRef(0);
+  const lastCommitKeyRef = useRef('');
   const commitElements = useCallback((raw: PrintElement[]) => {
     // 动态表格（不固定行数）：每次提交后按打印规则重排表格高度与下方随动内容，编辑器即所打
+    const prevElements = elementsRef.current;
     const next = syncDynamicTableLayout(tplRef.current, raw);
     setElements(next);
+    const now = Date.now();
+    const withinWindow = now - lastCommitAtRef.current < 400;
+    let commitKey = '';
+    if (prevElements.length === next.length && prevElements.every((el, idx) => el.id === next[idx]?.id)) {
+      const diffs: string[] = [];
+      for (let idx = 0; idx < next.length; idx += 1) {
+        const prevEl = prevElements[idx] as unknown as Record<string, unknown>;
+        const nextEl = next[idx] as unknown as Record<string, unknown>;
+        const keys = new Set([...Object.keys(prevEl), ...Object.keys(nextEl)]);
+        const changedKeys: string[] = [];
+        for (const key of keys) {
+          if (prevEl[key] !== nextEl[key]) changedKeys.push(key);
+        }
+        if (changedKeys.length > 0) {
+          changedKeys.sort();
+          diffs.push(`${next[idx].id}:${changedKeys.join(',')}`);
+        }
+      }
+      commitKey = diffs.join('|');
+    }
+    const shouldCoalesce = withinWindow && commitKey !== '' && commitKey === lastCommitKeyRef.current;
+    lastCommitAtRef.current = now;
+    lastCommitKeyRef.current = commitKey;
     setHistoryState((prev) => {
       const sliced = prev.stack.slice(0, prev.idx + 1);
+      if (shouldCoalesce && sliced.length > 1) {
+        const merged = [...sliced.slice(0, -1), next];
+        return { stack: merged, idx: merged.length - 1 };
+      }
       const nextStack = [...sliced, next].slice(-40);
       return { stack: nextStack, idx: nextStack.length - 1 };
     });
@@ -412,6 +442,8 @@ export function PrintTemplateEditor({
     const nextIdx = Math.min(history.length - 1, histIdx - 1);
     const target = history[nextIdx];
     if (!target) return;
+    lastCommitAtRef.current = 0;
+    lastCommitKeyRef.current = '';
     setHistoryState((prev) => ({ ...prev, idx: nextIdx }));
     setElements(target);
   }, [histIdx, history]);
@@ -421,6 +453,8 @@ export function PrintTemplateEditor({
     const nextIdx = histIdx + 1;
     const target = history[nextIdx];
     if (!target) return;
+    lastCommitAtRef.current = 0;
+    lastCommitKeyRef.current = '';
     setHistoryState((prev) => ({ ...prev, idx: nextIdx }));
     setElements(target);
   }, [histIdx, history]);

@@ -1118,6 +1118,12 @@ public class JHNativePlugin extends Plugin {
                 resolveError(call, "当前界面不可用，无法打印");
                 return;
             }
+            // v2.2.73：若上一次打印已交由系统打印面板执行（printWebView 仍在且 pendingPrintHtmlCall 已移交），
+            // 拒绝并发调用以免中途销毁正在出纸的 WebView；仍在加载中的旧 WebView 仍允许覆盖取消。
+            if (printWebView != null && pendingPrintHtmlCall == null) {
+                resolveError(call, "当前已有打印任务正在进行，请稍后再试");
+                return;
+            }
             // v2.2.05：创建新 WebView 前无条件释放上一次仍在的离屏打印 WebView（只在这里与 handleOnDestroy 用）。
             releaseAnyPrintWebView();
             WebView printView = new WebView(activity);

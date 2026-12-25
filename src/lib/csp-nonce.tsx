@@ -3,18 +3,54 @@
 import { createContext, createElement, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ComponentPropsWithRef, type CSSProperties, type ElementType, type ReactNode } from 'react';
 import { CspStyleSheetBuilder } from '@/lib/csp-style-sheet';
 
+const MAX_CSP_STYLE_RULES = 20_000;
+
 class CspStyleRegistry {
   private readonly builder = new CspStyleSheetBuilder();
   private readonly registeredClasses = new Set<string>();
+  private readonly activeRefs = new Map<string, number>();
+  private readonly pendingCommit = new Set<string>();
+  private pruneBlockedAtSize = 0;
   private cssText = '';
   private readonly listeners = new Set<() => void>();
   private notificationPending = false;
 
+  acquire(className: string) {
+    if (!className) return;
+    this.activeRefs.set(className, (this.activeRefs.get(className) ?? 0) + 1);
+  }
+
+  release(className: string) {
+    if (!className) return;
+    const next = (this.activeRefs.get(className) ?? 0) - 1;
+    if (next <= 0) {
+      this.activeRefs.delete(className);
+      this.pruneBlockedAtSize = 0;
+    } else {
+      this.activeRefs.set(className, next);
+    }
+  }
+
   register(style: CSSProperties | null | undefined): string {
     const className = this.builder.className(style);
-    // 大单有数万次重复样式注册；只有出现新规则时才重建样式表。
+    if (className) this.pendingCommit.add(className);
+    // 大单有数万次重复样式注册；只有出现新规则时才重建样式表，超上限时仅裁剪已卸载（无活跃引用且非本轮待提交）的最旧规则。
     if (className && !this.registeredClasses.has(className)) {
       this.registeredClasses.add(className);
+      if (this.registeredClasses.size > MAX_CSP_STYLE_RULES && this.registeredClasses.size > this.pruneBlockedAtSize) {
+        const removed = this.builder.pruneOldest(
+          MAX_CSP_STYLE_RULES,
+          (key) => key === className || this.pendingCommit.has(key) || (this.activeRefs.get(key) ?? 0) > 0,
+        );
+        if (removed.length === 0) {
+          this.pruneBlockedAtSize = this.registeredClasses.size + 256;
+        } else {
+          this.pruneBlockedAtSize = 0;
+          for (const key of removed) {
+            this.registeredClasses.delete(key);
+          }
+        }
+      }
       this.cssText = this.builder.toCss();
     }
     return className;
@@ -32,6 +68,7 @@ class CspStyleRegistry {
     this.notificationPending = true;
     queueMicrotask(() => {
       this.notificationPending = false;
+      this.pendingCommit.clear();
       for (const listener of this.listeners) listener();
     });
   }
@@ -59,7 +96,11 @@ export function useCspStyleClass(style: CSSProperties | null | undefined): strin
   if (!context) throw new Error('CSP nonce context is missing for a generated style.');
   const className = context.registry.register(style);
   useEffect(() => {
+    context.registry.acquire(className);
     context.registry.notify();
+    return () => {
+      context.registry.release(className);
+    };
   }, [context.registry, className]);
   return className;
 }

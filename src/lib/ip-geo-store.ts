@@ -284,6 +284,9 @@ export async function inspectXdbFile(filePath: string): Promise<{ kind: IpDbKind
   return { kind, createdAt };
 }
 
+const MMDB_DESCRIBE_CACHE_MAX = 16;
+const mmdbDescribeCache = new Map<string, IpDbInfo>();
+
 export async function describeIpDbFile(filePath: string, source: IpDbInfo['source']): Promise<IpDbInfo | null> {
   if (/\.xdb$/i.test(filePath)) {
     try {
@@ -298,9 +301,13 @@ export async function describeIpDbFile(filePath: string, source: IpDbInfo['sourc
     }
   }
   try {
+    const st = statSync(filePath);
+    const cacheKey = `${filePath}|${st.size}|${st.mtimeMs}|${source}`;
+    const cached = mmdbDescribeCache.get(cacheKey);
+    if (cached) return { ...cached };
     const buffer = readFileSync(filePath);
     const { kind, meta } = inspectMmdbBuffer(buffer);
-    return {
+    const info: IpDbInfo = {
       kind,
       label: IP_DB_LABELS[kind],
       databaseType: String(meta.databaseType || ''),
@@ -310,6 +317,12 @@ export async function describeIpDbFile(filePath: string, source: IpDbInfo['sourc
       source,
       path: filePath,
     };
+    if (mmdbDescribeCache.size >= MMDB_DESCRIBE_CACHE_MAX) {
+      const oldestKey = mmdbDescribeCache.keys().next().value;
+      if (oldestKey !== undefined) mmdbDescribeCache.delete(oldestKey);
+    }
+    mmdbDescribeCache.set(cacheKey, info);
+    return { ...info };
   } catch {
     return null;
   }

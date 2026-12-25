@@ -1,7 +1,7 @@
 import { parseBusinessDate } from '@/lib/business-date';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, PaymentStatus, Prisma } from '@/generated/prisma/client';
+import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } from '@/generated/prisma/client';
 import { prisma, enterTenantSchema } from '@/lib/prisma';
 import { requireAuth, getClientIp } from '@/lib/auth';
 import { requireAnyPermission, requirePermission } from '@/lib/permissions';

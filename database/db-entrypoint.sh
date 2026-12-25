@@ -3,6 +3,9 @@
 # 持久 marker 只作快速路径；只有同时确认数据库元数据版本匹配时才允许跳过授权脚本。
 set -eu
 
+log_ts() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+log_err() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
+
 SRC_DIR="${JH_ERP_DB_DIR:-/jh-erp-db}"
 : "${POSTGRES_USER:?POSTGRES_USER 必须设置}"
 : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 必须设置}"
@@ -14,7 +17,7 @@ SRC_DIR="${JH_ERP_DB_DIR:-/jh-erp-db}"
 reject_placeholder() {
   case "$2" in
     *CHANGE_ME*|*change_me*|*REPLACE_WITH*|*replace_with*)
-      echo "[JH-ERP][ERROR] $1 仍是 .env.example 中的占位值；请先按 INSTALL.md 生成随机值再启动。" >&2
+      log_err "[JH-ERP][ERROR] $1 仍是 .env.example 中的占位值；请先按 INSTALL.md 生成随机值再启动。"
       exit 2 ;;
   esac
 }
@@ -48,11 +51,11 @@ trap 'stop_server HUP' HUP
 
 docker-entrypoint.sh "$@" &
 SERVER_PID=$!
-echo '[JH-ERP] 等待 PostgreSQL 官方实例在 TCP 上就绪…'
+log_ts '[JH-ERP] 等待 PostgreSQL 官方实例在 TCP 上就绪…'
 while ! pg_isready -h 127.0.0.1 -p "${PGPORT:-5432}" -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; do
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     wait "$SERVER_PID" || exit $?
-    echo '[JH-ERP][ERROR] PostgreSQL 官方入口在 TCP 就绪前退出。' >&2
+    log_err '[JH-ERP][ERROR] PostgreSQL 官方入口在 TCP 就绪前退出。'
     exit 1
   fi
   sleep 1
@@ -75,13 +78,13 @@ if [ -r "$ROLE_MARKER" ]; then MARKER_CONTENT=$(cat "$ROLE_MARKER"); fi
 ACTUAL_ROLE_SCHEMA_VERSION=$(read_role_schema_version | tr -d '\r\n')
 
 if [ "$MARKER_CONTENT" = "$EXPECTED_MARKER" ] && [ "$ACTUAL_ROLE_SCHEMA_VERSION" = "$ERP_ROLE_SCHEMA_VERSION" ]; then
-  echo "[JH-ERP] 角色 Schema 元数据版本 ${ACTUAL_ROLE_SCHEMA_VERSION} 与 marker 一致，授权输入未变化，跳过重复授权。"
+  log_ts "[JH-ERP] 角色 Schema 元数据版本 ${ACTUAL_ROLE_SCHEMA_VERSION} 与 marker 一致，授权输入未变化，跳过重复授权。"
 else
-  echo "[JH-ERP] 正在为 ${POSTGRES_DB} 配置应用角色并记录版本 ${ERP_ROLE_SCHEMA_VERSION}…"
+  log_ts "[JH-ERP] 正在为 ${POSTGRES_DB} 配置应用角色并记录版本 ${ERP_ROLE_SCHEMA_VERSION}…"
   if ! JH_ERP_ROLES_SQL=/usr/local/share/jh-erp/application-roles.sql \
        PGHOST=127.0.0.1 PGPORT="${PGPORT:-5432}" \
        sh /usr/local/share/jh-erp/apply-application-roles.sh; then
-    echo '[JH-ERP][ERROR] PostgreSQL 角色授权/版本迁移失败；不写入成功 marker。' >&2
+    log_err '[JH-ERP][ERROR] PostgreSQL 角色授权/版本迁移失败；不写入成功 marker。'
     if kill -0 "$SERVER_PID" 2>/dev/null; then kill -TERM "$SERVER_PID" 2>/dev/null || true; fi
     wait "$SERVER_PID" 2>/dev/null || true
     exit 1
@@ -90,7 +93,7 @@ else
   umask 077
   printf '%s' "$EXPECTED_MARKER" > "$MARKER_TMP"
   mv -f "$MARKER_TMP" "$ROLE_MARKER"
-  echo '[JH-ERP] 角色授权成功，版本元数据已提交并写入快速路径 marker。'
+  log_ts '[JH-ERP] 角色授权成功，版本元数据已提交并写入快速路径 marker。'
 fi
 
 wait "$SERVER_PID"

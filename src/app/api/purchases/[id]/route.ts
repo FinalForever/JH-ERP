@@ -501,9 +501,49 @@ export async function PUT(
         );
       }
 
-      // 编辑视为原单冲回后重新入库；禁止负库存时，不允许任何回冲行令库存变负。
+      // v2.2.73：禁止负库存时按「改单后净库存（当前库存 - 原单总入库 + 新单总入库）」判定，
+      // 避免库存已部分售出但改单增加/保持足够入库量时被中间回冲步骤误拦。
       const stockSettings = await tx.systemSetting.findUnique({ where: { id: 1 }, select: { allowNegativeStock: true } });
       const allowNegativeStock = stockSettings?.allowNegativeStock ?? true;
+      if (!allowNegativeStock) {
+        const oldVariantSub = new Map<string, number>();
+        const oldProductSub = new Map<string, { qty: number; name: string }>();
+        for (const oldItem of existing.items) {
+          const subQty = round2(Number(oldItem.qty) * Number(oldItem.unitRate));
+          if (oldItem.variantId) {
+            oldVariantSub.set(oldItem.variantId, round2((oldVariantSub.get(oldItem.variantId) ?? 0) + subQty));
+          } else {
+            const prev = oldProductSub.get(oldItem.productId);
+            oldProductSub.set(oldItem.productId, { qty: round2((prev?.qty ?? 0) + subQty), name: oldItem.productName });
+          }
+        }
+        const newVariantAdd = new Map<string, number>();
+        const newProductAdd = new Map<string, number>();
+        for (const row of d.items) {
+          const addQty = round2(Number(row.qty) * Number(row.unitRate));
+          if (row.variantId) {
+            newVariantAdd.set(row.variantId, round2((newVariantAdd.get(row.variantId) ?? 0) + addQty));
+          } else {
+            newProductAdd.set(row.productId, round2((newProductAdd.get(row.productId) ?? 0) + addQty));
+          }
+        }
+        for (const [variantId, subQty] of oldVariantSub) {
+          const variant = variantMap.get(variantId);
+          if (!variant) continue;
+          const netAfter = round2(variant.stockQty - subQty + (newVariantAdd.get(variantId) ?? 0));
+          if (hasForbiddenNegativeStock([netAfter], allowNegativeStock)) {
+            throw new Error(`规格“${variant.specName}”库存不足，不能改单`);
+          }
+        }
+        for (const [productId, { qty: subQty, name }] of oldProductSub) {
+          const prod = await tx.product.findUnique({ where: { id: productId }, select: { stockQty: true } });
+          if (!prod) continue;
+          const netAfter = round2(Number(prod.stockQty) - subQty + (newProductAdd.get(productId) ?? 0));
+          if (hasForbiddenNegativeStock([netAfter], allowNegativeStock)) {
+            throw new Error(`商品“${name}”库存不足，不能改单`);
+          }
+        }
+      }
       // 2. 精确回滚原单库存
       for (const oldItem of existing.items) {
         if (productStates.get(oldItem.productId) && !oldItem.variantId) throw new Error(`原单商品“${oldItem.productName}”已是多规格商品但历史明细无规格编号，无法安全回滚`);
@@ -514,7 +554,6 @@ export async function PUT(
           const subQty = round2(Number(oldItem.qty) * Number(oldItem.unitRate));
           const afterQty = round2(beforeQty - subQty);
           if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${variant.specName || oldItem.productName}”回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
-          if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`规格“${variant.specName}”库存不足，不能改单`);
           await tx.productVariant.update({ where: { id: oldItem.variantId }, data: { stockQty: afterQty } });
           variantMap.set(oldItem.variantId, { ...variant, stockQty: afterQty });
           await tx.inventoryLog.create({ data: { productId: oldItem.productId, variantId: oldItem.variantId, changeQty: -subQty, beforeQty, afterQty, unitCost: Number(variant.initialCost || variant.purchasePrice), bizType: InventoryBizType.PURCHASE_VOID, bizId: existing.id, bizNo: existing.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单回滚原规格入库 (${existing.orderNo})` } });
@@ -530,7 +569,6 @@ export async function PUT(
         const subQty = round2(Number(oldItem.qty) * Number(oldItem.unitRate));
         const afterQty = round2(beforeQty - subQty);
         if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`商品“${oldItem.productName}”回滚后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
-        if (hasForbiddenNegativeStock([afterQty], allowNegativeStock)) throw new Error(`商品“${oldItem.productName}”库存不足，不能改单`);
         await tx.product.update({
           where: { id: oldItem.productId },
           data: { stockQty: afterQty },

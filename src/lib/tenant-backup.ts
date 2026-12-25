@@ -430,7 +430,17 @@ function decryptBackupBuffer(buf: Buffer): string {
   } catch {
     throw new Error('备份文件校验失败：文件已损坏，或当前加密密钥与备份时不一致');
   }
-  return gunzipSync(plain).toString('utf8');
+  // v2.2.73：限制解压输出上限（512 MiB），防止恶意/损坏高压缩比载荷耗尽内存
+  const MAX_BACKUP_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
+  try {
+    return gunzipSync(plain, { maxOutputLength: MAX_BACKUP_UNCOMPRESSED_BYTES }).toString('utf8');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new Error('备份文件解压后超出 512 MiB 安全上限，已中止恢复');
+    }
+    throw err;
+  }
 }
 
 export interface BackupMeta {
@@ -537,12 +547,39 @@ async function createTenantBackupUnlocked(
         };
         await write(`M\t${JSON.stringify(meta)}\n`);
         for (const t of tableMeta) {
-          for (let offset = 0; offset < t.rows; offset += PAGE_SIZE) {
-            const [{ j }] = await tx.$queryRawUnsafe<Array<{ j: string }>>(
-              `SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb)::text AS j
-                 FROM (SELECT * FROM ${qi(schema)}.${qi(t.name)} ORDER BY ctid LIMIT ${PAGE_SIZE} OFFSET ${offset}) x`,
+          let lastCtid: string | null = null;
+          while (true) {
+            const queryParams: string[] = lastCtid === null ? [] : [lastCtid];
+            const pageRows: Array<{ j: string; last_ctid: string | null; cnt: number }> = await tx.$queryRawUnsafe(
+              lastCtid === null
+                ? `WITH page AS (
+                     SELECT ctid, to_jsonb(t) AS row_json
+                       FROM ${qi(schema)}.${qi(t.name)} t
+                      ORDER BY ctid
+                      LIMIT ${PAGE_SIZE}
+                   )
+                   SELECT coalesce(jsonb_agg(row_json ORDER BY ctid), '[]'::jsonb)::text AS j,
+                          (SELECT ctid::text FROM page ORDER BY ctid DESC LIMIT 1) AS last_ctid,
+                          count(*)::int AS cnt
+                     FROM page`
+                : `WITH page AS (
+                     SELECT ctid, to_jsonb(t) AS row_json
+                       FROM ${qi(schema)}.${qi(t.name)} t
+                      WHERE ctid > $1::tid
+                      ORDER BY ctid
+                      LIMIT ${PAGE_SIZE}
+                   )
+                   SELECT coalesce(jsonb_agg(row_json ORDER BY ctid), '[]'::jsonb)::text AS j,
+                          (SELECT ctid::text FROM page ORDER BY ctid DESC LIMIT 1) AS last_ctid,
+                          count(*)::int AS cnt
+                     FROM page`,
+              ...queryParams,
             );
-            await write(`D\t${t.name}\t${j}\n`);
+            const row = pageRows[0];
+            if (!row || !row.cnt || !row.last_ctid) break;
+            await write(`D\t${t.name}\t${row.j}\n`);
+            if (row.cnt < PAGE_SIZE) break;
+            lastCtid = row.last_ctid;
           }
         }
       },

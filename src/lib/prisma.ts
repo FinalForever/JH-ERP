@@ -146,6 +146,8 @@ function deduplicateByDistinct(
 
 const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
+  __jhErpPrismaPgPools?: Map<string, Pool>;
+  __jhErpPrismaLastUsedAt?: Map<string, number>;
   __jhErpAsyncContext?: {
     tenant: AsyncLocalStorage<string>;
     transaction: AsyncLocalStorage<{ schema: string; tx: unknown }>;
@@ -171,10 +173,18 @@ const encryptedWhereTransactionStorage = prismaAsyncContext.transaction;
 const encryptedWhereInternalScanStorage = prismaAsyncContext.internalScan;
 const encryptedMatchCacheStorage = prismaAsyncContext.matchCache;
 
+const MAX_PRISMA_POOL_CLIENTS = 64;
+const PRISMA_POOL_EVICT_GRACE_MS = 30_000;
 const prismaPool: Map<string, PrismaClient> =
   globalForPrisma.__jhErpPrismaPool ?? new Map<string, PrismaClient>();
+const prismaPgPools: Map<string, Pool> =
+  globalForPrisma.__jhErpPrismaPgPools ?? new Map<string, Pool>();
+const prismaLastUsedAt: Map<string, number> =
+  globalForPrisma.__jhErpPrismaLastUsedAt ?? new Map<string, number>();
 
 globalForPrisma.__jhErpPrismaPool = prismaPool;
+globalForPrisma.__jhErpPrismaPgPools = prismaPgPools;
+globalForPrisma.__jhErpPrismaLastUsedAt = prismaLastUsedAt;
 
 const VALID_SCHEMA_RE = /^(public|jh_t_[a-z0-9_]{3,40})$/;
 
@@ -279,7 +289,13 @@ export function buildPgConnectionString(schemaName: string): string {
 export function getPrismaForSchema(schemaName: string): PrismaClient {
   const safe = requireValidTenantSchema(schemaName);
   const existing = prismaPool.get(safe);
-  if (existing) return existing;
+  if (existing) {
+    // v2.2.73：命中时刷新 LRU 顺序与最近访问时间戳
+    prismaPool.delete(safe);
+    prismaPool.set(safe, existing);
+    prismaLastUsedAt.set(safe, Date.now());
+    return existing;
+  }
 
   const poolMax = getPgPoolMax(safe === 'public' ? 'public' : 'tenant');
   // 每个 Schema 仍使用独立池与固定 search_path；public 池仅使用预算的一半，
@@ -843,12 +859,34 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
     },
   }) as unknown as PrismaClient;
 
+  const now = Date.now();
   prismaPool.set(safe, transactionAwareClient);
+  prismaPgPools.set(safe, pool);
+  prismaLastUsedAt.set(safe, now);
+  // v2.2.73：限制常驻 PrismaClient 池上限，仅淘汰空闲（无在途查询/事务或排队且超过宽限期）的非 public 租户客户端
+  if (prismaPool.size > MAX_PRISMA_POOL_CLIENTS) {
+    for (const [candidateKey, candidateClient] of prismaPool.entries()) {
+      if (candidateKey === 'public' || candidateKey === safe) continue;
+      const candidatePgPool = prismaPgPools.get(candidateKey);
+      if (candidatePgPool && ((candidatePgPool.totalCount - candidatePgPool.idleCount) > 0 || candidatePgPool.waitingCount > 0)) {
+        continue;
+      }
+      const lastUsed = prismaLastUsedAt.get(candidateKey) ?? 0;
+      if (now - lastUsed < PRISMA_POOL_EVICT_GRACE_MS) continue;
+      prismaPool.delete(candidateKey);
+      prismaPgPools.delete(candidateKey);
+      prismaLastUsedAt.delete(candidateKey);
+      void candidateClient.$disconnect().catch(() => {});
+      if (prismaPool.size <= MAX_PRISMA_POOL_CLIENTS) break;
+    }
+  }
   return transactionAwareClient;
 }
 
 export async function disconnectTenantPrisma(schemaName: string): Promise<void> {
   const existing = prismaPool.get(schemaName);
+  prismaPgPools.delete(schemaName);
+  prismaLastUsedAt.delete(schemaName);
   if (existing) {
     prismaPool.delete(schemaName);
     await existing.$disconnect().catch(() => {});

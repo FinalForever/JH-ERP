@@ -36,7 +36,6 @@ export async function GET(req: NextRequest) {
   // v2.1.91：进货价与备注的可见性统一按权限判定（与列/排序口径一致），不再硬编码管理员——
   // 有 `sensitive.purchasePrice` 的员工也应该能用进货价区间筛选。
   const canSeePurchasePrice = isAdmin || hasPermission(auth.user, 'sensitive.purchasePrice');
-  const canSeeRemark = isAdmin || hasPermission(auth.user, 'sensitive.customerAddress');
   const filters = parseProductSearchFilters(sp, canSeePurchasePrice);
   // Keep the legacy brand parameter accepted for existing callers.
   if (!filters.brand) filters.brand = (sp.get('brand') || '').trim();

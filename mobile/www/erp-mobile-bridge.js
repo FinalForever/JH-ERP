@@ -9,7 +9,7 @@
   if (window.erpMobile) return;
   var cap = window.Capacitor;
   if (!cap || typeof cap.nativePromise !== 'function') return;
-  var APP_VERSION = '2.2.72';
+  var APP_VERSION = '2.2.73';
   var platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : 'ios';
   if (platform !== 'ios' && platform !== 'android') return;
   var CLIENT_ID = 'jh-mobile-' + platform + '/' + APP_VERSION;
@@ -204,6 +204,27 @@
   // 通过 Authorization 拉取受保护图片，再以本地 blob URL 显示；不把会话令牌放进 URL/Referer。
   var MAX_IMAGE_BLOB_CACHE = 100;
   var imageBlobCache = new Map();
+  // v2.2.73：记录被 LRU 淘汰但当时仍挂在 DOM 中的 blob URL，后续加载图片或清缓存时延迟回收，避免永久泄漏。
+  var pendingRevokeBlobUrls = new Set();
+  function isBlobUrlReferencedInDom(url) {
+    if (!url || typeof document === 'undefined' || !document.querySelectorAll) return false;
+    try {
+      var imgs = document.querySelectorAll('img[src]');
+      for (var i = 0; i < imgs.length; i += 1) {
+        if (imgs[i].getAttribute('src') === url || imgs[i].src === url) return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+  function sweepPendingRevokeBlobUrls() {
+    if (!pendingRevokeBlobUrls.size) return;
+    pendingRevokeBlobUrls.forEach(function (url) {
+      if (!isBlobUrlReferencedInDom(url)) {
+        pendingRevokeBlobUrls.delete(url);
+        try { URL.revokeObjectURL(url); } catch (_e) {}
+      }
+    });
+  }
   /**
    * 清空图片缓存并释放所有已解析的 blob URL。
    * 旧实现只增不减：退出登录 / 换账号 / 换服务器后，旧会话拉下来的图片与它们的 blob URL
@@ -219,6 +240,10 @@
       }, function () {});
     });
     imageBlobCache.clear();
+    pendingRevokeBlobUrls.forEach(function (url) {
+      try { if (url) URL.revokeObjectURL(url); } catch (e) {}
+    });
+    pendingRevokeBlobUrls.clear();
   }
   var imageSrcDescriptor = typeof HTMLImageElement !== 'undefined' ? Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src') : null;
   // v2.2.03：记录桥接内部写入的 src 值（透明占位图与 blobUrl）。这些写入会触发 src 属性的
@@ -247,16 +272,7 @@
     if (image.dataset.jhMobileImageSource === target.href) return true;
     image.dataset.jhMobileImageSource = target.href;
     setImageSrcNative(image, 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=');
-    function isBlobUrlReferencedInDom(url) {
-      if (!url || typeof document === 'undefined' || !document.querySelectorAll) return false;
-      try {
-        var imgs = document.querySelectorAll('img[src]');
-        for (var i = 0; i < imgs.length; i += 1) {
-          if (imgs[i].getAttribute('src') === url || imgs[i].src === url) return true;
-        }
-      } catch (_e) {}
-      return false;
-    }
+    sweepPendingRevokeBlobUrls();
     var key = target.href;
     var blobPromise = imageBlobCache.get(key);
     if (blobPromise) {
@@ -278,6 +294,8 @@
           oldestPromise.then(function (oldUrl) {
             if (!isBlobUrlReferencedInDom(oldUrl)) {
               try { URL.revokeObjectURL(oldUrl); } catch (_e) {}
+            } else if (oldUrl) {
+              pendingRevokeBlobUrls.add(oldUrl);
             }
           }, function () {});
         }

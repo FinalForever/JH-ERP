@@ -497,6 +497,7 @@ public static class JhGdiPrint
     static List<string> WrapLines(IntPtr hdc, string text, int maxW)
     {
         var lines = new List<string>();
+        var widthCache = new Dictionary<string, int>();
         foreach (string para in text.Replace("\r\n", "\n").Split('\n'))
         {
             var cur = new StringBuilder();
@@ -504,7 +505,8 @@ public static class JhGdiPrint
             for (int i = 0; i < para.Length; i++)
             {
                 string ch = (char.IsHighSurrogate(para[i]) && i + 1 < para.Length) ? para.Substring(i++, 2) : para[i].ToString();
-                int w = Width(hdc, ch);
+                int w;
+                if (!widthCache.TryGetValue(ch, out w)) { w = Width(hdc, ch); widthCache[ch] = w; }
                 if (cur.Length > 0 && curW + w > maxW) { lines.Add(cur.ToString()); cur.Length = 0; curW = 0; }
                 cur.Append(ch); curW += w;
             }
@@ -641,14 +643,16 @@ public static class JhGdiPrint
         }
         static string Strng(string s, ref int i)
         {
-            if (s[i] != '"') throw new Exception("JSON 字符串格式错误");
+            if (i >= s.Length || s[i] != '"') throw new Exception("JSON 字符串格式错误");
             i++;
             var sb = new StringBuilder();
             while (true)
             {
+                if (i >= s.Length) throw new Exception("JSON 字符串未闭合");
                 char ch = s[i++];
                 if (ch == '"') return sb.ToString();
                 if (ch != '\\') { sb.Append(ch); continue; }
+                if (i >= s.Length) throw new Exception("JSON 字符串转义未闭合");
                 char e = s[i++];
                 switch (e)
                 {
@@ -657,7 +661,11 @@ public static class JhGdiPrint
                     case 't': sb.Append('\t'); break;
                     case 'b': sb.Append('\b'); break;
                     case 'f': sb.Append('\f'); break;
-                    case 'u': sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16)); i += 4; break;
+                    case 'u':
+                        if (i + 4 > s.Length) throw new Exception("JSON Unicode 转义不完整");
+                        sb.Append((char)Convert.ToInt32(s.Substring(i, 4), 16));
+                        i += 4;
+                        break;
                     default: sb.Append(e); break;
                 }
             }

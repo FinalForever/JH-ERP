@@ -308,15 +308,29 @@ export async function GET(req: NextRequest) {
   if (sp.get('export') === 'csv') {
     const exportPermissionError = requirePermission(auth.user, 'sales.export');
     if (exportPermissionError) return exportPermissionError;
+    const MAX_SALES_CSV_EXPORT_ROWS = 30_000;
     const exportOrderBy: Prisma.SalesOrderOrderByWithRelationInput[] = [{ orderDate: 'desc' }, { createdAt: 'desc' }];
     let exportRows: Array<Awaited<ReturnType<typeof prisma.salesOrder.findMany>>[number]>;
     if (scopedWhere) {
+      const exportCount = await prisma.salesOrder.count({ where: scopedWhere });
+      if (exportCount > MAX_SALES_CSV_EXPORT_ROWS) {
+        return NextResponse.json(
+          { error: `导出单据过多（共 ${exportCount} 条，单次上限 ${MAX_SALES_CSV_EXPORT_ROWS} 条），请缩小筛选范围后重试` },
+          { status: 400 },
+        );
+      }
       exportRows = await prisma.salesOrder.findMany({ where: scopedWhere, orderBy: exportOrderBy });
     } else {
       // 大命中集合：先在内存索引上排序，再分块回查（不生成超长 IN 列表）。
       // 只认本次请求交回的同一份快照：它在导出途中被清空或淘汰时排序结果会少行，
       // 于是 CSV 与列表的筛选条件/条数就对不上——同样 503 让客户端重试，不交出少行的表格。
       const { ids } = await resolveLargeMatch();
+      if (ids.length > MAX_SALES_CSV_EXPORT_ROWS) {
+        return NextResponse.json(
+          { error: `导出单据过多（共 ${ids.length} 条，单次上限 ${MAX_SALES_CSV_EXPORT_ROWS} 条），请缩小筛选范围后重试` },
+          { status: 400 },
+        );
+      }
       if (!bigMatchStore || bigMatchStore.invalidated) {
         return NextResponse.json({ error: '检索索引已刷新，请重试' }, { status: 503 });
       }

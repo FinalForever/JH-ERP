@@ -136,7 +136,7 @@ test('v2.1.58 打印模板接口：布局无效不再返回 500；列表跳过�
   assert.match(one, /PRINT_TEMPLATE_INVALID[\s\S]{0,40}status: 422/);
   assert.doesNotMatch(one, /layoutError \}, \{ status: 500 \}/);
   const entry = readFileSync('docker-entrypoint.sh', 'utf8');
-  const prov = entry.slice(entry.indexOf('if [ "$SERVICE_MODE" = "provisioner" ]; then\n  echo'));
+  const prov = entry.slice(entry.indexOf('if [ "$SERVICE_MODE" = "provisioner" ]; then\n  log_ts'));
   assert.ok(prov.indexOf('sync-tenant-columns.mjs') < prov.indexOf('migrate-print-templates.mjs'));
   assert.ok(prov.indexOf('migrate-print-templates.mjs') < prov.indexOf('schema-provisioner.mjs'));
 });

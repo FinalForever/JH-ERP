@@ -98,7 +98,7 @@ export async function GET(req: NextRequest) {
       orderBy: [{ orderDate: 'asc' }, { createdAt: 'asc' }],
     });
 
-    const items = filterSortLimitUnpaid(orders.map((o) => {
+    const mapped = orders.map((o) => {
         const back = existingAllocMap.get(o.id) || 0;
         const totalAmount = round2(Number(o.receivableAmount));
         const paidAmount = round2(Math.max(0, Number(o.receivedAmount) - back));
@@ -113,9 +113,11 @@ export async function GET(req: NextRequest) {
           unpaidAmount,
           remark: o.remark || '',
         };
-      }));
+      });
+    const total = mapped.filter((row) => row.unpaidAmount > 0.005).length;
+    const items = filterSortLimitUnpaid(mapped);
 
-    return NextResponse.json(serializeForRole({ items }, auth.user.role, auth.user.permissions));
+    return NextResponse.json(serializeForRole({ items, total, truncated: total > items.length }, auth.user.role, auth.user.permissions));
   } else {
     const where: Prisma.PurchaseOrderWhereInput = {
       supplierId: partyId,
@@ -138,7 +140,7 @@ export async function GET(req: NextRequest) {
       orderBy: [{ orderDate: 'asc' }, { createdAt: 'asc' }],
     });
 
-    const items = filterSortLimitUnpaid(orders.map((o) => {
+    const mapped = orders.map((o) => {
         const back = existingAllocMap.get(o.id) || 0;
         const totalAmount = round2(Number(o.payableAmount));
         const paidAmount = round2(Math.max(0, Number(o.paidAmount) - back));
@@ -153,9 +155,11 @@ export async function GET(req: NextRequest) {
           unpaidAmount,
           remark: o.remark || '',
         };
-      }));
+      });
+    const total = mapped.filter((row) => row.unpaidAmount > 0.005).length;
+    const items = filterSortLimitUnpaid(mapped);
 
-    return NextResponse.json(serializeForRole({ items }, auth.user.role, auth.user.permissions));
+    return NextResponse.json(serializeForRole({ items, total, truncated: total > items.length }, auth.user.role, auth.user.permissions));
   }
 }
 

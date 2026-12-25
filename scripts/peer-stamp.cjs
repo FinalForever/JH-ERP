@@ -9,7 +9,8 @@ const bodyGuard = require('./request-body-guard.cjs');
 const STRIP = ['x-jh-peer', 'x-jh-https', 'x-jh-client-ip'];
 const originalEmit = http.Server.prototype.emit;
 
-http.Server.prototype.emit = function patchedEmit(event, req) {
+if (!originalEmit.__jhPeerStamped) {
+const patchedEmit = function patchedEmit(event, req) {
   if (event === 'request' && req && req.headers) {
     for (const name of STRIP) delete req.headers[name];
     if (Array.isArray(req.rawHeaders)) {
@@ -52,3 +53,54 @@ http.Server.prototype.emit = function patchedEmit(event, req) {
   }
   return originalEmit.apply(this, arguments);
 };
+patchedEmit.__jhPeerStamped = true;
+http.Server.prototype.emit = patchedEmit;
+}
+
+// v2.2.73：统一为服务端 stdout/stderr 每一行补充本地时间戳（YYYY-MM-DD HH:mm:ss），
+// 兼容容器日志查看与跨 chunk 分片输出；若行首已包含时间戳则不重复添加。
+const HAS_TIMESTAMP_PREFIX = /^\s*(?:\x1b\[[0-9;]*m)*\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}/;
+
+function formatLogTimestamp() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+
+function patchStreamWithTimestamp(stream) {
+  if (!stream || typeof stream.write !== 'function' || stream.__jhTimestampPatched) return;
+  const origWrite = stream.write.bind(stream);
+  let atLineStart = true;
+  stream.__jhTimestampPatched = true;
+  stream.write = function patchedWrite(chunk, encoding, callback) {
+    let enc = encoding;
+    let cb = callback;
+    if (typeof encoding === 'function') {
+      cb = encoding;
+      enc = undefined;
+    }
+    const text = Buffer.isBuffer(chunk) ? chunk.toString(typeof enc === 'string' ? enc : 'utf8') : String(chunk);
+    if (!text) return origWrite(chunk, encoding, callback);
+    let out = '';
+    let i = 0;
+    while (i < text.length) {
+      const nl = text.indexOf('\n', i);
+      const end = nl === -1 ? text.length : nl + 1;
+      const segment = text.slice(i, end);
+      if (atLineStart && segment !== '\n' && segment !== '\r\n') {
+        if (!HAS_TIMESTAMP_PREFIX.test(segment)) {
+          out += `${formatLogTimestamp()} `;
+        }
+      }
+      out += segment;
+      atLineStart = nl !== -1;
+      i = end;
+    }
+    return origWrite(out, typeof enc === 'string' ? enc : 'utf8', cb);
+  };
+}
+
+if (process.env.JH_LOG_TIMESTAMPS !== '0') {
+  patchStreamWithTimestamp(process.stdout);
+  patchStreamWithTimestamp(process.stderr);
+}

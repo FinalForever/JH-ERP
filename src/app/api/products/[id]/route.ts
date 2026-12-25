@@ -396,12 +396,11 @@ export async function PATCH(
       const variantsToRemove = body.hasMultiSpec === false ? currentVariants : incomingVariants ? currentVariants.filter((v) => !retainedVariantIds.has(v.id)) : [];
       for (const variant of variantsToRemove) {
         if (Number(variant.stockQty) !== 0) throw new Error('规格仍有库存，必须先将库存盘点为 0 后才能删除或改为单规格');
-        const [salesRefs, purchaseRefs, logRefs, stocktakeRefs] = await Promise.all([
-          tx.salesOrderItem.count({ where: { productId: id, variantId: variant.id } }),
-          tx.purchaseOrderItem.count({ where: { productId: id, variantId: variant.id } }),
-          tx.inventoryLog.count({ where: { productId: id, variantId: variant.id } }),
-          tx.stocktakeItem.count({ where: { productId: id, variantId: variant.id } }),
-        ]);
+        // 同一交互式事务内顺序执行计数，避免 pg 单连接并发 client.query 触发 DeprecationWarning
+        const salesRefs = await tx.salesOrderItem.count({ where: { productId: id, variantId: variant.id } });
+        const purchaseRefs = salesRefs > 0 ? 0 : await tx.purchaseOrderItem.count({ where: { productId: id, variantId: variant.id } });
+        const logRefs = salesRefs + purchaseRefs > 0 ? 0 : await tx.inventoryLog.count({ where: { productId: id, variantId: variant.id } });
+        const stocktakeRefs = salesRefs + purchaseRefs + logRefs > 0 ? 0 : await tx.stocktakeItem.count({ where: { productId: id, variantId: variant.id } });
         if (salesRefs + purchaseRefs + logRefs + stocktakeRefs > 0) throw new Error(`规格“${variant.id}”已有历史单据或库存流水，不能删除；请保留并停用该规格`);
       }
       if (body.hasMultiSpec === false) {

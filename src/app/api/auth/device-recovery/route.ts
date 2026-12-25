@@ -72,22 +72,21 @@ export async function POST(req: NextRequest) {
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${deviceLockKey})) IS NULL AS locked`;
         await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${challengeLockKey})) IS NULL AS locked`;
         const now = new Date();
-        const [currentUser, used, settings, sessions] = await Promise.all([
-          tx.user.findUnique({
-            where: { id: claims.userId },
-            select: { id: true, role: true, isActive: true, sessionVersion: true },
-          }),
-          tx.auditLog.findFirst({
-            where: { action: 'DEVICE_RECOVERY_CHALLENGE_USED', entityType: 'DeviceRecoveryChallenge', entityId: claims.jti },
-            select: { id: true },
-          }),
-          tx.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } }),
-          tx.deviceSession.findMany({
-            where: { deviceType: claims.deviceType, revokedAt: null, expiresAt: { gt: now } },
-            orderBy: [{ lastSeenAt: 'desc' }, { createdAt: 'desc' }],
-            include: { user: { select: { username: true, name: true } } },
-          }),
-        ]);
+        // 同一交互式事务内顺序执行查询，避免 pg 单连接并发 client.query 触发 DeprecationWarning
+        const currentUser = await tx.user.findUnique({
+          where: { id: claims.userId },
+          select: { id: true, role: true, isActive: true, sessionVersion: true },
+        });
+        const used = await tx.auditLog.findFirst({
+          where: { action: 'DEVICE_RECOVERY_CHALLENGE_USED', entityType: 'DeviceRecoveryChallenge', entityId: claims.jti },
+          select: { id: true },
+        });
+        const settings = await tx.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
+        const sessions = await tx.deviceSession.findMany({
+          where: { deviceType: claims.deviceType, revokedAt: null, expiresAt: { gt: now } },
+          orderBy: [{ lastSeenAt: 'desc' }, { createdAt: 'desc' }],
+          include: { user: { select: { username: true, name: true } } },
+        });
         if (
           !currentUser
           || !currentUser.isActive
@@ -132,29 +131,27 @@ export async function POST(req: NextRequest) {
       await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${challengeLockKey})) IS NULL AS locked`;
       const now = new Date();
 
-      const [currentUser, used, target, settings, current] = await Promise.all([
-        tx.user.findUnique({
-          where: { id: claims.userId },
-          select: { id: true, username: true, role: true, isActive: true, sessionVersion: true },
-        }),
-        tx.auditLog.findFirst({
-          where: { action: 'DEVICE_RECOVERY_CHALLENGE_USED', entityType: 'DeviceRecoveryChallenge', entityId: claims.jti },
-          select: { id: true },
-        }),
-        tx.deviceSession.findFirst({
-          where: {
-            id: sessionId,
-            deviceType: claims.deviceType,
-            revokedAt: null,
-            expiresAt: { gt: now },
-          },
-          include: { user: { select: { username: true, name: true } } },
-        }),
-        tx.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } }),
-        tx.deviceSession.count({
-          where: { deviceType: claims.deviceType, revokedAt: null, expiresAt: { gt: now } },
-        }),
-      ]);
+      const currentUser = await tx.user.findUnique({
+        where: { id: claims.userId },
+        select: { id: true, username: true, role: true, isActive: true, sessionVersion: true },
+      });
+      const used = await tx.auditLog.findFirst({
+        where: { action: 'DEVICE_RECOVERY_CHALLENGE_USED', entityType: 'DeviceRecoveryChallenge', entityId: claims.jti },
+        select: { id: true },
+      });
+      const target = await tx.deviceSession.findFirst({
+        where: {
+          id: sessionId,
+          deviceType: claims.deviceType,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        include: { user: { select: { username: true, name: true } } },
+      });
+      const settings = await tx.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
+      const current = await tx.deviceSession.count({
+        where: { deviceType: claims.deviceType, revokedAt: null, expiresAt: { gt: now } },
+      });
       if (
         !currentUser
         || !currentUser.isActive
