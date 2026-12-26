@@ -607,42 +607,60 @@ export async function sendNotification(
     const label = onlyChannel === 'telegram' ? 'Telegram' : onlyChannel === 'webhook' ? 'Webhook' : '邮件 SMTP';
     return { sent: 0, errors: [`${label} 未启用或配置不完整`] };
   }
+  // v2.2.74：多通知渠道并行派发，将最坏尾延迟从串行 24s 降至单通道上限 8s
+  const tasks: Array<Promise<{ ok: true } | { ok: false; error: string }>> = [];
   if (channels.includes('telegram') && hasUsableSecret(config.notificationTelegramToken) && hasUsableSecret(config.notificationTelegramChatId)) {
-    try {
-      const response = await fetch(`https://api.telegram.org/bot${encodeURIComponent(config.notificationTelegramToken)}/sendMessage`, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chat_id: config.notificationTelegramChatId, text: message, disable_web_page_preview: true }),
-      });
-      const responseError = validateTelegramResponse(response.status, await response.text());
-      if (responseError) throw new Error(responseError);
-      sent += 1;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      const safeDetail = /^Telegram 返回 HTTP \d{3}$/.test(message) || message === 'Telegram 返回业务错误' || message === 'Telegram 返回无效响应'
-        ? message
-        : '网络发送失败';
-      errors.push(`Telegram: ${safeDetail}`);
-    }
+    const telegramToken = config.notificationTelegramToken;
+    const telegramChatId = config.notificationTelegramChatId;
+    tasks.push((async () => {
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${encodeURIComponent(telegramToken)}/sendMessage`, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chat_id: telegramChatId, text: message, disable_web_page_preview: true }),
+        });
+        const responseError = validateTelegramResponse(response.status, await response.text());
+        if (responseError) throw new Error(responseError);
+        return { ok: true as const };
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : '';
+        const safeDetail = /^Telegram 返回 HTTP \d{3}$/.test(errMsg) || errMsg === 'Telegram 返回业务错误' || errMsg === 'Telegram 返回无效响应'
+          ? errMsg
+          : '网络发送失败';
+        return { ok: false as const, error: `Telegram: ${safeDetail}` };
+      }
+    })());
   }
   if (channels.includes('webhook') && hasUsableSecret(config.notificationWebhookUrl)) {
-    try {
-      await postWebhook(config.notificationWebhookUrl, buildWebhookPayload(config.notificationWebhookUrl, message, metadata));
-      sent += 1;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      const safeDetail = /^Webhook 返回 HTTP \d{3}$/.test(message) || /^Webhook 返回业务错误码 -?\d+$/.test(message)
-        ? message
-        : message === 'Webhook 返回无效响应' ? message : '网络发送失败';
-      errors.push(`Webhook: ${safeDetail}`);
-    }
+    const webhookUrl = config.notificationWebhookUrl;
+    tasks.push((async () => {
+      try {
+        await postWebhook(webhookUrl, buildWebhookPayload(webhookUrl, message, metadata));
+        return { ok: true as const };
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : '';
+        const safeDetail = /^Webhook 返回 HTTP \d{3}$/.test(errMsg) || /^Webhook 返回业务错误码 -?\d+$/.test(errMsg)
+          ? errMsg
+          : errMsg === 'Webhook 返回无效响应' ? errMsg : '网络发送失败';
+        return { ok: false as const, error: `Webhook: ${safeDetail}` };
+      }
+    })());
   }
   if (channels.includes('email')) {
-    try {
-      await emailSender(config, `[JH-ERP][${metadata.severity}] ${metadata.label}`, message);
-      sent += 1;
-    } catch (error) {
-      errors.push(`邮件 SMTP: ${classifySmtpFailure(error)}`);
+    tasks.push((async () => {
+      try {
+        await emailSender(config, `[JH-ERP][${metadata.severity}] ${metadata.label}`, message);
+        return { ok: true as const };
+      } catch (error) {
+        return { ok: false as const, error: `邮件 SMTP: ${classifySmtpFailure(error)}` };
+      }
+    })());
+  }
+  const settled = await Promise.allSettled(tasks);
+  for (const item of settled) {
+    if (item.status === 'fulfilled') {
+      if (item.value.ok) sent += 1;
+      else errors.push(item.value.error);
     }
   }
   return { sent, errors };

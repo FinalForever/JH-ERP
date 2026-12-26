@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { enterTenantSchema, isValidTenantSchema } from '@/lib/prisma';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
@@ -67,7 +66,8 @@ export async function GET(
       }
     }
 
-    const etag = `"${createHash('sha256').update(body).digest('hex')}"`;
+    // v2.2.75：使用 O(1) 弱 ETag（上传文件名含随机不可变标识），避免全量 SHA-256 开销同时确保 200 下发 ETag、If-None-Match 304 可达
+    const etag = `W/"${filename}-${requestedWidth ?? 'orig'}-${contentType}-${body.length.toString(16)}"`;
     const headers = new Headers({
       'Content-Type': contentType,
       'Content-Length': String(body.length),

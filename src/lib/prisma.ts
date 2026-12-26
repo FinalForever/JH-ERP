@@ -149,6 +149,8 @@ const globalForPrisma = globalThis as unknown as {
   __jhErpPrismaPool?: Map<string, PrismaClient>;
   __jhErpPrismaPgPools?: Map<string, Pool>;
   __jhErpPrismaLastUsedAt?: Map<string, number>;
+  __jhErpPrismaInFlightOps?: Map<string, number>;
+  __jhErpPrismaEvictTimer?: ReturnType<typeof setInterval>;
   __jhErpAsyncContext?: {
     tenant: AsyncLocalStorage<string>;
     transaction: AsyncLocalStorage<{ schema: string; tx: unknown }>;
@@ -176,16 +178,67 @@ const encryptedMatchCacheStorage = prismaAsyncContext.matchCache;
 
 const MAX_PRISMA_POOL_CLIENTS = 64;
 const PRISMA_POOL_EVICT_GRACE_MS = 30_000;
+const MAX_UNBATCHED_ENCRYPTED_SCAN_ROWS = 50_000;
 const prismaPool: Map<string, PrismaClient> =
   globalForPrisma.__jhErpPrismaPool ?? new Map<string, PrismaClient>();
 const prismaPgPools: Map<string, Pool> =
   globalForPrisma.__jhErpPrismaPgPools ?? new Map<string, Pool>();
 const prismaLastUsedAt: Map<string, number> =
   globalForPrisma.__jhErpPrismaLastUsedAt ?? new Map<string, number>();
+const prismaInFlightOps: Map<string, number> =
+  globalForPrisma.__jhErpPrismaInFlightOps ?? new Map<string, number>();
 
 globalForPrisma.__jhErpPrismaPool = prismaPool;
 globalForPrisma.__jhErpPrismaPgPools = prismaPgPools;
 globalForPrisma.__jhErpPrismaLastUsedAt = prismaLastUsedAt;
+globalForPrisma.__jhErpPrismaInFlightOps = prismaInFlightOps;
+
+function beginSchemaOp(schema: string): void {
+  prismaInFlightOps.set(schema, (prismaInFlightOps.get(schema) ?? 0) + 1);
+  prismaLastUsedAt.set(schema, Date.now());
+}
+
+function endSchemaOp(schema: string): void {
+  const next = Math.max(0, (prismaInFlightOps.get(schema) ?? 1) - 1);
+  if (next === 0) prismaInFlightOps.delete(schema);
+  else prismaInFlightOps.set(schema, next);
+  prismaLastUsedAt.set(schema, Date.now());
+}
+
+function evictIdlePrismaClients(excludeSchema?: string): void {
+  if (prismaPool.size <= MAX_PRISMA_POOL_CLIENTS) {
+    if (globalForPrisma.__jhErpPrismaEvictTimer) {
+      clearInterval(globalForPrisma.__jhErpPrismaEvictTimer);
+      globalForPrisma.__jhErpPrismaEvictTimer = undefined;
+    }
+    return;
+  }
+  const now = Date.now();
+  for (const [candidateKey, candidateClient] of prismaPool.entries()) {
+    if (candidateKey === 'public' || candidateKey === excludeSchema) continue;
+    if ((prismaInFlightOps.get(candidateKey) ?? 0) > 0) continue;
+    const candidatePgPool = prismaPgPools.get(candidateKey);
+    if (candidatePgPool && ((candidatePgPool.totalCount - candidatePgPool.idleCount) > 0 || candidatePgPool.waitingCount > 0)) {
+      continue;
+    }
+    const lastUsed = prismaLastUsedAt.get(candidateKey) ?? 0;
+    if (now - lastUsed < PRISMA_POOL_EVICT_GRACE_MS) continue;
+    prismaPool.delete(candidateKey);
+    prismaPgPools.delete(candidateKey);
+    prismaLastUsedAt.delete(candidateKey);
+    prismaInFlightOps.delete(candidateKey);
+    void candidateClient.$disconnect().catch(() => {});
+    if (prismaPool.size <= MAX_PRISMA_POOL_CLIENTS) break;
+  }
+  if (prismaPool.size > MAX_PRISMA_POOL_CLIENTS && !globalForPrisma.__jhErpPrismaEvictTimer) {
+    const timer = setInterval(() => evictIdlePrismaClients(), PRISMA_POOL_EVICT_GRACE_MS);
+    timer.unref?.();
+    globalForPrisma.__jhErpPrismaEvictTimer = timer;
+  } else if (prismaPool.size <= MAX_PRISMA_POOL_CLIENTS && globalForPrisma.__jhErpPrismaEvictTimer) {
+    clearInterval(globalForPrisma.__jhErpPrismaEvictTimer);
+    globalForPrisma.__jhErpPrismaEvictTimer = undefined;
+  }
+}
 
 const VALID_SCHEMA_RE = /^(public|jh_t_[a-z0-9_]{3,40})$/;
 
@@ -322,10 +375,12 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
     query: {
       $allModels: {
         async $allOperations({ model, operation, args, query }) {
+          beginSchemaOp(safe);
+          try {
           if (model && encryptedWhereInternalScanStorage.getStore() === safe) {
             // 内部分批扫描：不再拦截加密条件，也不在这里解密（由扫描 / 回查调用方按批解密，
             // 避免对每批行对象做两次递归遍历）
-            return query(args);
+            return await query(args);
           }
 
           let queryArgs = args;
@@ -603,10 +658,17 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                       cursorId = resolvedCursorId;
                     }
                   }
-                  const scanArgs: Record<string, unknown> = { where: sqlWhere, select: scanSelect };
+                  const scanArgs: Record<string, unknown> = {
+                    where: sqlWhere,
+                    select: scanSelect,
+                    take: MAX_UNBATCHED_ENCRYPTED_SCAN_ROWS + 1,
+                  };
                   if (a.orderBy !== undefined && !hasEncryptedOrder) scanArgs.orderBy = a.orderBy;
                   if (a.cursor !== undefined && !resolveCursorInMemory) scanArgs.cursor = a.cursor;
                   const rawRows = forwardCursorMissing ? [] : await scan(scanArgs);
+                  if (rawRows.length > MAX_UNBATCHED_ENCRYPTED_SCAN_ROWS) {
+                    throw new Error('JH-ERP: 密文条件非分批查询超出单次扫描上限，请先缩小筛选范围后再试');
+                  }
                   const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
                   const forwardCursorFilteredOut =
                     a.cursor !== undefined && !resolveCursorInMemory && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
@@ -762,11 +824,15 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
                 const scanArgs: Record<string, unknown> = {
                   where: sqlWhere,
                   select: scanSelect,
+                  take: MAX_UNBATCHED_ENCRYPTED_SCAN_ROWS + 1,
                 };
                 if (a.orderBy !== undefined && !hasEncryptedOrder) scanArgs.orderBy = a.orderBy;
                 if (a.cursor !== undefined && !resolveCursorInMemory) scanArgs.cursor = a.cursor;
 
                 const rawRows = forwardCursorMissing ? [] : await scan(scanArgs);
+                if (rawRows.length > MAX_UNBATCHED_ENCRYPTED_SCAN_ROWS) {
+                  throw new Error('JH-ERP: 密文条件非分批查询超出单次扫描上限，请先缩小筛选范围后再试');
+                }
                 const decRows = decryptResultDeep(rawRows, { model }) as Array<Record<string, unknown>>;
                 const forwardCursorFilteredOut =
                   a.cursor !== undefined && !resolveCursorInMemory && decRows.length > 0 && !matchesDecryptedWhere(model, decRows[0], originalWhere);
@@ -846,35 +912,98 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
           // 单据解密检索索引的写后失效：只登记受影响单据主键，不接触任何业务明文
           if (typeof model === 'string') noteOrderIndexWrite(safe, model, operation, queryArgs, result);
           return decryptResultDeep(result, { model });
+          } finally {
+            endSchemaOp(safe);
+          }
         },
       },
     },
   }) as unknown as PrismaClient;
 
+  const rawSqlMethods = new Set<PropertyKey>(['$queryRaw', '$executeRaw', '$queryRawUnsafe', '$executeRawUnsafe']);
+  // v2.2.75-fix6：保留原生 SQL 返回的惰性 PrismaPromise（供 $transaction([...]) 批处理解包），仅在独立 await 时追踪在途计数
+  const rawPrismaPromiseMap = new WeakMap<object, unknown>();
   const transactionAwareClient = new Proxy(client, {
     get(target, property) {
       const value = Reflect.get(target, property, target) as unknown;
+      if (rawSqlMethods.has(property) && typeof value === 'function') {
+        return (...args: unknown[]) => {
+          const prismaPromise = value.apply(target, args) as unknown;
+          if (!prismaPromise || (typeof prismaPromise !== 'object' && typeof prismaPromise !== 'function')) {
+            return prismaPromise;
+          }
+          let trackedPromise: Promise<unknown> | null = null;
+          const runTracked = () => {
+            if (!trackedPromise) {
+              beginSchemaOp(safe);
+              try {
+                trackedPromise = Promise.resolve(prismaPromise).finally(() => endSchemaOp(safe));
+              } catch (error) {
+                endSchemaOp(safe);
+                throw error;
+              }
+            }
+            return trackedPromise;
+          };
+          const proxy = new Proxy(prismaPromise as object, {
+            get(innerTarget, innerProp) {
+              if (innerProp === 'then') {
+                return (onFulfilled?: unknown, onRejected?: unknown) =>
+                  runTracked().then(
+                    onFulfilled as ((v: unknown) => unknown) | undefined,
+                    onRejected as ((r: unknown) => unknown) | undefined,
+                  );
+              }
+              if (innerProp === 'catch') {
+                return (onRejected?: unknown) =>
+                  runTracked().catch(onRejected as ((r: unknown) => unknown) | undefined);
+              }
+              if (innerProp === 'finally') {
+                return (onFinally?: unknown) =>
+                  runTracked().finally(onFinally as (() => void) | undefined);
+              }
+              const innerVal = Reflect.get(innerTarget, innerProp, innerTarget);
+              return typeof innerVal === 'function' ? innerVal.bind(innerTarget) : innerVal;
+            },
+          });
+          rawPrismaPromiseMap.set(proxy, prismaPromise);
+          return proxy;
+        };
+      }
       if (property !== '$transaction' || typeof value !== 'function') {
         return typeof value === 'function' ? value.bind(target) : value;
       }
 
       return (firstArgument: unknown, ...remainingArguments: unknown[]) => {
-        if (typeof firstArgument !== 'function') {
-          // 数组形式的事务：提交期间同样不允许并发查询把写后失效登记提前销账
-          return trackOrderIndexTransaction(safe, () =>
-            value.call(target, firstArgument, ...remainingArguments),
-          );
+        beginSchemaOp(safe);
+        try {
+          if (typeof firstArgument !== 'function') {
+            const unwrapped = Array.isArray(firstArgument)
+              ? firstArgument.map((item) => (item && typeof item === 'object' ? (rawPrismaPromiseMap.get(item) ?? item) : item))
+              : firstArgument;
+            // 数组形式的事务：提交期间同样不允许并发查询把写后失效登记提前销账
+            return Promise.resolve(
+              trackOrderIndexTransaction(safe, () =>
+                value.call(target, unwrapped, ...remainingArguments),
+              ),
+            ).finally(() => endSchemaOp(safe));
+          }
+          // 交互式事务：只把「账套 + 事务客户端」包进异步上下文，不在这里结束事务计数。
+          // 回调返回后 Prisma 才发出 COMMIT 并等待数据库确认，提前 endOrderIndexTransaction 会让
+          // 并发查询在提交前把登记销账（它读不到未提交的写入），提交后这次写入就再也不会进索引。
+          // 计数由 trackOrderIndexTransaction 在整个事务 Promise 结算后释放，
+          // 异步建事务被 reject（连接池排队超时等，回调根本没执行）也不会永久泄漏。
+          const wrapped = (tx: unknown) =>
+            encryptedWhereTransactionStorage.run({ schema: safe, tx }, async () => firstArgument(tx));
+          return Promise.resolve(
+            trackOrderIndexTransaction(safe, () =>
+              value.call(target, wrapped, ...remainingArguments),
+            ),
+          ).finally(() => endSchemaOp(safe));
+        } catch (error) {
+          endSchemaOp(safe);
+          throw error;
         }
-        // 交互式事务：只把「账套 + 事务客户端」包进异步上下文，不在这里结束事务计数。
-        // 回调返回后 Prisma 才发出 COMMIT 并等待数据库确认，提前 endOrderIndexTransaction 会让
-        // 并发查询在提交前把登记销账（它读不到未提交的写入），提交后这次写入就再也不会进索引。
-        // 计数由 trackOrderIndexTransaction 在整个事务 Promise 结算后释放，
-        // 异步建事务被 reject（连接池排队超时等，回调根本没执行）也不会永久泄漏。
-        const wrapped = (tx: unknown) =>
-          encryptedWhereTransactionStorage.run({ schema: safe, tx }, async () => firstArgument(tx));
-        return trackOrderIndexTransaction(safe, () =>
-          value.call(target, wrapped, ...remainingArguments),
-        );
       };
     },
   }) as unknown as PrismaClient;
@@ -883,23 +1012,8 @@ export function getPrismaForSchema(schemaName: string): PrismaClient {
   prismaPool.set(safe, transactionAwareClient);
   prismaPgPools.set(safe, pool);
   prismaLastUsedAt.set(safe, now);
-  // v2.2.73：限制常驻 PrismaClient 池上限，仅淘汰空闲（无在途查询/事务或排队且超过宽限期）的非 public 租户客户端
-  if (prismaPool.size > MAX_PRISMA_POOL_CLIENTS) {
-    for (const [candidateKey, candidateClient] of prismaPool.entries()) {
-      if (candidateKey === 'public' || candidateKey === safe) continue;
-      const candidatePgPool = prismaPgPools.get(candidateKey);
-      if (candidatePgPool && ((candidatePgPool.totalCount - candidatePgPool.idleCount) > 0 || candidatePgPool.waitingCount > 0)) {
-        continue;
-      }
-      const lastUsed = prismaLastUsedAt.get(candidateKey) ?? 0;
-      if (now - lastUsed < PRISMA_POOL_EVICT_GRACE_MS) continue;
-      prismaPool.delete(candidateKey);
-      prismaPgPools.delete(candidateKey);
-      prismaLastUsedAt.delete(candidateKey);
-      void candidateClient.$disconnect().catch(() => {});
-      if (prismaPool.size <= MAX_PRISMA_POOL_CLIENTS) break;
-    }
-  }
+  // v2.2.74：限制常驻 PrismaClient 池上限，仅在无在途操作/事务、无 PG 活跃连接且超过宽限期时淘汰非 public 租户客户端，并启动后台定时回收
+  evictIdlePrismaClients(safe);
   return transactionAwareClient;
 }
 
@@ -907,6 +1021,7 @@ export async function disconnectTenantPrisma(schemaName: string): Promise<void> 
   const existing = prismaPool.get(schemaName);
   prismaPgPools.delete(schemaName);
   prismaLastUsedAt.delete(schemaName);
+  prismaInFlightOps.delete(schemaName);
   if (existing) {
     prismaPool.delete(schemaName);
     await existing.$disconnect().catch(() => {});

@@ -3,7 +3,7 @@ import { Prisma } from '@/generated/prisma/client';
 import { noStoreJson } from '@/lib/api-cache';
 import { hashPassword } from '@/lib/password-hash';
 import { enterTenantSchema, getPrismaForSchema, publicPrisma } from '@/lib/prisma';
-import { getClientIp, requireSuperAdmin } from '@/lib/auth';
+import { buildTenantLoginLockKeys, getClientIp, requireSuperAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { readJsonBody } from '@/lib/request-json';
@@ -147,11 +147,8 @@ export async function PATCH(
       throw err;
     }
 
-    // 自动清除可能存在的登录爆破锁定记录，确保重置后可立即登录
-    const lockKeys = [
-      `user:${tenant.accountCode.toLowerCase()}:${targetUser.username.toLowerCase()}`,
-      ...(tenant.email ? [`user:${tenant.email.toLowerCase()}:${targetUser.username.toLowerCase()}`] : []),
-    ];
+    // 自动清除可能存在的登录爆破锁定记录（含 tenant:/desktop-unlock: 前缀），确保重置后可立即登录
+    const lockKeys = buildTenantLoginLockKeys(tenant.accountCode, tenant.email, targetUser.username);
     await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: lockKeys } } }).catch(() => {});
 
     enterTenantSchema('public');
@@ -202,10 +199,7 @@ export async function PATCH(
 
   // 3. 解除登录锁定
   if (action === 'unlock_login') {
-    const lockKeys = [
-      `user:${tenant.accountCode.toLowerCase()}:${targetUser.username.toLowerCase()}`,
-      ...(tenant.email ? [`user:${tenant.email.toLowerCase()}:${targetUser.username.toLowerCase()}`] : []),
-    ];
+    const lockKeys = buildTenantLoginLockKeys(tenant.accountCode, tenant.email, targetUser.username);
     await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: lockKeys } } });
 
     enterTenantSchema('public');

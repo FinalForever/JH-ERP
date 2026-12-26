@@ -160,7 +160,7 @@ export async function GET(req: NextRequest) {
   });
 
   const buf = await statementWorkbook.xlsx.writeBuffer();
-  const safeName = party.name.replace(/[\\/:*?"<>|]/g, '_');
+  const safeName = Array.from(party.name.replace(/[\u0000-\u001f\u007f\\/:*?"<>|]/g, '_').trim()).slice(0, 50).join('') || '往来单位';
   const rawFilename = `${isCustomer ? '客户对账单' : '供应商对账单'}-流水明细(${safeName})-${dateFrom}_${dateTo}.xlsx`;
   await writeAuditLog({ userId: auth.user.userId, username: auth.user.username, action: 'DATA_EXPORT', entityType: 'RECONCILIATION', ipAddress: getClientIp(req), summary: `导出${isCustomer ? '客户' : '供应商'}对账明细（${party.name}），共 ${entries.length} 条记录` });
 

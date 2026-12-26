@@ -80,7 +80,7 @@ check('超管退出后重放旧 Cookie 访问根路径被重定向登录页', we
 const sa2StillValid = await sa2.call('GET', '/api/auth/me');
 check('超管设备 A 退出不会撤销设备 B 的会话', sa2StillValid.status === 200, `${sa2StillValid.status}`);
 
-// v2.0.9 及更早版本的超管令牌没有 sessionId；验证其退出时按令牌摘要撤销，不影响其他设备。
+// v2.2.74 起强制要求超管令牌携带服务端 sessionId（fail-closed）：v2.0.9 及更早版本的无 sessionId 超管 JWT 升级后直接 401 失效（需重新登录），退出接口仍可正常清理 Cookie。
 const legacyToken = await new SignJWT({
   userId: sa1Login.body?.user?.id || sa2Login.body?.user?.id,
   username: SA_USER,
@@ -96,7 +96,7 @@ const legacyToken = await new SignJWT({
   .sign(new TextEncoder().encode(JWT_SECRET));
 const legacyCookie = `erp_session=${legacyToken}`;
 const legacyLoginCheck = await raw('GET', '/api/auth/me', legacyCookie);
-check('旧版无 sessionId 的超管令牌仍可在升级后正常使用', legacyLoginCheck.status === 200, `${legacyLoginCheck.status}`);
+check('旧版无 sessionId 的超管令牌在升级后被 fail-closed 拒绝（401）', legacyLoginCheck.status === 401, `${legacyLoginCheck.status}`);
 const legacyLogout = await raw('POST', '/api/auth/logout', legacyCookie);
 check('旧版超管令牌退出接口成功', legacyLogout.status === 200, `${legacyLogout.status}`);
 const legacyRoot = await raw('GET', '/', legacyCookie);

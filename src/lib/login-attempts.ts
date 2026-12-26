@@ -135,7 +135,7 @@ export async function recordLoginAttemptFailure(
   lockMinutes: number,
   windowMinutes?: number,
 ): Promise<{ lockedNow: boolean; failCount: number }> {
-  return withLoginAttemptRetry(() => publicPrisma.$transaction(async (tx) => {
+  const result = await withLoginAttemptRetry(() => publicPrisma.$transaction(async (tx) => {
     // 尚无计数行时，FOR UPDATE 锁不到任何东西；先按 key 串行化建行及后续更新。
     await tx.$queryRaw<Array<{ acquired: boolean }>>`
       SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0)) IS NULL AS acquired
@@ -154,9 +154,23 @@ export async function recordLoginAttemptFailure(
       FOR UPDATE
     `;
     const row = rows[0];
-    if (!row) throw new Error('登录失败计数行不存在');
-
     const now = new Date();
+    if (!row) {
+      // v2.2.75-fix4：若后台清理恰好在 upsert 与 FOR UPDATE 之间删除了陈旧行，在当前 advisory lock 事务内直接重建并计数
+      const rebuilt = nextLoginAttemptFailureState(
+        { failCount: 0, lockedUntil: null, windowStart: now },
+        now,
+        threshold,
+        lockMinutes,
+        windowMinutes,
+      );
+      await tx.loginAttempt.upsert({
+        where: { key },
+        update: { failCount: rebuilt.failCount, lockedUntil: rebuilt.lockedUntil, windowStart: rebuilt.windowStart },
+        create: { key, failCount: rebuilt.failCount, lockedUntil: rebuilt.lockedUntil, windowStart: rebuilt.windowStart },
+      });
+      return { lockedNow: rebuilt.locked, failCount: rebuilt.failCount };
+    }
     const next = nextLoginAttemptFailureState(
       { failCount: Number(row.fail_count), lockedUntil: row.locked_until, windowStart: row.window_start },
       now,
@@ -172,4 +186,17 @@ export async function recordLoginAttemptFailure(
     }
     return { lockedNow: next.locked, failCount: next.failCount };
   }, { maxWait: LOGIN_ATTEMPT_TX_MAX_WAIT_MS, timeout: LOGIN_ATTEMPT_TX_TIMEOUT_MS }));
+  // v2.2.75-fix3：按 1% 抽样异步清理超过 24 小时且已解锁的陈旧防爆破记录，防止 public.login_attempts 无限累积
+  if (Math.random() < 0.01) {
+    const now = new Date();
+    const staleBefore = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    void publicPrisma.loginAttempt.deleteMany({
+      where: {
+        windowStart: { lt: staleBefore },
+        updatedAt: { lt: staleBefore },
+        OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }],
+      },
+    }).catch(() => {});
+  }
+  return result;
 }

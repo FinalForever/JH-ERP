@@ -222,7 +222,13 @@ export async function clearSessionCookie(response: NextResponse): Promise<void> 
 }
 
 export async function signElevatedToken(
-  payload: { userId: string; tenantSchema: string; sessionVersion?: number },
+  payload: {
+    userId: string;
+    tenantSchema: string;
+    sessionVersion?: number;
+    deviceSessionId?: string;
+    sessionId?: string;
+  },
   ttlSeconds = 15 * 60,
 ): Promise<string> {
   return new SignJWT({ ...payload, elevated: true })
@@ -269,6 +275,8 @@ export async function verifyElevatedAccess(session: SessionUser): Promise<boolea
     const token = cookieStore.get(ELEVATED_COOKIE_NAME)?.value || await trustedMobileHeader('x-jh-elevated-token');
     if (!token) return false;
     const { payload } = await jwtVerify(token, getJwtSecret(), { algorithms: ['HS256'] });
+    if (session.deviceSessionId && payload.deviceSessionId !== session.deviceSessionId) return false;
+    if (session.sessionId && payload.sessionId !== session.sessionId) return false;
     return (
       payload.elevated === true &&
       payload.userId === session.userId &&
@@ -287,6 +295,8 @@ export async function signSystemInitToken(session: SessionUser): Promise<string>
       role: session.role,
       isSuperAdmin: session.isSuperAdmin,
       sessionVersion: session.sessionVersion,
+      deviceSessionId: session.deviceSessionId,
+      sessionId: session.sessionId,
     },
     getJwtSecret(),
   );
@@ -301,6 +311,8 @@ export async function verifySystemInitToken(token: string, session: SessionUser)
       role: session.role,
       isSuperAdmin: session.isSuperAdmin,
       sessionVersion: session.sessionVersion,
+      deviceSessionId: session.deviceSessionId,
+      sessionId: session.sessionId,
     },
     getJwtSecret(),
   );
@@ -542,6 +554,27 @@ export async function recordLoginFailure(ip: string, username: string): Promise<
 }
 
 /** v2.1.23：本次失败触发锁定时的提示（账号级 5 次 / IP 级 20 次，均为 15 分钟窗口、锁 15 分钟） */
+/** 生成租户用户对应的全部登录防爆破锁定键（含 tenant:、desktop-unlock: 及历史无前缀键，供重置密码与人工解锁共用） */
+export function buildTenantLoginLockKeys(
+  accountCode: string,
+  email: string | null | undefined,
+  username: string,
+): string[] {
+  const uname = username.toLowerCase();
+  const code = accountCode.toLowerCase();
+  const keys = new Set<string>([
+    `user:tenant:${code}:${uname}`,
+    `user:desktop-unlock:${code}:${uname}`,
+    `user:${code}:${uname}`,
+  ]);
+  if (email) {
+    const normalizedEmail = email.toLowerCase();
+    keys.add(`user:tenant:${normalizedEmail}:${uname}`);
+    keys.add(`user:${normalizedEmail}:${uname}`);
+  }
+  return Array.from(keys);
+}
+
 export function loginLockedMessage(fail: { lockScope?: 'user' | 'ip' | null }): string {
   return fail.lockScope === 'ip'
     ? `当前 IP 在 ${LOCK_WINDOW_MINUTES} 分钟内登录失败 ${IP_LOCK_THRESHOLD} 次，已锁定 ${LOCK_MINUTES} 分钟`

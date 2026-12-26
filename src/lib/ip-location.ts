@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import {
@@ -29,7 +30,7 @@ export type GeoLiteCityRecord = {
   city?: { names?: MmdbNames };
 };
 type MmdbReaderLike = { get: (ip: string) => GeoLiteCityRecord | null };
-type MmdbReaderFactory = (databasePath: string) => MmdbReaderLike;
+type MmdbReaderFactory = (databasePath: string) => MmdbReaderLike | Promise<MmdbReaderLike>;
 type IpLocationResolverOptions = {
   databaseDirectory?: string;
   /** Full path of GeoLite2-City.mmdb; defaults to GEOLITE2_CITY_DB or <databaseDirectory>/GeoLite2-City.mmdb. */
@@ -39,7 +40,7 @@ type IpLocationResolverOptions = {
   createMmdbReader?: MmdbReaderFactory;
   /** v2.1.17：网页上传库目录；null 表示不使用（测试） */
   storeDir?: string | null;
-  createGeoCnReader?: (databasePath: string) => { get: (ip: string) => GeoCnRecord | null };
+  createGeoCnReader?: (databasePath: string) => GeoCnReaderLike | Promise<GeoCnReaderLike>;
   getSourceConfig?: () => IpSourceConfig;
   generation?: () => number;
   warn?: (message: string) => void;
@@ -170,8 +171,8 @@ export function formatGeoLiteCityRecord(record: GeoLiteCityRecord | null | undef
   return parts.length ? parts.join(' ') : null;
 }
 
-function defaultCreateMmdbReader(databasePath: string): MmdbReaderLike {
-  const reader = new MmdbReader<CityResponse>(readFileSync(databasePath));
+async function defaultCreateMmdbReader(databasePath: string): Promise<MmdbReaderLike> {
+  const reader = new MmdbReader<CityResponse>(await readFile(databasePath));
   const type = String(reader.metadata?.databaseType || '');
   if (!/city|country/i.test(type)) throw new Error(`不是 City/Country 类型的 MMDB（${type || '未知类型'}）`);
   return { get: (ip) => reader.get(ip) as unknown as GeoLiteCityRecord | null };
@@ -200,8 +201,8 @@ export function formatGeoCnRecord(record: GeoCnRecord | null | undefined): { loc
   return { location: ['中国', ...parts, isp].filter(Boolean).join(' '), detailed: parts.length > 0 };
 }
 
-function defaultCreateGeoCnReader(databasePath: string): GeoCnReaderLike {
-  const reader = new MmdbReader<CityResponse>(readFileSync(databasePath));
+async function defaultCreateGeoCnReader(databasePath: string): Promise<GeoCnReaderLike> {
+  const reader = new MmdbReader<CityResponse>(await readFile(databasePath));
   const type = String(reader.metadata?.databaseType || '');
   if (!/^geocn/i.test(type)) throw new Error(`不是 GeoCN 数据库（${type || '未知类型'}）`);
   return { get: (ip) => reader.get(ip) as unknown as GeoCnRecord | null };
@@ -236,6 +237,7 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
   const warn = options.warn || ((message: string) => console.warn(`[GEOIP] ${message}`));
   const xdbSearchers = new Map<string, SearcherLike>();
   const mmdbReaders = new Map<string, MmdbReaderLike | GeoCnReaderLike>();
+  const mmdbPending = new Map<string, Promise<MmdbReaderLike | GeoCnReaderLike | null>>();
   const brokenPaths = new Set<string>();
   const unavailablePaths = new Set<string>();
   const warned = new Set<string>();
@@ -261,6 +263,7 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     for (const searcher of xdbSearchers.values()) { try { searcher.close?.(); } catch { /* ignore */ } }
     xdbSearchers.clear();
     mmdbReaders.clear();
+    mmdbPending.clear();
     brokenPaths.clear();
     unavailablePaths.clear();
     warned.clear();
@@ -268,26 +271,40 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     config = getConfig();
   };
 
-  function openReader<T>(file: string, open: (file: string) => T, label: string): T | null {
+  async function openReader<T extends MmdbReaderLike | GeoCnReaderLike>(
+    file: string,
+    open: (file: string) => T | Promise<T>,
+    label: string,
+  ): Promise<T | null> {
     if (brokenPaths.has(file)) return null;
     const existing = mmdbReaders.get(file);
     if (existing) return existing as T;
-    try {
-      const reader = open(file);
-      mmdbReaders.set(file, reader as MmdbReaderLike);
-      return reader;
-    } catch (error) {
-      brokenPaths.add(file);
-      const reason = error instanceof Error ? error.message : '未知错误';
-      warnOnce(`mmdb:${file}`, `无法读取 ${label} 数据库 ${file}：${reason}；改用下一个来源。`);
-      return null;
-    }
+    const inflight = mmdbPending.get(file);
+    if (inflight) return (await inflight) as T | null;
+    const gen = seenGeneration;
+    const task: Promise<MmdbReaderLike | GeoCnReaderLike | null> = Promise.resolve()
+      .then(() => open(file))
+      .then((reader) => {
+        if (seenGeneration === gen && generation() === gen) mmdbReaders.set(file, reader);
+        return reader;
+      })
+      .catch((error) => {
+        if (seenGeneration === gen && generation() === gen) brokenPaths.add(file);
+        const reason = error instanceof Error ? error.message : '未知错误';
+        warnOnce(`mmdb:${file}`, `无法读取 ${label} 数据库 ${file}：${reason}；改用下一个来源。`);
+        return null;
+      })
+      .finally(() => {
+        if (mmdbPending.get(file) === task) mmdbPending.delete(file);
+      });
+    mmdbPending.set(file, task);
+    return (await task) as T | null;
   }
 
   async function lookupSource(source: IpSourceId, ip: string, family: IpFamily): Promise<SourceResult> {
     if (source === 'geocn') {
       if (!geoCnPath || !fileExists(geoCnPath)) return { status: 'missing' };
-      const reader = openReader(geoCnPath, createGeoCnReader, 'GeoCN');
+      const reader = await openReader(geoCnPath, createGeoCnReader, 'GeoCN');
       if (!reader) return { status: 'missing' };
       try {
         const formatted = formatGeoCnRecord(reader.get(ip));
@@ -299,7 +316,7 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
     if (source === 'geolite2') {
       const file = uploadedGeoLitePath && fileExists(uploadedGeoLitePath) ? uploadedGeoLitePath : (fileExists(legacyMmdbPath) ? legacyMmdbPath : '');
       if (!file) return { status: 'missing' };
-      const reader = openReader(file, createMmdbReader, 'GeoLite2');
+      const reader = await openReader(file, createMmdbReader, 'GeoLite2');
       if (!reader) return { status: 'missing' };
       try {
         const location = formatGeoLiteCityRecord(reader.get(ip));
@@ -337,11 +354,17 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
 
   return async (rawIp: string): Promise<string> => {
     refreshIfChanged();
+    const lookupGen = seenGeneration;
+    const rememberIfCurrent = (ip: string, location: string): string => (
+      seenGeneration === lookupGen && generation() === lookupGen
+        ? rememberLocation(ip, location)
+        : location
+    );
     const parsed = normalizeIpForGeoLookup(rawIp);
     if (!parsed) return '未定位';
     const cached = locationCache.get(parsed.ip);
     if (cached) return cached;
-    if (!parsed.isPublic) return rememberLocation(parsed.ip, '内网/保留 IP（无法定位）');
+    if (!parsed.isPublic) return rememberIfCurrent(parsed.ip, '内网/保留 IP（无法定位）');
 
     let coarse = '';
     let anyAvailable = false;
@@ -351,14 +374,14 @@ export function createIpLocationResolver(options: IpLocationResolverOptions = {}
       if (result.status === 'hit' || result.status === 'nomatch') anyAvailable = true;
       if (result.status === 'error') anyError = true;
       if (result.status !== 'hit' || !result.location) continue;
-      if (result.detailed) return rememberLocation(parsed.ip, result.location);
+      if (result.detailed) return rememberIfCurrent(parsed.ip, result.location);
       if (!coarse) coarse = result.location;
     }
-    if (coarse) return rememberLocation(parsed.ip, coarse);
-    if (anyAvailable) return rememberLocation(parsed.ip, '未定位（数据库无匹配）');
-    if (anyError) return rememberLocation(parsed.ip, '未定位（离线 IP 数据库不可用）');
+    if (coarse) return rememberIfCurrent(parsed.ip, coarse);
+    if (anyAvailable) return rememberIfCurrent(parsed.ip, '未定位（数据库无匹配）');
+    if (anyError) return rememberIfCurrent(parsed.ip, '未定位（离线 IP 数据库不可用）');
     warnOnce(`missing:${parsed.family}`, `没有可用的离线 IP 库（GeoCN / GeoLite2-City / IPv${parsed.family} ip2region）；可由超级管理员在「超级管理台 → IP 归属地库」上传。登录通知将显示未定位。`);
-    return rememberLocation(parsed.ip, '未定位（未配置离线 IP 库）');
+    return rememberIfCurrent(parsed.ip, '未定位（未配置离线 IP 库）');
   };
 }
 

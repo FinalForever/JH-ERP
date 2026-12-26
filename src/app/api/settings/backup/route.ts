@@ -109,7 +109,7 @@ export async function POST(req: NextRequest) {
   };
 
   const filename = `嘉恒进销存全量备份-${makeTimestamp()}.json`;
-  const jsonText = JSON.stringify(backupPayload, null, 2);
+  const jsonText = JSON.stringify(backupPayload);
 
   await writeAuditLog({
     userId: auth.user.userId,

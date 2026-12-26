@@ -1017,7 +1017,7 @@ ipcMain.handle('print-html', async (event, payload) => {
         'html body td.font-mono[class*="jh-pdf-"], html body td.text-right[class*="jh-pdf-"], html body td.whitespace-nowrap[class*="jh-pdf-"] { white-space: nowrap !important; word-break: normal !important; }',
       ].join(' ')
     : '';
-  if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
+  if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256 || /[\u0000-\u001f\u007f]/.test(deviceName))) throw new Error('打印机名称无效');
   if (!html) return { ok: false, error: '打印内容为空' };
   // v2.1.91：lastPrinter 只在打印成功回调后写入，失败/取消不记住这台打印机（见下方回调）。
 
@@ -1124,7 +1124,7 @@ ipcMain.handle('register-paper-forms', async (event, payload) => {
   assertClientUnlocked();
   if (process.platform !== 'win32') return { ok: false, error: '仅 Windows 客户端支持自动注册系统纸型' };
   const deviceName = typeof payload?.deviceName === 'string' ? payload.deviceName : '';
-  if (deviceName.length > 256) throw new Error('打印机名称无效');
+  if (deviceName.length > 256 || /[\u0000-\u001f\u007f]/.test(deviceName)) throw new Error('打印机名称无效');
   try {
     const workDir = path.join(app.getPath('userData'), 'native-print');
     const first = await runNativePrint(
@@ -1152,7 +1152,7 @@ ipcMain.handle('print-native', async (event, payload) => {
   assertTrusted(event);
   assertClientUnlocked();
   const { layout, deviceName = '', copies = 1, docName = '', landscape = false, showDialog = false } = payload || {};
-  if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256)) throw new Error('打印机名称无效');
+  if (deviceName && (typeof deviceName !== 'string' || deviceName.length > 256 || /[\u0000-\u001f\u007f]/.test(deviceName))) throw new Error('打印机名称无效');
   const safeLayout = validateNativeLayout(layout);
   const safeCopies = boundedNumber(copies, 1, 1, 20);
   // v2.1.91：lastPrinter 只在原生打印确认成功后写入（与 print-html 同口径），失败不记住这台打印机。
@@ -1362,14 +1362,16 @@ ipcMain.handle('save-image-zip-bytes', async (event, payload) => {
 });
 
 const MAX_ACTIVE_ZIP_TRANSFERS = 5;
+let pendingZipDialogs = 0;
 
 ipcMain.handle('begin-image-zip-transfer', async (event, payload) => {
   assertTrusted(event);
   assertClientUnlocked();
   expireZipTransferSessions();
-  if (activeZipTransfers.size >= MAX_ACTIVE_ZIP_TRANSFERS) {
+  if (activeZipTransfers.size + pendingZipDialogs >= MAX_ACTIVE_ZIP_TRANSFERS) {
     return { ok: false, error: '同时进行的图片压缩包导出任务过多，请等待当前任务完成后重试' };
   }
+  pendingZipDialogs += 1;
   try {
     const filename = validateZipTransferFilename(payload?.filename);
     const totalBytes = payload?.totalBytes;
@@ -1404,6 +1406,8 @@ ipcMain.handle('begin-image-zip-transfer', async (event, payload) => {
     return { ok: true, transferId };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
+  } finally {
+    pendingZipDialogs = Math.max(0, pendingZipDialogs - 1);
   }
 });
 

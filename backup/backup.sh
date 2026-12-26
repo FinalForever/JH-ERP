@@ -49,7 +49,7 @@ send_backup_alert_body() {
   [ "${#nonce}" -eq 32 ] || return 1
   # v2.1.93：密钥从环境变量读进 python3 子进程（不进 argv / cmdline），stdin 传待签名数据。
   signature=$(printf '%s' "${ts}.${nonce}.${body}" | python3 "$HMAC_HELPER" alert) || return 1
-  curl --fail --silent --show-error --connect-timeout 2 --max-time 6 \
+  curl --fail --silent --show-error --connect-timeout 2 --max-time 15 \
     -X POST 'http://app:3000/api/internal/backup-alert' \
     -H 'Content-Type: application/json' \
     -H "x-jh-backup-timestamp: ${ts}" \

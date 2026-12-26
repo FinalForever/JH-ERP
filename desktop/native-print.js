@@ -149,24 +149,29 @@ function hasTrustedNativeCache(fs, dir, hash, deps) {
  * 运行原生打印。deps 注入 fs / child_process / workDir 便于测试。
  * 源文件在 asar 包内，PowerShell 读不到，所以先复制到 workDir/<hash>/。
  */
-function runNativePrint(job, deps) {
-  const { fs, workDir, platform = process.platform } = deps;
-  if (platform !== 'win32') return Promise.resolve({ ok: false, error: '原生 GDI 打印仅支持 Windows' });
-  const hash = nativeSourceHash(fs);
-  const dir = path.join(workDir, `gdi-${hash}`);
-  // 交互式系统打印框最长等待 10 分钟；当缓存源码与 DLL 均已通过可信校验时不再占住目录编译锁，避免阻塞 getSystemFonts 或其它打印请求。
-  if (job && job.showDialog && !deps.elevate && hasTrustedNativeCache(fs, dir, hash, deps)) {
-    return runNativePrintLocked(job, deps, dir, hash);
+function resolveElevatedNativeDir(fs) {
+  // v2.2.75-fix1：仅在尚未位于 app.asar.unpacked 时才替换，避免出现 app.asar.unpacked.unpacked
+  const candidate = NATIVE_DIR.includes('app.asar') && !NATIVE_DIR.includes('app.asar.unpacked')
+    ? NATIVE_DIR.replace('app.asar', 'app.asar.unpacked')
+    : NATIVE_DIR;
+  if (candidate.includes('app.asar') && !candidate.includes('app.asar.unpacked')) return null;
+  try {
+    for (const f of NATIVE_SOURCE_FILES) {
+      const bundled = fs.readFileSync(path.join(NATIVE_DIR, f));
+      const unpackedPath = path.join(candidate, f);
+      if (!fs.existsSync(unpackedPath)) return null;
+      const unpacked = fs.readFileSync(unpackedPath);
+      if (crypto.createHash('sha256').update(bundled).digest('hex') !== crypto.createHash('sha256').update(unpacked).digest('hex')) {
+        return null;
+      }
+    }
+    return candidate;
+  } catch {
+    return null;
   }
-  // v2.1.94：同一个缓存目录（gdi-<源码哈希>）下的「校验/重建 DLL + 写 job 文件 + 起 ps1 + 读结果」串行执行。
-  // 并发打印两张单时，旧代码会同时：① 两个子进程一起编译同一个 JhGdiPrint.dll（互相覆盖成半截文件）；
-  // ② 一个进程清理 job-*.json 时把另一个进程正在读的文件删掉。锁粒度按目录，不阻塞不同版本的客户端。
-  return serializeNativePrintDir(dir, () => runNativePrintLocked(job, deps, dir, hash));
 }
 
-function runNativePrintLocked(job, deps, dir, hash) {
-  const defaultTimeout = (job && (job.showDialog || deps.elevate)) ? NATIVE_DIALOG_TIMEOUT_MS : NATIVE_TIMEOUT_MS;
-  const { fs, childProcess, timeoutMs = defaultTimeout, elevate = false } = deps;
+function prepareNativeCache(fs, dir, hash, deps) {
   fs.mkdirSync(dir, { recursive: true });
   // v2.1.93：缓存目录在 userData 下可被本机其他程序改写——复用前逐个校验 SHA-256，不匹配则删除并用随包源码重建。
   for (const f of NATIVE_SOURCE_FILES) {
@@ -185,10 +190,6 @@ function runNativePrintLocked(job, deps, dir, hash) {
       fs.writeFileSync(target, bundled);
     }
   }
-  // v2.1.93：编译缓存 DLL 的可信锚点不再放在 userData 里——同目录的 .sha256 文件和 DLL 一起写，
-  // 能改 DLL 的人也能把 stamp 改成匹配值，校验形同虚设。锚点改由主进程存进 safeStorage（DPAPI，绑当前
-  // Windows 账户），并通过 -ExpectedCacheHash 传给 ps1：候缓存必须同时「磁盘哈希 == 安全存储锚点」
-  // 才复用；没有有效锚点一律删除重建。旧版留下的 stamp 文件顺手清掉。
   const dllPath = path.join(dir, 'JhGdiPrint.dll');
   const legacyStamp = `${dllPath}.sha256`;
   if (fs.existsSync(legacyStamp)) { try { fs.unlinkSync(legacyStamp); } catch { /* ignore */ } }
@@ -210,6 +211,92 @@ function runNativePrintLocked(job, deps, dir, hash) {
     if (trustedHash) expectedCacheHash = trustedHash;
     else { try { fs.unlinkSync(dllPath); } catch { /* ignore */ } }
   }
+  return { dllPath, expectedCacheHash };
+}
+
+/** 按 Windows CommandLineToArgvW 规则转义单个命令行参数：引号前与末尾连续反斜杠均需倍增。 */
+function quoteWindowsArg(value) {
+  const s = String(value);
+  return `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')}"`;
+}
+
+function spawnElevatedRegisterForms(job, deps, scriptDir) {
+  const { childProcess, timeoutMs = NATIVE_DIALOG_TIMEOUT_MS } = deps;
+  const powershellExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const rawPrinter = typeof job?.printer === 'string' ? job.printer : '';
+  if (/[\u0000-\u001f\u007f]/.test(rawPrinter)) {
+    return Promise.resolve({ ok: false, error: '打印机名称包含非法控制字符' });
+  }
+  const printerName = rawPrinter.slice(0, 256);
+  // v2.2.75：UAC 提权严禁传入 %APPDATA% 下的 -Cache/-Job/-Result/-HashOut，仅从只读安装目录纯内存编译并通过退出码回报结果
+  const args = [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.join(scriptDir, 'jh-gdi-print.ps1'),
+    '-Source', path.join(scriptDir, 'JhGdiPrint.cs'),
+    '-Action', 'registerForms',
+    ...(printerName ? [`-Printer:${printerName}`] : []),
+  ];
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value) => { if (!settled) { settled = true; resolve(value); } };
+    let child;
+    try {
+      const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+      const argListExpr = `@(${args.map((a) => psQuote(quoteWindowsArg(a))).join(',')})`;
+      const cmd = `$ErrorActionPreference = 'Stop'; try { $p = Start-Process -FilePath ${psQuote(powershellExe)} -ArgumentList ${argListExpr} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($null -eq $p) { exit 1223 }; exit $p.ExitCode } catch { exit 1223 }`;
+      child = childProcess.spawn(powershellExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true });
+    } catch (err) {
+      done({ ok: false, error: `无法启动 Windows PowerShell：${err?.message || err}` });
+      return;
+    }
+    const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } done({ ok: false, timedOut: true, error: '系统纸型注册超时' }); }, timeoutMs);
+    child.on('error', (err) => { clearTimeout(timer); done({ ok: false, error: `无法启动 Windows PowerShell：${err?.message || err}` }); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) return done({ ok: true });
+      if (code === 1223) return done({ ok: false, error: 'cancelled' });
+      done({ ok: false, error: `未能写入系统纸型（退出码 ${code}）` });
+    });
+  });
+}
+
+function runNativePrint(job, deps) {
+  const { fs, workDir, platform = process.platform } = deps;
+  if (platform !== 'win32') return Promise.resolve({ ok: false, error: '原生 GDI 打印仅支持 Windows' });
+  if (deps.elevate) {
+    // v2.2.75：fail-closed 提权校验，只允许 registerForms 且必须命中只读安装目录，绝不回退用户可写 %APPDATA% 目录
+    if (!job || job.action !== 'registerForms') {
+      return Promise.resolve({ ok: false, error: '仅允许系统纸型注册使用管理员提权' });
+    }
+    const elevatedDir = resolveElevatedNativeDir(fs);
+    if (!elevatedDir) {
+      return Promise.resolve({ ok: false, error: '无法定位只读原生打印脚本目录，已拒绝提权执行' });
+    }
+    return spawnElevatedRegisterForms(job, deps, elevatedDir);
+  }
+  const hash = nativeSourceHash(fs);
+  const dir = path.join(workDir, `gdi-${hash}`);
+  // v2.2.75：在锁内判断缓存是否可只读复用——仅当 expectedCacheHash 有效（不会重编译 DLL）时才放锁启动交互式弹窗，避免锁外编译写竞争。
+  if (job && job.showDialog) {
+    return serializeNativePrintDir(dir, () => {
+      const prepared = prepareNativeCache(fs, dir, hash, deps);
+      if (prepared.expectedCacheHash) {
+        return Promise.resolve({ deferred: true, prepared });
+      }
+      return spawnNativePrint(job, deps, dir, hash, prepared).then((result) => ({ deferred: false, result }));
+    }).then((outcome) => (outcome.deferred ? spawnNativePrint(job, deps, dir, hash, outcome.prepared) : outcome.result));
+  }
+  return serializeNativePrintDir(dir, () => {
+    const prepared = prepareNativeCache(fs, dir, hash, deps);
+    return spawnNativePrint(job, deps, dir, hash, prepared);
+  });
+}
+
+function spawnNativePrint(job, deps, dir, hash, prepared) {
+  const defaultTimeout = (job && job.showDialog) ? NATIVE_DIALOG_TIMEOUT_MS : NATIVE_TIMEOUT_MS;
+  const { fs, childProcess, timeoutMs = defaultTimeout } = deps;
+  const { dllPath, expectedCacheHash } = prepared;
+  const sha256File = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const id = crypto.randomUUID();
   const jobPath = path.join(dir, `job-${id}.json`);
   const resultPath = path.join(dir, `job-${id}.result.json`);
@@ -257,16 +344,7 @@ function runNativePrintLocked(job, deps, dir, hash) {
     try {
       // v2.1.94：用系统目录的结对路径（SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe），
       // 不再按 PATH 查 `powershell.exe`——当前目录/被改写的 PATH 里的同名程序会先被找到。
-      if (elevate) {
-        // 仅针对单次 registerForms 触发一次性 UAC 提权，避免用户用管理员身份运行整个 Electron 导致 %APPDATA% / DPAPI 串账户
-        const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
-        const winArgQuote = (s) => `"${String(s).replace(/"/g, '\\"')}"`;
-        const argListExpr = `@(${args.map((a) => psQuote(winArgQuote(a))).join(',')})`;
-        const cmd = `$ErrorActionPreference = 'Stop'; try { $p = Start-Process -FilePath ${psQuote(powershellExe)} -ArgumentList ${argListExpr} -Verb RunAs -WindowStyle Hidden -Wait -PassThru; if ($null -eq $p) { exit 1223 }; exit $p.ExitCode } catch { exit 1223 }`;
-        child = childProcess.spawn(powershellExe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], { windowsHide: true });
-      } else {
-        child = childProcess.spawn(powershellExe, args, { windowsHide: true });
-      }
+      child = childProcess.spawn(powershellExe, args, { windowsHide: true });
     } catch (err) {
       done({ ok: false, error: `无法启动 Windows PowerShell：${err?.message || err}` });
       return;
@@ -287,10 +365,7 @@ function runNativePrintLocked(job, deps, dir, hash) {
         done({ ...parsed, ok }, { remember: ok });
         return;
       }
-      if (elevate && code === 1223) {
-        done({ ok: false, error: 'cancelled' });
-        return;
-      }
+
       done({ ok: false, error: `原生打印失败（退出码 ${code}）${stderr ? `：${stderr.trim().slice(0, 500)}` : ''}` });
     });
   });
@@ -303,5 +378,6 @@ module.exports = {
   validateNativeLayout,
   buildNativeJob,
   nativeSourceHash,
+  quoteWindowsArg,
   runNativePrint,
 };

@@ -63,36 +63,36 @@ export async function canReadUploadedFile(
   const fileUrl = `/api/uploads/${filename}`;
   const imageReferences = getImageUploadReferenceCandidates(fileUrl);
   const attachmentReferences = getUploadReferenceCandidates(fileUrl, 'attachment');
-  const readable: Array<Promise<boolean>> = [];
+  // v2.2.74：按命中率短路顺序查库，单图请求最多占用 1 条租户连接，避免 7 路并发打满连接池误返 404
+  const checks: Array<() => Promise<boolean>> = [];
 
   if (imageReferences.length && ['products.view', 'sales.view', 'purchases.view', 'inventory.view'].some((key) => hasPermission(user, key))) {
-    readable.push((async () => {
-      const [productImage, variantImage] = await Promise.all([
-        prisma.product.findFirst({ where: { images: { hasSome: imageReferences } }, select: { id: true } }),
-        prisma.productVariant.findFirst({ where: { image: { in: imageReferences } }, select: { id: true } }),
-      ]);
-      return Boolean(productImage || variantImage);
-    })());
-  }
-  if (attachmentReferences.length && hasPermission(user, 'sales.view')) {
-    readable.push(prisma.salesOrder.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } }).then(Boolean));
-  }
-  if (attachmentReferences.length && hasPermission(user, 'purchases.view')) {
-    readable.push(prisma.purchaseOrder.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } }).then(Boolean));
-  }
-  if (attachmentReferences.length && ['finance.view', 'finance.collect', 'finance.pay'].some((key) => hasPermission(user, key))) {
-    readable.push(prisma.fundFlow.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } }).then(Boolean));
+    checks.push(async () => Boolean(await prisma.product.findFirst({ where: { images: { hasSome: imageReferences } }, select: { id: true } })));
+    checks.push(async () => Boolean(await prisma.productVariant.findFirst({ where: { image: { in: imageReferences } }, select: { id: true } })));
   }
   if (imageReferences.length && ['products.view', 'sales.view', 'purchases.view', 'inventory.view', 'finance.view', 'analytics.view', 'settings.view'].some((key) => hasPermission(user, key))) {
-    readable.push(prisma.systemSetting.findFirst({
+    checks.push(async () => Boolean(await prisma.systemSetting.findFirst({
       where: { OR: [{ shopLogoUrl: { in: imageReferences } }, { shopStampUrl: { in: imageReferences } }] },
       select: { id: true },
-    }).then(Boolean));
+    })));
   }
-  if (imageReferences.length) readable.push(canReadReferencedPrintImage(user, fileUrl));
+  if (attachmentReferences.length && hasPermission(user, 'sales.view')) {
+    checks.push(async () => Boolean(await prisma.salesOrder.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } })));
+  }
+  if (attachmentReferences.length && hasPermission(user, 'purchases.view')) {
+    checks.push(async () => Boolean(await prisma.purchaseOrder.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } })));
+  }
+  if (attachmentReferences.length && ['finance.view', 'finance.collect', 'finance.pay'].some((key) => hasPermission(user, key))) {
+    checks.push(async () => Boolean(await prisma.fundFlow.findFirst({ where: { attachments: { hasSome: attachmentReferences } }, select: { id: true } })));
+  }
+  if (imageReferences.length) {
+    checks.push(() => canReadReferencedPrintImage(user, fileUrl));
+  }
 
   try {
-    if ((await Promise.all(readable)).some(Boolean)) return true;
+    for (const check of checks) {
+      if (await check()) return true;
+    }
   } catch {
     // A failed authorization lookup must not fall back to broader tenant-wide access.
     return false;

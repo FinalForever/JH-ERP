@@ -50,7 +50,7 @@ test('login and invitation failures share one PostgreSQL row-lock transaction', 
   assert.ok(helper.indexOf('pg_advisory_xact_lock') < helper.indexOf('tx.loginAttempt.upsert'));
   assert.match(helper, /SELECT "fail_count", "locked_until"[\s\S]*FOR UPDATE/);
   assert.match(read('src/lib/auth.ts'), /recordLoginAttemptFailure\(key, lockThresholdForKey\(key\), LOCK_MINUTES, LOCK_WINDOW_MINUTES\)/);
-  assert.match(read('src/lib/registration-invite.ts'), /recordLoginAttemptFailure\(key, INVITE_FAIL_LIMIT, INVITE_LOCK_MINUTES\)/);
+  assert.match(read('src/lib/registration-invite.ts'), /recordLoginAttemptFailure\(key, INVITE_FAIL_LIMIT, INVITE_LOCK_MINUTES, INVITE_LOCK_MINUTES\)/);
   assert.doesNotMatch(read('src/lib/auth.ts'), /existing\.failCount \+ 1/);
   assert.doesNotMatch(read('src/lib/registration-invite.ts'), /existing\.failCount \+ 1/);
 });

@@ -45,7 +45,7 @@ export async function PATCH(req: NextRequest) {
   const effectiveWebhookEnabled = parsed.data.notificationWebhookEnabled ?? current.notificationWebhookEnabled;
   const webhookChanged = parsed.data.notificationWebhookUrl !== undefined && parsed.data.notificationWebhookUrl !== current.notificationWebhookUrl;
   const webhookNewlyEnabled = effectiveWebhookEnabled === true && current.notificationWebhookEnabled !== true;
-  if ((webhookChanged || webhookNewlyEnabled) && effectiveWebhookEnabled === true && effectiveWebhook) {
+  if ((webhookChanged || webhookNewlyEnabled) && effectiveWebhook) {
     const dnsError = await validateWebhookDns(effectiveWebhook);
     if (dnsError) return noStoreJson({ error: dnsError }, { status: 400 });
   }

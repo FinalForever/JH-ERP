@@ -153,7 +153,7 @@ test('v2.2.66 fix4: report printHtml sets margins/fitToPageWidth, native UAC can
 
   const nativeJs = read('desktop/native-print.js');
   assert.match(nativeJs, /function hasTrustedNativeCache\(/);
-  assert.match(nativeJs, /elevate && code === 1223/);
+  assert.match(nativeJs, /function spawnElevatedRegisterForms[\s\S]*?if \(code === 1223\) return done\(\{ ok: false, error: 'cancelled' \}\);/);
 
   const ciPs1 = read('desktop/native/ci-print-test.ps1');
   assert.doesNotMatch(ciPs1, /[^\x00-\x7f]/, 'ci-print-test.ps1 must stay ASCII-only');

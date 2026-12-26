@@ -186,7 +186,7 @@ function cachedCidrs(raw: string | undefined): Cidr[] {
 
 function lastForwardedIp(h: Headers): string {
   const xff = normalizeIp(h.get('x-forwarded-for')?.split(',').at(-1));
-  if (xff && /^[0-9a-f:.]+$/i.test(xff)) return xff;
+  if (xff && (parseV4(xff) !== null || parseV6(xff) !== null)) return xff;
   return '';
 }
 

@@ -95,10 +95,25 @@ public static class JhGdiPrint
         }
         catch (Exception ex)
         {
-            result = "{\"ok\":false,\"error\":" + Json.Quote(ex.Message) + ",\"detail\":" + Json.Quote(ex.ToString()) + "}";
+            result = "{\"ok\":false,\"error\":" + Json.Quote(string.IsNullOrEmpty(ex.Message) ? "原生打印执行失败" : ex.Message) + "}";
         }
         if (!string.IsNullOrEmpty(resultPath)) File.WriteAllText(resultPath, result, new UTF8Encoding(false));
         return result;
+    }
+
+    /// <summary>无文件 I/O 纸型注册入口（供 UAC 提权进程直接传参调用，避免读取或写入用户可写目录）。</summary>
+    public static string RunRegisterForms(string printer)
+    {
+        try
+        {
+            var job = new Dictionary<string, object>();
+            job["printer"] = printer ?? "";
+            return RegisterStandardForms(job);
+        }
+        catch (Exception ex)
+        {
+            return "{\"ok\":false,\"error\":" + Json.Quote(string.IsNullOrEmpty(ex.Message) ? "系统纸型注册失败" : ex.Message) + "}";
+        }
     }
 
     static string Print(Dictionary<string, object> job)
@@ -167,7 +182,7 @@ public static class JhGdiPrint
                     if (hPreDm != IntPtr.Zero)
                     {
                         if (pPreDm != IntPtr.Zero) GlobalUnlock(hPreDm);
-                        try { ps.SetHdevmode(hPreDm); } catch { }
+                        try { ps.SetHdevmode(hPreDm); } catch (Exception dmEx) { Console.Error.WriteLine("[JhGdiPrint] SetHdevmode warning: " + dmEx.Message); }
                         GlobalFree(hPreDm);
                     }
                 }

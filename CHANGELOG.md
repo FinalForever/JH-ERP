@@ -1,5 +1,72 @@
 # 嘉恒进销存（JH-ERP）版本变更记录
 
+## v2.2.75-fix7 (2026-12-26)
+
+### 隔离上机验收最终收口（旧版无 `sessionId` 超管令牌口径对齐）
+- **明示并对齐 fail-closed 策略**：保持 `src/lib/auth.ts` 中 `if (!parsed.sessionId) return null;` 的严格服务端会话校验——v2.0.9 及更早版本签发的无 `sessionId` 超管 JWT 升级后直接返回 `401` 失效（须重新登录获取带 `sessionId` 的新会话），`POST /api/auth/logout` 仍正常返回 `200` 并清理 Cookie。同步更新 `scripts/e2e/e2e-auth-logout.mjs` 断言与 `AI-AGENT-HANDOFF.md` 说明。
+
+## v2.2.75-fix6 (2026-12-26)
+
+### 隔离上机验收阻断修复
+- **TypeScript 闭包空值收窄（TS2345）**：`src/lib/notifications.ts` 在进入异步通知闭包前以局部 `const` 捕获经 `hasUsableSecret` 收窄的 `telegramToken`、`telegramChatId`、`webhookUrl`，修复 `tsc` / `next build` 类型检查失败。
+- **ESLint `prefer-const` 修复**：`src/lib/ip-location.ts` 将 `let task!` 改为 `const task`，消除 lint 报错。
+- **停用租户锁定通知与单测对齐**：`src/app/api/auth/login/route.ts` 停用租户失败分支补齐 `notifyLoginFailureAtLockout` 回调，并同步更新 `tests/v2.0.9-notifications-security.test.ts` 失败计数分支断言（`8 === 8`）。
+- **Prisma 数组事务惰性 `PrismaPromise` 兼容**：`src/lib/prisma.ts` 改用 `WeakMap` + 惰性 `Proxy` 包装 `$queryRaw` / `$executeRaw` 返回值，独立 `await` 时追踪在途操作计数，传入 `$transaction([...])` 时自动解包还原为原生 `PrismaPromise`，修复真库数组事务集成测试失败。
+
+## v2.2.75-fix5 (2026-12-26)
+
+### 测试断言最终同步（T-01 ~ T-02）
+- **移动端单测版本号正则同步（T-01）**：`mobile/tests/mobile-app.test.mjs` 第 314、368 行正则 `2\.2\.73` 同步更新为 `2\.2\.75`。
+- **Windows 提权取消退出码单测同步（T-02）**：`tests/v2.2.66-print-plan-b.test.ts` 第 156 行更新为匹配 `spawnElevatedRegisterForms` 中的 `if (code === 1223) return done({ ok: false, error: 'cancelled' });`。
+
+## v2.2.75-fix4 (2026-12-26)
+
+### 隔离复查收口（F3-01 ~ F3-03）
+- **单测断言同步（F3-01）**：`tests/login-attempt-lockout.test.ts` 同步更新邀请码限流 4 参数断言（含 `windowMinutes`），修复全量单测回归。
+- **防爆破并发清理竞态修复（F3-02）**：`src/lib/login-attempts.ts` 后台 1% 抽样清理增加 `updatedAt < staleBefore` 条件，并在 `recordLoginAttemptFailure` 事务内 `FOR UPDATE` 未命中时直接重建计数行，消除并发删行导致的非重试 500。
+- **GeoIP 异步单飞与热重载代次保护（F3-03）**：`src/lib/ip-location.ts` 改用 `Promise.resolve().then(() => open(file))` 并在 `finally` 按引用匹配删除 `mmdbPending`，消除同步抛错残留死 Promise；查询入口校验 `lookupGen`，防止跨热重载代次的旧结果写入新 `locationCache`。
+- **版本号文档与单测全量对齐**：同步更新 `INSTALL.md`、`AI-AGENT-HANDOFF.md`、`mobile/README-移动端.md` 以及 `tests/v2.1.58-mobile-version-policy.test.mjs`、`mobile/tests/android-client.test.mjs`、`mobile/tests/mobile-app.test.mjs` 中的 `2.2.75` / `2027501` 版本口径。
+
+## v2.2.75-fix3 (2026-12-26)
+
+### 全仓深挖收口（N-01 ~ N-05）
+- **保留名校验对齐（N-01）**：`src/lib/tenant-registry-sync.ts` 的 `buildTenantRegistryPatch()` 补齐 `superadmin` 保留名称拦截，防止已有账套改名为 `superadmin`。
+- **会话与防爆破表自动清理（N-02）**：`src/lib/device-sessions.ts` 在新建设备会话时清理过期或撤销超过 30 天的历史记录；`src/lib/login-attempts.ts` 按 1% 抽样异步清理超过 24 小时且已解锁的陈旧记录。
+- **邀请码防爆破窗口（N-03）**：`src/lib/registration-invite.ts` 向 `recordLoginAttemptFailure` 传入固定 15 分钟计数窗口，避免共享出口 IP 跨月累计误锁。
+- **GeoIP 异步非阻塞加载（N-04）**：`src/lib/ip-location.ts` 将 MMDB 读取由 `readFileSync` 改为 `fs/promises.readFile` 并配合单飞 Promise 缓存，避免首次加载或热重载大库阻塞主线程。
+- **移动端认证路径扩展防误登出（N-05）**：`mobile/app/src/lib/api.ts` 的 `AUTH_PATHS` 预置 `/api/auth/password`、`/api/auth/2fa`、`/api/auth/device-recovery`、`/api/settings/system-init/access`。
+
+## v2.2.75-fix2 (2026-12-26)
+
+### 一致性微调
+- **桌面端打印 IPC `deviceName` 校验对齐**：`desktop/main.js` 中 `print-html` 与 `print-native` 同步补充 ASCII 控制字符拦截，与 `register-paper-forms` 保持一致。
+- **PowerShell 提权 `-Printer:` 冒号绑定**：`desktop/native-print.js` 改用 `-Printer:${printerName}` 传参，消除打印机名以 `-` 开头时的参数名解析歧义。
+
+## v2.2.75-fix1 (2026-12-26)
+
+### 细节与边界微调（V75-01 ~ V75-05）
+- **Windows UAC 提权转义与脚本边界（V75-01）**：`desktop/native-print.js` 新增标准 `CommandLineToArgvW` 参数转义 `quoteWindowsArg` 并修正 `resolveElevatedNativeDir` 对 `app.asar.unpacked` 的幂等判断；`desktop/main.js` 拦截含控制字符的 `deviceName`；`jh-gdi-print.ps1` 在 `registerForms` 模式禁止传入 `$Cache/$Job/$Result/$HashOut` 且 `catch` 分支不写文件。
+- **提权注册纸型 UI 提示修复（V75-02）**：`PaperPrinterSettings.tsx` 在提权成功未返回具体计数时展示「已完成常用针打纸型注册（241×139.7 / 93.1 / 279.4mm）」，不再误显示「新增 0 个、已存在 0 个」。
+- **系统初始化 409 锁冲突、附件弱 ETag 协商格式与对账导出文件名清洗（V75-03 ~ V75-05）**：`system-init/route.ts` 补齐租户备份锁冲突 `409` 返回；`uploads/[filename]/route.ts` 弱 ETag 纳入协商后的 `contentType`；`finance/reconciliation/export/route.ts` 剥离控制字符并按码点截断超长往来单位名。
+
+## v2.2.75 (2026-12-26)
+
+### 深度复查残余风险与边界收口（R-01 ~ R-08）
+- **Windows UAC 提权链彻底加固（R-01）**（`desktop/native-print.js`、`desktop/native/jh-gdi-print.ps1`、`desktop/native/JhGdiPrint.cs`）：`elevate: true` 严格 fail-closed 仅允许 `registerForms` 且必须命中只读解包目录，绝不静默回退 `%APPDATA%`；不再传入 `-Cache/-Job/-Result/-HashOut`，改由只读 `JhGdiPrint.cs` 纯内存 `Add-Type` 编译并经 `[JhGdiPrint]::RunRegisterForms($Printer)` 无文件 I/O 执行，仅靠进程退出码回报结果，彻底消除提权 DLL TOCTOU 与管理员任意文件覆写风险。
+- **超管端解封与重置密码锁键统一（R-02）**（`src/lib/auth.ts`、`src/app/api/users/route.ts`、`src/app/api/tenants/[id]/users/route.ts`）：抽离统一 `buildTenantLoginLockKeys()`，同步修复超管端 `reset_password` 与 `unlock_login` 漏清 `user:tenant:` 与 `user:desktop-unlock:` 锁定键的问题。
+- **备份导入子表行数上限与锁冲突提示（R-03、R-08）**（`src/lib/backup-restore.ts`、`src/app/api/settings/backup/import/route.ts`、`src/app/api/auth/login/route.ts`）：`MAX_BACKUP_IMPORT_ROWS = 200_000` 同步计入 `salesOrders`/`purchaseOrders`/`stocktakeOrders`/`purchaseReturns` 的全部嵌套 `items` 与 `allocations`；备份导入遇租户备份锁冲突明确返回 `409`；停用租户触发第 5 次登录失败时返回 `429` 锁定提示。
+- **数据库原生 SQL 在途追踪与系统初始化事务超时（R-04）**（`src/lib/prisma.ts`、`src/app/api/settings/system-init/route.ts`）：`transactionAwareClient` 同步包装 `$queryRaw`/`$executeRaw`/`$queryRawUnsafe`/`$executeRawUnsafe` 的 `prismaInFlightOps` 计数与时间戳刷新；系统初始化清空 19 张业务表事务配置 `{ maxWait: 15_000, timeout: 120_000 }`。
+- **桌面端打印锁竞态、附件弱 ETag 与日志编码边界（R-05、R-06、R-07）**（`desktop/native-print.js`、`src/app/api/uploads/[filename]/route.ts`、`scripts/peer-stamp.cjs`）：`showDialog` 仅在锁内确认 `expectedCacheHash` 有效时才放锁启动弹窗，需重编译 DLL 时在锁内完成；附件接口改用 `O(1)` 弱 ETag 并在 200 响应正常下发，消除 SHA-256 开销与 304 死代码；`peer-stamp.cjs` 仅对 `hex`/`base64`/`base64url` 做字节解码，修复 `utf16le`/`ucs2` NUL 乱码并对未知编码透传原生处理。
+
+## v2.2.74 (2026-12-26)
+
+### 安全审计与稳定性全面加固
+- **Prisma 连接池与密文扫描加固**（`src/lib/prisma.ts`）：在 `$allOperations` 与 `$transaction` 中维护每租户在途操作计数 `prismaInFlightOps` 并实时刷新最近使用时间，仅在无在途请求/事务、无活跃连接且超出宽限期时淘汰非 `public` 租户客户端，同时新增低频后台回收定时器；为密文非分批扫描路径增加 50,000 行上限熔断防 OOM。
+- **登录防爆破与提权会话收口**（`src/app/api/users/route.ts`、`src/app/api/auth/login/route.ts`、`src/lib/auth.ts`、`src/lib/system-init-access.ts`、`src/app/api/auth/reauth/**`）：管理员重置员工密码时同步清理 `user:tenant:`、`user:desktop-unlock:` 及历史锁定键；停用租户登录失败亦计入防爆破计数；租户/超管登录成功统一清理残留提权与系统初始化 Cookie；提权令牌与系统初始化令牌绑定 `deviceSessionId` / `sessionId`。
+- **备份锁与导入导出加固**（`src/lib/tenant-backup.ts`、`src/app/api/settings/backup/**`、`src/app/api/settings/system-init/route.ts`、`src/lib/backup-restore.ts`、`src/lib/import-jobs.ts`、`src/app/api/export/excel/route.ts`）：将 JSON 备份导入与系统初始化的保护性备份和删表重建事务合并纳入同一次 `withTenantBackupLock` 临界区；补齐 `customerOpeningDebts` ID 校验与 20 万行导入上限；导出取消 `null, 2` 缩进降低内存峰值；账套物理备份表清单收窄为 `relkind = 'r'`；补齐 Excel 历史持久化告警日志与导入测试清理。
+- **通知派发、附件鉴权与日志基础加固**（`src/lib/notifications.ts`、`backup/backup.sh`、`src/app/api/notifications/tenant/route.ts`、`src/app/api/superadmin/notifications/route.ts`、`src/lib/upload-access.ts`、`src/app/api/uploads/[filename]/route.ts`、`src/lib/access-guard.ts`、`scripts/peer-stamp.cjs`）：多通知渠道改为 `Promise.allSettled` 并行派发并提升 `backup.sh` 告警超时至 15 秒；Webhook 修改 URL 时无论启用状态均校验 DNS；附件鉴权改为按命中率短路顺序查库并在常规 `no-store` 请求跳过冗余 SHA-256 ETag；`X-Forwarded-For` 复用严格 IPv4/IPv6 解析；`peer-stamp.cjs` 改用 `StringDecoder` 修复 `Uint8Array`、非 UTF-8 编码与跨分片中文乱码。
+- **Windows 桌面端与移动端加固**（`desktop/package.json`、`desktop/native-print.js`、`desktop/main.js`、`desktop/native/JhGdiPrint.cs`、`mobile/android/.../TokenStore.java`、`mobile/ios/.../ServerStore.swift`）：桌面端通过 `asarUnpack` 解包原生打印脚本，UAC 提权优先执行只读安装目录脚本；`showDialog` 打印改为短时持锁校验缓存后放锁执行；ZIP 分块导出在弹窗前原子占槽防止并发绕过；`JhGdiPrint.cs` 不再向前端泄露异常完整堆栈并记录 `SetHdevmode` 告警；Android/iOS 令牌存储修复瞬时异常清旧值与 `SecItemAdd`/`SecItemUpdate` 状态码检查。
+
 > 本文件保存 v2.1.57 及更早版本 INSTALL.md 中的历代变更说明与历史部署/升级记录（自 v2.1.58 起从 INSTALL.md 移出，原文未删改，仅供查阅历史）。
 > **不要按本文件中的旧版本号、旧角色 schema 版本或旧步骤部署当前版本**；当前全新安装请以 INSTALL.md 为准，开发交接见 AI-AGENT-HANDOFF.md。
 

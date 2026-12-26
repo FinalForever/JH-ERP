@@ -87,8 +87,11 @@ final class TokenStore {
             System.arraycopy(iv, 0, all, 0, iv.length);
             System.arraycopy(encrypted, 0, all, iv.length, encrypted.length);
             editor.putString(account, Base64.encodeToString(all, Base64.NO_WRAP)).apply();
-        } catch (Exception e) {
+        } catch (KeyPermanentlyInvalidatedException e) {
+            // 仅在密钥永久失效时清理旧密文；偶发 Keystore 不可用或锁屏异常不抹除既有有效令牌
             editor.remove(account).apply();
+        } catch (Exception e) {
+            // 瞬时 Keystore 异常保留旧值，避免唤醒瞬间误踢登录态
         }
     }
 

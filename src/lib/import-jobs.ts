@@ -359,5 +359,7 @@ export async function runImportJob(
 
 /** 给测试用：清空内存任务表。 */
 export function resetImportJobsForTests(): void {
-  getStore().jobs.clear();
+  const state = getStore();
+  state.jobs.clear();
+  state.reservations.clear();
 }

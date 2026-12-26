@@ -4,7 +4,7 @@ import { hashPassword } from '@/lib/password-hash';
 import { z } from 'zod';
 import { UserRole } from '@/generated/prisma/enums';
 import { enterTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
-import { getClientIp, requireAuth, requireElevatedAdmin } from '@/lib/auth';
+import { buildTenantLoginLockKeys, getClientIp, requireAuth, requireElevatedAdmin } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
@@ -319,10 +319,7 @@ export async function PATCH(req: NextRequest) {
           select: { accountCode: true, email: true },
         });
         if (tenant) {
-          const lockKeys = [
-            `user:${tenant.accountCode.toLowerCase()}:${updated.username.toLowerCase()}`,
-            ...(tenant.email ? [`user:${tenant.email.toLowerCase()}:${updated.username.toLowerCase()}`] : []),
-          ];
+          const lockKeys = buildTenantLoginLockKeys(tenant.accountCode, tenant.email, updated.username);
           await publicPrisma.loginAttempt.deleteMany({ where: { key: { in: lockKeys } } }).catch(() => {});
         }
       } catch {

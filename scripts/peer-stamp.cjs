@@ -67,9 +67,12 @@ function formatLogTimestamp() {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 }
 
+const { StringDecoder } = require('string_decoder');
+
 function patchStreamWithTimestamp(stream) {
   if (!stream || typeof stream.write !== 'function' || stream.__jhTimestampPatched) return;
   const origWrite = stream.write.bind(stream);
+  const utf8Decoder = new StringDecoder('utf8');
   let atLineStart = true;
   stream.__jhTimestampPatched = true;
   stream.write = function patchedWrite(chunk, encoding, callback) {
@@ -79,8 +82,32 @@ function patchStreamWithTimestamp(stream) {
       cb = encoding;
       enc = undefined;
     }
-    const text = Buffer.isBuffer(chunk) ? chunk.toString(typeof enc === 'string' ? enc : 'utf8') : String(chunk);
-    if (!text) return origWrite(chunk, encoding, callback);
+    let text;
+    if (Buffer.isBuffer(chunk)) {
+      text = utf8Decoder.write(chunk);
+    } else if (ArrayBuffer.isView(chunk)) {
+      text = utf8Decoder.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    } else if (typeof chunk === 'string') {
+      const normalizedEnc = typeof enc === 'string' ? enc.toLowerCase() : 'utf8';
+      if (normalizedEnc === 'hex' || normalizedEnc === 'base64' || normalizedEnc === 'base64url') {
+        text = utf8Decoder.write(Buffer.from(chunk, normalizedEnc));
+      } else if (
+        !normalizedEnc || normalizedEnc === 'utf8' || normalizedEnc === 'utf-8'
+        || normalizedEnc === 'ascii' || normalizedEnc === 'latin1' || normalizedEnc === 'binary'
+        || normalizedEnc === 'utf16le' || normalizedEnc === 'utf-16le' || normalizedEnc === 'ucs2' || normalizedEnc === 'ucs-2'
+      ) {
+        const pending = utf8Decoder.end();
+        text = pending ? pending + chunk : chunk;
+      } else {
+        return origWrite(chunk, enc, cb);
+      }
+    } else {
+      text = String(chunk);
+    }
+    if (!text) {
+      if (typeof cb === 'function') process.nextTick(cb);
+      return true;
+    }
     let out = '';
     let i = 0;
     while (i < text.length) {
@@ -96,7 +123,7 @@ function patchStreamWithTimestamp(stream) {
       atLineStart = nl !== -1;
       i = end;
     }
-    return origWrite(out, typeof enc === 'string' ? enc : 'utf8', cb);
+    return origWrite(out, 'utf8', cb);
   };
 }
 

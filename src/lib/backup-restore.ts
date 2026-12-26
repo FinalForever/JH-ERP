@@ -133,6 +133,15 @@ export function validateFullBackupPayload(value: unknown):
     }
   }
 
+  const MAX_BACKUP_IMPORT_ROWS = 200_000;
+  let totalRows = 0;
+  for (const rows of Object.values(data)) {
+    if (!Array.isArray(rows)) continue;
+    totalRows += rows.length;
+    if (totalRows > MAX_BACKUP_IMPORT_ROWS) {
+      return { ok: false, error: `备份记录总数超过单次导入上限（${MAX_BACKUP_IMPORT_ROWS} 条）` };
+    }
+  }
   const requiredIds = [
     'printTemplates', 'fundAccounts', 'products', 'productVariants', 'customers',
     'customerPrices', 'suppliers', 'salesOrders', 'purchaseOrders', 'purchaseReturns',
@@ -141,6 +150,12 @@ export function validateFullBackupPayload(value: unknown):
   for (const key of requiredIds) {
     if (data[key].some((row) => typeof row.id !== 'string' || !row.id)) {
       return { ok: false, error: `备份数据中的 ${key} 记录缺少有效 ID` };
+    }
+  }
+  const openingDebts = (data as unknown as { customerOpeningDebts?: unknown }).customerOpeningDebts;
+  if (openingDebts !== undefined) {
+    if (!Array.isArray(openingDebts) || !openingDebts.every(isRecord) || openingDebts.some((row) => typeof row.id !== 'string' || !row.id)) {
+      return { ok: false, error: '备份数据中的 customerOpeningDebts 记录缺少有效 ID' };
     }
   }
   if (data.docSequences.some((row) => typeof row.prefix !== 'string' || typeof row.dateStr !== 'string')) {
@@ -163,6 +178,22 @@ export function validateFullBackupPayload(value: unknown):
     (row.items as BackupRow[]).some((item) => typeof item.id !== 'string' || !item.id)
     || (row.allocations as BackupRow[]).some((allocation) => typeof allocation.id !== 'string' || !allocation.id))) {
     return { ok: false, error: '备份数据中的 purchaseReturns 子记录缺少有效 ID' };
+  }
+
+  // v2.2.75：同步累加嵌套明细与欠款分摊行，防止通过超大子表明细绕过 20 万行导入上限
+  for (const key of ['salesOrders', 'purchaseOrders', 'stocktakeOrders'] as const) {
+    for (const row of data[key]) {
+      totalRows += (row.items as BackupRow[]).length;
+      if (totalRows > MAX_BACKUP_IMPORT_ROWS) {
+        return { ok: false, error: `备份记录总数超过单次导入上限（${MAX_BACKUP_IMPORT_ROWS} 条）` };
+      }
+    }
+  }
+  for (const row of data.purchaseReturns) {
+    totalRows += (row.items as BackupRow[]).length + (row.allocations as BackupRow[]).length;
+    if (totalRows > MAX_BACKUP_IMPORT_ROWS) {
+      return { ok: false, error: `备份记录总数超过单次导入上限（${MAX_BACKUP_IMPORT_ROWS} 条）` };
+    }
   }
 
   return { ok: true, payload: { meta: value.meta, data } };

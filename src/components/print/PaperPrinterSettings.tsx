@@ -330,7 +330,12 @@ export function PaperPrinterSettings() {
                           try {
                             const res = await bridge.registerPaperForms({ deviceName: mappings.NEEDLE || '' });
                             if (res?.ok) {
-                              setFormMessage(`已完成：新增 ${res.added || 0} 个、已存在 ${res.existed || 0} 个常用针打纸型（241×139.7 / 93.1 / 279.4mm）`);
+                              const hasCounts = typeof res.added === 'number' || typeof res.existed === 'number';
+                              setFormMessage(
+                                hasCounts
+                                  ? `已完成：新增 ${res.added || 0} 个、已存在 ${res.existed || 0} 个常用针打纸型（241×139.7 / 93.1 / 279.4mm）`
+                                  : '已完成常用针打纸型注册（241×139.7 / 93.1 / 279.4mm）',
+                              );
                             } else {
                               setFormError(res?.error || '注册系统纸型失败');
                             }

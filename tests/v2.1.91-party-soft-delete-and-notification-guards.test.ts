@@ -168,7 +168,7 @@ test('v2.1.91 通知配置 PATCH：按 effectiveWebhookEnabled 判定，只改 U
     assert.match(code, /const effectiveSmtpEnabled = parsed\.data\.notificationEmailEnabled \?\? current\.notificationEmailEnabled;/, `${file} 缺少 effectiveSmtpEnabled`);
     assert.match(code, /const smtpNewlyEnabled = effectiveSmtpEnabled === true && current\.notificationEmailEnabled !== true;/, `${file} SMTP 仍看请求体`);
     assert.match(code, /const webhookNewlyEnabled = effectiveWebhookEnabled === true && current\.notificationWebhookEnabled !== true;/, `${file} webhook 仍看请求体`);
-    assert.match(code, /if \(\(webhookChanged \|\| webhookNewlyEnabled\) && effectiveWebhookEnabled === true && effectiveWebhook\) \{/, `${file} 校验条件仍可能整段跳过`);
+    assert.match(code, /if \(\(webhookChanged \|\| webhookNewlyEnabled\) && effectiveWebhook\) \{/, `${file} 校验条件仍可能整段跳过`);
     assert.doesNotMatch(code, /&& parsed\.data\.notificationWebhookEnabled === true && effectiveWebhook/, `${file} 仍用请求体开关判闸门`);
   }
 });

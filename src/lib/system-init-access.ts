@@ -17,6 +17,8 @@ export interface SystemInitPrincipal {
   role: string;
   isSuperAdmin?: boolean;
   sessionVersion?: number;
+  deviceSessionId?: string;
+  sessionId?: string;
 }
 
 export interface SystemInitCredentialUser {
@@ -60,6 +62,8 @@ export async function signSystemInitAccessToken(
     userId: principal.userId,
     tenantSchema: principal.tenantSchema,
     sessionVersion: principal.sessionVersion ?? 0,
+    ...(principal.deviceSessionId ? { deviceSessionId: principal.deviceSessionId } : {}),
+    ...(principal.sessionId ? { sessionId: principal.sessionId } : {}),
     scope: SYSTEM_INIT_ACCESS_SCOPE,
   })
     .setProtectedHeader({ alg: 'HS256' })
@@ -80,7 +84,9 @@ export function isSystemInitGrantPayloadValid(payload: JWTPayload, principal: Sy
     payload.scope === SYSTEM_INIT_ACCESS_SCOPE &&
     payload.userId === principal.userId &&
     payload.tenantSchema === principal.tenantSchema &&
-    payload.sessionVersion === (principal.sessionVersion ?? 0)
+    payload.sessionVersion === (principal.sessionVersion ?? 0) &&
+    (!principal.deviceSessionId || payload.deviceSessionId === principal.deviceSessionId) &&
+    (!principal.sessionId || payload.sessionId === principal.sessionId)
   );
 }
 

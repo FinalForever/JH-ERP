@@ -98,7 +98,7 @@ export async function checkInviteLockout(ip: string): Promise<{ locked: boolean;
 export async function recordInviteFailure(ip: string): Promise<void> {
   const key = inviteLockKey(ip);
   if (!key) return;
-  await recordLoginAttemptFailure(key, INVITE_FAIL_LIMIT, INVITE_LOCK_MINUTES);
+  await recordLoginAttemptFailure(key, INVITE_FAIL_LIMIT, INVITE_LOCK_MINUTES, INVITE_LOCK_MINUTES);
 }
 
 /** v2.1.54：审计日志里展示的邀请码掩码（只保留首尾各 2 位），不记录可再次使用的明文 */

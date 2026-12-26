@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { createProtectiveBackupForSchema } from '@/lib/tenant-backup';
+import { createProtectiveBackupForSchemaUnlocked, withTenantBackupLock } from '@/lib/tenant-backup';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
 import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
@@ -128,15 +128,16 @@ export async function POST(req: NextRequest) {
   const importedCounts = Object.fromEntries(
     Object.entries(payload.data).map(([key, rows]) => [key, rows.length]),
   );
-  // v1.52：导入会覆盖现有业务数据，先在平台侧保留一份当前数据的全量备份（账套管理员不可见，可找平台管理员找回）
+  // v2.2.74：将保护性备份与删表重建事务合并纳入同一把租户备份锁，避免备份放锁后并发写入或定时备份交错
   try {
-    await createProtectiveBackupForSchema(currentSchema, 'PRE_IMPORT', auth.user.username, '账套管理员导入 JSON 备份前');
-  } catch (err) {
-    console.error('[ERP][TENANT-BACKUP] 导入前自动备份失败：', err instanceof Error ? err.message : err);
-    return renewSystemInitAccessCookie(noStoreJson({ error: '导入前自动保留当前数据失败，已取消导入，请联系平台管理员检查备份目录' }, { status: 500 }), auth.user);
-  }
-  try {
-    await prisma.$transaction(async (tx) => {
+    await withTenantBackupLock(currentSchema, async () => {
+      try {
+        await createProtectiveBackupForSchemaUnlocked(currentSchema, 'PRE_IMPORT', auth.user.username, '账套管理员导入 JSON 备份前');
+      } catch (err) {
+        console.error('[ERP][TENANT-BACKUP] 导入前自动备份失败：', err instanceof Error ? err.message : err);
+        throw new Error('BACKUP_PROTECTIVE_FAILED');
+      }
+      await prisma.$transaction(async (tx) => {
       const currentSetting = await tx.systemSetting.findUnique({
         where: { id: 1 },
         select: { orgAccount: true, orgEmail: true },
@@ -221,8 +222,15 @@ export async function POST(req: NextRequest) {
         ipAddress: getClientIp(req),
         summary: `管理员导入全量备份并替换当前账套业务数据（商品 ${importedCounts.products}、客户 ${importedCounts.customers}、销售单 ${importedCounts.salesOrders}、进货单 ${importedCounts.purchaseOrders}、采购退货 ${importedCounts.purchaseReturns}）`,
       }, tx);
-    }, { maxWait: 15_000, timeout: 300_000 });
+      }, { maxWait: 15_000, timeout: 300_000 });
+    });
   } catch (error) {
+    if (error instanceof Error && error.message === 'BACKUP_PROTECTIVE_FAILED') {
+      return renewSystemInitAccessCookie(noStoreJson({ error: '导入前自动保留当前数据失败，已取消导入，请联系平台管理员检查备份目录' }, { status: 500 }), auth.user);
+    }
+    if (error instanceof Error && error.message.includes('正在执行另一个备份或恢复操作')) {
+      return renewSystemInitAccessCookie(noStoreJson({ error: '当前账套正在执行其他备份或恢复操作，请稍后再试' }, { status: 409 }), auth.user);
+    }
     const tenantMismatch = error instanceof Error && error.message === 'BACKUP_TENANT_MISMATCH';
     return renewSystemInitAccessCookie(noStoreJson(
       { error: tenantMismatch ? '该备份属于其他账套，与当前账号不匹配，已拒绝恢复' : '全量备份恢复失败，事务已回滚，当前数据未变更。请确认备份完整且兼容当前系统版本。' },

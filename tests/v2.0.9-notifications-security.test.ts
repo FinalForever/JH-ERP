@@ -96,7 +96,7 @@ test('login failure notification is emitted only when the existing lockout thres
   assert.doesNotMatch(helper, /password|totpSecret/i);
   const failures = route.match(/await recordLoginFailure\(ip, lockKey\)/g) || [];
   const notifications = route.match(/notifyLoginFailureAtLockout\(\{ lockedNow: fail\.lockedNow/g) || [];
-  assert.equal(failures.length, 7);
+  assert.equal(failures.length, 8);
   assert.equal(notifications.length, failures.length);
 });
 

@@ -102,6 +102,8 @@ export async function POST(req: NextRequest) {
     userId: auth.user.userId,
     tenantSchema: auth.user.tenantSchema,
     sessionVersion: auth.user.sessionVersion,
+    deviceSessionId: auth.user.deviceSessionId,
+    sessionId: auth.user.sessionId,
   }, ttlSeconds);
 
   await writeAuditLog({

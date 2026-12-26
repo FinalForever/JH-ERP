@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
-import { createProtectiveBackupForSchema } from '@/lib/tenant-backup';
+import { createProtectiveBackupForSchemaUnlocked, withTenantBackupLock } from '@/lib/tenant-backup';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, getCurrentTenantSchema, prisma, publicPrisma } from '@/lib/prisma';
 import { getClientIp, renewSystemInitAccessCookie, requireSystemInitAccess } from '@/lib/auth';
@@ -77,18 +77,17 @@ export async function POST(req: NextRequest) {
     qtyDecimals: 2,
   };
 
-  // v1.52：初始化前在平台侧保留一份全量备份（账套管理员不可见、不会被初始化删除），后悔时可找平台管理员恢复
+  // v2.2.74：将保护性备份与清空初始化事务合并纳入同一把租户备份锁，防止备份与删表间隙并发写入
   try {
-    await createProtectiveBackupForSchema(currentSchema, 'PRE_INIT', auth.user.username, '账套管理员执行系统初始化前');
-  } catch (err) {
-    console.error('[ERP][TENANT-BACKUP] 初始化前自动备份失败：', err instanceof Error ? err.message : err);
-    return renewSystemInitAccessCookie(noStoreJson(
-      { error: '初始化前自动保留数据失败，已取消初始化，当前数据未改动。请联系平台管理员检查备份目录。' },
-      { status: 500 },
-    ), auth.user);
-  }
+    await withTenantBackupLock(currentSchema, async () => {
+      try {
+        await createProtectiveBackupForSchemaUnlocked(currentSchema, 'PRE_INIT', auth.user.username, '账套管理员执行系统初始化前');
+      } catch (err) {
+        console.error('[ERP][TENANT-BACKUP] 初始化前自动备份失败：', err instanceof Error ? err.message : err);
+        throw new Error('INIT_PROTECTIVE_BACKUP_FAILED');
+      }
 
-  await prisma.$transaction(async (tx) => {
+      await prisma.$transaction(async (tx) => {
     // 1. 严格按外键依赖顺序清空当前主账号 Schema 内的全部业务表
     await tx.paymentAllocation.deleteMany();
     await tx.fundFlow.deleteMany();
@@ -159,7 +158,23 @@ export async function POST(req: NextRequest) {
       ipAddress: getClientIp(req),
       summary: `管理员对当前主账号（${preservedOrgAccount}）执行了系统初始化，已清空业务数据、恢复初始系统设置${keepPrintTemplates ? '（已保留自定义打印模板）' : '并恢复默认打印模板'}`,
     }, tx);
-  });
+      }, { maxWait: 15_000, timeout: 120_000 });
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'INIT_PROTECTIVE_BACKUP_FAILED') {
+      return renewSystemInitAccessCookie(noStoreJson(
+        { error: '初始化前自动保留数据失败，已取消初始化，当前数据未改动。请联系平台管理员检查备份目录。' },
+        { status: 500 },
+      ), auth.user);
+    }
+    if (err instanceof Error && err.message.includes('正在执行另一个备份或恢复操作')) {
+      return renewSystemInitAccessCookie(noStoreJson(
+        { error: '当前账套正在执行其他备份或恢复操作，请稍后再试' },
+        { status: 409 },
+      ), auth.user);
+    }
+    throw err;
+  }
 
   // 事务提交成功后清缓存（v2.1.80）：初始化清空了全部业务表并重建默认散客，商品/客户/供应商
   // 解密索引与单据解密索引里还是清空前的行；指纹（max(updated_at), count(*)）在事务提交后

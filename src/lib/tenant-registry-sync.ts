@@ -69,6 +69,9 @@ export function buildTenantRegistryPatch(
       if (!TENANT_ACCOUNT_CODE_PATTERN.test(normalized)) {
         throw new TenantIdentityInputError('主账号标识仅支持 3~32 位字母、数字及 _.-，修改后需使用新标识登录');
       }
+      if (normalized === 'superadmin') {
+        throw new TenantIdentityInputError('主账号不能使用系统保留名称 superadmin');
+      }
       patch.accountCode = normalized;
     }
   }

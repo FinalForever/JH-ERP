@@ -27,6 +27,8 @@ export async function POST(request: NextRequest) {
     userId: auth.user.userId,
     tenantSchema: auth.user.tenantSchema,
     sessionVersion: auth.user.sessionVersion,
+    deviceSessionId: auth.user.deviceSessionId,
+    sessionId: auth.user.sessionId,
   }, ELEVATED_REAUTH_TTL_SECONDS);
   const response = noStoreJson({ ok: true });
   await setElevatedCookie(response, token, { maxAge: ELEVATED_REAUTH_TTL_SECONDS });

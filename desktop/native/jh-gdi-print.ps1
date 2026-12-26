@@ -4,14 +4,30 @@
 # this script only writes it on failure. Keep this file ASCII-only (PowerShell 5.1 reads BOM-less files as ANSI).
 param(
   [Parameter(Mandatory = $true)][string]$Source,
-  [Parameter(Mandatory = $true)][string]$Job,
+  [string]$Job = '',
   [string]$Cache = '',
   [string]$Result = '',
   [string]$ExpectedCacheHash = '',
-  [string]$HashOut = ''
+  [string]$HashOut = '',
+  [string]$Action = '',
+  [string]$Printer = ''
 )
 $ErrorActionPreference = 'Stop'
 try {
+  if ($Action -eq 'registerForms') {
+    # v2.2.75-fix1: elevated registerForms forbids any external file I/O parameters and runs purely in-memory from read-only $Source.
+    if ($Cache -or $Job -or $Result -or $HashOut) { throw 'File parameters are forbidden in registerForms mode' }
+    $refs = @('System.Drawing', 'System.Windows.Forms')
+    if (-not ('JhGdiPrint' -as [type])) {
+      $code = [System.IO.File]::ReadAllText($Source, [System.Text.Encoding]::UTF8)
+      Add-Type -TypeDefinition $code -ReferencedAssemblies $refs
+    }
+    $out = [JhGdiPrint]::RunRegisterForms($Printer)
+    [Console]::Out.Write($out)
+    if ($out -match '"ok"\s*:\s*true') { exit 0 }
+    exit 2
+  }
+  if (-not $Job) { throw 'Missing -Job parameter' }
   if (-not ('JhGdiPrint' -as [type])) {
     $refs = @('System.Drawing', 'System.Windows.Forms')
     $loadedFromCache = $false
@@ -57,7 +73,7 @@ try {
 } catch {
   $msg = $_.Exception.Message
   $json = '{"ok":false,"error":' + (ConvertTo-Json -InputObject ([string]$msg) -Compress) + '}'
-  if ($Result) { [System.IO.File]::WriteAllText($Result, $json, (New-Object System.Text.UTF8Encoding($false))) }
+  if ($Result -and $Action -ne 'registerForms') { [System.IO.File]::WriteAllText($Result, $json, (New-Object System.Text.UTF8Encoding($false))) }
   [Console]::Out.Write($json)
   exit 1
 }

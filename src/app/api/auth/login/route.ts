@@ -9,6 +9,7 @@ import { ensurePlatformBootstrap, findTenantByAccount } from '@/lib/tenant';
 import {
   checkLoginLockout,
   clearElevatedCookie,
+  clearSystemInitCookie,
   clearLoginFailures,
   browserDeviceSessionCookieName,
   createPlatformAdminSession,
@@ -210,8 +211,9 @@ export async function POST(req: NextRequest) {
         },
       });
       await setSessionCookie(res, token, { sessionOnly: true });
-      // 同时清掉可能残留的旧提权 Cookie：升级前登录拿到的提权令牌不能继续沿用
+      // 同时清掉可能残留的旧提权与系统初始化 Cookie：防止同浏览器重登继承旧授权
       await clearElevatedCookie(res);
+      await clearSystemInitCookie(res);
       return res;
     }
 
@@ -248,6 +250,11 @@ export async function POST(req: NextRequest) {
     }
     if (!tenant.isActive) {
       await verifyPasswordForUnknownAccount(password);
+      const fail = await recordLoginFailure(ip, lockKey);
+      notifyLoginFailureAtLockout({ lockedNow: fail.lockedNow, failCount: fail.failCount, scope: 'platform', account: tenant.accountCode, username, ip, req, reason: '主账号已停用', loginMethod: totpCode ? '密码 + TOTP 双重验证' : '密码' });
+      if (fail.lockedNow) {
+        return noStoreJson({ error: loginLockedMessage(fail) }, { status: 429 });
+      }
       return noStoreJson({ error: '该主账号已被平台超级管理员停用' }, { status: 403 });
     }
 
@@ -413,6 +420,8 @@ export async function POST(req: NextRequest) {
       },
     });
     await setSessionCookie(res, token);
+    await clearElevatedCookie(res);
+    await clearSystemInitCookie(res);
     if (!isMobileAppLogin) {
       await setBrowserDeviceSessionCookie(res, tenant.schemaName, user.id, deviceSession.id);
     }

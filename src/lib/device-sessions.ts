@@ -67,6 +67,11 @@ export async function createTenantDeviceSession(schema: string, userId: string, 
   const lockKey = `jh-erp:device-session-limit:${schema}`;
   return db.$transaction(async (tx) => {
     await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(hashtext(${lockKey})) IS NULL AS locked`;
+    // v2.2.75-fix3：清理过期或撤销超过 30 天的历史设备会话，避免 device_sessions 长期膨胀
+    const pruneBefore = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+    await tx.deviceSession.deleteMany({
+      where: { OR: [{ expiresAt: { lt: pruneBefore } }, { revokedAt: { lt: pruneBefore } }] },
+    });
     if (reusableId) {
       // v2.1.90：只允许「仍在有效期内」的会话免校验原地续期。旧代码不判 expiresAt，
       // 已过期但未清理的记录也能被续上，等于绕过下面的并发设备上限（current >= limit）。

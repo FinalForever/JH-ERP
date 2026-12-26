@@ -107,8 +107,9 @@ async function persistExportFile(filename: string, buffer: Buffer, metadata: His
       }
       await cleanupOldExports(dir);
       return;
-    } catch {
-      // 若宿主机挂载目录无写权限（如 NAS Docker 非 root 挂载），自动降级写入临时持久化目录
+    } catch (error) {
+      // 若宿主机挂载目录无写权限或磁盘已满，记录告警日志但不阻断当前响应下载
+      console.warn('[ERP][EXPORT] 持久化历史导出文件失败:', error instanceof Error ? error.message : error);
     }
   }
 }

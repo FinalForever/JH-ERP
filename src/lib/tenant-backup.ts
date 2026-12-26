@@ -284,7 +284,7 @@ type Db = Prisma.TransactionClient | typeof publicPrisma;
 async function listTables(db: Db, schema: string): Promise<string[]> {
   const rows = await db.$queryRawUnsafe<Array<{ name: string }>>(
     `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = $1 AND c.relkind IN ('r', 'p') ORDER BY c.relname`,
+      WHERE n.nspname = $1 AND c.relkind = 'r' ORDER BY c.relname`,
     schema,
   );
   return rows.map((r) => r.name);
@@ -629,10 +629,10 @@ async function createTenantBackupUnlocked(
   });
 }
 
-/** 业务侧危险操作前调用：按 schema 找到账套登记信息并做一份保护性备份 */
-export async function createProtectiveBackupForSchema(schema: string, kind: TenantBackupKind, createdBy: string, note = '') {
+/** 业务侧危险操作前调用（已持锁版本）：供调用方把保护性备份与后续删表重建合并到同一租户备份锁临界区 */
+export async function createProtectiveBackupForSchemaUnlocked(schema: string, kind: TenantBackupKind, createdBy: string, note = '') {
   const tenant = await publicPrisma.tenant.findFirst({ where: { schemaName: schema } });
-  return createTenantBackup(
+  return createTenantBackupUnlocked(
     {
       id: tenant?.id ?? null,
       schemaName: schema,
@@ -641,6 +641,11 @@ export async function createProtectiveBackupForSchema(schema: string, kind: Tena
     },
     { kind, createdBy, note },
   );
+}
+
+/** 业务侧危险操作前调用：按 schema 找到账套登记信息并做一份保护性备份 */
+export async function createProtectiveBackupForSchema(schema: string, kind: TenantBackupKind, createdBy: string, note = '') {
+  return withTenantBackupLock(schema, () => createProtectiveBackupForSchemaUnlocked(schema, kind, createdBy, note));
 }
 
 // ---------- 删除与轮换 ----------
