@@ -73,7 +73,7 @@ test('归档登记表检查查询失败时拒绝备份、清理临时文件并�
     const alerts = readFileSync(alertFile, 'utf8').trim().split('\n');
     assert.equal(alerts.length, 1, '管道中的失败只发送一次告警');
     assert.match(alerts[0], /数据库导出与加密阶段失败/);
-    assert.deepEqual(readdirSync(backups), [], '失败后清理临时备份文件');
+    assert.deepEqual(readdirSync(backups).filter((f) => f !== '.jh-erp-backup.lock'), [], '失败后清理临时备份文件');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

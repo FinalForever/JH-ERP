@@ -181,3 +181,24 @@ test('v2.2.75-fix7: 无 sessionId 旧版超管 JWT 保持 fail-closed 401 且 E2
   const e2e = read('scripts/e2e/e2e-auth-logout.mjs');
   assert.match(e2e, /legacyLoginCheck\.status === 401/);
 });
+
+test('v2.2.75-fix8: 前端/移动端统一十进制 round2，且备份锁文件默认置于权限 700 的 BACKUP_DIR 内', () => {
+  for (const rel of [
+    'src/components/modules/SalesOrderEditor.tsx',
+    'src/components/modules/ProductEditor.tsx',
+    'src/components/modules/ProductDetailView.tsx',
+  ]) {
+    const src = read(rel);
+    assert.match(src, /import \{[^}]*\bround2\b[^}]*\} from '@\/lib\/money';/);
+    assert.doesNotMatch(src, /Math\.round\([^\n]*\*\s*100\)\s*\/\s*100/);
+  }
+
+  const mobileOrderLines = read('mobile/app/src/lib/order-lines.ts');
+  assert.doesNotMatch(mobileOrderLines, /Number\.EPSILON/);
+  assert.match(mobileOrderLines, /const whole = cents \/ 100n;/);
+
+  const backupSh = read('backup/backup.sh');
+  assert.doesNotMatch(backupSh, /\/tmp\/jh-erp-backup\.lock/);
+  assert.match(backupSh, /BACKUP_LOCK_FILE="\$\{BACKUP_DIR\}\/\.jh-erp-backup\.lock"/);
+  assert.match(backupSh, /chmod 700 "\$BACKUP_DIR"/);
+});

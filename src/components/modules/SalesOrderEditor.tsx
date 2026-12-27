@@ -934,9 +934,9 @@ export function SalesOrderEditor({
     const startUnit = defaultOption?.unit || prod.primaryUnit || '件';
     const startRate = defaultOption?.rate || 1;
     const startPrice = startRate === 1
-      ? Math.round(Number(autoPrice) * 100) / 100
+      ? round2(Number(autoPrice))
       : fromCustomer
-      ? Math.round(Number(autoPrice) * startRate * 100) / 100
+      ? round2(Number(autoPrice) * startRate)
       : getSalesUnitPrice(defaultOption, Number(autoPrice));
 
     setRows((prev) => {
@@ -1701,7 +1701,7 @@ export function SalesOrderEditor({
                     unit: option.unit,
                     unitRate: option.rate,
                     // v1.37：价格来自客户历史/专属价时按「每基本单位价 × 换算率」，不被单位档案价覆盖
-                    unitPrice: String(row.priceFromCustomer ? Math.round(Number(row.baseUnitPrice) * option.rate * 100) / 100 : getSalesUnitPrice(option, row.baseUnitPrice)),
+                    unitPrice: String(row.priceFromCustomer ? round2(Number(row.baseUnitPrice) * option.rate) : getSalesUnitPrice(option, row.baseUnitPrice)),
                     barcode: option.barcode || '',
                   });
                 }}
@@ -2332,7 +2332,7 @@ export function SalesOrderEditor({
                                   updateRow(idx, {
                                     unit: option.unit,
                                     unitRate: option.rate,
-                                    unitPrice: String(row.priceFromCustomer ? Math.round(Number(row.baseUnitPrice) * option.rate * 100) / 100 : getSalesUnitPrice(option, row.baseUnitPrice)),
+                                    unitPrice: String(row.priceFromCustomer ? round2(Number(row.baseUnitPrice) * option.rate) : getSalesUnitPrice(option, row.baseUnitPrice)),
                                     barcode: option.barcode || '',
                                   });
                                 }}

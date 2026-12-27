@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { sumDecimal4 } from '@/lib/money';
+import { round2, sumDecimal4 } from '@/lib/money';
 import Image from 'next/image';
 import { ImageIcon } from 'lucide-react';
 import { ProductItem, ProductVariantItem, CurrentUser, fmtMoney } from '@/lib/types';
@@ -24,7 +24,7 @@ interface ProductDetailViewProps {
 }
 
 const fmtQty = (value: number) => {
-  const n = Math.round(value * 100) / 100;
+  const n = round2(value);
   return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
 };
 
@@ -89,7 +89,7 @@ export function ProductDetailView({ productId, currentUser, refreshKey = 0, onBa
     const unit = activeStockUnit?.unit || p.primaryUnit;
     if (rate === 1) return `${fmtQty(qty)}${unit}`;
     const whole = Math.trunc(qty / rate);
-    const rest = Math.round((qty - whole * rate) * 100) / 100;
+    const rest = round2(qty - whole * rate);
     return rest ? `${fmtQty(qty / rate)}${unit}（${whole}${unit}${fmtQty(rest)}${p.primaryUnit}）` : `${whole}${unit}`;
   };
   const th = 'py-2.5 px-3 text-center font-semibold border-r border-slate-200 last:border-r-0';

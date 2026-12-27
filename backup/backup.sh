@@ -10,8 +10,15 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 HMAC_HELPER="${SCRIPT_DIR}/hmac-sha256.py"
 
 
-# 防止定时任务与手动执行并发碰撞（覆盖同秒 .enc / .mac 文件）
-BACKUP_LOCK_FILE="${BACKUP_LOCK_FILE:-/tmp/jh-erp-backup.lock}"
+BACKUP_DIR="${BACKUP_DIR:-/backups}"
+
+# 防止定时任务与手动执行并发碰撞（覆盖同秒 .enc / .mac 文件）；
+# v2.2.75-fix8：默认锁文件放在权限 700 的 BACKUP_DIR 内，避免依赖共享 /tmp。
+if [ -z "${BACKUP_LOCK_FILE:-}" ]; then
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  BACKUP_LOCK_FILE="${BACKUP_DIR}/.jh-erp-backup.lock"
+fi
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$BACKUP_LOCK_FILE"
   if ! flock -n 9; then
@@ -24,7 +31,6 @@ TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_FAILURE_EVENT=backup_failed
 BACKUP_STAGE='初始化'
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-}"
-BACKUP_DIR="${BACKUP_DIR:-/backups}"
 UPLOADS_SRC="${UPLOADS_DIR:-/uploads}"
 FILENAME="jh_erp_${TIMESTAMP}.sql.gz.enc"
 FILEPATH="${BACKUP_DIR}/${FILENAME}"

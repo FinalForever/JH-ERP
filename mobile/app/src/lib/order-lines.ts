@@ -81,11 +81,36 @@ export interface OrderLine {
   image?: string | null;
 }
 
+// v2.2.75-fix8：与服务端 src/lib/money.ts 保持完全一致的十进制 BigInt 舍入语义（1.005 -> 1.01）
 const round2 = (value: number): number => {
   if (!Number.isFinite(value) || value === 0) return 0;
-  const sign = value < 0 ? -1 : 1;
-  const scaled = Math.abs(value) * 100;
-  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 100 || 0;
+  const abs = Math.abs(value);
+  if (abs >= 9007199254740992) return value;
+  const str = abs >= 1e12 && abs < 1e21 ? abs.toFixed(2) : abs.toString();
+  const [mantissa, expPart] = str.split('e');
+  const exp = expPart ? parseInt(expPart, 10) : 0;
+  const dotIdx = mantissa.indexOf('.');
+  const digits = dotIdx === -1 ? mantissa : mantissa.slice(0, dotIdx) + mantissa.slice(dotIdx + 1);
+  const fracLen = dotIdx === -1 ? 0 : mantissa.length - dotIdx - 1;
+  const shift = exp - fracLen + 2;
+  let cents: bigint;
+  if (shift >= 0) {
+    cents = BigInt(digits + '0'.repeat(shift));
+  } else {
+    const cut = digits.length + shift;
+    if (cut < 0) {
+      cents = 0n;
+    } else {
+      const intPart = cut === 0 ? 0n : BigInt(digits.slice(0, cut));
+      const roundDigit = digits.charCodeAt(cut) - 48;
+      cents = roundDigit >= 5 ? intPart + 1n : intPart;
+    }
+  }
+  if (cents === 0n) return 0;
+  const whole = cents / 100n;
+  const rem = cents % 100n;
+  const sign = value < 0 ? '-' : '';
+  return rem === 0n ? Number(`${sign}${whole}`) : Number(`${sign}${whole}.${rem.toString().padStart(2, '0')}`);
 };
 
 /**

@@ -1,5 +1,11 @@
 # 嘉恒进销存（JH-ERP）版本变更记录
 
+## v2.2.75-fix8 (2026-12-26)
+
+### 安全审查收口（前端/移动端十进制舍入对齐与备份锁路径收敛）
+- **前端与移动端统一十进制 `round2`**：将 `src/components/modules/SalesOrderEditor.tsx`、`src/components/modules/ProductEditor.tsx`、`src/components/modules/ProductDetailView.tsx` 中残留的 `Math.round(x * 100) / 100` 统一替换为 `@/lib/money` 的十进制 BigInt `round2`；同步将 `mobile/app/src/lib/order-lines.ts` 的 `round2` 升级为与服务端完全一致的十进制 BigInt 实现，消除 `1.005` 等半分数边界在前后端及三端间的 1 分偏差。
+- **备份锁文件迁入私有 `BACKUP_DIR`**：`backup/backup.sh` 默认锁文件路径从共享 `/tmp/jh-erp-backup.lock` 改为权限 `700` 的 `${BACKUP_DIR}/.jh-erp-backup.lock`（仍支持通过环境变量 `BACKUP_LOCK_FILE` 显式覆盖），消除 `/tmp` 符号链接抢占风险。
+
 ## v2.2.75-fix7 (2026-12-26)
 
 ### 隔离上机验收最终收口（旧版无 `sessionId` 超管令牌口径对齐）

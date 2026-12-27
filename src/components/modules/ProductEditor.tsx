@@ -15,6 +15,7 @@ import {
 } from '@/lib/types';
 import { AttachmentUploader } from '@/components/AttachmentUploader';
 import { MobileScanButton } from '@/components/MobileScanButton';
+import { round2 } from '@/lib/money';
 import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { hasForbiddenNegativeStock, toProductStockNumber } from '@/lib/product-stock-validation';
 import { generateUniqueBarcode } from '@/lib/barcode-generate';
@@ -392,7 +393,7 @@ export function ProductEditor({ mode, productId, role, canManagePurchasePrice, c
       applyToAllRows((r) => {
         const prices: Record<string, PriceCell> = { ...r.prices, base: { ...(r.prices.base || emptyCell()), [field]: String(value) } };
         validAux.forEach((aux) => {
-          prices[aux.slot] = { ...(prices[aux.slot] || emptyCell()), [field]: String(Math.round(value * toNum(aux.rate) * 100) / 100) };
+          prices[aux.slot] = { ...(prices[aux.slot] || emptyCell()), [field]: String(round2(value * toNum(aux.rate))) };
         });
         return { ...r, prices };
       });
