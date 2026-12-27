@@ -79,7 +79,7 @@ try {
   if (runtimeBefore.status !== 200 || !runtimeSettingsOriginal) throw new Error('无法读取运行时设置，停止双 worker 复测');
   const allowList = [...new Set(`${runtimeSettingsOriginal.httpAllowedCidrs || ''},${allowHttpCidr}`.split(',').map((item) => item.trim()).filter(Boolean))].join(',');
   const runtimeForTest = { ...runtimeSettingsOriginal, httpAllowedCidrs: allowList };
-  const runtimeUpdate = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', runtimeForTest);
+  const runtimeUpdate = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeForTest, password: superAdminPassword });
   check('仅将隔离 Docker 子网临时加入 HTTP 来源白名单', runtimeUpdate.status === 200, `HTTP ${runtimeUpdate.status}`);
   if (runtimeUpdate.status !== 200) throw new Error('临时 HTTP 白名单更新失败，停止双 worker 复测');
   // 运行时设置缓存 TTL 为 1 秒；等待各 worker 的 proxy 进程读到同一 PostgreSQL 新值。
@@ -174,7 +174,7 @@ try {
   console.error('E2E abort:', error?.stack || error);
 } finally {
   if (superAdmin && runtimeSettingsOriginal) {
-    const restore = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', runtimeSettingsOriginal).catch(() => ({ status: 0 }));
+    const restore = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeSettingsOriginal, password: superAdminPassword }).catch(() => ({ status: 0 }));
     const verify = await superAdmin.call('GET', '/api/superadmin/runtime-settings').catch(() => ({ status: 0, body: null }));
     const restored = restore.status === 200 && verify.status === 200
       && verify.body?.settings?.httpAllowedCidrs === runtimeSettingsOriginal.httpAllowedCidrs;

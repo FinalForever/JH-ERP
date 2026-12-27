@@ -1,5 +1,5 @@
 import { safeErrorMessage } from '@/lib/api-error';
-import { sumMoney } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import { NextRequest, NextResponse } from 'next/server';
 import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_BYTES, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
 import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
@@ -408,7 +408,7 @@ export async function POST(req: NextRequest) {
       // v2.1.97：改成绝对值判定。旧写法 `n > max` 只拦正向溢出，而 `min = Number.NEGATIVE_INFINITY` 的列
       // （库存）能接受 -1e20 这种负向溢出，照样带到 Decimal(12,2) 列上变成 22003 → 整份导入 500。
       if (exceedsDecimalLimit(n, max)) { rowErrors.push(`第 ${r} 行「${label}」超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}）：${raw}`); return 0; }
-      return Math.round(n * 100) / 100;
+      return round2(n);
     };
     // v2.1.96：换算率是 Decimal(12,4) 列（上限 99,999,999.9999）。旧写法只判 `n > 0`，
     // `1e12` 这种能进到 `multiUnits` 的 JSON，单位换算一旦参与开单就变成 22003。
@@ -886,7 +886,7 @@ export async function POST(req: NextRequest) {
         const beforeQty = Number(before.stockQty);
         const afterQty = Number(after.stockQty);
         if (Math.abs(afterQty - beforeQty) > 0.0001) {
-          const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;
+          const diffQty = round2(afterQty - beforeQty);
           // v2.1.97：差值写进 `InventoryLog.changeQty`（Decimal(12,2)）。前后库存各自在列上限内，
           // 差值仍可能溢出（+9.9e9 调到 -9.9e9 就是 1.98e10），到 createMany 才 22003 → 整份导入 500。
           if (exceedsDecimalLimit(diffQty, MAX_DECIMAL_12_2)) {
@@ -923,7 +923,7 @@ export async function POST(req: NextRequest) {
       const groupDefaults = rows.find((x) => x.defaultSalesUnit || x.defaultPurchaseUnit) || first;
       const groupMinStock = rows.find((x) => x.minStock !== null)?.minStock ?? null;
 
-      const totalStock = Math.round(rows.reduce((s, x) => s + x.stockQty, 0) * 100) / 100;
+      const totalStock = round2(rows.reduce((s, x) => s + x.stockQty, 0));
       // v2.1.96：入库前的汇总校验外再兜一道（事务内、写库前），保证不会因父档案汇总库存溢出把整份导入变成 500
       if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) {
         throw new Error(`商品「${first.name}」多规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请拆成多个商品或调小库存`);
@@ -1015,7 +1015,7 @@ export async function POST(req: NextRequest) {
                 const beforeQty = Number(old.stockQty);
                 const afterQty = Number(savedVariant.stockQty);
                 if (hasValue(ws.getRow(row.rowNo), 'stockQty') && Math.abs(afterQty - beforeQty) > 0.0001) {
-                  const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;
+                  const diffQty = round2(afterQty - beforeQty);
                   // v2.1.97：同上——多规格改库的流水差值也可能是溢出值（前后各自合规、差值超限）。
                   if (exceedsDecimalLimit(diffQty, MAX_DECIMAL_12_2)) {
                     throw new Error(`商品「${prodName}」规格「${v.specName}」本次导入的库存调整量（${diffQty}）超出可处理范围（绝对值上限 ${MAX_DECIMAL_12_2_TEXT}），请分次调整`);
@@ -1031,7 +1031,7 @@ export async function POST(req: NextRequest) {
               }
             }
             const remaining = await tx.productVariant.findMany({ where: { productId: existingProdId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
-            const remainingStock = Math.round(remaining.reduce((n, v) => n + Number(v.stockQty), 0) * 100) / 100;
+            const remainingStock = round2(remaining.reduce((n, v) => n + Number(v.stockQty), 0));
             // v2.1.96：覆盖更新多规格时，汇总库存是「库里现有规格 + 本次改后值」的合计，与文件里那几行已经没关系了。
             // 超限时 `product.update` 会在事务里抛 22003；提前拦下才能给出可行动的 400 提示。
             if (exceedsDecimalLimit(remainingStock, MAX_DECIMAL_12_2)) {

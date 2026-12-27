@@ -148,7 +148,7 @@ test('v2.1.18 权限与接线：仅超级管理台可见；账套设置无入口
   assert.match(route, /requireSuperAdmin\(\)/);
   assert.doesNotMatch(route, /requireAdmin\(\)/);
   const ws = readFileSync('src/components/SuperAdminWorkspace.tsx', 'utf8');
-  assert.match(ws, /tab === 'ipdb' && <IpDatabaseManager \/>/);
+  assert.match(ws, /tab === 'ipdb' && <IpDatabaseManager\b/);
   assert.match(ws, /<span>IP 归属地库<\/span>/);
   const settings = readFileSync('src/components/modules/SettingsView.tsx', 'utf8');
   assert.doesNotMatch(settings, /IP 归属地库/);

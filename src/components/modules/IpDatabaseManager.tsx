@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Download, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { appConfirm } from '@/lib/app-dialog';
+import { SuperAdminReauthDialog } from '@/components/superadmin/SuperAdminReauthDialog';
 import { formatBusinessDate } from '@/lib/business-date';
 
 export type IpDbKind = 'geocn' | 'geolite2-city' | 'ip2region-v4' | 'ip2region-v6';
@@ -99,7 +100,7 @@ function uploadWithProgress(file: File, onProgress: (loaded: number, total: numb
  * 上传（带进度）/ 从网址下载 / 删除 GeoCN、GeoLite2-City（.mmdb）与 ip2region IPv4/IPv6（.xdb），调整查询顺序。
  * 所有错误都以提示条 + 浮动提示显示，不会静默失败；成功后自动刷新列表。热更新，无需重启。
  */
-export function IpDatabaseManager() {
+export function IpDatabaseManager({ totpEnabled = false }: { totpEnabled?: boolean }) {
   const [data, setData] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState('');
   const [toast, setToast] = useState<Toast>(null);
@@ -108,6 +109,37 @@ export function IpDatabaseManager() {
   const [order, setOrder] = useState<IpSourceId[]>(IP_DEFAULT_ORDER);
   const [disabled, setDisabled] = useState<IpSourceId[]>([]);
   const [urls, setUrls] = useState<Record<IpDbKind, string>>(IP_DEFAULT_URLS);
+  const [reauthPrompt, setReauthPrompt] = useState<{ title: string; danger: boolean } | null>(null);
+  const reauthResolverRef = useRef<((ok: boolean) => void) | null>(null);
+
+  function requestReauth(title: string, danger = false): Promise<boolean> {
+    return new Promise((resolve) => {
+      reauthResolverRef.current = resolve;
+      setReauthPrompt({ title, danger });
+    });
+  }
+
+  async function handleReauthSubmit(password: string, totpCode: string): Promise<string | null> {
+    const res = await fetch('/api/superadmin/reauth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, ...(totpCode ? { totpCode } : {}) }),
+    });
+    const resData = await res.json().catch(() => ({}));
+    if (!res.ok) return resData.error || '二次验证失败，请重试。';
+    setReauthPrompt(null);
+    const resolve = reauthResolverRef.current;
+    reauthResolverRef.current = null;
+    resolve?.(true);
+    return null;
+  }
+
+  function handleReauthClose() {
+    setReauthPrompt(null);
+    const resolve = reauthResolverRef.current;
+    reauthResolverRef.current = null;
+    resolve?.(false);
+  }
   const fileRef = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** v2.1.97：删除/下载（call）与上传的同步闩。`busy` 是 state，同一 tick 内的第二次点击看到的还是 null：
@@ -167,6 +199,9 @@ export function IpDatabaseManager() {
     }
     setBusy(label);
     try {
+      const actionTitle = label.startsWith('del:') ? '确认删除 IP 归属地库' : label.startsWith('dl:') ? '确认下载更新 IP 归属地库' : '确认修改 IP 归属地查询顺序';
+      const verified = await requestReauth(actionTitle, label.startsWith('del:'));
+      if (!verified) return;
       const res = await fetch(url, init);
       const text = await res.text();
       if (!res.ok) throw new Error(describeHttpError(res.status, text));
@@ -190,8 +225,10 @@ export function IpDatabaseManager() {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy('upload');
-    setProgress({ name: file.name, loaded: 0, total: file.size });
     try {
+      const verified = await requestReauth('确认上传 IP 归属地库', false);
+      if (!verified) return;
+      setProgress({ name: file.name, loaded: 0, total: file.size });
       const res = await uploadWithProgress(file, (loaded, total) => setProgress({ name: file.name, loaded, total }));
       if (res.status < 200 || res.status >= 300) throw new Error(describeHttpError(res.status, res.text));
       const body = JSON.parse(res.text) as Snapshot & { saved?: DbInfo };
@@ -382,6 +419,17 @@ export function IpDatabaseManager() {
         </div>
       </div>
       <p className="text-[11px] text-slate-400 leading-relaxed">如服务器前有 Nginx / OpenResty 反向代理，上传大文件需调大其 client_max_body_size（如 200m），否则会提示 HTTP 413；也可改用「从网址下载」。</p>
+      {reauthPrompt && (
+        <SuperAdminReauthDialog
+          title={reauthPrompt.title}
+          description={`此操作将立即影响整台服务器的 IP 归属地解析。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`}
+          totpEnabled={totpEnabled}
+          confirmLabel="验证并执行"
+          danger={reauthPrompt.danger}
+          onSubmit={handleReauthSubmit}
+          onClose={handleReauthClose}
+        />
+      )}
     </section>
   );
 }

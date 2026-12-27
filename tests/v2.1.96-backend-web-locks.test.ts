@@ -95,14 +95,14 @@ test('v2.1.96 #3 商品档案的汇总库存与调账差值按 Decimal(12,2) 拦
   const code = codeOnly(read('src/app/api/products/[id]/route.ts'));
   assert.match(code, /import \{ MAX_DECIMAL_12_2, MAX_DECIMAL_12_4, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit \} from '@\/lib\/order-amount-limits';/);
   // 预估（事务外）
-  const estimate = sliceBetween(code, 'const sumStock = Math.round(', 'updateData.stockQty = sumStock;');
+  const estimate = sliceBetween(code, 'const sumStock = round2(', 'updateData.stockQty = sumStock;');
   assert.match(estimate, /if \(exceedsDecimalLimit\(sumStock, MAX_DECIMAL_12_2\)\) \{/, '预估汇总库存未拦上限');
   assert.match(estimate, /status: 400/, '必须先回 400 而不是等 PostgreSQL 22003');
   // 持锁重算（事务内）
-  const locked = sliceBetween(code, 'const totalVariantStock = parentVariants.reduce(', 'updateData.stockQty = Math.round(totalVariantStock');
+  const locked = sliceBetween(code, 'const totalVariantStock = parentVariants.reduce(', 'updateData.stockQty = round2(totalVariantStock');
   assert.match(locked, /if \(exceedsDecimalLimit\(totalVariantStock, MAX_DECIMAL_12_2\)\) \{/, '持锁重算未拦上限');
   // 调账差值写 InventoryLog 之前
-  const logWrite = sliceBetween(code, 'const diff = Math.round((body.stockQty - oldStock) * 100) / 100;', 'await tx.inventoryLog.create({');
+  const logWrite = sliceBetween(code, 'const diff = round2(body.stockQty - oldStock);', 'await tx.inventoryLog.create({');
   assert.match(logWrite, /exceedsDecimalLimit\(Math\.abs\(diff\), MAX_DECIMAL_12_2\)/, 'changeQty 差值未拦上限');
 });
 
@@ -128,10 +128,10 @@ test('v2.1.96 #4 多规格汇总库存在入库前按组校验，并在事务内
   assert.match(groupCheck, /if \(exceedsDecimalLimit\(groupStock, MAX_DECIMAL_12_2\)\) \{/, '缺上限判断');
   assert.match(groupCheck, /rowErrors\.push\(`第 \$\{rows\[0\]\.rowNo\} 行/, '违规行要带行号记进 rowErrors');
   // 创建路径
-  const create = sliceBetween(code, 'const totalStock = Math.round(', 'const specSummary =');
+  const create = sliceBetween(code, 'const totalStock = round2(', 'const specSummary =');
   assert.match(create, /if \(exceedsDecimalLimit\(totalStock, MAX_DECIMAL_12_2\)\) \{/, 'totalStock 未拦上限');
   // 覆盖更新路径（库里现有规格 + 本次改后值）
-  const update = sliceBetween(code, 'const remainingStock = Math.round(', 'await tx.product.update({');
+  const update = sliceBetween(code, 'const remainingStock = round2(', 'await tx.product.update({');
   assert.match(update, /if \(exceedsDecimalLimit\(remainingStock, MAX_DECIMAL_12_2\)\) \{/, 'remainingStock 未拦上限');
 });
 

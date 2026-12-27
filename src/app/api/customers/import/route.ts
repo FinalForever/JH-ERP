@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { round2 } from '@/lib/money';
 import { readFormDataWithLimit, RequestBodyTooLargeError, XLSX_IMPORT_MAX_FILE_BYTES, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
 import { assertWorksheetWithinLimits, loadGuardedXlsxWorkbook, XlsxLimitError } from '@/lib/xlsx-guard';
 import { isExportSummaryRow } from '@/lib/import-summary-row';
@@ -233,7 +234,7 @@ export async function POST(req: NextRequest) {
       if (opts.min !== undefined && n < opts.min) { rowErrors.push(`第 ${rowNo} 行「${label}」不能小于 ${opts.min}：${raw}`); return 0; }
       if (opts.max !== undefined && Math.abs(n) > opts.max) { rowErrors.push(`第 ${rowNo} 行「${label}」超出范围：${raw}`); return 0; }
       if (!hasAtMostDecimalPlaces(n, 2)) { rowErrors.push(`第 ${rowNo} 行「${label}」最多两位小数：${raw}`); return 0; }
-      return Math.round(n * 100) / 100;
+      return round2(n);
     };
 
     const toCreate: Prisma.CustomerCreateManyInput[] = [];

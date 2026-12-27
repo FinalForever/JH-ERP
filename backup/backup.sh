@@ -16,11 +16,12 @@ BACKUP_DIR="${BACKUP_DIR:-/backups}"
 # v2.2.75-fix8：默认锁文件放在权限 700 的 BACKUP_DIR 内，避免依赖共享 /tmp。
 if [ -z "${BACKUP_LOCK_FILE:-}" ]; then
   mkdir -p "$BACKUP_DIR"
-  chmod 700 "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR" 2>/dev/null || true
   BACKUP_LOCK_FILE="${BACKUP_DIR}/.jh-erp-backup.lock"
 fi
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$BACKUP_LOCK_FILE"
+  chmod 600 "$BACKUP_LOCK_FILE" 2>/dev/null || true
   if ! flock -n 9; then
     echo '[Backup][WARN] 检测到另一备份任务正在执行，本次跳过以避免并发冲突。' >&2
     exit 0

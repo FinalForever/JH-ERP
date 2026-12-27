@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertTriangle, CheckCircle2, DatabaseBackup, RefreshCw, Save, Settings2 } from 'lucide-react';
 import type { PlatformRuntimeSettings } from '@/lib/platform-runtime-settings';
+import { SuperAdminReauthDialog } from '@/components/superadmin/SuperAdminReauthDialog';
 
 const DEFAULT_SETTINGS: PlatformRuntimeSettings = {
   httpAllowedCidrs: '192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8',
@@ -15,7 +16,7 @@ const DEFAULT_SETTINGS: PlatformRuntimeSettings = {
 const MIB = 1024 * 1024;
 const MINUTE = 60_000;
 
-export function PlatformBackupSettings() {
+export function PlatformBackupSettings({ totpEnabled = false }: { totpEnabled?: boolean }) {
   const [settings, setSettings] = useState<PlatformRuntimeSettings>(DEFAULT_SETTINGS);
   const [proxySecretDraft, setProxySecretDraft] = useState('');
   const [clearProxySecret, setClearProxySecret] = useState(false);
@@ -32,6 +33,37 @@ export function PlatformBackupSettings() {
   const savingBusyRef = useRef(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [reauthOpen, setReauthOpen] = useState(false);
+  const reauthResolverRef = useRef<((ok: boolean) => void) | null>(null);
+
+  function requestReauth(): Promise<boolean> {
+    return new Promise((resolve) => {
+      reauthResolverRef.current = resolve;
+      setReauthOpen(true);
+    });
+  }
+
+  async function handleReauthSubmit(password: string, totpCode: string): Promise<string | null> {
+    const res = await fetch('/api/superadmin/reauth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, ...(totpCode ? { totpCode } : {}) }),
+    });
+    const resData = await res.json().catch(() => ({}));
+    if (!res.ok) return resData.error || '二次验证失败，请重试。';
+    setReauthOpen(false);
+    const resolve = reauthResolverRef.current;
+    reauthResolverRef.current = null;
+    resolve?.(true);
+    return null;
+  }
+
+  function handleReauthClose() {
+    setReauthOpen(false);
+    const resolve = reauthResolverRef.current;
+    reauthResolverRef.current = null;
+    resolve?.(false);
+  }
 
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -91,6 +123,8 @@ export function PlatformBackupSettings() {
     setError('');
     setNotice('');
     try {
+      const verified = await requestReauth();
+      if (!verified) return;
       const response = await fetch('/api/superadmin/runtime-settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -212,6 +246,17 @@ export function PlatformBackupSettings() {
           <span className="text-[11px] text-slate-500">所有保存值均经服务端范围校验并记录超管审计。</span>
         </div>
       </form>
+      {reauthOpen && (
+        <SuperAdminReauthDialog
+          title="确认保存平台运行设置"
+          description={`修改全局 HTTP 访问白名单、代理共享密钥或运行限制将立即生效。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`}
+          totpEnabled={totpEnabled}
+          confirmLabel="验证并保存"
+          danger={false}
+          onSubmit={handleReauthSubmit}
+          onClose={handleReauthClose}
+        />
+      )}
     </div>
   );
 }

@@ -39,7 +39,7 @@ docker run -d --name "$PG" --network "$NET" \
   --mount "source=$VOL,target=/var/lib/postgresql" \
   -e POSTGRES_USER="$BOOTSTRAP" -e POSTGRES_PASSWORD="$BOOT_PASS" -e POSTGRES_DB=jh_erp \
   "$IMAGE" >/dev/null
-docker exec "$PG" apk add --no-cache openssl >/dev/null
+docker exec "$PG" apk add --no-cache openssl python3 >/dev/null
 
 ready=0
 for _ in $(seq 1 120); do
@@ -53,6 +53,7 @@ docker cp "$ROOT/database/apply-application-roles.sh" "$PG:/tmp/role-test/apply-
 docker cp "$ROOT/database/roles/application-roles.sql" "$PG:/tmp/role-test/roles/application-roles.sql"
 docker cp "$ROOT/database/roles/prov-registry.sql" "$PG:/tmp/role-test/roles/prov-registry.sql"
 docker cp "$ROOT/backup/restore.sh" "$PG:/tmp/restore.sh"
+docker cp "$ROOT/backup/hmac-sha256.py" "$PG:/tmp/hmac-sha256.py"
 docker exec "$PG" chmod +x /tmp/role-test/apply-application-roles.sh /tmp/restore.sh
 
 # Prepare five pre-v8-style tenant-role memberships to verify the current role setup removes them.

@@ -19,7 +19,7 @@ import { resolveLineTaxCode } from '@/lib/line-tax-code';
 import { formatBusinessDate } from '@/lib/business-date';
 import { sanitizeSpreadsheetRow } from '@/lib/spreadsheet-text';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
-import { sumMoney } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import { resolveSalesExportSummaryPlan, SUMMARY_CURRENCY_NUM_FMT } from '@/lib/sales-export-summary';
 
 export interface SalesExportColDef {
@@ -466,7 +466,7 @@ export async function GET(req: NextRequest) {
           } else if (it) {
             const unitPrice = Number(it.unitPrice);
             const disc = Number(it.discountPercent ?? 100);
-            const discountedPrice = Math.round(unitPrice * (disc / 100) * 100) / 100;
+            const discountedPrice = round2(unitPrice * (disc / 100));
             switch (col.key) {
               case 'productName': rowObj[col.key] = it.productName; break;
               case 'barcode': rowObj[col.key] = it.barcode || ''; break;
@@ -773,7 +773,7 @@ export async function GET(req: NextRequest) {
         ...(hasPermission(auth.user, 'sensitive.customerAddress') ? { remark: c.remark || '' } : {}),
       }));
     }
-    if (hasPermission(auth.user, 'sensitive.customerDebt')) sheet.addRow({ name: '合计', debtBalance: Math.round(totalDebt * 100) / 100 }).font = { bold: true };
+    if (hasPermission(auth.user, 'sensitive.customerDebt')) sheet.addRow({ name: '合计', debtBalance: round2(totalDebt) }).font = { bold: true };
     sheet.getRow(1).font = { bold: true };
     sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6FAFC' } };
     rowCount = customers.length;

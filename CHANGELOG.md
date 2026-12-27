@@ -1,5 +1,17 @@
 # 嘉恒进销存（JH-ERP）版本变更记录
 
+## v2.2.76 (2026-12-26)
+
+### 安全与一致性加固（超管重认证补齐、密钥平滑校验与全业务十进制舍入）
+- **超级管理台高危写操作统一二次验证**：
+  - 新增 `POST /api/superadmin/reauth`（`src/app/api/superadmin/reauth/route.ts`），校验超管登录密码（及 2FA 动态口令）后签发 60 秒有效的 `erp_elevated` HttpOnly Cookie（绑定 `userId` 与 `sessionId`），供二进制流上传等无法在请求体携带密码的高危操作使用。
+  - `PATCH /api/superadmin/runtime-settings` 与 `POST`/`PUT`/`DELETE /api/superadmin/ip-databases` 全部接入 `verifyElevatedAccess` + `verifySuperAdminReauth` 双通道校验（二进制上传未提权时返回 `403 requireReauth: true`）。
+  - 前端 `SuperAdminWorkspace.tsx` 向 `PlatformBackupSettings.tsx` 与 `IpDatabaseManager.tsx` 透传 `totpEnabled`，两处保存、上传、下载、改序与删除前统一弹出 `SuperAdminReauthDialog`；同步更新 E2E 脚本 `e2e-multiworker-device-invite.mjs`、`e2e-v2165-audit.mjs` 与单测 `tests/v2.1.18-ip-databases.test.ts`。
+- **`DATA_ENCRYPTION_KEY` 平滑强校验**：`scripts/check-jwt-secret.mjs` 在 `JWT_SECRET` 校验通过后检查 `DATA_ENCRYPTION_KEY`——默认向后兼容不阻断老部署升级，未配置独立密钥或与 `JWT_SECRET` 相同时在启动日志输出醒目 `[ERP][WARN]` 提示；同时支持通过环境变量 `REQUIRE_DATA_ENCRYPTION_KEY=1` 开启严格拒启模式（推荐新部署开启），并在 `.env.example` 补充说明。
+- **剩余业务路径统一十进制 `round2`**：将 `src/app/api/export/excel/route.ts`（客户欠款合计）、`src/app/api/customers/import/route.ts`、`src/app/api/products/[id]/route.ts`、`src/app/api/products/import/route.ts` 以及移动端 `mobile/app/src/pages/Inventory.tsx`、`mobile/app/src/pages/SalesEditor.tsx` 残留的 `Math.round(x * 100) / 100` 全部替换为十进制 BigInt `round2`（`mobile/app/src/lib/order-lines.ts` 导出 `round2` 供页面复用）。
+- **备份锁文件权限收紧**：`backup/backup.sh` 创建锁文件后同步收紧为 `chmod 600`（位于 `0700` 权限的 `BACKUP_DIR` 内）。
+- **版本号对齐**：服务端、Windows 桌面端、Android（`versionCode` `2027601`）与 iOS 统一升至 `2.2.76`。
+
 ## v2.2.75-fix8 (2026-12-26)
 
 ### 安全审查收口（前端/移动端十进制舍入对齐与备份锁路径收敛）

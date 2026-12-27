@@ -82,7 +82,7 @@ export interface OrderLine {
 }
 
 // v2.2.75-fix8：与服务端 src/lib/money.ts 保持完全一致的十进制 BigInt 舍入语义（1.005 -> 1.01）
-const round2 = (value: number): number => {
+export const round2 = (value: number): number => {
   if (!Number.isFinite(value) || value === 0) return 0;
   const abs = Math.abs(value);
   if (abs >= 9007199254740992) return value;

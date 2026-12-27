@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { safeErrorMessage } from '@/lib/api-error';
-import { getClientIp, requireSuperAdmin } from '@/lib/auth';
+import { withNoStore } from '@/lib/api-cache';
+import { getClientIp, requireSuperAdmin, verifyElevatedAccess } from '@/lib/auth';
+import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema } from '@/lib/prisma';
 import {
@@ -77,6 +79,16 @@ export async function POST(req: NextRequest) {
       const jsonBody = await readJsonBody(req, { allowEmpty: true });
       if (!jsonBody.ok) return jsonBody.response;
       const body = jsonBody.body;
+      if (!(await verifyElevatedAccess(auth.user))) {
+        const reauthError = await verifySuperAdminReauth({
+          userId: auth.user.userId,
+          ip: getClientIp(req),
+          password: body?.password,
+          totpCode: body?.totpCode,
+          actionLabel: '下载更新 IP 归属地库',
+        });
+        if (reauthError) return withNoStore(reauthError);
+      }
       const url = typeof body?.url === 'string' ? body.url.trim() : '';
       if (!isAllowedIpDbDownloadUrl(url)) {
         return NextResponse.json({ error: '只支持 https 的 GitHub 下载地址（github.com / *.githubusercontent.com）' }, { status: 400, headers: noStore });
@@ -98,6 +110,12 @@ export async function POST(req: NextRequest) {
       if (Number.isFinite(declared) && declared > IP_DB_MAX_BYTES) return NextResponse.json({ error: `文件超过 ${mb(IP_DB_MAX_BYTES)} 上限` }, { status: 413, headers: noStore });
       info = await saveIpDatabaseFromStream(res.body);
     } else {
+      if (!(await verifyElevatedAccess(auth.user))) {
+        return NextResponse.json(
+          { error: '上传 IP 归属地库需要完成超级管理员二次验证', requireReauth: true },
+          { status: 403, headers: noStore },
+        );
+      }
       const declared = Number(req.headers.get('content-length'));
       if (Number.isFinite(declared) && declared > IP_DB_MAX_BYTES) return NextResponse.json({ error: `文件超过 ${mb(IP_DB_MAX_BYTES)} 上限` }, { status: 413, headers: noStore });
       if (!req.body) return NextResponse.json({ error: '没有收到文件内容' }, { status: 400, headers: noStore });
@@ -126,6 +144,16 @@ export async function PUT(req: NextRequest) {
   if (!jsonBody.ok) return jsonBody.response;
   const body = jsonBody.body;
   if (!body || typeof body !== 'object') return NextResponse.json({ error: '请求内容无效' }, { status: 400, headers: noStore });
+  if (!(await verifyElevatedAccess(auth.user))) {
+    const reauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip: getClientIp(req),
+      password: body.password,
+      totpCode: body.totpCode,
+      actionLabel: '修改 IP 归属地查询顺序',
+    });
+    if (reauthError) return withNoStore(reauthError);
+  }
   const saved = await writeIpSourceConfig(normalizeIpSourceConfig(body));
   const label = (id: keyof typeof IP_SOURCE_LABELS) => `${IP_SOURCE_LABELS[id]}${saved.disabled.includes(id) ? '(停用)' : ''}`;
   await audit(req, auth.user.username, 'IP_DB_ORDER', 'order', `IP 归属地查询顺序：${saved.order.map(label).join(' → ')}`);
@@ -137,6 +165,18 @@ export async function DELETE(req: NextRequest) {
   if (auth.error) return auth.error;
   const kind = req.nextUrl.searchParams.get('kind');
   if (!isIpDbKind(kind)) return NextResponse.json({ error: '未知的库类型' }, { status: 400, headers: noStore });
+  if (!(await verifyElevatedAccess(auth.user))) {
+    const jsonBody = await readJsonBody(req, { allowEmpty: true });
+    if (!jsonBody.ok) return jsonBody.response;
+    const reauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip: getClientIp(req),
+      password: jsonBody.body.password,
+      totpCode: jsonBody.body.totpCode,
+      actionLabel: '删除 IP 归属地库',
+    });
+    if (reauthError) return withNoStore(reauthError);
+  }
   const removed = await deleteIpDatabase(kind);
   if (!removed) return NextResponse.json({ error: '该库不是网页上传的，或已删除（./geoip 目录中的文件请在服务器上处理）' }, { status: 404, headers: noStore });
   await audit(req, auth.user.username, 'IP_DB_DELETE', kind, `删除 IP 归属地库：${IP_DB_NAMES[kind]}`);

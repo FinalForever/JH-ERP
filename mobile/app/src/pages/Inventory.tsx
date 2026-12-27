@@ -7,7 +7,7 @@ import { ProductPicker } from '../components/pickers.tsx';
 import { describeError } from '../lib/api.ts';
 import { qty, shanghaiDate, shanghaiTime } from '../lib/format.ts';
 import type { OrderLine } from '../lib/order-lines.ts';
-import { stocktakeScanDelta } from '../lib/order-lines.ts';
+import { round2, stocktakeScanDelta } from '../lib/order-lines.ts';
 
 interface StocktakeOrder {
   id: string; orderNo: string; orderDate: string; operatorName?: string; remark?: string | null;
@@ -84,7 +84,7 @@ export function StocktakeEditorPage() {
       const index = prev.findIndex((item) => item.productId === line.productId && (item.variantId || '') === (line.variantId || ''));
       if (index >= 0) {
         const next = [...prev];
-        next[index] = { ...next[index], actualQty: Math.round((next[index].actualQty + delta) * 100) / 100 };
+        next[index] = { ...next[index], actualQty: round2(next[index].actualQty + delta) };
         toast(`${line.productName} 实盘 +${qty(delta)} ${next[index].unit}`);
         return next;
       }
@@ -98,7 +98,7 @@ export function StocktakeEditorPage() {
     submitRef.current = true;
     setSaving(true);
     try {
-      await api.post('/api/inventory', { remark: remark || null, items: lines.map((line) => ({ productId: line.productId, variantId: line.variantId, actualQty: Math.round(line.actualQty * 100) / 100 })) });
+      await api.post('/api/inventory', { remark: remark || null, items: lines.map((line) => ({ productId: line.productId, variantId: line.variantId, actualQty: round2(line.actualQty) })) });
       toast('盘点完成，库存已调整');
       navigate('/stocktake', undefined, { replace: true });
     } catch (err) {
@@ -138,7 +138,7 @@ export function StocktakeEditorPage() {
       </StickyBar>
       <p className="sub" style={{ margin: '8px 4px' }}>扫主单位条码每扫一次实盘 +1，扫辅单位条码按换算率折算成主单位累加；也可直接修改实盘数量。</p>
       {lines.map((line) => {
-        const diff = Math.round((line.actualQty - line.bookQty) * 100) / 100;
+        const diff = round2(line.actualQty - line.bookQty);
         return (
           <div key={line.key} className="line-item">
             <div className="row">

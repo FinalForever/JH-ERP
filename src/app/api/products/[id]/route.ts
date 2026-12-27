@@ -3,6 +3,7 @@ import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { findProductIdsByExactName } from '@/lib/search-cache';
 import { assertBarcodesAvailable, BarcodeDataIntegrityError, BarcodeTakenError } from '@/lib/barcode-guard';
 import { NextRequest, NextResponse } from 'next/server';
+import { round2 } from '@/lib/money';
 import { InventoryBizType, Prisma, UserRole } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -302,9 +303,9 @@ export async function PATCH(
           updateData.purchasePrice = Number(firstV.purchasePrice) || 0;
         }
       }
-      const sumStock = Math.round(
-        syncedVariants.reduce((s: number, v: { stockQty?: number }) => s + (Number(v.stockQty) || 0), 0) * 100
-      ) / 100;
+      const sumStock = round2(
+        syncedVariants.reduce((s: number, v: { stockQty?: number }) => s + (Number(v.stockQty) || 0), 0)
+      );
       // v2.1.96：多规格汇总库存也是 Decimal(12,2) 列。单规格各自合规、合计却可以溢出
       // （几十个规格都填接近上限的值），旧代码到 `product.update` 才由 PostgreSQL 抛 22003 → 500。
       if (exceedsDecimalLimit(sumStock, MAX_DECIMAL_12_2)) {
@@ -456,7 +457,7 @@ export async function PATCH(
               const afterQty = Number(vData.stockQty);
               if (stockWasExplicitlyChanged && Math.abs(afterQty - beforeQty) > 0.0001) {
                 if (!hasPermission(auth.user, 'inventory.stocktake')) throw new Error('FORBIDDEN_STOCKTAKE');
-                const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;
+                const diffQty = round2(afterQty - beforeQty);
                 // v2.1.97：多规格的调整量同样写进 `InventoryLog.changeQty`（Decimal(12,2)）。
                 // 单规格分支（见下方 `hasStockChange` 处）已经拦了，多规格分支漏了：
                 // 前后库存各自在列上限内、差值仍可溢出（+9.9e9 调到 -9.9e9），到 create 才 22003 → 整次保存 500。
@@ -501,7 +502,7 @@ export async function PATCH(
         if (exceedsDecimalLimit(totalVariantStock, MAX_DECIMAL_12_2)) {
           throw new Error(`多规格汇总库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存`);
         }
-        updateData.stockQty = Math.round(totalVariantStock * 100) / 100;
+        updateData.stockQty = round2(totalVariantStock);
         if (canManageCostPrice) {
           const firstIncomingVariant = incomingVariants[0] as { initialCost?: number; purchasePrice?: number } | undefined;
           const zeroStockFallback = Number(firstIncomingVariant?.initialCost) ||
@@ -550,7 +551,7 @@ export async function PATCH(
       }
 
       if (hasStockChange && !(body.hasMultiSpec === true && incomingVariants?.length)) {
-        const diff = Math.round((body.stockQty - oldStock) * 100) / 100;
+        const diff = round2(body.stockQty - oldStock);
         // v2.1.96：调账差值写进 `InventoryLog.changeQty`（Decimal(12,2)）。超限时 PostgreSQL 抛 22003，
         // 事务整体回滚、接口 500，前端只看到「保存失败」；提前拦下才能给出「请分批盘点」这类可行动提示。
         if (exceedsDecimalLimit(Math.abs(diff), MAX_DECIMAL_12_2) || exceedsDecimalLimit(body.stockQty, MAX_DECIMAL_12_2)) {

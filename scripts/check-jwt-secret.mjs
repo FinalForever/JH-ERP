@@ -62,8 +62,20 @@ const REASONS = {
 
 function main() {
   const problem = jwtSecretProblem(process.env.JWT_SECRET);
+  const dek = (process.env.DATA_ENCRYPTION_KEY || '').trim();
+  const requireDek = /^(1|true|yes|on)$/i.test((process.env.REQUIRE_DATA_ENCRYPTION_KEY || '').trim());
   if (!problem) {
     console.log('[ERP] JWT_SECRET 校验通过。');
+    if (!dek) {
+      if (requireDek) {
+        console.error('[ERP][FATAL] 已启用 REQUIRE_DATA_ENCRYPTION_KEY，但未配置独立的 DATA_ENCRYPTION_KEY；拒绝启动。');
+        console.error('[ERP][FATAL] 请生成独立密钥（openssl rand -hex 32）写入 .env 的 DATA_ENCRYPTION_KEY=… 后重新启动。');
+        return 1;
+      }
+      console.warn('[ERP][WARN] 未配置独立的 DATA_ENCRYPTION_KEY，当前字段加密与备份密钥从 JWT_SECRET 派生；新部署强烈建议单独配置 DATA_ENCRYPTION_KEY（openssl rand -hex 32），老部署迁移前请先阅读 INSTALL.md。');
+    } else if (dek === (process.env.JWT_SECRET || '').trim()) {
+      console.warn('[ERP][WARN] DATA_ENCRYPTION_KEY 与 JWT_SECRET 相同；若已完成旧密钥固化，建议尽快轮换为新的独立 JWT_SECRET。');
+    }
     return 0;
   }
   const dekConfigured = (process.env.DATA_ENCRYPTION_KEY || '').trim() !== '';

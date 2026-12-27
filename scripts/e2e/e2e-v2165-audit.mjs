@@ -198,7 +198,7 @@ check('客户 Excel 未授权时不输出联系人、电话、地址和客户备
   `headers=${customerHeaders.join('|')}`);
 const salesXlsx = await loadWorkbook(staff, '/api/export/excel?type=sales');
 const salesHeaders = salesXlsx.workbook?.worksheets[0]?.getRow(1).values.slice(1).map((value) => String(value ?? '')) || [];
-check('销售 Excel 单价列不再被 purchasePrice 敏感权限错误隐藏', salesXlsx.status === 200 && salesHeaders.includes('原价/单价'), `HTTP ${salesXlsx.status} headers=${salesHeaders.join('|')}`);
+check('销售 Excel 单价列不再被 purchasePrice 敏感权限错误隐藏', salesXlsx.status === 200 && (salesHeaders.includes('单价') || salesHeaders.includes('原价/单价')), `HTTP ${salesXlsx.status} headers=${salesHeaders.join('|')}`);
 
 // 采购退货来源单只读接口：敏感的进价、待付金额、供应商欠款不得进入员工 JSON。
 const supplierRow = (await query('select id from suppliers order by created_at asc limit 1'))[0];
@@ -273,16 +273,16 @@ if (runtimeGet.status === 200 && runtimeDefault) {
     pdf: { ...runtimeDefault.pdf, renderConcurrency: runtimeDefault.pdf.renderConcurrency === 3 ? 4 : 3 },
     uploadCleanup: { ...runtimeDefault.uploadCleanup, minAgeHours: 96 },
   };
-  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', nonDefaultRuntime);
+  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...nonDefaultRuntime, password: SA_PASS });
   const persistedRuntime = await sa.call('GET', '/api/superadmin/runtime-settings');
   check('平台备份阈值/PDF 并发/上传清理合法非默认值可保存并持久化', r.status === 200
     && persistedRuntime.body?.settings?.backup?.diskLowUsedPercent === nonDefaultRuntime.backup.diskLowUsedPercent
     && persistedRuntime.body?.settings?.pdf?.renderConcurrency === nonDefaultRuntime.pdf.renderConcurrency
     && persistedRuntime.body?.settings?.uploadCleanup?.minAgeHours === 96,
     `PATCH=${r.status} GET=${persistedRuntime.body?.settings?.backup?.diskLowUsedPercent}/${persistedRuntime.body?.settings?.pdf?.renderConcurrency}/${persistedRuntime.body?.settings?.uploadCleanup?.minAgeHours}`);
-  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...nonDefaultRuntime, backupRetentionDays: 7 });
+  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...nonDefaultRuntime, backupRetentionDays: 7, password: SA_PASS });
   check('N1 退休备份保留字段被 API 明确拒绝为 400', r.status === 400 && /不支持通过此 API 修改/.test(r.body?.error || ''), `HTTP ${r.status}`);
-  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', runtimeDefault);
+  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeDefault, password: SA_PASS });
   const restoredRuntime = await sa.call('GET', '/api/superadmin/runtime-settings');
   check('平台运行时设置复原为本轮测试前的原值', r.status === 200 && JSON.stringify(restoredRuntime.body?.settings) === JSON.stringify(runtimeDefault), `PATCH=${r.status} GET=${restoredRuntime.status}`);
 } else {

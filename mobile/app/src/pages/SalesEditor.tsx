@@ -4,7 +4,7 @@ import { Page, Field, Loading, ErrorBox, Switch, ConfirmSheet, Amount } from '..
 import { Icon } from '../components/Icon.tsx';
 import { LineItemsEditor, PriceInput } from '../components/LineItems.tsx';
 import { OptionSheet, PartyPicker, loadAccounts, loadUsers, type AccountOption, type PartyOption, type UserOption } from '../components/pickers.tsx';
-import { getUnitOptions, newLineKey, resolveDiscountPercent, salesTotals, toSalesItemPayload, validateLines, type OrderLine, type UnitOption } from '../lib/order-lines.ts';
+import { getUnitOptions, newLineKey, resolveDiscountPercent, round2, salesTotals, toSalesItemPayload, validateLines, type OrderLine, type UnitOption } from '../lib/order-lines.ts';
 import { describeError } from '../lib/api.ts';
 import { money, shanghaiDate } from '../lib/format.ts';
 import { useOrderEntryStyle, writeOrderEntryStyle } from '../lib/app-prefs.ts';
@@ -178,7 +178,7 @@ export function SalesEditorPage() {
     const payload = {
       orderType, status, orderDate, customerId: customer.id,
       salespersonId: salesperson?.id || null, salespersonName: salesperson?.name || undefined,
-      discountPercent, freightAmount: freight, receivedAmount: Math.round(receivedAmount * 100) / 100,
+      discountPercent, freightAmount: freight, receivedAmount: round2(receivedAmount),
       accountId: orderType === 'QUOTE' ? null : accountId, remark: remark || null,
       items: lines.map((line) => toSalesItemPayload(line, showDiscount)),
     };

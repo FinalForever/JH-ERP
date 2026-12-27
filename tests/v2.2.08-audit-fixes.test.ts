@@ -146,7 +146,7 @@ test('v2.2.08 #14 五个路由剩余分支全部改用 noStoreJson', () => {
   ];
   for (const file of files) {
     const code = codeOnly(read(file));
-    assert.match(code, /import \{ noStoreJson \} from '@\/lib\/api-cache';/, `${file} 要引入 noStoreJson`);
+    assert.match(code, /import \{[^}]*\bnoStoreJson\b[^}]*\} from '@\/lib\/api-cache';/, `${file} 要引入 noStoreJson`);
     assert.doesNotMatch(code, /NextResponse\.json\(/, `${file} 不能再有裸 NextResponse.json`);
     assert.ok(count(code, /noStoreJson\(/g) >= 2, `${file} 返回分支都要走 noStoreJson`);
   }

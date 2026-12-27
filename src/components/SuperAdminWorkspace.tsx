@@ -1168,10 +1168,10 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
           )}
 
           {tab === 'backups' && <TenantBackupPanel totpEnabled={totpEnabled} onChanged={loadSecurity} />}
-          {tab === 'platform-settings' && <PlatformBackupSettings />}
+          {tab === 'platform-settings' && <PlatformBackupSettings totpEnabled={totpEnabled} />}
           {tab === 'notifications' && <PlatformNotificationCenter />}
           {/* v2.1.18：IP 归属地库（整台服务器共用，仅平台超级管理员） */}
-          {tab === 'ipdb' && <IpDatabaseManager />}
+          {tab === 'ipdb' && <IpDatabaseManager totpEnabled={totpEnabled} />}
 
           {/* Tab 2: 超级管理员自身密码与 2FA */}
           {tab === 'security' && (

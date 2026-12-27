@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
-import { noStoreJson } from '@/lib/api-cache';
-import { getClientIp, requireSuperAdmin } from '@/lib/auth';
+import { noStoreJson, withNoStore } from '@/lib/api-cache';
+import { getClientIp, requireSuperAdmin, verifyElevatedAccess } from '@/lib/auth';
+import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { readJsonBody } from '@/lib/request-json';
@@ -26,6 +27,17 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
   const parsedBody = await readJsonBody(req);
   if (!parsedBody.ok) return parsedBody.response;
+  // v2.2.76：修改全局 HTTP 白名单、代理共享密钥、PDF/备份/清理运行参数前强制超管二次验证
+  if (!(await verifyElevatedAccess(auth.user))) {
+    const reauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip: getClientIp(req),
+      password: parsedBody.body.password,
+      totpCode: parsedBody.body.totpCode,
+      actionLabel: '修改平台运行设置',
+    });
+    if (reauthError) return withNoStore(reauthError);
+  }
   const parsed = parsePlatformRuntimeSettingsPatch(parsedBody.body);
   if (!parsed.ok) return noStoreJson({ error: parsed.error }, { status: 400 });
 

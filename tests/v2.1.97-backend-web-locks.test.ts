@@ -81,10 +81,10 @@ test('v2.1.97 #3 商品导入的 num() 按绝对值判定，库存调整流水�
   assert.doesNotMatch(num, /if \(n > max\) \{/, '旧的单向判定要换掉');
   assert.match(num, /绝对值上限/, '提示要说清是按绝对值');
   // 单规格覆盖更新的库存调整流水
-  const singleLog = sliceBetween(code, 'const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;', 'stockLogs.push({');
+  const singleLog = sliceBetween(code, 'const diffQty = round2(afterQty - beforeQty);', 'stockLogs.push({');
   assert.match(singleLog, /if \(exceedsDecimalLimit\(diffQty, MAX_DECIMAL_12_2\)\) \{/, '单规格差值未拦上限');
   // 多规格覆盖更新的库存调整流水
-  const multiLog = sliceBetween(code, 'const diffQty = Math.round((afterQty - beforeQty) * 100) / 100;\n', 'multiStockLogs.push({');
+  const multiLog = sliceBetween(code, 'const diffQty = round2(afterQty - beforeQty);\n', 'multiStockLogs.push({');
   assert.match(multiLog, /if \(exceedsDecimalLimit\(diffQty, MAX_DECIMAL_12_2\)\) \{/, '多规格差值未拦上限');
   // 两条流水都改用已校验过的 diffQty 变量
   assert.match(code, /stockLogs\.push\(\{ productId: item\.id, changeQty: diffQty,/);
@@ -212,7 +212,7 @@ test('v2.1.97 #8 二次验证 / 双重验证 / 改密码 / 全量备份 5 处补
 test('v2.1.97 #9 商品档案多规格分支写 InventoryLog 前拦差值上限', () => {
   const code = codeOnly(read('src/app/api/products/[id]/route.ts'));
   const branch = sliceBetween(code, 'if (stockWasExplicitlyChanged && Math.abs(afterQty - beforeQty) > 0.0001) {', 'keepIds.push(v.id);');
-  assert.match(branch, /const diffQty = Math\.round\(\(afterQty - beforeQty\) \* 100\) \/ 100;/, '缺 diffQty');
+  assert.match(branch, /const diffQty = round2\(afterQty - beforeQty\);/, '缺 diffQty');
   assert.match(branch, /if \(exceedsDecimalLimit\(diffQty, MAX_DECIMAL_12_2\)\) \{/, '多规格差值未拦上限');
   assert.match(branch, /changeQty: diffQty/, '流水要用已校验的差值');
   // 新建规格的期初库存同列（changeQty）也要拦：判定必须在 create 之前
