@@ -129,9 +129,10 @@ location / {
 
 - **先弄清要备份哪些文件（重要）**：备份不只是数据库，下面这些请一起备齐，换机器或重装时才能恢复：
   1. **`.env`（最关键）**：包含数据库密码以及 `DATA_ENCRYPTION_KEY`、`JWT_SECRET`、`BACKUP_ENCRYPTION_KEY` 等全部密钥；丢了 `.env`，数据库和已有的加密备份都解不开。请离线单独保存一份，不要只留在 NAS 上。
-  2. **数据库**：定时任务生成的加密备份在 `./backups/`（`.sql.gz.enc`、`.uploads.tar.gz.enc` 必须与同名 `.mac` 校验文件一起保存），超管后台的账套备份在 `./tenant-backups/`；如果不走定时备份、而是停库后直接拷贝数据库目录，则要备份 Docker 命名卷 `pg18_data`（实际卷名带项目前缀，例如 `jh-erp_pg18_data`）。
+  2. **数据库**：定时任务生成的加密备份在 `./backups/`（`.sql.gz.enc`、`.uploads.tar.gz.enc` 必须与同名 `.mac` 校验文件一起保存）；如果不走定时备份、而是停库后直接拷贝数据库目录，则要备份 Docker 命名卷 `pg18_data`（实际卷名带项目前缀，例如 `jh-erp_pg18_data`）。
   3. **上传附件 `./uploads/`**：商品图片、单据凭证等上传文件不在数据库里，必须单独备份。
   4. **自定义配置**：改过部署配置的，顺手留一份 `docker-compose.yaml` 与 `backup/rclone.conf`（云端异地备份凭据）。
+  5. **`./tenant-backups/`（可选）**：仅存放超管/账套后台手工导出的单账套加密快照；整库数据已包含在 `./backups/` 中，习惯按单账套单独恢复时再一并备份。
 - **自动备份**：`backup` 容器按 `.env` 的 `BACKUP_CRON`（默认每天 03:00）在 `./backups` 生成加密的数据库 `jh_erp_<时间>.sql.gz.enc` 与附件 `jh_erp_<时间>.uploads.tar.gz.enc`，各带一个 `.mac` 校验文件；保留 `BACKUP_RETENTION_DAYS`（默认 30）天。立即备份一次：`docker exec jh-erp-backup /scripts/backup.sh`。
 - **云端异地备份**：在 `backup/rclone.conf` 配置远端凭据，再在 `.env` 设 `RCLONE_REMOTE=s3backup:my-bucket/erp`（该目录只给 JH-ERP 备份专用，不要指向存储桶或网盘根目录），重建 backup 容器生效。
 - **取回备份**：备份文件权限为 600，请用 NAS 文件管理器以管理员身份复制，或在 SSH 中 `sudo cp ./backups/<文件> ./backups/<文件>.mac <安全目录>/`；**不要**为方便下载而 `chmod 777`。恢复必须同时有 `.enc`、对应 `.mac` 和当时的 `BACKUP_ENCRYPTION_KEY`。

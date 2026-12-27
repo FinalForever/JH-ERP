@@ -37,9 +37,10 @@ docker compose -f docker-compose.local.yaml up -d --build
 - 立即备份：`docker exec jh-erp-backup /scripts/backup.sh`（备份在 `./backups`，恢复见 INSTALL.md 第六节）。
 - **需要备份哪些东西（照这张清单备就不会漏）**：
   1. `.env`（最关键）：数据库密码和 `DATA_ENCRYPTION_KEY`、`JWT_SECRET`、`BACKUP_ENCRYPTION_KEY` 等密钥都在里面；丢了这个文件，数据库和已有的加密备份都解不开。请单独离线保存一份，不要只留在服务器上。
-  2. 数据库：日常靠 `./backups/` 里的定时加密备份（`.sql.gz.enc`、`.uploads.tar.gz.enc` 要与同名 `.mac` 校验文件一起备），超管后台的账套备份在 `./tenant-backups/`；如果改为停库后直接拷贝数据目录，则是备份 Docker 命名卷 `pg18_data`（实际卷名带项目前缀，如 `jh-erp_pg18_data`）。
+  2. 数据库：日常靠 `./backups/` 里的定时加密备份（`.sql.gz.enc`、`.uploads.tar.gz.enc` 要与同名 `.mac` 校验文件一起备）；如果改为停库后直接拷贝数据目录，则是备份 Docker 命名卷 `pg18_data`（实际卷名带项目前缀，如 `jh-erp_pg18_data`）。
   3. `./uploads/`：商品图片、单据凭证等上传附件不在数据库里，要单独备份。
   4. 改过自定义配置的，再留一份 `docker-compose.yaml` 和 `backup/rclone.conf`（云端异地备份凭据）。
+  5. `./tenant-backups/`（**可选**）：仅存放超管/账套后台手工导出的单账套加密快照；整库数据已包含在 `./backups/` 中，习惯按单账套单独恢复时再一并备份。
 - 彻底卸载：数据库数据存放在 Docker 命名卷 `pg18_data`（实际卷名带项目前缀，如 `jh-erp_pg18_data`），只执行 `docker compose down` 或删除容器不会删除它。项目目录还在时用 SSH 执行 `docker compose down -v`；已删掉容器/项目时执行：
   ```bash
   docker volume ls | grep pg18_data
