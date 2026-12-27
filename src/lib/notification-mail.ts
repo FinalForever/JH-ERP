@@ -21,8 +21,7 @@ type SmtpTransportOptions = {
   connectionTimeout: number;
   greetingTimeout: number;
   socketTimeout: number;
-  tls: { rejectUnauthorized: boolean };
-  lookup: (hostname: string, options: { all?: boolean; family?: number }, callback: (...args: unknown[]) => void) => void;
+  tls: { rejectUnauthorized: boolean; servername?: string };
   auth?: { user: string; pass: string };
 };
 
@@ -81,13 +80,35 @@ export async function resolvePublicSmtpAddresses(host: string, resolver: SmtpDns
   return addresses;
 }
 
-export function createSmtpPinnedLookup(addresses: SmtpResolvedAddress[]): NonNullable<SmtpTransportOptions['lookup']> {
-  return (_hostname, options, callback) => {
-    const selected = options.family ? addresses.filter((entry) => entry.family === options.family) : addresses;
-    if (!selected.length) return callback(Object.assign(new Error('No pinned SMTP address'), { code: 'EAI_AGAIN' }));
-    if (options.all) return callback(null, selected);
-    callback(null, selected[0].address, selected[0].family);
+const SMTP_CONNECT_REFUSAL_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL']);
+
+/**
+ * nodemailer 11 会自己解析主机名并忽略顶层 lookup 选项（由其 shared/resolveHostname 完成），
+ * 所以防 DNS 重绑定的做法是把 createTransport 的 host 直接设为上面已校验过的公网 IP，
+ * 域名只保留在 tls.servername 里供 SNI 与证书域名校验使用。
+ *
+ * 同一域名解析出多个公网地址时按解析顺序逐个尝试。只有确定在建立连接阶段就失败、
+ * 尚未进入邮件投递（MAIL FROM/RCPT/DATA）的错误才换下一个地址，避免把可能已经发出的
+ * 邮件重复发送一遍；服务器已经给出响应（responseCode/response）或会话已经推进（非 CONN）
+ * 的错误一律不重试。
+ */
+function isRetryableSmtpConnectFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    code?: unknown;
+    command?: unknown;
+    response?: unknown;
+    responseCode?: unknown;
+    timeoutType?: unknown;
+    originalCode?: unknown;
   };
+  if (candidate.responseCode || candidate.response) return false;
+  if (candidate.command !== 'CONN') return false;
+  if (candidate.code === 'ETLS' || candidate.code === 'EDNS') return true;
+  if (candidate.code === 'ETIMEDOUT') {
+    return candidate.timeoutType === 'CONNECT_TIMEOUT' || candidate.timeoutType === 'GREETING_TIMEOUT' || candidate.timeoutType === 'UPGRADE_TIMEOUT';
+  }
+  return typeof candidate.originalCode === 'string' && SMTP_CONNECT_REFUSAL_CODES.has(candidate.originalCode);
 }
 
 const createSmtpTransport: SmtpTransportFactory = (options) =>
@@ -152,8 +173,9 @@ export async function sendSmtpNotification(
   const recipients = ready.to.split(/[;,\n]+/).map((value) => value.trim()).filter(Boolean);
   if (recipients.length === 0) throw new Error('SMTP 收件人配置不完整');
 
-  const transport = transportFactory({
-    host: ready.host,
+  // 非 IP 字面量才需要 SNI 与证书域名校验；IP 字面量本身没有可用的 servername，不能硬塞一个无效值。
+  const servername = isIP(ready.host) ? undefined : ready.host;
+  const baseOptions = {
     port: config.notificationSmtpPort,
     secure: config.notificationSmtpSecure,
     // Port 587/25 uses STARTTLS; fail closed rather than transmit credentials/content in clear text.
@@ -161,20 +183,33 @@ export async function sendSmtpNotification(
     connectionTimeout: SMTP_TIMEOUT_MS,
     greetingTimeout: SMTP_TIMEOUT_MS,
     socketTimeout: SMTP_TIMEOUT_MS,
-    tls: { rejectUnauthorized: true },
-    lookup: createSmtpPinnedLookup(pinnedAddresses),
     ...(config.notificationSmtpUsername && config.notificationSmtpPassword
       ? { auth: { user: config.notificationSmtpUsername, pass: config.notificationSmtpPassword } }
       : {}),
-  });
-  try {
-    await transport.sendMail({
-      from: { name: SENDER_DISPLAY_NAME, address: ready.sender },
-      to: recipients,
-      subject: subject.slice(0, 200),
-      text: text.slice(0, 8000),
+  };
+  let lastError: unknown;
+  for (let index = 0; index < pinnedAddresses.length; index += 1) {
+    const address = pinnedAddresses[index];
+    const transport = transportFactory({
+      ...baseOptions,
+      // 连接目标只用已经校验过的公网 IP，nodemailer 不会再触发第二次 DNS 解析。
+      host: address.address,
+      tls: servername ? { rejectUnauthorized: true, servername } : { rejectUnauthorized: true },
     });
-  } finally {
-    transport.close();
+    try {
+      await transport.sendMail({
+        from: { name: SENDER_DISPLAY_NAME, address: ready.sender },
+        to: recipients,
+        subject: subject.slice(0, 200),
+        text: text.slice(0, 8000),
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (index === pinnedAddresses.length - 1 || !isRetryableSmtpConnectFailure(error)) throw error;
+    } finally {
+      transport.close();
+    }
   }
+  throw lastError instanceof Error ? lastError : new Error('SMTP 发送失败');
 }

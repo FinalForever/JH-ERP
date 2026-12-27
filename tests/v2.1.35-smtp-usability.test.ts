@@ -9,7 +9,7 @@ import {
   sendTestNotification,
   type StoredNotificationConfig,
 } from '../src/lib/notifications';
-import { createSmtpPinnedLookup, isPublicSmtpAddress, resolvePublicSmtpAddresses, resolveSmtpSender, sendSmtpNotification, smtpTlsModeMismatch } from '../src/lib/notification-mail';
+import { isPublicSmtpAddress, resolvePublicSmtpAddresses, resolveSmtpSender, sendSmtpNotification, smtpTlsModeMismatch } from '../src/lib/notification-mail';
 
 function config(overrides: Partial<StoredNotificationConfig> = {}): StoredNotificationConfig {
   return {
@@ -123,19 +123,11 @@ test('SMTP accepts only public IPs and rejects reserved, private, metadata, and 
   assert.equal(isPublicSmtpAddress('2606:4700:4700::1111'), true);
 });
 
-test('SMTP DNS validation rejects mixed answers and pins validated addresses', async () => {
+test('SMTP DNS validation rejects mixed answers and returns validated addresses in resolver order', async () => {
   await assert.rejects(resolvePublicSmtpAddresses('smtp.example.com', async () => [{ address: '8.8.8.8', family: 4 }, { address: '10.0.0.7', family: 4 }]));
   const records = [{ address: '8.8.8.8', family: 4 }, { address: '2606:4700:4700::1111', family: 6 }];
   const result = await resolvePublicSmtpAddresses('smtp.example.com', async () => records);
   assert.deepEqual(result, records);
-  const lookup = createSmtpPinnedLookup(result) as unknown as (host: string, options: { all?: boolean; family?: number }, cb: (...args: unknown[]) => void) => void;
-  let args: unknown[] = [];
-  lookup('smtp.example.com', {}, (...values) => { args = values; });
-  assert.deepEqual(args, [null, '8.8.8.8', 4]);
-  lookup('smtp.example.com', { all: true }, (...values) => { args = values; });
-  assert.deepEqual(args, [null, records]);
-  lookup('smtp.example.com', { family: 6 }, (...values) => { args = values; });
-  assert.deepEqual(args, [null, records[1].address, 6]);
 });
 
 test('SMTP port allowlist is enforced on save and temporary-test parsing', () => {
