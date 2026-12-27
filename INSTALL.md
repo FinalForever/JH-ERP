@@ -11,10 +11,16 @@
 
 1. NAS 或 Linux 主机（x86_64 / ARM64），已安装 Docker 与 Docker Compose v2（绿联 UGOS Pro 的 Docker 应用自带「项目」即 Compose）。
 2. 至少 2 GB 可用内存、5 GB 磁盘。默认从 GHCR 拉取预构建镜像（`ghcr.io/finalforever/jh-erp` 与 `ghcr.io/finalforever/jh-erp-backup`，支持 x86_64 / ARM64）；改用本地源码构建（`docker-compose.local.yaml`）时需联网下载基础镜像和 npm 依赖（约 10–20 分钟）。
-3. 把源码包解压到 NAS 共享文件夹（例如 `/docker/jh-erp`，下称「项目目录」），并在其中新建空文件夹：`uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`。
+3. 把源码包解压到 NAS 共享文件夹（纯 GHCR 镜像部署也可只准备下一项的 5 项最小文件/目录），例如 `/docker/jh-erp`，下称「项目目录」。
    数据库数据存放在 Docker **命名卷 `pg18_data`** 中（实际卷名带 Compose 项目前缀，如项目名 `jh-erp` 时是 `jh-erp_pg18_data`），首次部署自动创建，卷内目录由 PostgreSQL 18 官方镜像按 UID 70 初始化；不需要建 `data/pg18`，也不需要手动 `chown`。
-4. 在 `backup` 文件夹把 `rclone.conf.example` 复制为 `rclone.conf`（不做云端异地备份也必须有，否则 Docker 会把它挂载成文件夹）。
-5. 只使用 GHCR 预构建镜像部署时，同样不能只复制一个孤立的 `docker-compose.yaml`：项目目录必须保留同级的 `database/` 目录（初始化 SQL 与角色脚本）与 `.env`。
+4. **纯 GHCR 镜像部署时，项目目录最少必须备齐这 5 项**（不能只复制一个孤立的 `docker-compose.yaml`）：
+   - `docker-compose.yaml`
+   - `.env`（参考 `.env.example` 配置）
+   - `database/` 目录（含 `db-entrypoint.sh` 与角色 SQL）
+   - `geoip/` 目录（`app` 使用 `type: bind` 只读挂载，缺目录会直接启动失败；保留原 `geoip/` 目录内容可显示登录 IP 归属地）
+   - `backup/rclone.conf` 文件（`backup` 按只读文件挂载，缺文件会被 Docker 建为同名目录导致报错；不用远程同步也需留空文件或 `cp backup/rclone.conf.example backup/rclone.conf`）
+
+   `uploads/`、`tenant-backups/`、`backups/`、`restore-uploads/` 会由 Docker 自动创建，无需提前准备。
 
 > app 容器把 `uploads`、`tenant-backups` 交给 UID/GID 1001；backup 容器的 `backups`、`restore-uploads` 默认交给 UID/GID 1011（可改为 NAS 已有用户/组的数字 ID）。NAS 不需要创建名为 `backup` 的用户。**不要**对任何目录 `chmod 777`。
 
@@ -78,7 +84,7 @@
   docker compose -f docker-compose.local.yaml up -d --build
   ```
 - **锁定版本**：在 `.env` 设 `JH_ERP_IMAGE_TAG=sha-xxxxxxx`（`sha-` 加 7 位提交号）或发行版标签 `JH_ERP_IMAGE_TAG=v2.2.75`（默认 `latest`，跟随 main 最新构建），再执行 `docker compose pull && docker compose up -d`，Compose 文件不用改。
-- **新机器 / NAS 部署前提**：不能只复制一个孤立的 `docker-compose.yaml`，必须保留同级的 `database/` 目录和 `.env`，并按第一节准备挂载目录与 `backup/rclone.conf`。
+- **新机器 / NAS 部署前提**：按第一节第 4 项的 5 项最小清单准备项目目录。
 
 ---
 

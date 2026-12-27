@@ -3,11 +3,15 @@
 
 ## 快速开始（Docker Compose）
 
-部署前准备（细节见 [INSTALL.md](INSTALL.md)）：
+纯 GHCR 镜像部署前，宿主机项目目录最少必须备齐这 5 项（细节见 [INSTALL.md](INSTALL.md)）：
 
-1. 复制并填写密钥：`cp .env.example .env`（按 INSTALL.md 第二节为每个密钥生成独立随机值，占位值会被拒绝）。
-2. 准备备份配置：`cp backup/rclone.conf.example backup/rclone.conf`（不做异地备份也需要这个文件）。
-3. 建挂载目录：`mkdir -p uploads backups restore-uploads tenant-backups geoip`。
+1. `docker-compose.yaml`
+2. `.env`（参考 `.env.example` 配置：`cp .env.example .env`，按 INSTALL.md 第二节为每个密钥生成独立随机值，占位值会被拒绝）
+3. `database/` 目录（含 `db-entrypoint.sh` 与角色 SQL）
+4. `geoip/` 目录（`app` 使用 `type: bind` 只读挂载，缺目录会直接启动失败；保留原 `geoip/` 目录内容可显示登录 IP 归属地）
+5. `backup/rclone.conf` 文件（`backup` 按只读文件挂载，缺文件会被 Docker 建为同名目录导致报错；不用远程同步也需留空文件或 `cp backup/rclone.conf.example backup/rclone.conf`）
+
+`uploads/`、`tenant-backups/`、`backups/`、`restore-uploads/` 会由 Docker 自动创建，无需提前准备。
 
 **方式一：拉取 GHCR 预构建镜像（默认，`docker-compose.yaml`）**
 
@@ -17,7 +21,6 @@ docker compose pull && docker compose up -d
 
 - 更新到最新构建同样执行 `docker compose pull && docker compose up -d`。
 - 锁定版本：在 `.env` 设 `JH_ERP_IMAGE_TAG=sha-xxxxxxx`（某次提交的构建）或发行版标签 `JH_ERP_IMAGE_TAG=v2.2.75`，再执行 `docker compose pull && docker compose up -d`。
-- 新机器 / NAS 不能只复制一个 `docker-compose.yaml`，必须保留同级的 `database/` 目录和 `.env`。
 
 **方式二：本地源码构建（`docker-compose.local.yaml`）**
 
