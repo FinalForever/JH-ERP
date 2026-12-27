@@ -105,7 +105,9 @@ export async function proxy(request: NextRequest) {
   }
 
   // v1.37：来源守卫。经 frpc 终止 TLS 并带共享密钥的请求视为 HTTPS；其余明文 http 仅放行 HTTP_ALLOWED_CIDRS 白名单网段
-  warnSharedProxyBucket(request.headers, access, !runtimeAccess.databaseUnavailable && runtimeSettings.proxySharedSecretConfigured);
+  if (pathname !== '/api/health') {
+    warnSharedProxyBucket(request.headers, access, !runtimeAccess.databaseUnavailable && runtimeSettings.proxySharedSecretConfigured);
+  }
   let validBackupAlertSignature = false;
   if (pathname === '/api/internal/backup-alert' && request.method === 'POST') {
     const declaredLength = Number(request.headers.get('content-length'));
