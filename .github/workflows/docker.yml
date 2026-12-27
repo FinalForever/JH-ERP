@@ -1,6 +1,8 @@
 name: Docker Images (GHCR)
 
 # 触发：推送到 main、推送 v* 标签（如 v2.2.75）、或手动运行（可填一个额外镜像标签）。
+# main 分支推送若只改了下列纯文档/离线生成器文件（见 paths-ignore）则不触发构建；标签推送始终构建
+# （GitHub 不对标签推送计算 paths/paths-ignore 过滤）。
 # 同时构建并推送两个多架构（linux/amd64、linux/arm64）镜像到 GHCR：
 #   ghcr.io/finalforever/jh-erp         （根目录 Dockerfile，app 与 provisioner 共用）
 #   ghcr.io/finalforever/jh-erp-backup  （backup/Dockerfile，backup 使用）
@@ -10,6 +12,14 @@ on:
       - main
     tags:
       - 'v*'
+    # 仅改动以下文件时不触发 GHCR 镜像构建（对所有改动文件都命中本列表才跳过；任一文件不在列表里就照常构建）。
+    # 注意：paths-ignore 只对分支推送生效，推 v* 标签仍会触发构建。
+    paths-ignore:
+      - 'README.md'
+      - 'INSTALL.md'
+      - 'CHANGELOG.md'
+      - 'LICENSE'
+      - 'jh_erp_env.html'
   workflow_dispatch:
     inputs:
       tag:
