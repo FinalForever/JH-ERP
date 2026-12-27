@@ -1,5 +1,8 @@
 services:
   app:
+    # 优先使用 GHCR 预构建多架构镜像（linux/amd64 / linux/arm64）；镜像不可用时才按下方 build 在本机从源码构建。
+    # 可在 .env 用 JH_ERP_IMAGE_TAG 固定版本（默认 latest，跟随 main 最新构建；也可填 v2.2.75 这类标签）。
+    image: ghcr.io/finalforever/jh-erp:${JH_ERP_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -78,6 +81,8 @@ services:
 
   # 内部数据库结构服务。唯一持有迁移账号口令的常驻容器，不映射端口，只在内部网络可达。
   provisioner:
+    # 与 app 共用同一个 GHCR 镜像，仅通过 ERP_SERVICE_MODE=provisioner 以内部服务模式启动。
+    image: ghcr.io/finalforever/jh-erp:${JH_ERP_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -159,6 +164,8 @@ services:
       - no-new-privileges:true
 
   backup:
+    # 与 app 同样的取用顺序：优先 GHCR 预构建镜像，取不到时再按下方 build 在本机构建。
+    image: ghcr.io/finalforever/jh-erp-backup:${JH_ERP_IMAGE_TAG:-latest}
     build:
       context: ./backup
       dockerfile: Dockerfile

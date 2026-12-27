@@ -10,7 +10,7 @@
 ## 一、前置条件
 
 1. NAS 或 Linux 主机（x86_64 / ARM64），已安装 Docker 与 Docker Compose v2（UGOS Pro 的 Docker 应用自带「项目」即 Compose）。
-2. 至少 2 GB 可用内存、5 GB 磁盘；首次构建需要联网下载基础镜像和 npm 依赖（约 10–20 分钟）。
+2. 至少 2 GB 可用内存、5 GB 磁盘；首次部署需要联网从 GHCR 拉取预构建镜像（`ghcr.io/finalforever/jh-erp` 与 `ghcr.io/finalforever/jh-erp-backup`，支持 x86_64 / ARM64）。若需要在本机从源码构建或拉取失败回退构建，会联网下载基础镜像和 npm 依赖（约 10–20 分钟）。
 3. 一台能生成随机密钥的电脑（见第二节，Windows 用 PowerShell 或浏览器即可）。
 4. 把源码包解压到 NAS 共享文件夹，例如 `/docker/jh-erp`（下称「项目目录」）。在项目目录中用文件管理器新建以下 **空文件夹**：
    `uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`
@@ -70,13 +70,15 @@ HTTP 白名单默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`；代理
 ## 三、绿联 NAS Compose 图形界面部署
 
 1. 打开 Docker →「项目」→「创建」，项目路径选择项目目录（其中的 `docker-compose.yaml` 会被自动读取，`.env` 放在同一目录）。
-2. 点「部署 / 构建并启动」。首次会构建镜像，耐心等待。
+2. 点「部署 / 构建并启动」。首次会优先从 GHCR 拉取预构建镜像（按 `.env` 的 `JH_ERP_IMAGE_TAG`，默认 `latest`），通常几分钟即可；拉取不到时会自动退回在本机从源码构建，耐心等待。
 3. 在「容器」列表确认：`jh-erp-db`、`jh-erp-provisioner`、`jh-erp-app` 依次变为 **健康**，`jh-erp-backup` 为运行中。启动顺序是 db 健康 → provisioner 同步表结构后健康 → app 启动；首次约 3–5 分钟。
 4. 浏览器访问 `http://NAS局域网IP:3000`，进入下一节初始化。
 
 看日志：Docker →「容器」→ 选中容器 →「日志」。常见启动失败原因见第八节。
 
 > 以后修改 `.env` 或更新源码：在项目页点「重新构建 / 重新部署」即可，数据目录不受影响。
+>
+> `app`、`provisioner`、`backup` 在 `docker-compose.yaml` 中同时写了 `image:` 与 `build:`：Compose 先拉取 GHCR 镜像，拉取不到才按 `build:` 在本机从源码构建。要固定版本可在 `.env` 设 `JH_ERP_IMAGE_TAG=v2.2.75`（默认 `latest` 跟随 main 最新构建）；强制本机构建用 `docker compose build` 或 `docker compose up -d --build`。
 
 ---
 
@@ -205,6 +207,13 @@ cp -n backup/rclone.conf.example backup/rclone.conf
 ```bash
 docker build -t jh-erp-app:latest .
 docker build -t jh-erp-backup:latest ./backup
+```
+
+也可改为拉取 GHCR 预构建镜像并打上同样的本地标签（自动匹配 x86_64 / ARM64）：
+
+```bash
+docker pull ghcr.io/finalforever/jh-erp:latest && docker tag ghcr.io/finalforever/jh-erp:latest jh-erp-app:latest
+docker pull ghcr.io/finalforever/jh-erp-backup:latest && docker tag ghcr.io/finalforever/jh-erp-backup:latest jh-erp-backup:latest
 ```
 
 ### 第 3 步：启动 PostgreSQL 数据库（不映射 5432）

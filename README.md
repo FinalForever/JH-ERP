@@ -46,8 +46,10 @@
 4. 在主机的 Docker Compose 管理界面新建项目并指向该目录，或在终端中执行：
    ```bash
    mkdir -p uploads backups restore-uploads tenant-backups geoip
-   docker compose up -d --build
+   docker compose pull     # 从 GHCR 拉取预构建多架构镜像（x86_64 / ARM64），无需在本机构建
+   docker compose up -d
    ```
+   `app`、`provisioner`、`backup` 的 `image:` 指向 GHCR 预构建镜像 `ghcr.io/finalforever/jh-erp` 与 `ghcr.io/finalforever/jh-erp-backup`（标签由 `.env` 的 `JH_ERP_IMAGE_TAG` 控制，默认 `latest`，可填 `v2.2.75` 这类版本标签固定）。镜像拉取不到时 Compose 会自动退回 `build:` 在本机从源码构建；需要强制本机构建时执行 `docker compose up -d --build`。
 5. Compose 按 `db` 健康 → 内部 `provisioner` 同步数据库结构并健康 → `app` 启动的顺序运行；数据库端口不映射到宿主机。**不会自动播种业务账号、初始密码或演示数据**。启动后必须先从可信内网打开登录页，切换到超管并完成一次性初始化；首位超管创建前不要开放公网访问。现有数据库升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使授权事务失败。业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。从旧版本升级或迁移数据前，请先核对 `INSTALL.md` 中的兼容性说明并完成备份。
 6. **公网 HTTPS**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。完成可信内网超管初始化后，按 `INSTALL.md` 第五节配置 HTTPS 反向代理，并把共享密钥设为与超管页面一致；`COOKIE_SECURE` 保持默认 `auto`。局域网 HTTP 来源网段也在超管设置页管理。首次业务登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
 
