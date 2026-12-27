@@ -93,6 +93,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   TENANT_CREATE: '新增主账号',
   TENANT_UPDATE: '修改主账号',
   TENANT_DELETE: '删除主账号',
+  SUPERADMIN_REAUTH_SUCCESS: '超管二次验证通过',
   SUPERADMIN_REAUTH_FAILED: '超管二次验证失败',
   INVITE_CREATE: '新建注册邀请码',
   INVITE_UPDATE: '修改注册邀请码',

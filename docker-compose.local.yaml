@@ -36,6 +36,7 @@ services:
       # 登录态、加密与 HTTP 访问守卫
       JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY}
+      REQUIRE_DATA_ENCRYPTION_KEY: ${REQUIRE_DATA_ENCRYPTION_KEY:-0}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
       HTTP_ACCESS_GUARD: ${HTTP_ACCESS_GUARD:-on}
       HTTP_ALLOWED_CIDRS: ${HTTP_ALLOWED_CIDRS:-}

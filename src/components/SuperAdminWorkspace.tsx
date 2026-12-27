@@ -1169,7 +1169,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
 
           {tab === 'backups' && <TenantBackupPanel totpEnabled={totpEnabled} onChanged={loadSecurity} />}
           {tab === 'platform-settings' && <PlatformBackupSettings totpEnabled={totpEnabled} />}
-          {tab === 'notifications' && <PlatformNotificationCenter />}
+          {tab === 'notifications' && <PlatformNotificationCenter totpEnabled={totpEnabled} />}
           {/* v2.1.18：IP 归属地库（整台服务器共用，仅平台超级管理员） */}
           {tab === 'ipdb' && <IpDatabaseManager totpEnabled={totpEnabled} />}
 

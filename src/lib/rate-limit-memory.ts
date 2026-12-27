@@ -61,7 +61,7 @@ export function createMemoryRateLimiter(maxBuckets = 5000): MemoryRateLimiter {
 export const AUTH_RATE_LIMIT = { limit: 20, windowMs: 60_000 } as const;
 /** 普通 API（按账套用户，未登录按 IP），进程内计数 */
 export const API_RATE_LIMIT = { limit: 600, windowMs: 60_000 } as const;
-export const AUTH_RATE_LIMITED_PATHS = ['/api/auth/login', '/api/auth/device-recovery', '/api/tenants/register', '/api/superadmin/setup'] as const;
+export const AUTH_RATE_LIMITED_PATHS = ['/api/auth/login', '/api/auth/device-recovery', '/api/tenants/register', '/api/superadmin/setup', '/api/superadmin/reauth'] as const;
 
 /** 两类限流器拥有不同 Map 与淘汰队列，普通 API 高基数不能驱逐认证桶。 */
 export function createMemoryRateLimitStores(maxBuckets = 5000): { api: MemoryRateLimiter; auth: MemoryRateLimiter } {

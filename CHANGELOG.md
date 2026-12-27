@@ -1,5 +1,14 @@
 # 嘉恒进销存（JH-ERP）版本变更记录
 
+## v2.2.76-fix1 (2026-12-26)
+
+### 安全与配置审查收口（V276-M01 ~ V276-L03）
+- **Docker `REQUIRE_DATA_ENCRYPTION_KEY` 透传与 `provisioner` 跳过 DEK 校验（V276-M01）**：`docker-compose.yaml` 与 `docker-compose.local.yaml` 的 `app.environment` 补齐 `REQUIRE_DATA_ENCRYPTION_KEY: ${REQUIRE_DATA_ENCRYPTION_KEY:-0}`；`scripts/check-jwt-secret.mjs` 在 `ERP_SERVICE_MODE=provisioner` 时跳过 `DATA_ENCRYPTION_KEY` 告警分支，消除迁移容器启动误告警。
+- **非空 `DATA_ENCRYPTION_KEY` 强度校验（V276-M02）**：`scripts/check-jwt-secret.mjs` 对已填写的 `DATA_ENCRYPTION_KEY` 复用 `jwtSecretProblem` 校验长度（≥32）、占位词与低熵，严格模式（`REQUIRE_DATA_ENCRYPTION_KEY=1`）下直接拒启，默认模式下输出 `[ERP][WARN]` 平滑兼容老部署。
+- **超管提权成功审计与前置快速限流（V276-L01）**：`POST /api/superadmin/reauth` 签发提权 Cookie 成功时写入 `SUPERADMIN_REAUTH_SUCCESS`（`entityType: 'PlatformAdmin'`）平台审计日志，同步加入超管安全面板查询白名单、中文标签与安全分类，并将 `/api/superadmin/reauth` 纳入 `AUTH_RATE_LIMITED_PATHS`。
+- **平台通知中心补齐超管二次验证与 `ip-databases` 缓存头一致（V276-L02）**：`PATCH /api/superadmin/notifications` 接入 `verifyElevatedAccess` + `verifySuperAdminReauth`，前端 `PlatformNotificationCenter.tsx` 与 `NotificationCenterPanel.tsx` 接入 `SuperAdminReauthDialog`；`src/app/api/superadmin/ip-databases/route.ts` 三处 `readJsonBody` 错误返回补齐 `withNoStore(...)`。
+- **十进制求和与保存锁收口（V276-L03）**：`src/app/api/export/excel/route.ts`（客户欠款表合计）、`src/app/api/products/[id]/route.ts`（事务外预估与事务内持锁重算）与 `src/app/api/products/import/route.ts` 的多规格汇总库存改用 `sumMoney(...)` 直接十进制求和，并同步更新 `v2.1.96` 与 `v2.0.8` 静态锁/库存单测；`NotificationCenterPanel` 的 `beforeSave()` 移入 `try/finally` 内确保异常时锁复位。
+
 ## v2.2.76 (2026-12-26)
 
 ### 安全与一致性加固（超管重认证补齐、密钥平滑校验与全业务十进制舍入）

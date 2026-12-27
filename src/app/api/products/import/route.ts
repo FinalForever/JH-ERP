@@ -923,7 +923,7 @@ export async function POST(req: NextRequest) {
       const groupDefaults = rows.find((x) => x.defaultSalesUnit || x.defaultPurchaseUnit) || first;
       const groupMinStock = rows.find((x) => x.minStock !== null)?.minStock ?? null;
 
-      const totalStock = round2(rows.reduce((s, x) => s + x.stockQty, 0));
+      const totalStock = sumMoney(rows.map((x) => x.stockQty));
       // v2.1.96：入库前的汇总校验外再兜一道（事务内、写库前），保证不会因父档案汇总库存溢出把整份导入变成 500
       if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) {
         throw new Error(`商品「${first.name}」多规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请拆成多个商品或调小库存`);
@@ -1031,7 +1031,7 @@ export async function POST(req: NextRequest) {
               }
             }
             const remaining = await tx.productVariant.findMany({ where: { productId: existingProdId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
-            const remainingStock = round2(remaining.reduce((n, v) => n + Number(v.stockQty), 0));
+            const remainingStock = sumMoney(remaining.map((v) => Number(v.stockQty)));
             // v2.1.96：覆盖更新多规格时，汇总库存是「库里现有规格 + 本次改后值」的合计，与文件里那几行已经没关系了。
             // 超限时 `product.update` 会在事务里抛 22003；提前拦下才能给出可行动的 400 提示。
             if (exceedsDecimalLimit(remainingStock, MAX_DECIMAL_12_2)) {

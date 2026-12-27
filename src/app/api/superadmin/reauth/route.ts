@@ -7,6 +7,8 @@ import {
   setElevatedCookie,
   signElevatedToken,
 } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit';
+import { enterTenantSchema } from '@/lib/prisma';
 import { readJsonBody } from '@/lib/request-json';
 import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 
@@ -31,6 +33,16 @@ export async function POST(req: NextRequest) {
     actionLabel: '超级管理员二次验证',
   });
   if (reauthError) return withNoStore(reauthError);
+
+  enterTenantSchema('public');
+  await writeAuditLog({
+    username: auth.user.username,
+    action: 'SUPERADMIN_REAUTH_SUCCESS',
+    entityType: 'PlatformAdmin',
+    entityId: auth.user.userId,
+    ipAddress: getClientIp(req),
+    summary: '超级管理员通过二次验证，解锁 60 秒高危写操作窗口',
+  }).catch(() => {});
 
   const token = await signElevatedToken(
     {

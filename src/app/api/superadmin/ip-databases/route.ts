@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
   try {
     if (contentType.includes('application/json')) {
       const jsonBody = await readJsonBody(req, { allowEmpty: true });
-      if (!jsonBody.ok) return jsonBody.response;
+      if (!jsonBody.ok) return withNoStore(jsonBody.response);
       const body = jsonBody.body;
       if (!(await verifyElevatedAccess(auth.user))) {
         const reauthError = await verifySuperAdminReauth({
@@ -141,7 +141,7 @@ export async function PUT(req: NextRequest) {
   const auth = await guard();
   if (auth.error) return auth.error;
   const jsonBody = await readJsonBody(req);
-  if (!jsonBody.ok) return jsonBody.response;
+  if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   if (!body || typeof body !== 'object') return NextResponse.json({ error: '请求内容无效' }, { status: 400, headers: noStore });
   if (!(await verifyElevatedAccess(auth.user))) {
@@ -167,7 +167,7 @@ export async function DELETE(req: NextRequest) {
   if (!isIpDbKind(kind)) return NextResponse.json({ error: '未知的库类型' }, { status: 400, headers: noStore });
   if (!(await verifyElevatedAccess(auth.user))) {
     const jsonBody = await readJsonBody(req, { allowEmpty: true });
-    if (!jsonBody.ok) return jsonBody.response;
+    if (!jsonBody.ok) return withNoStore(jsonBody.response);
     const reauthError = await verifySuperAdminReauth({
       userId: auth.user.userId,
       ip: getClientIp(req),

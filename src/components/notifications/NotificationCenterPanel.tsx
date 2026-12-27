@@ -27,6 +27,7 @@ export type NotificationCenterPanelProps = {
   savedNotice: string;
   loadErrorFallback: string;
   noConfigText: string;
+  beforeSave?: () => Promise<boolean>;
 };
 
 const DEFAULT_EVENT: EventConfig = { enabled: false, severity: 'medium', template: '{{event}}：{{detail}}' };
@@ -55,7 +56,7 @@ function tlsMismatch(port: number, secure: boolean): string {
 const looksLikeEmail = (value: string) => /^[^\s@,;<>"]+@[^\s@,;<>"]+$/.test(value.trim());
 
 export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
-  const { apiBase, title, subtitle, events, accent, savedNotice, loadErrorFallback, noConfigText } = props;
+  const { apiBase, title, subtitle, events, accent, savedNotice, loadErrorFallback, noConfigText, beforeSave } = props;
   const [config, setConfig] = useState<Config | null>(null);
   const [tab, setTab] = useState<Channel>('email');
   const [botToken, setBotToken] = useState(''); const [chatId, setChatId] = useState(''); const [webhookUrl, setWebhookUrl] = useState('');
@@ -120,10 +121,14 @@ export function NotificationCenterPanel(props: NotificationCenterPanelProps) {
     if (saveBusyRef.current) return;
     saveBusyRef.current = true;
     setBusy(true); setError(''); setNotice('');
-    const body: Record<string, unknown> = { telegramEnabled: config.telegramEnabled, telegramChatId: chatId, webhookEnabled: config.webhookEnabled, events: Object.fromEntries(events.map(([key]) => [key, config.events[key] || DEFAULT_EVENT])), emailEnabled: config.emailEnabled, smtpHost: config.smtpHost, smtpPort: config.smtpPort, smtpSecure: config.smtpSecure, smtpUsername: config.smtpUsername, emailFrom: config.smtpFrom, emailTo: config.emailTo };
-    if (botToken.trim()) body.telegramBotToken = botToken.trim(); if (webhookUrl.trim()) body.webhookUrl = webhookUrl.trim(); if (smtpPassword) body.smtpPassword = smtpPassword;
-    if (clearTelegram) body.clearTelegram = true; if (clearWebhook) body.clearWebhook = true; if (clearSmtpPassword) body.clearSmtpPassword = true;
     try {
+      if (beforeSave) {
+        const ok = await beforeSave();
+        if (!ok) return;
+      }
+      const body: Record<string, unknown> = { telegramEnabled: config.telegramEnabled, telegramChatId: chatId, webhookEnabled: config.webhookEnabled, events: Object.fromEntries(events.map(([key]) => [key, config.events[key] || DEFAULT_EVENT])), emailEnabled: config.emailEnabled, smtpHost: config.smtpHost, smtpPort: config.smtpPort, smtpSecure: config.smtpSecure, smtpUsername: config.smtpUsername, emailFrom: config.smtpFrom, emailTo: config.emailTo };
+      if (botToken.trim()) body.telegramBotToken = botToken.trim(); if (webhookUrl.trim()) body.webhookUrl = webhookUrl.trim(); if (smtpPassword) body.smtpPassword = smtpPassword;
+      if (clearTelegram) body.clearTelegram = true; if (clearWebhook) body.clearWebhook = true; if (clearSmtpPassword) body.clearSmtpPassword = true;
       const r = await fetch(apiBase, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `保存失败（HTTP ${r.status}）；可能是当前账号配置受限。`);

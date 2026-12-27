@@ -759,10 +759,10 @@ export async function GET(req: NextRequest) {
       ...(hasPermission(auth.user, 'sensitive.customerPhone') ? ['sensitive.customerPhone'] : []),
       ...(hasPermission(auth.user, 'sensitive.customerAddress') ? ['sensitive.customerAddress'] : []),
     ];
-    let totalDebt = 0;
+    const debtValues: number[] = [];
     for (const c of customers) {
       const debt = Number(c.debtBalance);
-      totalDebt += debt;
+      debtValues.push(debt);
       sheet.addRow(sanitizeSpreadsheetRow({
         name: c.name,
         ...(hasPermission(auth.user, 'sensitive.customerPhone') ? { contact: c.contact || '' } : {}),
@@ -773,7 +773,7 @@ export async function GET(req: NextRequest) {
         ...(hasPermission(auth.user, 'sensitive.customerAddress') ? { remark: c.remark || '' } : {}),
       }));
     }
-    if (hasPermission(auth.user, 'sensitive.customerDebt')) sheet.addRow({ name: '合计', debtBalance: round2(totalDebt) }).font = { bold: true };
+    if (hasPermission(auth.user, 'sensitive.customerDebt')) sheet.addRow({ name: '合计', debtBalance: sumMoney(debtValues) }).font = { bold: true };
     sheet.getRow(1).font = { bold: true };
     sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6FAFC' } };
     rowCount = customers.length;

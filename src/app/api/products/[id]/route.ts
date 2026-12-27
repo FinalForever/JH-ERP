@@ -3,7 +3,7 @@ import { MAX_AUX_UNITS } from '@/lib/order-units';
 import { findProductIdsByExactName } from '@/lib/search-cache';
 import { assertBarcodesAvailable, BarcodeDataIntegrityError, BarcodeTakenError } from '@/lib/barcode-guard';
 import { NextRequest, NextResponse } from 'next/server';
-import { round2 } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import { InventoryBizType, Prisma, UserRole } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
@@ -303,8 +303,8 @@ export async function PATCH(
           updateData.purchasePrice = Number(firstV.purchasePrice) || 0;
         }
       }
-      const sumStock = round2(
-        syncedVariants.reduce((s: number, v: { stockQty?: number }) => s + (Number(v.stockQty) || 0), 0)
+      const sumStock = sumMoney(
+        syncedVariants.map((v: { stockQty?: number }) => Number(v.stockQty) || 0)
       );
       // v2.1.96：多规格汇总库存也是 Decimal(12,2) 列。单规格各自合规、合计却可以溢出
       // （几十个规格都填接近上限的值），旧代码到 `product.update` 才由 PostgreSQL 抛 22003 → 500。
@@ -497,12 +497,12 @@ export async function PATCH(
           where: { productId: id },
           select: { stockQty: true, initialCost: true, purchasePrice: true },
         });
-        const totalVariantStock = parentVariants.reduce((sum, variant) => sum + Number(variant.stockQty), 0);
+        const totalVariantStock = sumMoney(parentVariants.map((variant) => Number(variant.stockQty)));
         // v2.1.96：持锁重算出来的汇总库存同样要拦上限（并发写入后各规格库存之和可能已超限）
         if (exceedsDecimalLimit(totalVariantStock, MAX_DECIMAL_12_2)) {
           throw new Error(`多规格汇总库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存`);
         }
-        updateData.stockQty = round2(totalVariantStock);
+        updateData.stockQty = totalVariantStock;
         if (canManageCostPrice) {
           const firstIncomingVariant = incomingVariants[0] as { initialCost?: number; purchasePrice?: number } | undefined;
           const zeroStockFallback = Number(firstIncomingVariant?.initialCost) ||

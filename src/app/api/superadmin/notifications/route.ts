@@ -2,10 +2,11 @@ import { NextRequest } from 'next/server';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
-import { getClientIp, requireSuperAdmin } from '@/lib/auth';
+import { getClientIp, requireSuperAdmin, verifyElevatedAccess } from '@/lib/auth';
 import { writeAuditLog } from '@/lib/audit';
 import { parseNotificationConfigPatch, serializeNotificationConfig, validateSmtpDns, validateWebhookDns, type StoredNotificationConfig } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
+import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 
 export async function GET() {
   const auth = await requireSuperAdmin();
@@ -20,6 +21,16 @@ export async function PATCH(req: NextRequest) {
   const jsonBody = await readJsonBody(req);
   if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
+  if (!(await verifyElevatedAccess(auth.user))) {
+    const reauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip: getClientIp(req),
+      password: body.password,
+      totpCode: body.totpCode,
+      actionLabel: '修改平台通知配置',
+    });
+    if (reauthError) return withNoStore(reauthError);
+  }
   const current = await publicPrisma.platformSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
   const parsed = parseNotificationConfigPatch(current as unknown as StoredNotificationConfig, body, 'platform');
   if (!parsed.ok) return noStoreJson({ error: parsed.error }, { status: 400 });

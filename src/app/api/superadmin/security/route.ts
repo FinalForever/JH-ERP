@@ -79,6 +79,7 @@ export async function GET() {
               'TENANT_CREATE',
               'TENANT_UPDATE',
               'TENANT_DELETE',
+              'SUPERADMIN_REAUTH_SUCCESS',
               'SUPERADMIN_REAUTH_FAILED',
               'INVITE_CREATE',
               'INVITE_UPDATE',
