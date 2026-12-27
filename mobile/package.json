@@ -14,16 +14,16 @@
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "^9.0.0",
-    "@capacitor/app": "^9.0.2",
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
     "@capacitor/barcode-scanner": "^4.0.0",
-    "@capacitor/core": "^9.0.0",
-    "@capacitor/ios": "^9.0.0",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/ios": "^9.2.1",
     "@capacitor/keyboard": "^9.0.0",
-    "@capacitor/status-bar": "^9.0.2"
+    "@capacitor/status-bar": "^9.0.3"
   },
   "devDependencies": {
-    "@capacitor/cli": "^9.0.0",
+    "@capacitor/cli": "^9.2.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
