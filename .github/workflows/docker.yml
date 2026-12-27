@@ -1,0 +1,125 @@
+name: Docker Images (GHCR)
+
+# 触发：推送到 main、推送 v* 标签（如 v2.2.75）、或手动运行（可填一个额外镜像标签）。
+# 同时构建并推送两个多架构（linux/amd64、linux/arm64）镜像到 GHCR：
+#   ghcr.io/finalforever/jh-erp         （根目录 Dockerfile，app 与 provisioner 共用）
+#   ghcr.io/finalforever/jh-erp-backup  （backup/Dockerfile，backup 使用）
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '额外镜像标签（例如 v2.2.75 或 test）；留空则只使用分支名与 sha 标签'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+# 同一分支的新推送取消旧的分支构建；标签构建与手动构建不取消，避免打断发布。
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  build-push:
+    name: 构建并推送 ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ghcr.io/finalforever/jh-erp
+            context: .
+            file: ./Dockerfile
+            cache_scope: jh-erp
+          - image: ghcr.io/finalforever/jh-erp-backup
+            context: ./backup
+            file: ./backup/Dockerfile
+            cache_scope: jh-erp-backup
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
+
+      - name: 校验手动输入的镜像标签
+        if: inputs.tag != ''
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${EXTRA_TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::镜像标签不合法：${EXTRA_TAG}（需字母或数字开头，只含字母、数字、点、下划线、连字符，最长 128 字符）"
+            exit 1
+          fi
+
+      - name: 设置 QEMU（用于 linux/arm64 模拟构建）
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0（固定提交）
+        with:
+          platforms: linux/amd64,linux/arm64
+
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1（固定提交）
+
+      - name: 登录 GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0（固定提交）
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成镜像标签与 OCI 元数据
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0（固定提交）
+        with:
+          images: ${{ matrix.image }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=sha,format=short
+            type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: 构建并推送多架构镜像
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0（固定提交）
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 不附带 provenance 证明清单：避免镜像索引里多出 unknown/unknown 平台条目，干扰旧版 NAS Docker 选择架构。
+          provenance: false
+          # 两个镜像各自独立的 GHA 缓存 scope，避免互相覆盖。
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
+
+      - name: 写入构建摘要
+        env:
+          IMAGE: ${{ matrix.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### ${IMAGE}"
+            echo ""
+            echo "- 摘要：\`${DIGEST}\`"
+            echo "- 平台：linux/amd64, linux/arm64"
+            echo "- 标签："
+            echo '```'
+            echo "${TAGS}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
