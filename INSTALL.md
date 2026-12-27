@@ -15,6 +15,7 @@
 4. 把源码包解压到 NAS 共享文件夹，例如 `/docker/jh-erp`（下称「项目目录」）。在项目目录中用文件管理器新建以下 **空文件夹**：
    `uploads`、`backups`、`restore-uploads`、`tenant-backups`、`geoip`
    数据库数据 **不放在宿主机目录里**：`db` 服务挂载 Docker **命名卷** `pg18_data`（实际卷名带 Compose 项目前缀，例如项目名 `jh-erp` 时是 `jh-erp_pg18_data`），首次部署时由 Docker 自动创建。所以 **不需要** 建 `data/pg18`，也 **不需要** 手动给数据库目录 `chown`——卷内目录由 PostgreSQL 官方镜像按 UID 70 初始化。查看/删除卷：Docker →「卷」列表，或在终端 `docker volume ls`。老部署若已有 `data/pg18` 目录里的数据，升级前请按第八节「数据库改为命名卷」一条迁移。
+   只使用 GHCR 预构建镜像部署时，同样不能只复制一个孤立的 `docker-compose.yaml`：项目目录里必须保留同级的 `database/` 目录（初始化 SQL 与角色脚本）与 `.env`，详见第三节「更新与固定版本」。
 5. 在 `backup` 文件夹里把 `rclone.conf.example` 复制一份，改名为 `rclone.conf`（不做云端异地备份也必须有这个文件，否则 Docker 会把它挂载成文件夹）。
 
 > app 容器会把 `uploads` 和 `tenant-backups` 交给 UID/GID 1001；backup 容器的 `backups` 与 `restore-uploads` 默认交给 UID/GID 1011（可按后文改为 NAS 上已有用户/组的数字 ID），数据库目录由 PostgreSQL 官方镜像设置为 UID 70。宿主机/NAS 不需要创建名为 `backup` 的用户。**不要**对任何目录 `chmod 777`。若 NAS 禁止容器修改目录归属，请在权限设置中按当前 `.env` 的 `BACKUP_UID`/`BACKUP_GID` 授予备份目录读写权限，并给 `uploads` 读取权限。
@@ -79,6 +80,15 @@ HTTP 白名单默认 `192.168.0.0/16,10.0.0.0/8,172.21.0.1/32,fd00::/8`；代理
 > 以后修改 `.env` 或更新源码：在项目页点「重新构建 / 重新部署」即可，数据目录不受影响。
 >
 > `app`、`provisioner`、`backup` 在 `docker-compose.yaml` 中同时写了 `image:` 与 `build:`：Compose 先拉取 GHCR 镜像，拉取不到才按 `build:` 在本机从源码构建。要固定版本可在 `.env` 设 `JH_ERP_IMAGE_TAG=v2.2.75`（默认 `latest` 跟随 main 最新构建）；强制本机构建用 `docker compose build` 或 `docker compose up -d --build`。
+
+### 更新与固定版本（GHCR 预构建镜像）
+
+- **YAML 不用自己重写**：直接同步仓库里的 `docker-compose.yaml`，已有部署的 `.env` 保持原样。以后更新到最新构建，在部署目录（终端 / SSH）执行：
+  ```bash
+  docker compose pull && docker compose up -d
+  ```
+- **锁死指定版本（不跟随 `main` 自动追新）**：在 `.env` 里设置 `JH_ERP_IMAGE_TAG`——填某次提交的构建 `JH_ERP_IMAGE_TAG=sha-29366b4`（`sha-` 加 7 位提交号），或填发行版标签 `JH_ERP_IMAGE_TAG=v2.2.75`（需该标签的镜像已由仓库的镜像工作流推送）。改完同样执行 `docker compose pull && docker compose up -d`，`docker-compose.yaml` 不用动。
+- **新机器 / NAS 部署前提**：不能只复制一个孤立的 `docker-compose.yaml`，必须保留与它同级的 `database/` 目录（初始化 SQL 与角色脚本，`db`、`backup` 容器启动时只读挂载它）以及 `.env`（Compose 解析变量与各服务启动都依赖它），并按第一节第 4、5 条准备挂载目录和 `backup/rclone.conf`。如果部署目录里已有完整仓库代码，直接 `docker compose pull && docker compose up -d` 会优先拉取 GHCR 镜像，不会触发本地重新编译；只有镜像拉取失败或显式加 `--build` 时才从源码构建。
 
 ---
 

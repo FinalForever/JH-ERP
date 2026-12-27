@@ -53,6 +53,15 @@
 5. Compose 按 `db` 健康 → 内部 `provisioner` 同步数据库结构并健康 → `app` 启动的顺序运行；数据库端口不映射到宿主机。**不会自动播种业务账号、初始密码或演示数据**。启动后必须先从可信内网打开登录页，切换到超管并完成一次性初始化；首位超管创建前不要开放公网访问。现有数据库升级前先备份并按 `INSTALL.md` 暂停 app、核实旧对象所有者；未知 owner 会使授权事务失败。业务主账号由平台管理员手动创建。启用 GeoIP 时请按 `INSTALL.md` 通过 NAS SSH 将 `geoip/` 设为 UID/GID `1001:1001`、目录 `750`、xdb 文件 `640`；无 `.xdb` 也可正常启动。从旧版本升级或迁移数据前，请先核对 `INSTALL.md` 中的兼容性说明并完成备份。
 6. **公网 HTTPS**：应用端口 3000 只给局域网/组网用，严禁在路由器上端口转发到公网。完成可信内网超管初始化后，按 `INSTALL.md` 第五节配置 HTTPS 反向代理，并把共享密钥设为与超管页面一致；`COOKIE_SECURE` 保持默认 `auto`。局域网 HTTP 来源网段也在超管设置页管理。首次业务登录后请立即在 `设置 -> 基础设置` 开启管理员 **2FA 双重验证**。
 
+### 更新与固定版本（GHCR 预构建镜像）
+
+- **YAML 不用自己重写**：直接同步仓库里的 `docker-compose.yaml`，`.env` 保持原样即可。以后更新到最新构建，只需在部署目录执行：
+  ```bash
+  docker compose pull && docker compose up -d
+  ```
+- **锁死指定版本（不跟随 `main` 自动追新）**：在 `.env` 中设置 `JH_ERP_IMAGE_TAG`——填某次提交的构建 `JH_ERP_IMAGE_TAG=sha-29366b4`（`sha-` 加 7 位提交号），或填发行版标签 `JH_ERP_IMAGE_TAG=v2.2.75`（需该标签的镜像已由仓库的镜像工作流推送）。改完同样执行 `docker compose pull && docker compose up -d`，`docker-compose.yaml` 不用动。
+- **新机器 / NAS 部署前提**：不能只复制一个孤立的 `docker-compose.yaml`，必须保留与它同级的 `database/` 目录（初始化 SQL 与角色脚本，`db`、`backup` 容器启动时只读挂载它）以及 `.env`（Compose 解析变量与各服务启动都依赖它），并按上方第 3、4 步准备 `backup/rclone.conf` 与挂载目录。如果部署目录里已有完整仓库代码，直接 `docker compose pull && docker compose up -d` 会优先拉取 GHCR 镜像，不会触发本地重新编译。
+
 ## 超管平台运行设置
 
 - 「平台运行与备份设置」管理低磁盘阈值、HTTP 来源 CIDR、`PDF_*` 导出限制和 `UPLOAD_ORPHAN_*` 清理参数；这些设置写入数据库并动态生效。备份保留天数、Cron 和远端目标由 backup 容器独占读取 `.env`，数据库旧列已移除，不能由 app 运行账号改写。
