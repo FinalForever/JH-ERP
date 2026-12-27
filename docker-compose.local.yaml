@@ -1,0 +1,236 @@
+services:
+  app:
+    # 纯本地源码构建版：不声明 GHCR 镜像，始终按下方 build 在本机构建（docker compose -f docker-compose.local.yaml up -d --build）。
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: jh-erp-app
+    restart: unless-stopped
+    # Chromium 的孤儿子进程由 Docker init 回收，避免 Next.js 作为 PID 1 时累积僵尸进程。
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+      # 等 provisioner 完成表结构同步并健康后再启动 app。
+      provisioner:
+        condition: service_healthy
+    environment:
+      # 应用运行时与数据库连接
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+      DATABASE_URL: ${DATABASE_URL}
+
+      # 共享运行账号与内部服务凭据
+      # app 仅用于 public 路径的共享运行账号；租户连接池直接以各自 LOGIN 角色认证。
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
+      ERP_SCHEMA_PROVISIONER_URL: http://provisioner:3001
+      BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
+      PG_CONNECTION_BUDGET: ${PG_CONNECTION_BUDGET:-40}
+      PG_CONNECTION_WAIT_TIMEOUT_MS: ${PG_CONNECTION_WAIT_TIMEOUT_MS:-15000}
+
+      # 登录态、加密与 HTTP 访问守卫
+      JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY}
+      COOKIE_SECURE: ${COOKIE_SECURE:-auto}
+      HTTP_ACCESS_GUARD: ${HTTP_ACCESS_GUARD:-on}
+      HTTP_ALLOWED_CIDRS: ${HTTP_ALLOWED_CIDRS:-}
+
+      # 文件存储与 IP 定位数据库
+      UPLOAD_DIR: /app/uploads
+      IP2REGION_DB_DIR: ${IP2REGION_DB_DIR:-/app/geoip}
+      # 可选 MaxMind 数据库路径；留空时使用 IP2REGION_DB_DIR 下的 GeoLite2-City.mmdb（优先于 ip2region）。
+      GEOLITE2_CITY_DB: ${GEOLITE2_CITY_DB}
+
+      # 账套定时全量备份（仅超级管理员可见）
+      TENANT_BACKUP_DIR: /app/tenant-backups
+      # 检查间隔单位为毫秒，最小 30000；留空使用默认值，仅测试/排障时调小。
+      TENANT_BACKUP_CHECK_INTERVAL_MS: ${TENANT_BACKUP_CHECK_INTERVAL_MS}
+
+    # 端口仅供局域网/组网访问，禁止路由器转发到公网；公网只经 frp 的 HTTPS 访问。
+    # APP_BIND_ADDR 在 .env 中设为 0.0.0.0 可允许局域网直连；仅本机代理时设为 127.0.0.1。
+    # 例如 APP_PORT=8080 时，宿主机 8080 会转发到容器固定端口 3000。
+    ports:
+      - target: 3000
+        published: "${APP_PORT:-3000}"
+        host_ip: "${APP_BIND_ADDR:-0.0.0.0}"
+    volumes:
+      - ./uploads:/app/uploads
+      - type: bind
+        source: ./geoip
+        target: ${IP2REGION_DB_DIR:-/app/geoip}
+        read_only: true
+      - ./tenant-backups:/app/tenant-backups
+    networks:
+      - erp_internal
+    security_opt:
+      - no-new-privileges:true
+    # /api/health 同时验证应用、数据库角色版本和运行状况。
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+
+  # 内部数据库结构服务。唯一持有迁移账号口令的常驻容器，不映射端口，只在内部网络可达。
+  provisioner:
+    # 与 app 使用同一份本地构建镜像，仅通过 ERP_SERVICE_MODE=provisioner 以内部服务模式启动。
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: jh-erp-provisioner
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+      ERP_SERVICE_MODE: provisioner
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
+      PROVISIONER_MAX_CREATES_PER_HOUR: ${PROVISIONER_MAX_CREATES_PER_HOUR:-20}
+    networks:
+      - erp_internal
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 300s
+
+  db:
+    # 固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像；18 起数据目录挂载 /var/lib/postgresql。
+    image: postgres:18.7-alpine3.24
+    # 角色 SQL 在官方 PostgreSQL 入口启动并 TCP ready 后按版本事务性执行。
+    entrypoint: ["/bin/sh", "/jh-erp-db/db-entrypoint.sh"]
+    command: ["postgres", "-c", "timezone=UTC"]
+    container_name: jh-erp-db
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      # PostgreSQL 自身初始化账号
+      POSTGRES_USER: ${POSTGRES_USER:-erp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-jh_erp}
+
+      # 应用与迁移角色凭据
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
+      ERP_ROLE_SCHEMA_VERSION: "8"
+    # 严禁将 5432 端口映射到宿主机外部，仅允许 Docker 内部网络访问
+    expose:
+      - "5432"
+    volumes:
+      # 数据库数据放在 Docker 命名卷里，由 Docker 管理目录归属（UID 70），
+      # 不再依赖宿主机上的 ./data/pg18 目录挂载（NAS 上 bind 挂载常因权限/属主无法改写而失败）。
+      - pg18_data:/var/lib/postgresql
+      - ./database:/jh-erp-db:ro
+    networks:
+      - erp_internal
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -h 127.0.0.1 -p 5432 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" &&
+          actual="$$(PGPASSWORD="$${POSTGRES_PASSWORD}" psql --no-psqlrc -XAtq -h 127.0.0.1 -p 5432 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -c 'SELECT schema_version FROM jh_erp_meta.role_schema_metadata WHERE id = 1' 2>/dev/null)" &&
+          [ "$$actual" = "$${ERP_ROLE_SCHEMA_VERSION}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # 首次初始化可能超过 50 秒；宽限期内的失败不计入 unhealthy。
+      start_period: 180s
+    security_opt:
+      - no-new-privileges:true
+
+  backup:
+    # 纯本地源码构建：按下方 build 在本机构建 backup 镜像。
+    build:
+      context: ./backup
+      dockerfile: Dockerfile
+    container_name: jh-erp-backup
+    restart: unless-stopped
+    # backup 容器用非 root 用户运行定时备份/恢复任务。
+    init: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_READ_SEARCH
+      - SETUID
+      - SETGID
+    depends_on:
+      db:
+        condition: service_healthy
+      app:
+        condition: service_started
+    environment:
+      TZ: Asia/Shanghai
+      # 仅映射 backup 服务的宿主机文件属主；NAS 无需创建同名用户。
+      BACKUP_UID: ${BACKUP_UID:-1011}
+      BACKUP_GID: ${BACKUP_GID:-1011}
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-erp_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${POSTGRES_DB:-jh_erp}
+
+      # 备份策略只由 backup 容器读取 .env；应用和 provisioner 不接收这三项。
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
+      BACKUP_CRON: "${BACKUP_CRON:-0 3 * * *}"
+      RCLONE_REMOTE: ${RCLONE_REMOTE:-}
+
+      # 备份密钥与告警
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?Set BACKUP_ENCRYPTION_KEY in .env}
+      BACKUP_ALERT_SECRET: ${BACKUP_ALERT_SECRET:?Set BACKUP_ALERT_SECRET in .env}
+
+      # 备份任务需要的数据库角色凭据
+      ERP_RUNTIME_USER: ${ERP_RUNTIME_USER:?Set ERP_RUNTIME_USER in .env}
+      ERP_RUNTIME_PASSWORD: ${ERP_RUNTIME_PASSWORD:?Set ERP_RUNTIME_PASSWORD in .env}
+      ERP_MIGRATOR_USER: ${ERP_MIGRATOR_USER:?Set ERP_MIGRATOR_USER in .env}
+      ERP_MIGRATOR_PASSWORD: ${ERP_MIGRATOR_PASSWORD:?Set ERP_MIGRATOR_PASSWORD in .env}
+      ERP_TENANT_LOGIN_SECRET: ${ERP_TENANT_LOGIN_SECRET:?Set ERP_TENANT_LOGIN_SECRET in .env}
+      ERP_ROLE_SCHEMA_VERSION: "8"
+    volumes:
+      - ./backups:/backups
+      - ./database:/jh-erp-db:ro
+      - ./uploads:/uploads:ro
+      - ./restore-uploads:/restore-uploads
+      - ./backup/rclone.conf:/config/rclone/rclone.conf:ro
+    networks:
+      - erp_internal
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/scripts/healthcheck.sh"]
+      interval: 60s
+      timeout: 10s
+      retries: 2
+      start_period: 120s
+
+networks:
+  erp_internal:
+    driver: bridge
+
+# PostgreSQL 18 全部业务数据（含各主账号的独立 Schema）。
+# 实际卷名带 Compose 项目前缀（例如 jh-erp_pg18_data）；备份由 backup 容器做逻辑加密备份，不依赖此卷。
+volumes:
+  pg18_data:
