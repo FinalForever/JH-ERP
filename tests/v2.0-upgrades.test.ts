@@ -84,7 +84,7 @@ test('v2.0 Tailwind 4 与 PostgreSQL 18 部署配置', () => {
   assert.match(css, /@config "..\/..\/tailwind.config.mjs";/);
   assert.match(read('postcss.config.js'), /@tailwindcss\/postcss/);
   const compose = read('docker-compose.yaml');
-  assert.match(compose, /image: postgres:18\.7-alpine3\.24/);
+  assert.match(compose, /image: postgres:18\.7-alpine3\.25/);
   assert.match(compose, /pg18_data:\/var\/lib\/postgresql/);
   assert.match(compose, /\nvolumes:\n  pg18_data:\n/);
   assert.doesNotMatch(compose, /\.\/data\/pg18:/);

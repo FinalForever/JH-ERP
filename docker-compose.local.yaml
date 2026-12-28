@@ -115,8 +115,8 @@ services:
       start_period: 300s
 
   db:
-    # 固定 PostgreSQL 18.7 / Alpine 3.24 官方镜像；18 起数据目录挂载 /var/lib/postgresql。
-    image: postgres:18.7-alpine3.24
+    # 固定 PostgreSQL 18.7 / Alpine 3.25 官方镜像；18 起数据目录挂载 /var/lib/postgresql。
+    image: postgres:18.7-alpine3.25
     # 角色 SQL 在官方 PostgreSQL 入口启动并 TCP ready 后按版本事务性执行。
     entrypoint: ["/bin/sh", "/jh-erp-db/db-entrypoint.sh"]
     command: ["postgres", "-c", "timezone=UTC"]

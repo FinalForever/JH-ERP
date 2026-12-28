@@ -28,3 +28,4 @@ backup/rclone.conf
 *.log
 npm-debug.log*
 .DS_Store
+jh_erp_env.html

@@ -1,4 +1,4 @@
-FROM alpine:3.24
+FROM alpine:3.25
 
 # 定时调度由 entrypoint 中的轻量 Cron 匹配循环管理；su-exec 用于入口脚本降权。
 RUN apk add --no-cache \

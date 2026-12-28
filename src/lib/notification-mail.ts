@@ -30,6 +30,8 @@ type SmtpTransportLike = { sendMail(message: SmtpMessage): Promise<unknown>; clo
 type SmtpTransportFactory = (options: SmtpTransportOptions) => SmtpTransportLike;
 
 const SMTP_TIMEOUT_MS = 8000;
+const SMTP_MAX_ADDRESS_ATTEMPTS = 4;
+const SMTP_TOTAL_RETRY_BUDGET_MS = 20_000;
 export const SMTP_ALLOWED_PORTS = [25, 2525, 465, 587] as const;
 export type SmtpResolvedAddress = { address: string; family: number };
 export type SmtpDnsResolver = (hostname: string) => Promise<SmtpResolvedAddress[]>;
@@ -81,6 +83,29 @@ export async function resolvePublicSmtpAddresses(host: string, resolver: SmtpDns
 }
 
 const SMTP_CONNECT_REFUSAL_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL']);
+
+/**
+ * 限制多 IP 故障转移的最大尝试次数，并在同时存在 IPv4/IPv6 时按首条地址族优先交错排列，
+ * 避免纯 IPv4 宿主机面对多条 AAAA 记录时连续撞超时黑洞拖挂请求。
+ */
+export function selectSmtpCandidateAddresses(
+  addresses: SmtpResolvedAddress[],
+  maxAttempts: number = SMTP_MAX_ADDRESS_ATTEMPTS,
+): SmtpResolvedAddress[] {
+  if (addresses.length <= 1 || maxAttempts <= 0) return addresses.slice(0, Math.max(0, maxAttempts));
+  const firstFamily = addresses[0].family;
+  const primary = addresses.filter((entry) => entry.family === firstFamily);
+  const secondary = addresses.filter((entry) => entry.family !== firstFamily);
+  if (secondary.length === 0) return primary.slice(0, maxAttempts);
+  const interleaved: SmtpResolvedAddress[] = [];
+  let p = 0;
+  let s = 0;
+  while (interleaved.length < maxAttempts && (p < primary.length || s < secondary.length)) {
+    if (p < primary.length) interleaved.push(primary[p++]);
+    if (interleaved.length < maxAttempts && s < secondary.length) interleaved.push(secondary[s++]);
+  }
+  return interleaved;
+}
 
 /**
  * nodemailer 11 会自己解析主机名并忽略顶层 lookup 选项（由其 shared/resolveHostname 完成），
@@ -173,25 +198,33 @@ export async function sendSmtpNotification(
   const recipients = ready.to.split(/[;,\n]+/).map((value) => value.trim()).filter(Boolean);
   if (recipients.length === 0) throw new Error('SMTP 收件人配置不完整');
 
-  // 非 IP 字面量才需要 SNI 与证书域名校验；IP 字面量本身没有可用的 servername，不能硬塞一个无效值。
-  const servername = isIP(ready.host) ? undefined : ready.host;
+  // 非 IP 字面量才需要 SNI 与证书域名校验；同时剥离 FQDN 尾部点号（RFC 6066）并统一小写。
+  const canonicalHost = ready.host.toLowerCase().replace(/\.$/, '');
+  const servername = isIP(canonicalHost) ? undefined : canonicalHost;
+  const candidateAddresses = selectSmtpCandidateAddresses(pinnedAddresses, SMTP_MAX_ADDRESS_ATTEMPTS);
+  const startedAt = Date.now();
   const baseOptions = {
     port: config.notificationSmtpPort,
     secure: config.notificationSmtpSecure,
     // Port 587/25 uses STARTTLS; fail closed rather than transmit credentials/content in clear text.
     requireTLS: !config.notificationSmtpSecure,
-    connectionTimeout: SMTP_TIMEOUT_MS,
-    greetingTimeout: SMTP_TIMEOUT_MS,
-    socketTimeout: SMTP_TIMEOUT_MS,
     ...(config.notificationSmtpUsername && config.notificationSmtpPassword
       ? { auth: { user: config.notificationSmtpUsername, pass: config.notificationSmtpPassword } }
       : {}),
   };
   let lastError: unknown;
-  for (let index = 0; index < pinnedAddresses.length; index += 1) {
-    const address = pinnedAddresses[index];
+  for (let index = 0; index < candidateAddresses.length; index += 1) {
+    const address = candidateAddresses[index];
+    const remainingBudgetMs = SMTP_TOTAL_RETRY_BUDGET_MS - (Date.now() - startedAt);
+    const attemptTimeout = index === 0
+      ? SMTP_TIMEOUT_MS
+      : Math.max(1000, Math.min(SMTP_TIMEOUT_MS, remainingBudgetMs));
     const transport = transportFactory({
       ...baseOptions,
+      connectionTimeout: attemptTimeout,
+      greetingTimeout: attemptTimeout,
+      // 仅限制建连与问候阶段受剩余重试预算约束；建连成功后的 AUTH/DATA 仍保留完整 socketTimeout。
+      socketTimeout: SMTP_TIMEOUT_MS,
       // 连接目标只用已经校验过的公网 IP，nodemailer 不会再触发第二次 DNS 解析。
       host: address.address,
       tls: servername ? { rejectUnauthorized: true, servername } : { rejectUnauthorized: true },
@@ -206,7 +239,8 @@ export async function sendSmtpNotification(
       return;
     } catch (error) {
       lastError = error;
-      if (index === pinnedAddresses.length - 1 || !isRetryableSmtpConnectFailure(error)) throw error;
+      const budgetExhausted = Date.now() - startedAt >= SMTP_TOTAL_RETRY_BUDGET_MS;
+      if (index === candidateAddresses.length - 1 || !isRetryableSmtpConnectFailure(error) || budgetExhausted) throw error;
     } finally {
       transport.close();
     }

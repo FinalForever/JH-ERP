@@ -1,5 +1,21 @@
 # 嘉恒进销存（JH-ERP）版本变更记录
 
+## v2.2.77 (2026-12-28)
+
+### 首页自定义卡片、依赖/镜像安全升级与边界加固
+- **首页经营概况工作台支持自定义卡片**：
+  - 新增 `src/lib/dashboard-layout.ts` 与重构 `src/components/modules/DashboardView.tsx`，支持点击「自定义卡片」开关 7 张卡片的显隐、通过拖拽或上下箭头自由组合顺序、在固定三档尺寸（小 `1/4` 宽 / 中 `1/2` 宽 / 大整行宽，列表类卡片限制中/大以防窄列变形）间切换，以及一键「恢复默认」。
+  - 布局按用户 ID 自动保存至浏览器 `localStorage`（`jh-erp:dashboard-layout:v1:<userId>`），并新增「最近销售单」卡片（复用 `/api/dashboard` 已返回的 `recentOrders`，展示单号、客户、日期、应收/欠款与收款状态徽标，保持既有全部权限门控不退化）。
+- **三端依赖安全修复与同大版本升级（`npm audit` 全 0 漏洞）**：
+  - 根目录：`parse5` 升至 `8.1.1`（修复 CVE-2026-133245 / GHSA-wp8c-jm64-5g84）、`overrides` 新增 `mysql2@3.27.0`（修复 CVE-2026-139877 / GHSA-f763-mv98-7rv9），同步升级 `jose@6.3.1`、`lucide-react@1.96.0`、`ip2region.js@3.2.2`、`eslint-config-next@16.5.3`、`eslint@10.17.0`、`tsx@4.23.16`、`typescript7@7.1.2`、`postcss@8.5.35`、`@types/react@19.3.4`、`@types/node@24.19.5` 及 `overrides` 内 `minimatch@11.0.28`、`glob@14.0.9`、`deepmerge-ts@8.0.3`、`effect@3.22.6`。
+  - 移动端：延续 Capacitor `9.2.1` 全家桶，升级 `@capacitor/barcode-scanner@4.1.0`、`@types/react@19.3.4` 与 `overrides.tar@8.2.2`。
+  - 桌面端：`electron` 升至 `45.8.2`，`overrides.app-builder-lib` 新增 `semver@7.8.6`（修复 CVE-2026-137201 / GHSA-rfgr-cjwv-66j6）并升级 `minimatch@11.0.28`、`tar@8.2.2`、`glob@14.0.9`、`rimraf@6.1.6`。
+- **Docker 基础镜像与构建工具升级**：`Dockerfile` / `Dockerfile.test` 全局 `npm@11.21.3`，`docker-compose.yaml` / `docker-compose.local.yaml` 升级至 `postgres:18.7-alpine3.25`，`backup/Dockerfile` 升级至 `alpine:3.25`。
+- **首页展示口径、拖拽兼容与空态权限收口**：`DashboardView.tsx` 的「最近销售单」改用 `formatBusinessDate(order.orderDate)` 按东八区展示业务日期，并按 `orderType` 区分退货单（标「退货」+ 负号金额，不显「欠」与收款状态）和报价单（标「报价单」，不显收款状态与欠款）；`today/month` 与 `recentOrders` 的 `receivedAmount` / `unpaidAmount` 改为可选并严格判空门控，消除无 `sensitive.unpaidAmount` 时的假 `¥0.00`；`onDragStart` 补齐 `dataTransfer.setData` 兼容 Firefox 拖拽；按 `canLoadDashboard && hasAnyPermittedCard` 隐藏无可用卡片用户的「自定义卡片」按钮与空态提示。
+- **SMTP 多 IP 故障转移预算与 SNI 规范化**：`src/lib/notification-mail.ts` 限制最多尝试 4 个候选 IP 并在 IPv4/IPv6 并存时交错尝试、增加 20 秒总重试预算（仅约束 `connectionTimeout` / `greetingTimeout`，建连成功后的 `socketTimeout` 保持 8 秒完整超时），并统一剥离 FQDN 尾部点号后传入 `tls.servername`。
+- **本地离线 `.env` 生成器防锁死与强校验**：`jh_erp_env.html` 导入已有 `.env` 时保留留空的 `DATA_ENCRYPTION_KEY`（未显式开启严格模式或留空 `REQUIRE_DATA_ENCRYPTION_KEY=` 时自动切兼容模式 `0`）与非空短口令（原样保留并标红告警，绝不静默覆盖）；含单引号口令改用双引号并转义 `\` / `"` / `$` / `` ` ``（无损往返）；移除 `Math.random()` 弱随机回退、对齐 `scripts/check-jwt-secret.mjs` 完整强度校验与换行注入拦截，下拉框导入非标布尔值或自定义绑定 IP 时自动归一化/动态追加选项；并将 `jh_erp_env.html` 加入 `.dockerignore`。
+- **全端版本同步**：服务端、Windows 桌面端、Android（`versionCode` `2027701`）、iOS 及部署/移动端文档统一同步至 `2.2.77`。
+
 ## v2.2.76-fix1 (2026-12-26)
 
 ### 安全与配置审查收口（V276-M01 ~ V276-L03）

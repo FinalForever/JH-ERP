@@ -3,7 +3,7 @@
 # ============================================
 FROM node:24-alpine AS deps
 RUN apk add --no-cache libc6-compat openssl tzdata
-RUN npm install --global npm@11.19.1
+RUN npm install --global npm@11.21.3
 WORKDIR /app
 COPY package.json package-lock.json* .npmrc ./
 RUN npm ci

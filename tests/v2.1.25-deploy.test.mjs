@@ -106,7 +106,7 @@ test('N9: a single npm lockfile — no stale pnpm lock, and package-lock covers 
       assert.ok(lock.packages[`node_modules/${name}`], `${name} is locked`);
     }
   }
-  assert.equal(lock.packages['node_modules/parse5'].version, '7.3.0');
+  assert.equal(lock.packages['node_modules/parse5'].version, '8.1.1');
 });
 
 test('N10: prisma/seed.ts ships with the package, refuses by default and never touches the database without MANUAL_SEED=1', () => {
