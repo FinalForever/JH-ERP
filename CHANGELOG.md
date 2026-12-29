@@ -15,6 +15,11 @@
 - **SMTP 多 IP 故障转移预算与 SNI 规范化**：`src/lib/notification-mail.ts` 限制最多尝试 4 个候选 IP 并在 IPv4/IPv6 并存时交错尝试、增加 20 秒总重试预算（仅约束 `connectionTimeout` / `greetingTimeout`，建连成功后的 `socketTimeout` 保持 8 秒完整超时），并统一剥离 FQDN 尾部点号后传入 `tls.servername`。
 - **本地离线 `.env` 生成器防锁死与强校验**：`jh_erp_env.html` 导入已有 `.env` 时保留留空的 `DATA_ENCRYPTION_KEY`（未显式开启严格模式或留空 `REQUIRE_DATA_ENCRYPTION_KEY=` 时自动切兼容模式 `0`）与非空短口令（原样保留并标红告警，绝不静默覆盖）；含单引号口令改用双引号并转义 `\` / `"` / `$` / `` ` ``（无损往返）；移除 `Math.random()` 弱随机回退、对齐 `scripts/check-jwt-secret.mjs` 完整强度校验与换行注入拦截，下拉框导入非标布尔值或自定义绑定 IP 时自动归一化/动态追加选项；并将 `jh_erp_env.html` 加入 `.dockerignore`。
 - **全端版本同步**：服务端、Windows 桌面端、Android（`versionCode` `2027701`）、iOS 及部署/移动端文档统一同步至 `2.2.77`。
+- **源码审查报告 F-01 / F-02 / F-03 修复（2026-12-29，仅服务端，版本号仍 2.2.77）**：
+  - **F-01 恢复附件一致性与哈希校验**：`BackupMeta` 新增可选 `attachmentHashes`（SHA-256 hex，兼容旧备份包），备份时为每个附件计算哈希；恢复在数据库事务开始前先校验附件文件名合法、源文件存在可读且哈希一致，把待恢复附件复制到目标账套 `.restore-staging-<uuid>/` 暂存并逐项校验长度与 SHA-256（目标同名文件哈希一致才复用，损坏/不一致用暂存文件覆盖），任一失败立即清理暂存并抛错（数据库零改动）；事务提交后再原子 `rename`（跨设备回退 copy+unlink）切换并如实返回 `attachmentsRestored` / `attachmentsReused`，提交后切换失败抛出 `RestoreAttachmentCommitError`、接口返回 `partial: true` 而非静默成功；恢复前的 `PRE_RESTORE` 保护性快照容忍目标账套自身已缺失的附件，避免被损坏的账套无法用备份救回；恢复切换完成后把已恢复的附件内容同步回共享附件库，避免保护性备份写入损坏同名文件后影响再次恢复。
+  - **F-02 备份快照与附件目录扫描竞态**：`listTenantAttachments(schema)` 移入 `RepeatableRead` 事务（第一条查询取定快照之后）执行，并在备份期间持有 per-schema 上传守卫（同进程 `globalThis` 计数）与备份咨询锁协调；孤儿清理与清理扫描在备份进行中直接跳过，跨进程用 `pg_try_advisory_xact_lock(hashtext('jh-erp:tenant-backup:<schema>'))` 避开正在备份的账套；事务内扫描数据库快照行 JSON 中所有 `/api/uploads/` 引用，发现磁盘缺失附件立即中止本次备份（不写入备份记录、不留半成品）；共享附件库写入前也先比对哈希，损坏的同名存储文件原子替换。
+  - **F-03 多文件上传批次回滚**：`src/lib/upload.ts` 新增 `saveValidatedUploadBatch` / `removeSavedUpload`，`POST /api/uploads` 整批顺序保存，任一文件校验或落盘失败时自动删除本批次前序已写入的文件与 `.upload-auth` 元数据后再返回错误，不留孤儿文件。
+  - **测试**：新增 `tests/v2.2.77-f01-f02-f03-backup-upload.test.ts`（7 项单测）与 `tests/v2.2.77-f01-f02-f03-backup-integration.test.ts`（2 项真库集成，未配置 `TEST_DATABASE_URL` 时跳过）。
 
 ## v2.2.76-fix1 (2026-12-26)
 

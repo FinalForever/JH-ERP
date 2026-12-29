@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getFallbackUploadDir, getUploadDir, isSafeUploadFilename } from './upload';
+import { getFallbackUploadDir, getUploadDir, isSafeUploadFilename, isUploadBackupActive } from './upload';
 import { getPrismaForSchema, isValidTenantSchema } from './prisma';
 import { deleteImageVariantCache } from './image-variants';
 import { getUploadReferenceCandidates, normalizeUploadReference } from './upload-reference.mjs';
@@ -141,6 +141,8 @@ export async function removeUploadIfUnreferenced(
   tenantSchema: string, filename: string, action: FileAction = 'delete'
 ): Promise<'removed' | 'referenced' | 'skipped'> {
   if (!isValidTenantSchema(tenantSchema) || !isSafeUploadFilename(filename)) return 'skipped';
+  // v2.2.77 F-02：本账套正在备份（同一进程）时不移走附件，避免备份快照引用的文件在复制前被清理。
+  if (isUploadBackupActive(tenantSchema)) return 'skipped';
   const url = `/api/uploads/${filename}`;
   // v2.1.90：候选引用 = 规范地址 + 所有合法图片变体地址（`?w=`），少一种就会误删仍在被引用的文件
   const referenceCandidates = getUploadReferenceCandidates(url, 'attachment');
@@ -149,6 +151,15 @@ export async function removeUploadIfUnreferenced(
   return prisma.$transaction(async (tx) => {
     await tx.$executeRawUnsafe("SET LOCAL lock_timeout = '3s'");
     await tx.$executeRawUnsafe("SET LOCAL statement_timeout = '15s'");
+    // v2.2.77 F-02：跨进程协调——tenant-backup 在整段备份/恢复期间持有会话级咨询锁
+    // `jh-erp:tenant-backup:<schema>`；这里在同一事务里尝试同名事务级咨询锁，拿不到说明正在备份，
+    // 本轮不清理（事务提交/回滚时自动释放，不会长期占锁）。
+    const backupLock = await tx.$queryRawUnsafe<Array<{ locked: boolean }>>(
+      "SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked",
+      `jh-erp:tenant-backup:${tenantSchema}`,
+    );
+    if (backupLock[0]?.locked !== true) return 'skipped';
+    if (isUploadBackupActive(tenantSchema)) return 'skipped';
     const existing = await tx.$queryRawUnsafe<Array<{ table_name: string }>>(
       `SELECT table_name FROM information_schema.tables
         WHERE table_schema = $1 AND table_type = 'BASE TABLE' AND table_name = ANY($2::text[])`,

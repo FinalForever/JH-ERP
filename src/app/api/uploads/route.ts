@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { requireAuth } from '@/lib/auth';
 import { hasAnyPermission } from '@/lib/permissions';
-import { MAX_FILE_SIZE, MAX_FILES_PER_ENTITY, saveValidatedUpload } from '@/lib/upload';
+import { MAX_FILE_SIZE, MAX_FILES_PER_ENTITY, saveValidatedUploadBatch } from '@/lib/upload';
 import { readFormDataWithLimit, RequestBodyTooLargeError, UPLOAD_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
 import { UPLOAD_WRITE_PERMISSIONS } from '@/lib/upload-access';
 
@@ -37,13 +37,13 @@ export async function POST(req: NextRequest) {
     if (files.some((file) => file.size > MAX_FILE_SIZE)) {
       return noStoreJson({ error: '单个附件不能超过 10MB' }, { status: 400 });
     }
-    const uploaded = [];
+    // v2.2.77 F-03：整批顺序保存，后续任一文件失败时由 saveValidatedUploadBatch 回滚本批已落盘文件
+    const buffers: Buffer[] = [];
     for (const file of files) {
       const arrayBuf = await file.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
-      const saved = await saveValidatedUpload(buffer, auth.user.tenantSchema, auth.user.userId);
-      uploaded.push(saved);
+      buffers.push(Buffer.from(arrayBuf));
     }
+    const uploaded = await saveValidatedUploadBatch(buffers, auth.user.tenantSchema, auth.user.userId);
 
     return noStoreJson({ files: uploaded }, { status: 201 });
   } catch (err) {

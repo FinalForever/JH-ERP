@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { createWriteStream } from 'fs';
+import { createReadStream, createWriteStream } from 'fs';
 import fs from 'fs/promises';
 import path from 'path';
 import { pipeline } from 'stream/promises';
@@ -8,7 +8,7 @@ import { Client } from 'pg';
 import { Prisma } from '@/generated/prisma/client';
 import { deriveSubKey } from '@/lib/crypto-field';
 import { buildPgConnectionString, getPrismaForSchema, isValidTenantSchema, publicPrisma } from '@/lib/prisma';
-import { getFallbackUploadDir, getUploadDir, isSafeUploadFilename } from '@/lib/upload';
+import { beginUploadBackupGuard, getFallbackUploadDir, getUploadDir, isSafeUploadFilename } from '@/lib/upload';
 import { invalidateSearchCache } from '@/lib/search-cache';
 import { invalidateOrderSearchCache } from '@/lib/order-search-cache';
 
@@ -396,17 +396,63 @@ async function listTenantAttachments(schema: string): Promise<Map<string, string
   return found;
 }
 
-async function linkOrCopy(src: string, dst: string): Promise<void> {
+/** 计算文件内容的 SHA-256（hex）。文件缺失或不可读时抛出异常。 */
+export async function sha256FileHex(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = createReadStream(filePath);
+    stream.on('error', reject);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+const UPLOAD_REFERENCE_RE = /\/api\/uploads\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.(?:jpg|png|webp|pdf))/g;
+
+/** 从备份数据行的 JSON 文本中提取引用的本地附件文件名（支持 `?w=` 等后缀，只取文件名）。 */
+export function extractUploadReferencesFromRowJson(rowJson: string): string[] {
+  const names: string[] = [];
+  for (const match of rowJson.matchAll(UPLOAD_REFERENCE_RE)) names.push(match[1]);
+  return names;
+}
+
+/**
+ * 把单个附件写入备份共享附件库（`<备份目录>/<schema>/files/`）。
+ * 目标已存在时先比对哈希：一致才复用，不一致（损坏/陈旧）用源文件原子替换；
+ * 新写入的文件先放到同目录临时名，校验 SHA-256 后再 rename，避免残留半成品。
+ * 返回是否新建了目标文件。
+ */
+async function storeBackupAttachment(src: string, dst: string, expectedSha256: string, name: string): Promise<boolean> {
+  let dstExists = false;
   try {
-    await fs.access(dst);
-    return;
+    dstExists = true;
+    if ((await sha256FileHex(dst)) === expectedSha256) return false;
   } catch {
-    // 目标不存在，继续
+    dstExists = false;
   }
+  const tmp = `${dst}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    await fs.link(src, dst);
-  } catch {
-    await fs.copyFile(src, dst);
+    try {
+      await fs.link(src, tmp);
+    } catch {
+      await fs.copyFile(src, tmp);
+    }
+    const actual = await sha256FileHex(tmp);
+    if (actual !== expectedSha256) {
+      throw new Error(`备份附件 ${name} 校验失败：备份期间源文件发生变化或已损坏`);
+    }
+    try {
+      await fs.rename(tmp, dst);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'EEXIST' && code !== 'EACCES') throw err;
+      await fs.copyFile(tmp, dst);
+      await fs.unlink(tmp).catch(() => undefined);
+    }
+    return !dstExists;
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
   }
 }
 
@@ -452,6 +498,8 @@ export interface BackupMeta {
   createdAt: string;
   tables: Array<{ name: string; rows: number; columns: string[] }>;
   attachments: string[];
+  /** v2.2.77 F-01：附件文件名 → 内容 SHA-256（hex）。旧备份包可能没有该字段。 */
+  attachmentHashes?: Record<string, string>;
 }
 
 // ---------- 备份 ----------
@@ -473,6 +521,7 @@ export async function createTenantBackup(
 async function createTenantBackupUnlocked(
   tenant: TenantRef,
   opts: { kind: TenantBackupKind; createdBy: string; note?: string },
+  behavior: { allowMissingAttachments?: boolean } = {},
 ) {
   const schema = tenant.schemaName;
   const dir = schemaDir(schema);
@@ -518,16 +567,29 @@ async function createTenantBackupUnlocked(
       gzip.once('close', onClose);
     });
 
-  const attachmentsMap = await listTenantAttachments(schema);
-  const attachments = [...attachmentsMap.keys()].sort();
+  let attachmentsMap = new Map<string, string>();
+  let attachments: string[] = [];
+  const attachmentHashes: Record<string, string> = {};
   const counts: Record<string, number> = {};
   let rowCount = 0;
+  const storedNewAttachments: string[] = [];
+  // v2.2.77 F-02：备份期间持 per-schema 上传守卫，阻止孤儿清理（同进程扫器/终端清理）移走快照引用的附件。
+  const releaseUploadGuard = beginUploadBackupGuard(schema);
 
   try {
     // v2.1.56：账套数据只能经该数据库内按 schema 派生的独立 LOGIN 连接池读取；运行账号本身无权访问账套 schema。
     await getPrismaForSchema(schema).$transaction(
       async (tx) => {
+        // v2.2.77 F-02：RepeatableRead 快照在第一条查询（listTables）取定；附件目录扫描必须发生在快照之后。
+        // saveValidatedUpload 先落盘再把 URL 返回给单据入库，因此快照内已提交单据引用的附件必然已落盘；
+        // 快照之前先扫目录的旧写法会漏掉「扫完目录→上传并落盘→单据提交→快照开始」窗口里的附件。
         const tables = (await listTables(tx, schema)).filter((t) => !TENANT_BACKUP_EXCLUDED_TABLES.has(t));
+        attachmentsMap = await listTenantAttachments(schema);
+        attachments = [...attachmentsMap.keys()].sort();
+        for (const name of attachments) {
+          attachmentHashes[name] = await sha256FileHex(attachmentsMap.get(name)!);
+        }
+        const referencedUploads = new Set<string>();
         const tableMeta: BackupMeta['tables'] = [];
         for (const t of tables) {
           const [{ n }] = await tx.$queryRawUnsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${qi(schema)}.${qi(t)}`);
@@ -544,6 +606,7 @@ async function createTenantBackupUnlocked(
           createdAt: new Date().toISOString(),
           tables: tableMeta,
           attachments,
+          attachmentHashes,
         };
         await write(`M\t${JSON.stringify(meta)}\n`);
         for (const t of tableMeta) {
@@ -578,8 +641,20 @@ async function createTenantBackupUnlocked(
             const row = pageRows[0];
             if (!row || !row.cnt || !row.last_ctid) break;
             await write(`D\t${t.name}\t${row.j}\n`);
+            for (const ref of extractUploadReferencesFromRowJson(row.j)) referencedUploads.add(ref);
             if (row.cnt < PAGE_SIZE) break;
             lastCtid = row.last_ctid;
+          }
+        }
+        // v2.2.77 F-02：数据库快照引用的每个 /api/uploads/ 附件必须已进入本次附件清单；
+        // 发现磁盘缺失就中止本次备份（事务回滚、成果清理，不生成残缺备份）。
+        const missing = [...referencedUploads].filter((name) => !attachmentsMap.has(name)).sort();
+        if (missing.length > 0) {
+          const detail = `${missing.slice(0, 5).join('、')}${missing.length > 5 ? ' 等' : ''}`;
+          if (behavior.allowMissingAttachments) {
+            console.warn(`[ERP][TENANT-BACKUP] 恢复前保护性备份：当前账套有 ${missing.length} 个附件在磁盘上缺失，仍继续保存数据库快照：${detail}`);
+          } else {
+            throw new Error(`备份失败：数据库快照引用了 ${missing.length} 个磁盘缺失的附件（${detail}），已中止本次备份`);
           }
         }
       },
@@ -590,7 +665,13 @@ async function createTenantBackupUnlocked(
     await fs.appendFile(tmpPath, cipher.getAuthTag());
 
     for (const name of attachments) {
-      await linkOrCopy(attachmentsMap.get(name)!, path.join(attachmentStoreDir(schema), name));
+      const created = await storeBackupAttachment(
+        attachmentsMap.get(name)!,
+        path.join(attachmentStoreDir(schema), name),
+        attachmentHashes[name],
+        name,
+      );
+      if (created) storedNewAttachments.push(path.join(attachmentStoreDir(schema), name));
     }
     await fs.writeFile(manifestPath(schema, fileName), JSON.stringify(attachments), { mode: 0o600 });
     await fs.rename(tmpPath, finalPath);
@@ -599,7 +680,10 @@ async function createTenantBackupUnlocked(
     await done.catch(() => undefined);
     await fs.unlink(tmpPath).catch(() => undefined);
     await fs.unlink(manifestPath(schema, fileName)).catch(() => undefined);
+    for (const stored of storedNewAttachments) await fs.unlink(stored).catch(() => undefined);
     throw err;
+  } finally {
+    releaseUploadGuard();
   }
 
   const stat = await fs.stat(finalPath);
@@ -739,11 +823,195 @@ function mergeJsonArrays(chunks: string[]): string {
   return `[${parts.join(',')}]`;
 }
 
+export interface RestoreAttachmentPlan {
+  stagingDir: string;
+  uploadDir: string;
+  entries: Array<{ name: string; stagingPath: string; targetPath: string; sha256: string; size: number }>;
+  reused: number;
+  total: number;
+}
+
+/** 数据库事务已提交后附件切换失败：错误信息如实说明“数据库已恢复、附件部分失败”。 */
+export class RestoreAttachmentCommitError extends Error {
+  readonly rowCount: number;
+  readonly preRestoreBackupId: string;
+  readonly attachmentsRestored: number;
+  readonly attachmentsReused: number;
+  readonly failedAttachments: string[];
+  readonly stagingDir: string;
+
+  constructor(details: {
+    rowCount: number;
+    preRestoreBackupId: string;
+    attachmentsRestored: number;
+    attachmentsReused: number;
+    failedAttachments: Array<{ name: string; error: string }>;
+    stagingDir: string;
+  }) {
+    const names = details.failedAttachments.map((item) => item.name);
+    super(
+      `账套数据库已恢复（写回 ${details.rowCount} 行），但有 ${names.length} 个附件未能写入目标目录（${names.slice(0, 5).join('、')}${names.length > 5 ? ' 等' : ''}）；` +
+        `请检查附件目录权限与磁盘空间后重新执行恢复。暂存目录 ${path.basename(details.stagingDir)} 已保留。`,
+    );
+    this.name = 'RestoreAttachmentCommitError';
+    this.rowCount = details.rowCount;
+    this.preRestoreBackupId = details.preRestoreBackupId;
+    this.attachmentsRestored = details.attachmentsRestored;
+    this.attachmentsReused = details.attachmentsReused;
+    this.failedAttachments = names;
+    this.stagingDir = details.stagingDir;
+  }
+}
+
+/**
+ * v2.2.77 F-01：恢复事务开始前的附件校验与暂存。
+ *
+ * - 每个文件名必须是合法上传文件名（非法直接抛错，不再静默跳过）；
+ * - 每个源文件必须存在且可读，备份元数据带 attachmentHashes 时校验源文件 SHA-256；
+ * - 把需要写入的附件先复制到目标账套目录下的 `.restore-staging-<uuid>/`，逐个校验长度与 SHA-256；
+ * - 目标目录已有同名文件时比对哈希：一致才复用，不一致（损坏/陈旧）用暂存文件覆盖；
+ * - 任一附件失败立即清理暂存目录并抛错——此时数据库尚未改动。
+ */
+export async function prepareRestoreAttachments(opts: {
+  sourceDir: string;
+  uploadDir: string;
+  names: readonly string[];
+  attachmentHashes?: Record<string, string>;
+}): Promise<RestoreAttachmentPlan> {
+  const { sourceDir, uploadDir, names, attachmentHashes } = opts;
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (typeof name !== 'string' || !isSafeUploadFilename(name)) {
+      throw new Error(`备份附件清单包含非法文件名：${String(name).slice(0, 80)}，已中止恢复（账套数据未改动）`);
+    }
+    if (seen.has(name)) throw new Error(`备份附件清单包含重复文件名：${name}，已中止恢复（账套数据未改动）`);
+    seen.add(name);
+  }
+  if (names.length === 0) return { stagingDir: '', uploadDir, entries: [], reused: 0, total: 0 };
+  await fs.mkdir(uploadDir, { recursive: true });
+  const stagingDir = path.join(uploadDir, `.restore-staging-${crypto.randomUUID()}`);
+  await fs.mkdir(stagingDir, { recursive: true, mode: 0o700 });
+  const entries: RestoreAttachmentPlan['entries'] = [];
+  let reused = 0;
+  try {
+    for (const name of names) {
+      const sourcePath = path.join(sourceDir, name);
+      let sourceStat;
+      try {
+        sourceStat = await fs.stat(sourcePath);
+      } catch {
+        throw new Error(`备份缺少附件 ${name}，已中止恢复（账套数据未改动）`);
+      }
+      if (!sourceStat.isFile()) throw new Error(`备份附件 ${name} 不是可读的普通文件，已中止恢复（账套数据未改动）`);
+      const rawExpected = attachmentHashes && typeof attachmentHashes[name] === 'string' ? attachmentHashes[name].trim().toLowerCase() : null;
+      if (rawExpected !== null && !/^[0-9a-f]{64}$/.test(rawExpected)) {
+        throw new Error(`备份元数据中附件 ${name} 的哈希格式非法，已中止恢复（账套数据未改动）`);
+      }
+      let sourceHash: string;
+      try {
+        sourceHash = await sha256FileHex(sourcePath);
+      } catch {
+        throw new Error(`备份附件 ${name} 缺失或不可读，已中止恢复（账套数据未改动）`);
+      }
+      if (rawExpected !== null && sourceHash !== rawExpected) {
+        throw new Error(`备份附件 ${name} 校验失败：源文件内容与备份记录哈希不一致，已中止恢复（账套数据未改动）`);
+      }
+      const requiredHash = rawExpected ?? sourceHash;
+      const targetPath = path.join(uploadDir, name);
+      let targetStat: Awaited<ReturnType<typeof fs.stat>> | null = null;
+      try {
+        targetStat = await fs.stat(targetPath);
+      } catch {
+        targetStat = null;
+      }
+      if (targetStat) {
+        if (!targetStat.isFile()) throw new Error(`目标附件 ${name} 路径被非文件占用，已中止恢复（账套数据未改动）`);
+        let existingHash: string | null = null;
+        try {
+          existingHash = await sha256FileHex(targetPath);
+        } catch {
+          existingHash = null;
+        }
+        if (existingHash === requiredHash) {
+          reused += 1;
+          continue;
+        }
+      }
+      const stagingPath = path.join(stagingDir, name);
+      await fs.copyFile(sourcePath, stagingPath);
+      const stagedStat = await fs.stat(stagingPath);
+      const stagedHash = await sha256FileHex(stagingPath);
+      if (stagedStat.size !== sourceStat.size || stagedHash !== requiredHash) {
+        throw new Error(`暂存附件 ${name} 校验失败（长度或哈希不一致），已中止恢复（账套数据未改动）`);
+      }
+      entries.push({ name, stagingPath, targetPath, sha256: requiredHash, size: stagedStat.size });
+    }
+  } catch (err) {
+    await discardRestoreAttachments({ stagingDir, uploadDir, entries: [], reused: 0, total: names.length });
+    throw err;
+  }
+  return { stagingDir, uploadDir, entries, reused, total: names.length };
+}
+
+async function discardRestoreAttachments(plan: RestoreAttachmentPlan): Promise<void> {
+  if (!plan.stagingDir) return;
+  await fs.rm(plan.stagingDir, { recursive: true, force: true }).catch(() => undefined);
+}
+
+async function moveRestoreStagedFile(from: string, to: string): Promise<void> {
+  try {
+    await fs.rename(from, to);
+    return;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'EEXIST' && code !== 'EACCES') throw err;
+  }
+  // 跨设备或目标暂不可原子替换：复制到目标目录临时文件 → 替换目标 → 删除暂存源文件（copy + unlink）。
+  const tmp = `${to}.${crypto.randomBytes(6).toString('hex')}.restore.tmp`;
+  try {
+    await fs.copyFile(from, tmp);
+    try {
+      await fs.rename(tmp, to);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'EEXIST' && code !== 'EACCES') throw err;
+      await fs.copyFile(tmp, to);
+      await fs.unlink(tmp).catch(() => undefined);
+    }
+    await fs.unlink(from).catch(() => undefined);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** v2.2.77 F-01：数据库事务提交后把已校验的暂存附件原子切换到目标账套附件目录，逐项如实返回结果。 */
+export async function switchRestoreAttachments(
+  plan: RestoreAttachmentPlan,
+): Promise<{ restored: number; failed: Array<{ name: string; error: string }> }> {
+  if (!plan.stagingDir) return { restored: 0, failed: [] };
+  let restored = 0;
+  const failed: Array<{ name: string; error: string }> = [];
+  for (const entry of plan.entries) {
+    try {
+      await moveRestoreStagedFile(entry.stagingPath, entry.targetPath);
+      const stat = await fs.stat(entry.targetPath);
+      if (!stat.isFile() || stat.size !== entry.size) throw new Error('写入目标目录后的附件长度不一致');
+      if ((await sha256FileHex(entry.targetPath)) !== entry.sha256) throw new Error('写入目标目录后的附件哈希不一致');
+      restored += 1;
+    } catch (err) {
+      failed.push({ name: entry.name, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  if (failed.length === 0) await discardRestoreAttachments(plan);
+  return { restored, failed };
+}
+
 export async function restoreTenantBackup(opts: {
   backupId: string;
   target: TenantRef;
   createdBy: string;
-}): Promise<{ preRestoreBackupId: string; rowCount: number; attachmentsRestored: number }> {
+}): Promise<{ preRestoreBackupId: string; rowCount: number; attachmentsRestored: number; attachmentsReused: number }> {
   const targetSchema = opts.target.schemaName;
   assertSchema(targetSchema);
 
@@ -766,11 +1034,27 @@ export async function restoreTenantBackup(opts: {
     // 先完整解密校验，避免对一个坏文件开始覆盖数据
     const { meta, chunks } = await readBackupContent(backup.schemaName, backup.fileName);
 
-    const pre = await createTenantBackupUnlocked(opts.target, {
-      kind: 'PRE_RESTORE',
-      createdBy: opts.createdBy,
-      note: `恢复「${backup.accountCode} ${formatBackupTime(backup.createdAt)}」的备份之前的数据`,
+    // v2.2.77 F-01：数据库恢复事务开始之前先完成附件校验与暂存（非法文件名/缺失/损坏/哈希不符都直接抛错，
+    // 此时目标账套数据库零改动）。
+    const uploadDir = path.join(getUploadDir(), targetSchema);
+    const attachmentPlan = await prepareRestoreAttachments({
+      sourceDir: attachmentStoreDir(backup.schemaName),
+      uploadDir,
+      names: meta.attachments,
+      attachmentHashes: meta.attachmentHashes,
     });
+    let attachmentsCommitted = false;
+    try {
+    // 恢复前的保护性快照容忍当前账套本身已有的缺失附件：恢复正是为了救回被损坏的账套，不能因此被挡住。
+    const pre = await createTenantBackupUnlocked(
+      opts.target,
+      {
+        kind: 'PRE_RESTORE',
+        createdBy: opts.createdBy,
+        note: `恢复「${backup.accountCode} ${formatBackupTime(backup.createdAt)}」的备份之前的数据`,
+      },
+      { allowMissingAttachments: true },
+    );
 
     let rowCount = 0;
     // v2.1.56：恢复写入同样只经目标数据库与 schema 派生的账套 LOGIN 连接池。
@@ -862,32 +1146,48 @@ export async function restoreTenantBackup(opts: {
       }
     }
 
-    // 附件：把备份引用的文件放回目标账套的附件目录（已存在的不覆盖）
-    let attachmentsRestored = 0;
-    const uploadDir = path.join(getUploadDir(), targetSchema);
-    await fs.mkdir(uploadDir, { recursive: true });
-    for (const name of meta.attachments) {
-      if (!isSafeUploadFilename(name)) continue;
-      const src = path.join(attachmentStoreDir(backup.schemaName), name);
-      const dst = path.join(uploadDir, name);
-      try {
-        await fs.access(dst);
-        continue;
-      } catch {
-        // 不存在才复制
-      }
-      try {
-        await fs.copyFile(src, dst);
-        attachmentsRestored += 1;
-      } catch (err) {
-        console.warn(`[ERP][TENANT-BACKUP] 附件 ${name} 未能恢复：${err instanceof Error ? err.message : err}`);
-      }
-    }
     invalidateSearchCache(targetSchema);
     // 备份恢复是整表覆盖：内存里的单据解密索引（备注/快递单号/规格/货号/条码/行备注）
     // 已经与恢复后的数据完全不一致，必须整体丢弃，下一次查询重新全量加载。
     invalidateOrderSearchCache(targetSchema);
-    return { preRestoreBackupId: pre.id, rowCount, attachmentsRestored };
+
+    // v2.2.77 F-01：数据库事务已提交，把暂存附件原子切换到目标目录；任何失败都不静默成功。
+    const switched = await switchRestoreAttachments(attachmentPlan);
+    attachmentsCommitted = true;
+    if (switched.failed.length > 0) {
+      console.error('[ERP][TENANT-BACKUP] 恢复后附件切换失败：', switched.failed);
+      throw new RestoreAttachmentCommitError({
+        rowCount,
+        preRestoreBackupId: pre.id,
+        attachmentsRestored: switched.restored,
+        attachmentsReused: attachmentPlan.reused,
+        failedAttachments: switched.failed,
+        stagingDir: attachmentPlan.stagingDir,
+      });
+    }
+    // 同一账套恢复时，恢复前的保护性备份会把当时磁盘上的同名文件（例如已损坏的文件）写入共享附件库；
+    // 切换完成后把刚恢复的附件内容同步回共享库，避免共享库停在损坏版本、导致再次恢复同一份备份时哈希校验失败。
+    for (const entry of attachmentPlan.entries) {
+      try {
+        await storeBackupAttachment(
+          entry.targetPath,
+          path.join(attachmentStoreDir(backup.schemaName), entry.name),
+          entry.sha256,
+          entry.name,
+        );
+      } catch (err) {
+        console.warn(`[ERP][TENANT-BACKUP] 恢复后同步共享附件库失败 ${entry.name}：${err instanceof Error ? err.message : err}`);
+      }
+    }
+    return {
+      preRestoreBackupId: pre.id,
+      rowCount,
+      attachmentsRestored: switched.restored,
+      attachmentsReused: attachmentPlan.reused,
+    };
+    } finally {
+      if (!attachmentsCommitted) await discardRestoreAttachments(attachmentPlan);
+    }
   });
 }
 

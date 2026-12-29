@@ -116,12 +116,67 @@ export function detectMagicBytes(buffer: Buffer): DetectedFileType | null {
   return null;
 }
 
-export async function saveValidatedUpload(buffer: Buffer, schema: string, uploadedBy?: string): Promise<{
+export interface SavedUpload {
   filename: string;
   url: string;
   mime: string;
   size: number;
-}> {
+}
+
+/**
+ * v2.2.77 F-02：账套备份期间对上传目录的轻量 per-schema 协调守卫。
+ *
+ * 同一进程（包括 Next.js 不同路由 chunk）里：备份从扫描/哈希附件到把附件写入备份库期间持有守卫；
+ * 孤儿清理入口看到守卫生效就跳过该账套（跨进程则由 product-image-orphan-cleanup 的
+ * 备份咨询锁 `pg_try_advisory_xact_lock(hashtext('jh-erp:tenant-backup:<schema>'))` 协调）。
+ * 状态挂在 globalThis 上，避免构建拆分 chunk 后各持一份 Map 互不可见。
+ */
+const uploadGuardGlobal = globalThis as unknown as {
+  __jhErpUploadBackupGuards?: Map<string, number>;
+};
+
+function uploadBackupGuards(): Map<string, number> {
+  return (uploadGuardGlobal.__jhErpUploadBackupGuards ??= new Map());
+}
+
+export function beginUploadBackupGuard(schema: string): () => void {
+  const tenant = safeSchema(schema);
+  const guards = uploadBackupGuards();
+  guards.set(tenant, (guards.get(tenant) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (guards.get(tenant) ?? 1) - 1;
+    if (next <= 0) guards.delete(tenant);
+    else guards.set(tenant, next);
+  };
+}
+
+export function isUploadBackupActive(schema: string): boolean {
+  return (uploadBackupGuards().get(schema) ?? 0) > 0;
+}
+
+/** 删除本批次已落盘的上传文件及其 .upload-auth 元数据（F-03 批次回滚用）。 */
+export async function removeSavedUpload(schema: string, filename: string): Promise<void> {
+  if (!isSafeUploadFilename(filename)) return;
+  const tenant = safeSchema(schema);
+  const roots = [path.join(getUploadDir(), tenant), path.join(getFallbackUploadDir(), tenant)];
+  if (tenant === 'public') roots.push(getUploadDir(), getFallbackUploadDir());
+  for (const root of roots) {
+    for (const target of [path.join(root, filename), path.join(root, '.upload-auth', `${filename}.json`)]) {
+      try {
+        await fs.unlink(target);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          console.error(`[ERP][UPLOAD] 回滚删除上传文件失败：${err instanceof Error ? err.message : err}`);
+        }
+      }
+    }
+  }
+}
+
+export async function saveValidatedUpload(buffer: Buffer, schema: string, uploadedBy?: string): Promise<SavedUpload> {
   if (buffer.length === 0) {
     throw new Error('上传文件不能为空');
   }
@@ -170,6 +225,7 @@ export async function saveValidatedUpload(buffer: Buffer, schema: string, upload
       );
     } catch (err) {
       await fs.unlink(path.join(storageDir, filename)).catch(() => {});
+      await fs.unlink(path.join(storageDir, '.upload-auth', `${filename}.json`)).catch(() => {});
       throw err;
     }
   }
@@ -180,6 +236,30 @@ export async function saveValidatedUpload(buffer: Buffer, schema: string, upload
     mime: detected.mime,
     size: buffer.length,
   };
+}
+
+/**
+ * v2.2.77 F-03：顺序保存整批上传文件；其中任一个校验或落盘失败时，
+ * 先清理本批次此前已写入的文件与 `.upload-auth` 元数据，再把原始错误抛给调用方，
+ * 不在磁盘上留下调用方拿不到文件名的孤儿文件。
+ */
+export async function saveValidatedUploadBatch(
+  buffers: readonly Buffer[],
+  schema: string,
+  uploadedBy?: string,
+): Promise<SavedUpload[]> {
+  const saved: SavedUpload[] = [];
+  try {
+    for (const buffer of buffers) {
+      saved.push(await saveValidatedUpload(buffer, schema, uploadedBy));
+    }
+    return saved;
+  } catch (err) {
+    for (const item of saved) {
+      await removeSavedUpload(schema, item.filename);
+    }
+    throw err;
+  }
 }
 
 export function isSafeUploadFilename(filename: string): boolean {

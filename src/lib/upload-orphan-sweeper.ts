@@ -4,6 +4,7 @@ import { getPrismaForSchema, isValidTenantSchema, publicPrisma } from './prisma'
 import { parseOwnedUploadUrl, removeUploadIfUnreferenced, uploadRootsForSchema } from './product-image-orphan-cleanup';
 import { getPlatformRuntimeSettings, type PlatformRuntimeSettings } from './platform-runtime-settings';
 import { cleanupAllTenantExports } from './export-cleanup';
+import { isUploadBackupActive } from './upload';
 
 /**
  * v2.1.30：后台孤儿上传文件清理。
@@ -34,6 +35,10 @@ export async function sweepSchemaUploads(
 ): Promise<SweepResult> {
   if (!isValidTenantSchema(schema)) {
     throw new Error(`Invalid tenant schema: ${schema}`);
+  }
+  // v2.2.77 F-02：本账套正在备份/恢复时跳过整轮清理，不让孤儿清理与备份附件快照交锉。
+  if (isUploadBackupActive(schema)) {
+    return { scanned: 0, trashed: 0, referenced: 0, skipped: 0, purged: 0 };
   }
   const uploadSettings = (runtimeSettings ?? await getPlatformRuntimeSettings()).uploadCleanup;
   const minAgeMs = uploadSettings.minAgeHours * HOUR;

@@ -9,6 +9,7 @@ import {
   POLICY_LIMITS,
   TENANT_BACKUP_KIND_LABELS,
   TenantBackupKind,
+  RestoreAttachmentCommitError,
   createTenantBackup,
   formatBackupTime,
   deleteTenantBackup,
@@ -225,6 +226,21 @@ export async function POST(req: NextRequest) {
       });
       return noStoreJson({ ok: true, ...result });
     } catch (err) {
+      if (err instanceof RestoreAttachmentCommitError) {
+        console.error('[ERP][TENANT-BACKUP] 恢复后附件切换失败：', err);
+        return noStoreJson(
+          {
+            error: err.message,
+            partial: true,
+            rowCount: err.rowCount,
+            attachmentsRestored: err.attachmentsRestored,
+            attachmentsReused: err.attachmentsReused,
+            failedAttachments: err.failedAttachments,
+            preRestoreBackupId: err.preRestoreBackupId,
+          },
+          { status: 500 },
+        );
+      }
       console.error('[ERP][TENANT-BACKUP] 恢复失败：', err);
       return noStoreJson({ error: `恢复失败，账套数据未改动：${safeErrorMessage(err, '服务端内部错误，请查看服务端日志')}` }, { status: 500 });
     }
