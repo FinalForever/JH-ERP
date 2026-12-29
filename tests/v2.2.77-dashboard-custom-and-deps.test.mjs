@@ -36,6 +36,22 @@ test('v2.2.77: 根目录、mobile、desktop 版本号及安全/同大版本依�
   assert.equal(desktopLock.packages['node_modules/semver'].version, '7.8.6');
 });
 
+test('v2.2.77 F-NEW-02: 桌面端 tar >= 8.2.3、mobile status-bar 9.0.4 且无受影响的旧 tar', () => {
+  const desktopPkg = readJson('desktop/package.json');
+  const desktopLock = readJson('desktop/package-lock.json');
+  assert.equal(desktopPkg.overrides.tar, '>=8.2.3');
+  const tarEntries = Object.entries(desktopLock.packages).filter(([k]) => k.endsWith('/tar'));
+  assert.ok(tarEntries.length > 0);
+  for (const [key, meta] of tarEntries) {
+    const [major, minor, patch] = meta.version.split('-')[0].split('.').map(Number);
+    assert.ok(major > 8 || (major === 8 && (minor > 2 || (minor === 2 && patch >= 3))), `${key} tar=${meta.version}`);
+  }
+  const mobilePkg = readJson('mobile/package.json');
+  const mobileLock = readJson('mobile/package-lock.json');
+  assert.equal(mobilePkg.dependencies['@capacitor/status-bar'], '^9.0.4');
+  assert.equal(mobileLock.packages['node_modules/@capacitor/status-bar'].version, '9.0.4');
+});
+
 test('v2.2.77: Docker 基础镜像与 npm 11.x 升级到位', () => {
   assert.match(read('Dockerfile'), /npm@11\.21\.3/);
   assert.match(read('Dockerfile.test'), /npm@11\.21\.3/);

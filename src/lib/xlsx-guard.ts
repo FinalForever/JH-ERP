@@ -18,6 +18,11 @@ export const XLSX_MAX_ROWS = 100_000;
 export const XLSX_MAX_COLUMNS = 256;
 export const XLSX_MAX_MERGE_CELLS = 100_000;
 export const XLSX_MAX_MERGE_COUNT = 10_000;
+/** v2.2.77（F-NEW-01）：工作簿 definedNames 的条目数、单个名称文本长度与引用面积上限。 */
+export const XLSX_MAX_DEFINED_NAMES = 200;
+export const XLSX_MAX_DEFINED_NAME_TEXT_CHARS = 16 * 1024;
+export const XLSX_MAX_DEFINED_NAME_CELLS = XLSX_MAX_ROWS * XLSX_MAX_COLUMNS;
+export const XLSX_MAX_WORKBOOK_XML_BYTES = 8 * 1024 * 1024;
 
 export class XlsxLimitError extends Error {
   constructor(message: string) {
@@ -36,6 +41,8 @@ interface ZipEntry {
   method: number;
   flags: number;
   compressedSize: number;
+  uncompressedSize: number;
+  crc32: number;
   dataOffset: number;
 }
 
@@ -69,6 +76,7 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
     if (p + 46 > eocd || buf.readUInt32LE(p) !== CEN_SIG) invalid('目录损坏');
     const flags = buf.readUInt16LE(p + 8);
     const method = buf.readUInt16LE(p + 10);
+    const crc32 = buf.readUInt32LE(p + 16);
     const compressedSize = buf.readUInt32LE(p + 20);
     const uncompressedSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
@@ -86,7 +94,7 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
     const localExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataOffset = localOffset + 30 + localNameLen + localExtraLen;
     if (dataOffset + compressedSize > buf.length) invalid('条目越界');
-    entries.push({ name, method, flags, compressedSize, dataOffset });
+    entries.push({ name, method, flags, compressedSize, uncompressedSize, crc32, dataOffset });
   }
   return entries;
 }
@@ -433,15 +441,478 @@ export function isWorksheetEntryName(name: string): boolean {
   return /xl\/worksheets\/sheet\d+[.]xml/.test(name) || /^\/?xl\/worksheets\/[^/]+\.xml$/i.test(name);
 }
 
-/** 在交给 ExcelJS 之前检查 .xlsx 压缩包（解压总量、条目数、工作表行列与合并区域）。 */
+/**
+ * v2.2.77（F-NEW-01）：ExcelJS 4.4.0 先去掉一个前导 '/' 再按 'xl/workbook.xml' 读取工作簿定义，
+ * 这里兼容任意前导 '/' 与大小写，确保预检与剥离覆盖所有可能被 ExcelJS 当作工作簿的条目。
+ */
+export function isWorkbookEntryName(name: string): boolean {
+  return name.replace(/^\/+/, '').toLowerCase() === 'xl/workbook.xml';
+}
+
+interface XmlTag {
+  localName: string;
+  closing: boolean;
+  selfClosing: boolean;
+  start: number;
+  end: number;
+}
+
+/** 从 '<' 位置读取一个开始/结束标签（引号内的 '>' 不截断），返回本地名（去掉命名空间前缀）。 */
+function readXmlTagAt(xml: string, lt: number): XmlTag | null {
+  const len = xml.length;
+  let p = lt + 1;
+  let quote = 0;
+  let gt = -1;
+  while (p < len) {
+    const c = xml.charCodeAt(p);
+    if (quote !== 0) {
+      if (c === quote) quote = 0;
+    } else if (c === 34 /* " */ || c === 39 /* ' */) {
+      quote = c;
+    } else if (c === 62 /* > */) {
+      gt = p;
+      break;
+    }
+    p += 1;
+  }
+  if (gt < 0) return null;
+  let body = xml.slice(lt + 1, gt);
+  let closing = false;
+  let selfClosing = false;
+  if (body.startsWith('/')) {
+    closing = true;
+    body = body.slice(1);
+  } else {
+    const trimmed = body.replace(/\s+$/, '');
+    if (trimmed.endsWith('/')) {
+      selfClosing = true;
+      body = trimmed.slice(0, -1);
+    }
+  }
+  const nm = /^([A-Za-z_][\w.:-]*)/.exec(body);
+  if (!nm) return null;
+  const rawName = nm[1];
+  const colon = rawName.indexOf(':');
+  const localName = (colon >= 0 ? rawName.slice(colon + 1) : rawName).toLowerCase();
+  return { localName, closing, selfClosing, start: lt, end: gt + 1 };
+}
+
+function decodeXmlEntities(text: string): string {
+  if (!text.includes('&')) return text;
+  return text.replace(/&(#x[0-9a-fA-F]{1,6}|#\d{1,7}|amp|lt|gt|quot|apos);/g, (match, body: string) => {
+    switch (body) {
+      case 'amp': return '&';
+      case 'lt': return '<';
+      case 'gt': return '>';
+      case 'quot': return '"';
+      case 'apos': return "'";
+      default: break;
+    }
+    if (body[0] !== '#') return match;
+    const hex = body[1] === 'x' || body[1] === 'X';
+    const code = hex ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+    if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return match;
+    try {
+      return String.fromCodePoint(code);
+    } catch {
+      return match;
+    }
+  });
+}
+
+/**
+ * 从 definedName 文本（公式）中提取所有单元格/区域引用：
+ * 支持带或不带工作表前缀（含单引号包住的名字、3D 引用）、$ 绝对引用、整行/整列范围。
+ * 双引号字符串常量内的文本不参与引用解析。
+ */
+const DEFINED_NAME_RANGE_RE = new RegExp(
+  String.raw`(?:(?:'(?:[^']|'')+'|[^'^ \t\r\n!,()+\-*/^&="<>;{}!]+)!)?\s*` +
+    String.raw`(\$?[A-Z]{1,3}\$?\d{1,7}(?::\$?[A-Z]{1,3}\$?\d{1,7})?|\$?[A-Z]{1,3}:\$?[A-Z]{1,3}|\$?\d{1,7}:\$?\d{1,7})`,
+  'g',
+);
+
+function validateDefinedNameText(rawText: string): void {
+  const decoded = decodeXmlEntities(rawText);
+  const text = decoded.replace(/"(?:[^"]|"")*"/g, '""');
+  DEFINED_NAME_RANGE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = DEFINED_NAME_RANGE_RE.exec(text)) !== null) {
+    if (m[0].length === 0) {
+      DEFINED_NAME_RANGE_RE.lastIndex += 1;
+      continue;
+    }
+    const range = parseCellRange(m[1]);
+    if (!range) throw new XlsxLimitError('Excel 定义的名称含无法识别的单元格范围，已拒绝导入');
+    const rows = range.r2 - range.r1 + 1;
+    const cols = range.c2 - range.c1 + 1;
+    if (rows > XLSX_MAX_ROWS || cols > XLSX_MAX_COLUMNS || rows * cols > XLSX_MAX_DEFINED_NAME_CELLS) {
+      throw new XlsxLimitError('Excel 定义的名称引用了过大的单元格范围，已拒绝导入');
+    }
+  }
+}
+
+/**
+ * 流式校验 xl/workbook.xml：统计 <definedName> 条目（含命名空间前缀）并逐个校验引用范围；
+ * 未闭合或结构异常一律 fail-closed。
+ */
+function scanWorkbookXmlForDefinedNames(xml: string): void {
+  const len = xml.length;
+  let i = 0;
+  let openDefinedNames = 0;
+  let inDefinedName = false;
+  let textParts: string[] = [];
+  let textLen = 0;
+  let definedNameCount = 0;
+
+  const appendText = (fragment: string) => {
+    if (!inDefinedName || !fragment) return;
+    textLen += fragment.length;
+    if (textLen > XLSX_MAX_DEFINED_NAME_TEXT_CHARS) {
+      throw new XlsxLimitError('Excel 定义的名称内容过长，已拒绝导入');
+    }
+    textParts.push(fragment);
+  };
+
+  while (i < len) {
+    const lt = xml.indexOf('<', i);
+    if (lt < 0) {
+      appendText(xml.slice(i));
+      break;
+    }
+    if (lt > i) appendText(xml.slice(i, lt));
+    if (xml.startsWith('<!--', lt)) {
+      const end = xml.indexOf('-->', lt + 4);
+      if (end < 0) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', lt)) {
+      const end = xml.indexOf(']]>', lt + 9);
+      if (end < 0) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+      appendText(xml.slice(lt + 9, end));
+      i = end + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', lt) || xml.startsWith('<!', lt)) {
+      const end = xml.indexOf('>', lt + 2);
+      if (end < 0) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+      i = end + 1;
+      continue;
+    }
+    const tag = readXmlTagAt(xml, lt);
+    if (!tag) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+    if (tag.localName === 'definednames') {
+      if (tag.closing) {
+        if (openDefinedNames <= 0) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+        openDefinedNames -= 1;
+      } else if (!tag.selfClosing) {
+        openDefinedNames += 1;
+      }
+    } else if (tag.localName === 'definedname') {
+      if (tag.closing) {
+        if (!inDefinedName) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+        inDefinedName = false;
+        const rawText = textParts.join('');
+        textParts = [];
+        textLen = 0;
+        validateDefinedNameText(rawText);
+      } else {
+        definedNameCount += 1;
+        if (definedNameCount > XLSX_MAX_DEFINED_NAMES) {
+          throw new XlsxLimitError(`Excel 定义的名称过多（超过 ${XLSX_MAX_DEFINED_NAMES} 个），已拒绝导入`);
+        }
+        if (inDefinedName) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+        if (!tag.selfClosing) {
+          inDefinedName = true;
+          textParts = [];
+          textLen = 0;
+        }
+      }
+    }
+    i = tag.end;
+  }
+  if (inDefinedName || openDefinedNames > 0) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
+}
+
+function findXmlCloseTagEnd(xml: string, from: number, localName: string): number {
+  let i = from;
+  const len = xml.length;
+  while (i < len) {
+    const lt = xml.indexOf('<', i);
+    if (lt < 0) return -1;
+    if (xml.startsWith('<!--', lt)) {
+      const e = xml.indexOf('-->', lt + 4);
+      if (e < 0) return -1;
+      i = e + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', lt)) {
+      const e = xml.indexOf(']]>', lt + 9);
+      if (e < 0) return -1;
+      i = e + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', lt) || xml.startsWith('<!', lt)) {
+      const e = xml.indexOf('>', lt + 2);
+      if (e < 0) return -1;
+      i = e + 1;
+      continue;
+    }
+    const tag = readXmlTagAt(xml, lt);
+    if (!tag) return -1;
+    if (tag.localName === localName && tag.closing) return tag.end;
+    i = tag.end;
+  }
+  return -1;
+}
+
+/**
+ * v2.2.77（F-NEW-01）：删除 workbook.xml 中的 <definedNames>…</definedNames>（含带命名空间前缀的写法）
+ * 以及零散的 <definedName> 元素，其余 XML 原样保留（删除整个元素后 XML 仍合法）。
+ */
+export function stripDefinedNamesFromWorkbookXml(xml: string): string {
+  let out = '';
+  let i = 0;
+  const len = xml.length;
+  while (i < len) {
+    const lt = xml.indexOf('<', i);
+    if (lt < 0) {
+      out += xml.slice(i);
+      break;
+    }
+    out += xml.slice(i, lt);
+    if (xml.startsWith('<!--', lt)) {
+      const e = xml.indexOf('-->', lt + 4);
+      if (e < 0) {
+        out += xml.slice(lt);
+        break;
+      }
+      out += xml.slice(lt, e + 3);
+      i = e + 3;
+      continue;
+    }
+    if (xml.startsWith('<![CDATA[', lt)) {
+      const e = xml.indexOf(']]>', lt + 9);
+      if (e < 0) {
+        out += xml.slice(lt);
+        break;
+      }
+      out += xml.slice(lt, e + 3);
+      i = e + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', lt) || xml.startsWith('<!', lt)) {
+      const e = xml.indexOf('>', lt + 2);
+      if (e < 0) {
+        out += xml.slice(lt);
+        break;
+      }
+      out += xml.slice(lt, e + 1);
+      i = e + 1;
+      continue;
+    }
+    const tag = readXmlTagAt(xml, lt);
+    if (!tag) {
+      out += xml.slice(lt);
+      break;
+    }
+    if (!tag.closing && (tag.localName === 'definednames' || tag.localName === 'definedname')) {
+      if (tag.selfClosing) {
+        i = tag.end;
+        continue;
+      }
+      const closeEnd = findXmlCloseTagEnd(xml, tag.end, tag.localName);
+      if (closeEnd < 0) {
+        i = len;
+        break;
+      }
+      i = closeEnd;
+      continue;
+    }
+    out += xml.slice(tag.start, tag.end);
+    i = tag.end;
+  }
+  return out;
+}
+
+interface ZipRebuildEntry {
+  name: string;
+  method: number;
+  flags: number;
+  crc32: number;
+  compressed: Buffer;
+  uncompressedSize: number;
+}
+
+const ZIP_UTF8_FLAG = 0x0800;
+const ZIP_DOS_DATE_1980 = 0x0021;
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function inflateEntryToBuffer(buf: Buffer, entry: ZipEntry, budget: { remaining: number }): Promise<Buffer> {
+  const data = buf.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize);
+  if (entry.method === 0) {
+    budget.remaining -= data.length;
+    if (budget.remaining < 0) {
+      throw new XlsxLimitError(`Excel 文件解压后超过 ${Math.floor(XLSX_MAX_UNCOMPRESSED_BYTES / (1024 * 1024))} MB，已拒绝导入`);
+    }
+    return Buffer.from(data);
+  }
+  const inflater = zlib.createInflateRaw({ chunkSize: 64 * 1024 });
+  inflater.end(data);
+  const chunks: Buffer[] = [];
+  try {
+    for await (const chunk of inflater) {
+      const piece = chunk as Buffer;
+      budget.remaining -= piece.length;
+      if (budget.remaining < 0) {
+        throw new XlsxLimitError(`Excel 文件解压后超过 ${Math.floor(XLSX_MAX_UNCOMPRESSED_BYTES / (1024 * 1024))} MB，已拒绝导入`);
+      }
+      chunks.push(Buffer.from(piece));
+    }
+  } catch (error) {
+    inflater.destroy();
+    if (error instanceof XlsxLimitError) throw error;
+    invalid('压缩数据损坏');
+  }
+  return Buffer.concat(chunks);
+}
+
+function buildZip(entries: ZipRebuildEntry[]): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const flags = entry.flags & ZIP_UTF8_FLAG;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(LOC_SIG, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(entry.method, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(ZIP_DOS_DATE_1980, 12);
+    local.writeUInt32LE(entry.crc32, 14);
+    local.writeUInt32LE(entry.compressed.length, 18);
+    local.writeUInt32LE(entry.uncompressedSize, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, nameBuf, entry.compressed);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(CEN_SIG, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(flags, 8);
+    central.writeUInt16LE(entry.method, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(ZIP_DOS_DATE_1980, 14);
+    central.writeUInt32LE(entry.crc32, 16);
+    central.writeUInt32LE(entry.compressed.length, 20);
+    central.writeUInt32LE(entry.uncompressedSize, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuf);
+
+    offset += 30 + nameBuf.length + entry.compressed.length;
+  }
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(EOCD_SIG, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+/**
+ * v2.2.77（F-NEW-01）：把 xl/workbook.xml 中的 definedNames 剥离后重建 ZIP 交给 ExcelJS（其余条目压缩字节原样保留，
+ * 必须重新计算 workbook.xml 的 CRC/长度并重排中央目录）。没有 definedNames 时返回原 buffer。
+ */
+export async function stripDefinedNamesFromXlsx(buf: Buffer): Promise<Buffer> {
+  const entries = readZipEntries(buf);
+  const budget = { remaining: XLSX_MAX_UNCOMPRESSED_BYTES };
+  const rebuilt: ZipRebuildEntry[] = [];
+  let changed = false;
+  for (const entry of entries) {
+    if (!entry.name.endsWith('/') && isWorkbookEntryName(entry.name)) {
+      const content = await inflateEntryToBuffer(buf, entry, budget);
+      const xml = content.toString('utf8');
+      const stripped = stripDefinedNamesFromWorkbookXml(xml);
+      if (stripped !== xml) {
+        changed = true;
+        const next = Buffer.from(stripped, 'utf8');
+        const compressed = entry.method === 8 ? zlib.deflateRawSync(next) : next;
+        rebuilt.push({
+          name: entry.name,
+          method: entry.method,
+          flags: entry.flags,
+          crc32: crc32(next),
+          compressed,
+          uncompressedSize: next.length,
+        });
+        continue;
+      }
+    }
+    rebuilt.push({
+      name: entry.name,
+      method: entry.method,
+      flags: entry.flags,
+      crc32: entry.crc32,
+      compressed: buf.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize),
+      uncompressedSize: entry.uncompressedSize,
+    });
+  }
+  return changed ? buildZip(rebuilt) : buf;
+}
+
+/** 在交给 ExcelJS 之前检查 .xlsx 压缩包（解压总量、条目数、工作表行列与合并区域、工作簿 definedNames）。 */
 export async function assertSafeXlsxArchive(buf: Buffer): Promise<void> {
   const entries = readZipEntries(buf);
   const budget = { remaining: XLSX_MAX_UNCOMPRESSED_BYTES };
   for (const entry of entries) {
     if (entry.name.endsWith('/')) continue;
     const isSheet = isWorksheetEntryName(entry.name);
+    const isWorkbook = isWorkbookEntryName(entry.name);
     const scanner = isSheet ? new SheetScanner() : null;
-    await inflateEntry(buf, entry, budget, scanner ? (chunk, final) => scanner.push(chunk, final) : null);
+    const workbookChunks: Buffer[] | null = isWorkbook ? [] : null;
+    let workbookBytes = 0;
+    await inflateEntry(buf, entry, budget, scanner || workbookChunks ? (chunk, final) => {
+      scanner?.push(chunk, final);
+      if (workbookChunks && chunk.length > 0) {
+        workbookBytes += chunk.length;
+        if (workbookBytes > XLSX_MAX_WORKBOOK_XML_BYTES) {
+          throw new XlsxLimitError('Excel 工作簿定义内容过大，已拒绝导入');
+        }
+        workbookChunks.push(Buffer.from(chunk));
+      }
+    } : null);
+    if (workbookChunks) {
+      scanWorkbookXmlForDefinedNames(Buffer.concat(workbookChunks).toString('utf8'));
+    }
   }
 }
 
@@ -455,11 +926,14 @@ export const XLSX_IMPORT_LOAD_OPTIONS = {
   maxCols: XLSX_MAX_COLUMNS,
 };
 
-/** 先 assertSafeXlsxArchive，再以受限选项加载；ExcelJS 的数量超限错误统一转成 XlsxLimitError（400）。 */
+/** 先 assertSafeXlsxArchive，剥离 definedNames 后以受限选项加载；ExcelJS 的数量超限错误统一转成 XlsxLimitError（400）。 */
 export async function loadGuardedXlsxWorkbook(workbook: ExcelJS.Workbook, buffer: Buffer): Promise<void> {
   await assertSafeXlsxArchive(buffer);
+  // v2.2.77（F-NEW-01）：ExcelJS 4.4.0 会把 definedNames 的每个单元格范围逐格展开（DefinedNames.model 写入 → CellMatrix），
+  // 必须剥离后再 load，保证不触发该路径。
+  const safeBuffer = await stripDefinedNamesFromXlsx(buffer);
   try {
-    await workbook.xlsx.load(buffer as unknown as ArrayBuffer, XLSX_IMPORT_LOAD_OPTIONS as never);
+    await workbook.xlsx.load(safeBuffer as unknown as ArrayBuffer, XLSX_IMPORT_LOAD_OPTIONS as never);
   } catch (error) {
     if (error instanceof Error && /^Max \w+ count \(\d+\) exceeded$/.test(error.message)) {
       throw new XlsxLimitError(`Excel 表格超过 ${XLSX_MAX_ROWS} 行或 ${XLSX_MAX_COLUMNS} 列，请删除多余行列后再导入`);

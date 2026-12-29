@@ -20,6 +20,10 @@
   - **F-02 备份快照与附件目录扫描竞态**：`listTenantAttachments(schema)` 移入 `RepeatableRead` 事务（第一条查询取定快照之后）执行，并在备份期间持有 per-schema 上传守卫（同进程 `globalThis` 计数）与备份咨询锁协调；孤儿清理与清理扫描在备份进行中直接跳过，跨进程用 `pg_try_advisory_xact_lock(hashtext('jh-erp:tenant-backup:<schema>'))` 避开正在备份的账套；事务内扫描数据库快照行 JSON 中所有 `/api/uploads/` 引用，发现磁盘缺失附件立即中止本次备份（不写入备份记录、不留半成品）；共享附件库写入前也先比对哈希，损坏的同名存储文件原子替换。
   - **F-03 多文件上传批次回滚**：`src/lib/upload.ts` 新增 `saveValidatedUploadBatch` / `removeSavedUpload`，`POST /api/uploads` 整批顺序保存，任一文件校验或落盘失败时自动删除本批次前序已写入的文件与 `.upload-auth` 元数据后再返回错误，不留孤儿文件。
   - **测试**：新增 `tests/v2.2.77-f01-f02-f03-backup-upload.test.ts`（7 项单测）与 `tests/v2.2.77-f01-f02-f03-backup-integration.test.ts`（2 项真库集成，未配置 `TEST_DATABASE_URL` 时跳过）。
+  - **源码审查报告 F-NEW-01 / F-NEW-02 修复与三端同大版本小依赖更新（2026-12-29，版本号仍 2.2.77）**：
+    - **F-NEW-01 `definedNames` 预检与安全剥离**：`src/lib/xlsx-guard.ts` 新增 `isWorkbookEntryName`、`stripDefinedNamesFromWorkbookXml`、`stripDefinedNamesFromXlsx` 与 `xl/workbook.xml` 扫描。`assertSafeXlsxArchive` 检查 `xl/workbook.xml`（兼容大小写与前导 `/`），解析 `<definedNames>` / `<definedName>`（含命名空间前缀如 `<x:definedName>`），对每个名称提取单元格/整行/整列/3D 引用范围（含 `&#36;` 等实体编码与双引号包裹的工作表名），条目超过 200 个、任一范围超过 `XLSX_MAX_ROWS` / `XLSX_MAX_COLUMNS` / 面积预算（`XLSX_MAX_ROWS * XLSX_MAX_COLUMNS`）或无法识别时直接抛 `XlsxLimitError`（HTTP 400）。`loadGuardedXlsxWorkbook` 在 `workbook.xlsx.load()` 前把 `xl/workbook.xml` 的 `<definedNames>` 整个元素剥离并重建 ZIP（重新计算 CRC 与长度、重排中央目录，其余条目压缩字节原样保留、XML 保持合法），确保 ExcelJS 4.4.0 绝不触发 `definedNames` 逐格展开路径。新增 `tests/v2.2.77-definednames.test.ts`（7 项单测）。
+    - **F-NEW-02 桌面端 `tar`**：`desktop/package.json` 的 `overrides` 新增顶层 `"tar": ">=8.2.3"`，并将 `app-builder-lib.tar` 升至 `8.2.3`；`desktop/package-lock.json` 中 `tar` 统一为 `8.2.3`（修复 GHSA-4fq2-59rh-c7cw）。
+    - **三端同大版本小依赖更新**：`mobile/` 将 `@capacitor/status-bar` 升至 `9.0.4` 并刷新同大版本间接小版本（保持 `vite@7.3.8`、`@vitejs/plugin-react@5.2.0`、`pdfjs-dist@4.10.38`、`html-to-image@1.11.13`、`typescript@5.9.3`）；根目录同大版本 `npm update` 刷新间接小版本（保持 `prisma@7.10.1`、`typescript@6.0.3` / `typescript7@7.1.2`、`@types/node@24.19.5`、`html-to-image@1.11.13`）；三端 `npm audit` 均 0 漏洞。
 
 ## v2.2.76-fix1 (2026-12-26)
 
