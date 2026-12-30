@@ -22,7 +22,7 @@ test('v2.2.77: 根目录、mobile、desktop 版本号及安全/同大版本依�
 
   const mobilePkg = readJson('mobile/package.json');
   const mobileLock = readJson('mobile/package-lock.json');
-  assert.equal(mobilePkg.version, '2.2.77');
+  assert.equal(mobilePkg.version, '2.2.78');
   assert.equal(mobileLock.packages['node_modules/@capacitor/core'].version, '9.2.1');
   assert.equal(mobileLock.packages['node_modules/@capacitor/barcode-scanner'].version, '4.1.0');
   assert.equal(mobileLock.packages['node_modules/tar'].version, '8.2.3');

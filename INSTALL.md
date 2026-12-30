@@ -2,7 +2,7 @@
 
 本指南只针对 **v2.2.78 全新安装**。版本变更见 [CHANGELOG.md](CHANGELOG.md)，开发细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.2.78；手机 App 2.2.77（服务端接受 2.1.38 及以上的 App；本版仅服务端改动，手机 App 无需重打）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.2.78；手机 App 2.2.78（服务端接受 2.1.38 及以上的 App；本版移动端仅同步版本号并重打 iOS IPA）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---

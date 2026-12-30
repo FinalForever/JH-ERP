@@ -2,7 +2,7 @@
 
 ## v2.2.78 (2026-12-30)
 
-### 安全审查 H1/M2–M5/L6–L8/L10/L12 全量修复与两项体验改进（仅服务端/网页，手机 App 仍 2.2.77 无需重打）
+### 安全审查 H1/M2–M5/L6–L8/L10/L12 全量修复与两项体验改进（服务端/网页改动；手机 App 同步升至 2.2.78，仅版本号更新并重打 iOS IPA）
 - **H1 超管首次初始化防抢注与强制 2FA**：新增 `src/lib/superadmin-setup-token.ts`，首次初始化需一次性 bootstrap token（优先 `SUPERADMIN_SETUP_TOKEN`，未设置时首次访问自动生成 256-bit 随机串并仅在服务端日志打印一次，`sha256 + crypto.timingSafeEqual` 校验）；`GET /api/superadmin/setup` 不再返回 TOTP 密钥/二维码，改由 `POST {action:'init-totp'}` 校验 token 后生成并暂存 10 分钟；创建超管强制 `enableTotp: true` 并消费密钥与 token。登录页初始化表单新增「初始化令牌」输入与「生成 2FA 二维码」按钮；`docker-compose*.yaml`、`.env.example`、`README.md`、`INSTALL.md` 同步说明。
 - **M2 超管危险操作二次验证全覆盖**：`POST /api/tenants`（创建账套）、`PATCH /api/tenants` 的 `platform_settings` 与 `remark` 分支、以及 `/api/superadmin/invites` 的 `POST/PATCH/DELETE` 统一要求 `verifySuperAdminReauth`（登录密码 + 已开启时的 2FA 动态口令）；前端 `SuperAdminWorkspace.tsx`（创建账套/平台设置/备注）与 `InviteCodePanel.tsx`（新建/修改/删除邀请码）改为先弹 `SuperAdminReauthDialog` 再提交，并同步更新全部 E2E 脚本。
 - **M3 运行时 `db push` 加固**：去掉 `src/lib/tenant.ts` 本地回退与 `scripts/schema-provisioner.mjs` 中非必要的 `--accept-data-loss`；本地回退路径增加 `globalThis` 进程内并发信号量（最多同时 2 个 Prisma CLI 子进程）。
@@ -15,11 +15,11 @@
 - **L12 容器权限最小化**：`docker-compose.yaml` / `docker-compose.local.yaml` 的 `app` 服务新增 `cap_drop: [ALL]` 与最小 `cap_add`（`CHOWN`、`FOWNER`、`DAC_OVERRIDE`、`SETUID`、`SETGID`），保持 `no-new-privileges:true`。
 - **高级查询/高级搜索输入框统一「×」清除按钮**：`SearchClearButton` 支持自定义 `aria-label`；新增 `AdvancedSearchInput` 组件（有内容时才显示 ×、统一预留 `pr-7` 不挡文字）；销售单（含退货单/报价单）、进货单高级查询的商品名称/规格/货号/税收编码/条形码/客户（同步清空 `customerId`/`customerName` 与下拉状态）/商品备注/单据备注/快递单号，商品列表高级查询全部文本与数字输入框，以及收付款选单弹窗的单据编号与备注均已接入。
 - **快速查价「进货价(仅老板)」开关**：系统设置新增 `showPurchasePriceInQuickPrice`（默认开启，仅 ADMIN 可改；数据库 `SystemSetting` 新列默认 `true`）；关闭后即便老板在快速查价接口与弹窗中也不下发/不显示进货价（`hidePurchasePriceInQuickPrice: true`），不影响进货单、开单联想等其他页面的进货价权限口径。
-- **版本**：服务端与 Windows 桌面端 `2.2.78`；手机 App 无功能改动保持 `2.2.77`（服务端仍接受 `2.1.38` 及以上）。
+- **版本**：服务端、Windows 桌面端与手机 App 统一为 `2.2.78`（手机 App 无功能改动，仅版本号同步并重打 iOS IPA；服务端仍接受 `2.1.38` 及以上）。
 - **三端依赖安全修复与同大版本小版本全面升级（2026-12-31，版本号仍 `2.2.78`，三端 `npm audit` 均 0 漏洞）**：
   - 根目录：`overrides.glob` 升至 `15.0.20`（修复 GHSA-ph72-6qx5-m2gq / CVE-2026-162270），`overrides` 内 `minimatch` 升至 `11.0.31`；直接依赖同大版本升级 `lucide-react@1.97.0`、`mmdb-lib@3.0.7`、`tsx@4.23.18`，`npm update` 刷新间接小版本（`glob@15.0.20`、`minimatch@11.0.31`、`electron-to-chromium@1.5.516`）。
   - 桌面端：`electron` 升至 `45.8.3`、`electron-builder` 升至 `26.18.1`；`minimatch` 升至 `11.0.31`（修复 GHSA-p9q2-3w37-w9wr / CVE-2026-162207 及更早的 minimatch 7–11.0.7 漏洞）、`rimraf` 升至 `6.1.7`（其依赖 `glob@15.0.20`）。不再用顶层 `overrides.glob` 强行覆盖 `@electron/asar` 自带的 `glob@7`：asar 3.4.1 以 `promisify(glob)` 调用旧版回调接口，强顶到 glob 14/15 会使 electron-builder 打包挂起，现改为按包精确覆盖（`@electron/asar`、`dir-compare` 保留未受影响的 `minimatch@3.1.5`，`@electron/universal`、`app-builder-lib`、`filelist` 用 `minimatch@11.0.31`），残留 `glob@7.2.3` 不在 GHSA-ph72 受影响区间（`>=10.4.0 <=15.0.4`）。
-  - 移动端：`overrides.tar` 升至 `8.2.3`，`npm update` 刷新 `glob@15.0.20`、`minimatch@11.0.31`（版本号保持 `2.2.77`，无功能改动）。
+  - 移动端：`overrides.tar` 升至 `8.2.3`，`npm update` 刷新 `glob@15.0.20`、`minimatch@11.0.31`（随后版本号同步升至 `2.2.78`，无功能改动）。
   - 由于跨大版本存在破坏性变更暂未升级（仍锁在原大版本）：根目录 `prisma@8.0.1`（当前 `7.10.1`；`@prisma/client`、`@prisma/adapter-pg` 最新仍为 `7.10.1`）、`typescript@7.1.2`（当前 `6.0.3`，另有别名 `typescript7` 已在 `7.1.2`）、`html-to-image@2.3.99`（当前 `1.11.13`）、`@types/node@26.x`（当前 `24.19.5`）、`uuid@14`（当前 `11.1.1`）、`archiver@8`（当前 `5.3.2`，经 exceljs 4.4.0）；桌面端 `electron-store@12.0.0`（当前 `8.2.0`，ESM-only）、`got@16`、`conf@16` 等 electron-builder 间接依赖；移动端 `vite@8.4.6`（当前 `7.3.8`）、`@vitejs/plugin-react@6.4.0`（当前 `5.2.0`）、`pdfjs-dist@6.5.438`（当前 `4.10.38`）、`html-to-image@2.3.99`（当前 `1.11.13`）、`typescript@7.1.2`（当前 `5.9.3`）。
   - 新增 `tests/v2.2.78-dependency-upgrade.test.mjs`（3 项），并同步 `tests/v2.2.77-dashboard-custom-and-deps.test.mjs` 的版本断言。
 

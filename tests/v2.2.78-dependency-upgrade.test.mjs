@@ -79,10 +79,10 @@ test('v2.2.78: 桌面端 electron 45.8.3、electron-builder 26.18.1，glob/minim
   assertMinimatchSafe(lock, 'desktop');
 });
 
-test('v2.2.78: 移动端 tar 8.2.3、glob 15.0.20、minimatch 11.0.31 且版本号保持 2.2.77', () => {
+test('v2.2.78: 移动端 tar 8.2.3、glob 15.0.20、minimatch 11.0.31 且版本号同步为 2.2.78', () => {
   const pkg = readJson('mobile/package.json');
   const lock = readJson('mobile/package-lock.json');
-  assert.equal(pkg.version, '2.2.77');
+  assert.equal(pkg.version, '2.2.78');
   assert.equal(pkg.overrides.tar, '8.2.3');
   assert.equal(lock.packages['node_modules/tar'].version, '8.2.3');
   assert.equal(lock.packages['node_modules/glob'].version, '15.0.20');
