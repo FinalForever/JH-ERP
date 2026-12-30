@@ -29,6 +29,7 @@ import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
+import { resolveItemSnapshot } from '@/lib/order-snapshot';
 import { salesCreateCustomerBlockReason } from '@/lib/party-document-guards';
 import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
@@ -681,7 +682,15 @@ export async function POST(req: NextRequest) {
         let unitCost = 0;
         let variantSpec: string | null = null;
         let unitProduct: { primaryUnit: string; multiUnits: unknown; barcode?: string | null; purchasePrice?: unknown; retailPrice?: unknown; wholesalePrice?: unknown } | null = null;
-        let unitVariant: { barcode?: string | null; purchasePrice?: unknown; retailPrice?: unknown; wholesalePrice?: unknown; subPrices?: unknown } | null = null;
+        let unitVariant: { specName?: string | null; skuCode?: string | null; barcode?: string | null; purchasePrice?: unknown; retailPrice?: unknown; wholesalePrice?: unknown; subPrices?: unknown } | null = null;
+        // v2.2.78（M4）：快照字段默认取客户端输入，但仅用于本次自动新建的商品行；
+        // 已有商品（及自动建档复用的同名同规格商品）一律以库内真实字段覆盖，防止伪造名称/货号/条码污染打印、导出与备份。
+        let snapshot = {
+          productName: row.productName,
+          spec: row.spec || null,
+          skuCode: row.skuCode || null,
+          barcode: row.barcode || null,
+        };
 
         if (autoProduct) {
           // v2.1.88：新商品的 variantId 守卫 / 同名同规格复用 / 多规格冲突拦截 / 同单去重 / 建档
@@ -692,6 +701,7 @@ export async function POST(req: NextRequest) {
           productId = autoProduct.productId;
           unitCost = autoProduct.unitCost;
           unitProduct = autoProduct.product;
+          snapshot = resolveItemSnapshot(autoProduct.product);
         } else {
           const prod = await tx.product.findUnique({ where: { id: productId } });
           if (!prod) throw new Error(`第 ${idx + 1} 行商品不存在`);
@@ -700,7 +710,7 @@ export async function POST(req: NextRequest) {
           if (prod.hasMultiSpec && !row.variantId) throw new Error(`第 ${idx + 1} 行是多规格商品，必须选择具体规格`);
           if (!prod.hasMultiSpec && row.variantId) throw new Error(`第 ${idx + 1} 行单规格商品不能关联多规格变体`);
           if (row.variantId) {
-            const variant = await tx.productVariant.findFirst({ where: { id: row.variantId, productId }, select: { id: true, specName: true, initialCost: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, barcode: true, subPrices: true, isDisabled: true } });
+            const variant = await tx.productVariant.findFirst({ where: { id: row.variantId, productId }, select: { id: true, specName: true, skuCode: true, initialCost: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, barcode: true, subPrices: true, isDisabled: true } });
             if (!variant) throw new Error(`第 ${idx + 1} 行商品与所选规格不匹配`);
             if (d.orderType !== 'RETURN' && variant.isDisabled) throw new Error(`第 ${idx + 1} 行商品规格已停用，不能新建销售单`);
             variantSpec = variant.specName;
@@ -709,6 +719,7 @@ export async function POST(req: NextRequest) {
           } else {
             unitCost = Number(prod.costPrice || prod.purchasePrice || 0);
           }
+          snapshot = resolveItemSnapshot(prod, unitVariant);
         }
 
         // 新商品只允许 1:1 单位换算的检查已在 `resolveSalesOrderProductIds` 里做到（与改单一致），
@@ -727,10 +738,10 @@ export async function POST(req: NextRequest) {
           lineNo: idx + 1,
           productId,
           variantId: row.variantId || null,
-          productName: row.productName,
-          spec: variantSpec || row.spec || null,
-          skuCode: row.skuCode || null,
-          barcode: row.barcode || null,
+          productName: snapshot.productName,
+          spec: variantSpec ?? snapshot.spec,
+          skuCode: snapshot.skuCode,
+          barcode: snapshot.barcode,
           unit: row.unit || '件',
           unitRate: lineTotals.unitRate,
           qty: lineTotals.qty,

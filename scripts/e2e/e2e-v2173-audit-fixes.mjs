@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import ExcelJS from 'exceljs';
-import { session, db, check, BASE, packageVersion } from './lib.mjs';
+import { session, db, check, BASE, packageVersion, bootstrapSuperAdmin, superAdminLogin, superAdminReauthFields } from './lib.mjs';
 
 const ACC = process.argv[2];
 const SUPERADMIN_USERNAME = process.env.E2E_SUPERADMIN_USERNAME || 'root';
@@ -126,23 +126,20 @@ async function downloadBytes(authenticated, path) {
 
 async function main() {
   const sa = session();
-  let result = await sa.call('GET', '/api/superadmin/setup');
-  if (result.body?.initialized === false) {
-    result = await sa.call('POST', '/api/superadmin/setup', {
-      username: SUPERADMIN_USERNAME, name: 'v2.1.73 合成验收超管', password: SUPERADMIN_PASSWORD, enableTotp: false,
-    });
-    check('隔离平台库完成超管初始化', result.status === 201, info(result));
-    if (result.status !== 201) throw new Error('超管初始化失败');
+  const boot = await bootstrapSuperAdmin(sa, { username: SUPERADMIN_USERNAME, name: 'v2.1.73 合成验收超管', password: SUPERADMIN_PASSWORD });
+  const saTotpSecret = boot.totpSecret;
+  if (boot.fresh) {
+    check('隔离平台库完成超管初始化', boot.status === 201, info(boot));
+    if (boot.status !== 201) throw new Error('超管初始化失败');
   }
-  result = await sa.call('POST', '/api/auth/login', {
-    loginType: 'superadmin', username: SUPERADMIN_USERNAME, password: SUPERADMIN_PASSWORD,
-  });
+  let result = await superAdminLogin(sa, { username: SUPERADMIN_USERNAME, password: SUPERADMIN_PASSWORD, totpSecret: saTotpSecret });
   check('超管通过真实登录流程登录', result.status === 200, info(result));
   if (result.status !== 200) throw new Error('超管登录失败');
 
   const tenantResponse = await sa.call('POST', '/api/tenants', {
     accountCode: ACC, shopName: 'v2.1.73 合成审计账套', adminUsername: TENANT_ADMIN_USERNAME,
     adminName: '合成账套管理员', adminPassword: TENANT_ADMIN_PASSWORD,
+    ...superAdminReauthFields(SUPERADMIN_PASSWORD, saTotpSecret),
   });
   const tenant = tenantResponse.body?.tenant;
   check('通过真实超管 API 创建隔离合成账套', tenantResponse.status === 201 && tenant?.id && tenant?.schemaName, info(tenantResponse));

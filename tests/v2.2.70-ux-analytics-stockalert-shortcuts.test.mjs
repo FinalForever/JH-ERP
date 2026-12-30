@@ -312,7 +312,7 @@ test('v2.2.70: custom sales export uses 单价, supports summary row with Chines
 
 test('v2.2.70: search clear button, Explorer reveal on download, unlocked orderNo column, and single-row desktop title bar', () => {
   const clearBtn = read('src/components/SearchClearButton.tsx');
-  assert.match(clearBtn, /aria-label="清空搜索"/);
+  assert.match(clearBtn, /aria-label=\{resolvedLabel\}/);
   for (const file of [
     'src/components/modules/SalesOrderListView.tsx',
     'src/components/modules/ProductsView.tsx',

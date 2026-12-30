@@ -21,7 +21,43 @@ export function toAbsScaledBigInt(amount: number, decimals: number): bigint {
   return roundDigit >= 5 ? intPart + 1n : intPart;
 }
 
-function scaledBigIntToNumber(scaled: bigint, decimals: number): number {
+/** v2.2.78：带符号的十进制定点 BigInt（四舍五入到 decimals 位小数）。 */
+export function toScaledBigInt(amount: number, decimals: number): bigint {
+  if (!Number.isFinite(amount) || amount === 0) return 0n;
+  const abs = toAbsScaledBigInt(amount, decimals);
+  return amount < 0 ? -abs : abs;
+}
+
+/**
+ * v2.2.78：把十进制字符串（如 PG numeric 的文本输出）按 half-up 四舍五入到 decimals 位小数。
+ * 用于历史成交价等由 SQL numeric 精确计算后再定点的场合，避免 float8 在半分边界偏差。
+ */
+export function decimalTextToScaledBigInt(text: string, decimals: number): bigint {
+  const trimmed = String(text ?? '').trim();
+  const match = /^([+-]?)(\d+)(?:\.(\d*))?$/.exec(trimmed);
+  if (!match) return 0n;
+  const sign = match[1] === '-' ? -1n : 1n;
+  const intPart = match[2];
+  const frac = match[3] || '';
+  const padded = frac.length >= decimals ? frac.slice(0, decimals) : frac.padEnd(decimals, '0');
+  let scaled = BigInt(intPart + padded);
+  if (frac.length > decimals && Number(frac.charCodeAt(decimals) - 48) >= 5) scaled += 1n;
+  return sign * scaled;
+}
+
+/** v2.2.78：十进制字符串按 decimals 位 half-up 四舍五入后转 Number。 */
+export function decimalTextToNumber(text: string, decimals: number): number {
+  return scaledBigIntToNumber(decimalTextToScaledBigInt(text, decimals), decimals);
+}
+
+/** v2.2.78：两个非负定点 BigInt 的 half-up 除法（round(numerator / denominator)）。 */
+export function divideBigIntHalfUp(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n) throw new Error('除数必须大于 0');
+  if (numerator <= 0n) return 0n;
+  return (numerator * 2n + denominator) / (denominator * 2n);
+}
+
+export function scaledBigIntToNumber(scaled: bigint, decimals: number): number {
   if (scaled === 0n) return 0;
   const sign = scaled < 0n ? '-' : '';
   const abs = scaled < 0n ? -scaled : scaled;
@@ -38,6 +74,29 @@ export function round2(n: number): number {
   const cents = toAbsScaledBigInt(n, 2);
   if (cents === 0n) return 0;
   return scaledBigIntToNumber(n < 0 ? -cents : cents, 2);
+}
+
+/** v2.2.78：十进制 BigInt 4 位小数 half-up 舍入（取代浮点 Math.round(x*10000)/10000）。 */
+export function round4(n: number): number {
+  if (!Number.isFinite(n) || n === 0) return 0;
+  if (Math.abs(n) >= 9007199254740992) return n;
+  const scaled = toAbsScaledBigInt(n, 4);
+  if (scaled === 0n) return 0;
+  return scaledBigIntToNumber(n < 0 ? -scaled : scaled, 4);
+}
+
+/**
+ * v2.2.78：十进制精确除法并 half-up 舍入到 4 位小数。
+ * 例如 120 / 12 = 10；100 / 12 = 8.3333。用定点 BigInt 计算避免半边界浮点误差。
+ */
+export function divideRound4(numerator: number, denominator: number): number {
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator === 0) return 0;
+  const sign = (numerator < 0 ? -1n : 1n) * (denominator < 0 ? -1n : 1n);
+  const num = toAbsScaledBigInt(numerator, 4);
+  const den = toAbsScaledBigInt(denominator, 4);
+  if (den === 0n) return 0;
+  const scaled4 = divideBigIntHalfUp(num * 10n ** 4n, den);
+  return scaledBigIntToNumber(sign * scaled4, 4);
 }
 
 /**

@@ -66,8 +66,17 @@ const loginAuditCount = async (action) => (await q(pub,
   [action, 'PlatformAdmin', platformAdmin.id],
 ))[0].n;
 const auditsBeforeLogin = await loginAuditCount('SUPERADMIN_LOGIN');
-let r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: SA_PASS });
-check('超管登录', r.status === 200, `${r.status} ${r.body?.error || ''}`);
+let totpSecretEnv = process.env.E2E_SUPERADMIN_TOTP_SECRET || null;
+let r = await sa.call('POST', '/api/auth/login', {
+  loginType: 'superadmin', username: SA_USER, password: SA_PASS,
+  ...(totpSecretEnv ? { totpCode: totp(totpSecretEnv) } : {}),
+});
+check('超管登录', r.status === 200 && !r.body?.requireTotp, `${r.status} ${r.body?.error || ''}`);
+if (r.body?.requireTotp) {
+  console.error('超管已强制启用 2FA：请设置 E2E_SUPERADMIN_TOTP_SECRET（首次初始化时由 /api/superadmin/setup action=init-totp 返回的 secret）');
+  await pub.end();
+  process.exit(1);
+}
 const auditsAfterLogin = await loginAuditCount('SUPERADMIN_LOGIN');
 check('超管成功登录后 public 审计记录恰好新增一条', r.status === 200 && auditsAfterLogin === auditsBeforeLogin + 1, `${auditsBeforeLogin} -> ${auditsAfterLogin}`);
 const failedAuditsBeforeLogin = await loginAuditCount('SUPERADMIN_LOGIN_FAILED');
@@ -76,7 +85,7 @@ const badLogin = await session().call('POST', '/api/auth/login', {
 });
 const failedAuditsAfterLogin = await loginAuditCount('SUPERADMIN_LOGIN_FAILED');
 check('超管密码失败后 public 审计记录恰好新增一条', badLogin.status === 401 && failedAuditsAfterLogin === failedAuditsBeforeLogin + 1, `${failedAuditsBeforeLogin} -> ${failedAuditsAfterLogin}`);
-let totpSecret = null;
+let totpSecret = totpSecretEnv;
 r = await sa.call('GET', '/api/superadmin/security');
 if (!r.body?.admin?.totpEnabled) {
   totpSecret = r.body.totpSetup.secret;
@@ -87,9 +96,12 @@ if (!r.body?.admin?.totpEnabled) {
     await pub.end();
     process.exit(1);
   }
-} else {
-  console.log('超管已开启 2FA，跳过需要动态口令的检查');
+} else if (!totpSecret) {
+  console.error('超管已开启 2FA，需要设置 E2E_SUPERADMIN_TOTP_SECRET 才能继续破坏性测试');
+  await pub.end();
   process.exit(1);
+} else {
+  console.log('超管已开启 2FA（使用 E2E_SUPERADMIN_TOTP_SECRET）');
 }
 const reauth = async () => ({ password: SA_PASS, totpCode: await nextTotp(totpSecret) });
 
@@ -98,12 +110,12 @@ try {
   r = await sa.call('GET', '/api/tenants/register');
   check('读取平台注册设置', r.status === 200 && r.body?.requireInviteCode === false, `${r.status} ${JSON.stringify(r.body)}`);
 
-  r = await sa.call('PATCH', '/api/tenants', { action: 'platform_settings', allowPublicRegistration: true, requireInviteCode: true });
+  r = await sa.call('PATCH', '/api/tenants', { action: 'platform_settings', allowPublicRegistration: true, requireInviteCode: true, ...(await reauth()) });
   check('超管开启注册并要求邀请码', r.status === 200, `${r.status}`);
-  r = await sa.call('POST', '/api/superadmin/invites', { maxUses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString(), note: '一次性' });
+  r = await sa.call('POST', '/api/superadmin/invites', { maxUses: 1, expiresAt: new Date(Date.now() + 86400000).toISOString(), note: '一次性', ...(await reauth()) });
   const once = r.body?.invite;
   check('新建 1 次、1 天有效的邀请码（自动生成）', r.status === 201 && /^[A-Z2-9]{8}$/.test(once?.code || '') && once.status === 'ACTIVE', JSON.stringify(r.body));
-  r = await sa.call('POST', '/api/superadmin/invites', { code: 'PAST' + PREFIX.toUpperCase(), expiresAt: new Date(Date.now() - 60000).toISOString() });
+  r = await sa.call('POST', '/api/superadmin/invites', { code: 'PAST' + PREFIX.toUpperCase(), expiresAt: new Date(Date.now() - 60000).toISOString(), ...(await reauth()) });
   check('有效期早于现在的邀请码被拒绝创建', r.status === 400, `${r.status} ${r.body?.error}`);
 
   const reg = (code, suffix) =>
@@ -121,17 +133,17 @@ try {
   const onceRow = (await q(pub, 'select used_count from registration_invites where id=$1', [once.id]))[0];
   check('邀请码已用次数 = 1', onceRow.used_count === 1, JSON.stringify(onceRow));
 
-  r = await sa.call('POST', '/api/superadmin/invites', { code: 'EXP' + PREFIX.toUpperCase(), expiresAt: new Date(Date.now() + 3600000).toISOString() });
+  r = await sa.call('POST', '/api/superadmin/invites', { code: 'EXP' + PREFIX.toUpperCase(), expiresAt: new Date(Date.now() + 3600000).toISOString(), ...(await reauth()) });
   const exp = r.body.invite;
-  await sa.call('PATCH', '/api/superadmin/invites', { id: exp.id, expiresAt: new Date(Date.now() - 1000).toISOString() });
+  await sa.call('PATCH', '/api/superadmin/invites', { id: exp.id, expiresAt: new Date(Date.now() - 1000).toISOString(), ...(await reauth()) });
   r = await reg(exp.code, 'r3');
   check('过期邀请码被拒绝', r.status === 403 && /已过期/.test(r.body?.error || ''), `${r.status} ${r.body?.error}`);
-  r = await sa.call('POST', '/api/superadmin/invites', { code: 'OFF' + PREFIX.toUpperCase() });
-  await sa.call('PATCH', '/api/superadmin/invites', { id: r.body.invite.id, isActive: false });
+  r = await sa.call('POST', '/api/superadmin/invites', { code: 'OFF' + PREFIX.toUpperCase(), ...(await reauth()) });
+  await sa.call('PATCH', '/api/superadmin/invites', { id: r.body.invite.id, isActive: false, ...(await reauth()) });
   r = await reg('OFF' + PREFIX.toUpperCase(), 'r4');
   check('停用的邀请码被拒绝', r.status === 403 && /已停用/.test(r.body?.error || ''), `${r.status} ${r.body?.error}`);
 
-  r = await sa.call('POST', '/api/superadmin/invites', { code: 'TWO' + PREFIX.toUpperCase(), maxUses: 2 });
+  r = await sa.call('POST', '/api/superadmin/invites', { code: 'TWO' + PREFIX.toUpperCase(), maxUses: 2, ...(await reauth()) });
   const two = r.body.invite;
   const results = await Promise.all([1, 2, 3, 4].map((i) => reg(two.code, `c${i}`)));
   const ok = results.filter((x) => x.status === 201).length;
@@ -142,18 +154,18 @@ try {
   const st = Object.fromEntries((r.body.invites || []).map((i) => [i.code, i.status]));
   check('邀请码列表状态：用完 / 过期 / 停用', st[once.code] === 'USED_UP' && st[exp.code] === 'EXPIRED' && st['OFF' + PREFIX.toUpperCase()] === 'DISABLED', JSON.stringify(st));
 
-  await sa.call('PATCH', '/api/tenants', { action: 'platform_settings', allowPublicRegistration: true, requireInviteCode: false });
+  await sa.call('PATCH', '/api/tenants', { action: 'platform_settings', allowPublicRegistration: true, requireInviteCode: false, ...(await reauth()) });
   r = await reg('', 'r5');
   check('关闭「必须邀请码」后无需邀请码即可注册', r.status === 201, `${r.status} ${r.body?.error}`);
-  await sa.call('PATCH', '/api/tenants', { action: 'platform_settings', allowPublicRegistration: false, requireInviteCode: false });
+  await sa.call('PATCH', '/api/tenants', { action: 'platform_settings', allowPublicRegistration: false, requireInviteCode: false, ...(await reauth()) });
 
   // ---------- 2. 准备一个有数据的账套 ----------
   const ACC = `${PREFIX}b`;
-  r = await sa.call('POST', '/api/tenants', { accountCode: ACC, shopName: '备份测试店', adminUsername: 'admin', adminName: '老板', adminPassword: ADMIN_PASS });
+  r = await sa.call('POST', '/api/tenants', { accountCode: ACC, shopName: '备份测试店', adminUsername: 'admin', adminName: '老板', adminPassword: ADMIN_PASS, ...(await reauth()) });
   const tenantB = r.body.tenant;
   check('创建备份测试账套', r.status === 201, `${r.status} ${r.body?.error}`);
   const S = tenantB.schemaName;
-  r = await sa.call('PATCH', '/api/tenants', { action: 'remark', id: tenantB.id, remark: '  老客户，月结；联系人张三  ' });
+  r = await sa.call('PATCH', '/api/tenants', { action: 'remark', id: tenantB.id, remark: '  老客户，月结；联系人张三  ', ...(await reauth()) });
   const listed0 = (await sa.call('GET', '/api/tenants')).body.tenants.find((t) => t.id === tenantB.id);
   check('超管给账套写备注（去首尾空格）并在列表显示', r.status === 200 && listed0?.remark === '老客户，月结；联系人张三', JSON.stringify(listed0?.remark));
   const ta = session();
@@ -278,7 +290,7 @@ try {
 
   // ---------- 9. 把已删除账套的最终备份恢复到新账套 ----------
   const ACC_C = `${PREFIX}c`;
-  r = await sa.call('POST', '/api/tenants', { accountCode: ACC_C, shopName: '新账套', adminUsername: 'boss', adminName: '新老板', adminPassword: ADMIN_PASS });
+  r = await sa.call('POST', '/api/tenants', { accountCode: ACC_C, shopName: '新账套', adminUsername: 'boss', adminName: '新老板', adminPassword: ADMIN_PASS, ...(await reauth()) });
   const tenantC = r.body.tenant;
   r = await sa.call('POST', '/api/superadmin/backups', { action: 'restore', backupId: finalB.id, targetTenantId: tenantC.id, ...(await reauth()) });
   check('已删除账套的备份恢复到新账套成功', r.status === 200, `${r.status} ${r.body?.error}`);

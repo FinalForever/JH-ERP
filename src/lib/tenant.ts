@@ -38,6 +38,34 @@ import { TenantConflictError, TenantInputError, TenantProvisionerUnavailableErro
 const execFileAsync = promisify(execFile);
 
 /**
+ * v2.2.78（M3）：非 provisioner 的本地回退开通路径会拉起 Prisma CLI `db push` 子进程；
+ * 用进程内全局信号量限制同时最多 2 个，防止自助注册/并发开通把宿主机 CPU 与连接打满。
+ */
+const PRISMA_DB_PUSH_MAX_CONCURRENCY = 2;
+const prismaDbPushGlobal = globalThis as unknown as {
+  __jhErpPrismaDbPushState?: { active: number; waiters: Array<() => void> };
+};
+function prismaDbPushState() {
+  return (prismaDbPushGlobal.__jhErpPrismaDbPushState ??= { active: 0, waiters: [] });
+}
+async function withPrismaDbPushSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const state = prismaDbPushState();
+  if (state.active >= PRISMA_DB_PUSH_MAX_CONCURRENCY) {
+    await new Promise<void>((resolve) => state.waiters.push(resolve));
+    // 槽位由释放方直接移交（active 已包含本次），不再自增。
+  } else {
+    state.active += 1;
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = state.waiters.shift();
+    if (next) next();
+    else state.active -= 1;
+  }
+}
+
+/**
  * 确保平台主租户（public schema）与平台注册开关配置存在
  */
 
@@ -165,19 +193,22 @@ export async function provisionTenantAccount(input: ProvisionTenantInput) {
         // 2. 将 Prisma Schema 全部表结构同步到该主账号专属 Schema 中
         const prismaPaths = resolvePrismaRuntimePaths(/*turbopackIgnore: true*/ process.cwd(), existsSync);
         if (!prismaPaths) throw new Error('Prisma CLI or schema was not found in the application directory or its parents');
-        await execFileAsync(
+        // v2.2.78（M3）：新建空 schema 不需要 accept-data-loss 参数，去掉它避免目标库/配置异常时误改数据；
+        // 同时通过进程内全局信号量限制并发拉起的 Prisma CLI 子进程数量。
+        await withPrismaDbPushSlot(() => execFileAsync(
           process.execPath,
-          [prismaPaths.cliPath, 'db', 'push', '--config', prismaPaths.configPath, '--schema', prismaPaths.schemaPath, '--accept-data-loss'],
+          [prismaPaths.cliPath, 'db', 'push', '--config', prismaPaths.configPath, '--schema', prismaPaths.schemaPath],
           {
             cwd: dirname(prismaPaths.configPath),
             env: {
               ...process.env,
+              CI: 'true',
               DATABASE_URL: buildTenantDatabaseUrl(schemaName),
               DATABASE_MIGRATOR_URL: buildTenantMigratorDatabaseUrl(schemaName),
             },
             timeout: 60000,
           }
-        );
+        ));
         await ensureTenantRoleAsMigrator(schemaName);
       }
 

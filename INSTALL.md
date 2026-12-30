@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.2.77
+# 嘉恒进销存（JH-ERP）部署指南 v2.2.78
 
-本指南只针对 **v2.2.77 全新安装**。版本变更见 [CHANGELOG.md](CHANGELOG.md)，开发细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.2.78 全新安装**。版本变更见 [CHANGELOG.md](CHANGELOG.md)，开发细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.2.77；手机 App 2.2.77（服务端接受 2.1.38 及以上的 App）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.2.78；手机 App 2.2.77（服务端接受 2.1.38 及以上的 App；本版仅服务端改动，手机 App 无需重打）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -90,7 +90,7 @@
 
 ## 四、首次初始化（超级管理员必须在内网先完成）
 
-1. 只在可信局域网/组网内打开登录页，**连续点击登录页上「主账号」15 次（两次点击间隔不超过 2.5 秒）** 进入超级管理员初始化界面（也可直接访问 `/login?mode=superadmin`）。按引导创建平台超管（强密码至少 10 位）并绑定 2FA；首位超管创建后，一次性引导永久关闭。
+1. 只在可信局域网/组网内打开登录页，**连续点击登录页上「主账号」15 次（两次点击间隔不超过 2.5 秒）** 进入超级管理员初始化界面（也可直接访问 `/login?mode=superadmin`）。首次初始化必须填写**一次性初始化令牌**：在 `.env` 设置 `SUPERADMIN_SETUP_TOKEN`（推荐，值为自定随机串），或留空后从 `jh-erp-app` 容器日志查看首次访问时打印的 `[ERP][SUPERADMIN-SETUP]` 行（重启会重新生成）；随后按引导创建平台超管（强密码至少 10 位）并**强制绑定 2FA**；首位超管创建后，一次性引导与令牌永久失效。
 2. **超管创建完成之前不要开放公网访问**（不要配置第五节的反向代理）。
 3. 在超管后台创建业务主账号（账套），再用该账号登录，在「设置 → 基础设置」创建角色与员工账号，并立即开启管理员 2FA。员工默认没有任何权限；系统不预置任何默认账号或密码。
 4. 忘记超管密码：在 `jh-erp-provisioner` 容器终端执行 `node prisma/reset-superadmin.mjs`。
@@ -282,7 +282,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库已有数据不一致。恢复原来的值即可，不要删改数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.2.77**：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录不再被挂载，先从 v2.1.79 之前的部署升级时先按下条把里面搬进命名卷），再在项目页「重新部署」。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节生成）。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`。更多历史版本说明见 CHANGELOG.md。
+**从旧版本升级到 v2.2.78**：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录不再被挂载，先从 v2.1.79 之前的部署升级时先按下条把里面搬进命名卷），再在项目页「重新部署」。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节生成）。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`。更多历史版本说明见 CHANGELOG.md。
 
 **数据库改为命名卷（不再挂载 `./data/pg18` 目录）**：v2.1.79 起 `db` 服务挂载命名卷 `pg18_data`。已有部署要先停 db、建卷、把旧目录内容原样搬进卷，再重新部署：
 

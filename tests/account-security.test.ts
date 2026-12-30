@@ -91,7 +91,7 @@ test('客户详情默认隐藏未结销售单，设置可显式开启且详情�
   assert.doesNotMatch(customerDetailRoute, /customerPrices/);
 });
 
-test('系统设置 33 个字段均有可执行 schema，且 schema 同时构成唯一 allowlist', () => {
+test('系统设置 34 个字段均有可执行 schema，且 schema 同时构成唯一 allowlist', () => {
   const patch = {
     orgAccount: 'org_test', orgEmail: '', shopName: '测试店铺', shopAddress: '', shopPhone: '',
     shopLogoUrl: '', shopStampUrl: '', defaultUnit: '件', barcodePrefix: '',
@@ -101,9 +101,9 @@ test('系统设置 33 个字段均有可执行 schema，且 schema 同时构成�
     autoFillCustomerPrice: false, allowNegativeStock: false, enableLineDiscount: false,
     warnBelowPurchasePrice: false, mergeSameProductOnScan: false, defaultFullPayment: false,
     showProfitOnSalesOrder: false, salesPriceHintFields: [], enableMultiSpecBatch: false,
-    roundingRule: 'NONE', autoCreateProduct: false, priceIncludesTax: false, priceDecimals: 2, qtyDecimals: 2,
+    roundingRule: 'NONE', autoCreateProduct: false, priceIncludesTax: false, showPurchasePriceInQuickPrice: true, priceDecimals: 2, qtyDecimals: 2,
   };
-  assert.equal(SETTINGS_FIELD_NAMES.length, 33);
+  assert.equal(SETTINGS_FIELD_NAMES.length, 34);
   assert.deepEqual([...SETTINGS_FIELD_NAMES].sort(), Object.keys(patch).sort());
   const valid = validateSettingsPatch(patch);
   assert.equal(valid.success, true);

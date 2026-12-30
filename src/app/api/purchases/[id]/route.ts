@@ -7,7 +7,7 @@ import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } fr
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
-import { calcPaymentStatus, round2, sumMoney } from '@/lib/money';
+import { calcPaymentStatus, divideRound4, round2, round4, sumMoney } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
@@ -23,13 +23,8 @@ import { lockFundAccounts, lockProductVariants, lockProducts, lockSuppliers, sor
 import { editPartyBalanceBlockReason, purchaseSupplierSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
 import { hasActivePurchaseReturnOffset, PURCHASE_RETURN_OFFSET_BLOCKED_MESSAGE } from '@/lib/purchase-return-offset';
 import { calculateWeightedVariantCost4 } from '@/lib/product-cost';
+import { resolveItemSnapshot } from '@/lib/order-snapshot';
 
-function round4(value: number): number {
-  if (!Number.isFinite(value) || value === 0) return 0;
-  const sign = value < 0 ? -1 : 1;
-  const scaled = Math.abs(value) * 10000;
-  return (sign * Math.round(scaled * (1 + Number.EPSILON))) / 10000 || 0;
-}
 type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
 function calculatePurchaseCost(initialQty: number, initialCost: number, entries: PurchaseCostEntry[]) {
   let qty = Math.max(0, initialQty), value = qty * initialCost;
@@ -39,7 +34,7 @@ function calculatePurchaseCost(initialQty: number, initialCost: number, entries:
     if (added <= 0) continue;
     value += added * (Number(entry.unitPrice) / Number(entry.unitRate)); qty += added;
   }
-  return { costPrice: qty > 0 ? round4(value / qty) : 0, purchasePrice: ordered.length ? round4(Number(ordered.at(-1)!.unitPrice) / Number(ordered.at(-1)!.unitRate)) : round4(initialCost) };
+  return { costPrice: qty > 0 ? round4(value / qty) : 0, purchasePrice: ordered.length ? divideRound4(Number(ordered.at(-1)!.unitPrice), Number(ordered.at(-1)!.unitRate)) : round4(initialCost) };
 }
 
 class PurchaseInventoryHistoryConflict extends Error {}
@@ -402,9 +397,9 @@ export async function PUT(
       const unitProducts = await tx.product.findMany({
         where: { id: { in: allProdIds } },
         select: {
-          id: true, primaryUnit: true, multiUnits: true, barcode: true,
+          id: true, name: true, spec: true, skuCode: true, primaryUnit: true, multiUnits: true, barcode: true,
           purchasePrice: true, retailPrice: true, wholesalePrice: true,
-          variants: { select: { id: true, barcode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
+          variants: { select: { id: true, skuCode: true, barcode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
         },
       });
       const unitProductMap = new Map(unitProducts.map((product) => [product.id, product]));
@@ -695,13 +690,19 @@ export async function PUT(
         const amount = round2(qty * unitPrice);
         assertLineAmountWithinLimit(amount, idx + 1);
         assertQtyWithinLimit(baseQty, `第 ${idx + 1} 行换算后入库数量`);
+        // v2.2.78（M4）：进货明细一律以库内真实商品名称/规格/货号覆盖快照字段
+        const unitProductForSnapshot = unitProductMap.get(row.productId)!;
+        const unitVariantForSnapshot = row.variantId
+          ? unitProductForSnapshot.variants.find((variant) => variant.id === row.variantId) ?? null
+          : null;
+        const snapshot = resolveItemSnapshot(unitProductForSnapshot, unitVariantForSnapshot);
         return {
           lineNo: idx + 1,
           productId: row.productId,
           variantId: row.variantId || null,
-          productName: row.productName,
-          spec: row.variantId ? variantMap.get(row.variantId)!.specName : row.spec || null,
-          skuCode: row.skuCode || null,
+          productName: snapshot.productName,
+          spec: snapshot.spec,
+          skuCode: snapshot.skuCode,
           unit: row.unit,
           unitRate: row.unitRate,
           qty,

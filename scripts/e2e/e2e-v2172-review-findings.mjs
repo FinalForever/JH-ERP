@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { session, db, check, BASE, packageVersion } from './lib.mjs';
+import { session, db, check, BASE, packageVersion, bootstrapSuperAdmin, superAdminLogin, superAdminReauthFields } from './lib.mjs';
 
 const ACC = process.argv[2];
 const SUPERADMIN_USERNAME = process.env.E2E_SUPERADMIN_USERNAME || 'root';
@@ -100,22 +100,15 @@ async function createRoleAndStaff(admin, key, permissions) {
 
 async function main() {
   const sa = session();
-  let r = await sa.call('GET', '/api/superadmin/setup');
-  if (r.body?.initialized === false) {
-    r = await sa.call('POST', '/api/superadmin/setup', {
-      username: SUPERADMIN_USERNAME,
-      name: 'v2.1.72 合成验收超管',
-      password: SUPERADMIN_PASSWORD,
-      enableTotp: false,
-    });
-    check('全新隔离平台库完成超管初始化', r.status === 201 && r.body?.ok === true, details(r));
-    if (r.status !== 201) throw new Error('超管初始化失败');
+  const boot = await bootstrapSuperAdmin(sa, { username: SUPERADMIN_USERNAME, name: 'v2.1.72 合成验收超管', password: SUPERADMIN_PASSWORD });
+  const saTotpSecret = boot.totpSecret;
+  if (boot.fresh) {
+    check('全新隔离平台库完成超管初始化', boot.status === 201 && boot.body?.ok === true, details(boot));
+    if (boot.status !== 201) throw new Error('超管初始化失败');
   } else {
-    check('隔离平台库处于可登录状态', r.status === 200 && r.body?.initialized === true, details(r));
+    check('隔离平台库处于可登录状态', boot.status === 200 && boot.initialized === true, details(boot));
   }
-  r = await sa.call('POST', '/api/auth/login', {
-    loginType: 'superadmin', username: SUPERADMIN_USERNAME, password: SUPERADMIN_PASSWORD,
-  });
+  let r = await superAdminLogin(sa, { username: SUPERADMIN_USERNAME, password: SUPERADMIN_PASSWORD, totpSecret: saTotpSecret });
   check('超管通过真实登录流程登录', r.status === 200, details(r));
   if (r.status !== 200) throw new Error('超管登录失败');
 
@@ -125,6 +118,7 @@ async function main() {
     adminUsername: TENANT_ADMIN_USERNAME,
     adminName: '合成账套管理员',
     adminPassword: TENANT_ADMIN_PASSWORD,
+    ...superAdminReauthFields(SUPERADMIN_PASSWORD, saTotpSecret),
   });
   const schema = tenant.body?.tenant?.schemaName;
   check('经真实超管 API 创建独立合成账套', tenant.status === 201 && Boolean(schema), details(tenant));

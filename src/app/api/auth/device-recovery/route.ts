@@ -75,10 +75,17 @@ export async function POST(req: NextRequest) {
         // 同一交互式事务内顺序执行查询，避免 pg 单连接并发 client.query 触发 DeprecationWarning
         const currentUser = await tx.user.findUnique({
           where: { id: claims.userId },
-          select: { id: true, role: true, isActive: true, sessionVersion: true },
+          select: { id: true, username: true, role: true, isActive: true, sessionVersion: true },
         });
         const used = await tx.auditLog.findFirst({
           where: { action: 'DEVICE_RECOVERY_CHALLENGE_USED', entityType: 'DeviceRecoveryChallenge', entityId: claims.jti },
+          select: { id: true },
+        });
+        // v2.2.78（M5）：list 同样只允许一次——同一挑战有效期内反复读取会变成整账套在线设备
+        // （用户名/设备名/IP）的枚举接口。写入 DEVICE_RECOVERY_CHALLENGE_LISTED 后再次 list 直接 409；
+        // 同一令牌仍可在 list 之后执行一次 revoke，不打断正常「先看列表、再踢设备」流程。
+        const listed = await tx.auditLog.findFirst({
+          where: { action: 'DEVICE_RECOVERY_CHALLENGE_LISTED', entityType: 'DeviceRecoveryChallenge', entityId: claims.jti },
           select: { id: true },
         });
         const settings = await tx.systemSetting.upsert({ where: { id: 1 }, update: {}, create: { id: 1 } });
@@ -94,6 +101,15 @@ export async function POST(req: NextRequest) {
           || currentUser.sessionVersion !== claims.sessionVersion
         ) return { kind: 'invalid' as const };
         if (used) return { kind: 'used' as const };
+        if (listed) return { kind: 'already-listed' as const };
+        await writeAuditLog({
+          username: currentUser.username,
+          action: 'DEVICE_RECOVERY_CHALLENGE_LISTED',
+          entityType: 'DeviceRecoveryChallenge',
+          entityId: claims.jti,
+          ipAddress: getClientIp(req),
+          summary: `一次性设备恢复验证已读取在线设备列表（${claims.deviceType}，${sessions.length}/${claims.deviceType === 'PC' ? settings.maxPcDevices : settings.maxMobileDevices}）`,
+        }, tx);
         return {
           kind: 'listed' as const,
           limit: claims.deviceType === 'PC' ? settings.maxPcDevices : settings.maxMobileDevices,
@@ -103,6 +119,7 @@ export async function POST(req: NextRequest) {
       }, { maxWait: 15_000, timeout: 30_000 });
       if (listing.kind === 'invalid') return jsonNoStore({ error: '恢复验证已失效，请重新登录验证管理员身份' }, 401);
       if (listing.kind === 'used') return jsonNoStore({ error: '本次设备恢复操作已完成，请重新登录' }, 409);
+      if (listing.kind === 'already-listed') return jsonNoStore({ error: '设备列表已读取，请重新登录后再试' }, 409);
       if (listing.current < listing.limit) {
         return jsonNoStore({ error: '设备名额已恢复，请返回重新登录', limit: listing.limit, current: listing.current }, 409);
       }

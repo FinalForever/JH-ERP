@@ -1,5 +1,6 @@
 import type { Prisma } from '@/generated/prisma/client';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
+import { divideRound4 } from '@/lib/money';
 
 /**
  * v1.37：客户历史成交价按「商品 + 规格」分别记录，价格统一折算为「每基本单位」。
@@ -12,7 +13,9 @@ export function customerPriceVariantKey(variantId: string | null | undefined): s
 
 export function toBaseUnitPrice(unitPrice: number, unitRate: number | null | undefined): number {
   const rate = Number(unitRate) > 0 ? Number(unitRate) : 1;
-  const basePrice = Math.round((Number(unitPrice) / rate) * 10000) / 10000;
+  // v2.2.78：统一改用 money.ts 的 BigInt 十进制定点除法（half-up 到 4 位小数），
+  // 消除 `Math.round((unitPrice / rate) * 10000) / 10000` 在半分边界的浮点误差。
+  const basePrice = divideRound4(Number(unitPrice), rate);
   // v2.1.98：成交单价 ÷ 换算率后写入 CustomerPrice（每基本单位价格，Decimal(14,4)）——
   // 换算率可以是 0.0001，单价合规、折算后仍可能溢出。在写入前拦下并给出中文原因。
   if (exceedsDecimalLimit(basePrice, MAX_DECIMAL_12_2)) {

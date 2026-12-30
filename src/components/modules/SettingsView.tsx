@@ -1156,6 +1156,13 @@ export function SettingsView({ user, settings, onSettingsUpdated, onCurrentUserU
                 <input type="checkbox" disabled={!canEditSettings} checked={form.showProfitOnSalesOrder} onChange={(e) => setForm({ ...form, showProfitOnSalesOrder: e.target.checked })} className="accent-brand-500" />
                 销售单显示商品毛利润（仅管理员生效，默认关）
               </label>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input type="checkbox" disabled={!isAdmin} checked={form.showPurchasePriceInQuickPrice !== false} onChange={(e) => setForm({ ...form, showPurchasePriceInQuickPrice: e.target.checked })} className="accent-brand-500 mt-0.5" />
+                <div>
+                  <div>快速查价显示进货价（仅老板）</div>
+                  <div className="text-[11px] text-slate-400">关闭后，老板在快速查价里也不显示进货价，方便当着客户面查价（其他页面的进货价权限不受影响）</div>
+                </div>
+              </label>
               <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3">
                 <div className="font-medium text-slate-700">销售开单价格提示显示内容</div>
                 <div className="text-[11px] text-slate-500">单价旁的信息按钮显示哪些参考价；进货价仍仅管理员可见。</div>

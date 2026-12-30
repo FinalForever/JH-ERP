@@ -82,6 +82,7 @@ export interface SystemSettings {
   roundingRule: 'NONE' | 'DROP_FEN' | 'DROP_JIAO' | 'ROUND_YUAN';
   autoCreateProduct: boolean;
   priceIncludesTax: boolean;
+  showPurchasePriceInQuickPrice?: boolean;
   priceDecimals: number;
   qtyDecimals: number;
 }

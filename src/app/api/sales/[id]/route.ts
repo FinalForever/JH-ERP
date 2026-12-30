@@ -17,6 +17,7 @@ import { ORDER_DELIVERY_ADDRESS_MAX, ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { acquireProductIdentityLock, hasNewProductRows, resolveSalesOrderProductIds } from '@/lib/sales-product-autocreate';
+import { resolveItemSnapshot } from '@/lib/order-snapshot';
 import { editPartyBalanceBlockReason, salesCustomerSwitchBlockReason, voidPartyBlockReason } from '@/lib/party-document-guards';
 import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 import { hasPermission, requirePermission } from '@/lib/permissions';
@@ -586,10 +587,10 @@ export async function PUT(
       ]);
       await lockProductVariants(tx, variantIds);
 
-      const stockMap = new Map<string, { name: string; qty: number; cost: number; hasMultiSpec: boolean; isActive: boolean; unitConfig: { primaryUnit: string; multiUnits: unknown; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number } }>();
+      const stockMap = new Map<string, { name: string; qty: number; cost: number; hasMultiSpec: boolean; isActive: boolean; spec: string | null; skuCode: string | null; barcode: string | null; unitConfig: { primaryUnit: string; multiUnits: unknown; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number } }>();
       for (const pid of allProdIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; name: string; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean; is_active: boolean; primary_unit: string; multi_units: unknown; barcode: string | null; retail_price: number; wholesale_price: number }>>`
-          SELECT id, name, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec, is_active, primary_unit, multi_units, barcode, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price
+        const rows = await tx.$queryRaw<Array<{ id: string; name: string; spec: string | null; sku_code: string | null; stock_qty: number; cost_price: number; purchase_price: number; has_multi_spec: boolean; is_active: boolean; primary_unit: string; multi_units: unknown; barcode: string | null; retail_price: number; wholesale_price: number }>>`
+          SELECT id, name, spec, sku_code, stock_qty::float8 AS stock_qty, cost_price::float8 AS cost_price, purchase_price::float8 AS purchase_price, has_multi_spec, is_active, primary_unit, multi_units, barcode, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price
           FROM products WHERE id = ${pid}
         `;
         if (rows[0]) {
@@ -599,6 +600,9 @@ export async function PUT(
             cost: rows[0].cost_price || rows[0].purchase_price || 0,
             hasMultiSpec: rows[0].has_multi_spec,
             isActive: rows[0].is_active,
+            spec: decryptField(rows[0].spec) ?? null,
+            skuCode: decryptField(rows[0].sku_code) ?? null,
+            barcode: rows[0].barcode ?? null,
             unitConfig: { primaryUnit: rows[0].primary_unit, multiUnits: rows[0].multi_units, barcode: rows[0].barcode, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price },
           });
         }
@@ -614,13 +618,13 @@ export async function PUT(
           throw new Error(`商品「${state.name}」已停用或删除，请先恢复档案后再加入单据`);
         }
       }
-      const variantMap = new Map<string, { productId: string; specName: string; qty: number; cost: number; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number; subPrices: unknown; isDisabled: boolean }>();
+      const variantMap = new Map<string, { productId: string; specName: string; qty: number; cost: number; skuCode: string | null; barcode: string | null; purchasePrice: number; retailPrice: number; wholesalePrice: number; subPrices: unknown; isDisabled: boolean }>();
       for (const variantId of variantIds) {
-        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; stock_qty: number; initial_cost: number; purchase_price: number; retail_price: number; wholesale_price: number; barcode: string | null; sub_prices: unknown; is_disabled: boolean }>>`
-          SELECT id, product_id, spec_name, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price, barcode, sub_prices, is_disabled
+        const rows = await tx.$queryRaw<Array<{ id: string; product_id: string; spec_name: string; sku_code: string | null; stock_qty: number; initial_cost: number; purchase_price: number; retail_price: number; wholesale_price: number; barcode: string | null; sub_prices: unknown; is_disabled: boolean }>>`
+          SELECT id, product_id, spec_name, sku_code, stock_qty::float8 AS stock_qty, initial_cost::float8 AS initial_cost, purchase_price::float8 AS purchase_price, retail_price::float8 AS retail_price, wholesale_price::float8 AS wholesale_price, barcode, sub_prices, is_disabled
           FROM product_variants WHERE id = ${variantId}
         `;
-        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, barcode: decryptField(rows[0].barcode) ?? null, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices, isDisabled: rows[0].is_disabled });
+        if (rows[0]) variantMap.set(variantId, { productId: rows[0].product_id, specName: decryptField(rows[0].spec_name) ?? '', qty: rows[0].stock_qty, cost: rows[0].initial_cost || rows[0].purchase_price || 0, skuCode: decryptField(rows[0].sku_code) ?? null, barcode: decryptField(rows[0].barcode) ?? null, purchasePrice: rows[0].purchase_price, retailPrice: rows[0].retail_price, wholesalePrice: rows[0].wholesale_price, subPrices: rows[0].sub_prices, isDisabled: rows[0].is_disabled });
       }
 
       // v2.1.81：资金账户——旧流水涉及账户 + 新账户合并去重后按 id 升序一次锁齐（在 products/product_variants 之后）。
@@ -783,14 +787,24 @@ export async function PUT(
           // v2.1.93：成本金额与毛利是 Decimal(12,2)，算出来就拦，别等写库 22003
           assertLineAmountWithinLimit(costAmount, idx + 1, '成本金额');
           assertLineAmountWithinLimit(grossProfit, idx + 1, '毛利');
+          const stockForSnapshot = stockMap.get(row.productId);
+          const variantForSnapshot = row.variantId ? variantMap.get(row.variantId) : null;
+          const snapshot = stockForSnapshot
+            ? resolveItemSnapshot(stockForSnapshot, variantForSnapshot ?? null)
+            : {
+                productName: row.productName,
+                spec: row.variantId ? variantForSnapshot?.specName || row.spec || null : row.spec || null,
+                skuCode: row.skuCode || null,
+                barcode: row.barcode || null,
+              };
           return {
             lineNo: idx + 1,
             productId: row.productId,
             variantId: row.variantId || null,
-            productName: row.productName,
-            spec: row.variantId ? variantMap.get(row.variantId)?.specName || row.spec || null : row.spec || null,
-            skuCode: row.skuCode || null,
-            barcode: row.barcode || null,
+            productName: snapshot.productName,
+            spec: snapshot.spec,
+            skuCode: snapshot.skuCode,
+            barcode: snapshot.barcode,
             unit: row.unit || '件',
             unitRate,
             qty,

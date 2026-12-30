@@ -69,7 +69,7 @@ docker compose pull && docker compose up -d
 
 ## 首次访问与隐藏超管入口
 
-启动后浏览器访问 `http://NAS局域网IP:3000`。首次初始化只在可信内网进行：在登录页**连续点击「主账号」15 次（两次间隔不超过 2.5 秒）** 进入超级管理员初始化界面（或直接访问 `/login?mode=superadmin`）；创建超管与业务主账号并开启 2FA 后，再按 INSTALL.md 第五节配置 HTTPS 反向代理开放公网。端口 3000 只给局域网用，不要端口转发到公网。
+启动后浏览器访问 `http://NAS局域网IP:3000`。首次初始化只在可信内网进行：在登录页**连续点击「主账号」15 次（两次间隔不超过 2.5 秒）** 进入超级管理员初始化界面（或直接访问 `/login?mode=superadmin`）；首次初始化需填写**一次性初始化令牌**（`docker compose logs app` 里的 `[ERP][SUPERADMIN-SETUP]` 行，或 `.env` 中的 `SUPERADMIN_SETUP_TOKEN`）并强制绑定 2FA，创建超管与业务主账号后，再按 INSTALL.md 第五节配置 HTTPS 反向代理开放公网。端口 3000 只给局域网用，不要端口转发到公网。
 
 ## 备份与彻底卸载
 

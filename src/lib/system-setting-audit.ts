@@ -30,6 +30,7 @@ export const SYSTEM_SETTING_LABELS = {
   roundingRule: '金额舍入规则',
   autoCreateProduct: '自动创建商品',
   priceIncludesTax: '价格含税',
+  showPurchasePriceInQuickPrice: '快速查价显示进货价（仅老板）',
   priceDecimals: '价格小数位数',
   qtyDecimals: '数量小数位数',
 } as const;

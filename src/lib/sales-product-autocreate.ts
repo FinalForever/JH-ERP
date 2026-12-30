@@ -40,6 +40,9 @@ export interface AutoCreatedProduct {
   productId: string;
   product: {
     id: string;
+    name: string;
+    spec: string | null;
+    skuCode: string | null;
     primaryUnit: string;
     multiUnits: unknown;
     barcode?: string | null;

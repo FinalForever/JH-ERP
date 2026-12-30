@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { requireAuth } from '@/lib/auth';
 import { hasAnyPermission } from '@/lib/permissions';
-import { MAX_FILE_SIZE, MAX_FILES_PER_ENTITY, saveValidatedUploadBatch } from '@/lib/upload';
+import { ALLOWED_UPLOAD_ENTITIES, MAX_FILE_SIZE, MAX_FILES_PER_ENTITY, UploadQuotaExceededError, assertTenantUploadQuota, saveValidatedUploadBatch } from '@/lib/upload';
 import { readFormDataWithLimit, RequestBodyTooLargeError, UPLOAD_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
 import { UPLOAD_WRITE_PERMISSIONS } from '@/lib/upload-access';
 
@@ -29,6 +29,14 @@ export async function POST(req: NextRequest) {
     if (files.length === 0) {
       return noStoreJson({ error: '请选择要上传的文件' }, { status: 400 });
     }
+    // v2.2.78（L8）：若客户端声明了 entity/purpose，校验在基础实体白名单内（未声明时保持兼容）
+    const entityRaw = formData.get('entity') ?? formData.get('purpose');
+    if (typeof entityRaw === 'string' && entityRaw.trim()) {
+      const entity = entityRaw.trim();
+      if (!(ALLOWED_UPLOAD_ENTITIES as readonly string[]).includes(entity)) {
+        return noStoreJson({ error: '不支持的上传用途/实体类型' }, { status: 400 });
+      }
+    }
     if (files.length > MAX_FILES_PER_ENTITY) {
       return noStoreJson({ error: `单次最多上传 ${MAX_FILES_PER_ENTITY} 个附件` }, { status: 400 });
     }
@@ -37,6 +45,8 @@ export async function POST(req: NextRequest) {
     if (files.some((file) => file.size > MAX_FILE_SIZE)) {
       return noStoreJson({ error: '单个附件不能超过 10MB' }, { status: 400 });
     }
+    // v2.2.78（L8）：租户附件总容量配额（默认 2048MB，TENANT_UPLOAD_QUOTA_MB 可调），超限返回 413
+    await assertTenantUploadQuota(auth.user.tenantSchema, files.reduce((sum, file) => sum + file.size, 0));
     // v2.2.77 F-03：整批顺序保存，后续任一文件失败时由 saveValidatedUploadBatch 回滚本批已落盘文件
     const buffers: Buffer[] = [];
     for (const file of files) {
@@ -49,6 +59,9 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     if (err instanceof RequestBodyTooLargeError) {
       return noStoreJson({ error: `单次上传总大小不能超过 ${MAX_FILES_PER_ENTITY} × 10MB` }, { status: 413 });
+    }
+    if (err instanceof UploadQuotaExceededError) {
+      return noStoreJson({ error: err.message }, { status: 413 });
     }
     const message = safeErrorMessage(err, '附件上传失败');
     return noStoreJson({ error: message }, { status: 400 });

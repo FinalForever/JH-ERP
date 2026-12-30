@@ -5,6 +5,7 @@ import { sumMoney } from '@/lib/money';
 import { fetchJson } from '@/lib/client-fetch';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { SearchClearButton } from '@/components/SearchClearButton';
+import { AdvancedSearchInput } from '@/components/AdvancedSearchInput';
 import { uploadFilesToServer } from '@/lib/upload-client';
 import { openApiDownload } from '@/lib/mobile-bridge';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -2057,11 +2058,14 @@ export function FinanceOrderManager({
               <div className="flex flex-wrap items-center gap-2.5">
                 <div className="flex items-center gap-1.5">
                   <span className="text-slate-500">{isReceipt ? '销售单据编号' : '进货单据编号'}</span>
-                  <input
+                  <AdvancedSearchInput
                     value={pickerOrderNo}
                     onChange={(e) => setPickerOrderNo(e.target.value)}
+                    onClear={() => setPickerOrderNo('')}
+                    clearLabel="清除单据编号"
                     placeholder="请输入单据编号"
-                    className="h-7 px-2 border border-slate-300 rounded-sm bg-white w-40"
+                    inputClassName="h-7"
+                    wrapperClassName="relative w-40"
                   />
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -2082,11 +2086,14 @@ export function FinanceOrderManager({
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-slate-500">备注</span>
-                  <input
+                  <AdvancedSearchInput
                     value={pickerRemark}
                     onChange={(e) => setPickerRemark(e.target.value)}
+                    onClear={() => setPickerRemark('')}
+                    clearLabel="清除备注"
                     placeholder="请输入备注"
-                    className="h-7 px-2 border border-slate-300 rounded-sm bg-white w-36"
+                    inputClassName="h-7"
+                    wrapperClassName="relative w-36"
                   />
                 </div>
                 <button

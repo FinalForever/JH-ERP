@@ -31,7 +31,9 @@ import { assertConfiguredOrderUnit } from '@/lib/order-units';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { dispatchTenantNotification } from '@/lib/notifications';
+import { resolveItemSnapshot } from '@/lib/order-snapshot';
 import { readJsonBody } from '@/lib/request-json';
+
 import { firstInvalidBusinessDateQueryParam } from '@/lib/input-bounds';
 
 export async function GET(req: NextRequest) {
@@ -311,9 +313,9 @@ export async function POST(req: NextRequest) {
       const unitProducts = await tx.product.findMany({
         where: { id: { in: productIds } },
         select: {
-          id: true, primaryUnit: true, multiUnits: true, barcode: true,
+          id: true, name: true, spec: true, skuCode: true, primaryUnit: true, multiUnits: true, barcode: true,
           purchasePrice: true, retailPrice: true, wholesalePrice: true,
-          variants: { select: { id: true, barcode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
+          variants: { select: { id: true, skuCode: true, barcode: true, specName: true, image: true, taxCode: true, purchasePrice: true, retailPrice: true, wholesalePrice: true, subPrices: true } },
         },
       });
       const unitProductMap = new Map(unitProducts.map((product) => [product.id, product]));
@@ -355,13 +357,19 @@ export async function POST(req: NextRequest) {
         assertLineAmountWithinLimit(amount, idx + 1);
         // v2.1.93：入库的基础数量 = qty × unitRate（Decimal(12,2)），单行合规也可能换算后溢出
         assertQtyWithinLimit(baseQty, `第 ${idx + 1} 行换算后入库数量`);
+        // v2.2.78（M4）：进货明细全部对应库内已有商品，名称/规格/货号一律以库内真实值为准
+        const unitProductForSnapshot = unitProductMap.get(row.productId)!;
+        const unitVariantForSnapshot = row.variantId
+          ? unitProductForSnapshot.variants.find((variant) => variant.id === row.variantId) ?? null
+          : null;
+        const snapshot = resolveItemSnapshot(unitProductForSnapshot, unitVariantForSnapshot);
         return {
           lineNo: idx + 1,
           productId: row.productId,
           variantId: row.variantId || null,
-          productName: row.productName,
-          spec: row.variantId ? variants.get(row.variantId)!.specName : row.spec || null,
-          skuCode: row.skuCode || null,
+          productName: snapshot.productName,
+          spec: snapshot.spec,
+          skuCode: snapshot.skuCode,
           unit: row.unit,
           unitRate: row.unitRate,
           qty,

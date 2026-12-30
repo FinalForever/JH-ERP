@@ -77,6 +77,16 @@ export async function POST(req: NextRequest) {
     return noStoreJson({ error: parsed.error.issues[0]?.message || '参数校验失败' }, { status: 400 });
   }
 
+  // v2.2.78（M2）：创建账套会拉起子进程 DDL，属于超管高危写操作，与删除/启停账套统一要求二次验证。
+  const createReauthError = await verifySuperAdminReauth({
+    userId: auth.user.userId,
+    ip: getClientIp(req),
+    password: (body as Record<string, unknown>).password,
+    totpCode: (body as Record<string, unknown>).totpCode,
+    actionLabel: '创建账套',
+  });
+  if (createReauthError) return withNoStore(createReauthError);
+
   try {
     const tenant = await provisionTenantAccount(parsed.data);
     enterTenantSchema('public');
@@ -109,6 +119,15 @@ export async function PATCH(req: NextRequest) {
 
   // 1. 更新平台注册开关与邀请码
   if (body.action === 'platform_settings') {
+    // v2.2.78（M2）：修改平台注册开关/邀请码要求超管二次验证
+    const settingsReauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip: getClientIp(req),
+      password: body.password,
+      totpCode: body.totpCode,
+      actionLabel: '修改平台设置',
+    });
+    if (settingsReauthError) return withNoStore(settingsReauthError);
     const allowPublicRegistration = Boolean(body.allowPublicRegistration);
     // v1.52：邀请码改为列表管理（有效期 + 次数），这里只保存「是否必须邀请码」
     const requireInviteCode = Boolean(body.requireInviteCode);
@@ -137,6 +156,15 @@ export async function PATCH(req: NextRequest) {
 
   // v1.52：修改账套备注（仅超管可见）
   if (body.action === 'remark') {
+    // v2.2.78（M2）：修改账套备注要求超管二次验证
+    const remarkReauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip: getClientIp(req),
+      password: body.password,
+      totpCode: body.totpCode,
+      actionLabel: '修改账套备注',
+    });
+    if (remarkReauthError) return withNoStore(remarkReauthError);
     const target = await publicPrisma.tenant.findUnique({ where: { id: String(body.id || '') } });
     if (!target) return noStoreJson({ error: '主账号不存在' }, { status: 404 });
     const remark = String(body.remark ?? '').trim().slice(0, 200);

@@ -29,6 +29,7 @@ const settingsFieldSchemas = {
   showProfitOnSalesOrder: z.boolean(), salesPriceHintFields: z.array(z.string()).max(20),
   enableMultiSpecBatch: z.boolean(), roundingRule: z.enum(['NONE', 'DROP_FEN', 'DROP_JIAO', 'ROUND_YUAN']),
   autoCreateProduct: z.boolean(), priceIncludesTax: z.boolean(),
+  showPurchasePriceInQuickPrice: z.boolean(),
   priceDecimals: z.number().int().min(0).max(4), qtyDecimals: z.number().int().min(0).max(4),
 } satisfies Record<string, z.ZodType>;
 

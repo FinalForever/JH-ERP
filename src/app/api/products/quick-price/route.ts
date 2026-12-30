@@ -6,6 +6,7 @@ import { serializeForRole } from '@/lib/security';
 import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/permissions';
 import { sortProductsByRelevance } from '@/lib/product-relevance';
 import { searchProducts } from '@/lib/search-cache';
+import { decimalTextToNumber } from '@/lib/money';
 
 /**
  * 顶部“快速查价”弹窗及开单行自动查价接口：
@@ -85,12 +86,14 @@ export async function GET(req: NextRequest) {
 
   const loadedProductIds = products.map((p) => p.id);
   // v1.37：全体客户历史最低/最高价同样折算为每基本单位，避免箱价与个价混在一起比较
+  // v2.2.78：SQL 端保留 numeric 精确结果并按文本返回，再由 decimalTextToNumber 用 BigInt 十进制 half-up
+  // 舍入到 4 位小数，避免 `Math.round(x * 10000) / 10000` 的半分边界浮点误差。
   const historyStats =
     !suggestionMode && loadedProductIds.length > 0
-      ? await prisma.$queryRaw<Array<{ product_id: string; min_price: number | null; max_price: number | null }>>`
+      ? await prisma.$queryRaw<Array<{ product_id: string; min_price: string | null; max_price: string | null }>>`
           SELECT i.product_id,
-                 MIN(i.unit_price / NULLIF(i.unit_rate, 0))::float8 AS min_price,
-                 MAX(i.unit_price / NULLIF(i.unit_rate, 0))::float8 AS max_price
+                 MIN(i.unit_price / NULLIF(i.unit_rate, 0))::text AS min_price,
+                 MAX(i.unit_price / NULLIF(i.unit_rate, 0))::text AS max_price
           FROM sales_order_items i
           JOIN sales_orders o ON o.id = i.order_id
           WHERE i.product_id = ANY(${loadedProductIds}::text[])
@@ -100,6 +103,14 @@ export async function GET(req: NextRequest) {
       : [];
 
   const statMap = new Map(historyStats.map((s) => [s.product_id, s]));
+  // v2.2.78：设置项「快速查价显示进货价（仅老板）」——关闭后即使老板本人在快速查价也不再下发进货价；
+  // 进货单/开单联想的 for=purchase / mode=suggest 不属于快速查价弹窗，保持原有权限口径不受影响。
+  const quickPriceSetting = await prisma.systemSetting.findUnique({
+    where: { id: 1 },
+    select: { showPurchasePriceInQuickPrice: true },
+  });
+  const hidePurchasePriceInQuickPrice = quickPriceSetting?.showPurchasePriceInQuickPrice === false;
+  const maskPurchasePrice = hidePurchasePriceInQuickPrice && !purchaseScope && !suggestionMode;
   const pickPrice = (cp: { customPrice: unknown; lastSalePrice: unknown; lastDiscount: unknown; minSalePrice: unknown; maxSalePrice: unknown } | undefined) =>
     cp
       ? {
@@ -122,16 +133,25 @@ export async function GET(req: NextRequest) {
     const st = statMap.get(p.id);
     const { customerPrices: _omit, ...rest } = p as typeof p & { customerPrices?: unknown };
     void _omit;
+    const maskedRest = maskPurchasePrice
+      ? {
+          ...rest,
+          purchasePrice: null,
+          variants: Array.isArray(rest.variants)
+            ? rest.variants.map((variant) => ({ ...variant, purchasePrice: null }))
+            : rest.variants,
+        }
+      : rest;
     return {
-      ...rest,
+      ...maskedRest,
       customerPrice: p.hasMultiSpec ? null : pickPrice(cp),
       variantCustomerPrices,
       ...(!suggestionMode ? {
-        historyMinPrice: st?.min_price != null ? Math.round(st.min_price * 10000) / 10000 : null,
-        historyMaxPrice: st?.max_price != null ? Math.round(st.max_price * 10000) / 10000 : null,
+        historyMinPrice: st?.min_price != null ? decimalTextToNumber(st.min_price, 4) : null,
+        historyMaxPrice: st?.max_price != null ? decimalTextToNumber(st.max_price, 4) : null,
       } : {}),
     };
   });
 
-  return NextResponse.json(serializeForRole({ items }, auth.user.role, auth.user.permissions));
+  return NextResponse.json(serializeForRole({ items, hidePurchasePriceInQuickPrice }, auth.user.role, auth.user.permissions));
 }

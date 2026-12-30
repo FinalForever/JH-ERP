@@ -851,6 +851,7 @@ export function ErpWorkspace({ initialUser, initialSettings }: ErpWorkspaceProps
         open={quickPriceOpen}
         onClose={() => setQuickPriceOpen(false)}
         currentUser={currentUser}
+        showPurchasePriceInQuickPrice={settings.showPurchasePriceInQuickPrice !== false}
       />
     </div>
   );

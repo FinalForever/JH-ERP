@@ -1,7 +1,7 @@
 // v2.0.10：真实 HTTP + PostgreSQL 合成数据验证超管/账套退出后的旧 Cookie 撤销与根路径保护。
 // 用法：E2E_SUPERADMIN_PASSWORD=... E2E_TENANT_ADMIN_PASSWORD=... JWT_SECRET=... node scripts/e2e/e2e-auth-logout.mjs
 import { SignJWT } from 'jose';
-import { BASE, check, db, session } from './lib.mjs';
+import { BASE, check, db, session, bootstrapSuperAdmin, superAdminLogin, superAdminReauthFields } from './lib.mjs';
 
 const SA_USER = process.env.E2E_SUPERADMIN_USERNAME || 'root';
 const SA_PASS = process.env.E2E_SUPERADMIN_PASSWORD;
@@ -42,24 +42,22 @@ function wentToLogin(result) {
 }
 
 const setupSession = session();
-let result = await setupSession.call('GET', '/api/superadmin/setup');
-if (result.body?.initialized === false) {
-  result = await setupSession.call('POST', '/api/superadmin/setup', {
-    username: SA_USER,
-    name: '合成测试超管',
-    password: SA_PASS,
-    enableTotp: false,
-  });
-  check('fresh-only 合成数据库完成首次超管初始化', result.status === 201, `${result.status} ${result.body?.error || ''}`);
+let result;
+const boot = await bootstrapSuperAdmin(setupSession, {
+  username: SA_USER, name: '合成测试超管', password: SA_PASS,
+});
+if (boot.fresh) {
+  check('fresh-only 合成数据库完成首次超管初始化', boot.status === 201, `${boot.status} ${boot.body?.error || ''}`);
 } else {
-  check('fresh-only 测试数据库初始化检查可达', result.status === 200 && result.body?.initialized === true, `${result.status}`);
+  check('fresh-only 测试数据库初始化检查可达', boot.status === 200 && boot.initialized === true, `${boot.status}`);
 }
+const saTotpSecret = boot.totpSecret;
 
 const sa1 = session();
-const sa1Login = await sa1.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: SA_PASS });
+const sa1Login = await superAdminLogin(sa1, { username: SA_USER, password: SA_PASS, totpSecret: saTotpSecret });
 check('超管设备 A 登录并取得新型逐会话 Cookie', sa1Login.status === 200 && sa1Login.body?.user?.isSuperAdmin === true, `${sa1Login.status} ${sa1Login.body?.error || ''}`);
 const sa2 = session();
-const sa2Login = await sa2.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: SA_PASS });
+const sa2Login = await superAdminLogin(sa2, { username: SA_USER, password: SA_PASS, totpSecret: saTotpSecret });
 check('超管设备 B 独立登录', sa2Login.status === 200, `${sa2Login.status} ${sa2Login.body?.error || ''}`);
 const staleSaCookie = cookieHeader(sa1.jar);
 const saRootBefore = await raw('GET', '/', staleSaCookie);
@@ -110,6 +108,7 @@ result = await sa2.call('POST', '/api/tenants', {
   adminUsername: 'admin',
   adminName: '合成管理员',
   adminPassword: TENANT_PASS,
+  ...superAdminReauthFields(SA_PASS, saTotpSecret),
 });
 const tenantCreated = result.body?.tenant;
 check('通过超管创建独立合成账套', result.status === 201 && Boolean(tenantCreated?.schemaName), `${result.status} ${result.body?.error || ''}`);

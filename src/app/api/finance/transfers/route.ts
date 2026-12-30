@@ -6,20 +6,12 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
 import { parsePagination, round2 } from '@/lib/money';
+import { assertTransferBalance, TransferValidationError } from '@/lib/finance-transfer';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
 import { readJsonBody } from '@/lib/request-json';
 import { optionalBusinessDateSchema } from '@/lib/input-bounds';
-
-function assertTransferBalance(balance: number, amount: number): number {
-  const current = Math.round(Number(balance) * 100) / 100;
-  const value = Math.round(Number(amount) * 100) / 100;
-  if (!Number.isFinite(current) || !Number.isFinite(value) || value <= 0 || current < value) throw new TransferValidationError('转出金额超过锁定后的账户可用余额');
-  return Math.round((current - value) * 100) / 100;
-}
-
-class TransferValidationError extends Error {}
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth();

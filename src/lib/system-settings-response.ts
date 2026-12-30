@@ -37,6 +37,7 @@ export const SYSTEM_SETTINGS_PUBLIC_SELECT = {
   roundingRule: true,
   autoCreateProduct: true,
   priceIncludesTax: true,
+  showPurchasePriceInQuickPrice: true,
   priceDecimals: true,
   qtyDecimals: true,
 } as const;

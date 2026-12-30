@@ -64,7 +64,7 @@ test('v2.1.91 快速查价：回车即查询，进货价列按 sensitive.purchas
   const code = codeOnly(read('src/components/QuickPriceModal.tsx'));
   assert.match(code, /onKeyDown=\{onEnterKeyDown\(\(\) => \{ void submitQuickPriceSearch\(\); \}\)\}/, '回车触发查询');
   assert.match(code, /currentUser: CurrentUser;/, '接收当前用户');
-  assert.match(code, /const canSeePurchase = hasUserPermission\(currentUser, 'sensitive\.purchasePrice'\);/, '进货价按敏感权限');
+  assert.match(code, /const canSeePurchase = hasUserPermission\(currentUser, 'sensitive\.purchasePrice'\) && showPurchasePriceInQuickPrice !== false;/, '进货价按敏感权限并叠加设置项v2.2.78');
   assert.match(code, /\{canSeePurchase && <th className="py-2 px-2 text-right text-amber-700">进货价/, '表头受限');
   assert.match(code, /\{canSeePurchase && \(\s*\n\s*<td className="py-2 px-2 text-right font-mono text-amber-700">/, '单元格受限');
   assert.doesNotMatch(code, /role === 'ADMIN'/, '不再写死管理员');

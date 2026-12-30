@@ -179,9 +179,10 @@ async function provision(schemaName) {
   createdByMe.set(schemaName, Date.now());
   try {
     const appDir = process.cwd();
+    // v2.2.78（M3）：新建空 schema 不需要 accept-data-loss 参数，彻底去掉它。
     await execFileAsync(
       process.execPath,
-      [path.join(appDir, 'node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--config', path.join(appDir, 'prisma.config.ts'), '--schema', path.join(appDir, 'prisma', 'schema.prisma'), '--accept-data-loss'],
+      [path.join(appDir, 'node_modules', 'prisma', 'build', 'index.js'), 'db', 'push', '--config', path.join(appDir, 'prisma.config.ts'), '--schema', path.join(appDir, 'prisma', 'schema.prisma')],
       { cwd: appDir, env: { ...process.env, CI: 'true', DATABASE_URL: schemaUrl(schemaName), DATABASE_MIGRATOR_URL: schemaUrl(schemaName) }, timeout: 120_000 },
     );
     // 建表后再收敛一次（覆盖默认权限之外的对象，如枚举类型）。

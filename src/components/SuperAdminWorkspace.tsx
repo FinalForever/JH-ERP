@@ -220,6 +220,9 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     | { kind: 'toggle_tenant'; tenant: TenantRow }
     | { kind: 'reset_password'; tenantId: string; userId: string; username: string; newPassword: string }
     | { kind: 'reset_2fa' | 'toggle_active'; tenant: TenantRow; user: TenantUserRow }
+    | { kind: 'create_tenant'; form: typeof createForm }
+    | { kind: 'platform_settings'; allowPublicRegistration: boolean; requireInviteCode: boolean }
+    | { kind: 'edit_remark'; tenant: TenantRow; remark: string }
     | null
   >(null);
 
@@ -358,24 +361,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     superAdminBusyRef.current = true;
     setSavingSwitch(true);
     try {
-      const res = await fetch('/api/tenants', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'platform_settings',
-          allowPublicRegistration: allowReg,
-          requireInviteCode: requireInvite,
-        }),
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '保存失败');
-        return;
-      }
-      flash(allowReg ? '已开启登录页自主注册入口' : '已关闭登录页自主注册入口');
-      loadSecurity();
-    } catch {
-      appAlert('保存失败，请检查服务器连接');
+      // v2.2.78（M2）：修改平台注册设置要求超管二次验证（密码 + 已开启时的 2FA 动态口令）
+      setTenantReauth({ kind: 'platform_settings', allowPublicRegistration: allowReg, requireInviteCode: requireInvite });
     } finally {
       superAdminBusyRef.current = false;
       setSavingSwitch(false);
@@ -389,37 +376,18 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     tenantBusyRef.current = true;
     setCreating(true);
     try {
-      const res = await fetch('/api/tenants', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      // v2.2.78（M2）：创建账套会触发子进程 DDL，先过超管二次验证弹窗，提交逻辑统一在 submitTenantReauth 里
+      setTenantReauth({
+        kind: 'create_tenant',
+        form: {
           accountCode: createForm.accountCode.trim(),
-          email: createForm.email.trim() || null,
+          email: createForm.email.trim(),
           shopName: createForm.shopName.trim(),
-          adminUsername: createForm.adminUsername.trim() || 'admin',
-          adminName: createForm.adminName.trim() || '管理员',
+          adminUsername: createForm.adminUsername.trim(),
+          adminName: createForm.adminName.trim(),
           adminPassword: createForm.adminPassword,
-        }),
+        },
       });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '创建主账号失败');
-        return;
-      }
-      setShowCreate(false);
-      setCreateForm({
-        accountCode: '',
-        email: '',
-        shopName: '',
-        adminUsername: 'admin',
-        adminName: '管理员',
-        adminPassword: '',
-      });
-      flash(`主账号 ${d.tenant.accountCode} 创建成功（独立数据库空间：${d.tenant.schemaName}）`);
-      await loadTenants();
-      loadSecurity();
-    } catch {
-      appAlert('创建主账号失败，请检查服务器连接');
     } finally {
       tenantBusyRef.current = false;
       setCreating(false);
@@ -462,22 +430,8 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     try {
       const next = await appPrompt(`给账套「${t.accountCode}（${t.shopName}）」写备注（最多 200 字，只有超级管理员能看到；留空即清除）`, t.remark || '');
       if (next === null || next === undefined) return;
-      try {
-        const res = await fetch('/api/tenants', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'remark', id: t.id, remark: next }),
-        });
-        const d = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          appAlert(d.error || '保存备注失败');
-          return;
-        }
-        flash(`已更新 ${t.accountCode} 的备注`);
-        await loadTenants();
-      } catch {
-        appAlert('保存备注失败，请检查服务器连接');
-      }
+      // v2.2.78（M2）：修改账套备注先过超管二次验证弹窗，提交逻辑在 submitTenantReauth
+      setTenantReauth({ kind: 'edit_remark', tenant: t, remark: next });
     } finally {
       superAdminBusyRef.current = false;
     }
@@ -582,6 +536,69 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
     if (superAdminBusyRef.current) return '操作进行中，请稍候';
     superAdminBusyRef.current = true;
     try {
+      if (act.kind === 'create_tenant') {
+        const res = await fetch('/api/tenants', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...act.form,
+            email: act.form.email || null,
+            adminUsername: act.form.adminUsername || 'admin',
+            adminName: act.form.adminName || '管理员',
+            password,
+            totpCode,
+          }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) return d.error || '创建主账号失败';
+        setTenantReauth(null);
+        setShowCreate(false);
+        setCreateForm({
+          accountCode: '',
+          email: '',
+          shopName: '',
+          adminUsername: 'admin',
+          adminName: '管理员',
+          adminPassword: '',
+        });
+        flash(`主账号 ${d.tenant.accountCode} 创建成功（独立数据库空间：${d.tenant.schemaName}）`);
+        await loadTenants();
+        loadSecurity();
+        return null;
+      }
+      if (act.kind === 'platform_settings') {
+        const res = await fetch('/api/tenants', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'platform_settings',
+            allowPublicRegistration: act.allowPublicRegistration,
+            requireInviteCode: act.requireInviteCode,
+            password,
+            totpCode,
+          }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) return d.error || '保存失败';
+        setTenantReauth(null);
+        flash(act.allowPublicRegistration ? '已开启登录页自主注册入口' : '已关闭登录页自主注册入口');
+        await loadTenants();
+        loadSecurity();
+        return null;
+      }
+      if (act.kind === 'edit_remark') {
+        const res = await fetch('/api/tenants', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'remark', id: act.tenant.id, remark: act.remark, password, totpCode }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) return d.error || '保存备注失败';
+        setTenantReauth(null);
+        flash(`已更新 ${act.tenant.accountCode} 的备注`);
+        await loadTenants();
+        return null;
+      }
       if (act.kind === 'reset_password') {
         setResettingPwd(true);
         const res = await fetch(`/api/tenants/${act.tenantId}/users`, {
@@ -1039,7 +1056,7 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                     ? '当前注册需要邀请码：只有状态为「有效」的邀请码可用，每注册成功一个账套扣一次。'
                     : '当前注册不要求邀请码，下列邀请码暂不起作用；勾选上方「注册时必须填写邀请码」并保存后生效。'}
                 </p>
-                <InviteCodePanel onChanged={loadSecurity} />
+                <InviteCodePanel totpEnabled={totpEnabled} onChanged={loadSecurity} />
               </section>
 
               {/* 2. 主账号列表与账号密码管理 */}
@@ -1660,7 +1677,10 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
               ? (tenantReauth.tenant.isActive ? '停用账套' : '启用账套')
               : tenantReauth.kind === 'reset_password'
                 ? '强制重置用户密码'
-                : tenantReauth.kind === 'reset_2fa' ? '强制解绑 2FA' : '启用/停用子账号'
+                : tenantReauth.kind === 'reset_2fa' ? '强制解绑 2FA'
+                  : tenantReauth.kind === 'toggle_active' ? '启用/停用子账号'
+                    : tenantReauth.kind === 'create_tenant' ? '创建新账套'
+                      : tenantReauth.kind === 'platform_settings' ? '修改平台设置' : '修改账套备注'
           }
           totpEnabled={totpEnabled}
           confirmLabel="确认执行"
@@ -1671,7 +1691,13 @@ export function SuperAdminWorkspace({ initialAdmin }: SuperAdminWorkspaceProps) 
                 ? `即将强制重置用户「${tenantReauth.username}」的登录密码并解除登录锁定，该账号现有登录会话会被立即下线。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
                 : tenantReauth.kind === 'reset_2fa'
                   ? `即将强制解绑用户「${tenantReauth.user.username}」的 2FA 双重验证，该账号现有登录会话会被立即下线。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
-                  : `即将${tenantReauth.user.isActive ? '停用' : '启用'}主账号「${tenantReauth.tenant.accountCode}」下的用户「${tenantReauth.user.username}」。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+                  : tenantReauth.kind === 'toggle_active'
+                    ? `即将${tenantReauth.user.isActive ? '停用' : '启用'}主账号「${tenantReauth.tenant.accountCode}」下的用户「${tenantReauth.user.username}」。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+                    : tenantReauth.kind === 'create_tenant'
+                      ? `即将创建新主账号「${tenantReauth.form.accountCode}（${tenantReauth.form.shopName}）」，会为其分配独立数据库空间并执行建表。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+                      : tenantReauth.kind === 'platform_settings'
+                        ? `即将修改平台注册设置：自主注册${tenantReauth.allowPublicRegistration ? '开启' : '关闭'}、邀请码${tenantReauth.requireInviteCode ? '必须' : '不必须'}。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+                        : `即将修改账套「${tenantReauth.tenant.accountCode}」的备注。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
           }
           onSubmit={submitTenantReauth}
           onClose={() => setTenantReauth(null)}

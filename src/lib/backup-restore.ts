@@ -196,6 +196,11 @@ export function validateFullBackupPayload(value: unknown):
     }
   }
 
+  // v2.2.78（L10）：在结构校验之外补关键业务表的行级类型/范围/枚举/日期校验，
+  // 避免损坏或恶意备份绕过结构检查后在写库阶段 500 或写入越界金额、非法枚举等脏数据。
+  const rowError = validateBackupBusinessRows(data);
+  if (rowError) return { ok: false, error: rowError };
+
   return { ok: true, payload: { meta: value.meta, data } };
 }
 
@@ -216,4 +221,359 @@ export function isTotpValidIfEnabled(
 ): boolean {
   if (!enabled) return true;
   return Boolean(secret && code.trim() && verify(code.trim(), secret));
+}
+
+// ================================================================ v2.2.78（L10）行级业务校验
+
+const BACKUP_DECIMAL_MAX = 9_999_999_999.99;
+const BACKUP_DECIMAL_TEXT = /^[+-]?\d+(?:\.\d+)?$/;
+const BACKUP_ENUMS = {
+  orderStatus: new Set(['DRAFT', 'COMPLETED', 'VOIDED']),
+  orderType: new Set(['SALE', 'RETURN', 'QUOTE']),
+  paymentStatus: new Set(['UNPAID', 'PARTIAL', 'PAID']),
+  invoiceStatus: new Set(['UNINVOICED', 'INVOICED']),
+  printStatus: new Set(['UNPRINTED', 'PRINTED']),
+  accountType: new Set(['CASH', 'WECHAT', 'ALIPAY', 'BANK']),
+  inventoryBizType: new Set(['INIT', 'SALE', 'SALE_EDIT', 'SALE_VOID', 'RETURN', 'PURCHASE', 'PURCHASE_VOID', 'PURCHASE_RETURN', 'PURCHASE_RETURN_VOID', 'STOCKTAKE']),
+  fundFlowType: new Set(['SALE_RECEIPT', 'CUSTOMER_RECEIPT', 'SUPPLIER_PAYMENT', 'PURCHASE_PAYMENT', 'SUPPLIER_REFUND', 'SALE_REFUND', 'OTHER_IN', 'OTHER_OUT', 'TRANSFER']),
+  fundDirection: new Set(['IN', 'OUT']),
+} as const;
+
+function decimalNumber(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && BACKUP_DECIMAL_TEXT.test(value.trim())) {
+    const n = Number(value.trim());
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function checkDecimalField(row: BackupRow, field: string, label: string, opts: { allowNull?: boolean; min?: number; exclusiveMin?: boolean; max?: number } = {}): string | null {
+  if (!Object.prototype.hasOwnProperty.call(row, field) || row[field] === undefined) return null;
+  const value = row[field];
+  if (value === null) return opts.allowNull ? null : `${label} ${field} 不能为空`;
+  const n = decimalNumber(value);
+  if (n === null) return `${label} ${field} 必须为有限数值或合法十进制字符串`;
+  const max = opts.max ?? BACKUP_DECIMAL_MAX;
+  if (Math.abs(n) > max) return `${label} ${field} 超出可处理范围`;
+  if (opts.min !== undefined) {
+    if (opts.exclusiveMin ? n <= opts.min : n < opts.min) {
+      return `${label} ${field} 必须${opts.exclusiveMin ? '大于' : '不小于'} ${opts.min}`;
+    }
+  }
+  return null;
+}
+
+function checkIntegerField(row: BackupRow, field: string, label: string, min?: number): string | null {
+  if (!Object.prototype.hasOwnProperty.call(row, field) || row[field] === undefined) return null;
+  const value = row[field];
+  if (typeof value !== 'number' || !Number.isInteger(value)) return `${label} ${field} 必须为整数`;
+  if (min !== undefined && value < min) return `${label} ${field} 必须不小于 ${min}`;
+  return null;
+}
+
+function checkBooleanField(row: BackupRow, field: string, label: string): string | null {
+  if (!Object.prototype.hasOwnProperty.call(row, field) || row[field] === undefined) return null;
+  if (typeof row[field] !== 'boolean') return `${label} ${field} 必须为布尔值`;
+  return null;
+}
+
+function checkEnumField(row: BackupRow, field: string, label: string, allowed: Set<string>, opts: { allowNull?: boolean } = {}): string | null {
+  if (!Object.prototype.hasOwnProperty.call(row, field) || row[field] === undefined) return null;
+  const value = row[field];
+  if (value === null) return opts.allowNull ? null : `${label} ${field} 不能为空`;
+  if (typeof value !== 'string' || !allowed.has(value)) return `${label} ${field} 不在允许的枚举范围内`;
+  return null;
+}
+
+function checkDateField(row: BackupRow, field: string, label: string, opts: { allowNull?: boolean } = {}): string | null {
+  if (!Object.prototype.hasOwnProperty.call(row, field) || row[field] === undefined) return null;
+  const value = row[field];
+  if (value === null) return opts.allowNull ? null : `${label} ${field} 不能为空`;
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return `${label} ${field} 必须为合法日期时间字符串`;
+  return null;
+}
+
+function checkStringField(row: BackupRow, field: string, label: string, opts: { allowNull?: boolean; maxLength?: number } = {}): string | null {
+  if (!Object.prototype.hasOwnProperty.call(row, field) || row[field] === undefined) return null;
+  const value = row[field];
+  if (value === null) return opts.allowNull ? null : `${label} ${field} 不能为空`;
+  if (typeof value !== 'string') return `${label} ${field} 必须为字符串`;
+  if (opts.maxLength && value.length > opts.maxLength) return `${label} ${field} 过长`;
+  return null;
+}
+
+function firstRowError(checks: Array<string | null>): string | null {
+  for (const error of checks) if (error) return error;
+  return null;
+}
+
+function validateItemRows(items: BackupRow[], label: string, kind: 'sales' | 'purchase' | 'purchaseReturn' | 'stocktake'): string | null {
+  for (let i = 0; i < items.length; i++) {
+    const row = items[i];
+    const where = `${label}第 ${i + 1} 行`;
+    const checks: Array<string | null> = [
+      checkIntegerField(row, 'lineNo', where, 1),
+      checkStringField(row, 'productName', where, { maxLength: 200 }),
+      checkStringField(row, 'spec', where, { allowNull: true }),
+      checkStringField(row, 'skuCode', where, { allowNull: true }),
+      checkStringField(row, 'barcode', where, { allowNull: true }),
+      checkStringField(row, 'remark', where, { allowNull: true }),
+    ];
+    if (kind === 'stocktake') {
+      checks.push(
+        checkDecimalField(row, 'bookQty', where),
+        checkDecimalField(row, 'actualQty', where),
+        checkDecimalField(row, 'diffQty', where),
+      );
+    } else {
+      checks.push(
+        checkDecimalField(row, 'qty', where, { min: 0, exclusiveMin: true }),
+        checkDecimalField(row, 'unitRate', where, { min: 0, exclusiveMin: true }),
+        checkDecimalField(row, 'unitPrice', where, { min: 0 }),
+        checkDecimalField(row, 'amount', where, { min: 0 }),
+      );
+      if (kind === 'sales') {
+        checks.push(
+          checkDecimalField(row, 'discountPercent', where, { min: 0, max: 100 }),
+          checkDecimalField(row, 'unitCost', where, { min: 0 }),
+          checkDecimalField(row, 'costAmount', where, { min: 0 }),
+          checkDecimalField(row, 'grossProfit', where),
+        );
+      }
+      if (kind === 'purchase') {
+        checks.push(
+          checkDecimalField(row, 'inventoryQtyBefore', where, { allowNull: true }),
+          checkDecimalField(row, 'stockCostBefore', where, { allowNull: true }),
+          checkDecimalField(row, 'purchasePriceBefore', where, { allowNull: true }),
+        );
+      }
+    }
+    const err = firstRowError(checks);
+    if (err) return err;
+  }
+  return null;
+}
+
+function validateBackupBusinessRows(data: FullBackupPayload['data']): string | null {
+  const validators: Array<() => string | null> = [];
+  const pushRows = <T extends BackupRow>(label: string, rows: T[], fn: (row: T, where: string) => Array<string | null>) => {
+    validators.push(() => {
+      for (let i = 0; i < rows.length; i++) {
+        const err = firstRowError(fn(rows[i], `${label}第 ${i + 1} 行`));
+        if (err) return err;
+      }
+      return null;
+    });
+  };
+
+  pushRows('备份商品', data.products, (row, w) => [
+    checkStringField(row, 'name', w, { maxLength: 200 }),
+    checkStringField(row, 'spec', w, { allowNull: true }),
+    checkStringField(row, 'skuCode', w, { allowNull: true }),
+    checkStringField(row, 'barcode', w, { allowNull: true }),
+    checkDecimalField(row, 'stockQty', w),
+    checkDecimalField(row, 'initialStock', w),
+    checkDecimalField(row, 'minStock', w),
+    checkDecimalField(row, 'purchasePrice', w, { min: 0 }),
+    checkDecimalField(row, 'retailPrice', w, { min: 0 }),
+    checkDecimalField(row, 'wholesalePrice', w, { min: 0 }),
+    checkDecimalField(row, 'customPrice', w, { min: 0 }),
+    checkDecimalField(row, 'costPrice', w, { min: 0 }),
+    checkDecimalField(row, 'initialCost', w, { min: 0 }),
+    checkBooleanField(row, 'isActive', w),
+    checkBooleanField(row, 'hasMultiSpec', w),
+    checkBooleanField(row, 'stockAlertEnabled', w),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'updatedAt', w),
+  ]);
+
+  pushRows('备份商品规格', data.productVariants, (row, w) => [
+    checkStringField(row, 'specName', w, { maxLength: 200 }),
+    checkStringField(row, 'skuCode', w, { allowNull: true }),
+    checkStringField(row, 'barcode', w, { allowNull: true }),
+    checkDecimalField(row, 'stockQty', w),
+    checkDecimalField(row, 'initialStock', w),
+    checkDecimalField(row, 'purchasePrice', w, { min: 0 }),
+    checkDecimalField(row, 'retailPrice', w, { min: 0 }),
+    checkDecimalField(row, 'wholesalePrice', w, { min: 0 }),
+    checkDecimalField(row, 'initialCost', w, { min: 0 }),
+    checkIntegerField(row, 'sortOrder', w, 0),
+    checkBooleanField(row, 'isDisabled', w),
+  ]);
+
+  pushRows('备份客户', data.customers, (row, w) => [
+    checkStringField(row, 'name', w, { maxLength: 200 }),
+    checkDecimalField(row, 'creditLimit', w, { min: 0 }),
+    checkDecimalField(row, 'debtBalance', w),
+    checkBooleanField(row, 'isDefaultWalkIn', w),
+    checkBooleanField(row, 'isDefaultWholesale', w),
+    checkBooleanField(row, 'isActive', w),
+    checkBooleanField(row, 'isEnabled', w),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'updatedAt', w),
+  ]);
+
+  pushRows('备份供应商', data.suppliers, (row, w) => [
+    checkStringField(row, 'name', w, { maxLength: 200 }),
+    checkDecimalField(row, 'payableBalance', w),
+    checkBooleanField(row, 'isActive', w),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'updatedAt', w),
+  ]);
+
+  pushRows('备份资金账户', data.fundAccounts, (row, w) => [
+    checkStringField(row, 'name', w, { maxLength: 100 }),
+    checkEnumField(row, 'type', w, BACKUP_ENUMS.accountType),
+    checkDecimalField(row, 'balance', w),
+    checkBooleanField(row, 'isDefault', w),
+    checkBooleanField(row, 'isActive', w),
+    checkDateField(row, 'createdAt', w),
+  ]);
+
+  pushRows('备份客户价格', data.customerPrices, (row, w) => [
+    checkDecimalField(row, 'customPrice', w, { allowNull: true, min: 0 }),
+    checkDecimalField(row, 'lastSalePrice', w, { allowNull: true, min: 0 }),
+    checkDecimalField(row, 'lastDiscount', w, { min: 0, max: 100 }),
+    checkDecimalField(row, 'minSalePrice', w, { allowNull: true, min: 0 }),
+    checkDecimalField(row, 'maxSalePrice', w, { allowNull: true, min: 0 }),
+    checkDateField(row, 'updatedAt', w),
+  ]);
+
+  pushRows('备份销售单', data.salesOrders, (row, w) => [
+    checkEnumField(row, 'orderType', w, BACKUP_ENUMS.orderType),
+    checkEnumField(row, 'status', w, BACKUP_ENUMS.orderStatus),
+    checkEnumField(row, 'paymentStatus', w, BACKUP_ENUMS.paymentStatus),
+    checkEnumField(row, 'invoiceStatus', w, BACKUP_ENUMS.invoiceStatus),
+    checkEnumField(row, 'printStatus', w, BACKUP_ENUMS.printStatus),
+    checkStringField(row, 'orderNo', w, { maxLength: 80 }),
+    checkStringField(row, 'customerName', w, { maxLength: 200 }),
+    checkDecimalField(row, 'totalQty', w, { min: 0 }),
+    checkDecimalField(row, 'goodsAmount', w, { min: 0 }),
+    checkDecimalField(row, 'discountPercent', w, { min: 0, max: 100 }),
+    checkDecimalField(row, 'discountedAmount', w, { min: 0 }),
+    checkDecimalField(row, 'freightAmount', w, { min: 0 }),
+    checkDecimalField(row, 'receivableAmount', w, { min: 0 }),
+    checkDecimalField(row, 'receivedAmount', w, { min: 0 }),
+    checkDecimalField(row, 'unpaidAmount', w, { min: 0 }),
+    checkDecimalField(row, 'costAmount', w, { min: 0 }),
+    checkDecimalField(row, 'grossProfit', w),
+    checkBooleanField(row, 'ledgerApplied', w),
+    checkDateField(row, 'orderDate', w),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'updatedAt', w),
+    checkDateField(row, 'voidedAt', w, { allowNull: true }),
+  ]);
+
+  pushRows('备份进货单', data.purchaseOrders, (row, w) => [
+    checkEnumField(row, 'status', w, BACKUP_ENUMS.orderStatus),
+    checkEnumField(row, 'paymentStatus', w, BACKUP_ENUMS.paymentStatus),
+    checkStringField(row, 'orderNo', w, { maxLength: 80 }),
+    checkStringField(row, 'supplierName', w, { maxLength: 200 }),
+    checkDecimalField(row, 'totalQty', w, { min: 0 }),
+    checkDecimalField(row, 'payableAmount', w, { min: 0 }),
+    checkDecimalField(row, 'paidAmount', w, { min: 0 }),
+    checkDecimalField(row, 'unpaidAmount', w, { min: 0 }),
+    checkDateField(row, 'orderDate', w),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'updatedAt', w),
+    checkDateField(row, 'voidedAt', w, { allowNull: true }),
+  ]);
+
+  pushRows('备份采购退货单', data.purchaseReturns, (row, w) => [
+    checkEnumField(row, 'status', w, BACKUP_ENUMS.orderStatus),
+    checkStringField(row, 'returnNo', w, { maxLength: 80 }),
+    checkDecimalField(row, 'totalAmount', w, { min: 0 }),
+    checkDecimalField(row, 'debtOffsetAmount', w, { min: 0 }),
+    checkDecimalField(row, 'cashRefundAmount', w, { min: 0 }),
+    checkDateField(row, 'orderDate', w),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'voidedAt', w, { allowNull: true }),
+  ]);
+
+  pushRows('备份库存流水', data.inventoryLogs, (row, w) => [
+    checkEnumField(row, 'bizType', w, BACKUP_ENUMS.inventoryBizType),
+    checkDecimalField(row, 'changeQty', w),
+    checkDecimalField(row, 'beforeQty', w),
+    checkDecimalField(row, 'afterQty', w),
+    checkDecimalField(row, 'unitCost', w, { min: 0 }),
+    checkDateField(row, 'createdAt', w),
+  ]);
+
+  pushRows('备份盘点单', data.stocktakeOrders, (row, w) => [
+    checkStringField(row, 'orderNo', w, { maxLength: 80 }),
+    checkDateField(row, 'orderDate', w),
+    checkDateField(row, 'createdAt', w),
+  ]);
+
+  pushRows('备份财务流水', data.fundFlows, (row, w) => [
+    checkEnumField(row, 'flowType', w, BACKUP_ENUMS.fundFlowType),
+    checkEnumField(row, 'direction', w, BACKUP_ENUMS.fundDirection),
+    checkEnumField(row, 'status', w, BACKUP_ENUMS.orderStatus),
+    checkStringField(row, 'flowNo', w, { maxLength: 80 }),
+    checkDecimalField(row, 'amount', w, { min: 0, exclusiveMin: true }),
+    checkDecimalField(row, 'discountAmount', w, { min: 0 }),
+    checkDecimalField(row, 'prepayDeduct', w, { min: 0 }),
+    checkDateField(row, 'bizDate', w),
+    checkDateField(row, 'voidedAt', w, { allowNull: true }),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'updatedAt', w),
+  ]);
+
+  pushRows('备份收款核销', data.paymentAllocations, (row, w) => [
+    checkDecimalField(row, 'amount', w, { min: 0 }),
+    checkDateField(row, 'createdAt', w),
+  ]);
+
+  pushRows('备份单据流水号', data.docSequences, (row, w) => [
+    checkIntegerField(row, 'lastSeq', w, 0),
+  ]);
+
+  pushRows('备份打印模板', data.printTemplates, (row, w) => [
+    checkStringField(row, 'name', w, { maxLength: 100 }),
+    checkBooleanField(row, 'isDefault', w),
+    checkDecimalField(row, 'widthMm', w, { min: 0 }),
+    checkDecimalField(row, 'heightMm', w, { min: 0 }),
+    checkDateField(row, 'createdAt', w),
+    checkDateField(row, 'updatedAt', w),
+  ]);
+
+  const openingDebts = (data as unknown as { customerOpeningDebts?: BackupRow[] }).customerOpeningDebts;
+  if (Array.isArray(openingDebts)) {
+    pushRows('备份期初欠款单', openingDebts, (row, w) => [
+      checkStringField(row, 'docNo', w, { maxLength: 80 }),
+      checkDecimalField(row, 'amount', w),
+      checkDateField(row, 'bizDate', w),
+      checkDateField(row, 'createdAt', w),
+      checkDateField(row, 'updatedAt', w),
+    ]);
+  }
+
+  for (const validate of validators) {
+    const err = validate();
+    if (err) return err;
+  }
+
+  // 单据明细行（销售/进货/采购退货/盘点）按各自口径校验
+  for (const [collection, label, kind] of [
+    ['salesOrders', '备份销售单明细', 'sales'],
+    ['purchaseOrders', '备份进货单明细', 'purchase'],
+    ['stocktakeOrders', '备份盘点单明细', 'stocktake'],
+  ] as const) {
+    for (let i = 0; i < data[collection].length; i++) {
+      const err = validateItemRows(data[collection][i].items as BackupRow[], `${label}（单据 ${i + 1}）`, kind);
+      if (err) return err;
+    }
+  }
+  for (let i = 0; i < data.purchaseReturns.length; i++) {
+    const row = data.purchaseReturns[i];
+    const itemErr = validateItemRows(row.items as BackupRow[], `备份采购退货明细（单据 ${i + 1}）`, 'purchaseReturn');
+    if (itemErr) return itemErr;
+    const allocations = row.allocations as BackupRow[];
+    for (let j = 0; j < allocations.length; j++) {
+      const err = checkDecimalField(allocations[j], 'amount', `备份采购退货分摊（单据 ${i + 1}）第 ${j + 1} 行`, { min: 0 });
+      if (err) return err;
+    }
+  }
+  return null;
 }

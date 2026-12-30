@@ -1,5 +1,22 @@
 # 嘉恒进销存（JH-ERP）版本变更记录
 
+## v2.2.78 (2026-12-30)
+
+### 安全审查 H1/M2–M5/L6–L8/L10/L12 全量修复与两项体验改进（仅服务端/网页，手机 App 仍 2.2.77 无需重打）
+- **H1 超管首次初始化防抢注与强制 2FA**：新增 `src/lib/superadmin-setup-token.ts`，首次初始化需一次性 bootstrap token（优先 `SUPERADMIN_SETUP_TOKEN`，未设置时首次访问自动生成 256-bit 随机串并仅在服务端日志打印一次，`sha256 + crypto.timingSafeEqual` 校验）；`GET /api/superadmin/setup` 不再返回 TOTP 密钥/二维码，改由 `POST {action:'init-totp'}` 校验 token 后生成并暂存 10 分钟；创建超管强制 `enableTotp: true` 并消费密钥与 token。登录页初始化表单新增「初始化令牌」输入与「生成 2FA 二维码」按钮；`docker-compose*.yaml`、`.env.example`、`README.md`、`INSTALL.md` 同步说明。
+- **M2 超管危险操作二次验证全覆盖**：`POST /api/tenants`（创建账套）、`PATCH /api/tenants` 的 `platform_settings` 与 `remark` 分支、以及 `/api/superadmin/invites` 的 `POST/PATCH/DELETE` 统一要求 `verifySuperAdminReauth`（登录密码 + 已开启时的 2FA 动态口令）；前端 `SuperAdminWorkspace.tsx`（创建账套/平台设置/备注）与 `InviteCodePanel.tsx`（新建/修改/删除邀请码）改为先弹 `SuperAdminReauthDialog` 再提交，并同步更新全部 E2E 脚本。
+- **M3 运行时 `db push` 加固**：去掉 `src/lib/tenant.ts` 本地回退与 `scripts/schema-provisioner.mjs` 中非必要的 `--accept-data-loss`；本地回退路径增加 `globalThis` 进程内并发信号量（最多同时 2 个 Prisma CLI 子进程）。
+- **M4 单据明细快照字段防伪造**：新增 `src/lib/order-snapshot.ts`；销售/进货及其改单路由中，凡命中库内已有商品（含自动建档复用的同名同规格商品）的明细行，一律用库内 `product.name/spec/skuCode/barcode` 与 `variant.specName/skuCode/barcode` 覆盖 `productName/spec/skuCode/barcode` 快照；仅本次自动建档的新商品采信客户端输入。
+- **M5 设备恢复 `list` 一次性化**：`/api/auth/device-recovery` 的 `list` 分支成功返回后写审计标记 `DEVICE_RECOVERY_CHALLENGE_LISTED`，同一挑战重复 `list` 返回 409 并要求重新登录（同一 token 仍可继续 `revoke` 一次，不打断登录后踢设备流程）；网页登录页移除「刷新设备列表」自动重拉。
+- **L6 浮点口径统一为 BigInt 十进制**：`src/lib/money.ts` 新增 `toScaledBigInt` / `decimalTextToScaledBigInt` / `decimalTextToNumber` / `divideBigIntHalfUp` / `round4` / `divideRound4` 等；改造 `customer-price.ts`（`toBaseUnitPrice`）、`purchase-inventory.ts`（加权成本 4 位定点 BigInt）、`quick-price` 历史最低/最高价、`purchases/[id]` 的成本估算，并将 `assertTransferBalance` 抽到 `src/lib/finance-transfer.ts` 用 BigInt 分计算，消除半分边界浮点误差。
+- **L7 未知账套登录锁定键归一化**：`/api/auth/login` 的 `lockKey` 对不存在账套统一改用 `tenant:__unknown__:<username>` 常量桶，防止换未知账套拼写绕过账号级 5 次锁定。
+- **L8 上传接口实体白名单与租户配额**：`/api/uploads` 若声明 `entity`/`purpose` 必须命中基础实体白名单；新增租户附件总容量配额（环境变量 `TENANT_UPLOAD_QUOTA_MB`，默认 2048MB），超限返回 413 并提示清理/调大配额。
+- **L10 全量备份恢复行级字段校验**：`backup-restore.ts` 在结构校验外新增关键业务表行级校验（金额/数量有限数值或合法十进制字符串、范围与正负约束、状态/类型枚举白名单、日期格式、布尔/字符串类型及明细行数量/单价校验），避免损坏或恶意备份写库 500 或写入脏数据。
+- **L12 容器权限最小化**：`docker-compose.yaml` / `docker-compose.local.yaml` 的 `app` 服务新增 `cap_drop: [ALL]` 与最小 `cap_add`（`CHOWN`、`FOWNER`、`DAC_OVERRIDE`、`SETUID`、`SETGID`），保持 `no-new-privileges:true`。
+- **高级查询/高级搜索输入框统一「×」清除按钮**：`SearchClearButton` 支持自定义 `aria-label`；新增 `AdvancedSearchInput` 组件（有内容时才显示 ×、统一预留 `pr-7` 不挡文字）；销售单（含退货单/报价单）、进货单高级查询的商品名称/规格/货号/税收编码/条形码/客户（同步清空 `customerId`/`customerName` 与下拉状态）/商品备注/单据备注/快递单号，商品列表高级查询全部文本与数字输入框，以及收付款选单弹窗的单据编号与备注均已接入。
+- **快速查价「进货价(仅老板)」开关**：系统设置新增 `showPurchasePriceInQuickPrice`（默认开启，仅 ADMIN 可改；数据库 `SystemSetting` 新列默认 `true`）；关闭后即便老板在快速查价接口与弹窗中也不下发/不显示进货价（`hidePurchasePriceInQuickPrice: true`），不影响进货单、开单联想等其他页面的进货价权限口径。
+- **版本**：服务端与 Windows 桌面端 `2.2.78`；手机 App 无功能改动保持 `2.2.77`（服务端仍接受 `2.1.38` 及以上）。
+
 ## v2.2.77 (2026-12-28)
 
 ### 首页自定义卡片、依赖/镜像安全升级与边界加固

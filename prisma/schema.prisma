@@ -216,6 +216,8 @@ model SystemSetting {
   roundingRule           RoundingRule @default(NONE) @map("rounding_rule")
   autoCreateProduct      Boolean      @default(true) @map("auto_create_product")
   priceIncludesTax       Boolean      @default(true) @map("price_includes_tax")
+  /// v2.2.78：快速查价是否对老板显示进货价（仅 ADMIN 可修改，默认 true 兼容旧行为）
+  showPurchasePriceInQuickPrice Boolean @default(true) @map("show_purchase_price_in_quick_price")
 
   // 5. 通用设置
   priceDecimals Int @default(2) @map("price_decimals")

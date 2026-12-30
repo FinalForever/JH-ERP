@@ -31,6 +31,7 @@ import { ProductThumb } from '@/components/ProductThumb';
 import { SortableColumnHeader } from '@/components/SortableColumnHeader';
 import { SortDirection } from '@/lib/list-sorting';
 import { buildProductSearchParams, createEmptyProductSearchFilters, ProductSearchFilters } from '@/lib/product-search';
+import { AdvancedSearchInput } from '@/components/AdvancedSearchInput';
 import { isPageFullySelected, togglePageSelection, toggleRowSelection } from '@/lib/list-selection';
 import { hasUserPermission } from '@/lib/ui-permissions';
 
@@ -427,12 +428,13 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             ] as Array<[keyof ProductSearchFilters, string]>).map(([key, label]) => (
               <label key={key} className="flex items-center gap-2 min-w-0">
                 <span className="w-24 text-right text-slate-600 shrink-0">{label}</span>
-                <input
+                <AdvancedSearchInput
                   value={searchDraft[key] as string}
                   onChange={(e) => updateSearchDraft(key, e.target.value as ProductSearchFilters[typeof key])}
+                  onClear={() => updateSearchDraft(key, createEmptyProductSearchFilters()[key])}
+                  clearLabel={`清除${label}`}
                   onKeyDown={onEnterKeyDown(submitProductSearch)}
                   placeholder={`请输入${label}`}
-                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
                 />
               </label>
             ))}
@@ -444,14 +446,16 @@ export function ProductsView({ currentUser, onCreateProduct, onViewProduct, onEd
             ] as Array<[keyof ProductSearchFilters, string]>).map(([key, label]) => (
               <label key={key} className="flex items-center gap-2 min-w-0">
                 <span className="w-24 text-right text-slate-600 shrink-0">{label}</span>
-                <input
+                <AdvancedSearchInput
                   type="number"
                   step="any"
                   value={searchDraft[key] as string}
                   onChange={(e) => updateSearchDraft(key, e.target.value as ProductSearchFilters[typeof key])}
+                  onClear={() => updateSearchDraft(key, createEmptyProductSearchFilters()[key])}
+                  clearLabel={`清除${label}`}
                   onKeyDown={onEnterKeyDown(submitProductSearch)}
                   placeholder="不限"
-                  className="flex-1 min-w-0 h-8 px-2 border border-slate-300 rounded-sm bg-white font-mono focus:border-brand-500 focus:outline-hidden"
+                  inputClassName="h-8 font-mono"
                 />
               </label>
             ))}

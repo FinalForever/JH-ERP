@@ -1,4 +1,5 @@
 import pg from 'pg';
+import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 export const BASE = process.env.E2E_BASE || 'http://127.0.0.1:3000';
 /**
@@ -50,3 +51,61 @@ export function check(label, ok, extra = '') {
   if (!ok) process.exitCode = 1;
 }
 process.on('exit', () => console.log(`E2E summary: ${checkCount - failedCount}/${checkCount} passed, ${failedCount} failed`));
+
+// ---------- v2.2.78（H1/M2）：超管首次初始化令牌、强制 2FA 与二次验证辅助 ----------
+function base32Decode(input) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const ch of String(input).replace(/=+$/, '').toUpperCase()) bits += alphabet.indexOf(ch).toString(2).padStart(5, '0');
+  const bytes = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+  return Buffer.from(bytes);
+}
+export function totpAt(secret, offset = 0) {
+  const counter = Math.floor(Date.now() / 30000) + offset;
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64BE(BigInt(counter));
+  const h = crypto.createHmac('sha1', base32Decode(secret)).update(buf).digest();
+  const o = h[h.length - 1] & 0xf;
+  return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
+}
+
+/**
+ * 首次初始化平台超管（v2.2.78 起需一次性初始化令牌 + 强制 TOTP）：
+ * - 环境变量 E2E_SUPERADMIN_SETUP_TOKEN 或 SUPERADMIN_SETUP_TOKEN 必须与服务端一致；
+ * - 已初始化的库需提供 E2E_SUPERADMIN_TOTP_SECRET 才能登录/二次验证；
+ * - 返回 { status, body, fresh, initialized, totpSecret }。
+ */
+export async function bootstrapSuperAdmin(sa, { username, name, password }) {
+  const setup = await sa.call('GET', '/api/superadmin/setup');
+  if (setup.body?.initialized !== false) {
+    return {
+      status: setup.status, body: setup.body, fresh: false, initialized: setup.body?.initialized === true,
+      totpSecret: process.env.E2E_SUPERADMIN_TOTP_SECRET || null,
+    };
+  }
+  const setupToken = process.env.E2E_SUPERADMIN_SETUP_TOKEN || process.env.SUPERADMIN_SETUP_TOKEN;
+  if (!setupToken) throw new Error('首次超管初始化需要 E2E_SUPERADMIN_SETUP_TOKEN 或 SUPERADMIN_SETUP_TOKEN 环境变量');
+  const init = await sa.call('POST', '/api/superadmin/setup', { action: 'init-totp', setupToken });
+  const secret = init.body?.totpSetup?.secret;
+  if (init.status !== 200 || !secret) throw new Error(`init-totp failed: HTTP ${init.status} ${JSON.stringify(init.body)}`);
+  const created = await sa.call('POST', '/api/superadmin/setup', {
+    username, name, password, setupToken, enableTotp: true, totpSecret: secret, totpCode: totpAt(secret),
+  });
+  return { status: created.status, body: created.body, fresh: true, initialized: created.status === 201, totpSecret: secret };
+}
+
+/** 超管登录（已强制 2FA）：首次返回 requireTotp 时用 totpSecret 生成动态口令重试。 */
+export async function superAdminLogin(sa, { username, password, totpSecret }) {
+  let r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username, password });
+  if (r.status === 200 && r.body?.requireTotp) {
+    if (!totpSecret) throw new Error('超管已开启 2FA：请设置 E2E_SUPERADMIN_TOTP_SECRET 或使用本次初始化得到的密钥');
+    r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username, password, totpCode: totpAt(totpSecret) });
+  }
+  return r;
+}
+
+/** 超管高危二次验证字段（password + 当前 TOTP）。 */
+export function superAdminReauthFields(password, totpSecret) {
+  return { password, ...(totpSecret ? { totpCode: totpAt(totpSecret) } : {}) };
+}

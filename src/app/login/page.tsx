@@ -22,13 +22,14 @@ export default function LoginPage() {
   const [saInitialized, setSaInitialized] = useState<boolean>(true);
   const [saTotpSetup, setSaTotpSetup] = useState<{ secret: string; qrCodeDataUrl: string } | null>(null);
   const [saSetupForm, setSaSetupForm] = useState({
+    setupToken: '',
     username: '',
     name: '超级管理员',
     password: '',
     confirmPassword: '',
-    enableTotp: true,
     totpCode: '',
   });
+  const [saTotpGenerating, setSaTotpGenerating] = useState(false);
 
   // 业务账号三行登录表单
   const [account, setAccount] = useState('');
@@ -125,9 +126,6 @@ export default function LoginPage() {
         if (controller.signal.aborted || !d) return;
         const inited = d.initialized !== false;
         setSaInitialized(inited);
-        if (!inited && d.totpSetup) {
-          setSaTotpSetup(d.totpSetup);
-        }
       })
       .catch(() => {});
     return () => controller.abort();
@@ -253,8 +251,9 @@ export default function LoginPage() {
       const data = await res.json().catch(() => ({})) as { error?: string; message?: string };
       if (!res.ok) {
         setRecoveryError(data.error || '撤销设备会话失败');
-        if (res.status === 404) await loadRecoverySessions(deviceRecovery.token);
-        if (res.status === 401 || res.status === 409) {
+        if (res.status === 401 || res.status === 404 || res.status === 409) {
+          // v2.2.78（M5）：设备恢复令牌的 list 只能读取一次，服务端不再允许重复拉取；
+          // 404（所选设备已下线）或 409（已列出/已用）时清掉挑战并提示重新登录，不自动重新 list。
           setDeviceRecovery(null);
           setRecoverySessions([]);
           setRecoveryConfirmId('');
@@ -275,6 +274,34 @@ export default function LoginPage() {
     }
   }
 
+  // v2.2.78（H1）：首次初始化必须先提交一次性初始化令牌，由服务端一次性生成 2FA 绑定密钥（GET 不再下发密钥）
+  async function handleGenerateTotpSetup() {
+    if (saTotpGenerating || submitBusyRef.current) return;
+    if (!saSetupForm.setupToken.trim()) {
+      setError('请输入首次初始化令牌（见服务端日志或 SUPERADMIN_SETUP_TOKEN 环境变量）');
+      return;
+    }
+    setError('');
+    setSaTotpGenerating(true);
+    try {
+      const res = await fetch('/api/superadmin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'init-totp', setupToken: saSetupForm.setupToken.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.totpSetup) {
+        setError(data.error || '生成 2FA 绑定密钥失败（HTTP ' + res.status + '）');
+        return;
+      }
+      setSaTotpSetup({ secret: data.totpSetup.secret, qrCodeDataUrl: data.totpSetup.qrCodeDataUrl });
+    } catch {
+      setError('网络连接异常，请检查服务器状态');
+    } finally {
+      setSaTotpGenerating(false);
+    }
+  }
+
   async function handleSuperAdminSetup(e: React.FormEvent) {
     e.preventDefault();
     if (submitBusyRef.current) return;
@@ -286,18 +313,24 @@ export default function LoginPage() {
       setError('两次输入的密码不一致');
       return;
     }
+    if (!saTotpSetup) {
+      submitBusyRef.current = false;
+      setError('请先输入初始化令牌并生成 2FA 绑定二维码');
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch('/api/superadmin/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          setupToken: saSetupForm.setupToken.trim(),
           username: saSetupForm.username.trim(),
           name: saSetupForm.name.trim() || '超级管理员',
           password: saSetupForm.password,
-          enableTotp: saSetupForm.enableTotp,
-          totpSecret: saSetupForm.enableTotp ? saTotpSetup?.secret : undefined,
-          totpCode: saSetupForm.enableTotp ? saSetupForm.totpCode.trim() : undefined,
+          enableTotp: true,
+          totpSecret: saTotpSetup.secret,
+          totpCode: saSetupForm.totpCode.trim(),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -489,19 +522,14 @@ export default function LoginPage() {
                     ))}
                   </div>
                 )}
-                <button
-                  type="button"
-                  disabled={recoveryLoading || Boolean(recoveryActionId)}
-                  onClick={() => { setRecoveryConfirmId(''); void loadRecoverySessions(deviceRecovery.token); }}
-                  className="text-xs font-medium text-amber-900 underline disabled:opacity-50"
-                >
-                  刷新设备列表
-                </button>
+                <p className="text-[11px] text-amber-900">
+                  设备列表仅可读取一次。如所选设备已下线或需要重新选择，请重新提交登录以获取新的恢复验证。
+                </p>
                 <button
                   type="button"
                   disabled={Boolean(recoveryActionId)}
                   onClick={() => { setDeviceRecovery(null); setRecoverySessions([]); setRecoveryConfirmId(''); setRecoveryError(''); }}
-                  className="ml-3 text-xs font-medium text-slate-700 underline disabled:opacity-50"
+                  className="text-xs font-medium text-slate-700 underline disabled:opacity-50"
                 >
                   取消恢复
                 </button>
@@ -646,7 +674,8 @@ export default function LoginPage() {
             </div>
 
             <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-900 rounded-sm leading-5">
-              本页面<strong>仅一次性有效</strong>。超管账号与密码绝不保存在 <code>.env</code> 文件中，创建后将采用 bcrypt 单向不可逆加密入库，并永久关闭此初始化入口。
+              本页面<strong>仅一次性有效</strong>。超管账号与密码绝不保存在 <code>.env</code> 文件中，创建后将采用 bcrypt 单向不可逆加密入库，并永久关闭此初始化入口。<br />
+              为防止抢注，首次初始化必须输入<strong>一次性初始化令牌</strong>（查看 app 容器日志中的 <code>[ERP][SUPERADMIN-SETUP]</code> 行，或在 <code>.env</code> 设置 <code>SUPERADMIN_SETUP_TOKEN</code> 环境变量），并<strong>强制绑定 2FA 双重验证</strong>。
             </div>
 
             {error && (
@@ -654,6 +683,18 @@ export default function LoginPage() {
                 {error}
               </div>
             )}
+
+            <label className="block space-y-1">
+              <span className="text-slate-600 font-medium">首次初始化令牌 *</span>
+              <input
+                required
+                autoFocus
+                value={saSetupForm.setupToken}
+                onChange={(e) => setSaSetupForm({ ...saSetupForm, setupToken: e.target.value })}
+                placeholder="容器日志打印的 64 位令牌或 SUPERADMIN_SETUP_TOKEN"
+                className="w-full h-9 px-3 border border-amber-300 rounded-sm font-mono focus:border-amber-500 focus:outline-hidden"
+              />
+            </label>
 
             <label className="block space-y-1">
               <span className="text-slate-600 font-medium">自定义超级管理员账号（3~32 位字母/数字）*</span>
@@ -695,17 +736,17 @@ export default function LoginPage() {
             </div>
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2.5">
-              <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={saSetupForm.enableTotp}
-                  onChange={(e) => setSaSetupForm({ ...saSetupForm, enableTotp: e.target.checked })}
-                  className="accent-amber-600 w-4 h-4"
-                />
-                <span>立即绑定 2FA 双重验证（强烈推荐，防止仅凭密码被登录）</span>
-              </label>
-
-              {saSetupForm.enableTotp && saTotpSetup && (
+              <div className="text-slate-800 font-medium"> 2FA 双重验证（首次初始化必须绑定）</div>
+              {!saTotpSetup ? (
+                <button
+                  type="button"
+                  disabled={saTotpGenerating || !saSetupForm.setupToken.trim()}
+                  onClick={() => void handleGenerateTotpSetup()}
+                  className="w-full h-9 rounded-sm border border-amber-500 bg-amber-50 hover:bg-amber-100 text-amber-900 font-medium disabled:opacity-50"
+                >
+                  {saTotpGenerating ? '正在生成 2FA 绑定密钥...' : '生成 2FA 绑定二维码'}
+                </button>
+              ) : (
                 <div className="flex items-start gap-3 pt-1">
                   <Image
                     src={saTotpSetup.qrCodeDataUrl}
@@ -722,7 +763,7 @@ export default function LoginPage() {
                       type="text"
                       inputMode="numeric"
                       maxLength={6}
-                      required={saSetupForm.enableTotp}
+                      required
                       value={saSetupForm.totpCode}
                       onChange={(e) => setSaSetupForm({ ...saSetupForm, totpCode: e.target.value })}
                       placeholder="输入 6 位动态口令"
@@ -735,10 +776,10 @@ export default function LoginPage() {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !saTotpSetup}
               className="w-full py-2.5 rounded-md bg-[#0d2247] hover:bg-[#153160] text-white font-medium text-sm transition disabled:opacity-60"
             >
-              {loading ? '正在安全初始化...' : '完成初始化并进入超级管理台'}
+              {loading ? '正在安全初始化...' : saTotpSetup ? '完成初始化并进入超级管理台' : '请先生成 2FA 绑定二维码'}
             </button>
           </form>
         )}

@@ -37,8 +37,8 @@ export const SETTINGS_EDITABLE_PRODUCT_FIELDS = [
   'autoCreateProduct',
 ] as const;
 
-/** 只有管理员能改的字段（主账号身份与安全） */
-export const ADMIN_ONLY_SETTINGS_FIELDS = ['orgAccount', 'orgEmail'] as const;
+/** 只有管理员能改的字段（主账号身份、安全与仅老板可见开关） */
+export const ADMIN_ONLY_SETTINGS_FIELDS = ['orgAccount', 'orgEmail', 'showPurchasePriceInQuickPrice'] as const;
 
 export type SettingsPatchPermissionGap =
   | { required: 'admin'; field: string }
@@ -68,7 +68,7 @@ export function settingsPatchPermissionGap(
 }
 
 export function settingsPatchPermissionMessage(gap: SettingsPatchPermissionGap): string {
-  if (gap.required === 'admin') return '主账号标识与邮箱只能由管理员修改';
+  if (gap.required === 'admin') return '主账号标识、邮箱与快速查价显示进货价开关只能由管理员修改';
   if (gap.required === 'products.settings.edit') return '修改商品字段显示与自定义属性需要「自定义属性/字段显示」权限';
   return '修改系统参数需要「修改系统参数」权限';
 }

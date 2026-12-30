@@ -5,6 +5,70 @@ import path from 'path';
 
 export const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 export const MAX_FILES_PER_ENTITY = 5;
+/** v2.2.78（L8）：单账套附件总容量配额（MB，可通过 TENANT_UPLOAD_QUOTA_MB 调整，默认 2048MB）。 */
+export const DEFAULT_TENANT_UPLOAD_QUOTA_MB = 2048;
+
+/** v2.2.78（L8）：上传接口可选声明的基础实体/用途白名单（未传时保持兼容）。 */
+export const ALLOWED_UPLOAD_ENTITIES = [
+  'product', 'variant', 'print-template', 'setting', 'sales-order', 'purchase-order', 'fund-flow', 'other',
+] as const;
+
+export class UploadQuotaExceededError extends Error {}
+
+export function getTenantUploadQuotaBytes(): number {
+  const raw = process.env.TENANT_UPLOAD_QUOTA_MB;
+  const parsed = raw != null && raw.trim() !== '' ? Number(raw) : NaN;
+  const quotaMb = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_TENANT_UPLOAD_QUOTA_MB;
+  return Math.floor(quotaMb * 1024 * 1024);
+}
+
+async function directoryFileBytes(dir: string): Promise<number> {
+  let total = 0;
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    if (entry.name === '.upload-auth') continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      total += await directoryFileBytes(full);
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    try {
+      total += (await fs.stat(full)).size;
+    } catch {
+      // 并发删除/不可读文件不计入
+    }
+  }
+  return total;
+}
+
+/** 统计某账套（schema）当前已占用的附件字节数（不含 .upload-auth 元数据）。 */
+export async function getTenantUploadUsageBytes(schema: string): Promise<number> {
+  const tenant = safeSchema(schema);
+  const primary = await directoryFileBytes(path.join(getUploadDir(), tenant));
+  const fallback = await directoryFileBytes(path.join(getFallbackUploadDir(), tenant));
+  return primary + fallback;
+}
+
+/** v2.2.78（L8）：上传前校验账套附件总容量配额，超限抛 UploadQuotaExceededError。 */
+export async function assertTenantUploadQuota(schema: string, additionalBytes: number): Promise<void> {
+  if (!Number.isFinite(additionalBytes) || additionalBytes <= 0) return;
+  const quotaBytes = getTenantUploadQuotaBytes();
+  const usedBytes = await getTenantUploadUsageBytes(schema);
+  if (usedBytes + additionalBytes > quotaBytes) {
+    const quotaMb = Math.max(1, Math.round(quotaBytes / (1024 * 1024)));
+    const usedMb = (usedBytes / (1024 * 1024)).toFixed(1);
+    const needMb = (additionalBytes / (1024 * 1024)).toFixed(1);
+    throw new UploadQuotaExceededError(
+      `账套附件总容量已超出配额（限额 ${quotaMb} MB，已用 ${usedMb} MB，本次需 ${needMb} MB）；请清理历史附件，或在 .env 中调大 TENANT_UPLOAD_QUOTA_MB 后重新部署 app`
+    );
+  }
+}
 
 export function getUploadDir(): string {
   return process.env.UPLOAD_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), 'uploads');
@@ -248,6 +312,8 @@ export async function saveValidatedUploadBatch(
   schema: string,
   uploadedBy?: string,
 ): Promise<SavedUpload[]> {
+  // v2.2.78（L8）：整批落盘前先校验租户附件总容量配额（默认 2048MB，TENANT_UPLOAD_QUOTA_MB 可调）
+  await assertTenantUploadQuota(schema, buffers.reduce((sum, buf) => sum + buf.length, 0));
   const saved: SavedUpload[] = [];
   try {
     for (const buffer of buffers) {

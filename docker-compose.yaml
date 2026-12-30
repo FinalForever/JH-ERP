@@ -35,6 +35,10 @@ services:
 
       # 登录态、加密与 HTTP 访问守卫
       JWT_SECRET: ${JWT_SECRET:?Set a unique random JWT_SECRET of at least 32 characters in .env}
+      # 可选：首次初始化平台超级管理员的一次性令牌。留空时由 app 首次访问初始化接口时随机生成并打印到容器日志。
+      SUPERADMIN_SETUP_TOKEN: ${SUPERADMIN_SETUP_TOKEN:-}
+      # 可选：单账套附件总容量配额（MB），默认 2048；超限上传返回 413
+      TENANT_UPLOAD_QUOTA_MB: ${TENANT_UPLOAD_QUOTA_MB:-2048}
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY}
       REQUIRE_DATA_ENCRYPTION_KEY: ${REQUIRE_DATA_ENCRYPTION_KEY:-0}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
@@ -68,6 +72,15 @@ services:
       - ./tenant-backups:/app/tenant-backups
     networks:
       - erp_internal
+    # v2.2.78（L12）：app 容器最小权限（entrypoint 仅需 chown/chmod 后 su-exec 降权为 nextjs）
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
     security_opt:
       - no-new-privileges:true
     # /api/health 同时验证应用、数据库角色版本和运行状况。

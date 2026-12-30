@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@/generated/prisma/client';
 import { z } from 'zod';
 import { getClientIp, requireSuperAdmin } from '@/lib/auth';
+import { verifySuperAdminReauth } from '@/lib/superadmin-reauth';
 import { writeAuditLog } from '@/lib/audit';
 import { enterTenantSchema, publicPrisma } from '@/lib/prisma';
 import { generateInviteCode, getInviteStatus, isValidInviteCodeFormat, maskInviteCode } from '@/lib/registration-invite';
@@ -51,6 +52,15 @@ export async function POST(req: NextRequest) {
   if (auth.error) return auth.error;
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
   if (!jsonBody.ok) return jsonBody.response;
+  // v2.2.78（M2）：邀请码增删改属于超管高危写操作，统一要求二次验证（GET 列表保持只验超管身份）
+  const reauthError = await verifySuperAdminReauth({
+    userId: auth.user.userId,
+    ip: getClientIp(req),
+    password: (jsonBody.body as Record<string, unknown>).password,
+    totpCode: (jsonBody.body as Record<string, unknown>).totpCode,
+    actionLabel: '新建注册邀请码',
+  });
+  if (reauthError) return reauthError;
   const parsed = createSchema.safeParse(jsonBody.body);
   if (!parsed.success) {
     return noStoreJson({ error: parsed.error.issues[0]?.message || '参数有误' }, 400);
@@ -105,6 +115,14 @@ export async function PATCH(req: NextRequest) {
   if (auth.error) return auth.error;
   const jsonBody = await readJsonBody(req, { allowEmpty: true });
   if (!jsonBody.ok) return jsonBody.response;
+  const patchReauthError = await verifySuperAdminReauth({
+    userId: auth.user.userId,
+    ip: getClientIp(req),
+    password: (jsonBody.body as Record<string, unknown>).password,
+    totpCode: (jsonBody.body as Record<string, unknown>).totpCode,
+    actionLabel: '修改注册邀请码',
+  });
+  if (patchReauthError) return patchReauthError;
   const parsed = patchSchema.safeParse(jsonBody.body);
   if (!parsed.success) return noStoreJson({ error: parsed.error.issues[0]?.message || '参数有误' }, 400);
   const { id, ...rest } = parsed.data;
@@ -146,6 +164,16 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   const auth = await requireSuperAdmin();
   if (auth.error) return auth.error;
+  const jsonBody = await readJsonBody(req, { allowEmpty: true });
+  if (!jsonBody.ok) return jsonBody.response;
+  const deleteReauthError = await verifySuperAdminReauth({
+    userId: auth.user.userId,
+    ip: getClientIp(req),
+    password: (jsonBody.body as Record<string, unknown>).password,
+    totpCode: (jsonBody.body as Record<string, unknown>).totpCode,
+    actionLabel: '删除注册邀请码',
+  });
+  if (deleteReauthError) return deleteReauthError;
   const id = (req.nextUrl.searchParams.get('id') || '').trim();
   const existing = id ? await publicPrisma.registrationInvite.findUnique({ where: { id } }) : null;
   if (!existing) return noStoreJson({ error: '邀请码不存在' }, 404);

@@ -7,6 +7,8 @@ import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { fetchJson } from '@/lib/client-fetch';
 import { onEnterKeyDown } from '@/lib/keyboard-shortcuts';
 import { SearchClearButton } from '@/components/SearchClearButton';
+import { AdvancedSearchInput } from '@/components/AdvancedSearchInput';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -2448,55 +2450,65 @@ export function PurchasesView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                   <label className="flex items-center gap-1.5">
                     <span className="w-14 text-right text-slate-600 shrink-0">商品名称</span>
-                    <input
+                    <AdvancedSearchInput
                       placeholder="商品名称 / 简拼 / 条码"
                       value={adv.productName}
                       onChange={(e) => setAdv({ ...adv, productName: e.target.value })}
+                      onClear={() => setAdv({ ...adv, productName: '' })}
+                      clearLabel="清除商品名称"
                       onKeyDown={onEnterKeyDown(submitOrderFilters)}
-                      className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                      inputClassName="h-11 sm:h-8"
                     />
                   </label>
                   <label className="flex items-center gap-1.5">
                     <span className="w-14 text-right text-slate-600 shrink-0">规格</span>
-                    <input
+                    <AdvancedSearchInput
                       placeholder="请输入规格搜索"
                       value={adv.spec}
                       onChange={(e) => setAdv({ ...adv, spec: e.target.value })}
+                      onClear={() => setAdv({ ...adv, spec: '' })}
+                      clearLabel="清除规格"
                       onKeyDown={onEnterKeyDown(submitOrderFilters)}
-                      className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                      inputClassName="h-11 sm:h-8"
                     />
                   </label>
                   <label className="flex items-center gap-1.5">
                     <span className="w-14 text-right text-slate-600 shrink-0">货号</span>
-                    <input
+                    <AdvancedSearchInput
                       placeholder="请输入货号"
                       value={adv.skuCode}
                       onChange={(e) => setAdv({ ...adv, skuCode: e.target.value })}
+                      onClear={() => setAdv({ ...adv, skuCode: '' })}
+                      clearLabel="清除货号"
                       onKeyDown={onEnterKeyDown(submitOrderFilters)}
-                      className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                      inputClassName="h-11 sm:h-8"
                     />
                   </label>
                   {canViewRemark && (
                     <label className="flex items-center gap-1.5">
                       <span className="w-14 text-right text-slate-600 shrink-0">单据备注</span>
-                      <input
+                      <AdvancedSearchInput
                         placeholder="单据备注关键字"
                         value={adv.remark}
                         onChange={(e) => setAdv({ ...adv, remark: e.target.value })}
+                        onClear={() => setAdv({ ...adv, remark: '' })}
+                        clearLabel="清除单据备注"
                         onKeyDown={onEnterKeyDown(submitOrderFilters)}
-                        className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                        inputClassName="h-11 sm:h-8"
                       />
                     </label>
                   )}
                   {canViewRemark && (
                     <label className="flex items-center gap-1.5">
                       <span className="w-14 text-right text-slate-600 shrink-0">行备注</span>
-                      <input
+                      <AdvancedSearchInput
                         placeholder="明细行备注关键字"
                         value={adv.itemRemark}
                         onChange={(e) => setAdv({ ...adv, itemRemark: e.target.value })}
+                        onClear={() => setAdv({ ...adv, itemRemark: '' })}
+                        clearLabel="清除行备注"
                         onKeyDown={onEnterKeyDown(submitOrderFilters)}
-                        className="flex-1 min-w-0 h-11 sm:h-8 px-2 border border-slate-300 rounded-sm bg-white focus:border-brand-500 focus:outline-hidden"
+                        inputClassName="h-11 sm:h-8"
                       />
                     </label>
                   )}

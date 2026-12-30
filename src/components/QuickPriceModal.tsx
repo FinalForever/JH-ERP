@@ -11,9 +11,11 @@ interface QuickPriceModalProps {
   open: boolean;
   onClose: () => void;
   currentUser: CurrentUser;
+  /** v2.2.78：设置项「快速查价显示进货价（仅老板）」；false 时即使老板也不显示进货价列 */
+  showPurchasePriceInQuickPrice?: boolean;
 }
 
-export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalProps) {
+export function QuickPriceModal({ open, onClose, currentUser, showPurchasePriceInQuickPrice = true }: QuickPriceModalProps) {
   const [q, setQ] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [customers, setCustomers] = useState<CustomerItem[]>([]);
@@ -21,7 +23,8 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
   const [loading, setLoading] = useState(false);
   const [hasQueried, setHasQueried] = useState(false);
   // v2.1.91：进货价列按 sensitive.purchasePrice（旧代码只看 role === 'ADMIN'）
-  const canSeePurchase = hasUserPermission(currentUser, 'sensitive.purchasePrice');
+  // v2.2.78：再叠加设置项「快速查价显示进货价（仅老板）」，关闭后老板在快速查价里也不显示进货价
+  const canSeePurchase = hasUserPermission(currentUser, 'sensitive.purchasePrice') && showPurchasePriceInQuickPrice !== false;
   // v2.1.91：无 customers.view 时不拉客户列表、不显示客户筛选（接口会 403）
   const canViewCustomers = hasUserPermission(currentUser, 'customers.view');
   const [error, setError] = useState('');
@@ -190,13 +193,13 @@ export function QuickPriceModal({ open, onClose, currentUser }: QuickPriceModalP
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={7 + (canSeePurchase ? 1 : 0) + (customerId && canViewCustomers ? 1 : 0)} className="py-8 text-center text-slate-400">
                     正在查询价格...
                   </td>
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={7 + (canSeePurchase ? 1 : 0) + (customerId && canViewCustomers ? 1 : 0)} className="py-8 text-center text-slate-400">
                     {error ? '查询未成功，请按上方提示处理后重试' : hasQueried ? '未找到匹配商品' : '输入条件后点击放大镜查询'}
                   </td>
                 </tr>

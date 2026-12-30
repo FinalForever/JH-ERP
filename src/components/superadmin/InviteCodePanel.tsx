@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Plus, RefreshCw } from 'lucide-react';
 import { appAlert, appConfirm } from '@/lib/app-dialog';
 import { formatBusinessDateTime, parseBusinessDateTimeLocal } from '@/lib/business-date';
+import { SuperAdminReauthDialog } from '@/components/superadmin/SuperAdminReauthDialog';
 
 interface InviteRow {
   id: string;
@@ -16,6 +17,11 @@ interface InviteRow {
   createdAt: string;
   status: 'ACTIVE' | 'EXPIRED' | 'USED_UP' | 'DISABLED';
 }
+
+type PendingInviteReauth =
+  | { kind: 'create'; body: { code: string; note: string; maxUses: number | null; expiresAt: string | null } }
+  | { kind: 'patch'; row: InviteRow; data: Record<string, unknown> }
+  | { kind: 'delete'; row: InviteRow };
 
 const STATUS_STYLE: Record<InviteRow['status'], [string, string]> = {
   ACTIVE: ['有效', 'bg-emerald-100 text-emerald-700'],
@@ -42,7 +48,7 @@ function formatTime(iso: string | null): string {
 }
 
 /** v1.52：注册邀请码列表（有效期 + 次数限制） */
-export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
+export function InviteCodePanel({ onChanged, totpEnabled = false }: { onChanged?: () => void; totpEnabled?: boolean }) {
   const [invites, setInvites] = useState<InviteRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -50,6 +56,8 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
   // v2.1.96：新建与行操作的同步闩（state 判定挡不住同一 tick 的连点）
   const createBusyRef = useRef(false);
   const rowBusyRef = useRef(false);
+  // v2.2.78（M2）：邀请码增删改统一要求超管二次验证（密码 + 已开启时的 2FA 动态口令）
+  const [pendingReauth, setPendingReauth] = useState<PendingInviteReauth | null>(null);
   const [form, setForm] = useState({ code: '', note: '', validity: '7', customEnd: '', unlimited: false, maxUses: '1' });
 
   const loadSeqRef = useRef(0);
@@ -121,21 +129,10 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
     createBusyRef.current = true;
     setCreating(true);
     try {
-      const res = await fetch('/api/superadmin/invites', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: form.code.trim(), note: form.note.trim(), maxUses, expiresAt }),
+      setPendingReauth({
+        kind: 'create',
+        body: { code: form.code.trim(), note: form.note.trim(), maxUses, expiresAt },
       });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '新建邀请码失败');
-        return;
-      }
-      setForm((f) => ({ ...f, code: '', note: '' }));
-      await load();
-      onChanged?.();
-    } catch {
-      appAlert('新建邀请码失败，请检查服务器连接');
     } finally {
       createBusyRef.current = false;
       setCreating(false);
@@ -147,20 +144,7 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
     rowBusyRef.current = true;
     setBusyId(row.id);
     try {
-      const res = await fetch('/api/superadmin/invites', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: row.id, ...data }),
-      });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '操作失败');
-        return;
-      }
-      await load();
-      onChanged?.();
-    } catch {
-      appAlert('操作失败，请检查网络连接后重试');
+      setPendingReauth({ kind: 'patch', row, data });
     } finally {
       rowBusyRef.current = false;
       setBusyId('');
@@ -174,20 +158,43 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
     rowBusyRef.current = true;
     try {
       if (!(await appConfirm(`确认删除邀请码「${row.code}」吗？已用它注册的账套不受影响。`))) return;
-      setBusyId(row.id);
-      const res = await fetch(`/api/superadmin/invites?id=${encodeURIComponent(row.id)}`, { method: 'DELETE' });
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(d.error || '删除失败');
-        return;
-      }
-      await load();
-      onChanged?.();
-    } catch {
-      appAlert('删除失败，请检查网络连接后重试');
+      setPendingReauth({ kind: 'delete', row });
     } finally {
       rowBusyRef.current = false;
-      setBusyId('');
+    }
+  }
+
+  async function submitInviteReauth(password: string, totpCode: string): Promise<string | null> {
+    const act = pendingReauth;
+    if (!act) return null;
+    try {
+      const res = act.kind === 'create'
+        ? await fetch('/api/superadmin/invites', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...act.body, password, totpCode }),
+          })
+        : act.kind === 'patch'
+          ? await fetch('/api/superadmin/invites', {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: act.row.id, ...act.data, password, totpCode }),
+            })
+          : await fetch(`/api/superadmin/invites?id=${encodeURIComponent(act.row.id)}`, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password, totpCode }),
+            });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) return d.error || '操作失败';
+      setPendingReauth(null);
+      if (act.kind === 'create') setForm((f) => ({ ...f, code: '', note: '' }));
+      await load();
+      onChanged?.();
+      return null;
+    } catch {
+      appAlert('新建邀请码失败，请检查服务器连接');
+      return '操作失败，请检查服务器连接';
     }
   }
 
@@ -330,6 +337,23 @@ export function InviteCodePanel({ onChanged }: { onChanged?: () => void }) {
           </tbody>
         </table>
       </div>
+
+      {pendingReauth && (
+        <SuperAdminReauthDialog
+          title={pendingReauth.kind === 'create' ? '新建注册邀请码' : pendingReauth.kind === 'patch' ? '修改注册邀请码' : '删除注册邀请码'}
+          totpEnabled={totpEnabled}
+          confirmLabel="确认执行"
+          description={
+            pendingReauth.kind === 'create'
+              ? `即将新建一个注册邀请码，允许他人用它在登录页注册新主账号（账套）。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+              : pendingReauth.kind === 'patch'
+                ? `即将修改邀请码「${pendingReauth.row.code}」的状态/次数/备注。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+                : `即将删除邀请码「${pendingReauth.row.code}」，已用它注册的账套不受影响。\n请输入超级管理员登录密码${totpEnabled ? '和 2FA 动态口令' : ''}确认。`
+          }
+          onSubmit={submitInviteReauth}
+          onClose={() => setPendingReauth(null)}
+        />
+      )}
     </div>
   );
 }

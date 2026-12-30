@@ -1,7 +1,7 @@
 // v2.1.71 客户授信编辑回归：在隔离合成账套中走真实登录、权限、HTTP API 与数据库流程。
 // 用法：E2E_SUPERADMIN_PASSWORD=... E2E_TENANT_ADMIN_PASSWORD=... E2E_STAFF_PASSWORD=... TEST_DATABASE_URL=... \
 //       node scripts/e2e/e2e-v2171-customer-debt.mjs <唯一小写账套编码>
-import { db, check, session } from './lib.mjs';
+import { db, check, session, bootstrapSuperAdmin, superAdminLogin, superAdminReauthFields } from './lib.mjs';
 
 const ACC = process.argv[2];
 const SA_PASS = process.env.E2E_SUPERADMIN_PASSWORD;
@@ -16,25 +16,24 @@ if (!ACC || !/^[a-z0-9_]{3,40}$/.test(ACC) || !SA_PASS || !ADMIN_PASS || !STAFF_
 
 async function main() {
   const platform = session();
-  let r = await platform.call('GET', '/api/superadmin/setup');
-  if (r.body?.initialized === false) {
-    r = await platform.call('POST', '/api/superadmin/setup', {
-      username: SA_USER, name: 'v2.1.71合成平台管理员', password: SA_PASS, enableTotp: false,
-    });
-    check('隔离平台首次初始化成功', r.status === 201 && r.body?.ok === true, `HTTP ${r.status}`);
-    if (r.status !== 201) throw new Error('无法初始化合成平台管理员');
+  const boot = await bootstrapSuperAdmin(platform, { username: SA_USER, name: 'v2.1.71合成平台管理员', password: SA_PASS });
+  if (boot.fresh) {
+    check('隔离平台首次初始化成功', boot.status === 201 && boot.body?.ok === true, `HTTP ${boot.status}`);
+    if (boot.status !== 201) throw new Error('无法初始化合成平台管理员');
   } else {
-    check('隔离平台已有可用超管初始化状态', r.status === 200 && r.body?.initialized === true, `HTTP ${r.status}`);
-    if (r.status !== 200 || !r.body?.initialized) throw new Error('平台初始化状态无效');
+    check('隔离平台已有可用超管初始化状态', boot.status === 200 && boot.initialized === true, `HTTP ${boot.status}`);
+    if (boot.status !== 200 || !boot.initialized) throw new Error('平台初始化状态无效');
   }
+  const saTotpSecret = boot.totpSecret;
 
-  r = await platform.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: SA_PASS });
+  let r = await superAdminLogin(platform, { username: SA_USER, password: SA_PASS, totpSecret: saTotpSecret });
   check('平台超管真实登录成功', r.status === 200, `HTTP ${r.status}`);
   if (r.status !== 200) throw new Error('平台超管登录失败');
 
   r = await platform.call('POST', '/api/tenants', {
     accountCode: ACC, shopName: 'v2.1.71授信权限合成测试店',
     adminUsername: ADMIN_USER, adminName: '合成账套管理员', adminPassword: ADMIN_PASS,
+    ...superAdminReauthFields(SA_PASS, saTotpSecret),
   });
   const schema = r.body?.tenant?.schemaName;
   check('通过真实超管 API 创建独立合成账套', r.status === 201 && typeof schema === 'string', `HTTP ${r.status}`);

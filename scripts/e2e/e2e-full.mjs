@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { session, db, check, BASE } from './lib.mjs';
+import { session, db, check, BASE, bootstrapSuperAdmin, superAdminLogin, superAdminReauthFields } from './lib.mjs';
 const ACC = process.argv[2];
 const SUPERADMIN_USERNAME = process.env.E2E_SUPERADMIN_USERNAME || 'root';
 const SUPERADMIN_PASSWORD = process.env.E2E_SUPERADMIN_PASSWORD;
@@ -10,25 +10,22 @@ if (!ACC || !SUPERADMIN_PASSWORD || !TENANT_ADMIN_PASSWORD) {
   process.exit(1);
 }
 const sa = session();
-const setup = await sa.call('GET', '/api/superadmin/setup');
-if (setup.body?.initialized === false) {
-  const bootstrap = await sa.call('POST', '/api/superadmin/setup', {
-    username: SUPERADMIN_USERNAME, name: 'E2E测试管理员', password: SUPERADMIN_PASSWORD, enableTotp: false,
-  });
-  check('E2E可在空平台库完成超管首次初始化', bootstrap.status === 201 && bootstrap.body?.ok === true, bootstrap.status + ' ' + (bootstrap.body?.error || ''));
-  if (bootstrap.status !== 201 || bootstrap.body?.ok !== true) process.exit(1);
+const boot = await bootstrapSuperAdmin(sa, { username: SUPERADMIN_USERNAME, name: 'E2E测试管理员', password: SUPERADMIN_PASSWORD });
+if (boot.fresh) {
+  check('E2E可在空平台库完成超管首次初始化', boot.status === 201 && boot.body?.ok === true, boot.status + ' ' + (boot.body?.error || ''));
+  if (boot.status !== 201 || boot.body?.ok !== true) process.exit(1);
 } else {
-  check('E2E平台超管已完成初始化', setup.status === 200 && setup.body?.initialized === true, setup.status + ' ' + JSON.stringify(setup.body));
-  if (setup.status !== 200 || setup.body?.initialized !== true) process.exit(1);
+  check('E2E平台超管已完成初始化', boot.status === 200 && boot.initialized === true, boot.status + ' ' + JSON.stringify(boot.body));
+  if (boot.status !== 200 || !boot.initialized) process.exit(1);
 }
-const saLogin = await sa.call('POST', '/api/auth/login', {
-  loginType: 'superadmin', username: SUPERADMIN_USERNAME, password: SUPERADMIN_PASSWORD,
-});
+const saTotpSecret = boot.totpSecret;
+const saLogin = await superAdminLogin(sa, { username: SUPERADMIN_USERNAME, password: SUPERADMIN_PASSWORD, totpSecret: saTotpSecret });
 check('E2E超级管理员真实登录成功', saLogin.status === 200, saLogin.status + ' ' + (saLogin.body?.error || ''));
 if (saLogin.status !== 200) process.exit(1);
 const tr = await sa.call('POST', '/api/tenants', {
   accountCode: ACC, shopName: '测试店', adminUsername: TENANT_ADMIN_USERNAME,
   adminName: '老板', adminPassword: TENANT_ADMIN_PASSWORD,
+  ...superAdminReauthFields(SUPERADMIN_PASSWORD, saTotpSecret),
 });
 const S = tr.body?.tenant?.schemaName;
 check('E2E真实创建独立租户schema成功', tr.status === 201 && Boolean(S), tr.status + ' ' + (tr.body?.error || ''));
