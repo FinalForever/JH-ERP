@@ -15,7 +15,7 @@ test('v2.2.77: 根目录、mobile、desktop 版本号及安全/同大版本依�
   assert.equal(rootLock.packages['node_modules/parse5'].version, '8.1.1');
   assert.equal(rootLock.packages['node_modules/mysql2'].version, '3.27.0');
   assert.equal(rootLock.packages['node_modules/jose'].version, '6.3.1');
-  assert.equal(rootLock.packages['node_modules/lucide-react'].version, '1.96.0');
+  assert.equal(rootLock.packages['node_modules/lucide-react'].version, '1.97.0');
   assert.equal(rootLock.packages['node_modules/ip2region.js'].version, '3.2.2');
   assert.equal(rootLock.packages['node_modules/eslint-config-next'].version, '16.5.3');
   assert.equal(rootLock.packages['node_modules/postcss'].version, '8.5.35');
@@ -25,14 +25,14 @@ test('v2.2.77: 根目录、mobile、desktop 版本号及安全/同大版本依�
   assert.equal(mobilePkg.version, '2.2.77');
   assert.equal(mobileLock.packages['node_modules/@capacitor/core'].version, '9.2.1');
   assert.equal(mobileLock.packages['node_modules/@capacitor/barcode-scanner'].version, '4.1.0');
-  assert.equal(mobileLock.packages['node_modules/tar'].version, '8.2.2');
+  assert.equal(mobileLock.packages['node_modules/tar'].version, '8.2.3');
 
   const desktopPkg = readJson('desktop/package.json');
   const desktopLock = readJson('desktop/package-lock.json');
   assert.equal(desktopPkg.version, '2.2.78');
-  assert.equal(desktopPkg.devDependencies.electron, '45.8.2');
+  assert.equal(desktopPkg.devDependencies.electron, '45.8.3');
   assert.equal(desktopPkg.overrides['app-builder-lib'].semver, '7.8.6');
-  assert.equal(desktopLock.packages['node_modules/electron'].version, '45.8.2');
+  assert.equal(desktopLock.packages['node_modules/electron'].version, '45.8.3');
   assert.equal(desktopLock.packages['node_modules/semver'].version, '7.8.6');
 });
 

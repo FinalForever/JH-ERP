@@ -23,8 +23,8 @@
     "html-to-image": "^1.11.11",
     "ip2region.js": "^3.2.2",
     "jose": "^6.3.1",
-    "lucide-react": "^1.96.0",
-    "mmdb-lib": "^3.0.5",
+    "lucide-react": "^1.97.0",
+    "mmdb-lib": "^3.0.7",
     "next": "16.5.3",
     "nodemailer": "^11.4.1",
     "otplib": "^13.6.0",
@@ -51,7 +51,7 @@
     "prisma": "^7.10.1",
     "react-test-renderer": "^19.3.1",
     "tailwindcss": "^4.3.5",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^6.0.3",
     "typescript7": "npm:typescript@^7.1.2"
   },
@@ -61,16 +61,16 @@
     "cross-spawn": "7.1.2",
     "postcss": "8.5.35",
     "uuid": "11.1.1",
-    "glob": "14.0.9",
+    "glob": "15.0.20",
     "unzipper": "0.12.5",
     "eslint": {
-      "minimatch": "11.0.28"
+      "minimatch": "11.0.31"
     },
     "@eslint/config-array": {
-      "minimatch": "11.0.28"
+      "minimatch": "11.0.31"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.28"
+      "minimatch": "11.0.31"
     },
     "mysql2": "3.27.0"
   },
