@@ -3,30 +3,69 @@
 
 ## 快速开始（Docker Compose）
 
-纯 GHCR 镜像部署前，宿主机项目目录最少必须备齐这 5 项（细节见 [INSTALL.md](INSTALL.md)）：
+一共 4 步：建文件夹 → 下载 `docker-compose.yaml` → 准备 `.env` → 启动。更详细的说明见 [INSTALL.md](INSTALL.md)。
 
-1. `docker-compose.yaml`
-2. `.env`（参考 `.env.example` 配置：`cp .env.example .env`，按 INSTALL.md 第二节为每个密钥生成独立随机值，占位值会被拒绝；也可用浏览器直接离线打开根目录的 `jh_erp_env.html`，一键生成全部随机密钥并导出 `.env`）
-3. `database/` 目录（含 `db-entrypoint.sh` 与角色 SQL）
-4. `geoip/` 目录（`app` 使用 `type: bind` 只读挂载，缺目录会直接启动失败；保留原 `geoip/` 目录内容可显示登录 IP 归属地）
-5. `backup/rclone.conf` 文件（`backup` 按只读文件挂载，缺文件会被 Docker 建为同名目录导致报错；不用远程同步也需留空文件或 `cp backup/rclone.conf.example backup/rclone.conf`）
+### 第一步：建好项目文件夹
 
-`uploads/`、`tenant-backups/`、`backups/`、`restore-uploads/` 会由 Docker 自动创建，无需提前准备。
+在服务器 / NAS 上新建一个项目文件夹（例如 `jh-erp`），里面准备好下面这些东西：
 
-**方式一：拉取 GHCR 预构建镜像（默认，`docker-compose.yaml`）**
+```text
+jh-erp/
+├── docker-compose.yaml      ← 第二步下载
+├── .env                     ← 第三步生成或填写
+├── geoip/                   ← 空文件夹即可，必须有
+├── backup/
+│   └── rclone.conf          ← 空文件即可，必须有
+└── database/                ← 把仓库里的 database 整个文件夹放进来（不要建空文件夹）
+    ├── db-entrypoint.sh
+    ├── apply-application-roles.sh
+    └── roles/
+```
+
+- `geoip/`：空文件夹即可，但必须有——`app` 只读挂载这个目录，缺少会直接启动失败。（以后要显示登录 IP 归属地，把 IP 地点库文件放进这里即可。）
+- `backup/rclone.conf`：空文件即可，但必须有——不用云端备份也要留着；缺了它，Docker 会把 `rclone.conf` 自动建成同名文件夹，导致报错。（也可以把 `backup/rclone.conf.example` 复制一份改名为 `rclone.conf`，以后要用云端备份再填内容。）
+- `database/`：把仓库里的 `database/` 整个文件夹下载放进来，里面要有 `db-entrypoint.sh`、`apply-application-roles.sh` 和 `roles/`，不要只建一个空文件夹。
+- `uploads/`、`backups/`、`tenant-backups/`、`restore-uploads/` 会在启动时自动创建，不用手动建。
+
+### 第二步：下载 `docker-compose.yaml`
+
+打开仓库首页的 `docker-compose.yaml`，点右上角「Download raw file」下载，放到项目文件夹里。
+
+> 也可以点仓库右上角绿色「Code」→「Download ZIP」把整个项目打包下载，解压后把 `docker-compose.yaml`、`database/` 等需要的文件 / 文件夹复制进项目文件夹。
+
+### 第三步：准备 `.env`（下面两种方式任选一种）
+
+**方式一（推荐）：用 `jh_erp_env.html` 一键生成**
+
+1. 下载仓库根目录的 `jh_erp_env.html`，用电脑浏览器直接双击打开（纯本地运行、不联网）。
+2. 一般保持默认选项即可，点「下载 .env 文件」。
+3. 把下载下来的 `.env` 放到项目文件夹里（和 `docker-compose.yaml` 同一层）。
+
+**方式二：自己填写**
+
+下载仓库根目录的 `.env.example`，改名为 `.env` 放进项目文件夹，参照 [INSTALL.md](INSTALL.md) 第二节填好数据库密码和各项随机密钥（仍是占位值或留空的必填项会被拒绝启动）。
+
+### 第四步：启动部署
+
+**命令行（SSH 进入服务器）：** 进入项目文件夹执行：
 
 ```bash
+cd jh-erp    # 换成你第一步建的项目文件夹路径
 docker compose pull && docker compose up -d
 ```
 
-- 更新到最新构建同样执行 `docker compose pull && docker compose up -d`。
-- 锁定版本：在 `.env` 设 `JH_ERP_IMAGE_TAG=sha-xxxxxxx`（某次提交的构建）或发行版标签 `JH_ERP_IMAGE_TAG=v2.2.75`，再执行 `docker compose pull && docker compose up -d`。
+**NAS / 面板（绿联、群晖、1Panel 等）：** 在 Docker / Compose 管理里新建项目，路径选第一步的项目文件夹（里面有 `docker-compose.yaml` 和 `.env`），直接点「部署 / 构建并启动」即可。
 
-**方式二：本地源码构建（`docker-compose.local.yaml`）**
+首次启动约 3～5 分钟，等 `jh-erp-db`、`jh-erp-provisioner`、`jh-erp-app` 依次变为「健康」后，按下一节「首次访问与隐藏超管入口」访问即可。
 
-```bash
-docker compose -f docker-compose.local.yaml up -d --build
-```
+### 后续更新与本地构建（可选）
+
+- **更新到最新版**：在项目文件夹执行同一条命令 `docker compose pull && docker compose up -d`。
+- **锁定版本**：在 `.env` 里设置 `JH_ERP_IMAGE_TAG=sha-xxxxxxx`（某次提交的构建）或发行版标签 `JH_ERP_IMAGE_TAG=v2.2.75`，再执行 `docker compose pull && docker compose up -d`。默认 `latest` 跟随 main 最新构建。
+- **本地源码构建**（不用预构建镜像，自己从源码构建）：需要把整个仓库源码放到项目目录，然后执行：
+  ```bash
+  docker compose -f docker-compose.local.yaml up -d --build
+  ```
 
 ## 首次访问与隐藏超管入口
 
