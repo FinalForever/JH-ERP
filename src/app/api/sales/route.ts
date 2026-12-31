@@ -23,7 +23,7 @@ import {
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
-import { applyRoundingRule, parsePagination, round2 } from '@/lib/money';
+import { applyRoundingRule, parsePagination, round2, sumMoney } from '@/lib/money';
 import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
@@ -1010,7 +1010,7 @@ export async function POST(req: NextRequest) {
 
           if (hasMultiSpec) {
             const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true, specName: true } });
-            currentQty = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+            currentQty = sumMoney(variants.map((v) => v.stockQty));
             // v2.1.98：多规格父档案库存是各规格之和，合计也可能溢出 Decimal(12,2)
             if (exceedsDecimalLimit(currentQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${lockedProd.name}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小数量或换算率`);
           }

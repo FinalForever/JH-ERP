@@ -3,7 +3,7 @@ import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { checkSensitiveCredentialLock, clearSensitiveCredentialFailures, recordSensitiveCredentialFailure, tenantCredentialSubject } from '@/lib/sensitive-credential-guard';
 import { verifyPassword } from '@/lib/password-hash';
 import { z } from 'zod';
-import { generateTotpSetup, getClientIp, requireAuth, verifyTotpCode, clearSessionCookie, clearElevatedCookie, clearSystemInitCookie } from '@/lib/auth';
+import { generateTotpSetup, generateTotpSetupForSecret, getClientIp, requireAuth, verifyTotpCode, clearSessionCookie, clearElevatedCookie, clearSystemInitCookie } from '@/lib/auth';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
 import { readJsonBody } from '@/lib/request-json';
@@ -26,9 +26,18 @@ export async function GET() {
     return noStoreJson({ totpEnabled: true });
   }
 
-  const setup = await generateTotpSetup(user.username, settings?.shopName || '嘉恒进销存');
   // v2.2.78 L-4：secret 同时绑定到当前用户 + 账套的短时服务端票据 Cookie，POST enable 只认该票据。
-  await setTotpSetupTicketCookie({ kind: 'tenant', userId: auth.user.userId, scopeKey: auth.user.tenantSchema, secret: setup.secret });
+  // v2.2.78 R-3：已有有效未过期且同身份的票据时复用其 secret（不重新生成/覆盖旧票据），
+  // 避免多标签页或重复 GET 作废用户正在扫的二维码；缺失/过期/身份不符才生成新 secret 并下发新票据。
+  const shopName = settings?.shopName || '嘉恒进销存';
+  const existingTicket = await readTotpSetupTicketCookie('tenant', auth.user.userId, auth.user.tenantSchema);
+  let setup: Awaited<ReturnType<typeof generateTotpSetup>>;
+  if (existingTicket) {
+    setup = await generateTotpSetupForSecret(user.username, shopName, existingTicket.secret);
+  } else {
+    setup = await generateTotpSetup(user.username, shopName);
+    await setTotpSetupTicketCookie({ kind: 'tenant', userId: auth.user.userId, scopeKey: auth.user.tenantSchema, secret: setup.secret });
+  }
   return noStoreJson({
     totpEnabled: false,
     secret: setup.secret,

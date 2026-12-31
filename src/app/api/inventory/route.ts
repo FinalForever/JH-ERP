@@ -8,7 +8,7 @@ import { InventoryBizType, Prisma } from '@/generated/prisma/client';
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
-import { parsePagination, round2 } from '@/lib/money';
+import { parsePagination, round2, sumMoney } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { requirePermission } from '@/lib/permissions';
@@ -209,7 +209,7 @@ export async function POST(req: NextRequest) {
         if (row.variantId) {
           await tx.productVariant.update({ where: { id: row.variantId }, data: { stockQty: actualQty } });
           const variants = await tx.productVariant.findMany({ where: { productId: p.id }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
-          const parentStockQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          const parentStockQty = sumMoney(variants.map((variant) => variant.stockQty));
           // v2.1.97：多规格父档案库存是各规格之和，单个规格合规、合计仍可能溢出；
           // 旧代码直接 product.update 才 22003，整张盘点单白做。
           if (exceedsDecimalLimit(parentStockQty, MAX_DECIMAL_12_2)) {

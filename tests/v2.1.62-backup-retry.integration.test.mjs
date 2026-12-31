@@ -125,7 +125,7 @@ test('不可读附件 sidecar 不影响计数/归档；远端失败去重，恢�
       '-pass', 'env:BACKUP_ENCRYPTION_KEY', '-in', encryptedUploads, '-out', decryptedTar,
     ], { env: fixture.envBase, encoding: 'utf8', timeout: 30_000 });
     assert.equal(decrypt.status, 0, `attachment archive decrypts: ${decrypt.stderr}`);
-    const listing = spawnSync('tar', ['-tzf', decryptedTar], { encoding: 'utf8' });
+    const listing = spawnSync('tar', ['-tzf', path.basename(decryptedTar)], { cwd: path.dirname(decryptedTar), encoding: 'utf8' });
     assert.equal(listing.status, 0, `attachment archive opens: ${listing.stderr}`);
     assert.match(listing.stdout, /invoice\.pdf/);
     assert.match(listing.stdout, /catalog\.xlsx/);

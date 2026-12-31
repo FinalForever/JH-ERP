@@ -42,6 +42,11 @@
   - **L-4 2FA 启用 secret 绑定服务端短时票据**：新增 `src/lib/totp-setup-ticket.ts`，`GET /api/auth/2fa` 与 `GET /api/superadmin/security` 生成二维码时把 `secret` 与用途（tenant/superadmin）、`userId`、账套/超管标识和 10 分钟过期时间用 `enc:v1:` AES-256-GCM 加密后写入 HttpOnly、SameSite=Strict、仅限该接口路径的短时 Cookie（无需改数据库 schema）；`POST action=enable` 只认该票据的 `secret`（缺票据/过期/跨用户/自造或篡改 secret 一律 400 并提示重新获取二维码），校验通过并成功开启后立即清除 Cookie；前端请求体保持兼容无需改动。
   - **L-5 初始化状态只读预检**：`ensureSetupTokenState` 在进入写事务前先做一次只读 `platformSetting.findUnique`；状态行已存在、令牌就绪（环境变量或已持久化摘要）且无过期待绑定 TOTP 时直接返回内存状态，不再每次 GET 开启写事务与 advisory lock；仅缺失/过期/需要生成或清理时才进原事务并 double-check。
   - **测试**：新增 `tests/v2.2.78-m1-l5-review.test.ts`（8 项），覆盖 M-1 权限门控、M-2 半分边界与大数值 BigInt 口径及与 `weightedAverageCost4` 对齐、L-1 生成器变量与版本、L-2 文档口径、L-3 可移植性、L-4 票据加解密/篡改/过期/跨身份、L-5 只读预检源码守卫。
+- **复审收口 R-1 / R-2 / R-3 修复（2026-12-31，版本号仍 `2.2.78`，服务端/测试）**：
+  - **R-1 多规格父库存汇总补齐 `sumMoney`**：`inventory/route.ts`、`purchases/route.ts`、`sales/route.ts` 剩余 3 处 `round2(variants/aggregate.reduce(...))` 改为 `@/lib/money` 的 `sumMoney(...)` 十进制 BigInt 累加，与 N7 的 10 处同口径。
+  - **R-2 Windows `tar` 测试可移植性**：`tests/v2.1.62-backup-retry.integration.test.mjs` 改为 `spawnSync('tar', ['-tzf', path.basename(decryptedTar)], { cwd: path.dirname(decryptedTar) })`，避免带盘符的绝对路径被 Windows `tar` 当作远程主机。
+  - **R-3 2FA 绑定 GET 复用有效同身份票据**：`src/lib/auth.ts` 新增 `generateTotpSetupForSecret`（原 `generateTotpSetup` 签名与行为不变）；`GET /api/auth/2fa` 与 `GET /api/superadmin/security` 先读取当前身份的有效未过期票据，命中则复用其 `secret` 生成二维码且不覆盖旧票据，缺失/过期/身份不符时才生成新 `secret` 并下发新票据（避免多标签页或重复 GET 作废正在扫描的二维码）。
+  - **测试**：新增 `tests/v2.2.78-r1-r3-review.test.ts`（3 项）。
 
 ## v2.2.77 (2026-12-28)
 

@@ -232,7 +232,7 @@ test('v2.1.97 #10 盘点写入前拦 diffQty / actualQty 与多规格父库存�
   const stockWrite = body.indexOf('await tx.productVariant.update(');
   assert.ok(diffGuard >= 0 && diffGuard < stockWrite, 'diffQty 必须在写库前拦');
   assert.match(body, /if \(exceedsDecimalLimit\(actualQty, MAX_DECIMAL_12_2\)\) \{/, '实盘数量未拦上限');
-  const parent = body.indexOf('const parentStockQty = round2(');
+  const parent = body.indexOf('const parentStockQty = sumMoney(');
   assert.ok(parent >= 0, '缺 parentStockQty 变量');
   assert.match(body.slice(parent), /if \(exceedsDecimalLimit\(parentStockQty, MAX_DECIMAL_12_2\)\) \{/, '父库存汇总未拦上限');
   assert.match(body.slice(parent), /stockQty: parentStockQty/, '父档案要用已校验的汇总值');

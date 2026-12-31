@@ -591,12 +591,17 @@ export async function clearLoginFailures(ip: string, username: string): Promise<
 /**
  * TOTP 2FA 二维码生成与校验
  */
-export async function generateTotpSetup(username: string, shopName = '嘉恒进销存') {
-  // v1.53：otplib 13。新密钥 20 字节（160 位，RFC 推荐长度），与 Google Authenticator 等兼容
-  const secret = generateSecret({ length: 20 });
+// v2.2.78 R-3：用既有 secret 构造绑定二维码（不重新生成密钥，供 GET 复用有效票据时使用）
+export async function generateTotpSetupForSecret(username: string, shopName: string, secret: string) {
   const otpauth = generateURI({ issuer: shopName, label: username, secret });
   const qrCodeDataUrl = await QRCode.toDataURL(otpauth);
   return { secret, otpauth, qrCodeDataUrl };
+}
+
+export async function generateTotpSetup(username: string, shopName = '嘉恒进销存') {
+  // v1.53：otplib 13。新密钥 20 字节（160 位，RFC 推荐长度），与 Google Authenticator 等兼容
+  const secret = generateSecret({ length: 20 });
+  return generateTotpSetupForSecret(username, shopName, secret);
 }
 
 // otplib 12 生成的旧密钥只有 10 字节，13 默认要求至少 16 字节；放宽下限以免已绑定的 2FA 全部失效

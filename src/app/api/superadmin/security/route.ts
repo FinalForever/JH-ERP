@@ -6,6 +6,7 @@ import {
   clearElevatedCookie,
   clearSessionCookie,
   generateTotpSetup,
+  generateTotpSetupForSecret,
   getClientIp,
   requireSuperAdmin,
   verifyTotpCode,
@@ -56,9 +57,17 @@ export async function GET() {
 
   let totpSetup: { secret: string; qrCodeDataUrl: string } | null = null;
   if (!sa.totpEnabled) {
-    const setup = await generateTotpSetup(sa.username, '嘉恒进销存·超级管理台');
     // v2.2.78 L-4：secret 与服务端短时票据 Cookie 绑定（仅当前超管、仅本接口、10 分钟有效）
-    await setTotpSetupTicketCookie({ kind: 'superadmin', userId: sa.id, scopeKey: sa.id, secret: setup.secret });
+    // v2.2.78 R-3：已有有效未过期且同身份的票据时复用其 secret（不重新生成/覆盖旧票据）；
+    // 缺失/过期/身份不符才生成新 secret 并下发新票据。
+    const issuer = '嘉恒进销存·超级管理台';
+    const existingTicket = await readTotpSetupTicketCookie('superadmin', sa.id, sa.id);
+    const setup = existingTicket
+      ? await generateTotpSetupForSecret(sa.username, issuer, existingTicket.secret)
+      : await generateTotpSetup(sa.username, issuer);
+    if (!existingTicket) {
+      await setTotpSetupTicketCookie({ kind: 'superadmin', userId: sa.id, scopeKey: sa.id, secret: setup.secret });
+    }
     totpSetup = { secret: setup.secret, qrCodeDataUrl: setup.qrCodeDataUrl };
   }
 
