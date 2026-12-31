@@ -553,7 +553,7 @@ export async function PUT(
           variantMap.set(oldItem.variantId, { ...variant, stockQty: afterQty });
           await tx.inventoryLog.create({ data: { productId: oldItem.productId, variantId: oldItem.variantId, changeQty: -subQty, beforeQty, afterQty, unitCost: Number(variant.initialCost || variant.purchasePrice), bizType: InventoryBizType.PURCHASE_VOID, bizId: existing.id, bizNo: existing.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `改单回滚原规格入库 (${existing.orderNo})` } });
           const variants = await tx.productVariant.findMany({ where: { productId: oldItem.productId }, select: { stockQty: true } });
-          const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          const totalStock = sumMoney(variants.map((v) => v.stockQty));
           if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${oldItem.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
           await tx.product.update({ where: { id: oldItem.productId }, data: { stockQty: totalStock } });
           continue;
@@ -600,7 +600,7 @@ export async function PUT(
       const variantProductIds = [...new Set([...rollbackPlans.values()].filter((plan) => plan.variantId).map((plan) => plan.productId))];
       for (const productId of variantProductIds) {
         const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
-        const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+        const totalStock = sumMoney(variants.map((variant) => variant.stockQty));
         if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${productActive.get(productId)?.name || productId}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
         // v2.1.99：回滚后的父商品成本只对正库存规格加权（负库存规格会把分母拉小/拉负），
         // 全部规格均无正库存时回退为 0，与旧口径一致。
@@ -778,7 +778,7 @@ export async function PUT(
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty, purchasePrice: posting.unitBasePrice, initialCost: posting.weightedCost } });
           variantMap.set(item.variantId, { ...variant, stockQty: afterQty, purchasePrice: posting.unitBasePrice, initialCost: posting.weightedCost });
           const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
-          const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          const totalStock = sumMoney(variants.map((v) => v.stockQty));
           if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
           // v2.1.99：只对正库存规格加权；全部无正库存时回退为本次移动加权成本 posting.weightedCost
           await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock, costPrice: calculateWeightedVariantCost4(variants, posting.weightedCost), purchasePrice: posting.unitBasePrice } });
@@ -961,7 +961,7 @@ export async function PATCH(
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
           variantMap.set(item.variantId, { ...variant, stockQty: afterQty });
           const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
-          const totalStock = round2(variants.reduce((sum, v) => sum + Number(v.stockQty), 0));
+          const totalStock = sumMoney(variants.map((v) => v.stockQty));
           if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
           await tx.product.update({ where: { id: item.productId }, data: { stockQty: totalStock } });
           await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty: -subQty, beforeQty, afterQty, unitCost: Number(variant.initialCost || variant.purchasePrice), bizType: InventoryBizType.PURCHASE_VOID, bizId: existing.id, bizNo: existing.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `作废进货单 ${existing.orderNo} 回滚规格库存` } });
@@ -1007,7 +1007,7 @@ export async function PATCH(
       const variantProductIds = [...new Set([...rollbackPlans.values()].filter((plan) => plan.variantId).map((plan) => plan.productId))];
       for (const productId of variantProductIds) {
         const variants = await tx.productVariant.findMany({ where: { productId }, select: { stockQty: true, initialCost: true, purchasePrice: true } });
-        const totalStock = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+        const totalStock = sumMoney(variants.map((variant) => variant.stockQty));
         if (exceedsDecimalLimit(totalStock, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${existing.items.find((row) => row.productId === productId)?.productName || productId}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}）`);
         // v2.1.99：作废回滚后的父商品成本同样只对正库存规格加权，全部无正库存时回退 0。
         await tx.product.update({ where: { id: productId }, data: { stockQty: totalStock, costPrice: calculateWeightedVariantCost4(variants, 0) } });

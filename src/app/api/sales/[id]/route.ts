@@ -9,7 +9,7 @@ import { FundDirection, FundFlowType, InventoryBizType, OrderStatus } from '@/ge
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { serializeForRole } from '@/lib/security';
-import { applyRoundingRule, round2 } from '@/lib/money';
+import { applyRoundingRule, round2, sumMoney } from '@/lib/money';
 import { calculateSalesSettlement } from '@/lib/sales-settlement';
 import { assertConfiguredOrderUnit, calculateOrderLineTotals } from '@/lib/order-units';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, MAX_DECIMAL_12_4, assertDocumentAmountWithinLimit, assertLineAmountWithinLimit, assertQtyWithinLimit, exceedsDecimalLimit } from '@/lib/order-amount-limits';
@@ -255,7 +255,7 @@ export async function PATCH(
             }
             if (hasMultiSpec) {
               const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true } });
-              cur = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+              cur = sumMoney(variants.map((variant) => variant.stockQty));
               if (exceedsDecimalLimit(cur, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${order.items.find((i) => i.productId === pid)?.productName || pid}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法作废单据 ${order.orderNo}`);
             }
             await tx.product.update({ where: { id: pid }, data: { stockQty: cur } });
@@ -995,7 +995,7 @@ export async function PUT(
       for (const [pid, st] of stockMap.entries()) {
         if (st.hasMultiSpec) {
           const variants = await tx.productVariant.findMany({ where: { productId: pid }, select: { stockQty: true, specName: true } });
-          const finalQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          const finalQty = sumMoney(variants.map((variant) => variant.stockQty));
           if (exceedsDecimalLimit(finalQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${st.name}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），本次改单已取消`);
           if (!allowNeg) {
             const negative = findNegativeFinalStock([

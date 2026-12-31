@@ -106,6 +106,15 @@ export async function PATCH(req: NextRequest) {
   const body = jsonBody.body;
   const tenant = await publicPrisma.tenant.findUnique({ where: { id: String(body.tenantId || '') } });
   if (!tenant) return noStoreJson({ error: '账套不存在' }, { status: 404 });
+  // v2.2.78（N4）：修改（含关闭）定时备份策略与恢复/删除同属超管高危写操作，必须二次验证
+  const reauthError = await verifySuperAdminReauth({
+    userId: auth.user.userId,
+    ip: getClientIp(req),
+    password: body.password,
+    totpCode: body.totpCode,
+    actionLabel: '修改账套定时备份策略',
+  });
+  if (reauthError) return reauthError;
   const intervalHours = Math.round(Number(body.intervalHours));
   const keepCount = Math.round(Number(body.keepCount));
   if (!Number.isFinite(intervalHours) || intervalHours < POLICY_LIMITS.minIntervalHours || intervalHours > POLICY_LIMITS.maxIntervalHours) {
@@ -146,6 +155,15 @@ export async function POST(req: NextRequest) {
   if (action === 'run') {
     const tenant = await publicPrisma.tenant.findUnique({ where: { id: String(body.tenantId || '') } });
     if (!tenant) return noStoreJson({ error: '账套不存在' }, { status: 404 });
+    // v2.2.78（N4）：手动创建账套备份需二次验证（与恢复/删除一致）
+    const reauthError = await verifySuperAdminReauth({
+      userId: auth.user.userId,
+      ip,
+      password: body.password,
+      totpCode: body.totpCode,
+      actionLabel: '手动创建账套备份',
+    });
+    if (reauthError) return reauthError;
     try {
       const b = await createTenantBackup(
         { id: tenant.id, schemaName: tenant.schemaName, accountCode: tenant.accountCode, shopName: tenant.shopName },

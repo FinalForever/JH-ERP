@@ -840,6 +840,8 @@ model PlatformSetting {
   uploadOrphanMinAgeHours      Int?     @map("upload_orphan_min_age_hours")
   uploadOrphanTrashDays        Int?     @map("upload_orphan_trash_days")
   uploadOrphanSweepIntervalMs  Int?     @map("upload_orphan_sweep_interval_ms")
+  /// v2.2.78（P2）：超管首次初始化的一次性令牌 sha256 摘要与待绑定 2FA 密钥（enc:v1 密文 + expiresAt）的 JSON 文本；初始化完成后清空。
+  superadminSetupState         String?  @map("superadmin_setup_state")
   updatedAt                   DateTime @updatedAt @map("updated_at")
 
   @@map("platform_settings")

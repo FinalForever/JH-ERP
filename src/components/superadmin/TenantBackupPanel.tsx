@@ -80,6 +80,9 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
   const [restoreTarget, setRestoreTarget] = useState<BackupRow | null>(null);
   const [restoreTo, setRestoreTo] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<BackupRow | null>(null);
+  // v2.2.78（N4）：保存（含关闭）备份策略与立即备份均需超管二次验证
+  const [policyTarget, setPolicyTarget] = useState<PolicyRow | null>(null);
+  const [runTarget, setRunTarget] = useState<PolicyRow | null>(null);
 
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -140,26 +143,44 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
       const d = drafts[t.id];
       const intervalHours = Number(d.intervalHours);
       const keepCount = Number(d.keepCount);
+      if (!Number.isFinite(intervalHours) || !Number.isFinite(keepCount)) {
+        appAlert('请输入有效的备份间隔与保留份数');
+        return;
+      }
       if (keepCount < t.policy.keepCount) {
         const autoCount = backups.filter((b) => b.schemaName === t.schemaName && b.kind === 'AUTO').length;
         if (autoCount > keepCount && !(await appConfirm(`保留份数从 ${t.policy.keepCount} 改为 ${keepCount}，将在下次定时备份轮换时生效（现有备份不会被立即删除），确定保存吗？`))) return;
       }
-      setBusyTenant(t.id);
+      // v2.2.78（N4）：保存（含关闭定时备份）前先弹超管二次验证，验证通过后由 submitPolicy 提交 PATCH
+      setPolicyTarget(t);
+    } finally {
+      busyTenantRef.current = false;
+    }
+  }
+
+  async function submitPolicy(t: PolicyRow, password: string, totpCode: string): Promise<string | null> {
+    const d = drafts[t.id];
+    const intervalHours = Number(d.intervalHours);
+    const keepCount = Number(d.keepCount);
+    if (busyTenantRef.current) return '操作进行中，请稍候';
+    busyTenantRef.current = true;
+    setBusyTenant(t.id);
+    try {
       const res = await fetch('/api/superadmin/backups', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tenantId: t.id, enabled: d.enabled, intervalHours, keepCount }),
+        body: JSON.stringify({ tenantId: t.id, enabled: d.enabled, intervalHours, keepCount, password, totpCode }),
       });
       const r = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(r.error || '保存失败');
-        return;
-      }
+      if (!res.ok) return r.error || '保存失败';
+      setPolicyTarget(null);
       await load();
       onChanged?.();
+      return null;
     } catch {
       // v2.1.93：网络中断/非 JSON 响应要有明确提示，旧代码只有 finally
       appAlert('保存备份策略失败，请检查服务器连接');
+      return '保存备份策略失败，请检查服务器连接';
     } finally {
       busyTenantRef.current = false;
       setBusyTenant('');
@@ -170,23 +191,34 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
     // v2.1.96：手动备份是重操作（整库导出+打包），同一账套双击两次会跑两遍、生成两份自动备份之外的副本
     if (busyTenantRef.current) return;
     busyTenantRef.current = true;
+    try {
+      // v2.2.78（N4）：立即备份前先弹超管二次验证，验证通过后由 submitRun 提交 POST action=run
+      setRunTarget(t);
+    } finally {
+      busyTenantRef.current = false;
+    }
+  }
+
+  async function submitRun(t: PolicyRow, password: string, totpCode: string): Promise<string | null> {
+    if (busyTenantRef.current) return '操作进行中，请稍候';
+    busyTenantRef.current = true;
     setBusyTenant(t.id);
     try {
       const res = await fetch('/api/superadmin/backups', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'run', tenantId: t.id }),
+        body: JSON.stringify({ action: 'run', tenantId: t.id, password, totpCode }),
       });
       const r = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        appAlert(r.error || '备份失败');
-        return;
-      }
+      if (!res.ok) return r.error || '备份失败';
+      setRunTarget(null);
       appAlert(`账套 ${t.accountCode} 已完成手动备份（${r.backup.rowCount} 行数据、${r.backup.attachmentCount} 个附件，${fmtSize(r.backup.sizeBytes)}）。手动备份不参与自动轮换。`);
       await load();
       onChanged?.();
+      return null;
     } catch {
       appAlert('手动备份请求未能完成，请刷新列表确认是否已经生成备份');
+      return '手动备份请求未能完成，请刷新列表确认是否已经生成备份';
     } finally {
       busyTenantRef.current = false;
       setBusyTenant('');
@@ -480,6 +512,30 @@ export function TenantBackupPanel({ totpEnabled, onChanged }: { totpEnabled: boo
           description={`永久删除账套「${deleteTarget.accountCode}」在 ${fmtTime(deleteTarget.createdAt)} 的备份（${deleteTarget.kindLabel}），删除后无法找回。`}
           onSubmit={submitDelete}
           onClose={() => setDeleteTarget(null)}
+        />
+      )}
+
+      {policyTarget && (
+        <SuperAdminReauthDialog
+          title="保存账套定时备份策略"
+          totpEnabled={totpEnabled}
+          confirmLabel="确认保存"
+          danger={false}
+          description={`保存账套「${policyTarget.accountCode}」的定时备份策略：${drafts[policyTarget.id]?.enabled ? '开启' : '关闭'}，每 ${drafts[policyTarget.id]?.intervalHours || '-'} 小时，保留 ${drafts[policyTarget.id]?.keepCount || '-'} 份。关闭后该账套不再自动定时备份。`}
+          onSubmit={(password, totpCode) => submitPolicy(policyTarget, password, totpCode)}
+          onClose={() => setPolicyTarget(null)}
+        />
+      )}
+
+      {runTarget && (
+        <SuperAdminReauthDialog
+          title="立即备份账套"
+          totpEnabled={totpEnabled}
+          confirmLabel="确认备份"
+          danger={false}
+          description={`立即为账套「${runTarget.accountCode}」创建一份手动全量备份（整库导出并打包附件，不参与自动轮换）。`}
+          onSubmit={(password, totpCode) => submitRun(runTarget, password, totpCode)}
+          onClose={() => setRunTarget(null)}
         />
       )}
     </div>

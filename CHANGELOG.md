@@ -15,6 +15,17 @@
 - **L12 容器权限最小化**：`docker-compose.yaml` / `docker-compose.local.yaml` 的 `app` 服务新增 `cap_drop: [ALL]` 与最小 `cap_add`（`CHOWN`、`FOWNER`、`DAC_OVERRIDE`、`SETUID`、`SETGID`），保持 `no-new-privileges:true`。
 - **高级查询/高级搜索输入框统一「×」清除按钮**：`SearchClearButton` 支持自定义 `aria-label`；新增 `AdvancedSearchInput` 组件（有内容时才显示 ×、统一预留 `pr-7` 不挡文字）；销售单（含退货单/报价单）、进货单高级查询的商品名称/规格/货号/税收编码/条形码/客户（同步清空 `customerId`/`customerName` 与下拉状态）/商品备注/单据备注/快递单号，商品列表高级查询全部文本与数字输入框，以及收付款选单弹窗的单据编号与备注均已接入。
 - **快速查价「进货价(仅老板)」开关**：系统设置新增 `showPurchasePriceInQuickPrice`（默认开启，仅 ADMIN 可改；数据库 `SystemSetting` 新列默认 `true`）；关闭后即便老板在快速查价接口与弹窗中也不下发/不显示进货价（`hidePurchasePriceInQuickPrice: true`），不影响进货单、开单联想等其他页面的进货价权限口径。
+- **复审报告 P1–P5 与深挖补充 N2/N4/N7/N8 修复（2026-12-31，版本号仍 `2.2.78`，服务端/网页）**：
+  - **P1 备份恢复放行全额抹零流水**：`src/lib/backup-restore.ts` 的 `fundFlows.amount` 由 `{ min: 0, exclusiveMin: true }` 改为 `{ min: 0 }`，并新增联合校验 `amount + discountAmount + prepayDeduct > 0`（定点 BigInt 求和）；合法的 `amount=0, discountAmount>0`（或 `prepayDeduct>0`）流水恢复通过，三项全 0 的伪造流水仍 400 拒绝。
+  - **P2 超管初始化状态落库**：`PlatformSetting` 新增可空列 `superadminSetupState`（`superadmin_setup_state`）；未配置有效环境变量令牌时生成的 256-bit 随机令牌仅以 sha256 摘要持久化，`init-totp` 生成的待绑定 2FA 密钥以 `enc:v1:` 加密并带 10 分钟过期时间写入同一 JSON，事务级 advisory lock `7812345602` 串行化读写；多实例或中途重启后 `init-totp` → 提交链路不中断，初始化成功在同一事务内原子清空。
+  - **P3 快速查价嵌套进货价屏蔽**：新增 `src/lib/quick-price-mask.ts`，开关关闭时深度将顶层 `purchasePrice`、`multiUnits[].purchasePrice`、`variants[].purchasePrice` 与 `variants[].subPrices[].purchasePrice` 等任意嵌套层置为 `null`，其他价格字段不变；`?for=purchase` 与 `?mode=suggest` 原口径不变。
+  - **P4 上传配额去重扫描**：`POST /api/uploads` 保留读文件内容前按声明大小的早拒，只调用一次 `getTenantUploadUsageBytes()` 并把用量经 `saveValidatedUploadBatch(..., { precomputedUsageBytes })` 传入，避免整批保存再扫一遍全目录；单测等直接调用默认仍做全量配额校验。
+  - **P5 初始化令牌强度校验**：`SUPERADMIN_SETUP_TOKEN` 复用 `jwtSecretProblem` 口径（≥32 字符、非占位词、非低熵），不合规时视为未配置并在服务端日志打印 `[ERP][SUPERADMIN-SETUP]` 告警一次后回退随机日志令牌；`order-snapshot.ts` 的 `specName ?? ''` 经核实无害保持。
+  - **N2 恢复后标识校正**：`src/lib/tenant-backup.ts` 去掉 `backup.schemaName !== targetSchema` 条件，同账套与跨账套恢复后一律以 `public.tenant` 校正 `system_settings.orgAccount / orgEmail`。
+  - **N4 超管备份二次验证**：`/api/superadmin/backups` 的 `PATCH`（含关闭定时备份）与 `POST action=run` 补齐 `verifySuperAdminReauth`；`TenantBackupPanel` 保存策略/立即备份接入 `SuperAdminReauthDialog` 并随请求提交密码与 2FA 动态口令。
+  - **N8 销售导入快照覆盖**：`sales/import` 命中已有商品/规格时调用 `resolveItemSnapshot` 用库内真值覆盖 `productName/spec/skuCode/barcode` 快照（自动新建商品仍采信导入行输入）。
+  - **N7 多规格父库存汇总**：`sales/import`、`purchases/returns`、`purchases/returns/[id]`、`sales/[id]`、`purchases/[id]` 共 10 处 `round2(variants.reduce(...))` 统一改为 `sumMoney(...)`。
+  - **测试**：新增 `tests/v2.2.78-review-p1-p5.test.ts`（5 项）与 `tests/v2.2.78-n2-n4-n7-n8.test.ts`（4 项），并同步旧静态断言。
 - **版本**：服务端、Windows 桌面端与手机 App 统一为 `2.2.78`（手机 App 无功能改动，仅版本号同步并重打 iOS IPA；服务端仍接受 `2.1.38` 及以上）。
 - **三端依赖安全修复与同大版本小版本全面升级（2026-12-31，版本号仍 `2.2.78`，三端 `npm audit` 均 0 漏洞）**：
   - 根目录：`overrides.glob` 升至 `15.0.20`（修复 GHSA-ph72-6qx5-m2gq / CVE-2026-162270），`overrides` 内 `minimatch` 升至 `11.0.31`；直接依赖同大版本升级 `lucide-react@1.97.0`、`mmdb-lib@3.0.7`、`tsx@4.23.18`，`npm update` 刷新间接小版本（`glob@15.0.20`、`minimatch@11.0.31`、`electron-to-chromium@1.5.516`）。

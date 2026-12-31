@@ -1136,14 +1136,13 @@ export async function restoreTenantBackup(opts: {
       { timeout: TX_TIMEOUT_MS, maxWait: 60_000 },
     );
 
-    // 恢复到另一个账套时，账套登录标识以目标账套为准
-    if (backup.schemaName !== targetSchema) {
-      const target = await publicPrisma.tenant.findFirst({ where: { schemaName: targetSchema } });
-      if (target) {
-        await getPrismaForSchema(targetSchema)
-          .systemSetting.updateMany({ data: { orgAccount: target.accountCode, orgEmail: target.email || '' } })
-          .catch(() => undefined);
-      }
+    // v2.2.78（N2）：无论同账套还是跨账套恢复，账套登录标识一律以 public.tenant 为准校正，
+    // 防止旧备份把 system_settings.orgAccount / orgEmail 回退成旧值，导致下次保存设置反向覆盖 public.tenant.accountCode 或 409。
+    const target = await publicPrisma.tenant.findFirst({ where: { schemaName: targetSchema } });
+    if (target) {
+      await getPrismaForSchema(targetSchema)
+        .systemSetting.updateMany({ data: { orgAccount: target.accountCode, orgEmail: target.email || '' } })
+        .catch(() => undefined);
     }
 
     invalidateSearchCache(targetSchema);

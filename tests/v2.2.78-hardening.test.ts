@@ -20,11 +20,11 @@ import {
 } from '../src/lib/upload';
 import {
   clearSetupState,
-  ensureSetupTokenLogged,
   getPendingTotpSecret,
   resetSetupStateForTests,
   resolveSetupToken,
   setPendingTotpSecret,
+  setupTokenEnvProblem,
   setupTokenSource,
   verifySetupToken,
 } from '../src/lib/superadmin-setup-token';
@@ -36,9 +36,12 @@ const read = (p: string) => readFileSync(p, 'utf8');
 
 test('H1 bootstrap token：环境变量优先、随机生成 256-bit、timingSafeEqual 校验', () => {
   const prev = process.env.SUPERADMIN_SETUP_TOKEN;
+  const validEnv = '3f7a9c1d5b2e8f406a1c9d3e7b5f2084c6d9e1a3b7f2048c6e9a1d3b5f7c2048';
   try {
     delete process.env.SUPERADMIN_SETUP_TOKEN;
     resetSetupStateForTests();
+    assert.equal(setupTokenSource(), 'log');
+    assert.equal(setupTokenEnvProblem(''), null);
     assert.equal(setupTokenSource(), 'log');
     const first = resolveSetupToken();
     assert.equal(first.source, 'log');
@@ -49,15 +52,14 @@ test('H1 bootstrap token：环境变量优先、随机生成 256-bit、timingSaf
     assert.equal(verifySetupToken('wrong-token'), false);
     assert.equal(verifySetupToken(first.token.slice(0, 63)), false);
     assert.equal(verifySetupToken(null), false);
-    ensureSetupTokenLogged();
-    ensureSetupTokenLogged();
     clearSetupState();
     assert.notEqual(resolveSetupToken().token, first.token, '清空后重新生成新 token');
 
-    process.env.SUPERADMIN_SETUP_TOKEN = 'fixed-env-token-value';
+    process.env.SUPERADMIN_SETUP_TOKEN = validEnv;
     resetSetupStateForTests();
+    assert.equal(setupTokenEnvProblem(validEnv), null);
     assert.equal(setupTokenSource(), 'env');
-    assert.equal(verifySetupToken('fixed-env-token-value'), true);
+    assert.equal(verifySetupToken(validEnv), true);
     assert.equal(verifySetupToken('other'), false);
     const moduleSource = read('src/lib/superadmin-setup-token.ts');
     assert.match(moduleSource, /crypto\.timingSafeEqual/);
@@ -91,6 +93,9 @@ test('H1 setup 路由：GET 不吐密钥、POST 校验 token 且强制 enableTot
   assert.match(route, /verifySetupToken\(/);
   assert.match(route, /enableTotp !== true/);
   assert.match(route, /getPendingTotpSecret\(\)/);
+  assert.match(route, /persistSetupState\(\)/);
+  assert.match(route, /await ensureSetupTokenLogged\(\)/);
+  assert.match(route, /superadminSetupState: null/);
   assert.match(route, /clearSetupState\(\)/);
   assert.match(route, /verifyTotpCode\(/);
   const loginPage = read('src/app/login/page.tsx');
@@ -352,8 +357,9 @@ test('快速查价进货价开关：设置项白名单/仅 ADMIN/公开响应/�
   const route = read('src/app/api/products/quick-price/route.ts');
   assert.match(route, /showPurchasePriceInQuickPrice/);
   assert.match(route, /hidePurchasePriceInQuickPrice/);
-  assert.match(route, /purchasePrice: null/);
   assert.match(route, /maskPurchasePrice/);
+  assert.match(route, /maskQuickPricePurchasePricesDeep/);
+  assert.match(read('src/lib/quick-price-mask.ts'), /purchasePrice: null|key === 'purchasePrice' \? null/);
   const modal = read('src/components/QuickPriceModal.tsx');
   assert.match(modal, /showPurchasePriceInQuickPrice\?: boolean/);
   assert.match(modal, /hasUserPermission\(currentUser, 'sensitive\.purchasePrice'\) && showPurchasePriceInQuickPrice !== false/);

@@ -9,7 +9,7 @@ import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { chunkArray } from '@/lib/batch';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { hasPermission, requirePermission } from '@/lib/permissions';
-import { round2 } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import { toPinyinInitials } from '@/lib/pinyin';
 import { writeAuditLog } from '@/lib/audit';
 import { generateDocNo } from '@/lib/sequence';
@@ -26,6 +26,7 @@ import { ledgerCustomerBlockReason, ledgerProductBlockReason } from '@/lib/maste
 import { BELOW_PURCHASE_PERMISSION, BelowPurchasePriceError, firstBelowPurchaseLineNo } from '@/lib/below-purchase-guard';
 import { ORDER_DOC_REMARK_MAX, ORDER_ITEM_REMARK_MAX, ORDER_SHORT_TEXT_MAX, ORDER_TINY_TEXT_MAX } from '@/lib/order-text-limits';
 import { acquireImportReservation, checkImportJobConcurrency, createImportJob, runImportJob, updateImportJobProgress, type ImportJobProgressPatch } from '@/lib/import-jobs';
+import { resolveItemSnapshot } from '@/lib/order-snapshot';
 
 const MAX_IMPORT_SIZE = XLSX_IMPORT_MAX_FILE_BYTES;
 const SALES_IMPORT_BATCH_SIZE = 100;
@@ -485,7 +486,8 @@ export async function POST(req: NextRequest) {
     let customerWalkInCache = new Map<string, boolean>(existingCustomers.map((c) => [c.id, c.isDefaultWalkIn]));
     // v2.2.05：`purchasePrice`（基本单位进货价）随匹配结果一起带出，供「低于进货价」闸门逐行核算；
     // 0 表示档案没填进货价（不参与校验），与开单 / 改单同一口径。
-    type ProductImportInfo = { id: string; cost: number; purchasePrice: number; variantId: string | null; hasMultiSpec: boolean; name: string; spec: string; skuCode: string | null; brand: string | null; primaryUnit: string; units: Record<string, number> };
+    // v2.2.78（N8）：命中已有商品/规格时，snapshot 用库内真值（resolveItemSnapshot）覆盖导入行快照字段
+    type ProductImportInfo = { id: string; cost: number; purchasePrice: number; variantId: string | null; hasMultiSpec: boolean; name: string; spec: string; skuCode: string | null; brand: string | null; primaryUnit: string; units: Record<string, number>; snapshot: { productName: string; spec: string | null; skuCode: string | null; barcode: string | null } };
     const unitMapOf = (primaryUnit: string | null | undefined, multiUnits: unknown, subPrices?: unknown): Record<string, number> => {
       const primary = (primaryUnit || '件').trim() || '件';
       const map: Record<string, number> = { [primary]: 1 };
@@ -536,7 +538,15 @@ export async function POST(req: NextRequest) {
     ) => {
       if (p.hasMultiSpec) {
         for (const variant of p.variants) {
-          const info: ProductImportInfo = { id: p.id, cost: Number(variant.initialCost || variant.purchasePrice || 0), purchasePrice: Number(variant.purchasePrice || 0), variantId: variant.id, hasMultiSpec: true, name: p.name.trim(), spec: variant.specName.trim(), skuCode: variant.skuCode?.trim() || p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits, variant.subPrices) };
+          const info: ProductImportInfo = {
+            id: p.id, cost: Number(variant.initialCost || variant.purchasePrice || 0), purchasePrice: Number(variant.purchasePrice || 0), variantId: variant.id, hasMultiSpec: true,
+            name: p.name.trim(), spec: variant.specName.trim(), skuCode: variant.skuCode?.trim() || p.skuCode?.trim() || null, brand: p.brand?.trim() || null,
+            primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits, variant.subPrices),
+            snapshot: resolveItemSnapshot(
+              { name: p.name, spec: p.spec ?? null, skuCode: p.skuCode, barcode: p.barcode },
+              { specName: variant.specName, skuCode: variant.skuCode, barcode: variant.barcode },
+            ),
+          };
           identityMap.set(productIdentityKey({ name: p.name, spec: variant.specName, skuCode: info.skuCode, brand: p.brand }), info);
           registerLoose(info, looseMap);
           if (variant.barcode) registerBarcode(variant.barcode, info, barcodeMap);
@@ -547,7 +557,12 @@ export async function POST(req: NextRequest) {
           }
         }
       } else {
-        const info: ProductImportInfo = { id: p.id, cost: Number(p.costPrice || p.purchasePrice || 0), purchasePrice: Number(p.purchasePrice || 0), variantId: null, hasMultiSpec: false, name: p.name.trim(), spec: (p.spec || '').trim(), skuCode: p.skuCode?.trim() || null, brand: p.brand?.trim() || null, primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits) };
+        const info: ProductImportInfo = {
+          id: p.id, cost: Number(p.costPrice || p.purchasePrice || 0), purchasePrice: Number(p.purchasePrice || 0), variantId: null, hasMultiSpec: false,
+          name: p.name.trim(), spec: (p.spec || '').trim(), skuCode: p.skuCode?.trim() || null, brand: p.brand?.trim() || null,
+          primaryUnit: (p.primaryUnit || '件').trim(), units: unitMapOf(p.primaryUnit, p.multiUnits),
+          snapshot: resolveItemSnapshot({ name: p.name, spec: p.spec ?? null, skuCode: p.skuCode, barcode: p.barcode }),
+        };
         identityMap.set(productIdentityKey({ name: p.name, spec: p.spec || '', skuCode: p.skuCode, brand: p.brand }), info);
         registerLoose(info, looseMap);
         if (p.barcode) registerBarcode(p.barcode, info, barcodeMap);
@@ -834,7 +849,8 @@ export async function POST(req: NextRequest) {
                 });
                 const newUnit = it.unit.trim() || '件';
                 // v2.2.05：本次新建档的商品还没有进货价，按 0 处理（不参与低于进货价校验）。
-                prodInfo = { id: newProd.id, cost: 0, purchasePrice: 0, variantId: null, hasMultiSpec: false, name: it.productName.trim(), spec: (it.spec || '').trim(), skuCode: it.skuCode?.trim() || null, brand: null, primaryUnit: newUnit, units: { [newUnit]: 1 } };
+                // 本次自动新建的商品：快照沿用导入行输入值（落库值即输入值）
+                prodInfo = { id: newProd.id, cost: 0, purchasePrice: 0, variantId: null, hasMultiSpec: false, name: it.productName.trim(), spec: (it.spec || '').trim(), skuCode: it.skuCode?.trim() || null, brand: null, primaryUnit: newUnit, units: { [newUnit]: 1 }, snapshot: { productName: it.productName, spec: it.spec, skuCode: it.skuCode, barcode: it.barcode } };
                 productByIdentity.set(identityKey, prodInfo);
                 registerLoose(prodInfo, productLoose);
                 if (safeBarcode) registerBarcode(safeBarcode, prodInfo, productByBarcode);
@@ -861,10 +877,11 @@ export async function POST(req: NextRequest) {
                 lineNo: i + 1,
                 productId: prodInfo.id,
                 variantId: prodInfo.variantId,
-                productName: it.productName,
-                spec: it.spec,
-                skuCode: it.skuCode,
-                barcode: it.barcode,
+                // v2.2.78（N8）：命中已有商品/规格时使用库内真值快照，避免宽松匹配下空白/未登记条码污染快照
+                productName: prodInfo.snapshot.productName,
+                spec: prodInfo.snapshot.spec,
+                skuCode: prodInfo.snapshot.skuCode,
+                barcode: prodInfo.snapshot.barcode,
                 unit: resolvedUnit.unit,
                 unitRate: resolvedUnit.rate,
                 qty: it.qty,
@@ -1122,7 +1139,7 @@ export async function POST(req: NextRequest) {
                   stockByVariant.set(item.variantId, { ...variantState, qty: afterQty });
                   await tx.inventoryLog.create({ data: { productId: item.productId, variantId: item.variantId, changeQty, beforeQty, afterQty, unitCost: item.unitCost, bizType: orderType === OrderType.RETURN ? InventoryBizType.RETURN : InventoryBizType.SALE, bizId: order.id, bizNo: g.orderNo, operatorId: auth.user.userId, operatorName: auth.user.name, remark: `导入${orderType === OrderType.RETURN ? '退货入库' : '销售出库'} (${g.customerName})` } });
                   const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
-                  const parentQty = round2(variants.reduce((sum, row) => sum + Number(row.stockQty), 0));
+                  const parentQty = sumMoney(variants.map((row) => row.stockQty));
                   // v2.1.97：多规格父档案库存是各规格之和，合计也可能是溢出值。
                   if (exceedsDecimalLimit(parentQty, MAX_DECIMAL_12_2)) {
                     throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小各规格库存后再导入`);

@@ -55,11 +55,14 @@ export async function getTenantUploadUsageBytes(schema: string): Promise<number>
   return primary + fallback;
 }
 
-/** v2.2.78（L8）：上传前校验账套附件总容量配额，超限抛 UploadQuotaExceededError。 */
-export async function assertTenantUploadQuota(schema: string, additionalBytes: number): Promise<void> {
+/** v2.2.78（L8）：上传前校验账套附件总容量配额，超限抛 UploadQuotaExceededError。
+ * v2.2.78（P4）：可选传入已扫描的预检查用量 precomputedUsageBytes，避免同一请求重复全目录扫描。 */
+export async function assertTenantUploadQuota(schema: string, additionalBytes: number, precomputedUsageBytes?: number): Promise<void> {
   if (!Number.isFinite(additionalBytes) || additionalBytes <= 0) return;
   const quotaBytes = getTenantUploadQuotaBytes();
-  const usedBytes = await getTenantUploadUsageBytes(schema);
+  const usedBytes = precomputedUsageBytes !== undefined && Number.isFinite(precomputedUsageBytes) && precomputedUsageBytes >= 0
+    ? precomputedUsageBytes
+    : await getTenantUploadUsageBytes(schema);
   if (usedBytes + additionalBytes > quotaBytes) {
     const quotaMb = Math.max(1, Math.round(quotaBytes / (1024 * 1024)));
     const usedMb = (usedBytes / (1024 * 1024)).toFixed(1);
@@ -307,13 +310,21 @@ export async function saveValidatedUpload(buffer: Buffer, schema: string, upload
  * 先清理本批次此前已写入的文件与 `.upload-auth` 元数据，再把原始错误抛给调用方，
  * 不在磁盘上留下调用方拿不到文件名的孤儿文件。
  */
+export interface SaveValidatedUploadBatchOptions {
+  /** 路由在读取文件内容前已调用 getTenantUploadUsageBytes() 得到的用量；传入后本函数不再重复扫目录。 */
+  precomputedUsageBytes?: number;
+}
+
 export async function saveValidatedUploadBatch(
   buffers: readonly Buffer[],
   schema: string,
   uploadedBy?: string,
+  options?: SaveValidatedUploadBatchOptions,
 ): Promise<SavedUpload[]> {
   // v2.2.78（L8）：整批落盘前先校验租户附件总容量配额（默认 2048MB，TENANT_UPLOAD_QUOTA_MB 可调）
-  await assertTenantUploadQuota(schema, buffers.reduce((sum, buf) => sum + buf.length, 0));
+  // v2.2.78（P4）：路由已预检时传入 precomputedUsageBytes，仅做算术校验，不重复扫目录；
+  // 单测/其他调用方不传时保持默认全量配额校验行为。
+  await assertTenantUploadQuota(schema, buffers.reduce((sum, buf) => sum + buf.length, 0), options?.precomputedUsageBytes);
   const saved: SavedUpload[] = [];
   try {
     for (const buffer of buffers) {

@@ -4,7 +4,7 @@ import { NextRequest } from 'next/server';
 import { noStoreJson, withNoStore } from '@/lib/api-cache';
 import { requireAuth } from '@/lib/auth';
 import { hasAnyPermission } from '@/lib/permissions';
-import { ALLOWED_UPLOAD_ENTITIES, MAX_FILE_SIZE, MAX_FILES_PER_ENTITY, UploadQuotaExceededError, assertTenantUploadQuota, saveValidatedUploadBatch } from '@/lib/upload';
+import { ALLOWED_UPLOAD_ENTITIES, MAX_FILE_SIZE, MAX_FILES_PER_ENTITY, UploadQuotaExceededError, assertTenantUploadQuota, getTenantUploadUsageBytes, saveValidatedUploadBatch } from '@/lib/upload';
 import { readFormDataWithLimit, RequestBodyTooLargeError, UPLOAD_ROUTE_MAX_BODY_BYTES } from '@/lib/request-body-limit';
 import { UPLOAD_WRITE_PERMISSIONS } from '@/lib/upload-access';
 
@@ -45,15 +45,17 @@ export async function POST(req: NextRequest) {
     if (files.some((file) => file.size > MAX_FILE_SIZE)) {
       return noStoreJson({ error: '单个附件不能超过 10MB' }, { status: 400 });
     }
-    // v2.2.78（L8）：租户附件总容量配额（默认 2048MB，TENANT_UPLOAD_QUOTA_MB 可调），超限返回 413
-    await assertTenantUploadQuota(auth.user.tenantSchema, files.reduce((sum, file) => sum + file.size, 0));
+    // v2.2.78（L8）：租户附件总容量配额（默认 2048MB，TENANT_UPLOAD_QUOTA_MB 可调），在读文件内容前先按声明大小早拒，超限返回 413
+    // v2.2.78（P4）：这里只扫一次目录，把用量传给 saveValidatedUploadBatch，避免整批保存时重复扫描
+    const usedBytes = await getTenantUploadUsageBytes(auth.user.tenantSchema);
+    await assertTenantUploadQuota(auth.user.tenantSchema, files.reduce((sum, file) => sum + file.size, 0), usedBytes);
     // v2.2.77 F-03：整批顺序保存，后续任一文件失败时由 saveValidatedUploadBatch 回滚本批已落盘文件
     const buffers: Buffer[] = [];
     for (const file of files) {
       const arrayBuf = await file.arrayBuffer();
       buffers.push(Buffer.from(arrayBuf));
     }
-    const uploaded = await saveValidatedUploadBatch(buffers, auth.user.tenantSchema, auth.user.userId);
+    const uploaded = await saveValidatedUploadBatch(buffers, auth.user.tenantSchema, auth.user.userId, { precomputedUsageBytes: usedBytes });
 
     return noStoreJson({ files: uploaded }, { status: 201 });
   } catch (err) {

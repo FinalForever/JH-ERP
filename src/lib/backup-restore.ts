@@ -2,6 +2,7 @@ import { SETTINGS_FIELD_NAMES, validateSettingsPatch } from '@/lib/settings-vali
 import { DEFAULT_SALES_PRICE_HINT_FIELDS } from '@/lib/sales-price-hint';
 import { currentPrintTemplateLayoutError } from '@/lib/print-template';
 import { isValidAttachmentUploadReference, isValidImageUploadReference } from '@/lib/upload-reference.mjs';
+import { toScaledBigInt } from '@/lib/money';
 
 export const BACKUP_DATA_COLLECTIONS = [
   'systemSettings',
@@ -506,19 +507,34 @@ function validateBackupBusinessRows(data: FullBackupPayload['data']): string | n
     checkDateField(row, 'createdAt', w),
   ]);
 
-  pushRows('备份财务流水', data.fundFlows, (row, w) => [
-    checkEnumField(row, 'flowType', w, BACKUP_ENUMS.fundFlowType),
-    checkEnumField(row, 'direction', w, BACKUP_ENUMS.fundDirection),
-    checkEnumField(row, 'status', w, BACKUP_ENUMS.orderStatus),
-    checkStringField(row, 'flowNo', w, { maxLength: 80 }),
-    checkDecimalField(row, 'amount', w, { min: 0, exclusiveMin: true }),
-    checkDecimalField(row, 'discountAmount', w, { min: 0 }),
-    checkDecimalField(row, 'prepayDeduct', w, { min: 0 }),
-    checkDateField(row, 'bizDate', w),
-    checkDateField(row, 'voidedAt', w, { allowNull: true }),
-    checkDateField(row, 'createdAt', w),
-    checkDateField(row, 'updatedAt', w),
-  ]);
+  pushRows('备份财务流水', data.fundFlows, (row, w) => {
+    const checks: Array<string | null> = [
+      checkEnumField(row, 'flowType', w, BACKUP_ENUMS.fundFlowType),
+      checkEnumField(row, 'direction', w, BACKUP_ENUMS.fundDirection),
+      checkEnumField(row, 'status', w, BACKUP_ENUMS.orderStatus),
+      checkStringField(row, 'flowNo', w, { maxLength: 80 }),
+      // v2.2.78（P1）：全额抹零的收款流水可以 amount = 0、discountAmount > 0（prepayDeduct 同理），
+      // amount 只要求非负，由下方联合校验保证三项合计大于 0。
+      checkDecimalField(row, 'amount', w, { min: 0 }),
+      checkDecimalField(row, 'discountAmount', w, { min: 0 }),
+      checkDecimalField(row, 'prepayDeduct', w, { min: 0 }),
+      checkDateField(row, 'bizDate', w),
+      checkDateField(row, 'voidedAt', w, { allowNull: true }),
+      checkDateField(row, 'createdAt', w),
+      checkDateField(row, 'updatedAt', w),
+    ];
+    const fieldErr = firstRowError(checks);
+    if (fieldErr) return checks;
+    // 三项都缺省时按 Prisma 默认值 0 处理；金额上限 9,999,999,999.99（两位小数）用定点 BigInt 求和避免浮点误差。
+    const amount = decimalNumber(row.amount ?? 0);
+    const discountAmount = decimalNumber(row.discountAmount ?? 0);
+    const prepayDeduct = decimalNumber(row.prepayDeduct ?? 0);
+    if (amount === null || discountAmount === null || prepayDeduct === null
+      || toScaledBigInt(amount, 2) + toScaledBigInt(discountAmount, 2) + toScaledBigInt(prepayDeduct, 2) <= 0n) {
+      checks.push(`${w} amount + discountAmount + prepayDeduct 必须大于 0`);
+    }
+    return checks;
+  });
 
   pushRows('备份收款核销', data.paymentAllocations, (row, w) => [
     checkDecimalField(row, 'amount', w, { min: 0 }),

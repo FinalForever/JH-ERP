@@ -362,7 +362,7 @@ export async function POST(req: NextRequest) {
           if (!allowNegativeStock && afterQty < 0) throw new Error(`规格“${line.source.spec || line.source.productName}”库存不足，无法退货`);
           await tx.productVariant.update({ where: { id: line.source.variantId }, data: { stockQty: afterQty } });
           const variants = await tx.productVariant.findMany({ where: { productId: line.source.productId }, select: { stockQty: true } });
-          const parentQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          const parentQty = sumMoney(variants.map((variant) => variant.stockQty));
           if (exceedsDecimalLimit(parentQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${line.source.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），请调小退货数量`);
           await tx.product.update({ where: { id: line.source.productId }, data: { stockQty: parentQty } });
           await tx.inventoryLog.create({

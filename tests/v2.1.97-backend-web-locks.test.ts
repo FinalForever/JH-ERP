@@ -254,7 +254,7 @@ test('v2.1.97 #11 销售导入拦行级成本/毛利、单据合计、出入库�
   const stock = sliceBetween(code, 'const changeQty = round2(round2(item.qty * item.unitRate) * stockSign);', 'if (item.variantId) {');
   assert.match(stock, /if \(exceedsDecimalLimit\(changeQty, MAX_DECIMAL_12_2\)\) \{/, 'changeQty 未拦上限');
   // 多规格父库存汇总
-  const parent = sliceBetween(code, 'const parentQty = round2(variants.reduce(', 'await tx.product.update({ where: { id: item.productId }, data: { stockQty: parentQty } });');
+  const parent = sliceBetween(code, 'const parentQty = sumMoney(variants.map(', 'await tx.product.update({ where: { id: item.productId }, data: { stockQty: parentQty } });');
   assert.match(parent, /if \(exceedsDecimalLimit\(parentQty, MAX_DECIMAL_12_2\)\) \{/, 'parentQty 未拦上限');
   // 旧本地常量改为复用统一常量
   assert.match(code, /const SALES_IMPORT_MAX_DECIMAL = MAX_DECIMAL_12_2;/, '本地上限常量要复用统一常量');

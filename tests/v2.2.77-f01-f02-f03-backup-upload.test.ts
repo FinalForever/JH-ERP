@@ -272,7 +272,7 @@ test('F-03 多文件上传批次：后续文件校验失败时回滚前序文件
 
     // 路由层走批次入口，不再逐个裸调 saveValidatedUpload
     const route = read('src/app/api/uploads/route.ts');
-    assert.match(route, /saveValidatedUploadBatch\(buffers, auth\.user\.tenantSchema, auth\.user\.userId\)/);
+    assert.match(route, /saveValidatedUploadBatch\(buffers, auth\.user\.tenantSchema, auth\.user\.userId/);
     assert.doesNotMatch(route, /await saveValidatedUpload\(/);
   } finally {
     if (previousUploadDir === undefined) delete process.env.UPLOAD_DIR;

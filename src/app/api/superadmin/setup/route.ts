@@ -22,6 +22,7 @@ import {
   clearSetupState,
   ensureSetupTokenLogged,
   getPendingTotpSecret,
+  persistSetupState,
   setPendingTotpSecret,
   verifySetupToken,
 } from '@/lib/superadmin-setup-token';
@@ -40,7 +41,7 @@ export async function GET() {
     return noStoreJson({ initialized: true }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
-  const { source } = ensureSetupTokenLogged();
+  const { source } = await ensureSetupTokenLogged();
   return noStoreJson(
     {
       initialized: false,
@@ -96,7 +97,7 @@ export async function POST(req: NextRequest) {
     return noStoreJson({ error: '请求格式错误' }, { status: 400 });
   }
 
-  const { source } = ensureSetupTokenLogged();
+  const { source } = await ensureSetupTokenLogged();
 
   // v2.2.78（H1）：2FA 绑定密钥改为 POST 一次性生成（同样校验初始化令牌），GET 不再泄露 secret/二维码
   if ((body as { action?: unknown }).action === 'init-totp') {
@@ -112,6 +113,8 @@ export async function POST(req: NextRequest) {
     }
     const setup = await generateTotpSetup('platform-admin', '嘉恒进销存·超级管理台');
     setPendingTotpSecret(setup.secret);
+    // v2.2.78（P2）：待绑定 2FA 密钥加密落库，重启/多实例后仍可完成提交
+    await persistSetupState();
     return noStoreJson(
       {
         ok: true,
@@ -184,6 +187,11 @@ export async function POST(req: NextRequest) {
         where: { id: 1 },
         update: {},
         create: { id: 1, allowPublicRegistration: false, registrationInviteCode: '' },
+      });
+      // v2.2.78（P2）：初始化与清理一次性令牌摘要/待绑定 2FA 密钥在同一事务内原子完成
+      await tx.platformSetting.update({
+        where: { id: 1 },
+        data: { superadminSetupState: null },
       });
       return tx.platformAdmin.create({
         data: { username, passwordHash, name, isActive: true, totpEnabled: finalTotpEnabled, totpSecret: finalTotpSecret, sessionVersion: 0 },

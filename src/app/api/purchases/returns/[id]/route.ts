@@ -7,7 +7,7 @@ import { requireAuth, getClientIp } from '@/lib/auth';
 import { hasPermission, requirePermission } from '@/lib/permissions';
 import { writeAuditLog } from '@/lib/audit';
 import { safeErrorMessage } from '@/lib/api-error';
-import { round2 } from '@/lib/money';
+import { round2, sumMoney } from '@/lib/money';
 import { MAX_DECIMAL_12_2, MAX_DECIMAL_12_2_TEXT, exceedsDecimalLimit } from '@/lib/order-amount-limits';
 import { dispatchTenantNotification } from '@/lib/notifications';
 import { readJsonBody } from '@/lib/request-json';
@@ -147,7 +147,7 @@ export async function PATCH(req: NextRequest, ctx: RouteContext) {
           if (exceedsDecimalLimit(afterQty, MAX_DECIMAL_12_2)) throw new Error(`规格“${item.spec || item.productName}”作废恢复后库存超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法安全作废`);
           await tx.productVariant.update({ where: { id: item.variantId }, data: { stockQty: afterQty } });
           const variants = await tx.productVariant.findMany({ where: { productId: item.productId }, select: { stockQty: true } });
-          const parentQty = round2(variants.reduce((sum, variant) => sum + Number(variant.stockQty), 0));
+          const parentQty = sumMoney(variants.map((variant) => variant.stockQty));
           if (exceedsDecimalLimit(parentQty, MAX_DECIMAL_12_2)) throw new Error(`多规格商品“${item.productName}”的规格库存合计超出可处理范围（上限 ${MAX_DECIMAL_12_2_TEXT}），无法安全作废`);
           await tx.product.update({ where: { id: item.productId }, data: { stockQty: parentQty } });
           await tx.inventoryLog.create({

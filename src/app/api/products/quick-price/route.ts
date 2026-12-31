@@ -7,6 +7,7 @@ import { hasPermission, requireAnyPermission, requirePermission } from '@/lib/pe
 import { sortProductsByRelevance } from '@/lib/product-relevance';
 import { searchProducts } from '@/lib/search-cache';
 import { decimalTextToNumber } from '@/lib/money';
+import { maskQuickPricePurchasePricesDeep } from '@/lib/quick-price-mask';
 
 /**
  * 顶部“快速查价”弹窗及开单行自动查价接口：
@@ -133,15 +134,8 @@ export async function GET(req: NextRequest) {
     const st = statMap.get(p.id);
     const { customerPrices: _omit, ...rest } = p as typeof p & { customerPrices?: unknown };
     void _omit;
-    const maskedRest = maskPurchasePrice
-      ? {
-          ...rest,
-          purchasePrice: null,
-          variants: Array.isArray(rest.variants)
-            ? rest.variants.map((variant) => ({ ...variant, purchasePrice: null }))
-            : rest.variants,
-        }
-      : rest;
+    // v2.2.78（P3）：开关关闭时一并屏蔽嵌套 multiUnits[].purchasePrice 与 variants[].subPrices[].purchasePrice
+    const maskedRest = maskPurchasePrice ? maskQuickPricePurchasePricesDeep(rest) : rest;
     return {
       ...maskedRest,
       customerPrice: p.hasMultiSpec ? null : pickPrice(cp),
