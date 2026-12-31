@@ -354,6 +354,8 @@ export async function GET(req: NextRequest) {
       summary: `导出销售单 CSV，共 ${exportRows.length} 条记录`,
     });
     const canExportRemark = canViewRemark;
+    // v2.2.78 M-1：实收金额与待收金额同属敏感字段，统一受 sensitive.unpaidAmount 门控（无权限输出空串）。
+    const canViewUnpaidAmount = hasPermission(auth.user, 'sensitive.unpaidAmount') || auth.user.role === 'ADMIN';
     const csvText = (value: unknown) => `"${sanitizeSpreadsheetText(value).replace(/"/g, '""')}"`;
     const header = '业务日期,单据编号,单据类型,客户,应收金额,实收金额,待收金额,收款状态,开票状态,打印状态,备注\n';
     const lines = exportRows
@@ -364,8 +366,8 @@ export async function GET(req: NextRequest) {
           csvText(r.orderType),
           csvText(r.customerName),
           Number(r.receivableAmount).toFixed(2),
-          Number(r.receivedAmount).toFixed(2),
-          auth.user.permissions?.['sensitive.unpaidAmount'] || auth.user.role === 'ADMIN' ? Number(r.unpaidAmount).toFixed(2) : '',
+          canViewUnpaidAmount ? Number(r.receivedAmount).toFixed(2) : '',
+          canViewUnpaidAmount ? Number(r.unpaidAmount).toFixed(2) : '',
           csvText(r.paymentStatus),
           csvText(r.invoiceStatus),
           csvText(r.printStatus),

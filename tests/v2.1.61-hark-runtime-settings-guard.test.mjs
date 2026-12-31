@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const route = readFileSync(join(root, 'src/app/api/superadmin/runtime-settings/route.ts'), 'utf8');
 
 test('保存不含当前来源的明文 HTTP 白名单返回 400（防止管理员自锁）', () => {

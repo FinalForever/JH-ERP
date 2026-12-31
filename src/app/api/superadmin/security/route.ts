@@ -13,6 +13,7 @@ import {
 import { writeAuditLog } from '@/lib/audit';
 import { isValidAccountPassword, USER_PASSWORD_POLICY_ERROR } from '@/lib/password-policy';
 import { readJsonBody } from '@/lib/request-json';
+import { clearTotpSetupTicketCookie, readTotpSetupTicketCookie, setTotpSetupTicketCookie } from '@/lib/totp-setup-ticket';
 
 /**
  * 独立平台超级管理员自身安全中心：
@@ -56,6 +57,8 @@ export async function GET() {
   let totpSetup: { secret: string; qrCodeDataUrl: string } | null = null;
   if (!sa.totpEnabled) {
     const setup = await generateTotpSetup(sa.username, '嘉恒进销存·超级管理台');
+    // v2.2.78 L-4：secret 与服务端短时票据 Cookie 绑定（仅当前超管、仅本接口、10 分钟有效）
+    await setTotpSetupTicketCookie({ kind: 'superadmin', userId: sa.id, scopeKey: sa.id, secret: setup.secret });
     totpSetup = { secret: setup.secret, qrCodeDataUrl: setup.qrCodeDataUrl };
   }
 
@@ -211,7 +214,7 @@ export async function POST(req: NextRequest) {
   if (!jsonBody.ok) return withNoStore(jsonBody.response);
   const body = jsonBody.body;
   const action = String(body.action || '');
-  const secret = String(body.secret || '');
+  const submittedSecret = String(body.secret || '');
   const code = String(body.code || '').trim();
   // v2.1.55：开启与关闭超管 2FA 都必须同时校验当前登录密码与动态口令（与 /api/auth/2fa 一致），
   // 防止被盗会话直接给超管账号绑定攻击者的验证器。兼容 password 字段名。
@@ -242,7 +245,16 @@ export async function POST(req: NextRequest) {
 
   if (action === 'enable') {
     if (sa.totpEnabled) return jsonNoStore({ error: '2FA 已经开启' }, 409);
-    if (!secret || secret.length > 128 || !verifyTotpCode(code, secret)) {
+    // v2.2.78 L-4：只采信服务端 GET 下发的短时票据里的 secret；缺票据/过期/跨账号/自造 secret 一律 400
+    const setupTicket = await readTotpSetupTicketCookie('superadmin', sa.id, sa.id);
+    if (!setupTicket) {
+      return jsonNoStore({ error: '2FA 绑定二维码已过期或未由本页面获取，请刷新页面后重新获取二维码再试' }, 400);
+    }
+    const secret = setupTicket.secret;
+    if (submittedSecret && submittedSecret !== secret) {
+      return jsonNoStore({ error: '提交的 2FA 密钥与服务器下发的不一致，请刷新页面后重新获取二维码再试' }, 400);
+    }
+    if (!verifyTotpCode(code, secret)) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
       if (nowLocked) return withNoStore(nowLocked);
       return jsonNoStore({ error: '动态口令校验失败，请确认手机时间准确后重试' }, 400);
@@ -269,6 +281,7 @@ export async function POST(req: NextRequest) {
     });
     if (alreadyEnabled) return jsonNoStore({ error: '2FA 已经开启' }, 409);
     await clearSensitiveCredentialFailures(ip, credentialSubject);
+    await clearTotpSetupTicketCookie('superadmin');
     enterTenantSchema('public');
     await writeAuditLog({
       username: sa.username,

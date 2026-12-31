@@ -7,7 +7,7 @@ import { FundDirection, FundFlowType, InventoryBizType, OrderStatus, Prisma } fr
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { getClientIp, requireAuth } from '@/lib/auth';
 import { PURCHASE_SERIALIZATION_OPTIONS, serializeForRole } from '@/lib/security';
-import { calcPaymentStatus, divideRound4, round2, round4, sumMoney } from '@/lib/money';
+import { calcPaymentStatus, divideBigIntHalfUp, divideRound4, round2, round4, scaledBigIntToNumber, sumMoney, toScaledBigInt } from '@/lib/money';
 import { generateDocNo } from '@/lib/sequence';
 import { writeAuditLog } from '@/lib/audit';
 import { hasPermission, requirePermission } from '@/lib/permissions';
@@ -27,14 +27,32 @@ import { resolveItemSnapshot } from '@/lib/order-snapshot';
 
 type PurchaseCostEntry = { qty: number; unitRate: number; unitPrice: number; orderDate: Date };
 function calculatePurchaseCost(initialQty: number, initialCost: number, entries: PurchaseCostEntry[]) {
-  let qty = Math.max(0, initialQty), value = qty * initialCost;
   const ordered = [...entries].sort((a, b) => a.orderDate.getTime() - b.orderDate.getTime());
+  // 带符号 half-up 定点除法（分母为 4 位定点 BigInt，返回同口径商；负数保留符号）
+  const signedDivHalfUp = (numerator: bigint, denominator: bigint): bigint => {
+    if (denominator <= 0n || numerator === 0n) return 0n;
+    const sign = numerator < 0n ? -1n : 1n;
+    const abs = numerator < 0n ? -numerator : numerator;
+    return sign * divideBigIntHalfUp(abs, denominator);
+  };
+  // v2.2.78 M-2：数量/单价均按 4 位小数（×10^4）定点，value 累加为 8 位定点（×10^8），
+  // 与 purchase-inventory.ts 的 weightedAverageCost4 同口径（不再 round4(value / qty) 传浮点）。
+  let qtyS = toScaledBigInt(Math.max(0, Number(initialQty) || 0), 4);
+  let valueS = qtyS * toScaledBigInt(Number(initialCost) || 0, 4);
   for (const entry of ordered) {
-    const added = Number(entry.qty) * Number(entry.unitRate);
-    if (added <= 0) continue;
-    value += added * (Number(entry.unitPrice) / Number(entry.unitRate)); qty += added;
+    const qty4 = toScaledBigInt(Number(entry.qty) || 0, 4);
+    const rate4 = toScaledBigInt(Number(entry.unitRate) || 0, 4);
+    if (qty4 <= 0n || rate4 <= 0n) continue;
+    // 入库数量 = qty × unitRate（4 位定点 half-up）；折算单价 = unitPrice / unitRate（4 位定点 half-up）
+    const addedS = divideBigIntHalfUp(qty4 * rate4, 10000n);
+    if (addedS <= 0n) continue;
+    const price4 = toScaledBigInt(Number(entry.unitPrice) || 0, 4);
+    const unitBaseS = signedDivHalfUp(price4 * 10000n, rate4);
+    qtyS += addedS;
+    valueS += addedS * unitBaseS;
   }
-  return { costPrice: qty > 0 ? round4(value / qty) : 0, purchasePrice: ordered.length ? divideRound4(Number(ordered.at(-1)!.unitPrice), Number(ordered.at(-1)!.unitRate)) : round4(initialCost) };
+  const costS = qtyS > 0n ? signedDivHalfUp(valueS, qtyS) : 0n;
+  return { costPrice: scaledBigIntToNumber(costS, 4), purchasePrice: ordered.length ? divideRound4(Number(ordered.at(-1)!.unitPrice), Number(ordered.at(-1)!.unitRate)) : round4(initialCost) };
 }
 
 class PurchaseInventoryHistoryConflict extends Error {}

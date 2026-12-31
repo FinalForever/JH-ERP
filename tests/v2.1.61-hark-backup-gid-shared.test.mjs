@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const entrypoint = readFileSync(join(root, 'backup/entrypoint.sh'), 'utf8');
 
 test('BACKUP_GID 可与镜像内 GID≥100 的普通组共享；GID<100 和 UID 冲突仍拒绝', () => {

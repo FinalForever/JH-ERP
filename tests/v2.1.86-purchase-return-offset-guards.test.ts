@@ -160,16 +160,18 @@ test('冲抵分摊只在退货建单时写入、随退货单级联删除，没�
         walk(full);
         continue;
       }
-      if (!full.endsWith('.ts') || full.includes('generated')) continue;
+      // Windows 下 path.join 产出反斜杠，统一转成正斜杠再与路由白名单比较
+      const posixFull = full.replace(/\\/g, '/');
+      if (!posixFull.endsWith('.ts') || posixFull.includes('generated')) continue;
       const source = readFileSync(full, 'utf8');
       if (!source.includes('purchaseReturnDebtAllocation')) continue;
       const allowed =
-        full.endsWith('src/app/api/purchases/[id]/route.ts') ||
-        full.endsWith('src/app/api/purchases/returns/route.ts') ||
-        full.endsWith('src/app/api/purchases/returns/[id]/route.ts') ||
-        full.endsWith('src/app/api/settings/backup/import/route.ts') ||
-        full.endsWith('src/app/api/settings/system-init/route.ts') ||
-        full.endsWith('src/lib/purchase-return-offset.ts');
+        posixFull.endsWith('src/app/api/purchases/[id]/route.ts') ||
+        posixFull.endsWith('src/app/api/purchases/returns/route.ts') ||
+        posixFull.endsWith('src/app/api/purchases/returns/[id]/route.ts') ||
+        posixFull.endsWith('src/app/api/settings/backup/import/route.ts') ||
+        posixFull.endsWith('src/app/api/settings/system-init/route.ts') ||
+        posixFull.endsWith('src/lib/purchase-return-offset.ts');
       if (!allowed) offenders.push(full);
     }
   };

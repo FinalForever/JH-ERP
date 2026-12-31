@@ -1,3 +1,5 @@
+import { divideBigIntHalfUp, scaledBigIntToNumber, toScaledBigInt } from '@/lib/money';
+
 export interface VariantCostInput {
   /** 数字，或 Prisma Decimal 这类可 `Number()` 转换的值（调用方直接传 findMany 结果） */
   stockQty: number | string | { toString(): string };
@@ -13,28 +15,37 @@ function effectiveVariantCost(variant: VariantCostInput): number {
  * Keep a multi-spec parent cost aligned with the purchase path: current inventory
  * value divided by current total stock. If stock is zero, use the caller's
  * latest-purchase fallback (the same zero-stock policy used by purchasing).
+ *
+ * v2.2.78 M-2：不再用浮点累加 + EPSILON 舍入，改为 money.ts 的十进制 BigInt 定点实现：
+ * 数量与成本各按 4 位小数（×10^4）定点，乘积为 8 位定点，与 purchase-inventory.ts 的
+ * weightedAverageCost4 同口径（半分边界 half-up，大数值不丢精度）。
  */
 function weightedVariantCost(variants: readonly VariantCostInput[], zeroStockFallback: number, decimals: number): number {
-  const scale = 10 ** decimals;
-  const round = (value: number) => {
-    if (!Number.isFinite(value) || value === 0) return 0;
-    const sign = value < 0 ? -1 : 1;
-    return (sign * Math.round(Math.abs(value) * scale * (1 + Number.EPSILON))) / scale || 0;
-  };
-  // v2.1.91：只对正库存规格加权。负库存规格计入会使分母趋近 0 或分子变负，
-  // 父商品 costPrice 算出负数或暴涨；全部无正库存时沿用零库存回退（调用方传入的
-  // 最近进货价/原成本），与既有零库存口径一致。
-  let totalStock = 0;
-  let totalValue = 0;
+  let totalStock = 0n;
+  let totalValue = 0n;
   for (const variant of variants) {
-    const qty = Number(variant.stockQty || 0);
-    if (!Number.isFinite(qty) || qty <= 0) continue;
+    // v2.1.91：只对正库存规格加权。负库存规格计入会使分母趋近 0 或分子变负，
+    // 父商品 costPrice 算出负数或暴涨；全部无正库存时沿用零库存回退（调用方传入的
+    // 最近进货价/原成本），与既有零库存口径一致。
+    const qtyRaw = Number(variant.stockQty || 0);
+    if (!Number.isFinite(qtyRaw) || qtyRaw <= 0) continue;
+    const qty = toScaledBigInt(qtyRaw, 4);
+    if (qty <= 0n) continue;
+    const cost = toScaledBigInt(effectiveVariantCost(variant), 4);
     totalStock += qty;
-    totalValue += qty * effectiveVariantCost(variant);
+    totalValue += qty * cost;
   }
-  if (totalStock <= 0) return round(Number(zeroStockFallback) || 0);
+  if (totalStock <= 0n) {
+    const fallback = Number(zeroStockFallback) || 0;
+    return scaledBigIntToNumber(toScaledBigInt(fallback, decimals), decimals);
+  }
 
-  return round(totalValue / totalStock);
+  // 结果 ×10^decimals = totalValue(×10^8) / (totalStock(×10^4) × 10^(4-decimals))
+  const sign = totalValue < 0n ? -1n : 1n;
+  const absValue = totalValue < 0n ? -totalValue : totalValue;
+  const divisor = totalStock * 10n ** BigInt(4 - decimals);
+  const scaled = sign * divideBigIntHalfUp(absValue, divisor);
+  return scaledBigIntToNumber(scaled, decimals);
 }
 
 /** 2 位小数版本（products.costPrice 为 Decimal(12,2) 的调用方） */

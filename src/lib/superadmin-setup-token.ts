@@ -148,15 +148,57 @@ export function resolveSetupToken(): { token: string; source: 'env' | 'log' } {
   return { token: s.generatedToken, source: 'log' };
 }
 
+function applyPersistedSetupStateToMemory(
+  persisted: PersistedSetupState,
+  envToken: string | null,
+  generatedToken: string | null,
+): void {
+  const s = state();
+  s.tokenHash = envToken ? (persisted.tokenHash ?? s.tokenHash) : persisted.tokenHash;
+  if (generatedToken) s.generatedToken = generatedToken;
+  else if (s.generatedToken && (!s.tokenHash || hashSetupToken(s.generatedToken) !== s.tokenHash)) {
+    s.generatedToken = null;
+  }
+  if (persisted.pendingTotp) {
+    try {
+      const secret = decryptField(persisted.pendingTotp.secretEnc);
+      s.pendingTotp = typeof secret === 'string' && secret
+        ? { secret, expiresAt: persisted.pendingTotp.expiresAt }
+        : null;
+    } catch {
+      s.pendingTotp = null;
+    }
+  } else {
+    s.pendingTotp = null;
+  }
+}
+
 /**
  * v2.2.78（P2）：在事务级 advisory lock 保护下，从 public.platform_settings 载入超管初始化状态；
  * 未配置有效环境变量令牌且库中还没有随机令牌摘要时生成一个 256-bit 随机令牌并持久化其摘要。
  * 返回本次新生成时的明文令牌（仅用于调用方打印一次日志；其他实例/重启只看到摘要）。
+ * v2.2.78（L-5）：先做一次只读查询——状态行已存在、令牌已就绪且无需清理过期 pendingTotp 时
+ * 直接返回，不再为每次 GET /api/superadmin/setup 开启写事务与 advisory lock；
+ * 仅缺失/过期/需要生成或清理时才进入原事务并在锁内 double-check。
  */
 export async function ensureSetupTokenState(): Promise<{ source: 'env' | 'log'; generatedToken: string | null }> {
   logInvalidEnvTokenOnce();
   const envToken = validEnvToken();
   const { publicPrisma } = await import('@/lib/prisma');
+
+  const currentRow = await publicPrisma.platformSetting.findUnique({
+    where: { id: 1 },
+    select: { superadminSetupState: true },
+  });
+  const current = parsePersistedSetupState(currentRow?.superadminSetupState);
+  const needsWrite = currentRow === null
+    || (!envToken && !current.tokenHash)
+    || (current.pendingTotp !== null && current.pendingTotp.expiresAt <= Date.now());
+  if (!needsWrite) {
+    applyPersistedSetupStateToMemory(current, envToken, null);
+    return { source: envToken ? 'env' : 'log', generatedToken: null };
+  }
+
   const result = await publicPrisma.$transaction(async (tx) => {
     // pg_advisory_xact_lock 返回 void，Prisma 无法反序列化 void 列；转成 boolean 再读（写法同销售导入路由）
     await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_advisory_xact_lock(${SETUP_STATE_LOCK_KEY}) IS NULL AS locked`;
@@ -189,25 +231,8 @@ export async function ensureSetupTokenState(): Promise<{ source: 'env' | 'log'; 
     }
     return { persisted, generatedToken };
   });
-  const s = state();
   const { persisted, generatedToken } = result;
-  s.tokenHash = envToken ? (persisted.tokenHash ?? s.tokenHash) : persisted.tokenHash;
-  if (generatedToken) s.generatedToken = generatedToken;
-  else if (s.generatedToken && (!s.tokenHash || hashSetupToken(s.generatedToken) !== s.tokenHash)) {
-    s.generatedToken = null;
-  }
-  if (persisted.pendingTotp) {
-    try {
-      const secret = decryptField(persisted.pendingTotp.secretEnc);
-      s.pendingTotp = typeof secret === 'string' && secret
-        ? { secret, expiresAt: persisted.pendingTotp.expiresAt }
-        : null;
-    } catch {
-      s.pendingTotp = null;
-    }
-  } else {
-    s.pendingTotp = null;
-  }
+  applyPersistedSetupStateToMemory(persisted, envToken, generatedToken);
   return { source: envToken ? 'env' : 'log', generatedToken };
 }
 

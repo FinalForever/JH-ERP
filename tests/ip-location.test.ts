@@ -48,7 +48,7 @@ test('selects the IPv4 xdb and formats city, province, and country from local re
   });
   assert.equal(await resolve('1.2.3.4'), '中国 广东省 深圳市');
   assert.equal(await resolve('1.2.3.4'), '中国 广东省 深圳市');
-  assert.deepEqual(searchCalls, [{ family: 4, databasePath: '/geoip/ip2region_v4.xdb', ip: '1.2.3.4' }]);
+  assert.deepEqual(searchCalls, [{ family: 4, databasePath: path.join('/geoip', 'ip2region_v4.xdb'), ip: '1.2.3.4' }]);
 });
 
 test('translates Brazilian region and English country/state/city names into Chinese', () => {
@@ -69,7 +69,7 @@ test('selects the IPv6 xdb for public IPv6 clients', async () => {
     warn: () => undefined,
   });
   assert.equal(await resolve('2606:4700:4700::1111'), '美国 加利福尼亚州 圣何塞');
-  assert.equal(selectedPath, '/geoip/ip2region_v6.xdb');
+  assert.equal(selectedPath, path.join('/geoip', 'ip2region_v6.xdb'));
   assert.equal(searchedIp, '2606:4700:4700::1111');
 });
 
@@ -163,7 +163,7 @@ test('prefers GeoLite2-City.mmdb when present and caches the reader', async () =
     fileExists: () => true,
     createMmdbReader: (databasePath) => {
       readerCreations += 1;
-      assert.equal(databasePath, `/geoip/${GEOLITE2_CITY_FILENAME}`);
+      assert.equal(databasePath, path.join('/geoip', GEOLITE2_CITY_FILENAME));
       return { get: (ip) => { lookups.push(ip); return cityRecord(['US', 'United States', '美国'], ['California', '加利福尼亚州'], ['Mountain View', '山景城']); } };
     },
     createSearcher: () => ({ search: async () => { searcherCalls += 1; return '中国|广东省|深圳市|电信|CN'; } }),
@@ -178,7 +178,7 @@ test('prefers GeoLite2-City.mmdb when present and caches the reader', async () =
 });
 
 test('falls back to ip2region on GeoLite miss, country-only answers, and reader errors', async () => {
-  const files = new Set(['/geoip/GeoLite2-City.mmdb', '/geoip/ip2region_v4.xdb']);
+  const files = new Set([path.join('/geoip', GEOLITE2_CITY_FILENAME), path.join('/geoip', 'ip2region_v4.xdb')]);
   const miss = createIpLocationResolver({
     databaseDirectory: '/geoip',
     fileExists: (p) => files.has(p),
@@ -215,7 +215,7 @@ test('falls back to ip2region on GeoLite miss, country-only answers, and reader 
 });
 
 test('GeoLite only: works without ip2region and reports no match instead of a missing-library message', async () => {
-  const only = new Set(['/geoip/GeoLite2-City.mmdb']);
+  const only = new Set([path.join('/geoip', GEOLITE2_CITY_FILENAME)]);
   const resolve = createIpLocationResolver({
     databaseDirectory: '/geoip',
     fileExists: (p) => only.has(p),

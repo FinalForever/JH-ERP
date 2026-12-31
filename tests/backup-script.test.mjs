@@ -4,10 +4,11 @@ import { spawnSync } from 'node:child_process';
 import { createHash, createHmac } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const scriptPath = new URL('../backup/backup.sh', import.meta.url).pathname;
-const restoreScriptPath = new URL('../backup/restore.sh', import.meta.url).pathname;
+const scriptPath = fileURLToPath(new URL('../backup/backup.sh', import.meta.url));
+const restoreScriptPath = fileURLToPath(new URL('../backup/restore.sh', import.meta.url));
 const script = readFileSync(scriptPath, 'utf8');
 const restoreScript = readFileSync(restoreScriptPath, 'utf8');
 

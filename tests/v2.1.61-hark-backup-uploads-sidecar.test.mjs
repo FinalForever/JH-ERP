@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 test('附件备份排除 app 私有的 .upload-auth sidecar（backup 默认 UID 1011 读不到 0600 文件）', () => {
   const backup = readFileSync(join(root, 'backup/backup.sh'), 'utf8');

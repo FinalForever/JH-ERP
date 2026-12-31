@@ -69,7 +69,8 @@ test('release ZIP excludes root .exit files only and preserves application API s
       timeout: 30_000,
     });
     assert.equal(listing.status, 0, `${listing.stdout}\n${listing.stderr}`);
-    const names = new Set(listing.stdout.trim().split('\n'));
+    // Windows 下 Python 文本模式会把 \n 翻译成 \r\n，解析前统一换行符（条目名尾部不能残留 \r）
+    const names = new Set(listing.stdout.replace(/\r\n/g, '\n').trim().split('\n'));
 
     assert.ok(!names.has('sample.exit'), 'root .exit files must not be packaged');
     assert.ok(names.has('scripts/nested.exit'), 'nested .exit files must remain packageable');

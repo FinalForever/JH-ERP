@@ -587,7 +587,7 @@
       <div class="brand">
         <h1>
           嘉恒进销存（JH-ERP）一键 .env 生成器
-          <span class="version-pill">对齐 v2.2.77</span>
+          <span class="version-pill">对齐 v2.2.78</span>
         </h1>
         <p>纯本地浏览器离线生成 8 项独立 64 位加密密钥，内置启动规则实时校验，开箱即用</p>
       </div>
@@ -636,7 +636,7 @@
               </div>
               <div class="field">
                 <label for="JH_ERP_IMAGE_TAG">镜像版本标签 <span class="env-key">JH_ERP_IMAGE_TAG</span></label>
-                <input type="text" id="JH_ERP_IMAGE_TAG" class="input mono" value="latest" placeholder="如 latest 或 v2.2.77" />
+                <input type="text" id="JH_ERP_IMAGE_TAG" class="input mono" value="latest" placeholder="如 latest 或 v2.2.78" />
                 <p class="hint">app / provisioner / backup 共用；本地源码构建可保持 latest</p>
               </div>
               <div class="field">
@@ -780,6 +780,16 @@
                 <label for="TENANT_BACKUP_CHECK_INTERVAL_MS">账套全量备份检查间隔 ms（可选） <span class="env-key">TENANT_BACKUP_CHECK_INTERVAL_MS</span></label>
                 <input type="text" id="TENANT_BACKUP_CHECK_INTERVAL_MS" class="input mono" value="" placeholder="留空使用程序默认值" />
               </div>
+              <div class="field full">
+                <label for="SUPERADMIN_SETUP_TOKEN">超管初始化一次性令牌（可选） <span class="env-key">SUPERADMIN_SETUP_TOKEN</span></label>
+                <input type="text" id="SUPERADMIN_SETUP_TOKEN" class="input mono" value="" placeholder="留空则首次启动日志打印随机令牌；填写需 ≥32 位高熵随机串" />
+                <p class="hint">留空：平台未初始化且首次打开初始化页时，容器日志打印一行 [ERP][SUPERADMIN-SETUP] 随机令牌（摘要已持久化到 superadmin_setup_state，重启/多实例沿用同一令牌）；填写：需 ≥32 位、非占位词（如 openssl rand -hex 32），初始化页面须输入该值，初始化完成后永久锁死</p>
+              </div>
+              <div class="field full">
+                <label for="TENANT_UPLOAD_QUOTA_MB">单账套附件总容量配额 MB（可选） <span class="env-key">TENANT_UPLOAD_QUOTA_MB</span></label>
+                <input type="number" id="TENANT_UPLOAD_QUOTA_MB" class="input" min="0.01" step="any" value="2048" />
+                <p class="hint">默认 2048 MB；超过后上传接口返回 413，清理历史附件或调大该值后重新部署 app</p>
+              </div>
             </div>
           </div>
         </details>
@@ -810,7 +820,7 @@
       <!-- 右侧实时预览区 -->
       <aside class="preview-col">
         <div id="statusBanner" class="status-banner status-ok">
-          校验通过：31 项配置与 8 项独立随机密钥全部合规，可直接启动 Docker Compose
+          校验通过：33 项配置与 8 项独立随机密钥全部合规，可直接启动 Docker Compose
         </div>
 
         <section class="card">
@@ -927,7 +937,7 @@
         'DATABASE_URL', 'ERP_RUNTIME_USER', 'ERP_MIGRATOR_USER', 'PROVISIONER_MAX_CREATES_PER_HOUR',
         'PG_CONNECTION_BUDGET', 'PG_CONNECTION_WAIT_TIMEOUT_MS', 'REQUIRE_DATA_ENCRYPTION_KEY',
         'COOKIE_SECURE', 'HTTP_ACCESS_GUARD', 'HTTP_ALLOWED_CIDRS', 'IP2REGION_DB_DIR',
-        'GEOLITE2_CITY_DB', 'TENANT_BACKUP_CHECK_INTERVAL_MS', 'BACKUP_UID', 'BACKUP_GID',
+        'GEOLITE2_CITY_DB', 'TENANT_BACKUP_CHECK_INTERVAL_MS', 'SUPERADMIN_SETUP_TOKEN', 'TENANT_UPLOAD_QUOTA_MB', 'BACKUP_UID', 'BACKUP_GID',
         'BACKUP_RETENTION_DAYS', 'BACKUP_CRON', 'RCLONE_REMOTE'
       ];
 
@@ -1224,6 +1234,24 @@
         if (!Number.isInteger(retDays) || retDays < 1) {
           errors.push('BACKUP_RETENTION_DAYS 必须是正整数');
         }
+        const uploadQuotaRaw = getVal('TENANT_UPLOAD_QUOTA_MB');
+        if (uploadQuotaRaw !== '') {
+          const quota = Number(uploadQuotaRaw);
+          if (!Number.isFinite(quota) || quota <= 0) {
+            errors.push('TENANT_UPLOAD_QUOTA_MB 必须是大于 0 的数字（单位 MB，留空默认 2048）');
+          }
+        }
+        const setupToken = getVal('SUPERADMIN_SETUP_TOKEN');
+        if (setupToken !== '') {
+          const setupProblem = secretStrengthProblem(setupToken);
+          if (setupProblem === 'too_short') {
+            errors.push('SUPERADMIN_SETUP_TOKEN 少于 32 个字符（留空则首次启动日志打印随机令牌，服务端也会忽略弱令牌）');
+          } else if (setupProblem === 'placeholder') {
+            errors.push('SUPERADMIN_SETUP_TOKEN 包含示例或占位词（服务端会忽略并回退随机令牌）');
+          } else if (setupProblem === 'low_entropy') {
+            errors.push('SUPERADMIN_SETUP_TOKEN 熵太低（不同字符太少、单一字符占比过高、短片段重复或长串顺序字符；服务端会忽略并回退随机令牌）');
+          }
+        }
         const rawCron = getVal('BACKUP_CRON');
         const cronClean = rawCron.replace(/^['"]|['"]$/g, '').trim();
         if (cronClean.includes("'")) {
@@ -1308,6 +1336,8 @@
         add('JWT 会话签名密钥与敏感字段 AES-256-GCM 加密密钥', 'JWT_SECRET', quoteIfNeeded(state.secrets.JWT_SECRET || ''));
         add('', 'DATA_ENCRYPTION_KEY', quoteIfNeeded(state.secrets.DATA_ENCRYPTION_KEY || ''));
         add('1=强制独立 DATA_ENCRYPTION_KEY（新部署推荐）；0=兼容旧部署', 'REQUIRE_DATA_ENCRYPTION_KEY', getVal('REQUIRE_DATA_ENCRYPTION_KEY') || '1');
+        add('可选：超管首次初始化一次性令牌（留空则首次启动日志打印随机令牌并持久化摘要；填写需 ≥32 位高熵随机串）', 'SUPERADMIN_SETUP_TOKEN', quoteIfNeeded(getVal('SUPERADMIN_SETUP_TOKEN')));
+        add('可选：单个账套附件总容量配额（MB，默认 2048）', 'TENANT_UPLOAD_QUOTA_MB', getVal('TENANT_UPLOAD_QUOTA_MB') || '2048');
         if (c) lines.push('');
 
         add('Cookie 安全策略与 HTTP 访问守卫', 'COOKIE_SECURE', getVal('COOKIE_SECURE') || 'auto');
@@ -1347,7 +1377,7 @@
         if (errors.length === 0) {
           banner.className = 'status-banner status-ok';
           banner.innerHTML =
-            '✓ 校验通过：全部 31 项配置与 8 项独立随机密钥均符合 JH-ERP 启动规范' +
+            '✓ 校验通过：全部 33 项配置与 8 项独立随机密钥均符合 JH-ERP 启动规范' +
             noticesHtml;
         } else {
           banner.className = 'status-banner status-err';

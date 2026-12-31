@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 test('漏备补跑只重试远端同步，不在远端持续故障时每 15 分钟新增一套本地备份', () => {
   const entrypoint = readFileSync(join(root, 'backup/entrypoint.sh'), 'utf8');

@@ -90,7 +90,7 @@
 
 ## 四、首次初始化（超级管理员必须在内网先完成）
 
-1. 只在可信局域网/组网内打开登录页，**连续点击登录页上「主账号」15 次（两次点击间隔不超过 2.5 秒）** 进入超级管理员初始化界面（也可直接访问 `/login?mode=superadmin`）。首次初始化必须填写**一次性初始化令牌**：在 `.env` 设置 `SUPERADMIN_SETUP_TOKEN`（推荐，值为自定随机串），或留空后从 `jh-erp-app` 容器日志查看首次访问时打印的 `[ERP][SUPERADMIN-SETUP]` 行（重启会重新生成）；随后按引导创建平台超管（强密码至少 10 位）并**强制绑定 2FA**；首位超管创建后，一次性引导与令牌永久失效。
+1. 只在可信局域网/组网内打开登录页，**连续点击登录页上「主账号」15 次（两次点击间隔不超过 2.5 秒）** 进入超级管理员初始化界面（也可直接访问 `/login?mode=superadmin`）。首次初始化必须填写**一次性初始化令牌**：在 `.env` 设置 `SUPERADMIN_SETUP_TOKEN`（推荐，≥32 位高熵随机串，如 `openssl rand -hex 32`，不合规的值会被忽略并告警），或留空后从 `jh-erp-app` 容器日志查看首次访问时打印的 `[ERP][SUPERADMIN-SETUP]` 行（随机令牌的 SHA-256 摘要持久化在 `public.platform_settings.superadmin_setup_state`，重启或多实例仍沿用同一令牌；若令牌遗失，可在 `.env` 设置 `SUPERADMIN_SETUP_TOKEN` 后重启，或清空 `public.platform_settings.superadmin_setup_state` 后重启）；随后按引导创建平台超管（强密码至少 10 位）并**强制绑定 2FA**；首位超管创建后，一次性引导与令牌永久失效。
 2. **超管创建完成之前不要开放公网访问**（不要配置第五节的反向代理）。
 3. 在超管后台创建业务主账号（账套），再用该账号登录，在「设置 → 基础设置」创建角色与员工账号，并立即开启管理员 2FA。员工默认没有任何权限；系统不预置任何默认账号或密码。
 4. 忘记超管密码：在 `jh-erp-provisioner` 容器终端执行 `node prisma/reset-superadmin.mjs`。

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import {
   accountKey,
@@ -147,7 +148,7 @@ test('Windows Hello assertion verifies signature, one-time challenge, origin, RP
 });
 
 test('Windows idle-lock IPC stays behind trusted sender checks and DPAPI-encrypted storage', () => {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const main = readFileSync(path.join(root, 'desktop/main.js'), 'utf8');
   const preload = readFileSync(path.join(root, 'desktop/preload.js'), 'utf8');
   const packageJson = readFileSync(path.join(root, 'desktop/package.json'), 'utf8');
@@ -162,7 +163,7 @@ test('Windows idle-lock IPC stays behind trusted sender checks and DPAPI-encrypt
 });
 
 test('desktop unlock rejects missing sessions and binds password checks to the authenticated tenant/user', () => {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const route = readFileSync(path.join(root, 'src/app/api/auth/desktop-unlock/route.ts'), 'utf8');
   // v2.1.94：鉴权失败响应也走 withNoStore
   assert.match(route, /const auth = await requireAuth\(\);\s*if \(auth\.error\) return withNoStore\(auth\.error\);/);
@@ -183,7 +184,7 @@ test('desktop unlock rejects missing sessions and binds password checks to the a
 });
 
 test('desktop unlock sends only the Electron session erp_session cookie to the validated same-origin server', () => {
-  const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const main = readFileSync(path.join(root, 'desktop/main.js'), 'utf8');
   const fn = main.slice(main.indexOf('async function verifyDesktopAccountPassword'), main.indexOf('function startIdleLockTimer'));
   assert.match(fn, /server\.origin !== trustedOrigin/);

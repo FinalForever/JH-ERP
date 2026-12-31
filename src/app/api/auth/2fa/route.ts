@@ -7,6 +7,7 @@ import { generateTotpSetup, getClientIp, requireAuth, verifyTotpCode, clearSessi
 import { enterTenantSchema, prisma } from '@/lib/prisma';
 import { writeAuditLog } from '@/lib/audit';
 import { readJsonBody } from '@/lib/request-json';
+import { clearTotpSetupTicketCookie, readTotpSetupTicketCookie, setTotpSetupTicketCookie } from '@/lib/totp-setup-ticket';
 
 export async function GET() {
   const auth = await requireAuth();
@@ -26,6 +27,8 @@ export async function GET() {
   }
 
   const setup = await generateTotpSetup(user.username, settings?.shopName || '嘉恒进销存');
+  // v2.2.78 L-4：secret 同时绑定到当前用户 + 账套的短时服务端票据 Cookie，POST enable 只认该票据。
+  await setTotpSetupTicketCookie({ kind: 'tenant', userId: auth.user.userId, scopeKey: auth.user.tenantSchema, secret: setup.secret });
   return noStoreJson({
     totpEnabled: false,
     secret: setup.secret,
@@ -69,10 +72,19 @@ export async function POST(req: NextRequest) {
     return noStoreJson({ error: '当前登录密码不正确' }, { status: 401 });
   }
 
-  const { action, secret, code } = parsed.data;
+  const { action, secret: submittedSecret, code } = parsed.data;
   if (action === 'enable') {
     if (dbUser.totpEnabled) return noStoreJson({ error: '双重验证已经开启' }, { status: 409 });
-    if (!secret || !verifyTotpCode(code, secret)) {
+    // v2.2.78 L-4：只采信服务端下发的短时票据里的 secret（缺票据/过期/跨用户/自造 secret 一律 400）
+    const setupTicket = await readTotpSetupTicketCookie('tenant', dbUser.id, auth.user.tenantSchema);
+    if (!setupTicket) {
+      return noStoreJson({ error: '2FA 绑定二维码已过期或未由本页面获取，请刷新页面重新获取二维码后再试' }, { status: 400 });
+    }
+    const secret = setupTicket.secret;
+    if (submittedSecret && submittedSecret !== secret) {
+      return noStoreJson({ error: '提交的 2FA 密钥与服务器下发的不一致，请刷新页面重新获取二维码后再试' }, { status: 400 });
+    }
+    if (!verifyTotpCode(code, secret)) {
       const nowLocked = await recordSensitiveCredentialFailure(ip, credentialSubject);
       if (nowLocked) return nowLocked;
       return noStoreJson({ error: '动态验证码校验失败，请确认验证器已正确添加且手机时间已同步' }, { status: 400 });
@@ -105,6 +117,7 @@ export async function POST(req: NextRequest) {
     });
     if (alreadyEnabled) return noStoreJson({ error: '双重验证已经开启' }, { status: 409 });
     await clearSensitiveCredentialFailures(ip, credentialSubject);
+    await clearTotpSetupTicketCookie('tenant');
     return noStoreJson({ totpEnabled: true });
   }
 
