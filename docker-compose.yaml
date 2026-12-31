@@ -81,6 +81,8 @@ services:
       - DAC_OVERRIDE
       - SETUID
       - SETGID
+      # v2.2.78（F1）：让 PID 1 tini 能向 su-exec 降权子进程转发 SIGTERM，实现优雅关闭。
+      - KILL
     security_opt:
       - no-new-privileges:true
     # /api/health 同时验证应用、数据库角色版本和运行状况。
@@ -187,6 +189,8 @@ services:
       - DAC_READ_SEARCH
       - SETUID
       - SETGID
+      # v2.2.78（F1）：让 PID 1 tini 能向 su-exec 降权子进程转发 SIGTERM，实现优雅关闭。
+      - KILL
     depends_on:
       db:
         condition: service_healthy

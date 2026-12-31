@@ -2,10 +2,9 @@
 // 用法：E2E_SUPERADMIN_PASSWORD=... E2E_TENANT_ADMIN_PASSWORD=... TENANT_BACKUP_DIR=<服务端同一目录> UPLOAD_DIR=<服务端同一目录> \
 //       node scripts/e2e/e2e-superadmin.mjs <前缀>
 // 服务端需设置 TENANT_BACKUP_CHECK_INTERVAL_MS=30000（定时备份 30 秒检查一次）才能在合理时间内验证轮换。
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BASE, check, db, session } from './lib.mjs';
+import { BASE, check, db, session, totpAt as totp, nextFreshTotp as nextTotp } from './lib.mjs';
 
 const PREFIX = (process.argv[2] || `sa${Date.now().toString(36).slice(-5)}`).toLowerCase();
 const SA_USER = process.env.E2E_SUPERADMIN_USERNAME || 'root';
@@ -18,40 +17,6 @@ if (!SA_PASS || !ADMIN_PASS || !BACKUP_DIR || !UPLOAD_DIR) {
   process.exit(2);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function base32Decode(s) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  let bits = '';
-  for (const ch of s.replace(/=+$/, '').toUpperCase()) bits += alphabet.indexOf(ch).toString(2).padStart(5, '0');
-  const bytes = [];
-  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
-  return Buffer.from(bytes);
-}
-function totp(secret, offset = 0) {
-  const counter = Math.floor(Date.now() / 30000) + offset;
-  const buf = Buffer.alloc(8);
-  buf.writeBigUInt64BE(BigInt(counter));
-  const h = crypto.createHmac('sha1', base32Decode(secret)).update(buf).digest();
-  const o = h[h.length - 1] & 0xf;
-  return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
-}
-const usedTotpCodes = new Set();
-async function nextTotp(secret) {
-  for (;;) {
-    const pos = Date.now() % 30_000;
-    const offsets = [0];
-    if (pos >= 2000) offsets.push(1);
-    if (pos <= 28_000) offsets.push(-1);
-    for (const offset of offsets) {
-      const code = totp(secret, offset);
-      if (!usedTotpCodes.has(code)) {
-        usedTotpCodes.add(code);
-        return code;
-      }
-    }
-    await sleep(30_000 - (Date.now() % 30_000) + 500);
-  }
-}
 
 const pub = await db('public');
 const q = async (c, s, p) => (await c.query(s, p)).rows;
@@ -69,7 +34,7 @@ const auditsBeforeLogin = await loginAuditCount('SUPERADMIN_LOGIN');
 let totpSecretEnv = process.env.E2E_SUPERADMIN_TOTP_SECRET || null;
 let r = await sa.call('POST', '/api/auth/login', {
   loginType: 'superadmin', username: SA_USER, password: SA_PASS,
-  ...(totpSecretEnv ? { totpCode: totp(totpSecretEnv) } : {}),
+  ...(totpSecretEnv ? { totpCode: await nextTotp(totpSecretEnv) } : {}),
 });
 check('超管登录', r.status === 200 && !r.body?.requireTotp, `${r.status} ${r.body?.error || ''}`);
 if (r.body?.requireTotp) {
@@ -191,7 +156,7 @@ try {
   check('账套管理员不能改账套备注', r.status === 403, `${r.status}`);
   r = await ta.call('GET', '/api/superadmin/backups');
   check('账套管理员访问账套备份接口被拒绝', r.status === 403, `${r.status}`);
-  r = await sa.call('POST', '/api/superadmin/backups', { action: 'run', tenantId: tenantB.id });
+  r = await sa.call('POST', '/api/superadmin/backups', { action: 'run', tenantId: tenantB.id, ...(await reauth()) });
   const manual = r.body?.backup;
   check('超管手动备份成功（含附件）', r.status === 201 && manual.rowCount > 0 && manual.attachmentCount === 1, JSON.stringify(r.body).slice(0, 300));
   const bkRow = (await q(pub, 'select file_name from tenant_backups where id=$1', [manual.id]))[0];
@@ -201,7 +166,7 @@ try {
   check('附件进入备份目录的共享附件库', fs.existsSync(path.join(BACKUP_DIR, S, 'files', attachment)));
 
   // ---------- 4. 定时备份与轮换（保留 2 份） ----------
-  r = await sa.call('PATCH', '/api/superadmin/backups', { tenantId: tenantB.id, enabled: true, intervalHours: 1, keepCount: 2 });
+  r = await sa.call('PATCH', '/api/superadmin/backups', { tenantId: tenantB.id, enabled: true, intervalHours: 1, keepCount: 2, ...(await reauth()) });
   check('设置每 1 小时、保留 2 份', r.status === 200, `${r.status} ${r.body?.error}`);
   const autoIds = [];
   for (let round = 1; round <= 3; round++) {
@@ -222,7 +187,7 @@ try {
   check('保留 2 份：第 3 次后最早的一份被删除', autos.length === 2 && !autos.some((a) => a.id === autoIds[0]) && autos.every((a) => autoIds.includes(a.id)), JSON.stringify({ autos, autoIds }));
   const manualStill = (await q(pub, 'select count(*)::int n from tenant_backups where id=$1', [manual.id]))[0].n;
   check('手动备份不参与轮换', manualStill === 1);
-  await sa.call('PATCH', '/api/superadmin/backups', { tenantId: tenantB.id, enabled: false, intervalHours: 1, keepCount: 2 });
+  await sa.call('PATCH', '/api/superadmin/backups', { tenantId: tenantB.id, enabled: false, intervalHours: 1, keepCount: 2, ...(await reauth()) });
 
   // ---------- 5. 账套初始化：先自动备份，初始化不删备份 ----------
   const backupsBeforeInit = (await q(pub, 'select count(*)::int n from tenant_backups where schema_name=$1', [S]))[0].n;

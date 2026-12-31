@@ -438,10 +438,16 @@ test(
     } finally {
       await db.product.deleteMany({ where: { id: { in: ids } } }).catch(() => {});
       invalidateSearchCache('public');
-      process.env.DATABASE_URL = previousDatabaseUrl;
       const leftover = await db.product.count({ where: { id: { in: ids } } }).catch(() => -1);
-      assert.equal(leftover, 0, '测试数据必须 0 残留');
-      await db.$disconnect().catch(() => {});
+      try {
+        assert.equal(leftover, 0, '测试数据必须 0 残留');
+      } finally {
+        // F4：先完成残留校验再恢复环境变量；原值为 undefined 时必须删除，
+        // 不能赋值 undefined（Node 会把它转成字符串 "undefined"）。
+        if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+        else process.env.DATABASE_URL = previousDatabaseUrl;
+        await db.$disconnect().catch(() => {});
+      }
     }
   },
 );

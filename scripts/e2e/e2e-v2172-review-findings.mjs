@@ -118,7 +118,7 @@ async function main() {
     adminUsername: TENANT_ADMIN_USERNAME,
     adminName: '合成账套管理员',
     adminPassword: TENANT_ADMIN_PASSWORD,
-    ...superAdminReauthFields(SUPERADMIN_PASSWORD, saTotpSecret),
+    ...(await superAdminReauthFields(SUPERADMIN_PASSWORD, saTotpSecret)),
   });
   const schema = tenant.body?.tenant?.schemaName;
   check('经真实超管 API 创建独立合成账套', tenant.status === 201 && Boolean(schema), details(tenant));

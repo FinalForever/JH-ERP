@@ -2,13 +2,14 @@
 // 运行前必须在一次性数据库完成 prisma db push 和手工 seed，并在两个不同端口启动同一构建：
 // E2E_BASES=http://127.0.0.1:3011,http://127.0.0.1:3012 E2E_ADMIN_PASSWORD=... TEST_DATABASE_URL=... node scripts/e2e/e2e-multiworker-device-invite.mjs
 import { Client } from 'pg';
-import { tenantDb } from './lib.mjs';
+import { tenantDb, superAdminLogin, superAdminReauthFields } from './lib.mjs';
 
 const bases = (process.env.E2E_BASES || '').split(',').map((value) => value.trim()).filter(Boolean);
 const password = process.env.E2E_ADMIN_PASSWORD || process.env.E2E_TENANT_ADMIN_PASSWORD;
 const account = process.env.E2E_ACCOUNT || 'jiaheng';
 const superAdminUsername = process.env.E2E_SUPERADMIN_USERNAME || 'root';
 const superAdminPassword = process.env.E2E_SUPERADMIN_PASSWORD;
+const saTotpSecret = process.env.E2E_SUPERADMIN_TOTP_SECRET || null;
 const allowHttpCidr = process.env.E2E_HTTP_ALLOW_CIDR;
 const setupBase = process.env.E2E_SETUP_BASE || 'http://127.0.0.1:3000';
 if (bases.length !== 2 || !password || !superAdminPassword || !allowHttpCidr || !process.env.TEST_DATABASE_URL) {
@@ -68,18 +69,18 @@ try {
   check('隔离 app loopback 注册 bootstrap 可读', bootstrap.status === 200, `HTTP ${bootstrap.status}`);
 
   superAdmin = makeSession(setupBase);
-  const superAdminLogin = await superAdmin.call('POST', '/api/auth/login', {
-    loginType: 'superadmin', username: superAdminUsername, password: superAdminPassword,
+  const superAdminLoginResult = await superAdminLogin(superAdmin, {
+    username: superAdminUsername, password: superAdminPassword, totpSecret: saTotpSecret,
   });
-  check('真实超管登录 API 可用以临时配置隔离 HTTP 来源', superAdminLogin.status === 200, `HTTP ${superAdminLogin.status}`);
-  if (superAdminLogin.status !== 200) throw new Error('隔离超管登录失败，无法配置测试网段');
+  check('真实超管登录 API 可用以临时配置隔离 HTTP 来源', superAdminLoginResult.status === 200, `HTTP ${superAdminLoginResult.status}`);
+  if (superAdminLoginResult.status !== 200) throw new Error('隔离超管登录失败，无法配置测试网段');
   const runtimeBefore = await superAdmin.call('GET', '/api/superadmin/runtime-settings');
   runtimeSettingsOriginal = runtimeBefore.body?.settings;
   check('读取本轮运行时设置快照', runtimeBefore.status === 200 && Boolean(runtimeSettingsOriginal), `HTTP ${runtimeBefore.status}`);
   if (runtimeBefore.status !== 200 || !runtimeSettingsOriginal) throw new Error('无法读取运行时设置，停止双 worker 复测');
   const allowList = [...new Set(`${runtimeSettingsOriginal.httpAllowedCidrs || ''},${allowHttpCidr}`.split(',').map((item) => item.trim()).filter(Boolean))].join(',');
   const runtimeForTest = { ...runtimeSettingsOriginal, httpAllowedCidrs: allowList };
-  const runtimeUpdate = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeForTest, password: superAdminPassword });
+  const runtimeUpdate = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeForTest, ...(await superAdminReauthFields(superAdminPassword, saTotpSecret)) });
   check('仅将隔离 Docker 子网临时加入 HTTP 来源白名单', runtimeUpdate.status === 200, `HTTP ${runtimeUpdate.status}`);
   if (runtimeUpdate.status !== 200) throw new Error('临时 HTTP 白名单更新失败，停止双 worker 复测');
   // 运行时设置缓存 TTL 为 1 秒；等待各 worker 的 proxy 进程读到同一 PostgreSQL 新值。
@@ -174,7 +175,7 @@ try {
   console.error('E2E abort:', error?.stack || error);
 } finally {
   if (superAdmin && runtimeSettingsOriginal) {
-    const restore = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeSettingsOriginal, password: superAdminPassword }).catch(() => ({ status: 0 }));
+    const restore = await superAdmin.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeSettingsOriginal, ...(await superAdminReauthFields(superAdminPassword, saTotpSecret)) }).catch(() => ({ status: 0 }));
     const verify = await superAdmin.call('GET', '/api/superadmin/runtime-settings').catch(() => ({ status: 0, body: null }));
     const restored = restore.status === 200 && verify.status === 200
       && verify.body?.settings?.httpAllowedCidrs === runtimeSettingsOriginal.httpAllowedCidrs;

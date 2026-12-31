@@ -294,17 +294,26 @@ test('L10 全量备份恢复行级校验：拦截非法数值/枚举/日期/越�
   assert.equal(validateFullBackupPayload(badBool).ok, false);
 });
 
-test('L12 Compose app 容器最小权限：cap_drop ALL + 最小 cap_add + no-new-privileges', () => {
+test('L12 Compose app/backup 容器最小权限：cap_drop ALL + 最小 cap_add（含 KILL）+ no-new-privileges', () => {
   for (const file of ['docker-compose.yaml', 'docker-compose.local.yaml']) {
     const compose = read(file);
     const appStart = compose.indexOf('\n  app:');
     const appEnd = compose.indexOf('\n  provisioner:', appStart);
     const appBlock = compose.slice(appStart, appEnd > appStart ? appEnd : undefined);
     assert.match(appBlock, /cap_drop:\s*\n\s*- ALL/);
-    for (const cap of ['CHOWN', 'FOWNER', 'DAC_OVERRIDE', 'SETUID', 'SETGID']) {
+    for (const cap of ['CHOWN', 'FOWNER', 'DAC_OVERRIDE', 'SETUID', 'SETGID', 'KILL']) {
       assert.match(appBlock, new RegExp(`- ${cap}`));
     }
     assert.match(appBlock, /no-new-privileges:true/);
+
+    const backupStart = compose.indexOf('\n  backup:');
+    assert.ok(backupStart > appStart, `${file} 应包含 backup 服务`);
+    const backupBlock = compose.slice(backupStart, compose.indexOf('\nnetworks:', backupStart));
+    assert.match(backupBlock, /cap_drop:\s*\n\s*- ALL/);
+    for (const cap of ['CHOWN', 'FOWNER', 'DAC_READ_SEARCH', 'SETUID', 'SETGID', 'KILL']) {
+      assert.match(backupBlock, new RegExp(`- ${cap}`));
+    }
+    assert.match(backupBlock, /no-new-privileges:true/);
   }
 });
 

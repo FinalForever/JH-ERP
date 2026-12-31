@@ -47,6 +47,7 @@
   - **R-2 Windows `tar` 测试可移植性**：`tests/v2.1.62-backup-retry.integration.test.mjs` 改为 `spawnSync('tar', ['-tzf', path.basename(decryptedTar)], { cwd: path.dirname(decryptedTar) })`，避免带盘符的绝对路径被 Windows `tar` 当作远程主机。
   - **R-3 2FA 绑定 GET 复用有效同身份票据**：`src/lib/auth.ts` 新增 `generateTotpSetupForSecret`（原 `generateTotpSetup` 签名与行为不变）；`GET /api/auth/2fa` 与 `GET /api/superadmin/security` 先读取当前身份的有效未过期票据，命中则复用其 `secret` 生成二维码且不覆盖旧票据，缺失/过期/身份不符时才生成新 `secret` 并下发新票据（避免多标签页或重复 GET 作废正在扫描的二维码）。
   - **测试**：新增 `tests/v2.2.78-r1-r3-review.test.ts`（3 项）。
+- **Docker 实测报告 F1–F4 修复（2026-12-31，版本号仍 `2.2.78`，部署配置/测试/E2E 脚本）**：F1 两份 compose 的 `app`/`backup` 服务 `cap_add` 补充 `KILL`（让 PID 1 `tini` 能向 `su-exec` 降权子进程转发 `SIGTERM` 实现优雅关闭），并同步 `tests/v2.2.78-hardening.test.ts` 的 L12 断言覆盖两份 compose 的 `app` 与 `backup`；F2 `.dockerignore` 不再排除 `jh_erp_env.html` 供 `Dockerfile.test` 单测容器读取，生产 `Dockerfile` 的 runner 阶段仍只按白名单 `COPY --from=builder`、不会把该文件打进运行镜像（同步更新 `tests/v2.2.77-review-hardening.test.mjs` 断言）；F3 `scripts/e2e/lib.mjs` 新增进程内未消费新鲜 TOTP 辅助 `nextFreshTotp`，`bootstrapSuperAdmin`/`superAdminLogin`/`superAdminReauthFields`（改为异步）及 `e2e-full`、`e2e-auth-logout`、`e2e-v2171`、`e2e-v2172`、`e2e-v2173-audit-fixes`、`e2e-v2175-sensitive-export`、`e2e-v2165-audit`、`e2e-superadmin`（手动备份 `action=run` 与备份策略 `PATCH /api/superadmin/backups`）、`e2e-multiworker-device-invite` 统一改用未消费新鲜 `totpCode` 并适配超管强制 2FA 登录；F4 `tests/v2.1.80-cache-consistency.test.ts` 的 `finally` 改为清理并断言 0 残留后再按原值恢复或删除 `process.env.DATABASE_URL`，最后 `$disconnect()`。
 
 ## v2.2.77 (2026-12-28)
 

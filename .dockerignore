@@ -28,4 +28,5 @@ backup/rclone.conf
 *.log
 npm-debug.log*
 .DS_Store
-jh_erp_env.html
+# v2.2.78（F2）：不排除 jh_erp_env.html——Dockerfile.test 的单测容器需要读取它；
+# 生产 Dockerfile 的 runner 阶段只按白名单 COPY --from=builder，不会把它打进运行镜像。

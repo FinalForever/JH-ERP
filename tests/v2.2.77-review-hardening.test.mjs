@@ -249,15 +249,23 @@ test('V277-M01 / V277-M03 / V277-L01: DashboardView 日期/单据类型/实收�
   assert.match(dash, /e\.dataTransfer\.effectAllowed = 'move';/);
   assert.match(dash, /e\.dataTransfer\.setData\('text\/plain', item\.id\);/);
 
-  // V277-L01: 无看板权限或无任何可用卡片时隐藏自定义按钮与空态，三张卡片权限一致化，且 .dockerignore 排除 jh_erp_env.html
+  // V277-L01: 无看板权限或无任何可用卡片时隐藏自定义按钮与空态，三张卡片权限一致化，且 jh_erp_env.html 不进入生产运行镜像
   assert.match(dash, /const hasAnyPermittedCard = DASHBOARD_CARDS\.some\(\(card\) => hasCardDataAccess\(card\.id\)\);/);
   assert.match(dash, /\{canLoadDashboard && hasAnyPermittedCard && \(\s*<button[\s\S]*?自定义卡片/);
   assert.match(dash, /case 'profit_or_stock':\s*return \(canSeeProfit && canSeeSalesData\) \|\| canSeeInventoryData;/);
   assert.match(dash, /case 'top_debtors':\s*return canSeeCustomerDebt;/);
   assert.match(dash, /case 'low_stock':\s*return canSeeInventoryData;/);
 
+  // v2.2.78（F2）：单测容器（Dockerfile.test）需要读取 jh_erp_env.html，故 .dockerignore 不再排除它；
+  // 生产镜像是多阶段构建，runner 阶段只按白名单 COPY --from=builder，不会把该文件打进运行镜像。
   const dockerignore = read('.dockerignore');
-  assert.match(dockerignore, /^jh_erp_env\.html$/m, '.dockerignore 应排除 jh_erp_env.html');
+  assert.doesNotMatch(dockerignore, /^jh_erp_env\.html$/m, '.dockerignore 不应再排除 jh_erp_env.html（单测容器需要读取）');
+  const dockerfile = read('Dockerfile');
+  const runnerStart = dockerfile.indexOf(' AS runner');
+  assert.ok(runnerStart > 0, 'Dockerfile 应为多阶段构建');
+  const runner = dockerfile.slice(runnerStart);
+  assert.doesNotMatch(runner, /COPY\s+\.\s+\./, 'runner 阶段不得整目录 COPY 构建上下文');
+  assert.doesNotMatch(runner, /jh_erp_env\.html/, 'runner 阶段不应复制 jh_erp_env.html');
 });
 
 test('V277-M02: SMTP 多 IP 重试上限、IPv4/IPv6 交错、总超时预算及 FQDN 尾点剥离', () => {

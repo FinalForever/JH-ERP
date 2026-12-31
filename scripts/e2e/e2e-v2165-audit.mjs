@@ -3,7 +3,7 @@ import ExcelJS from 'exceljs';
 import { performance } from 'node:perf_hooks';
 import http from 'node:http';
 import https from 'node:https';
-import { BASE, check, session, tenantDb } from './lib.mjs';
+import { BASE, check, session, tenantDb, bootstrapSuperAdmin, superAdminLogin, superAdminReauthFields, nextFreshTotp } from './lib.mjs';
 
 const ACC = process.argv[2];
 const SA_USER = process.env.E2E_SUPERADMIN_USERNAME || 'root';
@@ -17,47 +17,7 @@ if (!ACC || !SA_PASS || !ADMIN_PASS) {
   process.exit(2);
 }
 
-function base32Decode(s) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  let bits = '';
-  for (const ch of s.replace(/=+$/, '').toUpperCase()) bits += alphabet.indexOf(ch).toString(2).padStart(5, '0');
-  const bytes = [];
-  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
-  return Buffer.from(bytes);
-}
-function base32Encode(bytes) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const bits = [...bytes].map((byte) => byte.toString(2).padStart(8, '0')).join('');
-  let encoded = '';
-  for (let i = 0; i < bits.length; i += 5) encoded += alphabet[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)];
-  return encoded;
-}
-function totp(secret, offset = 0) {
-  const counter = Math.floor(Date.now() / 30000) + offset;
-  const buf = Buffer.alloc(8);
-  buf.writeBigUInt64BE(BigInt(counter));
-  const h = crypto.createHmac('sha1', base32Decode(secret)).update(buf).digest();
-  const o = h[h.length - 1] & 0xf;
-  return String((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).padStart(6, '0');
-}
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const usedTotpCodes = new Set();
-async function nextTotp(secret) {
-  for (;;) {
-    const pos = Date.now() % 30_000;
-    const offsets = [0];
-    if (pos >= 2000) offsets.push(1);
-    if (pos <= 28_000) offsets.push(-1);
-    for (const offset of offsets) {
-      const code = totp(secret, offset);
-      if (!usedTotpCodes.has(code)) {
-        usedTotpCodes.add(code);
-        return code;
-      }
-    }
-    await sleep(30_000 - (Date.now() % 30_000) + 500);
-  }
-}
 const cookieHeader = (s) => [...s.jar].map(([key, value]) => `${key}=${value}`).join('; ');
 async function loadWorkbook(s, path) {
   const response = await fetch(BASE + path, { headers: { origin: BASE, cookie: cookieHeader(s) } });
@@ -254,8 +214,21 @@ check('SMTP 测试在发信前拒绝 127.0.0.1 内网目标', r.status === 400 &
 
 // 运行时设置默认值、合法非默认值持久化及退休备份字段拒绝。
 const sa = session();
-r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: SA_PASS });
-check('超管经真实登录 API 成功登录', r.status === 200, `HTTP ${r.status}`);
+const boot = await bootstrapSuperAdmin(sa, { username: SA_USER, name: 'v2.1.65 合成复测超管', password: SA_PASS });
+if (boot.fresh) {
+  check('隔离平台库完成超管首次初始化（含强制 2FA）', boot.status === 201, `HTTP ${boot.status}`);
+  if (boot.status !== 201) throw new Error('超管初始化失败，停止平台运行时设置复测');
+} else {
+  check('隔离平台库超管已完成初始化', boot.status === 200 && boot.initialized === true, `HTTP ${boot.status}`);
+  if (boot.status !== 200 || !boot.initialized) throw new Error('超管初始化状态无效，停止平台运行时设置复测');
+}
+const saTotpSecret = boot.totpSecret;
+if (!saTotpSecret) {
+  check('超管强制 2FA 所需 TOTP 密钥可用', false, '请设置 E2E_SUPERADMIN_TOTP_SECRET');
+  throw new Error('超管已开启强制 2FA：请设置 E2E_SUPERADMIN_TOTP_SECRET 后重试');
+}
+r = await superAdminLogin(sa, { username: SA_USER, password: SA_PASS, totpSecret: saTotpSecret });
+check('超管经真实登录 API 成功登录（强制 2FA）', r.status === 200, `HTTP ${r.status}`);
 if (r.status !== 200) throw new Error('超管登录失败，停止平台运行时设置复测');
 const runtimeGet = await sa.call('GET', '/api/superadmin/runtime-settings');
 const runtimeDefault = runtimeGet.body?.settings;
@@ -273,16 +246,16 @@ if (runtimeGet.status === 200 && runtimeDefault) {
     pdf: { ...runtimeDefault.pdf, renderConcurrency: runtimeDefault.pdf.renderConcurrency === 3 ? 4 : 3 },
     uploadCleanup: { ...runtimeDefault.uploadCleanup, minAgeHours: 96 },
   };
-  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...nonDefaultRuntime, password: SA_PASS });
+  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...nonDefaultRuntime, ...(await superAdminReauthFields(SA_PASS, saTotpSecret)) });
   const persistedRuntime = await sa.call('GET', '/api/superadmin/runtime-settings');
   check('平台备份阈值/PDF 并发/上传清理合法非默认值可保存并持久化', r.status === 200
     && persistedRuntime.body?.settings?.backup?.diskLowUsedPercent === nonDefaultRuntime.backup.diskLowUsedPercent
     && persistedRuntime.body?.settings?.pdf?.renderConcurrency === nonDefaultRuntime.pdf.renderConcurrency
     && persistedRuntime.body?.settings?.uploadCleanup?.minAgeHours === 96,
     `PATCH=${r.status} GET=${persistedRuntime.body?.settings?.backup?.diskLowUsedPercent}/${persistedRuntime.body?.settings?.pdf?.renderConcurrency}/${persistedRuntime.body?.settings?.uploadCleanup?.minAgeHours}`);
-  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...nonDefaultRuntime, backupRetentionDays: 7, password: SA_PASS });
+  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...nonDefaultRuntime, backupRetentionDays: 7, ...(await superAdminReauthFields(SA_PASS, saTotpSecret)) });
   check('N1 退休备份保留字段被 API 明确拒绝为 400', r.status === 400 && /不支持通过此 API 修改/.test(r.body?.error || ''), `HTTP ${r.status}`);
-  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeDefault, password: SA_PASS });
+  r = await sa.call('PATCH', '/api/superadmin/runtime-settings', { ...runtimeDefault, ...(await superAdminReauthFields(SA_PASS, saTotpSecret)) });
   const restoredRuntime = await sa.call('GET', '/api/superadmin/runtime-settings');
   check('平台运行时设置复原为本轮测试前的原值', r.status === 200 && JSON.stringify(restoredRuntime.body?.settings) === JSON.stringify(runtimeDefault), `PATCH=${r.status} GET=${restoredRuntime.status}`);
 } else {
@@ -295,40 +268,24 @@ check('桌面解锁在身份与当前管理员会话一致时成功', r.status =
 r = await staff.call('POST', '/api/auth/desktop-unlock', { account: ACC, username: ADMIN_USER, password: ADMIN_PASS });
 check('桌面解锁拒绝借用其他用户会话验证管理员凭据', r.status === 403, `HTTP ${r.status}`);
 
-// 只读取合成超管的 TOTP 启用标志；动态测试密钥由本脚本生成并仅驻留内存。
+// v2.2.78：超管初始化即强制绑定 2FA；以下直接验证已开启 2FA 后的改密/回退流程。
 const superSecurity = (await query('SELECT totp_enabled FROM public.platform_admins WHERE username = $1', [SA_USER]))[0];
-if (!superSecurity || superSecurity.totp_enabled) {
-  check('超管 TOTP 改密复测前置条件：当前未启用', false, `enabled=${Boolean(superSecurity?.totp_enabled)}`);
+if (!superSecurity || !superSecurity.totp_enabled) {
+  check('超管 TOTP 改密复测前置条件：强制 2FA 已启用', false, `enabled=${Boolean(superSecurity?.totp_enabled)}`);
 } else {
-  const secret = base32Encode(crypto.randomBytes(20));
-  r = await sa.call('POST', '/api/superadmin/security', { action: 'enable', currentPassword: SA_PASS, secret, code: await nextTotp(secret) });
-  check('为超管启用 TOTP', r.status === 200, `HTTP ${r.status}`);
-  if (r.status === 200) {
-    const newPassword = `V2165!${crypto.randomBytes(18).toString('base64url')}a9`;
-    const missingCode = await sa.call('PATCH', '/api/superadmin/security', { currentPassword: SA_PASS, newPassword });
-    check('启用 TOTP 后超管无动态口令改密被拒绝', missingCode.status === 400, `HTTP ${missingCode.status}`);
-    const change = await sa.call('PATCH', '/api/superadmin/security', { currentPassword: SA_PASS, newPassword, totpCode: await nextTotp(secret) });
-    check('启用 TOTP 后超管凭正确动态口令改密成功', change.status === 200, `HTTP ${change.status}`);
-    if (change.status === 200) {
-      const relogin = session();
-      const loggedIn = await relogin.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: newPassword, totpCode: await nextTotp(secret) });
-      check('超管改密后可凭新密码与 TOTP 重新登录', loggedIn.status === 200, `HTTP ${loggedIn.status}`);
-      const disable = await relogin.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: newPassword, code: await nextTotp(secret) });
-      check('复测结束后关闭合成超管 TOTP', disable.status === 200, `HTTP ${disable.status}`);
-      if (disable.status === 200) {
-        const restoreSession = session();
-        const currentLogin = await restoreSession.call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: newPassword });
-        const restore = currentLogin.status === 200
-          ? await restoreSession.call('PATCH', '/api/superadmin/security', { currentPassword: newPassword, newPassword: SA_PASS })
-          : { status: currentLogin.status };
-        check('复测结束后恢复超管原合成密码', restore.status === 200, `HTTP ${restore.status}`);
-        const originalLogin = await session().call('POST', '/api/auth/login', { loginType: 'superadmin', username: SA_USER, password: SA_PASS });
-        check('超管原合成密码复原后可重新登录', originalLogin.status === 200, `HTTP ${originalLogin.status}`);
-      }
-    } else {
-      const disable = await sa.call('POST', '/api/superadmin/security', { action: 'disable', currentPassword: SA_PASS, code: await nextTotp(secret) });
-      check('改密探针失败后仍清除合成 TOTP', disable.status === 200, `HTTP ${disable.status}`);
-    }
+  const newPassword = `V2165!${crypto.randomBytes(18).toString('base64url')}a9`;
+  const missingCode = await sa.call('PATCH', '/api/superadmin/security', { currentPassword: SA_PASS, newPassword });
+  check('启用 TOTP 后超管无动态口令改密被拒绝', missingCode.status === 400, `HTTP ${missingCode.status}`);
+  const change = await sa.call('PATCH', '/api/superadmin/security', { currentPassword: SA_PASS, newPassword, totpCode: await nextFreshTotp(saTotpSecret) });
+  check('启用 TOTP 后超管凭正确动态口令改密成功', change.status === 200, `HTTP ${change.status}`);
+  if (change.status === 200) {
+    const relogin = session();
+    const loggedIn = await superAdminLogin(relogin, { username: SA_USER, password: newPassword, totpSecret: saTotpSecret });
+    check('超管改密后可凭新密码与 TOTP 重新登录', loggedIn.status === 200, `HTTP ${loggedIn.status}`);
+    const restore = await relogin.call('PATCH', '/api/superadmin/security', { currentPassword: newPassword, newPassword: SA_PASS, totpCode: await nextFreshTotp(saTotpSecret) });
+    check('复测结束后恢复超管原合成密码', restore.status === 200, `HTTP ${restore.status}`);
+    const originalLogin = await superAdminLogin(session(), { username: SA_USER, password: SA_PASS, totpSecret: saTotpSecret });
+    check('超管原合成密码复原后可重新登录', originalLogin.status === 200, `HTTP ${originalLogin.status}`);
   }
 }
 

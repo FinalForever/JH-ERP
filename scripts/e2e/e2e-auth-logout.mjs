@@ -108,7 +108,7 @@ result = await sa2.call('POST', '/api/tenants', {
   adminUsername: 'admin',
   adminName: '合成管理员',
   adminPassword: TENANT_PASS,
-  ...superAdminReauthFields(SA_PASS, saTotpSecret),
+  ...(await superAdminReauthFields(SA_PASS, saTotpSecret)),
 });
 const tenantCreated = result.body?.tenant;
 check('通过超管创建独立合成账套', result.status === 201 && Boolean(tenantCreated?.schemaName), `${result.status} ${result.body?.error || ''}`);

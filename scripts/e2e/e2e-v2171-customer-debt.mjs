@@ -33,7 +33,7 @@ async function main() {
   r = await platform.call('POST', '/api/tenants', {
     accountCode: ACC, shopName: 'v2.1.71授信权限合成测试店',
     adminUsername: ADMIN_USER, adminName: '合成账套管理员', adminPassword: ADMIN_PASS,
-    ...superAdminReauthFields(SA_PASS, saTotpSecret),
+    ...(await superAdminReauthFields(SA_PASS, saTotpSecret)),
   });
   const schema = r.body?.tenant?.schemaName;
   check('通过真实超管 API 创建独立合成账套', r.status === 201 && typeof schema === 'string', `HTTP ${r.status}`);

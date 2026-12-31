@@ -70,6 +70,29 @@ export function totpAt(secret, offset = 0) {
   return String(((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000)).padStart(6, '0');
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const usedTotpSlots = new Set();
+
+/**
+ * v2.2.78（F3）：生成一个本进程尚未消费过的新鲜 6 位 TOTP，供超管登录与二次验证连续使用。
+ * 服务端 verifyTotpCode 对同一 secret+code 有 95 秒防重放窗口，而允许 ±1 个 30 秒时间片；
+ * 优先用当前时间片，其次 +1/-1 相邻时间片，三者都已消费时等待下一个 30 秒时间片再取。
+ */
+export async function nextFreshTotp(secret) {
+  if (!secret) throw new Error('缺少 TOTP 密钥：请设置 E2E_SUPERADMIN_TOTP_SECRET 或使用本次超管初始化得到的密钥');
+  for (;;) {
+    for (const offset of [0, 1, -1]) {
+      const code = totpAt(secret, offset);
+      const key = `${secret}:${code}`;
+      if (!usedTotpSlots.has(key)) {
+        usedTotpSlots.add(key);
+        return code;
+      }
+    }
+    await sleep(30_000 - (Date.now() % 30_000) + 200);
+  }
+}
+
 /**
  * 首次初始化平台超管（v2.2.78 起需一次性初始化令牌 + 强制 TOTP）：
  * - 环境变量 E2E_SUPERADMIN_SETUP_TOKEN 或 SUPERADMIN_SETUP_TOKEN 必须与服务端一致；
@@ -90,7 +113,7 @@ export async function bootstrapSuperAdmin(sa, { username, name, password }) {
   const secret = init.body?.totpSetup?.secret;
   if (init.status !== 200 || !secret) throw new Error(`init-totp failed: HTTP ${init.status} ${JSON.stringify(init.body)}`);
   const created = await sa.call('POST', '/api/superadmin/setup', {
-    username, name, password, setupToken, enableTotp: true, totpSecret: secret, totpCode: totpAt(secret),
+    username, name, password, setupToken, enableTotp: true, totpSecret: secret, totpCode: await nextFreshTotp(secret),
   });
   return { status: created.status, body: created.body, fresh: true, initialized: created.status === 201, totpSecret: secret };
 }
@@ -100,12 +123,12 @@ export async function superAdminLogin(sa, { username, password, totpSecret }) {
   let r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username, password });
   if (r.status === 200 && r.body?.requireTotp) {
     if (!totpSecret) throw new Error('超管已开启 2FA：请设置 E2E_SUPERADMIN_TOTP_SECRET 或使用本次初始化得到的密钥');
-    r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username, password, totpCode: totpAt(totpSecret) });
+    r = await sa.call('POST', '/api/auth/login', { loginType: 'superadmin', username, password, totpCode: await nextFreshTotp(totpSecret) });
   }
   return r;
 }
 
-/** 超管高危二次验证字段（password + 当前 TOTP）。 */
-export function superAdminReauthFields(password, totpSecret) {
-  return { password, ...(totpSecret ? { totpCode: totpAt(totpSecret) } : {}) };
+/** 超管高危二次验证字段（password + 未消费的新鲜 TOTP）。 */
+export async function superAdminReauthFields(password, totpSecret) {
+  return { password, ...(totpSecret ? { totpCode: await nextFreshTotp(totpSecret) } : {}) };
 }

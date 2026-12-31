@@ -25,7 +25,7 @@ if (saLogin.status !== 200) process.exit(1);
 const tr = await sa.call('POST', '/api/tenants', {
   accountCode: ACC, shopName: '测试店', adminUsername: TENANT_ADMIN_USERNAME,
   adminName: '老板', adminPassword: TENANT_ADMIN_PASSWORD,
-  ...superAdminReauthFields(SUPERADMIN_PASSWORD, saTotpSecret),
+  ...(await superAdminReauthFields(SUPERADMIN_PASSWORD, saTotpSecret)),
 });
 const S = tr.body?.tenant?.schemaName;
 check('E2E真实创建独立租户schema成功', tr.status === 201 && Boolean(S), tr.status + ' ' + (tr.body?.error || ''));
