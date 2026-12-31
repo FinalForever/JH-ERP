@@ -49,6 +49,8 @@
   - **测试**：新增 `tests/v2.2.78-r1-r3-review.test.ts`（3 项）。
 - **Docker 实测报告 F1–F4 修复（2026-12-31，版本号仍 `2.2.78`，部署配置/测试/E2E 脚本）**：F1 两份 compose 的 `app`/`backup` 服务 `cap_add` 补充 `KILL`（让 PID 1 `tini` 能向 `su-exec` 降权子进程转发 `SIGTERM` 实现优雅关闭），并同步 `tests/v2.2.78-hardening.test.ts` 的 L12 断言覆盖两份 compose 的 `app` 与 `backup`；F2 `.dockerignore` 不再排除 `jh_erp_env.html` 供 `Dockerfile.test` 单测容器读取，生产 `Dockerfile` 的 runner 阶段仍只按白名单 `COPY --from=builder`、不会把该文件打进运行镜像（同步更新 `tests/v2.2.77-review-hardening.test.mjs` 断言）；F3 `scripts/e2e/lib.mjs` 新增进程内未消费新鲜 TOTP 辅助 `nextFreshTotp`，`bootstrapSuperAdmin`/`superAdminLogin`/`superAdminReauthFields`（改为异步）及 `e2e-full`、`e2e-auth-logout`、`e2e-v2171`、`e2e-v2172`、`e2e-v2173-audit-fixes`、`e2e-v2175-sensitive-export`、`e2e-v2165-audit`、`e2e-superadmin`（手动备份 `action=run` 与备份策略 `PATCH /api/superadmin/backups`）、`e2e-multiworker-device-invite` 统一改用未消费新鲜 `totpCode` 并适配超管强制 2FA 登录；F4 `tests/v2.1.80-cache-consistency.test.ts` 的 `finally` 改为清理并断言 0 残留后再按原值恢复或删除 `process.env.DATABASE_URL`，最后 `$disconnect()`。
 
+- **F4 真库用例连接串修复（2026-12-31，版本号仍 `2.2.78`，测试）**：仅设 `TEST_DATABASE_URL`（不设 `DATABASE_URL`）运行 `tests/v2.1.80-cache-consistency.test.ts` 时，`src/lib/prisma.ts` 的 `publicPrisma` 在模块求值时已按当时空白的 `DATABASE_URL` 建池，用例查询会回落到 `localhost:5432` 报 ECONNREFUSED；真库用例现在写入 `process.env.DATABASE_URL = TEST_DATABASE_URL` 后先 `await disconnectTenantPrisma('public')` 丢弃旧连接池，再用 `getPrismaForSchema('public')` 重建，`finally` 仍按原值恢复或 `delete process.env.DATABASE_URL` 并断言 0 残留。
+
 ## v2.2.77 (2026-12-28)
 
 ### 首页自定义卡片、依赖/镜像安全升级与边界加固

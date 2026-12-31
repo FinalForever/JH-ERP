@@ -401,7 +401,12 @@ test(
   async (context) => {
     const previousDatabaseUrl = process.env.DATABASE_URL;
     process.env.DATABASE_URL = integrationDatabaseUrl;
-    const { getPrismaForSchema } = await import('../src/lib/prisma');
+    const { getPrismaForSchema, disconnectTenantPrisma } = await import('../src/lib/prisma');
+    // v2.2.78（F4）：src/lib/prisma.ts 在模块求值时就会按当时的 DATABASE_URL 构造 publicPrisma 连接池；
+    // 测试文件顶层静态 import 了 search-cache / order-search-cache / tenant（都会间接 import prisma），
+    // 仅设 TEST_DATABASE_URL（不设 DATABASE_URL）时该池拿到的是空连接串（回落到 localhost:5432）。
+    // 这里先丢弃按旧环境建好的 public 池，再用刚写入的测试库连接串重建，保证真库用例连到 TEST_DATABASE_URL。
+    await disconnectTenantPrisma('public');
     const db = getPrismaForSchema('public');
     const token = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const ids = [`${token}-p1`, `${token}-p2`];
