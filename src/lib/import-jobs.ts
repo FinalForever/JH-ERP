@@ -191,16 +191,28 @@ export function checkImportJobConcurrency(
   return { allowed: true };
 }
 
-/** 同步预占异步导入并发槽位，防止并发大文件在读取上传体期间绕过并发检查（TOCTOU）。 */
+/**
+ * 同步预占导入并发槽位：同步与异步（?async=1）导入都在读取上传体之前调用，
+ * 防止并发大文件在读取/解析写库期间绕过并发检查（TOCTOU）。
+ * 第三轮审查 A-01：同步模式同样占用槽位（覆盖读体、预检、ExcelJS 解析与写库），finally 释放。
+ * pin()：读完请求体进入解析/写库阶段后取消 5 分钟占位超时（慢速上传的占位保护只作用于读体窗口），
+ * 避免长同步导入进行到一半时占位被 pruneJobs 清掉；仍由 release() 显式释放。
+ */
+export interface ImportReservationHandle {
+  release: () => void;
+  pin: () => void;
+}
+
 export function acquireImportReservation(
   tenantSchema: string,
   nowMs = Date.now(),
-): { allowed: true; release: () => void } | { allowed: false; scope: 'tenant' | 'global'; error: string } {
+): ({ allowed: true } & ImportReservationHandle) | { allowed: false; scope: 'tenant' | 'global'; error: string } {
   const check = checkImportJobConcurrency(tenantSchema, nowMs);
   if (!check.allowed) return check;
   const store = getStore();
   const token = randomUUID();
-  store.reservations.set(token, { tenantSchema, expiresAtMs: nowMs + IMPORT_RESERVATION_TTL_MS });
+  const reservation: ImportJobReservation = { tenantSchema, expiresAtMs: nowMs + IMPORT_RESERVATION_TTL_MS };
+  store.reservations.set(token, reservation);
   let released = false;
   return {
     allowed: true,
@@ -208,6 +220,9 @@ export function acquireImportReservation(
       if (released) return;
       released = true;
       store.reservations.delete(token);
+    },
+    pin: () => {
+      if (!released) reservation.expiresAtMs = Number.POSITIVE_INFINITY;
     },
   };
 }

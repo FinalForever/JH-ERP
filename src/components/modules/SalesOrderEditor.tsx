@@ -9,6 +9,7 @@ import { resolveLineTaxCode } from '@/lib/line-tax-code';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
+  Minus,
   Trash2,
   History,
   Info,
@@ -435,12 +436,18 @@ export function SalesOrderEditor({
   const variantOptionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const productSearchRequestId = useRef(0);
   const productSearchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 商品名称输入框失焦后延迟关闭下拉的定时器；新行获得焦点/增删行时必须清掉旧定时器
+  const blurCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const productSearchAbort = useRef<AbortController | null>(null);
   useEffect(() => () => {
     productSearchRequestId.current += 1;
     if (productSearchTimer.current) {
       clearTimeout(productSearchTimer.current);
       productSearchTimer.current = null;
+    }
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
     }
     productSearchAbort.current?.abort();
     productSearchAbort.current = null;
@@ -885,6 +892,10 @@ export function SalesOrderEditor({
     setVariantPicker(null);
     setActiveVariantIdx(0);
     if (productSearchTimer.current) clearTimeout(productSearchTimer.current);
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
+    }
     productSearchTimer.current = setTimeout(() => {
       productSearchTimer.current = null;
       void runProductSearch(requestId, keyword);
@@ -1141,6 +1152,42 @@ export function SalesOrderEditor({
       input?.focus();
     });
     return insertionIndex;
+  }
+
+  // 行号列悬停的 + 按钮：在该行正下方插入一个空行，并把焦点移到新行商品名称
+  function insertBlankRowBelow(idx: number): number {
+    const insertionIndex = Math.min(Math.max(idx + 1, 0), rows.length);
+    const newRow = makeBlankRow(insertionIndex);
+    // 行下标会变化：清掉旧行残留的历史价浮层与失焦关闭定时器
+    setPriceHintIdx(null);
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
+    }
+    setRows((prev) => insertBlankRowImmediatelyBelow(prev, idx, newRow));
+    setFocusedRowKey(newRow.rowKey);
+    setMobileVisibleRows((visible) => Math.max(visible, insertionIndex + 1));
+    window.requestAnimationFrame(() => {
+      const input = Array.from(document.querySelectorAll<HTMLInputElement>('[data-sales-row-product]'))
+        .find((candidate) => candidate.dataset.salesRowProduct === newRow.rowKey && candidate.getClientRects().length > 0);
+      input?.focus();
+    });
+    return insertionIndex;
+  }
+
+  // 行号列悬停的 - 按钮：删除该行；只剩 1 行时由按钮 disabled 拦住（非空行时允许点它清空该行）
+  function removeRow(idx: number) {
+    setActiveRowIdx(null);
+    setVariantPicker(null);
+    setSuggestions([]);
+    setPriceHintIdx(null);
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
+    }
+    const removedKey = rows[idx]?.rowKey;
+    if (removedKey && removedKey === focusedRowKey) setFocusedRowKey(null);
+    setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]));
   }
 
   const isQuoteOrder = orderType === 'QUOTE';
@@ -1486,8 +1533,9 @@ export function SalesOrderEditor({
     );
   }
 
-  function renderBodyCell(col: SalesGridColumnPref, row: GridRow, idx: number, lineAmt: number, belowPurchase: boolean) {
+  function renderBodyCell(col: SalesGridColumnPref, row: GridRow, idx: number, lineAmt: number, belowPurchase: boolean, lockAfterProduct: boolean) {
     const isNewProduct = row.productName.trim().length > 0 && !row.productId;
+    const locked = lockAfterProduct;
 
     switch (col.key) {
       case 'productName':
@@ -1518,7 +1566,9 @@ export function SalesOrderEditor({
                 data-sales-row-product={row.rowKey}
                 onFocus={() => searchProductsForRow(idx, row.productName, true)}
                 onBlur={() => {
-                  setTimeout(() => {
+                  if (blurCloseTimerRef.current) clearTimeout(blurCloseTimerRef.current);
+                  blurCloseTimerRef.current = setTimeout(() => {
+                    blurCloseTimerRef.current = null;
                     setActiveRowIdx((cur) => (cur === idx ? null : cur));
                   }, 180);
                   if (row.productName.trim() && !row.qty) {
@@ -1527,7 +1577,7 @@ export function SalesOrderEditor({
                 }}
                 onChange={(e) => {
                   const val = e.target.value;
-                  updateRow(idx, { productName: val, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, priceFromCustomer: false, ...(val.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
+                  updateRow(idx, { productName: val, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, priceFromCustomer: false, ...(val.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {}, discountPercent: '100', remark: '' }) });
                   searchProductsForRow(idx, val);
                 }}
                 onKeyDown={(e) => handleProductSuggestionKeyDown(e, idx)}
@@ -1662,6 +1712,7 @@ export function SalesOrderEditor({
               type="text"
               value={row.spec}
               placeholder={isNewProduct ? '输入商品规格' : ''}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { spec: e.target.value })}
               className="grid-input"
             />
@@ -1673,6 +1724,7 @@ export function SalesOrderEditor({
             <input
               type="text"
               value={row.skuCode}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { skuCode: e.target.value })}
               className="grid-input"
             />
@@ -1682,8 +1734,8 @@ export function SalesOrderEditor({
         return (
           <td key={col.key} className="border-r border-slate-200 last:border-r-0 p-0">
             <div className="flex items-center">
-              <input type="text" value={row.barcode} onChange={(e) => updateRow(idx, { barcode: e.target.value })} className="grid-input min-w-0" />
-              <MobileScanButton compact label={`第 ${idx + 1} 行扫码`} onScan={(code) => resolveScannedBarcode(idx, code)} />
+              <input type="text" value={row.barcode} disabled={locked} onChange={(e) => updateRow(idx, { barcode: e.target.value })} className="grid-input min-w-0" />
+              <MobileScanButton compact disabled={locked} label={`第 ${idx + 1} 行扫码`} onScan={(code) => resolveScannedBarcode(idx, code)} />
             </div>
           </td>
         );
@@ -1694,6 +1746,7 @@ export function SalesOrderEditor({
               <select
                 aria-label={`第 ${idx + 1} 行单位`}
                 value={row.unit}
+                disabled={locked}
                 onChange={(e) => {
                   const option = row.unitOptions.find((candidate) => candidate.unit === e.target.value);
                   if (!option) return;
@@ -1715,6 +1768,7 @@ export function SalesOrderEditor({
               <input
                 type="text"
                 value={row.unit}
+                disabled={locked}
                 onChange={(e) => updateRow(idx, { unit: e.target.value, unitRate: 1 })}
                 className="grid-input text-center"
               />
@@ -1729,6 +1783,7 @@ export function SalesOrderEditor({
               data-sales-qty={idx}
               step="any"
               value={row.qty}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { qty: e.target.value })}
               className="grid-input text-right font-mono"
             />
@@ -1742,10 +1797,11 @@ export function SalesOrderEditor({
                 type="number"
                 step="any"
                 value={row.unitPrice}
+                disabled={locked}
                 onFocus={() => {
                   if (row.productId && visiblePriceHintFields.length > 0) setPriceHintIdx(idx);
                 }}
-                onBlur={() => setTimeout(() => setPriceHintIdx(null), 200)}
+                onBlur={() => setTimeout(() => setPriceHintIdx((cur) => (cur === idx ? null : cur)), 200)}
                 onChange={(e) => updateRow(idx, { unitPrice: e.target.value })}
                 className={`grid-input text-right font-mono ${belowPurchase ? 'text-red-600 font-bold' : ''}`}
               />
@@ -1793,6 +1849,7 @@ export function SalesOrderEditor({
             <input
               type="number"
               value={row.discountPercent}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { discountPercent: e.target.value })}
               className="grid-input text-right font-mono"
             />
@@ -1810,6 +1867,7 @@ export function SalesOrderEditor({
             <input
               type="text"
               value={row.remark}
+              disabled={locked}
               onChange={(e) => updateRow(idx, { remark: e.target.value })}
               className="grid-input"
             />
@@ -2057,10 +2115,10 @@ export function SalesOrderEditor({
       <div className="flex-1 min-h-0 overflow-auto px-3 sm:px-4 py-3 space-y-4">
         {/* PC 端类 Excel 表格（左上角齿轮支持自定义显示列与调整前后顺序） */}
         <div className="hidden md:block border border-slate-200 rounded-sm overflow-x-auto">
-          <table className="w-full border-collapse text-xs table-fixed">
+          <table className="w-full border-collapse text-xs table-fixed jh-order-grid">
             <thead>
               <tr className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
-                <th className="w-10 py-2 text-center border-r border-slate-200">
+                <th className="w-[56px] py-2 p-0 text-center border-r border-slate-200">
                   <button
                     type="button"
                     onClick={() => setShowColModal(true)}
@@ -2098,25 +2156,31 @@ export function SalesOrderEditor({
 
                 return (
                   <tr key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="hover:bg-brand-50/30">
-                    <td className="text-center text-slate-400 border-r border-slate-200 group">
-                      <span className="group-hover:hidden">{idx + 1}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveRowIdx(null);
-                          setVariantPicker(null);
-                          setSuggestions([]);
-                          setRows((prev) =>
-                            prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]
-                          );
-                        }}
-                        className="hidden group-hover:inline-flex text-red-500"
-                        title="删除行"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    <td className="jh-row-num-cell relative p-0 text-center text-slate-400 border-r border-slate-200">
+                      <span className="jh-row-num">{idx + 1}</span>
+                      <span className="jh-row-actions items-center justify-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => insertBlankRowBelow(idx)}
+                          className="jh-row-action-btn jh-row-action-add"
+                          title="在此行下方插入一行"
+                          aria-label={`在第 ${idx + 1} 行下方插入一行`}
+                        >
+                          <Plus className="w-3 h-3" strokeWidth={2.75} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={rows.length <= 1 && isBlankSalesGridRow(row)}
+                          onClick={() => removeRow(idx)}
+                          className="jh-row-action-btn jh-row-action-del"
+                          title={rows.length > 1 ? '删除该行' : isBlankSalesGridRow(row) ? '至少保留一行' : '清空该行'}
+                          aria-label={rows.length > 1 ? `删除第 ${idx + 1} 行` : isBlankSalesGridRow(row) ? '至少保留一行' : `清空第 ${idx + 1} 行`}
+                        >
+                          <Minus className="w-3 h-3" strokeWidth={2.75} />
+                        </button>
+                      </span>
                     </td>
-                    {visibleColumns.map((col) => renderBodyCell(col, row, idx, lineAmt, belowPurchase))}
+                    {visibleColumns.map((col) => renderBodyCell(col, row, idx, lineAmt, belowPurchase, !row.productName.trim() && col.key !== 'productName'))}
                   </tr>
                 );
               })}
@@ -2144,26 +2208,6 @@ export function SalesOrderEditor({
               </tr>
             </tfoot>
           </table>
-
-          {/* 表格底部工具行 */}
-          <div className="bg-white px-3 py-2 border-t border-slate-200 flex items-center justify-between text-xs">
-            <div className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={() => addBlankRowBelowFocusedRow()}
-                className="text-brand-600 hover:underline flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> 增加一行
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowColModal(true)}
-                className="text-slate-500 hover:text-brand-600 flex items-center gap-1"
-              >
-                <Settings className="w-3.5 h-3.5" /> 自定义列/顺序
-              </button>
-            </div>
-          </div>
         </div>
 
         {/* 移动端自适应卡片行 */}
@@ -2193,7 +2237,7 @@ export function SalesOrderEditor({
                         onFocus={() => searchProductsForRow(idx, row.productName, true)}
                         onChange={(e) => {
                           const value = e.target.value;
-                          updateRow(idx, { productName: value, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, priceFromCustomer: false, ...(value.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} }) });
+                          updateRow(idx, { productName: value, productId: null, variantId: null, primaryUnit: '', unitRate: 1, unitOptions: [], baseUnitPrice: 0, purchasePrice: undefined, wholesalePrice: undefined, retailPrice: undefined, lastSalePrice: null, historyMinPrice: null, historyMaxPrice: null, priceFromCustomer: false, ...(value.trim() ? { qty: row.qty || '1' } : { qty: '', unit: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {}, discountPercent: '100', remark: '' }) });
                           searchProductsForRow(idx, value);
                         }}
                         onKeyDown={(e) => handleProductSuggestionKeyDown(e, idx)}
@@ -2305,8 +2349,9 @@ export function SalesOrderEditor({
                     const showRemark = visibleColumns.some((c) => c.key === 'remark');
                     const showDiscount = Boolean(settings.enableLineDiscount);
                     const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
+                    const mobileLocked = !row.productName.trim();
                     return (
-                      <div data-mobile-line-fields className="space-y-1.5">
+                      <div data-mobile-line-fields className={`space-y-1.5${mobileLocked ? ' jh-locked-fields' : ''}`}>
                         <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-1.5">
                           <label className="min-w-0 block">
                             <span className="block text-[11px] leading-4 text-slate-400">规格</span>
@@ -2315,6 +2360,7 @@ export function SalesOrderEditor({
                               value={row.spec}
                               aria-label={`第 ${idx + 1} 行规格`}
                               placeholder={isNew ? '输入规格' : '—'}
+                              disabled={mobileLocked}
                               onChange={(e) => updateRow(idx, { spec: e.target.value })}
                               className={`${fieldCls} truncate`}
                             />
@@ -2326,6 +2372,7 @@ export function SalesOrderEditor({
                                 aria-label={`第 ${idx + 1} 行单位`}
                                 data-mobile-unit-select={idx}
                                 value={row.unit}
+                                disabled={mobileLocked}
                                 onChange={(e) => {
                                   const option = row.unitOptions.find((candidate) => candidate.unit === e.target.value);
                                   if (!option) return;
@@ -2348,6 +2395,7 @@ export function SalesOrderEditor({
                                 aria-label={`第 ${idx + 1} 行单位`}
                                 value={row.unit}
                                 readOnly={Boolean(row.productId)}
+                                disabled={mobileLocked}
                                 placeholder="单位"
                                 onChange={(e) => updateRow(idx, { unit: e.target.value, unitRate: 1 })}
                                 className={`${fieldCls} text-center ${row.productId ? 'bg-slate-50 text-slate-600' : ''}`}
@@ -2365,6 +2413,7 @@ export function SalesOrderEditor({
                               inputMode="decimal"
                               aria-label={`第 ${idx + 1} 行数量`}
                               value={row.qty}
+                              disabled={mobileLocked}
                               onChange={(e) => updateRow(idx, { qty: e.target.value })}
                               className={`${fieldCls} font-mono text-right`}
                             />
@@ -2377,6 +2426,7 @@ export function SalesOrderEditor({
                               inputMode="decimal"
                               aria-label={`第 ${idx + 1} 行单价`}
                               value={row.unitPrice}
+                              disabled={mobileLocked}
                               onChange={(e) => updateRow(idx, { unitPrice: e.target.value })}
                               className={`${fieldCls} font-mono text-right ${belowPurchase ? 'text-red-600 font-bold border-red-300' : ''}`}
                             />
@@ -2399,6 +2449,7 @@ export function SalesOrderEditor({
                                   inputMode="decimal"
                                   aria-label={`第 ${idx + 1} 行折扣`}
                                   value={row.discountPercent}
+                                  disabled={mobileLocked}
                                   onChange={(e) => updateRow(idx, { discountPercent: e.target.value })}
                                   className={`${fieldCls} font-mono text-right`}
                                 />
@@ -2411,6 +2462,7 @@ export function SalesOrderEditor({
                                   type="text"
                                   aria-label={`第 ${idx + 1} 行备注`}
                                   value={row.remark}
+                                  disabled={mobileLocked}
                                   onChange={(e) => updateRow(idx, { remark: e.target.value })}
                                   className={fieldCls}
                                 />

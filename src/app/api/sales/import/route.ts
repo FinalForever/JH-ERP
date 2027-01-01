@@ -222,13 +222,13 @@ export async function POST(req: NextRequest) {
   // v2.2.05：低于进货价开单要看 `sensitive.belowPurchase`（与 `POST /api/sales` 同一口径）。
   const canBelowPurchase = hasPermission(auth.user, BELOW_PURCHASE_PERMISSION);
 
-  let releaseAsyncSlot: (() => void) | null = null;
+  // 第三轮审查 A-01：同步与异步（?async=1）统一在读取上传体之前占用导入并发槽位（单租户 2 / 全局 6）。
+  // 同步模式槽位覆盖读体、预检、ExcelJS 解析与写库，由 finally 释放；异步模式读完体后原子交接为后台任务。
+  let importSlot: { release: () => void; pin: () => void } | null = null;
   try {
-    if (req.nextUrl.searchParams.get('async') === '1') {
-      const busy = acquireImportReservation(auth.user.tenantSchema);
-      if (!busy.allowed) return NextResponse.json({ error: busy.error }, { status: 429 });
-      releaseAsyncSlot = busy.release;
-    }
+    const busy = acquireImportReservation(auth.user.tenantSchema);
+    if (!busy.allowed) return NextResponse.json({ error: busy.error }, { status: 429 });
+    importSlot = busy;
     const formData = await readFormDataWithLimit(req, XLSX_IMPORT_ROUTE_MAX_BODY_BYTES);
     enterTenantSchema(auth.user.tenantSchema);
     const file = formData.get('file');
@@ -246,6 +246,8 @@ export async function POST(req: NextRequest) {
     if (buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
       return NextResponse.json({ error: '仅支持真实 .xlsx 格式的 Excel 文件' }, { status: 400 });
     }
+    // 读体完成：后续解析/写库阶段不再按读体占位超时回收槽位（仍由 finally 释放）
+    importSlot.pin();
 
     // v2.2.62：解析、预校验与分批写库抽成可复用执行体；同步模式（默认）与异步模式共用同一套逻辑。
     const runSalesImport = async (reportProgress: (patch: ImportJobProgressPatch) => void): Promise<NextResponse> => {
@@ -1317,8 +1319,8 @@ export async function POST(req: NextRequest) {
     // 解析/预校验/分批写库在后台继续并实时更新任务进度；默认仍同步执行以兼容既有调用方与 E2E。
     if (req.nextUrl.searchParams.get('async') === '1') {
       // 同步释放读体窗口预占位并立即做最终并发核验与建任务（无 await 间隙，原子交接）
-      releaseAsyncSlot?.();
-      releaseAsyncSlot = null;
+      importSlot.release();
+      importSlot = null;
       const concurrency = checkImportJobConcurrency(auth.user.tenantSchema);
       if (!concurrency.allowed) {
         return NextResponse.json({ error: concurrency.error }, { status: 429, headers: { 'Cache-Control': 'no-store' } });
@@ -1339,7 +1341,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ jobId: job.jobId, status: 'queued' }, { status: 202, headers: { 'Cache-Control': 'no-store' } });
     }
 
-    return runSalesImport(() => {});
+    // 必须在 try 内 await：若直接 return 未 await 的 Promise，finally 会立即执行并在同步导入开始前就释放槽位。
+    return await runSalesImport(() => {});
   } catch (err) {
     if (err instanceof RequestBodyTooLargeError) {
       return NextResponse.json({ error: '文件不能为空且大小不能超过 20MB' }, { status: 413 });
@@ -1350,6 +1353,6 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   } finally {
-    releaseAsyncSlot?.();
+    importSlot?.release();
   }
 }

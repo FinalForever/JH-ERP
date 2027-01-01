@@ -9,7 +9,7 @@ const readJson = (p) => JSON.parse(read(p));
 test('v2.2.77: 根目录、mobile、desktop 版本号及安全/同大版本依赖全部升级到位', () => {
   const rootPkg = readJson('package.json');
   const rootLock = readJson('package-lock.json');
-  assert.equal(rootPkg.version, '2.2.78');
+  assert.equal(rootPkg.version, '2.2.79');
   assert.equal(rootPkg.dependencies.parse5, '8.1.1');
   assert.equal(rootPkg.overrides.mysql2, '3.27.0');
   assert.equal(rootLock.packages['node_modules/parse5'].version, '8.1.1');
@@ -29,7 +29,7 @@ test('v2.2.77: 根目录、mobile、desktop 版本号及安全/同大版本依�
 
   const desktopPkg = readJson('desktop/package.json');
   const desktopLock = readJson('desktop/package-lock.json');
-  assert.equal(desktopPkg.version, '2.2.78');
+  assert.equal(desktopPkg.version, '2.2.79');
   assert.equal(desktopPkg.devDependencies.electron, '45.8.3');
   assert.equal(desktopPkg.overrides['app-builder-lib'].semver, '7.8.6');
   assert.equal(desktopLock.packages['node_modules/electron'].version, '45.8.3');

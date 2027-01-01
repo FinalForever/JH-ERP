@@ -1,5 +1,32 @@
 # 嘉恒进销存（JH-ERP）版本变更记录
 
+## v2.2.79 (2027-01-01)
+
+### 开单明细表 UI 优化、B1/B2 修复与第 3–5 轮全面审查 A-01~A-07 收口（服务端/网页；桌面端仅版本号同步，移动端保持 2.2.78）
+- **开单明细表 4 处 UI/交互优化（销售开单/退货/报价与进货/进货退货共用明细表，`SalesOrderEditor.tsx`、`PurchasesView.tsx`、`globals.css`）**：
+  - 移除表格底部重复的「+ 增加一行」与「⚙️ 自定义列/顺序」按钮栏，保留表头 ⚙️ 图标继续打开「自定义列/顺序」。
+  - 行号列平时显示行号，鼠标悬停时替换为 `+`（在该行下方插入空行）与 `-`（删除该行，去掉原垃圾桶图标）；只剩 1 行且为空行时 `-` 置灰，非空行时允许点 `-` 清空该行，避免空表无法新增。
+  - 数量/单价等数字输入框的上下步进箭头改为仅悬停所在单元格时显示；Firefox 下不做 hover 切回以消除横向跳动；`@media (hover: none)` 触屏设备仍保持可见可点。
+  - 商品名称为空时，该行后续可编辑列（规格、单位、数量、单价、金额、备注及自定义列等）统一按字段语义禁用（不再按列下标判断，防止自定义列拖到商品名称前绕过锁定），选中/填入商品后立即恢复。
+- **开单明细表审查 B1/B2 与边角隐患修复（`SalesOrderEditor.tsx`、`PurchasesView.tsx`、`globals.css`）**：
+  - B1：插入/删除行时同步重置历史价浮层状态（`setPriceHintIdx(null)`），修复浮层错行。
+  - B2：商品名称输入框 `onBlur` 的 180ms 定时器改为按 `rowKey` 判定，不再用闭包旧下标误关新行搜索下拉；销售与进货两个编辑器同步修复。
+  - 只剩 1 行点 `-` 的清空语义、清空商品名称时残留明细清理，及对应回归单测 `tests/v2.2.78-order-grid-audit-fixes.test.ts`。
+- **第三轮审查 A-01/A-02/A-03**：
+  - **A-01 同步 XLSX 导入统一并发槽位**：`products/customers/sales` 三个导入路由在读取上传体之前统一占用导入并发槽位（单租户 2 / 全局 6），同步模式在 `finally` 释放；`import-jobs.ts` 新增 `pin()`，读完请求体进入解析/写库后取消 5 分钟占位超时，异步模式保持原子交接。
+  - **A-02 合并单元格累计面积预算**：`xlsx-guard.ts` 新增 `XLSX_MAX_TOTAL_MERGE_CELLS = 200_000`，跨 `<mergeCell>` 累计面积超限即拒（与单区域面积、数量上限同时生效）。
+  - **A-03 附件配额并发原子租约 + fail-closed**：`upload.ts` 增加按账套的进程内互斥队列 + PostgreSQL 会话级咨询锁（`pg_advisory_lock`）租约，把「扫描已用量 → 配额校验 → 写盘」原子化消除 TOCTOU；附件目录/文件状态非 `ENOENT` 读取错误与跨进程锁不可用一律 fail-closed 拒传（HTTP 503）。
+- **第四轮审查 A-04/A-05/A-06**：
+  - **A-04 工作表数量与 `sheetId` 上限**：`xlsx-guard.ts` 新增 `XLSX_MAX_SHEETS = 256`、`XLSX_MAX_SHEET_ID = 1024`，在 `workbook.xml` 预检阶段拒绝缺失/非法/重复/超限 `sheetId` 与超量工作表（兼容命名空间前缀、大小写、单双引号与自闭合标签）。
+  - **A-05 整本工作簿单元格总量预算**：新增 `XLSX_MAX_TOTAL_CELLS = 500_000`，跨工作表累计 `<c>` 单元格数超限（如 10,000 行 × 100 列 = 1,000,000 格）在 ExcelJS `load` 之前即拒；10,000 × 30–40 列正常导入不受影响。
+  - **A-06 上传并发槽位前置**：`POST /api/uploads` 在 `readFormDataWithLimit()` 缓冲请求体之前按用户 3 / 账套 6 / 全局 16 占用进程内并发槽位（挂 `globalThis` 跨路由 chunk 共享），超限返回 HTTP 429 中文提示，`finally` 幂等释放。
+- **第五轮审查 A-07 上传并发槽位与读体生命周期对齐**：
+  - `request-body-limit.ts` 的 `readBodyBytesWithLimit()` / `readBodyTextWithLimit()` / `readFormDataWithLimit()` 新增可选 `timeoutMs` 与 `signal`；超时或客户端断开时主动 `cancel()` 读取器、释放锁并抛出专用 `RequestBodyTimeoutError`（`reason: 'timeout' | 'aborted'`）。
+  - `upload.ts` 新增 `UPLOAD_BODY_READ_TIMEOUT_MS = 2 分钟`（小于并发槽位 TTL 5 分钟）与 `getUploadBodyReadTimeoutMs()`（支持 `UPLOAD_BODY_READ_TIMEOUT_MS` 环境变量覆盖并钳制在 1ms–槽位 TTL）；上传并发槽位新增 `pin()`（与 A-01 同口径，读体完成后取消 TTL，仍由 `release()` 幂等释放）。
+  - `POST /api/uploads` 读体传入 `timeoutMs: getUploadBodyReadTimeoutMs()` 与 `signal: req.signal`，读体完成后立即 `uploadSlot.pin()` 再进入配额租约/写盘；`RequestBodyTimeoutError` 映射为 HTTP 408 中文提示（「上传请求读取超时或连接已中断，请检查网络后重试」）。
+  - 新增回归单测 `tests/v2.2.79-review5-a07.test.ts`（慢速流超时中止并释放槽位、`pin()` 后超 TTL 不被误删、读体超时 < 槽位 TTL、信号联动与路由源码守卫）。
+- **版本**：服务端主版本与 `package.json`/`package-lock.json` 升至 `2.2.79`；`desktop/package.json` 与 `desktop/package-lock.json` 同步为 `2.2.79`（`tests/unified-version.test.ts` 强校验 Windows 客户端与服务端同号，无功能/依赖改动）；`mobile/` 全部保持 `2.2.78` 不动（无移动端功能或依赖改动、不重打客户端），`src/lib/mobile-client.ts` 的 `MOBILE_APP_VERSION` 仍为 `2.2.78`、最低兼容 `2.1.38`。
+
 ## v2.2.78 (2026-12-30)
 
 ### 安全审查 H1/M2–M5/L6–L8/L10/L12 全量修复与两项体验改进（服务端/网页改动；手机 App 同步升至 2.2.78，仅版本号更新并重打 iOS IPA）

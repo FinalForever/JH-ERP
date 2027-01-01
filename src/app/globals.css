@@ -351,6 +351,106 @@ input[type='number']::-webkit-inner-spin-button:hover {
   opacity: 1;
 }
 
+/* 开单明细表：数量 / 单价等数字输入框的 ▲▼ 步进按钮平时隐藏，鼠标悬停在所在单元格时才显示 */
+.jh-order-grid td input[type='number']::-webkit-inner-spin-button {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.jh-order-grid td:hover input[type='number']::-webkit-inner-spin-button {
+  opacity: 0.85;
+}
+.jh-order-grid td:hover input[type='number']::-webkit-inner-spin-button:hover {
+  opacity: 1;
+}
+/* 禁用的数字输入框（商品名称为空的行）不显示步进箭头 */
+.jh-order-grid td input[type='number']:disabled::-webkit-inner-spin-button {
+  opacity: 0;
+  cursor: default;
+}
+/* Firefox：始终隐藏原生步进器（不随悬停切回 auto，避免右对齐数字进出时横向跳动） */
+@supports (-moz-appearance: none) {
+  .jh-order-grid td input[type='number'] {
+    appearance: textfield;
+    -moz-appearance: textfield;
+  }
+}
+
+/* 开单明细表行号列：平时显示行号，鼠标悬停在行号单元格时换成 +（下方插入一行）/ -（删除该行）圆形按钮 */
+.jh-order-grid .jh-row-actions {
+  display: none;
+}
+.jh-order-grid .jh-row-num-cell:hover .jh-row-num {
+  display: none;
+}
+.jh-order-grid .jh-row-num-cell:hover .jh-row-actions {
+  display: inline-flex;
+}
+.jh-row-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 9999px;
+  color: #fff;
+  line-height: 1;
+  transition: background-color 0.12s ease, transform 0.12s ease, opacity 0.12s ease;
+}
+.jh-row-action-btn:hover:not(:disabled) {
+  transform: scale(1.08);
+}
+.jh-row-action-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+.jh-row-action-add {
+  background-color: #16a34a;
+}
+.jh-row-action-add:hover:not(:disabled) {
+  background-color: #15803d;
+}
+.jh-row-action-del {
+  background-color: #ef4444;
+}
+.jh-row-action-del:hover:not(:disabled) {
+  background-color: #dc2626;
+}
+/* 触屏 / 无 hover 设备（如平板）：步进箭头常显（禁用框除外）；行号让位，+ / - 常显并放大热区 */
+@media (hover: none) {
+  .jh-order-grid td input[type='number']::-webkit-inner-spin-button {
+    opacity: 0.85;
+  }
+  .jh-order-grid td input[type='number']:disabled::-webkit-inner-spin-button {
+    opacity: 0;
+  }
+  .jh-order-grid .jh-row-num {
+    display: none;
+  }
+  .jh-order-grid .jh-row-actions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    vertical-align: middle;
+  }
+  .jh-order-grid .jh-row-action-btn {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+/* 开单明细表：商品名称为空时，后续单元格禁止填写（淡灰不可编辑） */
+.jh-order-grid td input:disabled,
+.jh-order-grid td select:disabled,
+.jh-locked-fields input:disabled,
+.jh-locked-fields select:disabled {
+  background-color: #f8fafc;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
 /* v2.1.17：打印模板编辑器隐藏原生数字上下箭头（数字统一用 EditorNumberInput：草稿 + ✓ 确认） */
 [data-print-template-editor] input[type='number'] {
   appearance: textfield;

@@ -12,6 +12,7 @@ import { AdvancedSearchInput } from '@/components/AdvancedSearchInput';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
+  Minus,
   Search,
   Trash2,
   ArrowLeft,
@@ -541,6 +542,8 @@ export function PurchasesView({
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
   const [variantPicker, setVariantPicker] = useState<{ rowIdx: number; product: ProductItem } | null>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 商品名称输入框失焦后延迟关闭下拉的定时器；新行获得焦点/增删行时必须清掉旧定时器
+  const blurCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const searchRequestIdRef = useRef(0);
   /**
@@ -562,6 +565,8 @@ export function PurchasesView({
     searchAbortRef.current = null;
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     searchTimerRef.current = null;
+    if (blurCloseTimerRef.current) clearTimeout(blurCloseTimerRef.current);
+    blurCloseTimerRef.current = null;
   }, []);
 
   const hasUnsavedCreateContent = mode === 'create' && (
@@ -946,6 +951,10 @@ export function PurchasesView({
     setActiveRowIdx(idx);
     setVariantPicker(null);
     setActiveSuggestionIdx(-1);
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
+    }
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     // v1.38：与销售开单一致——请求编号 + AbortController，弱网下旧关键词的结果不会覆盖新结果
     searchAbortRef.current?.abort();
@@ -1098,6 +1107,41 @@ export function PurchasesView({
       input?.focus();
     });
     return insertionIndex;
+  }
+
+  // 行号列悬停的 + 按钮：在该行正下方插入一个空行，并把焦点移到新行商品名称
+  function insertBlankRowBelow(idx: number): number {
+    const insertionIndex = Math.min(Math.max(idx + 1, 0), rows.length);
+    const newRow = makeBlankRow(insertionIndex);
+    // 行下标会变化：清掉旧行残留的失焦关闭定时器，避免关掉新行刚打开的下拉
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
+    }
+    setRows((prev) => insertBlankRowImmediatelyBelow(prev, idx, newRow));
+    setFocusedRowKey(newRow.rowKey);
+    const blankRowsBefore = rows.slice(0, insertionIndex).filter(isBlankPurchaseGridRow).length;
+    setMobileBlankRows((visible) => Math.max(visible, blankRowsBefore + 1));
+    window.requestAnimationFrame(() => {
+      const input = Array.from(document.querySelectorAll<HTMLInputElement>('[data-purchase-row-product]'))
+        .find((candidate) => candidate.dataset.purchaseRowProduct === newRow.rowKey && candidate.getClientRects().length > 0);
+      input?.focus();
+    });
+    return insertionIndex;
+  }
+
+  // 行号列悬停的 - 按钮：删除该行；只剩 1 行时由按钮 disabled 拦住（非空行时允许点它清空该行）
+  function removeRow(idx: number) {
+    setActiveRowIdx(null);
+    setVariantPicker(null);
+    setSuggestions([]);
+    if (blurCloseTimerRef.current) {
+      clearTimeout(blurCloseTimerRef.current);
+      blurCloseTimerRef.current = null;
+    }
+    const removedKey = rows[idx]?.rowKey;
+    if (removedKey && removedKey === focusedRowKey) setFocusedRowKey(null);
+    setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]));
   }
 
   const totals = useMemo(() => {
@@ -1420,7 +1464,13 @@ export function PurchasesView({
             data-purchase-row-product={row.rowKey}
             placeholder={idx === 0 ? '输入商品名 / 简拼 / 条码搜索...' : ''}
             onFocus={() => searchProductsForRow(idx, row.productName)}
-            onBlur={() => setTimeout(() => setActiveRowIdx((cur) => (cur === idx ? null : cur)), 180)}
+            onBlur={() => {
+              if (blurCloseTimerRef.current) clearTimeout(blurCloseTimerRef.current);
+              blurCloseTimerRef.current = setTimeout(() => {
+                blurCloseTimerRef.current = null;
+                setActiveRowIdx((cur) => (cur === idx ? null : cur));
+              }, 180);
+            }}
             onChange={(e) => {
               const val = e.target.value;
               updateRow(idx, {
@@ -1435,7 +1485,7 @@ export function PurchasesView({
                 unitRate: 1,
                 unitOptions: [],
                 basePurchasePrice: 0,
-                ...(val.trim() === '' ? { qty: '', unitPrice: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {} } : {}),
+                ...(val.trim() === '' ? { qty: '', unitPrice: '', spec: '', skuCode: '', barcode: '', brand: '', category: '', supplierName: '', weight: '', origin: '', taxCode: '', customAttrs: {}, remark: '' } : {}),
               });
               searchProductsForRow(idx, val);
             }}
@@ -1511,7 +1561,8 @@ export function PurchasesView({
     );
   }
 
-  function renderEditorCell(col: SalesGridColumnPref, row: PurchaseGridRow, idx: number, lineAmt: number) {
+  function renderEditorCell(col: SalesGridColumnPref, row: PurchaseGridRow, idx: number, lineAmt: number, lockAfterProduct: boolean) {
+    const locked = lockAfterProduct;
     if (col.key === 'productName') {
       return (
         <td key={col.key} className="p-0 relative">
@@ -1525,6 +1576,7 @@ export function PurchasesView({
           <td key={col.key} className="p-0">
             <select
               value={row.variantId || ''}
+              disabled={locked}
               onChange={(e) => {
                 const variant = row.variantOptions.find((v) => v.id === e.target.value);
                 if (variant) applyVariantToRow(idx, variant);
@@ -1545,10 +1597,10 @@ export function PurchasesView({
           </td>
         );
       }
-      return <td key={col.key} className="p-0"><input value={row.spec} onChange={(e) => updateRow(idx, { spec: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-600" /></td>;
+      return <td key={col.key} className="p-0"><input value={row.spec} disabled={locked} onChange={(e) => updateRow(idx, { spec: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-600" /></td>;
     }
     if (col.key === 'skuCode') {
-      return <td key={col.key} className="p-0"><input value={row.skuCode} onChange={(e) => updateRow(idx, { skuCode: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden font-mono text-slate-600" /></td>;
+      return <td key={col.key} className="p-0"><input value={row.skuCode} disabled={locked} onChange={(e) => updateRow(idx, { skuCode: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden font-mono text-slate-600" /></td>;
     }
     if (col.key === 'unit') {
       if (!row.productId) return <td key={col.key} className="p-0"><input value={row.unit} readOnly placeholder="选择商品" className="w-full h-9 px-1 bg-transparent text-center text-slate-400" /></td>;
@@ -1556,6 +1608,7 @@ export function PurchasesView({
         <select
           aria-label={`第 ${idx + 1} 行进货单位`}
           value={row.unit}
+          disabled={locked}
           onChange={(e) => {
             const option = row.unitOptions.find((item) => item.unit === e.target.value);
             if (!option) return;
@@ -1568,16 +1621,16 @@ export function PurchasesView({
       </td>;
     }
     if (col.key === 'qty') {
-      return <td key={col.key} className="p-0"><input type="number" step="any" value={row.qty} onChange={(e) => updateRow(idx, { qty: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-right font-mono" /></td>;
+      return <td key={col.key} className="p-0"><input type="number" step="any" value={row.qty} disabled={locked} onChange={(e) => updateRow(idx, { qty: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-right font-mono" /></td>;
     }
     if (col.key === 'unitPrice') {
-      return <td key={col.key} className="p-0"><input type="number" step="any" value={row.unitPrice} onChange={(e) => updateRow(idx, { unitPrice: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-right font-mono" /></td>;
+      return <td key={col.key} className="p-0"><input type="number" step="any" value={row.unitPrice} disabled={locked} onChange={(e) => updateRow(idx, { unitPrice: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-right font-mono" /></td>;
     }
     if (col.key === 'amount') {
       return <td key={col.key} className="px-2 text-right font-mono font-medium text-slate-800">{row.productName.trim() ? fmtMoney(lineAmt) : ''}</td>;
     }
     if (col.key === 'remark') {
-      return <td key={col.key} className="p-0"><input value={row.remark} onChange={(e) => updateRow(idx, { remark: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-500" /></td>;
+      return <td key={col.key} className="p-0"><input value={row.remark} disabled={locked} onChange={(e) => updateRow(idx, { remark: e.target.value })} className="w-full h-9 px-2 bg-transparent focus:bg-brand-50/30 focus:outline-hidden text-slate-500" /></td>;
     }
     // 只读商品扩展属性列
     let roVal = '';
@@ -1990,8 +2043,9 @@ export function PurchasesView({
               const lineAmt = round2(round2(Number(row.qty) || 0) * round2(Number(row.unitPrice) || 0));
               const fieldCls = 'w-full min-w-0 h-11 px-2 border border-slate-300 rounded-sm bg-white text-sm';
               const showRemark = visibleColumns.some((c) => c.key === 'remark');
+              const mobileLocked = !row.productName.trim();
               return (
-                <div key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="min-w-0 border border-slate-200 rounded-lg p-3 bg-slate-50/50 space-y-1.5">
+                <div key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className={`min-w-0 border border-slate-200 rounded-lg p-3 bg-slate-50/50 space-y-1.5${mobileLocked ? ' jh-locked-fields' : ''}`}>
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-slate-400 font-mono shrink-0">{idx + 1}</span>
                     <div className="relative min-w-0 flex-1 flex items-center bg-white border border-slate-300 rounded-sm">
@@ -2013,6 +2067,7 @@ export function PurchasesView({
                         <select
                           aria-label={`第 ${idx + 1} 行规格`}
                           value={row.variantId || ''}
+                          disabled={mobileLocked}
                           onChange={(e) => {
                             const variant = row.variantOptions.find((v) => v.id === e.target.value);
                             if (variant) applyVariantToRow(idx, variant);
@@ -2031,7 +2086,7 @@ export function PurchasesView({
                           ))}
                         </select>
                       ) : (
-                        <input aria-label={`第 ${idx + 1} 行规格`} value={row.spec} placeholder="—" onChange={(e) => updateRow(idx, { spec: e.target.value })} className={`${fieldCls} truncate`} />
+                        <input aria-label={`第 ${idx + 1} 行规格`} value={row.spec} placeholder="—" disabled={mobileLocked} onChange={(e) => updateRow(idx, { spec: e.target.value })} className={`${fieldCls} truncate`} />
                       )}
                     </label>
                     <label className="min-w-0 block">
@@ -2040,6 +2095,7 @@ export function PurchasesView({
                         <select
                           aria-label={`第 ${idx + 1} 行进货单位`}
                           value={row.unit}
+                          disabled={mobileLocked}
                           onChange={(e) => {
                             const option = row.unitOptions.find((item) => item.unit === e.target.value);
                             if (!option) return;
@@ -2057,11 +2113,11 @@ export function PurchasesView({
                   <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1.15fr)] gap-1.5">
                     <label className="min-w-0 block">
                       <span className="block text-[11px] leading-4 text-slate-400">数量</span>
-                      <input type="number" step="any" inputMode="decimal" aria-label={`第 ${idx + 1} 行数量`} value={row.qty} onChange={(e) => updateRow(idx, { qty: e.target.value })} className={`${fieldCls} font-mono text-right`} />
+                      <input type="number" step="any" inputMode="decimal" aria-label={`第 ${idx + 1} 行数量`} value={row.qty} disabled={mobileLocked} onChange={(e) => updateRow(idx, { qty: e.target.value })} className={`${fieldCls} font-mono text-right`} />
                     </label>
                     <label className="min-w-0 block">
                       <span className="block text-[11px] leading-4 text-slate-400">进货价</span>
-                      <input type="number" step="any" inputMode="decimal" aria-label={`第 ${idx + 1} 行进货价`} value={row.unitPrice} onChange={(e) => updateRow(idx, { unitPrice: e.target.value })} className={`${fieldCls} font-mono text-right`} />
+                      <input type="number" step="any" inputMode="decimal" aria-label={`第 ${idx + 1} 行进货价`} value={row.unitPrice} disabled={mobileLocked} onChange={(e) => updateRow(idx, { unitPrice: e.target.value })} className={`${fieldCls} font-mono text-right`} />
                     </label>
                     <div className="min-w-0">
                       <span className="block text-[11px] leading-4 text-slate-400">金额</span>
@@ -2073,7 +2129,7 @@ export function PurchasesView({
                   {showRemark && (
                     <label className="min-w-0 block">
                       <span className="block text-[11px] leading-4 text-slate-400">备注</span>
-                      <input aria-label={`第 ${idx + 1} 行备注`} value={row.remark} onChange={(e) => updateRow(idx, { remark: e.target.value })} className={fieldCls} />
+                      <input aria-label={`第 ${idx + 1} 行备注`} value={row.remark} disabled={mobileLocked} onChange={(e) => updateRow(idx, { remark: e.target.value })} className={fieldCls} />
                     </label>
                   )}
                 </div>
@@ -2093,10 +2149,10 @@ export function PurchasesView({
           </div>
 
           <div className="hidden md:block border border-slate-200 rounded-sm overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs table-fixed">
+            <table className="w-full text-left border-collapse text-xs table-fixed jh-order-grid">
               <thead className="bg-[#f2f5f9] text-slate-600 border-b border-slate-200">
                 <tr className="divide-x divide-slate-300/80">
-                  <th className="py-2 px-2 text-center w-11">
+                  <th className="p-0 py-2 text-center w-[56px]">
                     <button
                       type="button"
                       onClick={() => setShowColModal(true)}
@@ -2138,7 +2194,6 @@ export function PurchasesView({
                       )}
                     </CspStyled>
                   ))}
-                  <th className="py-2 px-1 w-9 text-center" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -2146,20 +2201,31 @@ export function PurchasesView({
                   const lineAmt = round2(round2(Number(row.qty) || 0) * round2(Number(row.unitPrice) || 0));
                   return (
                     <tr key={row.rowKey} data-grid-row-key={row.rowKey} onFocusCapture={() => setFocusedRowKey(row.rowKey)} className="divide-x divide-slate-200 hover:bg-slate-50/40">
-                      <td className="py-1.5 px-2 text-center text-slate-400 font-mono">{idx + 1}</td>
-                      {visibleColumns.map((col) => renderEditorCell(col, row, idx, lineAmt))}
-                      <td className="text-center">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRows((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : [makeBlankRow(0)]))
-                          }
-                          className="text-slate-300 hover:text-red-500 p-1"
-                          title="删除该行"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      <td className="jh-row-num-cell relative p-0 text-center text-slate-400 font-mono">
+                        <span className="jh-row-num">{idx + 1}</span>
+                        <span className="jh-row-actions items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => insertBlankRowBelow(idx)}
+                            className="jh-row-action-btn jh-row-action-add"
+                            title="在此行下方插入一行"
+                            aria-label={`在第 ${idx + 1} 行下方插入一行`}
+                          >
+                            <Plus className="w-3 h-3" strokeWidth={2.75} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={rows.length <= 1 && isBlankPurchaseGridRow(row)}
+                            onClick={() => removeRow(idx)}
+                            className="jh-row-action-btn jh-row-action-del"
+                            title={rows.length > 1 ? '删除该行' : isBlankPurchaseGridRow(row) ? '至少保留一行' : '清空该行'}
+                            aria-label={rows.length > 1 ? `删除第 ${idx + 1} 行` : isBlankPurchaseGridRow(row) ? '至少保留一行' : `清空第 ${idx + 1} 行`}
+                          >
+                            <Minus className="w-3 h-3" strokeWidth={2.75} />
+                          </button>
+                        </span>
                       </td>
+                      {visibleColumns.map((col) => renderEditorCell(col, row, idx, lineAmt, !row.productName.trim() && col.key !== 'productName'))}
                     </tr>
                   );
                 })}
@@ -2184,29 +2250,9 @@ export function PurchasesView({
                     }
                     return <td key={col.key} className="py-2 px-2" />;
                   })}
-                  <td className="py-2 px-2" />
                 </tr>
               </tfoot>
             </table>
-
-            <div className="bg-white px-3 py-2 border-t border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-4">
-                <button
-                  type="button"
-                  onClick={() => addBlankRowBelowFocusedRow()}
-                  className="text-brand-600 hover:underline flex items-center gap-1"
-                >
-                  <Plus className="w-3.5 h-3.5" /> 增加一行
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowColModal(true)}
-                  className="text-slate-500 hover:text-brand-600 flex items-center gap-1"
-                >
-                  <Settings className="w-3.5 h-3.5" /> 自定义列/顺序
-                </button>
-              </div>
-            </div>
           </div>
 
           <div className="space-y-3 pt-1">

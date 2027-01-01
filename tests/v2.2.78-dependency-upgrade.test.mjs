@@ -37,7 +37,7 @@ const assertMinimatchSafe = (lock, label) => {
 test('v2.2.78: 根目录 glob 升到 15.0.20、minimatch 11.0.31 且直接依赖同大版本小版本更新', () => {
   const pkg = readJson('package.json');
   const lock = readJson('package-lock.json');
-  assert.equal(pkg.version, '2.2.78');
+  assert.equal(pkg.version, '2.2.79');
   assert.equal(pkg.overrides.glob, '15.0.20');
   assert.equal(pkg.overrides.eslint.minimatch, '11.0.31');
   assert.equal(pkg.overrides['@eslint/config-array'].minimatch, '11.0.31');
@@ -57,7 +57,7 @@ test('v2.2.78: 根目录 glob 升到 15.0.20、minimatch 11.0.31 且直接依赖
 test('v2.2.78: 桌面端 electron 45.8.3、electron-builder 26.18.1，glob/minimatch 修复且保持 @electron/asar 兼容', () => {
   const pkg = readJson('desktop/package.json');
   const lock = readJson('desktop/package-lock.json');
-  assert.equal(pkg.version, '2.2.78');
+  assert.equal(pkg.version, '2.2.79');
   assert.equal(pkg.devDependencies.electron, '45.8.3');
   assert.equal(pkg.devDependencies['electron-builder'], '26.18.1');
   assert.equal(lock.packages['node_modules/electron'].version, '45.8.3');

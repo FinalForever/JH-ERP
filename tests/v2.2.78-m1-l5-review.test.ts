@@ -146,11 +146,11 @@ test('M-2 calculatePurchaseCost：采购改单/回滚成本重算统一 BigInt �
 
 // ---------------------------------------------------------------- L-1
 
-test('L-1 离线 .env 生成器补齐 SUPERADMIN_SETUP_TOKEN / TENANT_UPLOAD_QUOTA_MB 并同步 v2.2.78', () => {
+test('L-1 离线 .env 生成器补齐 SUPERADMIN_SETUP_TOKEN / TENANT_UPLOAD_QUOTA_MB 并同步 v2.2.79', () => {
   const html = read('jh_erp_env.html');
-  assert.match(html, /对齐 v2\.2\.78/);
-  assert.doesNotMatch(html, /v2\.2\.77/, '版本徽章与 placeholder 不得残留 v2.2.77');
-  assert.match(html, /placeholder="如 latest 或 v2\.2\.78"/);
+  assert.match(html, /对齐 v2\.2\.79/);
+  assert.doesNotMatch(html, /v2\.2\.78/, '版本徽章与 placeholder 不得残留 v2.2.78');
+  assert.match(html, /placeholder="如 latest 或 v2\.2\.79"/);
   assert.match(html, /id="SUPERADMIN_SETUP_TOKEN"/);
   assert.match(html, /id="TENANT_UPLOAD_QUOTA_MB"[^>]*value="2048"/);
   const singleLineStart = html.indexOf('const SINGLE_LINE_FIELDS = [');

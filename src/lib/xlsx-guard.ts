@@ -18,11 +18,30 @@ export const XLSX_MAX_ROWS = 100_000;
 export const XLSX_MAX_COLUMNS = 256;
 export const XLSX_MAX_MERGE_CELLS = 100_000;
 export const XLSX_MAX_MERGE_COUNT = 10_000;
+/**
+ * 第三轮审查 A-02：单个合并区域与区域个数都有上限，但大量「合法单区域」叠加仍可在 ExcelJS load 时
+ * 逐格展开成几千万个单元格对象（256 个 A1:A100000…IV1:IV100000 互不重叠合并 = 25,600,000 格）。
+ * 这里对整本工作簿累计合并面积再加一道预算：远高于正常业务模板（表头几处合并），远低于 25.6M。
+ */
+export const XLSX_MAX_TOTAL_MERGE_CELLS = 200_000;
 /** v2.2.77（F-NEW-01）：工作簿 definedNames 的条目数、单个名称文本长度与引用面积上限。 */
 export const XLSX_MAX_DEFINED_NAMES = 200;
 export const XLSX_MAX_DEFINED_NAME_TEXT_CHARS = 16 * 1024;
 export const XLSX_MAX_DEFINED_NAME_CELLS = XLSX_MAX_ROWS * XLSX_MAX_COLUMNS;
 export const XLSX_MAX_WORKBOOK_XML_BYTES = 8 * 1024 * 1024;
+/**
+ * 第四轮审查 A-04：工作簿内工作表数量与单个 sheetId 上限。
+ * ExcelJS 会为每张工作表创建 Worksheet 对象；海量表项或超大/畸形 sheetId（如 4294967295、0、负数、非整数、
+ * 重复 id）会在解析/索引时造成异常开销或语义歧义，因此在 workbook.xml 预检阶段直接拒绝。
+ */
+export const XLSX_MAX_SHEETS = 256;
+export const XLSX_MAX_SHEET_ID = 1024;
+/**
+ * 第四轮审查 A-05：整本工作簿实际 `<c>` 单元格总量预算（跨工作表累计）。
+ * 单表行/列上限仍各自生效，但 10,000 行 × 100 列 = 1,000,000 格或跨表叠加仍可在 ExcelJS load 时耗尽内存；
+ * 500,000 格足以覆盖 10,000 行 × 30–40 列的正常业务导入，又远低于百万格攻击样本。
+ */
+export const XLSX_MAX_TOTAL_CELLS = 500_000;
 
 export class XlsxLimitError extends Error {
   constructor(message: string) {
@@ -176,9 +195,23 @@ function malformed(detail: string): never {
  * worksheet XML 流式扫描器：按文档顺序识别起始标签并解析其属性（单/双引号、等号两侧空白均可），
  * 检查行号、列号、每行单元格数、合并区域、列宽定义与数据验证范围。无法解析的引用一律拒绝（fail-closed）。
  */
+interface MergeCellBudget {
+  totalCells: number;
+}
+
+interface CellCountBudget {
+  totalCells: number;
+}
+
 class SheetScanner {
   private carry = '';
   mergeCount = 0;
+  private readonly mergeBudget: MergeCellBudget;
+  private readonly cellBudget: CellCountBudget;
+  constructor(mergeBudget: MergeCellBudget = { totalCells: 0 }, cellBudget: CellCountBudget = { totalCells: 0 }) {
+    this.mergeBudget = mergeBudget;
+    this.cellBudget = cellBudget;
+  }
   private rowCount = 0;
   private currentRow = 0;
   private cellsInRow = 0;
@@ -322,6 +355,11 @@ class SheetScanner {
       case 'c': {
         this.cellsInRow += 1;
         if (this.cellsInRow > XLSX_MAX_COLUMNS) throw new XlsxLimitError(`Excel 表格超过 ${XLSX_MAX_COLUMNS} 列，请删除多余列后再导入`);
+        // 第四轮审查 A-05：整本工作簿实际 <c> 单元格总量预算（跨工作表共享），超限立即拒绝
+        this.cellBudget.totalCells += 1;
+        if (this.cellBudget.totalCells > XLSX_MAX_TOTAL_CELLS) {
+          throw new XlsxLimitError(`Excel 工作簿单元格总数超过 ${XLSX_MAX_TOTAL_CELLS} 格，已拒绝导入`);
+        }
         const r = attrs.get('r');
         if (r === undefined && rawHas('r')) malformed('单元格坐标');
         if (r === undefined) {
@@ -346,7 +384,12 @@ class SheetScanner {
         if (!range) malformed('合并区域');
         this.checkColumn(range.c2);
         this.checkRow(range.r2);
-        if (rangeCells(range) > XLSX_MAX_MERGE_CELLS) throw new XlsxLimitError('Excel 中存在过大的合并单元格区域，已拒绝导入');
+        const cells = rangeCells(range);
+        if (cells > XLSX_MAX_MERGE_CELLS) throw new XlsxLimitError('Excel 中存在过大的合并单元格区域，已拒绝导入');
+        this.mergeBudget.totalCells += cells;
+        if (this.mergeBudget.totalCells > XLSX_MAX_TOTAL_MERGE_CELLS) {
+          throw new XlsxLimitError(`Excel 合并单元格累计面积超过 ${XLSX_MAX_TOTAL_MERGE_CELLS} 格，已拒绝导入`);
+        }
         return;
       }
       case 'col': {
@@ -453,6 +496,8 @@ interface XmlTag {
   localName: string;
   closing: boolean;
   selfClosing: boolean;
+  /** 标签名之后的原始属性文本（含引号与空白，供属性解析）。 */
+  attrText: string;
   start: number;
   end: number;
 }
@@ -494,7 +539,8 @@ function readXmlTagAt(xml: string, lt: number): XmlTag | null {
   const rawName = nm[1];
   const colon = rawName.indexOf(':');
   const localName = (colon >= 0 ? rawName.slice(colon + 1) : rawName).toLowerCase();
-  return { localName, closing, selfClosing, start: lt, end: gt + 1 };
+  const attrText = body.slice(nm[0].length);
+  return { localName, closing, selfClosing, attrText, start: lt, end: gt + 1 };
 }
 
 function decodeXmlEntities(text: string): string {
@@ -552,10 +598,40 @@ function validateDefinedNameText(rawText: string): void {
 }
 
 /**
- * 流式校验 xl/workbook.xml：统计 <definedName> 条目（含命名空间前缀）并逐个校验引用范围；
- * 未闭合或结构异常一律 fail-closed。
+ * 第四轮审查 A-04：校验 <sheet> 元素的 sheetId 与工作表数量（兼容命名空间前缀与大小写；
+ * 自闭合 <sheet .../> 同样计数；<sheets> 容器标签不误伤）。任何缺失/非纯正整数/超限/重复一律 fail-closed。
  */
-function scanWorkbookXmlForDefinedNames(xml: string): void {
+const SHEET_ID_ATTR_RAW_RE = /(?:^|\s)sheetId\s*=/;
+
+function parseAndCheckSheetId(attrText: string, attrs: Map<string, string>, seenSheetIds: Set<number>): void {
+  const raw = attrs.get('sheetId');
+  if (raw === undefined) {
+    // 属性存在但未加引号/引号不配对（如 sheetId=1）同样视为非法
+    if (SHEET_ID_ATTR_RAW_RE.test(attrText)) {
+      throw new XlsxLimitError('Excel 工作表 sheetId 缺失或非法，已拒绝导入');
+    }
+    throw new XlsxLimitError('Excel 工作表缺少 sheetId，已拒绝导入');
+  }
+  const text = raw.trim();
+  // 只接受纯正整数写法（拒绝 0、负数、小数、科学计数法、前导 0、非数字与超长数字串）
+  if (!/^[1-9]\d{0,11}$/.test(text)) {
+    throw new XlsxLimitError('Excel 工作表 sheetId 缺失或非法，已拒绝导入');
+  }
+  const sheetId = Number(text);
+  if (!Number.isSafeInteger(sheetId) || sheetId > XLSX_MAX_SHEET_ID) {
+    throw new XlsxLimitError(`Excel 工作表 sheetId 超过上限 ${XLSX_MAX_SHEET_ID}，已拒绝导入`);
+  }
+  if (seenSheetIds.has(sheetId)) {
+    throw new XlsxLimitError(`Excel 工作簿内存在重复的 sheetId（${sheetId}），已拒绝导入`);
+  }
+  seenSheetIds.add(sheetId);
+}
+
+/**
+ * 流式校验 xl/workbook.xml：统计 <sheet> 工作表数量与 sheetId（A-04），并统计 <definedName> 条目（含命名空间前缀）
+ * 逐个校验引用范围；未闭合或结构异常一律 fail-closed。
+ */
+function scanWorkbookXml(xml: string): void {
   const len = xml.length;
   let i = 0;
   let openDefinedNames = 0;
@@ -563,6 +639,8 @@ function scanWorkbookXmlForDefinedNames(xml: string): void {
   let textParts: string[] = [];
   let textLen = 0;
   let definedNameCount = 0;
+  let sheetCount = 0;
+  const seenSheetIds = new Set<number>();
 
   const appendText = (fragment: string) => {
     if (!inDefinedName || !fragment) return;
@@ -601,7 +679,14 @@ function scanWorkbookXmlForDefinedNames(xml: string): void {
     }
     const tag = readXmlTagAt(xml, lt);
     if (!tag) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
-    if (tag.localName === 'definednames') {
+    if (tag.localName === 'sheet' && !tag.closing) {
+      sheetCount += 1;
+      if (sheetCount > XLSX_MAX_SHEETS) {
+        throw new XlsxLimitError(`Excel 工作表数量超过 ${XLSX_MAX_SHEETS} 个，已拒绝导入`);
+      }
+      const sheetAttrs = parseXmlAttributes(tag.attrText);
+      parseAndCheckSheetId(tag.attrText, sheetAttrs, seenSheetIds);
+    } else if (tag.localName === 'definednames') {
       if (tag.closing) {
         if (openDefinedNames <= 0) throw new XlsxLimitError('Excel 工作簿定义异常，已拒绝导入');
         openDefinedNames -= 1;
@@ -893,11 +978,15 @@ export async function stripDefinedNamesFromXlsx(buf: Buffer): Promise<Buffer> {
 export async function assertSafeXlsxArchive(buf: Buffer): Promise<void> {
   const entries = readZipEntries(buf);
   const budget = { remaining: XLSX_MAX_UNCOMPRESSED_BYTES };
+  // A-02：合并面积预算按整本工作簿累计（跨工作表共享），堵住多张表各自「刚好合规」的叠加。
+  const mergeBudget: MergeCellBudget = { totalCells: 0 };
+  // A-05：整本工作簿实际 <c> 单元格总量预算（跨工作表共享）。
+  const cellBudget: CellCountBudget = { totalCells: 0 };
   for (const entry of entries) {
     if (entry.name.endsWith('/')) continue;
     const isSheet = isWorksheetEntryName(entry.name);
     const isWorkbook = isWorkbookEntryName(entry.name);
-    const scanner = isSheet ? new SheetScanner() : null;
+    const scanner = isSheet ? new SheetScanner(mergeBudget, cellBudget) : null;
     const workbookChunks: Buffer[] | null = isWorkbook ? [] : null;
     let workbookBytes = 0;
     await inflateEntry(buf, entry, budget, scanner || workbookChunks ? (chunk, final) => {
@@ -911,7 +1000,7 @@ export async function assertSafeXlsxArchive(buf: Buffer): Promise<void> {
       }
     } : null);
     if (workbookChunks) {
-      scanWorkbookXmlForDefinedNames(Buffer.concat(workbookChunks).toString('utf8'));
+      scanWorkbookXml(Buffer.concat(workbookChunks).toString('utf8'));
     }
   }
 }

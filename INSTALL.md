@@ -1,8 +1,8 @@
-# 嘉恒进销存（JH-ERP）部署指南 v2.2.78
+# 嘉恒进销存（JH-ERP）部署指南 v2.2.79
 
-本指南只针对 **v2.2.78 全新安装**。版本变更见 [CHANGELOG.md](CHANGELOG.md)，开发细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
+本指南只针对 **v2.2.79 全新安装**。版本变更见 [CHANGELOG.md](CHANGELOG.md)，开发细节见 [AI-AGENT-HANDOFF.md](AI-AGENT-HANDOFF.md)。
 
-- 版本：服务端 / Windows 客户端 2.2.78；手机 App 2.2.78（服务端接受 2.1.38 及以上的 App；本版移动端仅同步版本号并重打 iOS IPA）；数据库角色 schema 版本 8（Compose 已内置）。
+- 版本：服务端 / Windows 客户端 2.2.79；手机 App 2.2.78（服务端接受 2.1.38 及以上的 App；本版无移动端功能改动，移动端保持 2.2.78 不重打）；数据库角色 schema 版本 8（Compose 已内置）。
 - 组成：`app`（网页与 API，唯一对外端口）、`provisioner`（内部数据库结构服务，唯一持有迁移账号口令，无端口）、`db`（PostgreSQL 18，5432 不映射到宿主机）、`backup`（定时加密备份，非 root 运行）。
 
 ---
@@ -282,7 +282,7 @@ docker run -d --name jh-erp-backup --init --restart unless-stopped \
 
 **app 日志「已绑定到另一把字段加密密钥」并拒绝启动**：`DATA_ENCRYPTION_KEY`（或留空时的 `JWT_SECRET`）与数据库已有数据不一致。恢复原来的值即可，不要删改数据库中的密钥绑定记录。
 
-**从旧版本升级到 v2.2.78**：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录不再被挂载，先从 v2.1.79 之前的部署升级时先按下条把里面搬进命名卷），再在项目页「重新部署」。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节生成）。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`。更多历史版本说明见 CHANGELOG.md。
+**从旧版本升级到 v2.2.79**：先在 `jh-erp-backup` 终端执行 `/scripts/backup.sh`，确认数据库和附件备份及其 `.mac` 校验文件已生成；然后停止 `jh-erp-app` 和 `jh-erp-provisioner`，用新版文件覆盖项目目录（保留 `.env`、`uploads/`、`backups/`、`tenant-backups/`、`geoip/`、`backup/rclone.conf`；旧的 `data/pg18` 目录不再被挂载，先从 v2.1.79 之前的部署升级时先按下条把里面搬进命名卷），再在项目页「重新部署」。**从 v2.1.55 及更早版本升级时，`.env` 必须新增一行 `ERP_TENANT_LOGIN_SECRET=<64 位十六进制>`**（按第二节生成）。确认 `.env` 有 `BACKUP_RETENTION_DAYS`、`BACKUP_CRON`、`RCLONE_REMOTE`。更多历史版本说明见 CHANGELOG.md。
 
 **数据库改为命名卷（不再挂载 `./data/pg18` 目录）**：v2.1.79 起 `db` 服务挂载命名卷 `pg18_data`。已有部署要先停 db、建卷、把旧目录内容原样搬进卷，再重新部署：
 

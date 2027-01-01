@@ -12,6 +12,28 @@ export class RequestBodyTooLargeError extends Error {
   }
 }
 
+/**
+ * 第五轮审查 A-07：请求体读取的硬超时/客户端中断错误。
+ * 慢速或停滞的请求体在限定时间内读不完时，读取器会被主动 cancel 并抛出本错误，
+ * 由路由映射为 HTTP 408，避免一直占着上传并发槽位/内存。
+ */
+export class RequestBodyTimeoutError extends Error {
+  constructor(
+    public readonly timeoutMs: number,
+    public readonly reason: 'timeout' | 'aborted' = 'timeout',
+  ) {
+    super(reason === 'aborted' ? 'Request body read aborted by client' : `Request body read timed out after ${timeoutMs} ms`);
+    this.name = 'RequestBodyTimeoutError';
+  }
+}
+
+export interface BodyReadControlOptions {
+  /** 读取整个请求体的硬超时（毫秒）；未传或非正数时不启用超时。 */
+  timeoutMs?: number;
+  /** 外部取消信号（如 NextRequest.signal）：客户端断开时中止读取并释放读取器锁。 */
+  signal?: AbortSignal;
+}
+
 /** 解析 PDF_EXPORT_MAX_BODY_BYTES（默认 5MB，允许 1MB–20MB）。 */
 export function pdfExportMaxBodyBytes(env: Record<string, string | undefined> = process.env): number {
   const value = Number.parseInt(String(env.PDF_EXPORT_MAX_BODY_BYTES ?? ''), 10);
@@ -33,25 +55,73 @@ export function declaredLengthExceeds(headers: Headers, limitBytes: number): boo
 export async function readBodyBytesWithLimit(
   request: { headers: Headers; body: ReadableStream<Uint8Array> | null },
   limitBytes: number,
+  options: BodyReadControlOptions = {},
 ): Promise<Buffer> {
   if (declaredLengthExceeds(request.headers, limitBytes)) throw new RequestBodyTooLargeError(limitBytes);
   if (!request.body) return Buffer.alloc(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const timeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+    ? options.timeoutMs
+    : null;
+  const signal = options.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  let cancelPromise: Promise<void> | null = null;
+  let failure: RequestBodyTimeoutError | null = null;
+  const cancelReader = (): Promise<void> => {
+    if (!cancelPromise) cancelPromise = reader.cancel().catch(() => {});
+    return cancelPromise;
+  };
+  // 超时或客户端中断与当前 read() 竞速：先主动 cancel 释放底层流，再抛专用错误。
+  // 不传 timeoutMs 且无 signal 时 control 永不 settle，行为与旧版完全一致。
+  let rejectControl: ((reason: Error) => void) | null = null;
+  const control = new Promise<never>((_, reject) => {
+    rejectControl = reject;
+  });
+  // 防止控制 Promise 在竞速结束后被拒绝时产生未处理拒绝告警。
+  control.catch(() => {});
   try {
+    if (signal?.aborted) {
+      void cancelReader();
+      throw new RequestBodyTimeoutError(timeoutMs ?? 0, 'aborted');
+    }
+    if (timeoutMs !== null) {
+      timer = setTimeout(() => {
+        failure = new RequestBodyTimeoutError(timeoutMs, 'timeout');
+        rejectControl?.(failure);
+        // cancel() 会让挂起的 read() 立刻以 { done: true } 结算；先记 failure 并拒绝竞速，
+        // 循环中再以 failure 优先抛出，确保超时绝不会被当成正常 EOF。
+        void cancelReader();
+      }, timeoutMs);
+    }
+    if (signal) {
+      onAbort = () => {
+        failure = new RequestBodyTimeoutError(timeoutMs ?? 0, 'aborted');
+        rejectControl?.(failure);
+        void cancelReader();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
     for (;;) {
-      const { done, value } = await reader.read();
+      const readPromise = reader.read();
+      // 超时/中止抢先时 read() 可能稍后才 settle，挂一个空 catch 防止未处理拒绝。
+      readPromise.catch(() => {});
+      const { done, value } = await Promise.race([readPromise, control]);
+      if (failure) throw failure;
       if (done) break;
       if (!value) continue;
       total += value.byteLength;
       if (total > limitBytes) {
-        await reader.cancel().catch(() => {});
+        await cancelReader();
         throw new RequestBodyTooLargeError(limitBytes);
       }
       chunks.push(value);
     }
   } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     try { reader.releaseLock(); } catch { // already released or cancelled
     }
   }
@@ -61,8 +131,9 @@ export async function readBodyBytesWithLimit(
 export async function readBodyTextWithLimit(
   request: { headers: Headers; body: ReadableStream<Uint8Array> | null },
   limitBytes: number,
+  options: BodyReadControlOptions = {},
 ): Promise<string> {
-  return (await readBodyBytesWithLimit(request, limitBytes)).toString('utf8');
+  return (await readBodyBytesWithLimit(request, limitBytes, options)).toString('utf8');
 }
 
 /**
@@ -72,8 +143,9 @@ export async function readBodyTextWithLimit(
 export async function readFormDataWithLimit(
   request: { headers: Headers; body: ReadableStream<Uint8Array> | null },
   limitBytes: number,
+  options: BodyReadControlOptions = {},
 ): Promise<FormData> {
-  const bytes = await readBodyBytesWithLimit(request, limitBytes);
+  const bytes = await readBodyBytesWithLimit(request, limitBytes, options);
   const contentType = request.headers.get('content-type') || '';
   // Buffer 是 Uint8Array 子类，undici Response 可直接使用；仅类型声明需要转换（避免再复制一份正文）。
   return new Response(bytes as unknown as BodyInit, {
