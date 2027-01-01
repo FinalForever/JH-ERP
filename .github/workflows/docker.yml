@@ -6,6 +6,9 @@ name: Docker Images (GHCR)
 # 同时构建并推送两个多架构（linux/amd64、linux/arm64）镜像到 GHCR：
 #   ghcr.io/finalforever/jh-erp         （根目录 Dockerfile，app 与 provisioner 共用）
 #   ghcr.io/finalforever/jh-erp-backup  （backup/Dockerfile，backup 使用）
+# jh-erp 主镜像改为原生双架构构建：linux/amd64 跑 ubuntu-latest、linux/arm64 跑 ubuntu-24.04-arm，
+# 各平台先以临时标签 build-<run_id>-amd64 / build-<run_id>-arm64 推送，再由 merge-jh-erp 用
+# docker buildx imagetools create 合并为最终多架构 manifest list（不再用 QEMU 模拟 arm64，避免超长构建）。
 on:
   push:
     branches:
@@ -38,22 +41,169 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
-  build-push:
-    name: 构建并推送 ${{ matrix.image }}
-    runs-on: ubuntu-latest
+  # 主镜像：原生双架构矩阵（amd64 原生 runner + arm64 原生 runner），仅推临时平台标签
+  build-jh-erp:
+    name: 构建 jh-erp 平台镜像（${{ matrix.platform }}）
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - image: ghcr.io/finalforever/jh-erp
-            context: .
-            file: ./Dockerfile
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            arch: amd64
             cache_scope: jh-erp
-          - image: ghcr.io/finalforever/jh-erp-backup
-            context: ./backup
-            file: ./backup/Dockerfile
-            cache_scope: jh-erp-backup
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            cache_scope: jh-erp-arm64
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
+
+      - name: 校验手动输入的镜像标签
+        if: inputs.tag != ''
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${EXTRA_TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::镜像标签不合法：${EXTRA_TAG}（需字母或数字开头，只含字母、数字、点、下划线、连字符，最长 128 字符）"
+            exit 1
+          fi
+
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1（固定提交）
+
+      - name: 登录 GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0（固定提交）
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成平台临时标签与 OCI 元数据
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0（固定提交）
+        with:
+          images: ghcr.io/finalforever/jh-erp
+          # 仅用于平台镜像暂存，禁止自动打 latest（最终标签由 merge-jh-erp 统一生成）
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=build-${{ github.run_id }}-${{ matrix.arch }}
+
+      - name: 构建并推送平台镜像（${{ matrix.platform }}）
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0（固定提交）
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 不附带 provenance 证明清单：避免镜像索引里多出 unknown/unknown 平台条目，干扰旧版 NAS Docker 选择架构。
+          provenance: false
+          # 各平台独立缓存 scope，避免 amd64 与 arm64 互相覆盖。
+          cache-from: type=gha,scope=${{ matrix.cache_scope }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
+
+      - name: 写入构建摘要
+        env:
+          IMAGE: ghcr.io/finalforever/jh-erp
+          PLATFORM: ${{ matrix.platform }}
+          STAGING_TAG: build-${{ github.run_id }}-${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### ${IMAGE}（${PLATFORM} 平台暂存）"
+            echo ""
+            echo "- 暂存标签：\`${IMAGE}:${STAGING_TAG}\`"
+            echo "- 摘要：\`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 主镜像：合并 amd64 / arm64 平台 digest 为最终多架构 manifest list，并推送与原规则一致的正式标签
+  merge-jh-erp:
+    name: 合并并推送 ghcr.io/finalforever/jh-erp 多架构镜像
+    needs: [build-jh-erp]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
+
+      - name: 设置 Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1（固定提交）
+
+      - name: 登录 GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0（固定提交）
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 生成最终镜像标签与 OCI 元数据
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0（固定提交）
+        with:
+          images: ghcr.io/finalforever/jh-erp
+          flavor: |
+            latest=auto
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=sha,format=short
+            type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: 合并双架构镜像清单并推送最终标签
+        id: merge
+        env:
+          IMAGE: ghcr.io/finalforever/jh-erp
+          TAGS: ${{ steps.meta.outputs.tags }}
+          AMD64_REF: ghcr.io/finalforever/jh-erp:build-${{ github.run_id }}-amd64
+          ARM64_REF: ghcr.io/finalforever/jh-erp:build-${{ github.run_id }}-arm64
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            args+=(-t "$tag")
+          done <<< "$TAGS"
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "::error::未生成任何最终镜像标签"
+            exit 1
+          fi
+          echo "合并平台镜像："
+          docker buildx imagetools inspect "$AMD64_REF"
+          docker buildx imagetools inspect "$ARM64_REF"
+          echo "推送最终多架构标签："
+          printf '%s\n' "$TAGS"
+          docker buildx imagetools create "${args[@]}" "$AMD64_REF" "$ARM64_REF"
+          first_tag=$(printf '%s\n' "$TAGS" | head -n 1)
+          digest=$(docker buildx imagetools inspect "$first_tag" | awk '/^Digest:/ {print $2; exit}')
+          echo "FINAL_DIGEST=${digest}" >> "$GITHUB_ENV"
+          {
+            echo "### ${IMAGE}"
+            echo ""
+            echo "- 摘要：\`${digest}\`"
+            echo "- 平台：linux/amd64（原生 ubuntu-latest）、linux/arm64（原生 ubuntu-24.04-arm）"
+            echo "- 标签："
+            echo '```'
+            echo "${TAGS}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # backup 镜像极小（约 26 秒），保留原多架构 QEMU 构建不变
+  build-push:
+    name: 构建并推送 ghcr.io/finalforever/jh-erp-backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - name: 检出源码
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4（固定提交）
@@ -88,7 +238,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0（固定提交）
         with:
-          images: ${{ matrix.image }}
+          images: ghcr.io/finalforever/jh-erp-backup
           flavor: |
             latest=auto
           tags: |
@@ -105,21 +255,20 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0（固定提交）
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
+          context: ./backup
+          file: ./backup/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # 不附带 provenance 证明清单：避免镜像索引里多出 unknown/unknown 平台条目，干扰旧版 NAS Docker 选择架构。
           provenance: false
-          # 两个镜像各自独立的 GHA 缓存 scope，避免互相覆盖。
-          cache-from: type=gha,scope=${{ matrix.cache_scope }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.cache_scope }}
+          cache-from: type=gha,scope=jh-erp-backup
+          cache-to: type=gha,mode=max,scope=jh-erp-backup
 
       - name: 写入构建摘要
         env:
-          IMAGE: ${{ matrix.image }}
+          IMAGE: ghcr.io/finalforever/jh-erp-backup
           TAGS: ${{ steps.meta.outputs.tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
