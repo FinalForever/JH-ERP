@@ -29,7 +29,13 @@ prepare_private_role_sql() {
   local source_file target_file
   # Older source ZIPs may extract database SQL as 0600 owned by another UID.
   # Root reads the read-only mount here, before dropping DAC_READ_SEARCH.
-  rm -rf -- "$private_dir"
+  # v2.2.78：docker stop 后直接 docker start（复用容器可写层）时，上一轮已把
+  # $private_dir 交给 BACKUP_UID；root 无 DAC_OVERRIDE，不能直接删除非 root 属主的目录树。
+  # 先用 CHOWN 收回属主再清理。
+  if [ -e "$private_dir" ] || [ -L "$private_dir" ]; then
+    chown -R 0:0 "$private_dir" || configuration_error '无法收回 /run/jh-erp-db 私有 SQL 目录所有权。'
+  fi
+  rm -rf -- "$private_dir" || configuration_error '无法清理 /run/jh-erp-db 私有 SQL 目录。'
   mkdir -p "$private_dir/roles" || configuration_error '无法创建 /run/jh-erp-db 私有 SQL 目录。'
   chmod 700 "$private_dir" "$private_dir/roles" || configuration_error '无法收紧私有 SQL 目录权限。'
   for pair in \
@@ -95,6 +101,11 @@ if [ "$(id -u)" = "0" ]; then
 
   for dir in "${BACKUP_DIR:-/backups}" "${RESTORE_UPLOADS_DIR:-/restore-uploads}"; do
     mkdir -p "$dir"
+    # 重启时目录已归 BACKUP_UID 且可能为 0700；root 无 DAC_OVERRIDE 无法递归进入，
+    # 先用 CHOWN 收回属主再交给配置身份（NAS 禁止 chown 时仍走下方告警）。
+    if [ "$(stat -c '%u' "$dir" 2>/dev/null)" != "0" ]; then
+      chown -R 0:0 "$dir" 2>/dev/null || true
+    fi
     if chown -R "$BACKUP_UID:$BACKUP_GID" "$dir" 2>/dev/null; then
       if [ "$dir" = "${BACKUP_DIR:-/backups}" ] && ! chmod 700 "$dir" 2>/dev/null; then
         echo "[Backup][WARN] 无法设置 ${dir} 的私有目录权限；请检查 NAS 文件夹权限。" >&2
@@ -107,10 +118,14 @@ if [ "$(id -u)" = "0" ]; then
     fi
   done
 
-  mkdir -p "${BACKUP_HOME}/.config/rclone"
   # Keep HOME root-owned until the private rclone copy is prepared. The reduced
   # capability set intentionally omits DAC_OVERRIDE, so root cannot write into a
-  # 0700 directory already owned by BACKUP_UID.
+  # 0700 directory already owned by BACKUP_UID. On restart (docker stop/start)
+  # HOME is already owned by BACKUP_UID, so reclaim it before mkdir/traversal.
+  if [ -e "$BACKUP_HOME" ] || [ -L "$BACKUP_HOME" ]; then
+    chown -R 0:0 "$BACKUP_HOME" || configuration_error '无法收回 backup HOME 目录所有权。'
+  fi
+  mkdir -p "${BACKUP_HOME}/.config/rclone" || configuration_error '无法创建 backup 私有 rclone 目录。'
   chown -R 0:0 "$BACKUP_HOME"
   chmod 700 "$BACKUP_HOME" "${BACKUP_HOME}/.config" "${BACKUP_HOME}/.config/rclone"
   rm -f "$RCLONE_COPY"

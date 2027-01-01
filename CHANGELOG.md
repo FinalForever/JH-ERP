@@ -51,6 +51,8 @@
 
 - **F4 真库用例连接串修复（2026-12-31，版本号仍 `2.2.78`，测试）**：仅设 `TEST_DATABASE_URL`（不设 `DATABASE_URL`）运行 `tests/v2.1.80-cache-consistency.test.ts` 时，`src/lib/prisma.ts` 的 `publicPrisma` 在模块求值时已按当时空白的 `DATABASE_URL` 建池，用例查询会回落到 `localhost:5432` 报 ECONNREFUSED；真库用例现在写入 `process.env.DATABASE_URL = TEST_DATABASE_URL` 后先 `await disconnectTenantPrisma('public')` 丢弃旧连接池，再用 `getPrismaForSchema('public')` 重建，`finally` 仍按原值恢复或 `delete process.env.DATABASE_URL` 并断言 0 残留。
 
+- **backup 容器 `docker stop` 后直接 `docker start` 崩溃循环修复（2026-12-31，版本号仍 `2.2.78`，backup 入口脚本/测试）**：`backup` 首次启动会把 `/run/jh-erp-db`、`/home/backup`、`/backups`、`/restore-uploads` 交给 `BACKUP_UID`（默认 1011），在 `cap_drop: [ALL]`（只补 `CHOWN`、`FOWNER`、`DAC_READ_SEARCH`、`SETUID`、`SETGID`、`KILL`，无 `DAC_OVERRIDE`）下，复用容器可写层重启时 root 无法删除/进入非 root 属主的 0700 目录，`backup/entrypoint.sh` 的 `rm -rf /run/jh-erp-db` 报 `Permission denied` 退出 1 并陷入重启循环（整库定时备份静默停摆）。现改为：`prepare_private_role_sql` 在 `rm -rf` 前先用已授予的 `CHOWN` 执行 `chown -R 0:0 "$private_dir"` 收回属主；`/home/backup` 在 `mkdir -p` 准备 rclone 私有配置前先 `chown -R 0:0`；`/backups`、`/restore-uploads` 递归 `chown` 前若属主非 root 也先收回属主，避免重启告警噪声（NAS 禁止 chown 时仍走原告警路径）。新增 `tests/backup-security-hardening.test.mjs` 回归用例覆盖上述先后次序与「仅 CHOWN、无 DAC_OVERRIDE」的 compose 断言。
+
 ## v2.2.77 (2026-12-28)
 
 ### 首页自定义卡片、依赖/镜像安全升级与边界加固

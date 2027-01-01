@@ -237,3 +237,33 @@ test('更改 BACKUP_CRON 不清除已逾期补跑期限及其告警周期', () =
     rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('backup 容器 docker stop/start 重启：无 DAC_OVERRIDE 时先 CHOWN 收回属主再清理/创建私有目录', () => {
+  const entrypoint = readFileSync(join(root, 'backup/entrypoint.sh'), 'utf8');
+  assert.equal(spawnSync('bash', ['-n', join(root, 'backup/entrypoint.sh')], { encoding: 'utf8' }).status, 0);
+  // /run/jh-erp-db 上一轮已交给 BACKUP_UID，直接 rm -rf 会 EACCES 崩溃循环。
+  const functionStart = entrypoint.indexOf('prepare_private_role_sql() {');
+  const reclaimPrivate = entrypoint.indexOf('chown -R 0:0 "$private_dir"');
+  const removePrivate = entrypoint.indexOf('rm -rf -- "$private_dir"');
+  const handoffPrivate = entrypoint.indexOf('chown -R "$BACKUP_UID:$BACKUP_GID" "$private_dir"');
+  assert.ok(functionStart >= 0 && reclaimPrivate > functionStart, 'prepare_private_role_sql 需先收回 $private_dir 属主');
+  assert.ok(reclaimPrivate < removePrivate && removePrivate < handoffPrivate, '先 chown 0:0 再 rm -rf，最后交给 BACKUP_UID');
+  assert.match(entrypoint, /rm -rf -- "\$private_dir" \|\| configuration_error/);
+  // HOME 在重启时已是 BACKUP_UID 的 0700 目录，mkdir -p 前必须先收回。
+  const reclaimHome = entrypoint.indexOf('chown -R 0:0 "$BACKUP_HOME"');
+  const mkdirHome = entrypoint.indexOf('mkdir -p "${BACKUP_HOME}/.config/rclone"');
+  const configCopy = entrypoint.indexOf('cp "$RCLONE_SRC" "$RCLONE_COPY"');
+  assert.ok(reclaimHome >= 0 && reclaimHome < mkdirHome && mkdirHome < configCopy, 'mkdir HOME 前先 chown 0:0 收回属主');
+  // /backups、/restore-uploads 递归 chown 前同样先收回属主，避免重启告警噪声。
+  const reclaimDir = entrypoint.indexOf('chown -R 0:0 "$dir"');
+  const handoffDir = entrypoint.indexOf('chown -R "$BACKUP_UID:$BACKUP_GID" "$dir"');
+  assert.ok(reclaimDir > 0 && reclaimDir < handoffDir, '目录递归 chown 前先收回属主');
+  // 权限能力仍只靠 compose 已授予的 CHOWN（无 DAC_OVERRIDE）。
+  for (const file of ['docker-compose.yaml', 'docker-compose.local.yaml']) {
+    const compose = readFileSync(join(root, file), 'utf8');
+    const backupStart = compose.indexOf('\n  backup:');
+    const backupBlock = compose.slice(backupStart, compose.indexOf('\nnetworks:', backupStart));
+    assert.match(backupBlock, /- CHOWN/);
+    assert.doesNotMatch(backupBlock, /- DAC_OVERRIDE/);
+  }
+});
